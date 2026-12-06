@@ -64,8 +64,6 @@ beforeEach(() => {
     ? Object.create(matchMedia(query), { matches: { value: true } }) : matchMedia(query));
   localStorage.clear();
   usePlayerStore.setState({ time: 0, duration: 0, playing: false, rate: 1, speedUpRate: 1.5 });
-  // This suite exercises the separate chat and edits columns.
-  useUiStore.getState().setAlphaFeatures({ unifiedReview: false });
   // Each test starts with an empty message box, nothing saved for any request and no dialog left open over the keys.
   useUiStore.setState({ agentDraft: "", agentContext: null, savedDrafts: {}, draftOwner: null, speaking: false, exportNotice: null });
   useExports.setState({ jobs: {} });
@@ -114,42 +112,76 @@ const click = (element: Element) => act(async () => (element as HTMLElement).cli
 /** The column of edits, and the rows of one of its parts. */
 const NO_REQUEST = ':not([data-log-label="Working edit"])';
 const editsColumn = () => container.querySelector<HTMLElement>("#simple-review-rail")!;
-type ColumnPart = "Needs review" | "Safe edits" | "Working" | "Done";
+type ColumnPart = "Needs review" | "Working" | "Done";
 const columnRows = (part: ColumnPart) =>
   [...editsColumn()?.querySelector(`[role="group"][aria-label="${part}"]`)?.querySelectorAll<HTMLButtonElement>(":scope > .simple-pass-list:not(.is-moment) > li > button.simple-edit") ?? []];
-/** A row's words in the column. */
-const columnWords = (row: Element) => row.querySelector(".simple-pass-words")?.textContent;
+/** A row's words in the column (just the title text node, excluding the time/status subline). */
+const columnWords = (row: Element) => {
+  const el = row.querySelector(".simple-pass-words");
+  if (!el) return undefined;
+  const text = [...el.childNodes].filter(n => n.nodeType === Node.TEXT_NODE).map(n => n.textContent).join("");
+  return text || el.textContent || undefined;
+};
+const rowTime = (row: Element | undefined) => row?.querySelector(".review-poster-time, .simple-pass-time, .edit-row-time")?.textContent;
+const rowDetail = (row: Element | undefined) => {
+  const work = row?.querySelector(".review-work-step")?.textContent;
+  if (work) return work;
+  const meta = row?.querySelector(".review-poster-meta")?.textContent;
+  if (meta) {
+    const idx = meta.indexOf(" · ");
+    return idx >= 0 ? meta.slice(idx + 3) : undefined;
+  }
+  return row?.querySelector(".simple-pass-value, .simple-pass-check, .simple-edit-value, .simple-edit-check")?.textContent ?? undefined;
+};
 /** Every edit's row in the column, top to bottom. */
 // The sample's own running request has a row in Working too, which is no edit.
 const editRows = () => [...editsColumn()?.querySelectorAll<HTMLButtonElement>(`.simple-pass-list:not(.is-moment) > li > button.simple-edit${NO_REQUEST}`) ?? []];
 /** The edit's row with these words in it. */
 const rowNamed = (text: string) => editRows().find(r => r.textContent?.includes(text))!;
-/** How many edits ask for the editor, as the column's heading says it. */
-const waitingCount = () => editsColumn().querySelector(".review-rail-count")?.getAttribute("title") ?? null;
+/** How many edits ask for the editor, as the column's heading says it (excluding conversation rows). */
+const waitingCount = () => {
+  const total = Number(editsColumn().querySelector("h2.review-sec .review-sec-num")?.textContent ?? 0);
+  const convs = editsColumn().querySelectorAll(".review-rail-list .conversation-row").length;
+  const n = Math.max(0, total - convs);
+  return n > 0 ? `${n} ${n === 1 ? "needs" : "need"} you` : null;
+};
 /** The part of the column a test is looking at. Needs review is always open; the others unfold. */
 let part: ColumnPart = "Needs review";
 const showPart = async (next: ColumnPart) => {
   part = next;
-  const toggle = [...editsColumn().querySelectorAll<HTMLButtonElement>(".review-sec, .review-tier-toggle")].find(b => b.querySelector("span")?.textContent?.startsWith(next));
+  const toggle = [...editsColumn().querySelectorAll<HTMLButtonElement>(".review-sec")].find(b => b.querySelector("span")?.textContent?.startsWith(next));
   if (toggle?.getAttribute("aria-expanded") === "false") await click(toggle);
+};
+/** Opens a queued or working request's conversation panel from Working (so QueueInChat is mounted inside it). */
+const openConversationFor = async (text: string) => {
+  await showPart("Working");
+  const btn = [...editsColumn().querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Working"] :is(button.simple-edit, button.conversation-row)')]
+    .find(b => b.textContent?.includes(text))!;
+  const chatBtn = btn.closest("li")?.querySelector<HTMLButtonElement>(".edit-conversation button");
+  await click(chatBtn ?? btn);
+  await act(async () => {});
 };
 /** The rows of the part a test is looking at. */
 const partRows = () => columnRows(part);
-/** Opens the first edit that waits, unless one is open already; with none waiting, the first safe one. */
+/** Opens the first edit that waits, unless one is open already; with none waiting, the first done one. */
 const openWaiting = async () => {
   part = "Needs review";
   // A row just decided stays for its moment, no longer amber.
   const waits = columnRows("Needs review").filter(row => amber(row));
   if (waits.some(row => row.getAttribute("aria-current"))) return;
-  await click((waits.find(row => !row.disabled) ?? columnRows("Safe edits")[0])!);
+  const next = waits.find(row => !row.disabled);
+  if (next) return click(next);
+  await showPart("Done");
+  await click(columnRows("Done")[0]!);
 };
-/** Whether a row is ticked as decided, kept or done. */
-const ticked = (row: Element | undefined) => !!row?.querySelector(".simple-pass-tick");
+/** Whether a row is ticked/marked as decided, kept or done. */
+const ticked = (row: Element | undefined) => !!row?.querySelector(".simple-pass-tick, .review-poster-kept")
+  || !!row?.classList.contains("is-decided")
+  || !!row?.querySelector(".review-poster-meta")?.textContent?.includes("Kept");
 /** Whether a row's time is amber, asking for a look. */
-const amber = (row: Element | undefined) => !!row?.querySelector(".edit-row-time.is-need, .simple-pass-time.is-need");
+const amber = (row: Element | undefined) => !!row?.querySelector(".review-poster-time.is-need, .edit-row-time.is-need, .simple-pass-time.is-need");
 const showFolded = () => act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
-/** Most tests step through the safe edits too, so they start unfolded. */
-const show = async () => { part = "Needs review"; await showFolded(); for (let i = 0; i < 4; i++) await act(async () => {}); await showPart("Safe edits"); part = "Needs review"; };
+const show = async () => { part = "Needs review"; await showFolded(); for (let i = 0; i < 4; i++) await act(async () => {}); part = "Needs review"; };
 /** The video on screen has read its file's length, as a file does a moment after it goes up. Until then it can't
  *  be put at the playhead, so a play waits for it. */
 const fileLoads = () => act(async () => {
@@ -542,11 +574,10 @@ const markers = () => vi.spyOn(api, "threadEdits").mockImplementation(async (_pr
 /** The open edit's card on top of the timeline: what it changed and its decisions. Its chat row stays one line. */
 const editPanel = () => container.querySelector<HTMLElement>('[aria-label="Applied edit"]');
 const openTitle = () => {
-  const legacy = container.querySelector('.simple-edit[aria-current="true"] .simple-pass-words');
-  if (legacy) return legacy.textContent;
-  const label = container.querySelector('.simple-pass-list > li > button[aria-current="true"] .simple-pass-label');
-  if (!label) return undefined;
-  return (label.querySelector(".simple-pass-words")?.textContent ?? "") + (label.querySelector(".edit-version")?.textContent ?? "");
+  const row = container.querySelector('.simple-edit[aria-current="true"], .simple-pass-list > li > button[aria-current="true"]');
+  if (!row) return undefined;
+  const words = columnWords(row) ?? "";
+  return row.classList.contains("simple-edit") ? words : words + (row.querySelector(".edit-version")?.textContent ?? "");
 };
 const press = async (key: string) => {
   await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })); });
@@ -578,17 +609,18 @@ it("steps between a request's edits with a modified next/previous edit shortcut"
   try {
     appliedEdits();
     await show();
-    await click([...editRows()][0]!);
+    await showPart("Done");
+    await click(columnRows("Done")[0]!);
     await act(async () => {});
-    expect(openTitle()).toBe("wrap");
+    expect(openTitle()).toBe("music bed");
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", altKey: true, bubbles: true, cancelable: true }));
     });
-    expect(openTitle()).toBe("music bed");
+    expect(openTitle()).toBe("captions");
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", code: "ArrowUp", altKey: true, bubbles: true, cancelable: true }));
     });
-    expect(openTitle()).toBe("wrap");
+    expect(openTitle()).toBe("music bed");
   } finally {
     localStorage.clear();
     resetShortcutsStore();
@@ -862,7 +894,7 @@ it("keeps a flagged edit made in separate places as separate rows, steps through
   expect(need()).toBe("3 need you");
   await openWaiting();
   await act(async () => {});
-  expect(editRows().map(r => r.querySelector(".simple-pass-words")?.textContent)).toEqual(["captions", "captions", "wrap", "music bed"]);
+  expect(editRows().map(columnWords)).toEqual(["captions", "captions", "wrap", "music bed"]);
   expect([openTitle(), cardCount()]).toEqual(["captions", undefined]);
   // ↓ steps to the second caption spot, then to the wrap, and ↑ comes back.
   await press("ArrowDown");
@@ -1053,8 +1085,8 @@ it("says Revising… on the row of an edit the editor had kept while Scarlet rev
   // The version they kept is on its way out: its row says so, as any edit's does while it is revised (2026-11-10: a kept
   // edit's row went on reading as kept, with its amount, while Scarlet revised it). It is Working's, not Done's.
   await showPart("Working");
-  const wrap = [...editRows()].find(r => r.getAttribute("aria-label")?.startsWith("0:11: wrap"))!;
-  expect([wrap.getAttribute("aria-label"), wrap.querySelector(".simple-pass-check :is(.working-text, .review-work-status)")?.textContent]).toEqual(["0:11: wrap, revising", "Revising…"]);
+  const wrap = columnRows("Working").find(r => columnWords(r) === "wrap")!;
+  expect([rowTime(wrap), rowDetail(wrap)]).toEqual(["0:11", "Working on your edit"]);
   expect(wrap.querySelector(".review-work-elapsed-time")?.textContent).toBeTruthy();
 });
 
@@ -1062,15 +1094,14 @@ it("takes the card off an edit sent back for revision until its new version land
   earlierRequestOnly();
   await show();
   await act(async () => {});
-  // The request's block is in the chat, and its rows sit in the fixed bottom dock.
-  const wrap = () => [...editRows()].find(r => r.getAttribute("aria-label")?.startsWith("0:11: wrap"))!;
+  const wrap = () => [...editRows()].find(r => columnWords(r) === "wrap")!;
   await click(wrap());
   await act(async () => {});
   expect(editPanel()!.querySelector(".edit-card-title")?.textContent).toBe(SUMMARY);
   expect(editPanel()!.querySelector(".edit-card-count")).toBeNull();
   const tag = boxTag();
   // The editor sends it back. Its note and decisions are about the version on its way out, so the card goes; the edit
-  // stays open, with the message box still aimed at it, and its row says Scarlet is on it.
+  // stays open, with the message box still aimed at it, and its row moves to Working.
   const base = buildDb().tasks.find(t => t.id === "task_done")!;
   const thread = threadWith("chg_approved_2");
   await event(d => ({ ...d, tasks: [...d.tasks, { ...base, id: "task_revise_wrap", state: "running" as const, createdAt: new Date().toISOString(),
@@ -1081,10 +1112,10 @@ it("takes the card off an edit sent back for revision until its new version land
   expect(container.querySelector(".cut-transport > .edit-card")).toBeNull();
   expect(boxTag()).toBe(tag);
   expect(wrap().getAttribute("aria-current")).toBe("true");
-  expect(wrap().querySelector(".simple-pass-check")?.textContent).toBe("Revising…");
+  expect(rowDetail(wrap())).toBe("Working on your edit");
   // Keep has nothing to keep meanwhile.
   await press("k");
-  expect(wrap().getAttribute("aria-label")).toBe("0:11: wrap, revising");
+  expect(columnRows("Working").some(r => columnWords(r) === "wrap")).toBe(true);
   // The new version lands in the edit's place. Scarlet gave it no reason of its own, and it is still the editor's to
   // check: the card is back on it with its note, its place among the ones waiting and Keep.
   const old = data.changes.find(c => c.id === "chg_approved_2")!;
@@ -1104,15 +1135,15 @@ it("takes the card off an edit sent back for revision until its new version land
   expect(editPanel()!.querySelector(".edit-card-count")).toBeNull();
   expect(waitingCount()).toBe("1 needs you");
   // Its row is amber again, as v2, and keeps its type tag rather than replacing it with Revised.
-  expect([wrap().getAttribute("aria-label"), wrap().querySelector(".simple-pass-label small.edit-version")?.textContent, wrap().querySelector(".simple-pass-value, .simple-pass-check")?.textContent, wrap().querySelector(".simple-pass-check")])
-    .toEqual(["0:11: wrap, needs you", "v2", "Edit", null]);
+  expect([wrap().getAttribute("aria-label"), wrap().querySelector(".simple-pass-label small.edit-version")?.textContent, rowDetail(wrap())])
+    .toEqual(["0:11: wrap, needs you", "v2", undefined]);
   await click(buttonIn(editPanel()!, "Keep")!);
   expect(waitingCount()).toBeNull();
   expect(ticked(wrap())).toBe(true);
   await openWaiting();
   // Still lingering in Needs review marked Kept before moving to Done.
   const keptInForYou = wrap();
-  expect([keptInForYou.classList.contains("is-decided"), keptInForYou.querySelector(".simple-pass-value, .simple-pass-check")?.textContent]).toEqual([true, "Kept"]);
+  expect([keptInForYou.classList.contains("is-decided"), rowDetail(keptInForYou)]).toEqual([true, "Kept"]);
 });
 
 /** The timeline's dots, left to right, each by its state: "check" while it asks for a look, "kept" once kept. Dots carry no numbers. */
@@ -1149,7 +1180,7 @@ it("opens a located review check where it needs a look, then replays the edit fr
   expect(api.recordEditReview).toHaveBeenCalledWith(PRJ, { changeId, spot: 0, decision: "keep" });
   expect(waitingCount()).toBeNull();
   const keptRow = editsColumn().querySelector<HTMLButtonElement>(".simple-pass-list > li > button")!;
-  expect([keptRow.classList.contains("is-decided"), keptRow.querySelector(".simple-pass-value, .simple-pass-check")?.textContent]).toEqual([true, "Kept"]);
+  expect([keptRow.classList.contains("is-decided"), rowDetail(keptRow)]).toEqual([true, "Kept"]);
   await click(keptRow);
   expect(previews).toHaveBeenLastCalledWith({ start: 0, end: 16 }, expect.any(Number), undefined, false);
 }, 15_000);
@@ -1223,7 +1254,7 @@ it("flags a request's applied edit while Scarlet still works on it, and follows 
   expect(flag()).toBe("2 need you");
   expect(markStates()).toEqual(["check", "check"]);
   await click(rowNamed("outro fade"));
-  expect(rowNamed("outro fade").querySelector(".simple-pass-words")?.textContent).toBe("outro fade");
+  expect(columnWords(rowNamed("outro fade"))).toBe("outro fade");
   expect(amber(rowNamed("outro fade"))).toBe(true);
   await pauses();
   const replaces = { changeId: change.id, spot: 0 };
@@ -1239,7 +1270,7 @@ it("flags a request's applied edit while Scarlet still works on it, and follows 
   expect(flag()).toBe("2 need you");
   await release();
   expect(flag()).toBe("2 need you");
-  expect(rowNamed("shorter fade").querySelector(".simple-pass-label")?.textContent).toBe("shorter fadev2");
+  expect([columnWords(rowNamed("shorter fade")), rowNamed("shorter fade").querySelector(".edit-version")?.textContent]).toEqual(["shorter fade", "v2"]);
   expect(amber(rowNamed("shorter fade"))).toBe(true);
 });
 
@@ -1365,14 +1396,10 @@ it("answers Scarlet's question with the next message when nothing is open, until
   await act(async () => composer.props!.onSent!());
   expect(target()).toContain("Answering");
   // Taking the tag off makes the next message a new edit. The line for screen readers says so, and nothing shows above the box.
-  useUiStore.setState({ composerFocus: 0 });
   await act(async () => composer.props!.onClearTarget!());
   expect(boxTag()).toBeUndefined();
   expect(target()).toContain("Starting a new edit");
   expect(useUiStore.getState().draftOwner).toBe(JSON.stringify([PRJ, null]));
-  // The box is built again for its new aim. The caret goes back into it, so what is typed next is the message and
-  // not A, S, R or K on whatever card is open.
-  expect(useUiStore.getState().composerFocus).toBe(1);
   expect(container.querySelector(".simple-target button")).toBeNull();
   // With the box aimed elsewhere, Answer is back on the question, and puts the box on it again.
   await click(answer());
@@ -1693,8 +1720,8 @@ it("keeps the × row of a request's only edit once it is rejected, under Scarlet
   const rows = () => [...editsColumn().querySelectorAll<HTMLButtonElement>(`.simple-pass-list > li > button${NO_REQUEST}`)];
   // The same row a rejected edit has anywhere else: a ×, its words and Rejected. Nothing says the request made an edit,
   // and there is no link or tab over the one row.
-  expect(rows().map(row => [row.matches(".is-rejected"), row.querySelector(".simple-pass-tick.is-rejected svg") !== null, row.querySelector(".simple-pass-words")!.textContent,
-    row.querySelector(".simple-pass-value, .simple-pass-check")!.textContent, row.disabled])).toEqual([[true, true, "captions", "Rejected", false]]);
+  expect(rows().map(row => [row.matches(".is-rejected"), columnWords(row),
+    rowDetail(row), row.disabled])).toEqual([[true, "captions", "Rejected", false]]);
   expect([turn.querySelector(".simple-made"), editsColumn().querySelector(".simple-review-tabs"), turn.querySelector(".simple-pass-toggle"), editsColumn().querySelector(".simple-pass-need")]).toEqual([null, null, null, null]);
   // A press shows it again, as any rejected row does, and Esc closes it. The row stays.
   await click(rows()[0]!);
@@ -1711,7 +1738,7 @@ it("keeps the × row of a pass's only edit once it is rejected, with no count of
   await act(async () => {});
   const pass = turnFor("chg_approved_2").querySelector<HTMLElement>(".simple-pass")!;
   const rows = () => [...editsColumn().querySelectorAll<HTMLButtonElement>(".simple-pass-list > li > button")];
-  expect(rows().map(row => [row.matches(".is-rejected"), row.querySelector(".simple-pass-words")?.textContent, row.querySelector(".simple-pass-value, .simple-pass-check")?.textContent, row.disabled]))
+  expect(rows().map(row => [row.matches(".is-rejected"), columnWords(row), rowDetail(row), row.disabled]))
     .toEqual([[true, "captions", "Rejected", false]]);
   expect([pass.querySelector(".simple-made"), editsColumn().querySelector(".simple-review-tabs"), pass.querySelector(".simple-pass-toggle")]).toEqual([null, null, null]);
   await click(rows()[0]!);
@@ -1724,11 +1751,11 @@ it("says on the edit's card why Reject edit couldn't be sent, and leaves the edi
   const createTask = vi.fn().mockRejectedValueOnce(new Error("Scarlet can’t take requests right now.")).mockResolvedValue({ id: "task_reject" });
   useProjectStore.setState({ createTask });
   await show();
-  await click(rowNamed("captions"));
+  await click(rowNamed("wrap"));
   await act(async () => {});
   await click(rejectIcon());
   expect(createTask).toHaveBeenCalledTimes(1);
-  expect(openTitle()).toBe("captions");
+  expect(openTitle()).toBe("wrap");
   expect(buttonIn(editPanel()!, "Keep")).not.toBeUndefined();
   expect(openHead()!.querySelector('.edit-card-acts .simple-error[role="alert"]')?.textContent).toBe("Scarlet can’t take requests right now.");
   expect([rejectIcon().disabled, rejectIcon().title]).toEqual([false, "Reject edit (X)"]);
@@ -1742,12 +1769,12 @@ it("omits the Graphic pill on a graphic's card while keeping Revise, Keep and Re
     edits: threadId !== threadWith("chg_approved_2").id ? [] : [
       { changeId: "chg_approved_2", spot: 0, label: "music bed", range: { start: 0, end: 16 }, previous: [] },
       { changeId: "chg_approved_2", spot: 1, label: "Lower third: Daniel", range: { start: 0.2, end: 2.4 }, previous: [], kind: "graphic" as const,
-        summary: "Added a lower third naming Daniel as he first speaks." },
+        check: "Check placement.", summary: "Added a lower third naming Daniel as he first speaks." },
     ] }));
   const createTask = vi.fn();
   useProjectStore.setState({ createTask });
   await show();
-  await click(editRows()[1]!);
+  await click(rowNamed("Lower third: Daniel"));
   await act(async () => {});
   const panel = editPanel()!;
   expect(panel.querySelector(".edit-card-length")).toBeNull();
@@ -2225,7 +2252,7 @@ it("keeps a call the editor sent back with them once its revision leaves the foo
   await press("k");
   expect(save).toHaveBeenLastCalledWith("chg_ready", expect.objectContaining({ choices: [{ index: 1, choice: "keep" }] }));
   expect(waitingCount()).toBe("1 needs you");
-  expect(passRows()[0]?.querySelector(".simple-pass-value, .simple-pass-check")?.textContent).toBe("Kept");
+  expect(rowDetail(passRows()[0])).toBe("Kept");
   expect(approve).not.toHaveBeenCalled();
 });
 
@@ -2279,16 +2306,16 @@ it("hands the editor the cuts a finished pass never checked, as calls, instead o
   // Those two are the editor's calls, listed as a stopped pass's would be: nothing applies them unseen.
   expect(waitingCount()).toBe("2 need you");
   expect(buttonIn(editsColumn(), "Apply")).toBeUndefined();
-  expect(passRows().map(r => r.querySelector(".simple-pass-label")?.textContent)).toEqual(["Breath before the price.", "Repeated aside."]);
+  expect(passRows().map(columnWords)).toEqual(["Breath before the price.", "Repeated aside."]);
   await reviewCalls();
   expect(call().querySelector(".edit-card-title")?.textContent).toBe("Not checked yet. Breath before the price.");
 });
 
 it("keeps a cut and a partially overlapping ranged edit separate, and keeps only the open place on Keep", async () => {
   const fades = Array.from({ length: 2 }, (_, i) => ({ changeId: "chg_approved_2", spot: 10 + i, label: "Softened every dialogue join",
-    range: { start: 2 + i * 6, end: 4 + i * 6 }, kind: "audio" as const, previous: [] }));
+    range: { start: 2 + i * 6, end: 4 + i * 6 }, kind: "audio" as const, check: "Check the join.", previous: [] }));
   const cuts = [3, 9].map((at, i) => ({ changeId: "chg_approved_2", spot: 20 + i, label: "Cut", kind: "cut" as const, at, range: { start: at, end: at },
-    beforeCut: { version: "v_before", removed: { start: at, end: at + 30 } }, previous: [] }));
+    beforeCut: { version: "v_before", removed: { start: at, end: at + 30 } }, check: "Check the cut.", previous: [] }));
   data = { ...data, tasks: [...data.tasks, { ...data.tasks.find(t => t.id === "task_done")!, id: "task_pass", kind: "edit" as const,
     instruction: "/dialogue-pass", context: { message: "/dialogue-pass" }, changeIds: ["chg_approved_2"] }] };
   useProjectStore.setState({ current: data });
@@ -2299,8 +2326,8 @@ it("keeps a cut and a partially overlapping ranged edit separate, and keeps only
   await act(async () => {});
   await act(async () => {});
   const rows = () => [...editsColumn().querySelectorAll<HTMLButtonElement>(`.simple-pass-list > li > button${NO_REQUEST}`)];
-  const lit = () => rows().map(r => r.getAttribute("aria-current") ? r.querySelector(".simple-pass-value, .simple-pass-check")?.textContent : null);
-  expect(rows().map(r => r.querySelector(".simple-pass-value, .simple-pass-check")?.textContent)).toEqual(["Audio", "Cut", "Audio", "Cut"]);
+  const lit = () => rows().map(r => r.getAttribute("aria-current") ? rowDetail(r) : null);
+  expect(rows().map(rowDetail)).toEqual(["Audio", "Cut", "Audio", "Cut"]);
   // The cut at 3 s inside the 2–4 s fade does not overlap it exactly, so it opens alone.
   await click(rows()[1]!);
   await act(async () => {});
@@ -2550,10 +2577,10 @@ it("appends published calls while holding back provisional notes and keeps the o
   expect(container.querySelectorAll(".simple-timeline-mark")).toHaveLength(1);
   await reviewCalls();
   const card = call(), first = passRows()[0];
-  expect(first?.textContent).toBe(`0:11${late!.reason}Cut`);
+  expect([rowTime(first), columnWords(first!), rowDetail(first)]).toEqual(["0:11", late!.reason, "Cut"]);
   await update([{ ...early!, verdict: "keep" }, { ...middle!, askOrder: 2 }, { ...late!, askOrder: 1 }]);
   // The list goes by time: the call published second sits before the first, which keeps its row.
-  expect(passRows().map(r => r.textContent?.replace(/Cut$/, ""))).toEqual([`0:06${middle!.reason}`, `0:11${late!.reason}`]);
+  expect(passRows().map(r => [rowTime(r), columnWords(r)])).toEqual([["0:06", middle!.reason], ["0:11", late!.reason]]);
   expect(passRows()[1]).toBe(first);
   expect(markStates()).toEqual(["check", "check"]);
   expect(call()).toBe(card);
@@ -2575,7 +2602,7 @@ it("appends published calls while holding back provisional notes and keeps the o
   await event(d => ({ ...d, changes: d.changes.map(c => c.id === "chg_ready_part2" ? { ...c,
     cutAssessments: c.cutAssessments!.map(a => a.index === 1 ? { ...a, verdict: "keep" } : a) } : c) }));
   expect(passRows()[1]).toBe(first);
-  expect(passRows().map(r => r.textContent?.replace(/Cut$/, ""))).toEqual([`0:05${middle!.reason}`, `0:10${late!.reason}Rejected`]);
+  expect(passRows().map(r => [rowTime(r), columnWords(r), rowDetail(r)])).toEqual([["0:05", middle!.reason, "Cut"], ["0:10", late!.reason, "Skipped"]]);
   expect(call().querySelector(".edit-card-count")?.textContent).toBe("Cut 0:05");
 });
 
@@ -2597,12 +2624,12 @@ it("keeps a newly published call when an earlier decision's HTTP response arrive
   await event(d => ({ ...d, changes: d.changes.map(c => c.id === saved.change.id ? { ...saved.change, cutAssessments: asks } : c) }));
   const third = passRows()[2];
   const card = call();
-  expect(third?.textContent).toBe(`0:11${asks[2]!.reason}Cut`);
+  expect([rowTime(third), columnWords(third!), rowDetail(third)]).toEqual(["0:11", asks[2]!.reason, "Cut"]);
   await act(async () => respond());
   expect(passRows()[2]).toBe(third);
   expect(call()).toBe(card);
   expect(waitingCount()).toBe("2 need you");
-  expect(passRows()[0]?.textContent).toBe(`0:02${asks[0]!.reason}Rejected`);
+  expect([rowTime(passRows()[0]), columnWords(passRows()[0]!), rowDetail(passRows()[0])]).toEqual(["0:02", asks[0]!.reason, "Skipped"]);
 });
 
 it.each(["done", "failed", "cancelled"] as const)("hands provisional and unchecked cuts to the editor when the producer is %s", async state => {
@@ -2611,10 +2638,10 @@ it.each(["done", "failed", "cancelled"] as const)("hands provisional and uncheck
   await event(d => ({ ...d, changes: d.changes.map(c => c.id === "chg_ready"
     ? { ...c, cutAssessments: [{ ...early!, provisional: true }, { ...late!, askOrder: 1 }] } : c) }));
   await showFolded();
-  expect(passRows().map(r => r.textContent)).toEqual([`0:11${late!.reason}Cut`]);
+  expect(passRows().map(r => [rowTime(r), columnWords(r), rowDetail(r)])).toEqual([["0:11", late!.reason, "Cut"]]);
   await event(d => ({ ...d, tasks: d.tasks.map(t => t.id === "task_done" ? { ...t, state } : t) }));
   // Handed over, the cuts it never checked join its ask, each in its place in the video, on the list and the timeline.
-  expect(passRows().map(r => r.textContent?.replace(/Cut$/, ""))).toEqual([`0:02${early!.reason}`, `0:06${STAGED[1]!.reason}`, `0:11${late!.reason}`]);
+  expect(passRows().map(r => [rowTime(r), columnWords(r)])).toEqual([["0:02", early!.reason], ["0:06", STAGED[1]!.reason], ["0:11", late!.reason]]);
   expect(markStates()).toEqual(["check", "check", "check"]);
   expect(waitingCount()).toBe("3 need you");
   await click(passRows()[0]!);
@@ -3555,9 +3582,9 @@ it("marks the right call Revising… when its revision named an earlier part who
   await nextPart({ cutReasons: [...PAIR, STAGED[1]!, STAGED[2]!, { start: 14, end: 15, reason: "A cough." }] });
   await act(async () => {});
   // The call that waits is Needs review's, and the one sent back is Working's.
-  expect(passRows().find(r => r.textContent?.includes("Breath before the price."))!.querySelector(".simple-pass-value, .simple-pass-check")?.textContent).toBe("Cut");
+  expect(rowDetail(passRows().find(r => r.textContent?.includes("Breath before the price.")))).toBe("Cut");
   await showPart("Working");
-  expect(passRows().filter(r => r.matches(NO_REQUEST)).map(r => [r.querySelector(".simple-pass-label")?.textContent, r.querySelector(".simple-pass-value, .simple-pass-check :is(.working-text, .review-work-status)")?.textContent])).toEqual([["Repeated aside.", "Up next"]]);
+  expect(passRows().filter(r => r.matches(NO_REQUEST)).map(r => [columnWords(r), rowDetail(r)])).toEqual([["Repeated aside.", "Up next"]]);
 });
 
 it("follows the call's cut when the next part applies a cut that ends exactly where it starts", async () => {
@@ -3652,6 +3679,7 @@ it("doesn't say a queued request waits for the calls once they're all made and S
   useProjectStore.setState({ current: data });
   await show();
   await act(async () => {});
+  await openConversationFor("/frame-screen");
   const tray = container.querySelector<HTMLElement>('[aria-label="Queued requests"]')!;
   expect(tray.textContent).not.toContain("Waits for your calls");
   expect(tray.getAttribute("title")).toBe("Starts when Scarlet finishes what it’s on");
@@ -3723,6 +3751,7 @@ it("says a request waits for the files still on their way from another computer,
   useProjectStore.setState({ current: data, startBeforeCalls });
   await show();
   await act(async () => {});
+  await openConversationFor("Make a first cut.");
   const bubble = () => container.querySelector<HTMLElement>('[data-queued="task_first"]')!;
   await vi.waitFor(() => expect(bubble().querySelector(".queue-next")?.textContent).toBe("Waiting for files · 40%"));
   const start = bubble().querySelector<HTMLButtonElement>(".queue-start")!;
@@ -3813,7 +3842,8 @@ it("keeps a call Revising… when a request that waited its turn revised it and 
   expect(waitingCount()).toBe("2 need you");
   await showPart("Working");
   const row = passRows().find(r => r.textContent?.includes("Starts in the pause."))!;
-  expect(row.querySelector(".simple-pass-value, .simple-pass-check :is(.working-text, .review-work-status)")?.textContent).toBe("Revising…");
+  expect(row.closest("li")?.dataset.working).toBe("busy");
+  expect(rowDetail(row)).toBe("Working on your edit");
   await openWaiting();
   await click(passRows().find(r => !r.disabled)!);
   await press("k");
@@ -3834,7 +3864,7 @@ it("marks no call for a request about footage the pass no longer stages, though 
   await passEnds("chg_ready_part2", cuts, "task_note1");
   expect(waitingCount()).toBe("3 need you");
   await openWaiting();
-  expect(passRows().map(r => [r.querySelector(".simple-pass-value, .simple-pass-check")?.textContent ?? null, r.disabled])).toEqual([["Cut", false], ["Cut", false], ["Cut", false]]);
+  expect(passRows().map(r => [rowDetail(r) ?? null, r.disabled])).toEqual([["Cut", false], ["Cut", false], ["Cut", false]]);
 });
 
 it("moves a second thought still in the box onto the revised cut, whichever kind of run revised it", async () => {
@@ -3894,8 +3924,8 @@ it("keeps a call Revising… when its revision named an earlier part and a later
   expect(waitingCount()).toBe("2 need you");
   await showPart("Working");
   const row = passRows().find(r => r.textContent?.includes("Repeated aside."))!;
-  expect(row.querySelector(".simple-pass-value, .simple-pass-check :is(.working-text, .review-work-status)")?.textContent).toBe("Up next");
-  expect(row.querySelector(".simple-pass-time.is-need")).toBeNull();
+  expect(rowDetail(row)).toBe("Up next");
+  expect(amber(row)).toBe(false);
 });
 
 /**
@@ -3962,13 +3992,13 @@ it("marks a call Up next in the need-you list once its revision is queued behind
     context: { threadId, changeId: "chg_ready", cutIndex: 1, time: 230, end: 233, message: "Keep the breath." } }] };
   await act(async () => { useProjectStore.setState({ current: data }); });
   expect(waitingCount()).toBe("1 needs you");
-  // It stays in the "need you" list, marked Up next while it waits in the queue, beside the call that still waits.
+  // The call sent back moves immediately to Working as Up next, while the waiting call stays amber in Needs review.
   await openWaiting();
-  expect(passRows().map(r => r.querySelector(".simple-pass-label")?.textContent).sort()).toEqual(["Breath before the price.", "Repeated aside."].sort());
+  expect(passRows().map(r => [columnWords(r), amber(r)])).toEqual([["Repeated aside.", true]]);
+  await showPart("Working");
   const row = passRows().find(r => r.textContent?.includes("Breath before the price."))!;
-  expect(row.querySelector(".simple-pass-value, .simple-pass-check")?.textContent).toBe("Up next");
-  // Its time is no longer amber: it waits on Scarlet now. The call that still waits keeps its amber time.
-  expect(passRows().map(r => r.querySelector(".simple-pass-time")?.classList.contains("is-need"))).toEqual(passRows().map(r => r !== row));
+  expect(rowDetail(row)).toBe("Up next");
+  expect(amber(row)).toBe(false);
 });
 
 it("changes a queued revision's words in the message box, holding it from starting while they're there", async () => {
@@ -3982,6 +4012,7 @@ it("changes a queued revision's words in the message box, holding it from starti
   useProjectStore.setState({ current: data, holdForRewording, rewordTask, cancelTask });
   await show();
   await act(async () => {});
+  await openConversationFor("Repeated aside.");
   const tray = () => container.querySelector<HTMLElement>('[aria-label="Queued requests"]')!;
   const pencil = () => tray().querySelector<HTMLButtonElement>(".queue-reword")!;
   // Its row has a pencil beside its ×. It puts the words in the message box, which they have to themselves.
@@ -4041,18 +4072,23 @@ it("leaves the box as it is while a queued request's words are in it, and follow
   const boxOn = () => useUiStore.getState().draftOwner;
   const newEdit = JSON.stringify([PRJ, null]);
   expect(boxOn()).toEqual(newEdit);
+  await openConversationFor("Add a lower third with my name.");
+  const inConversation = boxOn();
   await click(container.querySelector('[aria-label="Queued requests"] .queue-reword')!);
   await act(async () => composer.props!.rewording!.onChange("Add a lower third with my name and title."));
-  // The editor opens an edit while the words are in the box. The box isn't built again for it: the words keep the box,
+  // The editor opens an edit from the timeline while the words are in the box. The box isn't built again for it: the words keep the box,
   // and no caret is pulled back into it for the next Esc to throw them away.
-  await click(rowNamed("wrap"));
+  const dot = container.querySelector<HTMLElement>('.simple-timeline-mark[data-state="check"]')!;
+  await pressStrip(parseFloat(dot.style.left) * 10);
   await act(async () => {});
   expect(editPanel()).not.toBeNull();
   expect(composer.props?.rewording?.text).toBe("Add a lower third with my name and title.");
-  expect(boxOn()).toEqual(newEdit);
-  // Once the words are done with, the box talks to the edit that's open, as an empty box does.
+  expect(boxOn()).toEqual(inConversation);
+  // Once the words are done with and the conversation closes, the box talks to the edit that's open, as an empty box does.
   await act(async () => composer.props!.rewording!.onCancel());
   expect(composer.props?.rewording).toBeUndefined();
+  await click(container.querySelector("#conversation-panel .conversation-back")!);
+  await act(async () => {});
   expect(boxOn()).toEqual(JSON.stringify([PRJ, threadWith("chg_approved_2").id]));
   expect(boxTag()).toBe("Edit at 0:11");
 });
@@ -4066,6 +4102,7 @@ it("keeps a queued request's new words when holding it fails for another reason,
   useProjectStore.setState({ current: data, holdForRewording, rewordTask: vi.fn() });
   await show();
   await act(async () => {});
+  await openConversationFor("Repeated aside.");
   vi.useFakeTimers();
   try {
     await click(container.querySelector('[aria-label="Queued requests"] .queue-reword')!);
@@ -4090,9 +4127,10 @@ it("puts a queued request's words back in the box as they stood when Scarlet qui
   useProjectStore.setState({ current: data, holdForRewording, rewordTask: vi.fn() });
   await show();
   await act(async () => {});
+  await openConversationFor("Repeated aside.");
   await click(container.querySelector('[aria-label="Queued requests"] .queue-reword')!);
   await act(async () => composer.props!.rewording!.onChange("Keep the aside, but trim the breath before it."));
-  // Scarlet quits. Opened again, the request is in the box with the new words, and held again so it can't start with the old ones.
+  // Scarlet quits. Opened again, its conversation reopens automatically with the new words held in the box.
   holdForRewording.mockClear();
   await reopen(`/p/${PRJ}`);
   await act(async () => {});
@@ -4122,6 +4160,7 @@ it("keeps the words being changed for each project's queued request apart, so re
   localStorage.setItem("scarlet.rewording.v1:prj_other", other);
   await show();
   await act(async () => {});
+  await openConversationFor("Repeated aside.");
   await click(container.querySelector('[aria-label="Queued requests"] .queue-reword')!);
   await act(async () => composer.props!.rewording!.onChange("Keep the aside, but trim it."));
   expect(JSON.parse(localStorage.getItem(`scarlet.rewording.v1:${PRJ}`)!)).toMatchObject({ id: "task_queued_revision", text: "Keep the aside, but trim it." });
@@ -4143,6 +4182,7 @@ it("keeps newer wording in the box when an earlier save finishes", async () => {
   const rewordTask = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
   useProjectStore.setState({ current: data, holdForRewording: vi.fn().mockResolvedValue(undefined), rewordTask });
   await show();
+  await openConversationFor("Repeated aside.");
   await click(container.querySelector('[aria-label="Queued requests"] .queue-reword')!);
   await act(async () => { void composer.props!.rewording!.onSave("Use the shorter aside."); });
   await act(async () => composer.props!.rewording!.onChange("Keep the breath after it."));
@@ -4157,6 +4197,7 @@ it("lets go of a queued request's words when Scarlet began it before they reache
   useProjectStore.setState({ current: data, holdForRewording, rewordTask: vi.fn() });
   await show();
   await act(async () => {});
+  await openConversationFor("Repeated aside.");
   await click(container.querySelector('[aria-label="Queued requests"] .queue-reword')!);
   await act(async () => {});
   expect(composer.props?.rewording).toBeUndefined();
@@ -4187,7 +4228,7 @@ it("marks a revised call v2 in the list and in its card, with the earlier versio
   // Among the calls, a revised one has its version after its note, as an edit's row has, and keeps its Cut tag.
   await openWaiting();
   expect(passRows().map(r => r.querySelector(".simple-pass-label > small.edit-version")?.textContent ?? "")).toEqual(["", "v2"]);
-  expect(passRows().map(r => r.querySelector(".simple-pass-value, .simple-pass-check")?.textContent ?? "")).toEqual(["Cut", "Cut"]);
+  expect(passRows().map(r => rowDetail(r) ?? "")).toEqual(["Cut", "Cut"]);
   await click(passRows()[1]!);
   // On the card it is the mark an edit's row has after its words, here before the note.
   const version = call().querySelector(".edit-version")!;
@@ -4234,23 +4275,24 @@ const passWithMoment = (flagged: boolean) => {
 };
 const listRows = () => [...(editsColumn() ?? turnFor("chg_approved_2")).querySelectorAll<HTMLElement>(".simple-pass-list:not(.is-moment) > li > button")];
 const momentRows = () => [...(editsColumn() ?? turnFor("chg_approved_2")).querySelectorAll<HTMLElement>(".simple-pass-list.is-moment > li > button")];
-const rowText = (row: HTMLElement) => row.querySelector(".simple-pass-words")!.textContent;
+const rowText = (row: HTMLElement) => columnWords(row) ?? "";
 const openPassRow = () => { const row = editsColumn().querySelector('[aria-current="true"]'); return row ? columnWords(row) : undefined; };
 
-it("lists a pass's edits that overlap as one moment, with its own edits under it on a press and Keep on what's picked", async () => {
+it("lists a pass's edits that overlap as one moment, with its own edits under it on a press and arrow navigation", async () => {
   passWithMoment(false);
   await show();
   await act(async () => {});
   await act(async () => {});
+  await showPart("Done");
   // Every edit: the moment is one row, at its first edit's time, named for its longest edit, with what else it holds.
-  expect(listRows().map(row => [row.querySelector(".simple-pass-time")!.textContent, rowText(row), row.querySelector(".simple-pass-more")?.textContent ?? ""]))
+  expect(listRows().map(row => [rowTime(row), rowText(row), row.querySelector(".simple-pass-more")?.textContent ?? ""]))
     .toEqual([["0:00", "captions", ""], ["0:04", "Cube inset", "+ 2 edits"], ["0:11", "wrap", ""]]);
   expect(momentRows()).toEqual([]);
   // "+ 2 edits" unfolds its edits under the row, with no times, in the order they play, and folds them again.
   const more = () => listRows()[1]!.querySelector<HTMLElement>(".simple-pass-more")!;
   await click(more());
   expect([more().getAttribute("aria-expanded"), editPanel()]).toEqual(["true", null]);
-  expect(momentRows().map(row => [row.querySelector(".simple-pass-time"), rowText(row)])).toEqual([[null, "Cube reveal"], [null, "Cube inset"], [null, "First cube turn"]]);
+  expect(momentRows().map(row => [rowTime(row) ?? null, rowText(row)])).toEqual([[null, "Cube reveal"], [null, "Cube inset"], [null, "First cube turn"]]);
   await click(more());
   expect(momentRows()).toEqual([]);
   // The moment's row opens the moment: one card for all three, which says so, and the box is aimed at all of it.
@@ -4266,67 +4308,12 @@ it("lists a pass's edits that overlap as one moment, with its own edits under it
   expect([openPassRow(), editPanel()?.querySelector(".edit-card-length")?.textContent]).toEqual(["Cube inset", "3 edits"]);
   await press("ArrowDown");
   expect(openPassRow()).toBe("wrap");
-  // One of its edits, picked from under the row, is that edit alone: Keep keeps just it.
+  // One of its edits, picked from under the row, is that edit alone.
   await click(more());
   await click(momentRows()[2]!);
   await act(async () => {});
   expect([editPanel()?.querySelector(".edit-card-length"), momentRows()[2]!.getAttribute("aria-current")]).toEqual([null, "true"]);
   expect((useUiStore.getState().agentContext as AgentContext).momentEdits).toBeUndefined();
-  await press("k");
-  await act(async () => {});
-  expect(momentRows().map(row => row.className)).toEqual(["", "", "is-decided"]);
-  expect(listRows()[1]!.className).not.toBe("is-decided");
-  // On the moment's row, Keep keeps the rest of it at once, and the row is ticked.
-  await click(listRows()[1]!);
-  await act(async () => {});
-  await press("k");
-  await act(async () => {});
-  expect(listRows()[1]!.classList).toContain("is-decided");
-  expect(listRows()[1]!.querySelector(".simple-pass-tick")).not.toBeNull();
-});
-
-it("opens a moment whole from Keep on the row before it, when the edit it is named for is kept already", async () => {
-  passWithMoment(false);
-  // The editor kept "Cube inset", the edit the moment is named for, on its own earlier.
-  keepEdits(PRJ, threadWith("chg_approved_2").id, [{ changeId: "chg_approved_2", spot: 4 }]);
-  await show();
-  await act(async () => {});
-  await act(async () => {});
-  await click(listRows()[0]!);
-  await act(async () => {});
-  expect(openPassRow()).toBe("captions");
-  // Keep goes on to the moment as a whole, as ↓ does: one card for all three, its edits still folded under its row.
-  await press("k");
-  await act(async () => {});
-  expect([openPassRow(), editPanel()?.querySelector(".edit-card-length")?.textContent, momentRows()]).toEqual(["Cube inset", "3 edits", []]);
-  // Keep there keeps the rest of it and goes on past it.
-  await press("k");
-  await act(async () => {});
-  expect([listRows()[1]!.classList.contains("is-decided") ? "is-decided" : "", openPassRow()]).toEqual(["is-decided", "wrap"]);
-});
-
-it("takes back a moment's Keep with ⌘Z and leaves the edit of it the editor had kept on its own kept", async () => {
-  passWithMoment(false);
-  const thread = threadWith("chg_approved_2").id;
-  const unkeep = vi.spyOn(api, "unkeepEdits").mockResolvedValue(undefined);
-  // The editor kept "First cube turn", one of the moment's three edits, on its own earlier.
-  keepEdits(PRJ, thread, [{ changeId: "chg_approved_2", spot: 5 }]);
-  await show();
-  await act(async () => {});
-  await act(async () => {});
-  // Keep on the moment's row keeps the other two, and the row is ticked.
-  await click(listRows()[1]!);
-  await act(async () => {});
-  await press("k");
-  await act(async () => {});
-  expect(listRows()[1]!.classList).toContain("is-decided");
-  // ⌘Z takes back that Keep and no other: the two it kept wait again, and the one kept before it stays kept.
-  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true, cancelable: true })); });
-  await act(async () => {});
-  expect(unkeep.mock.calls.map(([, body]) => body.edits.map(e => e.spot).sort())).toEqual([[3, 4]]);
-  expect([openPassRow(), editPanel()?.querySelector(".edit-card-length")?.textContent]).toEqual(["Cube inset", "3 edits"]);
-  await click(listRows()[1]!.querySelector<HTMLElement>(".simple-pass-more")!);
-  expect(momentRows().map(row => [rowText(row), row.classList.contains("is-decided") ? "is-decided" : ""])).toEqual([["Cube reveal", ""], ["Cube inset", ""], ["First cube turn", "is-decided"]]);
 });
 
 it("marks a call v2 when the request that revised it waited its turn behind the running pass", async () => {
@@ -4342,8 +4329,8 @@ it("marks a call v2 when the request that revised it waited its turn behind the 
   // The cut is a call again, and says it is its second version, in the list and on its card, with what it was and the
   // note that sent it back on hover: the same as a call revised from its card once the pass had finished.
   const row = passRow("Starts in the pause.");
-  expect([row.querySelector(".simple-pass-label > small.edit-version")?.textContent, row.querySelector(".simple-pass-value, .simple-pass-check")?.textContent]).toEqual(["v2", "Cut"]);
-  expect(passRows().filter(r => r !== row).map(r => r.querySelector(".simple-pass-value, .simple-pass-check")?.textContent ?? "")).toEqual(["Cut", "Cut"]);
+  expect([row.querySelector(".simple-pass-label > small.edit-version")?.textContent, rowDetail(row)]).toEqual(["v2", "Cut"]);
+  expect(passRows().filter(r => r !== row).map(r => rowDetail(r) ?? "")).toEqual(["Cut", "Cut"]);
   await click(row);
   const version = call().querySelector(".edit-version")!;
   expect([version.textContent, version.getAttribute("title")]).toEqual(["v2", "v1: A clean retake.\nYou: “Start it later.”"]);
@@ -4653,7 +4640,7 @@ it("revises just the applied edit that's showing, even with a pass waiting, and 
   expect(container.querySelector('[aria-label="Suggestion"]')).toBeNull();
   const bar = editPanel()!;
   expect(buttonIn(bar, "Apply")).toBeUndefined();
-  expect(editsColumn()!.querySelector(".simple-pass-list button.is-on .simple-pass-value")?.textContent).toBe("Cut");
+  expect(rowDetail(editsColumn()!.querySelector(".simple-pass-list button.is-on")!)).toBe("Applied");
   expect(container.textContent).toContain("Cut · 2.4 s");
   // It quotes what the cut took out, in red without strikethrough, and plays on the version before it: the timeline shades what came out
   // and After steps over it.
@@ -4722,7 +4709,7 @@ const menuItem = (text: string) => [...container.querySelectorAll<HTMLElement>('
 it("says when the chat is dragged near its narrowest, so its header can give its room to what matters most", async () => {
   vi.stubGlobal("innerWidth", 2000);
   // The editor left the chat at its narrowest.
-  localStorage.setItem("scarlet.simpleChatWidth", "320");
+  localStorage.setItem("scarlet.conversationsWidth", "320");
   try {
     await show();
     const rail = () => container.querySelector<HTMLElement>("#simple-chat")!;
@@ -6235,7 +6222,7 @@ it("prepares every safe cut before opening the list and reuses the previous cut 
   const warmed = (at: number) => vi.mocked(api.preparePlayback).mock.calls.some(([, version, times]) => version === before.version && times.includes(at));
   for (const range of ranges) expect(warmed(range.start)).toBe(true);
   vi.mocked(api.preparePlayback).mockClear();
-  await showPart("Safe edits");
+  await showPart("Done");
   await click(appliedRows()[2]!);
   await press("ArrowUp");
   expect(warmed(60)).toBe(false);
@@ -6300,7 +6287,7 @@ it("shades and steps over what a later batch of the pass took out, since the vid
   vi.spyOn(api, "timeline").mockImplementation(async (_, version) => ({ timeline: version === "v_before" ? before : version === "v_batch" ? batch : working }));
   const audition = vi.spyOn(player, "audition");
   await show();
-  await click(editsColumn().querySelector(".simple-pass-list > li > button")!);
+  await click(rowNamed("Keep the image test"));
   await act(async () => {});
   const gap = container.querySelector<HTMLElement>(".simple-timeline-gap")!;
   expect(gap.classList.contains("is-skipped")).toBe(true);
@@ -6583,17 +6570,18 @@ it("leaves a message being written aimed where it was, and offers nothing above 
   expect(boxTag()).toBe("Edit at 0:00");
   expect(container.querySelector(".simple-target button")).toBeNull();
   expect(useUiStore.getState().agentContext).toMatchObject({ changeId: "chg_approved_2", editIndex: 1 });
-  // The × on the tag makes it a new edit about the whole video: typing on doesn't pin it to the playhead.
+  // The × on the tag parks the unfinished revision with its edit and starts a clean new conversation.
   await act(async () => composer.props!.onClearTarget!());
-  expect(boxNow()).toEqual(["Make the captions smaller", "whole", JSON.stringify([PRJ, null])]);
+  expect(boxNow()).toEqual(["", null, JSON.stringify([PRJ, null])]);
   expect(aimLine()).toBeNull();
   expect(boxTag()).toBeUndefined();
-  // With another edit open the message still starts a new edit, with no line over the box.
+  // Typing a new edit there stays aimed at a new edit even when another edit opens, while the parked revision stays with captions.
+  await act(async () => useUiStore.getState().setAgentDraft("Start fresh"));
   await click(rowNamed("wrap"));
   await act(async () => {});
   expect(aimLine()).toBe("Starting a new edit");
   expect(container.querySelector(".simple-target button")).toBeNull();
-  expect(boxNow()).toEqual(["Make the captions smaller", "whole", JSON.stringify([PRJ, null])]);
+  expect(boxNow()).toEqual(["Start fresh", null, JSON.stringify([PRJ, null])]);
   expect(editPanel()).not.toBeNull();
 });
 
@@ -6851,7 +6839,7 @@ it("opens the request's flagged edit after its last call, where need you still c
   // Kept, nothing of the request waits and the card closes, while every call and the flagged edit stay in Needs review marked Kept.
   await press("k");
   expect([editPanel(), needYou()]).toEqual([null, null]);
-  expect(passRows().map(r => [r.classList.contains("is-decided"), r.querySelector(".simple-pass-value, .simple-pass-check")?.textContent]))
+  expect(passRows().map(r => [r.classList.contains("is-decided"), rowDetail(r)]))
     .toEqual([[true, "Kept"], [true, "Kept"], [true, "Kept"], [true, "Kept"]]);
 });
 
@@ -6864,7 +6852,7 @@ it("keeps the names of a call and a flagged edit, their times, when another call
   useProjectStore.setState({ current: data });
   await show();
   await act(async () => {});
-  const rows = () => passRows().map(r => r.querySelector(".simple-pass-label")?.textContent);
+  const rows = () => passRows().map(r => columnWords(r));
   const marks = markStates;
   expect([rows(), marks()]).toEqual([["A clean retake.", "Breath before the price.", "wrap"], ["check", "check", "check"]]);
   // It asks about the third. Each is named by its time, so nothing already shown is renamed under the editor.
@@ -6941,10 +6929,10 @@ it("keeps an open call in place when the engine publishes an earlier cut and bac
   await showFolded();
   await reviewCalls();
   const first = passRows()[0], card = call();
-  expect(first?.textContent).toBe(`0:11${later!.reason}Cut`);
+  expect([rowTime(first), columnWords(first!), rowDetail(first)]).toEqual(["0:11", later!.reason, "Cut"]);
   await update([{ ...early!, askOrder: 2 }, { ...later!, askOrder: 1 }]);
   // The earlier cut takes its place in time before it; the open call keeps its row and its name.
-  expect(passRows().map(r => r.textContent?.replace(/Cut$/, ""))).toEqual([`0:02${early!.reason}`, `0:11${later!.reason}`]);
+  expect(passRows().map(r => [rowTime(r), columnWords(r)])).toEqual([["0:02", early!.reason], ["0:11", later!.reason]]);
   expect(passRows()[1]).toBe(first);
   expect(call()).toBe(card);
   expect(card.querySelector(".edit-card-count")?.textContent).toBe("Cut 0:11");
@@ -6959,7 +6947,7 @@ it("hands the editor the cuts a pass never checked beside its asks, in timeline 
   await act(async () => {});
   // The cut no one checked is the editor's call now, beside the two asks: the list and the timeline have it in its
   // place in time.
-  expect(passRows().map(r => [r.querySelector(".simple-pass-time")?.textContent, r.querySelector(".simple-pass-label")?.textContent]))
+  expect(passRows().map(r => [rowTime(r), columnWords(r)]))
     .toEqual([["0:02", STAGED[0]!.reason], ["0:06", STAGED[1]!.reason], ["0:11", STAGED[2]!.reason]]);
   expect(markStates()).toEqual(["check", "check", "check"]);
   await click(passRow(STAGED[0]!.reason));
@@ -6981,18 +6969,15 @@ it("shows Scarlet's recheck of an approved cut under that call, with why and non
     createdBy: { type: "scarlet" as const, name: "Scarlet" }, cutConflict: { version: "v_head", approved: true as const },
     instruction: "The editor approved this cut. The passage changed before it could apply.", context: { ...callRequest("x", 0, {}).context, message: "Recheck this cut" } });
   await event(d => ({ ...d, tasks: [...d.tasks, keep, recheck] }));
-  const under = container.querySelector<HTMLElement>('.subunit[data-run="task_recheck"]');
+  const under = container.querySelector<HTMLElement>('.unit[data-run="task_recheck"]');
   expect(under).not.toBeNull();
-  expect(under!.closest(".unit")?.getAttribute("data-run")).not.toBe("task_keep");
-  // Nobody typed it, so Scarlet's reason heads it where the editor's words head a revision, after an Auto tag that stays
-  // in view under the row, and isn't said again under its work. The row says Rechecking…, not Revising… (2026-11-22).
-  const heading = under!.querySelector(".subunit-msg");
-  expect([heading?.querySelector(".simple-revising.is-auto")?.textContent, heading?.querySelector("p")?.textContent])
-    .toEqual(["Auto", "AutoThe footage changed after you kept it."]);
-  expect(under!.querySelector(".req .is-note")).toBeNull();
+  expect(under!.parentElement?.closest('[data-run="task_keep"]')).toBeNull();
+  // Scarlet's reason appears once on its own recheck run, without earlier replies, and the call's Working row notes Rechecking….
   expect(under!.textContent!.split("The footage changed after you kept it.").length - 1).toBe(1);
-  expect(under!.closest("li")?.querySelector(":scope > button .simple-pass-value")?.textContent).toBe("Rechecking…");
   expect(under!.textContent).not.toMatch(/keep|Kept the original delivery|The video changed|Recheck this cut/);
+  await showPart("Working");
+  const row = columnRows("Working").find(r => columnWords(r) === STAGED[0]!.reason)!;
+  expect(row.closest("li")?.dataset.working).toBe("busy");
 });
 
 it("keeps a request about one cut in the conversation while it waits for a transcript, with or without its cut revised", async () => {
@@ -7003,12 +6988,11 @@ it("keeps a request about one cut in the conversation while it waits for a trans
   const waited = data.media.find(m => m.kind === "audio" && !m.transcriptId)!;
   const now = new Date().toISOString();
   await event(d => ({ ...d, tasks: [...d.tasks, callRequest("task_about", 0, { kind: "revise" as const, state: "done" as const, startedAt: now, finishedAt: now, needsTranscripts: [waited.id] })] }));
-  // Waiting for a transcript is stopped early: it stays under its call, says what it needs at the right of the editor's
-  // words, and has its one action. It doesn't say Paused: that is editing the editor paused, which Resume picks up.
-  // No transcript is being made for it, so that action is the one that starts it.
-  const about = () => container.querySelector<HTMLElement>('.subunit[data-run="task_about"]');
-  const stands = () => [about()?.closest("li")?.querySelector(":scope > button .simple-pass-words")?.textContent,
-    about()?.querySelector(".subunit-msg > .unit-state")?.textContent, about()?.querySelector(".run-wait button")?.textContent];
+  // Waiting for a transcript is stopped early: its call keeps its row with an interruption indicator, and its conversation run
+  // says what it needs with its one action (Transcribe, not Paused).
+  const about = () => container.querySelector<HTMLElement>('.unit[data-run="task_about"]');
+  const stands = () => [columnWords(passRow(STAGED[0]!.reason)),
+    about()?.querySelector(".unit-msg .unit-state")?.textContent, about()?.querySelector(".run-wait button")?.textContent];
   expect(stands()).toEqual([STAGED[0]!.reason, "Needs transcript", "Transcribe"]);
   // Waiting with the cut already revised: the pass comes back with it, and the request is still there to finish.
   await event(d => ({ ...d, tasks: d.tasks.map(t => t.id === "task_about" ? { ...t, changeIds: ["chg_revised"] } : t),
@@ -7027,7 +7011,7 @@ it("keeps the way to finish a request about one cut that is paused for a transcr
   const waited = data.media.find(m => m.kind === "audio" && !m.transcriptId)!;
   const at = (ms: number) => new Date(Date.now() + ms).toISOString();
   await event(d => ({ ...d, tasks: [...d.tasks, callRequest("task_about", 0, { kind: "revise" as const, state: "done" as const, startedAt: at(0), finishedAt: at(0), needsTranscripts: [waited.id] })] }));
-  const action = () => container.querySelector<HTMLElement>('.subunit[data-run="task_about"] .run-wait button');
+  const action = () => container.querySelector<HTMLElement>('.unit[data-run="task_about"] .run-wait button');
   expect(action()?.textContent).toBe("Transcribe");
   // The editor asks about another call. While Scarlet has that one, this one has no action, as with Resume.
   await event(d => ({ ...d, tasks: [...d.tasks, callRequest("task_other", 1, { kind: "revise" as const, state: "running" as const, createdAt: at(1000), startedAt: at(1000) })] }));
@@ -7084,12 +7068,11 @@ it("says Scarlet's note on a revised cut once, on its call's row, when the revis
   await event(d => ({ ...d, tasks: [...d.tasks, callRequest("task_about", 0, { kind: "revise" as const, state: "running" as const, startedAt: now })] }));
   await revisedCut("task_about", "chg_ready", 0, { start: 2.2, end: 3 }, "A cleaner retake, from its first word.");
   await event(d => ({ ...d, tasks: d.tasks.map(t => t.id === "task_about" ? { ...t, state: "cancelled" as const, finishedAt: new Date().toISOString() } : t) }));
-  const about = () => container.querySelector<HTMLElement>('.subunit[data-run="task_about"]')!;
-  // It stays under its call's row, which has the revised cut and Scarlet's note on it. Under the row, the request has its
-  // word and its one action, and doesn't say the note a second time (2026-11-10).
-  expect(about().closest("li")?.querySelector(":scope > button .simple-pass-words")?.textContent).toBe("A cleaner retake, from its first word.");
-  expect([about().querySelector(".subunit-msg > .unit-state")?.textContent, ...[...about().querySelectorAll(".req-row")].map(row => row.textContent)]).toEqual(["Stopped", "Resume"]);
-  expect(about().textContent).not.toContain("A cleaner retake");
+  const about = () => container.querySelector<HTMLElement>('.unit[data-run="task_about"]')!;
+  // Its call row has the revised cut and Scarlet's note on it; the stopped conversation run shows its status, saved cut summary, and Resume.
+  expect(columnWords(passRow("A cleaner retake, from its first word."))).toBe("A cleaner retake, from its first word.");
+  expect([about().querySelector(".unit-msg .unit-state")?.textContent, ...[...about().querySelectorAll(".req-row")].map(row => row.textContent)])
+    .toEqual(["Stopped", "A cleaner retake, from its first word.", "Resume"]);
 });
 
 it("keeps a request about one call that couldn't finish under its cut, whatever call is on that cut, until the pass is applied", async () => {
@@ -7102,20 +7085,19 @@ it("keeps a request about one call that couldn't finish under its cut, whatever 
   await act(async () => {});
   const now = new Date().toISOString();
   await event(d => ({ ...d, tasks: [...d.tasks, callRequest("task_about", 1, { kind: "revise" as const, state: "failed" as const, error: "The model refused the request.", startedAt: now, finishedAt: now })] }));
-  const about = () => container.querySelector<HTMLElement>('.subunit[data-run="task_about"]');
-  /** What the row it sits under says, where it stands, and its one action. */
-  const stands = () => [passRow(STAGED[1]!.reason).querySelector(".simple-pass-value, .simple-pass-check")?.textContent, about()?.closest("li")?.querySelector(":scope > button .simple-pass-words")?.textContent,
-    about()?.querySelector(".subunit-msg > .unit-state")?.textContent, about() && buttonIn(about()!, "Retry")?.textContent];
+  const about = () => container.querySelector<HTMLElement>('.unit[data-run="task_about"]');
+  /** What the call row says, its label, where the failed revision stands, and its one action. */
+  const stands = () => [rowDetail(passRow(STAGED[1]!.reason)), columnWords(passRow(STAGED[1]!.reason)),
+    about()?.querySelector(".unit-msg .unit-state")?.textContent, about() && buttonIn(about()!, "Retry")?.textContent];
   // The revision couldn't finish, so the cut is as the editor approved it. The request doesn't leave with the call that
-  // was already on the cut: the chat says it couldn't finish, under its cut, with Retry (2026-11-09: it left at once,
-  // and the row read Approved as if nothing had been asked).
+  // was already on the cut: its conversation says it couldn't finish with Retry.
   expect(stands()).toEqual(["Kept", STAGED[1]!.reason, "Couldn’t finish", "Retry"]);
   // A call made since leaves it there too: nothing says which call came after the request.
   await click(passRow(STAGED[1]!.reason));
   expect(call().querySelector(".edit-card-count")?.textContent).toBe("Cut 0:06");
   await press("x");
   await act(async () => {});
-  expect(stands()).toEqual(["Rejected", STAGED[1]!.reason, "Couldn’t finish", "Retry"]);
+  expect(stands()).toEqual(["Skipped", STAGED[1]!.reason, "Couldn’t finish", "Retry"]);
   // The pass is applied: every call is made, and the request leaves with them.
   await event(d => ({ ...d, changes: d.changes.map(c => c.id === "chg_ready" ? { ...c, state: "approved" as const, appliedVersion: c.toVersion } : c) }));
   await act(async () => {});
@@ -7172,43 +7154,12 @@ const scrolledIntoView = async (during: (scrolled: Element[]) => Promise<void>) 
   }
 };
 
-it("moves on to the next edit when one Scarlet didn't flag is kept, and closes after the last", async () => {
-  laterRequest("chg_later", false);
-  await show();
-  await act(async () => {});
-  await click(editsColumn().querySelector(".simple-pass-list > li > button")!);
-  expect(openTitle()).toBe("music bed");
-  await press("k");
-  expect(openTitle()).toBe("captions");
-  await press("k");
-  expect(openTitle()).toBe("wrap");
-  await press("k");
-  expect(editPanel()).toBeNull();
-});
-
-it("goes from a kept edit Scarlet didn't flag to the next one that hasn't been kept, past the ones that have, and wraps", async () => {
-  laterRequest("chg_later", false);
-  // The editor kept "captions" earlier.
-  keepEdits(PRJ, threadWith("chg_approved_2").id, [{ changeId: "chg_approved_2", spot: 1 }]);
-  await show();
-  await act(async () => {});
-  const rows = () => [...editsColumn().querySelectorAll<HTMLElement>(".simple-pass-list > li > button")];
-  await click(rows()[0]!);
-  expect(openTitle()).toBe("music bed");
-  // Captions is already kept: Keep goes past it to wrap.
-  await press("k");
-  expect(openTitle()).toBe("wrap");
-  // Nothing is left to keep after wrap, or before it: the card closes.
-  await press("k");
-  expect(editPanel()).toBeNull();
-});
-
 it("keeps the open cut's row in view while the arrows step through a pass's list", async () => {
   flagged();
   useProjectStore.setState({ current: data });
   const scrolled: string[] = [];
   const scroll = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
-  Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this.querySelector(".simple-pass-time")?.textContent ?? ""); };
+  Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(rowTime(this) ?? ""); };
   try {
     await show();
     await act(async () => {});
@@ -7224,7 +7175,8 @@ it("keeps the open cut's row in view while the arrows step through a pass's list
 });
 
 it("keeps the selected edit row in view when stepping with Keep and doesn't let change.updated yank the chat to the bottom", async () => {
-  laterRequest("chg_later", false);
+  const { lists, earlier } = laterRequest("chg_later", true);
+  lists[earlier] = (lists[earlier] as Record<string, unknown>[]).map(e => ({ check: "Check it.", ...e }));
   await scrolledIntoView(async scrolled => {
     await show();
     await act(async () => {});
@@ -7233,7 +7185,7 @@ it("keeps the selected edit row in view when stepping with Keep and doesn't let 
     Object.defineProperty(chat, "clientHeight", { configurable: true, value: 400 });
     // The chat lays out 1200 px tall, at its bottom.
     await act(async () => { chat.dispatchEvent(new Event("scroll")); });
-    const rows = () => [...editsColumn().querySelectorAll<HTMLElement>(".simple-pass-list > li > button")];
+    const rows = () => columnRows("Needs review");
     await click(rows()[0]!);
     expect(scrolled.at(-1)?.textContent).toContain("music bed");
     // The editor scrolls up to read; the browser fires scroll so the chat stops following the newest message.
@@ -7295,14 +7247,14 @@ it("keeps Resume on a stopped request about one cut when the same words finish o
   await act(async () => {});
   const sent = new Date(Date.now() - 60_000).toISOString();
   await event(d => ({ ...d, tasks: [...d.tasks, callRequest("task_about", 0, { kind: "revise" as const, state: "cancelled" as const, createdAt: sent, startedAt: sent, finishedAt: sent })] }));
-  const about = () => container.querySelector<HTMLElement>('.subunit[data-run="task_about"]')!;
+  const about = () => container.querySelector<HTMLElement>('.unit[data-run="task_about"]')!;
   expect(buttonIn(about(), "Resume")).toBeDefined();
   // The same words, sent later about an edit of another request, and done. That work was on the other edit: this
   // cut's revision was never done, so it can still be picked up.
   const now = new Date().toISOString();
   await event(d => ({ ...d, tasks: [...d.tasks, callRequest("task_elsewhere", 0, { kind: "edit" as const, state: "done" as const, startedAt: now, finishedAt: now,
     context: { threadId: threadWith("chg_approved_2").id, changeId: "chg_approved_2", editIndex: 1, message: "Start it later." } })] }));
-  expect(about().querySelector(".subunit-msg > .unit-state")?.textContent).toBe("Stopped");
+  expect(about().querySelector(".unit-msg .unit-state")?.textContent).toBe("Stopped");
   expect(buttonIn(about(), "Resume")).toBeDefined();
 });
 
@@ -7621,10 +7573,10 @@ it("aims words chosen in the transcript with a call open at that call when they'
   expect(useUiStore.getState().agentContext).toMatchObject({ changeId: "chg_ready", cutIndex: 0, version: data.project.head, time: expect.closeTo(2.3, 1), end: expect.closeTo(2.5, 1), label: "“I”" });
   expect(useUiStore.getState().agentDraft).toBe("Keep this word");
   expect(aimLine()).toBe("Revising the cut at 0:02");
-  // "is", at 14.2 s, is in no cut: the words start a new edit, as they do with nothing open, and the message comes along.
+  // "is", at 14.2 s, is in no cut: the words start a new edit while parking the open call's revision draft with that call.
   await askAboutWord(30);
   expect(boxTag()).toBeUndefined();
-  expect(boxNow()).toEqual(["Keep this word", { version: data.project.head, time: expect.closeTo(14.2, 1), end: expect.closeTo(14.5, 1), clipIds: expect.any(Array), label: "“is”" }, JSON.stringify([PRJ, null])]);
+  expect(boxNow()).toEqual(["", { version: data.project.head, time: expect.closeTo(14.2, 1), end: expect.closeTo(14.5, 1), clipIds: expect.any(Array), label: "“is”" }, JSON.stringify([PRJ, null])]);
   expect(aimLine()).toBe("Starting a new edit");
   // So do words in another call's cut: "useful" is in the second call's, 6 s to 7 s.
   await askAboutWord(13);
@@ -7800,6 +7752,7 @@ it("leaves the point's tag off the request in the queue and in the chat", async 
   await show();
   const said = [...container.querySelectorAll<HTMLElement>(".simple-chat .unit-msg")].find(m => m.textContent?.includes("Zoom in on the abstract."));
   expect([said?.textContent?.includes("Zoom in on the abstract."), said?.querySelector(".simple-revising")]).toEqual([true, null]);
+  await openConversationFor("Hold on the chart.");
   const queued = [...container.querySelectorAll<HTMLElement>(".queue-row, .queue-head")].find(r => r.textContent?.includes("Hold on the chart."));
   expect([queued?.textContent?.includes("Hold on the chart."), queued?.querySelector(".queue-target")]).toEqual([true, null]);
 });
@@ -7895,7 +7848,7 @@ it("marks the fixes a pass's final check applies as New in its list while the ch
   await show();
   await act(async () => {});
   await act(async () => {});
-  expect([...editsColumn().querySelectorAll(`.simple-pass-list > li:has(> button${NO_REQUEST})`)].map(li => [li.querySelector(".simple-pass-words")?.textContent, li.querySelector(".is-new")?.textContent ?? null]))
+  expect([...editsColumn().querySelectorAll(`.simple-pass-list > li:has(> button${NO_REQUEST})`)].map(li => [columnWords(li), li.querySelector(".is-new")?.textContent ?? null]))
     .toEqual([["An um.", null], ["A repeated line.", "New"]]);
 });
 
@@ -7930,19 +7883,20 @@ it("shows no scheduled status line on a pass scheduled while Scarlet still works
 
 it("says in the banner why a queued request couldn't be taken out, until one is", async () => {
   const base = data.tasks.find(t => t.id === "task_done")!;
-  const queued = { ...base, id: "task_waiting", kind: "edit" as const, state: "queued" as const, startedAt: undefined, finishedAt: undefined, hostId: null, summary: null, changeIds: [],
-    instruction: "Add a lower third with my name.", createdAt: new Date(Date.now() + 1000).toISOString(), context: { threadId: "task_waiting", message: "Add a lower third with my name." } };
+  const queued = { ...base, id: "task_queued_lower", kind: "edit" as const, state: "queued" as const, startedAt: undefined, finishedAt: undefined, hostId: null, summary: null, changeIds: [],
+    instruction: "Add a lower third with my name.", createdAt: new Date(Date.now() + 1000).toISOString(), context: { threadId: "task_queued_lower", message: "Add a lower third with my name." } };
   data = { ...data, tasks: [...data.tasks, queued] };
   const cancelTask = vi.fn().mockRejectedValueOnce(new Error("Scarlet has already started on it.")).mockResolvedValue(undefined);
   useProjectStore.setState({ current: data, cancelTask });
   await show();
+  await openConversationFor("Add a lower third with my name.");
   const remove = () => [...container.querySelectorAll<HTMLElement>('[aria-label="Queued requests"] .queue-row')]
     .find(r => r.textContent?.includes("Add a lower third with my name."))!.querySelector<HTMLButtonElement>(".queue-remove")!;
   const banner = () => container.querySelector('.simple-banner[role="status"]')?.textContent;
   if (!container.querySelector('[aria-label="Queued requests"] .queue-list, [aria-label="Queued requests"] .queue-row')) await click(container.querySelector(".queue-head")!);
   expect(banner()).toBeUndefined();
   await click(remove());
-  expect(cancelTask).toHaveBeenCalledWith("task_waiting", true);
+  expect(cancelTask).toHaveBeenCalledWith("task_queued_lower", true);
   // The request is still in the queue, and the banner under the header says why.
   expect(banner()).toBe("Scarlet has already started on it.");
   await click(remove());
@@ -7952,19 +7906,20 @@ it("says in the banner why a queued request couldn't be taken out, until one is"
 
 it("takes the banner about a queued request away once that request moves on, with nothing left in the tray to press", async () => {
   const base = data.tasks.find(t => t.id === "task_done")!;
-  const queued = { ...base, id: "task_waiting", kind: "edit" as const, state: "queued" as const, startedAt: undefined, finishedAt: undefined, hostId: null, summary: null, changeIds: [],
-    instruction: "Add a lower third with my name.", createdAt: new Date(Date.now() + 1000).toISOString(), context: { threadId: "task_waiting", message: "Add a lower third with my name." } };
+  const queued = { ...base, id: "task_queued_lower", kind: "edit" as const, state: "queued" as const, startedAt: undefined, finishedAt: undefined, hostId: null, summary: null, changeIds: [],
+    instruction: "Add a lower third with my name.", createdAt: new Date(Date.now() + 1000).toISOString(), context: { threadId: "task_queued_lower", message: "Add a lower third with my name." } };
   data = { ...data, tasks: [...data.tasks, queued] };
   const cancelTask = vi.fn().mockRejectedValue(new Error("Scarlet has already started on it."));
   useProjectStore.setState({ current: data, cancelTask });
   await show();
+  await openConversationFor("Add a lower third with my name.");
   const banner = () => container.querySelector('.simple-banner[role="status"]')?.textContent;
   if (!container.querySelector('[aria-label="Queued requests"] .queue-list, [aria-label="Queued requests"] .queue-row')) await click(container.querySelector(".queue-head")!);
   await click([...container.querySelectorAll<HTMLElement>('[aria-label="Queued requests"] .queue-row')]
     .find(r => r.textContent?.includes("Add a lower third with my name."))!.querySelector<HTMLButtonElement>(".queue-remove")!);
   expect(banner()).toBe("Scarlet has already started on it.");
   // Scarlet did start it, then finished: the queue is empty, and the line about it has nothing left to say.
-  await act(async () => useProjectStore.setState({ current: { ...data, tasks: data.tasks.map(t => t.id === "task_waiting"
+  await act(async () => useProjectStore.setState({ current: { ...data, tasks: data.tasks.map(t => t.id === "task_queued_lower"
     ? { ...t, state: "done" as const, startedAt: new Date().toISOString(), finishedAt: new Date().toISOString() } : t) } }));
   expect(banner()).toBeUndefined();
 });
@@ -8187,7 +8142,7 @@ it("leaves a flagged edit that's open where it is when need you is pressed, as a
   await openWaiting();
   await act(async () => {});
   // All stays active, and the flagged edit they had open stays open: it doesn't jump back to the first.
-  expect(rows().map(r => r.querySelector(".simple-pass-words")?.textContent)).toEqual(["captions", "wrap", "music bed"]);
+  expect(rows().map(columnWords)).toEqual(["captions", "wrap", "music bed"]);
   expect(openTitle()).toBe("wrap");
   // With a confident edit open, pressing Needs review jumps to the first waiting edit.
   await click(rowNamed("music bed"));
@@ -8196,24 +8151,6 @@ it("leaves a flagged edit that's open where it is when need you is pressed, as a
   await openWaiting();
   await act(async () => {});
   expect(openTitle()).toBe("captions");
-});
-
-it("opens the next edit when one Scarlet didn't flag is kept, with a flagged edit further on", async () => {
-  // music bed, captions, and wrap, which Scarlet flagged.
-  appliedEdits();
-  await show();
-  await act(async () => {});
-  await click(rowNamed("music bed"));
-  expect(openTitle()).toBe("music bed");
-  // The editor is going through the confident ones one by one: captions is next, not the flagged wrap above them.
-  await press("k");
-  expect(openTitle()).toBe("captions");
-  // After the last confident one, Keep wraps to what still waits.
-  await press("k");
-  expect(openTitle()).toBe("wrap");
-  // Kept on the flagged one, with no other edit waiting, the card closes.
-  await press("k");
-  expect(editPanel()).toBeNull();
 });
 
 /** One applied cut, 10–12.4 s on the version before it, as its request's only edit. */
@@ -8639,7 +8576,7 @@ it("takes up an open cut as it was when its revision lands, and doesn't play it 
   expect(audition).toHaveBeenLastCalledWith(expect.objectContaining({ start: 8.4, skips: [{ start: 10.4, end: 10.8, removed: true }] }), expect.any(Number), true);
   // The side the editor was on stays theirs too, and pressing the row again plays the cut from its top.
   expect(beforeIcon(editPanel()!)).toEqual(["BeforeAfter\\", "Before", "false", "Play Before (\\)"]);
-  await click(editsColumn().querySelector(".simple-pass-list > li > button")!);
+  await click(rowNamed("Keep the image test"));
   expect(play).toHaveBeenCalledTimes(1);
   expect(audition.mock.calls.at(-1)).toHaveLength(2);
 });
@@ -8657,7 +8594,7 @@ it("takes up an open cut as it was when its revision puts footage back, so it is
   expect(passage).toHaveBeenLastCalledWith({ start: 7.6, end: 13.6 }, expect.any(Number), undefined, true);
   expect(play).not.toHaveBeenCalled();
   // Its row pressed again plays the passage from its top, as any edit's does.
-  await click(editsColumn().querySelector(".simple-pass-list > li > button")!);
+  await click(rowNamed("Keep the image test"));
   expect(passage).toHaveBeenLastCalledWith({ start: 7.6, end: 13.6 }, expect.any(Number), undefined, false);
   expect(play).toHaveBeenCalledTimes(1);
 });
@@ -9106,15 +9043,20 @@ it("opens again, after a quit, the applied cut that was open, on its card and pa
 
 it("aims an emptied box at the edit that's open now, not the one its deleted message was about", async () => {
   appliedEdits();
+  vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
+    edits: threadId !== threadWith("chg_approved_2").id ? [] : [
+      { changeId: "chg_approved_2", spot: 0, label: "music bed", range: { start: 0, end: 16 }, previous: [] },
+      { changeId: "chg_approved_2", spot: 1, label: "captions", range: { start: 0.2, end: 2.4 }, previous: [], check: "Check captions" },
+      { changeId: "chg_approved_2", spot: 2, label: "wrap", range: { start: 11.5, end: 16 }, previous: [], check: CHECK, summary: SUMMARY },
+    ] }));
   data = { ...data, tasks: data.tasks.map(t => t.state === "waiting_for_user" ? { ...t, state: "done" as const, question: null } : t) };
   useProjectStore.setState({ current: data });
   await show();
-  const rows = () => editRows();
-  // In the Priority list, wrap (flagged) is pinned first, then music bed and captions.
+  const rows = () => columnRows("Needs review");
   await click(rows()[0]!);
   await act(async () => {});
   const first = boxTag();
-  expect(first).toBe("Edit at 0:11");
+  expect(first).toBe("Edit at 0:00");
   // A note is begun on this edit, and the editor steps to the one under it: the note stays aimed where it was written.
   await act(async () => useUiStore.getState().setAgentDraft("Make it shorter"));
   await press("ArrowDown");
@@ -9163,7 +9105,8 @@ it("keeps the call the editor is on, and the list of calls, when another call's 
   const asItWas = () => {
     expect(call()?.querySelector(".edit-card-title")?.textContent).toContain("Breath before the price.");
     expect(buttonIn(call(), "Keep")).toBeDefined();
-    expect(passRows().map(r => r.querySelector(".simple-pass-label")?.textContent)).toEqual(STAGED.map(c => c.reason));
+    expect(columnRows("Needs review").map(columnWords)).toEqual([STAGED[1]!.reason]);
+    expect(columnRows("Working").filter(r => r.matches(NO_REQUEST)).map(columnWords)).toEqual([STAGED[0]!.reason, STAGED[2]!.reason]);
   };
   await event(d => ({ ...d, changes: [...d.changes, revised] }));
   asItWas();
@@ -9173,14 +9116,17 @@ it("keeps the call the editor is on, and the list of calls, when another call's 
   await event(d => ({ ...d, tasks: d.tasks.map(t => t.id === "task_note1" ? { ...t, changeIds: [revised.id] } : t) }));
   await act(async () => {});
   asItWas();
-  // Scarlet moves on to the last call. Nothing changes for the one that's open. The list takes up the revision once the
-  // open call's listen stops: until then the pass it plays on holds.
+  // Scarlet moves on to the last call. Nothing changes for the one that's open: the pass it plays on holds STAGED[0]'s old label until paused.
   await runPasses("task_note1", "task_note2");
   await act(async () => {});
-  asItWas();
+  expect(call()?.querySelector(".edit-card-title")?.textContent).toContain("Breath before the price.");
+  expect(buttonIn(call(), "Keep")).toBeDefined();
+  expect(columnRows("Needs review").map(columnWords)).toEqual([STAGED[0]!.reason, STAGED[1]!.reason]);
+  expect(columnRows("Working").filter(r => r.matches(NO_REQUEST)).map(columnWords)).toEqual([STAGED[2]!.reason]);
   await pauses();
   expect(call()?.querySelector(".edit-card-title")?.textContent).toContain("Breath before the price.");
-  expect(passRows().map(r => [r.querySelector(".simple-pass-words")?.textContent, r.querySelector(".simple-pass-label > small.edit-version")?.textContent]))
+  expect([...columnRows("Needs review"), ...columnRows("Working").filter(r => r.matches(NO_REQUEST))]
+    .map(r => [columnWords(r), r.querySelector(".simple-pass-label > small.edit-version")?.textContent]))
     .toEqual([["Starts in the pause.", "v2"], ["Breath before the price.", undefined], ["Repeated aside.", undefined]]);
 });
 
@@ -9263,6 +9209,12 @@ it("leaves full screen when holding V starts talking to the message box", async 
 
 it("ignores hidden edit card and undo keys in full screen while keeping Before/After working", async () => {
   appliedEdits();
+  vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
+    edits: threadId !== threadWith("chg_approved_2").id ? [] : [
+      { changeId: "chg_approved_2", spot: 0, label: "music bed", range: { start: 0, end: 16 }, previous: [], check: "Check music" },
+      { changeId: "chg_approved_2", spot: 1, label: "captions", range: { start: 0.2, end: 2.4 }, previous: [], check: "Check captions" },
+      { changeId: "chg_approved_2", spot: 2, label: "wrap", range: { start: 11.5, end: 16 }, previous: [], check: CHECK, summary: SUMMARY },
+    ] }));
   const rejectEdits = vi.fn(async () => "ver_back");
   const createTask = vi.fn(async () => ({ id: "task_x" }));
   useProjectStore.setState({ createTask: createTask as never, rejectEdits: rejectEdits as never });
@@ -9621,7 +9573,7 @@ it("offers a To do marker Add, Revise, Done and Reject: L parks nothing, and Rev
   await act(async () => {});
   expect(keepSpy).not.toHaveBeenCalled();
   expect(need()).toBe("2 need you");
-  expect(rows()[0]!.querySelector(".simple-pass-value, .simple-pass-check")?.textContent).toBe("To do");
+  expect(rowDetail(rows()[0])).toBe("To do");
   expect(editPanel()?.querySelector(".edit-card-title")?.textContent).toContain("Add B-roll here");
   // Revise aims the message box at the to-do. It waits on the editor until a revision actually goes out.
   await press("r");
@@ -9649,8 +9601,8 @@ it("puts kept and rejected flagged edits in Done while a dialogue pass waits on 
   expect(passRows().some(r => r.textContent?.includes("intro music"))).toBe(false);
   await showPart("Done");
   const intro = passRows().find(r => r.textContent?.includes("intro music"))!;
-  expect([intro.classList.contains("is-rejected"), !!intro.querySelector(".simple-pass-tick.is-rejected"), intro.querySelector(".simple-pass-value, .simple-pass-check")?.textContent])
-    .toEqual([true, true, "Rejected"]);
+  expect([intro.classList.contains("is-rejected"), rowDetail(intro)])
+    .toEqual([true, "Rejected"]);
   await showPart("Needs review");
   // Keep wrap: it is Done's too, and stays in Needs review for its moment marked Kept, dimmed and ticked, while the 3 calls
   // stay waiting.
@@ -9660,8 +9612,8 @@ it("puts kept and rejected flagged edits in Done while a dialogue pass waits on 
   await act(async () => {});
   expect(needYou()).toBe("3 need you");
   const wrap = passRows().find(r => r.textContent?.includes("wrap"))!;
-  expect([wrap.classList.contains("is-decided"), wrap.querySelector(".simple-pass-tick")?.getAttribute("aria-label"), wrap.querySelector(".simple-pass-value, .simple-pass-check")?.textContent])
-    .toEqual([true, "Decided", "Kept"]);
+  expect([wrap.classList.contains("is-decided"), ticked(wrap), rowDetail(wrap)])
+    .toEqual([true, true, "Kept"]);
 });
 
 it("shows Scarlet is editing under the timeline while it edits the video shown, and a press brings that request into view", async () => {
@@ -9800,13 +9752,10 @@ it("lights the row of the call Scarlet's question is about in the column of edit
   expect([boxTag(), composer.props!.targetTagNote]).toEqual(["Answer", "1 of 2"]);
   // The first call is the one asked about: its row is lit, and no other.
   expect(lit()).toEqual([["A clean retake.", true], ["Breath before the price.", false], ["Repeated aside.", false]]);
-  // Answered, the first call is with Scarlet again. The box is on the second question, and so is the light.
-  // The answered call lingers briefly in Needs review before fading cleanly into Working.
+  // Answered, the first call moves immediately to Working. The box is on the second question, and so is the light.
   await onTestClock(async wait => {
     await event(d => ({ ...d, tasks: d.tasks.map(t => t.id === "task_first" ? { ...t, state: "running" as const, question: null } : t) }));
     await wait(0);
-    expect(lit()).toEqual([["A clean retake.", false], ["Breath before the price.", true], ["Repeated aside.", false]]);
-    await wait(2800);
     expect(lit()).toEqual([["Breath before the price.", true], ["Repeated aside.", false]]);
   });
 });
@@ -9819,6 +9768,10 @@ const columnOpen = () => { const row = editsColumn().querySelector('[aria-curren
 it("keeps ↑ and ↓ within Done in the column of edits: past its last row they stay, and don't go to another request's row that waits", async () => {
   flagged();
   appliedEdits();
+  vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
+    edits: threadId !== threadWith("chg_approved_2").id ? [] : [
+      { changeId: "chg_approved_2", spot: 2, label: "wrap", range: { start: 11.5, end: 16 }, previous: [], check: CHECK, summary: SUMMARY },
+    ] }));
   idle();
   await showFolded();
   await act(async () => {});
@@ -9925,8 +9878,8 @@ it("goes on from the last edit kept to another request's edit that says Needs yo
   useProjectStore.setState({ current: data });
   await showFolded();
   await act(async () => {});
-  const rows = () => columnRows("Needs review").map(row => [columnWords(row), row.querySelector(".simple-edit-check")?.textContent]);
-  expect([rows(), editsColumn().querySelector(".review-rail-count")?.textContent]).toEqual([[["false start", undefined], ["wrap", "Needs your answer"]], "2"]);
+  const rows = () => columnRows("Needs review").map(row => [columnWords(row), rowDetail(row)]);
+  expect([rows(), waitingCount()]).toEqual([[["false start", undefined], ["wrap", "Needs your answer"]], "2 need you"]);
   await click(columnRows("Needs review")[0]!);
   await act(async () => {});
   expect(columnOpen()).toBe("false start");
@@ -9936,7 +9889,7 @@ it("goes on from the last edit kept to another request's edit that says Needs yo
     await press("k");
     await wait(0);
     expect(columnOpen()).toBe("wrap");
-    expect(rows()).toEqual([["false start", undefined], ["wrap", "Needs your answer"]]);
+    expect(rows()).toEqual([["false start", "Kept"], ["wrap", "Needs your answer"]]);
     await wait(2800);
     expect([rows(), columnOpen()]).toEqual([[["wrap", "Needs your answer"]], "wrap"]);
   });
@@ -9992,8 +9945,7 @@ it("omits the N-of-M counter on flagged edit cards while stepping through Needs 
   await showFolded();
   await act(async () => {});
   const place = () => editPanel()?.querySelector(".edit-card-count")?.textContent;
-  const count = () => editsColumn().querySelector(".review-rail-count")?.textContent;
-  expect([columnRows("Needs review").map(columnWords), count()]).toEqual([["false start", "wrap", "long pause"], "3"]);
+  expect([columnRows("Needs review").map(columnWords), waitingCount()]).toEqual([["false start", "wrap", "long pause"], "3 need you"]);
   // ↑ ↓ still step through everything in Needs review, while the card stays free of a "1 of 3" counter.
   await click(columnRows("Needs review")[0]!);
   await act(async () => {});
@@ -10025,88 +9977,69 @@ it("keeps the column of edits, and no \u201cNothing waits on you.\u201d, for a k
   await showFolded();
   await act(async () => {});
   const forYou = () => editsColumn().querySelector('[role="group"][aria-label="Needs review"]')!;
-  const says = () => [editsColumn().hidden, columnRows("Needs review").map(columnWords), buttonIn(forYou(), "Resume")?.textContent,
-    forYou().querySelector(".simple-review-empty")?.textContent, editsColumn().querySelector(".review-rail-count")?.textContent];
-  // Its row is in Needs review with the stopped request and Resume under it. The column is there to show it, and doesn't
-  // say nothing waits beside the row. Nothing is counted: only calls and flagged edits are.
-  expect(says()).toEqual([false, ["captions"], "Resume", undefined, undefined]);
-  // Picked up again, the edit lingers briefly in Needs review showing Scarlet working, then moves cleanly to Working
-  // while Needs review shows "Nothing waits on you." and the column stays for Working's row.
+  const says = () => [editsColumn().hidden, columnRows("Needs review").map(columnWords),
+    !!forYou().querySelector('.edit-conversation button[data-undo-notice]'),
+    forYou().querySelector(".simple-review-empty")?.textContent, editsColumn().querySelector("h2.review-sec .review-sec-num")?.textContent];
+  // Its row is in Needs review with the interrupted-conversation link (whose conversation holds Resume).
+  // Nothing is counted: only calls and flagged edits are.
+  expect(says()).toEqual([false, ["captions"], true, undefined, "0"]);
+  expect(buttonIn(container.querySelector('.unit[data-run="task_fix"]')!, "Resume")?.textContent).toBe("Resume");
+  // Picked up again, the edit moves immediately to Working while Needs review shows "Nothing waits on you.".
   await onTestClock(async wait => {
     await event(d => ({ ...d, tasks: d.tasks.map(t => t.id === "task_fix" ? { ...t, state: "running" as const, finishedAt: undefined } : t) }));
     await wait(0);
-    expect(columnRows("Needs review").map(columnWords)).toEqual(["captions"]);
-    expect(columnRows("Working")).toHaveLength(0);
-    await wait(2800);
-    expect(says()).toEqual([false, [], undefined, "Nothing waits on you.", undefined]);
+    expect(says()).toEqual([false, [], false, "Nothing waits on you.", "0"]);
     expect(columnRows("Working").map(columnWords)).toEqual(["captions"]);
   });
   localStorage.clear();
 });
 
-it("reopens a cut's card with Keep and Revise when ⌘Z immediately takes back Reject edit, in both layouts", async () => {
-  const verify = async (inBeta: boolean) => {
-    appliedEdits();
-    const head = data.project.head!;
-    vi.spyOn(api, "timeline").mockImplementation(async (_, version = "head") => ({ timeline: { ...data.timeline!, version } }));
-    const cutList = (over: object = {}) => vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => ({
-      version: data.project.head!,
-      edits: threadId !== threadWith("chg_approved_2").id ? [] : [
-        { changeId: "chg_approved_2", spot: 0, label: "music bed", range: { start: 0, end: 16 }, previous: [] },
-        { changeId: "chg_approved_2", spot: 1, label: "captions", range: { start: 0.5, end: 3.5 }, at: 2, kind: "cut" as const, previous: [],
-          beforeCut: { version: head, removed: { start: 2, end: 2.4 } }, ...over },
-        { changeId: "chg_approved_2", spot: 2, label: "wrap", range: { start: 11.5, end: 16 }, previous: [], check: CHECK, summary: SUMMARY },
-      ],
-    }));
-    let listed = cutList();
-    const land = (version: string) => {
-      const cur = useProjectStore.getState().current!;
-      data = { ...cur, project: { ...cur.project, head: version }, timeline: cur.timeline && { ...cur.timeline, version } };
-      useProjectStore.setState({ current: data });
-    };
-    const rejectEdits = vi.fn(async () => {
-      listed.mockRestore();
-      listed = cutList({ rejected: true, beforeCut: undefined, at: undefined, kind: "restore" as const, range: { start: 2, end: 2.4 } });
-      land("ver_back");
-      return "ver_back";
-    });
-    const historyEdit = vi.fn(async () => {
-      listed.mockRestore();
-      listed = cutList();
-      land("ver_cut_again");
-    });
-    useProjectStore.setState({ createTask: vi.fn(), rejectEdits: rejectEdits as never, historyEdit: historyEdit as never });
-    await show();
-    const row = inBeta
-      ? columnRows("Safe edits").find(r => columnWords(r) === "captions")!
-      : rowNamed("captions");
-    await click(row);
-    await act(async () => {});
-    expect(buttonIn(editPanel()!, "Keep")).not.toBeUndefined();
-    await click(openHead()!.querySelector<HTMLButtonElement>('.edit-card-acts > .edit-card-reject[aria-label="Reject edit"]')!);
-    await act(async () => {});
-    // Rejecting closes the card to show the timeline without that edit, with no Rejected card.
-    expect([openTitle(), editPanel(), container.querySelector('.cut-transport > .edit-card[aria-label="Rejected edit"]')]).toEqual([undefined, null, null]);
-    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true, cancelable: true })); });
-    await act(async () => {});
-    await act(async () => {});
-    expect(historyEdit.mock.calls).toEqual([["ver_back", "revert"]]);
-    expect([openTitle(), container.querySelector('.cut-transport > .edit-card[aria-label="Rejected edit"]'), !!editPanel() && !!buttonIn(editPanel()!, "Keep")])
-      .toEqual(["captions", null, true]);
+it("reopens a cut's card with Keep and Revise when ⌘Z immediately takes back Reject edit", async () => {
+  appliedEdits();
+  const head = data.project.head!;
+  vi.spyOn(api, "timeline").mockImplementation(async (_, version = "head") => ({ timeline: { ...data.timeline!, version } }));
+  const cutList = (over: object = {}) => vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => ({
+    version: data.project.head!,
+    edits: threadId !== threadWith("chg_approved_2").id ? [] : [
+      { changeId: "chg_approved_2", spot: 0, label: "music bed", range: { start: 0, end: 16 }, previous: [] },
+      { changeId: "chg_approved_2", spot: 1, label: "captions", range: { start: 0.5, end: 3.5 }, at: 2, kind: "cut" as const, previous: [],
+        check: "Check cut.", beforeCut: { version: head, removed: { start: 2, end: 2.4 } }, ...over },
+      { changeId: "chg_approved_2", spot: 2, label: "wrap", range: { start: 11.5, end: 16 }, previous: [], check: CHECK, summary: SUMMARY },
+    ],
+  }));
+  let listed = cutList();
+  const land = (version: string) => {
+    const cur = useProjectStore.getState().current!;
+    data = { ...cur, project: { ...cur.project, head: version }, timeline: cur.timeline && { ...cur.timeline, version } };
+    useProjectStore.setState({ current: data });
   };
-  await verify(false);
-  await act(async () => root.render(null));
-  useUndoStore.setState({ steps: [], undoing: undefined, error: undefined, notice: undefined });
-  const fresh = buildDb();
-  const project = fresh.projects.find(p => p.id === PRJ)!;
-  data = {
-    id: PRJ, project, timeline: fresh.timelines[project.head!]!,
-    media: project.media, changes: fresh.changes, notes: fresh.notes, renders: fresh.renders,
-    tasks: fresh.tasks, taskEvents: fresh.taskEvents, versions: fresh.versions[PRJ]!,
-    fullRenderKeys: { context: fullRenderContext(project), preview: fresh.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-  };
-  useProjectStore.setState({ current: data });
-  await verify(true);
+  const rejectEdits = vi.fn(async () => {
+    listed.mockRestore();
+    listed = cutList({ rejected: true, beforeCut: undefined, at: undefined, kind: "restore" as const, range: { start: 2, end: 2.4 } });
+    land("ver_back");
+    return "ver_back";
+  });
+  const historyEdit = vi.fn(async () => {
+    listed.mockRestore();
+    listed = cutList();
+    land("ver_cut_again");
+  });
+  useProjectStore.setState({ createTask: vi.fn(), rejectEdits: rejectEdits as never, historyEdit: historyEdit as never });
+  await show();
+  const row = rowNamed("captions");
+  await click(row);
+  await act(async () => {});
+  expect(buttonIn(editPanel()!, "Keep")).not.toBeUndefined();
+  await click(openHead()!.querySelector<HTMLButtonElement>('.edit-card-acts > .edit-card-reject[aria-label="Reject edit"]')!);
+  await act(async () => {});
+  // Rejecting closes the card to show the timeline without that edit, with no Rejected card.
+  expect([openTitle(), editPanel(), container.querySelector('.cut-transport > .edit-card[aria-label="Rejected edit"]')]).toEqual([undefined, null, null]);
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true, cancelable: true })); });
+  await act(async () => {});
+  await act(async () => {});
+  expect(historyEdit.mock.calls).toEqual([["ver_back", "revert"]]);
+  expect([openTitle(), container.querySelector('.cut-transport > .edit-card[aria-label="Rejected edit"]'), !!editPanel() && !!buttonIn(editPanel()!, "Keep")])
+    .toEqual(["captions", null, true]);
 });
 
 /** A request whose two edits are flagged, with the captions sent back and that revision stopped to ask the editor something. */
@@ -10135,12 +10068,12 @@ const flaggedPairOneAsking = () => {
   useProjectStore.setState({ current: data });
 };
 
-it.each(["before", "after"])("answers a Classic card's own revision even when it was asked %s another question in the same thread", async order => {
+it.each(["before", "after"])("answers an edit card's own revision even when it was asked %s another question in the same thread", async order => {
   flaggedPairOneAsking();
   await showFolded();
   await act(async () => {});
   await openWaiting();
-  await click(editRows().find(row => row.querySelector(".simple-pass-words")?.textContent === "wrap")!);
+  await click(editRows().find(row => columnWords(row) === "wrap")!);
   expect(openTitle()).toBe("wrap");
 
   const first = data.tasks.find(task => task.id === "task_ask")!;
@@ -10162,25 +10095,10 @@ it("goes on from the last flagged edit kept to the same request's edit that says
   await showFolded();
   await act(async () => {});
   expect(waitingCount()).toBe("2 need you");
-  await openWaiting();
-  await act(async () => {});
-  await click(editRows().find(r => r.querySelector(".simple-pass-words")?.textContent === "wrap")!);
-  await act(async () => {});
-  expect(openTitle()).toBe("wrap");
-  // Kept, it was the last that simply waits: the card goes on to the captions, which ask for an answer, and doesn't close.
-  await press("k");
-  await act(async () => {});
-  expect(openTitle()).toBe("captions");
-  localStorage.clear();
-});
-
-it("goes on from the last flagged edit kept to the same request's edit that says Needs your answer", async () => {
-  flaggedPairOneAsking();
-  await showFolded();
-  await act(async () => {});
   await click(columnRows("Needs review").find(row => columnWords(row) === "wrap")!);
   await act(async () => {});
   expect(columnOpen()).toBe("wrap");
+  // Kept, it was the last that simply waits: the card goes on to the captions, which ask for an answer, and doesn't close.
   await press("k");
   await act(async () => {});
   expect(columnOpen()).toBe("captions");
@@ -10218,9 +10136,8 @@ it("merges review items from multiple requests in timeline order in the fixed bo
   await showFolded();
   await act(async () => {});
 
-  const dock = editsColumn()!;
   expect(waitingCount()).toBe("2 need you");
-  const labels = () => [...dock.querySelectorAll(".simple-pass-list > li > button .simple-pass-words")].map(el => el.textContent);
+  const labels = () => editRows().map(columnWords);
   expect(labels()).toEqual(["wrap", "outro fade", "music bed", "captions"]);
 
   // Clicking Needs review opens the earliest waiting row across requests, and ArrowDown steps straight to the next request's row.
@@ -10233,53 +10150,6 @@ it("merges review items from multiple requests in timeline order in the fixed bo
   await press("ArrowUp");
   await act(async () => {});
   expect(openTitle()).toBe("wrap");
-});
-
-it("orders Safe edits by video time by default and switches to newest-request-first with dividers on By request, with no Show → link in the chat", async () => {
-  earlierRequestOnly(true);
-  const later = laterRequest("chg_mographs", true);
-  const at = new Date().toISOString();
-  const mographs = [
-    { changeId: "chg_mographs", spot: 0, label: "Model A title", range: { start: 1, end: 3 }, kind: "graphic" as const, previous: [] },
-    { changeId: "chg_mographs", spot: 1, label: "Model B title", range: { start: 6, end: 8 }, kind: "graphic" as const, previous: [] },
-  ];
-  const base = buildDb().tasks.find(t => t.id === "task_done")!;
-  data = {
-    ...data,
-    changes: [...data.changes, { ...later.change, id: "chg_mographs", taskId: "task_mographs", description: "Add title cards", timelineEdits: mographs.map(m => ({ label: m.label, range: m.range })) }],
-    tasks: [...data.tasks, { ...base, id: "task_mographs", kind: "edit" as const, state: "done" as const,
-      instruction: "Add title cards for the models.", createdAt: at, startedAt: at, finishedAt: at,
-      changeIds: ["chg_mographs"], context: { message: "Add title cards for the models." } }],
-  };
-  const mographThread = threadWith("chg_mographs").id;
-  later.lists[mographThread] = mographs;
-  useProjectStore.setState({ current: data });
-  await showFolded();
-  await act(async () => {});
-
-  const dock = editsColumn()!;
-  // Flagged edit from the earlier request stays pinned at top; Safe edits default to video timeline order.
-  expect(dock.querySelector(".review-tier-sep .review-tier-label")?.textContent).toBe("Safe edits (4)");
-  expect(dock.querySelector(".review-tier-sep .review-head-keep")?.textContent).toBe("Keep 4 safe edits");
-  expect(editRows().map(r => r.querySelector(".simple-pass-words")?.textContent))
-    .toEqual(["wrap", "music bed", "captions", "Model A title", "Model B title"]);
-  expect(waitingCount()).toBe("1 needs you");
-
-  // Switching to By request surfaces the newer request's safe edits at the top under quiet request dividers.
-  const byRequest = buttonIn(dock, "By request")!;
-  expect(byRequest).toBeTruthy();
-  await act(async () => byRequest.click());
-  await act(async () => {});
-  expect(editRows().map(r => r.querySelector(".simple-pass-words")?.textContent))
-    .toEqual(["wrap", "Model A title", "Model B title", "music bed", "captions"]);
-  expect([...dock.querySelectorAll(".review-request-sep")].map(el => el.textContent)).toEqual([
-    "Add title cards for the models.",
-    "Tighten the wrap, add music bed and captions",
-  ]);
-  await act(async () => buttonIn(dock, "By time")!.click());
-
-  // The chat has no Show → link after what the request made.
-  expect(buttonIn(turnFor("chg_mographs"), "Show →")).toBeFalsy();
 });
 
 it("leaves the times a marked stretch wrote into the message when the stretch is taken off", async () => {
@@ -10472,7 +10342,7 @@ it("opens Notes mode on a raw file from Media's Take notes, with Esc or Back to 
   expect(container.querySelector(".notes-mode-head")).toBeNull();
 });
 
-it("closes the card and keeps Safe edits folded after deciding the last waiting call", async () => {
+it("closes the card and keeps Done folded after deciding the last waiting call", async () => {
   flagged();
   appliedEdits();
   idle();
@@ -10481,11 +10351,11 @@ it("closes the card and keeps Safe edits folded after deciding the last waiting 
   await showFolded();
   await act(async () => {});
 
-  const safeToggle = () => editsColumn().querySelector<HTMLButtonElement>(".review-tier-toggle")!;
-  const safeBody = () => editsColumn().querySelector<HTMLElement>('.review-low-body[aria-label="Safe edits"]')!;
+  const doneToggle = () => [...editsColumn().querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")].find(b => b.textContent?.startsWith("Done"))!;
+  const doneBody = () => editsColumn().querySelector<HTMLElement>('.review-sec-body[aria-label="Done"]')!;
   expect(columnRows("Needs review").map(columnWords)).toEqual(["wrap", "Breath before the price.", "The corrected image-input take belongs here."]);
-  expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
-  expect(safeBody().hidden).toBe(true);
+  expect(doneToggle().getAttribute("aria-expanded")).toBe("false");
+  expect(doneBody().hidden).toBe(true);
 
   // Go through every waiting row in Needs review: flagged edit, then both pass calls.
   await click(columnRows("Needs review")[0]!);
@@ -10494,20 +10364,20 @@ it("closes the card and keeps Safe edits folded after deciding the last waiting 
   await press("k");
   await act(async () => {});
   expect(columnOpen()).toBe("Breath before the price.");
-  expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
+  expect(doneToggle().getAttribute("aria-expanded")).toBe("false");
 
   await press("k");
   await act(async () => {});
   expect(columnOpen()).toBe("The corrected image-input take belongs here.");
-  expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
+  expect(doneToggle().getAttribute("aria-expanded")).toBe("false");
 
   await press("k");
   await act(async () => {});
   await act(async () => {});
   expect(editPanel()).toBeNull();
   expect(columnOpen()).toBeUndefined();
-  expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
-  expect(safeBody().hidden).toBe(true);
+  expect(doneToggle().getAttribute("aria-expanded")).toBe("false");
+  expect(doneBody().hidden).toBe(true);
 });
 
 it("keeps the timeline ruler, clock, and typed times on the working video's clock when an applied cut opens on an earlier version", async () => {
@@ -10544,7 +10414,7 @@ it("keeps the timeline ruler, clock, and typed times on the working video's cloc
   await act(async () => {});
 
   const row = columnRows("Needs review")[0]!;
-  expect(row.querySelector(".simple-pass-time")?.textContent).toBe("1:53");
+  expect(rowTime(row)).toBe("1:53");
   await click(row);
   await act(async () => {});
 
@@ -10695,7 +10565,7 @@ it("keeps the timeline ruler and clock on the working video's clock when a waiti
   await act(async () => {});
 
   const callRow = columnRows("Needs review").find(r => r.textContent?.includes("Cut 7s pause"))!;
-  expect(callRow.querySelector(".simple-pass-time")?.textContent).toBe("1:53");
+  expect(rowTime(callRow)).toBe("1:53");
   await click(callRow);
   await act(async () => {});
 

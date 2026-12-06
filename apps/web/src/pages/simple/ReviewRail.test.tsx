@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildThreads, Task, type ThreadEdit } from "@scarlet/shared";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { useProjectStore, type ProjectData } from "../../stores/project";
+import type { ConversationList } from "./Conversations";
 import { RailStore, type RailRow } from "./railStore";
 import { ReviewRail } from "./ReviewRail";
 
@@ -45,21 +46,25 @@ function graphic(spot: number, at: number, label: string, over: Partial<RailRow>
     members: [{ threadId: "t1", edit }], nests: [], open: vi.fn(), ...over,
   };
 }
+const emptyConversations = (over: Partial<ConversationList> = {}): ConversationList => ({
+  rows: [], open: vi.fn(), close: vi.fn(), thumbnail: () => undefined, threadForRow: () => undefined, ...over,
+});
 const titles = ["Haiku title", "Sonnet title", "Hydrogen title"];
 const report = (store: RailStore, open?: number) => store.report("t1", {
   you: 0, optional: 3, working: 0, done: 0, threadOrder: 0, listLoaded: true,
   rows: titles.map((label, i) => graphic(i, 10 + i * 20, label, { on: i === open })),
 });
-const show = (store: RailStore) => act(async () => root.render(<ReviewRail projectId={PRJ} store={store} open={{ working: false, done: false, low: true }} onOpen={() => {}} />));
-it("lists every safe edit as a row of its own, each at its own time, and the heading counts the rows", async () => {
+const show = (store: RailStore, open = { working: false, done: false }) =>
+  act(async () => root.render(<ReviewRail projectId={PRJ} conversations={emptyConversations()} store={store} open={open} onOpen={() => {}} />));
+it("lists every safe edit as a row of its own in Done, each at its own time, and the heading counts the rows", async () => {
   const store = new RailStore();
   report(store);
-  await show(store);
-  const rows = [...container.querySelectorAll<HTMLButtonElement>('.review-low-body[aria-label="Safe edits"] ol > li > button')];
-  expect(rows.map(r => [r.querySelector(".simple-pass-time")?.textContent, r.querySelector(".simple-pass-words")?.textContent]))
-    .toEqual([["0:10", "Haiku title"], ["0:30", "Sonnet title"], ["0:50", "Hydrogen title"]]);
-  expect(container.querySelector(".review-tier-label")?.textContent).toBe("Safe edits (3)");
-  expect(container.textContent).not.toContain("That’s everything for now");
+  await show(store, { working: false, done: true });
+  const rows = [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Done"] ol > li > button')];
+  expect(rows.map(r => [r.querySelector(".review-poster-meta")?.textContent, r.querySelector(".simple-pass-words")?.firstChild?.textContent]))
+    .toEqual([["0:10 · Applied", "Haiku title"], ["0:30 · Applied", "Sonnet title"], ["0:50 · Applied", "Hydrogen title"]]);
+  expect(container.querySelector(".review-rail-foot > .review-sec:last-of-type")?.textContent).toBe("Done3");
+  expect(container.querySelector(".review-rail-end")?.textContent).toBe("That’s everything for now");
   store.dispose();
 });
 
@@ -93,16 +98,16 @@ it("only stops or removes the chosen Working row and keeps timestamps and handed
       }),
     ],
   });
-  await act(async () => root.render(<ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false, low: false }} onOpen={() => {}} onStopWorking={onStopWorking} />));
+  await act(async () => root.render(<ReviewRail projectId={PRJ} conversations={emptyConversations()} store={store} open={{ working: true, done: false }} onOpen={() => {}} onStopWorking={onStopWorking} />));
 
   expect(container.textContent).not.toContain("Stop all");
   expect(container.textContent).not.toContain("That’s everything for now");
   const rows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
   expect(rows.map(li => [
     li.dataset.run,
-    li.querySelector(".simple-pass-time")?.textContent,
-    li.querySelector(".simple-pass-words")?.textContent,
-    li.querySelector(".simple-edit-check")?.textContent,
+    li.querySelector(".review-poster-time")?.textContent,
+    li.querySelector(".simple-pass-words")?.firstChild?.textContent,
+    li.querySelector(".review-work-step")?.textContent,
     !!li.querySelector(".review-work-spin"),
     li.querySelector(".simple-stop")?.textContent,
   ])).toEqual([
@@ -110,7 +115,6 @@ it("only stops or removes the chosen Working row and keeps timestamps and handed
     ["task_1", "5:43", "A plain message and its scrambled text", "Opus 5.5", true, "Stop"],
     ["task_2", "11:01", "Public key exchange diagram", "Up next", false, "Remove"],
   ]);
-  expect(rows[0]!.querySelector("button.simple-edit")?.getAttribute("data-row-detail")).toBe("Looking through your edits");
 
   await act(async () => rows[0]!.querySelector<HTMLButtonElement>(".simple-stop")!.click());
   expect(onStopWorking).toHaveBeenLastCalledWith(["task_0"], false);
@@ -144,9 +148,11 @@ it("keeps Working timestamps and status visible and gives Stop and Remove their 
         }),
       ],
     });
+    const thread = buildThreads(buildDb())[0]!;
     await act(async () => root.render(
-      <div data-workspace="">
-        <ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false, low: false }} onOpen={() => {}} onStopWorking={() => {}} />
+      <div data-workspace="" data-conversations="">
+        <ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false }} onOpen={vi.fn()} onStopWorking={vi.fn()}
+          conversations={emptyConversations({ threadForRow: () => thread })} />
       </div>,
     ));
 
@@ -155,38 +161,21 @@ it("keeps Working timestamps and status visible and gives Stop and Remove their 
 
     const busyRow = rows[0]!;
     const busyBtn = busyRow.querySelector<HTMLButtonElement>("button.simple-edit")!;
-    const busyTime = busyRow.querySelector<HTMLElement>(".edit-row-time")!;
-    const busyCheck = busyRow.querySelector<HTMLElement>(".simple-edit-check")!;
+    const busyTime = busyRow.querySelector<HTMLElement>(".review-poster-time")!;
+    const busyStep = busyRow.querySelector<HTMLElement>(".review-work-step")!;
     const busyStop = busyRow.querySelector<HTMLElement>(".simple-row-stop")!;
 
-    // Working overrides the inline-revision spinner rule: timestamp stays visible and trailing status displays beside its compact spinner.
-    expect(getComputedStyle(busyTime).color).toBe("rgb(146, 146, 146)");
-    expect(getComputedStyle(busyCheck).display).toBe("inline-flex");
-    expect(busyCheck.classList.contains("working-text")).toBe(false);
-    expect(busyCheck.querySelector(".working-text")?.textContent).toBe("Adding…");
-    // Guard against `:is(:has(...), [data-working="busy"])` out-ranking `.review-sec-body[aria-label="Working"]` in real browsers
-    // (CSS Selectors Level 4 gives `:is()` the max specificity of its branches, whereas happy-dom does not).
+    expect(busyTime.textContent).toBe("1:20");
+    expect(busyStep.textContent).toBe("Adding…");
+    expect(busyRow.querySelector(".review-work-spin")).not.toBeNull();
+    // Guard against `:is(:has(...), [data-working="busy"])` out-ranking `.review-sec-body[aria-label="Working"]` in real browsers.
     expect(workspaceCss).not.toMatch(/>\s*li:is\([^;\n]*\[data-working="busy"\]\)[^;\n]*>\s*button\s*>\s*:is\([^;\n]*\.simple-edit-check/);
     expect(workspaceCss).not.toMatch(/>\s*li:is\([^;\n]*\[data-working="busy"\][^;\n]*\)\s*>\s*button\s+:is\(\.simple-pass-time,\s*\.edit-row-time\)/);
 
-    // Stop / Remove share the trailing subgrid track on row 1 instead of floating absolutely over the title text.
     expect(getComputedStyle(busyBtn).gridRow).toMatch(/^1\b/);
     expect(getComputedStyle(busyStop).position).not.toBe("absolute");
-    expect(getComputedStyle(busyStop).gridColumn).toBe("-2 / -1");
     expect(getComputedStyle(busyStop).gridRow).toMatch(/^1\b/);
 
-    const queuedStop = rows[1]!.querySelector<HTMLElement>(".simple-row-stop")!;
-    expect(getComputedStyle(queuedStop).position).not.toBe("absolute");
-    expect(getComputedStyle(queuedStop).gridColumn).toBe("-2 / -1");
-    expect(getComputedStyle(queuedStop).gridRow).toMatch(/^1\b/);
-
-    const thread = buildThreads(buildDb())[0]!;
-    await act(async () => root.render(
-      <div data-workspace="" data-conversations="">
-        <ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false }} onOpen={vi.fn()} onStopWorking={vi.fn()}
-          conversations={{ rows: [], open: vi.fn(), close: vi.fn(), thumbnail: () => undefined, threadForRow: () => thread }} />
-      </div>,
-    ));
     const working = container.querySelectorAll('.review-sec-body[aria-label="Working"] li.has-stop');
     expect(working).toHaveLength(2);
     for (const row of working) {
@@ -234,8 +223,8 @@ it("always renders a spinning indicator on busy Working rows, survives reduced-m
       ],
     });
     await act(async () => root.render(
-      <div data-workspace="">
-        <ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false, low: false }} onOpen={() => {}} onStopWorking={() => {}} />
+      <div data-workspace="" data-conversations="">
+        <ReviewRail projectId={PRJ} conversations={emptyConversations()} store={store} open={{ working: true, done: false }} onOpen={() => {}} onStopWorking={() => {}} />
       </div>,
     ));
 
@@ -243,8 +232,8 @@ it("always renders a spinning indicator on busy Working rows, survives reduced-m
     expect(rows).toHaveLength(3);
     // Every busy Working row renders .review-work-spin even without a statusWord or value.
     expect(rows.map(li => !!li.querySelector(".review-work-spin"))).toEqual([true, true, true]);
-    expect(rows[0]!.querySelector(".simple-edit-value .working-text")?.textContent).toBe("Graphic");
-    expect(rows[1]!.querySelector(".simple-edit-check .review-work-spin")).not.toBeNull();
+    expect(rows[0]!.querySelector(".review-work-step")?.textContent).toBe("Working…");
+    expect(rows[1]!.querySelector(".review-work-spin")).not.toBeNull();
 
     // Nested subunit does not stretch the title across column 3 or expose a duplicate subunit-msg Stop overlay.
     const nestedRow = rows[2]!;
@@ -285,13 +274,13 @@ it("spotlights only the selected reply’s rows", async () => {
       ],
     });
     await act(async () => root.render(
-      <div data-workspace="">
-        <ReviewRail projectId={PRJ} store={store} open={{ working: false, done: false, low: true }} onOpen={() => {}} spotlightRows={new Set([store.view().findForEdit("t1", { changeId: "chg", spot: 1 })!.key])} />
+      <div data-workspace="" data-conversations="">
+        <ReviewRail projectId={PRJ} conversations={emptyConversations()} store={store} open={{ working: false, done: true }} onOpen={() => {}} spotlightRows={new Set([store.view().findForEdit("t1", { changeId: "chg", spot: 1 })!.key])} />
       </div>,
     ));
 
-    const items = [...container.querySelectorAll<HTMLLIElement>('.review-low-body[aria-label="Safe edits"] ol > li')];
-    expect(items.map(li => [li.querySelector(".simple-pass-words")?.textContent, li.dataset.spotlight])).toEqual([
+    const items = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Done"] ol > li')];
+    expect(items.map(li => [li.querySelector(".simple-pass-words")?.firstChild?.textContent, li.dataset.spotlight])).toEqual([
       ["Move segue", "dim"],
       ["Swap B-roll", "dim"],
       ["Trim intro", "match"],
@@ -299,21 +288,19 @@ it("spotlights only the selected reply’s rows", async () => {
 
     // Clearing spotlight removes data-spotlight attributes from every row.
     await act(async () => root.render(
-      <div data-workspace="">
-        <ReviewRail projectId={PRJ} store={store} open={{ working: false, done: false, low: true }} onOpen={() => {}} />
+      <div data-workspace="" data-conversations="">
+        <ReviewRail projectId={PRJ} conversations={emptyConversations()} store={store} open={{ working: false, done: true }} onOpen={() => {}} />
       </div>,
     ));
     expect([...container.querySelectorAll<HTMLLIElement>("li[data-spotlight]")]).toHaveLength(0);
 
-    // simpleWorkspace.css defines spotlight dimming and brightens matched Safe edit rows above .review-low-body muting.
     expect(workspaceCss).toMatch(/li\[data-spotlight="dim"\]\s*\{\s*opacity:/);
-    expect(workspaceCss).toMatch(/\.review-low-body\s+:is\(\.simple-pass-list,\s*\.simple-edits\)\s*>\s*li\[data-spotlight="match"\]:not\(\[data-lingering\]\)\s*>\s*button/);
   } finally {
     store.dispose();
   }
 });
 
-it("shows Applied and Kept in one chronological Done list regardless of the other layout's sort", async () => {
+it("shows Applied and Kept in one chronological Done list", async () => {
   const store = new RailStore();
   const onOpen = vi.fn(), first = vi.fn(), last = vi.fn();
   try {
@@ -324,9 +311,8 @@ it("shows Applied and Kept in one chronological Done list regardless of the othe
     store.report("t2", { you: 0, optional: 1, working: 0, done: 0, threadOrder: 1, listLoaded: true, rows: [
       graphic(2, 30, "Credits", { threadId: "t2", threadOrder: 1, open: last }),
     ] });
-    store.setLowSort("request");
     const render = (done: boolean) => act(async () => root.render(
-      <ReviewRail projectId={PRJ} store={store} open={{ working: false, done }} onOpen={onOpen} onDoneLow={vi.fn()}
+      <ReviewRail projectId={PRJ} store={store} open={{ working: false, done }} onOpen={onOpen}
         conversations={{ rows: [], open: vi.fn(), close: vi.fn(), thumbnail: t => `/frame/${t}`, threadForRow: () => undefined }} />,
     ));
     await render(false);
@@ -421,74 +407,6 @@ it("confirms Keep over the picture only while leaving, then restores the thumbna
   }
 });
 
-it("sorts Safe edits by video time by default and switches cleanly to request groups with dividers", async () => {
-  const store = new RailStore();
-  try {
-    store.report("t1", {
-      you: 0, optional: 2, working: 0, done: 0, threadOrder: 0, listLoaded: true,
-      rows: [
-        graphic(0, 1, "NSA press release side-rail card", { threadId: "t1", threadOrder: 0, requestLabel: "First edit" }),
-        graphic(1, 18, "Elon Musk PiP floating card", { threadId: "t1", threadOrder: 0, requestLabel: "First edit" }),
-      ],
-    });
-    // Single-request Safe edits keep the header clean with no sort toggle.
-    await act(async () => root.render(
-      <ReviewRail projectId={PRJ} store={store} open={{ working: false, done: false, low: true }} onOpen={() => {}} />,
-    ));
-    expect(container.querySelector(".review-sort-seg")).toBeNull();
-
-    // Adding a second request surfaces the By time / By request toggle in the Needs review header.
-    await act(async () => {
-      store.report("t2", {
-        you: 0, optional: 1, working: 0, done: 0, threadOrder: 1, listLoaded: true,
-        rows: [
-          graphic(2, 8, "Joint Statement full-screen card", { threadId: "t2", threadOrder: 1, requestLabel: "B-roll links" }),
-        ],
-      });
-    });
-
-    const sortGroup = container.querySelector<HTMLElement>(".review-sort-seg");
-    expect(sortGroup?.getAttribute("data-tauri-drag-region")).toBe("false");
-    const [byTimeBtn, byRequestBtn] = [...sortGroup!.querySelectorAll<HTMLButtonElement>("button")];
-    expect(byTimeBtn?.getAttribute("aria-pressed")).toBe("true");
-    expect(byRequestBtn?.getAttribute("aria-pressed")).toBe("false");
-
-    const rowTexts = () => [...container.querySelectorAll<HTMLButtonElement>('.review-low-body[aria-label="Safe edits"] ol > li > button .simple-pass-words')]
-      .map(el => el.textContent);
-    expect(rowTexts()).toEqual([
-      "NSA press release side-rail card",
-      "Joint Statement full-screen card",
-      "Elon Musk PiP floating card",
-    ]);
-    expect(container.querySelectorAll(".review-request-sep")).toHaveLength(0);
-
-    // Switching to By request puts the newest request first with quiet dividers.
-    await act(async () => byRequestBtn!.click());
-    expect(byRequestBtn?.getAttribute("aria-pressed")).toBe("true");
-    expect(rowTexts()).toEqual([
-      "Joint Statement full-screen card",
-      "NSA press release side-rail card",
-      "Elon Musk PiP floating card",
-    ]);
-    expect([...container.querySelectorAll(".review-request-sep")].map(el => el.textContent)).toEqual([
-      "B-roll links",
-      "First edit",
-    ]);
-
-    // Switching back to By time restores chronological order and removes dividers.
-    await act(async () => byTimeBtn!.click());
-    expect(byTimeBtn?.getAttribute("aria-pressed")).toBe("true");
-    expect(rowTexts()).toEqual([
-      "NSA press release side-rail card",
-      "Joint Statement full-screen card",
-      "Elon Musk PiP floating card",
-    ]);
-    expect(container.querySelectorAll(".review-request-sep")).toHaveLength(0);
-  } finally {
-    store.dispose();
-  }
-});
-
 it("keeps a Done row in place and the total stable through Keep and undo", async () => {
   const store = new RailStore();
   const update = (kept: boolean) => store.report("t1", {
@@ -548,7 +466,7 @@ it("keeps a loaded poster mounted across version updates and recovers after a fa
   }
 });
 
-it("shows live elapsed time on working edits in combined and classic layouts, sums resumed attempts, freezes when paused, and updates the hover tooltip", async () => {
+it("shows live elapsed time on working edits, sums resumed attempts, freezes when paused, and updates the hover tooltip", async () => {
   const { readFileSync } = await import("node:fs");
   const conversationsCss = readFileSync(`${import.meta.dirname}/conversations.css`, "utf8");
   const simpleCss = readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8");
@@ -685,23 +603,6 @@ it("shows live elapsed time on working edits in combined and classic layouts, su
     expect(convElapsed("Trim the outro")).toBe("1m 23s");
     expect(convElapsed("Render lower-third")).toBe("42s");
     expect(elapsedText(`li[data-run="${pausedTask.id}"]`)).toBe("45s");
-
-    // Classic 3-column layout keeps elapsed time on every Working row and still shows the single-line hover tooltip.
-    await act(async () => root.render(
-      <div data-workspace="">
-        <ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false, low: false }} onOpen={vi.fn()} onStopWorking={vi.fn()} />
-      </div>,
-    ));
-    expect(container.querySelector(`li[data-run="${prevAttempt.id}"] .simple-edit-check .working-text`)?.textContent).toBe("Working…");
-    expect(elapsedText(`li[data-run="${prevAttempt.id}"]`)).toBe("20s");
-    expect(elapsedText(`li[data-run="${pausedTask.id}"]`)).toBe("45s");
-    expect(elapsedText(`li[data-run="${queuedTask.id}"]`)).toBe("18s");
-    const classicBtn = container.querySelector<HTMLButtonElement>(`li[data-run="${prevAttempt.id}"] button.simple-edit`)!;
-    await act(async () => {
-      classicBtn.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
-      vi.advanceTimersByTime(220);
-    });
-    expect(container.querySelector(".review-rail-tip-meta")?.textContent).toBe("Whole video · 20s");
   } finally {
     store.dispose();
     styleEl.remove();

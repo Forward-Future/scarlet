@@ -101,7 +101,7 @@ describe("RailStore", () => {
     expect(view.sections.done.map(r => r.label)).toEqual(["New done at 0:50", "Old done at 2:00"]);
   });
 
-  it("orders Safe edits by video time by default and newest request first in By-request mode, each edit a row of its own", () => {
+  it("orders applied safe edits by video time across requests, each edit a row of its own", () => {
     const store = new RailStore();
     store.report("t_old", {
       you: 0, optional: 2, working: 0, done: 0, threadOrder: 0,
@@ -120,11 +120,6 @@ describe("RailStore", () => {
     const byTime = store.view();
     expect(byTime.optional).toBe(4);
     expect(byTime.sections.low.map(r => r.label)).toEqual(["Old cut at 0:05", "Old cut at 0:20", "New title at 1:30", "New title at 3:00"]);
-
-    store.setLowSort("request");
-    const byRequest = store.view();
-    expect(byRequest.sections.low.map(r => r.label)).toEqual(["New title at 1:30", "New title at 3:00", "Old cut at 0:05", "Old cut at 0:20"]);
-    expect(byRequest.sections.low.map(r => r.requestLabel)).toEqual(["B-roll links", "B-roll links", "First edit", "First edit"]);
   });
 
   it("combines a multi-request graphic chain (add -> move -> extend/shift) into one Graphic row while keeping distinct clips separate", () => {
@@ -157,11 +152,6 @@ describe("RailStore", () => {
     expect(view.sections.low.map(r => [r.label, r.value, r.at, r.members.length])).toEqual([
       ["Held the Opus 5.5 title two seconds longer.", "Graphic", 18.92, 3],
       ["Held the Muse Ember title two seconds longer.", "Graphic", 648.11, 3],
-    ]);
-    expect(view.lowRiskParts().map(p => [p.threadId, p.edits.length])).toEqual([
-      ["t_add", 2],
-      ["t_move", 2],
-      ["t_hold", 2],
     ]);
   });
 
@@ -256,7 +246,7 @@ describe("RailStore", () => {
       vi.useRealTimers();
     });
 
-    it("holds kept and revised rows in place without duplicating them in Done or Working, then fades and moves them over", () => {
+    it("holds kept rows in place without duplicating them in Done, while revisions move straight to Working", () => {
       vi.useFakeTimers();
       const store = new RailStore();
       store.report("t1", {
@@ -267,7 +257,7 @@ describe("RailStore", () => {
         ],
       });
 
-      // Keep c/0 -> Done, revise c/1 -> Working.
+      // Keep c/0 -> lingers in Needs review before moving to Done; revise c/1 -> moves immediately to Working.
       store.report("t1", {
         you: 0, optional: 0, working: 1, done: 1, threadOrder: 0, listLoaded: true,
         rows: [
@@ -276,40 +266,36 @@ describe("RailStore", () => {
         ],
       });
 
-      // Logical sections updated at once; display sections keep both rows in Needs review without duplicating them in Working/Done.
       let v = store.view();
       expect([v.need, v.working, v.done]).toEqual([0, 1, 1]);
       expect(v.display.sections.you.map(r => [r.label, r.decision ?? r.word, !!r.leaving])).toEqual([
         ["Flagged cut", "Kept", false],
-        ["Flagged graphic", "Revising…", false],
       ]);
-      expect(v.display.sections.working).toHaveLength(0);
+      expect(v.display.sections.working.map(r => r.label)).toEqual(["Flagged graphic"]);
       expect(v.display.sections.done).toHaveLength(0);
-      expect([v.display.working, v.display.done]).toEqual([0, 0]);
+      expect([v.display.working, v.display.done]).toEqual([1, 0]);
 
-      // After LINGER_MS both enter their fade-out phase.
+      // After LINGER_MS the kept row enters its fade-out phase.
       vi.advanceTimersByTime(LINGER_MS);
       v = store.view();
-      expect(v.display.sections.you.map(r => r.leaving)).toEqual([true, true]);
-      expect([v.display.working, v.display.done]).toEqual([0, 0]);
+      expect(v.display.sections.you.map(r => r.leaving)).toEqual([true]);
+      expect([v.display.working, v.display.done]).toEqual([1, 0]);
 
-      // After LINGER_FADE_MS both leave Needs review and arrive cleanly in Working and Done with arriving flag.
+      // After LINGER_FADE_MS it leaves Needs review and arrives cleanly in Done with arriving flag.
       vi.advanceTimersByTime(LINGER_FADE_MS);
       v = store.view();
       expect(v.display.sections.you).toHaveLength(0);
-      expect(v.display.sections.working.map(r => [r.label, !!r.arriving])).toEqual([["Flagged graphic", true]]);
       expect(v.display.sections.done.map(r => [r.label, !!r.arriving])).toEqual([["Flagged cut", true]]);
       expect([v.display.working, v.display.done]).toEqual([1, 1]);
 
       // After ARRIVE_MS the arriving flag clears.
       vi.advanceTimersByTime(ARRIVE_MS);
       v = store.view();
-      expect(v.display.sections.working[0]!.arriving).toBeFalsy();
       expect(v.display.sections.done[0]!.arriving).toBeFalsy();
       store.dispose();
     });
 
-    it("keeps a Done -> Working revision lingering in Done only when Done is expanded, and resets timer when queued work becomes busy", () => {
+    it("moves a Done -> Working revision straight to Working even while queued or when Done is expanded", () => {
       vi.useFakeTimers();
       const store = new RailStore();
       store.setDoneOpen(true);
@@ -321,7 +307,7 @@ describe("RailStore", () => {
         ],
       });
 
-      // Revise d/0 while queued (busy: false) -> lingers in Done, not duplicated in Working.
+      // Revise d/0 while queued (busy: false) -> moves straight to Working, not duplicated in Done.
       store.report("t1", {
         you: 0, optional: 0, working: 1, done: 1, threadOrder: 0, listLoaded: true,
         rows: [
@@ -329,26 +315,10 @@ describe("RailStore", () => {
           makeRow({ key: "d/1", threadId: "t1", threadOrder: 0, at: 15, label: "Kept B", place: "done", value: "Kept", decision: "Kept" }),
         ],
       });
-      expect(store.view().display.sections.done.map(r => r.label)).toEqual(["Kept A", "Kept B"]);
-      expect(store.view().display.working).toBe(0);
-
-      // 1.5s later Scarlet starts working (busy: true) -> linger timer restarts so editor sees active work for a full window.
-      vi.advanceTimersByTime(1500);
-      store.report("t1", {
-        you: 0, optional: 0, working: 1, done: 1, threadOrder: 0, listLoaded: true,
-        rows: [
-          makeRow({ key: "d/0", threadId: "t1", threadOrder: 0, at: 5, label: "Kept A", place: "working", word: "Revising…", busy: true }),
-          makeRow({ key: "d/1", threadId: "t1", threadOrder: 0, at: 15, label: "Kept B", place: "done", value: "Kept", decision: "Kept" }),
-        ],
-      });
-      vi.advanceTimersByTime(1500);
-      expect(store.view().display.sections.done.find(r => r.label === "Kept A")?.leaving).toBe(false);
-
-      vi.advanceTimersByTime(LINGER_MS - 1500 + LINGER_FADE_MS);
       expect(store.view().display.sections.done.map(r => r.label)).toEqual(["Kept B"]);
       expect(store.view().display.sections.working.map(r => r.label)).toEqual(["Kept A"]);
 
-      // When Done is closed, revising d/1 moves straight to Working without lingering unseen in Done.
+      // Revising d/1 also moves straight to Working.
       store.setDoneOpen(false);
       store.report("t1", {
         you: 0, optional: 0, working: 2, done: 0, threadOrder: 0, listLoaded: true,
@@ -362,39 +332,9 @@ describe("RailStore", () => {
       store.dispose();
     });
 
-    it("moves many edits kept together: the column changes once at each step", () => {
+    it("preserves lingers across a transient listLoaded=false refetch when rejecting flagged edits", () => {
       vi.useFakeTimers();
       const store = new RailStore();
-      const cuts = (place: "optional" | "done") => Array.from({ length: 40 }, (_, i) => makeRow({
-        key: `s/${i}`, threadId: "t1", threadOrder: 0, at: 10 + i * 5, label: `Cut ${i}`, place, editKind: "cut",
-        ...(place === "done" ? { value: "Kept", decision: "Kept" } : { value: "−1.0 s" }),
-      }));
-      store.report("t1", { you: 0, optional: 40, working: 0, done: 0, threadOrder: 0, listLoaded: true, rows: cuts("optional") });
-      store.setLowOpen(true);
-      expect(store.view().display.sections.low).toHaveLength(40);
-
-      // Keep all 40 -> they linger in Safe edits, Kept.
-      store.report("t1", { you: 0, optional: 0, working: 0, done: 40, threadOrder: 0, listLoaded: true, rows: cuts("done") });
-      const seen: string[] = [];
-      store.subscribe(() => {
-        const v = store.view();
-        const { low, done } = v.display.sections;
-        seen.push(`low ${low.length}${low.length && low.every(r => r.leaving) ? " leaving" : ""} | done ${done.length}${done.length && done.every(r => r.arriving) ? " arriving" : ""}`);
-      });
-
-      vi.advanceTimersByTime(LINGER_MS);
-      expect(seen).toEqual(["low 40 leaving | done 0"]);
-      vi.advanceTimersByTime(LINGER_FADE_MS);
-      expect(seen.slice(1)).toEqual(["low 0 | done 40 arriving"]);
-      vi.advanceTimersByTime(ARRIVE_MS);
-      expect(seen.slice(2)).toEqual(["low 0 | done 40"]);
-      store.dispose();
-    });
-
-    it("preserves lingers across a transient listLoaded=false refetch when rejecting flagged and safe edits", () => {
-      vi.useFakeTimers();
-      const store = new RailStore();
-      store.setLowOpen(true);
       store.report("t1", {
         you: 2, optional: 1, working: 0, done: 0, threadOrder: 0, listLoaded: true,
         rows: [
@@ -437,10 +377,8 @@ describe("RailStore", () => {
         ["Flagged keep", "you"],
         ["Flagged reject", "you"],
       ]);
-      expect(store.view().display.sections.low.map(r => [r.label, r.lingerFrom])).toEqual([
-        ["Safe reject", "optional"],
-      ]);
-      expect(store.view().display.done).toBe(0);
+      expect(store.view().display.sections.low).toHaveLength(0);
+      expect(store.view().display.done).toBe(1);
 
       vi.advanceTimersByTime(LINGER_MS + LINGER_FADE_MS);
       expect(store.view().display.sections.you).toHaveLength(0);
@@ -695,7 +633,6 @@ describe("RailStore's cached column", () => {
     expect(heard).toHaveBeenCalledTimes(1);
     expect(second.findByKey("t1:chg/0")!.members[0]!.edit).toBe(again);
     expect(second.findByKey("t1:chg/0")!.editRef).toBe(again);
-    expect(second.lowRiskParts()).toEqual([]);
     // New words on the row: built anew, and its readers are told.
     report(store, [row(again, "Zoom in closer")]);
     expect(store.view()).not.toBe(second);

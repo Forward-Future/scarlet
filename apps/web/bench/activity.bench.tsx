@@ -49,7 +49,7 @@ describe("open editor with 60 pending decisions and 240 completed edits", () => 
       root = createRoot(container);
       flushSync(() => root.render(<MemoryRouter initialEntries={["/p/" + PRJ]}><SimpleWorkspace /></MemoryRouter>));
       await new Promise(resolve => setTimeout(resolve, 0));
-      if (container.querySelectorAll(".simple-turn").length < 300 || !container.querySelector(".simple-pin")?.textContent?.includes("Looking at the timeline")) {
+      if (container.querySelectorAll(".simple-turn").length < 300 || !container.querySelector("#simple-review-rail")?.textContent?.includes("Looking at the timeline")) {
         throw new Error("Expected the loaded conversation and active run");
       }
     },
@@ -88,7 +88,7 @@ describe("open editor with 60 pending decisions and 240 completed edits", () => 
     seq = 0;
     flushSync(() => useProjectStore.setState(s => ({ current: { ...s.current!, taskEvents: { [task.id]: history } } })));
     for (let i = 1; i <= 10; i++) publish({ type: "log", text: "Checking passage " + i, data: { kind: "editor_progress" } });
-    if (!container.querySelector(".simple-pin")?.textContent?.includes("Checking passage 10")) throw new Error("Active edit did not update");
+    if (!container.querySelector("#simple-review-rail")?.textContent?.includes("Checking passage 10")) throw new Error("Active edit did not update");
   }, options);
 });
 

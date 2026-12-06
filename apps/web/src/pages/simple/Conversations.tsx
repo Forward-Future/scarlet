@@ -171,18 +171,18 @@ function draftForRow(projectId: string, thread: Thread, row: UnifiedRailRow) {
   return card?.agentDraft.trim() && aim && aim !== "whole" && targetsRow(thread, row, edits, aim) ? thread.id : draft;
 }
 
-export function useConversations(enabled: boolean, scope: readonly [string, ...unknown[]], threads: readonly Thread[],
-  sections: RailDisplayView["sections"], threadsByRun: ReadonlyMap<string, Thread> | undefined, questions: readonly Task[]) {
+export function useConversations(scope: readonly [string, ...unknown[]], threads: readonly Thread[],
+  sections: RailDisplayView["sections"], threadsByRun: ReadonlyMap<string, Thread>, questions: readonly Task[]) {
   const key = "scarlet.conversations." + JSON.stringify(scope);
-  const [saved, save] = useState<{ key: string; receipts: Receipts }>(() => ({ key, receipts: enabled ? loadReceipts(key) : {} }));
+  const [saved, save] = useState<{ key: string; receipts: Receipts }>(() => ({ key, receipts: loadReceipts(key) }));
   const [selection, setSelection] = useState<{ id: string; row?: UnifiedRailRow; draft?: string }>();
   useLayoutEffect(() => {
     setSelection(undefined);
-    if (enabled) save({ key, receipts: loadReceipts(key) });
-  }, [enabled, key]);
-  const byId = useMemo(() => new Map(enabled ? threads.map(t => [t.id, t]) : []), [enabled, threads]);
+    save({ key, receipts: loadReceipts(key) });
+  }, [key]);
+  const byId = useMemo(() => new Map(threads.map(t => [t.id, t])), [threads]);
   const threadForRow = useCallback((row: UnifiedRailRow) =>
-    (row.section === "working" && row.workingRunId ? threadsByRun?.get(row.workingRunId) : undefined)
+    (row.section === "working" && row.workingRunId ? threadsByRun.get(row.workingRunId) : undefined)
       ?? byId.get(row.nests.find(n => n.interruption)?.interruption?.threadId ?? row.threadId), [byId, threadsByRun]);
   const [projectId] = scope;
   const select = useCallback((id?: string, row?: UnifiedRailRow) => {
@@ -195,20 +195,20 @@ export function useConversations(enabled: boolean, scope: readonly [string, ...u
   const { linked, reviewCalls } = useMemo(() => {
     const linked = new Set<string>();
     const reviewCalls = new Set<string>();
-    if (enabled) for (const group of Object.values(sections)) for (const edit of group) {
+    for (const group of Object.values(sections)) for (const edit of group) {
       const thread = threadForRow(edit);
       if (!thread) continue;
       linked.add(thread.id);
       if (edit.section === "you" && edit.isCall && edit.needs) reviewCalls.add(thread.id);
     }
     return { linked, reviewCalls };
-  }, [enabled, sections, threadForRow]);
-  const rows = useMemo(() => enabled && saved.key === key ? threads.flatMap<ConversationRow>(thread => {
+  }, [sections, threadForRow]);
+  const rows = useMemo(() => saved.key === key ? threads.flatMap<ConversationRow>(thread => {
     const row = conversationRow(thread, saved.receipts[thread.id], reviewCalls.has(thread.id));
     if (row) return [row];
     if (linked.has(thread.id)) return [];
     return [{ thread, section: thread.status === "working" ? "working" : "done" }];
-  }).sort((a, b) => b.thread.updatedAt.localeCompare(a.thread.updatedAt)) : [], [enabled, key, threads, saved, linked, reviewCalls]);
+  }).sort((a, b) => b.thread.updatedAt.localeCompare(a.thread.updatedAt)) : [], [key, threads, saved, linked, reviewCalls]);
   const selectedThread = selection && saved.key === key ? byId.get(selection.id) : undefined;
   const focus = useMemo(() => {
     const picked = selection?.row;
@@ -229,10 +229,10 @@ export function useConversations(enabled: boolean, scope: readonly [string, ...u
     save(prev => prev.key !== key ? prev : { key, receipts: { ...prev.receipts, [id]: { answer, done: finished } } });
   }
   useEffect(() => {
-    if (enabled && saved.key === key) {
+    if (saved.key === key) {
       try { localStorage.setItem(key, JSON.stringify(saved.receipts)); } catch { /* Keep the session usable. */ }
     }
-  }, [enabled, key, saved]);
+  }, [key, saved]);
   const answer = current?.answer;
   const unread = current?.status && answer ? current.answerRun : undefined;
   const markRead = useCallback(() => {

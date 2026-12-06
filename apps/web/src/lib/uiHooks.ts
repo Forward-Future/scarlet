@@ -217,7 +217,7 @@ export function useFileDropTarget(
   return { over: enabled && over, dropProps };
 }
 
-const CHAT_SCROLL_CONTAINERS = ".simple-pass-list:not(.is-moment), .simple-edits, .simple-pin, .simple-chat";
+const CHAT_SCROLL_CONTAINERS = ".simple-pass-list:not(.is-moment), .simple-edits, .simple-chat";
 
 /** Whether `el` is clipped above or below any scrollable ancestor inside the chat rail. */
 export function isClippedInScrollAncestors(el: Element): boolean {
@@ -228,7 +228,7 @@ export function isClippedInScrollAncestors(el: Element): boolean {
       const view = parent.getBoundingClientRect();
       if (view.height > 0 && (box.top < view.top || box.bottom > view.bottom)) return true;
     }
-    if (parent.matches(".simple-chat, .simple-pin")) break;
+    if (parent.matches(".simple-chat")) break;
   }
   return false;
 }

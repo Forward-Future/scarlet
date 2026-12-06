@@ -647,38 +647,31 @@ it("omits the removed dictation review and workspace layout settings", async () 
   expect(el.textContent).not.toContain("Classic workspace layout");
 });
 
-it("defaults to Edits and conversations on and Learn from videos off in Alpha features", async () => {
+it("defaults to Learn from videos off in Alpha features and hides retired workspace toggles", async () => {
   vi.stubGlobal("__SCARLET_RELEASE_CHANNEL__", "stable");
-  useUiStore.getState().setAlphaFeatures({ unifiedReview: false });
 
   await open("/settings#advanced");
   const navLabels = () => [...el.querySelectorAll('nav[aria-label="Settings sections"] a')].map(a => a.textContent);
-  const toggle = el.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Edits and conversations"]')!;
+  expect(el.querySelector("#workspace")).toBeNull();
+  expect(el.querySelector('[role="switch"][aria-label="Edits and conversations"]')).toBeNull();
   const alphaCard = el.querySelector("#alpha")!;
   const learnToggle = alphaCard.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Learn from videos"]')!;
   expect(alphaCard.getAttribute("aria-label")).toBe("Alpha features");
   expect(alphaCard.textContent).toContain("Alpha");
-  expect(toggle.getAttribute("aria-checked")).toBe("true");
   expect(learnToggle.getAttribute("aria-checked")).toBe("false");
   expect(navLabels()).not.toContain("Learn");
 
   const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({
     settings: { ...settings, ...patch, alphaFeatures: { ...settings.alphaFeatures, ...(patch.alphaFeatures ?? {}) } },
   }));
-  await act(async () => { toggle.click(); });
-  expect(save).toHaveBeenCalledWith({ alphaFeatures: { unifiedReview: false, learnFromVideos: false } });
-  expect(toggle.getAttribute("aria-checked")).toBe("false");
-  await act(async () => { toggle.click(); });
-  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { unifiedReview: true, learnFromVideos: false } });
-  expect(toggle.getAttribute("aria-checked")).toBe("true");
 
   await act(async () => { learnToggle.click(); });
-  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { unifiedReview: true, learnFromVideos: true } });
+  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { learnFromVideos: true } });
   expect(learnToggle.getAttribute("aria-checked")).toBe("true");
   expect(navLabels()).toContain("Learn");
 
   await act(async () => { learnToggle.click(); });
-  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { unifiedReview: true, learnFromVideos: false } });
+  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { learnFromVideos: false } });
   expect(learnToggle.getAttribute("aria-checked")).toBe("false");
   expect(navLabels()).not.toContain("Learn");
 
