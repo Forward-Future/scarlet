@@ -302,6 +302,11 @@ export const DialogueWindowRequest = DialogueRangeRequest
 export const SOURCE_AUDIO_MOST = 60;
 /** The most audio a tool's result carries itself, in seconds. */
 export const SOURCE_AUDIO_IN_RESULT = 8;
+/**
+ * The longest passage of the edit a final review may have heard a closing-check finding in to clear it. Heard in a
+ * minute of the edit, a restart ("But it— it wasn't") was cleared in the transcript's words, said once (2026-12-05).
+ */
+export const CLEAR_HEARD_MOST = 20;
 export const SourceAudioRequest = z.object(SourceAudioOptions)
   .refine(v => v.to > v.from && v.to - v.from <= SOURCE_AUDIO_MOST + WINDOW_SLACK, `Choose a source audio window up to ${SOURCE_AUDIO_MOST} seconds`);
 /**

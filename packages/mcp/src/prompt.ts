@@ -4,7 +4,7 @@
  * provides context (timestamps, clip ids, notes, the change being revised)
  * and includes the applicable skills verbatim.
  */
-import { BUILT_IN_STYLE_SOUNDS, FLAG_CHECK_MOST, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, taskDialogueOperation, agentCapabilities, changeEdits, extractGraphicSlots, namedTimelineEdits, skillExtends, type AgentCapabilities, type CheckIn, type LearnSession, type Listener, type PictureMark, type Skill, type StyleGuideAsset, type StyleGuideColorLook, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task, type WorkspaceStateSummary } from "@scarlet/shared";
+import { BUILT_IN_STYLE_SOUNDS, CLEAR_HEARD_MOST, FLAG_CHECK_MOST, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, taskDialogueOperation, agentCapabilities, changeEdits, extractGraphicSlots, namedTimelineEdits, skillExtends, type AgentCapabilities, type CheckIn, type LearnSession, type Listener, type PictureMark, type Skill, type StyleGuideAsset, type StyleGuideColorLook, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task, type WorkspaceStateSummary } from "@scarlet/shared";
 import type { CaptionStyle, Change, Note, Project, Timeline, TimelineDiff } from "@scarlet/timeline";
 import { clipById, describeDiff, formatTimecode } from "@scarlet/timeline";
 import { summarizeProject } from "./analysis.js";
@@ -76,8 +76,12 @@ export interface WatchReviewCheckContext {
       transitions: Array<{ name: string; type: string; use?: string }> }>;
     /** The editor's notes on raw files, each at its time in that file. */
     editorNotes: Array<{ mediaId: string; time: number; text: string }>;
-    /** The recordings the video plays. */
-    recordings: Array<{ mediaId: string; name: string; kind: string; duration?: number }>;
+    /** The graphics that play in `scope`, in timeline seconds, with the style graphic each was made from, if one. */
+    graphics: Array<{ start: number; end: number; name: string; fromStyle?: string }>;
+    /** Where the request's hand-off briefs asked for a graphic by an id none of its styles has, in their words. */
+    askedOffStyle?: Array<{ graphic: string; asked: string[] }>;
+    /** Every recording the editor added, and whether the video plays it. */
+    recordings: Array<{ mediaId: string; name: string; kind: string; duration?: number; plays: boolean }>;
   };
 }
 
@@ -93,17 +97,19 @@ function buildFinalReviewPrompt(check: WatchReviewCheckContext, final: NonNullab
 
 Review ${whole ? "the whole video" : "every stretch in `scope`"} on \`version\`, in timeline seconds:
 
-1. Hear every join in \`joins\`. Listen to the edit (source_audio without mediaId, or watch_video) in consecutive passages that overlap by a couple of seconds, so each join plays with sound either side. Listen as an editor cutting dialogue by ear: a word cut off at its start or end, the first try of a line left in before the line said again, a stray syllable, sigh or breath at a cut, a sentence that no longer makes sense because the cut took out the words it needs, a repeated word or phrase, a jump in level or room tone. A transcript reads a join whole where the ear hears it broken: judge from the sound.
+1. Hear every join in \`joins\`. Listen to the edit (source_audio without mediaId, or watch_video) in consecutive passages that overlap by a couple of seconds, so each join plays with sound either side. Listen as an editor cutting dialogue by ear: a word cut off at its start or end, the first try of a line left in before the line said again, a stray syllable, sigh or breath at a cut, a sentence that no longer makes sense because the cut took out the words it needs, a repeated word or phrase, a jump in level or room tone. A transcript reads a join whole where the ear hears it broken, and a restart ("it— it wasn't") as said once: judge from the sound.
 2. Watch it end to end with watch_video, picture and sound together: graphics, B-roll, framing and text on screen as the viewer sees them, and whether each lands with the words that call for it.
-3. Check it against what the editor asked of it: their words (\`asked\`), the skills it was made with, the style (only the graphics, layouts and transitions it has, and the rules it states), and their notes on the raw files. A recording of their screen can carry their own plan for the video, such as an outline with notes on what to show: read its text with screen_text and check the edit does what it asks. Report what the skills or style ask for that the edit leaves undone or does differently, and quotes or pages the speaker reads aloud that the viewer can't see.
-4. \`closingCheckLeft\` lists what Scarlet's closing check found that the editing model left as it was. Hear or look at each one and account for every id: report it when it plays wrong, or clear it.
-5. Earlier watch-throughs' reports (\`watches\`), if any: report each genuine problem that still plays wrong.
+3. Look at each graphic in \`graphics\` once it has settled on screen (frame_contact_sheet_batch looks at up to 8 at once) and set its layout beside the style's: where the card sits, what it covers, how the speaker is framed beside it. The style's graphics, with their placements, are the layouts it has; its rules say what it rules out. Report each graphic whose layout the style doesn't have or rules out, on its own edit. \`askedOffStyle\`, when present, quotes where the editing model asked for a graphic the style doesn't have: look hardest at the graphics made for those asks.
+4. Read the editor's own plan. A recording of their screen often keeps an outline, script or notes beside what they show: for each video in \`recordings\` that shows a screen, read the text it keeps on screen (screen_text with \`standing\`). Where it is a plan for this video, check the edit does what it says to show, at the moment it names, and report each one left undone.
+5. Check it against what the editor asked of it: their words (\`asked\`), the skills it was made with, the style's rules, and their notes on the raw files. Report what the skills or style ask for that the edit leaves undone or does differently, and quotes or pages the speaker reads aloud that the viewer can't see.
+6. \`closingCheckLeft\` lists what Scarlet's closing check found that the editing model left as it was. Account for every id: report it when it plays wrong, or clear it. Clear one only after hearing it in a passage of the edit of at most ${CLEAR_HEARD_MOST} s around it, and quote in \`fine\` every word you heard there, false starts and repeats included. One cleared without so close a listen reaches the editor as the check found it.
+7. Earlier watch-throughs' reports (\`watches\`), if any: report each genuine problem that still plays wrong.
 
 Skip what \`appliedEdits\` already flags (\`needsReview: true\`) or a To do in \`todos\` already covers, taste the skills and style leave open, and anything that looks and sounds right. Verify each problem on \`version\` before you report it, and give its time from what you heard or saw.
 
 Return only a JSON array, \`[]\` when nothing plays wrong and nothing is left to account for:
 {"start":123.4,"end":125.0,"changeId":"chg_...","spot":0,"check":"One short plain sentence telling the editor what plays wrong here, at most ${FLAG_CHECK_MOST} characters"} for each problem; add "left":"<id>" when it is one of \`closingCheckLeft\`.
-{"left":"<id>","fine":"What plays there, in a few words"} for each id in \`closingCheckLeft\` that plays right.
+{"left":"<id>","fine":"Every word heard there, as said"} for each id in \`closingCheckLeft\` that plays right.
 
 - \`start\` and \`end\` are the few seconds on \`version\` where it plays.
 - Give the \`changeId\` and \`spot\` of the edit in \`appliedEdits\` that is responsible (a cut whose join plays wrong, a graphic that breaks the style); omit them when none is, and Scarlet leaves a To do there.
@@ -568,7 +574,7 @@ The editor sets the brief. You decide what context to inspect, which tools to us
 
 - The project summary, task, selected position or range, and supplied feedback are below, current as this run starts: begin from them. \`project_get\` reads the project's state and the recorded edit context again later in the run. \`timeline_get\` shows clip placement, tracks, transforms, effects, markers and version. \`skills_list\` provides the enabled skill library.
 - \`transcript_get\`, \`transcript_search\`, \`dialogue_scan\`, \`media_profile\`, waveform data, and the available picture and audio inspection tools give different views of the footage. Source times refer to the recording. Timeline times refer to a version of the edit. \`timeline_at\` maps between them. Requesting missing transcript or waveform data starts or joins preparation. Transcript word times are approximate. Waveform silences, dialogue scan pauses and \`dialogue_check_join\` measure the recorded audio.
-- A recording of the editor's screen can carry their own plan for this video, such as an outline with notes on what to show where; \`screen_text\` reads it. What it asks of the edit is the editor's direction, as their notes are.
+- A recording of the editor's screen can carry their own plan for this video, such as an outline with notes on what to show where; \`screen_text\` with \`standing\` reads the text it keeps on screen. What it asks of the edit is the editor's direction, as their notes are.
 - \`timeline_transcript\`, \`timeline_join_audit\` and \`timeline_diff\` show what a version plays, measure how each join sounds and compare versions, so you can check an edit from measurements.
 - \`notes_list\`, \`change_list\`, and \`change_get\` give feedback, change states and affected versions. \`change_review_cut\` compares a saved edit.
 - \`edits_list\` lists edits across Needs review, Safe edits, Working, and Done (for this mix or across all mixes). \`mix_list\` lists all mixes and their states, \`version_history\` reads saved versions, \`tasks_list\` reads running/queued/failed tasks and wait reasons, and \`scarlet_status\` reads renders, YouTube, pending learnings, activity, usage, settings, hosts, LUTs, transition packs, storage, media caches, and other projects.
