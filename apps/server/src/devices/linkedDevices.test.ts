@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { execFileSync } from "node:child_process";
-import { appendFile, mkdir, mkdtemp, readdir, readFile, rm, truncate, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, open, readdir, readFile, rm, stat, truncate, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -1312,7 +1313,10 @@ it("sends files to a project on another computer with progress, and pauses, resu
     return file;
   }));
   const arrived = async () => (await studio.client.media(project.id)).media.map(m => m.name).sort();
-  const partial = async () => (await readdir(studio.ctx.paths.media(project.id)).catch(() => [])).filter(n => n.endsWith(".part"));
+  const partial = async () => [
+    ...(await readdir(studio.ctx.paths.media(project.id)).catch(() => [])).filter(n => n.endsWith(".part")),
+    ...(await readdir(join(studio.ctx.paths.root, "device-sends")).catch(() => [])).filter(n => n.endsWith(".part")),
+  ];
 
   // Advertise a relay route so FileSend exposes how the transfer is connected.
   for (const c of account.computers.values()) if (c.options.hostname.includes("studio")) { c.route = "relay"; c.relay = "sfo"; }
@@ -1741,12 +1745,12 @@ it("reuses existing raw videos on the destination during FileSends and direct re
 
   const uploadedUrls: string[] = [];
   const reuseUrls: string[] = [];
-  const isMediaUpload = (path: string, method?: string) =>
-    (method === "POST" && /^\/api\/projects\/[^/]+\/media(?:\?|$)/.test(path))
+  const isUpload = (path: string, method?: string) =>
+    (method === "POST" && (/^\/api\/projects\/[^/]+\/media(?:\?|$)/.test(path) || /^\/send\/[^/]+\/complete$/.test(path)))
     || (method === "PUT" && /^\/api\/projects\/[^/]+\/media\/chunks\/[^/]+$/.test(path));
   const origRequest = laptop.links.request.bind(laptop.links);
   const requestSpy = vi.spyOn(laptop.links, "request").mockImplementation((peer, path, init, opts) => {
-    if (isMediaUpload(path, init?.method)) uploadedUrls.push(path);
+    if (isUpload(path, init?.method)) uploadedUrls.push(path);
     if (init?.method === "POST" && path === "/media/reuse") reuseUrls.push(path);
     return origRequest(peer, path, init, opts);
   });
@@ -1785,7 +1789,7 @@ it("reuses existing raw videos on the destination during FileSends and direct re
   uploadedUrls.length = 0;
   requestSpy.mockImplementation(async (peer, path, init, opts) => {
     if (path === "/media/reuse") return Response.json({ error: { code: "forbidden", message: "Do this on Studio." } }, { status: 403 });
-    if (isMediaUpload(path, init?.method)) uploadedUrls.push(path);
+    if (isUpload(path, init?.method)) uploadedUrls.push(path);
     return origRequest(peer, path, init, opts);
   });
   const { project: project3 } = await studio.client.createProject({ name: "Legacy Peer Send" });
@@ -1896,3 +1900,285 @@ it("automatically saves an onHost export on the host machine when its render fin
     studio.ctx.options.env = prevEnv;
   }
 }, 15_000);
+
+it("resumes a transfer from the confirmed byte offset across sender restart, receiver restart, and network drops without re-sending earlier bytes", async () => {
+  const { studio, laptop } = await paired();
+  const call = async (method: string, path = "", body?: unknown) => {
+    const res = await fetch(laptop.baseUrl + "/api/devices/sends" + path, {
+      method,
+      headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+      ...(body !== undefined && { body: JSON.stringify(body) }),
+    });
+    return (await res.json() as { sends: FileSend[] }).sends;
+  };
+  const { project } = await studio.client.createProject({ name: "Resumable" });
+
+  // Deterministic 5 MiB valid PNG (header + patterned body so corruption or mis-offset is guaranteed to change SHA-256).
+  const pngHeader = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  const payload = Buffer.alloc(5 * 1024 * 1024);
+  pngHeader.copy(payload, 0);
+  for (let i = pngHeader.length; i < payload.length; i++) payload[i] = (i * 31 + (i >> 8)) & 0xff;
+  const expectedHash = createHash("sha256").update(payload).digest("hex");
+  const sourceFile = join(laptop.root, "camera.png");
+  await writeFile(sourceFile, payload);
+
+  const stagedDir = join(studio.ctx.paths.root, "device-sends");
+  const chunkOffsets: number[] = [];
+  const origReceive = studio.links.incomingSends.receive.bind(studio.links.incomingSends);
+  let phase: "beforeSenderRestart" | "beforeReceiverRestart" | "normal" = "beforeSenderRestart";
+  let resolveSenderInterrupt!: () => void;
+  const senderInterrupted = new Promise<void>(r => { resolveSenderInterrupt = r; });
+  let firstOffsetAfterSenderRestart = -1;
+  let offsetBeforeReceiverRestart = 0;
+
+  vi.spyOn(studio.links.incomingSends, "receive").mockImplementation(async (peer, url, req) => {
+    if (url.pathname.endsWith("/chunk") && req.method === "PUT") {
+      const offset = Number(url.searchParams.get("offset"));
+      if (phase === "beforeSenderRestart" && offset > 0) {
+        // Chunk 0 (1 MiB) is already committed on destination; interrupt mid-transfer to simulate sender restart.
+        phase = "beforeReceiverRestart";
+        firstOffsetAfterSenderRestart = offset;
+        resolveSenderInterrupt();
+        throw new Error("sender disconnected");
+      }
+      if (phase === "beforeReceiverRestart" && offset > firstOffsetAfterSenderRestart) {
+        // Simulate receiver crash/restart after writing partial uncommitted tail bytes to disk.
+        phase = "normal";
+        offsetBeforeReceiverRestart = offset;
+        const importId = url.pathname.split("/")[2]!;
+        const partFile = studio.links.incomingSends.partPath(importId);
+        await appendFile(partFile, Buffer.alloc(12_345, 0xaa));
+        // Clear in-memory running hash as a fresh receiver process would on restart.
+        (studio.links.incomingSends as unknown as { runningHashes: Map<string, unknown> }).runningHashes.clear();
+        return Response.json({ error: { code: "restarting", message: "Restarting" } }, { status: 503 });
+      }
+      chunkOffsets.push(offset);
+    }
+    return origReceive(peer, url, req);
+  });
+
+  const [started] = await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: [sourceFile] });
+  const sendId = started!.id;
+
+  // Wait until chunk 0 committed and chunk 1 triggered the simulated sender restart.
+  await senderInterrupted;
+  const job = (laptop.links.sends as unknown as { jobs: Map<string, { controller: AbortController; items: Array<{ importId: string; sent?: number }> }> }).jobs.get(sendId)!;
+  const importId = job.items[0]!.importId;
+  expect(job.items[0]!.sent).toBe(firstOffsetAfterSenderRestart);
+  expect(firstOffsetAfterSenderRestart).toBeGreaterThan(0);
+
+  // Simulate sender Scarlet restarting cleanly.
+  job.controller.abort();
+  (laptop.links.sends as unknown as { jobs: Map<string, unknown> }).jobs.clear();
+  laptop.ctx.db.prepare("UPDATE linked_sends SET worker=NULL").run();
+
+  // Partial file is still intact on the receiving computer.
+  expect((await stat(studio.links.incomingSends.partPath(importId))).size).toBe(firstOffsetAfterSenderRestart);
+
+  // Restarted sender engine recovers the send: progress stays at saved offset (never drops to 0).
+  laptop.links.sends.recover();
+  const afterRestart = (await call("GET"))[0];
+  if (afterRestart) expect(afterRestart.sent).toBeGreaterThanOrEqual(firstOffsetAfterSenderRestart);
+
+  // When receiver returns 503 mid-transfer, sender enters waiting while keeping its confirmed progress.
+  await vi.waitFor(async () => {
+    const [cur] = await call("GET");
+    if (!cur) return;
+    if (offsetBeforeReceiverRestart > 0) expect(cur.sent).toBeGreaterThanOrEqual(offsetBeforeReceiverRestart);
+  }, { timeout: 10_000 });
+
+  // Transfer completes cleanly across both restarts!
+  await vi.waitFor(async () => expect(await call("GET")).toEqual([]), { timeout: 25_000 });
+
+  // Offset 0 was ONLY sent once — neither restart re-sent earlier committed chunks.
+  expect(chunkOffsets.filter(o => o === 0)).toHaveLength(1);
+  expect(new Set(chunkOffsets).size).toBe(chunkOffsets.length);
+  expect(chunkOffsets).toEqual([...chunkOffsets].sort((a, b) => a - b));
+
+  // Imported media matches original bytes and SHA-256 bit-for-bit, and staging is cleaned up.
+  const { media } = await studio.client.media(project.id);
+  expect(media).toHaveLength(1);
+  expect(media[0]!.name).toBe("camera.png");
+  expect(media[0]!.hash).toBe(expectedHash);
+  expect(await readdir(stagedDir).catch(() => [])).toEqual([]);
+  expect(studio.ctx.db.prepare("SELECT 1 FROM linked_incoming_sends").all()).toEqual([]);
+}, 60_000);
+
+it("cleans up staged partial uploads on cancel (even when receiver is offline), on peer unlink, and when stale or project trashed", async () => {
+  const { studio, laptop, account } = await paired();
+  const call = async (method: string, path = "", body?: unknown) => {
+    const res = await fetch(laptop.baseUrl + "/api/devices/sends" + path, {
+      method,
+      headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+      ...(body !== undefined && { body: JSON.stringify(body) }),
+    });
+    return (await res.json() as { sends: FileSend[] }).sends;
+  };
+  const { project } = await studio.client.createProject({ name: "Cleanup" });
+  const png = Buffer.concat([
+    Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"),
+    Buffer.alloc(4 * 1024 * 1024, 0x42),
+  ]);
+  const file = join(laptop.root, "clip.png");
+  await writeFile(file, png);
+  const stagedFiles = () => readdir(join(studio.ctx.paths.root, "device-sends")).catch(() => []);
+
+  // Let one chunk commit, then pause cleanly.
+  const origReceive = studio.links.incomingSends.receive.bind(studio.links.incomingSends);
+  let resolveCommitted!: () => void;
+  const committed = new Promise<void>(r => { resolveCommitted = r; });
+  let holdSecond = true;
+  vi.spyOn(studio.links.incomingSends, "receive").mockImplementation(async (peer, url, req) => {
+    if (holdSecond && url.pathname.endsWith("/chunk") && Number(url.searchParams.get("offset")) > 0) {
+      resolveCommitted();
+      await new Promise(r => setTimeout(r, 1500));
+    }
+    return origReceive(peer, url, req);
+  });
+
+  const [send] = await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: [file] });
+  await committed;
+  await call("PUT", "/" + send!.id, { paused: true });
+  holdSecond = false;
+  expect((await stagedFiles()).length).toBe(1);
+
+  // Take receiver offline, cancel on sender, then bring receiver back -> deferred discard cleans up the partial file.
+  const studioNet = [...account.computers.values()].find(c => c.options.hostname.includes("studio"))!;
+  studioNet.online = false;
+  await laptop.links.refresh();
+  await call("DELETE", "/" + send!.id);
+  expect((laptop.ctx.db.prepare("SELECT 1 FROM linked_send_discards").all()).length).toBe(1);
+  expect((await stagedFiles()).length).toBe(1);
+
+  studioNet.online = true;
+  (laptop.links as unknown as { unreachable: Map<string, number> }).unreachable.clear();
+  await laptop.links.refresh();
+  laptop.links.sends.recover();
+  await vi.waitFor(async () => {
+    expect(await stagedFiles()).toEqual([]);
+    expect(studio.ctx.db.prepare("SELECT 1 FROM linked_incoming_sends").all()).toEqual([]);
+    expect(laptop.ctx.db.prepare("SELECT 1 FROM linked_send_discards").all()).toEqual([]);
+  }, { timeout: 10_000 });
+
+  // Stale sweep removes staged transfers untouched past 7 days or belonging to a trashed project.
+  const openOne = async (id: string, projectId: string) => {
+    const res = await laptop.links.request(studio.links.id, `/send/${id}/open`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ projectId, name: "stale.png", size: 1024, headHash: "0".repeat(64) }),
+    });
+    expect(res.ok).toBe(true);
+  };
+  const { project: trashed } = await studio.client.createProject({ name: "Trashed" });
+  const idExpired = "11111111-1111-4111-8111-111111111111";
+  const idTrashed = "22222222-2222-4222-8222-222222222222";
+  await openOne(idExpired, project.id);
+  await openOne(idTrashed, trashed.id);
+  expect((await stagedFiles()).length).toBe(2);
+
+  await studio.client.deleteProject(trashed.id);
+  expect(await studio.links.incomingSends.sweepStale(Date.now())).toBe(1);
+  expect(await stagedFiles()).toEqual([`${idExpired}.part`]);
+
+  // Still kept at day 6, swept past day 7.
+  expect(await studio.links.incomingSends.sweepStale(Date.now() + 6 * 86_400_000)).toBe(0);
+  expect(await studio.links.incomingSends.sweepStale(Date.now() + 8 * 86_400_000)).toBe(1);
+  expect(await stagedFiles()).toEqual([]);
+
+  // Unlinking a computer drops its staged transfers immediately.
+  const idUnlink = "33333333-3333-4333-8333-333333333333";
+  await openOne(idUnlink, project.id);
+  expect(await stagedFiles()).toEqual([`${idUnlink}.part`]);
+  await studio.links.remove(laptop.links.id);
+  await vi.waitFor(async () => expect(await stagedFiles()).toEqual([]), { timeout: 5_000 });
+}, 60_000);
+
+it("resets on tail mismatch, preserves completed staging if complete is interrupted, and falls back to legacy upload on 403", async () => {
+  const { studio, laptop } = await paired();
+  const call = async (method: string, path = "", body?: unknown) => {
+    const res = await fetch(laptop.baseUrl + "/api/devices/sends" + path, {
+      method,
+      headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+      ...(body !== undefined && { body: JSON.stringify(body) }),
+    });
+    return (await res.json() as { sends: FileSend[] }).sends;
+  };
+  const { project } = await studio.client.createProject({ name: "EdgeCases" });
+  const pngHeader = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  const makePng = (fill: number) => {
+    const buf = Buffer.alloc(3 * 1024 * 1024, fill);
+    pngHeader.copy(buf, 0);
+    return { buf, hash: createHash("sha256").update(buf).digest("hex") };
+  };
+  const dataA = makePng(0x17), dataB = makePng(0x28), dataC = makePng(0x39);
+  const fileA = join(laptop.root, "tail.png");
+  const fileB = join(laptop.root, "complete.png");
+  const fileC = join(laptop.root, "legacy.png");
+  await Promise.all([writeFile(fileA, dataA.buf), writeFile(fileB, dataB.buf), writeFile(fileC, dataC.buf)]);
+
+  // 1. Tail mismatch on destination: sender detects mismatch and cleanly resets to 0 instead of producing corrupt media.
+  const origReceive = studio.links.incomingSends.receive.bind(studio.links.incomingSends);
+  let corrupted = false;
+  let sawReset = false;
+  const receiveSpy = vi.spyOn(studio.links.incomingSends, "receive").mockImplementation(async (peer, url, req) => {
+    if (url.pathname.endsWith("/open")) {
+      const cloned = req.clone();
+      const body = await cloned.json().catch(() => ({})) as { reset?: boolean };
+      if (body.reset) sawReset = true;
+    }
+    if (!corrupted && url.pathname.endsWith("/chunk") && Number(url.searchParams.get("offset")) > 0) {
+      corrupted = true;
+      const importId = url.pathname.split("/")[2]!;
+      const partFile = studio.links.incomingSends.partPath(importId);
+      const fh = await open(partFile, "r+");
+      try { await fh.write(Buffer.from([0xff]), 0, 1, 1024 * 1024 - 16); } finally { await fh.close(); }
+      return Response.json({ error: { code: "transient", message: "Dropped" } }, { status: 503 });
+    }
+    return origReceive(peer, url, req);
+  });
+
+  await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: [fileA] });
+  await vi.waitFor(async () => expect(await call("GET")).toEqual([]), { timeout: 25_000 });
+  expect(sawReset).toBe(true);
+  expect((await studio.client.media(project.id)).media.find(m => m.name === "tail.png")?.hash).toBe(dataA.hash);
+
+  // 2. Receiver interrupted during `complete`: staged 100% file is preserved and retry finishes with 0 extra chunks.
+  let chunksAfterCompleteFail = 0;
+  let completeFailed = false;
+  receiveSpy.mockImplementation(async (peer, url, req) => {
+    if (completeFailed && url.pathname.endsWith("/chunk")) chunksAfterCompleteFail++;
+    if (!completeFailed && url.pathname.endsWith("/complete")) {
+      completeFailed = true;
+      return Response.json({ error: { code: "restarting", message: "Restarting" } }, { status: 503 });
+    }
+    return origReceive(peer, url, req);
+  });
+
+  const [sendB] = await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: [fileB] });
+  const importIdB = (laptop.links.sends as unknown as { jobs: Map<string, { items: Array<{ importId: string }> }> }).jobs.get(sendB!.id)!.items[0]!.importId;
+  await vi.waitFor(() => expect(completeFailed).toBe(true), { timeout: 10_000 });
+  // Staged file stays at 100% on disk after the interrupted complete.
+  expect((await stat(studio.links.incomingSends.partPath(importIdB))).size).toBe(dataB.buf.length);
+  await vi.waitFor(async () => expect(await call("GET")).toEqual([]), { timeout: 25_000 });
+  expect(chunksAfterCompleteFail).toBe(0);
+  expect((await studio.client.media(project.id)).media.find(m => m.name === "complete.png")?.hash).toBe(dataB.hash);
+
+  // Re-opening an already-imported transfer returns `{ done: true }` immediately without re-sending.
+  const idempotent = await laptop.links.request(studio.links.id, `/send/${importIdB}/open`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ projectId: project.id, name: "complete.png", size: dataB.buf.length, headHash: "0".repeat(64) }),
+  });
+  expect(await idempotent.json()).toMatchObject({ done: true, media: { name: "complete.png", hash: dataB.hash } });
+
+  // 3. Older destination returning 403 on `/send/:id/open`: falls back transparently to legacy whole-file upload.
+  receiveSpy.mockImplementation(async (_peer, url) => {
+    if (url.pathname.endsWith("/open")) {
+      return Response.json({ error: { code: "forbidden", message: "Do this on Mac Studio." } }, { status: 403 });
+    }
+    throw new Error("Unexpected /send call during legacy fallback");
+  });
+  await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: [fileC] });
+  await vi.waitFor(async () => expect(await call("GET")).toEqual([]), { timeout: 25_000 });
+  expect((await studio.client.media(project.id)).media.find(m => m.name === "legacy.png")?.hash).toBe(dataC.hash);
+}, 60_000);

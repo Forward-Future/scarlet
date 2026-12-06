@@ -41,6 +41,7 @@ export function itemMeta(item: FileSendItem, phase: FileSendPhase | undefined, c
       if (item.size && item.sent > 0) return `Paused · ${fmtBytes(item.sent)} of ${fmtBytes(item.size)}`;
       return item.size ? `Paused · ${fmtBytes(item.size)}` : "Paused";
     case "waiting":
+      if (item.size && item.sent > 0) return `Waiting · ${fmtBytes(item.sent)} of ${fmtBytes(item.size)}`;
       return item.size ? `Waiting · ${fmtBytes(item.size)}` : "Waiting";
     case "finishing":
       return `Saving on ${computer}…`;
@@ -50,7 +51,10 @@ export function itemMeta(item: FileSendItem, phase: FileSendPhase | undefined, c
       return "Failed";
     case "sending":
       if (phase === "checking") return item.size ? `Checking on ${computer}… · ${fmtBytes(item.size)}` : `Checking on ${computer}…`;
-      if (phase === "connecting") return item.size ? `Connecting… · ${fmtBytes(item.size)}` : "Connecting…";
+      if (phase === "connecting") {
+        if (item.size && item.sent > 0) return `Connecting… · ${fmtBytes(item.sent)} of ${fmtBytes(item.size)}`;
+        return item.size ? `Connecting… · ${fmtBytes(item.size)}` : "Connecting…";
+      }
       if (phase === "stalled") {
         return item.size ? `Waiting on network… · ${fmtBytes(item.sent)} of ${fmtBytes(item.size)}` : "Waiting on network…";
       }
