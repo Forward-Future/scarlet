@@ -141,5 +141,22 @@ it("states in the editing contract that graphics ending at or right before a cut
   expect(prompt).toContain("Never float bare text or detached screenshot strips over transparent video");
   expect(prompt).toContain("keep every highlight clearly visible against its surface");
   expect(prompt).toContain("Keep brand bars and accent marks sparing rather than stamping one onto every graphic");
-  expect(prompt).toContain("never cram two peer items into a single-stat card or settle for a bare text-and-arrow box");
+  expect(prompt).toContain("never cram two peer items into a single-stat card, never settle for a bare text-and-arrow box");
+  expect(prompt).toContain("flat unstyled dark text rectangle");
+
+  const watchPrompt = buildSystemPrompt({
+    project: "",
+    skills: [],
+    watchCheck: { version: "v1", from: 0, to: 29, question: "How does this opening play?" },
+  });
+  expect(watchPrompt).toContain("low-craft or placeholder graphic");
+  expect(watchPrompt).toContain("raw ↑/↓ arrows");
+
+  const handOffPrompt = buildSystemPrompt({
+    project: "",
+    skills: [],
+    handOff: { name: "Motion graphics", request: "Add visuals" },
+  });
+  expect(handOffPrompt).toContain("Never fall back to a copy-pasted flat dark box");
+  expect(handOffPrompt).toContain("exitDuration: 0");
 });

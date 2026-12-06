@@ -311,17 +311,25 @@ const MADE_WITH = "The editor made this video with this skill. What it says they
 /**
  * The skills a request's prompt carries. A fix that chooses no skill gets the ones the editor ran on this video, in full:
  * none of the 51 follow-ups on one edit had looked theirs up, so rules they had just approved were broken by the next
- * fix and asked for again (2026-12-03).
+ * fix and asked for again (2026-12-03). A hand-off whose kind matches an enabled skill (such as `motion-graphics`) also
+ * carries that skill in full so delegated runs never miss its craft rules.
  */
 export function taskSkills(ctx: Ctx, task: Task): Skill[] {
   const ran = ctx.repos.tasks.select(`project_id = ? AND id != ? AND state NOT IN ('queued', 'cancelled')
     AND kind IN (${PROJECT_EDIT_TASK_KINDS.map(() => "?").join(", ")}) AND json_type(json, '$.context.skillIds') = 'array'`,
   [task.projectId, task.id, ...PROJECT_EDIT_TASK_KINDS]).flatMap(t => t.context.skillIds ?? []);
-  return assistantSkills(ctx.repos.skills.select("1=1", [], "name ASC"), task.context.skillIds, true, new Set(ran));
+  const all = ctx.repos.skills.select("1=1", [], "name ASC");
+  const handOffType = task.kind === "hand_off" ? task.context.handOff?.typeId?.trim().toLowerCase() : undefined;
+  const handOffSkill = handOffType ? all.find(s => s.enabled && s.name.toLowerCase() === handOffType) : undefined;
+  const selected = task.context.skillIds?.length
+    ? (handOffSkill && !task.context.skillIds.includes(handOffSkill.id) ? [...task.context.skillIds, handOffSkill.id] : task.context.skillIds)
+    : task.context.skillIds;
+  const expandFull = !selected?.length && handOffSkill ? new Set([handOffSkill.id]) : undefined;
+  return assistantSkills(all, selected, true, new Set(ran), expandFull);
 }
 
 // Pinned skills guide the prompt. The agent can look up any enabled skill.
-export function assistantSkills(skills: Skill[], selected: string[] | undefined, forPrompt: boolean, ran?: ReadonlySet<string>) {
+export function assistantSkills(skills: Skill[], selected: string[] | undefined, forPrompt: boolean, ran?: ReadonlySet<string>, expandFull?: ReadonlySet<string>) {
   // A chosen skill that builds on others brings them along, first and in the order it names them, each with the
   // guides it builds on in turn: the editor's own style is read on top of the guides.
   if (forPrompt && selected?.length) {
@@ -344,7 +352,7 @@ export function assistantSkills(skills: Skill[], selected: string[] | undefined,
     // House rules and explicitly selected skills belong in the initial prompt.
     // Workflows Scarlet came with, customized or renamed or not, are read one pass at a time.
     if (forPrompt && ran?.has(skill.id)) return { ...skill, content: skill.content.replace(/^(---\r?\n[\s\S]*?\r?\n---\r?\n?)?/, front => `${front}\n${MADE_WITH}\n\n`) };
-    if (!forPrompt || !stockCopy(skill)) return skill;
+    if (!forPrompt || expandFull?.has(skill.id) || !stockCopy(skill)) return skill;
     return { ...skill, content: `Read this workflow when it applies using skills_list with skillId "${skill.id}".` };
   });
 }

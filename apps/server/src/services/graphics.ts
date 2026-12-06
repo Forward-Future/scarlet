@@ -475,8 +475,8 @@ function checkSourcePictures(check: SourcePictureCheck, outputScale: number, sam
   throw badRequest("graphic_capture_too_small", `${sizes.join(". ")}. Use the original image, save a full-resolution frame with media_frame (with path) or { mediaId, t, area }, or recapture the page at high resolution with web_capture. Otherwise show a wider crop or use a smaller layout. Enlarging the file won't restore detail.`);
 }
 
-/** Reject bare transparent text, detached unbacked screenshot strips, skinny headline-only ribbons, and invisible highlights before adding the graphic. */
-function checkGraphicLegibility(sample: GraphicLegibilitySample) {
+/** Reject bare transparent text, detached unbacked screenshot strips, skinny headline-only ribbons, invisible highlights, and low-craft custom bare-arrow / flat unseparated dark cards before adding the graphic. */
+function checkGraphicLegibility(sample: GraphicLegibilitySample, opts?: { isCustom?: boolean }) {
   const issues: string[] = [];
   let code = "";
   if (sample.unbackedText.length) {
@@ -504,6 +504,16 @@ function checkGraphicLegibility(sample: GraphicLegibilitySample) {
         ? `A highlight uses multiply/darken blending over a dark surface, which makes the highlight bar invisible. Use a dark-surface highlight mode (such as screen or normal blending, ink="dark" or "underline" in a saved design, or a light-mode capture) so the highlight stands out clearly.`
         : "A highlight has too little contrast against its background to be clearly visible. Use a brighter, higher-contrast highlight color or blend mode that stands out unmistakably over the surface.",
     );
+  }
+  if (opts?.isCustom && sample.bareArrowTextCards?.length) {
+    code ||= "graphic_bare_arrow_card";
+    const labels = sample.bareArrowTextCards.slice(0, 3).map(t => quote(t.text)).join(", ");
+    issues.push(`This custom graphic (${labels}) uses plain text with raw Unicode arrows (↑/↓) instead of a real visual. Never ship a bare text-and-arrow box: either show a real chart/source capture, use a fitting saved style template, or build a genuine custom visual with crisp inline SVG sparklines or vector trend indicators, equal row hierarchy, restrained semantic color, subtle rim/shadow separation, and speech-synced staggered animation (or stay on clean camera).`);
+  }
+  if (opts?.isCustom && sample.flatDarkCards?.length) {
+    code ||= "graphic_flat_dark_card";
+    const labels = sample.flatDarkCards.slice(0, 3).map(t => quote(t.text)).join(", ");
+    issues.push(`This custom dark card (${labels}) is a flat text-only rectangle floating over video with no rim/border, drop shadow, backdrop blur, gradient edge fade, or visual element, so it melts into dark footage and looks unfinished. Either use a fitting saved style template or give the custom card real visual craft: a soft dark gradient edge fade behind its side of the frame, a subtle 1px light rim and soft drop shadow, clear typographic hierarchy, and purposeful inline SVG icons/visuals or speech-synced reveals (or leave clean camera if no graphic earns its place).`);
   }
   if (issues.length) throw badRequest(code, issues.join(" "));
 }
@@ -745,9 +755,15 @@ function executePreparedGraphic(
       const drawn = await renderGraphic({
         htmlFile: page, width, height, scale, fps, duration, output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal,
         ...(pictureCheck && { checkImages: (samples: GraphicImageSample[]) => checkSourcePictures(pictureCheck, outputScale, samples) }),
-        checkLegibility: checkGraphicLegibility,
+        checkLegibility: sample => checkGraphicLegibility(sample, { isCustom: !design }),
         onProgress: hooks?.onProgress,
       });
+      if (!design && !drawn.missingFonts.length && drawn.hasAnimationHook && drawn.identicalFrames && drawn.frames > 2 && duration >= 0.5) {
+        throw badRequest(
+          "graphic_static_animation",
+          `This custom graphic defines animation (window.scarletSeek or CSS/Web Animations), but every frame across its ${duration.toFixed(1)} s duration rendered identically. Fix its selectors and cue timings so the graphic actually enters and animates within 0–${duration.toFixed(1)} s (avoid querying missing elements or scheduling cues past ${duration.toFixed(1)} s).`,
+        );
+      }
       const identicalFrames = Boolean(design && drawn.identicalFrames);
       if (identicalFrames) notices.push(NO_MOTION);
       const artifact = drawn.output;
