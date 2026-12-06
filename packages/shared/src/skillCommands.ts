@@ -51,6 +51,15 @@ export function skillRuns(skill: Pick<Skill, "content">): string[] {
   return headerList(skill.content, "runs").filter(name => builtIn(name));
 }
 
+/**
+ * Everything a skill's header says it guides under `runs:`: Scarlet's built-in commands, and the kinds of work the
+ * editor gives other models in Settings → Models, by their id (`runs: motion-graphics`). A hand-off of that kind carries
+ * the skill in full, whatever the skill is called.
+ */
+export function skillGuides(skill: Pick<Skill, "content">): string[] {
+  return headerList(skill.content, "runs");
+}
+
 /** The enabled skills that guide a built-in command. */
 export function commandGuides(command: string, library: readonly Skill[]): Skill[] {
   return library.filter(skill => skill.enabled && skillRuns(skill).includes(command));

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createProject } from "@scarlet/timeline";
-import { skillOperation, skillRuns, type Skill } from "@scarlet/shared";
+import { skillGuides, skillOperation, skillRuns, type Skill } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { BUNDLED_SKILLS } from "../bundledSkills.js";
@@ -517,6 +517,17 @@ describe("the skills Scarlet comes with", () => {
     await upgrade();
     expect(saved()).toEqual(mine);
     expect(app.ctx.repos.skillVersions.list(mine.id).at(-1)?.version).toBe(mine.version);
+  });
+
+  it("gives an edited copy of a shipped skill the kind of work it now says it guides", async () => {
+    const stock = BUNDLED_SKILLS.find(s => s.folder === "motion-graphics")!.content;
+    expect(skillGuides({ content: stock })).toEqual(["motion-graphics"]);
+    seedSkillList(app.ctx, [{ folder: "motion-graphics", content: stock.replace(/runs: motion-graphics\r?\n/, "") }]);
+    const copy = () => app.ctx.repos.skills.select("name = ?", ["motion-graphics"])[0]!;
+    updateSkill(app.ctx, editor, copy(), { content: `${copy().content}\nMy own cards.\n` });
+    await upgrade();
+    expect(skillGuides(copy())).toEqual(["motion-graphics"]);
+    expect(copy().content).toContain("My own cards.");
   });
 
   it("makes a stock skill edited under an earlier build the editor's own, and keeps unedited ones current", async () => {

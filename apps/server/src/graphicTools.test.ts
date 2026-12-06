@@ -367,12 +367,11 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(textOf(editableImport)).toContain("graphic_render");
   });
 
-  it("rejects bare transparent text, unbacked split screenshot strips, and multiply highlights on dark pages before adding media", async () => {
+  it("reports how a graphic sits on the footage, and refuses only a highlight that can't be seen", async () => {
     const work = await mkdtemp(join(dir, "legibility-"));
     const darkShot = join(work, "dark-article.png");
     await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x181818:s=320x180:d=1", "-frames:v", "1", darkShot]);
     const call = await session({ ...agentCapabilities("claude"), files: true }, undefined, work);
-    const before = workspace.ctx.repos.projects.listMedia(projectId).length;
 
     const transparentText = await call("graphic_render", {
       html: `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
@@ -381,8 +380,9 @@ describe.skipIf(!hasChrome())("graphics", () => {
       duration: 0.4,
       fps: 5,
     });
-    expect(transparentText.isError, textOf(transparentText)).toBe(true);
-    expect(textOf(transparentText)).toContain("transparent background");
+    // How a graphic sits on the footage is taste: it is saved, and what Scarlet noticed comes back in problems.
+    expect(transparentText.isError, textOf(transparentText)).toBeFalsy();
+    expect(JSON.parse(textOf(transparentText)).problems).toEqual(expect.arrayContaining([expect.stringContaining("with nothing behind it")]));
 
     await writeFile(join(work, "split-dark.html"), `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
       <div style="position:absolute;left:110px;top:24px;width:180px;height:36px;overflow:hidden">
@@ -393,8 +393,8 @@ describe.skipIf(!hasChrome())("graphics", () => {
       </div>
     </body></html>`);
     const splitUnbacked = await call("graphic_render", { path: "split-dark.html", width: 320, height: 180, duration: 0.4, fps: 5 });
-    expect(splitUnbacked.isError, textOf(splitUnbacked)).toBe(true);
-    expect(textOf(splitUnbacked)).toContain("cropped strips");
+    expect(splitUnbacked.isError, textOf(splitUnbacked)).toBeFalsy();
+    expect(JSON.parse(textOf(splitUnbacked)).problems).toEqual(expect.arrayContaining([expect.stringContaining("cropped strips")]));
 
     await writeFile(join(work, "skinny-headline.html"), `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
       <div style="position:absolute;left:160px;top:72px;width:140px;height:24px;overflow:hidden">
@@ -402,9 +402,8 @@ describe.skipIf(!hasChrome())("graphics", () => {
       </div>
     </body></html>`);
     const skinnyStrip = await call("graphic_render", { path: "skinny-headline.html", width: 320, height: 180, duration: 0.4, fps: 5 });
-    expect(skinnyStrip.isError, textOf(skinnyStrip)).toBe(true);
-    expect(textOf(skinnyStrip)).toContain("thin horizontal strip");
-    expect(textOf(skinnyStrip)).toContain("480–560 CSS px");
+    expect(skinnyStrip.isError, textOf(skinnyStrip)).toBeFalsy();
+    expect(JSON.parse(textOf(skinnyStrip)).problems).toEqual(expect.arrayContaining([expect.stringContaining("thin strip")]));
 
     await writeFile(join(work, "multiply-dark.html"), `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:#101010">
       <div style="position:absolute;left:60px;top:30px;width:200px;height:120px;overflow:hidden">
@@ -412,12 +411,13 @@ describe.skipIf(!hasChrome())("graphics", () => {
         <div style="position:absolute;left:16px;top:24px;width:140px;height:28px;background:#dcc4ff;mix-blend-mode:multiply"></div>
       </div>
     </body></html>`);
+    const before = workspace.ctx.repos.projects.listMedia(projectId).length;
     const invisibleHl = await call("graphic_render", { path: "multiply-dark.html", width: 320, height: 180, duration: 0.4, fps: 5 });
     expect(invisibleHl.isError, textOf(invisibleHl)).toBe(true);
     expect(textOf(invisibleHl)).toContain("multiply/darken blending over a dark surface");
     expect(workspace.ctx.repos.projects.listMedia(projectId)).toHaveLength(before);
 
-    // Styled plain text-only floating cards pass the flat-card check but warn (nudging toward high-resolution real screenshots or pictures) without hard-blocking.
+    // Styled plain text-only floating cards are saved, with what Scarlet noticed in problems.
     const plainQuoteBox = await call("graphic_render", {
       html: `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
         <article style="position:absolute;right:5%;top:50%;transform:translateY(-50%);width:42%;background:#101010;color:#faf8f7;padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,0.22);box-shadow:0 8px 20px rgba(0,0,0,0.6);font:600 11px Helvetica,Arial,sans-serif">
@@ -430,7 +430,7 @@ describe.skipIf(!hasChrome())("graphics", () => {
     });
     expect(plainQuoteBox.isError, textOf(plainQuoteBox)).toBeFalsy();
     expect(JSON.parse(textOf(plainQuoteBox)).problems).toEqual([
-      expect.stringContaining("high-resolution, easy-to-read screenshot of the actual tweet, post, or article"),
+      expect.stringContaining("typed-out quoted words in a box"),
     ]);
 
     const plainTextCard = await call("graphic_render", {
@@ -445,7 +445,7 @@ describe.skipIf(!hasChrome())("graphics", () => {
     });
     expect(plainTextCard.isError, textOf(plainTextCard)).toBeFalsy();
     expect(JSON.parse(textOf(plainTextCard)).problems).toEqual([
-      expect.stringContaining("only shows plain text in a box"),
+      expect.stringContaining("a box of text with no picture"),
     ]);
 
     // An approved saved style template renders cleanly with no plain-text warning.
@@ -486,7 +486,7 @@ describe.skipIf(!hasChrome())("graphics", () => {
     const fixed = await call("graphic_render", { path: "fixed-dark.html", width: 320, height: 180, duration: 0.4, fps: 5 });
     expect(fixed.isError, textOf(fixed)).toBeFalsy();
 
-    // Bare text-and-arrow box (e.g. "Bitcoin ↓ / Cloudflare ↑") is rejected.
+    // A bare text-and-arrow box (e.g. "Bitcoin ↓ / Cloudflare ↑") is saved and reported.
     const bareArrows = await call("graphic_render", {
       html: `<!doctype html><html><head><style>
         body{margin:0;width:320px;height:180px;background:transparent}
@@ -497,10 +497,10 @@ describe.skipIf(!hasChrome())("graphics", () => {
       duration: 0.6,
       fps: 5,
     });
-    expect(bareArrows.isError, textOf(bareArrows)).toBe(true);
-    expect(textOf(bareArrows)).toContain("graphic_bare_arrow_card");
+    expect(bareArrows.isError, textOf(bareArrows)).toBeFalsy();
+    expect(JSON.parse(textOf(bareArrows)).problems).toEqual(expect.arrayContaining([expect.stringContaining("arrow characters")]));
 
-    // Flat unseparated dark floating card (no rim, shadow, blur, gradient, scrim, or SVG) is rejected.
+    // A flat dark floating card (no rim, shadow, blur, gradient, scrim, or SVG) is saved and reported.
     const flatDark = await call("graphic_render", {
       html: `<!doctype html><html><head><style>
         body{margin:0;width:320px;height:180px;background:transparent}
@@ -511,8 +511,8 @@ describe.skipIf(!hasChrome())("graphics", () => {
       duration: 0.6,
       fps: 5,
     });
-    expect(flatDark.isError, textOf(flatDark)).toBe(true);
-    expect(textOf(flatDark)).toContain("graphic_flat_dark_card");
+    expect(flatDark.isError, textOf(flatDark)).toBeFalsy();
+    expect(JSON.parse(textOf(flatDark)).problems).toEqual(expect.arrayContaining([expect.stringContaining("no edge, shadow, blur or fade")]));
 
     // Custom graphic with a broken scarletSeek hook whose frames render identically is rejected.
     const deadAnim = await call("graphic_render", {
