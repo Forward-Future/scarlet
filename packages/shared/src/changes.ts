@@ -170,8 +170,11 @@ export type ReviseRequest = z.infer<typeof ReviseRequest>;
  * doubts the same run raised about that edit, once a later save of its own settled them: a pass flagged four joins,
  * then fixed each of them and finished, and all four stayed in Needs review with their old doubts (2026-11-28).
  */
+/** The most characters a doubt on an edit holds: it reads on the edit's card and its row's hover. */
+export const FLAG_CHECK_MOST = 120;
+
 export const FlagEditRequest = z.object({
-  check: z.string().trim().min(1).max(120).optional(),
+  check: z.string().trim().min(1).max(FLAG_CHECK_MOST).optional(),
   withdraw: z.literal(true).optional(),
   range: TimeRange.optional(),
   version: Id.optional(),

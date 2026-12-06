@@ -11,7 +11,7 @@ import { proposeChange } from "./changes.js";
 import { taskPrompt } from "./taskPrompts.js";
 import { completeTask, createTask, saveTask } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
-import { checkWatchReviews, reviewAppliedPass, watchReviewCheckContext } from "./watchReviewCheck.js";
+import { checkWatchReviews, fitCheck, reviewAppliedPass, watchReviewCheckContext } from "./watchReviewCheck.js";
 
 let app: ScarletApp;
 let directory: string;
@@ -34,7 +34,9 @@ const makeEdit = () => createTask(app.ctx, {
   projectId, kind: "edit", agent: "codex", instruction: "Add B-roll and polish",
   createdBy: { type: "human", name: "Editor" }, state: "running",
 });
-const done = (task: Task, summary: string) => completeTask(app.ctx, app.ctx.repos.tasks.get(task.id)!, { state: "done", summary });
+// A host finishes a run inside one transaction (`POST /tasks/:id/complete`), so the review's flags are saved inside it.
+const done = (task: Task, summary: string) =>
+  app.ctx.db.transaction(() => completeTask(app.ctx, app.ctx.repos.tasks.get(task.id)!, { state: "done", summary }), "immediate")();
 
 function setupEditWithWatch(watchType: "edit" | "source" | "none" = "edit") {
   const { ctx } = app;
@@ -114,7 +116,7 @@ it("flags matching edits and leaves folded To dos for uncovered spots when watch
 
   done(check!, JSON.stringify([
     { start: 14, end: 16, check: "Top row of the chart is clipped by the edge of the card." },
-    { start: 55, end: 57, check: "Ending cuts off abruptly right after the last word." },
+    { start: 55, end: 57, check: "Ending cuts off abruptly right after the last word, and the black screen that follows holds for four and a half seconds of silence." },
   ]));
 
   const updatedGraphic = app.ctx.repos.changes.get(graphicChange.id)!;
@@ -122,7 +124,7 @@ it("flags matching edits and leaves folded To dos for uncovered spots when watch
     expect.objectContaining({ spot: 0, check: "Top row of the chart is clipped by the edge of the card.", taskId: task.id }),
   ]);
   expect(head().markers).toEqual([
-    expect.objectContaining({ kind: "todo", time: 55, text: "Ending cuts off abruptly right after the last word.", resolved: false }),
+    expect.objectContaining({ kind: "todo", time: 55, text: "Ending cuts off abruptly right after the last word, and the black screen that follows holds for four and a half…", resolved: false }),
   ]);
   const saved = app.ctx.repos.tasks.get(task.id)!;
   expect(app.ctx.repos.changes.get(saved.changeIds.at(-1)!)).toMatchObject({ state: "approved", taskId: task.id });
@@ -179,7 +181,7 @@ it("flags what the closing check left when the review fails", () => {
   const { task } = setupEditWithWatch("none");
   leaveFindings(task, LEFT.slice(1, 2));
   done(task, "Done");
-  completeTask(app.ctx, app.ctx.repos.tasks.get(checks()[0]!.id)!, { state: "failed", error: "Signed out" });
+  app.ctx.db.transaction(() => completeTask(app.ctx, app.ctx.repos.tasks.get(checks()[0]!.id)!, { state: "failed", error: "Signed out" }), "immediate")();
   const all = [...app.ctx.repos.changes.select("project_id = ?", [projectId]).flatMap(c => c.flags ?? []).map(f => f.check),
     ...head().markers.filter(m => m.kind === "todo").map(m => m.text)];
   expect(all).toContain("Plays twice: “we strongly support”");
@@ -196,4 +198,11 @@ it("reviews a pass that waited on the editor's calls once it goes in", () => {
   app.ctx.repos.changes.put({ ...app.ctx.repos.changes.get(pass.id)!, state: "approved" });
   reviewAppliedPass(app.ctx, { projectId, taskId: task.id });
   expect(checks()).toEqual([expect.objectContaining({ context: expect.objectContaining({ checksTaskId: task.id, finalReview: true }) })]);
+});
+
+it("ends a note longer than an edit's card holds at a word, and flags the rest of the review's findings with it", () => {
+  const long = "The cut removes 'But quantum,' leaving the sentence starting abruptly on 'computers have always been something that's coming around the corner.'";
+  expect(fitCheck(long)).toBe("The cut removes 'But quantum,' leaving the sentence starting abruptly on 'computers have always been something that's…");
+  expect(fitCheck(long).length).toBeLessThanOrEqual(120);
+  expect(fitCheck("  Plays twice:\n “we strongly” ")).toBe("Plays twice: “we strongly”");
 });
