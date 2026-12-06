@@ -953,6 +953,20 @@ it("doesn't let a slower read of the conversation replace every step, or a read'
   expect(store().tasks).toEqual([finished]);
 });
 
+it("loads hand-off task events into taskEvents without inserting the hand-off into tasks", async () => {
+  const { db } = open();
+  const base = db.tasks.find(t => t.kind !== "transcribe")!;
+  const parent = { ...base, id: "task_parent", state: "running" as const };
+  const handOff = { ...base, id: "task_ho", kind: "hand_off" as const, state: "running" as const, context: { checksTaskId: parent.id } };
+  open({ tasks: [parent], handOffs: [handOff], taskEvents: {} });
+  const doneHandOff = { ...handOff, state: "done" as const, summary: "Done." };
+  vi.spyOn(api, "task").mockResolvedValue({ task: doneHandOff, events: [said("h1", 1)] });
+  await initial.loadTaskEvents(handOff.id, "all");
+  expect(store().tasks).toEqual([parent]);
+  expect(store().handOffs).toEqual([doneHandOff]);
+  expect(store().taskEvents[handOff.id]?.map(e => e.id)).toEqual(["h1"]);
+});
+
 it("reads nothing with no project open, and drops steps that arrive after another project was opened", async () => {
   useProjectStore.setState({ current: null });
   const read = vi.spyOn(api, "task");

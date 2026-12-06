@@ -1,18 +1,20 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { callNumbers, taskNeedsTranscripts, type ProgressStage, type SpeakerProgress, type Task, type TaskEvent } from "@scarlet/shared";
+import { callNumbers, taskNeedsTranscripts, type SpeakerProgress, type Task, type TaskEvent } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
+import { useHostsStore } from "../../stores/hosts";
 import { useProjectStore } from "../../stores/project";
 import { stagedCuts } from "../../lib/threads";
 import { useUiStore } from "../../stores/ui";
 import { blurOnPointerClick } from "../../lib/hotkeys";
-import { requestStages, stageActivity } from "../../lib/requestStages";
+import { requestProgress, stageActivity, type HandOffProgressInput, type ProgressMilestone, type ProgressStageEntry, type RequestProgress } from "../../lib/requestStages";
 import { runProgress } from "../../lib/runProgress";
-import { runNow, STARTING } from "../../lib/runNow";
+import { runNow, STARTING, waitingOnHandOff } from "../../lib/runNow";
 import { runningTranscription, transcriptionProgressLabel, transcriptsProgress } from "../../lib/transcriptionProgress";
 import { isWorkingTask, PAUSED_HINT, runAim, runIsActive, runItems, runLines, runSummary, type RunItem, type RunLine } from "../../lib/taskRun";
 import { toolName, TRANSCRIPT_WAIT } from "../../lib/taskActivity";
 import { useClippedExpand } from "../../lib/uiHooks";
+import { taskModelName } from "../shell/TaskModelsSettings";
 import { Linked } from "../ui/Linked";
 import { Icon } from "../ui/primitives";
 import { ReportLink } from "../shell/ReportLink";
@@ -73,6 +75,8 @@ interface RunBundleProps {
   /** Earlier attempts supply the opening sentence and reported stage results when a request resumes. */
   attempts?: readonly Task[];
   showStages?: boolean;
+  /** Called when the editor expands a finished/stopped/waiting run's collapsed progress history. */
+  onExpandHistory?(): void;
   changes: readonly Change[];
   /** Where a call of the waiting pass is in the video, as the window says it. */
   callTime?(changeId: string, cutIndex: number): number | undefined;
@@ -132,6 +136,42 @@ function useRunUsage(taskId: string, shown = true) {
   return useProjectStore(s => show ? s.current?.taskUsage?.[taskId] : undefined);
 }
 
+function useEarlierEvents(task: Task, attempts?: readonly Task[], requireAll = true) {
+  const rerun = !!task.repeatAudit?.returns;
+  return useProjectStore(useShallow(s => {
+    if (rerun || !task.resumeRootId || !attempts) return;
+    const before = attempts.filter(t => t.id !== task.id && (t.resumeRootId ?? t.id) === task.resumeRootId);
+    // Only the full history tells us whether an earlier attempt had an opening sentence.
+    if (requireAll && before.some(t => s.current?.taskEventScopes?.[t.id] !== "all")) return;
+    return before.map(t => s.current?.taskEvents[t.id]);
+  }));
+}
+
+const NO_EVENTS: readonly TaskEvent[] = [];
+const NO_HANDOFFS: readonly Task[] = [];
+
+function useRunHandOffs(task: Task, attempts?: readonly Task[]): HandOffProgressInput[] {
+  const attemptIds = useMemo(() => new Set(attempts?.length ? attempts.map(t => t.id) : [task.id]), [task.id, attempts]);
+  const hosts = useHostsStore(s => s.hosts);
+  const matching = useProjectStore(useShallow(s =>
+    (s.current?.handOffs ?? NO_HANDOFFS).filter(h => h.kind === "hand_off" && !!h.context.checksTaskId && attemptIds.has(h.context.checksTaskId))));
+  const eventsById = useProjectStore(useShallow(s =>
+    Object.fromEntries(matching.map(h => [h.id, s.current?.taskEvents[h.id] ?? NO_EVENTS] as const))));
+  return useMemo(() => matching.map(h => ({
+    task: h,
+    model: taskModelName(hosts, h),
+    events: eventsById[h.id] ?? NO_EVENTS,
+  })), [matching, hosts, eventsById]);
+}
+
+function latestEventMs(events: readonly TaskEvent[]): number {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const ms = Date.parse(events[i]?.at ?? "");
+    if (Number.isFinite(ms)) return ms;
+  }
+  return 0;
+}
+
 /** Keep the list and the open conversation on exactly the same step. */
 export function useWorkingProgress({ task, events: all, attempts, changes, callTime }:
   Pick<RunBundleProps, "task" | "events" | "attempts" | "changes" | "callTime">) {
@@ -141,13 +181,8 @@ export function useWorkingProgress({ task, events: all, attempts, changes, callT
   // That check is named for what it is, above the line that says what it's on this moment.
   const rerun = !!task.repeatAudit?.returns;
   // The sentence is written once: a request picked up after a pause or a restart keeps the one it opened with.
-  const earlier = useProjectStore(useShallow(s => {
-    if (rerun || !task.resumeRootId || !attempts) return;
-    const before = attempts.filter(t => t.id !== task.id && (t.resumeRootId ?? t.id) === task.resumeRootId);
-    // Only the full history tells us whether an earlier attempt had an opening sentence.
-    if (before.some(t => s.current?.taskEventScopes?.[t.id] !== "all")) return;
-    return before.map(t => s.current?.taskEvents[t.id]);
-  }));
+  const earlier = useEarlierEvents(task, attempts, true);
+  const handOffs = useRunHandOffs(task, attempts);
   const opening = useMemo(() => {
     for (const history of earlier ?? []) {
       const aim = history && runAim(history);
@@ -161,11 +196,25 @@ export function useWorkingProgress({ task, events: all, attempts, changes, callT
   // A call goes by its time, as the window shows it; one the window hasn't placed, by where the pass staged it.
   const timeOf = useRef(callTime);
   timeOf.current = callTime;
-  const doing = useMemo(() => runNow(events, aim?.note, (changeId, index) => {
+  const resolveCallTime = useMemo(() => (changeId: unknown, index: number) => {
     const pass = changes.find(c => c.id === changeId);
     return timeOf.current?.(String(changeId), Number(index))
       ?? (pass && callNumbers(pass, 0, false).has(index) ? stagedCuts(pass)[index]?.start : undefined);
-  }), [events, aim, changes]);
+  }, [changes]);
+  const doing = useMemo(() => runNow(events, aim?.note, resolveCallTime), [events, aim, resolveCallTime]);
+  const activeHandOff = useMemo(() => handOffs.filter(h => isWorkingTask(h.task.state)).at(-1), [handOffs]);
+  const handOffWords = useMemo(() => {
+    if (!activeHandOff) return undefined;
+    const kind = activeHandOff.task.context.handOff?.name?.trim().toLowerCase() || "handed-off edit";
+    return runNow(activeHandOff.events, undefined, resolveCallTime)
+      ?? (activeHandOff.task.state === "claimed" ? STARTING : `Working on ${kind}`);
+  }, [activeHandOff, resolveCallTime]);
+  const preferHandOff = !!activeHandOff && !!handOffWords && (
+    waitingOnHandOff(events)
+    || !doing
+    || doing === "Thinking"
+    || latestEventMs(activeHandOff.events) > latestEventMs(events)
+  );
   // While the run waits on its recordings' transcripts, the line says how far along they are: the one figure there.
   const tasks = useProjectStore(s => s.current?.tasks);
   const media = useProjectStore(s => s.current?.media);
@@ -185,22 +234,29 @@ export function useWorkingProgress({ task, events: all, attempts, changes, callT
   // A run cut short, by Scarlet closing or restarting or by a pause, carries on under a new task. Until that attempt
   // makes its first call the line says so: the editor who just reopened Scarlet sees the edit wasn't started over.
   // A model that thinks before that call hasn't made it: "Thinking" doesn't take the words away.
-  const pickingUp = !!task.resumeRootId && !rerun && !voice && !events.some(e =>
+  const pickingUp = !!task.resumeRootId && !rerun && !voice && !activeHandOff && !events.some(e =>
     (e.type === "tool" && toolName(e) !== "task_log") || (e.type === "log" && e.data?.kind === "editor_progress" && e.data.stage));
   const words = transcripts ? `Transcribing the recordings · ${transcripts}`
     : pickingUp ? PICKING_UP
+    : preferHandOff ? handOffWords
     : doing ?? (voice ? voicePhase[voice.phase] : task.state === "claimed" ? STARTING : WORKING);
-  return { aim, words, events, earlier };
+  return { aim, words, events, earlier, handOffs, resolveCallTime };
 }
 
 function WorkingRun(props: RunBundleProps) {
-  const { say, result, onStop, actions, under } = props;
-  const { aim, words, events, earlier } = useWorkingProgress(props);
-  const stages = useMemo(() => props.showStages ? requestStages(events, earlier) : undefined, [props.showStages, events, earlier]);
+  const { say, result, onStop, actions, under, changes, showStages } = props;
+  const { aim, words, events, earlier, handOffs, resolveCallTime } = useWorkingProgress(props);
+  const rerun = !!props.task.repeatAudit?.returns;
+  const progress = useMemo(() => showStages && !rerun
+    ? requestProgress({ events, earlier, changes, handOffs, working: true, callTime: resolveCallTime })
+    : undefined, [showStages, rerun, events, earlier, changes, handOffs, resolveCallTime]);
   const controls = (actions || onStop) && <div className="req-right">{actions || <button type="button" className="simple-link run-stop" onClick={onStop}>Stop</button>}</div>;
   return <div className="req" data-state="working" aria-label="Scarlet’s work" aria-busy>
-    {stages?.length ? <WorkingStages stages={stages} words={words} controls={controls} /> : <>
+    {progress?.stages.length ? <ProgressStages progress={progress} words={words} controls={controls} /> : <>
       {aim && !under && <div className="req-said req-lead"><Said className="req-say" text={aim.text} /></div>}
+      {progress && progress.looseMilestones.length > 0 && <div className="request-milestones-lead">
+        <MilestoneList milestones={progress.looseMilestones} liveText={words} />
+      </div>}
       <div className="req-row req-now">
         <StepMark state="working" />
         <span role="status" title={words} className="req-now-text working-text">{words}</span>
@@ -213,32 +269,140 @@ function WorkingRun(props: RunBundleProps) {
 }
 
 const VISIBLE_STAGES = 4;
+const ACTIVE_MILESTONES = 3;
 
-function WorkingStages({ stages, words, controls }: { stages: readonly ProgressStage[]; words: string; controls: ReactNode }) {
-  const [expanded, setExpanded] = useState(false);
-  const earlier = stages.length - VISIBLE_STAGES;
-  const current = stages.at(-1)!;
-  const live = stageActivity(current, words) ?? current.stageResult;
-  return <div className="request-stages">
+function milestoneKey(text: string) {
+  return text.trim().replace(/\s+/g, " ").replace(/[.!?…]+$/, "").toLowerCase();
+}
+
+function MilestoneList({ milestones, liveText, showAll = false }: {
+  milestones: readonly ProgressMilestone[];
+  liveText?: string;
+  showAll?: boolean;
+}) {
+  const [expanded, setExpanded] = useState(showAll);
+  const filtered = useMemo(() => {
+    const liveKey = liveText ? milestoneKey(liveText) : "";
+    if (!liveKey) return milestones;
+    return milestones.filter(m => {
+      const mk = milestoneKey(m.text);
+      return mk !== liveKey && liveKey !== `saving “${mk}”` && liveKey !== `drawing “${mk}”`;
+    });
+  }, [milestones, liveText]);
+  if (!filtered.length) return null;
+  const hiddenCount = !showAll && !expanded ? Math.max(0, filtered.length - ACTIVE_MILESTONES) : 0;
+  const visible = hiddenCount > 0 ? filtered.slice(-ACTIVE_MILESTONES) : filtered;
+  return <div className={`stage-milestones${showAll ? " is-history" : expanded ? " is-live is-expanded" : " is-live"}`}>
+    {!showAll && filtered.length > ACTIVE_MILESTONES && <button type="button" className="stage-more-updates" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      {expanded ? "Show fewer updates" : `+${hiddenCount} earlier update${hiddenCount === 1 ? "" : "s"}`}
+    </button>}
+    <ul>
+      {visible.map(item => <li key={item.id} data-kind={item.kind}>
+        <span className="milestone-mark" aria-hidden />
+        <span className="milestone-text" title={item.text}>
+          {item.text}{item.count && item.count > 1 ? <span className="milestone-count">×{item.count}</span> : null}
+        </span>
+      </li>)}
+    </ul>
+  </div>;
+}
+
+function StageMarkIcon({ state }: { state: ProgressStageEntry["state"] }) {
+  if (state === "working") return <StepMark state="working" />;
+  if (state === "done") return <><Icon name="check" size={14} /><span className="sr-only">Completed</span></>;
+  return <span className={`stage-mark-dot${state === "failed" ? " is-failed" : ""}`} aria-hidden />;
+}
+
+function ProgressStages({ progress, words, controls, history = false }: {
+  progress: RequestProgress;
+  words: string;
+  controls: ReactNode;
+  history?: boolean;
+}) {
+  const [expanded, setExpanded] = useState(history);
+  const [openStages, setOpenStages] = useState<Record<string, boolean>>({});
+  const stages = progress.stages;
+  const earlier = history ? 0 : Math.max(0, stages.length - VISIBLE_STAGES);
+  const visible = expanded || history ? stages : stages.slice(-VISIBLE_STAGES);
+  const primaryActive = visible.findLast(s => s.state === "working");
+  const toggleStage = (key: string) => setOpenStages(prev => ({ ...prev, [key]: !prev[key] }));
+  return <div className={`request-stages${history ? " is-history" : ""}`}>
     {earlier > 0 && <button className="simple-link" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
       {expanded ? "Hide earlier stages" : `${earlier} earlier stage${earlier === 1 ? "" : "s"}`}
     </button>}
     <ol aria-label="Edit progress">
-      {(expanded ? stages : stages.slice(-VISIBLE_STAGES)).map(item => {
-        const active = item === current;
-        return <li key={item.stage} aria-current={active ? "step" : undefined}>
-          <span className="stage-mark">{active ? <StepMark state="working" /> : <><Icon name="check" size={14} /><span className="sr-only">Completed</span></>}</span>
-          {active ? <div>
-            <div className="stage-heading"><strong>{item.stage}</strong>{controls}</div>
-            {live && <div role="status" title={live} className="req-now-text working-text">{live}</div>}
-          </div> : <span className="completed-result" title={item.stageResult}>{item.stageResult}</span>}
+      {visible.map(item => {
+        const active = item.state === "working";
+        const stageLive = active ? stageActivity(item, item.live ?? words) : undefined;
+        const showResult = !!item.stageResult && (!active || !stageLive || milestoneKey(item.stageResult) !== milestoneKey(stageLive));
+        const stageOpen = !!openStages[item.key];
+        const showControls = active && item === primaryActive && !progress.parentFinishing;
+        return <li key={item.key} data-stage-state={item.state} aria-current={active ? "step" : undefined}>
+          <span className="stage-mark"><StageMarkIcon state={item.state} /></span>
+          <div className="stage-body">
+            <div className="stage-heading">
+              {active ? <strong>{item.stage}</strong> : <span className="stage-title">{item.stage}</span>}
+              {item.model && <span className="stage-model">· {item.model}</span>}
+              {!active && item.milestones.length > 0 && <button type="button" className="stage-updates-toggle" aria-expanded={stageOpen} onClick={() => toggleStage(item.key)}>
+                <span>{item.milestones.length} {item.milestones.length === 1 ? "update" : "updates"}</span>
+                <Icon name="chevron" size={10} />
+              </button>}
+              {showControls && controls}
+            </div>
+            {showResult && (active
+              ? <p className="stage-result" title={item.stageResult}>{item.stageResult}</p>
+              : <span className="completed-result" title={item.stageResult}>{item.stageResult}</span>)}
+            {active && <MilestoneList milestones={item.milestones} liveText={stageLive} />}
+            {!active && stageOpen && <MilestoneList milestones={item.milestones} showAll />}
+            {active && stageLive && <div role="status" title={stageLive} className="req-now-text working-text">{stageLive}</div>}
+          </div>
         </li>;
       })}
+      {progress.parentFinishing && <li key="__finishing__" data-stage-state="working" aria-current="step">
+        <span className="stage-mark"><StepMark state="working" /></span>
+        <div className="stage-body">
+          <div className="stage-heading">
+            <span role="status" title={words} className="req-now-text working-text is-inline">{words}</span>
+            {controls}
+          </div>
+        </div>
+      </li>}
     </ol>
   </div>;
 }
 
-function WaitingRun({ task, events, changes, say, result, banded, paused, held, onStop, actions }: RunBundleProps) {
+function ProgressHistory({ task, events, attempts, changes, showStages, onExpandHistory }: Pick<RunBundleProps, "task" | "events" | "attempts" | "changes" | "showStages" | "onExpandHistory">) {
+  const [open, setOpen] = useState(false);
+  const earlier = useEarlierEvents(task, attempts, false);
+  const handOffs = useRunHandOffs(task, attempts);
+  const progress = useMemo(() => showStages
+    ? requestProgress({ events, earlier, changes, handOffs, working: false })
+    : undefined, [showStages, events, earlier, changes, handOffs]);
+  if (!progress) return null;
+  const hasStages = progress.stages.length > 0;
+  const stoppedOrWaiting = task.state === "cancelled" || task.state === "failed" || task.state === "waiting_for_user";
+  const hasHistory = hasStages || progress.looseMilestones.length >= 2 || (stoppedOrWaiting && progress.looseMilestones.length > 0);
+  if (!hasHistory) return null;
+  const summary = hasStages
+    ? `${progress.stages.length} ${progress.stages.length === 1 ? "stage" : "stages"}`
+    : `${progress.looseMilestones.length} ${progress.looseMilestones.length === 1 ? "update" : "updates"}`;
+  const toggle = () => {
+    const next = !open;
+    setOpen(next);
+    if (next) onExpandHistory?.();
+  };
+  return <div className="progress-history">
+    <button type="button" className="progress-history-toggle" aria-expanded={open} onClick={toggle}>
+      <Icon name="chevron" size={11} />
+      <span>Progress · {summary}</span>
+    </button>
+    {open && (hasStages
+      ? <ProgressStages progress={progress} words="" controls={null} history />
+      : <div className="request-stages is-history"><MilestoneList milestones={progress.looseMilestones} showAll /></div>)}
+  </div>;
+}
+
+function WaitingRun({ task, events, attempts, changes, showStages, onExpandHistory, say, result, banded, paused, held, onStop, actions }: RunBundleProps) {
   const usage = useRunUsage(task.id, !banded);
   const asking = task.state === "waiting_for_user";
   const waiting = task.state === "queued";
@@ -274,12 +438,13 @@ function WaitingRun({ task, events, changes, say, result, banded, paused, held, 
       </div>
     </div>}
     {line && lines.length > 0 && <RunList lines={lines} />}
+    {asking && <ProgressHistory task={task} events={events} attempts={attempts} changes={changes} showStages={showStages} onExpandHistory={onExpandHistory} />}
     {say}
     {result?.(undefined)}
   </div>;
 }
 
-function FinishedRun({ task, finalChange, say, told, result, recovery, summary, listedAbove, showing, banded, onOpen, onResume, onWaitForTranscripts }: RunBundleProps) {
+function FinishedRun({ task, events, attempts, changes, showStages, onExpandHistory, finalChange, say, told, result, recovery, summary, listedAbove, showing, banded, onOpen, onResume, onWaitForTranscripts }: RunBundleProps) {
   const usage = useRunUsage(task.id, !banded);
   const summaryBtn = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
@@ -317,6 +482,7 @@ function FinishedRun({ task, finalChange, say, told, result, recovery, summary, 
       <span className="req-right">{controls}</span>
     </div>}
     {paused && <TranscriptWait task={task} onResume={onResume} onWait={onWaitForTranscripts} aside={waits && usage?.totalTokens ? aside : undefined} />}
+    <ProgressHistory task={task} events={events} attempts={attempts} changes={changes} showStages={showStages} onExpandHistory={onExpandHistory} />
     {say}
     {rows ?? (!(waits || (((told && !opens) || madeAbove) && !usage?.totalTokens)) && <div className="req-row req-result">
       {/* The line stays on screen once pressed: clicked, it lets go of the focus, so Space plays instead of pressing it again. */}

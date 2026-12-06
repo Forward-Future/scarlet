@@ -159,17 +159,30 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
   const usage = useProjectStore(s => showTokens ? s.current?.taskUsage : undefined);
   // The changes a request about one cut or edit can name, to tell which edit it is across its revisions (`requestTargetKey`).
   const threadChanges = useMemo(() => [...thread.changes, ...thread.flagged ?? []], [thread.changes, thread.flagged]);
-  const historyKey = useMemo(() => JSON.stringify(thread.tasks.filter(t => !waitingToStart(t)).map(t => [t.id, runIsActive(t)])), [thread.tasks]);
+  const threadHandOffs = useMemo(() => {
+    const taskIds = new Set(thread.tasks.map(t => t.id));
+    return (handOffs ?? []).filter(h => h.kind === "hand_off" && !!h.context.checksTaskId && taskIds.has(h.context.checksTaskId));
+  }, [handOffs, thread.tasks]);
+  const historyKey = useMemo(() => JSON.stringify([
+    thread.tasks.filter(t => !waitingToStart(t)).map(t => [t.id, runIsActive(t)]),
+    threadHandOffs.filter(h => !waitingToStart(h)).map(h => [h.id, runIsActive(h)]),
+  ]), [thread.tasks, threadHandOffs]);
   useEffect(() => {
     const scopes = useProjectStore.getState().current?.taskEventScopes;
     // The requests Scarlet has picked up again under a new attempt. What it opened one with is in the history of the
     // attempts before, among their tool events.
     const pickedUp = new Set(thread.tasks.flatMap(t => t.resumeRootId && runIsActive(t) && !waitingToStart(t) ? [t.resumeRootId] : []));
+    const activeParentIds = new Set(thread.tasks.filter(t => runIsActive(t) && !waitingToStart(t)).map(t => t.id));
     for (const task of thread.tasks) {
       if (waitingToStart(task)) continue;
       // Live activity and an open question can use tool events. Finished requests keep their conversation and result.
       const scope = runIsActive(task) || pickedUp.has(task.resumeRootId ?? task.id) ? "all" : "conversation";
       if (scopes?.[task.id] !== "all" && scopes?.[task.id] !== scope) void loadTaskEvents(task.id, scope).catch(noop);
+    }
+    for (const helper of threadHandOffs) {
+      if (waitingToStart(helper)) continue;
+      const scope = runIsActive(helper) || activeParentIds.has(helper.context.checksTaskId ?? "") ? "all" : "conversation";
+      if (scopes?.[helper.id] !== "all" && scopes?.[helper.id] !== scope) void loadTaskEvents(helper.id, scope).catch(noop);
     }
   }, [historyKey, loadTaskEvents]); // eslint-disable-line react-hooks/exhaustive-deps
   const firstCuts = useMemo(() => firstCutDeliveries(thread), [thread]);
@@ -728,9 +741,21 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     const hasClosingReply = entries.some(e => closingReply(e) && ids.has(e.replyTo!));
     const stoppedEdits = interrupted && task.state === "cancelled" && final?.state === "approved"
       ? listed.filter(e => run.attempts.some(t => t.changeIds.includes(e.changeId))) : [];
+    const expandHistory = () => {
+      const scopes = useProjectStore.getState().current?.taskEventScopes;
+      const attemptIds = new Set(run.attempts.map(t => t.id));
+      for (const attemptTask of run.attempts) {
+        if (!waitingToStart(attemptTask) && scopes?.[attemptTask.id] !== "all") void loadTaskEvents(attemptTask.id, "all").catch(noop);
+      }
+      for (const helper of threadHandOffs) {
+        if (attemptIds.has(helper.context.checksTaskId ?? "") && !waitingToStart(helper) && scopes?.[helper.id] !== "all") {
+          void loadTaskEvents(helper.id, "all").catch(noop);
+        }
+      }
+    };
     const bundle = stoppedEdits.length ? <RevisionRecovery projectId={projectId} thread={thread} task={task}
       root={run.root} actions={actions} edits={stoppedEdits} recovery={recovery} /> : <RunBundle task={task} events={events[task.id] ?? []} attempts={run.attempts} changes={thread.changes} finalChange={final} banded={headed} under={inside || isRevision} callTime={actions.callTime}
-        showStages={showStages && !inside && !isPinned && !!request}
+        showStages={showStages && !inside && !isPinned && !!request} onExpandHistory={expandHistory}
         say={said.length ? <div className="req-said">{said}</div> : undefined} told={told} result={rows} recovery={recovery}
         // Under its call's row, or on a revision bubble whose header already names and opens the edit, skip
         // repeating the edit title when Scarlet already replied. If a revision finishes silently with no reply or note,
