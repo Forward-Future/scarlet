@@ -41,8 +41,12 @@ export const GraphicRenderRequest = z.object({
   height: z.number().int().positive().max(8192).optional(),
   fps: z.number().positive().max(120).optional(),
   name: z.string().trim().min(1).max(200).optional(),
-  /** Timeline seconds to lay the check pictures over, on the head version. */
+  /** Timeline seconds to lay the check pictures over, on the head (or `checkVersion`) timeline. */
   checkAt: z.number().nonnegative().optional(),
+  /** Saved timeline version `checkOps` apply to (defaults to the project head). */
+  checkVersion: z.string().trim().min(1).max(120).optional(),
+  /** Unsaved timeline ops (e.g. planned camera framing) applied only in memory when drawing check pictures. */
+  checkOps: z.array(z.record(z.unknown())).max(2000).optional(),
   /** Seconds into the graphic to check; default three moments spread through it. */
   checkTimes: z.array(z.number().nonnegative()).max(6).optional(),
   /** Return the check pictures (JPEG), for a model that can see them. */

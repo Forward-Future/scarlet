@@ -25,6 +25,9 @@ import {
 } from "@scarlet/shared";
 import type { Author } from "@scarlet/timeline";
 import type { MediaSession } from "./media-session.js";
+import type { SessionErrorHelpers } from "./media-state.js";
+import type { RecordingAreas } from "./show-area.js";
+import { computeFramingPlan, FramingSpecSchema } from "./framing-plan.js";
 import { graphicChecks, visualWords } from "./visual-cues.js";
 import { round3 } from "./analysis.js";
 import { percentBox } from "./mcp-schema.js";
@@ -59,6 +62,9 @@ interface GraphicsDeps {
   writeArtifact(path: string, data: Buffer): Promise<string>;
   /** Pull a full-resolution frame directly from a project media asset for a template picture slot. */
   sourceFrameBytes?(mediaId: string, t: number, opts?: { width?: number; native?: boolean; format?: "jpeg" | "png"; area?: readonly number[] }): Promise<{ bytes: Buffer<ArrayBuffer>; mimeType: string }>;
+  /** Saved show-area bounds for in-memory `framing` previews. */
+  recordingAreas?(mediaId: string, waitSeconds?: number): Promise<RecordingAreas | undefined>;
+  errors?: Pick<SessionErrorHelpers, "withoutOnce" | "unavailableOnce">;
 }
 
 /**
@@ -150,7 +156,7 @@ export function registerGraphics(deps: GraphicsDeps) {
 
   tool(
     "graphic_render",
-    `Draw a motion graphic and add it to the project's media as a graphic with alpha, to place over the picture with timeline_propose (addClip of the returned mediaId on a video track above the footage; its clip can be shorter than the graphic). To use a saved HTML design from the active style, pass styleGuideId, graphicId, and fields (matching its listed slots, such as screenshot, image, headline, highlight or exitDuration — pass "" or [] to hide optional slots, pass {path} for a file in your task folder, or pass {mediaId, t, area?} to pull a full-native-resolution lossless PNG directly from a project screen recording or camera, and keep exitDuration 0 when ending on a cut) or replacements (for custom templates without named slots) and omit html: Scarlet fills the saved template on the server so its exact brand geometry, masking, and motion stay intact without redrawing from scratch, and reuses an identical already-rendered graphic automatically. Saved designs keep the project's frame rate automatically (static holds render fast without lowering fps) and keep their layout and entrance motion intact. Use a saved template only when the content genuinely matches its slots and hierarchy (never cram two separate points or non-stats into a single-stat template — pass custom html when no saved template fits; when using a saved template, control behavior via its named fields such as exitDuration: 0 rather than replacing script code). Always prefer a high-resolution, easy-to-read real screenshot of the article, tweet, post, or chart (search project screen recordings with screen_text + full-res media_frame, or capture the live page at narrow readable width via web_capture), a real photo/portrait/logo, or a drawn SVG/canvas diagram instead of defaulting to plain text-only floating boxes (a few words, a text summary, or a typed-out quote — graphic_render flags custom plain text-only floating boxes with a warning; use floating text only when it is genuinely the right choice for the moment, and leave beats that don't need a graphic on clean camera). For a custom graphic with no saved template, send the page as html: a complete HTML document laid out at the project's size (or width/height, the page's own pixels; a revision or style template keeps its page's) and drawn at the video's resolution either way, so text and shapes stay sharp — keep the outer canvas transparent around overlays over A-cam footage (while still giving all text, callouts, and split screenshot crops a visible solid or frosted backing card, pill, or panel — never bare transparent text or detached strips over video — separating floating photos, portraits, and cards over busy or dark studio backgrounds with a soft dark gradient fade across just the card's side, a faint 1px light rim, a deep drop shadow, and a clearly defined bottom edge so the card never melts into the room, never shipping bare text-and-arrow boxes with raw ↑/↓ characters or flat unseparated dark text rectangles with no visual craft, and ensuring highlights stand out clearly on both light and dark surfaces, never multiply-blending onto a dark page), or use an opaque background for full-screen graphics — using viewport units or the frame's pixels. Scarlet rejects custom graphics that ship bare text-and-arrow boxes, flat unseparated dark text rectangles, or animation hooks (window.scarletSeek / CSS animations) whose frames render identically across the duration. When the graphic ends on a cut, hold it at full presence through its final frame with no fade-out or exit animation so it survives until the cut. Time: CSS @keyframes animations, Web Animations and SVG animations are paused and set to each frame's time. A page that drives its own clock (canvas, Lottie, procedural DOM/SVG) defines window.scarletSeek(seconds), called before each frame, which may return a promise. Scarlet draws parts of the graphic in parallel tabs, each starting partway through, so window.scarletSeek(seconds) must be deterministic and stateless: compute every visual property (opacity, transform, active beat, counts) directly from seconds instead of relying on CSS transition, incremental previous-frame state, or requestAnimationFrame/setInterval loops. Fonts load from @font-face rules or installed fonts. Link fonts and pictures by absolute path or file URL (an attachment's path works)${deps.caps.files ? " or, with path, by a path relative to the page" : ""}; Scarlet keeps them with the graphic. To revise a rendered graphic, pass basedOn with fields or text replacements, then point the clip at the new mediaId (updateClip). Only custom pages accept revised html with basedOn. For another layout use a new page or saved design. For a different length, render it again with the new duration (or trim sourceIn/sourceOut on a steady hold): timeline_propose refuses changing speed on rendered graphics because time-stretching skips or repeats their frames and makes motion stutter. Returns the mediaId, the page's path, the box the graphic covers at a few moments (fractions of the frame, left/top/right/bottom), errors the page raised and files it couldn't load${deps.caps.images ? ", and pictures of those moments over the edit at checkAt" : ""}. Long or queued renders keep running on the server and return status "queued" or "rendering" with a jobId instead of timing out — pass that jobId back to graphic_render to collect the finished graphic without re-rendering. A page whose text asks for a font that isn't installed or loaded is not added: missingFonts names each, and installedFonts lists common families this machine has. When the editor named the font, in their words or the style guide, ask them with task_question whether they will add its file or which installed font to use; never substitute it yourself. A font only you chose: pick an installed one and render again.`,
+    `Draw a motion graphic and add it to the project's media as a graphic with alpha, to place over the picture with timeline_propose (addClip of the returned mediaId on a video track above the footage; its clip can be shorter than the graphic). To use a saved HTML design from the active style, pass styleGuideId, graphicId, and fields (matching its listed slots, such as screenshot, image, headline, highlight or exitDuration — pass "" or [] to hide optional slots, pass {path} for a file in your task folder, or pass {mediaId, t, area?} to pull a full-native-resolution lossless PNG directly from a project screen recording or camera, and keep exitDuration 0 when ending on a cut) or replacements (for custom templates without named slots) and omit html: Scarlet fills the saved template on the server so its exact brand geometry, masking, and motion stay intact without redrawing from scratch, and reuses an identical already-rendered graphic automatically. Saved designs keep the project's frame rate automatically (static holds render fast without lowering fps) and keep their layout and entrance motion intact. Use a saved template only when the content genuinely matches its slots and hierarchy (never cram two separate points or non-stats into a single-stat template — pass custom html when no saved template fits; when using a saved template, control behavior via its named fields such as exitDuration: 0 rather than replacing script code). Always prefer a high-resolution, easy-to-read real screenshot of the article, tweet, post, or chart (search project screen recordings with screen_text + full-res media_frame, or capture the live page at narrow readable width via web_capture), a real photo/portrait/logo, or a drawn SVG/canvas diagram instead of defaulting to plain text-only floating boxes (a few words, a text summary, or a typed-out quote — graphic_render flags custom plain text-only floating boxes with a warning; use floating text only when it is genuinely the right choice for the moment, and leave beats that don't need a graphic on clean camera). For a custom graphic with no saved template, send the page as html: a complete HTML document laid out at the project's size (or width/height, the page's own pixels; a revision or style template keeps its page's) and drawn at the video's resolution either way, so text and shapes stay sharp — keep the outer canvas transparent around overlays over A-cam footage (while still giving all text, callouts, and split screenshot crops a visible solid or frosted backing card, pill, or panel — never bare transparent text or detached strips over video — separating floating photos, portraits, and cards over busy or dark studio backgrounds with a soft dark gradient fade across just the card's side, a faint 1px light rim, a deep drop shadow, and a clearly defined bottom edge so the card never melts into the room, never shipping bare text-and-arrow boxes with raw ↑/↓ characters or flat unseparated dark text rectangles with no visual craft, and ensuring highlights stand out clearly on both light and dark surfaces, never multiply-blending onto a dark page), or use an opaque background for full-screen graphics — using viewport units or the frame's pixels. Scarlet rejects custom graphics that ship bare text-and-arrow boxes, flat unseparated dark text rectangles, or animation hooks (window.scarletSeek / CSS animations) whose frames render identically across the duration. When the graphic ends on a cut, hold it at full presence through its final frame with no fade-out or exit animation so it survives until the cut. Time: CSS @keyframes animations, Web Animations and SVG animations are paused and set to each frame's time. A page that drives its own clock (canvas, Lottie, procedural DOM/SVG) defines window.scarletSeek(seconds), called before each frame, which may return a promise. Scarlet draws parts of the graphic in parallel tabs, each starting partway through, so window.scarletSeek(seconds) must be deterministic and stateless: compute every visual property (opacity, transform, active beat, counts) directly from seconds instead of relying on CSS transition, incremental previous-frame state, or requestAnimationFrame/setInterval loops. Fonts load from @font-face rules or installed fonts. Link fonts and pictures by absolute path or file URL (an attachment's path works)${deps.caps.files ? " or, with path, by a path relative to the page" : ""}; Scarlet keeps them with the graphic. To revise a rendered graphic, pass basedOn with fields or text replacements, then point the clip at the new mediaId (updateClip). Only custom pages accept revised html with basedOn. For another layout use a new page or saved design. For a different length, render it again with the new duration (or trim sourceIn/sourceOut on a steady hold): timeline_propose refuses changing speed on rendered graphics because time-stretching skips or repeats their frames and makes motion stutter. Returns the mediaId, the page's path, the box the graphic covers at a few moments (fractions of the frame, left/top/right/bottom), errors the page raised and files it couldn't load${deps.caps.images ? ", and pictures of those moments over the edit at checkAt (pass optional `framing` to preview the graphic over a planned camera side-shift or zoom privately without saving to the live timeline, then pass the same `framing` to timeline_propose when placing the graphic)" : ""}. Long or queued renders keep running on the server and return status "queued" or "rendering" with a jobId instead of timing out — pass that jobId back to graphic_render to collect the finished graphic without re-rendering. A page whose text asks for a font that isn't installed or loaded is not added: missingFonts names each, and installedFonts lists common families this machine has. When the editor named the font, in their words or the style guide, ask them with task_question whether they will add its file or which installed font to use; never substitute it yourself. A font only you chose: pick an installed one and render again.`,
     {
       jobId: z.string().trim().min(1).optional().describe("A queued or in-progress graphic render id returned by an earlier graphic_render call, to wait for its finished result"),
       styleGuideId: z.string().trim().min(1).max(120).optional().describe("Library style guide id (or @name) owning graphicId — instantiates the saved HTML template server-side without sending html"),
@@ -169,16 +175,17 @@ export function registerGraphics(deps: GraphicsDeps) {
       fps: z.number().positive().max(120).optional().describe("Frame rate for custom graphics (defaults to the project frame rate; low frame rates below 24 fps are upgraded to the project frame rate so motion stays smooth). Saved designs keep the project frame rate."),
       name: z.string().trim().min(1).max(200).optional().describe("How the media list names it"),
       checkAt: z.number().nonnegative().optional().describe("Timeline seconds where the graphic will start, on the head version; default the editor's playhead"),
+      framing: FramingSpecSchema.optional().describe("Optional planned camera framing ({ mediaId, trackId?, framings, to? }, same shape as timeline_framing) applied ONLY in memory for this preview — never saved to the live timeline — so you can check the graphic over a shifted or zoomed camera before saving both together with timeline_propose"),
       checkTimes: z.array(z.number().nonnegative()).max(6).optional().describe("Seconds into the graphic to check (include key beat transitions as well as holds); default three spread through it"),
     },
     async (args) => {
-      const { jobId, styleGuideId, graphicId, fields, replacements, html, basedOn, duration, width, height, fps, name, checkAt, checkTimes } = args;
+      const { jobId, styleGuideId, graphicId, fields, replacements, html, basedOn, duration, width, height, fps, name, checkAt, framing, checkTimes } = args;
       const path = (args as { path?: string }).path;
       const extraAssets = (args as { assets?: string[] }).assets;
       const waitSeconds = deps.waitLeft ? deps.waitLeft(20, 200) : 200;
       let outcome;
       if (jobId) {
-        if (html !== undefined || path !== undefined || styleGuideId !== undefined || graphicId !== undefined || basedOn !== undefined) {
+        if (html !== undefined || path !== undefined || styleGuideId !== undefined || graphicId !== undefined || basedOn !== undefined || framing !== undefined) {
           return errorText("Pass jobId by itself to wait for a graphic render already in progress.");
         }
         outcome = await client.waitGraphicRender(deps.projectId, jobId, waitSeconds);
@@ -192,13 +199,39 @@ export function registerGraphics(deps: GraphicsDeps) {
         }
         const page = path ? await pageFromArtifact(path, extraAssets) : undefined;
         const pictures = fields && await picturesInFields(fields);
+        let checkOps: Array<Record<string, unknown>> | undefined;
+        let checkVersion: string | undefined;
+        if (framing) {
+          const [{ project }, base] = await Promise.all([deps.session.getProject(), deps.session.headTimelineOrNull()]);
+          if (!base || base.version === "draft") {
+            return errorText("There is no saved timeline to preview framing on yet.");
+          }
+          const { plan } = await computeFramingPlan(
+            {
+              client,
+              projectId: deps.projectId,
+              recordingAreas: deps.recordingAreas ?? (async () => undefined),
+              withoutOnce: deps.errors?.withoutOnce ?? ((_what, fallback) => () => fallback),
+              unavailableOnce: deps.errors?.unavailableOnce ?? (() => {}),
+            },
+            base,
+            project,
+            framing,
+            { readText: false, areaWaitSeconds: 2 },
+          );
+          checkOps = plan.ops as Array<Record<string, unknown>>;
+          checkVersion = base.version;
+        }
         const context = deps.task?.context;
         const playhead = context && !context.mediaId ? context.time : undefined;
         const fd = new FormData();
         fd.append("options", JSON.stringify({
           styleGuideId, graphicId, fields: pictures?.fields, replacements,
           basedOn, duration, width, height, fps, name, checkTimes,
-          checkAt: checkAt ?? playhead ?? 0, pictures: deps.caps.images,
+          checkAt: checkAt ?? playhead ?? 0,
+          ...(checkVersion && { checkVersion }),
+          ...(checkOps?.length && { checkOps }),
+          pictures: deps.caps.images,
           provenance: { name: deps.author.name, model: deps.author.model },
         }));
         const source = page?.html ?? html;

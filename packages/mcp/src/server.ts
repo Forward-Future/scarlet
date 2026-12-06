@@ -565,6 +565,8 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       readArtifact: async path => readArtifact(await artifactDir(), path),
       writeArtifact: async (path, data) => writeArtifact(await artifactDir(), path, data),
       sourceFrameBytes: inspection.sourceFrameBytes,
+      recordingAreas: proposePipeline.recordingAreas,
+      errors,
     });
 
     registerLearnTools({
