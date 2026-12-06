@@ -739,6 +739,88 @@ describe("a doubt a later request raises about an edit already in the video", ()
     expect(project("The source take at 8:39 is cleaner.").reviewRange).toEqual({ start: 440, end: 503 });
   });
 
+  it("highlights the entire edit for normal clips and graphics, and narrows only for long sections, multiple spots, or explicit times", () => {
+    const working = { ...timelineFromKeepRanges("project", "interview", [{ start: 0, end: 600 }]), version: "v2" };
+    const history = [
+      { version: "v1", parent: null, createdAt: "2026-01-01T00:00:00Z" },
+      { version: "v2", parent: "v1", createdAt: "2026-01-02T00:00:00Z" },
+    ];
+    const at = "2026-01-02T00:05:00Z";
+    const project = (
+      timelineEdits: NonNullable<Change["timelineEdits"]>,
+      flags: NonNullable<Change["flags"]>,
+      tl = working,
+    ) => {
+      const [review] = buildThreads({
+        changes: [{ ...pass, fromVersion: "v1", toVersion: tl.version, timelineEdits, flags }],
+        notes: [], tasks: [run("cutting", "dialogue")],
+      });
+      return threadTimeline(review!, tl, history, v => (v === tl.version ? tl : undefined), 30)[0]!;
+    };
+
+    // Normal 10-second graphic flagged with a 1-second slice widens to the full graphic.
+    expect(project(
+      [{ label: "Joint statement", range: { start: 8.44, end: 18.45 } }],
+      [{ spot: 0, taskId: "cutting", at, check: "Names are small on a phone.", location: { version: "v2", range: { start: 14, end: 15 } } }],
+    ).reviewRange).toEqual({ start: 8.44, end: 18.45 });
+
+    // Normal graphic with an inline check plus one localized flag also widens to the full graphic.
+    expect(project(
+      [{ label: "Joint statement reading", range: { start: 260.13, end: 289.46 }, check: "Original note." }],
+      [{ spot: 0, taskId: "cutting", at, check: "Full paragraph is small on a phone.", location: { version: "v2", range: { start: 285, end: 286 } } }],
+    )).toMatchObject({
+      reviewRange: { start: 260.13, end: 289.46 },
+      checks: [
+        { check: "Original note." },
+        { check: "Full paragraph is small on a phone.", reviewRange: { start: 260.13, end: 289.46 } },
+      ],
+    });
+
+    // Long section (>= 60 s) keeps its narrow localized check window.
+    expect(project(
+      [{ label: "Screen recording walkthrough", range: { start: 100, end: 190 } }],
+      [{ spot: 0, taskId: "cutting", at, check: "Desktop notification pops up.", location: { version: "v2", range: { start: 140, end: 142 } } }],
+    ).reviewRange).toEqual({ start: 140, end: 142 });
+
+    // Whole-video edit (>= 80% of video duration, even if < 60 s) keeps its narrow localized check window.
+    const shortVideo = { ...timelineFromKeepRanges("project", "interview", [{ start: 0, end: 20 }]), version: "v2" };
+    expect(project(
+      [{ label: "Full clip grade", range: { start: 0, end: 20 } }],
+      [{ spot: 0, taskId: "cutting", at, check: "Flash frame here.", location: { version: "v2", range: { start: 12, end: 13 } } }],
+      shortVideo,
+    ).reviewRange).toEqual({ start: 12, end: 13 });
+
+    // Multiple distinct check spots on one graphic stay localized so each Check pill plays its own moment.
+    expect(project(
+      [{ label: "Joint statement", range: { start: 8, end: 18 } }],
+      [
+        { spot: 0, taskId: "cutting", at, check: "Title enters late.", location: { version: "v2", range: { start: 9, end: 10 } } },
+        { spot: 0, taskId: "cutting", at, check: "Tail clips early.", location: { version: "v2", range: { start: 16, end: 17 } } },
+      ],
+    )).toMatchObject({
+      reviewRange: { start: 16, end: 17 },
+      checks: [
+        { check: "Title enters late.", reviewRange: { start: 9, end: 10 } },
+        { check: "Tail clips early.", reviewRange: { start: 16, end: 17 } },
+      ],
+    });
+
+    // Explicit timestamp named in the note text stays at that point because the time is stripped into reviewSays.
+    expect(project(
+      [{ label: "Joint statement", range: { start: 8, end: 18 } }],
+      [{ spot: 0, taskId: "cutting", at, check: "Flicker at 0:14.", location: { version: "v2", range: { start: 13, end: 15 } } }],
+    )).toMatchObject({
+      reviewRange: { start: 14, end: 14 },
+      reviewSays: "Flicker.",
+    });
+
+    // Disjoint reviewRange outside the edit stays untouched.
+    expect(project(
+      [{ label: "Joint statement", range: { start: 8, end: 18 } }],
+      [{ spot: 0, taskId: "cutting", at, check: "Check later callback.", location: { version: "v2", range: { start: 70, end: 71 } } }],
+    ).reviewRange).toEqual({ start: 70, end: 71 });
+  });
+
   it("puts a revision the raising request made of it in its place", () => {
     const revision = { ...zooms, id: "fix", timelineEdits: [{ label: "Close the gap", range: { start: 724, end: 726 }, replaces: { changeId: "pass", spot: 1 } }] };
     const [framing] = buildThreads({ changes: [{ ...pass, flags }, revision], notes: [], tasks: [run("framing-run", "framing")] })

@@ -111,7 +111,7 @@ Return only a JSON array, \`[]\` when nothing plays wrong and nothing is left to
 {"start":123.4,"end":125.0,"changeId":"chg_...","spot":0,"check":"One short plain sentence telling the editor what plays wrong here, at most ${FLAG_CHECK_MOST} characters"} for each problem; add "left":"<id>" when it is one of \`closingCheckLeft\`.
 {"left":"<id>","fine":"Every word heard there, as said"} for each id in \`closingCheckLeft\` that plays right.
 
-- \`start\` and \`end\` are the few seconds on \`version\` where it plays.
+- \`start\` and \`end\` are the section on \`version\` to highlight and check: the whole graphic or clip when the issue applies to all of it, or only the specific seconds when calling out a brief moment inside a much longer section.
 - Give the \`changeId\` and \`spot\` of the edit in \`appliedEdits\` that is responsible (a cut whose join plays wrong, a graphic that breaks the style); omit them when none is, and Scarlet leaves a To do there.
 - Write \`check\` as you would say it to the editor beside you: what they will hear or see, quoting the words, in everyday language with no tool names, ids or jargon.
 
@@ -131,7 +131,7 @@ For each concrete problem a watch-through reported:
 Return only a JSON array. Return \`[]\` when every genuine problem was fixed or already flagged/marked. Otherwise return one object per unfixed, unflagged problem:
 {"start":123.4,"end":128.0,"changeId":"chg_...","spot":0,"check":"One short plain-English note telling the editor what still looks or sounds off here"}
 
-- \`start\` and \`end\` are the few timeline seconds on \`version\` where the problem occurs.
+- \`start\` and \`end\` are the section on \`version\` to highlight and check: the whole graphic or clip when the problem applies to all of it, or only the specific seconds when calling out a brief moment inside a much longer section.
 - When an edit in \`appliedEdits\` covers that spot and is responsible for it, include its \`changeId\` and \`spot\` so Scarlet flags that edit directly in Needs review. Omit \`changeId\` and \`spot\` when no applied edit covers that spot (Scarlet will leave a To do at \`start\`).
 - Write \`check\` in plain, everyday words for the editor — no tool names, IDs, or jargon.
 

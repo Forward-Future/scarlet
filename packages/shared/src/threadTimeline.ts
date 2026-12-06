@@ -5,6 +5,10 @@ import { filterSupersededEdits, matchesEdit, NAMED_SLACK, savedEdits, type Proje
 
 /** How far apart, in seconds on the working cut, two named edits can sit and still be the same place. */
 const SAME_PLACE = 1;
+/** Above this share of the video, highlighting the whole edit says nothing about where to look (matches SimpleProgress). */
+const MOST_OF_THE_VIDEO = 0.8;
+/** Normal clips and graphics shorter than this highlight the entire edit when checked; longer sections keep localized check windows. */
+const LONG_CHECK_EDIT_SECONDS = 60;
 
 /** Map a range onto the working cut using inclusive side fallbacks at each edge. */
 function mapRange(map: ReturnType<typeof makeTimeMap>, range: TimeRange): { start: number | null; end: number | null } {
@@ -236,7 +240,7 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
           if (from <= to) { start = Math.min(start, from); end = Math.max(end, to); }
         }
       }
-      if (anchored) return end >= start ? { range: { start, end }, says: named?.says } : undefined;
+      if (anchored) return end >= start ? { range: { start, end }, says: named?.says, named: !!named || !location } : undefined;
     }
     const { start, end } = mapRange(map, flagged);
     if (start === null && end === null) return;
@@ -244,7 +248,29 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
     const to = end ?? from;
     // A legacy time may refer to something outside this edit. A structured location was validated when saved.
     if (to < from || from < 0 || to > duration || (!location && (from < edit.range.start || to > edit.range.end))) return;
-    return { range: { start: from, end: to }, says: named?.says };
+    return { range: { start: from, end: to }, says: named?.says, named: !!named || !location };
+  };
+  /**
+   * Normal clips and graphics highlight their whole edit when checked, rather than an arbitrary 1-second slice.
+   * Only narrow to a sub-passage inside a much longer section (>= 60 s or most of the video), when multiple distinct
+   * spots are flagged on the same edit, or when the note itself named a specific time that was stripped into `reviewSays`.
+   */
+  const widenReviewRanges = (
+    edit: ThreadEdit,
+    checks: Array<{ check: string; reviewRange?: TimeRange; reviewSays?: string; named?: boolean }>,
+  ) => {
+    if (edit.at !== undefined || edit.beforeCut || edit.kind === "cut" || edit.marker) return checks;
+    const editSpan = edit.range.end - edit.range.start;
+    const longSection = editSpan >= LONG_CHECK_EDIT_SECONDS || (duration > 0 && editSpan >= duration * MOST_OF_THE_VIDEO);
+    if (!(editSpan > 0) || longSection) return checks;
+    const distinct = new Set(checks.flatMap(c => c.reviewRange ? [`${c.reviewRange.start.toFixed(3)}:${c.reviewRange.end.toFixed(3)}`] : []));
+    if (distinct.size > 1) return checks;
+    return checks.map(c => {
+      if (!c.reviewRange || c.named) return c;
+      const r = c.reviewRange;
+      if (r.start > edit.range.end + 1e-3 || r.end < edit.range.start - 1e-3) return c;
+      return { ...c, reviewRange: { start: Math.min(r.start, edit.range.start), end: Math.max(r.end, edit.range.end) } };
+    });
   };
   const result: ThreadEdit[] = [];
   // A request that saves the video again often lists every edit it has made so far, not only what that save changed:
@@ -295,9 +321,23 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
       if (changed) first.reviewRef = { changeId: later.changeId, spot: later.spot };
       if (changed || later.recheck) {
         first.recheck = later.recheck;
-        if (first.at === undefined && !first.beforeCut && first.kind !== "cut" && !first.marker) first.reviewRange = later.reviewRange;
+        if (first.at === undefined && !first.beforeCut && first.kind !== "cut" && !first.marker) {
+          if (later.checks) {
+            const widened = widenReviewRanges(first, later.checks.map(c => ({ ...c, named: !!c.reviewSays })))
+              .map(({ named: _named, ...cue }) => cue);
+            first.checks = widened;
+            first.reviewRange = widened.at(-1)?.reviewRange;
+          } else if (later.reviewRange) {
+            const [widened] = widenReviewRanges(first, [{ check: later.check, reviewRange: later.reviewRange, reviewSays: later.reviewSays, named: !!later.reviewSays }]);
+            first.reviewRange = widened!.reviewRange;
+          } else {
+            first.reviewRange = undefined;
+          }
+        }
       }
-      if (later.checks || changed || later.recheck) first.checks = later.checks;
+      if ((later.checks || changed || later.recheck) && !(first.at === undefined && !first.beforeCut && first.kind !== "cut" && !first.marker && (changed || later.recheck) && later.checks)) {
+        first.checks = later.checks;
+      }
       first.check = later.check;
       if (later.reviewSays) first.reviewSays = later.reviewSays;
       else delete first.reviewSays;
@@ -384,10 +424,11 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
   const flaggedAt = new Map<string, NonNullable<NonNullable<Change["flags"]>[number]["location"]>>();
   const placeChecks = (placed: ThreadEdit, savedChecks: SavedEdit["savedChecks"], placedClips?: SavedEdit["placedClips"]) => {
     if (!savedChecks?.length) return;
-    const checks = savedChecks.map(cue => {
+    const raw = savedChecks.map(cue => {
       const review = placeReview(placed, cue, placedClips);
-      return { check: cue.check, ...(review && { reviewRange: review.range }), ...(review?.says && { reviewSays: review.says }) };
+      return { check: cue.check, ...(review && { reviewRange: review.range }), ...(review?.says && { reviewSays: review.says }), ...(review?.named && { named: true }) };
     });
+    const checks = widenReviewRanges(placed, raw).map(({ named: _named, ...cue }) => cue);
     if (checks.length > 1) placed.checks = checks;
     const latest = checks.at(-1)!;
     if (latest.reviewRange) placed.reviewRange = latest.reviewRange;
