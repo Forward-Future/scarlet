@@ -429,14 +429,12 @@ function heldBy(reviews: readonly Change[], active: readonly Task[], tasks: read
   return reviews.find(change => !active.some(run => stillMaking(change, run, tasks, changes)));
 }
 
-/**
- * Why each queued request hasn't started, for one snapshot of a project's tasks and changes. The rules are worked out
- * once for the snapshot, so asking about every queued request costs one pass, not one per request.
- */
-export function queueWaits(tasks: readonly Task[], changes: readonly Change[], mapSpot?: SpotRangeMapper): (task: Task) => QueueWait | undefined {
+/** Build the task, review and edit indexes once for a project snapshot. The workspace needs
+ * all three answers together. Callers that only need a wait reason never have to sort the run order. */
+export function projectQueue(tasks: readonly Task[], changes: readonly Change[], mapSpot?: SpotRangeMapper) {
   const policy = queuePolicy(tasks, changes, lineageOf(changes), mapSpot);
   const answers = new Map<Task, QueueWait | undefined>();
-  const wait = (task: Task): QueueWait | undefined => {
+  const reason = (task: Task): QueueWait | undefined => {
     if (task.state !== "queued" || !editsVideo(task)) return undefined;
     const running = policy.running(task);
     if (running?.state === "waiting_for_user") return { kind: "question", task: running };
@@ -450,29 +448,50 @@ export function queueWaits(tasks: readonly Task[], changes: readonly Change[], m
     const making = active.find(run => open.some(change => stillMaking(change, run, tasks, changes)));
     return making ? { kind: "run", task: making } : undefined;
   };
-  return task => {
-    if (!answers.has(task)) answers.set(task, wait(task));
-    return answers.get(task);
-  };
-}
 
-/**
- * The request each queued request is held behind, for one snapshot, with why they take turns. It says which request
- * the editor's waits for, as "Starts after 2:44, which is working on the whole video", instead of a bare "Up next".
- * A run that asked the editor a question isn't one Scarlet is working on: a request held only by it waits for the
- * editor's answer, which the queue says as it is ("Answer Scarlet first", `queueWaits`), and one behind another
- * request in line starts after that one.
- */
-export function queueHolds(tasks: readonly Task[], changes: readonly Change[], mapSpot?: SpotRangeMapper): (task: Task) => QueueHold | undefined {
-  const policy = queuePolicy(tasks, changes, lineageOf(changes), mapSpot);
-  return task => {
+  // A question can hold the queue while a different request is actively editing.
+  // Name the active edit first, then the last earlier request that must take its turn.
+  const hold = (task: Task): QueueHold | undefined => {
     if (task.state !== "queued" || !editsVideo(task)) return undefined;
     const run = policy.working(task);
     if (run) return { task: run, why: policy.turnReason(task, run) ?? "whole-video", running: true };
-    // The last of those ahead of it it takes turns with: it starts once that one has.
-    const prior = [...policy.queued].reverse().find(other => policy.ahead(task, other));
+    const prior = policy.queued.findLast(other => policy.ahead(task, other));
     return prior ? { task: prior, why: policy.turnReason(task, prior) ?? "whole-video", running: false } : undefined;
   };
+
+  // Work eligible beside an active edit comes first, followed by the order once active work finishes.
+  const ordered = (): Task[] => {
+    let waiting = policy.queued;
+    const order: Task[] = [];
+    for (;;) {
+      const next = waiting.find(task => policy.canClaim(task, waiting)) ?? waiting.find(task => {
+        const active = policy.active.filter(other => other.projectId === task.projectId);
+        return !heldBy(policy.holding(task), active, tasks, changes) && !waiting.some(prior => policy.ahead(task, prior));
+      });
+      if (!next) return [...order, ...waiting];
+      order.push(next);
+      waiting = waiting.filter(task => task.id !== next.id);
+    }
+  };
+
+  return {
+    ordered,
+    hold,
+    wait(task: Task) {
+      if (!answers.has(task)) answers.set(task, reason(task));
+      return answers.get(task);
+    },
+  };
+}
+
+/** Why each queued request has to wait, including questions and reviews that need the editor. */
+export function queueWaits(tasks: readonly Task[], changes: readonly Change[], mapSpot?: SpotRangeMapper) {
+  return projectQueue(tasks, changes, mapSpot).wait;
+}
+
+/** Which request each queued edit starts after, and why they take turns. */
+export function queueHolds(tasks: readonly Task[], changes: readonly Change[], mapSpot?: SpotRangeMapper) {
+  return projectQueue(tasks, changes, mapSpot).hold;
 }
 
 /**
@@ -492,16 +511,5 @@ export function queueWait(task: Task, tasks: readonly Task[], changes: readonly 
 
 /** Work eligible beside an active edit comes first, followed by the order once active work finishes. */
 export function queueOrder(tasks: readonly Task[], changes: readonly Change[], mapSpot?: SpotRangeMapper): Task[] {
-  const policy = queuePolicy(tasks, changes, lineageOf(changes), mapSpot);
-  let waiting = policy.queued;
-  const order: Task[] = [];
-  for (;;) {
-    const next = waiting.find(task => policy.canClaim(task, waiting)) ?? waiting.find(task => {
-      const active = policy.active.filter(other => other.projectId === task.projectId);
-      return !heldBy(policy.holding(task), active, tasks, changes) && !waiting.some(prior => policy.ahead(task, prior));
-    });
-    if (!next) return [...order, ...waiting];
-    order.push(next);
-    waiting = waiting.filter(task => task.id !== next.id);
-  }
+  return projectQueue(tasks, changes, mapSpot).ordered();
 }

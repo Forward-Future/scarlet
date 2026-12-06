@@ -60,6 +60,7 @@ export {
   IN_PROGRESS_STATES,
   openDialogueReview,
   PENDING_STATES,
+  projectQueue,
   queueAdmission,
   queueBlocker,
   queueOrder,
@@ -115,5 +116,6 @@ export * from "./capabilities.js";
 export * from "./editKind.js";
 export * from "./brollSections.js";
 export * from "./text.js";
+export * from "./logText.js";
 export * from "./workspaceState.js";
 export * from "./mergeText.js";
