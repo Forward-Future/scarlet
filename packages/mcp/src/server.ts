@@ -561,7 +561,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     });
 
     registerGraphics({
-      tool, client, projectId, session, taskId: ctx.taskId, agent: ctx.agent, task: ctx.task, author: ctx.author, caps,
+      tool, client, projectId, session, taskId: ctx.taskId, agent: ctx.agent, task: ctx.task, author: ctx.author, caps, waitLeft,
       readArtifact: async path => readArtifact(await artifactDir(), path),
       writeArtifact: async (path, data) => writeArtifact(await artifactDir(), path, data),
       sourceFrameBytes: inspection.sourceFrameBytes,

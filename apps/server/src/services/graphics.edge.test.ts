@@ -4,10 +4,12 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createProject, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
+import { accessToken } from "../auth.js";
 import { storeVersion } from "./timeline.js";
+import { cancelTask, createTask } from "./tasks.js";
 import {
   adoptLinkedFiles, assetPath, checkAttachments, findAttachment, graphicMedia, graphicSource, MAX_ATTACHMENT_BYTES, readDocument, readFileDocument,
-  renderProjectGraphic, saveAttachment, saveStyleGuide, styleGuidePath, swapInFolder,
+  renderProjectGraphic, saveAttachment, saveStyleGuide, startGraphicRenderJob, styleGuidePath, swapInFolder, waitGraphicRenderJob,
 } from "./graphics.js";
 
 // Chrome, FFmpeg and PDFium draw, measure and read pages: the test says what they give back.
@@ -510,5 +512,174 @@ describe("drawing a graphic", () => {
       draw({ options: { duration: 2, name: "Second" } }),
     ]);
     expect(peakActive).toBe(1);
+  });
+
+  it("keeps queued and slow graphic renders running past bounded HTTP waits and collects them via jobId", async () => {
+    const deferred = () => {
+      let resolve!: () => void;
+      const promise = new Promise<void>(r => { resolve = r; });
+      return { promise, resolve };
+    };
+    const firstRendering = deferred();
+    const firstGate = deferred();
+    const secondGate = deferred();
+    let callNum = 0;
+    drawing.graphicCoverage.mockResolvedValue([]);
+    drawing.renderGraphic.mockImplementation(async (opts: { onProgress?: (f: number) => void }) => {
+      const n = ++callNum;
+      if (n === 1) {
+        opts.onProgress?.(0.45);
+        firstRendering.resolve();
+        await firstGate.promise;
+        return { output: "", frames: 1, missingFonts: [{ family: "FirstFont", sample: "1" }], installedFonts: [], problems: [], elapsedMs: 12 };
+      }
+      opts.onProgress?.(0.75);
+      await secondGate.promise;
+      return { output: "", frames: 1, missingFonts: [{ family: "SecondFont", sample: "2" }], installedFonts: [], problems: [], elapsedMs: 18 };
+    });
+
+    const postForm = (name: string) => {
+      const fd = new FormData();
+      fd.append("options", JSON.stringify({ duration: 4, name }));
+      fd.append("html", new Blob([`<p>${name}</p>`], { type: "text/html" }), "index.html");
+      return fd;
+    };
+
+    const authHeaders = () => ({ Authorization: `Bearer ${accessToken(workspace.ctx)}` });
+
+    try {
+      const req1 = await workspace.app.request(`/api/projects/${project.id}/graphics?wait=0`, { method: "POST", headers: authHeaders(), body: postForm("First") });
+      expect(req1.status).toBe(202);
+      const pending1 = await req1.json() as { status: string; jobId: string; queuePosition: number; progress?: number };
+      expect(pending1).toMatchObject({ status: "rendering", queuePosition: 0 });
+
+      await firstRendering.promise;
+      const poll1 = await workspace.app.request(`/api/projects/${project.id}/graphics/jobs/${pending1.jobId}?wait=0`, { headers: authHeaders() });
+      expect(poll1.status).toBe(202);
+      expect(await poll1.json()).toMatchObject({ status: "rendering", queuePosition: 0, progress: 0.45 });
+
+      // Second render enters the queue behind the first and returns 202 queued without aborting.
+      const req2 = await workspace.app.request(`/api/projects/${project.id}/graphics?wait=0`, { method: "POST", headers: authHeaders(), body: postForm("Second") });
+      expect(req2.status).toBe(202);
+      const pending2 = await req2.json() as { status: string; jobId: string; queuePosition: number };
+      expect(pending2).toMatchObject({ status: "queued", queuePosition: 1 });
+
+      // Cross-project isolation: another project cannot inspect this job.
+      const other = workspace.ctx.repos.projects.insert(createProject("Other"));
+      const wrongProject = await workspace.app.request(`/api/projects/${other.id}/graphics/jobs/${pending1.jobId}?wait=0`, { headers: authHeaders() });
+      expect(wrongProject.status).toBe(404);
+
+      // Release the first render; the waiter collects it while the second automatically advances to rendering.
+      firstGate.resolve();
+      const res1 = await workspace.app.request(`/api/projects/${project.id}/graphics/jobs/${pending1.jobId}?wait=5`, { headers: authHeaders() });
+      expect(res1.status).toBe(200);
+      expect(await res1.json()).toMatchObject({ missingFonts: [{ family: "FirstFont", sample: "1" }] });
+
+      secondGate.resolve();
+      const res2 = await workspace.app.request(`/api/projects/${project.id}/graphics/jobs/${pending2.jobId}?wait=5`, { headers: authHeaders() });
+      expect(res2.status).toBe(200);
+      expect(await res2.json()).toMatchObject({ missingFonts: [{ family: "SecondFont", sample: "2" }] });
+      expect(callNum).toBe(2);
+    } finally {
+      firstGate.resolve();
+      secondGate.resolve();
+    }
+  });
+
+  it("does not abort a background graphic job when the HTTP wait signal aborts, and propagates validation errors", async () => {
+    const deferred = () => {
+      let resolve!: () => void;
+      const promise = new Promise<void>(r => { resolve = r; });
+      return { promise, resolve };
+    };
+    const gate = deferred();
+    let abortedInRender = false;
+    drawing.graphicCoverage.mockResolvedValue([]);
+    drawing.renderGraphic.mockImplementationOnce(async (opts: { signal?: AbortSignal }) => {
+      opts.signal?.addEventListener("abort", () => { abortedInRender = true; });
+      await gate.promise;
+      return { output: "", frames: 1, missingFonts: [{ family: "KeptFont", sample: "K" }], installedFonts: [], problems: [], elapsedMs: 9 };
+    });
+
+    const disconnect = new AbortController();
+    const started = startGraphicRenderJob(
+      workspace.ctx,
+      project,
+      { options: { duration: 3, name: "SurviveDisconnect" }, html: "<p>Hi</p>", assets: new Map() },
+      null,
+      () => {},
+      0,
+      new AbortController().signal,
+    );
+    const out = await started;
+    expect(out.done).toBe(false);
+    const jobId = out.done ? "" : out.pending.jobId;
+
+    // A caller disconnecting while polling stops its own wait without killing the render.
+    const poll = waitGraphicRenderJob(workspace.ctx, project.id, jobId, 5_000, disconnect.signal);
+    disconnect.abort(new Error("client closed"));
+    await expect(poll).rejects.toThrow("client closed");
+    expect(abortedInRender).toBe(false);
+
+    gate.resolve();
+    const collected = await waitGraphicRenderJob(workspace.ctx, project.id, jobId, 5_000, new AbortController().signal);
+    expect(collected).toMatchObject({ done: true, result: { missingFonts: [{ family: "KeptFont", sample: "K" }] } });
+
+    // Background render errors surface cleanly with their HTTP status when collected.
+    const errGate = deferred();
+    drawing.renderGraphic.mockImplementationOnce(async () => {
+      await errGate.promise;
+      throw new Error("ffmpeg couldn't write the graphic: No space left on device");
+    });
+    const failedStart = await startGraphicRenderJob(
+      workspace.ctx,
+      project,
+      { options: { duration: 3, name: "FailBg" }, html: "<p>Hi</p>", assets: new Map() },
+      null,
+      () => {},
+      0,
+      new AbortController().signal,
+    );
+    expect(failedStart.done).toBe(false);
+    errGate.resolve();
+    const failedJobId = failedStart.done ? "" : failedStart.pending.jobId;
+    await expect(waitGraphicRenderJob(workspace.ctx, project.id, failedJobId, 5_000, new AbortController().signal))
+      .rejects.toMatchObject({ status: 507, code: "insufficient_space" });
+
+    // Cancelling the owning task aborts its in-flight background graphic render so stopped requests don't keep Chrome busy.
+    const task = createTask(workspace.ctx, {
+      projectId: project.id,
+      kind: "edit",
+      agent: "claude",
+      instruction: "Draw a card",
+      createdBy: { type: "human", id: "u1", name: "Editor" },
+    });
+    const startedAt = new Date().toISOString();
+    const runningTask = workspace.ctx.repos.tasks.put({ ...task, state: "running", startedAt });
+    let taskRenderAborted = false;
+    drawing.renderGraphic.mockImplementationOnce(async (opts: { signal?: AbortSignal }) => {
+      await new Promise<void>((_resolve, reject) => {
+        const onAbort = () => { taskRenderAborted = true; reject(opts.signal?.reason ?? new Error("aborted")); };
+        if (opts.signal?.aborted) onAbort();
+        else opts.signal?.addEventListener("abort", onAbort, { once: true });
+      });
+      return { output: "", frames: 1, missingFonts: [], installedFonts: [], problems: [], elapsedMs: 1 };
+    });
+    const taskStart = await startGraphicRenderJob(
+      workspace.ctx,
+      project,
+      { options: { duration: 3, name: "CancelWithTask" }, html: "<p>Cancel me</p>", assets: new Map(), taskId: runningTask.id },
+      null,
+      () => {},
+      0,
+      new AbortController().signal,
+      { taskId: runningTask.id, startedAt },
+    );
+    expect(taskStart.done).toBe(false);
+    cancelTask(workspace.ctx, runningTask);
+    const taskJobId = taskStart.done ? "" : taskStart.pending.jobId;
+    await expect(waitGraphicRenderJob(workspace.ctx, project.id, taskJobId, 5_000, new AbortController().signal))
+      .rejects.toThrow(/ended while rendering graphic/i);
+    expect(taskRenderAborted).toBe(true);
   });
 });
