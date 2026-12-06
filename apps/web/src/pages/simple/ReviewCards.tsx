@@ -231,7 +231,8 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPla
   onChooseCutSide(side: Side): void;
   setCompareHost: (el: HTMLElement | null) => void;
   onRevise(): void;
-  onKeep(): void;
+  /** Absent when the edit is already applied in Done and has nothing to keep. */
+  onKeep?: () => void;
   /** Already kept (or, for a to-do, marked done): Keep has nothing left to do. */
   kept?: boolean;
   /** A to-do that still waits or was parked has Add: the request it sent. */

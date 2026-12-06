@@ -311,7 +311,6 @@
 [data-workspace] .review-rail-end { margin: 24px 0 8px; text-align: center; font-size: 12px; color: var(--color-dim); }
 [data-workspace] .review-rail :is(.simple-pass-list, .simple-edits) { max-height: none; overflow: visible; margin: 0; border-top: 0; }
 [data-workspace] .review-rail .simple-edit { width: 100%; margin: 0; align-items: center; }
-[data-workspace] .review-rail .simple-edits > li.has-unkeep > .simple-row-unkeep { right: 6px; }
 [data-workspace] .review-rail .simple-pass-list > li > button { align-items: center; }
 [data-workspace] .review-rail :is(.simple-pass-time, .edit-row-time) { white-space: nowrap; }
 /* Every row's time wears the same soft tag; one that needs the editor wears it in amber. The negative margin keeps the
