@@ -143,7 +143,11 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
         {/* The column of what needs the editor has no heading: a row that has something there says so in its own words. */}
         {view === "list" && <div className="project-columns">
           {selectAll("project-selector")}
-          <span aria-hidden>Project</span><span /><span aria-hidden>Last edited</span>
+          <span aria-hidden>Project</span>
+          <span aria-hidden />
+          <span className="project-col-format" aria-hidden>Format</span>
+          <span className="project-col-size" aria-hidden>Size</span>
+          <span aria-hidden>Last edited</span>
           {selection}
         </div>}
         {projects.map(p => <ProjectCard key={libraryKey(p)} p={p} here={here} homes={homes} refresh={refresh}
