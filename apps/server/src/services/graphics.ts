@@ -449,11 +449,11 @@ async function collectGraphicChecks(
   const checkTimes = (o.checkTimes?.length ? o.checkTimes : defaultCheckTimes(dims.duration, dims.fps))
     .map(t => Math.min(t, Math.max(0, dims.duration - 1 / dims.fps)));
   const coverage = await graphicCoverage(artifact, checkTimes, { width: dims.width, height: dims.height }, { signal });
-  let checkAt: number | undefined;
+  const timeline = project.head && o.checkAt !== undefined ? resolveTimeline(ctx, project, "head") : null;
+  const checkAt = timeline ? o.checkAt : undefined;
+  const checkVersion = timeline?.version;
   let pictures: Array<Buffer | undefined> = [];
   if (o.pictures) {
-    const timeline = project.head ? resolveTimeline(ctx, project, "head") : null;
-    checkAt = timeline && o.checkAt !== undefined ? o.checkAt : undefined;
     const size = { width: 960, height: Math.round(960 * dims.height / dims.width) };
     // The check goes on without the picture; the log says why it came back without one.
     const checkPictureFailed = (stage: "background" | "overlay", at: number, error: unknown) =>
@@ -482,7 +482,7 @@ async function collectGraphicChecks(
     }));
   }
   const checks = coverage.map(({ time, box }, i) => ({ time, box, ...(pictures[i] && { jpeg: pictures[i]!.toString("base64") }) }));
-  return { checkTimes, coverage, checkAt, checks };
+  return { checkTimes, coverage, checkAt, checkVersion, checks };
 }
 
 /**
@@ -606,13 +606,13 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
             stat(existingPage).catch(() => null),
           ]);
           if (artStat?.isFile() && pageStat?.isFile()) {
-            const { checkAt, checks } = await collectGraphicChecks(ctx, project, existingArtifact, o, { width, height, fps, duration }, input.taskId, signal);
+            const { checkAt, checkVersion, checks } = await collectGraphicChecks(ctx, project, existingArtifact, o, { width, height, fps, duration }, input.taskId, signal);
             ctx.log(`[graphics] graphic-reused task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} media=${logId(existing.id)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}`);
             return {
               missingFonts: [],
               problems: existing.graphic.identicalFrames ? [...notices, NO_MOTION] : notices,
               checks,
-              ...(checkAt !== undefined && { checkAt }),
+              ...(checkAt !== undefined && { checkAt, checkVersion }),
               width, height, fps, duration,
               renderMs: 0,
               reused: true,
@@ -634,8 +634,8 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
       if (identicalFrames) notices.push(NO_MOTION);
       const artifact = drawn.output;
       const format = drawn.format ?? "mov";
-      const { checkTimes, coverage, checkAt, checks } = await collectGraphicChecks(ctx, project, artifact, o, { width, height, fps, duration }, input.taskId, signal);
-      const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: [...notices, ...drawn.problems], checks, ...(checkAt !== undefined && { checkAt }),
+      const { checkTimes, coverage, checkAt, checkVersion, checks } = await collectGraphicChecks(ctx, project, artifact, o, { width, height, fps, duration }, input.taskId, signal);
+      const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: [...notices, ...drawn.problems], checks, ...(checkAt !== undefined && { checkAt, checkVersion }),
         width, height, fps, duration, renderMs: drawn.elapsedMs };
       const drawnLine = `task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} ${duration}s ${width}x${height}${scale !== 1 ? ` drawn-at=${Math.round(width * scale)}x${Math.round(height * scale)}` : ""}@${fps} format=${format} drawn in ${humanDuration(drawn.elapsedMs)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}${drawn.problems.length ? ` problems=${drawn.problems.length}` : ""}`;
       if (drawn.missingFonts.length) {

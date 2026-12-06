@@ -356,6 +356,16 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       how: "Open this WAV file with your own file viewer to hear the passage. Its start is the recording's second `from`." }) }];
   }
 
+  // The helper can finish minutes after the request. Its results still describe the pinned cut.
+  async function reviewVersion(version?: string) {
+    if (!version) return {};
+    const current = await getHeader().then(h => h.project.head).catch(() => undefined);
+    return current && current !== version ? {
+      currentVersion: current,
+      earlierVersion: "This review covers a different cut. Its times and findings belong to the version reviewed. Check changed passages on the current version before relying on them.",
+    } : {};
+  }
+
   const watches = watching(caps, !!writeArtifact);
   const canWatchTool = watches ? "watch_video"
     : watcher && taskId && task && (isProjectEditTask(task) || isHandOff(task)) ? "watch" : undefined;
@@ -375,8 +385,9 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       notePreparing();
       return `Scarlet is preparing the edit's sound for ${from}–${to} s (version ${res.version}). Call again with the same stretch and version ${res.version} to hear it.`;
     }
-    const meta = { clock: "edit", version: res.version, from: res.from, to: res.to };
-    if (task?.kind === "instruction_check") await postEvent({ type: "log", text: "", data: { kind: "instruction_evidence", ...meta } });
+    const stale = await reviewVersion(res.version);
+    const meta = { clock: "edit", version: res.version, ...stale, from: res.from, to: res.to };
+    if (task?.kind === "instruction_check") await postEvent({ type: "log", text: "", data: { kind: "instruction_evidence", clock: "edit", version: res.version, from: res.from, to: res.to } });
     if (listen?.by !== "file") return [{ type: "text", text: JSON.stringify(meta) }, { type: "audio", mimeType: "audio/wav", data: res.wav }];
     const file = await writeArtifact!(`listen/edit-${res.version}-${res.from.toFixed(2)}-${res.to.toFixed(2)}.wav`, Buffer.from(res.wav, "base64"));
     return [{ type: "text", text: JSON.stringify({ listen: file, ...meta, seconds: +(res.to - res.from).toFixed(2),
@@ -432,7 +443,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       const by = heard.state === "unavailable" ? undefined : modelDisplayName(heard.by);
       if (by && (heard.state === "heard" || heard.state === "listening")) await noteHelper("Hearing", by);
       const where = mediaId ? `${mediaId} ${from}–${to} s` : `the edit${pinned ? ` (version ${pinned})` : ""} ${from}–${to} s`;
-      if (heard.state === "heard") return json({ ...(mediaId ? { mediaId } : { version: pinned }), from, to, heardBy: by, heard: heard.answer });
+      if (heard.state === "heard") return json({ ...(mediaId ? { mediaId } : { version: pinned, ...await reviewVersion(pinned) }), from, to, heardBy: by, heard: heard.answer });
       if (heard.state === "listening") return text(`${by} is still listening to ${where}. Call listen again with the same passage and question for its answer.`);
       if (heard.state === "failed") return text(`${by} couldn't listen to ${where}: ${heard.error} Ask again to have it listen afresh.`);
       return text(`No model that can hear is available now: ${heard.reason}`);
@@ -462,7 +473,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
     async ({ mediaId, version, from, to, slow }) => {
       const refusal = watchRefusal({ mediaId, version, from, to, slow });
       if (refusal) return text(refusal);
-      const ask = { ...(mediaId && { mediaId }), ...(!mediaId && { version: version ?? (await getHeader()).project.head ?? undefined }), from, to, ...(slow && slow > 1 && { slow }) };
+      const ask = { ...(mediaId && { mediaId }), ...(!mediaId && { version: version && version !== "head" ? version : (await getHeader()).project.head ?? undefined }), from, to, ...(slow && slow > 1 && { slow }) };
       // A long clip takes minutes to make, and the edit's is drawn from its preview render: wait while this call has time.
       const waits = () => Math.max(0, Math.min(20, waitLeft(15)));
       let clip = await client.watchClip(projectId, ask, waits());
@@ -479,7 +490,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       const name = `watch/${clip.clock}-${clip.id}-${from.toFixed(2)}-${ends.toFixed(2)}${clip.slow > 1 ? `-slow${clip.slow}` : ""}.mp4`.replace(/[^\w./-]+/g, "-");
       const file = await writeArtifact!(name, Buffer.from(clip.mp4, "base64"));
       const plays = +watchPlays({ from, to: ends, slow: clip.slow }).toFixed(2);
-      return json({ watch: file, clock: clip.clock, ...(clip.clock === "source" ? { mediaId: clip.id } : { version: clip.id }), from, to: +ends.toFixed(3), seconds: +(ends - from).toFixed(2),
+      return json({ watch: file, clock: clip.clock, ...(clip.clock === "source" ? { mediaId: clip.id } : { version: clip.id, ...await reviewVersion(clip.id) }), from, to: +ends.toFixed(3), seconds: +(ends - from).toFixed(2),
         ...(ends < to - 0.05 && { ends: `${clip.clock === "edit" ? "The edit" : "The recording"} ends at ${+ends.toFixed(2)} s.` }),
         ...(clip.slow > 1 && { slow: clip.slow, plays }),
         ...(!clip.sound && { sound: clip.slow > 1 ? "A slowed clip has no sound." : "This recording has no sound." }),
@@ -512,7 +523,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       if (by && (seen.state === "seen" || seen.state === "watching")) await noteHelper("Vision", by);
       const where = watchTarget(mediaId, pinned, from, to);
       if (seen.state === "seen") return json({
-        ...(mediaId ? { mediaId } : { version: pinned }),
+        ...(mediaId ? { mediaId } : { version: pinned, ...await reviewVersion(pinned) }),
         from,
         to,
         ...(slow && slow > 1 && { slow }),
