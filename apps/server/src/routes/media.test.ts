@@ -1064,3 +1064,22 @@ it("imports an existing library video into another project by mediaId as an inde
     rmSync(external, { recursive: true, force: true });
   }
 });
+
+it("streams video originals as fragmented MP4 when fmp4=1 is requested and rejects audio-only files with 415", async () => {
+  const { ctx } = workspace;
+  ctx.paths.ensureProject(project.id);
+  await ffmpeg(["-f", "lavfi", "-i", "color=red:size=160x90:rate=25:duration=2", "-c:v", "libx264", "-g", "10", "-pix_fmt", "yuv420p", "-y", join(ctx.paths.media(project.id), "fast.mp4")]);
+  ctx.repos.projects.putMedia(project.id, { id: "med_fastvid", name: "Fast.mp4", path: "fast.mp4", kind: "video", videoCodec: "h264", duration: 2, fps: 25, width: 160, height: 90, hasAudio: false }, "ready");
+  writeFileSync(join(ctx.paths.media(project.id), "voice.wav"), "fixture");
+  ctx.repos.projects.putMedia(project.id, { id: "med_fastaud", name: "Voice.wav", path: "voice.wav", kind: "audio", duration: 2, hasAudio: true }, "ready");
+
+  const videoRes = await api("GET", "/media/med_fastvid/file?fmp4=1&start=0.5");
+  expect(videoRes.status).toBe(200);
+  expect(videoRes.headers.get("Content-Type")).toBe("video/mp4");
+  expect(videoRes.headers.get("Content-Security-Policy")).toBe("sandbox; default-src 'none'");
+  const bytes = Buffer.from(await videoRes.arrayBuffer());
+  expect(bytes.includes(Buffer.from("moof"))).toBe(true);
+
+  const audioRes = await api("GET", "/media/med_fastaud/file?fmp4=1&start=0");
+  expect(audioRes.status).toBe(415);
+});

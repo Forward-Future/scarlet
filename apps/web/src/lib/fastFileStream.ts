@@ -1,0 +1,1080 @@
+/**
+ * Smooth >2× playback for direct-URL MP4/MOV videos on macOS WebKit.
+ *
+ * In WKWebView on macOS, `<video src="...mp4">` uses Apple's AVPlayer, which drops into
+ * keyframe-only trick-play above 2× (~3–5 fps on 0.5 s preview GOPs). Routing playback
+ * through MediaSource (MSE) uses WebKit's AVSampleBufferDisplayLayer + AVSampleBufferAudioRenderer
+ * instead, preserving full frame rate and pitch-corrected audio up to 4× and beyond.
+ *
+ * Direct playback stays untouched at <= 2×, while paused, while parked, and on Windows/Linux.
+ */
+import { loggedFetch } from "./client";
+import { logId, playbackLog } from "./playbackLog";
+
+/** Seconds of media to buffer ahead of the playhead while streaming MSE. */
+const LOOKAHEAD_SECONDS = 12;
+/** Seconds of media to retain behind the playhead for quick rewinds. */
+const BEHIND_SECONDS = 6;
+/** Extra margin before evicting behind the playhead so removals happen in chunks. */
+const EVICT_HYSTERESIS_SECONDS = 3;
+/** Skip opening a new MSE stream when already within this distance of the file end. */
+const MIN_OPEN_REMAINING_SECONDS = 0.25;
+/** Max remembered URLs that failed MSE setup in this session. */
+const MAX_UNSUPPORTED_URLS = 64;
+
+const swappingVideos = new WeakSet<HTMLVideoElement>();
+const controllers = new WeakMap<HTMLVideoElement, FastFileStreamController>();
+const unsupportedUrls = new Set<string>();
+
+function rememberUnsupported(url: string) {
+  unsupportedUrls.delete(url);
+  unsupportedUrls.add(url);
+  if (unsupportedUrls.size > MAX_UNSUPPORTED_URLS) {
+    const oldest = unsupportedUrls.values().next().value;
+    if (oldest !== undefined) unsupportedUrls.delete(oldest);
+  }
+}
+
+/** Clear cached unsupported URLs (for tests). */
+export function resetFastStreamCache() {
+  unsupportedUrls.clear();
+}
+
+/** True only on macOS AppleWebKit (WKWebView/Safari) where MediaSource is available. */
+export function needsFastPlaybackStream(): boolean {
+  if (typeof navigator === "undefined" || typeof MediaSource === "undefined") return false;
+  const ua = navigator.userAgent;
+  return ua.includes("Macintosh") && ua.includes("AppleWebKit") && !/Chrome|Chromium|Firefox|Edg/.test(ua);
+}
+
+/** True when the effective forward playback rate exceeds macOS AVPlayer's 2× full-frame limit. */
+export function isFastPlaybackRate(rate: number, shuttleRate = 0): boolean {
+  return (shuttleRate > 0 ? shuttleRate : rate) > 2;
+}
+
+/** True for HTTP(S) or root-relative URLs that can be requested with `?fmp4=1`. */
+export function canStreamFmp4Url(url: string | undefined): url is string {
+  if (!url) return false;
+  if (url.startsWith("blob:") || url.startsWith("data:") || url.startsWith("mock:")) return false;
+  try {
+    const base = typeof location !== "undefined" ? location.href : "http://127.0.0.1/";
+    const parsed = new URL(url, base);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+/** Append `?fmp4=1&start=...` while preserving existing auth tokens and query parameters. */
+export function fmp4StreamUrl(baseUrl: string, start: number): string {
+  const base = typeof location !== "undefined" ? location.href : "http://127.0.0.1/";
+  const url = new URL(baseUrl, base);
+  url.searchParams.set("fmp4", "1");
+  url.searchParams.set("start", Math.max(0, Number.isFinite(start) ? start : 0).toFixed(4));
+  return url.toString();
+}
+
+/** True while the fast playback controller is swapping `video.src` between direct and MSE playback. */
+export function isFastStreamSwapping(video: HTMLVideoElement | null | undefined): boolean {
+  return !!video && swappingVideos.has(video);
+}
+
+/** Inform the controller that the player's underlying direct URL changed (e.g. `SourcePlayer.switchTo`). */
+export function notifyFastStreamSourceChange(video: HTMLVideoElement | null | undefined, url: string | undefined) {
+  if (!video) return;
+  controllers.get(video)?.setDirectUrl(url);
+}
+
+/** Inform the controller that the editor or transport explicitly paused `video`. */
+export function notifyFastStreamPause(video: HTMLVideoElement | null | undefined) {
+  if (!video) return;
+  controllers.get(video)?.noteExternalPause();
+}
+
+/** Inform the controller that playback was requested while `src` is mid-swap. */
+export function notifyFastStreamPlay(video: HTMLVideoElement | null | undefined) {
+  if (!video) return;
+  controllers.get(video)?.noteExternalPlay();
+}
+
+/** Inform the controller whether this `<video>` is parked in a hidden standby layer. */
+export function notifyFastStreamParked(video: HTMLVideoElement | null | undefined, parked: boolean) {
+  if (!video) return;
+  controllers.get(video)?.setParked(parked);
+}
+
+/** Inform the controller that a timeline scrub gesture began while paused. */
+export function notifyFastStreamScrubStart(video: HTMLVideoElement | null | undefined) {
+  if (!video) return;
+  controllers.get(video)?.noteScrubStart();
+}
+
+/** Inform the controller that an explicit seek happened, even while `src` is mid-swap. */
+export function notifyFastStreamSeek(video: HTMLVideoElement | null | undefined, time: number) {
+  if (!video || !Number.isFinite(time)) return;
+  controllers.get(video)?.noteExternalSeek(time);
+}
+
+function readU16(b: Uint8Array, o: number): number {
+  return ((b[o]! << 8) | b[o + 1]!) >>> 0;
+}
+
+function readU32(b: Uint8Array, o: number): number {
+  return ((b[o]! << 24) | (b[o + 1]! << 16) | (b[o + 2]! << 8) | b[o + 3]!) >>> 0;
+}
+
+function readType(b: Uint8Array, o: number): string {
+  return String.fromCharCode(b[o]!, b[o + 1]!, b[o + 2]!, b[o + 3]!);
+}
+
+function hex2(n: number): string {
+  return n.toString(16).padStart(2, "0");
+}
+
+interface Mp4BoxSlice {
+  type: string;
+  start: number;
+  dataStart: number;
+  end: number;
+}
+
+function iterBoxes(b: Uint8Array, start: number, end: number): Mp4BoxSlice[] {
+  const out: Mp4BoxSlice[] = [];
+  let p = start;
+  while (p + 8 <= end) {
+    let size = readU32(b, p);
+    const type = readType(b, p + 4);
+    let hdr = 8;
+    if (size === 1 && p + 16 <= end) {
+      size = readU32(b, p + 8) * 4294967296 + readU32(b, p + 12);
+      hdr = 16;
+    } else if (size === 0) {
+      size = end - p;
+    }
+    if (size < hdr || p + size > end) break;
+    out.push({ type, start: p, dataStart: p + hdr, end: p + size });
+    p += size;
+  }
+  return out;
+}
+
+function parseHvcC(b: Uint8Array, s: number, e: number): string {
+  if (e - s < 13) return "1.6.L93.B0";
+  const byte1 = b[s + 1]!;
+  const space = ["", "A", "B", "C"][(byte1 >> 6) & 3]!;
+  const tier = (byte1 & 0x20) ? "H" : "L";
+  const profile = byte1 & 0x1f;
+  const compat = readU32(b, s + 2);
+  let reversed = 0;
+  for (let i = 0; i < 32; i++) {
+    if ((compat >>> i) & 1) reversed |= (1 << (31 - i));
+  }
+  const level = b[s + 12]!;
+  const constraint: number[] = [];
+  for (let i = 6; i < 12; i++) constraint.push(b[s + i]!);
+  while (constraint.length > 1 && constraint[constraint.length - 1] === 0) constraint.pop();
+  return `${space}${profile}.${(reversed >>> 0).toString(16).toUpperCase()}.${tier}${level}.${constraint.map(c => c.toString(16).toUpperCase()).join(".")}`;
+}
+
+function parseEsdsCodec(b: Uint8Array, s: number, e: number): string {
+  // FullBox header: 1 byte version + 3 bytes flags.
+  let p = s + 4;
+  while (p + 2 < e) {
+    const tag = b[p++]!;
+    let len = 0;
+    for (let i = 0; i < 4 && p < e; i++) {
+      const byte = b[p++]!;
+      len = (len << 7) | (byte & 0x7f);
+      if (!(byte & 0x80)) break;
+    }
+    if (tag === 0x03) {
+      if (p + 3 > e) break;
+      const flags = b[p + 2]!;
+      p += 3;
+      if (flags & 0x80) p += 2;
+      if (flags & 0x40 && p < e) p += 1 + b[p]!;
+      if (flags & 0x20) p += 2;
+      continue;
+    }
+    if (tag === 0x04 && p + 13 <= e) {
+      const oti = b[p]!;
+      let audioOti = 2;
+      let q = p + 13;
+      const descEnd = Math.min(e, p + len);
+      if (q + 2 < descEnd && b[q] === 0x05) {
+        q++;
+        for (let i = 0; i < 4 && q < descEnd; i++) {
+          const byte = b[q++]!;
+          if (!(byte & 0x80)) break;
+        }
+        if (q < descEnd) {
+          const first = (b[q]! >> 3) & 0x1f;
+          audioOti = first === 31 && q + 1 < descEnd ? 32 + (((b[q]! & 0x07) << 3) | ((b[q + 1]! >> 5) & 0x07)) : first;
+        }
+      }
+      return `mp4a.${hex2(oti)}.${audioOti}`;
+    }
+    p += len;
+  }
+  return "mp4a.40.2";
+}
+
+/** Extract RFC 6381 codec strings and whether a video track is present from an fMP4 `ftyp+moov` init segment. */
+export function extractCodecsFromInit(initBytes: Uint8Array): { codecs: string[]; hasVideo: boolean } {
+  const codecs: string[] = [];
+  let hasVideo = false;
+  for (const top of iterBoxes(initBytes, 0, initBytes.length)) {
+    if (top.type !== "moov") continue;
+    for (const child of iterBoxes(initBytes, top.dataStart, top.end)) {
+      if (child.type !== "trak") continue;
+      const mdia = iterBoxes(initBytes, child.dataStart, child.end).find(x => x.type === "mdia");
+      const minf = mdia && iterBoxes(initBytes, mdia.dataStart, mdia.end).find(x => x.type === "minf");
+      const stbl = minf && iterBoxes(initBytes, minf.dataStart, minf.end).find(x => x.type === "stbl");
+      const stsd = stbl && iterBoxes(initBytes, stbl.dataStart, stbl.end).find(x => x.type === "stsd");
+      if (!stsd || stsd.dataStart + 8 > stsd.end) continue;
+      for (const entry of iterBoxes(initBytes, stsd.dataStart + 8, stsd.end)) {
+        if (entry.type === "avc1" || entry.type === "avc3") {
+          hasVideo = true;
+          const avcC = entry.dataStart + 78 <= entry.end
+            ? iterBoxes(initBytes, entry.dataStart + 78, entry.end).find(x => x.type === "avcC") : undefined;
+          codecs.push(avcC && avcC.dataStart + 4 <= avcC.end
+            ? `${entry.type}.${hex2(initBytes[avcC.dataStart + 1]!)}${hex2(initBytes[avcC.dataStart + 2]!)}${hex2(initBytes[avcC.dataStart + 3]!)}`
+            : "avc1.640028");
+        } else if (entry.type === "hvc1" || entry.type === "hev1") {
+          hasVideo = true;
+          const hvcC = entry.dataStart + 78 <= entry.end
+            ? iterBoxes(initBytes, entry.dataStart + 78, entry.end).find(x => x.type === "hvcC") : undefined;
+          codecs.push(hvcC ? `${entry.type}.${parseHvcC(initBytes, hvcC.dataStart, hvcC.end)}` : "hvc1.1.6.L93.B0");
+        } else if (entry.type === "mp4a") {
+          const version = entry.dataStart + 10 <= entry.end ? readU16(initBytes, entry.dataStart + 8) : 0;
+          const headerLen = version === 2 ? 64 : version === 1 ? 44 : 28;
+          const esds = entry.dataStart + headerLen <= entry.end
+            ? iterBoxes(initBytes, entry.dataStart + headerLen, entry.end).find(x => x.type === "esds") : undefined;
+          codecs.push(esds ? parseEsdsCodec(initBytes, esds.dataStart, esds.end) : "mp4a.40.2");
+        } else if (entry.type === "fLaC") {
+          codecs.push("fLaC");
+        }
+      }
+    }
+  }
+  return { codecs, hasVideo };
+}
+
+/** Resolve a MediaSource-supported MIME string for extracted codecs, or undefined if unsupported. */
+export function resolveSupportedMime(codecs: string[]): string | undefined {
+  if (!codecs.length || typeof MediaSource === "undefined") return undefined;
+  const primary = `video/mp4; codecs="${codecs.join(",")}"`;
+  if (MediaSource.isTypeSupported(primary)) return primary;
+  if (codecs.includes("fLaC")) {
+    const alt = `video/mp4; codecs="${codecs.map(c => c === "fLaC" ? "flac" : c).join(",")}"`;
+    if (MediaSource.isTypeSupported(alt)) return alt;
+  }
+  return undefined;
+}
+
+/** Splits an arbitrary chunked byte stream into complete top-level ISO-BMFF boxes. */
+export class BoxFramer {
+  private buf = new Uint8Array(0);
+
+  push(chunk: Uint8Array): Array<{ type: string; bytes: Uint8Array }> {
+    if (!chunk.length) return [];
+    let data: Uint8Array;
+    if (this.buf.length) {
+      data = new Uint8Array(this.buf.length + chunk.length);
+      data.set(this.buf, 0);
+      data.set(chunk, this.buf.length);
+    } else {
+      data = chunk;
+    }
+    const boxes: Array<{ type: string; bytes: Uint8Array }> = [];
+    let offset = 0;
+    while (offset + 8 <= data.length) {
+      let size = readU32(data, offset);
+      const type = readType(data, offset + 4);
+      let hdr = 8;
+      if (size === 1) {
+        if (offset + 16 > data.length) break;
+        size = readU32(data, offset + 8) * 4294967296 + readU32(data, offset + 12);
+        hdr = 16;
+      }
+      if (size < hdr) {
+        // Malformed box size; drop remaining bytes rather than looping forever.
+        this.buf = new Uint8Array(0);
+        return boxes;
+      }
+      if (offset + size > data.length) break;
+      boxes.push({ type, bytes: data.slice(offset, offset + size) });
+      offset += size;
+    }
+    this.buf = offset < data.length ? data.slice(offset) : new Uint8Array(0);
+    return boxes;
+  }
+}
+
+function concatBytes(parts: Uint8Array[]): Uint8Array {
+  if (parts.length === 1) return parts[0]!;
+  let total = 0;
+  for (const p of parts) total += p.length;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const p of parts) {
+    out.set(p, offset);
+    offset += p.length;
+  }
+  return out;
+}
+
+type QueueItem = { kind: "append"; bytes: Uint8Array } | { kind: "remove"; start: number; end: number };
+
+interface FetchedStreamStart {
+  initBytes: Uint8Array;
+  firstFrag: Uint8Array;
+  reader: ReadableStreamDefaultReader<Uint8Array>;
+  framer: BoxFramer;
+  pendingMoof: Uint8Array | null;
+  eof: boolean;
+}
+
+class FastFileStreamController {
+  private video: HTMLVideoElement;
+  private directUrl: string | undefined;
+  private state: "direct" | "opening" | "mse" = "direct";
+  private disposed = false;
+  private parked = false;
+  private pausedExternally = false;
+  private resumeAfterSwap = false;
+  private generation = 0;
+
+  private ms: MediaSource | null = null;
+  private sb: SourceBuffer | null = null;
+  private objectUrl: string | null = null;
+  private duration = 0;
+
+  private fetchAbort: AbortController | null = null;
+  private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  private framer: BoxFramer | null = null;
+  private pendingMoof: Uint8Array | null = null;
+  private reading = false;
+  private eof = false;
+  private queue: QueueItem[] = [];
+  private lastKnownTime = 0;
+  private pendingSeek: number | undefined;
+  private pendingRate: number | undefined;
+  private cancelRestoreWait: (() => void) | null = null;
+  private onUpdateEnd = () => this.drain();
+  private onSbError = () => this.handleMseFailure("sourcebuffer-error");
+  private onVideoError = (event: Event) => {
+    if (this.disposed || this.state !== "mse") return;
+    event.stopImmediatePropagation();
+    this.handleMseFailure("video-error");
+  };
+
+  private onPlay = () => {
+    if (this.disposed || this.parked || isFastStreamSwapping(this.video)) return;
+    this.pausedExternally = false;
+    if (this.state === "mse") {
+      if (this.video.playbackRate <= 2) {
+        void this.restoreDirect(this.video.currentTime, true);
+      } else {
+        this.maybePull();
+      }
+      return;
+    }
+    this.maybeEngage();
+  };
+
+  private onPlaying = () => {
+    if (this.disposed || this.parked || isFastStreamSwapping(this.video)) return;
+    this.pausedExternally = false;
+    if (this.state === "direct") this.maybeEngage();
+    else if (this.state === "mse") this.maybePull();
+  };
+
+  private onRateChange = () => {
+    if (this.disposed) return;
+    if (isFastStreamSwapping(this.video)) {
+      this.pendingRate = this.video.playbackRate;
+      return;
+    }
+    if (this.parked) return;
+    if (this.state === "direct") {
+      this.maybeEngage();
+    } else if (this.state === "opening" && this.video.playbackRate <= 2) {
+      this.abortOpening();
+    }
+  };
+
+  private onPause = () => {
+    if (this.disposed || isFastStreamSwapping(this.video)) return;
+    if (this.state === "opening") {
+      this.abortOpening();
+    } else if (this.state === "mse") {
+      // Release the live server remux stream immediately while paused; keep buffered frames visible.
+      this.abortFetch();
+    }
+  };
+
+  private onTimeUpdate = () => {
+    if (this.disposed || isFastStreamSwapping(this.video)) return;
+    if (this.video.readyState >= 1) this.lastKnownTime = this.video.currentTime;
+    if (this.state === "mse") this.maybePull();
+  };
+
+  private onSeeking = () => {
+    if (this.disposed || this.parked || isFastStreamSwapping(this.video)) return;
+    const t = this.video.currentTime;
+    this.lastKnownTime = t;
+    if (this.state === "opening") {
+      this.abortOpening();
+      this.maybeEngage();
+      return;
+    }
+    if (this.state !== "mse") return;
+    if (this.video.paused && this.video.playbackRate <= 2) {
+      void this.restoreDirect(t, false);
+      return;
+    }
+    const rng = this.bufferedRangeAt(t);
+    const coveredToEnd = !!rng && this.eof && this.duration > 0 && rng[1] >= this.duration - 0.5;
+    if (rng && (rng[1] - t > 0.35 || coveredToEnd)) {
+      this.maybePull();
+      return;
+    }
+    // Avoid spawning a live server remux stream for paused scrubbing or reverse shuttle; restore the direct file.
+    if (this.video.paused) {
+      void this.restoreDirect(t, false);
+      return;
+    }
+    void this.restartAt(t);
+  };
+
+  constructor(video: HTMLVideoElement, initialUrl?: string, parked = false) {
+    this.video = video;
+    this.parked = parked;
+    this.directUrl = canStreamFmp4Url(initialUrl) ? initialUrl : undefined;
+    video.addEventListener("error", this.onVideoError, true);
+    video.addEventListener("play", this.onPlay);
+    video.addEventListener("playing", this.onPlaying);
+    video.addEventListener("ratechange", this.onRateChange);
+    video.addEventListener("pause", this.onPause);
+    video.addEventListener("timeupdate", this.onTimeUpdate);
+    video.addEventListener("seeking", this.onSeeking);
+  }
+
+  setDirectUrl(url: string | undefined) {
+    if (this.disposed) return;
+    const next = canStreamFmp4Url(url) ? url : undefined;
+    if (next === this.directUrl) return;
+    this.directUrl = next;
+    // The caller is changing the underlying media URL; tear down any active fast stream without touching `video.src`.
+    this.generation++;
+    this.cancelRestoreWait?.();
+    if (this.state === "opening") this.abortOpening();
+    else if (this.state === "mse") this.teardownMse();
+  }
+
+  setParked(parked: boolean) {
+    if (this.disposed || this.parked === parked) return;
+    this.parked = parked;
+    if (!parked) return;
+    // Standby layers decode out of sight with `parkVideo` on the direct file. If this element was using MSE,
+    // restore the direct URL synchronously so `parkVideo` never seeks a revoked MediaSource URL.
+    this.generation++;
+    this.cancelRestoreWait?.();
+    swappingVideos.delete(this.video);
+    if (this.state === "opening") {
+      this.abortOpening();
+    } else if (this.state === "mse") {
+      const url = this.directUrl;
+      this.teardownMse();
+      if (url) {
+        swappingVideos.add(this.video);
+        try { this.video.src = url; } finally { swappingVideos.delete(this.video); }
+      }
+    }
+  }
+
+  noteExternalPause() {
+    this.pausedExternally = true;
+    this.resumeAfterSwap = false;
+    if (this.state === "opening") this.abortOpening();
+    else if (this.state === "mse") this.abortFetch();
+  }
+
+  noteExternalPlay() {
+    this.pausedExternally = false;
+    this.resumeAfterSwap = true;
+  }
+
+  noteScrubStart() {
+    if (this.disposed || this.parked || this.state !== "mse") return;
+    if (this.video.paused) {
+      void this.restoreDirect(this.video.currentTime, false);
+    }
+  }
+
+  noteExternalSeek(time: number) {
+    if (this.disposed) return;
+    this.lastKnownTime = time;
+    if (isFastStreamSwapping(this.video) || this.state === "opening") {
+      this.pendingSeek = Math.max(0, time);
+    }
+  }
+
+  private maybeEngage() {
+    if (this.disposed || this.parked || this.state !== "direct" || !needsFastPlaybackStream()) return;
+    const url = this.directUrl;
+    if (!url || unsupportedUrls.has(url)) return;
+    const v = this.video;
+    if (v.paused || v.ended || v.playbackRate <= 2) return;
+    if (v.readyState < 1 || v.videoWidth === 0) return;
+    if (Number.isFinite(v.duration) && v.duration > 0 && v.duration - v.currentTime <= MIN_OPEN_REMAINING_SECONDS) return;
+    void this.openMse(url);
+  }
+
+  private abortOpening() {
+    this.abortFetch();
+    if (this.state === "opening") this.state = "direct";
+  }
+
+  private abortFetch() {
+    this.fetchAbort?.abort();
+    this.fetchAbort = null;
+    try { void this.reader?.cancel().catch(() => {}); } catch { /* ignore */ }
+    this.reader = null;
+    this.framer = null;
+    this.pendingMoof = null;
+    this.reading = false;
+  }
+
+  private teardownMse() {
+    this.abortFetch();
+    this.queue = [];
+    this.eof = false;
+    if (this.sb) {
+      this.sb.removeEventListener("updateend", this.onUpdateEnd);
+      this.sb.removeEventListener("error", this.onSbError);
+      this.sb = null;
+    }
+    this.ms = null;
+    if (this.objectUrl) {
+      URL.revokeObjectURL(this.objectUrl);
+      this.objectUrl = null;
+    }
+    this.state = "direct";
+  }
+
+  private async fetchStart(baseUrl: string, from: number): Promise<FetchedStreamStart | null> {
+    this.abortFetch();
+    const abort = new AbortController();
+    this.fetchAbort = abort;
+    const resp = await loggedFetch(fmp4StreamUrl(baseUrl, from), { signal: abort.signal });
+    if (!resp.ok || !resp.body) {
+      if (resp.status === 415) rememberUnsupported(baseUrl);
+      return null;
+    }
+    const reader = resp.body.getReader();
+    const framer = new BoxFramer();
+    const initParts: Uint8Array[] = [];
+    const firstFrags: Uint8Array[] = [];
+    let initDone = false;
+    let pendingMoof: Uint8Array | null = null;
+    let eof = false;
+
+    while (!firstFrags.length) {
+      const { value, done } = await reader.read();
+      if (abort.signal.aborted) {
+        try { void reader.cancel().catch(() => {}); } catch { /* ignore */ }
+        return null;
+      }
+      if (done) { eof = true; break; }
+      for (const box of framer.push(value)) {
+        if (!initDone) {
+          initParts.push(box.bytes);
+          if (box.type === "moov") initDone = true;
+        } else if (box.type === "moof") {
+          pendingMoof = box.bytes;
+        } else if (box.type === "mdat" && pendingMoof) {
+          firstFrags.push(concatBytes([pendingMoof, box.bytes]));
+          pendingMoof = null;
+        }
+      }
+    }
+    return {
+      initBytes: concatBytes(initParts),
+      firstFrag: firstFrags.length ? concatBytes(firstFrags) : new Uint8Array(0),
+      reader,
+      framer,
+      pendingMoof,
+      eof,
+    };
+  }
+
+  private async readNextFragments(
+    reader: ReadableStreamDefaultReader<Uint8Array>,
+    framer: BoxFramer,
+    initialMoof: Uint8Array | null,
+  ): Promise<{ bytes: Uint8Array; pendingMoof: Uint8Array | null; eof: boolean }> {
+    let pendingMoof = initialMoof;
+    const frags: Uint8Array[] = [];
+    while (!frags.length) {
+      const { value, done } = await reader.read();
+      if (done) return { bytes: new Uint8Array(0), pendingMoof, eof: true };
+      for (const box of framer.push(value)) {
+        if (box.type === "moof") pendingMoof = box.bytes;
+        else if (box.type === "mdat" && pendingMoof) {
+          frags.push(concatBytes([pendingMoof, box.bytes]));
+          pendingMoof = null;
+        }
+      }
+    }
+    return { bytes: concatBytes(frags), pendingMoof, eof: false };
+  }
+
+  private appendNow(sb: SourceBuffer, bytes: Uint8Array): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const done = () => { cleanup(); resolve(); };
+      const err = () => { cleanup(); reject(new Error("SourceBuffer append failed")); };
+      const cleanup = () => {
+        sb.removeEventListener("updateend", done);
+        sb.removeEventListener("error", err);
+      };
+      sb.addEventListener("updateend", done);
+      sb.addEventListener("error", err);
+      sb.appendBuffer(bytes as Uint8Array<ArrayBuffer>);
+    });
+  }
+
+  private bufferedRangeAt(t: number): [number, number] | null {
+    if (!this.sb) return null;
+    try {
+      const b = this.sb.buffered;
+      for (let i = 0; i < b.length; i++) {
+        if (b.start(i) <= t + 0.05 && t <= b.end(i) + 0.05) return [b.start(i), b.end(i)];
+      }
+    } catch { /* SourceBuffer detached */ }
+    return null;
+  }
+
+  private async openMse(url: string) {
+    const gen = ++this.generation;
+    this.state = "opening";
+    const startAt = Math.max(0, this.video.currentTime);
+    let fetched: FetchedStreamStart | null;
+    try {
+      fetched = await this.fetchStart(url, startAt);
+    } catch {
+      if (this.generation === gen && this.state === "opening") this.state = "direct";
+      return;
+    }
+    if (this.disposed || this.generation !== gen || this.state !== "opening" || this.directUrl !== url) {
+      this.abortFetch();
+      return;
+    }
+    if (!fetched || !fetched.initBytes.length || !fetched.firstFrag.length) {
+      this.abortFetch();
+      this.state = "direct";
+      return;
+    }
+    const { codecs, hasVideo } = extractCodecsFromInit(fetched.initBytes);
+    const mime = hasVideo ? resolveSupportedMime(codecs) : undefined;
+    if (!mime) {
+      rememberUnsupported(url);
+      playbackLog("fast-stream unsupported", { el: logId(this.video), codecs: codecs.join(",") || "none" });
+      this.abortFetch();
+      this.state = "direct";
+      return;
+    }
+
+    const v = this.video;
+    if (v.paused || v.ended || v.playbackRate <= 2) {
+      this.abortFetch();
+      this.state = "direct";
+      return;
+    }
+
+    let resumeAt = v.currentTime;
+    const duration = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+    const targetRate = v.playbackRate;
+    this.duration = duration;
+    this.lastKnownTime = resumeAt;
+    this.pausedExternally = false;
+    this.resumeAfterSwap = true;
+    this.pendingSeek = undefined;
+    this.pendingRate = undefined;
+
+    const ms = new MediaSource();
+    const objectUrl = URL.createObjectURL(ms);
+    this.ms = ms;
+    this.objectUrl = objectUrl;
+    swappingVideos.add(v);
+
+    let soughtDuringSwap: number | undefined;
+    try {
+      const opened = new Promise<void>(resolve => ms.addEventListener("sourceopen", () => resolve(), { once: true }));
+      v.src = objectUrl;
+      // Ignore any synchronous rate reset from reassigning `src`; only capture explicit changes during the swap.
+      this.pendingRate = undefined;
+      await opened;
+      if (this.disposed || this.parked || this.generation !== gen || this.directUrl !== url || this.ms !== ms) {
+        this.teardownMse();
+        return;
+      }
+      if (duration > 0) ms.duration = duration;
+      const sb = ms.addSourceBuffer(mime);
+      this.sb = sb;
+      await this.appendNow(sb, fetched.initBytes);
+      await this.appendNow(sb, fetched.firstFrag);
+
+      // If live playback moved slightly past the first fragment during fetch, pull one more chunk before starting.
+      let reader: ReadableStreamDefaultReader<Uint8Array> | null = fetched.reader;
+      let pendingMoof = fetched.pendingMoof;
+      let eof = fetched.eof;
+      if (!eof && this.pendingSeek === undefined && sb.buffered.length && resumeAt > sb.buffered.end(sb.buffered.length - 1)) {
+        const extra = await this.readNextFragments(reader, fetched.framer, pendingMoof);
+        pendingMoof = extra.pendingMoof;
+        eof = extra.eof;
+        if (extra.bytes.length) await this.appendNow(sb, extra.bytes);
+      }
+
+      if (this.disposed || this.parked || this.generation !== gen || this.directUrl !== url || this.sb !== sb) {
+        this.teardownMse();
+        return;
+      }
+
+      soughtDuringSwap = this.pendingSeek;
+      this.pendingSeek = undefined;
+      if (soughtDuringSwap !== undefined) resumeAt = soughtDuringSwap;
+
+      if (sb.buffered.length && soughtDuringSwap === undefined) {
+        const firstStart = sb.buffered.start(0);
+        if (resumeAt < firstStart && firstStart - resumeAt < 0.25) resumeAt = firstStart;
+      }
+
+      this.reader = eof ? null : reader;
+      this.framer = eof ? null : fetched.framer;
+      this.pendingMoof = pendingMoof;
+      this.eof = eof;
+      sb.addEventListener("updateend", this.onUpdateEnd);
+      sb.addEventListener("error", this.onSbError);
+      if (eof && ms.readyState === "open") {
+        try { ms.endOfStream(); } catch { /* ignore */ }
+      }
+
+      const finalRate = this.pendingRate ?? targetRate;
+      this.pendingRate = undefined;
+      const clampedTarget = duration > 0 ? Math.min(resumeAt, duration) : resumeAt;
+      v.currentTime = clampedTarget;
+      v.defaultPlaybackRate = finalRate;
+      v.playbackRate = finalRate;
+      this.state = "mse";
+      playbackLog("fast-stream open", { el: logId(v), rate: finalRate, at: clampedTarget, mime });
+
+      if (this.resumeAfterSwap && !this.pausedExternally) {
+        if (soughtDuringSwap !== undefined && !this.bufferedRangeAt(clampedTarget)) {
+          // Don't block play() waiting on an unbuffered seek target; start playback and restart stream right after.
+          void v.play().catch(() => {});
+        } else {
+          await v.play().catch(() => {});
+        }
+      }
+    } catch (error) {
+      if (!this.disposed && !this.parked && this.generation === gen && this.directUrl === url) {
+        playbackLog("fast-stream failed", { el: logId(v), error: String(error) });
+        rememberUnsupported(url);
+        swappingVideos.delete(v);
+        await this.restoreDirect(resumeAt, this.resumeAfterSwap && !this.pausedExternally);
+        return;
+      }
+      this.teardownMse();
+    } finally {
+      swappingVideos.delete(v);
+    }
+
+    if (this.disposed || this.parked || this.state !== "mse") return;
+    if (this.pausedExternally || !this.resumeAfterSwap) {
+      v.pause();
+      this.abortFetch();
+    } else if (soughtDuringSwap !== undefined && !this.bufferedRangeAt(v.currentTime)) {
+      void this.restartAt(v.currentTime);
+    } else {
+      this.maybePull();
+    }
+  }
+
+  private drain() {
+    if (this.disposed || this.state !== "mse" || !this.sb || this.sb.updating) return;
+    const next = this.queue.shift();
+    if (next) {
+      try {
+        if (next.kind === "remove") {
+          this.sb.remove(next.start, next.end);
+        } else {
+          this.sb.appendBuffer(next.bytes as Uint8Array<ArrayBuffer>);
+        }
+      } catch (error) {
+        if (error instanceof DOMException && error.name === "QuotaExceededError" && next.kind === "append") {
+          this.evictForQuota(next.bytes);
+          return;
+        }
+        this.handleMseFailure(String(error));
+      }
+      return;
+    }
+    if (this.eof && this.ms?.readyState === "open") {
+      try { this.ms.endOfStream(); } catch { /* ignore */ }
+      return;
+    }
+    this.maybePull();
+  }
+
+  private evictForQuota(retryBytes: Uint8Array) {
+    if (!this.sb || this.sb.updating) return;
+    const cur = this.video.currentTime;
+    const removals: QueueItem[] = [];
+    try {
+      const b = this.sb.buffered;
+      for (let i = 0; i < b.length; i++) {
+        const s = b.start(i);
+        const e = b.end(i);
+        if (s < cur - 1) removals.push({ kind: "remove", start: s, end: Math.min(e, cur - 1) });
+        if (e > cur + 4) removals.push({ kind: "remove", start: Math.max(s, cur + 4), end: e });
+      }
+    } catch { /* ignore */ }
+    if (!removals.length) {
+      this.handleMseFailure("quota-exceeded");
+      return;
+    }
+    this.queue.unshift(...removals, { kind: "append", bytes: retryBytes });
+    this.drain();
+  }
+
+  private maybePull() {
+    if (this.disposed || this.state !== "mse" || !this.sb || this.reading) return;
+    if (this.video.paused || this.video.ended || this.queue.length >= 2) return;
+    const t = this.video.currentTime;
+    const rng = this.bufferedRangeAt(t);
+    const ahead = rng ? rng[1] - t : 0;
+    if (ahead >= LOOKAHEAD_SECONDS) return;
+
+    if (!this.reader) {
+      if (this.eof && (!this.duration || (rng && rng[1] >= this.duration - 0.5))) return;
+      const resumeFrom = rng ? Math.max(0, rng[1] - 0.1) : t;
+      void this.continueFrom(resumeFrom);
+      return;
+    }
+
+    this.reading = true;
+    const reader = this.reader;
+    const framer = this.framer!;
+    const gen = this.generation;
+    void (async () => {
+      try {
+        const res = await this.readNextFragments(reader, framer, this.pendingMoof);
+        if (this.disposed || this.generation !== gen || this.reader !== reader) return;
+        this.pendingMoof = res.pendingMoof;
+        if (res.eof) {
+          this.eof = true;
+          this.reader = null;
+          this.framer = null;
+        }
+        if (res.bytes.length) {
+          const cur = this.video.currentTime;
+          try {
+            if (this.sb && this.sb.buffered.length && this.sb.buffered.start(0) < cur - BEHIND_SECONDS - EVICT_HYSTERESIS_SECONDS) {
+              this.queue.push({ kind: "remove", start: 0, end: cur - BEHIND_SECONDS });
+            }
+          } catch { /* ignore */ }
+          this.queue.push({ kind: "append", bytes: res.bytes });
+        }
+      } catch {
+        // Aborted or stream closed; handled cleanly on next pull or seek.
+      } finally {
+        if (this.generation === gen) {
+          this.reading = false;
+          this.drain();
+        }
+      }
+    })();
+  }
+
+  private async continueFrom(from: number) {
+    if (!this.directUrl || this.reading || this.state !== "mse") return;
+    const url = this.directUrl;
+    const gen = ++this.generation;
+    this.reading = true;
+    this.eof = false;
+    try {
+      const fetched = await this.fetchStart(url, from);
+      if (this.disposed || this.generation !== gen || this.state !== "mse" || !this.sb || !this.ms) return;
+      if (!fetched) return;
+      if (this.sb.updating) {
+        await new Promise<void>(resolve => this.sb!.addEventListener("updateend", () => resolve(), { once: true }));
+      }
+      if (this.disposed || this.generation !== gen || this.state !== "mse" || !this.sb || !this.ms) return;
+      if (this.ms.readyState === "open") this.sb.abort();
+      if (fetched.firstFrag.length) this.queue.push({ kind: "append", bytes: fetched.firstFrag });
+      this.reader = fetched.eof ? null : fetched.reader;
+      this.framer = fetched.eof ? null : fetched.framer;
+      this.pendingMoof = fetched.pendingMoof;
+      this.eof = fetched.eof;
+    } catch {
+      /* aborted */
+    } finally {
+      if (this.generation === gen) {
+        this.reading = false;
+        this.drain();
+      }
+    }
+  }
+
+  private async restartAt(target: number) {
+    if (!this.directUrl || this.state !== "mse") return;
+    const url = this.directUrl;
+    const gen = ++this.generation;
+    this.abortFetch();
+    this.queue = [];
+    this.eof = false;
+    this.reading = true;
+    try {
+      const fetched = await this.fetchStart(url, target);
+      if (this.disposed || this.generation !== gen || this.state !== "mse" || !this.sb || !this.ms) return;
+      if (!fetched || !fetched.firstFrag.length) return;
+      if (this.sb.updating) {
+        await new Promise<void>(resolve => this.sb!.addEventListener("updateend", () => resolve(), { once: true }));
+      }
+      if (this.disposed || this.generation !== gen || this.state !== "mse" || !this.sb || !this.ms) return;
+      if (this.ms.readyState === "open") this.sb.abort();
+      // Keep distant disjoint ranges bounded across repeated seeks.
+      try {
+        const b = this.sb.buffered;
+        if (b.length >= 3) {
+          for (let i = 0; i < b.length; i++) {
+            const s = b.start(i);
+            const e = b.end(i);
+            if (e < target - BEHIND_SECONDS || s > target + LOOKAHEAD_SECONDS) {
+              this.queue.push({ kind: "remove", start: s, end: e });
+            }
+          }
+        }
+      } catch { /* ignore */ }
+      this.queue.push({ kind: "append", bytes: fetched.firstFrag });
+      this.reader = fetched.eof ? null : fetched.reader;
+      this.framer = fetched.eof ? null : fetched.framer;
+      this.pendingMoof = fetched.pendingMoof;
+      this.eof = fetched.eof;
+      this.reading = false;
+      this.drain();
+      // Nudge past tiny AAC priming lead once appended so WebKit never waits on a sub-frame leading gap.
+      const onSeekLanded = () => {
+        if (this.disposed || this.generation !== gen || !this.sb) return;
+        try {
+          const b = this.sb.buffered;
+          const cur = this.video.currentTime;
+          for (let i = 0; i < b.length; i++) {
+            const start = b.start(i);
+            if (cur < start && start - cur < 0.25) {
+              this.video.currentTime = start;
+              break;
+            }
+          }
+        } catch { /* ignore */ }
+      };
+      if (this.sb.updating) this.sb.addEventListener("updateend", onSeekLanded, { once: true });
+      else onSeekLanded();
+    } catch {
+      if (this.generation === gen) this.reading = false;
+    }
+  }
+
+  private handleMseFailure(reason: string) {
+    if (this.disposed || this.state !== "mse") return;
+    const url = this.directUrl;
+    const resumePlay = !this.video.paused && !this.video.ended;
+    const at = this.video.readyState >= 1 ? this.video.currentTime : this.lastKnownTime;
+    if (url) rememberUnsupported(url);
+    playbackLog("fast-stream fallback", { el: logId(this.video), reason, at });
+    void this.restoreDirect(at, resumePlay);
+  }
+
+  private async restoreDirect(at: number, resumePlay: boolean) {
+    const gen = ++this.generation;
+    const url = this.directUrl;
+    this.teardownMse();
+    if (this.disposed || this.parked || !url) return;
+    const v = this.video;
+    const targetRate = v.playbackRate;
+    this.pausedExternally = false;
+    this.resumeAfterSwap = resumePlay;
+    this.pendingSeek = undefined;
+    this.pendingRate = undefined;
+    swappingVideos.add(v);
+    let shouldPlay = false;
+    try {
+      const loaded = new Promise<void>(resolve => {
+        const finish = () => {
+          this.cancelRestoreWait = null;
+          v.removeEventListener("loadedmetadata", finish);
+          v.removeEventListener("error", finish);
+          resolve();
+        };
+        this.cancelRestoreWait = finish;
+        v.addEventListener("loadedmetadata", finish, { once: true });
+        v.addEventListener("error", finish, { once: true });
+      });
+      v.src = url;
+      this.pendingRate = undefined;
+      await loaded;
+      if (this.disposed || this.parked || this.generation !== gen || this.directUrl !== url) return;
+      const targetAt = this.pendingSeek ?? at;
+      this.pendingSeek = undefined;
+      if (v.readyState >= 1) {
+        const clamped = Number.isFinite(v.duration) ? Math.min(Math.max(0, targetAt), v.duration) : Math.max(0, targetAt);
+        v.currentTime = clamped;
+      }
+      const finalRate = this.pendingRate ?? targetRate;
+      this.pendingRate = undefined;
+      v.defaultPlaybackRate = finalRate;
+      v.playbackRate = finalRate;
+      shouldPlay = this.resumeAfterSwap && !this.pausedExternally;
+    } finally {
+      this.cancelRestoreWait = null;
+      swappingVideos.delete(v);
+    }
+    if (this.disposed || this.parked || this.generation !== gen) return;
+    if (shouldPlay) {
+      await v.play().catch(() => {});
+      if (this.pausedExternally && !this.disposed && this.generation === gen) v.pause();
+    }
+  }
+
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.generation++;
+    this.cancelRestoreWait?.();
+    swappingVideos.delete(this.video);
+    this.video.removeEventListener("error", this.onVideoError, true);
+    this.video.removeEventListener("play", this.onPlay);
+    this.video.removeEventListener("playing", this.onPlaying);
+    this.video.removeEventListener("ratechange", this.onRateChange);
+    this.video.removeEventListener("pause", this.onPause);
+    this.video.removeEventListener("timeupdate", this.onTimeUpdate);
+    this.video.removeEventListener("seeking", this.onSeeking);
+    this.teardownMse();
+  }
+}
+
+/**
+ * Attach smooth >2× MSE playback management to a `<video>` element.
+ * Returns a cleanup function that aborts any in-flight stream and releases MediaSource URLs.
+ */
+export function attachFastFileStream(video: HTMLVideoElement, initialUrl?: string, parked = false): () => void {
+  controllers.get(video)?.dispose();
+  const controller = new FastFileStreamController(video, initialUrl, parked);
+  controllers.set(video, controller);
+  return () => {
+    if (controllers.get(video) === controller) controllers.delete(video);
+    controller.dispose();
+  };
+}
