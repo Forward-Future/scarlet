@@ -44,16 +44,17 @@ export async function* filesInVideoFolders(
 ): AsyncGenerator<FolderFile> {
   for (const root of roots) {
     const visited = new Set<string>();
+    // Enabling a parent folder doesn't enable Scarlet's private library, even through a link.
     const skipLibrary = !isInsideDir(libraryReal, root.realPath);
+    const allowed = (path: string) =>
+      isInsideDir(root.realPath, path) && !(skipLibrary && isInsideDir(libraryReal, path));
     let scanned = 0;
 
     async function* walk(dir: string, depth: number): AsyncGenerator<FolderFile> {
       signal?.throwIfAborted();
       if (depth > MAX_DEPTH || scanned >= MAX_ENTRIES_PER_FOLDER) return;
       const dirReal = await realpath(dir).catch(() => null);
-      if (!dirReal || !isInsideDir(root.realPath, dirReal)) return;
-      // Enabling a parent folder doesn't enable Scarlet's private library.
-      if (skipLibrary && isInsideDir(libraryReal, dirReal)) return;
+      if (!dirReal || !allowed(dirReal)) return;
       const key = samePathKey(dirReal);
       if (visited.has(key)) return;
       visited.add(key);
@@ -69,7 +70,7 @@ export async function* filesInVideoFolders(
         const link = entry.isSymbolicLink();
         if (!link && !entry.isDirectory() && !entry.isFile()) continue;
         const path = link ? await realpath(full).catch(() => null) : full;
-        if (!path || (link && !isInsideDir(root.realPath, path))) continue;
+        if (!path || (link && !allowed(path))) continue;
         const info = entry.isDirectory() ? undefined : await stat(path).catch(() => null);
         if (entry.isDirectory() || (link && info?.isDirectory())) {
           const lower = entry.name.toLowerCase();
