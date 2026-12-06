@@ -223,6 +223,8 @@ it("checks repeats for a running Cutting hand-off and saves the receipt on it", 
   expect(found.readBackUnread).toBeTruthy();
   expect(ctx.repos.tasks.get(handOff.id)?.repeatAudit).toMatchObject({ version, noFindings: false, unavailable: [expect.stringContaining(found.readBackUnread)] });
   await complete(handOff, "Finished cutting.");
-  const reopened = await workspace.app.request(`/api/projects/${project.id}/tasks`, { headers: { Authorization: `Bearer ${accessToken(ctx)}` } });
-  expect((await reopened.json()).handOffs).toEqual([expect.objectContaining({ id: handOff.id, state: "done", repeatAudit: expect.objectContaining({ noFindings: false }) })]);
+  const reopened = await workspace.app.request(`/api/projects/${project.id}/tasks?events=conversation`, { headers: { Authorization: `Bearer ${accessToken(ctx)}` } });
+  const body = await reopened.json();
+  expect(body.handOffs).toEqual([expect.objectContaining({ id: handOff.id, state: "done", repeatAudit: expect.objectContaining({ noFindings: false }) })]);
+  expect(body.conversation).toHaveProperty(handOff.id);
 });

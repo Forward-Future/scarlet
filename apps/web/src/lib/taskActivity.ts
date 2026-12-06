@@ -82,6 +82,7 @@ const toolActivity: Record<string, string> = {
   render_request: "Preparing your video",
   render_status: "Checking your video",
   asset_add: "Adding media",
+  hand_off: "Working on handed-off edit",
   graphic_render: "Drawing a graphic",
   graphic_get: "Reading a graphic",
   web_capture: "Capturing a page from the web",

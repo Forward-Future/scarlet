@@ -162,13 +162,17 @@ export function taskRoutes(ctx: Ctx) {
     // hand-off's edits are the request's that handed it the work.
     const tasks = ctx.repos.tasks.select("project_id = ? AND kind NOT IN ('skill_edit', 'style_guide_edit', 'learn_from_video', 'learning_check', 'area_check', 'listen_check', 'instruction_check', 'watch_review_check', 'layer_check', 'batch_summary', 'hand_off', 'broll_make')" + (state ? " AND state = ?" : ""),
       state ? [project.id, TaskState.parse(state)] : [project.id], "created_at DESC");
-    const conversation = c.req.query("events") === "conversation"
-      ? ctx.repos.taskEvents.conversations(tasks.filter(t => t.kind !== "transcribe").map(t => t.id)) : undefined;
-    // Active helpers name the model at work. A finished hand-off with missing playback coverage leaves its warning with the request.
+    // Keep hand-offs with the project so active models show live steps and finished hand-offs stay in progress history.
+    // Brief listen checks are only needed while running.
     const handOffs = state ? undefined
-      : ctx.repos.tasks.select(`project_id = ? AND kind IN ('hand_off', 'listen_check') AND
-        (state IN ('queued', 'claimed', 'running', 'waiting_for_user') OR
-         (kind = 'hand_off' AND state = 'done' AND json_array_length(json, '$.repeatAudit.unavailable') > 0))`, [project.id], "created_at");
+      : ctx.repos.tasks.select(`project_id = ? AND (kind = 'hand_off' OR
+        (kind = 'listen_check' AND state IN ('queued', 'claimed', 'running', 'waiting_for_user')))`, [project.id], "created_at");
+    const conversation = c.req.query("events") === "conversation"
+      ? ctx.repos.taskEvents.conversations([
+          ...tasks.filter(t => t.kind !== "transcribe").map(t => t.id),
+          ...(handOffs ?? []).filter(t => t.kind === "hand_off").map(t => t.id),
+        ])
+      : undefined;
     return c.json({ tasks, conversation, ...(handOffs && { handOffs }) });
   });
 
