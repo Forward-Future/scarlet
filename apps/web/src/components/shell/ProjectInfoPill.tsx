@@ -87,11 +87,23 @@ export function ProjectInfoPill() {
   const { view: devices } = useDeviceList();
 
   const [open, setOpen] = useState(false);
+  const [titleTruncated, setTitleTruncated] = useState(false);
   const anchorRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const nameRef = useRef<HTMLSpanElement>(null);
+
+  const isTitleTruncated = () => {
+    const el = nameRef.current;
+    return !!el && el.scrollWidth > el.clientWidth + 1;
+  };
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setTitleTruncated(false);
+      return;
+    }
+    const measureTitle = () => setTitleTruncated(isTitleTruncated());
+    measureTitle();
     const onDown = (e: MouseEvent) => {
       if (!anchorRef.current?.contains(e.target as Node)) setOpen(false);
     };
@@ -103,17 +115,21 @@ export function ProjectInfoPill() {
     };
     document.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey, true);
+    window.addEventListener("resize", measureTitle);
     return () => {
       document.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("resize", measureTitle);
     };
-  }, [open]);
+  }, [open, project?.name]);
 
   if (!project) return null;
 
   const computer = describeProjectComputer({ activeDevice, devices, wsStatus });
   const badge = computer.showBadge && computer.device;
   const showOfflineDot = computer.tone === "bad";
+  const computerName = computer.device?.name ?? "This computer";
+  const computerTitle = computer.detail ? `${computerName} · ${computer.detail}` : computerName;
 
   const format = formatSummary(project.settings);
   const mediaText = mediaSummary(project.id, media ?? [], !!activeDevice);
@@ -132,9 +148,15 @@ export function ProjectInfoPill() {
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={triggerLabel}
-        onClick={() => setOpen(v => !v)}
+        onClick={() => {
+          setOpen(v => {
+            const next = !v;
+            setTitleTruncated(next && isTitleTruncated());
+            return next;
+          });
+        }}
       >
-        <span className="project-info-name">{project.name}</span>
+        <span ref={nameRef} className="project-info-name">{project.name}</span>
         {badge && (
           <>
             <span className="project-info-sep" aria-hidden>·</span>
@@ -151,29 +173,35 @@ export function ProjectInfoPill() {
 
       {open && (
         <div className="project-info-menu" role="menu" aria-label="Project info">
-          <div className="project-info-menu-head">
-            <div className="project-info-menu-title" title={project.name}>{project.name}</div>
-            <div className="project-info-menu-device">
-              <span className="project-info-menu-device-name" title={computer.device?.name}>
-                {computer.device && <ComputerIcon device={computer.device} size={13} />}{computer.device?.name ?? "This computer"}
-              </span>
-              {computer.detail ? (
-                <>
-                  <span className="project-info-menu-device-sep" aria-hidden>·</span>
-                  <span className="project-info-menu-device-detail">
-                    {showOfflineDot && <span className="project-info-dot is-bad" aria-hidden />}
-                    {computer.detail}
-                  </span>
-                </>
-              ) : showOfflineDot ? (
-                <span className="project-info-dot is-bad" aria-hidden />
-              ) : null}
-            </div>
-          </div>
-
-          <div role="separator" className="project-info-menu-sep" />
+          {titleTruncated && (
+            <>
+              <div className="project-info-menu-head">
+                <div className="project-info-menu-title" title={project.name}>{project.name}</div>
+              </div>
+              <div role="separator" className="project-info-menu-sep" />
+            </>
+          )}
 
           <dl className="project-info-kv">
+            <div className="project-info-kv-row is-device">
+              <dt>Computer</dt>
+              <dd className="project-info-menu-device" title={computerTitle}>
+                <span className="project-info-menu-device-name">
+                  {computer.device && <ComputerIcon device={computer.device} size={13} />}{computerName}
+                </span>
+                {computer.detail ? (
+                  <>
+                    <span className="project-info-menu-device-sep" aria-hidden>·</span>
+                    <span className="project-info-menu-device-detail">
+                      {showOfflineDot && <span className="project-info-dot is-bad" aria-hidden />}
+                      {computer.detail}
+                    </span>
+                  </>
+                ) : showOfflineDot ? (
+                  <span className="project-info-dot is-bad" aria-hidden />
+                ) : null}
+              </dd>
+            </div>
             <div className="project-info-kv-row">
               <dt>Format</dt>
               <dd className="tnum">{format}</dd>
