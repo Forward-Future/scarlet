@@ -4,6 +4,7 @@ import WebKit
 struct Fixture: Decodable {
     let html: String
     let measure: String
+    let settleMilliseconds: Int?
 }
 
 func fail(_ message: String) -> Never {
@@ -14,9 +15,17 @@ func fail(_ message: String) -> Never {
 final class Measurement: NSObject, WKNavigationDelegate {
     let expression: String
 
-    init(_ expression: String) { self.expression = expression }
+    let settleMilliseconds: Int
+    init(_ fixture: Fixture) {
+        expression = fixture.measure
+        settleMilliseconds = fixture.settleMilliseconds ?? 0
+    }
 
     func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(settleMilliseconds)) { self.measure(view) }
+    }
+
+    private func measure(_ view: WKWebView) {
         view.evaluateJavaScript(expression) { value, error in
             if let error { fail("Layout measurement failed: \(error)") }
             guard let value else { fail("Layout measurement returned no value") }
@@ -47,7 +56,7 @@ do {
     config.websiteDataStore = .nonPersistent()
     config.mediaTypesRequiringUserActionForPlayback = .all
     let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 900), configuration: config)
-    let measurement = Measurement(fixture.measure)
+    let measurement = Measurement(fixture)
     view.navigationDelegate = measurement
     view.loadHTMLString(fixture.html, baseURL: nil)
     DispatchQueue.main.asyncAfter(deadline: .now() + 10) { fail("Timed out loading or measuring layout") }

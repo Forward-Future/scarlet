@@ -15,7 +15,7 @@ import { FileMatchQuerySchema, findLocalMatches } from "./existingMedia.js";
 import { computeLocalSha256, inspectLocalFile, isValidSha256, sameTransferStamp, type LocalFileInspection } from "./fileFingerprints.js";
 import { digest, hashFileOnDisk, Id, inside, receiveFile, relativeFile, streamFile } from "./files.js";
 import { type DeviceLinks, jsonRequest } from "./links.js";
-import { checkFiles, importNames, installRows, Manifest, mappedTokens, projectRows, snapshot, type SnapshotFile } from "./projectSnapshot.js";
+import { checkFiles, importNames, installRows, Manifest, manifestForPeer, mappedTokens, projectRows, snapshot, type SnapshotFile } from "./projectSnapshot.js";
 import { DeviceId, readBoundedJson, readBoundedText, readReply } from "./transport.js";
 
 type Incoming = {id:string; peer:string; project:string; target:string; state:string; names:string};
@@ -76,7 +76,7 @@ export class ProjectMoves {
     db.exec(`CREATE TABLE IF NOT EXISTS linked_outgoing (id TEXT PRIMARY KEY, project TEXT NOT NULL, peer TEXT NOT NULL, state TEXT NOT NULL);
       CREATE UNIQUE INDEX IF NOT EXISTS linked_one_move ON linked_outgoing(project);
       CREATE TABLE IF NOT EXISTS linked_incoming (id TEXT PRIMARY KEY, peer TEXT NOT NULL, project TEXT NOT NULL, target TEXT NOT NULL,
-        state TEXT NOT NULL, names TEXT NOT NULL, updated INTEGER NOT NULL);
+        state TEXT NOT NULL, names TEXT NOT NULL, updated INTEGER NOT NULL, origin_checked INTEGER NOT NULL DEFAULT 1);
       CREATE TABLE IF NOT EXISTS linked_parts (transfer TEXT NOT NULL, part INTEGER NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(transfer,part))`);
     ensureColumn(db,"linked_outgoing","worker","ALTER TABLE linked_outgoing ADD COLUMN worker INTEGER");
     ensureColumn(db,"linked_incoming","bytes","ALTER TABLE linked_incoming ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0");
@@ -243,7 +243,7 @@ export class ProjectMoves {
       }
       const { manifest, files, revision } = snap;
       job.total = files.reduce((sum, f) => sum + f.size, 0);
-      const serialized = JSON.stringify(manifest);
+      const serialized = manifestForPeer(manifest);
       const expectedHash = digest(serialized);
 
       // Probe receiver status first so an interrupted move skips already-transferred files and resumes partial bytes.
@@ -270,7 +270,8 @@ export class ProjectMoves {
         const accepted = await call<{ hash: string }>("begin", { method: "POST", body: serialized });
         if (accepted.hash !== expectedHash) throw new Error("The project records could not be verified.");
       } else if (status.hash && status.hash !== expectedHash) {
-        throw new Error("The project records could not be verified.");
+        // A transfer begun on an earlier build can finish against the original records already there.
+        if (status.hash !== digest(JSON.stringify(manifest))) throw new Error("The project records could not be verified.");
       }
 
       if (status?.state !== "sealed") {
@@ -619,6 +620,9 @@ export class ProjectMoves {
       if (action === "commit" && req.method === "POST" && record.state === "sealed") {
         const target = checkedProjectDir(this.ctx,record.target), staged = inside(dir,"files");
         mkdirSync(join(this.ctx.paths.root,"projects"),{recursive:true,mode:0o700});
+        // Reuse the hashes this computer measured during transfer for video-folder deduplication.
+        const parts = db.prepare("SELECT part, hash FROM linked_parts WHERE transfer=?").all(id) as {part:number; hash:string}[];
+        const hashes = new Map(parts.map(p => [mappedTokens(m.files[p.part]!.name, names), p.hash]));
         db.transaction(() => {
           installRows(this.ctx,m,names);
           // If the process stopped just after rename, the journal still names this very directory.
@@ -632,7 +636,7 @@ export class ProjectMoves {
         },"immediate")();
         await rm(dir,{recursive:true,force:true}).catch(()=>{});
         prepareSourceProxies(this.ctx,this.ctx.repos.projects.listMedia(record.target).filter(m=>m.kind==="video").map(m=>m.id));
-        void this.ctx.track(mirrorMovedProjectVideos(this.ctx, record.target).catch(() => {}), record.target);
+        void this.ctx.track(mirrorMovedProjectVideos(this.ctx, record.target, hashes).catch(() => {}), record.target);
         return Response.json({projectId:record.target});
       }
       throw conflict("move_state","This step of the move is already complete or unavailable.");

@@ -18,11 +18,12 @@
   },
   "files": ["dist"],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "dev": "tsc -p tsconfig.json --watch",
-    "watch": "tsc -p tsconfig.json --watch --preserveWatchOutput",
+    "build:artifacts": "node ../../apps/desktop/scripts/build-net.mjs --artifacts-only",
+    "build": "pnpm build:artifacts && tsc -p tsconfig.json",
+    "dev": "pnpm build:artifacts && tsc -p tsconfig.json --watch",
+    "watch": "pnpm build:artifacts && tsc -p tsconfig.json --watch --preserveWatchOutput",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run --passWithNoTests --testTimeout=30000"
+    "test": "node ../../apps/desktop/scripts/build-net.mjs --test-artifacts && vitest run --passWithNoTests --testTimeout=30000"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.20.0",

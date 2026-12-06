@@ -257,6 +257,17 @@ it("says a custom endpoint's address and key come from the environment, and leav
   expect(button(row("custom"), "Remove key")).toBeUndefined();
   await submit(field("Custom endpoint address"));
   expect(save).toHaveBeenLastCalledWith({ provider: "custom" });
+  await act(async () => button(row("custom"), "Configure")!.click());
+  await typeInto(field("Custom endpoint key"), "replacement");
+  await submit(field("Custom endpoint address"));
+  expect(save).toHaveBeenLastCalledWith({ provider: "custom", url: "http://127.0.0.1:10100", apiKey: "replacement" });
+});
+
+it("explains when an existing custom key needs a secure address", async () => {
+  const problem = "Use an https:// address to send a custom endpoint key to another computer.";
+  saved = { ...saved, custom: { ...saved.custom, url: "http://gateway.example", hasKey: true, problem } };
+  await show();
+  expect(status("custom")).toBe(problem);
 });
 
 it("says a key comes from the environment, with no Remove for it", async () => {

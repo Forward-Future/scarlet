@@ -212,13 +212,16 @@ describe("MCP file tools", () => {
         expect((await call("asset_add", path)).isError).toBe(true);
         expect((await call("export_otio", path)).isError).toBe(true);
       }
+      // Junctions exercise directory redirection on Windows without requiring Developer Mode.
+      await symlink(dir, join(root, "outside"), process.platform === "win32" ? "junction" : "dir");
+      const links = ["outside/credential"];
       if (process.platform !== "win32") {
-        await symlink(dir, join(root, "outside"));
         await symlink(join(dir, "credential"), join(root, "linked"));
-        for (const path of ["outside/credential", "linked"]) {
-          expect((await call("asset_add", path)).isError).toBe(true);
-          expect((await call("export_otio", path)).isError).toBe(true);
-        }
+        links.push("linked");
+      }
+      for (const path of links) {
+        expect((await call("asset_add", path)).isError).toBe(true);
+        expect((await call("export_otio", path)).isError).toBe(true);
       }
       expect(await readFile(join(dir, "credential"), "utf8")).toBe("private");
       expect(mock.requests.some((r) => r.method === "POST" && r.path.endsWith("/media"))).toBe(false);

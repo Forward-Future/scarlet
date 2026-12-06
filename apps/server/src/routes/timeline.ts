@@ -2,8 +2,9 @@ import { z } from "zod/v3";
 import { startDecisionCheck } from "../services/learnings.js";
 import { adjustAppliedCut, adjustAppliedEdit, checkoutVersion, recordHistoryEdit, rejectEdits } from "../services/cutHistory.js";
 import { Hono } from "hono";
-import { CaptionExportError, hasInitialTimeline, captionExportHttpStatus, captionExportRange, clipById, describeDiff, diffTimelines, ProjectSettings, timelineDuration, toCaptions, toOtio } from "@scarlet/timeline";
+import { CaptionExportError, hasInitialTimeline, captionExportHttpStatus, captionExportRange, clipById, describeDiff, diffTimelines, handoffFileNames, ProjectSettings, timelineDuration, toCaptions, toOtio } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
+import { PEER_HEADER, peerFileName } from "../devices/origin.js";
 import type { Ctx } from "../context.js";
 import { requestAttempt, requireProjectEditAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
 import { now } from "../db.js";
@@ -331,7 +332,12 @@ export function timelineRoutes(ctx: Ctx) {
     requireProjectEditAttempt(ctx, requestAttempt(c.req.raw), c.req.param("id"));
     const project = requireProject(ctx, c.req.param("id"));
     const timeline = resolveTimeline(ctx, project, c.req.param("v"));
-    const otio = toOtio(project, timeline, { mediaRoot: ctx.paths.media(project.id) });
+    // On another computer the host's file URLs are private and cannot locate footage. Use
+    // relative filenames there, keeping absolute references for exports on the host.
+    const names = c.req.header(PEER_HEADER) === "1" && handoffFileNames(project.media.map(m => peerFileName(m.path)));
+    const otio = names
+      ? toOtio({ ...project, media: project.media.map((m, i) => ({ ...m, path: names[i]! })) }, timeline)
+      : toOtio(project, timeline, { mediaRoot: ctx.paths.media(project.id) });
     recordExportFinished(ctx, "otio");
     logActivity(ctx, {
       projectId: project.id,

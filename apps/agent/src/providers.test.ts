@@ -45,6 +45,7 @@ describe("resolveProviders", () => {
     expect(normalizeHost(undefined, 11434)).toBeUndefined();
     // A custom endpoint has no port of its own, and its address goes on Claude Code's command line: no password.
     expect(normalizeHost("gateway.example", 0)).toBe("https://gateway.example");
+    expect(normalizeHost("gateway.example:80", 0)).toBe("https://gateway.example:80");
     expect(normalizeHost("http://gateway.example", 0)).toBe("http://gateway.example");
     for (const own of ["localhost:4000", "gpu-box:4000", "gpu-box.local:4000", "10.0.0.5:4000"]) expect(normalizeHost(own, 0)).toBe(`http://${own}`);
     expect(normalizeHost("https://ana:s3cret@gateway.example/anthropic/v1?x=1", 0)).toBe("https://gateway.example/anthropic");
@@ -77,6 +78,25 @@ describe("resolveProviders", () => {
     expect(resolveProviders({ custom: { url: `${CUSTOM}/v2` } }, customEnv).custom).toEqual({ url: `${CUSTOM}/v2`, apiKey: "sk-gw-env", disabled: false });
     expect(resolveProviders({ custom: { url: "gw.example" } }, {}).custom).toEqual({ url: "https://gw.example", disabled: false });
     expect(resolveProviders({ custom: { url: "ftp://nope" } }, {}).custom).toEqual({ disabled: false });
+  });
+
+  it("uses a custom key only with a valid address from its own source, including after an environment change", async () => {
+    const env = { SCARLET_CUSTOM_URL: "https://second.example" };
+    for (const url of [undefined, "ftp://invalid"]) {
+      const fromFile = resolveProviders({ custom: { url, apiKey: "saved" } }, env);
+      const fromEnv = resolveProviders({ custom: { url: env.SCARLET_CUSTOM_URL } }, { SCARLET_CUSTOM_URL: url, SCARLET_CUSTOM_API_KEY: "inherited" });
+      for (const p of [fromFile, fromEnv]) {
+        expect(p.custom.apiKey).toBeUndefined();
+        const seen: Array<{ url: string; init?: RequestInit }> = [];
+        await detectCustom(p.custom.url!, p.custom.apiKey, fakeFetch({ "https://second.example/v1/models": { data: [] } }, seen));
+        expect(seen).toHaveLength(1);
+        expect(seen[0]!.init?.headers).toBeUndefined();
+        expect(providerRunEnv("custom", "m", {}, p)).toMatchObject({ env: { ANTHROPIC_AUTH_TOKEN: "custom" } });
+      }
+    }
+    const pair = { SCARLET_CUSTOM_URL: "https://GATEWAY.example:443/original", SCARLET_CUSTOM_API_KEY: "paired" };
+    expect(resolveProviders({ custom: { url: "https://gateway.example/new" } }, pair).custom.apiKey).toBe("paired");
+    expect(resolveProviders({ custom: { url: "https://gateway.example:444/new" } }, pair).custom.apiKey).toBeUndefined();
   });
 });
 
@@ -160,6 +180,7 @@ describe("detecting the providers", () => {
       modelOptions: { "claude-sonnet-4-5": { efforts: [], speeds: [] }, "qwen3-coder": { efforts: [], speeds: [] } },
     });
     expect((seen[0]!.init?.headers as Record<string, string>).authorization).toBe("Bearer sk-gw-1");
+    expect(seen[0]!.init?.redirect).toBe("error");
     expect(seen.filter((s) => s.url.includes("sk-gw-1"))).toEqual([]);
     // No key: no header, and no claim of one.
     const open: Array<{ url: string; init?: RequestInit }> = [];
@@ -174,6 +195,24 @@ describe("detecting the providers", () => {
     }
     expect(await detectCustom(CUSTOM, "k", fakeFetch({ [`${CUSTOM}/v1/models`]: 500 }))).toEqual({ id: "custom", installed: false });
     expect(await detectCustom(CUSTOM, "k", fakeFetch({}))).toEqual({ id: "custom", installed: false });
+  });
+
+  it("requires HTTPS for remote keys during discovery and runs, preserving loopback and keyless LAN use", async () => {
+    const seen: Array<{ url: string; init?: RequestInit }> = [];
+    for (const url of ["192.0.2.1:4000", "[2001:db8::1]:4000", "10.0.0.8", "http://gateway.example", "http://127.example", "http://localhost.example"]) {
+      const p = resolveProviders({ custom: { url, apiKey: "test" } }, {});
+      expect(await detectCustom(p.custom.url!, p.custom.apiKey, fakeFetch({}, seen))).toEqual({ id: "custom", installed: false });
+      expect(providerRunEnv("custom", "m", {}, p)).toEqual({ error: expect.stringContaining("https://") });
+    }
+    expect(seen).toEqual([]);
+    for (const url of ["https://192.0.2.1", "http://localhost", "http://127.0.0.2", "http://[::1]"]) {
+      const p = resolveProviders({ custom: { url, apiKey: "test" } }, {});
+      expect(providerRunEnv("custom", "m", {}, p)).toMatchObject({ env: { ANTHROPIC_AUTH_TOKEN: "test" } });
+      expect(await detectCustom(url, "test", fakeFetch({ [`${url}/v1/models`]: { data: [] } }))).toMatchObject({ installed: true });
+    }
+    const lan = resolveProviders({ custom: { url: "http://gpu-box" } }, {});
+    expect(providerRunEnv("custom", "m", {}, lan)).toMatchObject({ env: { ANTHROPIC_AUTH_TOKEN: "custom" } });
+    expect(await detectCustom(lan.custom.url!, undefined, fakeFetch({ "http://gpu-box/v1/models": { data: [] } }))).toMatchObject({ installed: true });
   });
 
   it("reports a provider switched off, without a key, or without Claude Code as not installed", async () => {
@@ -314,6 +353,31 @@ describe("running through a provider", () => {
     const opts: RunAgentOptions = { agent: "openrouter", model: "anthropic/claude-sonnet-4", systemPrompt: "SYS", instruction: "x", cwd: tmpdir(), mcp: { command: "node", args: [], env: {} }, onEvent: () => {}, env: {} };
     expect(await runAgent(opts)).toEqual({ ok: false, summary: "", error: "Add an OpenRouter key to use OpenRouter." });
     expect(await runnerFor("ollama")({ ...opts, agent: "ollama", model: undefined })).toEqual({ ok: false, summary: "", error: "Choose a model for Ollama first." });
+  });
+
+  it.skipIf(process.platform === "win32")("checks the key destination before launching the custom model runner", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-custom-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const bin = join(dir, "claude");
+    const received = join(dir, "received");
+    await writeFile(bin, `#!/bin/sh
+printf '%s %s' "$ANTHROPIC_BASE_URL" "$ANTHROPIC_AUTH_TOKEN" > "${received}"
+cat > /dev/null
+echo '{"type":"result","subtype":"success","result":"Done."}'
+`, { mode: 0o755 });
+    const opts: RunAgentOptions = {
+      agent: "custom", model: "m", systemPrompt: "SYS", instruction: "x", cwd: dir, bin,
+      mcp: { command: "node", args: [], env: {} }, onEvent: () => {}, env: { PATH: process.env.PATH },
+    };
+    const send = (url: string, apiKey?: string) => runAgent({
+      ...opts, providers: { custom: { url, apiKey } }, env: { ...opts.env, SCARLET_CUSTOM_API_KEY: "unbound" },
+    });
+    expect(await send("http://gateway.example", "test")).toMatchObject({ ok: false, error: expect.stringContaining("https://") });
+    await expect(readFile(received)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await send("https://gateway.example")).toMatchObject({ ok: true });
+    expect(await readFile(received, "utf8")).toBe("https://gateway.example custom");
+    expect(await send(CUSTOM, "paired")).toMatchObject({ ok: true });
+    expect(await readFile(received, "utf8")).toBe(`${CUSTOM} paired`);
   });
 
   it.skipIf(process.platform === "win32")("runs Claude Code with the provider's environment and without Claude's effort or fast mode", async () => {
