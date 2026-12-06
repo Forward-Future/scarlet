@@ -230,7 +230,12 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
   const { systemPrompt: builtSystemPrompt, contextMessage, includesInstruction } = buildPromptParts(promptInput);
   const cleanSystemPrompt = wellFormed(builtSystemPrompt);
   const rootId = runRoot(task);
-  const inheritedWorkspaceId = task.sessionWorkspaceId ?? (task.resumeRootId ? ctx.repos.tasks.get(task.resumeRootId)?.sessionWorkspaceId : undefined);
+  const inheritedWorkspaceId = task.sessionWorkspaceId ?? (task.resumeRootId && resumeSession
+    ? (() => {
+        const root = ctx.repos.tasks.get(task.resumeRootId);
+        return root?.session?.id === resumeSession ? root.sessionWorkspaceId : undefined;
+      })()
+    : undefined);
   const warm = !opts.fresh && !resumeSession && !task.resumeRootId && !last
     ? findWarmSession(ctx, task, cleanSystemPrompt)
     : undefined;
@@ -252,6 +257,9 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
   };
   if (resumeSession) {
     // Freeze the static system prompt across resumes so edited skills/styles/settings mid-session never bust the cache.
+    if (inheritedWorkspaceId && task.sessionWorkspaceId !== inheritedWorkspaceId) {
+      setTaskSessionWorkspace(ctx, task.id, inheritedWorkspaceId);
+    }
     const snapshotKey = inheritedWorkspaceId ?? rootId;
     const frozenSystemPrompt = loadPromptSnapshot(ctx, snapshotKey) ?? cleanSystemPrompt;
     const since = before ? sinceStoppedInstruction(ctx, before, task.resumeRootId!, task.id) : "";
@@ -323,16 +331,18 @@ function findWarmSession(
 ): { sessionId: string; workspaceId: string; systemPrompt: string; prevTask: Task } | undefined {
   if (!isProjectEditTask(task) || !harnessResumes(task.agent) || !task.hostId) return undefined;
   const branch = task.context.branch ?? "main";
-  const createdAt = task.createdAt ?? nowIso();
+  // Look at the latest non-queued project-edit task on this branch by execution activity (not only created_at <= task),
+  // so an earlier-created queued task never skips past a newer running, finished, or failed task on the same branch.
   const recent = ctx.repos.tasks.select(
-    `project_id = ? AND id != ? AND created_at <= ?
+    `project_id = ? AND id != ? AND state != 'queued'
        AND kind IN (SELECT value FROM json_each(?))
        AND coalesce(json_extract(json, '$.context.branch'), 'main') = ?`,
-    [task.projectId, task.id, createdAt, JSON.stringify(PROJECT_EDIT_TASK_KINDS), branch],
-    "created_at DESC, rowid DESC LIMIT 1",
+    [task.projectId, task.id, JSON.stringify(PROJECT_EDIT_TASK_KINDS), branch],
+    "coalesce(json_extract(json, '$.finishedAt'), json_extract(json, '$.startedAt'), created_at) DESC, rowid DESC LIMIT 1",
   );
   const prev = recent[0];
   if (!prev || prev.state !== "done") return undefined;
+  if (prev.context.branchId && task.context.branchId && prev.context.branchId !== task.context.branchId) return undefined;
   if (!prev.session?.id || prev.session.agent !== task.agent) return undefined;
   if (!prev.sessionWarmUntil || !(Date.parse(prev.sessionWarmUntil) > Date.now())) return undefined;
   if (prev.hostId !== task.hostId) return undefined;
@@ -341,6 +351,21 @@ function findWarmSession(
   if (Boolean(prev.fast) !== Boolean(task.fast)) return undefined;
   if ((prev.serviceTier ?? "") !== (task.serviceTier ?? "")) return undefined;
   const workspaceId = prev.sessionWorkspaceId ?? runRoot(prev);
+  // Never share a warm CLI session or workspace folder with another active task or a sibling that already claimed it.
+  const prevActivity = prev.finishedAt ?? prev.startedAt ?? prev.createdAt ?? "";
+  const busy = ctx.db.prepare(
+    `SELECT 1 FROM tasks WHERE project_id = ? AND id != ? AND id != ?
+       AND (
+         (state IN ('claimed', 'running', 'waiting_for_user')
+           AND (id = ? OR json_extract(json, '$.resumeRootId') = ? OR json_extract(json, '$.sessionWorkspaceId') = ?
+                OR json_extract(json, '$.session.id') = ?))
+         OR (json_extract(json, '$.sessionWorkspaceId') = ?
+           AND (state = 'queued'
+                OR (coalesce(json_extract(json, '$.finishedAt'), json_extract(json, '$.startedAt'), created_at), rowid)
+                   > (?, (SELECT rowid FROM tasks WHERE id = ?))))
+       ) LIMIT 1`,
+  ).get(task.projectId, task.id, prev.id, workspaceId, workspaceId, workspaceId, prev.session.id, workspaceId, prevActivity, prev.id);
+  if (busy) return undefined;
   const snapshot = loadPromptSnapshot(ctx, workspaceId);
   if (!snapshot || snapshot !== systemPrompt) return undefined;
   return { sessionId: prev.session.id, workspaceId, systemPrompt: snapshot, prevTask: prev };

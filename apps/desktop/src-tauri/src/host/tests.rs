@@ -28,7 +28,7 @@ fn runtime(server: &str, work_root: &Path) -> (Arc<HostRuntime>, EmittedEvents) 
         quota_refreshing: Mutex::new(()),
         last_quota_at: StdMutex::new(HashMap::new()),
         live_quota: StdMutex::default(),
-        running: StdMutex::new(HashMap::new()),
+        running: Arc::new(StdMutex::new(HashMap::new())),
         host_id: StdMutex::new(Some("host_1".into())),
         connected: AtomicBool::new(false),
         wake: Notify::new(),
@@ -47,7 +47,7 @@ fn runtime(server: &str, work_root: &Path) -> (Arc<HostRuntime>, EmittedEvents) 
         last_error: StdMutex::new(None),
         on_host_id: Arc::new(|_, _| {}),
         undelivered: Arc::default(),
-        warm_cleanups: StdMutex::new(HashMap::new()),
+        warm_cleanups: Arc::new(StdMutex::new(HashMap::new())),
     });
     (rt, sent)
 }
@@ -320,7 +320,37 @@ async fn a_run_the_engine_hands_to_a_later_attempt_keeps_its_session() {
     warm_rt.complete(&warm_task, "done", Some("Done.".into()), None).await;
     assert!(!warm_folder.join(".scarlet").exists(), "control files must be removed immediately");
     assert!(warm_session.exists(), "warm session should stay on disk until its TTL expires");
+
+    // A follow-up that claims the same warm folder updates its active run_dir inside prepare so the predecessor leaves it untouched.
+    let follow_engine = api::fake::engine(|route, _| {
+        if route.starts_with("GET /api/tasks/tsk_follow/prompt") {
+            (200, json!({
+                "systemPrompt": "SYS",
+                "instruction": "Follow up",
+                "resumeSession": "sess_1",
+                "sessionWorkspaceId": "tsk_warm"
+            }).to_string())
+        } else {
+            (200, json!({ "task": { "state": "done" } }).to_string())
+        }
+    }).await;
+    let follow_dir = tempfile::tempdir().unwrap();
+    let (follow_rt, _) = runtime(&follow_engine.url, follow_dir.path());
+    let pred = task("tsk_warm");
+    let follow = task("tsk_follow");
+    let pred_run = Arc::new(RunningTask::new(pred.project_id.clone(), pred.agent.clone(), CancellationToken::new(), follow_rt.run_dir(&pred)));
+    let follow_run = Arc::new(RunningTask::new(follow.project_id.clone(), follow.agent.clone(), CancellationToken::new(), follow_rt.run_dir(&follow)));
+    follow_rt.running.lock().unwrap().insert(pred.id.clone(), pred_run.clone());
+    follow_rt.running.lock().unwrap().insert(follow.id.clone(), follow_run.clone());
+    let (pred_folder, pred_session) = claude_run_files(&follow_rt, &pred);
+    let prepared = follow_rt.prepare_for_run(&follow, false, Some(&follow_run)).await.unwrap();
+    assert_eq!(prepared.cwd, pred_folder);
+    assert_eq!(*follow_run.run_dir.lock().unwrap(), pred_folder);
+    follow_rt.complete_attempt(&pred, "done", Some("Done.".into()), None, Some(&pred_run)).await;
+    assert!(pred_folder.join(".scarlet").exists(), "predecessor must leave control files once follow-up owns the warm folder");
+    assert!(pred_session.exists(), "predecessor must leave CLI session once follow-up owns the warm folder");
     warm_rt.cancel.cancel();
+    follow_rt.cancel.cancel();
 }
 
 #[tokio::test]

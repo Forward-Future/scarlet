@@ -1126,3 +1126,117 @@ it("sets extendedCacheTtl selectively for first-cut runs and omits it on short p
   const firstCut = await claimed("claude", "/first-cut-dialogue", { dialogueOperation: "first-cut" });
   expect((await api<TaskPrompt>("GET", `/tasks/${firstCut.id}/prompt`)).body.extendedCacheTtl).toBe(true);
 });
+
+it("blocks concurrent or out-of-order reuse of a warm session and chains cleanly after completion", async () => {
+  const { body: { project: own } } = await api<{ project: { id: string } }>("POST", "/projects", { name: "Warm concurrency fixture" });
+  const { body: { host } } = await api<{ host: { id: string } }>("POST", "/hosts/register", { name: "test", platform: "test", agents: [{ id: "claude", installed: true }] });
+  const enqueue = async (instruction: string) =>
+    (await api<{ task: Task }>("POST", `/projects/${own.id}/tasks`, { kind: "edit", agent: "claude", model: "opus", instruction })).body.task;
+  const claimTask = async (taskId: string) =>
+    (await api<{ task: Task }>("POST", `/hosts/${host.id}/claim`, { taskId })).body.task;
+
+  const t1 = await enqueue("Tighten the intro");
+  const c1 = await claimTask(t1.id);
+  // Simulate an earlier-created task sitting in the queue while t1 and t2 execute ahead of it.
+  const t0Raw = await enqueue("Queued earlier task");
+  const t0 = saveTask(app.ctx, { ...t0Raw, createdAt: "2020-01-01T00:00:00.000Z" });
+  const p1 = (await api<TaskPrompt>("GET", `/tasks/${c1.id}/prompt?workDir=%2Ftmp%2Fc1`)).body;
+  await api("POST", `/tasks/${c1.id}/events`, { startedAt: c1.startedAt, type: "log", text: "Claude Code session started", data: { kind: "init", sessionId: "sess_c1" } });
+  const done1 = (await api<{ task: Task }>("POST", `/tasks/${c1.id}/complete`, { state: "done", summary: "Done 1." })).body.task;
+  expect(done1.sessionWarmUntil).toBeDefined();
+
+  // Turn 2 claims t1's warm session; a concurrent sibling t3 must NOT also grab t1's warm session.
+  const t2 = await enqueue("Tighten the middle");
+  const t3 = await enqueue("Adjust the audio");
+  const c2 = saveTask(app.ctx, { ...app.ctx.repos.tasks.get(t2.id)!, state: "running", hostId: host.id, startedAt: new Date().toISOString() });
+  const p2 = (await api<TaskPrompt>("GET", `/tasks/${c2.id}/prompt?workDir=%2Ftmp%2Fc2`)).body;
+  expect(p2.resumeSession).toBe("sess_c1");
+  expect(p2.sessionWorkspaceId).toBe(c1.id);
+  // Simulate a parallel-layer claim on t3 while t2 is still running in t1's warm workspace.
+  saveTask(app.ctx, { ...app.ctx.repos.tasks.get(t3.id)!, state: "running", hostId: host.id, startedAt: new Date().toISOString() });
+  const p3 = (await api<TaskPrompt>("GET", `/tasks/${t3.id}/prompt?workDir=%2Ftmp%2Fc3`)).body;
+  expect(p3.resumeSession).toBeUndefined();
+  expect(p3.sessionWorkspaceId).toBeUndefined();
+  // Cleanly cancel t3 and fail t2 after mutating t1's session -> earlier-created t0 must NOT skip past t2 to grab t1.
+  await api("POST", `/tasks/${t3.id}/complete`, { state: "cancelled", summary: "Cancelled." });
+  await api("POST", `/tasks/${c2.id}/complete`, { state: "failed", error: "boom" });
+  const c0 = await claimTask(t0.id);
+  const p0 = (await api<TaskPrompt>("GET", `/tasks/${c0.id}/prompt?workDir=%2Ftmp%2Fc0`)).body;
+  expect(p0.resumeSession).toBeUndefined();
+  expect(p0.sessionWorkspaceId).toBeUndefined();
+  // Completing c0 warm lets a subsequent follow-up chain cleanly onto c0 (and t4 -> t5 chain cleanly across turns).
+  await api("POST", `/tasks/${c0.id}/events`, { startedAt: c0.startedAt, type: "log", text: "Claude Code session started", data: { kind: "init", sessionId: "sess_c0" } });
+  const done0 = (await api<{ task: Task }>("POST", `/tasks/${c0.id}/complete`, { state: "done", summary: "Done 0." })).body.task;
+  expect(done0.sessionWarmUntil).toBeDefined();
+  const t4 = await claimTask((await enqueue("Follow up 1")).id);
+  const p4 = (await api<TaskPrompt>("GET", `/tasks/${t4.id}/prompt?workDir=%2Ftmp%2Fc4`)).body;
+  expect(p4.resumeSession).toBe("sess_c0");
+  expect(p4.sessionWorkspaceId).toBe(c0.id);
+  expect(p4.systemPrompt).toBe(p1.systemPrompt);
+  await api("POST", `/tasks/${t4.id}/events`, { startedAt: t4.startedAt, type: "log", text: "Claude Code session started", data: { kind: "init", sessionId: "sess_c0" } });
+  const done4 = (await api<{ task: Task }>("POST", `/tasks/${t4.id}/complete`, { state: "done", summary: "Done 4." })).body.task;
+  expect(done4.sessionWarmUntil).toBeDefined();
+  expect(done4.sessionWorkspaceId).toBe(c0.id);
+  const t5 = await claimTask((await enqueue("Follow up 2")).id);
+  const p5 = (await api<TaskPrompt>("GET", `/tasks/${t5.id}/prompt?workDir=%2Ftmp%2Fc5`)).body;
+  expect(p5.resumeSession).toBe("sess_c0");
+  expect(p5.sessionWorkspaceId).toBe(c0.id);
+});
+
+it("preserves warm sessionWorkspaceId across resumes, avoids leaking it after fresh fallback, and blocks warm reuse after prior-attempt compaction", async () => {
+  const { body: { project: own } } = await api<{ project: { id: string } }>("POST", "/projects", { name: "Warm resume fixture" });
+  const { body: { host } } = await api<{ host: { id: string } }>("POST", "/hosts/register", { name: "test", platform: "test", agents: [{ id: "claude", installed: true }] });
+  const start = async (instruction: string) => {
+    const { body } = await api<{ task: Task }>("POST", `/projects/${own.id}/tasks`, { kind: "edit", agent: "claude", model: "opus", instruction });
+    return (await api<{ task: Task }>("POST", `/hosts/${host.id}/claim`, { taskId: body.task.id })).body.task;
+  };
+
+  // Turn 1 finishes warm.
+  const t1 = await start("Tighten the intro");
+  const p1 = (await api<TaskPrompt>("GET", `/tasks/${t1.id}/prompt?workDir=%2Ftmp%2Fr1`)).body;
+  await api("POST", `/tasks/${t1.id}/events`, { startedAt: t1.startedAt, type: "log", text: "Claude Code session started", data: { kind: "init", sessionId: "sess_r1" } });
+  await api("POST", `/tasks/${t1.id}/complete`, { state: "done", summary: "Done." });
+
+  // Turn 2 reuses t1's warm session, then gets interrupted mid-run.
+  const t2 = await start("Add captions");
+  const p2 = (await api<TaskPrompt>("GET", `/tasks/${t2.id}/prompt?workDir=%2Ftmp%2Fr2`)).body;
+  expect(p2.resumeSession).toBe("sess_r1");
+  expect(p2.sessionWorkspaceId).toBe(t1.id);
+  await api("POST", `/tasks/${t2.id}/events`, { startedAt: t2.startedAt, type: "log", text: "Claude Code session started", data: { kind: "init", sessionId: "sess_r1" } });
+  await api("POST", `/tasks/${t2.id}/complete`, { state: "failed", interrupted: true, error: "interrupted", sessionId: "sess_r1" });
+
+  // Resuming t2 as t3 carries sessionWorkspaceId = t1.id forward and keeps t3 warm when it finishes cleanly.
+  const t3Queued = (await api<{ task: Task }>("POST", `/tasks/${t2.id}/retry`, {})).body.task;
+  expect(t3Queued.sessionWorkspaceId).toBe(t1.id);
+  const t3 = (await api<{ task: Task }>("POST", `/hosts/${host.id}/claim`, { taskId: t3Queued.id })).body.task;
+  const p3 = (await api<TaskPrompt>("GET", `/tasks/${t3.id}/prompt`)).body;
+  expect(p3.resumeSession).toBe("sess_r1");
+  expect(p3.sessionWorkspaceId).toBe(t1.id);
+  expect(p3.systemPrompt).toBe(p1.systemPrompt);
+  const done3 = (await api<{ task: Task }>("POST", `/tasks/${t3.id}/complete`, { state: "done", summary: "Finished captions.", sessionId: "sess_r1" })).body.task;
+  expect(done3.sessionWarmUntil).toBeDefined();
+  expect(done3.sessionWorkspaceId).toBe(t1.id);
+
+  // If a resumed warm follow-up falls back to ?fresh=1 and later asks a question, answering it must NOT inherit the old t1 workspace.
+  const t4 = await start("Tighten outro");
+  expect((await api<TaskPrompt>("GET", `/tasks/${t4.id}/prompt?workDir=%2Ftmp%2Fr4`)).body.sessionWorkspaceId).toBe(t1.id);
+  // Record compaction on attempt 1 (t4) before interruption; resumed attempt 2 (t5) must NOT stay warm on completion.
+  appendTaskEvent(app.ctx, app.ctx.repos.tasks.get(t4.id)!, { type: "log", text: "Context compacted", data: { kind: "compaction" } });
+  await api("POST", `/tasks/${t4.id}/complete`, { state: "failed", interrupted: true, error: "interrupted", sessionId: "sess_r1" });
+  const t5Queued = (await api<{ task: Task }>("POST", `/tasks/${t4.id}/retry`, {})).body.task;
+  const t5 = (await api<{ task: Task }>("POST", `/hosts/${host.id}/claim`, { taskId: t5Queued.id })).body.task;
+  expect((await api("PATCH", "/settings", { talkingToYou: "Keep replies crisp." })).status).toBe(200);
+  const p5Fresh = (await api<TaskPrompt>("GET", `/tasks/${t5.id}/prompt?fresh=1`)).body;
+  expect(p5Fresh.resumeSession).toBeUndefined();
+  expect(p5Fresh.sessionWorkspaceId).toBeUndefined();
+  expect(p5Fresh.systemPrompt).toContain("Keep replies crisp.");
+  await api("POST", `/tasks/${t5.id}/question`, { startedAt: t5.startedAt, text: "Cut the final beat?", sessionId: "sess_r5_fresh" });
+  await api("POST", `/tasks/${t5.id}/answer`, { text: "Yes" });
+  const p5Answered = (await api<TaskPrompt>("GET", `/tasks/${t5.id}/prompt`)).body;
+  expect(p5Answered.resumeSession).toBe("sess_r5_fresh");
+  expect(p5Answered.sessionWorkspaceId).toBeUndefined();
+  expect(p5Answered.systemPrompt).toBe(p5Fresh.systemPrompt);
+  const done5 = (await api<{ task: Task }>("POST", `/tasks/${t5.id}/complete`, { state: "done", summary: "Done.", sessionId: "sess_r5_fresh" })).body.task;
+  expect(done5.sessionWarmUntil).toBeUndefined();
+  app.ctx.repos.settings.update({ talkingToYou: "" });
+});
