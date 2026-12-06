@@ -67,7 +67,7 @@ function buildWatchReviewCheckPrompt(check: WatchReviewCheckContext): string {
 For each concrete problem a watch-through reported:
 1. Check whether it is already covered by an existing flag/check in \`appliedEdits\` (\`needsReview: true\`) or an existing To do in \`todos\`. If so, skip it.
 2. Check what actually plays on \`version\` (in timeline seconds — note that times may have shifted slightly if edits landed after \`watchedVersion\`). Use \`timeline_frame\` at the relevant moments for visual issues, \`timeline_transcript\` for dialogue issues, \`source_audio\` on the edit for sound issues, and \`timeline_get\` / \`timeline_at\` to verify clips. Never assume a later edit description fixed a problem without verifying what actually plays on \`version\`.
-3. Skip minor nitpicks, taste preferences, or watcher misreads that look and play clean on \`version\`.
+3. Skip minor nitpicks, taste preferences, or watcher misreads that look and play clean on \`version\`. Concrete defects — such as a stray mouse cursor frozen over card text, unreadable or clipped text, choppy or time-stretched graphic motion, an unfixed stumble or doubled word, a graphic covering a face, or an abrupt cut — are real problems, not nitpicks.
 4. Include every genuine problem that still plays wrong on \`version\` and is not yet flagged or marked for the editor.
 
 Return only a JSON array. Return \`[]\` when every genuine problem was fixed or already flagged/marked. Otherwise return one object per unfixed, unflagged problem:
@@ -224,6 +224,8 @@ export interface PromptContext {
   }>;
   /** The kinds of work the editor gave other models in Task models, signed in now: the request hands them off (`hand_off`). */
   taskModels?: Array<{ name: string; description?: string; by: { agent: string; model?: string; label?: string } }>;
+  /** Whether a listening helper model (`listen`) is available for this run when its own model cannot hear directly. */
+  hasListener?: boolean;
   /** What a hand_off task does for the request that handed it the work: the editor's kind of work, and what they asked. */
   handOff?: { name: string; description?: string; request: string };
 }
@@ -671,12 +673,12 @@ function buildListenCheckPrompt(check: NonNullable<PromptContext["listenCheck"]>
     `# You are listening to one passage of ${isLearn ? "a reference video" : check.mediaId ? "a recording" : "the edit"} for Scarlet, a video editor`,
     isLearn
       ? "Another model is studying this reference video and can't hear. It reads measurements and still frames, which miss what an editor hears: pacing, pauses, vocal energy, music bed, sound effects, and transitions."
-      : `Another model is editing this video and can't hear. It reads ${check.mediaId ? "the recording" : "the edit"} as a transcript and measurements, which miss what an editor hears: a false start that reads as a finished line, a word cut off or slurred, a repeated word the transcript tidied away, a cut that jumps, a hum, a breath, a click.`,
+      : `Another model is editing this video and can't hear. It reads ${check.mediaId ? "the recording" : "the edit"} as a transcript and measurements, which miss what an editor hears: a false start that reads as a finished line, a word cut off or slurred, a repeated word the transcript tidied away, an off-camera aside, crew chatter, muttered editor note or trailing-off abandoned line that reads like narration on paper, a cut that jumps, a hum, a breath, a click.`,
     `It asked you to listen to ${where} from ${check.from} s to ${check.to} s and answer:\n\n> ${check.question.trim().replace(/\n+/g, "\n> ")}`,
     `${hear} Use only that tool, and edit nothing.`,
     isLearn
       ? `First write down what you hear: delivery pace, breaths and pauses, background music, sound effects, and any notable audio cues, with timestamps in ${clock} (the passage starts at ${check.from} s). Then answer the question plainly. Say what you are unsure of.`
-      : `First write down what you hear, word for word, with hesitations, false starts, repeated and cut-off words as they sound, and any point that sounds like a rough edit (a leftover piece of a word, a clipped sound, a doubled word, a jump, a click). Then answer the question. Give each thing you name its time in ${clock} (the passage starts at ${check.from} s). If you hear something wrong that the question didn't ask about, say so too: the editing model can't hear it any other way. Say plainly what you are unsure of.`,
+      : `First write down what you hear, word for word, with hesitations, false starts, repeated and cut-off words as they sound. Note vocal delivery and room context wherever it shifts (full-voice direct address to the viewer versus quiet/muttered notes to the editor, off-camera asides, crew chatter, brainstorming, or a thought that trails off and is abandoned) and any point that sounds like a rough edit (a leftover piece of a word, a clipped sound, a doubled word, a jump, a click). Then answer the question. Give each thing you name its time in ${clock} (the passage starts at ${check.from} s). If you hear something wrong that the question didn't ask about, say so too: the editing model can't hear it any other way. Say plainly what you are unsure of.`,
     "If the file wouldn't open or you heard no sound, make the first line of your reply NOT HEARD and say what happened: don't guess from the question. Your reply is your answer, and it is all the asking model gets.",
   ].join("\n\n");
 }
@@ -699,7 +701,7 @@ function buildWatchCheckPrompt(check: NonNullable<PromptContext["watchCheck"]>, 
     `Call ${call}: Scarlet writes the stretch as an MP4 to your folder and says where. Open that file with your own file viewer to watch it${slowed ? "; slowed, it has no sound" : ", picture and sound"}.${isLearn ? "" : ` Each picture shows its time in its top-left corner, in ${clock}.`} Use only that tool, and edit nothing.`,
     isLearn
       ? `First write down what you watched${slowed ? "" : " and heard"}: cuts, camera framing, transitions, motion graphics animations, caption timing, and sound cues with timestamps in ${clock} (the stretch starts at ${check.from} s). Then answer the question plainly. Say what you are unsure of.`
-      : `First write down what you watched${slowed ? "" : " and heard"}: what happens on screen and what is said, quoting speech and on-screen text word for word where it matters. Then answer the question. Give each thing you name its time in ${clock} (the stretch starts at ${check.from} s), read from the picture's corner. You take in ${slowed ? `${check.slow} pictures of each second` : "one picture a second"}, so say so where something could have happened between them. If you see or hear something wrong that the question didn't ask about (a picture that shows past its edge, text cut off or unreadable, a graphic over a face, a jump, a sound that doesn't belong), say so too. Say plainly what you are unsure of.`,
+      : `First write down what you watched${slowed ? "" : " and heard"}: what happens on screen and what is said, quoting speech and on-screen text word for word where it matters. Then answer the question. Give each thing you name its time in ${clock} (the stretch starts at ${check.from} s), read from the picture's corner. You take in ${slowed ? `${check.slow} pictures of each second` : "one picture a second"}, so say so where something could have happened between them. If you see or hear something wrong that the question didn't ask about (a picture that shows past its edge, text cut off or unreadable, a graphic over a face, a stray mouse cursor frozen on a card or screenshot, choppy or awkwardly sped-up graphic motion, long stretches of repeated full-screen slides hiding the speaker or stagnant stretches with no visual change, a jump, a sound that doesn't belong), say so too. Say plainly what you are unsure of.`,
     "If the file wouldn't open or played nothing, make the first line of your reply NOT SEEN and say what happened: don't guess from the question. Your reply is your answer, and it is all the asking model gets.",
   ].join("\n\n");
 }
@@ -949,6 +951,9 @@ export function buildSystemPrompt(ctx: PromptContext): string {
         : caps.audio || (caps.audioFiles && caps.files) ? "hear the finished opening"
         : "have a model that can watch or hear check the finished opening";
       ctxLines.push(`- Before finishing, ${back} (the first 20–30 s of the edit) with an open question, and fix anything that plays wrong: a transcript hides stumbles, clipped syllables and false starts, and the opening is what every viewer hears. On a full multi-pass edit, also spot-check the later sections you changed rather than stopping after the opening alone.`);
+      if (ctx.hasListener && !caps.audio && !(caps.audioFiles && caps.files)) {
+        ctxLines.push("- When a transcript passage is ambiguous — suspected off-camera asides, crew chatter, muttered notes to the editor, brainstorming, trailing-off takes, or competing takes with similar wording — have a model that can hear check the recording's delivery before deciding what stays.");
+      }
       // A kept repeat plays on and is never shown to the editor unless staged, so the setting names which kinds of kept
       // repeat to bring them — never a share or quota (before 2026-12-02 a share forced passes to stage lines said twice
       // on purpose for emphasis just to fill the quota).

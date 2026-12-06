@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { Ctx } from "../context.js";
-import { lipSync, lipSyncStretches, mouthOf, type LipSyncStretch } from "./lipSync.js";
+import { lipSync, lipSyncStretches, mouthOf, talkingStretches, type LipSyncStretch } from "./lipSync.js";
 
 const saved = vi.hoisted(() => [] as string[]);
 vi.mock("../util.js", async importOriginal => {
@@ -27,6 +27,27 @@ describe("lipSyncStretches", () => {
     expect(lipSyncStretches(10, 70, 6, 30)).toEqual([{ from: 10, to: 40 }, { from: 40, to: 70 }]);
     expect(lipSyncStretches(0, 12, 6, 30)).toEqual([{ from: 0, to: 12 }]);
     expect(lipSyncStretches(5, 5)).toEqual([]);
+  });
+
+  it("shifts stretches off silent band midpoints onto active speech when transcript words exist", () => {
+    // 3 bands of 200 s each across 0..600 s; speech sits at the start of band 0 (10..55 s), middle of band 1 (285..315 s), and end of band 2 (555..595 s).
+    const words = [
+      ...Array.from({ length: 45 }, (_, i) => ({ start: 10 + i, end: 10.8 + i })),
+      ...Array.from({ length: 30 }, (_, i) => ({ start: 285 + i, end: 285.8 + i })),
+      ...Array.from({ length: 40 }, (_, i) => ({ start: 555 + i, end: 555.8 + i })),
+    ];
+    const picked = talkingStretches(0, 600, words, 3, 30);
+    expect(picked[0]!.from).toBeGreaterThanOrEqual(8);
+    expect(picked[0]!.to).toBeLessThanOrEqual(56);
+    expect(picked[1]).toEqual({ from: 285, to: 315 });
+    expect(picked[2]!.from).toBeGreaterThanOrEqual(550);
+    expect(picked[2]!.to).toBeLessThanOrEqual(600);
+
+    // If a band already has a valid measured stretch before the transcript arrived, reuse it instead of re-measuring.
+    const reused = talkingStretches(0, 600, words, 3, 30, (bandStart, bandEnd, mid) =>
+      bandStart === 0 && bandEnd === 200 ? mid : undefined,
+    );
+    expect(reused[0]).toEqual({ from: 85, to: 115 });
   });
 });
 

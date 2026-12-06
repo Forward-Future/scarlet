@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { bestShift, correlationAt, lipSyncStretch, resolveFfmpeg, runCapture } from "./index.js";
+import { bestShift, correlationAt, curvePeak, detrendSignal, hasUsableSpeech, lipSyncCurve, lipSyncStretch, resolveFfmpeg, runCapture } from "./index.js";
 
 /** Syllables: on and off in runs of 3 to 12 frames, the same every time. */
 function talking(frames: number) {
@@ -41,6 +41,30 @@ describe("bestShift", () => {
     expect(correlationAt([1, 2, 3, 4], [1, 2, 3, 4], 0)).toBeCloseTo(1);
     expect(correlationAt([1, 2, 3, 4], [9, 1, 2, 3], 1)).toBeCloseTo(1);
     expect(correlationAt([1, 2], [1, 2], 5)).toBe(0);
+  });
+
+  it("recovers a 4-frame (~140 ms) lead sharply even under slow multi-second speech/pause envelopes", () => {
+    const fps = 30, frames = 900, lead = 4; // 133 ms
+    const on = talking(frames + fps);
+    // Slow multi-second drift + syllable bursts: raw correlation produces a wide mound, detrended lipSyncCurve stays sharp.
+    const slow = (i: number) => Math.sin(i / 45) > -0.2 ? 1 : 0;
+    const aperture = Float32Array.from({ length: frames }, (_, i) => slow(i) * (on[i] ? 8 : 2) + 4 * slow(i));
+    const motion = Float32Array.from({ length: frames }, (_, i) => slow(i) * (on[i] ? 3 : 0.4));
+    const loudness = Float32Array.from({ length: frames }, (_, i) => Math.log(1e-4 + (slow(i + lead) ? (on[i + lead] ? 0.25 : 0.02) : 0.0005)));
+    const curve = lipSyncCurve(motion, aperture, loudness, fps, 45);
+    const reading = curvePeak(curve, fps, frames);
+    expect(reading.soundLeads).toBeCloseTo(lead / fps, 2);
+    expect(reading.match).toBeGreaterThan(0.7);
+    expect(reading.match - reading.matchInSync).toBeGreaterThan(0.5);
+    expect(detrendSignal([5, 5, 5, 5, 5], 3)).toEqual(new Float32Array(5));
+    expect(hasUsableSpeech(loudness)).toBe(true);
+    // Compressed speech or speech over a music bed (~4.5 dB spread, well above -54 dBFS) still counts as usable speech.
+    const overMusic = Float32Array.from({ length: 60 }, (_, i) => i % 2 ? -2.2 : -2.7);
+    expect(hasUsableSpeech(overMusic)).toBe(true);
+    // Pure dead air with tiny room rustles (below -54 dBFS) or flat hum does not.
+    const quietRustle = Float32Array.from({ length: 60 }, (_, i) => i % 2 ? -6.5 : -7.5);
+    expect(hasUsableSpeech(quietRustle)).toBe(false);
+    expect(hasUsableSpeech(new Float32Array(60).fill(-3))).toBe(false);
   });
 });
 
