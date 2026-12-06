@@ -6,6 +6,7 @@ import type { StorageCacheScope, StorageDisk, StorageProject, StorageSelection, 
 import { engineIsAlive, type Ctx } from "../context.js";
 import { conflict } from "../errors.js";
 import { sweepLeftovers } from "./leftovers.js";
+import { invalidateProjectSize } from "./projectSize.js";
 import { activeProjectUpload } from "./youtubePublish.js";
 
 const GB = 1024 ** 3;
@@ -400,6 +401,7 @@ export async function clearClaimedCache(ctx: Ctx, id: string, paths: string[]): 
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") failed.push(`${basename(entry)}: ${(error as Error).message}`);
     }
   }));
+  if (removed > 0) invalidateProjectSize(ctx, id);
   if (failed.length) ctx.log(`[storage] couldn't clear ${failed.length} cached ${failed.length === 1 ? "file" : "files"} of ${id}: ${failed[0]}`);
   return { removed, bytes };
 }

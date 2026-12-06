@@ -7,6 +7,7 @@ import { annotateMissingMedia, withAvailablePoster } from "../services/mediaPath
 import { holdTranscriptions } from "../services/transcription.js";
 import { recoverSourcePreviews } from "../services/sourcePreviews.js";
 import { withActivity } from "../services/projectActivity.js";
+import { withProjectSizes } from "../services/projectSize.js";
 import { holdProjectEditing, resumeProjectEditing, resumeProjectTranscriptions } from "../services/taskRecovery.js";
 import { Hono } from "hono";
 import { z } from "zod/v3";
@@ -37,7 +38,7 @@ export function projectRoutes(ctx: Ctx) {
   });
 
   r.get("/projects", async (c) => {
-    const summaries = await withActivity(ctx, ctx.repos.projects.summaries());
+    const summaries = await withProjectSizes(ctx, await withActivity(ctx, ctx.repos.projects.summaries()));
     return c.json({ projects: await Promise.all(summaries.map(summary => withAvailablePoster(ctx, summary))) });
   });
 
@@ -132,9 +133,10 @@ export function projectRoutes(ctx: Ctx) {
     }
     const project = resolveBranchProject(ctx, id, branch);
     const annotated = { ...project, media: await annotateMissingMedia(ctx, id, project.media) };
+    const [sized] = await withProjectSizes(ctx, [ctx.repos.projects.summaries(project.id)[0]!]);
     const detail: ProjectDetail = {
       project: annotated,
-      summary: await withAvailablePoster(ctx, ctx.repos.projects.summaries(project.id)[0]!),
+      summary: await withAvailablePoster(ctx, sized!),
       timeline: project.head ? resolveTimeline(ctx, project, "head") : null,
     };
     return c.json(detail);

@@ -280,8 +280,18 @@ export function buildDb(chatLayouts = false): MockDb {
   };
 
   const summaries: Record<string, ProjectSummary> = {
-    [PRJ]: { id: PRJ, name: project.name, settings: project.settings, head: project.head, mediaCount: 3, pendingChanges: 2, openNotes: 2, updatedAt: project.updatedAt, createdAt: project.createdAt },
-    [PRJ_SHORT]: { id: PRJ_SHORT, name: projectShort.name, settings: projectShort.settings, head: projectShort.head, mediaCount: 1, pendingChanges: 0, openNotes: 0, updatedAt: projectShort.updatedAt, createdAt: projectShort.createdAt },
+    [PRJ]: {
+      id: PRJ, name: project.name, settings: project.settings, head: project.head,
+      mediaCount: 3, pendingChanges: 2, openNotes: 2,
+      sizeBytes: Math.round(3.84 * 1024 ** 3), cacheBytes: Math.round(620 * 1024 ** 2),
+      updatedAt: project.updatedAt, createdAt: project.createdAt,
+    },
+    [PRJ_SHORT]: {
+      id: PRJ_SHORT, name: projectShort.name, settings: projectShort.settings, head: projectShort.head,
+      mediaCount: 1, pendingChanges: 0, openNotes: 0,
+      sizeBytes: Math.round(485 * 1024 ** 2), cacheBytes: Math.round(92 * 1024 ** 2),
+      updatedAt: projectShort.updatedAt, createdAt: projectShort.createdAt,
+    },
   };
 
 

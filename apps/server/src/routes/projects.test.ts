@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -507,4 +507,17 @@ it("lists what Scarlet is doing in each project: a request it is on, then files 
   // Resumed, the import goes on.
   ctx.repos.projects.update(project.id, { mediaPaused: false });
   expect((await activity())[project.id]).toContainEqual({ kind: "importing", count: 1 });
+});
+
+it("includes project total and cache sizes on GET /projects and GET /projects/:id", async () => {
+  const { ctx } = workspace;
+  ctx.paths.ensureProject(project.id);
+  writeFileSync(join(ctx.paths.media(project.id), "clip.mp4"), Buffer.alloc(12_000));
+  writeFileSync(join(ctx.paths.proxies(project.id), "med_1.mp4"), Buffer.alloc(5_000));
+
+  const list = await (await api("GET", "/projects")).json() as { projects: ProjectSummary[] };
+  expect(list.projects.find(p => p.id === project.id)).toMatchObject({ sizeBytes: 17_000, cacheBytes: 5_000 });
+
+  const detail = await (await api("GET", `/projects/${project.id}`)).json() as { summary: ProjectSummary };
+  expect(detail.summary).toMatchObject({ sizeBytes: 17_000, cacheBytes: 5_000 });
 });

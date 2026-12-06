@@ -623,7 +623,7 @@ it("says what waits on the editor in the chat's words, with no heading over that
     // The engine counts as the project's chat does, so the row reads as the chat's "N need you".
     expect([...container.querySelectorAll(".project-review")].map(el => el.textContent)).toEqual(["5 need you", "1 needs you", "Nothing needs you"]);
     expect(container.querySelectorAll(".review-badge")).toHaveLength(2);
-    expect([...container.querySelectorAll(".project-columns span")].map(el => el.textContent)).toEqual(["Project", "", "Last edited"]);
+    expect([...container.querySelectorAll(".project-columns span")].map(el => el.textContent)).toEqual(["Project", "", "Format", "Size", "Last edited"]);
     expect(container.textContent).not.toContain("to review");
   } finally {
     await act(() => root.unmount());
@@ -660,8 +660,97 @@ it("says under a project's details what Scarlet is doing in it, and nothing whil
       .toEqual(["Editing·Transcribing 42%", "Importing 2 files·Caching", "Caching paused", null]);
     expect(rows.slice(0, 3).map(row => row.querySelector(".project-activity-mark")?.getAttribute("data-state"))).toEqual(["working", "working", "paused"]);
     // The row's link reads the status with its details.
-    expect(rows[0]!.querySelector(".project-link")!.getAttribute("aria-describedby")).toBe("project-meta-prj_0 project-activity-prj_0 project-review-prj_0");
-    expect(rows[3]!.querySelector(".project-link")!.getAttribute("aria-describedby")).toBe("project-meta-prj_3 project-review-prj_3");
+    expect(rows[0]!.querySelector(".project-link")!.getAttribute("aria-describedby")).toBe("project-meta-prj_0 project-activity-prj_0 project-size-prj_0 project-review-prj_0");
+    expect(rows[3]!.querySelector(".project-link")!.getAttribute("aria-describedby")).toBe("project-meta-prj_3 project-size-prj_3 project-review-prj_3");
+  } finally {
+    await act(() => root.unmount());
+    container.remove();
+    useProjectStore.setState(previous, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("shows Format and Size columns with cache breakdown and graceful fallbacks", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const previous = useProjectStore.getState();
+  const db = buildDb();
+  const base = db.summaries[PRJ]!;
+  const library: ProjectSummary[] = [
+    {
+      ...base,
+      id: "prj_4k",
+      name: "4K Edit",
+      poster: null,
+      settings: { ...base.settings, aspect: "16:9", width: 3840, height: 2160, fps: 30000 / 1001 },
+      sizeBytes: Math.round(4.86 * 1024 ** 3),
+      cacheBytes: Math.round(1.42 * 1024 ** 3),
+    },
+    {
+      ...base,
+      id: "prj_small_cache",
+      name: "HD Edit",
+      poster: null,
+      settings: { ...base.settings, aspect: "16:9", width: 1920, height: 1080, fps: 60 },
+      sizeBytes: Math.round(612.4 * 1024 ** 2),
+      cacheBytes: 512 * 1024,
+    },
+    {
+      ...base,
+      id: "prj_custom",
+      name: "Custom Frame",
+      poster: null,
+      settings: { ...base.settings, aspect: "custom", width: 2560, height: 1600, fps: 24 },
+      sizeBytes: 0,
+      cacheBytes: 0,
+    },
+    {
+      ...base,
+      id: "prj_legacy",
+      name: "Old Engine",
+      poster: null,
+      settings: { ...base.settings, aspect: "9:16", width: 1080, height: 1920, fps: 30 },
+      sizeBytes: undefined,
+      cacheBytes: undefined,
+    },
+  ];
+  vi.spyOn(api, "projects").mockResolvedValue({ projects: library });
+  vi.spyOn(api, "trash").mockResolvedValue({ projects: [] });
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings });
+  useProjectStore.setState({ list: library, listStatus: "ready", listError: null });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<MemoryRouter><ProjectsPage /></MemoryRouter>));
+    const rows = [...container.querySelectorAll(".project-card")];
+    expect(rows.map(r => r.querySelector(".project-format")?.textContent)).toEqual([
+      "4K · 29.97 fps",
+      "1080p · 60 fps",
+      "2560×1600 · 24 fps",
+      "1080p · 30 fps",
+    ]);
+    expect(rows[0]!.querySelector(".project-format")?.getAttribute("title")).toBe("3840×2160 · 29.97 fps · 16:9");
+    expect(rows[3]!.querySelector(".project-format")?.getAttribute("title")).toBe("1080×1920 · 30 fps · 9:16");
+
+    expect(rows.map(r => r.querySelector(".project-size-total")?.textContent)).toEqual([
+      "4.86 GB",
+      "612.4 MB",
+      "—",
+      "—",
+    ]);
+    // Cache sub-line appears only when cache is at least 1 MB; smaller caches still appear in the tooltip.
+    expect(rows.map(r => r.querySelector(".project-size-cache")?.textContent ?? null)).toEqual([
+      "1.42 GB cache",
+      null,
+      null,
+      null,
+    ]);
+    expect(rows[0]!.querySelector(".project-size")?.getAttribute("title")).toBe("3.44 GB media · 1.42 GB cache");
+    expect(rows[1]!.querySelector(".project-size")?.getAttribute("title")).toBe("611.9 MB media · 512 KB cache");
+    expect(rows[2]!.querySelector(".project-size")?.classList.contains("is-empty")).toBe(true);
+    expect(rows[3]!.querySelector(".project-size")?.classList.contains("is-empty")).toBe(true);
+    expect(rows[2]!.querySelector(".project-link")?.getAttribute("aria-describedby")).toBe("project-meta-prj_custom project-review-prj_custom");
   } finally {
     await act(() => root.unmount());
     container.remove();
