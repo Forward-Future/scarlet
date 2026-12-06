@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { player } from "./player";
 import {
   attachFastFileStream,
   BoxFramer,
@@ -371,7 +372,7 @@ describe("fastFileStream", () => {
     detach();
   });
 
-  it("preserves an explicit seek made during the direct-to-MSE swap", async () => {
+  function swappingVideo(onSwap?: (video: HTMLVideoElement) => void) {
     vi.stubGlobal("MediaSource", FakeMediaSource);
     Object.defineProperty(navigator, "userAgent", {
       configurable: true,
@@ -390,8 +391,10 @@ describe("fastFileStream", () => {
     vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
 
     const video = document.createElement("video");
-    let currentSrc = "http://127.0.0.1:4321/api/renders/r1/file";
-    Object.defineProperty(video, "paused", { configurable: true, get: () => false });
+    const direct = "http://127.0.0.1:4321/api/renders/r1/file";
+    let currentSrc = direct;
+    let paused = false;
+    Object.defineProperty(video, "paused", { configurable: true, get: () => paused });
     Object.defineProperty(video, "ended", { configurable: true, get: () => false });
     Object.defineProperty(video, "readyState", { configurable: true, get: () => 4 });
     Object.defineProperty(video, "videoWidth", { configurable: true, get: () => 960 });
@@ -402,24 +405,185 @@ describe("fastFileStream", () => {
       set: (value: string) => {
         currentSrc = value;
         if (value.startsWith("blob:")) {
-          // Simulate a user seek arriving right after src swaps to blob: and before sourceopen completes!
-          notifyFastStreamSeek(video, 18.0);
+          onSwap?.(video);
           queueMicrotask(() => FakeMediaSource.instances.at(-1)?.open());
-        }
+        } else queueMicrotask(() => video.dispatchEvent(new Event("loadedmetadata")));
       },
     });
-    vi.spyOn(video, "play").mockResolvedValue();
+    const play = vi.spyOn(video, "play").mockImplementation(async () => { paused = false; });
+    vi.spyOn(video, "pause").mockImplementation(() => { paused = true; });
 
-    video.currentTime = 1.0;
+    video.currentTime = 5;
+    const detach = attachFastFileStream(video, direct);
+    player.attach(video);
     video.playbackRate = 2.5;
-    const detach = attachFastFileStream(video, currentSrc);
-    video.dispatchEvent(new Event("play"));
+    return { video, direct, fetchMock, initial: s1.response, play, close() { player.detach(); detach(); } };
+  }
 
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    expect(String(fetchMock.mock.calls[1]![0])).toContain("start=18.0000");
-    expect(video.currentTime).toBe(18.0);
+  it("preserves an explicit seek made during the direct-to-MSE swap", async () => {
+    const { video, fetchMock, close } = swappingVideo(() => player.seek(18));
+    try {
+      video.dispatchEvent(new Event("play"));
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+      expect(String(fetchMock.mock.calls[1]![0])).toContain("start=18.0000");
+      expect(video.currentTime).toBe(18);
+    } finally { close(); }
+  });
 
-    detach();
+  it("accepts seeks and a pause while the new stream is still starting playback", async () => {
+    const { video, play, fetchMock, close } = swappingVideo();
+    let finish!: () => void;
+    play.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    try {
+      video.dispatchEvent(new Event("play"));
+      await vi.waitFor(() => expect(play).toHaveBeenCalledOnce());
+      player.seek(18);
+      expect(video.currentTime).toBe(18);
+      video.dispatchEvent(new Event("seeking"));
+      await vi.waitFor(() => expect(String(fetchMock.mock.calls[1]?.[0])).toContain("start=18.0000"));
+      player.pause();
+      finish();
+      await Promise.resolve();
+      expect(video.paused).toBe(true);
+      expect(play).toHaveBeenCalledOnce();
+    } finally { finish(); close(); }
+  });
+
+  it("keeps reading the first short fragment through delayed source events", async () => {
+    FakeMediaSource.nextRanges = [[], [[4, 5.1]]];
+    const { video, play, fetchMock, close } = swappingVideo();
+    try {
+      video.dispatchEvent(new Event("play"));
+      await vi.waitFor(() => expect(play).toHaveBeenCalledOnce());
+      // The old file paused when its URL changed. The new stream sought to its starting point.
+      video.dispatchEvent(new Event("pause"));
+      video.dispatchEvent(new Event("seeking"));
+      video.dispatchEvent(new Event("timeupdate"));
+      expect(fetchMock).toHaveBeenCalledOnce();
+    } finally { close(); }
+  });
+
+  it.each([false, true])("finishes opening the first fragment before acting on Pause (resume=%s)", async resume => {
+    let abortedDuringSwap: boolean | undefined;
+    const { video, fetchMock, play, close } = swappingVideo(() => {
+      player.pause();
+      abortedDuringSwap = fetchMock.mock.calls[0]![1].signal.aborted;
+      if (resume) player.play();
+    });
+    try {
+      video.dispatchEvent(new Event("play"));
+      await vi.waitFor(() => expect(FakeMediaSource.instances[0]?.buffers[0]?.appended).toHaveLength(2));
+      expect(abortedDuringSwap).toBe(false);
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(fetchMock.mock.calls[0]![1].signal.aborted).toBe(!resume);
+      expect(video.paused).toBe(!resume);
+      expect(play).toHaveBeenCalledTimes(resume ? 1 : 0);
+    } finally { close(); }
+  });
+
+  it("falls back at the playhead instead of repeatedly reading a failed stream", async () => {
+    const { video, initial, direct, play, close } = swappingVideo();
+    const body = initial.body!;
+    const reader = body.getReader();
+    vi.spyOn(body, "getReader").mockReturnValue(reader);
+    const first = reader.read.bind(reader);
+    // Block any third read so a regression fails the assertion without starving the test runner.
+    const read = vi.spyOn(reader, "read").mockImplementationOnce(first)
+      .mockRejectedValueOnce(Error("stream lost")).mockImplementation(() => new Promise(() => {}));
+    try {
+      video.dispatchEvent(new Event("play"));
+      await vi.waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(1));
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(video.src).toBe(direct);
+      expect(video.currentTime).toBe(5);
+      expect(play).toHaveBeenCalledTimes(2);
+    } finally { close(); }
+  });
+
+  it.each(["seek", "resume"])("keeps an outstanding %s request until a newer seek supersedes it", async action => {
+    const { video, initial, fetchMock, play, close } = swappingVideo();
+    fetchMock.mockReset().mockResolvedValueOnce(initial).mockImplementation(() => new Promise(() => {}));
+    try {
+      video.dispatchEvent(new Event("play"));
+      await vi.waitFor(() => expect(play).toHaveBeenCalledOnce());
+      if (action === "seek") {
+        player.seek(18);
+        video.dispatchEvent(new Event("seeking"));
+      } else {
+        player.pause();
+        player.play();
+      }
+      video.dispatchEvent(new Event("playing"));
+      video.dispatchEvent(new Event("timeupdate"));
+      video.dispatchEvent(new Event("playing"));
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const pending = fetchMock.mock.calls[1]!;
+      expect(String(pending[0])).toContain(action === "seek" ? "start=18.0000" : "start=7.9000");
+      expect(pending[1].signal.aborted).toBe(false);
+      player.seek(14);
+      video.dispatchEvent(new Event("seeking"));
+      expect(pending[1].signal.aborted).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(String(fetchMock.mock.calls[2]![0])).toContain("start=14.0000");
+    } finally { close(); }
+  });
+
+  it("cancels a distant fetch when the editor jumps back into buffered video", async () => {
+    FakeMediaSource.nextRanges = [[], [[0, 15]]];
+    const { video, initial, fetchMock, play, close } = swappingVideo();
+    let reject!: (error: Error) => void;
+    fetchMock.mockReset().mockResolvedValueOnce(initial)
+      .mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+    try {
+      video.dispatchEvent(new Event("play"));
+      await vi.waitFor(() => expect(play).toHaveBeenCalledOnce());
+      player.seek(18);
+      video.dispatchEvent(new Event("seeking"));
+      player.seek(1);
+      video.dispatchEvent(new Event("seeking"));
+      const aborted = fetchMock.mock.calls[1]![1].signal.aborted;
+      reject(Error("old seek canceled"));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(aborted).toBe(true);
+      expect(video.src).toMatch(/^blob:/);
+      expect(video.currentTime).toBe(1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally { close(); }
+  });
+
+  it("returns to the file if the resumed stream cannot supply another fragment", async () => {
+    const { video, direct, initial, fetchMock, play, close } = swappingVideo();
+    fetchMock.mockReset().mockResolvedValueOnce(initial).mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockImplementation(() => new Promise(() => {}));
+    try {
+      video.dispatchEvent(new Event("play"));
+      await vi.waitFor(() => expect(play).toHaveBeenCalledOnce());
+      player.pause();
+      player.play();
+      video.dispatchEvent(new Event("playing"));
+      await vi.waitFor(() => expect(video.src).toBe(direct));
+      expect(video.currentTime).toBe(5);
+      expect(video.paused).toBe(false);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally { close(); }
+  });
+
+  it("keeps the latest seek and pause when opening the stream fails", async () => {
+    vi.spyOn(FakeMediaSource.prototype, "addSourceBuffer").mockImplementationOnce(() => { throw Error("unsupported"); });
+    const { video, direct, play, close } = swappingVideo(() => {
+      player.seek(12);
+      player.seek(17);
+      player.pause();
+    });
+    try {
+      video.dispatchEvent(new Event("play"));
+      await vi.waitFor(() => expect(FakeMediaSource.instances).toHaveLength(1));
+      await vi.waitFor(() => expect(isFastStreamSwapping(video)).toBe(false));
+      expect(video.src).toBe(direct);
+      expect(video.currentTime).toBe(17);
+      expect(video.paused).toBe(true);
+      expect(play).not.toHaveBeenCalled();
+    } finally { close(); }
   });
 
   it("synchronously restores the direct URL when a live MSE video becomes parked", async () => {
@@ -586,7 +750,8 @@ describe("fastFileStream", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(isFastStreamSwapping(video)).toBe(true);
 
-    // User presses Play and changes speed to 1.5× before loadedmetadata finishes.
+    // User seeks again, presses Play and changes speed before loadedmetadata finishes.
+    notifyFastStreamSeek(video, 31);
     video.playbackRate = 1.5;
     video.dispatchEvent(new Event("ratechange"));
     notifyFastStreamPlay(video);
@@ -595,7 +760,7 @@ describe("fastFileStream", () => {
     await vi.waitFor(() => expect(isFastStreamSwapping(video)).toBe(false));
     await vi.waitFor(() => expect(playSpy).toHaveBeenCalledTimes(2));
     expect(video.playbackRate).toBe(1.5);
-    expect(video.currentTime).toBe(22.0);
+    expect(video.currentTime).toBe(31);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     detach();
