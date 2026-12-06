@@ -753,3 +753,73 @@ it("adjusts either edge on the aligned camera when a staggered screen cut is fir
   expect(result.tracks[3]!.clips[0]).toMatchObject({ timelineIn: 7, sourceIn: 20, sourceOut: 23, freezeFrame: true });
   expect(result.tracks[3]!.clips[1]).toMatchObject({ timelineIn: 11, sourceIn: 35, sourceOut: 38 });
 });
+
+it("rejecting a bundled graphic + camera framing edit undoes both the graphic and its camera zoom while keeping later graphics intact", async () => {
+  const { proposeChange } = await import("./changes.js");
+  const { ctx } = app;
+  const user = localUser(ctx);
+  ctx.repos.projects.putMedia(project.id, { id: "camera", name: "cam.mov", kind: "video", path: "cam.mov", duration: 90, width: 1920, height: 1080 }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "gfx1", name: "Card1.png", kind: "graphic", path: "gfx1.png", duration: 10, width: 1920, height: 1080, hasAlpha: true }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "gfx2", name: "Card2.png", kind: "graphic", path: "gfx2.png", duration: 10, width: 1920, height: 1080, hasAlpha: true }, "ready");
+  // Two separate camera clips on v1 (as on any cut talking-head edit) + a shared graphics track.
+  const base = emptyTimeline(project.id);
+  base.tracks[0]!.clips = [
+    makeMediaClip("camera", 0, 30, 0, { id: "cam_a", volume: 0 }),
+    makeMediaClip("camera", 32, 62, 30, { id: "cam_b", volume: 0 }),
+  ];
+  base.tracks.push({ id: "visuals", kind: "video", name: "Graphics", muted: false, hidden: false, clips: [] });
+  const v0 = storeVersion(ctx, project.id, base, { parent: null });
+  ctx.repos.projects.update(project.id, { head: v0.version });
+  const branch = ctx.repos.projects.get(project.id)!.branch ?? "main";
+
+  // Save 1: graphic 1 at 10–20s bundled with camera shift on cam_a.
+  const save1 = proposeChange(ctx, user, project.id, {
+    fromVersion: v0.version,
+    description: "Added Card 1 beside you",
+    reason: "Shows Card 1 while you explain it.",
+    autoApprove: true,
+    ops: [
+      { op: "addClip", trackId: "visuals", clip: makeMediaClip("gfx1", 0, 10, 10, { id: "clip_gfx1", volume: 0 }) },
+      { op: "splitClip", clipId: "cam_a", at: 9.25, newClipId: "cam_a_mid" },
+      { op: "splitClip", clipId: "cam_a_mid", at: 20.75, newClipId: "cam_a_end" },
+      { op: "updateClip", clipId: "cam_a_mid", patch: { transform: { x: -0.22, y: 0.27, scale: 1.62 } } },
+    ],
+    timelineEdits: [{ label: "Card 1", range: { start: 10, end: 20 }, reason: "Shows Card 1." }],
+  });
+
+  // Save 2: graphic 2 at 40–50s bundled with camera shift on cam_b.
+  const save2 = proposeChange(ctx, user, project.id, {
+    fromVersion: save1.change.toVersion,
+    description: "Added Card 2 beside you",
+    reason: "Shows Card 2 while you explain it.",
+    autoApprove: true,
+    ops: [
+      { op: "addClip", trackId: "visuals", clip: makeMediaClip("gfx2", 0, 10, 40, { id: "clip_gfx2", volume: 0 }) },
+      { op: "splitClip", clipId: "cam_b", at: 39.25, newClipId: "cam_b_mid" },
+      { op: "splitClip", clipId: "cam_b_mid", at: 50.75, newClipId: "cam_b_end" },
+      { op: "updateClip", clipId: "cam_b_mid", patch: { transform: { x: -0.22, y: 0.27, scale: 1.62 } } },
+    ],
+    timelineEdits: [{ label: "Card 2", range: { start: 40, end: 50 }, reason: "Shows Card 2." }],
+  });
+
+  // Rejecting Card 1 removes BOTH clip_gfx1 AND its camera shift on cam_a, while keeping Card 2 and cam_b's shift intact!
+  const head = ctx.repos.projects.get(project.id)!.head!;
+  const { project: after } = rejectEdits(
+    ctx, user, project.id, save1.change.threadId,
+    [{ changeId: save1.change.id, spot: 0, label: "Card 1", range: { start: 10, end: 20 } }],
+    head,
+    branch,
+  );
+  const tl = ctx.repos.versions.get(project.id, after.head!)!.timeline;
+  const visuals = tl.tracks.find(t => t.id === "visuals")!;
+  expect(visuals.clips.map(c => c.id)).toEqual(["clip_gfx2"]);
+  const v1 = tl.tracks.find(t => t.id === "v1")!;
+  // cam_a is restored to its original un-split, un-zoomed wide shot...
+  const camA = v1.clips.filter(c => c.timelineIn < 29);
+  expect(camA).toHaveLength(1);
+  expect(camA[0]!.id).toBe("cam_a");
+  expect((camA[0] as { transform?: unknown }).transform).toBeUndefined();
+  // ...while cam_b's shifted framing for Card 2 stays intact.
+  const camBMid = v1.clips.find(c => c.id === "cam_b_mid") as { transform?: { scale: number; x: number } } | undefined;
+  expect(camBMid?.transform).toMatchObject({ x: -0.22, scale: 1.62 });
+});

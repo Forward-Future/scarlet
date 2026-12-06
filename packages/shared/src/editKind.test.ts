@@ -117,6 +117,19 @@ describe("telling what an applied edit did", () => {
       .toEqual(["graphic"]);
     expect(editKinds(change([{ op: "moveClip", clipId: "l", toTime: 12 }]), [one], { before: withLower, after: extended, media: media2 }))
       .toEqual(["graphic"]);
+    // Bundled with a camera side-shift/zoom on v1 to make room for it, the edit is still a graphic (or broll).
+    const shifted = after(t => {
+      t.tracks[0]!.clips[0] = { ...t.tracks[0]!.clips[0]!, transform: { x: -0.22, y: 0.25, scale: 1.6, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 } } as typeof shot;
+      t.tracks.push({ ...upper, clips: [lower] });
+    });
+    expect(editKinds(change([
+      { op: "addClip", trackId: "v2", clip: lower },
+      { op: "updateClip", clipId: shot.id, patch: { transform: { x: -0.22, y: 0.25, scale: 1.6 } } },
+    ]), [one], { before: base, after: shifted, media })).toEqual(["graphic"]);
+    expect(editKinds(change([
+      { op: "addClip", trackId: "v2", clip: broll },
+      { op: "updateClip", clipId: shot.id, patch: { transform: { x: -0.22, y: 0.25, scale: 1.6 } } },
+    ]), [one], { before: base, after: after(t => { t.tracks.push({ ...upper, clips: [broll] }); }), media })).toEqual(["broll"]);
     // Without the project's files nothing says it is a graphic.
     expect(editKinds(change([{ op: "addClip", trackId: "v2", clip: lower }]), [one], { before: base, after: withLower })).toEqual(["overlay"]);
     const both = after(t => { t.tracks.push({ ...upper, clips: [lower, broll] }); });

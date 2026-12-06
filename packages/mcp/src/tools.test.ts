@@ -382,6 +382,117 @@ describe("timeline_framing", () => {
     } finally { await c.close(); }
   });
 
+  it("refuses saving an empty side-shift via timeline_framing ahead of graphics, and bundles graphic + framing atomically in timeline_propose", async () => {
+    mock.state.project.media.push(
+      { id: "gfx_rumor", kind: "graphic", name: "Rumor.png", path: "gfx_rumor.png", duration: 9, width: 1920, height: 1080, hasAlpha: true, hasAudio: false },
+      { id: "gfx_reply", kind: "graphic", name: "Reply.png", path: "gfx_reply.png", duration: 4, width: 1920, height: 1080, hasAlpha: true, hasAudio: false },
+      { id: "gfx_cirg", kind: "graphic", name: "CIRG.mov", path: "gfx_cirg.mov", duration: 10, width: 1920, height: 1080, hasAlpha: true, hasAudio: false },
+    );
+    // Clean single camera track so no opaque inset sits over m1.
+    mock.state.timeline.tracks = [
+      { id: "v1", kind: "video", name: "Camera", muted: false, hidden: false, clips: [
+        makeMediaClip("m1", 0, 40, 0, { id: "cam_1", volume: 0 }),
+      ] },
+    ];
+    let savedBody: Record<string, unknown> | undefined;
+    const others = mock.state.extra!;
+    mock.state.extra = (req, res) => {
+      if (req.method === "POST" && req.path === "/projects/prj_test/changes") {
+        savedBody = req.body as Record<string, unknown>;
+      }
+      return others(req, res);
+    };
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+
+      // 1. Standalone timeline_framing refuses saving an empty side-shift when no graphic is placed yet.
+      const refused = await call(c, "timeline_framing", {
+        mediaId: "m1",
+        trackId: "v1",
+        framings: [
+          { at: 4, show: [35, 5, 65, 85], align: "left", over: 0.75 },
+          { at: 26, show: [0, 0, 100, 100], over: 0.75 },
+        ],
+        to: 27,
+        reason: "Make room for upcoming graphics.",
+      });
+      expect(refused.isError).toBe(true);
+      expect(textOf(refused)).toContain("graphic_render");
+      expect(textOf(refused)).toContain("timeline_propose");
+      expect(savedBody).toBeUndefined();
+
+      // 2. timeline_propose with framing ALSO refuses when part of the side-shifted hold has a >= 2s uncovered gap
+      //    (e.g., shifting at 4 s when the only placed graphic starts at 16 s — the exact 12 s empty-zoom bug).
+      const partialRefused = await call(c, "timeline_propose", {
+        description: "Show CIRG beside you",
+        reason: "Keep your face clear while viewers read CIRG.",
+        ops: [
+          { op: "addTrack", track: { id: "visuals", kind: "video", name: "Graphics", muted: false, hidden: false, clips: [] } },
+          { op: "addClip", trackId: "visuals", clip: { kind: "media", id: "c_cirg", mediaId: "gfx_cirg", timelineIn: 16, sourceIn: 0, sourceOut: 10, volume: 0 } },
+        ],
+        framing: {
+          mediaId: "m1",
+          trackId: "v1",
+          framings: [
+            { at: 4, show: [35, 5, 65, 85], align: "left", over: 0.75 },
+            { at: 26, show: [0, 0, 100, 100], over: 0.75 },
+          ],
+          to: 27,
+        },
+        timelineEdits: [{ label: "CIRG", range: { start: 16, end: 26 }, reason: "Shows the CIRG card." }],
+      });
+      expect(partialRefused.isError).toBe(true);
+      expect(textOf(partialRefused)).toContain("4.75–16.00 s");
+      expect(savedBody).toBeUndefined();
+
+      // 3. Bundling the entire back-to-back cluster (Rumor -> Reply -> CIRG) with one shared left-shift hold
+      //    succeeds in a SINGLE atomic timeline_propose save with zero empty zoom and zero bounce.
+      const bundled = await ok(c, "timeline_propose", {
+        description: "Show Rumor, Reply, and CIRG beside you",
+        reason: "Keep your face clear beside the three consecutive graphics.",
+        ops: [
+          { op: "addTrack", track: { id: "visuals", kind: "video", name: "Graphics", muted: false, hidden: false, clips: [] } },
+          { op: "addClip", trackId: "visuals", clip: { kind: "media", id: "c_rumor", mediaId: "gfx_rumor", timelineIn: 4.5, sourceIn: 0, sourceOut: 7.5, volume: 0 } },
+          { op: "addClip", trackId: "visuals", clip: { kind: "media", id: "c_reply", mediaId: "gfx_reply", timelineIn: 12.1, sourceIn: 0, sourceOut: 3.8, volume: 0 } },
+          { op: "addClip", trackId: "visuals", clip: { kind: "media", id: "c_cirg", mediaId: "gfx_cirg", timelineIn: 16, sourceIn: 0, sourceOut: 10, volume: 0 } },
+        ],
+        framing: {
+          mediaId: "m1",
+          trackId: "v1",
+          framings: [
+            { at: 4, show: [35, 5, 65, 85], align: "left", over: 0.75, ease: [0.3, 0, 0.2, 1] },
+            { at: 26, show: [0, 0, 100, 100], over: 0.75, ease: [0.3, 0, 0.2, 1] },
+          ],
+          to: 27,
+        },
+        timelineEdits: [
+          { label: "Rumor", range: { start: 4.5, end: 12 }, reason: "Shows the rumor card." },
+          { label: "Reply", range: { start: 12.1, end: 15.9 }, reason: "Shows the reply card." },
+          { label: "CIRG", range: { start: 16, end: 26 }, reason: "Shows the CIRG card." },
+        ],
+      });
+      expect(bundled.isError).toBeFalsy();
+      const submittedOps = savedBody!.ops as Array<{ op: string }>;
+      expect(submittedOps.some(o => o.op === "addClip")).toBe(true);
+      expect(submittedOps.some(o => o.op === "updateClip")).toBe(true);
+
+      // 4. Explicit escape hatch withoutVisual: true still allows standalone empty side-shift when requested.
+      savedBody = undefined;
+      await ok(c, "timeline_get");
+      const explicit = await ok(c, "timeline_framing", {
+        mediaId: "m1",
+        trackId: "v1",
+        framings: [{ at: 30, show: [35, 5, 65, 85], align: "left", over: 0.75 }],
+        to: 35,
+        withoutVisual: true,
+        reason: "Editor asked to sit on the left with open studio space on the right.",
+      });
+      expect(explicit.isError).toBeFalsy();
+      expect(savedBody).toBeDefined();
+    } finally { await c.close(); }
+  });
+
   it("skips video-only beside picture reads for still image overlays", async () => {
     mock.state.project.media.push({ id: "photo", kind: "image", name: "photo.jpg", path: "photo.jpg", width: 1200, height: 800, hasAudio: false });
     const others = mock.state.extra!;
