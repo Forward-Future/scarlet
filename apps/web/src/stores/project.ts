@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { relocateBranchHistory, fullRenderContext, isAsideTask, isHandOff, isListenCheck, ScarletApiError } from "@scarlet/shared";
+import { relocateBranchHistory, fullRenderContext, isAsideTask, isHandOff, isListenCheck, isProjectEditTask, ScarletApiError } from "@scarlet/shared";
 import type {
   ActivityEntry,
   ApproveResponse,
@@ -31,6 +31,7 @@ import { failure, requestLog } from "../lib/requestLog";
 import { createHeldProjectController, mergeSinceLoad, READ_AGAIN_AFTER_MS, sameVersion, upsert, upsertAnswered, upsertEditingTasks } from "./projectHelpers";
 import { moveUndoHistory } from "../lib/undo";
 import { beginBranchCreate, beginBranchDelete, beginBranchRename, clearVersionPlaces, deleteVersionPlace, renameVersionPlace } from "./versionPlaces";
+import { useUiStore } from "./ui";
 
 type Status = "idle" | "loading" | "ready" | "error";
 
@@ -238,6 +239,9 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
   };
   /** Keep a new note and the request it started. */
   const noteCreated = (projectId: string, res: { note: Note; task?: Task }) => {
+    if (res.task && isProjectEditTask(res.task) && res.task.createdBy.type === "human" && !res.task.context.sample) {
+      useUiStore.getState().recordEditorRequest();
+    }
     patch(projectId, (d) => ({ notes: upsert(d.notes, res.note), tasks: res.task ? upsertAnswered(d.tasks, res.task) : d.tasks }));
     return res;
   };
@@ -964,6 +968,9 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         thread: context?.threadId, change: context?.changeId, files: context?.attachments?.length || undefined,
         at: context?.time, voice: body.voiceTranscript ? true : undefined,
       });
+      if (isProjectEditTask(task) && task.createdBy.type === "human" && !task.context.sample) {
+        useUiStore.getState().recordEditorRequest();
+      }
       // A project switch or a newer worker event can precede the creation response.
       patch(projectId, d => ({ tasks: d.tasks.some(t => t.id === task.id) ? d.tasks : [...d.tasks, task], ...(note && { notes: upsert(d.notes, note) }) }));
       return task;

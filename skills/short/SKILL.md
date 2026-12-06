@@ -2,6 +2,7 @@
 name: short
 description: "End-to-end edit for Reels, TikTok, and YouTube Shorts — from raw vertical footage or pulled from a long video: immediate hook, tight high-energy cuts, dynamic vertical layouts (split-screen, floating cards, full-screen), constant movement, B-roll, punchy sound, and safe-zone captions."
 category: Getting started
+suggested: 2
 ---
 
 # Make a short

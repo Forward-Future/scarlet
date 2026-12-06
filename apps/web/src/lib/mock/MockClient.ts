@@ -4,7 +4,7 @@
  * event emitter that plays the role of the WebSocket: renders progress,
  * tasks stream log lines, a change becomes ready, uploads finish ingesting.
  */
-import { archivedMixName, relocateBranchHistory, buildThreads, threadRevision, threadTimeline, taskNeedsTranscripts, taskRecoveryAction, takeChanges, ScarletApiError, isAsideTask, isSkillEdit, ReviseLearningRequest } from "@scarlet/shared";
+import { archivedMixName, relocateBranchHistory, buildThreads, threadRevision, threadTimeline, taskNeedsTranscripts, taskRecoveryAction, takeChanges, ScarletApiError, isAsideTask, isProjectEditTask, isSkillEdit, ReviseLearningRequest } from "@scarlet/shared";
 import { appliedReviewChange } from "@scarlet/timeline";
 import type { KeptCallRanges, ApproveLearningRequest, EditSkillRequest, Learning, RunChoice, UsageGroupBy, UsageResponse } from "@scarlet/shared";
 import type {
@@ -1376,9 +1376,13 @@ export class MockClient implements ScarletApi {
     return this.fileUrl(`/style-guides/${encodeURIComponent(styleGuideId)}/preview-backdrop?${params.toString()}`);
   }
   async localModelStatus() { return { state: "ready" as const }; }
-  async settings(): Promise<{ settings: ServerSettings; transcriptionAvailable: boolean; transcriptionIssue?: string }> {
+  async settings(): Promise<{ settings: ServerSettings; transcriptionAvailable: boolean; transcriptionIssue?: string; editorRequests?: number; sampleThreadId?: string }> {
     this.requireAuth();
-    return this.latency({ settings: this.store.db.settings, transcriptionAvailable: this.store.db.settings.transcription.provider !== "none" });
+    const editorRequests = Math.min(
+      3,
+      this.store.db.tasks.filter(t => isProjectEditTask(t) && t.createdBy.type === "human" && !t.context.sample).length,
+    );
+    return this.latency({ settings: this.store.db.settings, transcriptionAvailable: this.store.db.settings.transcription.provider !== "none", editorRequests });
   }
   async updateSettings(body: Partial<ServerSettings>): Promise<{ settings: ServerSettings }> {
     this.requireAuth();

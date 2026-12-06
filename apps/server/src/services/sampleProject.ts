@@ -42,6 +42,18 @@ function readSample(dir: string | undefined): SampleFile & { dir: string } {
   return { ...SampleFile.parse(JSON.parse(readFileSync(file, "utf8"))), dir: dir! };
 }
 
+/** The pre-seeded demo thread ID for the built-in sample project, if one was created in this library. */
+export function sampleProjectThreadId(ctx: Ctx): string | undefined {
+  const marker = ctx.paths.sampleProject;
+  if (!existsSync(marker)) return undefined;
+  try {
+    const parsed = JSON.parse(readFileSync(marker, "utf8")) as { threadId?: unknown };
+    return typeof parsed.threadId === "string" && parsed.threadId ? parsed.threadId : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The sample made before, while it is still in the library (archived or not), with its request. */
 function existingSample(ctx: Ctx): SampleProject | null {
   const marker = ctx.paths.sampleProject;
@@ -104,7 +116,7 @@ async function makeSampleProject(ctx: Ctx, user: User): Promise<SampleProject> {
 
       const { message } = sample.request;
       // Already done, and its words already read: no host claims it, no rule is looked for in it, and it is not an editor request.
-      return createTask(ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: message, context: { message },
+      return createTask(ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: message, context: { message, sample: true },
         createdBy: { type: "human", id: user.id, name: user.name }, state: "running", wordsRead: true, skipTelemetry: true });
     }, "immediate")();
     // The engine lands removals on whole frames. Put them there first, so each name sits on the join its cut leaves.

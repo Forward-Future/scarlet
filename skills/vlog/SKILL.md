@@ -2,6 +2,7 @@
 name: vlog
 description: "End-to-end edit for vlogs, travel, and lifestyle videos: keeps personality and story flow intact, weaves A-roll with personal B-roll and natural sound via J and L cuts, balances indoor/outdoor audio with music, and matches color across changing locations."
 category: Getting started
+suggested: 5
 ---
 
 # Vlog and lifestyle story edit
