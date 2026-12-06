@@ -95,7 +95,7 @@ class DesktopPermissionsTest < Minitest::Test
     ci = YAML.safe_load(File.read(File.expand_path("../workflows/ci.yml", __dir__)))
     job = ci.fetch("jobs").fetch("build-and-test")
     rust = job.dig("strategy", "matrix", "include").to_h { |entry| [entry.fetch("name"), entry["rust"]] }
-    assert_equal({"Linux" => nil, "macOS" => "always", "Windows" => "always", "Windows engine" => nil}, rust)
+    assert_equal({"Linux" => nil, "macOS" => "always", "Windows" => "always"}, rust)
     assert_equal "${{ matrix.rust == 'always' || (matrix.rust == 'push' && github.event_name == 'push') }}",
       job.dig("env", "RUST_TESTS")
     setup = job.fetch("steps").find { |step| step["uses"] == "./.github/actions/setup" }
@@ -103,9 +103,17 @@ class DesktopPermissionsTest < Minitest::Test
     tests = job.fetch("steps").find { |step| step["name"] == "Rust tests" }
     assert_equal "env.RUST_TESTS == 'true'", tests.fetch("if")
     assert_includes tests.fetch("run"), "cargo test --locked"
-    mac = job.fetch("steps").select { |step| step["if"] == "runner.os == 'macOS'" }.map { |step| step["run"] }
-    assert_includes mac, "pnpm --filter @scarlet/web test"
-    assert_includes mac, "pnpm -r --filter '!@scarlet/web' test"
+    mac_pr = job.fetch("steps").select { |step| step["if"] == "runner.os == 'macOS' && github.event_name == 'pull_request'" }.map { |step| step["run"] }
+    assert_includes mac_pr, "node scripts/run-macos-pr-tests.mjs"
+    mac_full = job.fetch("steps").select { |step| step["if"] == "runner.os == 'macOS' && github.event_name != 'pull_request'" }.map { |step| step["run"] }
+    assert_includes mac_full, "pnpm --filter @scarlet/web test"
+    assert_includes mac_full, "pnpm -r --filter '!@scarlet/web' test"
+    shard = ci.fetch("jobs").fetch("windows-engine-shard")
+    assert_equal "windows-latest", shard.fetch("runs-on")
+    assert_equal [1, 2, 3], shard.dig("strategy", "matrix", "shard")
+    summary = ci.fetch("jobs").fetch("windows-engine")
+    assert_equal "Build and test (Windows engine)", summary.fetch("name")
+    assert_equal ["windows-engine-shard"], summary.fetch("needs")
   end
 
   def test_release_watchdog_uses_minimal_permissions_and_targets_main_desktop
@@ -156,13 +164,12 @@ class DesktopPermissionsTest < Minitest::Test
     end
   end
 
-  def test_stable_builds_alternate_slots_but_share_one_publish_queue
+  def test_stable_builds_serialize_in_one_slot_and_share_one_publish_queue
     cancel_condition = "github.event_name == 'push' && github.run_attempt == '1' && vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed'"
     group = @entry.dig("concurrency", "group")
     assert_includes group, "(github.event_name != 'push' || github.run_attempt != '1') && github.run_id"
     assert_includes group, "(vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed') && github.ref"
-    assert_equal %w[0 2 4 6 8], group.scan(/endsWith\(github.run_number, '(\d)'\)/).flatten
-    assert_includes group, "&& 'even' || 'odd'"
+    assert_includes group, "'stable'"
     assert_equal "${{ #{cancel_condition} }}", @entry.fetch("concurrency").fetch("cancel-in-progress")
     assert_equal({"group" => "publish-desktop-stable", "queue" => "max"}, @jobs.dig("publish", "concurrency"))
     # The Linux package runs inside Desktop's group. A group of its own named after the calling workflow would wait on

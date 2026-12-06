@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -48,4 +48,18 @@ test("verifies all five signed payloads and their versions before producing the 
   // The Ubuntu app updates from its .deb, under the target it asks for by name.
   assert.deepEqual(Object.keys(manifest.platforms).filter(target => target.startsWith("linux-")), ["linux-x86_64-deb"]);
   assert.ok(manifest.platforms["linux-x86_64-deb"].url.endsWith("-Ubuntu-24.04-amd64.deb"));
+
+  // Per-PR fragments in changelog/ are merged into manifest.notes alongside CHANGELOG.md.
+  const repoDir = mkdtempSync(join(tmpdir(), "scarlet-test-changelog-repo-"));
+  t.after(() => rmSync(repoDir, { recursive: true, force: true }));
+  writeFileSync(join(repoDir, "CHANGELOG.md"), "# Changelog\n\n## December 4, 2026\n\n- Base note.\n");
+  mkdirSync(join(repoDir, "changelog"));
+  writeFileSync(join(repoDir, "changelog", "2026-12-05-fragment.md"), "- Fragment note.\n");
+  for (const suffix of Object.values(updatePlatforms)) {
+    const name = `Scarlet-${version}-${suffix}`;
+    sign(join(directory, name), name, version);
+  }
+  const withFragments = prepareDesktopUpdates(directory, version, repo, readFileSync(pub).toString("base64"), repoDir);
+  assert.match(withFragments.notes, /## December 5, 2026\n\n- Fragment note\./);
+  assert.match(withFragments.notes, /## December 4, 2026\n\n- Base note\./);
 });

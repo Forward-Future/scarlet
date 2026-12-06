@@ -71,7 +71,7 @@ def prepare(args):
     tree.mkdir()
     subprocess.run(["rsync", "-a", "--exclude=node_modules", "--exclude=target", "--exclude=dist", "--exclude=binaries",
                     "--exclude=.git", "--relative", "./apps/web", "./apps/desktop", "./skills",
-                    "./package.json", "./CHANGELOG.md", "./pnpm-lock.yaml", "./pnpm-workspace.yaml", "./tsconfig.base.json", str(tree)], check=True, cwd=repo)
+                    "./package.json", "./CHANGELOG.md", "./changelog", "./pnpm-lock.yaml", "./pnpm-workspace.yaml", "./tsconfig.base.json", str(tree)], check=True, cwd=repo)
     link_installed_modules(repo, tree)
     # Vite must not reload the private window when a different chat rebuilds
     # a package. Freeze the actual renderer runtime for the entire trial.

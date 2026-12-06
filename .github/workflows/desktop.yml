@@ -13,17 +13,16 @@ on:
 permissions:
   contents: read
 
-# Alternate stable pushes between two slots. Each finishes its active release and keeps
-# only its newest pending push. Check builds still cancel superseded runs in one group.
-# Manual runs and retries stay independent. Expressions have no modulo operator.
+# Serialize stable pushes into one release slot so release builds don't run two 5-Mac-job matrices
+# in parallel and starve open PRs of GitHub's 5-Mac runner limit. The active release finishes while
+# GitHub keeps only the newest pending push behind it. Check builds still cancel superseded runs.
+# Manual runs and retries stay independent.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{
       (github.event_name != 'push' || github.run_attempt != '1') && github.run_id ||
       (vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed') && github.ref ||
-      (endsWith(github.run_number, '0') || endsWith(github.run_number, '2') ||
-       endsWith(github.run_number, '4') || endsWith(github.run_number, '6') ||
-       endsWith(github.run_number, '8')) && 'even' || 'odd' }}
+      'stable' }}
   cancel-in-progress: ${{ github.event_name == 'push' && github.run_attempt == '1' && vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed' }}
 
 jobs:
@@ -47,7 +46,7 @@ jobs:
       - name: Test release tooling
         run: |
           .github/scripts/apt-install.sh minisign
-          node --test .github/scripts/prepare-desktop-updates.test.mjs
+          node --test .github/scripts/changelog.test.mjs .github/scripts/prepare-desktop-updates.test.mjs
           ruby .github/tests/desktop_permissions_test.rb
           node --test .github/scripts/prepare-desktop-build.test.mjs apps/desktop/scripts/build-net.test.mjs apps/desktop/scripts/release-version.test.mjs apps/desktop/scripts/verify-desktop-package.test.mjs apps/desktop/scripts/fetch-chrome.test.mjs apps/desktop/scripts/targets.test.mjs .github/scripts/publish-desktop-release.test.mjs .github/scripts/release-watchdog.test.mjs
       - name: Resolve the version for this commit
