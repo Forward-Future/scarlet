@@ -81,6 +81,25 @@ export const GraphicRenderResponse = z.object({
 });
 export type GraphicRenderResponse = z.infer<typeof GraphicRenderResponse>;
 
+/** Returned with HTTP 202 when a graphic render is still queued or drawing when a bounded wait elapses. */
+export const GraphicRenderPending = z.object({
+  status: z.enum(["queued", "rendering"]),
+  jobId: z.string(),
+  /** 1-based position in the graphic render queue while queued; 0 once actively rendering. */
+  queuePosition: z.number().int().nonnegative(),
+  /** Seconds elapsed since the render job was submitted. */
+  elapsedSeconds: z.number().nonnegative(),
+  /** 0–1 frame progress once rendering has started. */
+  progress: z.number().min(0).max(1).optional(),
+});
+export type GraphicRenderPending = z.infer<typeof GraphicRenderPending>;
+
+export function isGraphicRenderPending(value: unknown): value is GraphicRenderPending {
+  return !!value && typeof value === "object"
+    && ((value as { status?: unknown }).status === "queued" || (value as { status?: unknown }).status === "rendering")
+    && typeof (value as { jobId?: unknown }).jobId === "string";
+}
+
 /** PUT /projects/:id/style-guide: the project's one style guide, from pasted text or a file. */
 export const SaveStyleGuideRequest = z.object({
   name: z.string().trim().min(1).max(200),

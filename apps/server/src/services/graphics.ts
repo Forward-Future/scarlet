@@ -13,12 +13,14 @@ import { fileInDirectoryAsync, findChrome, graphicCoverage, graphicOver, renderP
 import {
   extractGraphicSlots,
   instantiateGraphicTemplate,
+  type GraphicRenderPending,
   type GraphicRenderRequest,
   type GraphicRenderResponse,
   type SaveStyleGuideRequest,
   type StyleGuideGraphic,
   type StyleGuideRecord,
   type TaskAttachment,
+  type TaskAttempt,
   type User,
 } from "@scarlet/shared";
 import { newId, type MediaAsset, type Project, type StyleGuide } from "@scarlet/timeline";
@@ -301,13 +303,20 @@ const GRAPHIC_MIN_FREE_BYTES = 256 * 1024 * 1024;
  */
 export class GraphicLane {
   private active = false;
-  private readonly waiting: Array<{ start(): void }> = [];
+  private readonly waiting: Array<{ token?: symbol; start(): void }> = [];
 
-  async run<T>(signal: AbortSignal, job: () => Promise<T>): Promise<T> {
+  /** 1-based queue position for a waiting token, or 0 if active/not queued. */
+  queuePosition(token: symbol): number {
+    const idx = this.waiting.findIndex(entry => entry.token === token);
+    return idx >= 0 ? idx + 1 : 0;
+  }
+
+  async run<T>(signal: AbortSignal, job: () => Promise<T>, opts?: { token?: symbol; onStart?: () => void }): Promise<T> {
     if (this.active) {
       signal.throwIfAborted();
       await new Promise<void>((resolve, reject) => {
         const entry = {
+          token: opts?.token,
           start: () => {
             signal.removeEventListener("abort", cancel);
             resolve();
@@ -326,6 +335,7 @@ export class GraphicLane {
     }
     try {
       signal.throwIfAborted();
+      opts?.onStart?.();
       return await job();
     } finally {
       const next = this.waiting.shift();
@@ -549,13 +559,31 @@ async function collectGraphicChecks(
   return { checkTimes, coverage, checkAt, checkVersion, checks };
 }
 
-/**
- * Draw a graphic and add it to the project's media as a graphic with alpha. A graphic whose page asks for a font that
- * isn't there is drawn for the checks and not added: the editor decides between adding the font and a fallback.
- * When `styleGuideId` + `graphicId` are provided, the saved HTML template is instantiated server-side with `fields`
- * and/or `replacements` so the caller never has to resend or redraw the template HTML from scratch.
- */
-export async function renderProjectGraphic(ctx: Ctx, project: Project, input: GraphicInput, user: User | null, checkAttempt: () => void, signal: AbortSignal): Promise<GraphicRenderResponse> {
+interface PreparedProjectGraphic {
+  input: GraphicInput;
+  based: ReturnType<typeof graphicMedia> | undefined;
+  fromStyle: ReturnType<typeof resolveStyleGuideHtmlGraphic> | undefined;
+  previous: MediaAsset["graphic"];
+  design: { styleGuideId: string; graphicId: string } | undefined;
+  fps: number;
+  notices: string[];
+  width: number;
+  height: number;
+  outputScale: number;
+  scale: number;
+  duration: number;
+  resolvedHtml: string;
+  captures: string[];
+}
+
+interface GraphicExecutionHooks {
+  token?: symbol;
+  onStart?: () => void;
+  onProgress?: (fraction: number) => void;
+}
+
+/** Validate graphic options and instantiate any saved style template before entering the serialized render lane. */
+async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicInput): Promise<PreparedProjectGraphic> {
   const o = input.options;
   const hasStyleRef = Boolean(o.styleGuideId || o.graphicId);
   if (hasStyleRef && (!o.styleGuideId || !o.graphicId)) {
@@ -633,8 +661,22 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
   } else {
     throw badRequest("missing_page", "Send the graphic's page as html, or pass styleGuideId and graphicId to instantiate a saved style graphic.");
   }
+  return { input, based, fromStyle, previous, design, fps, notices, width, height, outputScale, scale, duration, resolvedHtml, captures };
+}
 
+function executePreparedGraphic(
+  ctx: Ctx,
+  project: Project,
+  prepared: PreparedProjectGraphic,
+  user: User | null,
+  checkAttempt: () => void,
+  signal: AbortSignal,
+  hooks?: GraphicExecutionHooks,
+): Promise<GraphicRenderResponse> {
+  const { input, based, fromStyle, previous, design, fps, notices, width, height, outputScale, scale, duration, resolvedHtml, captures } = prepared;
+  const o = input.options;
   return graphicLane(ctx).run(signal, async () => {
+    checkAttempt();
     ctx.paths.ensureProject(project.id);
     await mkdir(ctx.paths.tmp, { recursive: true, mode: 0o700 });
     await relieveDiskSpaceIfLow(ctx, project.id).catch(() => undefined);
@@ -704,6 +746,7 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
         htmlFile: page, width, height, scale, fps, duration, output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal,
         ...(pictureCheck && { checkImages: (samples: GraphicImageSample[]) => checkSourcePictures(pictureCheck, outputScale, samples) }),
         checkLegibility: checkGraphicLegibility,
+        onProgress: hooks?.onProgress,
       });
       const identicalFrames = Boolean(design && drawn.identicalFrames);
       if (identicalFrames) notices.push(NO_MOTION);
@@ -808,7 +851,221 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
       if (!kept) await rm(folder, { recursive: true, force: true });
       await rm(work, { recursive: true, force: true });
     }
+  }, { token: hooks?.token, onStart: hooks?.onStart });
+}
+
+/**
+ * Draw a graphic and add it to the project's media as a graphic with alpha. A graphic whose page asks for a font that
+ * isn't there is drawn for the checks and not added: the editor decides between adding the font and a fallback.
+ * When `styleGuideId` + `graphicId` are provided, the saved HTML template is instantiated server-side with `fields`
+ * and/or `replacements` so the caller never has to resend or redraw the template HTML from scratch.
+ */
+export async function renderProjectGraphic(ctx: Ctx, project: Project, input: GraphicInput, user: User | null, checkAttempt: () => void, signal: AbortSignal): Promise<GraphicRenderResponse> {
+  const prepared = await prepareProjectGraphic(ctx, project, input);
+  return executePreparedGraphic(ctx, project, prepared, user, checkAttempt, signal);
+}
+
+/** Maximum seconds an HTTP request may wait for a graphic render job before returning HTTP 202 (under Node's 300 s headers timeout). */
+const MAX_GRAPHIC_WAIT_SECONDS = 240;
+/** How long completed graphic render jobs remain collectible by `jobId`. */
+const FINISHED_GRAPHIC_JOB_TTL_MS = 15 * 60_000;
+const MAX_FINISHED_GRAPHIC_JOBS = 32;
+
+export type GraphicRenderJobOutcome =
+  | { done: true; result: GraphicRenderResponse }
+  | { done: false; pending: GraphicRenderPending };
+
+interface GraphicRenderJob {
+  id: string;
+  projectId: string;
+  token: symbol;
+  createdAt: number;
+  state: "queued" | "rendering" | "done" | "failed";
+  progress?: number;
+  result?: GraphicRenderResponse;
+  error?: unknown;
+  finishedAt?: number;
+  done: Promise<void>;
+}
+
+const graphicRenderJobs = new WeakMap<Ctx, Map<string, GraphicRenderJob>>();
+function jobStore(ctx: Ctx): Map<string, GraphicRenderJob> {
+  let jobs = graphicRenderJobs.get(ctx);
+  if (!jobs) {
+    jobs = new Map();
+    graphicRenderJobs.set(ctx, jobs);
+  }
+  return jobs;
+}
+
+function pruneFinishedGraphicJobs(jobs: Map<string, GraphicRenderJob>) {
+  const cutoff = Date.now() - FINISHED_GRAPHIC_JOB_TTL_MS;
+  const finished: GraphicRenderJob[] = [];
+  for (const job of jobs.values()) {
+    if (job.finishedAt === undefined) continue;
+    if (job.finishedAt < cutoff) jobs.delete(job.id);
+    else finished.push(job);
+  }
+  if (finished.length > MAX_FINISHED_GRAPHIC_JOBS) {
+    finished.sort((a, b) => a.finishedAt! - b.finishedAt!);
+    for (const old of finished.slice(0, finished.length - MAX_FINISHED_GRAPHIC_JOBS)) jobs.delete(old.id);
+  }
+}
+
+/** Parse optional `?wait=<seconds>` query parameter; returns undefined when omitted, else clamped ms. */
+export function parseGraphicWaitMs(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) throw badRequest("bad_wait", "wait must be a finite number of seconds.");
+  return Math.max(0, Math.min(MAX_GRAPHIC_WAIT_SECONDS, parsed)) * 1000;
+}
+
+function describePendingGraphicJob(ctx: Ctx, job: GraphicRenderJob): GraphicRenderPending {
+  const status = job.state === "rendering" ? "rendering" : "queued";
+  const queuePosition = status === "queued" ? Math.max(1, graphicLane(ctx).queuePosition(job.token)) : 0;
+  return {
+    status,
+    jobId: job.id,
+    queuePosition,
+    elapsedSeconds: Math.round(((Date.now() - job.createdAt) / 1000) * 10) / 10,
+    ...(status === "rendering" && job.progress !== undefined && { progress: job.progress }),
+  };
+}
+
+function settledGraphicJob(job: GraphicRenderJob): { done: true; result: GraphicRenderResponse } | undefined {
+  if (job.state === "done") return { done: true, result: job.result! };
+  if (job.state === "failed") throw job.error;
+  return undefined;
+}
+
+async function waitForGraphicJob(ctx: Ctx, job: GraphicRenderJob, waitMs: number, reqSignal: AbortSignal): Promise<GraphicRenderJobOutcome> {
+  const before = settledGraphicJob(job);
+  if (before) return before;
+  if (waitMs > 0) {
+    reqSignal.throwIfAborted();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    try {
+      await Promise.race([
+        job.done,
+        new Promise<void>(resolve => {
+          timer = setTimeout(resolve, waitMs);
+          timer.unref?.();
+        }),
+        new Promise<never>((_resolve, reject) => {
+          onAbort = () => reject(reqSignal.reason);
+          reqSignal.addEventListener("abort", onAbort, { once: true });
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      if (onAbort) reqSignal.removeEventListener("abort", onAbort);
+    }
+  }
+  return settledGraphicJob(job) ?? { done: false, pending: describePendingGraphicJob(ctx, job) };
+}
+
+/**
+ * Start a graphic render job decoupled from the caller's HTTP timeout, and wait up to `waitMs` for it to finish.
+ * Queue wait time or a bounded wait expiry never aborts the underlying render — the caller collects it via `jobId`.
+ */
+export async function startGraphicRenderJob(
+  ctx: Ctx,
+  project: Project,
+  input: GraphicInput,
+  user: User | null,
+  checkAttempt: () => void,
+  waitMs: number,
+  reqSignal: AbortSignal,
+  attempt?: TaskAttempt,
+): Promise<GraphicRenderJobOutcome> {
+  const prepared = await prepareProjectGraphic(ctx, project, input);
+  const jobs = jobStore(ctx);
+  pruneFinishedGraphicJobs(jobs);
+
+  const id = newId("grj");
+  const token = Symbol(id);
+  const controller = new AbortController();
+  const projectSignal = ctx.projectSignal(project.id);
+  const abortJob = (reason?: unknown) => {
+    if (!controller.signal.aborted) controller.abort(reason);
+  };
+  const onProjectAbort = () => abortJob(projectSignal.reason);
+  if (projectSignal.aborted) abortJob(projectSignal.reason);
+  else projectSignal.addEventListener("abort", onProjectAbort, { once: true });
+
+  const taskId = attempt?.taskId;
+  const startedAt = attempt?.startedAt;
+  const onTaskEvent = taskId
+    ? (event: { type: string; task?: { id: string; state: string; startedAt?: string } }) => {
+        if (event.type !== "task.updated" || !event.task || event.task.id !== taskId) return;
+        const superseded = Boolean(startedAt && event.task.startedAt && event.task.startedAt !== startedAt);
+        if (superseded || event.task.state === "cancelled" || event.task.state === "failed" || event.task.state === "done") {
+          abortJob(new Error(`Task ${taskId} ended while rendering graphic.`));
+        }
+      }
+    : undefined;
+  if (onTaskEvent) {
+    ctx.bus.on("ws", onTaskEvent);
+    const current = ctx.repos.tasks.get(taskId!);
+    if (current) onTaskEvent({ type: "task.updated", task: current });
+  }
+
+  let resolveDone!: () => void;
+  const done = new Promise<void>(resolve => { resolveDone = resolve; });
+  const job: GraphicRenderJob = {
+    id,
+    projectId: project.id,
+    token,
+    createdAt: Date.now(),
+    state: "queued",
+    done,
+  };
+  jobs.set(id, job);
+
+  const runPromise = executePreparedGraphic(ctx, project, prepared, user, checkAttempt, controller.signal, {
+    token,
+    onStart: () => {
+      if (job.state === "queued") job.state = "rendering";
+    },
+    onProgress: fraction => {
+      job.progress = Math.max(0, Math.min(1, Math.round(fraction * 1000) / 1000));
+    },
+  }).then(
+    result => {
+      job.state = "done";
+      job.result = result;
+      job.finishedAt = Date.now();
+    },
+    error => {
+      job.state = "failed";
+      job.error = error;
+      job.finishedAt = Date.now();
+    },
+  ).finally(() => {
+    projectSignal.removeEventListener("abort", onProjectAbort);
+    if (onTaskEvent) ctx.bus.off("ws", onTaskEvent);
+    pruneFinishedGraphicJobs(jobs);
+    resolveDone();
   });
+  void ctx.track(runPromise, project.id);
+
+  return waitForGraphicJob(ctx, job, waitMs, reqSignal);
+}
+
+/** Wait up to `waitMs` for a previously started graphic render job in `projectId`. */
+export async function waitGraphicRenderJob(
+  ctx: Ctx,
+  projectId: string,
+  jobId: string,
+  waitMs: number,
+  reqSignal: AbortSignal,
+): Promise<GraphicRenderJobOutcome> {
+  const jobs = jobStore(ctx);
+  pruneFinishedGraphicJobs(jobs);
+  const job = jobs.get(jobId);
+  if (!job || job.projectId !== projectId) throw notFound("graphic render job");
+  return waitForGraphicJob(ctx, job, waitMs, reqSignal);
 }
 
 /** The media once its import has finished, which for a graphic takes a moment. */
