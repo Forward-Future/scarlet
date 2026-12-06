@@ -83,25 +83,6 @@ function shiftedFade(m: TransitionMotion, options: string): string[] {
 }
 
 /**
- * Legacy linear filters for callers expecting a flat filter list.
- * Prefer `applyLayerMotions` in the render graph for multi-branch pro motion blur and optical effects.
- */
-export function motionFilters(motions: readonly TransitionMotion[], width: number, ffColor: (color: string) => string): string[] {
-  const out: string[] = [];
-  for (const m of motions) {
-    const d = Math.max(1e-6, m.end - m.start);
-    if (m.type === "dissolve" && m.role === "in") out.push(...shiftedFade(m, "t=in:alpha=1"));
-    if (m.type === "dip") out.push(...shiftedFade(m, `t=${m.role === "out" ? "out" : "in"}:color=${ffColor(m.color)}`));
-    if (m.type === "whip") {
-      const vertical = m.direction === "up" || m.direction === "down";
-      const size = Math.max(2, Math.round(width / 40));
-      out.push(`avgblur=sizeX=${vertical ? 1 : size}:sizeY=${vertical ? size : 1}:enable='between(t,${fnum(m.start + d * 0.15)},${fnum(m.end - d * 0.15)})'`);
-    }
-  }
-  return out;
-}
-
-/**
  * Apply pro-quality per-layer transition stages (directional Gaussian motion blur, smooth S-curve dissolves,
  * optical blur defocus, smooth zoom with mirrored edges, whip spin with overscan, soft-feathered diagonal wipe,
  * depth dimming on slide, and luma-matte pack alpha).

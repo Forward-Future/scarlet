@@ -257,9 +257,8 @@ Modelled on agentic coding tools (threads, parallel agents, isolated work, merge
 - **Quick actions** (`/api/actions`): saved instructions, number keys 1–9, "whole video" or "the moment I'm on". Each run starts its own thread. Three editable defaults are seeded.
 - **UI**: Review lists threads (Needs you / Agents working / Done today); the focused thread shows the decision, then the conversation; the composer replies to it; batches have per-spot Keep/Skip (X); approvals report applied / merged / partial / sent back with Undo; Settings → Quick actions.
 
-## History, DaVinci round-trip, archive, trash (2026-10-30)
+## History, archive, trash (2026-10-30)
 
-- **Activity log** (`activity` table, `GET /projects/:id/activity`, `GET /activity`): append-only record of every change proposed/approved/rejected/undone/sent back, version restores, DaVinci imports, requests and answers, notes, uploads, settings and team changes, skills, quick actions, deletions and restores. Shown in Changelog → Full history, live over WebSocket.
-- **DaVinci round-trip** (`fromOtio` in `packages/timeline/src/otioImport.ts`, `POST /projects/:id/import/otio`): a timeline edited in Resolve comes back as a change by the person importing it, based on the version that was exported. Clips are matched back to the exported version (Scarlet id → name → footage and range) to keep looks; Resolve's linked audio twins are dropped; captions and markers are re-timed through the footage; unknown footage is named in the error.
+- **Activity log** (`activity` table, `GET /projects/:id/activity`): append-only record of every change proposed/approved/rejected/undone/sent back, version restores, requests and answers, notes, uploads, settings and team changes, skills, deletions and restores.
 - **Thread archive**: Review lists threads finished more than a day ago under "Earlier", with search over requests, replies and attempts.
 - **Trash**: deleting moves a project to the trash for 30 days (`GET /trash`, `POST /projects/:id/restore`); purged automatically afterwards.

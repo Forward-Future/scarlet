@@ -240,4 +240,3 @@ Code that still decides for the model where rule 5 says it should report, found 
 - Who a face is, what it shows and whether it is speaking. `faces` follows faces by position only, and finds a face under about 2% of the frame's width only now and then.
 - Driving Claude edits through the Claude Agent SDK. Steering a running edit from the editor.
 - MCP progress notifications for long preparation instead of "call again" results.
-- A control in the interface for placing an older transcript's words again. The engine does it (`POST /projects/:id/media/:mediaId/realign`, `apps/server/src/services/realign.ts`): the words and indices stay, the saved emissions make it a search of a few seconds, and a transcript carries the aligner version that placed it (`alignment`).

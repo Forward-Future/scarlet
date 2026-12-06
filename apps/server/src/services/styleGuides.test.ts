@@ -14,7 +14,6 @@ import { MAX_ATTACHMENT_BYTES } from "./graphics.js";
 import {
   builtInStyleSoundWav,
   createStyleGuide,
-  createStyleGuideFromGraphic,
   deleteStyleGuide,
   deleteStyleGuideAsset,
   exportStyleGuideDefinition,
@@ -380,108 +379,6 @@ describe("a style guide's live preview", () => {
     writeFileSync(join(previewDir(bare.id), "index.html"), "<p>hand made</p>");
     frames.mockRejectedValueOnce(new Error("no picture"));
     expect(await styleGuidePreviewSource(ctx(), bare.id)).toEqual({ html: "<p>hand made</p>", width: 1920, height: 1080, updatedAt: bare.updatedAt });
-  });
-});
-
-describe("saving a project graphic as a style guide", () => {
-  function graphic(mediaId: string, files: Record<string, string>, media: Partial<MediaAsset> = {}) {
-    const folder = join(ctx().paths.project(project.id), "graphics", mediaId);
-    for (const [rel, content] of Object.entries(files)) {
-      mkdirSync(join(folder, rel, ".."), { recursive: true });
-      writeFileSync(join(folder, rel), content);
-    }
-    ctx().repos.projects.putMedia(project.id, {
-      id: mediaId, name: "Title Card.mov", kind: "video", path: `graphics/${mediaId}/graphic.mov`,
-      duration: 4, width: 1280, height: 720, fps: 30, hasAudio: false,
-      graphic: { source: `graphics/${mediaId}/index.html` }, ...media,
-    }, "ready");
-    return folder;
-  }
-  const save = (mediaId: string, name: string, extra: object = {}) =>
-    createStyleGuideFromGraphic(ctx(), editor, { projectId: project.id, mediaId, name, ...extra });
-
-  it("refuses a graphic whose page is gone or a name already taken, creating nothing", async () => {
-    graphic("med_nopage", {});
-    expect(await status(save("med_nopage", "no-page"))).toBe(404);
-    graphic("med_taken", { "index.html": "<p>x</p>" });
-    guide("taken");
-    expect(await status(save("med_taken", "taken"))).toBe(409);
-    expect(listStyleGuides(ctx()).map(g => g.name)).toEqual(["taken"]);
-  });
-
-  it("copies nested files but not the page, its template, hidden files or old previews, and draws the preview at its held moment", async () => {
-    graphic("med_full", {
-      "index.html": `<style>h1{font-family: Brand Serif, serif; color:#ABCDEF}</style><img src="img/logo.svg"><img src="./img/logo.svg">`,
-      "template.html": "<p>template</p>",
-      ".hidden": "x",
-      "preview-0.jpg": "old",
-      "img/logo.svg": "<svg/>",
-      "notes.xyz": "?",
-    }, { duration: 1 });
-    const g = await save("med_full", "full-look", { description: "  Bold titles ", isDefault: true });
-    expect(g).toMatchObject({ name: "full-look", description: "Bold titles", isDefault: true, source: "graphic:med_full" });
-    expect(g.assets.map(a => a.name).sort()).toEqual(["logo.svg", "notes.xyz"]);
-    expect(g.instructions).toContain("## Typography\n- Brand Serif, serif");
-    expect(g.instructions).toContain("## Palette\n- #ABCDEF");
-    expect(g.instructions).toContain("- notes.xyz (file)");
-    const logo = join(ctx().paths.styleGuideAssets(g.id), g.assets.find(a => a.name === "logo.svg")!.id, "logo.svg");
-    expect(g.instructions.match(new RegExp(logo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g"))).toHaveLength(2);
-    expect(still.fn).toHaveBeenCalledWith(expect.objectContaining({ width: 1280, height: 720, time: 0.5 }));
-    expect(g.preview).toMatchObject({ width: 1280, height: 720 });
-  });
-
-  it("keeps the saved guide without a preview when no Chrome is found, and logs other drawing failures", async () => {
-    graphic("med_plain", { "index.html": "<p>Plain</p>" }, { width: undefined, height: undefined, duration: undefined });
-    still.fn.mockRejectedValueOnce(new ChromeNotFound(["/nowhere"]));
-    const noChrome = await save("med_plain", "no-chrome");
-    expect(noChrome.preview).toBeUndefined();
-    expect(noChrome.instructions).not.toContain("## Typography");
-    expect(noChrome.instructions).not.toContain("## Palette");
-    expect(noChrome.instructions).not.toContain("## Attached assets");
-    expect(still.fn).toHaveBeenLastCalledWith(expect.objectContaining({ width: 1920, height: 1080, time: 0.5 }));
-    expect(logged.filter(l => l.includes("[style-guides]"))).toEqual([
-      expect.stringMatching(new RegExp(`^\\[style-guides\\] ${noChrome.id} saved from graphic med_plain with 0 files, without a preview, in `)),
-    ]);
-
-    still.fn.mockRejectedValueOnce(new Error("page crashed"));
-    const crashed = await save("med_plain", "crashed");
-    expect(crashed.preview).toBeUndefined();
-    expect(logged).toContain(`[style-guides] initial preview render skipped for ${crashed.id}: page crashed`);
-
-    still.fn.mockResolvedValueOnce(drawn({ missingFonts: [{ family: "X", sample: "x" }] }));
-    const missingFont = await save("med_plain", "missing-font");
-    expect(missingFont.preview).toBeUndefined();
-    expect(ctx().repos.styleGuides.get(missingFont.id)).toBeTruthy();
-  });
-
-  it("lists a quoted font family under the guide's typography", async () => {
-    graphic("med_quoted", { "index.html": `<style>h1{font-family: "Brand Serif", serif}</style><h1>Hi</h1>` });
-    const g = await save("med_quoted", "quoted-font");
-    expect(g.instructions).toContain("## Typography\n- Brand Serif, serif");
-  });
-
-  it("reads a font set in a tag's style attribute without the markup after it", async () => {
-    graphic("med_inline", { "index.html": `<h1 style="font-family: Inter">Hi</h1><p style="font-family: 'Brand Sans', sans-serif">x</p>` });
-    const g = await save("med_inline", "inline-font");
-    expect(g.instructions).toContain("## Typography\n- Inter\n- Brand Sans, sans-serif");
-  });
-
-  it("cuts a very long page short in the guide's reference", async () => {
-    graphic("med_long", { "index.html": `<p>${"a".repeat(30_000)}</p>` });
-    const g = await save("med_long", "long-page");
-    expect(g.instructions).toContain("<!-- truncated -->");
-    expect(g.instructions.length).toBeLessThan(26_000);
-  });
-
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("takes the new guide back out when one of the graphic's files can't be copied", async () => {
-    const folder = graphic("med_locked", { "index.html": "<p>x</p>", "secret.png": "png" });
-    chmodSync(join(folder, "secret.png"), 0o000);
-    try {
-      await expect(save("med_locked", "locked")).rejects.toThrow();
-    } finally {
-      chmodSync(join(folder, "secret.png"), 0o600);
-    }
-    expect(listStyleGuides(ctx())).toEqual([]);
   });
 });
 

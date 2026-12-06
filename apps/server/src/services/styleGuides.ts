@@ -27,7 +27,6 @@ import {
   type Skill,
   type StyleGuideAsset,
   type StyleGuideColorLook,
-  type StyleGuideFromGraphicRequest,
   type StyleGuideGraphic,
   type StyleGuideGraphicKind,
   type StyleGuidePreviewRenderRequest,
@@ -52,7 +51,6 @@ import { taskSkills } from "./skills.js";
 import {
   adoptLinkedFiles,
   attachmentName,
-  graphicMedia,
   MAX_ATTACHMENT_BYTES,
   mimeFor,
   readFileDocument,
@@ -990,146 +988,6 @@ export async function styleGuidePreviewSource(ctx: Ctx, guideId: string, signal?
     updatedAt: guide.preview?.updatedAt ?? guide.updatedAt ?? now(),
     ...(jpeg && { jpeg }),
   };
-}
-
-// ---------------------------------------------------------------------------
-// 1-click "Save as style" from a rendered project graphic
-// ---------------------------------------------------------------------------
-
-async function collectFiles(folder: string, prefix = ""): Promise<Array<{ rel: string; full: string }>> {
-  const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
-  const out: Array<{ rel: string; full: string }> = [];
-  for (const entry of entries) {
-    if (entry.name.startsWith(".") || entry.name === "index.html" || entry.name === "template.html" || entry.name.startsWith("preview-")) continue;
-    const full = join(folder, entry.name);
-    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-    if (entry.isDirectory()) out.push(...await collectFiles(full, rel));
-    else if (entry.isFile()) out.push({ rel, full });
-  }
-  return out;
-}
-
-/**
- * Replace whole relative links with their new paths in one pass. A target only matches between URL
- * delimiters (quotes, parentheses, `=`, whitespace, `?`, `#`), longest first, so `bg.png` never
- * matches inside `hero-bg.png` and a path already put in is never scanned again.
- */
-function rewriteLinks(html: string, targets: Map<string, string>): string {
-  if (!targets.size) return html;
-  const pattern = [...targets.keys()]
-    .sort((a, b) => b.length - a.length)
-    .map(target => target.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join("|");
-  return html.replace(new RegExp(`(?<=^|["'\`(=,\\s])(?:${pattern})(?=$|["'\`)?>#,\\s])`, "g"), match => targets.get(match) ?? match);
-}
-
-/** Strip the 8-hex-char dedupe prefix added by `adoptLinkedFiles` so saved asset names stay clean. */
-function cleanLinkedName(rel: string): string {
-  const base = basename(rel);
-  return rel.startsWith("linked/") ? base.replace(/^[0-9a-f]{8}-/i, "") || base : base;
-}
-
-/** Build structured initial instructions from a saved graphic's HTML/CSS and assets. */
-function summarizeGraphicStyle(name: string, html: string, assets: StyleGuideAsset[]): string {
-  const colors = [...new Set(html.match(/#(?:[0-9a-f]{3,8})\b|rgba?\([^)]+\)/gi) ?? [])].slice(0, 12);
-  const fonts = [...new Set(
-    // A family list may quote names ("Brand Serif", serif); a quote that runs into markup ends an HTML attribute instead.
-    Array.from(html.matchAll(/font-family\s*:\s*((?:"[^"\n<>;{}]*"|'[^'\n<>;{}]*'|[^;}"'\n<>])+)/gi), m => m[1]!.replace(/["']/g, "").trim()),
-  )].filter(Boolean).slice(0, 6);
-  const lines = [
-    `Saved from the project graphic "${name}". Match its visual language across captions, lower thirds, chapter titles, callout boxes, and overlays.`,
-  ];
-  if (fonts.length) lines.push("", "## Typography", ...fonts.map(f => `- ${f}`));
-  if (colors.length) lines.push("", "## Palette", `- ${colors.join(", ")}`);
-  if (assets.length) lines.push("", "## Attached assets", ...assets.map(a => `- ${a.name} (${a.mime ?? "file"})`));
-  const trimmed = html.length > 24_000 ? `${html.slice(0, 24_000)}\n<!-- truncated -->` : html;
-  lines.push("", "## Reference HTML", "```html", trimmed.trim(), "```");
-  return lines.join("\n");
-}
-
-export async function createStyleGuideFromGraphic(
-  ctx: Ctx,
-  user: User | null,
-  body: StyleGuideFromGraphicRequest,
-  signal?: AbortSignal,
-): Promise<StyleGuideRecord> {
-  const { media, page } = graphicMedia(ctx, body.projectId, body.mediaId);
-  const rawHtml = await readFile(page, "utf8").catch(() => {
-    throw notFound("graphic page");
-  });
-  const dup = findDuplicateStyleGuide(ctx, body.name);
-  if (dup) throw conflict("style_guide_exists", `A style named "@${body.name}" already exists.`, { styleGuideId: dup.id });
-
-  const cleanTitle = media.name.replace(/\.mov$/i, "");
-  const description = body.description?.trim() || `Saved from ${cleanTitle}`;
-  const started = Date.now();
-
-  // Create the guide first so its directory ID is reserved, then copy assets and render the preview.
-  const created = ctx.db.transaction(
-    () => createStyleGuide(ctx, user, { name: body.name, description, instructions: "", isDefault: body.isDefault }, { source: `graphic:${media.id}` }),
-    "immediate",
-  )();
-
-  try {
-    const folder = dirname(page);
-    const files = await collectFiles(folder);
-    const copiedAssets: StyleGuideAsset[] = [];
-    const linkTargets = new Map<string, string>();
-
-    for (const file of files) {
-      const assetId = newId("sga");
-      const assetFolder = join(ctx.paths.styleGuideAssets(created.id), assetId);
-      const safeName = attachmentName(cleanLinkedName(file.rel));
-      const dest = join(assetFolder, safeName);
-      await mkdir(assetFolder, { recursive: true, mode: 0o700 });
-      await cp(file.full, dest);
-      const info = await stat(dest);
-      const mime = mimeFor(safeName);
-      copiedAssets.push({ id: assetId, name: safeName, size: info.size, ...(mime && { mime }), createdAt: now() });
-
-      // Rewrite relative links (encoded or raw) to absolute paths inside the style guide's asset folder
-      // so both `renderStyleGuidePreview` and future project graphics can adopt them cleanly.
-      const encodedRel = file.rel.split("/").map(encodeURIComponent).join("/");
-      for (const target of [file.rel, `./${file.rel}`, encodedRel, `./${encodedRel}`]) {
-        if (!linkTargets.has(target)) linkTargets.set(target, dest);
-      }
-    }
-    const rewrittenHtml = rewriteLinks(rawHtml, linkTargets);
-
-    const instructions = summarizeGraphicStyle(cleanTitle, rewrittenHtml, copiedAssets);
-    const updated = ctx.db.transaction(() => {
-      const current = ctx.repos.styleGuides.get(created.id);
-      if (!current) throw notFound(`style guide ${created.id}`);
-      return updateStyleGuide(ctx, null, current, { assets: copiedAssets, instructions });
-    }, "immediate")();
-
-    // Render the initial 16:9 preview from the graphic's held middle moment so the card has a live preview immediately.
-    const width = media.width && media.width > 0 ? media.width : PREVIEW_WIDTH;
-    const height = media.height && media.height > 0 ? media.height : PREVIEW_HEIGHT;
-    const at = media.duration ? Math.min(media.duration * 0.5, 1.5) : 0.5;
-    const savedLine = `[style-guides] ${updated.id} saved from graphic ${media.id} with ${copiedAssets.length} file${copiedAssets.length === 1 ? "" : "s"}`;
-    try {
-      const rendered = await renderStyleGuidePreview(ctx, updated.id, { html: rewrittenHtml, width, height, at }, signal);
-      if (rendered.styleGuide) {
-        ctx.log(`${savedLine} in ${humanDuration(Date.now() - started)}`);
-        return rendered.styleGuide;
-      }
-    } catch (error) {
-      // If Chrome isn't installed in a headless environment, keep the saved style guide + assets without failing the save.
-      if (!(error instanceof ChromeNotFound)) {
-        ctx.log(`[style-guides] initial preview render skipped for ${updated.id}: ${clip(errorMessage(error))}`);
-      }
-    }
-    ctx.log(`${savedLine}, without a preview, in ${humanDuration(Date.now() - started)}`);
-    return ctx.repos.styleGuides.get(updated.id) ?? updated;
-  } catch (error) {
-    ctx.log(`[style-guides] saving ${created.id} from graphic ${media.id} failed after ${humanDuration(Date.now() - started)} and it was removed: ${clip(errorMessage(error))}`);
-    ctx.db.transaction(() => {
-      const current = ctx.repos.styleGuides.get(created.id);
-      if (current) deleteStyleGuide(ctx, current, null);
-    }, "immediate")();
-    throw error;
-  }
 }
 
 // ---------------------------------------------------------------------------

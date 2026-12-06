@@ -236,10 +236,6 @@ interface UiState {
   projectSettingsOpen: boolean;
   setProjectSettingsOpen(v: boolean): void;
 
-  notePopover: { open: boolean; time: number; end?: number } | null;
-  openNotePopover(time: number, end?: number): void;
-  closeNotePopover(): void;
-
   /** True while the user holds V (push-to-talk). The agent panel's mic follows it. */
   voiceHold: boolean;
   setVoiceHold(v: boolean): void;
@@ -442,10 +438,6 @@ export const useUiStore = create<UiState>((set, get) => ({
 
   projectSettingsOpen: false,
   setProjectSettingsOpen: (projectSettingsOpen) => set({ projectSettingsOpen }),
-
-  notePopover: null,
-  openNotePopover: (time, end) => set({ notePopover: { open: true, time, end } }),
-  closeNotePopover: () => set({ notePopover: null }),
 
   voiceHold: false,
   setVoiceHold: (voiceHold) => set({ voiceHold }),

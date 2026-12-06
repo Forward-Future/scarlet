@@ -49,7 +49,6 @@ export function relinkMedia(store: MockStore, projectId: string, mediaId: string
   const { missing: _m, error: _e, ...rest } = current;
   const updated: MediaAsset = { ...rest, path, storage: "linked", status: "ready" };
   replaceMedia(store, projectId, updated);
-  store.log(projectId, "media.relinked", `${store.currentUser().name} located “${current.name}”`, { mediaId });
   store.emit({ type: "media.updated", projectId, media: updated });
   return { media: updated };
 }
@@ -68,7 +67,6 @@ export function removeMedia(store: MockStore, projectId: string, mediaId: string
   store.db.media[projectId] = list.filter(m => m.id !== mediaId);
   store.projectById(projectId).media = store.db.media[projectId]!;
   store.refreshCounts(projectId);
-  store.log(projectId, "media.removed", `${store.currentUser().name} removed “${media.name}”, which couldn't be read`, { mediaId });
   store.emit({ type: "media.removed", projectId, mediaId });
   return {};
 }

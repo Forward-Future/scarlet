@@ -767,14 +767,6 @@ function hardEvenRectMask(
   return `split[${n}c][${n}a];[${n}a]${once}crop=${w}:${h}:${x}:${y},pad=${W}:${H}:${x}:${y}:color=black@0,alphaextract[${n}m];[${n}c][${n}m]alphamerge`;
 }
 
-/** The mask and incoming alpha stay fixed. Draw them on the first frame and keep each new frame's colour and timebase. */
-export function repeatAlpha(filter: string, name: string, tenBit = false): string {
-  if (tenBit) {
-    return `split[${name}a][${name}b];[${name}a]extractplanes=y+u+v+a[${name}y][${name}u][${name}v][${name}aa];[${name}b]trim=end_frame=1,${filter},extractplanes=a[${name}m];[${name}aa][${name}m]blend=all_mode=normal:all_opacity=0:eof_action=repeat[${name}am];[${name}y][${name}u][${name}v][${name}am]mergeplanes=0x00102030:yuva420p10le`;
-  }
-  return `split[${name}a][${name}b];[${name}b]trim=end_frame=1,${filter},alphaextract[${name}m];[${name}a][${name}m]alphamerge`;
-}
-
 /**
  * Draw a stationary coverage expression (`0..1`) against a fixed incoming alpha once on frame 0.
  * Evaluates `geq` on the extracted alpha plane alone, preserving each frame's luma, chroma, and

@@ -30,7 +30,7 @@ beforeEach(() => {
   setFileDragActive(false);
   useAttachmentsStore.setState({ byProject: {} });
   usePlayerStore.setState({ time: 0, duration: 0, playing: false, rate: 1 });
-  useUiStore.setState({ agentDraft: "", agentContext: null, savedDrafts: {}, draftOwner: null, notePopover: null, speaking: false });
+  useUiStore.setState({ agentDraft: "", agentContext: null, savedDrafts: {}, draftOwner: null, speaking: false });
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);

@@ -1,7 +1,6 @@
 import { create } from "zustand";
 import { relocateBranchHistory, fullRenderContext, isAsideTask, isHandOff, isListenCheck, isProjectEditTask, ScarletApiError } from "@scarlet/shared";
 import type {
-  ActivityEntry,
   ApproveResponse,
   CreateNoteRequest,
   CreateTaskRequest,
@@ -68,11 +67,6 @@ export interface ProjectData {
    * that was read stays on screen meanwhile, and so does the conversation.
    */
   headError?: string;
-  /** The permanent activity log, newest first (loaded on demand). */
-  activity?: ActivityEntry[];
-  /** Oldest entry from the engine's last page. Live events are outside that page's pagination. */
-  activityCursor?: ActivityEntry;
-  activityComplete?: boolean;
 }
 
 interface ProjectState {
@@ -122,7 +116,6 @@ interface ProjectState {
   refreshFullRenders(): Promise<void>;
 
   createNote(projectId: string, body: CreateNoteRequest): Promise<{ note: Note; task?: Task }>;
-  createVoiceNote(projectId: string, blob: Blob, fields: Parameters<typeof api.createVoiceNote>[2]): Promise<{ note: Note; task?: Task }>;
   /** Take a note off: it stays in the project as dismissed, and Scarlet no longer reads it. */
   dismissNote(projectId: string, noteId: string): Promise<void>;
 
@@ -155,7 +148,6 @@ interface ProjectState {
   relinkMedia(mediaId: string, path: string): Promise<void>;
   /** Choose which audio track (or all tracks mixed) Scarlet reads from a multi-track recording. */
   setMediaAudioTrack(mediaId: string, audioTrack: AudioTrackSelection): Promise<void>;
-  loadActivity(more?: boolean): Promise<void>;
 }
 
 export const useProjectStore = create<ProjectState>((set, get, store) => {
@@ -175,7 +167,6 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
   const { heldFor, showHeld, takeProject } = heldProject;
   const renderLookups = new Set<string>();
   let versionLookup: Promise<void> | undefined;
-  let activityRead: { projectId: string; entries: Map<string, ActivityEntry> } | undefined;
   /** The store's one wait to read the open project again, and the project it is for. */
   let readAgain: { id: string; timer: ReturnType<typeof setTimeout> } | undefined;
   const dropReadAgain = () => {
@@ -194,7 +185,6 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     if (headAgain && current?.id !== headAgain.id) dropHeadAgain();
     if (headRead && current?.id !== headRead.projectId) headRead = undefined;
     if (askedEvents && current?.id !== askedEvents.project) askedEvents = undefined;
-    if (activityRead && current?.id !== activityRead.projectId) activityRead = undefined;
   });
   const patch = (projectId: string, fn: (d: ProjectData) => Partial<ProjectData>) => {
     const cur = get().current;
@@ -637,10 +627,6 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         case "task.usage":
           patch(cur.id, (d) => ({ taskUsage: { ...d.taskUsage, [ev.taskId]: ev.usage } }));
           break;
-        case "activity.added":
-          if (activityRead?.projectId === cur.id) activityRead.entries.set(ev.entry.id, ev.entry);
-          if (cur.activity && !cur.activity.some((a) => a.id === ev.entry.id)) patch(cur.id, (d) => ({ activity: [ev.entry, ...(d.activity ?? [])] }));
-          break;
         case "task.event": {
           const previous = cur.taskEvents[ev.taskId] ?? [];
           if (ev.event.id && previous.some((event) => event.id === ev.event.id)) break;
@@ -938,9 +924,6 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     async createNote(projectId, body) {
       return noteCreated(projectId, await logged("note-created", api.createNote(projectId, body), { project: projectId, chars: body.text?.length }));
     },
-    async createVoiceNote(projectId, blob, fields) {
-      return noteCreated(projectId, await logged("voice-note-created", api.createVoiceNote(projectId, blob, fields), { project: projectId, bytes: blob.size }));
-    },
     async dismissNote(projectId, noteId) {
       const { note } = await api.updateNote(noteId, { state: "dismissed" });
       requestLog("note-dismissed", { project: projectId, note: noteId });
@@ -1083,29 +1066,6 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       if (!projectId) return;
       const { media } = await api.setMediaAudioTrack(mediaId, audioTrack);
       patch(projectId, d => ({ media: upsert(d.media, media) }));
-    },
-    async loadActivity(more) {
-      const cur = get().current;
-      if (!cur) return;
-      const cursor = more ? cur.activityCursor : undefined;
-      const pending = cursor ? undefined : { projectId: cur.id, entries: activityRead?.entries ?? new Map<string, ActivityEntry>() };
-      if (pending) activityRead = pending;
-      try {
-        const { activity } = await api.activity(cur.id, { before: cursor?.createdAt, beforeId: cursor?.id, limit: 200 });
-        if (pending && activityRead !== pending) return;
-        // Events that arrive before the first page can also be in the snapshot. Merge by ID and use the engine's order.
-        patch(cur.id, d => {
-          if (cursor && d.activityCursor !== cursor) return {};
-          const held = pending ? [...pending.entries.values()] : d.activity ?? [];
-          const entries = held.length
-            ? [...new Map([...held, ...activity].map(entry => [entry.id, entry])).values()]
-                .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
-            : activity;
-          return { activity: entries, activityCursor: activity.at(-1) ?? cursor, activityComplete: activity.length < 200 };
-        });
-      } finally {
-        if (pending && activityRead === pending) activityRead = undefined;
-      }
     },
   };
 });

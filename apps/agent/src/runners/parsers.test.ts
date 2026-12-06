@@ -3,7 +3,7 @@ import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildClaudeCommand, CLAUDE_SENSITIVE_DENY_READ, claudeCanRunBare, claudeRunUsage, newClaudeState, parseClaudeLine } from "./claude.js";
-import { buildCodexCommand, tomlInlineTable, tomlString } from "./codex.js";
+import { buildCodexCommand, tomlString } from "./codex.js";
 import { newCodexState, parseCodexLine } from "./codexParse.js";
 import { acpMcpServer, buildGeminiCommand, geminiDir, isScarletMcpPermission, namesPath, newGeminiState, parseGeminiLine, permissionOutcome, workspacePermission } from "./geminiAcp.js";
 import { quoteForCmd, spawnLines, spawnSpec } from "./spawn.js";
@@ -379,7 +379,6 @@ describe("codex exec --json parser", () => {
   });
   it("builds -c overrides as valid TOML", () => {
     expect(tomlString('a"b\\c')).toBe('"a\\"b\\\\c"');
-    expect(tomlInlineTable({ A: "1", B: 'x"y' })).toBe('{A="1",B="x\\"y"}');
     const cmd = buildCodexCommand({ instruction: "Cut it", systemPrompt: "SYS", mcp, cwd: "C:\\work\\t1", model: "gpt-5-codex" }, "codex.cmd", "C:\\work\\t1\\.scarlet");
     expect(cmd.args.slice(0, 5)).toEqual(["exec", "--json", "--skip-git-repo-check", "--cd", "C:\\work\\t1"]);
     expect(cmd.args).toContain('default_permissions="scarlet"');

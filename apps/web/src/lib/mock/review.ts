@@ -5,31 +5,6 @@ import type { MockStore } from "./store";
 import { restoreUnreplacedProposal } from "./tasks";
 import { now } from "./util";
 
-export function unapproveChange(store: MockStore, changeId: string) {
-  const change = store.changeById(changeId);
-  const project = store.projectById(change.projectId);
-  const applied = change.appliedVersion ?? change.toVersion;
-  if (change.state !== "approved") throw new ScarletApiError(409, "invalid_state", "Only approved changes can be undone");
-  if (project.head !== applied) throw new ScarletApiError(409, "not_latest", "Other changes were approved after this one. Restore an earlier version from the Changelog instead.");
-  project.head = change.appliedOnto ?? change.fromVersion;
-  store.summary(project.id).head = project.head;
-  const versions = store.db.versions[project.id] ?? [];
-  store.db.versions[project.id] = versions.filter((v) => v.version !== applied || v.changeId !== change.id);
-  for (const v of store.db.versions[project.id]!) v.isHead = v.version === project.head;
-  change.state = "ready";
-  change.appliedVersion = undefined;
-  change.appliedOnto = undefined;
-  change.approvedSpots = undefined;
-  change.restoredCuts = undefined;
-  change.appliedReview = undefined;
-  change.updatedAt = now();
-  store.refreshCounts(project.id);
-  store.emitChange(change);
-  store.emitProject(project.id);
-  store.log(project.id, "change.undone", `${store.currentUser().name} undid the approval of “${change.description}”`, { changeId: change.id });
-  return { change, project };
-}
-
 export function rejectChange(store: MockStore, changeId: string, reason?: string) {
   const change = store.changeById(changeId);
   if (change.state === "approved") throw new ScarletApiError(409, "invalid_state", "Cannot reject an approved change");
@@ -41,7 +16,6 @@ export function rejectChange(store: MockStore, changeId: string, reason?: string
   change.updatedAt = now();
   store.refreshCounts(change.projectId);
   store.emitChange(change);
-  store.log(change.projectId, "change.rejected", `${store.currentUser().name} rejected “${change.description}”${reason ? `: “${reason}”` : ""}`, { changeId: change.id });
   return { change };
 }
 
@@ -56,7 +30,6 @@ export function reopenChange(store: MockStore, changeId: string) {
   change.updatedAt = now();
   store.refreshCounts(change.projectId);
   store.emitChange(change);
-  store.log(change.projectId, "change.reopened", "Reopened for review", { changeId });
   return { change };
 }
 
@@ -77,7 +50,6 @@ export function reviseChange(store: MockStore, changeId: string, body: ReviseReq
   void runTask(store, task, { fromVersion: change.fromVersion, description: `Revised: ${body.text}`, noteIds: [note.id], supersedes: change });
   store.refreshCounts(change.projectId);
   store.emitChange(change);
-  store.log(change.projectId, "change.revise_requested", `${store.currentUser().name} asked for a new version of “${change.description}”: “${body.text}”`, { changeId: change.id, threadId: change.threadId });
   return { change, note, task };
 }
 

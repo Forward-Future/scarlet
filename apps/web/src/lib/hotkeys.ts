@@ -195,41 +195,7 @@ export function useComparisonShortcut(enabled: boolean, toggle: () => void, owne
   }, undefined, owner);
 }
 
-/** True for Option+X / Alt+X (standard Clear In/Out). Checks `code` too because macOS reports `≈` for Option+X. */
-export function isAltClearRangeKey(e: { key: string; code?: string; altKey: boolean; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }): boolean {
-  return e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && (e.code === "KeyX" || e.key.toLowerCase() === "x");
-}
-
 /** True when `e` matches the user's configured Clear Marked Range shortcut (Option+X / Alt+X by default). */
 export function matchesClearRangeKey(e: { key: string; code?: string; altKey: boolean; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }): boolean {
   return matchesShortcut(e, "clearRange");
 }
-
-/** Stands in the list for a shortcut's own key, which is ⌘ on a Mac and Ctrl on Windows. The list shows the one in use. */
-export const PLATFORM_KEY = "Mod";
-/** Stands in the list for Option on a Mac and Alt on Windows/Linux. */
-export const ALT_KEY = "Alt";
-
-export const SHORTCUTS: Array<{ keys: string[]; what: string; where: string }> = [
-  { keys: [PLATFORM_KEY, ","], what: "Open Settings", where: "Everywhere" },
-  { keys: [PLATFORM_KEY, "A"], what: "Select all projects", where: "Projects" },
-  { keys: [PLATFORM_KEY, "F"], what: "Find in skill", where: "Skill Editor" },
-  { keys: ["Esc"], what: "Clear the selection", where: "Projects" },
-  { keys: ["/"], what: "Choose an editing skill", where: "Start of an edit message" },
-  { keys: ["V"], what: "Hold to talk", where: "In a project" },
-  { keys: ["A"], what: "Apply the suggestion on screen", where: "Suggestion" },
-  { keys: ["R"], what: "Revise what is on screen", where: "Edit, call or suggestion" },
-  { keys: ["K"], what: "Keep the edit or call on screen", where: "Edit or call card" },
-  { keys: ["X"], what: "Reject the edit or call on screen", where: "Edit or call card" },
-  { keys: [COMPARE_KEY], what: "Switch between Before and After", where: "Edit comparison" },
-  { keys: ["Space"], what: "Play / pause", where: "Preview" },
-  { keys: ["↑", "↓"], what: "Previous / next edit or call", where: "Edit or call card" },
-  { keys: ["←", "→"], what: "Back / forward 1 second (1 frame with Shift)", where: "Preview" },
-  { keys: ["L"], what: "Play at 1×, then speed up (again for +0.5×, Shift for slower)", where: "Preview" },
-  { keys: ["−", "+"], what: "Zoom the timeline out / in (0 to fit)", where: "Timeline" },
-  { keys: [ALT_KEY, "X"], what: "Clear the marked range (also Esc or Delete)", where: "Timeline" },
-  { keys: ["N"], what: "Type a message at the playhead", where: "In a project" },
-  { keys: ["Esc"], what: "Close what is on screen", where: "Edit, call or suggestion" },
-  { keys: ["Esc"], what: "Close a popover or leave Settings", where: "Everywhere" },
-  { keys: ["?"], what: "This list", where: "Everywhere" },
-];

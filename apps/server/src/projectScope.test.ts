@@ -85,7 +85,7 @@ it("checks source ownership before reading existing transcripts", async () => {
 
 it("limits change details and render status to the selected project", async () => {
   for (const projectId of [first, second]) {
-    const { change } = await api.proposeChange(projectId, { description: "Fixture marker", skipRender: true,
+    const { change } = await api.proposeChangeSummary(projectId, { description: "Fixture marker", skipRender: true,
       ops: [{ op: "addMarker", marker: { id: "beat", time: 0, text: "Opening" } }] });
     const render = workspace.ctx.repos.renders.put({ id: "render_" + projectId, projectId, version: change.toVersion,
       key: "key_" + projectId, kind: "full", quality: "preview", range: null, state: "done", path: "fixture.mp4", progress: 1 });

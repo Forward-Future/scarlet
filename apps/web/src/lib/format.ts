@@ -1,6 +1,4 @@
-import { AGENT_LABEL } from "@scarlet/shared";
 import { clock } from "@scarlet/timeline";
-import type { Author } from "@scarlet/timeline";
 export { fileBaseName } from "./fileName";
 
 export function relTime(iso?: string): string {
@@ -118,16 +116,6 @@ export function tokenBreakdown(u: { inputTokens: number; outputTokens: number; c
   return parts.filter(Boolean).join(" · ");
 }
 
-/**
- * Who made something, by the name the interface uses. The engine records an agent by its id ("claude"), so the name
- * comes from the id. The model isn't named: what is recorded is an alias ("opus") that a newer model takes over.
- */
-export function authorLabel(a: Author): string {
-  if (a.type === "agent") return (AGENT_LABEL as Record<string, string>)[a.id ?? ""] ?? a.name;
-  if (a.type === "scarlet") return "Scarlet";
-  return a.name;
-}
-
 export function pct(p: number): string {
   return `${Math.round(Math.max(0, Math.min(1, p)) * 100)}%`;
 }
@@ -207,11 +195,6 @@ export function remainingTimeLabel(seconds: number): string {
   const hours = Math.floor(minutes / 60);
   const rem = minutes % 60;
   return rem === 0 ? `About ${hours} hr left` : `About ${hours} hr ${rem} min left`;
-}
-
-/** How much a cut edit took out, or undefined when the edit removed no footage. */
-export function editRemovedLabel(edit: { beforeCut?: { removed: { start: number; end: number } } }): string | undefined {
-  return edit.beforeCut ? removedSeconds(edit.beforeCut.removed.end - edit.beforeCut.removed.start) : undefined;
 }
 
 /** Playback position with millisecond precision. Round once so carries reach the clock. */

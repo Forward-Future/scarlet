@@ -54,14 +54,12 @@
  *   GET    /projects/:id/changes?state=                  → { changes: Change[] }
  *   GET    /changes/:changeId                            → { change: Change, diff: TimelineDiff }
  *   POST   /changes/:changeId/approve  { spots? }         → ApproveResponse   (merges into the cut: as-is, re-applied onto a moved cut, or only the chosen spots; overlapping edits are sent back to the agent)
- *   POST   /changes/:changeId/unapprove                  → { change: Change, project: Project } (undo, while nothing was approved on top)
  *   POST   /changes/:changeId/reject   { reason? }       → { change: Change }
  *   POST   /changes/:changeId/revise   ReviseRequest     → { change: Change, note: Note, task?: Task }
  *   POST   /projects/:id/dialogue-cuts DialogueCutsRequest → { changes, joinCrossfades?: JoinCrossfades }
  *
  *  Notes
  *   POST   /projects/:id/notes      CreateNoteRequest    → { note: Note, task?: Task }
- *   POST   /projects/:id/notes/voice multipart (audio, time, end?, version, mediaId?, clipIds?, skillIds?, assignTo?) → { note, task? }
  *   GET    /projects/:id/notes?state=                    → { notes: Note[] }
  *   POST   /speech                  multipart (audio)    → { text }           (speech to text for voice actions; audio is not stored)
  *   POST   /speech/warm                                  → 204                (pre-warm local dictation runtime while recording)
@@ -121,12 +119,10 @@
  *   POST   /skills/:skillId/edit    EditSkillRequest     → { task: Task }     (ask an agent to revise a skill as the editor describes)
  *   POST   /projects/:id/tasks/:taskId/skill-edit { skillId, hostId, description, instructions } → { skill: Skill } (active skill-edit task only)
  *
- *  Activity, trash, DaVinci round-trip
+ *  Activity and trash
  *   GET    /projects/:id/activity?before=&limit=&type=   → { activity: ActivityEntry[] }   (newest first, permanent)
- *   GET    /activity?before=&limit=                      → { activity: ActivityEntry[] }   (server-wide: quick actions, skills, deletions)
  *   GET    /trash                                        → { projects: TrashedProject[] }   (deleted projects, kept 30 days)
  *   POST   /projects/:id/restore                         → { project }
- *   POST   /projects/:id/import/otio  { otio, autoApprove? } → { change, timeline }   (a timeline edited in DaVinci Resolve, as a change by you)
  *
  *  Quick actions
  *

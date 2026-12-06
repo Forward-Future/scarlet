@@ -36,7 +36,6 @@ import { fromLinkedComputer } from "../devices/origin.js";
 import { annotateMissingMedia } from "../services/mediaPath.js";
 import { settleAlignment, startTranscription, transcriptionHeld } from "../services/transcription.js";
 import { getWaveform, readWaveformCache } from "../services/waveforms.js";
-import { realignTranscript } from "../services/realign.js";
 import { fixTranscriptWords } from "../services/transcriptFix.js";
 import { recordingSpeechActivity } from "../services/recordingAudio.js";
 import { jsonBody, numberParam, optionalNumberParam, requireMedia, requireProjectHeader } from "./util.js";
@@ -430,15 +429,6 @@ export function mediaRoutes(ctx: Ctx) {
   r.get("/projects/:id/playback-caches", async (c) => {
     const project = requireProjectHeader(ctx, c.req.param("id"));
     return c.json({ caches: await sourceCacheStatuses(ctx, project.id) });
-  });
-
-  // Place a saved transcript's words again with the current aligner. The words and their indices stay.
-  r.post("/projects/:id/media/:mediaId/realign", async (c) => {
-    const project = requireProjectHeader(ctx, c.req.param("id"));
-    const media = requireMedia(ctx, c.req.param("mediaId"), project.id);
-    requireProjectEditAttempt(ctx, requestAttempt(c.req.raw), project.id);
-    requireAudio(media);
-    return c.json(await ctx.track(realignTranscript(ctx, project.id, media.id, ctx.projectSignal(project.id)), project.id));
   });
 
   // Correct a word or phrase in the project's transcripts, keeping word times. The fix stays with each transcript.

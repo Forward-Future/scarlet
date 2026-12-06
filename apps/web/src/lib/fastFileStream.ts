@@ -50,11 +50,6 @@ export function needsFastPlaybackStream(): boolean {
   return ua.includes("Macintosh") && ua.includes("AppleWebKit") && !/Chrome|Chromium|Firefox|Edg/.test(ua);
 }
 
-/** True when the effective forward playback rate exceeds macOS AVPlayer's 2× full-frame limit. */
-export function isFastPlaybackRate(rate: number, shuttleRate = 0): boolean {
-  return (shuttleRate > 0 ? shuttleRate : rate) > 2;
-}
-
 /** True for HTTP(S) or root-relative URLs that can be requested with `?fmp4=1`. */
 export function canStreamFmp4Url(url: string | undefined): url is string {
   if (!url) return false;

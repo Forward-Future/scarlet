@@ -56,14 +56,6 @@ export function detrendSignal(values: ArrayLike<number>, windowFrames: number): 
   return out;
 }
 
-/** Log-RMS spread (p90 - p10) across frames. */
-export function speechDynamicRange(loudness: ArrayLike<number>): number {
-  const n = loudness.length;
-  if (n < 10) return 0;
-  const sorted = Float32Array.from(loudness).sort();
-  return sorted[Math.floor(n * 0.9)]! - sorted[Math.floor(n * 0.1)]!;
-}
-
 /** Whether a stretch's speech-band loudness carries real audible speech modulation rather than dead air or flat hum. */
 export function hasUsableSpeech(loudness: ArrayLike<number>): boolean {
   const n = loudness.length;
