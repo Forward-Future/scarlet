@@ -818,27 +818,22 @@ it("counts queued, rendering and uploading as running and nothing else", () => {
   expect((["done", "failed", "cancelled"] as const).some(isUploadActive)).toBe(false);
 });
 
-it("persists an in-flight upload on shutdown and resumes from its saved byte offset on restart without creating a duplicate", async () => {
-  renderBytes = 2 * CHUNK + 1000;
+/** Close the engine while the second chunk is in flight. Its size determines whether YouTube
+ * could already have made the video. Reopen the same library and answer the recovery probe. */
+async function restartDuringSecondChunk(size: number, probe: Reply) {
+  renderBytes = size;
   await prerender();
-  let pausedChunk!: () => void;
-  let chunkCalls = 0;
   onChunk = async call => {
-    chunkCalls++;
-    if (chunkCalls === 1) return youtubeChunk(call);
-    await new Promise<void>(resolve => {
-      pausedChunk = resolve;
-      call.signal?.addEventListener("abort", () => resolve(), { once: true });
-    });
+    if (chunks().length === 1) return youtubeChunk(call);
+    await new Promise<void>(resolve => call.signal?.addEventListener("abort", () => resolve(), { once: true }));
     throw new DOMException("Aborted", "AbortError");
   };
   const job = publish();
-  await vi.waitFor(() => expect(chunkCalls).toBe(2));
-  // Simulate graceful engine shutdown mid-upload: the job and its render stay alive in SQLite.
+  await vi.waitFor(() => expect(chunks()).toHaveLength(2));
   await workspace.ctx.close();
-  pausedChunk?.();
 
-  // Reopen the engine on the same data directory: recovery probes the persisted sessionUri and resumes from byte CHUNK.
+  onChunk = youtubeChunk;
+  onProbe = probe;
   workspace = createApp({
     dataDir: directory,
     skillsSeedDir: join(directory, "empty-seed"),
@@ -846,48 +841,44 @@ it("persists an in-flight upload on shutdown and resumes from its saved byte off
     log: line => logs.push(line),
     youtube: { tokenUrl: `${GOOGLE}/token`, apiBaseUrl: GOOGLE, uploadBaseUrl: `${UPLOAD}/`, uploadChunkBytes: 1, fetch: fakeFetch },
   });
-  let resumedFrom = -1;
-  onProbe = () => new Response(null, { status: 308, headers: { Range: `bytes=0-${CHUNK - 1}` } });
-  onChunk = call => {
-    const match = /bytes (\d+)-/.exec(rangeOf(call));
-    if (resumedFrom < 0 && match) resumedFrom = Number(match[1]);
-    return youtubeChunk(call);
-  };
   recoverYouTubeUploads(workspace.ctx, true);
   await settle();
-  const finished = getYouTubeUpload(workspace.ctx, job.id);
+  return getYouTubeUpload(workspace.ctx, job.id);
+}
+
+it("persists an in-flight upload on shutdown and resumes from its saved byte offset on restart without creating a duplicate", async () => {
+  const finished = await restartDuringSecondChunk(2 * CHUNK + 1000, () =>
+    new Response(null, { status: 308, headers: { Range: `bytes=0-${CHUNK - 1}` } }));
   expect(finished).toMatchObject({ phase: "done", videoId: "vid_123" });
-  expect(resumedFrom).toBe(CHUNK);
-  // Only the original init session was created: never a duplicate YouTube video.
+  expect(rangeOf(chunks()[2]!)).toBe(`bytes ${CHUNK}-${2 * CHUNK - 1}/${renderBytes}`);
   expect(inits()).toHaveLength(1);
 });
 
 it("marks a resumed YouTube upload done without re-uploading when YouTube already finalized it before restart", async () => {
-  renderBytes = CHUNK + 500;
-  await prerender();
-  let chunkCalls = 0;
-  onChunk = async call => {
-    chunkCalls++;
-    if (chunkCalls === 1) return youtubeChunk(call);
-    await new Promise<void>(resolve => { call.signal?.addEventListener("abort", () => resolve(), { once: true }); });
-    throw new DOMException("Aborted", "AbortError");
-  };
-  const job = publish();
-  await vi.waitFor(() => expect(chunkCalls).toBe(2));
-  await workspace.ctx.close();
-
-  workspace = createApp({
-    dataDir: directory,
-    skillsSeedDir: join(directory, "empty-seed"),
-    env: { SCARLET_YOUTUBE_CLIENT_ID: "client-id-1234567890.apps.googleusercontent.com" },
-    log: line => logs.push(line),
-    youtube: { tokenUrl: `${GOOGLE}/token`, apiBaseUrl: GOOGLE, uploadBaseUrl: `${UPLOAD}/`, uploadChunkBytes: 1, fetch: fakeFetch },
-  });
-  const chunksBefore = chunks().length;
-  onProbe = () => json(200, { id: "vid_already_done" });
-  recoverYouTubeUploads(workspace.ctx, true);
-  await settle();
-  expect(getYouTubeUpload(workspace.ctx, job.id)).toMatchObject({ phase: "done", videoId: "vid_already_done" });
-  expect(chunks()).toHaveLength(chunksBefore);
+  const finished = await restartDuringSecondChunk(CHUNK + 500, () => json(200, { id: "vid_already_done" }));
+  expect(finished).toMatchObject({ phase: "done", videoId: "vid_already_done" });
+  expect(chunks()).toHaveLength(2);
   expect(inits()).toHaveLength(1);
+});
+
+it("starts over when a saved session expired before the last chunk went out", async () => {
+  const finished = await restartDuringSecondChunk(2 * CHUNK + 500, () => new Response(null, { status: 404 }));
+  expect(finished).toMatchObject({ phase: "done", videoId: "vid_123" });
+  expect(inits()).toHaveLength(2);
+  expect(rangeOf(chunks()[2]!)).toBe(`bytes 0-${CHUNK - 1}/${renderBytes}`);
+});
+
+it("never starts a second upload when an expired session may already have made the video", async () => {
+  const finished = await restartDuringSecondChunk(CHUNK + 500, () => new Response(null, { status: 410 }));
+  expect(finished).toMatchObject({ phase: "failed", errorCode: "youtube_session_expired" });
+  expect(inits()).toHaveLength(1);
+  expect(chunks()).toHaveLength(2);
+});
+
+it("keeps the original upload error when the final confirmation probe fails", async () => {
+  renderBytes = 1000;
+  onChunk = () => json(200, {});
+  onProbe = () => { throw new TypeError("fetch failed"); };
+  expect(await publishAndSettle()).toMatchObject({ phase: "failed", errorCode: "youtube_missing_video_id" });
+  expect(probes()).toHaveLength(1);
 });
