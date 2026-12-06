@@ -313,7 +313,7 @@ describe("tools/list", () => {
   it("offers asset_add only to a harness that can write files", async () => {
     const codex = await connect(undefined, undefined, undefined, undefined, "codex");
     try {
-      expect((await codex.listTools()).tools.map(t => t.name)).toContain("asset_add");
+      expect((await reachableTools(codex)).map(t => t.name)).toContain("asset_add");
     } finally { await codex.close(); }
     expect((await client.listTools()).tools.map(t => t.name)).not.toContain("asset_add");
   });

@@ -47,7 +47,8 @@ function api(method: string, path: string, body?: unknown, extraHeaders?: Record
 async function prompt(task: Task): Promise<string> {
   const res = await api("GET", `/tasks/${task.id}/prompt`);
   expect(res.status).toBe(200);
-  return (await res.json() as TaskPrompt).systemPrompt;
+  const p = await res.json() as TaskPrompt;
+  return [p.systemPrompt, p.instruction].filter(Boolean).join("\n\n");
 }
 
 describe("style guides CRUD & default semantics", () => {
@@ -284,7 +285,7 @@ describe("style_guide_edit authoring flow and project isolation", () => {
     expect(promptRes.status).toBe(200);
     const built = await promptRes.json() as TaskPrompt;
     expect(built.instruction).toContain("forward_future_brand_guide.md");
-    expect(built.systemPrompt).toContain("forward_future_brand_guide.md");
+    expect(built.systemPrompt).not.toContain("forward_future_brand_guide.md");
 
     // Answering a waiting question with only another file also succeeds.
     const logoForm = new FormData();

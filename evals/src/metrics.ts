@@ -523,7 +523,7 @@ export interface TraceMetrics {
   inspection: { listened: number; listenedByTool: Record<string, number>; visual: number; levels: number; usedAudio: boolean; usedVisual: boolean };
   /**
    * Model steps, the largest context one sent, and the steps whose cache read fell far short of the step before's
-   * context, with the tokens those sent again uncached: from each run's `usage_steps` event (Gemini's runs report it).
+   * context, with the tokens those sent again uncached: from each run's `usage_steps` event (Gemini, Claude, and Codex report it).
    * Null when no run did.
    */
   steps: { steps: number; peakContext: number; misses: number; missedTokens: number } | null;

@@ -92,8 +92,8 @@ it("has the listener hear the passage beside the request, while it works, and gi
   const prompt = taskPrompt(ctx, check!, { workDir: "/tmp/run" });
   expect(prompt.workspace).toBe(true);
   expect(prompt.systemPrompt).toMatch(/^# You are listening to one passage of a recording/);
-  expect(prompt.systemPrompt).toContain("Where does the abandoned first try end?");
-  expect(prompt.systemPrompt).toContain("Open that file with your own file viewer to hear it.");
+  expect(prompt.instruction).toContain("Where does the abandoned first try end?");
+  expect(prompt.instruction).toContain("Open that file with your own file viewer to hear it.");
   // A side check: it starts in a check slot while the request holds its own.
   expect(claimTask(ctx, host, undefined, [], undefined, ["gemini"])?.id).toBe(check!.id);
   completeTask(ctx, ctx.repos.tasks.get(check!.id)!, { state: "done", summary: "The first try ends at 1077.9 s on “pace”." });
@@ -187,8 +187,8 @@ describe("watching", () => {
     const prompt = taskPrompt(ctx, check!, { workDir: "/tmp/run" });
     expect(prompt.workspace).toBe(true);
     expect(prompt.systemPrompt).toMatch(/^# You are watching one stretch of video/);
-    expect(prompt.systemPrompt).toContain("When does the lower third land?");
-    expect(prompt.systemPrompt).toContain("watch_video");
+    expect(prompt.instruction).toContain("When does the lower third land?");
+    expect(prompt.instruction).toContain("watch_video");
     completeTask(ctx, ctx.repos.tasks.get(check!.id)!, { state: "done", summary: "It slides in at 24.0 s." });
     expect(await watchFor(ctx, claude.id, watchAsk, 0)).toEqual({ state: "seen", answer: "It slides in at 24.0 s.", by: { agent: "gemini", model: "gemini-4-neon" } });
     expect(ctx.repos.tasks.select("kind = 'listen_check'")).toHaveLength(1);
@@ -197,7 +197,7 @@ describe("watching", () => {
     expect(await watchFor(ctx, claude.id, { ...watchAsk, to: 24, slow: 4 }, 0)).toEqual({ state: "watching", by: { agent: "gemini", model: "gemini-4-neon" } });
     const slowed = ctx.repos.tasks.select("kind = 'listen_check'").find(task => task.context.watchCheck?.slow === 4)!;
     expect(slowed.instruction).toBe("Watch Camera from 20 s to 24 s, 4 times slower");
-    expect(taskPrompt(ctx, slowed, { workDir: "/tmp/run" }).systemPrompt).toMatch(/`slow` 4/);
+    expect(taskPrompt(ctx, slowed, { workDir: "/tmp/run" }).instruction).toMatch(/`slow` 4/);
     await expect(watchFor(ctx, claude.id, { ...watchAsk, mediaId: "mic" }, 0)).rejects.toThrow(/no picture/);
   });
 });
@@ -243,10 +243,10 @@ it("listens afresh when the request asks again, and hears the edit itself pinned
   const head = heardEdit.context.listenCheck!.version!;
   expect(head).not.toBe("head");
   expect(heardEdit.context.listenCheck).toEqual({ version: head, from: 0, to: 25, question: edit.question });
-  const prompt = taskPrompt(ctx, heardEdit, { workDir: "/tmp/run" }).systemPrompt;
-  expect(prompt).toMatch(/^# You are listening to one passage of the edit/);
-  expect(prompt).toContain(`\`version\` ${head}, \`from\` 0 and \`to\` 25`);
-  expect(prompt).toContain("make the first line of your reply NOT HEARD");
+  const prompt = taskPrompt(ctx, heardEdit, { workDir: "/tmp/run" });
+  expect(prompt.systemPrompt).toMatch(/^# You are listening to one passage of the edit/);
+  expect(prompt.instruction).toContain(`\`version\` ${head}, \`from\` 0 and \`to\` 25`);
+  expect(prompt.systemPrompt).toContain("make the first line of your reply NOT HEARD");
 });
 
 // A clip edited in the background while the editor has another mix open: what its helpers hear and watch is the

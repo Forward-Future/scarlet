@@ -31,7 +31,7 @@ pub(super) fn codex_executable(bin: &str) -> Option<String> {
 /// Codex features a side check runs without. A request's agent keeps its shell and its look at pictures it made.
 const CODEX_OFF: [&str; 5] = ["computer_use", "multi_agent", "plugins", "apps", "hooks"];
 
-fn codex_tool_args(mcp: &McpSpec, executable: Option<&str>, workspace: Option<&Workspace>, mxc_fallback: bool) -> Vec<String> {
+fn codex_tool_args(mcp: &McpSpec, executable: Option<&str>, workspace: Option<&Workspace>, mxc_fallback: bool, disable_project_docs: bool) -> Vec<String> {
     // Forward slashes keep the TOML readable and work for node on Windows.
     let to_toml = |p: &str| p.replace('\\', "/");
     // The programs the shell's launchers point at: readable, never writable. Everything else outside the task folder stays closed.
@@ -65,8 +65,9 @@ fn codex_tool_args(mcp: &McpSpec, executable: Option<&str>, workspace: Option<&W
         "-c".into(), "analytics.enabled=false".into(),
         // A request's agent searches the live web; a side check has none.
         "-c".into(), format!("web_search={}", if workspace.is_some() { r#""live""# } else { r#""disabled""# }),
-        // Long edit prompts include the timeline, editor's notes and earlier answers.
-        "-c".into(), format!("project_doc_max_bytes={}", if mxc_fallback { 0 } else { 4194304 }),
+        // App Server receives the static system prompt via `developerInstructions` (never `AGENTS.md`, which injects
+        // a per-task cwd header that breaks cross-task caching). `codex exec` reads AGENTS.md unless MXC fallback is on.
+        "-c".into(), format!("project_doc_max_bytes={}", if disable_project_docs { 0 } else { 4194304 }),
         "-c".into(), r#"default_permissions="scarlet""#.into(),
         "-c".into(), filesystem,
         // A request's shell reaches the web, for the pages and clips it brings in. Scarlet's token stays out of the shell
@@ -114,7 +115,7 @@ pub(super) fn build_codex_command_with_fallback(model: Option<&str>, effort: Opt
         "project_root_markers=[]".into(),
     ];
     let executable = codex_executable(bin);
-    args.extend(codex_tool_args(mcp, executable.as_deref(), workspace, mxc_fallback));
+    args.extend(codex_tool_args(mcp, executable.as_deref(), workspace, mxc_fallback, mxc_fallback));
     args.extend([
         "--output-last-message".into(),
         last_message_path.to_string_lossy().to_string(),
@@ -150,7 +151,7 @@ pub(super) fn app_server_args(opts: &RunOptions, executable: Option<&str>) -> Ve
 
 pub(super) fn app_server_args_with_fallback(opts: &RunOptions, executable: Option<&str>, mxc_fallback: bool) -> Vec<String> {
     let mut args = vec!["app-server".into(), "--strict-config".into()];
-    args.extend(codex_tool_args(&opts.mcp, executable, opts.workspace.as_ref(), mxc_fallback));
+    args.extend(codex_tool_args(&opts.mcp, executable, opts.workspace.as_ref(), mxc_fallback, true));
     args.extend([
         "--disable".into(), "goals".into(),
         "-c".into(), "project_root_markers=[]".into(),

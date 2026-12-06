@@ -4301,7 +4301,7 @@ it("hands a request held by a dialogue pass to a waiting host as soon as the edi
 it("tells a dialogue pass which kinds of its cuts and kept repeats the editor's setting asks them to check, never a quota", async () => {
   const { ctx } = workspace;
   const pass = (await (await api("POST", projectsPath() + "/tasks", { agent: "codex", instruction: "/dialogue-pass" })).json()).task as Task;
-  const prompt = async () => (await (await api("GET", `/tasks/${pass.id}/prompt`)).json()).systemPrompt as string;
+  const prompt = async () => (await (await api("GET", `/tasks/${pass.id}/prompt`)).json()).instruction as string;
   const asked = async () => (await prompt())
     .match(/the kinds of cut the editor asked to check, and no others: (.*?)\. They asked for kinds of cut, not a number of them/)?.[1];
   const repeats = async () => (await prompt())
@@ -7061,16 +7061,16 @@ it("revises the pass that waits now when a queued request names one a revision r
   const one = (await (await api("POST", `/changes/${pass.id}/staged-cuts/1`, { taskId: first.id, start: 5.5, end: 8, reason: "Starts before the “I”." })).json()).change as Change;
   expect(ctx.repos.changes.get(pass.id)!.state).toBe("revising");
   // The queued request is told about the pass that waits now, and where its own words named another.
-  const { systemPrompt } = await (await api("GET", `/tasks/${second.id}/prompt`)).json();
-  expect(systemPrompt).toContain(`Staged cut being revised: index 2 of ${one.id}.`);
-  expect(systemPrompt).toContain(`The request names this cut in ${pass.id}`);
-  expect(systemPrompt).toContain(`Change ${one.id} [ready]`);
+  const { instruction: secondPrompt } = await (await api("GET", `/tasks/${second.id}/prompt`)).json();
+  expect(secondPrompt).toContain(`Staged cut being revised: index 2 of ${one.id}.`);
+  expect(secondPrompt).toContain(`The request names this cut in ${pass.id}`);
+  expect(secondPrompt).toContain(`Change ${one.id} [ready]`);
   const outdated = await api("POST", `/changes/${pass.id}/staged-cuts/2`, { taskId: second.id, start: 11.8, end: 13,
     requireCurrentCut: true, reason: "Trim the pause measured on this version." });
   expect(outdated.status).toBe(409);
   expect((await outdated.json()).error).toMatchObject({ code: "cut_review_moved", details: { changeId: one.id, index: 2 } });
   // The first request's own prompt names the pass it is revising.
-  expect((await (await api("GET", `/tasks/${first.id}/prompt`)).json()).systemPrompt).toContain(`Staged cut being revised: index 1 of ${pass.id}.`);
+  expect((await (await api("GET", `/tasks/${first.id}/prompt`)).json()).instruction).toContain(`Staged cut being revised: index 1 of ${pass.id}.`);
   // Its move names the replaced pass all the same. It lands on the one that waits, so the first revision stays.
   const move = () => api("POST", `/changes/${pass.id}/staged-cuts/2`, { taskId: second.id, start: 12, end: 13.5, reason: "Ends after the breath." });
   const moved = await move();
@@ -7123,11 +7123,11 @@ it.each(["first", "current"] as const)("shows a queued request its current call 
   expect(await listed(two.review)).toEqual([[4, 5], [10, 11], [13, 14]]);
   expect((await api("POST", `/tasks/${task.id}/complete`, { state: "done" })).status).toBe(200);
   // The request is told about the pass that waits now and where its cut is there, not the second cut of that pass.
-  const { systemPrompt } = await (await api("GET", `/tasks/${request.id}/prompt`)).json();
-  expect(systemPrompt).toContain(`Staged cut being revised: index 2 of ${two.review.id}.`);
-  expect(systemPrompt).toContain(`The request names this cut in ${one.review.id}`);
-  expect(systemPrompt).toContain(`where the cut is index 2`);
-  expect(systemPrompt).toContain(`Change ${two.review.id} [ready]`);
+  const { instruction: reqPrompt } = await (await api("GET", `/tasks/${request.id}/prompt`)).json();
+  expect(reqPrompt).toContain(`Staged cut being revised: index 2 of ${two.review.id}.`);
+  expect(reqPrompt).toContain(`The request names this cut in ${one.review.id}`);
+  expect(reqPrompt).toContain(`where the cut is index 2`);
+  expect(reqPrompt).toContain(`Change ${two.review.id} [ready]`);
   const old = part === "first";
   const move = await api("POST", `/changes/${old ? one.review.id : two.review.id}/staged-cuts/${old ? 1 : 2}`,
     { taskId: request.id, start: old ? 15 : 13, end: old ? 16.5 : 14.5, reason: "Ends after the breath." });
@@ -7170,7 +7170,7 @@ it("resumes a stopped revision of one cut on the pass that waits now, and leaves
   expect(resumed).toMatchObject({ kind: "revise", state: "queued", resumeRootId: stopped.id, context: { changeId: pass.id, cutIndex: 0 } });
   expect(ctx.repos.changes.get(pass.id)).toMatchObject({ state: "rejected", replacedBy: one.id });
   // It is told about the pass that waits now and moves its cut there, so one pass waits, with both revisions.
-  expect((await (await api("GET", `/tasks/${resumed.id}/prompt`)).json()).systemPrompt).toContain(`Staged cut being revised: index 0 of ${one.id}.`);
+  expect((await (await api("GET", `/tasks/${resumed.id}/prompt`)).json()).instruction).toContain(`Staged cut being revised: index 0 of ${one.id}.`);
   const moved = await (await api("POST", `/changes/${pass.id}/staged-cuts/0`, { taskId: resumed.id, start: 2.5, end: 3, reason: "Starts later." })).json() as { change: Change; replaced?: string };
   expect(moved.replaced).toBe(one.id);
   expect(moved.change.cutReasons).toEqual([{ start: 2.5, end: 3, reason: "Starts later." }, { start: 6, end: 8, reason: "Second retake." },
@@ -7204,7 +7204,7 @@ it("resumes a stopped revision of one cut on the pass a later card revision of a
   expect([ctx.repos.changes.get(pass.id)!.state, ctx.repos.changes.get(one.id)!.state]).toEqual(["revising", "ready"]);
   // Resumed, the stopped revision is told about the pass that waits now and moves its cut there.
   const { task: resumed } = await (await api("POST", `/tasks/${stopped.id}/retry`, {})).json();
-  expect((await (await api("GET", `/tasks/${resumed.id}/prompt`)).json()).systemPrompt).toContain(`Staged cut being revised: index 0 of ${one.id}.`);
+  expect((await (await api("GET", `/tasks/${resumed.id}/prompt`)).json()).instruction).toContain(`Staged cut being revised: index 0 of ${one.id}.`);
   const moved = await (await api("POST", `/changes/${pass.id}/staged-cuts/0`, { taskId: resumed.id, start: 2.5, end: 3, reason: "Starts later." })).json() as { change: Change; replaced?: string };
   expect(moved.replaced).toBe(one.id);
   expect(moved.change.cutReasons).toEqual([{ start: 2.5, end: 3, reason: "Starts later." }, { start: 6, end: 8, reason: "Second retake." },
@@ -7959,7 +7959,7 @@ it("works on two calls of one pass at once and lands both revisions, with a call
   expect(ctx.repos.tasks.get(captions.id)!.state).toBe("queued");
   // Each is told about the pass as it stands, which no revision has replaced yet.
   for (const [run, index] of [[first, 0], [third, 2]] as const)
-    expect((await (await api("GET", `/tasks/${run.id}/prompt`)).json()).systemPrompt).toContain(`Staged cut being revised: index ${index} of ${pass.id}.`);
+    expect((await (await api("GET", `/tasks/${run.id}/prompt`)).json()).instruction).toContain(`Staged cut being revised: index ${index} of ${pass.id}.`);
 
   // The third call's revision lands first. Both name the pass they were sent about.
   const one = await (await api("POST", `/changes/${pass.id}/staged-cuts/2`, { taskId: third.id, start: 12, end: 13.5, reason: "Ends after the breath." })).json() as { change: Change };

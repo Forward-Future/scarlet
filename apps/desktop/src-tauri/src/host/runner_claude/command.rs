@@ -61,10 +61,12 @@ pub fn can_run_bare(env: &std::collections::HashMap<String, String>) -> bool {
 
 /// Optional flags Scarlet passes to newer Claude Code CLIs that older versions reject on startup.
 /// Each entry pairs the flag name with whether it takes a separate value argument.
-pub(super) const COMPAT_FLAGS: [(&str, bool); 4] = [
+pub(super) const COMPAT_FLAGS: [(&str, bool); 6] = [
     ("--restricted", false),
     ("--bare", false),
     ("--disable-slash-commands", false),
+    ("--exclude-dynamic-system-prompt-sections", false),
+    ("--system-prompt-snapshot", true),
     ("--effort", true),
 ];
 
@@ -147,6 +149,9 @@ pub fn build_claude_command(model: Option<&str>, effort: Option<&str>, service_t
             "--strict-mcp-config",
             "--restricted",
             "--disable-slash-commands",
+            "--exclude-dynamic-system-prompt-sections",
+            "--system-prompt-snapshot",
+            "on",
             "--tools",
             &tools,
             "--allowedTools",

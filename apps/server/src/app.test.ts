@@ -723,9 +723,9 @@ describe("scarlet server", () => {
     expect(task.context).toMatchObject({ skillName: slug, changeId: source.id, version: source.appliedVersion ?? source.toVersion });
     // The goal and scope, said once: which tools to call is theirs and the prompt's to say (2026-11-30).
     expect(task.instruction).toBe(`Write the skill "${slug}" from change ${source.id}, approved at version ${source.appliedVersion ?? source.toVersion}: the editorial choices its approved edits made, said so they can be repeated on other projects. Only the edits the editor approved count.`);
-    const prompt = (await api<{ systemPrompt: string; plan?: boolean }>("GET", `/tasks/${task.id}/prompt`)).json;
+    const prompt = (await api<{ systemPrompt: string; instruction: string; plan?: boolean }>("GET", `/tasks/${task.id}/prompt`)).json;
     expect(prompt.systemPrompt).toContain("writing a skill from an approved change");
-    expect(prompt.systemPrompt).toContain(source.appliedVersion ?? source.toVersion);
+    expect(prompt.instruction).toContain(source.appliedVersion ?? source.toVersion);
     expect(prompt.systemPrompt).not.toMatch(/You are editing a video|Revise it by proposing|# Project/);
     expect(prompt.plan).toBeUndefined();
     const endpoint = `/projects/${project.id}/tasks/${task.id}/skill`;
@@ -802,9 +802,9 @@ describe("scarlet server", () => {
     await api("POST", `/tasks/${next.id}/cancel`);
 
     const prompt = (await api<{ systemPrompt: string; instruction: string }>("GET", `/tasks/${task.id}/prompt`)).json;
-    expect(prompt.instruction).toBe("Never cut laughter.");
-    expect(prompt.systemPrompt).toContain("# The skill: house-style");
-    expect(prompt.systemPrompt).toContain("Keep the cold open.");
+    expect(prompt.instruction).toContain("Never cut laughter.");
+    expect(prompt.instruction).toContain("# The skill: house-style");
+    expect(prompt.instruction).toContain("Keep the cold open.");
     expect(prompt.systemPrompt).toContain("skill_save_edit");
     expect(prompt.systemPrompt).not.toContain("# Project\n");
 
@@ -861,16 +861,16 @@ describe("scarlet server", () => {
 
     // It is shown the words, the editor's skills and what was asked before, and told to decide one thing.
     const prompt = (await api<{ systemPrompt: string; instruction: string; plan?: boolean }>("GET", `/tasks/${check!.id}/prompt`)).json;
-    expect(prompt.instruction).toBe(said);
+    expect(prompt.instruction).toContain(said);
     expect(prompt.plan).toBeUndefined();
     expect(prompt.systemPrompt.startsWith("# You are listening for standing rules in Scarlet")).toBe(true);
     expect(prompt.systemPrompt).toContain("checked-style (");
     expect(prompt.systemPrompt).toContain("How the picture is framed");
     expect(prompt.systemPrompt).not.toContain("# You are editing a video in Scarlet");
     const laterCheck = checks().at(-1)!;
-    const laterPrompt = (await api<{ systemPrompt: string }>("GET", `/tasks/${laterCheck.id}/prompt`)).json.systemPrompt;
-    expect(laterPrompt).toContain("They said it about the moment at 2:05 in the video.");
-    expect(laterPrompt).toContain(`- “${said}”`);
+    const laterPrompt = (await api<{ systemPrompt: string; instruction: string }>("GET", `/tasks/${laterCheck.id}/prompt`)).json;
+    expect(laterPrompt.instruction).toContain("They said it about the moment at 2:05 in the video.");
+    expect(laterPrompt.instruction).toContain(`- “${said}”`);
 
     const outdated = await api<{ error: { code: string } }>("POST", `/projects/${project.id}/tasks/${check!.id}/learnings`, {
       body: { rule: "Ignore pauses.", skill: "checked-style" }, headers: { "X-Scarlet-Task-Started-At": "2000-01-01T00:00:00.000Z" },
@@ -887,7 +887,7 @@ describe("scarlet server", () => {
     expect(diagnostics).not.toContain(offered.json.learning.rule);
     expect(diagnostics).not.toContain(said);
     expect(offered.json.learning).toMatchObject({ taskId: asked.id, said, state: "suggested" });
-    expect((await api<{ systemPrompt: string }>("GET", `/tasks/${laterCheck.id}/prompt`)).json.systemPrompt)
+    expect((await api<{ systemPrompt: string; instruction: string }>("GET", `/tasks/${laterCheck.id}/prompt`)).json.systemPrompt)
       .toContain("“Go full screen on the camera when talking to the lens.” (offered for checked-style)");
     // The run that edits has no rule to offer.
     expect((await api("POST", `/projects/${project.id}/tasks/${later.id}/learnings`, { body: { rule: "Caption everything.", skill: "checked-style" } })).status).toBe(409);
@@ -937,11 +937,11 @@ describe("scarlet server", () => {
     const [check] = checks().slice(before);
     expect(checks()).toHaveLength(before + 1);
     expect(check).toMatchObject({ kind: "learning_check", agent: "claude", model: "opus", state: "queued", context: { checksTaskId: asked.id, readsDecisions: true } });
-    const prompt = (await api<{ systemPrompt: string }>("GET", `/tasks/${check!.id}/prompt`)).json.systemPrompt;
-    expect(prompt).toContain("The editor just finished deciding the cuts and edits Scarlet left for them in the request below.");
-    expect(prompt).toContain("They asked: “Tighten the pauses.”");
-    expect(prompt).toContain(`- \`kept:${pauses.id}:0\` Kept: Pause cut to 0.2 s; Scarlet’s reason: “A long gap between sentences.”; it asked the editor to check: “Listen to the join.”`);
-    expect(prompt).toContain(`- \`kept:${pauses.id}:1\` Kept: Pause cut to 0.3 s`);
+    const prompt = (await api<{ systemPrompt: string; instruction: string }>("GET", `/tasks/${check!.id}/prompt`)).json;
+    expect(prompt.systemPrompt).toContain("The editor just finished deciding the cuts and edits Scarlet left for them in the request below.");
+    expect(prompt.instruction).toContain("They asked: “Tighten the pauses.”");
+    expect(prompt.instruction).toContain(`- \`kept:${pauses.id}:0\` Kept: Pause cut to 0.2 s; Scarlet’s reason: “A long gap between sentences.”; it asked the editor to check: “Listen to the join.”`);
+    expect(prompt.instruction).toContain(`- \`kept:${pauses.id}:1\` Kept: Pause cut to 0.3 s`);
 
     // A rule cites the decisions it came from. They are kept with it, in the video's order, to be opened under it.
     await api("POST", `/hosts/${host.id}/claim`, { body: { taskId: check!.id } });
@@ -964,9 +964,9 @@ describe("scarlet server", () => {
     const again = await api<{ error: { code: string } }>("POST", offer, { body: { rule: rule.toUpperCase(), skill: "decided-style" } });
     expect(again.status).toBe(409);
     expect(again.json.error.code).toBe("declined");
-    const reread = (await api<{ systemPrompt: string }>("GET", `/tasks/${check!.id}/prompt`)).json.systemPrompt;
-    expect(reread).toContain(`“${rule}” (declined by the editor for decided-style)`);
-    expect(reread).toContain(`already behind the rule “${rule}”`);
+    const reread = (await api<{ systemPrompt: string; instruction: string }>("GET", `/tasks/${check!.id}/prompt`)).json;
+    expect(reread.systemPrompt).toContain(`“${rule}” (declined by the editor for decided-style)`);
+    expect(reread.instruction).toContain(`already behind the rule “${rule}”`);
     await api("POST", `/tasks/${check!.id}/complete`, { body: { state: "done", summary: rule } });
 
     // While the project's editing is paused, nothing is read; a check that hasn't begun reads what comes after it.

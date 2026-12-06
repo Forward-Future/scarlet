@@ -64,10 +64,11 @@ it("hands off only kinds of work given to another model that is signed in now", 
   expect(handOffTypes(ctx, claude).map(t => [t.name, t.by])).toEqual([["Motion graphics", { agent: "gemini", model: "gemini-3-pro" }]]);
   // A request already on that model does the work itself.
   expect(handOffTypes(ctx, request("gemini", "gemini-3-pro"))).toEqual([]);
-  const prompt = taskPrompt(ctx, claude).systemPrompt;
+  const prompt = taskPrompt(ctx, claude).instruction;
   expect(prompt).toContain("# Work the editor gives to other models");
-  // What counts as each kind, and which model does it, is hand_off's to say.
-  expect(prompt).toContain("the editor gave Motion graphics to other models. `hand_off` says what counts as each");
+  // The prompt lists each kind, its model, and what counts as it so hand_off's tool schema stays static.
+  expect(prompt).toContain("Motion graphics");
+  expect(prompt).toContain("`hand_off`");
 });
 
 it("runs the hand-off beside the request with the editor's model, and its edits join the request with who made them", async () => {
@@ -87,7 +88,7 @@ it("runs the hand-off beside the request with the editor's model, and its edits 
   const prompt = taskPrompt(ctx, run!, { workDir: "/tmp/run" });
   expect(prompt.workspace).toBe(true);
   expect(prompt.systemPrompt).toContain("# You are doing one part of a request");
-  expect(prompt.systemPrompt).toContain("What the editor asked: \"Tighten it and add a lower third for Ana at 0:05\"");
+  expect(prompt.instruction).toContain("What the editor asked: \"Tighten it and add a lower third for Ana at 0:05\"");
   // It starts in a check slot while the request holds its own, and stays out of the project's conversation.
   const claimed = claimTask(ctx, host, undefined, [], undefined, ["gemini"]);
   expect(claimed?.id).toBe(run!.id);

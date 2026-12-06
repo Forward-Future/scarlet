@@ -186,19 +186,24 @@ describe("brief tools", () => {
     }
   });
 
-  it("leaves Claude Code's and Codex's tools as they were", async () => {
-    for (const agent of ["claude", "codex"] as const) {
-      const tools = await listed(agent);
-      expect(tools.map(t => t.name)).not.toContain("tool_help");
-      expect(tools.map(t => t.name)).not.toContain("tool_call");
-      expect(tools.length).toBeGreaterThan(40);
-      // Whole descriptions and parameters, with tool search's mark on the few sent from the start.
-      for (const tool of tools) {
-        expect(tool.description, tool.name).not.toMatch(/tool_help|tool_call/);
-        expect(tool._meta?.["anthropic/alwaysLoad"] === true, tool.name).toBe(ALWAYS_LOADED_TOOLS.has(tool.name));
-      }
-      expect(JSON.stringify(tools.find(t => t.name === "dialogue_apply_cuts")!.inputSchema)).toContain("\"description\"");
+  it("leaves Claude Code's tools whole and briefs Codex's tools", async () => {
+    const claudeTools = await listed("claude");
+    expect(claudeTools.map(t => t.name)).not.toContain("tool_help");
+    expect(claudeTools.map(t => t.name)).not.toContain("tool_call");
+    expect(claudeTools.length).toBeGreaterThan(40);
+    // Whole descriptions and parameters, with tool search's mark on the few sent from the start.
+    for (const tool of claudeTools) {
+      expect(tool.description, tool.name).not.toMatch(/tool_help|tool_call/);
+      expect(tool._meta?.["anthropic/alwaysLoad"] === true, tool.name).toBe(ALWAYS_LOADED_TOOLS.has(tool.name));
     }
+    expect(JSON.stringify(claudeTools.find(t => t.name === "dialogue_apply_cuts")!.inputSchema)).toContain("\"description\"");
+
+    // Codex has no native ToolSearch, so it gets the compact brief-tool catalog to save upfront schema tokens.
+    const codexTools = await listed("codex");
+    expect(codexTools.map(t => t.name)).toContain("tool_help");
+    expect(codexTools.map(t => t.name)).toContain("tool_call");
+    expect(codexTools.length).toBeLessThan(15);
+    expect(JSON.stringify(codexTools).length).toBeLessThan(JSON.stringify(claudeTools).length / 4);
   });
 
   it("keeps every tool inside Claude Code's 4,096-character description cap on Ollama, LM Studio, OpenRouter and a custom endpoint", async () => {

@@ -351,9 +351,9 @@ it("carries a paused run on in its CLI session on the same model, and a run the 
   expect(resumed.instruction).toMatch(/^The editor paused editing while you were working on this request, and has resumed it\.[^\n]*\n\nSince you stopped:\n/);
   expect(resumed.instruction).toContain("Saved change chg_intro [approved]");
   for (const held of ["Tighten the intro", "Resume this interrupted request."]) expect(resumed.instruction).not.toContain(held);
-  // Its system prompt carries the request as first asked, as the session's first prompt did, not the recap.
-  expect(resumed.systemPrompt).toContain("Tighten the intro");
+  // Its system prompt stays identical to the static prefix of the session's first prompt, with no volatile recap.
   expect(resumed.systemPrompt).not.toContain("Resume this interrupted request.");
+  expect(resumed.systemPrompt).toContain("# You are editing a video in Scarlet");
   // The host found no such session: the recap goes to a fresh one.
   expect((await prompt(next.id, true)).instruction).toContain("Resume this interrupted request.");
 
@@ -399,7 +399,7 @@ it("tells a look at a frame nothing of the video's timeline or skills, and a req
   await claim(frame.id);
   const versions = vi.spyOn(app.ctx.repos.versions, "get");
   const skills = vi.spyOn(app.ctx.repos.skills, "select");
-  expect((await prompt(frame.id)).systemPrompt).toContain("30");
+  expect((await prompt(frame.id)).instruction).toContain("30");
   expect(versions).not.toHaveBeenCalled();
   expect(skills).not.toHaveBeenCalled();
 
@@ -411,7 +411,7 @@ it("tells a look at a frame nothing of the video's timeline or skills, and a req
   app.ctx.log = line => lines.push(line);
   const revision = createTask(app.ctx, { projectId: project.id, kind: "revise", agent: "claude", instruction: "Later",
     context: { changeId: "chg_staged", cutIndex: 0, time: 12 }, createdBy: scarlet });
-  expect((await prompt(revision.id)).systemPrompt).toContain("Change chg_staged [ready]");
+  expect((await prompt(revision.id)).instruction).toContain("Change chg_staged [ready]");
   expect(versions.mock.calls.some(([, version]) => version === "ver_gone" || version === "ver_gone_too")).toBe(false);
   expect(lines.filter(line => line.includes("without its diff"))).toEqual([]);
 });
@@ -461,8 +461,8 @@ it("hands off silently when switching models on an answer or on resume-editing, 
   expect(handoff.instruction).toContain("Trimmed the opening false start.");
   expect(handoff.instruction).toContain("Scanned source seconds on cam: 0–120");
   expect(handoff.instruction).toContain("Saved change chg_part1 [ready]");
-  expect(handoff.systemPrompt).toContain("Should I keep the sigh at 1:12?");
-  expect(handoff.systemPrompt).toContain("Cut the sigh too.");
+  expect(handoff.instruction).toContain("Should I keep the sigh at 1:12?");
+  expect(handoff.instruction).toContain("Cut the sigh too.");
   await api("POST", `/tasks/${asking.id}/cancel`);
 
   // Same-model answer (even with effort change) keeps the CLI session intact.

@@ -109,7 +109,7 @@ export function registerLearnTools(deps: LearnToolsDeps) {
     if (deps.watcher) {
       tool(
         "learn_watch",
-        `Ask Scarlet's vision helper (${deps.watcher.label ?? deps.watcher.agent}) to watch a stretch of a reference video and describe pacing, transitions, motion graphics animations, captions, framing, and delivery. Use when your own model cannot watch MP4 files directly.`,
+        "Ask Scarlet's vision helper to watch a stretch of a reference video and describe pacing, transitions, motion graphics animations, captions, framing, and delivery. Use when your own model cannot watch MP4 files directly.",
         {
           videoId: z.string().min(1).describe("Reference video id"),
           from: z.number().nonnegative().describe("Start second"),
@@ -136,7 +136,7 @@ export function registerLearnTools(deps: LearnToolsDeps) {
     if (deps.listener) {
       tool(
         "learn_listen",
-        `Ask Scarlet's listening helper (${deps.listener.label ?? deps.listener.agent}) to listen to a stretch of a reference video and describe speech pacing, pauses, music bed, sound effects, transitions, and vocal energy. Use when your own model cannot hear audio directly.`,
+        "Ask Scarlet's listening helper to listen to a stretch of a reference video and describe speech pacing, pauses, music bed, sound effects, transitions, and vocal energy. Use when your own model cannot hear audio directly.",
         {
           videoId: z.string().min(1).describe("Reference video id"),
           from: z.number().nonnegative().describe("Start second"),

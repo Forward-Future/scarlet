@@ -1,8 +1,9 @@
 import { join } from "node:path";
-import { buildSystemPrompt, type EarlierRequest } from "@scarlet/mcp/prompt";
+import { buildPromptParts, type EarlierRequest } from "@scarlet/mcp/prompt";
 import { agentCapabilities, cutText, harnessResumes, wellFormed, isAsideTask, isHandOff, isLearnFromVideo, isLayerCheck, isLearningCheck, isListenCheck, isProjectEditTask, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, taskRunKind, workspaceCapabilities, type Skill, type Task, type TaskEvent, type TaskPrompt } from "@scarlet/shared";
 import type { Change, Project } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
+import { now as nowIso } from "../db.js";
 import { notFound } from "../errors.js";
 import { errorMessage } from "../util.js";
 import { changeDiff, cutRevisionReference, passToRevise } from "./changes.js";
@@ -168,7 +169,15 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
   const listens = isListenCheck(task) || isLearnFromVideo(task) || task.kind === "watch_review_check";
   const told = { ...task, instruction };
   const activeSkills = aside ? [] : taskSkills(ctx, task);
-  const systemPrompt = buildSystemPrompt({
+  const workspace = aside || (!isProjectEditTask(task) && !handOff) ? undefined : (() => {
+    try {
+      return computeWorkspaceStateSummary(ctx, project.id, task.context.branch ?? project.branch);
+    } catch {
+      return undefined;
+    }
+  })();
+  const offeredTaskModels = handOff ? undefined : handOffTypes(ctx, task);
+  const promptInput = {
     project: { project, timeline: !aside && project.head ? resolveTimeline(ctx, project, "head") : null },
     task: now ? { ...told, context: { ...c, changeId: now.change.id, cutIndex: now.index } } : told,
     notes,
@@ -182,13 +191,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     qa: resumeSession ? undefined : pairQuestionsAndAnswers(events),
     earlier: earlierRequests(ctx, task),
     otherVersions: aside || !isProjectEditTask(task) ? undefined : otherVersionsSummary(ctx, project),
-    workspace: aside || (!isProjectEditTask(task) && !handOff) ? undefined : (() => {
-      try {
-        return computeWorkspaceStateSummary(ctx, project.id, task.context.branch ?? project.branch);
-      } catch {
-        return undefined;
-      }
-    })(),
+    workspace,
     skills: activeSkills,
     editSkill: editSkill ?? undefined,
     editStyleGuide,
@@ -221,15 +224,36 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     // The kinds of work the editor gave other models, for a request to hand off; what a hand-off is doing, for one.
     ...(handOff && c.handOff ? { handOff: { name: c.handOff.name, description: c.handOff.description,
       request: requestText(requestOf(ctx, task)), ...unknownGraphics(ctx, task, activeSkills) } }
-      : { taskModels: handOffTypes(ctx, task) }),
+      : { taskModels: offeredTaskModels }),
     hasListener: !aside && Boolean(listenerFor(ctx, task)),
-  });
+  };
+  const { systemPrompt: builtSystemPrompt, contextMessage, includesInstruction } = buildPromptParts(promptInput);
+  const cleanSystemPrompt = wellFormed(builtSystemPrompt);
+  const rootId = runRoot(task);
+  const inheritedWorkspaceId = task.sessionWorkspaceId ?? (task.resumeRootId ? ctx.repos.tasks.get(task.resumeRootId)?.sessionWorkspaceId : undefined);
+  const warm = !opts.fresh && !resumeSession && !task.resumeRootId && !last
+    ? findWarmSession(ctx, task, cleanSystemPrompt)
+    : undefined;
+  const extendedCacheTtl = isProjectEditTask(task) && (
+    Boolean(resumeSession || warm)
+    || Boolean(offeredTaskModels?.length)
+    || c.dialogueOperation === "first-cut"
+    || Boolean(workspace && (workspace.mediaProcessing.ingesting > 0 || workspace.mediaProcessing.transcribing > 0))
+  );
   // Whether the host launches the CLI with its own to-do tool on, with its shell, file and web tools (every request:
   // the editor's decision of 2026-11-21 that no rule in Scarlet's code picks which run gets them, so what to use them
   // for is the model's call), and what it says when it refuses a tool.
   // A listen is launched with its harness's own tools as well: Gemini hears a passage only by opening its file there.
-  const launch = { ...(plans && { plan: true }), ...((!aside || listens) && { workspace: true }), refusedTool: aside && !listens ? REFUSED_TOOL : REFUSED_OUTSIDE };
+  const launch = {
+    ...(plans && { plan: true }),
+    ...((!aside || listens) && { workspace: true }),
+    ...(extendedCacheTtl && { extendedCacheTtl: true }),
+    refusedTool: aside && !listens ? REFUSED_TOOL : REFUSED_OUTSIDE,
+  };
   if (resumeSession) {
+    // Freeze the static system prompt across resumes so edited skills/styles/settings mid-session never bust the cache.
+    const snapshotKey = inheritedWorkspaceId ?? rootId;
+    const frozenSystemPrompt = loadPromptSnapshot(ctx, snapshotKey) ?? cleanSystemPrompt;
     const since = before ? sinceStoppedInstruction(ctx, before, task.resumeRootId!, task.id) : "";
     const answerMediaIds = answered && Array.isArray(last?.data?.mediaIds)
       ? last.data.mediaIds.filter((id): id is string => typeof id === "string")
@@ -240,11 +264,105 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
         return m ? `"${m.name}" (${m.kind}, mediaId ${m.id})` : `mediaId ${id}`;
       }).join(", ")}.`
       : "";
-    return { systemPrompt: wellFormed(systemPrompt), instruction: wellFormed(answered ? `The editor answered: "${last!.text.trim()}"${answerMediaNote}\nContinue the task with that answer.`
-      : `${task.resumesAfterProjectStop ? PAUSED : before?.connectionLost ? RECONNECTED : INTERRUPTED}${since ? `\n\n${since}` : ""}`), resumeSession, ...launch };
+    return {
+      systemPrompt: wellFormed(frozenSystemPrompt),
+      instruction: wellFormed(answered ? `The editor answered: "${last!.text.trim()}"${answerMediaNote}\nContinue the task with that answer.`
+        : `${task.resumesAfterProjectStop ? PAUSED : before?.connectionLost ? RECONNECTED : INTERRUPTED}${since ? `\n\n${since}` : ""}`),
+      resumeSession,
+      ...(inheritedWorkspaceId && { sessionWorkspaceId: inheritedWorkspaceId }),
+      ...launch,
+    };
   }
+  if (warm) {
+    // Carry the warm workspace owner onto this task so any Q&A pause, interrupt, or next follow-up stays in that folder.
+    setTaskSessionWorkspace(ctx, task.id, warm.workspaceId);
+    const sameThread = (task.context.threadId ?? rootId) === (warm.prevTask.context.threadId ?? runRoot(warm.prevTask));
+    const deltaAsked = sameThread
+      ? (c.asked ?? c.message ?? rawInstruction)
+      : rawInstruction;
+    const deltaInstruction = deltaAsked + (FROZEN_CUT_REFERENCE.test(deltaAsked) || !record || record.projectId !== task.projectId
+      ? "" : aboutStagedCut(record, now?.index ?? c.cutIndex, c));
+    const deltaParts = buildPromptParts({
+      ...promptInput,
+      task: { ...promptInput.task, instruction: deltaInstruction },
+      earlier: undefined,
+    });
+    // The warm session already knows its task artifact directory from turn 1.
+    const deltaBody = deltaParts.contextMessage.replace(/^Your task artifact directory is:[^\n]*(?:\n\n)?/, "").trim();
+    const followUp = [
+      "The editor sent a new request on this project. Current project, workspace, and task details are below; check timeline and change states if needed before editing.",
+      deltaBody,
+    ].filter(Boolean).join("\n\n");
+    return {
+      systemPrompt: warm.systemPrompt,
+      instruction: wellFormed(firstMessage(followUp)),
+      resumeSession: warm.sessionId,
+      sessionWorkspaceId: warm.workspaceId,
+      ...launch,
+    };
+  }
+  if (opts.fresh && task.sessionWorkspaceId) {
+    setTaskSessionWorkspace(ctx, task.id, undefined);
+  }
+  savePromptSnapshot(ctx, rootId, cleanSystemPrompt);
+  const rawFirst = includesInstruction
+    ? (contextMessage.trim() || instruction.trim())
+    : [contextMessage.trim(), instruction.trim()].filter(Boolean).join("\n\n");
   // Every reader takes the prompt: the desktop host's JSON reader refuses a message with half a character in it.
-  return { systemPrompt: wellFormed(systemPrompt), instruction: wellFormed(firstMessage(instruction.trim())), ...launch };
+  return { systemPrompt: cleanSystemPrompt, instruction: wellFormed(firstMessage(rawFirst)), ...launch };
+}
+
+/**
+ * Look for a warm finished CLI session from the immediately preceding project-edit request on the same project,
+ * branch, host, model, and options whose frozen static system prompt matches byte-for-byte.
+ */
+function findWarmSession(
+  ctx: Ctx,
+  task: Task,
+  systemPrompt: string,
+): { sessionId: string; workspaceId: string; systemPrompt: string; prevTask: Task } | undefined {
+  if (!isProjectEditTask(task) || !harnessResumes(task.agent) || !task.hostId) return undefined;
+  const branch = task.context.branch ?? "main";
+  const createdAt = task.createdAt ?? nowIso();
+  const recent = ctx.repos.tasks.select(
+    `project_id = ? AND id != ? AND created_at <= ?
+       AND kind IN (SELECT value FROM json_each(?))
+       AND coalesce(json_extract(json, '$.context.branch'), 'main') = ?`,
+    [task.projectId, task.id, createdAt, JSON.stringify(PROJECT_EDIT_TASK_KINDS), branch],
+    "created_at DESC, rowid DESC LIMIT 1",
+  );
+  const prev = recent[0];
+  if (!prev || prev.state !== "done") return undefined;
+  if (!prev.session?.id || prev.session.agent !== task.agent) return undefined;
+  if (!prev.sessionWarmUntil || !(Date.parse(prev.sessionWarmUntil) > Date.now())) return undefined;
+  if (prev.hostId !== task.hostId) return undefined;
+  if ((prev.model ?? "") !== (task.model ?? "")) return undefined;
+  if ((prev.effort ?? "") !== (task.effort ?? "")) return undefined;
+  if (Boolean(prev.fast) !== Boolean(task.fast)) return undefined;
+  if ((prev.serviceTier ?? "") !== (task.serviceTier ?? "")) return undefined;
+  const workspaceId = prev.sessionWorkspaceId ?? runRoot(prev);
+  const snapshot = loadPromptSnapshot(ctx, workspaceId);
+  if (!snapshot || snapshot !== systemPrompt) return undefined;
+  return { sessionId: prev.session.id, workspaceId, systemPrompt: snapshot, prevTask: prev };
+}
+
+function setTaskSessionWorkspace(ctx: Ctx, taskId: string, workspaceId: string | undefined): void {
+  const existing = ctx.repos.tasks.get(taskId);
+  if (!existing || existing.sessionWorkspaceId === workspaceId) return;
+  ctx.repos.tasks.put({ ...existing, sessionWorkspaceId: workspaceId });
+}
+
+/** Load the frozen static system prompt saved when a run first started (for exact prefix reuse on resume / follow-up). */
+export function loadPromptSnapshot(ctx: Ctx, taskId: string): string | undefined {
+  const row = ctx.db.prepare("SELECT system_prompt FROM task_prompt_snapshots WHERE task_id = ?").get(taskId) as { system_prompt: string } | undefined;
+  return row?.system_prompt;
+}
+
+/** Save the static system prompt for a run root if the task exists in SQLite (unit tests may pass synthetic tasks). */
+export function savePromptSnapshot(ctx: Ctx, taskId: string, systemPrompt: string): void {
+  const exists = ctx.db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(taskId);
+  if (!exists) return;
+  ctx.db.prepare("INSERT OR REPLACE INTO task_prompt_snapshots (task_id, system_prompt, created_at) VALUES (?, ?, ?)").run(taskId, systemPrompt, nowIso());
 }
 
 /**
