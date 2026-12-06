@@ -9,9 +9,7 @@ import { ReviewActions } from "../../components/review/ReviewActions";
 import { AddTodo, EditVersion, RejectEdit, type RejectedEdit } from "../../components/review/ThreadEdits";
 import { Linked, linkedText } from "../../components/ui/Linked";
 import { Icon } from "../../components/ui/primitives";
-import { taskModelName } from "../../components/shell/TaskModelsSettings";
 import { useProjectStore } from "../../stores/project";
-import { useHostsStore } from "../../stores/hosts";
 import { editNote } from "../../lib/editKind";
 import { clock as clockLabel, lengthLabel } from "../../lib/format";
 import { blurOnPointerClick, useHotkeys } from "../../lib/hotkeys";
@@ -173,16 +171,6 @@ function useRestored(projectId: string, key: string) {
   return notice?.phase === "done";
 }
 
-/**
- * Who made an edit the chat's model handed to the model the editor chose for its kind of work: a quiet label in the
- * card's row, "Motion graphics · Gemini 3 Pro". An edit the chat's model made itself has none.
- */
-function MadeBy({ by }: { by: NonNullable<Change["handedOff"]> }) {
-  const hosts = useHostsStore(s => s.hosts);
-  const model = taskModelName(hosts, by);
-  return <span className="edit-card-by" title={`Done by ${model}, the model you chose for ${by.name} in Settings`}>{by.name} · {model}</span>;
-}
-
 /** A rejected edit shows where it was and says so, just rejected or opened again from its row. */
 export function RejectedEditCard({ edit }: { edit: ThreadEdit }) {
   return <section className="edit-card is-rejected" role="region" aria-label="Rejected edit">
@@ -193,18 +181,15 @@ export function RejectedEditCard({ edit }: { edit: ThreadEdit }) {
   </section>;
 }
 
-export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPlace, flaggedCount, editDid, selectedMoment,
-  shownKind, shownMarker, reviewRange, onPlayCheck, visiting, beforeCut, cutBeforeTimeline, cutBeforeError, onRetryCutBefore,
+export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid, selectedMoment,
+  shownMarker, reviewRange, onPlayCheck, visiting, beforeCut, cutBeforeTimeline, cutBeforeError, onRetryCutBefore,
   media, removedLength, otherCuts, scriptKey, scriptOpen, onToggleScript, shownSource, sourceKey, sourceOpen, onToggleSource, cutSwitched, cutTake, appliedSide, workspaceActive,
-  cutKey, onChooseCutSide, setCompareHost, onRevise, onKeep, kept, onSentAdd, onPressAdd, onFailedAdd, appliedTarget, rejectTarget, openEditKey, rejectedEdits, onEngineReject, onSentReject, madeBy, asking }: {
+  cutKey, onChooseCutSide, setCompareHost, onRevise, onKeep, kept, onSentAdd, onPressAdd, onFailedAdd, appliedTarget, rejectTarget, openEditKey, rejectedEdits, onEngineReject, onSentReject, asking }: {
   projectId: string;
   focusThread: Thread;
   reviewingEdit: ThreadEdit;
-  editPlace: number;
-  flaggedCount: number;
   editDid?: ReactNode;
   selectedMoment?: { edits: ThreadEdit[]; members: ThreadEdit[] };
-  shownKind?: string;
   shownMarker: boolean;
   reviewRange?: TimeRange;
   onPlayCheck(index: number): void;
@@ -247,8 +232,6 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPla
   rejectedEdits?: RejectedEdit[];
   onEngineReject(asked: boolean): void;
   onSentReject(sent: { task?: Task; version?: string }): void;
-  /** The task model that made it, when the chat's model handed it off. */
-  madeBy?: Change["handedOff"];
   /**
    * The request about this edit has stopped to ask the editor something. The card stays up with the question, and
    * Needs your answer stands where the decisions were until they answer in the chat.
@@ -259,30 +242,23 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPla
   const checks = reviewingEdit.checks;
   const hasSeveral = !!checks && checks.length > 1;
   const note = <EditNote key={editKey(reviewingEdit)} text={editNote(hasSeveral ? { ...reviewingEdit, check: undefined } : reviewingEdit, !!reviewRange)} />;
-  const checkButton = (range: TimeRange, index: number, cue?: string) =>
-    <button type="button" className="edit-card-length is-check" aria-label={cue && `Check: ${cue}, ${checkSpan(range)}`}
-      title={`Play the part to check, ${checkSpan(range)}`} onClick={e => { blurOnPointerClick(e); onPlayCheck(index); }}>Check</button>;
+  const checkTimeLink = (range: TimeRange, index: number, cue?: string) =>
+    <button type="button" className="simple-link edit-card-check-time" aria-label={cue && `Check: ${cue}, ${checkSpan(range)}`}
+      title={`Play the part to check, ${checkSpan(range)}`} onClick={e => { blurOnPointerClick(e); onPlayCheck(index); }}>{checkSpan(range)}</button>;
   return <section className={restored ? "edit-card is-restored" : "edit-card"} role="region" aria-label="Applied edit">
     {/* Whose footage is playing, and nothing else: the lit icon in the row under it is the way back, and names its key. */}
     {visiting && <PlayingTakenOut at={visiting.at} />}
     <div className="edit-card-bar">
-      {/* A flagged edit still to check leads with its place among the ones that are: nothing else says how many are left. */}
-      {editPlace >= 0 && <span className="edit-card-count" title="Edits still to check">{editPlace + 1} of {flaggedCount}</span>}
       {/* The note explains the choice and includes any cue for the editor to check. */}
       {/* It's on up to two lines, so an edit with a short note is a single line. A clipped note opens on a click. */}
       {editDid || hasSeveral ? <div className="edit-card-text">{editDid}{note}
         {hasSeveral && <ul className="edit-card-checks" aria-label="Warnings on this edit">{checks.map((cue, i) =>
           <li key={i}><span><Linked text={cue.reviewSays ?? cue.check} /></span>
-            {reviewRange && cue.reviewRange && checkButton(cue.reviewRange, i, cue.reviewSays ?? cue.check)}</li>)}</ul>}
+            {reviewRange && cue.reviewRange && checkTimeLink(cue.reviewRange, i, cue.reviewSays ?? cue.check)}</li>)}</ul>}
       </div> : note}
-      {/* A moment of a pass's list is its edits together: the pill says how many, and names them on hover. */}
-      {selectedMoment ? <span className="edit-card-length is-kind" title={selectedMoment.members.map(e => e.label).join("\n")}>
-        {selectedMoment.edits.length} edits</span>
-        : !beforeCut && shownKind && <span className={reviewingEdit.kind === "restore" ? "edit-card-length is-added" : "edit-card-length is-kind"}>{shownKind}</span>}
-      {/* Scarlet asks the editor to look or listen at a part of the video, which the timeline marks. It is a pill like the
-          edit's kind, in amber: a press plays just that part, and its times are on hover. */}
-      {reviewRange && !hasSeveral && checkButton(reviewRange, 0)}
-      {madeBy && <MadeBy by={madeBy} />}
+      {/* A moment of a pass's list is its edits together: the tag says how many, and names them on hover. */}
+      {selectedMoment && <span className="edit-card-length is-kind" title={selectedMoment.members.map(e => e.label).join("\n")}>
+        {selectedMoment.edits.length} edits</span>}
     </div>
     {/* A cut reads from the version before it. Until that arrives the mark stands alone and says the words are on their
         way, as a call's does. When it couldn't be read the passage offers to ask again, with why on hover. */}
@@ -375,7 +351,6 @@ export function CallCard({ projectId, pass, openCall, listening, callAt, callHis
         <CutWordsLine key={`what ${callKey}`} timeline={callWords.timeline} media={media} range={callWords.range} length={callLength} verb="Cut" />
         <EditNote key={callKey} text={openCall.reason} unchecked={openCall.unchecked} /></div>
         : <EditNote key={callKey} text={openCall.reason} unchecked={openCall.unchecked} />}
-      {pass.handedOff && <MadeBy by={pass.handedOff} />}
     </div>
     {/* A call hasn't come out yet, so its words are marked in amber. When the pass's version couldn't be loaded there
         is nothing to read them on: the passage stops waiting and offers to ask again, as it does for the words. */}
