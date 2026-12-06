@@ -298,6 +298,39 @@ describe("a saved card with a slot for a picture", () => {
     expect(files.map(f => f.name)).toEqual(["shot.png"]);
     expect(await files[0]!.text()).toBe("SHOT_PNG");
   });
+
+  it("returns a collectible jobId when a graphic render is queued or still drawing and collects it cleanly", async () => {
+    routes["POST /projects/prj_1/graphics"] = (_init, url) => {
+      expect(Number(url.searchParams.get("wait"))).toBeGreaterThan(0);
+      expect(Number(url.searchParams.get("wait"))).toBeLessThanOrEqual(200);
+      return new Response(JSON.stringify({ status: "queued", jobId: "grj_slow", queuePosition: 2, elapsedSeconds: 100 }), {
+        status: 202,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+    routes["GET /projects/prj_1/graphics/jobs/grj_slow"] = (_init, url) => {
+      expect(Number(url.searchParams.get("wait"))).toBeGreaterThan(0);
+      return renderResult({ name: "Queued card" });
+    };
+
+    const c = await connect();
+    const pending = await call(c, "graphic_render", { html: "<p>Slow</p>", duration: 25 });
+    expect(pending.isError).toBeFalsy();
+    expect(firstJson(pending)).toMatchObject({
+      status: "queued",
+      jobId: "grj_slow",
+      queuePosition: 2,
+      next: expect.stringContaining("grj_slow"),
+    });
+
+    const conflict = await call(c, "graphic_render", { jobId: "grj_slow", html: "<p>Nope</p>" });
+    expect(conflict.isError).toBe(true);
+
+    const collected = await call(c, "graphic_render", { jobId: "grj_slow" });
+    expect(collected.isError).toBeFalsy();
+    expect(firstJson(collected)).toMatchObject({ mediaId: "med_gfx", name: "Lower third" });
+    expect(images(collected)).toEqual(["SlBFR0E="]);
+  });
 });
 
 describe("graphic_get", () => {
