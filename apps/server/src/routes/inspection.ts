@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { audition, soundPicture, contactSheet, edgeStrips, renderTimelineFrame, renderTimelineGray, fileInDirectoryAsync, hasLoudnessEffects, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveLoudness, resolveMediaFileAsync, reviewWindow, snapRange, watchClip, type HeardAudio, type PictureActivity } from "@scarlet/render";
+import { audition, auditionEdit, auditionRange, soundPicture, contactSheet, edgeStrips, renderTimelineFrame, renderTimelineGray, fileInDirectoryAsync, hasLoudnessEffects, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveLoudness, resolveMediaFileAsync, reviewWindow, snapRange, watchClip, type HeardAudio, type PictureActivity } from "@scarlet/render";
 import { AcousticWordsRequest, EditAudioRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, TimelinePicturesRequest, TimelineEdgesRequest, SourceAudioRequest, WatchClipRequest, SoundPictureRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, SCENE_SHEET_SECONDS, type CutEvent, type EditAudioResult, type WatchClipResult, type InspectionResult, type InspectionWindow, type PictureActivityWindow, type TimelineEdgesResult } from "@scarlet/shared";
 import { applyOps, clipEnd, diffTimelines, timelineDuration, TimelineOp, type MediaAsset, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
@@ -374,7 +374,7 @@ export function inspectionRoutes(ctx: Ctx) {
   });
 
   // The edit's own sound over a stretch of the timeline, as the viewer will hear it: every cut, crossfade, level, effect
-  // and music bed mixed, read from the preview render of that stretch. A recording's own sound is `source-audio`; what a
+  // and music bed mixed, with the same timing and encoding as its preview. A recording's own sound is `source-audio`; what a
   // model checks a join or an audio effect by is this.
   r.post("/projects/:id/edit-audio", async c => {
     const body = await jsonBody(c, EditAudioRequest);
@@ -383,14 +383,14 @@ export function inspectionRoutes(ctx: Ctx) {
     const duration = timelineDuration(timeline);
     if (body.from >= duration - 0.01) throw badRequest("outside_timeline", `The edit is ${+duration.toFixed(2)} s long: choose a stretch that starts before it ends.`);
     const asked = { start: body.from, end: Math.min(body.to, duration) };
-    const range = snapRange(asked, project.settings.fps);
+    const range = auditionRange(asked, project.settings.fps);
     const render = await ctx.renders.withSources(project.id, timeline.version, () =>
-      ctx.renders.request({ projectId: project.id, version: timeline.version, range, kind: "segment", quality: "preview" }));
+      ctx.renders.request({ projectId: project.id, version: timeline.version, range, kind: "segment", quality: "preview", audioOnly: true }));
     if (render.state !== "done" || !render.path) return c.json({ state: "preparing", renderIds: [render.id], version: timeline.version } satisfies EditAudioResult);
     const file = await fileInDirectoryAsync(ctx.paths.renders(project.id), render.path);
     if (!file) throw notFound("preview file");
     const origin = render.range?.start ?? range.start;
-    const wav = await ctx.track(audition(file, { start: asked.start - origin, end: asked.end - origin }, ctx.projectSignal(project.id)), project.id);
+    const wav = await ctx.track(auditionEdit(file, { start: asked.start - origin, end: asked.end - origin }, ctx.projectSignal(project.id)), project.id);
     return c.json({ state: "ready", wav, version: timeline.version, from: asked.start, to: asked.end } satisfies EditAudioResult);
   });
 

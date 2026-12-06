@@ -282,7 +282,9 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   // Before the first call opens the queued preview can warm its decoder without taking the working transport.
   const canWarmNext = allowStandby && !source && (!playing || (!!reviewCut && playbackReady));
   const nextCut = canWarmNext ? simple.nextCutPlayback : undefined;
-  useCutAudio(allowStandby && !!(reviewCut || nextCut), allowStandby);
+  // Pausing background media preparation must not put the audio device to sleep
+  // while the editor is seeking or playing an already prepared video.
+  useCutAudio(allowStandby && !!(reviewCut || nextCut), active && visible);
   const pairKey = reviewCut?.key ?? nextCut?.key;
   const revision = current.renderSettingsRevision;
   const upcoming = useRef<{ revision?: number; plan: PreparedCut }>(undefined);
@@ -394,7 +396,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   // held before the player is: the player's pause reaches the clip too, and would leave it stopped.
   const scrubStart = useCallback((gesture: AbortSignal) => {
     const held = beforeShown.current ? beforeClip.current?.scrub() : undefined;
-    const release = pauseForScrub(gesture);
+    const release = pauseForScrub(gesture, fps);
     if (!held) return release;
     return (how?: ScrubRelease) => {
       release(how);
@@ -403,7 +405,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
       if (beforeShown.current) held.carryOn();
       else if (held.playing) player.play();
     };
-  }, []);
+  }, [fps]);
   const [selectedTime, setSelectedTime] = useState<number>();
   const atSelectedFrame = usePlayerStore(s => selectedTime !== undefined && Math.abs(selectedTime - s.time) < 0.5 / fps);
   useLayoutEffect(() => { setSelectedTime(undefined); }, [cacheVersion, source?.id, shownCut.branch]);
@@ -789,7 +791,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
             {draftFailed ? <>Couldn’t open this version.<button className="btn-ghost" onClick={onRetryDraft}>Retry</button></>
               : !openingJoin && "Opening the suggestion…"}
           </div> : fullVideoUrl ? <CachedVideo key={`${fullVideoUrl}:${formatKey}`} url={fullVideoUrl} frameAspect={mockCanvasAspect} label={source?.name ?? (draftVersion ? "Suggested video" : "The video")}
-            hidden={false} active={active} autoPlay={!!source && autoPlaySource} joins={joined?.clock} onHdrFallback={showingHdr ? hdr?.fail : undefined} />
+            preview={!source && !showingHdr} hidden={false} active={active} autoPlay={!!source && autoPlaySource} joins={joined?.clock} onHdrFallback={showingHdr ? hdr?.fail : undefined} />
           : joined ? <div className="absolute inset-0">
             <CutStream key={`${joined.version}:${formatKey}`} project={current.project} timeline={joined.timeline} version={joined.version} joins={joined.clock} proposed onStart={noop} />
           </div> : draftVersion && draft ? <div className="absolute inset-0">

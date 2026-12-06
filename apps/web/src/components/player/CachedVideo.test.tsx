@@ -22,6 +22,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   usePlayerStore.setState(initial, true);
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -54,6 +55,170 @@ it("loads a file whose read failed again by itself, where the editor was, and pl
   await opens(60);
   expect(video().currentTime).toBe(12.5);
   expect(play).toHaveBeenCalledTimes(1);
+});
+
+it("honors a newer timeline seek while a failed file reopens", async () => {
+  await show();
+  await opens(60);
+  player.seek(12.5);
+  vi.spyOn(video(), "load").mockImplementation(() => {});
+  await fails();
+  player.seek(48);
+  player.seek(6);
+  await opens(60);
+  expect(video().currentTime).toBe(6);
+});
+
+async function reopenPlayingFile() {
+  usePlayerStore.setState({ time: 12.5 });
+  await show();
+  await opens(60);
+  const el = video();
+  const paused = vi.spyOn(el, "paused", "get").mockReturnValue(false);
+  const play = vi.spyOn(el, "play").mockResolvedValue();
+  vi.spyOn(el, "load").mockImplementation(() => {
+    paused.mockReturnValue(true);
+    Object.defineProperty(el, "readyState", { configurable: true, value: 0 });
+    usePlayerStore.getState().setTime(0);
+  });
+  await fails();
+  return play;
+}
+
+it.each(["stop", "toggle"])("honors %s while a playing file reopens, even without a native pause event", async action => {
+  const play = await reopenPlayingFile();
+  expect(player.isPlaying()).toBe(true);
+  if (action === "stop") player.shuttleStop();
+  else player.toggle();
+  await opens(60);
+  expect(video().currentTime).toBe(12.5);
+  expect(play).not.toHaveBeenCalled();
+  expect(player.isPlaying()).toBe(false);
+});
+
+it("resumes only once at the saved position after two consecutive read failures", async () => {
+  const play = await reopenPlayingFile();
+  await fails();
+  await opens(60);
+  expect(video().currentTime).toBe(12.5);
+  expect(play).toHaveBeenCalledTimes(1);
+});
+
+it("returns to paused if the window refuses playback after a reload without a pause event", async () => {
+  const play = await reopenPlayingFile();
+  play.mockRejectedValue(new DOMException("Playback refused", "NotAllowedError"));
+  await opens(60);
+  expect(play).toHaveBeenCalledTimes(1);
+  expect(usePlayerStore.getState().playing).toBe(false);
+});
+
+it("leaves the comparison playhead alone when the underlying file finishes reopening", async () => {
+  const play = await reopenPlayingFile();
+  const giveBack = player.lendPlayhead({ pause() {} });
+  try {
+    usePlayerStore.getState().setTime(33);
+    await opens(60);
+    expect(usePlayerStore.getState().time).toBe(33);
+    expect(play).not.toHaveBeenCalled();
+  } finally {
+    giveBack();
+  }
+});
+
+it("does not restart an inactive file if its workspace changed during the reload", async () => {
+  const play = await reopenPlayingFile();
+  await show({ active: false });
+  await opens(60);
+  expect(play).not.toHaveBeenCalled();
+});
+
+it("resumes from the newest click if the editor scrubs while the file reopens", async () => {
+  const play = await reopenPlayingFile();
+  player.seek(34);
+  await opens(60);
+  expect(video().currentTime).toBe(34);
+  expect(play).toHaveBeenCalledTimes(1);
+});
+
+async function playingFile() {
+  await show();
+  await opens(60);
+  const el = video();
+  Object.defineProperty(el, "readyState", { configurable: true, value: 4 });
+  const paused = vi.spyOn(el, "paused", "get").mockReturnValue(false);
+  let time = 26.8214;
+  vi.spyOn(el, "currentTime", "get").mockImplementation(() => time);
+  const pause = vi.spyOn(el, "pause").mockImplementation(() => {});
+  const play = vi.spyOn(el, "play").mockResolvedValue();
+  const send = (name: string) => { el.dispatchEvent(new Event(name)); };
+  vi.useFakeTimers();
+  send("playing");
+  return { pause, play, paused, send, advance: (seconds: number) => { time += seconds; } };
+}
+
+it("restarts a ready file stuck on its first picture once, at the exact media clock", async () => {
+  const { pause, play, send, advance } = await playingFile();
+  // A fast Play, Pause, Play in WebKit reported playing twice but moved only a tenth of a millisecond.
+  send("pause");
+  send("play");
+  send("playing");
+  advance(0.08);
+  vi.advanceTimersByTime(300);
+  advance(0.0001);
+  vi.advanceTimersByTime(600);
+  expect(play).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(100);
+  expect(pause).toHaveBeenCalledTimes(1);
+  expect(play).toHaveBeenCalledTimes(1);
+  expect(video().currentTime).toBeCloseTo(26.9015, 5);
+  usePlayerStore.getState().setShuttleRate(2);
+  send("pause");
+  expect(usePlayerStore.getState().shuttleRate).toBe(2);
+  send("play");
+  send("playing");
+  vi.advanceTimersByTime(5000);
+  expect(play).toHaveBeenCalledTimes(1);
+  // A later jump to another stalled position can recover independently.
+  send("seeking");
+  advance(12);
+  usePlayerStore.getState().setTime(video().currentTime, true);
+  send("seeked");
+  vi.advanceTimersByTime(1000);
+  expect(play).toHaveBeenCalledTimes(2);
+});
+
+it.each(["moving", "paused", "seeking", "buffering", "hidden", "detached"])(
+  "leaves a %s file alone after it reported playing", async state => {
+    const { play, paused, advance, send } = await playingFile();
+    vi.advanceTimersByTime(300);
+    if (state === "moving") advance(0.03);
+    if (state === "paused") paused.mockReturnValue(true); // The native pause event can arrive later.
+    if (state === "seeking") send("seeking");
+    if (state === "buffering") Object.defineProperty(video(), "readyState", { value: 2 });
+    if (state === "hidden") await show({ hidden: true });
+    if (state === "detached") player.detach();
+    vi.advanceTimersByTime(2000);
+    expect(play).not.toHaveBeenCalled();
+  },
+);
+
+it("checks again when a hidden window returns without a fresh playing event", async () => {
+  const { play } = await playingFile();
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  document.dispatchEvent(new Event("visibilitychange"));
+  vi.advanceTimersByTime(1000);
+  expect(play).not.toHaveBeenCalled();
+  hidden.mockReturnValue(false);
+  document.dispatchEvent(new Event("visibilitychange"));
+  vi.advanceTimersByTime(1000);
+  expect(play).toHaveBeenCalledTimes(1);
+});
+
+it("does not retry an earlier play after another click, even before the native seek event", async () => {
+  const { play } = await playingFile();
+  usePlayerStore.getState().setTime(5, true);
+  vi.advanceTimersByTime(1000);
+  expect(play).not.toHaveBeenCalled();
 });
 
 it("offers Retry once a file keeps failing, and Retry loads it again", async () => {

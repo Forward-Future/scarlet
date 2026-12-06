@@ -68,8 +68,8 @@ export function sweepLeftovers(ctx: Ctx, now = Date.now()): number {
     }
   };
   sweep(ctx.paths.tmp, temporaryMedia);
-  // A graphic draw cut off by a crash leaves its working directory (and unfinished ProRes/MP4 movie) behind.
-  sweepDirs(ctx.paths.tmp, name => /^graphic-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(name));
+  // A crash can interrupt a graphic draw or preview remux before its private directory is removed.
+  sweepDirs(ctx.paths.tmp, name => /^(?:graphic|preview-stream)-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(name));
   // A model whose download was cut off starts again under a new name. The old part is hundreds of megabytes.
   sweep(join(ctx.paths.root, "models"), name => name.endsWith(".part"));
   const projects = join(ctx.paths.root, "projects");

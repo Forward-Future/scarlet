@@ -510,6 +510,9 @@ function openGraphicPage(browser: Browser, url: string, size: { width: number; h
   const allowedOrigin = new URL(url).origin;
   return openPage(browser, url, size, signal, {
     beforeNavigateScript: GRAPHIC_CLOCK_GUARD,
+    // Hold Chrome's animation clock from navigation. Waiting until load can
+    // paint past frame zero or lose a short animation before we can seek it.
+    pauseAnimations: true,
     // Keep each worker tab in its own headless window so full Chrome (--headless=new) never marks sibling tabs
     // hidden and stalls requestAnimationFrame inside waitPaint().
     newWindow: true,

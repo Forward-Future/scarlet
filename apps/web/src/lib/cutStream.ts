@@ -26,6 +26,7 @@ export interface CutStreamSession {
   finishSeek(): void;
   stillReady?(time: number): void;
   sourceTime(): number;
+  startBuffer?(): TimeRange | undefined;
   bufferThrough(start: number, end: number, signal: AbortSignal, onProgress?: (done: number, total: number) => void): Promise<void>;
   dispose(): void;
   waitingState?(): CutStreamWaitState;
@@ -297,7 +298,7 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
         if (i <= neededThrough || (imminent && i === path[1])) return "playback";
         // Keep the next section preemptible. Only lift process throttling
         // when the editor already has the requested picture.
-        if (nearRelease && shownAt !== undefined && i === path[1]) return "next";
+        if (nearRelease && (shownAt !== undefined || ready.has(current)) && i === path[1]) return "next";
         return playing ? "ahead" : "standby";
       };
       // Even with both slots occupied, move pending reads up or down as the
@@ -491,6 +492,16 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
   video.addEventListener("waiting", starved);
   source.addEventListener("sourceopen", open, { once: true });
   video.src = url;
+  // Starting a fraction of a second before unprepared footage can play a syllable,
+  // freeze, then resume. Prepare that one boundary before starting the media clock.
+  // A ready neighbor, a review stop or a jump over it needs no extra wait.
+  function startBuffer(): TimeRange | undefined {
+    const start = position(), current = indexAt(start), next = current + 1;
+    if (next >= ranges.length || ranges[current]!.end - start > video.playbackRate ||
+        ready.has(next) || staged.has(next) || recent.has(next)) return;
+    if (pathFrom(start, current, 1, current)[1] !== next) return;
+    return { start, end: ranges[next]!.end };
+  }
   function bufferThrough(start: number, end: number, signal: AbortSignal, onProgress?: (done: number, total: number) => void) {
     return new Promise<void>((resolve, reject) => {
       signal.throwIfAborted();
@@ -525,5 +536,5 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
     const landing = indexAt(time + SECTION_EDGE);
     return { ranges, first: current, last: landing, isReady: i => ready.has(i) || staged.has(i) || recent.has(i) };
   }
-  return { seek, finishSeek, stillReady, sourceTime: position, bufferThrough, dispose, waitingState };
+  return { seek, finishSeek, stillReady, sourceTime: position, startBuffer, bufferThrough, dispose, waitingState };
 }

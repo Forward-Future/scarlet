@@ -151,8 +151,8 @@ export function perceptionRoutes(ctx: Ctx) {
     }
   });
 
-  // What of a video's picture viewers may see: the areas given for it and where each holds. A first ask reads the
-  // recording's edges and waits up to `wait` seconds (default 30); `done` is false until they are read.
+  // What of a video's picture viewers may see: the areas given for it and where each holds. When matching needs the
+  // recording's edges, wait up to `wait` seconds (default 30).
   const areaWait = (c: Context<AppEnv>) => Math.max(0, Math.min(240, optionalNumberParam(c.req.query("wait"), "wait") ?? 30)) * 1000;
   const videoFor = (c: Context<AppEnv>) => {
     const media = requireMedia(ctx, c.req.param("mediaId") ?? "", c.req.param("projectId") ?? "");

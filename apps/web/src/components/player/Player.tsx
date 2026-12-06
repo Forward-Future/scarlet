@@ -76,7 +76,7 @@ export const Player = memo(function Player({ source, autoPlaySource, cut, hidden
   return (
     <div hidden={hidden} className="absolute inset-0">
       {src && failedSrc !== src ? (
-        <FramedVideo key={src} ref={attach} src={src}
+        <FramedVideo key={src} ref={attach} src={src} preview={!source}
           frameAspect={IS_MOCK && !source && current ? current.project.settings.width / current.project.settings.height : undefined}
           poster={source?.kind === "video" ? interactiveFrameUrl(api.frameUrl(source.id, 0, 960)) : undefined}
           playsInline preload={hidden ? "none" : original ? "auto" : "metadata"}

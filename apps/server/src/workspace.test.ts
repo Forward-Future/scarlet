@@ -658,7 +658,9 @@ function twoTurnTranscription(onTurn: (turn: number) => void | Promise<void> = (
   writeFileSync(join(ctx.paths.media(project.id), media.path), "source");
   const segments = [["hello", 10], ["again", 400]].map(([text, start], i) => ({ id: `seg${i}`, start: start as number, end: start as number + 1, text: text as string,
     words: [{ text: text as string, start: start as number, end: start as number + 0.4 }] }));
-  const decode = vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_file, wav) => { writeFileSync(wav, silentWav(0.1)); });
+  const recording = silentWav(0.1);
+  recording.writeInt16LE(1, 44); // This fixture exercises recognition and alignment, so it needs sound.
+  const decode = vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_file, wav) => { writeFileSync(wav, recording); });
   const reader = vi.spyOn(WhisperCppProvider.prototype, "transcribeWav").mockImplementation(async () => ({ language: "en", segments, modelLabel: adapterModel }));
   const models = vi.spyOn(LocalWhisperModel.prototype, "get").mockResolvedValue("model");
   let turns = 0;
@@ -848,6 +850,38 @@ function silentWav(seconds: number) {
   wav.writeUInt32LE(samples * 2, 40);
   return wav;
 }
+
+it("finishes a silent selected track and reads the new selection on manual re-transcription", async () => {
+  const { ctx } = workspace;
+  ctx.whisperCli = process.execPath;
+  ctx.repos.settings.update({ transcription: { provider: "whispercpp", localModel: "whispercpp", language: "fr" } });
+  ctx.paths.ensureProject(project.id);
+  const media = ctx.repos.projects.putMedia(project.id, { id: "tracks", kind: "video", name: "Tracks", path: "tracks.mov",
+    audioStreams: [{ index: 0 }, { index: 1 }], audioTrack: 1 }, "ready");
+  writeFileSync(join(ctx.paths.media(project.id), media.path), "source");
+  const decode = vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_file, wav, opts) => {
+    const data = silentWav(5);
+    if (opts?.audio?.audioTrack !== 1) data.writeInt16LE(-1, data.length - 2);
+    writeFileSync(wav, data);
+  });
+  const read = vi.spyOn(WhisperCppProvider.prototype, "transcribeWav").mockResolvedValue({
+    language: "fr", segments: [{ id: "line", text: "Bonjour", start: 4, end: 5, words: [] }],
+  });
+  const speakers = vi.spyOn(ctx.speakers, "ensure").mockResolvedValue();
+  try {
+    const silent = await transcribeMedia(ctx, project.id, media);
+    expect(silent).toMatchObject({ localModel: "whispercpp", language: "fr", segments: [] });
+    expect(ctx.repos.projects.getMedia(media.id)?.transcriptId).toBe(silent!.id);
+    expect(read).not.toHaveBeenCalled();
+    expect(speakers).toHaveBeenCalledOnce();
+    const mixed = ctx.repos.projects.putMedia(project.id, { ...media, transcriptId: silent!.id, audioTrack: "all" }, "ready");
+    const replacement = await transcribeMedia(ctx, project.id, mixed);
+    expect(read).toHaveBeenCalledOnce();
+    expect(replacement).toMatchObject({ segments: [{ text: "Bonjour" }] });
+    expect(replacement!.id).not.toBe(silent!.id);
+    expect(ctx.repos.projects.getMedia(media.id)?.transcriptId).toBe(replacement!.id);
+  } finally { speakers.mockRestore(); read.mockRestore(); decode.mockRestore(); }
+});
 
 it.each(["whispercpp", "openai"] as const)("resumes %s recognition after two app restarts without repeating completed audio", async provider => {
   const { ctx } = workspace;

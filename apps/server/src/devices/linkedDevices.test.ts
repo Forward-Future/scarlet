@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { execFileSync } from "node:child_process";
 import { appendFile, mkdtemp, readdir, readFile, rm, truncate, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import { connect, type AddressInfo } from "node:net";
@@ -24,6 +25,7 @@ import { claimTask } from "../services/taskQueue.js";
 import { createTask } from "../services/tasks.js";
 import { storeVersion } from "../services/timeline.js";
 import { editorFirst } from "../services/editorFirst.js";
+import { FFMPEG } from "../render/ffmpeg.js";
 import { installRows, snapshot } from "./projectSnapshot.js";
 
 const clean:Array<()=>Promise<void>>=[];
@@ -379,6 +381,38 @@ it("promotes a playback request on a linked computer without opening a second re
   }
 });
 
+it("carries preview seek parameters and the exact next keyframe across a device link", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Linked preview" });
+  studio.ctx.repos.projects.putMedia(project.id, {
+    id: "camera", kind: "video", name: "Camera", path: "camera.mp4", duration: 2, hasAudio: true,
+  }, "ready");
+  const { version } = storeVersion(studio.ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 2 }]), { parent: null });
+  const draw = vi.spyOn(studio.ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _cache, out) => {
+    execFileSync(FFMPEG, ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30000/1001:duration=2",
+      "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=2", "-c:v", "libx264", "-bf", "0", "-g", "15", "-c:a", "aac", out]);
+  });
+  try {
+    const render = studio.ctx.renders.request({ projectId: project.id, version, kind: "full", quality: "preview", range: null });
+    await vi.waitFor(() => expect(studio.ctx.repos.renders.get(render.id)?.state).toBe("done"), { timeout: 10_000 });
+    const path = `/api/renders/${render.id}/file?fmp4=preview`;
+    const linked = (query: string) => fetch(laptop.baseUrl + "/api/devices/to/" + studio.links.id + path + query, {
+      headers: { authorization: "Bearer " + laptop.token, origin: "http://localhost:5173" },
+    });
+    const first = await linked("&seconds=0.4");
+    expect(first.status).toBe(200);
+    await first.arrayBuffer();
+    const next = first.headers.get("X-Scarlet-Next-Start");
+    expect(next).toBe("0.5005");
+    expect(first.headers.get("Access-Control-Expose-Headers")).toContain("X-Scarlet-Next-Start");
+    const tail = `&start=${next}&continue=1&seconds=4`;
+    const remote = await linked(tail);
+    const local = await fetch(studio.baseUrl + path + tail, { headers: { authorization: "Bearer " + studio.token } });
+    expect(remote.headers.get("X-Scarlet-Next-Start")).toBe("end");
+    expect(Buffer.from(await remote.arrayBuffer()).equals(Buffer.from(await local.arrayBuffer()))).toBe(true);
+  } finally { draw.mockRestore(); }
+});
+
 it("moves project records and linked footage, retains a recoverable original, and can move back",async()=>{
   const {studio,laptop}=await paired();
   const {project}=await studio.client.createProject({name:"Documentary"});
@@ -398,6 +432,9 @@ it("moves project records and linked footage, retains a recoverable original, an
   expect(imported.media[0]?.storage).not.toBe("linked");
   expect(await readFile(join(laptop.ctx.paths.media(project.id),imported.media[0]!.path))).toEqual(bytes);
   expect(await readFile(join(laptop.ctx.paths.notes(project.id),"notes.txt"),"utf8")).toBe("Director’s notes");
+  // The move can finish before the destination finishes copying the video into its
+  // default folder. A new move correctly refuses to snapshot a busy project.
+  await vi.waitFor(()=>expect(laptop.ctx.projectWorkPending(project.id)).toBe(false),{timeout:10000});
   const back=laptop.links.moves.start(project.id,studio.links.id);
   await vi.waitFor(()=>expect(back.state,back.error).toBe("done"),{timeout:10000});
   expect(studio.ctx.repos.projects.summaries().map(p=>p.name)).toEqual(["Documentary"]);

@@ -20,6 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   mediaSourceWindow,
+  parseColor,
   speedAt,
   speedRampSlices,
   type BlendMode,
@@ -47,7 +48,7 @@ import { clipLogConversion } from "./logConversion.js";
 import type { FontOptions } from "./fonts.js";
 import { hasVisibleCaptions, renderChromeCaptions, resolveCaptionRenderer, type CaptionRendererMode } from "./chromeCaptions.js";
 import { buildCaptionDrawtexts, wrapText } from "./graphCaptions.js";
-import { adjacentPictureReads, checkCoverEdges, collectCanvasCovers, directExportPicture, onCanvasClock, overlayWindow, sectionPictureClock } from "./graphOptimize.js";
+import { adjacentPictureReads, checkCoverEdges, collectCanvasCovers, directExportPicture, onCanvasClock, opaqueCanvasSource, opaqueOriginal, overlayWindow, sectionPictureClock } from "./graphOptimize.js";
 import {
   FRAME_CLOCKED,
   FRAME_SLACK,
@@ -62,6 +63,7 @@ import {
   isAnimatedTransform,
   keyframeExpr,
   needsPerspectiveStage,
+  opaqueCanvasWindow,
   overlayPosition,
   previewCopyHeight,
   proxyHeightForClip,
@@ -110,6 +112,8 @@ export interface GraphOptions extends FontOptions {
   outputHdr?: HdrTransfer;
   /** Only a caller that checks coversComplete after decoding may omit layers behind untimed recordings. */
   verifyCoverEdges?: boolean;
+  /** The caller can retry with ordinary overlays if a source changes shape during decoding. */
+  copyOpaque?: boolean;
   decoder?: "videotoolbox" | "videotoolbox-hevc" | "cuda" | PlatformDecoder;
   /** Look for an original picture the delivery encoder can read directly. */
   directPicture?: boolean;
@@ -127,7 +131,8 @@ export interface GraphOptions extends FontOptions {
   signal?: AbortSignal;
   /** `stretched`: no copy as tall as the layer needs was found, and a moving preview asks again for a smaller whole one. */
   pictureSource?: (asset: MediaAsset, from: number, to: number, minimumHeight: number, stretched?: boolean) => Promise<{ file: string; start: number } | undefined>;
-  audioOnly?: boolean;
+  /** Program mixes supply their own pre-roll. "range" auditions the exact mix of a standalone video preview. */
+  audioOnly?: boolean | "range";
   /** Exact sample count for a lossless delivery mix segment. */
   audioSamples?: number;
   /** Filters on the finished sound, after the master effects and the exact length: a pre-roll dropped, a measurement. */
@@ -158,6 +163,7 @@ export interface GraphOptions extends FontOptions {
 }
 
 export interface FilterGraph {
+  copiedOpaque?: boolean;
   /** If any cover ended early, render again without verifyCoverEdges before publishing this output. */
   coversComplete?: () => Promise<boolean>;
   /** A candidate for direct encoding. The encoder must verify its decoded frame clock before publishing. */
@@ -187,6 +193,7 @@ export interface FilterGraph {
 
 /** How a media clip's picture enters the graph. */
 interface MediaPicture {
+  copyOpaque: ReturnType<typeof opaqueCanvasWindow>;
   still: boolean;
   /** Shrink the CUDA frames on the GPU before they come back to memory. */
   cudaScale: boolean;
@@ -393,12 +400,16 @@ async function writeFilterGraph(
     lines.push(`color=c=${background}:s=${W}x${H}:r=${fnum(fps)}:d=${fnum(D)}${canvas}[base]`);
   }
   let stack = "[base]";
+  // Only the initial stack of plain pictures has a known, opaque canvas beneath it.
+  const copyCanvas = !!opts.copyOpaque && !!opts.pictureOnly && !opts.singleFrame && !hdrOutput && !frameAspect &&
+    parseColor(timeline.background)?.alpha === 1;
+  let opaqueStack = stack;
   const audioLabels: string[] = [];
   const includeAudio = !opts.singleFrame && !opts.pictureOnly;
-  // Standalone range renders need the same surrounding mix as playback. Audio-only callers
+  // Standalone range renders need the same surrounding mix as playback. Program mixes
   // already supply their expanded range and trim it themselves. Never widen the picture.
   const firstSample = Math.round(R0 * SR), lastSample = Math.round(R1 * SR);
-  const span = includeAudio && !opts.audioOnly
+  const span = includeAudio && opts.audioOnly !== true
     ? sectionMixSpan(firstSample, lastSample, masterSoundEffects(timeline), SR) : undefined;
   const mixRange = span && (span.from < firstSample || span.to > lastSample)
     ? { start: span.from / SR, end: span.to / SR } : range;
@@ -453,7 +464,7 @@ async function writeFilterGraph(
     stack = out;
   };
 
-  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { still, cudaScale, sharedStart, clock, held, heldStatic, filled, countsFrames, toneMap, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
+  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { copyOpaque, still, cudaScale, sharedStart, clock, held, heldStatic, filled, countsFrames, toneMap, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
     const speed = clip.speed ?? 1;
     const tenBit = !!hdrOutput && !!sourceHdr;
     const freeze = Boolean(clip.freezeFrame) || Boolean(heldStatic);
@@ -612,7 +623,8 @@ async function writeFilterGraph(
       chain.push(...effectFilters(clipEffects, "video", effectCtx));
       // A still's pixel-aspect tag is ignored as image viewers do, so the fit and the cover check agree.
       if (still) chain.push("setsar=1");
-      chain.push(...transformChain(tf, W, H, { tenBit, opaque, singleFrame: opts.singleFrame || fittedOnce, name: () => `round${labelN++}` }, frameAspect));
+      chain.push(...transformChain(tf, W, H, { tenBit, opaque, copyOpaque: !!copyOpaque, singleFrame: opts.singleFrame || fittedOnce, name: () => `round${labelN++}` }, frameAspect));
+      if (copyOpaque?.crop) chain.push(copyOpaque.crop);
       if (fittedOnce) chain.push(...repeat, ...clipTime);
     }
 
@@ -642,6 +654,17 @@ async function writeFilterGraph(
       lines.push(`[${idx}:v]${chain.join(",")},split=2${rawLbl}${edges}`, `${edges}${check.filter}`);
     } else {
       lines.push(`[${idx}:v]${chain.join(",")}${rawLbl}`);
+    }
+    if (copyOpaque) {
+      // With zero weight on the canvas, blend copies the second picture without making or
+      // compositing a full alpha plane. As in overlay, the first input still supplies every
+      // output tick, its tags and the picture outside the window or after an early EOF.
+      const { enable } = overlayWindow(p, overlayFilled);
+      const out = label("s");
+      lines.push(`${stack}${rawLbl}blend=all_mode=normal:all_opacity=0:eof_action=pass:enable='${enable}'${out}`);
+      directPicture = undefined;
+      opaqueStack = stack = out;
+      return;
     }
     // Prepare any luma matte pack masks needed by incoming clips on this layer.
     const lumaMasks = new Map<TransitionMotion, string>();
@@ -1018,7 +1041,11 @@ async function writeFilterGraph(
           : shared ? await open(file, shared.start / fps, (shared.end - shared.start) / fps)
           : await open(proxy?.file ?? file, Math.max(0, pictureSeek - (proxy?.start ?? 0)), readDur);
         const firstLayer = stack === "[base]";
+        const visibleCanvas = copyCanvas && stack === opaqueStack && !accelerate && !proxy && !still && !hdr && !logConversion &&
+          !smooth && asset.width === W && asset.height === H && !motionsOf(clip.id).length && opaqueOriginal(clip, asset, track.effects)
+          ? opaqueCanvasWindow(tf.base, W, H) : undefined;
         await videoForMedia(clip, idx, visible, {
+          copyOpaque: visibleCanvas && opaqueCanvasSource(await verifiedProbe(asset), W, H) ? visibleCanvas : undefined,
           still,
           cudaScale,
           clock,
@@ -1253,6 +1280,7 @@ async function writeFilterGraph(
   const flag = (major ?? 7) >= 7 ? "-/filter_complex" : "-filter_complex_script";
 
   return {
+    copiedOpaque: opaqueStack !== "[base]",
     directPicture: hasCaptionLayer || coverChecks.size ? undefined : directPicture,
     coversComplete: coverChecks.size ? async () => {
       for (const check of coverChecks.values()) if (!await check.complete()) return false;

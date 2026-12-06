@@ -102,6 +102,7 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
         onStart();
         prepare(player.mediaTime(usePlayerStore.getState().time));
       },
+      startBuffer: () => session.current?.startBuffer?.(),
       bufferThrough(start, end, signal) {
         if (!session.current) return;
         setPreroll(signal);

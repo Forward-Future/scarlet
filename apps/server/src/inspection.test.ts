@@ -20,6 +20,7 @@ import { createTask } from "./services/tasks.js";
 
 let directory: string, workspace: ScarletApp, client: ScarletClient;
 let projectId: string, base: string;
+const fetchFromWorkspace: typeof fetch = async (input, init) => workspace.app.request(input, init);
 beforeAll(async () => {
   directory = await mkdtemp(join(tmpdir(), "scarlet-inspect-"));
   workspace = createApp({ dataDir: directory, env: {}, log: () => {} });
@@ -40,7 +41,7 @@ beforeAll(async () => {
   base = storeVersion(ctx, projectId, tl, { parent: null }).version;
   ctx.repos.projects.initializeHead(projectId, null, base);
   client = new ScarletClient({ baseUrl: "https://inspection.local", token: accessToken(ctx),
-    fetch: (input, init) => workspace.app.request(input, init) });
+    fetch: fetchFromWorkspace });
 });
 afterAll(async () => { await workspace?.ctx.close(); if (directory) await rm(directory, { recursive: true, force: true }); });
 
@@ -715,7 +716,8 @@ it("frames a recording on an area so the renderer fills the video with it, and s
   const { ctx } = workspace;
   const editor = new Client({ name: "test", version: "1" });
   const [engineSide, editorSide] = InMemoryTransport.createLinkedPair();
-  const server = createScarletMcpServer(client, { projectId, agent: "claude", author: { type: "agent", name: "Claude" } });
+  const server = createScarletMcpServer(client, { projectId, agent: "claude", author: { type: "agent", name: "Claude" },
+    fetch: fetchFromWorkspace });
   await server.connect(engineSide);
   await editor.connect(editorSide);
   const file = join(ctx.paths.media(projectId), "sample.mp4");
@@ -738,10 +740,20 @@ it("frames a recording on an area so the renderer fills the video with it, and s
     // What the renderer drew is that quarter of the source, filling the video, and then the whole picture.
     const quarter = await coarse(await extractFrame(file, 0.08, { width: 320, area: [0.5, 0.5, 1, 1] }));
     const whole = await coarse(await extractFrame(file, 2.08, { width: 320 }));
+    const source = await editor.callTool({ name: "media_frame", arguments: { mediaId: "m", t: 0.08, width: 320 } }) as CallToolResult;
+    const frame = source.content.find(block => block.type === "image");
+    expect(frame, source.content.find(block => block.type === "text")?.text).toBeDefined();
     expect(apart(await coarse(pictures[0]!), quarter)).toBeLessThan(6);
-    expect(apart(await coarse(pictures[0]!), await coarse(await extractFrame(file, 0.08, { width: 320 })))).toBeGreaterThan(15);
+    expect(apart(await coarse(pictures[0]!), await coarse(Buffer.from(frame!.data, "base64")))).toBeGreaterThan(15);
     expect(apart(await coarse(pictures[1]!), whole)).toBeLessThan(6);
 
+    // The entire test pattern may be shown. Give that area from the source frame before saving the crop.
+    const area = await editor.callTool({ name: "screen_area", arguments: {
+      mediaId: "m", set: [{ at: 0.08, area: [0, 0, 100, 100] }],
+    } }) as CallToolResult;
+    const evidence = area.content.find(block => block.type === "text")?.text ?? "";
+    expect(area.isError, evidence).toBeFalsy();
+    expect(JSON.parse(evidence).given).toMatchObject([{ area: [0, 0, 100, 100], seen: { at: 0.08, width: 320 } }]);
     const saved = await editor.callTool({ name: "timeline_framing", arguments: { mediaId: "m", framings, fromVersion: base, intent: "requested",
       description: "Framed the corner, then pulled back", reason: "The corner is what the narration is about." } }) as CallToolResult;
     expect(saved.isError, JSON.stringify(saved.content.find(block => block.type === "text"))).toBeFalsy();

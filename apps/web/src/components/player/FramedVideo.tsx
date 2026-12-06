@@ -13,10 +13,10 @@ function guardSwap<E extends SyntheticEvent<HTMLVideoElement>>(handler?: (event:
  * A parked video decodes out of sight, so it is silent whatever the editor's mute says.
  */
 export function FramedVideo({
-  onClick, frameAspect, parked = false, ref, src,
+  onClick, frameAspect, parked = false, preview = false, ref, src,
   onPlay, onPause, onEnded, onLoadedMetadata, onTimeUpdate, onError, onWaiting, onCanPlay, onPlaying, onSeeked, onSeeking, onEmptied,
   ...props
-}: Omit<ComponentPropsWithRef<"video">, "onClick" | "muted"> & { onClick(): void; frameAspect?: number; parked?: boolean }) {
+}: Omit<ComponentPropsWithRef<"video">, "onClick" | "muted"> & { onClick(): void; frameAspect?: number; parked?: boolean; preview?: boolean }) {
   const muted = usePlayerStore(s => s.muted);
   const [decodedAspect, setDecodedAspect] = useState<number>();
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -36,7 +36,7 @@ export function FramedVideo({
   useLayoutEffect(() => {
     const el = videoRef.current;
     if (!el) return;
-    return attachFastFileStream(el, srcRef.current, parkedRef.current);
+    return attachFastFileStream(el, srcRef.current, parkedRef.current, preview);
   }, []);
 
   useLayoutEffect(() => {

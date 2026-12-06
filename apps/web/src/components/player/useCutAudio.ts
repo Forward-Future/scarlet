@@ -34,7 +34,7 @@ export function useCutAudio(enabled: boolean, nearby = false) {
     const open = () => {
       if (close) return;
       let made: AudioContext;
-      try { made = new AudioContext(); } catch (err) { failed("create", err); return; }
+      try { made = new AudioContext({ latencyHint: "interactive" }); } catch (err) { failed("create", err); return; }
       const gain = made.createGain();
       gain.gain.value = 0;
       const clock = made.createOscillator();
@@ -67,7 +67,9 @@ export function useCutAudio(enabled: boolean, nearby = false) {
     // A new WebView can defer audio until the first real pointer or keyboard gesture.
     const gesture = () => { stay(); resume(); };
     wake.current = () => { stayed = -Infinity; stay(); resume(); };
-    if (always.current) wake.current();
+    // Opening the video is itself an interaction. Prime before the first Play,
+    // then release after the same idle interval as any pointer or key gesture.
+    wake.current();
     window.addEventListener("pointerdown", gesture, true);
     window.addEventListener("keydown", gesture, true);
     window.addEventListener("pointermove", stay, { capture: true, passive: true });
