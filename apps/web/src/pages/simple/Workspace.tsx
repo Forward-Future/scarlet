@@ -15,6 +15,7 @@ import { forgetCalls, recordUndo, undoLast, type CallStep } from "../../lib/undo
 import { editKey, keepEdits, notYetKept } from "../../lib/keptEdits";
 import { resumeRunChoice, useAgentAvailability } from "../../components/agent/AgentChip";
 import type { AskedSubject, PausedAt } from "../../components/agent/Composer";
+import { STARTER_REQUEST_LIMIT } from "../../components/agent/skillSuggestions";
 import { sameQuestionRange, type QuestionTimeline } from "../../components/agent/QuestionText";
 import { useImportTranscription } from "../../components/media/TranscriptionAction";
 import { Dropzone, useImportCount, useUploader } from "../../components/media/UploadDropzone";
@@ -3767,6 +3768,19 @@ export function Workspace() {
         const item = queuedItems.find(i => i.id === id);
         setRewording(item && rewording?.id !== id ? { id, text: item.text } : undefined);
       }} /> : undefined;
+  const editorRequests = useUiStore(s => s.editorRequests);
+  const editorUsageLoaded = useUiStore(s => s.editorUsageLoaded);
+  const sampleThreadId = useUiStore(s => s.sampleThreadId);
+  const skillSuggestionsDismissed = useUiStore(s => s.skillSuggestionsDismissed);
+  const projectListCount = useProjectStore(s => s.list.length);
+  const projectListReady = useProjectStore(s => s.listStatus === "ready");
+  const hasRealProjectRequest = ordered.some(t =>
+    !(t.tasks.length > 0 && t.tasks.every(task => task.context.sample || (!!sampleThreadId && task.id === sampleThreadId))),
+  );
+  const newToScarlet = editorRequests !== null
+    ? editorRequests < STARTER_REQUEST_LIMIT
+    : editorUsageLoaded && projectListReady && projectListCount <= 1;
+  const suggestSkills = !skillSuggestionsDismissed && !current.reviewStatus && !notesMode && !conversation && !hasRealProjectRequest && newToScarlet;
   const sentOnAim = sentUnder(aims.current);
   const takingNotes = notesMode && !noteAsEdit && !!chosenSource;
   const composerProps = {
@@ -3786,6 +3800,7 @@ export function Workspace() {
       }
     } : undefined,
     welcome: !ordered.length && media.length > 0,
+    suggestSkills,
     // In Notes mode the box takes notes, even with a request's reply open in the chat: that waits for the way back.
     newEdit: !replyTo || notesMode, playerVersion, mediaId: source?.id, thread: notesMode ? undefined : replyThread, dropTarget: false,
     // A new request is the latest thing said, so the chat goes to it. Submitting any new edit (whether a highlighted

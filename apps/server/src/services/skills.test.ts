@@ -283,6 +283,11 @@ describe("the skills Scarlet comes with", () => {
     const library = app.ctx.repos.skills.select();
     const cases: Array<{ name: string; operation: "first-cut" | undefined; order: string[] }> = [
       {
+        name: "talking-head",
+        operation: "first-cut",
+        order: ["dialogue-pass", "sponsor-segue", "clean-up-audio", "even-levels", "music-under-speech", "frame-screen", "punch-in", "b-roll", "motion-graphics", "transitions", "color-match", "add-captions", "hook", "clips", "talking-head"],
+      },
+      {
         name: "podcast",
         operation: "first-cut",
         order: ["multi-cam", "dialogue-pass", "sponsor-segue", "clean-up-audio", "even-levels", "music-under-speech", "split-edits", "punch-in", "motion-graphics", "b-roll", "color-match", "transitions", "hook", "add-captions", "clips", "podcast"],
@@ -711,7 +716,7 @@ describe("skills that the workflows replaced", () => {
   ].join("\n");
 
   it("ships the stock skills in skills/, and removes unedited copies of the rest on upgrade", async () => {
-    expect(app.ctx.repos.skills.select().map(skill => skill.name).sort()).toEqual(["add-captions", "b-roll", "clean-up-audio", "clips", "color-match", "commentary", "dialogue-pass", "even-levels", "fit-length", "frame-screen", "highlight-reel", "hook", "matt-talking-head", "motion-graphics", "multi-cam", "music-under-speech", "podcast", "product-demo", "punch-in", "short", "speed-through-waits", "split-edits", "sponsor-segue", "transitions", "tutorial", "video-essay", "vlog"]);
+    expect(app.ctx.repos.skills.select().map(skill => skill.name).sort()).toEqual(["add-captions", "b-roll", "clean-up-audio", "clips", "color-match", "commentary", "dialogue-pass", "even-levels", "fit-length", "frame-screen", "highlight-reel", "hook", "matt-talking-head", "motion-graphics", "multi-cam", "music-under-speech", "podcast", "product-demo", "punch-in", "short", "speed-through-waits", "split-edits", "sponsor-segue", "talking-head", "transitions", "tutorial", "video-essay", "vlog"]);
     const stock = createSkill(app.ctx, null, { name: "smooth-audio-cuts", scope: "team", content: smoothing }, { source: "bundled" });
     const run = uses([stock.id]);
     app.ctx.repos.tasks.put({ ...run, state: "done" });

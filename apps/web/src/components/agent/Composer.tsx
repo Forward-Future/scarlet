@@ -20,7 +20,7 @@ import { useSpeech } from "../../lib/speech";
 import type { Thread } from "../../lib/threads";
 import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
-import { commandSkillIds, enabledSkills, useSkillsStore } from "../../stores/skills";
+import { commandSkillIds, enabledSkills, useSkillsStore, type SkillCommand } from "../../stores/skills";
 import { commandStyleGuideIds } from "../../stores/styleGuides";
 import { draftInserter, editTargetAt, markedRangeOf, pointOf, spliceDraft, useUiStore, withMarkedRange, type AgentContext } from "../../stores/ui";
 import { Icon, Spinner, InlineError } from "../ui/primitives";
@@ -31,6 +31,8 @@ import { AimTimecode, ComposerAim, type AimItem } from "./ComposerAim";
 import { AttachedFiles, NO_FILES, NO_MEDIA_IDS, sendMarks } from "./ComposerAttachments";
 import { ComposerHintGlow } from "./ComposerHintGlow";
 import { QuestionText, type QuestionTimeline } from "./QuestionText";
+import { SuggestedSkills } from "./SuggestedSkills";
+import { suggestedSkills } from "./skillSuggestions";
 
 const timestampLabel = (time: number) => playbackClock(time).replace(/\.000$/, "");
 const lowerFirst = (text: string) => `${text.charAt(0).toLowerCase()}${text.slice(1)}`;
@@ -122,6 +124,8 @@ interface ComposerProps {
   onSendingRevision?(target?: AgentContext): void;
   /** A project with nothing asked yet: the box glows softly until the editor starts typing or speaking. */
   welcome?: boolean;
+  /** First-time or not-yet-active editor: suggest enabled skills above the empty box. */
+  suggestSkills?: boolean;
   /** Whether the composer registers its own file-drop zone. Workspace sets false when the whole chat rail owns drops. */
   dropTarget?: boolean;
   /** Notes mode (`NotesTarget`): the message is saved as a note on the raw file that's on the player. */
@@ -130,7 +134,7 @@ interface ComposerProps {
   fromNote?: Note;
   selectedEdit?: AgentContext; onClearSelectedEdit?(): void; thread?: Thread; onCreated?(task: Task): void; onSent?(): void; modelPicker?: boolean }
 
-function ComposerBox({ project, conversation, newRequestHint, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, onOpenMarked, pausedAt, targetTime, aimSlot, chipClock, onOpenAsked, askedSubject, askedTimeline, askedTask, onSendingAnswer, onSendingRevision, welcome, dropTarget = true, notes, fromNote }: ComposerProps & { project: Project }) {
+function ComposerBox({ project, conversation, newRequestHint, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, onOpenMarked, pausedAt, targetTime, aimSlot, chipClock, onOpenAsked, askedSubject, askedTimeline, askedTask, onSendingAnswer, onSendingRevision, welcome, suggestSkills, dropTarget = true, notes, fromNote }: ComposerProps & { project: Project }) {
   const media = useProjectStore(s => s.current?.media);
   const createTask = useProjectStore((s) => s.createTask);
   const createNote = useProjectStore((s) => s.createNote);
@@ -165,7 +169,15 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const inputId = useId();
   const library = useSkillsStore(s => s.skills);
+  const skillsStatus = useSkillsStore(s => s.status);
+  const loadSkills = useSkillsStore(s => s.load);
   const skills = useMemo(() => enabledSkills(library), [library]);
+  const skillSuggestionsDismissed = useUiStore(s => s.skillSuggestionsDismissed);
+  const dismissSkillSuggestions = useUiStore(s => s.dismissSkillSuggestions);
+  const starterSkills = useMemo(() => suggestSkills && !skillSuggestionsDismissed ? suggestedSkills(skills) : [], [suggestSkills, skillSuggestionsDismissed, skills]);
+  useEffect(() => {
+    if (suggestSkills && !skillSuggestionsDismissed && skillsStatus === "idle") void loadSkills();
+  }, [suggestSkills, skillSuggestionsDismissed, skillsStatus, loadSkills]);
   // Files dropped or pasted on the box, and project media dragged from Media, ride on the next message.
   const attached = useAttachmentsStore(s => s.byProject[project.id]) ?? NO_FILES;
   const attachedMediaIds = useAttachmentsStore(s => s.mediaByProject?.[project.id]) ?? NO_MEDIA_IDS;
@@ -666,6 +678,7 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
     const caret = caretAfter.current, field = inputRef.current;
     caretAfter.current = undefined;
     if (caret === undefined || !field) return;
+    field.setSelectionRange(caret, caret);
     field.focus();
     field.setSelectionRange(caret, caret);
   }, [value]);
@@ -674,6 +687,34 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
   const transcribing = speech.busy;
   const voiceBar = dictating || transcribing;
   const hasDraft = value.trim().length > 0;
+  const showSuggestedSkills = Boolean(
+    suggestSkills &&
+    !skillSuggestionsDismissed &&
+    !rewording &&
+    !noteMode &&
+    !conversation &&
+    !replying &&
+    !asked &&
+    !aimItem &&
+    !attached.length &&
+    !attachedMedia.length &&
+    !markedFrame &&
+    !dictating &&
+    !transcribing &&
+    !hasDraft &&
+    starterSkills.length > 0,
+  );
+  const [openSkillsTick, setOpenSkillsTick] = useState(0);
+  const pickSuggestedSkill = (skill: SkillCommand) => {
+    const text = `/${skill.name} `;
+    caretAfter.current = text.length;
+    changeText(text);
+  };
+  const browseAllSkills = () => {
+    caretAfter.current = 1;
+    changeText("/");
+    setOpenSkillsTick(n => n + 1);
+  };
   const boxClass = [
     "composer-box",
     firstEditHint && "first-edit-hint",
@@ -797,7 +838,7 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
               aria-label={newEditInstead}
               title={recording || heard ? "Waits until what you’re saying is sent" : "New edit instead"} onClick={takeOffTarget}><Icon name="x" size={10} /></button>
           </span>}
-          <SkillCommandInput key={owner} id={inputId} inputRef={inputRef} value={value} skills={skills} plain={noteMode}
+          <SkillCommandInput key={owner} id={inputId} inputRef={inputRef} value={value} skills={skills} plain={noteMode} openListTick={openSkillsTick}
             placeholder={rewording ? "What should it ask instead?" : noteMode ? "Add a note…" : choices ? "Or type your own answer…" : question ? "Answer Scarlet…" : displayAnchor?.changeId && context ? (placeTag ? "What should change here?" : "What should change?") : conversation ? "Ask a follow-up…" : replying ? "Write a follow-up…" : newRequestHint ?? NEW_EDIT_HINT}
             timestamps={sameClock ? times : undefined} onTimestamp={inputClock?.seek ?? chipClock?.seek} onChange={changeText} onSubmit={() => void submitText()} />
           {/* The reason is only for a mic with no agent to talk to. While transcribing, the bar shows Transcribing… and Cancel. */}
@@ -830,6 +871,8 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
   return <div {...dropProps} data-media-drop={rewording ? "disabled" : "composer"}
     className={`composer-dock${none ? " needs-agent" : ""}${mediaDropActive && !mediaDropOver ? " is-media-drag-hint" : ""}${mediaDropOver ? " is-media-drop-over" : ""}`}>
     {mediaDropActive && !mediaDropOver && <div className="composer-media-hint" aria-hidden="true">Drop here for context</div>}
+    {showSuggestedSkills && <SuggestedSkills skills={starterSkills} totalSkills={skills.length}
+      onPick={pickSuggestedSkill} onBrowseAll={browseAllSkills} onDismiss={dismissSkillSuggestions} />}
     {editor}
     {/* Why a message couldn't be sent reads right under the box it was written in, not over the question, tag and files. */}
     <InlineError>

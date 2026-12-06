@@ -2,6 +2,7 @@
 name: podcast
 description: "End-to-end edit for video podcasts and interviews: syncs cameras and mics, cuts with conversational pacing, balances every speaker, switches angles with J and L cuts, adds speaker lower thirds, and matches camera color."
 category: Getting started
+suggested: 4
 ---
 
 # Podcast and interview edit
