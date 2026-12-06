@@ -1,11 +1,12 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createProject, makeMediaClip, type Project, type Timeline } from "@scarlet/timeline";
 import { ChromeNotFound, chromeCandidates, findChrome, graphicCoverage, graphicOver, hasChrome, pdfPageCount, pdfPages, pngIsFullyOpaque, renderPdfDocument, probeMedia, renderGraphic, renderGraphicStill, renderTimelineFrame, runCapture, type GraphicLegibilitySample } from "./index.js";
 import { resolveFfmpeg, resolveFfprobe } from "./exec.js";
 import { frameRuns } from "./graphic.js";
+import * as cdp from "./chromeCdp.js";
 
 let dir: string;
 
@@ -88,6 +89,44 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     const [jr, jg, jb] = await pixel(jpeg, 32, 32);
     expect(jr).toBeGreaterThan(235);
     expect(Math.max(jg, jb)).toBeLessThan(25);
+  });
+
+  const fade = (timing: string) => `<!doctype html><style>
+    div{position:absolute;inset:0;background:red;animation:fade ${timing}}
+    @keyframes fade{from{opacity:0}}
+  </style><div></div>`;
+  const alpha = async (file: string) => {
+    const { stdout } = await runCapture(resolveFfmpeg(), [
+      "-v", "error", "-i", file, "-vf", "alphaextract,format=gray,crop=1:1:32:32", "-f", "rawvideo", "pipe:1",
+    ]);
+    return [...stdout];
+  };
+
+  it("starts a fade fully transparent on frame zero", async () => {
+    const htmlFile = path.join(dir, "fade.html");
+    await fs.writeFile(htmlFile, fade(".3s both"));
+    const still = path.join(dir, "fade.png");
+    await fs.writeFile(still, (await renderGraphicStill({ htmlFile, width: 64, height: 64, time: 0 })).png);
+    expect(await alpha(still)).toEqual([0]);
+  });
+
+  it("keeps a short fade even when the page waits before capture", async () => {
+    // With no fill, the animation disappears from getAnimations once it ends.
+    // Let more than its whole duration pass after navigation, before each worker starts.
+    const htmlFile = path.join(dir, "short-fade.html");
+    await fs.writeFile(htmlFile, fade(".1s linear"));
+    const open = cdp.openPage;
+    const slow = vi.spyOn(cdp, "openPage").mockImplementation(async (...args) => {
+      const loaded = await open(...args);
+      await new Promise(resolve => setTimeout(resolve, 250));
+      return loaded;
+    });
+    try {
+      const result = await renderGraphic({ htmlFile, width: 64, height: 64, fps: 20, duration: 0.2, pages: 1, autoFormat: true, output: path.join(dir, "fade.mov") });
+      expect(result.format).toBe("mov");
+      const frames = await alpha(result.output);
+      expect(frames).toEqual([0, expect.closeTo(128, -1), 255, 255]);
+    } finally { slow.mockRestore(); }
   });
 
   it("writes every frame with alpha, steps CSS animations by the frame's time, and names a font it couldn't find", async () => {
