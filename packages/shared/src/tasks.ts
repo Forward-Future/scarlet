@@ -662,6 +662,32 @@ export function exportOfferRange(event: Pick<TaskEvent, "type" | "data">): { sta
 }
 
 /**
+ * When a request creates a new mix (`version_create`), Scarlet records this conversation event on that request so
+ * the thread explicitly notes the new mix and links directly to it, even across restarts and mix renames.
+ */
+export const CREATED_MIX_OFFER = "created_mix";
+export interface CreatedMixRef {
+  branch: string;
+  branchId?: string;
+  aspect?: string;
+  spawnedTaskId?: string;
+}
+export function createdMixOf(event: Pick<TaskEvent, "type" | "data">): CreatedMixRef | undefined {
+  if (event.type !== "log" || event.data?.kind !== "editor_progress" || event.data?.offer !== CREATED_MIX_OFFER) return undefined;
+  const branch = typeof event.data.branch === "string" ? event.data.branch.trim() : "";
+  if (!branch) return undefined;
+  const branchId = typeof event.data.branchId === "string" && event.data.branchId.trim() ? event.data.branchId.trim() : undefined;
+  const aspect = typeof event.data.aspect === "string" && event.data.aspect.trim() ? event.data.aspect.trim() : undefined;
+  const spawnedTaskId = typeof event.data.spawnedTaskId === "string" && event.data.spawnedTaskId.trim() ? event.data.spawnedTaskId.trim() : undefined;
+  return {
+    branch,
+    ...(branchId && { branchId }),
+    ...(aspect && { aspect }),
+    ...(spawnedTaskId && { spawnedTaskId }),
+  };
+}
+
+/**
  * One step of the plan an agent keeps for itself, in its own words. `state` is what the harness said and nothing
  * more: Codex's headless stream marks a step finished or not, so its steps are never "in_progress".
  */

@@ -1,4 +1,4 @@
-import { DialogueScanPage, requestText, type Task, type TaskEvent } from "@scarlet/shared";
+import { createdMixOf, DialogueScanPage, offersExport, requestText, type Task, type TaskEvent } from "@scarlet/shared";
 import { cutSummary, mergeRanges, type Change, type TimeRange } from "@scarlet/timeline";
 import { appliedEditSummary } from "../components/review/cutReviewDetails";
 import { clock, lengthLabel, parseTimestamp, plural, tokenLabel } from "./format";
@@ -174,6 +174,7 @@ export function runAim(events: readonly TaskEvent[]): { text: string; note: stri
     if (event.type !== "log") continue;
     const kind = event.data?.kind;
     if (kind === "editor_progress" && (event.data?.stage || event.data?.scanPage || typeof event.data?.reviewCounter === "string")) return undefined;
+    if (offersExport(event) || createdMixOf(event)) continue;
     if (kind && kind !== "editor_progress") continue;
     const note = eventNote(event);
     if (note) return { text: note.split(sentenceBreak)[0]!, note };
@@ -265,7 +266,7 @@ export function runItems(task: Task, events: readonly TaskEvent[], changes: read
           : { verb: "Scanned", detail: `${clock(seconds)} of ${clock(total)} of dialogue`, pending: true });
         continue;
       }
-      if (typeof event.data.reviewCounter === "string") continue;
+      if (typeof event.data.reviewCounter === "string" || offersExport(event) || createdMixOf(event)) continue;
       const text = eventNote(event);
       if (text && !notes.has(text)) addNote(at, text);
       continue;

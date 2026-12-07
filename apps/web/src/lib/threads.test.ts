@@ -129,6 +129,22 @@ describe("buildThreads", () => {
     expect(entries.map(e => e.kind)).toEqual(["request", "agent"]);
   });
 
+  it("leaves a created-mix event to the thread's created mix link card, not a plain progress entry", () => {
+    const asked = task("short", "done", { instruction: "/short", summary: "Started building the vertical short.", finishedAt: at(3) });
+    const events = {
+      short: [{
+        id: "e1",
+        taskId: "short",
+        at: at(2),
+        type: "log" as const,
+        text: "Created mix “Vertical Short”",
+        data: { kind: "editor_progress", offer: "created_mix", branch: "Vertical Short", branchId: "br_short", aspect: "9:16" },
+      }],
+    };
+    const entries = threadConversation(buildThreads({ tasks: [asked], changes: [], notes: [] })[0]!, [], events).entries;
+    expect(entries.map(e => e.kind)).toEqual(["request", "agent"]);
+  });
+
   it("keeps the links in Scarlet's reply to a request that changed nothing", () => {
     // Scarlet's answer to "find both of those clips" was two links; the chat left out every sentence holding one (2026-11-23).
     const summary = "Found both clips in your doc. Kontorovich starts at 8:28: https://www.youtube.com/watch?v=zqzk43bSdDI&t=508s Ellenberg: [Watch from 1:26](https://www.youtube.com/watch?v=zqzk43bSdDI&t=86s)";
