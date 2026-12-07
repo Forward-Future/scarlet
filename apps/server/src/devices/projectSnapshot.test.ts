@@ -1,0 +1,168 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Task } from "@scarlet/shared";
+import { createProject } from "@scarlet/timeline";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createApp, type ScarletApp } from "../app.js";
+import { accessToken } from "../auth.js";
+import { continueReadyRuns, continueWhenReady, retryTask } from "../services/taskRecovery.js";
+import { transcribeMedia } from "../services/transcription.js";
+import { OpenAIProvider } from "../transcribe/openai.js";
+import { askedFrom } from "./origin.js";
+import { installRows, snapshot, type Manifest } from "./projectSnapshot.js";
+
+let dir: string, source: ScarletApp, receiver: ScarletApp, task: Task;
+const engine = (name: string, env = {}) => createApp({ dataDir: join(dir, name), env, log: () => {} });
+const install = (manifest: Manifest, names: Record<string, string> = {}) =>
+  receiver.ctx.db.transaction(() => installRows(receiver.ctx, manifest, names))();
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "scarlet-transfer-history-"));
+  source = engine("source");
+  receiver = engine("receiver");
+  const { ctx } = source;
+  const project = ctx.repos.projects.insert(createProject("Interview"));
+  ctx.paths.ensureProject(project.id);
+  const now = new Date().toISOString();
+  task = ctx.repos.tasks.put({
+    id: "tsk_edit", projectId: project.id, kind: "edit", agent: "codex", instruction: "Sort the clips",
+    createdBy: { type: "human", name: "Editor" }, state: "done", createdAt: now, context: { fromLinkedComputer: false },
+    hostId: "hst_sender", session: { agent: "codex", id: "fixture" }, sessionWorkspaceId: "tsk_workspace",
+    sessionCarriesOn: true, sessionWarmUntil: now, sessionRevokedFor: now, changeIds: [], question: null, summary: "Sorted",
+    needsTranscripts: ["med_camera"], continueWhenReady: true,
+  });
+});
+
+afterEach(async () => {
+  await Promise.all([source.ctx.close(), receiver.ctx.close()]);
+  vi.restoreAllMocks();
+  await rm(dir, { recursive: true, force: true });
+});
+
+async function recording() {
+  const { projectId } = task;
+  receiver.ctx.repos.settings.update({ transcription: { provider: "openai" } });
+  const { revision } = receiver.ctx.repos.settings.transcriptionPolicy();
+  for (const { ctx } of [source, receiver]) {
+    ctx.paths.ensureProject(projectId);
+    await writeFile(join(ctx.paths.media(projectId), "clip.wav"), "fixture");
+  }
+  source.ctx.repos.projects.putMedia(projectId, { id: "med_audio", kind: "audio", path: "clip.wav", name: "Recording",
+    duration: 1, hasAudio: true, transcriptionOnImport: "openai", transcriptionRevisionOnImport: revision }, "ready");
+  return (await snapshot(source.ctx, projectId)).manifest;
+}
+
+it("requires a new transcription request even when the receiver uses the same provider and revision", async () => {
+  const provider = vi.spyOn(OpenAIProvider.prototype, "transcribe").mockResolvedValue({ segments: [] });
+  install(await recording());
+  await receiver.ctx.close();
+  receiver = engine("receiver", { OPENAI_API_KEY: "fixture" });
+  const { ctx } = receiver;
+  while (ctx.pending.size) await Promise.allSettled([...ctx.pending]);
+  const received = ctx.repos.projects.getMedia("med_audio")!;
+  expect(received.transcriptionOnImport).toBeUndefined();
+  expect(received.transcriptionRevisionOnImport).toBeUndefined();
+  expect(provider).not.toHaveBeenCalled();
+  await transcribeMedia(ctx, task.projectId, received);
+  expect(provider).toHaveBeenCalledTimes(1);
+});
+
+it("rejects active imports and accepts a paused recording left without a worker", async () => {
+  const manifest = await recording();
+  const row = manifest.rows.media![0]!;
+  row.status = "ingesting";
+  expect(() => install(manifest)).toThrow(/media is being prepared/);
+  manifest.rows.projects![0]!.media_paused = 1;
+  row.ingest_pid = 42;
+  expect(() => install(manifest)).toThrow(/media is being prepared/);
+  row.ingest_pid = null;
+  install(manifest);
+  const received = receiver.ctx.repos.projects.getMedia("med_audio")!;
+  expect(received.status).toBe("ingesting");
+  expect(received.transcriptionOnImport).toBeUndefined();
+  expect(received.transcriptionRevisionOnImport).toBeUndefined();
+});
+
+it("keeps moved history inert across startup and resumes only the local request automatically", async () => {
+  source.ctx.repos.tasks.put({ ...task, id: "tsk_transcribe", kind: "transcribe", agent: "api", state: "failed",
+    context: { mediaId: "med_camera" }, interrupted: true, retryAfter: new Date().toISOString() });
+  const { manifest } = await snapshot(source.ctx, task.projectId);
+  const moved = install(manifest, { [task.projectId]: "prj_returned", [task.id]: "tsk_returned" });
+  for (const [app, projectId] of [[source, task.projectId], [receiver, moved]] as const) {
+    app.ctx.repos.transcripts.put({ id: "tr_camera", projectId, mediaId: "med_camera", segments: [] });
+  }
+  await receiver.ctx.close();
+  receiver = engine("receiver");
+  const { ctx } = receiver;
+  expect(continueReadyRuns(ctx)).toEqual([]);
+  expect(ctx.repos.tasks.count("state = 'queued'")).toBe(0);
+  const received = ctx.repos.tasks.get("tsk_returned")!;
+  expect(received).toMatchObject({ state: "done", projectId: moved, hostId: null, summary: task.summary,
+    needsTranscripts: ["med_camera"], context: { fromLinkedComputer: true } });
+  for (const key of ["continueWhenReady", "session", "sessionWorkspaceId", "sessionCarriesOn", "sessionWarmUntil", "sessionRevokedFor"]) {
+    expect(received).not.toHaveProperty(key);
+  }
+  const transcription = ctx.repos.tasks.get("tsk_transcribe")!;
+  expect(transcription.interrupted).toBeUndefined();
+  expect(transcription.retryAfter).toBeUndefined();
+  const retry = retryTask(ctx, received.id);
+  expect(retry).toMatchObject({ state: "queued", resumeRootId: received.id, context: { fromLinkedComputer: true } });
+  expect(retry.session).toBeUndefined();
+  expect(continueReadyRuns(source.ctx)).toMatchObject([{ state: "queued", context: { fromLinkedComputer: false } }]);
+  expect(source.ctx.repos.tasks.get(task.id)?.session).toEqual(task.session);
+});
+
+it("keeps questions answerable without resuming a sender's CLI session", async () => {
+  source.ctx.repos.tasks.put({ ...task, state: "waiting_for_user", question: "Which clip?", context: {} });
+  install((await snapshot(source.ctx, task.projectId)).manifest);
+  const response = await receiver.app.request("/api/tasks/" + task.id + "/answer", { method: "POST",
+    headers: { Authorization: "Bearer " + accessToken(receiver.ctx), "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "The first." }) });
+  expect(response.status).toBe(200);
+  const answered = receiver.ctx.repos.tasks.get(task.id)!;
+  expect(answered).toMatchObject({ state: "queued", context: { fromLinkedComputer: true } });
+  expect(answered.session).toBeUndefined();
+});
+
+it("returns an unfinished skill approval to the editor before recovery can queue a skill edit", async () => {
+  const learning = source.ctx.repos.learnings.put({ id: "lrn_rule", projectId: task.projectId, taskId: task.id,
+    skillId: "skl_sound", state: "saving", approvedBy: task.createdBy, rule: "Retain ambient sound.", said: "Keep the ambience." });
+  source.ctx.repos.learnings.put({ ...learning, id: "lrn_saved", state: "saved" });
+  receiver.ctx.repos.skills.put({ id: learning.skillId, name: "sound", description: "Sound", content: "# Sound",
+    scope: "team", ownerId: null, projectId: null, agents: [], enabled: true, version: 1 });
+  install((await snapshot(source.ctx, task.projectId)).manifest);
+  await receiver.ctx.close();
+  receiver = engine("receiver");
+  const { repos } = receiver.ctx;
+  expect(repos.tasks.count("kind = 'skill_edit'")).toBe(0);
+  expect(repos.learnings.get(learning.id)).toMatchObject({ rule: learning.rule, state: "suggested" });
+  expect(repos.learnings.get(learning.id)?.approvedBy).toBeUndefined();
+  expect(repos.learnings.get("lrn_saved")?.state).toBe("saved");
+});
+
+it("rejects invalid, inconsistent or out-of-project task references after all replacements", async () => {
+  const { manifest } = await snapshot(source.ctx, task.projectId);
+  const row = manifest.rows.tasks![0]!;
+  for (const invalid of [{ id: "tsk_other" }, { projectId: "prj_other" }, { kind: "transcribe" }, { agent: "claude" },
+    { state: "cancelled" }, { instruction: undefined }, { resumeRootId: "tsk_other" }, { retryTaskId: "tsk_other" }]) {
+    row.json = JSON.stringify({ ...task, ...invalid });
+    expect(() => install(manifest)).toThrow(/invalid task record/i);
+  }
+  row.json = JSON.stringify(task);
+  manifest.external[task.id] = "tsk_other";
+  expect(() => install(manifest)).toThrow(/invalid task record/i);
+  manifest.external = { done: "queued" };
+  expect(() => install(manifest)).toThrow(/active or queued/i);
+  expect(receiver.ctx.repos.projects.header(task.projectId)).toBeFalsy();
+});
+
+it("remembers who asked for a deferred continuation after the linked request returns", async () => {
+  const { ctx } = source;
+  ctx.repos.tasks.put({ ...task, continueWhenReady: undefined });
+  ctx.repos.tasks.put({ ...task, id: "tsk_camera", kind: "transcribe", agent: "api", state: "running", context: { mediaId: "med_camera" } });
+  const { resumed } = await askedFrom(true, async () => continueWhenReady(ctx, task.id, true));
+  expect(resumed).toBeUndefined();
+  ctx.repos.transcripts.put({ id: "tr_camera", projectId: task.projectId, mediaId: "med_camera", segments: [] });
+  expect(continueReadyRuns(ctx)).toMatchObject([{ state: "queued", context: { fromLinkedComputer: true } }]);
+});

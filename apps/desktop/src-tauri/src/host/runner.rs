@@ -62,12 +62,21 @@ pub struct RunOptions {
 }
 
 impl RunOptions {
-    /// Resolve `opts.bin` if overridden, otherwise locate `default_cli` on `opts.env` PATH.
-    pub fn resolve_bin(&self, default_cli: &str) -> Result<String> {
-        match &self.bin {
-            Some(bin) => Ok(bin.clone()),
-            None => resolve_cli(default_cli, &self.env),
+    /// Resolve the trusted CLI before adding any media launchers. The CLI's interpreters and
+    /// subprocesses must also never search the writable task for a program.
+    pub fn prepare_cli(&mut self, default_cli: &str) -> Result<String> {
+        self.env = super::workspace::launch_env(&self.cwd, &self.env)?;
+        let bin = match &self.bin {
+            Some(bin) => bin.clone(),
+            None if !self.env.contains_key("PATH") => anyhow::bail!("{default_cli} CLI not found on PATH"),
+            None => resolve_cli(default_cli, &self.env)?,
+        };
+        if let Some(dir) = self.workspace.as_ref().and_then(|w| w.bin_dir.as_ref()) {
+            let host = self.env.get("PATH").into_iter().flat_map(std::env::split_paths);
+            let path = std::env::join_paths(std::iter::once(dir.path().to_path_buf()).chain(host))?;
+            self.env.insert("PATH".into(), path.into_string().map_err(|_| anyhow::anyhow!("invalid program path"))?);
         }
+        Ok(bin)
     }
 
     /// Build `SpawnLinesOptions` mirroring this run's workspace, env, limits and task metadata.
@@ -151,20 +160,9 @@ pub(super) fn stderr_tail(stderr: &str) -> String {
     }
 }
 
-/// A CLI's environment for a run: without Scarlet's own variables (the token among them), the workspace's launchers
-/// first on its PATH. Codex reads its MCP server's variables from its own, and adds them back itself.
-pub fn workspace_env(env: &HashMap<String, String>, workspace: Option<&super::types::Workspace>) -> HashMap<String, String> {
-    let mut out: HashMap<String, String> = env.iter().filter(|(k, _)| !k.to_ascii_uppercase().starts_with("SCARLET_")).map(|(k, v)| (k.clone(), v.clone())).collect();
-    if let Some(bin) = workspace.and_then(|w| w.bin_dir.as_ref()) {
-        let key = out.keys().find(|k| k.eq_ignore_ascii_case("PATH")).cloned().unwrap_or_else(|| "PATH".into());
-        let sep = if cfg!(windows) { ";" } else { ":" };
-        let joined = match out.get(&key).filter(|p| !p.is_empty()) {
-            Some(path) => format!("{}{sep}{path}", bin.to_string_lossy()),
-            None => bin.to_string_lossy().into_owned(),
-        };
-        out.insert(key, joined);
-    }
-    out
+/// Leave Scarlet's own variables out of the CLI. Codex adds its MCP server's variables back itself.
+fn workspace_env(env: &HashMap<String, String>) -> HashMap<String, String> {
+    env.iter().filter(|(k, _)| !k.to_ascii_uppercase().starts_with("SCARLET_")).map(|(k, v)| (k.clone(), v.clone())).collect()
 }
 
 /// Dispatch on `opts.agent`.
@@ -178,7 +176,7 @@ pub async fn run_agent(mut opts: RunOptions) -> RunResult {
         opts.env = super::providers::cli_env(&opts.env);
     }
     // Scarlet's own variables stay out of every CLI, so its shell never holds the token.
-    opts.env = workspace_env(&opts.env, opts.workspace.as_ref());
+    opts.env = workspace_env(&opts.env);
     let invalid_model = opts.model.as_deref().is_some_and(|m|
         !m.starts_with(|c: char| c.is_ascii_alphanumeric()) || !m.chars().all(|c| c.is_ascii_alphanumeric() || "._:/@+[]-".contains(c)));
     let invalid_option = [opts.effort.as_deref(), opts.service_tier.as_deref()].into_iter().flatten().any(|id|
@@ -193,7 +191,7 @@ pub async fn run_agent(mut opts: RunOptions) -> RunResult {
         // Claude Code, pointed at the provider. It takes no effort or speed of Claude's.
         _ if provider => match provider_env.unwrap_or_else(|| Err(format!("no runner for agent \"{}\"", opts.agent))) {
             Ok(env) => {
-                opts.env = workspace_env(&env, opts.workspace.as_ref());
+                opts.env = workspace_env(&env);
                 (opts.effort, opts.service_tier) = (None, None);
                 super::runner_claude::run_claude(opts).await
             }

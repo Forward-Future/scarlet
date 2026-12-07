@@ -1,9 +1,37 @@
-import { access, constants, mkdir, stat, writeFile } from "node:fs/promises";
-import { delimiter, dirname, isAbsolute, join } from "node:path";
+import { access, constants, mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { privateDirectory } from "./private-files.js";
 import type { Workspace } from "./runners/types.js";
 
-/** Where a request's shell finds its programs, in the task folder: small launchers, first on its PATH. */
-const TOOLS_DIR = ".tools";
+/** Never let a PATH component be interpreted relative to the writable task folder after the CLI changes directory. */
+async function launchEnv(cwd: string, env: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv> {
+  const root = await realpath(dirname(cwd));
+  const outside = (base: string, file: string) => {
+    const rel = relative(base, file);
+    return rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel);
+  };
+  // Exclude both spellings of the task tree: a previous run may have left a link pointing out, or a PATH alias in.
+  const trusted = async (file: string) => {
+    if (!isAbsolute(file) || !outside(dirname(cwd), file)) return false;
+    const actual = await realpath(file).catch(() => undefined);
+    return actual !== undefined && outside(root, actual);
+  };
+  const out = { ...env };
+  for (const [key, value] of Object.entries(out)) {
+    if (value === undefined) continue;
+    if (key.toUpperCase() === "PATH") {
+      const entries = value.split(delimiter);
+      const allowed = await Promise.all(entries.map(trusted));
+      const path = entries.filter((_, i) => allowed[i]).join(delimiter);
+      if (path) out[key] = path;
+      else delete out[key]; // An empty PATH searches the current directory in a POSIX shell.
+    } else if (/^FF(?:MPEG|PROBE)_PATH$/i.test(key) && !await trusted(value)) {
+      delete out[key];
+    }
+  }
+  if (process.platform === "win32") out.NoDefaultCurrentDirectoryInExePath = "1";
+  return out;
+}
 
 const runnable = (path: string) => access(path, constants.X_OK).then(() => true, () => false);
 
@@ -44,23 +72,34 @@ function programFolder(path: string): string {
 }
 
 /**
- * The programs a request's shell is given, as launchers in the task folder: ffmpeg and ffprobe (the engine's own, from
- * FFMPEG_PATH and FFPROBE_PATH, else the PATH's). Pages are drawn and captured in Scarlet's own Chrome (`graphic_render`,
- * `web_capture`): in every harness's sandbox Chrome either crashed at start or couldn't reach the web (2026-11-21).
- * What the host lacks is left out; the shell keeps its PATH as it was.
+ * A request may resume in a folder full of agent-created files and links. Keep launchers in a fresh, host-owned
+ * sibling for this attempt, readable by the shell but outside its writable root. Old .tools entries are never used.
  */
-export async function workspaceTools(cwd: string, env: NodeJS.ProcessEnv): Promise<Workspace> {
+export async function withWorkspaceTools<T>(
+  cwd: string, enabled: boolean, hostEnv: NodeJS.ProcessEnv,
+  run: (env: NodeJS.ProcessEnv, workspace?: Workspace) => Promise<T>,
+): Promise<T> {
+  const env = await launchEnv(cwd, hostEnv);
+  if (!enabled) return run(env);
   const find = async (set: string | undefined, name: string) => set && isAbsolute(set) && await runnable(set) ? set : onPath(name, env);
   const programs = Object.entries({
     ffmpeg: await find(env.FFMPEG_PATH, "ffmpeg"),
     ffprobe: await find(env.FFPROBE_PATH, "ffprobe"),
   }).filter((entry): entry is [string, string] => !!entry[1]);
-  if (!programs.length) return { readDirs: await certificateFolders(env) };
-  const binDir = join(cwd, TOOLS_DIR);
-  await mkdir(binDir, { recursive: true });
-  for (const [name, target] of programs) {
-    if (process.platform === "win32") await writeFile(join(binDir, `${name}.cmd`), `@"${target}" %*\r\n`);
-    else await writeFile(join(binDir, name), launcher(target), { mode: 0o755 });
+  const readDirs = [...new Set([...programs.map(([, target]) => programFolder(target)), ...await certificateFolders(env)])];
+  if (!programs.length) return run(env, { readDirs });
+  const parent = dirname(resolve(cwd));
+  if (parent.includes(delimiter)) throw new Error("Cannot put the media launchers on PATH in this folder.");
+  const binDir = await mkdtemp(join(parent, ".tools-"));
+  try {
+    await privateDirectory(binDir);
+    for (const [name, target] of programs) {
+      if (process.platform === "win32") await writeFile(join(binDir, `${name}.cmd`), `@"${target}" %*\r\n`, { flag: "wx" });
+      else await writeFile(join(binDir, name), launcher(target), { flag: "wx", mode: 0o755 });
+    }
+    return await run(env, { binDir, readDirs: [binDir, ...readDirs] });
+  } finally {
+    // A locked file mustn't turn a completed edit into a failure. The normal task-directory prune also covers these.
+    await rm(binDir, { recursive: true, force: true }).catch(() => undefined);
   }
-  return { binDir, readDirs: [...new Set([...programs.map(([, target]) => programFolder(target)), ...await certificateFolders(env)])] };
 }

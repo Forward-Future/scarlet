@@ -10,7 +10,7 @@
  * for the local user (kept in `<data>/access-token`). The desktop app uses
  * `--solo` to bind the API to loopback and receive the startup handshake:
  *
- *   SCARLET_READY {"port":N,"url":"http://127.0.0.1:N","token":"sct_...","userId":"usr_...","dataDir":"..."}
+ *   SCARLET_READY {"port":N,"url":"http://127.0.0.1:N","token":"sct_...","editorToken":"sct_...","userId":"usr_...","dataDir":"..."}
  */
 import { existsSync, fstatSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -78,7 +78,7 @@ async function runServe(argv: string[]) {
   // Initialize the HTTP engine only in the process that will serve requests.
   const [
     { DeviceLinks, devices }, { logMachine, settingsLine }, { serve }, { createApp },
-    { accessToken, localUser, publishDesktopSession }, { attachWebSocket }, { DEFAULT_POSTHOG_KEY, SCARLET_VERSION }, { humanDuration },
+    { accessToken, editorToken, localUser, publishDesktopSession }, { attachWebSocket }, { DEFAULT_POSTHOG_KEY, SCARLET_VERSION }, { humanDuration },
   ] = await Promise.all([
     import("./devices/links.js"), import("./services/machine.js"),
     import("@hono/node-server"), import("./app.js"), import("./auth.js"), import("./ws.js"),
@@ -140,7 +140,7 @@ async function runServe(argv: string[]) {
     const token = accessToken(ctx);
     if (solo) {
       publishDesktopSession(ctx, info.port);
-      const ready = { port: info.port, url: `http://127.0.0.1:${info.port}`, token, userId: user.id, dataDir, version: SCARLET_VERSION };
+      const ready = { port: info.port, url: `http://127.0.0.1:${info.port}`, token, editorToken: editorToken(ctx), userId: user.id, dataDir, version: SCARLET_VERSION };
       console.log(`SCARLET_READY ${JSON.stringify(ready)}`);
       logReady(info.port);
       return;

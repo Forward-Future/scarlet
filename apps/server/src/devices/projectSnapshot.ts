@@ -37,6 +37,12 @@ export function projectRows(ctx: Ctx, id: string) {
   const rows: Record<string, Row[]> = {};
   for (const [table, where] of Object.entries(filters))
     rows[table] = ctx.db.prepare("SELECT " + columns(ctx, table).join(",") + " FROM " + table + " WHERE " + where).all(id) as Row[];
+  // Keep the history of the export, but leave private video links and channel details on this computer.
+  for (const row of rows.activity!) {
+    if (row.type !== "youtube.published") continue;
+    const entry = ctx.repos.activity.parse(String(row.json));
+    row.json = JSON.stringify({ ...entry, summary: "Uploaded to YouTube", data: {} });
+  }
   return rows;
 }
 export type SnapshotFile = LocalFile & {
@@ -127,6 +133,42 @@ export function mappedTokens(value: string, ids: Record<string,string>) {
 
 const IDLE_TASK_STATES = new Set(["waiting_for_user", "done", "failed", "cancelled"]);
 
+// Validate the final document, after both returning-project IDs and linked file names have been replaced.
+// Recovery reads the indexed columns to find work, then acts on the JSON (including the IDs it names).
+function transferredTask(ctx: Ctx, row: Row, tasks: ReadonlySet<string>) {
+  let task;
+  try { task = ctx.repos.tasks.parse(String(row.json)); } catch { throw new Error("Invalid task record."); }
+  if (!IDLE_TASK_STATES.has(task.state)) throw new Error("Cannot move a project with active or queued tasks.");
+  if (task.id !== row.id || task.projectId !== row.project_id || task.state !== row.state || task.kind !== row.kind || task.agent !== row.agent ||
+    (task.resumeRootId && !tasks.has(task.resumeRootId)) || (task.retryTaskId && !tasks.has(task.retryTaskId))) {
+    throw new Error("Invalid task record.");
+  }
+  for (const a of task.context.attachments ?? []) {
+    Id.parse(a.id);
+    if (basename(relativeFile(a.name)) !== a.name) throw new Error("Invalid attachment in a transferred request.");
+  }
+  // History can be answered or retried explicitly. Neither a local CLI session nor an instruction to
+  // restart a job unattended travels with it, even if the sender says the request was local.
+  row.json = JSON.stringify({
+    ...task, context: { ...task.context, fromLinkedComputer: true }, hostId: null,
+    session: undefined, sessionCarriesOn: undefined, sessionWarmUntil: undefined, sessionWorkspaceId: undefined, sessionRevokedFor: undefined,
+    continueWhenReady: undefined, retryAfter: undefined, interrupted: task.kind === "transcribe" ? undefined : task.interrupted,
+  });
+}
+
+function transferredLearning(ctx: Ctx, row: Row, tasks: ReadonlySet<string>) {
+  let learning;
+  try { learning = ctx.repos.learnings.parse(String(row.json)); } catch { throw new Error("Invalid learning record."); }
+  if (learning.id !== row.id || learning.projectId !== row.project_id || learning.state !== row.state || !tasks.has(learning.taskId)) {
+    throw new Error("Invalid learning record.");
+  }
+  // Startup would turn an unfinished approval into a new skill edit on this computer.
+  if (learning.state === "saving") {
+    row.state = "suggested";
+    row.json = JSON.stringify({ ...learning, state: row.state, approvedBy: undefined, runWith: undefined, editTaskId: undefined, approvedAfter: undefined });
+  }
+}
+
 export function installRows(ctx: Ctx, m: Manifest, ids: Record<string,string>) {
   const id = ids[m.project] ?? m.project;
   if (!m.rows.projects || m.rows.projects.length !== 1 || m.rows.projects[0]!.id !== m.project || m.rows.projects[0]!.deleted_at)
@@ -134,6 +176,7 @@ export function installRows(ctx: Ctx, m: Manifest, ids: Record<string,string>) {
   const tasks = new Set(m.rows.tasks?.map(r => r.id));
   const media = new Set(m.rows.media?.map(r => r.id));
   const mapped = (v: string) => mappedTokens(v, ids);
+  const receivedTasks = new Set([...tasks].map(t => mapped(Id.parse(t))));
   const projectDir = `projects/${m.project}`;
   function portable(value: unknown): unknown {
     if (Array.isArray(value)) return value.map(portable);
@@ -174,25 +217,11 @@ export function installRows(ctx: Ctx, m: Manifest, ids: Record<string,string>) {
         "media_id" in row && !media.has(row.media_id)) throw new Error("This record belongs to a different project.");
       // Files and folders on disk are named by these ids.
       if (typeof row.id === "string") Id.parse(row.id);
-      if (table === "tasks") {
-        if (typeof row.state !== "string" || !IDLE_TASK_STATES.has(row.state)) {
-          throw new Error("Cannot move a project with active or queued tasks.");
-        }
-        if (typeof row.json === "string") {
-          let parsed: { state?: unknown; context?: { attachments?: { id: string; name: string }[] } };
-          try { parsed = JSON.parse(row.json) as typeof parsed; } catch { throw new Error("Invalid task record."); }
-          if (typeof parsed?.state === "string" && !IDLE_TASK_STATES.has(parsed.state)) {
-            throw new Error("Cannot move a project with active or queued tasks.");
-          }
-          // A request picked up again is given its files by these names.
-          for (const a of parsed?.context?.attachments ?? []) {
-            Id.parse(a.id);
-            if (basename(relativeFile(a.name)) !== a.name) throw new Error("Invalid attachment in a transferred request.");
-          }
-        }
+      if (table === "tasks" && (typeof row.state !== "string" || !IDLE_TASK_STATES.has(row.state))) {
+        throw new Error("Cannot move a project with active or queued tasks.");
       }
-      insert.run(...cols.map(c => {
-        const v = row[c];
+      const cell = (c: string) => {
+        const v = row[c] ?? null;
         if (["ingest_pid","worker_pid","worker_seen_at","host_id"].includes(c)) return null;
         if (typeof v !== "string") return v;
         if (["json","settings","completed_threads","style_guide","result","alignment"].includes(c)) {
@@ -201,14 +230,31 @@ export function installRows(ctx: Ctx, m: Manifest, ids: Record<string,string>) {
           return JSON.stringify(portable(parsed));
         }
         return mapped(v);
-      }));
+      };
+      if (table === "media") {
+        // A paused project can legitimately contain a half-prepared file without a worker (projectBusy).
+        const status = cell("status");
+        const paused = m.rows.projects[0]!.media_paused === 1 && row.ingest_pid === null;
+        if (status !== "ready" && status !== "failed" && !(paused && status === "ingesting")) {
+          throw new Error("Cannot move a project while media is being prepared.");
+        }
+      }
+      if (table === "tasks" || table === "learnings") {
+        const target: Row = Object.fromEntries(cols.map(c => [c, cell(c)]));
+        if (table === "tasks") transferredTask(ctx, target, receivedTasks);
+        else transferredLearning(ctx, target, receivedTasks);
+        insert.run(...cols.map(c => target[c]));
+      } else insert.run(...cols.map(cell));
     }
   }
+  // The provider choice and consent revision only authorize automatic transcription on the sending computer.
+  const clearConsent = ctx.db.prepare("UPDATE media SET json = json_remove(json, '$.transcriptionOnImport', '$.transcriptionRevisionOnImport') WHERE id=?");
   for (const row of ctx.db.prepare("SELECT id, json FROM media WHERE project_id=?").all(id) as {id:string; json:string}[]) {
     const asset = JSON.parse(row.json);
     if (asset.id !== row.id) throw new Error("A transferred media record has two different ids.");
     if (asset.storage === "linked" || !m.files.some(f => mapped(f.name) === "media/" + relativeFile(asset.path)))
       throw new Error("The transferred project is missing a media file.");
+    if ("transcriptionOnImport" in asset || "transcriptionRevisionOnImport" in asset) clearConsent.run(row.id);
   }
   return id;
 }

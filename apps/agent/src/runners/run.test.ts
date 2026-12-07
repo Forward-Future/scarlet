@@ -548,6 +548,16 @@ describe("runClaude", { timeout: 20_000 }, () => {
     expect(cancelled.result.timedOut).toBeUndefined();
   });
 
+  it("never discovers a harness in the media launcher directory", async () => {
+    const cwd = await mkdtemp(join(root, "empty-path-"));
+    const binDir = await mkdtemp(join(root, "media-"));
+    for (const [agent, name] of [["claude", "claude"], ["codex", "codex"], ["gemini", "agy"]] as const) {
+      await writeFile(join(binDir, process.platform === "win32" ? name + ".exe" : name), "inert", { mode: 0o755 });
+      await expect(runAgent({ agent, systemPrompt: "SYS", instruction: "x", cwd, mcp, onEvent: () => {},
+        env: { PATH: cwd }, workspace: { binDir, readDirs: [binDir] } })).rejects.toThrow(`${name} CLI not found on PATH`);
+    }
+  });
+
   it("refuses to start when the CLI is not installed", async () => {
     const empty = await mkdtemp(join(root, "empty-path-"));
     await expect(runClaude({ agent: "claude", systemPrompt: "SYS", instruction: "x", cwd: empty, mcp, onEvent: () => {}, env: { PATH: empty } }))

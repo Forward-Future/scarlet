@@ -9,7 +9,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import type { Project, Timeline, Transcript } from "@scarlet/timeline";
 import type { WsEvent, YouTubeChaptersResponse, YouTubeConnectionStatus, YouTubeUploadJob } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
-import { accessToken } from "../auth.js";
+import { editorToken } from "../auth.js";
 import {
   buildFinalCutChapters,
   collectFinalTimelineWords,
@@ -279,7 +279,7 @@ describe("YouTube Publishing Kit & Direct Connect", () => {
       },
     });
     appsToClose.push(scarlet);
-    const token = accessToken(scarlet.ctx);
+    const token = editorToken(scarlet.ctx);
     const api = async <T = unknown>(method: string, path: string, body?: unknown): Promise<{ status: number; json: T }> => {
       const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
       let payload: BodyInit | undefined;
