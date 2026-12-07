@@ -823,3 +823,90 @@ it("rejecting a bundled graphic + camera framing edit undoes both the graphic an
   const camBMid = v1.clips.find(c => c.id === "cam_b_mid") as { transform?: { scale: number; x: number } } | undefined;
   expect(camBMid?.transform).toMatchObject({ x: -0.22, scale: 1.62 });
 });
+
+function pairedEdits(kindOfOverlay: "graphic" | "video" = "graphic") {
+  const { ctx } = app;
+  const user = localUser(ctx);
+  for (const [id, kind] of [["cam", "video"], ["card", kindOfOverlay]] as const) {
+    ctx.repos.projects.putMedia(project.id, { id, name: id, kind, path: id, duration: 90, width: 1920, height: 1080 }, "ready");
+  }
+  const base = emptyTimeline(project.id);
+  base.tracks[0]!.clips = [makeMediaClip("cam", 0, 10, 0, { id: "a" }), makeMediaClip("cam", 12, 22, 10, { id: "b" }),
+    makeMediaClip("cam", 25, 35, 20, { id: "c" })];
+  base.tracks.push({ id: "cards", kind: "video", name: "Cards", muted: false, hidden: false, clips: [] });
+  const first = storeVersion(ctx, project.id, base, { parent: null });
+  ctx.repos.projects.update(project.id, { head: first.version });
+  const place = (id: string, time: number) => ({ op: "addClip" as const, trackId: "cards", clip: makeMediaClip("card", 0, 8, time, { id, volume: 0 }) });
+  const shift = (clipId: string) => ({ op: "updateClip" as const, clipId, patch: { transform: { x: -0.2, y: 0, scale: 1.5, rotation: 0 } } });
+  return { ctx, user, first, place, shift, branch: project.branch ?? "main" };
+}
+
+it.each(["graphic", "video"] as const)("rejects a %s and its framing as one row in a batch, even when the rows are reversed", async kind => {
+  const { proposeChange } = await import("./changes.js");
+  const { ctx, user, first, place, shift, branch } = pairedEdits(kind);
+  const rows = [{ label: "Second", range: { start: 21, end: 29 } }, { label: "First", range: { start: 1, end: 9 } }];
+  const { change } = proposeChange(ctx, user, project.id, {
+    fromVersion: first.version, description: "Show two cards", autoApprove: true,
+    ops: [place("left", 1), place("right", 21), shift("a"), shift("c")], timelineEdits: rows,
+  });
+  const later = proposeChange(ctx, user, project.id, {
+    fromVersion: change.toVersion, description: "Independent zoom", autoApprove: true,
+    ops: [shift("b")], timelineEdits: [{ label: "Detail", range: { start: 10, end: 20 } }],
+  });
+  const read = (version: string) => ctx.repos.versions.get(project.id, version)?.timeline;
+  const listed = threadTimeline(buildThreads({ changes: [change], notes: [], tasks: [] })[0]!, read(later.change.toVersion)!,
+    ctx.repos.versions.links(project.id), read, project.settings.fps, ctx.repos.projects.listMedia(project.id));
+  expect(listed.map(e => e.label).sort()).toEqual(["First", "Second"]);
+  const { timeline } = rejectEdits(ctx, user, project.id, change.threadId, [{ changeId: change.id, spot: 1, ...rows[1]! }],
+    later.change.toVersion, branch);
+  expect(timeline.tracks).toEqual(applyOps(first, [place("right", 21), shift("c"), shift("b")]).tracks);
+});
+
+it("keeps separate supporting saves available for a scoped rejection without treating overlap as ownership", async () => {
+  const { proposeChange } = await import("./changes.js");
+  const { createTask } = await import("./tasks.js");
+  const { taskPrompt } = await import("./taskPrompts.js");
+  const { ctx, user, first, place, shift, branch } = pairedEdits();
+  const { change: support } = proposeChange(ctx, user, project.id, {
+    fromVersion: first.version, description: "Layout", autoApprove: true, ops: [shift("a"), shift("b"), shift("c")],
+    timelineEdits: [{ label: "Layout", range: { start: 0, end: 30 }, reason: "Leave space for both cards." }],
+  });
+  const row = { label: "First", range: { start: 1, end: 9 } };
+  const { change } = proposeChange(ctx, user, project.id, {
+    fromVersion: support.toVersion, description: "Card", autoApprove: true, ops: [place("left", 1)], timelineEdits: [row],
+  });
+  for (const saved of [support, change]) ctx.repos.changes.put({ ...saved, taskId: "task_one", threadId: "thread_one" });
+  const reject = () => rejectEdits(ctx, user, project.id, "thread_one", [{ changeId: change.id, spot: 0, ...row }], change.toVersion, branch);
+  expect(reject).toThrow("This edit can’t be put back as it was.");
+  expect(ctx.repos.projects.get(project.id)!.head).toBe(change.toVersion);
+  const request = createTask(ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "The editor rejected the first card.",
+    context: { changeId: change.id, editIndex: 0, time: 1, end: 9, message: "Reject edit", threadId: "thread_one" },
+    createdBy: { type: "human", name: "Editor" } });
+  const { instruction } = taskPrompt(ctx, request);
+  expect(instruction).toContain("Leave space for both cards.");
+  expect(instruction).toContain(`"before":"${first.version}","after":"${support.toVersion}"`);
+  expect(instruction).toContain("Preserve other uses of shared work");
+  expect(taskPrompt(ctx, { ...request, context: { ...request.context, message: "Revise" } }).instruction).not.toContain("Preserve other uses of shared work");
+
+  // An unrelated run's framing at the very same time is not part of this rejection.
+  ctx.repos.changes.put({ ...support, taskId: "another_task", threadId: "thread_one" });
+  expect(reject().timeline.tracks).toEqual(applyOps(first, [shift("a"), shift("b"), shift("c")]).tracks);
+});
+
+it("does not undo a shared move wholesale when rejecting one of its visuals", async () => {
+  const { proposeChange } = await import("./changes.js");
+  const { rejectionContext } = await import("./rejection.js");
+  const { ctx, user, first, place, shift, branch } = pairedEdits();
+  const rows = [{ label: "First card", range: { start: 1, end: 9 } }, { label: "Next card", range: { start: 11, end: 19 } }];
+  const { change } = proposeChange(ctx, user, project.id, {
+    fromVersion: first.version, description: "Two cards on a shared camera move", autoApprove: true,
+    ops: [place("first", 1), place("second", 11), shift("a"), shift("b")], timelineEdits: rows,
+  });
+  expect(() => rejectEdits(ctx, user, project.id, change.threadId, [{ changeId: change.id, spot: 0, ...rows[0]! }],
+    change.toVersion, branch)).toThrow("This edit can’t be put back as it was.");
+  const head = ctx.repos.projects.get(project.id)!;
+  expect(head.head).toBe(change.toVersion);
+  const context = rejectionContext(ctx, head, ctx.repos.versions.get(project.id, head.head!)!.timeline, change, 0);
+  expect(context).toContain("Next card");
+  expect(context).not.toContain("First card");
+});

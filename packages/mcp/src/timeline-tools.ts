@@ -177,7 +177,7 @@ ${OPS_DOC}`,
       }), z.literal("asPlaced")]).optional()
         .describe("A camera inset over the two clips' overlap, placed on the presenter where `faces` finds one face: `presenter` sets its corner, how much of them shows, its shape, size and rounded corners (bottom right, head and shoulders, a quarter of the video when omitted); `framing` sets the transform outright instead. Omit pictureLayout to use the submitted clip transforms."),
       framing: z.union([FramingSpecSchema, z.array(FramingSpecSchema).min(1).max(20)]).optional()
-        .describe("Optional camera framing ({ mediaId, trackId?, framings, to? }, same shape as timeline_framing, or an array of them) applied in this same atomic save after `ops`. Use this whenever placing graphics or overlays that need the speaker shifted or zoomed beside them — so the camera move and graphic land together (never leaving empty zooms ahead of time), appear as one clean graphic edit, and undo together if rejected."),
+        .describe("Optional camera framing ({ mediaId, trackId?, framings, to? }, same shape as timeline_framing, or an array of them) applied in this same atomic save after `ops`. Save B-roll, graphics or other overlays with the camera moves made for them. Give each visual and its supporting moves a single timelineEdits entry, including any check or revision, so one Reject undoes both. Save independent zooms separately even when they overlap."),
       withoutVisual: z.boolean().optional().describe("Allow `framing` side-shifts (`align: \"left\" | \"right\"`) with no graphic or visual beside the speaker; pass only when the editor explicitly asked for empty space beside them."),
       intent: intentInput,
       timelineEdits: timelineEditsInput,
