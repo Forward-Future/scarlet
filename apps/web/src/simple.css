@@ -707,21 +707,12 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 1
 .edit-card-bar .edit-card-title.is-clipped, .edit-card-bar .edit-card-title.is-open { cursor: pointer; }
 .edit-card-bar .edit-card-title.is-open { display: block; }
 .edit-card-unchecked { color: var(--color-muted); }
-/* Max 3 lines at rest: heading (+ right-aligned short source links), 1-line amber-dot check, and 1-line note. */
+/* Max 3 lines at rest: clean title, 1-line amber-dot check when flagged, and 1-line expandable note. */
 .edit-card-bar > .edit-card-text { flex: 1 1 12rem; min-width: 0; display: grid; gap: 4px; }
-.edit-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; }
-.edit-card-head > .edit-card-what { flex: 1 1 auto; }
-.edit-card-head > .edit-card-sources { flex: 0 1 auto; min-width: 0; flex-wrap: nowrap; margin-top: 0; overflow: hidden; }
-.edit-card-head > .edit-card-sources > .edit-card-source { min-width: 0; }
 .edit-card-checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
 .edit-card-checks li { display: flex; align-items: baseline; gap: 7px; min-width: 0; font-size: 12.5px; line-height: 1.4; color: var(--color-muted); }
 .edit-card-checks li::before { content: ""; flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--color-warn); transform: translateY(-1.5px); }
 .edit-card-check-body { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.edit-card-sources { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 1px; font-size: 11.5px; line-height: 1.35; color: var(--color-dim); }
-.edit-card-source, .said-link.edit-card-source { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; color: var(--color-dim); font-weight: 500; text-decoration: none; cursor: pointer; transition: color .12s ease; }
-.edit-card-source:hover, .edit-card-source:focus-visible, .said-link.edit-card-source:hover, .said-link.edit-card-source:focus-visible { color: var(--color-fg); text-decoration: underline; text-decoration-color: currentColor; text-underline-offset: 3px; }
-.edit-card-source-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.edit-card-source svg { flex: none; opacity: .7; }
 .edit-card-what { margin: 0; min-width: 0; font-size: 13px; font-weight: 500; line-height: 1.4; color: var(--color-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .edit-card-what .review-removed { padding: 0; background: none; color: var(--color-bad); text-decoration: none; }
 .edit-card.is-call .edit-card-what .review-removed { color: var(--color-warn); }

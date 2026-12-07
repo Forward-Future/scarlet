@@ -1188,7 +1188,7 @@ it("opens a located review check where it needs a look, then replays the edit fr
   expect(previews).toHaveBeenLastCalledWith({ start: 0, end: 16 }, expect.any(Number), undefined, false);
 }, 15_000);
 
-it("structures a flagged graphic edit card with a clean title, distinct check line, concise note, and short source links", async () => {
+it("structures a flagged graphic edit card cleanly in 3 lines without stray 100% zooms or source links", async () => {
   const changeId = "chg_approved_2";
   const label = "The warning, joint statement and market reaction";
   const check = "Check the market window and the shorter opening wording.";
@@ -1211,11 +1211,9 @@ it("structures a flagged graphic edit card with a clean title, distinct check li
   await showFolded();
   await openWaiting();
   const panel = editPanel()!;
-  expect(panel.querySelector(".edit-card-head .edit-card-what")?.textContent).toBe(label);
-  expect([...panel.querySelectorAll(".edit-card-head .edit-card-sources a")].map(a => [a.textContent, a.getAttribute("title")])).toEqual([
-    ["Yahoo Finance · BTC-USD", "https://finance.yahoo.com/quote/BTC-USD/history"],
-    ["Yahoo Finance · NET", "https://finance.yahoo.com/quote/NET/history"],
-  ]);
+  expect(panel.querySelector(".edit-card-what")?.textContent).toBe(label);
+  expect(panel.querySelector(".edit-card-sources")).toBeNull();
+  expect(panel.querySelectorAll("a").length).toBe(0);
   expect([...panel.querySelectorAll(".edit-card-checks li")].map(li => li.textContent)).toEqual([check]);
   const note = panel.querySelector(".edit-card-title")!;
   expect(note.textContent).toBe("Plotted Dec 2–3 prices from Yahoo Finance.");

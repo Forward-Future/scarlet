@@ -1,17 +1,11 @@
 import type { MouseEvent, ReactNode } from "react";
 import { desktop } from "../../lib/desktop";
-import { Icon } from "./primitives";
 
 /**
  * A web address in Scarlet's words, written out or as a Markdown link, which is how a model often writes one. A
  * Markdown link's address keeps a pair of brackets of its own, as in a Wikipedia title.
  */
 const link = /\[([^\]\n]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)|https?:\/\/[^\s<>"”’]+/g;
-
-export interface SourceLinkItem {
-  url: string;
-  label: string;
-}
 
 /** The address as it reads in a sentence: no scheme, and short enough to leave the sentence its room. */
 function addressLabel(url: string) {
@@ -29,8 +23,8 @@ function trimLabel(text: string, max = 30): string {
 }
 
 /**
- * A short, human-readable label for a web source on an edit card (e.g. "Yahoo Finance · BTC-USD" instead of
- * "finance.yahoo.com/quote/BTC-USD/history"). The full URL stays on the link's hover title.
+ * A short, human-readable label for an inline link (e.g. "Yahoo Finance · BTC-USD" or "YouTube") when compact mode is
+ * used. The full URL stays on the link's hover title.
  */
 export function shortLinkLabel(url: string): string {
   let parsed: URL;
@@ -74,8 +68,8 @@ export function shortLinkLabel(url: string): string {
 }
 
 /** Scarlet's words cut into text and the addresses in them. Punctuation that ends the sentence isn't the address's. */
-export function linkParts(text: string, compact = false): Array<string | SourceLinkItem> {
-  const parts: Array<string | SourceLinkItem> = [];
+export function linkParts(text: string, compact = false): Array<string | { url: string; label: string }> {
+  const parts: Array<string | { url: string; label: string }> = [];
   let from = 0;
   for (const match of text.matchAll(link)) {
     let url = match[2] ?? match[0];
@@ -100,23 +94,15 @@ export const linkedText = (text: string, compact = false) =>
   linkParts(text, compact).map(part => typeof part === "string" ? part : part.label).join("");
 
 /**
- * Pull standalone URL-only sentences and parenthetical URL asides out of edit card prose into a clean source list.
- * Inline links inside real prose sentences stay in the sentence (where `<Linked compact />` renders them cleanly).
+ * Strip standalone source-URL sentences and parenthetical URL asides (such as
+ * "https://finance.yahoo.com/quote/BTC-USD/history and https://finance.yahoo.com/quote/NET/history." or
+ * "(via https://...)") from edit card prose so ordinary cards stay clean without raw URL dumps.
  */
-export function extractSourceLinks(text: string): { body: string; links: SourceLinkItem[] } {
+export function stripStandaloneUrls(text: string): string {
   const parts = linkParts(text, true);
-  if (parts.every(part => typeof part === "string")) return { body: text.trim(), links: [] };
+  if (parts.every(part => typeof part === "string")) return text.trim();
 
-  const links: SourceLinkItem[] = [];
-  const seen = new Set<string>();
-  const addLink = (item: SourceLinkItem) => {
-    if (seen.has(item.url)) return;
-    seen.add(item.url);
-    links.push(item);
-  };
-
-  // Replace each link with a unique placeholder token so we can inspect sentence structure safely.
-  const tokenItems: SourceLinkItem[] = [];
+  const tokenItems: Array<{ url: string; label: string }> = [];
   let tokenized = "";
   for (const part of parts) {
     if (typeof part === "string") tokenized += part;
@@ -131,46 +117,21 @@ export function extractSourceLinks(text: string): { body: string; links: SourceL
   const TOKEN_ONE = "\uE000\\d+\uE001";
   const LINK_LIST = `(?:${TOKEN_ONE})(?:\\s*(?:,|;|·|/|&|\\band\\b)\\s*${TOKEN_ONE})*`;
 
-  const collectFrom = (segment: string) => {
-    for (const m of segment.matchAll(TOKEN)) {
-      const item = tokenItems[Number(m[1])];
-      if (item) addLink(item);
-    }
-  };
-
-  // 1. Strip parenthetical URL-only asides: "(https://...)", "(via https://...)", "(sources: https://... and https://...)".
   const parenRe = new RegExp(`\\s*\\(\\s*(?:(?:sources?|links?|refs?|see|via|from)\\s*:?\\s*)?${LINK_LIST}\\s*\\)`, "gi");
-  let cleaned = tokenized.replace(parenRe, match => {
-    collectFrom(match);
-    return "";
-  });
-
-  // 2. Strip standalone sentences that consist only of optional source prefix + one or more links.
-  //    e.g. "https://finance.yahoo.com/quote/BTC-USD/history and https://finance.yahoo.com/quote/NET/history."
-  //    or   "Sources: https://..., https://..."
   const standaloneSentenceRe = new RegExp(
     `(?:^|(?<=[.!?\\n])\\s+)(?:(?:sources?|links?|refs?|see|via)\\s*:?\\s*)?${LINK_LIST}\\s*[.!?]?(?=$|\\s)`,
     "gi",
   );
-  cleaned = cleaned.replace(standaloneSentenceRe, match => {
-    collectFrom(match);
-    return "";
-  });
 
-  // Restore any remaining inline links as their original Markdown/URL text for `<Linked compact />`.
-  const restore = (s: string) => s.replace(TOKEN, (_m, idx) => {
-    const item = tokenItems[Number(idx)];
-    if (!item) return "";
-    // Preserve explicit Markdown labels when restoring inline links.
-    return `[${item.label}](${item.url})`;
-  });
-
-  const body = restore(cleaned)
+  const cleaned = tokenized.replace(parenRe, "").replace(standaloneSentenceRe, "");
+  return cleaned
+    .replace(TOKEN, (_m, idx) => {
+      const item = tokenItems[Number(idx)];
+      return item ? `[${item.label}](${item.url})` : "";
+    })
     .replace(/\s+([.,;:!?])/g, "$1")
     .replace(/\s{2,}/g, " ")
     .trim();
-
-  return { body, links };
 }
 
 /**
@@ -191,22 +152,4 @@ export function Linked({ text, compact = false }: { text: string; compact?: bool
     };
     return <a key={i} className="said-link" href={part.url} title={part.url} onClick={open}>{part.label}</a>;
   });
-}
-
-/** Compact row of clickable source links extracted from an edit card's text. */
-export function SourceLinks({ links }: { links: readonly SourceLinkItem[] }): ReactNode {
-  if (!links.length) return null;
-  return <div className="edit-card-sources" aria-label="Sources">{links.map((item, i) => {
-    if (!/^https:\/\//i.test(item.url)) {
-      return <span key={i} className="edit-card-source" title={item.url}>
-        <Icon name="link" size={11} /><span className="edit-card-source-label">{item.label}</span></span>;
-    }
-    const open = (event: MouseEvent) => {
-      event.preventDefault();
-      event.stopPropagation();
-      void desktop.openUrl(item.url).catch(() => undefined);
-    };
-    return <a key={i} className="said-link edit-card-source" href={item.url} title={item.url} onClick={open}>
-      <Icon name="link" size={11} /><span className="edit-card-source-label">{item.label}</span></a>;
-  })}</div>;
 }
