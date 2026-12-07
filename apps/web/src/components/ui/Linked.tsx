@@ -13,8 +13,62 @@ function addressLabel(url: string) {
   return plain.length > 44 ? `${plain.slice(0, 43)}…` : plain;
 }
 
+function decodeSegment(segment: string): string {
+  try { return decodeURIComponent(segment); } catch { return segment; }
+}
+
+function trimLabel(text: string, max = 30): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  return clean.length > max ? `${clean.slice(0, max - 1).trimEnd()}…` : clean;
+}
+
+/**
+ * A short, human-readable label for an inline link (e.g. "Yahoo Finance · BTC-USD" or "YouTube") when compact mode is
+ * used. The full URL stays on the link's hover title.
+ */
+export function shortLinkLabel(url: string): string {
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return addressLabel(url); }
+  const host = parsed.hostname.toLowerCase().replace(/^(?:www|m)\./, "");
+  const segments = parsed.pathname.split("/").filter(Boolean).map(decodeSegment);
+
+  if (host === "finance.yahoo.com") {
+    const quoteIdx = segments.indexOf("quote");
+    const symbol = quoteIdx >= 0 ? segments[quoteIdx + 1] : undefined;
+    return symbol ? `Yahoo Finance · ${trimLabel(symbol, 18)}` : "Yahoo Finance";
+  }
+  if (host === "google.com" && segments[0] === "finance") {
+    const quoteIdx = segments.indexOf("quote");
+    const rawSymbol = quoteIdx >= 0 ? segments[quoteIdx + 1] : undefined;
+    const symbol = rawSymbol?.split(":")[0];
+    return symbol ? `Google Finance · ${trimLabel(symbol, 18)}` : "Google Finance";
+  }
+  if (host === "x.com" || host === "twitter.com") {
+    const first = segments[0];
+    if (first && !/^(?:i|home|explore|search|intent|hashtag|share)$/i.test(first)) {
+      return `X · @${trimLabel(first.replace(/^@/, ""), 20)}`;
+    }
+    return "X";
+  }
+  if (host === "youtube.com" || host === "youtu.be") return "YouTube";
+  if (host.endsWith(".wikipedia.org") || host === "wikipedia.org") {
+    const wikiIdx = segments.indexOf("wiki");
+    const title = wikiIdx >= 0 ? segments[wikiIdx + 1]?.replace(/_/g, " ") : undefined;
+    return title ? `Wikipedia · ${trimLabel(title, 26)}` : "Wikipedia";
+  }
+  if (host === "github.com") {
+    if (segments.length >= 2) return `GitHub · ${trimLabel(`${segments[0]}/${segments[1]}`, 26)}`;
+    return "GitHub";
+  }
+  if (host === "arxiv.org") {
+    const id = (segments[0] === "abs" || segments[0] === "pdf") ? segments[1]?.replace(/\.pdf$/i, "") : undefined;
+    return id ? `arXiv · ${trimLabel(id, 18)}` : "arXiv";
+  }
+  return host;
+}
+
 /** Scarlet's words cut into text and the addresses in them. Punctuation that ends the sentence isn't the address's. */
-export function linkParts(text: string): Array<string | { url: string; label: string }> {
+export function linkParts(text: string, compact = false): Array<string | { url: string; label: string }> {
   const parts: Array<string | { url: string; label: string }> = [];
   let from = 0;
   for (const match of text.matchAll(link)) {
@@ -28,7 +82,7 @@ export function linkParts(text: string): Array<string | { url: string; label: st
       end -= closed.length - kept;
     }
     if (match.index > from) parts.push(text.slice(from, match.index));
-    parts.push({ url, label: match[1]?.trim() || addressLabel(url) });
+    parts.push({ url, label: match[1]?.trim() || (compact ? shortLinkLabel(url) : addressLabel(url)) });
     from = end;
   }
   if (from < text.length) parts.push(text.slice(from));
@@ -36,14 +90,56 @@ export function linkParts(text: string): Array<string | { url: string; label: st
 }
 
 /** The same words with each address as its label: what a hover or a screen reader says. */
-export const linkedText = (text: string) => linkParts(text).map(part => typeof part === "string" ? part : part.label).join("");
+export const linkedText = (text: string, compact = false) =>
+  linkParts(text, compact).map(part => typeof part === "string" ? part : part.label).join("");
+
+/**
+ * Strip standalone source-URL sentences and parenthetical URL asides (such as
+ * "https://finance.yahoo.com/quote/BTC-USD/history and https://finance.yahoo.com/quote/NET/history." or
+ * "(via https://...)") from edit card prose so ordinary cards stay clean without raw URL dumps.
+ */
+export function stripStandaloneUrls(text: string): string {
+  const parts = linkParts(text, true);
+  if (parts.every(part => typeof part === "string")) return text.trim();
+
+  const tokenItems: Array<{ url: string; label: string }> = [];
+  let tokenized = "";
+  for (const part of parts) {
+    if (typeof part === "string") tokenized += part;
+    else {
+      const idx = tokenItems.length;
+      tokenItems.push(part);
+      tokenized += `\uE000${idx}\uE001`;
+    }
+  }
+
+  const TOKEN = /\uE000(\d+)\uE001/g;
+  const TOKEN_ONE = "\uE000\\d+\uE001";
+  const LINK_LIST = `(?:${TOKEN_ONE})(?:\\s*(?:,|;|·|/|&|\\band\\b)\\s*${TOKEN_ONE})*`;
+
+  const parenRe = new RegExp(`\\s*\\(\\s*(?:(?:sources?|links?|refs?|see|via|from)\\s*:?\\s*)?${LINK_LIST}\\s*\\)`, "gi");
+  const standaloneSentenceRe = new RegExp(
+    `(?:^|(?<=[.!?\\n])\\s+)(?:(?:sources?|links?|refs?|see|via)\\s*:?\\s*)?${LINK_LIST}\\s*[.!?]?(?=$|\\s)`,
+    "gi",
+  );
+
+  const cleaned = tokenized.replace(parenRe, "").replace(standaloneSentenceRe, "");
+  return cleaned
+    .replace(TOKEN, (_m, idx) => {
+      const item = tokenItems[Number(idx)];
+      return item ? `[${item.label}](${item.url})` : "";
+    })
+    .replace(/\s+([.,;:!?])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
 
 /**
  * Scarlet's words with the addresses in them as links that open in the browser. A press on one is the link's alone:
  * it doesn't fold or open the words it is in. Scarlet opens https pages only, so any other address stays as text.
  */
-export function Linked({ text }: { text: string }): ReactNode {
-  const parts = linkParts(text);
+export function Linked({ text, compact = false }: { text: string; compact?: boolean }): ReactNode {
+  const parts = linkParts(text, compact);
   if (parts.every(part => typeof part === "string")) return text;
   return parts.map((part, i) => {
     if (typeof part === "string") return part;

@@ -1,5 +1,7 @@
 import { REVISED_CHECK, type EditKind, type ThreadEdit } from "@scarlet/shared";
+import type { TimeRange } from "@scarlet/timeline";
 import { focusAround, type ProgressFocus } from "../components/player/SimpleProgress";
+import { stripStandaloneUrls } from "../components/ui/Linked";
 import { lengthLabel } from "./format";
 
 const WORDS: Partial<Record<EditKind, string>> = {
@@ -64,7 +66,89 @@ const endSentence = (text: string) => /[.!?]$/.test(text) ? text : `${text}.`;
 /** Whether a sentence already says a few words, whatever their case, spacing and closing stop. */
 function said(sentence: string | undefined, words: string) {
   const plain = (text: string) => text.toLowerCase().replace(/\s+/g, " ").replace(/[.!?]+$/, "").trim();
-  return !!sentence && plain(sentence).includes(plain(words));
+  const needle = plain(words);
+  return !!sentence && !!needle && plain(sentence).includes(needle);
+}
+
+/** Remove a check sentence that is already repeated verbatim inside the card's note. */
+function stripDuplicate(text: string, phrase: string): string {
+  const clean = phrase.trim().replace(/[.!?]+$/, "").trim();
+  if (!clean) return text;
+  if (said(clean, text)) return "";
+  const pattern = clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+  const re = new RegExp(`(?:^|\\s)${pattern}[.!?]?(?=$|\\s)`, "gi");
+  return text.replace(re, " ").replace(/\s+([.,;:!?])/g, "$1").replace(/\s{2,}/g, " ").trim();
+}
+
+export interface EditCardCheck {
+  text: string;
+  range?: TimeRange;
+  index: number;
+}
+
+export interface EditCardContent {
+  /** Flagged items the editor should look at or listen for, shown on distinct lines. */
+  checks: EditCardCheck[];
+  /** Concise plain-English note (why the edit was made, or what a to-do asks), cleaned of duplicate checks and bare URL lists. */
+  note?: string;
+}
+
+/**
+ * Structured text slots for an applied edit's card: separates what to check from the plain note and strips bare
+ * source-URL sentences from ordinary edits (to-do markers keep links intact when Scarlet found a requested link).
+ */
+export function editCardContent(
+  edit: Pick<ThreadEdit, "label" | "check" | "checks" | "summary" | "reason" | "recheck" | "marker" | "todo" | "reviewSays" | "reviewRange">,
+  reviewFirst = false,
+): EditCardContent {
+  const cleanProse = (raw: string) => stripStandaloneUrls(raw);
+  const checks: EditCardCheck[] = [];
+  const multi = edit.checks && edit.checks.length > 1 ? edit.checks : undefined;
+
+  if (multi) {
+    multi.forEach((cue, i) => {
+      const raw = cue.reviewSays ?? cue.check;
+      const body = edit.marker ? raw.trim() : cleanProse(raw);
+      checks.push({ text: body || raw.trim(), range: reviewFirst ? cue.reviewRange : undefined, index: i });
+    });
+    let noteText = edit.reason || edit.summary || "";
+    for (const cue of multi) {
+      noteText = stripDuplicate(noteText, cue.reviewSays ?? cue.check);
+      if (cue.reviewSays) noteText = stripDuplicate(noteText, cue.check);
+    }
+    const note = noteText ? (edit.marker ? noteText.trim() : cleanProse(noteText)) || undefined : undefined;
+    return { checks, ...(note && { note }) };
+  }
+
+  // A to-do marker's ask stays as the card's main note; any later update Scarlet raised about it sits on a check line
+  // above and keeps inline links intact when Scarlet found a requested link.
+  const todo = edit.marker ? edit.todo ?? (edit.check !== REVISED_CHECK ? edit.check : undefined) : undefined;
+  if (todo) {
+    const why = edit.reason || edit.summary;
+    const asks = !why || said(todo, why) ? todo : said(why, todo) ? why : `${endSentence(todo)} ${endSentence(why)}`;
+    if (edit.recheck && edit.check && edit.check !== REVISED_CHECK && !said(asks, edit.check)) {
+      checks.push({ text: edit.check.trim(), index: 0 });
+    }
+    const note = asks.trim() || undefined;
+    return { checks, ...(note && { note }) };
+  }
+
+  // A real review check (not the "Revised" sentinel) gets its own prominent check line.
+  const hasRealCheck = !!edit.check && edit.check !== REVISED_CHECK;
+  if (hasRealCheck) {
+    const rawCheck = (reviewFirst && edit.reviewSays) || edit.check!;
+    const checkBody = cleanProse(rawCheck);
+    checks.push({ text: checkBody || rawCheck.trim(), range: reviewFirst ? edit.reviewRange : undefined, index: 0 });
+    let noteText = edit.reason || edit.summary || "";
+    noteText = stripDuplicate(noteText, rawCheck);
+    if (edit.reviewSays && edit.check) noteText = stripDuplicate(noteText, edit.check);
+    const note = noteText ? cleanProse(noteText) || undefined : undefined;
+    return { checks, ...(note && { note }) };
+  }
+
+  const rawNote = edit.reason || edit.summary || edit.label;
+  const note = rawNote ? cleanProse(rawNote) || undefined : undefined;
+  return { checks, ...(note && { note }) };
 }
 
 /**
