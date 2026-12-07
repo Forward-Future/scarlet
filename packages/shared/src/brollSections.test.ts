@@ -49,6 +49,16 @@ describe("continuousBrollSections", () => {
     expect(brollSectionForEdit(sections, { start: 19.05, end: 21 }, ["removed_clip"])).toBeUndefined();
   });
 
+  it("does not join footage across a captured page, but does include an imported photo", () => {
+    const tl = emptyTimeline("prj");
+    tl.tracks.push({ ...makeTrack("video", "Sources", "sources"), clips:
+      ["flyer1", "page", "portrait", "jet1"].map((id, i) => makeMediaClip(id, 0, 3, 3 * i, { id })) });
+    const files = [...media,
+      { id: "page", kind: "image" as const, source: { url: "https://example.org", region: { left: 0, top: 0, right: 1, bottom: 0.5 } } },
+      { id: "portrait", kind: "image" as const, name: "portrait.png" }];
+    expect(continuousBrollSections(tl, files).map(s => s.clipIds)).toEqual([["flyer1"], ["portrait", "jet1"]]);
+  });
+
   it("ignores disabled clips and hidden tracks", () => {
     const tl = emptyTimeline("prj");
     tl.tracks[0]!.clips = [makeMediaClip("cam", 0, 60, 0, { id: "cam_base" })];
