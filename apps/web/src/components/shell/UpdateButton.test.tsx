@@ -5,8 +5,51 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { desktop } from "../../lib/desktop";
 import { buildPercent, enableUpdateStatus } from "../../lib/updateStatus";
-import { UpdateButton } from "./UpdateButton";
+import { UpdateButton, UpdateShortcut, useUpdateMenu } from "./UpdateButton";
 import CHANGELOG_SOURCE from "../../../../../CHANGELOG.md?raw";
+
+it("hides a readyOnly shortcut while preparing and shows it once an update is ready to install", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  const commit = "e".repeat(40);
+  const building = { revision: commit, done: 0.23, step: 0, stepStarted: 0, stepSeconds: 0 };
+  const status = vi.spyOn(desktop, "updateStatus").mockResolvedValue({ ready: null, building });
+  vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const poll = () => act(async () => vi.advanceTimersByTimeAsync(5000).then(() => undefined));
+  const ReadyOnly = () => <UpdateShortcut updates={useUpdateMenu()} readyOnly />;
+  enableUpdateStatus();
+  try {
+    await act(async () => root.render(<ReadyOnly />));
+    await poll();
+    expect(container.querySelector("button.update-trigger")).toBeNull();
+
+    status.mockResolvedValue({ ready: commit, building: null });
+    await poll();
+    const trigger = () => container.querySelector<HTMLButtonElement>("button.update-trigger");
+    expect(trigger()?.textContent).toBe("Update Scarlet");
+    expect(trigger()?.classList.contains("is-ready")).toBe(true);
+
+    // While the popover is open, a newer build starting keeps the popover intact until it closes.
+    await act(async () => trigger()!.click());
+    expect(document.querySelector('.update-popover[role="dialog"]')).not.toBeNull();
+    const newer = { revision: "f".repeat(40), done: 0.1, step: 0, stepStarted: 0, stepSeconds: 0 };
+    status.mockResolvedValue({ ready: commit, building: newer });
+    await poll();
+    expect(document.querySelector('.update-popover[role="dialog"]')).not.toBeNull();
+    expect(trigger()?.textContent).toBe("Updating 10%");
+    await act(async () => document.querySelector<HTMLButtonElement>('.update-popover [data-close]')!.click());
+    expect(document.querySelector('.update-popover[role="dialog"]')).toBeNull();
+    expect(trigger()).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
 
 it("tracks build progress on the shortcut and waits for an explicit update before restarting", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
