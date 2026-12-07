@@ -36,7 +36,8 @@ import {
   GRAPHIC_HOLDS_DURING_RETURN_NEXT,
   MET_CUT_NEXT,
   MET_RECORDING_CUT_NEXT,
-  newBriefPictures,
+  MOVE_BEFORE_SWITCH_NEXT,
+  newPictureWarnings,
   newGraphicEndsBeforeCut,
   newGraphicHoldsDuringReturn,
   type BriefPicturesChoice,
@@ -299,7 +300,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     const { read, fresh } = early?.read && !early.read.unreadIds.length ? early : await cutsRead(made, readProject);
     const freshToo = new Set([...fresh, ...early?.fresh ?? []]);
     return {
-      brief: newBriefPictures(before, made, project.media, project.settings, read?.cuts, freshToo),
+      ...newPictureWarnings(before, made, project.media, project.settings, read?.cuts, freshToo),
       graphicEnds: newGraphicEndsBeforeCut(before, made, project.media, project.settings),
       graphicReturnHolds: newGraphicHoldsDuringReturn(before, made, project.media, project.settings),
       unread: read?.unread ?? [],
@@ -522,6 +523,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       }),
     );
     const brief = briefNow?.brief ?? [];
+    const moves = briefNow?.moves ?? [];
     // A strip the boxes already name, the frame confirms: it is said once.
     const named = new Set([...bare, ...beneath].filter(row => row.sides && Object.keys(row.sides).length).map(row => row.clipId));
     const edges = edgesNow.filter(row => !named.has(row.clipId));
@@ -547,6 +549,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       ...(beneath.length && { pictureBeneath: beneath, pictureBeneathNext: BENEATH_NEXT }),
       ...(edges.length && { edgeStrips: edges.slice(0, 20), edgeStripsNext: EDGE_STRIPS_NEXT }),
       ...(brief.length && { briefPictures: brief.slice(0, 20), briefNext: briefPicturesNext(brief) }),
+      ...(moves.length && { moveBeforeSwitch: moves.slice(0, 20), moveBeforeSwitchNext: MOVE_BEFORE_SWITCH_NEXT }),
       ...(returns.length && { returnFraming: returns.slice(0, 20), returnFramingNext: RETURN_FRAMING_NEXT }),
       ...(motion.length && { cameraMotion: motion.slice(0, 20), cameraMotionNext: CAMERA_MOTION_NEXT }),
       ...(graphicEnds.length && { graphicEndsBeforeCut: graphicEnds.slice(0, 20), graphicEndsBeforeCutNext: GRAPHIC_ENDS_BEFORE_CUT_NEXT }),

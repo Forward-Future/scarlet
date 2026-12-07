@@ -14,6 +14,7 @@ import {
   graphicEndsBeforeCut,
   graphicHoldsDuringReturn,
   newBriefPictures,
+  newPictureWarnings,
   newGraphicEndsBeforeCut,
   newGraphicHoldsDuringReturn,
   type RecordingCut,
@@ -148,6 +149,42 @@ describe("briefPictures", () => {
       { op: "updateClip", clipId: "tail", patch: { videoFadeOut: 0.3 } },
     ] as never);
     expect(briefPictures(faded, media, canvas)).toEqual([]);
+  });
+});
+
+describe("moves before a picture switch", () => {
+  function switchAt(at: number, extra: object[] = []) {
+    return applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "v2", kind: "video", name: "Demo", clips: [] } },
+      { op: "addClip", trackId: "v1", clip: { id: "host", kind: "media", mediaId: "camera", sourceIn: 10, sourceOut: 25, timelineIn: 0,
+        keyframes: [{ time: 4.25, transform: tight, ease: "easeInOut" }, { time: 5, transform: { scale: 1, x: 0, y: 0 } }] } },
+      { op: "addClip", trackId: "v2", clip: { id: "demo", kind: "media", mediaId: "screen", sourceIn: 10, sourceOut: 15, timelineIn: at } },
+      ...extra,
+    ] as never);
+  }
+  const moves = (t: Timeline, before: Timeline | null = null) => newPictureWarnings(before, t, media, canvas).moves;
+  const patch = (clipId: string, patch: object) => ({ op: "updateClip", clipId, patch });
+
+  it("reports a touching or nearby switch only on the save that creates or retimes it, without snapping", () => {
+    const touching = switchAt(5.0002), nearby = switchAt(5.35), held = switchAt(6);
+    expect(moves(touching)).toEqual([{ clip: "host", moveFrom: 4.25, moveTo: 5, switchAt: 5, gap: 0, nextClip: "demo" }]);
+    expect(moves(nearby, touching)).toMatchObject([{ gap: 0.35 }]);
+    expect(moves(nearby, nearby)).toEqual([]);
+    expect(moves(switchAt(5, [patch("host", { videoFadeOut: 1 })]))).toHaveLength(1);
+    expect(moves(held, nearby)).toEqual([]);
+    expect(newBriefPictures(held, touching, media, canvas)).toEqual([]);
+    expect(flashesOntoCuts(held, touching, media, canvas, () => true)).toEqual({ ops: [], met: [] });
+  });
+
+  it("ignores a hidden move, a dissolve, a steady shot and a move that goes directly into the inset", () => {
+    expect(moves(switchAt(5, [patch("demo", { videoFadeIn: 0.3 })]))).toEqual([]);
+    expect(moves(switchAt(5, [patch("host", { keyframes: [] })]))).toEqual([]);
+    expect(moves(switchAt(5, [patch("host", { keyframes: [
+      { time: 4.25, transform: tight }, { time: 5, transform: { x: 0.3, y: 0.3, scale: 0.25 } },
+    ] })]))).toEqual([]);
+    expect(moves(switchAt(5.4, [
+      { op: "addClip", trackId: "v2", clip: { id: "cover", kind: "media", mediaId: "screen", sourceIn: 0, sourceOut: 3.1, timelineIn: 2 } },
+    ]))).toEqual([]);
   });
 });
 
@@ -530,6 +567,16 @@ describe("graphicEndsBeforeCut", () => {
       { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "lt", sourceIn: 0, sourceOut: 5, timelineIn: 5 } },
     ]);
     expect(graphicEndsBeforeCut(survivesToCut, gfxMedia, hd)).toEqual([]);
+  });
+
+  it("doesn't ask to extend a graphic past a clean layout switch to a later cut in the screen recording", () => {
+    const held = withJumpCut([
+      { op: "addTrack", track: { id: "cards", kind: "video", name: "Cards", clips: [] } },
+      { op: "addClip", trackId: "cards", clip: { id: "article", kind: "media", mediaId: "lt", sourceIn: 0, sourceOut: 4.9998, timelineIn: 5 } },
+      { op: "addClip", trackId: "v2", clip: { id: "page", kind: "media", mediaId: "screen", sourceIn: 0, sourceOut: 0.9, timelineIn: 10 } },
+      { op: "addClip", trackId: "v2", clip: { id: "more", kind: "media", mediaId: "screen", sourceIn: 3, sourceOut: 8, timelineIn: 10.9 } },
+    ]);
+    expect(graphicEndsBeforeCut(held, gfxMedia, hd)).toEqual([]);
   });
 
   it("flags fading graphics before punch-in cuts, hold-keyframe cuts, and hard cuts to full-screen opaque B-roll, while ignoring small insets", () => {
