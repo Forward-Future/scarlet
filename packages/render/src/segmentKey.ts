@@ -14,7 +14,7 @@ import { clipSoundContext, delayedMixClock, samplePlacement, sectionSoundKey, so
 import { TONE_MAP_REVISION } from "./hdr.js";
 import { clipLogConversion, LOG_CONVERSION_REVISION } from "./logConversion.js";
 import { fnum } from "./exec.js";
-import { FRAME_CLOCKED, clipPlacement, endsJustPastFrame, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, previewCopyHeight, proxyHeightForClip, usesExtendedMotion, videoClockStart } from "./graphTransform.js";
+import { FRAME_CLOCKED, clipPlacement, endsJustPastFrame, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, previewCopyHeight, proxyHeightForClip, usesExtendedMotion, videoClockStart, wholeFrameShift } from "./graphTransform.js";
 import { sectionPictureClock } from "./graphOptimize.js";
 import { isMovingAsset, isStillAsset } from "./probe.js";
 import { outputSize, type RenderQuality } from "./render.js";
@@ -38,6 +38,8 @@ export interface SegmentKeyOptions {
   pictureOnly?: boolean;
   /** Reconstruct the source fingerprint of a job interrupted before the section mix upgrade. Never used to reuse bytes. */
   previousMix?: PreviousMix;
+  /** Only for verifying sources of interrupted jobs from before fractional placement was corrected. */
+  previousPlacement?: boolean;
   /** Keep proxy-eligible previews separate from renders which require original pictures. */
   allowProxy?: boolean;
   /** Caption renderer used for caption tracks in this segment. */
@@ -182,7 +184,8 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   // are set apart from the ones cached then. One that starts with its section and has no clock of its own to keep was
   // not moved, and is left, as is a held frame, which was already moved by whole ticks.
   const pictureClock = clip.kind === "media" && !format.previousMix && track.kind === "video" && !track.hidden
-    ? sectionPictureClock(clip, asset, p, settings.fps, track.effects) : undefined;
+    ? sectionPictureClock(clip, asset, p, settings.fps, track.effects) ??
+      (format.previousPlacement ? undefined : wholeFrameShift(clip, asset, p, settings.fps)) : undefined;
   const videoStart = videoClockStart(rest, p.local0, track.effects);
   const frameClock = (track.kind === "video" && !track.hidden && !!asset && isMovingAsset(asset) && !freeze &&
     (FRAME_CLOCKED.test(asset.path) || smoothTransform !== undefined || !!rest.speedKeyframes?.length) &&

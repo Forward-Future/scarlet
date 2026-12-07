@@ -378,14 +378,15 @@ export function computeRenderContentKey(
   mode?: "local" | "export",
   legacyTransitions = false,
   sources?: SourceStats,
-  previousMix?: PreviousMix,
+  previousRevision?: PreviousMix | "before-frame-placement",
 ): string | undefined {
   if (input.kind === "export") {
     const source = computeRenderContentKey(ctx, versions, project, { ...input, kind: "full", range: null },
-      output, "export", legacyTransitions, sources, previousMix);
+      output, "export", legacyTransitions, sources, previousRevision);
     return source && "export-v1-" + sha256(stableStringify([source, input.version, input.range, input.exportOptions])) + ASSEMBLY_REVISION;
   }
   const full = input.kind === "full" && input.range === null;
+  const previousMix = previousRevision === "before-frame-placement" ? undefined : previousRevision;
   if (!full && ((input.kind !== "segment" && input.kind !== "playback") || input.quality !== "preview" || !input.range)) return undefined;
   const entry = resolveRenderVersion(ctx, versions, project, input.version);
   const range = full ? { start: 0, end: entry.duration } : snapRange(input.range!, project.settings.fps);
@@ -399,7 +400,7 @@ export function computeRenderContentKey(
   const { timeline, sourceIds } = scope;
   const captions = captionInputs(ctx, project, window.timeline, range);
   // The section content as that renderer draws it.
-  const drawn = { ...format, previousMix, ...(captions && { captionRenderer: captions.renderer }) };
+  const drawn = { ...format, previousMix, previousPlacement: previousRevision === "before-frame-placement", ...(captions && { captionRenderer: captions.renderer }) };
   const root = ctx.paths.media(project.id);
   const assets = project.media.filter(asset => sourceIds.has(asset.id)).sort((a, b) => a.id.localeCompare(b.id));
   const luts = entry.hasLut ? lutFileStamps(window.timeline, root, ctx.paths.lutRoots) : [];
@@ -420,7 +421,7 @@ export function computeRenderContentKey(
   if (full) {
     // The source files and their mutable catalog rows need checking on every use. The
     // immutable version's track serialization and digest can be reused after that check.
-    const signature = createHash("sha256").update(stableStringify([mode, project.settings, format, files, assets, luts, legacyTransitions, previousMix, captions ?? null])).digest("hex");
+    const signature = createHash("sha256").update(stableStringify([mode, project.settings, format, files, assets, luts, legacyTransitions, previousRevision, captions ?? null])).digest("hex");
     const previous = entry.fullKeys.get(signature);
     if (previous) return previous;
     const content = segmentKey(local ? originals : project, timeline, range, drawn, undefined, legacyTransitions);
