@@ -620,7 +620,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
 
   tool(
     "scarlet_status",
-    "Read Scarlet status: renders, YouTube, learnings, activity, usage, settings, hosts, LUTs, transitions, storage, or projects. Select sections to fetch on demand (default [\"workspace\"]). Also supports media_caches for per-video playback cache status.",
+    "Read Scarlet status: renders, active YouTube upload count, learnings, activity, usage, settings, hosts, LUTs, transitions, storage, or projects. Select sections to fetch on demand (default [\"workspace\"]). Also supports media_caches for per-video playback cache status.",
     {
       sections: z.array(z.enum([
         "workspace",
@@ -653,7 +653,12 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
         }
       };
 
-      if (wanted.has("workspace")) jobs.push(safe("workspace", async () => (await client.workspaceState(projectId, { summary: true })).summary));
+      // The model can see how much work is active without fetching the channel, sign-in URL or upload history.
+      if (wanted.has("workspace") || wanted.has("youtube")) {
+        const state = client.workspaceState(projectId, { summary: true });
+        if (wanted.has("workspace")) jobs.push(safe("workspace", async () => (await state).summary));
+        if (wanted.has("youtube")) jobs.push(safe("youtube", async () => ({ activeUploads: (await state).summary.activeYoutubeUploads })));
+      }
       if (wanted.has("renders")) jobs.push(safe("renders", async () => {
         const [{ renders, currentDeliveryKey }, activeExports] = await Promise.all([
           client.renders(projectId),
@@ -664,13 +669,6 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
           activeExports: activeExports.renders.filter(r => r.projectId === projectId),
           recentRenders: renders.slice(0, 30),
         };
-      }));
-      if (wanted.has("youtube")) jobs.push(safe("youtube", async () => {
-        const [{ status }, { uploads }] = await Promise.all([
-          client.youtubeStatus(),
-          client.youtubeUploads(projectId),
-        ]);
-        return { connection: status, uploads: uploads.slice(0, 20) };
       }));
       if (wanted.has("learnings")) jobs.push(safe("learnings", async () => (await client.learnings(projectId)).learnings));
       if (wanted.has("activity")) jobs.push(safe("activity", async () => (await client.activity(projectId, { limit: activityLimit })).activity));
@@ -1255,22 +1253,16 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
 
   tool(
     "export_manage",
-    "Point the editor to Export, export captions, compute YouTube chapters, or publish to YouTube. Actions: open_export (when the editor asks to render, export or save the whole video or a specific time range/clip: Scarlet doesn't render user exports from the chat; pass start and end when they asked for a range, and their reply gets an Open Export button pre-filled with that range), export_captions (.srt/.vtt to artifact folder), youtube_chapters, youtube_publish, or youtube_cancel.",
+    "Point the editor to Export, export captions or compute YouTube chapters. Use open_export when asked to render, export, save or publish the video. It adds an Open Export button to the reply. For a file, pass start and end if the editor asked for a range. For YouTube, pass destination youtube so the editor can review and start the upload in Export. Only the editor can start or cancel uploads. Use export_captions for .srt/.vtt files in the artifact folder and youtube_chapters for chapter timestamps.",
     {
-      action: z.enum(["open_export", "export_captions", "youtube_chapters", "youtube_publish", "youtube_cancel"]),
+      action: z.enum(["open_export", "export_captions", "youtube_chapters"]),
       version: z.string().min(1).optional().describe("Timeline version id (defaults to current mix head)"),
-      quality: z.enum(["preview", "delivery"]).optional().describe("For youtube_publish (default delivery)"),
-      height: z.number().int().min(2).max(16384).optional().describe("For youtube_publish: optional even output height in pixels (e.g. 1080, 2160)"),
-      bestQuality: z.boolean().optional().describe("For youtube_publish: highest quality software encode"),
+      destination: z.enum(["file", "youtube"]).optional().describe("For open_export, defaults to file"),
       start: z.number().min(0).optional().describe("For open_export or export_captions: optional range start in timeline seconds"),
       end: z.number().min(0).optional().describe("For open_export or export_captions: optional range end in timeline seconds"),
       format: z.enum(["srt", "vtt"]).optional().describe("For export_captions: caption format (default srt)"),
       trackId: z.string().min(1).optional().describe("For export_captions: specific caption track id"),
       path: z.string().min(1).max(4096).optional().describe("For export_captions: output path inside the artifact folder"),
-      title: z.string().trim().min(1).max(100).optional().describe("For youtube_publish: video title"),
-      description: z.string().max(5000).optional().describe("For youtube_publish: video description"),
-      visibility: z.enum(["private", "unlisted", "public"]).optional().describe("For youtube_publish: video visibility (default private)"),
-      uploadId: z.string().min(1).optional().describe("For youtube_cancel: YouTube upload job id"),
     },
     async (args) => {
       const resolveVersion = async () => {
@@ -1282,21 +1274,26 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
 
       switch (args.action) {
         case "open_export": {
+          const youtube = args.destination === "youtube";
           let range: { start: number; end: number } | undefined;
           if (args.start !== undefined || args.end !== undefined) {
+            if (youtube) return errorText("YouTube uploads the whole edit. For a range, choose a file export.");
             if (args.start === undefined || args.end === undefined || !Number.isFinite(args.start) || !Number.isFinite(args.end) || args.end <= args.start) {
               return errorText("For a range export, pass both start and end in timeline seconds with end > start.");
             }
             range = { start: args.start, end: args.end };
           }
-          // The file is the editor's to name and place, in Export's Save dialog, which also says where it went.
+          // The editor chooses the file or confirms the channel and visibility in Export.
           const posted = postEvent
             ? await postEvent({
               type: "log",
-              text: "Export renders the video and saves it where you choose.",
+              text: youtube ? "Choose YouTube in Export to review and start the upload." : "Export renders the video and saves it where you choose.",
               data: { kind: "editor_progress", offer: EXPORT_OFFER, ...(range && { range }) },
             })
             : { posted: false };
+          if (youtube) return text(posted.posted
+            ? "No upload has started. Tell the editor to press Open Export, then choose YouTube to review and start the upload."
+            : "No upload has started. Tell the editor to open Export from the ⋯ menu, then choose YouTube to review and start the upload.");
           return text(posted.posted
             ? range
               ? "Your reply to the editor now ends with an Open Export button pre-filled with that range. Don't render the video yourself. In one short sentence, tell them to press Open Export to pick the folder and filename — Export renders that range and shows the file in its folder when it's done."
@@ -1326,25 +1323,6 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
           const version = await resolveVersion();
           const chapters = await client.youtubeChapters(projectId, version);
           return json({ action: "youtube_chapters", ...chapters });
-        }
-        case "youtube_publish": {
-          if (!args.title) return errorText("Provide `title` for youtube_publish.");
-          const version = await resolveVersion();
-          const { upload } = await client.youtubePublish(projectId, {
-            version,
-            title: args.title,
-            description: args.description ?? "",
-            visibility: args.visibility ?? "private",
-            quality: args.quality ?? "delivery",
-            ...(args.height !== undefined && { height: args.height }),
-            ...(args.bestQuality !== undefined && { bestQuality: args.bestQuality }),
-          });
-          return json({ action: "youtube_publish", upload });
-        }
-        case "youtube_cancel": {
-          if (!args.uploadId) return errorText("Provide `uploadId` for youtube_cancel.");
-          const { upload } = await client.youtubeCancelUpload(args.uploadId);
-          return json({ action: "youtube_cancel", upload });
         }
       }
     },

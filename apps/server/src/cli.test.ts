@@ -75,7 +75,7 @@ async function ready() {
   // A start that failed says why on stderr: show that instead of waiting out the clock.
   await vi.waitFor(() => expect([...err, ...out].find(line => !line.startsWith("["))).toMatch(/^SCARLET_READY /), { timeout: 20_000 });
   return JSON.parse(out.find(line => line.startsWith("SCARLET_READY "))!.slice("SCARLET_READY ".length)) as
-    { port: number; url: string; token: string; userId: string; dataDir: string; version: string };
+    { port: number; url: string; token: string; editorToken: string; userId: string; dataDir: string; version: string };
 }
 
 it("prints its usage for help, and refuses a command it doesn't have", async () => {
@@ -107,7 +107,7 @@ it("serves for the desktop app: hands over its address and token, and stops when
   await engine("--solo", "--port=0", `--data=${data}`);
   const info = await ready();
   expect(info).toEqual({ port: expect.any(Number), url: `http://127.0.0.1:${info.port}`, token: expect.stringMatching(/^sct_[a-f0-9]{64}$/),
-    userId: expect.stringMatching(/^usr_/), dataDir: resolve(data), version: SCARLET_VERSION });
+    editorToken: expect.stringMatching(/^sct_[a-f0-9]{64}$/), userId: expect.stringMatching(/^usr_/), dataDir: resolve(data), version: SCARLET_VERSION });
   expect(out.filter(line => !line.startsWith("[") && !line.startsWith("SCARLET_READY"))).toEqual([]);
   // One line in the log says what started: never the token.
   await vi.waitFor(() => expect(out.filter(line => line.startsWith("[lifecycle] ready "))).toEqual([
@@ -118,6 +118,14 @@ it("serves for the desktop app: hands over its address and token, and stops when
   const session = JSON.parse(fs.readFileSync(join(data, "desktop-session.json"), "utf8"));
   expect(session.port).toBe(info.port);
   expect(session.token).not.toBe(info.token);
+  expect(out.filter(line => !line.startsWith("SCARLET_READY")).join("\n")).not.toContain(info.editorToken);
+  const channel = `${info.url}/api/settings/youtube`;
+  for (const token of [session.token, info.token]) {
+    expect(token).not.toBe(info.editorToken);
+    expect((await fetch(channel, { headers: { Authorization: `Bearer ${token}` } })).status).toBe(403);
+  }
+  expect((await fetch(`${channel}?token=${info.editorToken}`)).status).toBe(403);
+  expect((await fetch(channel, { headers: { Authorization: `Bearer ${info.editorToken}` } })).status).toBe(200);
   expect((await fetch(`${info.url}/api/settings`, { headers: { Authorization: `Bearer ${session.token}` } })).status).toBe(200);
   expect(await (await fetch(`${info.url}/health`)).json()).toEqual({ ok: true });
   expect((await fetch(`${info.url}/api/settings`)).status).toBe(401);

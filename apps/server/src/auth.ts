@@ -2,8 +2,9 @@ import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { closeSync, constants, existsSync, fchmodSync, fstatSync, linkSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { MiddlewareHandler } from "hono";
-import { TASK_HEADER, type User } from "@scarlet/shared";
+import type { User } from "@scarlet/shared";
 import type { Ctx } from "./context.js";
+import { requestAttempt } from "./services/taskAttempt.js";
 import { askedFrom, PEER_HEADER } from "./devices/origin.js";
 import { unauthorized } from "./errors.js";
 import { startupFileAccess } from "./paths.js";
@@ -15,7 +16,7 @@ import { restrictWindowsAccess } from "./privateStorage.js";
  * machine or network can drive the server; the token is handed to the desktop
  * app through its engine startup handshake.
  */
-export type AppEnv = { Variables: { user: User } };
+export type AppEnv = { Variables: { user: User; editor: boolean } };
 
 // -- the local user ------------------------------------------------------------
 
@@ -30,6 +31,17 @@ export function localUser(ctx: Ctx): User {
 
 const workspaceTokens = new WeakMap<Ctx, string>();
 const desktopSessions = new WeakMap<Ctx, string>();
+const editorSessions = new WeakMap<Ctx, string>();
+
+/** Only the native editor receives this engine-lifetime credential, over the startup pipe.
+ * Neither the host workspace token nor the on-disk session for standalone tools grants editor access. */
+export function editorToken(ctx: Ctx): string {
+  const cached = editorSessions.get(ctx);
+  if (cached) return cached;
+  const token = "sct_" + randomBytes(32).toString("hex");
+  editorSessions.set(ctx, token);
+  return token;
+}
 
 function protectToken(file: string, fd: number) {
   const stat = fstatSync(fd);
@@ -105,9 +117,14 @@ export function publishDesktopSession(ctx: Ctx, port: number) {
   }
 }
 
+/** Classify a credential only after resolveToken has authenticated it. */
+export function isEditorSession(ctx: Ctx, token: string): boolean {
+  return editorSessions.get(ctx) === token;
+}
+
 export function resolveToken(ctx: Ctx, token: string): User | null {
   const candidate = Buffer.from(token);
-  for (const value of [accessToken(ctx), desktopSessions.get(ctx)]) {
+  for (const value of [accessToken(ctx), desktopSessions.get(ctx), editorSessions.get(ctx)]) {
     if (!value) continue;
     const expected = Buffer.from(value);
     if (candidate.length === expected.length && timingSafeEqual(candidate, expected)) return localUser(ctx);
@@ -120,22 +137,22 @@ export function bearerToken(header: string | undefined): string | null {
   return header?.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : null;
 }
 
-function tokenFromRequest(req: { header(name: string): string | undefined; query(name: string): string | undefined }) {
-  return bearerToken(req.header("authorization")) ?? (req.query("token") || undefined);
-}
-
 /** Hono middleware: requires a valid bearer token (or `?token=`), sets `c.var.user`. */
 export function authMiddleware(ctx: Ctx): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
-    const token = tokenFromRequest(c.req);
+    const bearer = bearerToken(c.req.header("authorization"));
+    const token = bearer ?? c.req.query("token");
     if (!token) throw unauthorized("missing bearer token");
     const user = resolveToken(ctx, token);
     if (!user) throw unauthorized("invalid token");
     c.set("user", user);
     // A run's tools name its request, so what they ask for comes from where the request did.
-    const taskId = c.req.header(TASK_HEADER);
+    const attempt = requestAttempt(c.req.raw);
+    const taskId = attempt?.taskId;
     const linked = c.req.header(PEER_HEADER) === "1" || !!taskId && !!ctx.db.prepare(
       "SELECT 1 FROM tasks WHERE id = ? AND json_extract(json, '$.context.fromLinkedComputer')").get(taskId);
+    // A media URL, a forwarded request or an agent task is never an editor action.
+    c.set("editor", !linked && !attempt && bearer !== null && isEditorSession(ctx, bearer));
     await askedFrom(linked, next);
   };
 }

@@ -199,10 +199,10 @@ pub struct TaskPrompt {
 /// What a request's agent works with beyond Scarlet's tools (Workspace in apps/agent/src/runners/types.ts): its harness's
 /// shell, sandboxed to the task folder and reaching the web, file tools and web search. The editor chose this for every
 /// model (2026-11-21).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Default)]
 pub struct Workspace {
-    /// Launchers for ffmpeg, ffprobe and a headless Chrome, put first on the shell's PATH. None when the host has none.
-    pub bin_dir: Option<std::path::PathBuf>,
+    /// Host-owned media launchers. Dropping the workspace removes them, even on a failed or interrupted run.
+    pub bin_dir: Option<tempfile::TempDir>,
     /// Folders outside the task folder the shell must read to run those programs.
     pub read_dirs: Vec<std::path::PathBuf>,
 }

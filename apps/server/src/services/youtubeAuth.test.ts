@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { WsEvent, YouTubeConnectionStatus } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
-import { accessToken } from "../auth.js";
+import { editorToken } from "../auth.js";
 import { HttpError } from "../errors.js";
 import {
   base64Url,
@@ -101,7 +101,7 @@ function makeApp(env: NodeJS.ProcessEnv = { SCARLET_YOUTUBE_CLIENT_ID: CLIENT_ID
     },
   });
   opened.push(scarlet);
-  const token = accessToken(scarlet.ctx);
+  const token = editorToken(scarlet.ctx);
   const api = async <T = { status: YouTubeConnectionStatus }>(method: string, path: string, body?: unknown) => {
     const res = await scarlet.app.request(`/api${path}`, {
       method,

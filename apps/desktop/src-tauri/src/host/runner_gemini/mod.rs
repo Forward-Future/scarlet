@@ -876,8 +876,8 @@ pub async fn run_gemini(opts: RunOptions) -> RunResult {
     run_gemini_with(opts, StartupRetryPolicy::default()).await
 }
 
-async fn run_gemini_with(opts: RunOptions, policy: StartupRetryPolicy) -> RunResult {
-    let bin = match opts.resolve_bin("agy") {
+async fn run_gemini_with(mut opts: RunOptions, policy: StartupRetryPolicy) -> RunResult {
+    let bin = match opts.prepare_cli("agy") {
         Ok(b) => b,
         Err(e) => return RunResult::failed(format!("{e:#}")),
     };

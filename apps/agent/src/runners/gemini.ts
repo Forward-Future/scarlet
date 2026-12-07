@@ -663,7 +663,7 @@ export async function runGemini(opts: RunAgentOptions): Promise<RunAgentResult> 
 export async function runGeminiWithRetry(opts: RunAgentOptions, policy: StartupRetryPolicy): Promise<RunAgentResult> {
   // Scarlet's own variables stay out of agy, so its terminal never holds the token.
   const env = workspaceEnv(opts.env ?? process.env, opts.workspace);
-  const bin = await resolveCli("agy", opts.bin, env);
+  const bin = await resolveCli("agy", opts.bin, opts.env ?? process.env);
   const ownDir = geminiDir(opts.cwd);
   const runLog = runnerLog(opts, "agy");
   const madeOwnDir = await privateDirectory(ownDir).then(() => true, (err: unknown) => {

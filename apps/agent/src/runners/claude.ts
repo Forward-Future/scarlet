@@ -455,7 +455,7 @@ export async function runClaude(opts: RunAgentOptions): Promise<RunAgentResult> 
     runOpts = { ...runOpts, workspace: undefined, ...(told && { systemPrompt: told.systemPrompt, instruction: told.instruction }) };
   }
   const env = workspaceEnv(runOpts.env ?? process.env, runOpts.workspace);
-  const bin = await resolveCli("claude", runOpts.bin, env);
+  const bin = await resolveCli("claude", runOpts.bin, runOpts.env ?? process.env);
   const tmpDir = join(runOpts.cwd, CONTROL_DIR);
   await mkdir(tmpDir, { recursive: true });
   let cmd = buildClaudeCommand(runOpts, bin, tmpDir, claudeCanRunBare(env));

@@ -239,7 +239,7 @@ export function codexHomeDir(cwd: string): string {
 export async function runCodex(opts: RunAgentOptions): Promise<RunAgentResult> {
   // Scarlet's server reads its variables from Codex's; the shell never gets them (`shell_environment_policy`).
   const env = { ...workspaceEnv(opts.env ?? process.env, opts.workspace), ...opts.mcp.env };
-  const bin = await resolveCli("codex", opts.bin, env);
+  const bin = await resolveCli("codex", opts.bin, opts.env ?? process.env);
   const runLog = runnerLog(opts, "codex");
   let withoutMxc = false;
   const switchToNoShell = async () => {

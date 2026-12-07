@@ -667,7 +667,8 @@ describe("scarlet_status, project_update, media_manage, note_manage, learning_ma
       }));
       expect(res.workspace).toMatchObject({ currentBranch: "main" });
       expect(res.renders).toMatchObject({ currentDeliveryKey: "k1" });
-      expect(res.youtube).toMatchObject({ connection: { connected: true } });
+      expect(res.youtube).toEqual({ activeUploads: 1 });
+      expect(mock.requests.some(r => r.path.includes("/youtube"))).toBe(false);
       expect(res.learnings).toHaveLength(1);
       expect(res.activity).toHaveLength(1);
       expect(res.usage).toMatchObject({ totals: { costUsd: 0.42 } });
@@ -697,6 +698,24 @@ describe("scarlet_status, project_update, media_manage, note_manage, learning_ma
       expect(whole.isError).toBe(true);
       expect(textOf(whole)).toContain("open_export");
       expect(mock.requests.some(r => r.method === "POST" && r.path.endsWith("/renders"))).toBe(false);
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("offers Export for YouTube and leaves upload controls and channel data with the editor", async () => {
+    const c = await connect({ taskId: "tsk_self", task: makeTask({ id: "tsk_self" }) });
+    try {
+      expect((await call(c, "export_manage", { action: "open_export", destination: "youtube", start: 1, end: 2 })).isError).toBe(true);
+      const told = textOf(await ok(c, "export_manage", { action: "open_export", destination: "youtube" }));
+      expect(told).toContain("Open Export");
+      expect(told).toContain("YouTube");
+      expect(mock.state.events.some(e => e.taskId === "tsk_self" && offersExport(e))).toBe(true);
+      for (const visibility of ["private", "unlisted", "public"]) {
+        expect((await call(c, "export_manage", { action: "youtube_publish", title: "My Episode", visibility })).isError).toBe(true);
+      }
+      expect((await call(c, "export_manage", { action: "youtube_cancel", uploadId: "yt_new" })).isError).toBe(true);
+      expect(mock.requests.some(r => r.path.includes("/youtube") || r.path.endsWith("/renders"))).toBe(false);
     } finally {
       await c.close();
     }
@@ -791,12 +810,6 @@ describe("scarlet_status, project_update, media_manage, note_manage, learning_ma
       if (req.method === "GET" && req.path === "/projects/prj_test/youtube/chapters") {
         return reply(res, { chapters: [{ time: 0, label: "Intro" }], text: "0:00 Intro", valid: true, issues: [] });
       }
-      if (req.method === "POST" && req.path === "/projects/prj_test/youtube/publish") {
-        return reply(res, { upload: { id: "yt_new", phase: "queued", title: (req.body as { title: string }).title } }, 201);
-      }
-      if (req.method === "POST" && req.path === "/youtube/uploads/yt_new/cancel") {
-        return reply(res, { upload: { id: "yt_new", phase: "cancelled" } });
-      }
       return false;
     };
 
@@ -864,8 +877,9 @@ describe("scarlet_status, project_update, media_manage, note_manage, learning_ma
       expect(await readFile(cap.path, "utf8")).toContain("Hello");
 
       expect(jsonOf(await ok(c, "export_manage", { action: "youtube_chapters" }))).toMatchObject({ valid: true });
-      expect(jsonOf(await ok(c, "export_manage", { action: "youtube_publish", title: "My Episode", visibility: "unlisted" }))).toMatchObject({ upload: { id: "yt_new" } });
-      expect(jsonOf(await ok(c, "export_manage", { action: "youtube_cancel", uploadId: "yt_new" }))).toMatchObject({ upload: { phase: "cancelled" } });
+      expect((await call(c, "export_manage", { action: "youtube_publish", title: "My Episode", visibility: "unlisted" })).isError).toBe(true);
+      expect(textOf(await ok(c, "export_manage", { action: "open_export", destination: "youtube" }))).toContain("YouTube");
+      expect(mock.requests.some(r => r.method === "POST" && r.path.includes("/youtube"))).toBe(false);
     } finally {
       await c.close();
       await rm(tmpDir, { recursive: true, force: true });
