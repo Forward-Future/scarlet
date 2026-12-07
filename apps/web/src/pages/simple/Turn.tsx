@@ -10,7 +10,7 @@ import { editGroups, useReviewed, useRevising, useThreadEdits } from "../../comp
 import { Icon } from "../../components/ui/primitives";
 import { TipButton } from "../../components/ui/TipButton";
 import { errorMessage } from "../../lib/client";
-import { editRowTitle } from "../../lib/editKind";
+import { editNote, editRowTitle } from "../../lib/editKind";
 import { clock as clockLabel, parseTimestamp } from "../../lib/format";
 import { editKey } from "../../lib/keptEdits";
 import { markedFrameUrl } from "../../lib/markedFramePictures";
@@ -29,7 +29,8 @@ import { RevisionRecovery } from "./RevisionRecovery";
 import { ReplyJumpPill } from "./ReplyJumpPill";
 import { fallbackRevisionTitle, revisionActionLabel, RevisionTargetHeader, type RevisionTargetInfo } from "./RevisionTargetHeader";
 import { PassSummary, ThreadResult } from "./PassSummary";
-import { useReviewRailReporter, type UnifiedRailRow } from "./railStore";
+import { useReviewRailReporter } from "./railStore";
+import type { useConversations } from "./Conversations";
 import { callRowKey, isWorking, letGo, noop, PAUSED_HINT, tagOf, type ChatActions, type Nest, type PassList, type ReportReviewMarkers } from "./types";
 import { ReportLink } from "../../components/shell/ReportLink";
 
@@ -135,7 +136,7 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   askingRowKey?: string;
   /** Only the open conversation has room for stage history. */
   showStages?: boolean;
-  conversationFocus?: { row: UnifiedRailRow; taskIds: ReadonlySet<string> } }) {
+  conversationFocus?: ReturnType<typeof useConversations>["focus"] }) {
   const rail = useReviewRailReporter();
   const { notes, allTasks, doneTranscriptions } = history;
   const media = useProjectStore(s => s.current?.media ?? []);
@@ -465,6 +466,8 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   // Whether Scarlet has this request and it can be stopped: such a request has Stop.
   const stoppable = (r: Run) => runIsActive(r.task) && !(waitingToStart(r.task) && r.root === r.task.id);
 
+  const inConversation = (run: Run) => !conversationFocus || conversationFocus.taskIds.has(run.task.id)
+    || (conversationFocus.showOriginal && conversationFocus.originalIds.has(run.task.id));
   const unit = (run: Run): ReactElement => {
     const { task } = run;
     const ids = new Set(run.attempts.map(t => t.id));
@@ -515,6 +518,7 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
     const editPill: ReactNode = runIsActive(task) ? null : (() => {
       if (run !== owner && final?.state !== "approved") return null;
       if (conversationFocus && (run === owner || !aboutOne(run))) {
+        if (conversationFocus.originalIds.has(task.id)) return null;
         const { row } = conversationFocus;
         return row.open && <ReplyJumpPill count={1} time={row.displayAt} active={row.on} onClick={row.open} />;
       }
@@ -614,7 +618,7 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
     }));
     const rows = run === owner && hasRows ? (aside: ReactNode) => editLists({ aside, working: runIsActive(task), nests, replyHasPill: pillOnReply && !!editPill, fallbackPill: pillOnReply ? undefined : editPill }) : undefined;
     // The first request reports every edit in this thread, even when the selected one was made by a later request.
-    if (run === owner && conversationFocus && !conversationFocus.taskIds.has(task.id)) {
+    if (run === owner && !inConversation(run)) {
       return <div key={run.root} hidden>{rows?.(undefined)}</div>;
     }
     // With no reply to end, Open Export still follows what Scarlet said.
@@ -792,7 +796,8 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   };
   const placed = new Set<string>();
   // Keep the full thread for reporting the rail and its markers. Only narrow the messages in the panel.
-  const visible = (run: Run) => !conversationFocus || run === owner || conversationFocus.taskIds.has(run.task.id);
+  const visible = (run: Run) => run === owner || inConversation(run);
+  const shared = conversationFocus?.originalIds.size ? conversationFocus : undefined;
   const nodes = entries.flatMap((item, i) => {
     if (item.kind === "change" && folded.has(item.change.id)) return [];
     const run = item.taskId ? runOf.get(item.taskId) : undefined;
@@ -806,6 +811,8 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
     if (closingReply(item) && runOf.has(item.replyTo!)) return [];
     // An applied edit no request made is said once, by its row in the edits column.
     if (!owner && (hasRows || !listLoaded) && item.kind === "change" && item.change.state === "approved") return [];
+    // Notes and decisions without a request belong to the wider discussion.
+    if (shared && !shared.showOriginal) return [];
     // What a queued request says is in QueueInChat.
     return item.taskId ? [] : [loose(item, i)];
   });
@@ -813,7 +820,16 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   for (const run of runs) if (!placed.has(run.root) && visible(run) && !settled(run) && !handledInRail(run)) nodes.push(unit(run));
   // Edits with no request behind them, such as an older change, still list in a card of their own.
   if (!owner && hasRows) nodes.push(<div key="edits" className="req">{editLists()}</div>);
-  return <section ref={section} className="simple-turn" data-log-label="Edit thread" aria-label={thread.title} data-thread={thread.id}>
+  const note = shared?.edit && editNote(shared.edit);
+  return <section ref={section} className="simple-turn" data-log-label="Edit thread" aria-label={conversationFocus?.thread.title ?? thread.title} data-thread={thread.id}>
+    {shared && <div className="simple-msg from-scarlet">
+      <Said full text={note && note !== shared.row.label ? note : shared.row.tipDetail || shared.row.tipMeta || shared.row.label} trail={<>
+        {shared.row.open && <ReplyJumpPill count={1} time={shared.row.displayAt} active={shared.row.on} onClick={shared.row.open} />}
+        <button type="button" className="simple-link original-request" aria-expanded={shared.showOriginal} onClick={shared.toggleOriginal}>
+          Original request<Icon name="chevron" size={12} />
+        </button>
+      </>} />
+    </div>}
     {nodes}
   </section>;
 });
