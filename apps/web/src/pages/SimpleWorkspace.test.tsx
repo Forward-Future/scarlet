@@ -1168,10 +1168,12 @@ it("opens a located review check where it needs a look, then replays the edit fr
 
   const previews = vi.spyOn(player, "previewRange");
   await openWaiting();
-  // The card omits the Check pill, while the timeline marks where to look in amber and opens right onto that passage.
-  // The note leaves out the time Scarlet wrote, which a later save may have moved.
+  // The card omits the Check pill, shows the review ask on its own distinct check line above the plain note,
+  // and leaves out the time Scarlet wrote, which a later save may have moved.
   expect(editPanel()!.querySelector(".edit-card-length")).toBeNull();
-  expect(editPanel()?.querySelector(".edit-card-title")?.textContent).toBe(`${says} ${reason}`);
+  expect(editPanel()?.querySelector(".edit-card-what")?.textContent).toBe("Assembled the opening and demos");
+  expect([...editPanel()!.querySelectorAll(".edit-card-checks li")].map(li => li.textContent)).toEqual([says]);
+  expect(editPanel()?.querySelector(".edit-card-title")?.textContent).toBe(reason);
   expect(container.querySelector(".simple-on-video")?.textContent).toBe("Showing “Assembled the opening and demos” at 0:10");
   expect(container.querySelector(".simple-timeline-cut.is-check")?.textContent).toBe("Check");
   expect(dot()?.style.left).toBe("50%");
@@ -1185,6 +1187,38 @@ it("opens a located review check where it needs a look, then replays the edit fr
   await click(keptRow);
   expect(previews).toHaveBeenLastCalledWith({ start: 0, end: 16 }, expect.any(Number), undefined, false);
 }, 15_000);
+
+it("structures a flagged graphic edit card with a clean title, distinct check line, concise note, and short source links", async () => {
+  const changeId = "chg_approved_2";
+  const label = "The warning, joint statement and market reaction";
+  const check = "Check the market window and the shorter opening wording.";
+  const reason = "Plotted Dec 2–3 prices from Yahoo Finance. https://finance.yahoo.com/quote/BTC-USD/history and https://finance.yahoo.com/quote/NET/history.";
+  data = {
+    ...data,
+    changes: data.changes.filter(c => c.id === changeId).map(c => ({
+      ...c,
+      ops: [
+        { op: "updateClip", clipId: data.timeline!.tracks[0]!.clips[0]!.id, patch: { transform: { scale: 1.003 } } },
+      ],
+    })),
+    tasks: [],
+    notes: [],
+  };
+  useProjectStore.setState({ current: data });
+  vi.mocked(api.threadEdits).mockResolvedValue({ version: data.project.head!, edits: [
+    { changeId, spot: 0, label, kind: "graphic", range: { start: 2, end: 10 }, previous: [], check, reason },
+  ] });
+  await showFolded();
+  await openWaiting();
+  const panel = editPanel()!;
+  expect(panel.querySelector(".edit-card-what")?.textContent).toBe(label);
+  expect([...panel.querySelectorAll(".edit-card-checks li")].map(li => li.textContent)).toEqual([check]);
+  expect(panel.querySelector(".edit-card-title")?.textContent).toBe("Plotted Dec 2–3 prices from Yahoo Finance.");
+  expect([...panel.querySelectorAll(".edit-card-sources a")].map(a => [a.textContent, a.getAttribute("title")])).toEqual([
+    ["Yahoo Finance · BTC-USD", "https://finance.yahoo.com/quote/BTC-USD/history"],
+    ["Yahoo Finance · NET", "https://finance.yahoo.com/quote/NET/history"],
+  ]);
+});
 
 /**
  * A later request Scarlet applied, with one edit that asks for a look, beside the earlier one with its three. The engine

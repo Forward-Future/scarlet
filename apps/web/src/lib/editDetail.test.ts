@@ -266,4 +266,43 @@ describe("editDetail", () => {
     expect(editDetail(addCaptionTrack, { kind: "text", range: { start: 0, end: 6 } }, { timeline, media }))
       .toBe("“First line” · “Second line” · 1 more");
   });
+
+  it("never prints 100% as a zoom or inset and ignores bundled camera side-shifts on graphic or overlay saves", () => {
+    // A 1.003 framing scale rounds to 100% — never "Zoom to 100%".
+    expect(editDetail(change([{ op: "updateClip", clipId: "clp_main", patch: { transform: { scale: 1.003 } } }]), { kind: "zoom", range: at }, { timeline, media }))
+      .toBeUndefined();
+    expect(editDetail(change([{ op: "updateClip", clipId: "clp_main", patch: { transform: { scale: 0.996 } } }]), { kind: "reframe", range: at }, { timeline, media }))
+      .toBeUndefined();
+    expect(editDetail(change([{ op: "updateClip", clipId: "clp_main", patch: { keyframes: [{ transform: { scale: 1 } }, { transform: { scale: 1.003 } }] } }]),
+      { kind: "zoom", range: at }, { timeline, media })).toBeUndefined();
+
+    // Whole-timeline saves with tiny 1.003 scale also never emit "Zoom to 100%".
+    const subtleTl = {
+      ...timeline,
+      tracks: [{
+        id: "trk_v1", kind: "video", name: "Main", clips: [
+          { id: "clp_main", kind: "media", mediaId: "med_main", timelineIn: 0, sourceIn: 0, sourceOut: 60, speed: 1, transform: { scale: 1.003 } },
+        ],
+      }],
+    } as unknown as Timeline;
+    expect(editDetail({ ops: undefined } as unknown as Pick<Change, "ops">, { kind: "zoom", range: at }, { timeline: subtleTl, media })).toBeUndefined();
+
+    // A graphic bundled with a camera side-shift on v1 (1.003 or 1.62) names only the graphic, never "· Zoom to ...".
+    const gfxMedia = [...media, { id: "med_gfx", name: "The warning, joint statement and market reaction.png" }];
+    const bundledSmall = change([
+      { op: "addClip", trackId: "trk_v2", clip: { id: "gfx1", kind: "media", mediaId: "med_gfx", label: "The warning, joint statement and market reaction", timelineIn: 10, sourceIn: 0, sourceOut: 4, speed: 1 } },
+      { op: "updateClip", clipId: "clp_main", patch: { transform: { scale: 1.003, cropLeft: 0.3264, cropRight: 0.0536 } } },
+    ]);
+    expect(editDetail(bundledSmall, { kind: "graphic", range: at }, { timeline, media: gfxMedia }))
+      .toBe("The warning, joint statement and market reaction");
+
+    const bundledShift = change([
+      { op: "addClip", trackId: "trk_v2", clip: { id: "gfx2", kind: "media", mediaId: "med_gfx", label: "Market charts", timelineIn: 10, sourceIn: 0, sourceOut: 4, speed: 1 } },
+      { op: "updateClip", clipId: "clp_main", patch: { transform: { x: -0.22, y: 0.27, scale: 1.62 } } },
+    ]);
+    expect(editDetail(bundledShift, { kind: "graphic", range: at }, { timeline, media: gfxMedia }))
+      .toBe("Market charts");
+    expect(editDetail(bundledShift, { kind: "overlay", range: at }, { timeline, media: gfxMedia }))
+      .toBe("Market charts");
+  });
 });

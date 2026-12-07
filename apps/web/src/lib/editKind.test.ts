@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { REVISED_CHECK, type ThreadEdit } from "@scarlet/shared";
-import { editFocus, editKindWord, editNote, editRowTitle, editRowWord } from "./editKind";
+import { editCardContent, editFocus, editKindWord, editNote, editRowTitle, editRowWord } from "./editKind";
 
 const edit = (extra: Partial<ThreadEdit>): ThreadEdit => ({ changeId: "c", spot: 0, label: "An edit", range: { start: 27, end: 200 }, previous: [], ...extra });
 
@@ -127,5 +127,75 @@ describe("the note on an applied edit's card", () => {
   it("reads an edit saved without a summary as its title, then its reason to look", () => {
     expect(editNote(edit({ label: "Trim the false start" }))).toBe("Trim the false start");
     expect(editNote(edit({ label: "Raise narration volume.", check: "Room tone comes up with it" }))).toBe("Raise narration volume. Room tone comes up with it");
+  });
+});
+
+describe("structured edit card content", () => {
+  it("separates check, plain note, and clean source links without duplicating the check", () => {
+    const content = editCardContent(edit({
+      label: "The warning, joint statement and market reaction",
+      reason: "Plotted Dec 2–3 prices from Yahoo Finance. https://finance.yahoo.com/quote/BTC-USD/history and https://finance.yahoo.com/quote/NET/history. Check the market window.",
+      check: "Check the market window.",
+    }));
+    expect(content).toEqual({
+      checks: [{ text: "Check the market window.", index: 0 }],
+      note: "Plotted Dec 2–3 prices from Yahoo Finance.",
+      sources: [
+        { url: "https://finance.yahoo.com/quote/BTC-USD/history", label: "Yahoo Finance · BTC-USD" },
+        { url: "https://finance.yahoo.com/quote/NET/history", label: "Yahoo Finance · NET" },
+      ],
+    });
+  });
+
+  it("omits Revised sentinel from checks and keeps the note clean", () => {
+    expect(editCardContent(edit({ label: "wrap", check: REVISED_CHECK, summary: "Kept the wrap's last word" }))).toEqual({
+      checks: [],
+      note: "Kept the wrap's last word",
+      sources: [],
+    });
+  });
+
+  it("surfaces a marker's later recheck on a check line and keeps the to-do ask as the note", () => {
+    const content = editCardContent(edit({
+      label: "Kontorovich clip",
+      marker: true,
+      todo: "Insert the Kontorovich clip here.",
+      check: "Found it, from 8:28. https://www.youtube.com/watch?v=zqzk43bSdDI&t=508s",
+      recheck: "2026-11-24T01:43:07.000Z",
+    }));
+    expect(content).toEqual({
+      checks: [{ text: "Found it, from 8:28.", index: 0 }],
+      note: "Insert the Kontorovich clip here.",
+      sources: [{ url: "https://www.youtube.com/watch?v=zqzk43bSdDI&t=508s", label: "YouTube" }],
+    });
+  });
+
+  it("uses reviewSays on located checks and keeps multiple checks distinct", () => {
+    const single = editCardContent(edit({
+      label: "Assembled the opening",
+      check: "At 0:10, should the demo switch?",
+      reviewSays: "Should the demo switch?",
+      reviewRange: { start: 10, end: 10 },
+      reason: "Plays with the camera mic.",
+    }), true);
+    expect(single).toEqual({
+      checks: [{ text: "Should the demo switch?", range: { start: 10, end: 10 }, index: 0 }],
+      note: "Plays with the camera mic.",
+      sources: [],
+    });
+
+    const multi = editCardContent(edit({
+      label: "Opening visuals",
+      reason: "Shows the charts beside you.",
+      checks: [
+        { check: "Small print on phone.", reviewRange: { start: 5, end: 6 } },
+        { check: "Check the market window.", reviewRange: { start: 18, end: 21 } },
+      ],
+    }), true);
+    expect(multi.checks).toEqual([
+      { text: "Small print on phone.", range: { start: 5, end: 6 }, index: 0 },
+      { text: "Check the market window.", range: { start: 18, end: 21 }, index: 1 },
+    ]);
+    expect(multi.note).toBe("Shows the charts beside you.");
   });
 });
