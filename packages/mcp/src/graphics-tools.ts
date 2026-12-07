@@ -296,15 +296,16 @@ export function registerGraphics(deps: GraphicsDeps) {
       height: z.number().int().min(240).max(4000).optional().describe("Browser height in CSS pixels; default 1080"),
       scale: z.number().min(1).max(4).optional().describe("Pixels drawn per CSS pixel, 1 to 4; default 4, which over 1920 × 1080 is 8K (7680 × 4320)"),
       fullPage: z.boolean().optional().describe("The whole page down to its end, not the window alone"),
+      colorScheme: z.enum(["light", "dark"]).optional().describe("Emulate 'light' or 'dark' prefers-color-scheme before loading the page."),
       path: z.string().optional().describe("Where to save it in the task artifact directory; default capture-<host>-<time>.png"),
     },
-    async ({ url, width, height, scale, fullPage, path, locate }) => {
+    async ({ url, width, height, scale, fullPage, colorScheme, path, locate }) => {
       type Box = { left: number; top: number; right: number; bottom: number };
       type Typography = { headingFontPx?: number; bodyFontPx?: number; contentWidth?: number; scrollWidth?: number };
       const shot = await deps.client.post<{ png: string; title: string; url: string; text: string; width: number; height: number; cssWidth?: number; scale?: number;
         typography?: Typography;
         headings: Array<{ text: string; box: Box }>; quotes?: Array<{ text: string; matches: Box[][] }> }>(
-        `/projects/${deps.projectId}/web-captures`, { url, width, height, fullPage, locate, ...(scale !== undefined && { scale }) });
+        `/projects/${deps.projectId}/web-captures`, { url, width, height, fullPage, locate, ...(scale !== undefined && { scale }), ...(colorScheme && { colorScheme }) });
       let host = "page";
       try { host = new URL(shot.url).hostname.replace(/^www\./, "").replace(/[^a-z0-9.-]/gi, "") || host; } catch { /* the default name */ }
       const saved = await deps.writeArtifact(path ?? `capture-${host}-${Date.now()}.png`, Buffer.from(shot.png, "base64"));

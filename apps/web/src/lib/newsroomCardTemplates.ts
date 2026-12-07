@@ -709,47 +709,30 @@ function buildFloatingPhotoCardHtml(opts: {
     height: 1080px;
     overflow: hidden;
   }
-  /* Soft dark edge wash behind the floating photo to quiet busy studio shelves while keeping the speaker clear */
-  .ff-scrim {
+  /* Crisp off-white editorial frame around the floating portrait so dark edges pop cleanly without dimming the room */
+  .ff-photo-frame {
     position: absolute;
-    inset: 0;
-    pointer-events: none;
-    z-index: 1;
-    background: linear-gradient(
-      90deg,
-      rgba(8, 8, 10, 0) 54%,
-      rgba(8, 8, 10, 0.52) 69%,
-      rgba(8, 8, 10, 0.80) 88%,
-      rgba(8, 8, 10, 0.86) 100%
-    );
-    will-change: opacity;
-  }
-  .ff-photo-card {
-    position: absolute;
-    right: 64px;
-    top: 118px;
-    width: 492px;
-    height: 584px;
+    right: 54px;
+    top: 108px;
+    width: 512px;
+    height: 604px;
+    padding: 10px;
     z-index: 4;
-    border-radius: 12px;
-    overflow: hidden;
-    background: var(--ff-charcoal);
+    border-radius: 18px;
+    background: #F2EFEA;
     box-shadow:
-      0 28px 68px rgba(0, 0, 0, 0.88),
-      0 8px 22px rgba(0, 0, 0, 0.65),
-      0 0 0 1px rgba(255, 255, 255, 0.24);
+      0 28px 66px rgba(0, 0, 0, 0.72),
+      0 8px 22px rgba(0, 0, 0, 0.48);
     will-change: transform, opacity;
   }
-  .ff-photo-card::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    border-radius: 12px;
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.28),
-      inset 0 -1px 0 rgba(255, 255, 255, 0.14);
-    pointer-events: none;
-    z-index: 4;
+  .ff-photo-card {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    border-radius: 10px;
+    overflow: hidden;
+    background: var(--ff-charcoal);
   }
   .ff-photo-img {
     position: absolute;
@@ -800,22 +783,22 @@ function buildFloatingPhotoCardHtml(opts: {
 </head>
 <body>
 <div class="ff-stage">
-  <div class="ff-scrim is-right" id="ff-scrim" aria-hidden="true"></div>
-  <figure class="ff-photo-card" id="ff-card">
-    <img class="ff-photo-img" data-slot-src="photo" src="${SAMPLE_PORTRAIT_SVG_URI}" alt="" />
-    <figcaption class="ff-photo-caption">
-      <div class="ff-photo-name" data-slot="name">${escapeHtml(opts.name)}</div>
-      <div class="ff-photo-sub" data-slot="subtitle" data-slot-optional>${escapeHtml(opts.subtitle)}</div>
-      <div class="ff-photo-accent" aria-hidden="true"></div>
-    </figcaption>
-  </figure>
+  <div class="ff-photo-frame" id="ff-card">
+    <figure class="ff-photo-card">
+      <img class="ff-photo-img" data-slot-src="photo" src="${SAMPLE_PORTRAIT_SVG_URI}" alt="" />
+      <figcaption class="ff-photo-caption">
+        <div class="ff-photo-name" data-slot="name">${escapeHtml(opts.name)}</div>
+        <div class="ff-photo-sub" data-slot="subtitle" data-slot-optional>${escapeHtml(opts.subtitle)}</div>
+        <div class="ff-photo-accent" aria-hidden="true"></div>
+      </figcaption>
+    </figure>
+  </div>
 </div>
 <script>
 (() => {
   const DURATION = ${duration};
   const EXIT_DUR = ${exitDuration};
 
-  const scrim = document.getElementById("ff-scrim");
   const card = document.getElementById("ff-card");
 
   const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -828,8 +811,6 @@ function buildFloatingPhotoCardHtml(opts: {
     const exitP = exitDur > 0 && t > exitStart ? easeOutCubic((t - exitStart) / exitDur) : 0;
 
     const pIn = easeOutCubic(t / 0.34);
-    scrim.style.opacity = String(clamp01(pIn * 1.25) * (1 - exitP));
-
     const settleFrac = clamp01((t - 0.45) / Math.max(1, DURATION - 0.8));
     const scale = 0.97 + 0.03 * pIn + 0.012 * settleFrac - 0.028 * exitP;
     const dx = (1 - pIn) * 40 + exitP * 76;
@@ -1092,13 +1073,12 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
     width: 1920,
     height: 1080,
     hasAlpha: true,
-    placement: "over speaker shoulder (soft edge fade)",
-    usageRule: "Float an FF Light post, quote, or headline card over the speaker's shoulder with a soft dark edge wash behind the card, crisp rim, and deep drop shadow so busy backgrounds stay calm",
+    placement: "over speaker shoulder",
+    usageRule: "Float an FF Light post, quote, or headline card directly over live camera with a deep drop shadow so the bright card contrasts cleanly without dimming the room",
     html: buildEditorialCardHtml({
       title: "Forward Future PiP floating card",
       duration: 5,
       backdrop: null,
-      scrim: "right",
       enterX: 44,
       enterY: 16,
       cardCss: `
@@ -1154,8 +1134,8 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
     width: 1920,
     height: 1080,
     hasAlpha: true,
-    placement: "over speaker shoulder (soft edge fade)",
-    usageRule: "Float a portrait or photo card over the speaker's shoulder with a soft dark edge fade behind the card, crisp 1px rim, deep shadow, and solid anchored nameplate so it never melts into a dark or busy background",
+    placement: "over speaker shoulder",
+    usageRule: "Float a portrait or photo card over live camera mounted inside a crisp off-white editorial frame with a deep drop shadow so dark edges and nameplates lift cleanly without dimming the background",
     html: buildFloatingPhotoCardHtml({
       title: "Forward Future floating photo card",
       duration: 5,

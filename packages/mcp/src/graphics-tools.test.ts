@@ -458,6 +458,16 @@ describe("web_capture", () => {
     expect(fixedDesktop.readabilityNote).toContain("380–460");
   });
 
+  it("passes colorScheme through to web-captures and rejects unknown schemes", async () => {
+    routes["POST /projects/prj_1/web-captures"] = () => shot("https://example.com/post");
+    const c = await connect();
+    await call(c, "web_capture", { url: "https://example.com/post", colorScheme: "light" });
+    expect(body(sentTo("POST /projects/prj_1/web-captures")[0]!)).toEqual({ url: "https://example.com/post", colorScheme: "light" });
+    await call(c, "web_capture", { url: "https://example.com/post", colorScheme: "dark" });
+    expect(body(sentTo("POST /projects/prj_1/web-captures")[1]!)).toEqual({ url: "https://example.com/post", colorScheme: "dark" });
+    expect((await call(c, "web_capture", { url: "https://example.com/post", colorScheme: "sepia" })).isError).toBe(true);
+  });
+
   it("is not offered to a harness without a shell", async () => {
     const c = await connect({ capabilities: bare });
     const names = await tools(c);
