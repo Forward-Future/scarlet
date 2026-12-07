@@ -159,6 +159,18 @@ export function fillsFrames(
   );
 }
 
+/** A camera and the project can both be 29.97 fps but differ in the last digits of
+ * their measured rates. At a fractional cut, round the placement once. Adding it
+ * to each 33/34 ms source timestamp before rounding can alternate skips and holds. */
+export function wholeFrameShift(clip: MediaClip, asset: MediaAsset | undefined, p: Placement, fps: number): number | undefined {
+  if (!p.pos || p.local0 || asset?.kind !== "video" || !asset.fps || asset.fps === fps ||
+      Math.abs(asset.fps - fps) >= 0.001 || clip.speed !== 1 || clip.reverse || clip.freezeFrame ||
+      clip.speedKeyframes?.length || clip.keyframes?.length) return;
+  const position = p.pos * fps;
+  const frame = Math.round(position);
+  return Math.abs(position - frame) > 1e-6 ? frame : undefined;
+}
+
 /**
  * Build a piecewise-linear FFmpeg `setpts` expression (in source timestamp `T`, seconds from the
  * trimmed playback-ordered slice start) mapping each source frame to its exact speed-ramped output time.

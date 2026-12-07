@@ -75,6 +75,7 @@ import {
   transformChain,
   usesCanvasStage,
   videoClockStart,
+  wholeFrameShift,
   type AnimatedTransform,
   type Placement,
 } from "./graphTransform.js";
@@ -638,13 +639,20 @@ async function writeFilterGraph(
       ? `lut=a='val*${fnum(clip.opacity)}'`
       : `format=rgba,colorchannelmixer=aa=${fnum(clip.opacity)},format=yuva420p`);
     if (hdrOutput) chain.push(...convertTransfer(sourceHdr ?? "sdr", hdrOutput, true));
-    // Clip-local → output time.
-    if (!clock && shift !== 0) chain.push(`setpts=PTS${offset(shift)}`);
     // Overlay shows a layer's last picture for one project frame, however long its source showed it, and of two
     // pictures that land on one frame it shows the first. Filled, the layer has one picture on every frame: each
     // held until the next, and the last to the end of its stream.
     const onCanvasFrames = filled && !smooth && !(ramped && !opts.singleFrame);
-    if (onCanvasFrames) chain.push(onFrames);
+    // Convert the unshifted timestamps first so real gaps are preserved. The overlay
+    // still owns the exact cut. When rounding down, it can need one last picture.
+    const frameShift = onCanvasFrames && !clock ? wholeFrameShift(clip, media.get(clip.mediaId), p, fps) : undefined;
+    if (frameShift !== undefined) {
+      chain.push(onFrames, `setpts=PTS+${frameShift}`);
+      if (frameShift < (p.pos - FRAME_SLACK) * fps) chain.push("tpad=stop_mode=clone:stop=1");
+    } else {
+      if (!clock && shift !== 0) chain.push(`setpts=PTS${offset(shift)}`);
+      if (onCanvasFrames) chain.push(onFrames);
+    }
     if (clock) {
       if (clock.shift !== undefined) chain.push(`setpts=PTS${signed(clock.shift)}`);
       chain.push("trim=start_pts=0");

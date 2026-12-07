@@ -162,12 +162,18 @@ export class RenderQueue {
 
   private assertQueuedSourceUnchanged(render: Render, project: Project, currentKey = this.contentKeyOf(render, project)): void {
     const previousKey = render.previewContentKey;
+    // A corrected placement retires the old pictures, but an interrupted export can
+    // still finish if the same inputs reproduce its original fingerprint.
+    const priorPlacement = () => computeRenderContentKey(this.ctx, this.versions, project,
+      { ...render, quality: render.quality ?? "preview" }, render, previousKey?.startsWith("local-v1-") ? "local" : undefined,
+      false, this.sources, "before-frame-placement");
     // Mix 6 used the same source fingerprint, including the optional proxy clock.
     // Only the assembled sound changed. Require an exact match before resuming,
     // even if corrected bytes for the new key are already cached. Older request
     // kinds without a source key still have none on both sides.
     if (render.key.endsWith("-mix6")) {
-      if (previousKey === currentKey?.replace(ASSEMBLY_REVISION, "-mix6")) return;
+      if (previousKey === currentKey?.replace(ASSEMBLY_REVISION, "-mix6") ||
+          (previousKey && previousKey === priorPlacement()?.replace(ASSEMBLY_REVISION, "-mix6"))) return;
       throw conflict("render_source_changed", "This render’s original sources couldn’t be verified. Request a new render.");
     }
     const mix5 = render.key.endsWith("-mix5");
@@ -178,7 +184,7 @@ export class RenderQueue {
       // Older range jobs predate source stamps. Build their bytes against the current inputs.
       if (currentKey && render.quality === "preview" && (render.kind === "playback" || render.kind === "segment") &&
           !previousKey.startsWith("range-v2-")) return;
-      if (sameQueuedSource(previousKey, currentKey) ||
+      if (sameQueuedSource(previousKey, currentKey) || sameQueuedSource(previousKey, priorPlacement()) ||
           sameQueuedSource(previousKey, this.contentKeyOf(render, project, true))) return;
     }
     if (!render.key.endsWith(ASSEMBLY_REVISION)) {
