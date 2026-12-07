@@ -26,8 +26,8 @@ function staysIn(change: Change): TimeRange[] {
 
 /** A picture finding in the editor's words. */
 const PICTURE_SAID: Record<PictureCheckFinding["kind"], string> = {
-  brief: "A picture shows for only a moment between two others",
-  returnFraming: "The framing changes right after an overlay ends",
+  brief: "A picture shows for only a moment",
+  returnFraming: "The framing changes right as the video opens or after an overlay ends",
   graphicEndBeforeCut: "A graphic goes just before a cut instead of at it",
   graphicHoldsDuringReturn: "An overlay stays up while the camera returns to full screen",
   offPicture: "A recording leaves the picture while it still shows what it showed",

@@ -109,6 +109,7 @@ export function briefPictures(timeline: Timeline, media: readonly MediaAsset[], 
     }));
   layers.sort((a, b) => b.order - a.order);
   const ends = layers.map(l => clipEnd(l.clip));
+  const start = layers.length ? Math.min(...layers.map(l => l.clip.timelineIn)) : 0;
   const end = Math.max(0, ...ends);
   // Each stretch of the timeline lists the layers that reach into it, top first, so a moment's picture reads only
   // those: reading every layer for every clip edge took seconds on a long edit.
@@ -227,6 +228,20 @@ export function briefPictures(timeline: Timeline, media: readonly MediaAsset[], 
   const filling = (shown: readonly Shown[]) => shown.find(fills);
   const maxFadeLimit = min >= BRIEF_PICTURE_SECONDS ? Math.max(min, BRIEF_FADE_GAP_SECONDS) : min;
 
+  // Opening picture at t = 0 lasting under `min` before the first hard change (when start > 0, `start` is already in `changes`).
+  if (changes.length > 0 && start <= 1e-3) {
+    const first = changes[0]!;
+    const dt = first.exactAt - start;
+    const fadesAtStart = first.before.some(({ clip }) => (clip.videoFadeIn > 0 || !!clip.transitionIn) && near(clip.timelineIn, start, 0.002));
+    if (first.before.length > 0 && dt > 1e-3 && dt < min - 1e-6 && !blended(first) && !fadesAtStart) {
+      found.push({
+        from: round3(start), to: first.at, seconds: round3(dt) || 0.001,
+        shows: first.before.map(s => s.clip.id), before: [], after: first.after.map(s => s.clip.id),
+        ...(first.cut && { recordingCuts: [first.cut] }),
+      });
+    }
+  }
+
   for (let i = 0; i < changes.length; i++) {
     const a = changes[i]!;
 
@@ -296,6 +311,20 @@ export function briefPictures(timeline: Timeline, media: readonly MediaAsset[], 
     found.push({ from: a.at, to: b.at, seconds: round3(dt) || 0.001, shows: a.after.map(s => s.clip.id),
       before: a.before.map(s => s.clip.id), after: b.after.map(s => s.clip.id), ...(inRecording.length && { recordingCuts: inRecording }) });
   }
+
+  // Closing picture lasting under `min` after the last hard change before the edit ends.
+  if (changes.length > 0 && !coveredByOverlayGap.has(changes.length - 1)) {
+    const last = changes.at(-1)!;
+    const dt = end - last.exactAt;
+    const fadesAtEnd = last.after.some(({ clip }) => clip.videoFadeOut > 0 && near(clipEnd(clip), end, 0.002));
+    if (last.after.length > 0 && dt > 1e-3 && dt < min - 1e-6 && !blended(last) && !fadesAtEnd) {
+      found.push({
+        from: last.at, to: round3(end), seconds: round3(dt) || 0.001,
+        shows: last.after.map(s => s.clip.id), before: last.before.map(s => s.clip.id), after: [],
+        ...(last.cut && { recordingCuts: [last.cut] }),
+      });
+    }
+  }
   return found;
 }
 
@@ -322,7 +351,7 @@ export function newBriefPictures(before: Timeline | null, after: Timeline, media
     .filter(f => !had.has(sig(after, f)) || f.recordingCuts?.some(c => fresh.has(mediaOf.get(c.clip) ?? "")));
 }
 
-export const BRIEF_PICTURES_NEXT = `Each stretch in briefPictures shows that picture for under ${BRIEF_PICTURE_SECONDS} s between two others, from \`from\` to \`to\` in seconds of the edit. ` +
+export const BRIEF_PICTURES_NEXT = `Each stretch in briefPictures shows that picture for under ${BRIEF_PICTURE_SECONDS} s between two others (or at the start or end of the edit), from \`from\` to \`to\` in seconds of the edit. ` +
   "If it shouldn't play that briefly, run the shot before or after over it, or move the change onto the same cut. " +
   "An end listed in recordingCuts is a cut in the recording itself, at `source` seconds of it, such as a switch to another window or page, " +
   "and `changed` is how much of what the clip shows changed there, in percent: to keep it off screen, end or start the clip on that cut, " +

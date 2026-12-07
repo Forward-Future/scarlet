@@ -577,6 +577,52 @@ describe("framingOps", () => {
     expect(() => framingOps(tl, media, canvas, [frame], { mediaId: "screen" })).toThrow("would replace its mask");
   });
 
+  it("preserves a smooth move across a continuous split when re-framing, while still cutting on over: 0 or a source jump", () => {
+    const tl = emptyTimeline(createProject("ReFrameContinuous").id);
+    tl.tracks[0]!.clips.push(makeMediaClip("camera", 44.64, 65, 0, { id: "cam_0" }));
+
+    // First pass: splits at 0.4 s and glides smoothly from full-frame into a zoomed side-shift.
+    const pass1 = framingOps(tl, media, canvas, [
+      { at: 0.4, show: [0.24, 0, 1, 0.76], over: 0.75, ease: [0.3, 0, 0.2, 1] },
+      { at: 7.72, show: [0, 0, 1, 1], over: 0.75, ease: [0.3, 0, 0.2, 1] },
+    ], { mediaId: "camera", to: 8.47 });
+    const afterPass1 = applyOps(tl, pass1.ops);
+    expect(pass1.frames[0]!.arrives).toBe("move");
+
+    // Second pass (e.g. revising the opening graphic to extend its hold): starts right on the continuous split at 0.4 s.
+    const pass2 = framingOps(afterPass1, media, canvas, [
+      { at: 0.4, show: [0.24, 0, 1, 0.76], over: 0.75, ease: [0.3, 0, 0.2, 1] },
+      { at: 17.6, show: [0, 0, 1, 1], over: 0.75, ease: [0.3, 0, 0.2, 1] },
+    ], { mediaId: "camera", to: 18.35 });
+    expect(pass2.frames[0]!.arrives).toBe("move");
+    expect(pass2.frames[0]!.settles).toBeCloseTo(1.15, 3);
+    const afterPass2 = applyOps(afterPass1, pass2.ops);
+    // At 0.4 s (start of the split), framing still matches the wide frame before it — no hard-cut jump.
+    expect(close(frameShown(afterPass2.tracks[0]!.clips[1] as MediaClip, 0, source, canvas)!, [0, 0, 1, 1], 4e-3)).toBe(true);
+    // Mid-glide (0.4 + 0.375) is strictly between full-frame and target; settled at 1.15 matches the target.
+    const mid = frameShown(afterPass2.tracks[0]!.clips[1] as MediaClip, 0.375, source, canvas)!;
+    expect(mid[0]).toBeGreaterThan(0.05);
+    expect(mid[0]).toBeLessThan(0.22);
+    expect(close(frameShown(afterPass2.tracks[0]!.clips[1] as MediaClip, 0.75, source, canvas)!, [0.24, 0, 1, 0.76], 4e-3)).toBe(true);
+
+    // Explicit over: 0 on that same continuous split still produces a straight cut.
+    const cutPass = framingOps(afterPass1, media, canvas, [
+      { at: 0.4, show: [0.24, 0, 1, 0.76], over: 0 },
+    ], { mediaId: "camera", to: 8.47 });
+    expect(cutPass.frames[0]!.arrives).toBe("cut");
+
+    // Across a real source-jump cut (sourceOut != sourceIn), starting at the cut still cuts cleanly even with over > 0.
+    const jumped = emptyTimeline(createProject("JumpCut").id);
+    jumped.tracks[0]!.clips.push(
+      makeMediaClip("camera", 0, 5, 0, { id: "c0" }),
+      makeMediaClip("camera", 9, 20, 5, { id: "c1" }),
+    );
+    const onJump = framingOps(jumped, media, canvas, [
+      { at: 5, show: [0.24, 0, 1, 0.76], over: 0.75 },
+    ], { mediaId: "camera", to: 12 });
+    expect(onJump.frames[0]!.arrives).toBe("cut");
+  });
+
   it("rejects invalid region bounds", () => {
     const tl = demo([], 20);
     expect(() => framingOps(tl, media, canvas, [{ at: 0, show: [0, 0, 1, 1], region: [0.7, 0, 0.5, 1], over: 0 }], { mediaId: "screen" }))
