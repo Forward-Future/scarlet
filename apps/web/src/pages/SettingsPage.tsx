@@ -21,7 +21,7 @@ import { selectedLocalModel, type LocalTranscriptionModel, type ServerSettings }
 import { errorMessage } from "../lib/client";
 import { devicesAvailable, useDeviceList } from "../lib/linkedDevices";
 import { computerApi } from "../lib/computerApi";
-import { desktop } from "../lib/desktop";
+import { desktop, isDesktop } from "../lib/desktop";
 import { useBeforeUnloadGuard, useEscapeToLeave } from "../lib/uiHooks";
 import { Link, Navigate, Outlet, useBlocker, useLocation, useMatch, useNavigate } from "react-router-dom";
 import { ModelSettings } from "../components/shell/ModelSettings";
@@ -311,9 +311,8 @@ type SettingsTab = { id: string; label: string; to: string };
 const tabGroups: SettingsTab[][] = [
   [
     { id: "general", label: "General", to: "/settings" },
-    { id: "accounts", label: "Accounts", to: "/settings#accounts" },
+    { id: "models", label: "Models & accounts", to: "/settings#models" },
     { id: "connections", label: "Connections", to: "/settings#connections" },
-    { id: "models", label: "Models", to: "/settings#models" },
     { id: "media", label: "Media", to: "/settings#media" },
   ],
   [
@@ -330,9 +329,9 @@ const tabGroups: SettingsTab[][] = [
 ];
 const tabs = tabGroups.flat();
 // Old links to tabs that were folded into another one.
-const movedTabs: Record<string, string> = { "#tools": "/settings/skills", "#storage": "/settings#usage", "#actions": "/settings/skills" };
+const movedTabs: Record<string, string> = { "#tools": "/settings/skills", "#storage": "/settings#usage", "#actions": "/settings/skills", "#accounts": "/settings#models" };
 // Links to one card keep their hash, so the card can scroll itself into view, and open the section it's in.
-const cardTabs: Record<string, string> = { "#hosts": "accounts", "#youtube": "accounts", "#linked-settings": "connections" };
+const cardTabs: Record<string, string> = { "#hosts": "models", "#youtube": "models", "#linked-settings": "connections" };
 
 export function SettingsPage() {
   const returnTo = useUiStore(s => s.settingsReturnTo);
@@ -345,8 +344,8 @@ export function SettingsPage() {
   const learn = useMatch("/settings/learn");
   const [revision, setRevision] = useState(0);
   useEffect(() => {
-    if (hash !== "#import-export") return;
-    const card = document.getElementById("import-export");
+    if (hash !== "#import-export" && hash !== "#hosts") return;
+    const card = document.getElementById(hash.slice(1));
     if (!card?.parentElement) return;
     // The cards above arrive as their settings load. Keep the old link in view until the editor takes over.
     const reveal = () => card.scrollIntoView({ block: "nearest" });
@@ -435,18 +434,13 @@ export function SettingsPage() {
                 <ImportExportSettings onChanged={() => setRevision(n => n + 1)} />
               </>
             )}
-            {tab === "accounts" && (
-              <>
-                <DesktopAgents />
-                <YouTubeSettings />
-              </>
-            )}
             {tab === "connections" && <LinkedDevicesSettings />}
             {tab === "models" && (
               <>
                 <ModelSettings />
                 <TaskModelsSettings />
-                <ProviderSettings />
+                {isDesktop() ? <ProviderSettings /> : <DesktopAgents />}
+                <YouTubeSettings />
               </>
             )}
             {tab === "media" && (

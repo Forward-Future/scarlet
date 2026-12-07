@@ -397,7 +397,7 @@ function LearnEditorView() {
     const hasVideos = Boolean((session?.videos.length ?? 0) > 0 || urls.length > 0);
     if (!remainingText && !hasVideos) return;
     if (!effective) {
-      setAskErr(unavailableReason ?? "Connect a model in Settings → Accounts to study videos.");
+      setAskErr(unavailableReason ?? "Connect a model in Settings → Models & accounts to study videos.");
       return;
     }
 

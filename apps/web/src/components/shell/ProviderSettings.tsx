@@ -163,7 +163,7 @@ export function ProviderSettings() {
     : [];
 
   return (
-    <section className="card p-5" aria-labelledby="providers-heading">
+    <section className="card p-5" id="hosts" aria-labelledby="providers-heading">
       <SectionTitle><span id="providers-heading">Providers</span></SectionTitle>
       <p className="text-[13px] text-muted mb-4">Sign in or re-sign in to Claude Code, Codex or Gemini, or connect local and custom model servers. Each appears in the model selector once it’s ready.</p>
       {showSignIn && (
