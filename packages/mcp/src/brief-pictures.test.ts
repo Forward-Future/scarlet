@@ -122,6 +122,33 @@ describe("briefPictures", () => {
       { from: 60, to: 60, seconds: 0.001, shows: ["c2", "s2"], before: ["c1", "s1"], after: ["c2", "s2"] },
     ]);
   });
+
+  it("catches a brief picture at the very start or end of the edit, and skips steady or faded ends", () => {
+    const openingAndClosing = applyOps(emptyTimeline("p"), [
+      { op: "addClip", trackId: "v1", clip: { id: "open", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 0.4, timelineIn: 0 } },
+      { op: "addClip", trackId: "v1", clip: { id: "mid", kind: "media", mediaId: "camera", sourceIn: 0.4, sourceOut: 9.6, timelineIn: 0.4, transform: tight } },
+      { op: "addClip", trackId: "v1", clip: { id: "tail", kind: "media", mediaId: "camera", sourceIn: 9.6, sourceOut: 10, timelineIn: 9.6 } },
+    ] as never);
+    expect(briefPictures(openingAndClosing, media, canvas)).toEqual([
+      { from: 0, to: 0.4, seconds: 0.4, shows: ["open"], before: [], after: ["mid"] },
+      { from: 9.6, to: 10, seconds: 0.4, shows: ["tail"], before: ["mid"], after: [] },
+    ]);
+
+    // Holding >= 1 s at both ends is clean.
+    const steady = applyOps(emptyTimeline("p"), [
+      { op: "addClip", trackId: "v1", clip: { id: "open", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 1.2, timelineIn: 0 } },
+      { op: "addClip", trackId: "v1", clip: { id: "mid", kind: "media", mediaId: "camera", sourceIn: 1.2, sourceOut: 8.8, timelineIn: 1.2, transform: tight } },
+      { op: "addClip", trackId: "v1", clip: { id: "tail", kind: "media", mediaId: "camera", sourceIn: 8.8, sourceOut: 10, timelineIn: 8.8 } },
+    ] as never);
+    expect(briefPictures(steady, media, canvas)).toEqual([]);
+
+    // Fading in at 0 or fading out at the end is left alone.
+    const faded = applyOps(openingAndClosing, [
+      { op: "updateClip", clipId: "open", patch: { videoFadeIn: 0.3 } },
+      { op: "updateClip", clipId: "tail", patch: { videoFadeOut: 0.3 } },
+    ] as never);
+    expect(briefPictures(faded, media, canvas)).toEqual([]);
+  });
 });
 
 describe("briefPictures with the cuts in a recording", () => {

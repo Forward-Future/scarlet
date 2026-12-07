@@ -212,4 +212,75 @@ describe("returnFramings", () => {
     const shifted = applyOps(brollAdded, [{ op: "rippleDelete", start: 1, end: 3 }] as never);
     expect(newReturnFramings(brollAdded, shifted, media, canvas)).toEqual([]);
   });
+
+  it("flags opening framing shifts (smooth zoom or framing cut) right at the start of the video, and ignores steady or pre-framed openings", () => {
+    // 0.0..0.4 s wide camera followed by a 0.75 s zoom-in at 0.4 s (as in an opening graphic shift).
+    const openingZoom = baseTimeline([
+      { op: "addClip", trackId: "v1", clip: { id: "c0", kind: "media", mediaId: "camera", sourceIn: 44.6, sourceOut: 45, timelineIn: 0, transform: wide } },
+      { op: "addClip", trackId: "v1", clip: { id: "c1", kind: "media", mediaId: "camera", sourceIn: 45, sourceOut: 53, timelineIn: 0.4, transform: wide,
+        keyframes: [
+          { time: 0, transform: { scale: 1.003, x: 0, y: 0 }, ease: [0.3, 0, 0.2, 1] },
+          { time: 0.75, transform: { scale: 1.32, x: -0.16, y: 0.16 }, ease: "linear" },
+        ] } },
+    ]);
+    expect(returnFramings(openingZoom, media, canvas)).toEqual([{
+      from: 0, to: 0.4, seconds: 0.4, change: "zoomMove",
+      opening: true, shows: "c1", mediaId: "camera",
+      fromZoom: 1, toZoom: 1.32, moveTo: 1.15,
+    }]);
+
+    // Immediate zoom right from t = 0 is also caught.
+    const immediateZoom = baseTimeline([
+      { op: "addClip", trackId: "v1", clip: { id: "c0", kind: "media", mediaId: "camera", sourceIn: 44.6, sourceOut: 53, timelineIn: 0, transform: wide,
+        keyframes: [
+          { time: 0, transform: { scale: 1.003, x: 0, y: 0 }, ease: [0.3, 0, 0.2, 1] },
+          { time: 0.75, transform: { scale: 1.32, x: -0.16, y: 0.16 }, ease: "linear" },
+        ] } },
+    ]);
+    expect(returnFramings(immediateZoom, media, canvas)).toEqual([{
+      from: 0, to: 0, seconds: 0, change: "zoomMove",
+      opening: true, shows: "c0", mediaId: "camera",
+      fromZoom: 1, toZoom: 1.32, moveTo: 0.75,
+    }]);
+
+    // Hard framing cut 1.5 s into the video is caught; a < 1 s hard opening cut is deduplicated against briefPictures.
+    const openingCut = baseTimeline([
+      { op: "addClip", trackId: "v1", clip: { id: "c0", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 1.5, timelineIn: 0, transform: wide } },
+      { op: "addClip", trackId: "v1", clip: { id: "c1", kind: "media", mediaId: "camera", sourceIn: 1.5, sourceOut: 10, timelineIn: 1.5, transform: punched } },
+    ]);
+    expect(returnFramings(openingCut, media, canvas, { existingBrief: briefPictures(openingCut, media, canvas) })).toEqual([{
+      from: 0, to: 1.5, seconds: 1.5, change: "framingCut",
+      opening: true, shows: "c0", mediaId: "camera", afterClip: "c1",
+      fromZoom: 1, toZoom: 1.14,
+    }]);
+
+    const subSecondCut = baseTimeline([
+      { op: "addClip", trackId: "v1", clip: { id: "c0", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 0.4, timelineIn: 0, transform: wide } },
+      { op: "addClip", trackId: "v1", clip: { id: "c1", kind: "media", mediaId: "camera", sourceIn: 0.4, sourceOut: 10, timelineIn: 0.4, transform: punched } },
+    ]);
+    const brief = briefPictures(subSecondCut, media, canvas);
+    expect(brief).toHaveLength(1);
+    expect(returnFramings(subSecondCut, media, canvas, { existingBrief: brief })).toEqual([]);
+
+    // Opening already framed statically from t = 0 (even across a same-framing dialogue jump cut at 0.6 s) is clean.
+    const preFramed = baseTimeline([
+      { op: "addClip", trackId: "v1", clip: { id: "c0", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 0.6, timelineIn: 0, transform: punched } },
+      { op: "addClip", trackId: "v1", clip: { id: "c1", kind: "media", mediaId: "camera", sourceIn: 2.0, sourceOut: 10, timelineIn: 0.6, transform: punched } },
+    ]);
+    expect(returnFramings(preFramed, media, canvas)).toEqual([]);
+
+    // Holding wide past 3 s before zooming is clean.
+    const laterZoom = baseTimeline([
+      { op: "addClip", trackId: "v1", clip: { id: "c0", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 10, timelineIn: 0, transform: wide,
+        keyframes: [
+          { time: 4, transform: { scale: 1.003, x: 0, y: 0 }, ease: [0.3, 0, 0.2, 1] },
+          { time: 4.75, transform: { scale: 1.32, x: -0.16, y: 0.16 }, ease: "linear" },
+        ] } },
+    ]);
+    expect(returnFramings(laterZoom, media, canvas)).toEqual([]);
+
+    // newReturnFramings catches newly added opening zooms and stays silent when already present.
+    expect(newReturnFramings(preFramed, openingZoom, media, canvas)).toHaveLength(1);
+    expect(newReturnFramings(openingZoom, openingZoom, media, canvas)).toEqual([]);
+  });
 });
