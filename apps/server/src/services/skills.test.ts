@@ -279,6 +279,20 @@ describe("the skills Scarlet comes with", () => {
     }
   });
 
+  it("delivers portrait framing advice in full edits and when just the graphics work is selected", () => {
+    seedSkillList(app.ctx, BUNDLED_SKILLS);
+    const library = app.ctx.repos.skills.select().map(skill => ({ ...skill, enabled: true }));
+    for (const name of ["matt-talking-head", "talking-head", "b-roll", "motion-graphics"]) {
+      const selected = library.find(skill => skill.name === name)!;
+      const prompt = assistantSkills(library, [selected.id], true);
+      const guide = name === "talking-head" ? "b-roll" : name;
+      const advice = prompt.find(skill => skill.name === guide)!.content
+        .split("\n").find(line => /portrait/i.test(line) && /medium shot/i.test(line));
+      expect(advice, name).toMatch(/head width/i);
+      expect(advice, name).toMatch(/visible (edge of the )?card/i);
+    }
+  });
+
   it("installs starter full-video skills enabled by default and chains their guides in pass order", () => {
     seedSkillList(app.ctx, BUNDLED_SKILLS);
     const library = app.ctx.repos.skills.select();
