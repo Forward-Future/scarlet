@@ -130,4 +130,19 @@ async function main() {
   console.log(`[net] wrote ${out} (${(statSync(out).size / 1e6).toFixed(1)} MB)`);
 }
 
-await main();
+// Packaged builds use the signed scarlet-net beside the engine. For standalone
+// MCP and source development, build just its standard-library file operations.
+async function artifacts(test) {
+  const cache = cacheRoot();
+  const go = await toolchain(cache);
+  const out = join(here, "../../../packages/mcp/dist", process.platform === "win32" ? "scarlet-artifacts.exe" : "scarlet-artifacts");
+  mkdirSync(dirname(out), { recursive: true });
+  const env = { ...process.env, GOPATH: join(cache, "gopath"), GOCACHE: join(cache, "gocache"),
+    GOTOOLCHAIN: "local", GOFLAGS: "-mod=readonly", CGO_ENABLED: "0" };
+  const args = test ? ["test", "./internal/artifacts"] : ["build", "-trimpath", "-ldflags", "-s -w -buildid=", "-o", out, "./cmd/artifacts"];
+  execFileSync(go, args, { cwd: source, env, stdio: "inherit" });
+}
+
+if (process.argv.includes("--artifacts-only")) await artifacts(false);
+else if (process.argv.includes("--test-artifacts")) await artifacts(true);
+else await main();

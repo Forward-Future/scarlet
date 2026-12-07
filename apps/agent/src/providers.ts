@@ -5,6 +5,7 @@
  * This file says where each provider is, whether it is up and which models it has, and the environment that points
  * Claude Code at it.
  */
+import { isIPv4 } from "node:net";
 import { AGENT_LABEL, PROVIDER_DEFAULT_URL, sideCheckSlots, type AgentAvailability, type AgentId, type ExtraProvider } from "@scarlet/shared";
 import type { ProvidersConfig } from "./config.js";
 import { MODEL_ID } from "./modelCatalog.js";
@@ -53,7 +54,8 @@ export function normalizeHost(value: string | undefined, defaultPort: number): s
     return undefined;
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
-  if (!hasScheme && !defaultPort && onTheInternet(url.hostname)) url.protocol = "https:";
+  // Parse the original authority again. The provisional HTTP parser already removed an explicit :80.
+  if (!hasScheme && !defaultPort && onTheInternet(url.hostname)) url = new URL(`https://${raw}`);
   if (url.hostname === "0.0.0.0" || url.hostname === "[::]") url.hostname = "127.0.0.1";
   // With a scheme the scheme's own port applies, as in Ollama; without one, the provider's.
   if (!hasScheme && !url.port && defaultPort) url.port = String(defaultPort);
@@ -64,6 +66,15 @@ export function normalizeHost(value: string | undefined, defaultPort: number): s
 /** A name other people's computers can look up, unlike an IP address, `localhost` or a name on the editor's own network. */
 const onTheInternet = (name: string) => name.includes(".") && !/^[\d.]+$/.test(name) && !name.startsWith("[")
   && !/\.(localhost|local|lan|internal|home\.arpa|ts\.net)$/.test(name);
+
+/** Plain HTTP may carry a custom key only on this computer. Check the parsed host, including canonical IPs. */
+function canSendCustomKey(address: string): boolean {
+  const url = URL.parse(address);
+  if (!url) return false;
+  const host = url.hostname;
+  return url.protocol === "https:" || (url.protocol === "http:" &&
+    (host === "localhost" || host === "[::1]" || (isIPv4(host) && host.startsWith("127."))));
+}
 
 /** Each provider's address, key and switch: agent.json first, then the environment, then the default. */
 export function resolveProviders(config: ProvidersConfig | undefined, env: NodeJS.ProcessEnv = process.env): ResolvedProviders {
@@ -76,10 +87,11 @@ export function resolveProviders(config: ProvidersConfig | undefined, env: NodeJ
   };
   const apiKey = text(config?.openrouter?.apiKey) ?? text(env.OPENROUTER_API_KEY);
   const envUrl = normalizeHost(env.SCARLET_CUSTOM_URL, 0);
-  const customUrl = normalizeHost(config?.custom?.url, 0) ?? envUrl;
-  // The environment's key came with the environment's address: agent.json's other server doesn't get it.
-  const envKeyFits = !envUrl || !customUrl || new URL(envUrl).origin === new URL(customUrl).origin;
-  const customKey = text(config?.custom?.apiKey) ?? (envKeyFits ? text(env.SCARLET_CUSTOM_API_KEY) : undefined);
+  const savedUrl = normalizeHost(config?.custom?.url, 0);
+  const customUrl = savedUrl ?? envUrl;
+  // Each key needs an address from its own source. A different source may override the path on the same origin.
+  const envKeyFits = envUrl && customUrl && new URL(envUrl).origin === new URL(customUrl).origin;
+  const customKey = (savedUrl ? text(config?.custom?.apiKey) : undefined) ?? (envKeyFits ? text(env.SCARLET_CUSTOM_API_KEY) : undefined);
   return {
     ollama: local("ollama", "OLLAMA_HOST"),
     lmstudio: local("lmstudio", "LMSTUDIO_HOST"),
@@ -202,7 +214,8 @@ function modelEntries(body: unknown): Array<{ id: string; label?: string }> {
  * in the header.
  */
 export async function detectCustom(url: string, apiKey: string | undefined, fetchFn: FetchFn): Promise<AgentAvailability> {
-  const reply = await request(fetchFn, `${url}/v1/models`, apiKey ? { headers: { authorization: `Bearer ${apiKey}` } } : {});
+  if (apiKey && !canSendCustomKey(url)) return { id: "custom", installed: false };
+  const reply = await request(fetchFn, `${url}/v1/models`, apiKey ? { redirect: "error", headers: { authorization: `Bearer ${apiKey}` } } : {});
   const auth = apiKey ? { auth: "api_key" as const } : {};
   if (reply?.status === 401 || reply?.status === 403) return ready("custom", [], { ...auth, loggedIn: false });
   if (!reply?.ok) return { id: "custom", installed: false };
@@ -282,6 +295,9 @@ export function providerRunEnv(
   if (!token) return { error: "Add an OpenRouter key to use OpenRouter." };
   const url = providers[agent].url;
   if (!url) return { error: "Add the custom endpoint's address to use it." };
+  if (agent === "custom" && providers.custom.apiKey && !canSendCustomKey(url)) {
+    return { error: "Use an https:// address to send a custom endpoint key to another computer." };
+  }
   if (!model) return { error: `Choose a model for ${AGENT_LABEL[agent]} first.` };
   const settingsEnv: Record<string, string> = {
     ANTHROPIC_BASE_URL: url,

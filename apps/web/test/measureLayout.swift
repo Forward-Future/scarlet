@@ -4,6 +4,8 @@ import WebKit
 struct Fixture: Decodable {
     let html: String
     let measure: String
+    let waitFor: String?
+    let settleMilliseconds: Int?
 }
 
 func fail(_ message: String) -> Never {
@@ -13,10 +15,47 @@ func fail(_ message: String) -> Never {
 
 final class Measurement: NSObject, WKNavigationDelegate {
     let expression: String
+    let waitFor: String?
+    let settleMilliseconds: Int
+    private var started = false
 
-    init(_ expression: String) { self.expression = expression }
+    init(_ fixture: Fixture) {
+        expression = fixture.measure
+        waitFor = fixture.waitFor
+        settleMilliseconds = fixture.settleMilliseconds ?? 0
+    }
 
     func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
+        guard !started else { return }
+        started = true
+        if waitFor != nil {
+            waitUntilReady(view)
+        } else {
+            scheduleMeasure(view)
+        }
+    }
+
+    private func waitUntilReady(_ view: WKWebView) {
+        guard let condition = waitFor else { scheduleMeasure(view); return }
+        view.evaluateJavaScript("Boolean(\(condition))") { value, error in
+            if let error { fail("Layout wait condition failed: \(error)") }
+            if (value as? Bool) == true {
+                self.scheduleMeasure(view)
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) { self.waitUntilReady(view) }
+            }
+        }
+    }
+
+    private func scheduleMeasure(_ view: WKWebView) {
+        if settleMilliseconds > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(settleMilliseconds)) { self.measure(view) }
+        } else {
+            measure(view)
+        }
+    }
+
+    private func measure(_ view: WKWebView) {
         view.evaluateJavaScript(expression) { value, error in
             if let error { fail("Layout measurement failed: \(error)") }
             guard let value else { fail("Layout measurement returned no value") }
@@ -47,10 +86,10 @@ do {
     config.websiteDataStore = .nonPersistent()
     config.mediaTypesRequiringUserActionForPlayback = .all
     let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 900), configuration: config)
-    let measurement = Measurement(fixture.measure)
+    let measurement = Measurement(fixture)
     view.navigationDelegate = measurement
     view.loadHTMLString(fixture.html, baseURL: nil)
-    DispatchQueue.main.asyncAfter(deadline: .now() + 10) { fail("Timed out loading or measuring layout") }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 25) { fail("Timed out loading or measuring layout") }
     // No window is needed for WebKit to resolve layout on a view with a frame.
     withExtendedLifetime((view, measurement)) { RunLoop.main.run() }
     fail("WebKit stopped before returning the layout measurement")

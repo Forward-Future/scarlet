@@ -9,7 +9,7 @@ import { accessToken } from "../auth.js";
 import { PEER_HEADER } from "../devices/origin.js";
 import { ffmpeg } from "../render/ffmpeg.js";
 import { createTask, saveTask } from "./tasks.js";
-import { defaultVideoFolder, defaultVideoFolderFor, listFolderVideos, resolveFolderVideo, standardVideoFoldersFor } from "./videoFolders.js";
+import { defaultVideoFolder, defaultVideoFolderFor, listFolderVideos, mirrorMovedProjectVideos, resolveFolderVideo, standardVideoFoldersFor } from "./videoFolders.js";
 
 let sandbox: string;
 let homeDir: string;
@@ -94,6 +94,24 @@ it("saves videos transferred from a linked computer into Scarlet's default video
   // Paths never leak in the response.
   expect(JSON.stringify(body)).not.toContain(homeDir);
   expect(JSON.stringify(body)).not.toContain(sandbox);
+});
+
+it("mirrors only verified movies with matching video names from a transferred project", async () => {
+  const { ctx } = workspace;
+  const project = ctx.repos.projects.insert(createProject("Transferred"));
+  ctx.paths.ensureProject(project.id);
+  const root = ctx.paths.media(project.id);
+  for (const [id, name] of [["bad", "Unrecognized.mp4"], ["other", "Other.txt"], ["wrong", "Wrong.avi"], ["good", "Interview.MP4"]] as const) {
+    const path = id + ".mp4";
+    if (id === "bad") writeFileSync(join(root, path), "ordinary text");
+    else await makeClip(join(root, path));
+    ctx.repos.projects.putMedia(project.id, { id, path, kind: "video", name }, "ready");
+  }
+  const hashes = new Map([["media/good.mp4", "measured-by-receiver"]]);
+  await mirrorMovedProjectVideos(ctx, project.id, hashes);
+  await mirrorMovedProjectVideos(ctx, project.id, hashes);
+  expect(readdirSync(defaultVideoFolder(ctx))).toEqual(["Interview.MP4"]);
+  expect(readdirSync(root).sort()).toEqual(["bad.mp4", "good.mp4", "other.mp4", "wrong.mp4"]);
 });
 
 it("lists videos from enabled extra folders, serves thumbnails, imports by folderVideoId, and enforces folder boundaries and guards", async () => {

@@ -38,6 +38,8 @@ export interface ProbeResult {
   /** A moving picture's declared colour (`MediaAsset.color`). The fallback adapter doesn't read it. */
   color?: MediaAsset["color"];
   kind: MediaKind;
+  /** The container identified by the decoder, independent of the supplied filename. */
+  formatName?: string;
   /** The file's format as log fields (`R.mediaFormatFields`), for its import's line. The fallback adapter doesn't read it. */
   formatFields?: string;
 }
@@ -165,7 +167,7 @@ function parseRate(s?: string): number | undefined {
 
 async function probeMedia(path: string, signal?: AbortSignal): Promise<ProbeResult> {
   const out = await ffprobe(["-print_format", "json", "-show_format", "-show_streams", ...LOCAL_MEDIA_INPUT, path], { signal });
-  const json = JSON.parse(out.toString("utf8")) as { format?: { duration?: string }; streams?: ProbeStream[] };
+  const json = JSON.parse(out.toString("utf8")) as { format?: { duration?: string; format_name?: string }; streams?: ProbeStream[] };
   const streams = json.streams ?? [];
   const video = streams.find((s) => s.codec_type === "video" && !(s.disposition?.attached_pic === 1));
   const audioList = streams.filter((s) => s.codec_type === "audio");
@@ -206,6 +208,7 @@ async function probeMedia(path: string, signal?: AbortSignal): Promise<ProbeResu
     ...(audioStreams ? { audioStreams } : {}),
     hasAlpha: video?.pix_fmt ? ALPHA_HINTS.some((h) => video.pix_fmt!.includes(h)) : undefined,
     kind,
+    formatName: video && kind === "video" ? json.format?.format_name : undefined,
     originalPlaybackType: originalPlaybackType(path, kind, video?.codec_name, audio?.codec_name),
   };
 }

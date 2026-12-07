@@ -51,6 +51,8 @@ import { recoverYouTubeUploads } from "./services/youtubePublish.js";
 import { timelineRoutes } from "./routes/timeline.js";
 import { perceptionRoutes } from "./routes/perception.js";
 import { foldStrandedPasses, reconcileRenderingChanges, recordLeftOutFootage, retireLeftoverPasses, wireChangeRenderCompletion } from "./services/changes.js";
+import { PEER_HEADER, peerMediaValue } from "./devices/origin.js";
+import { secureEarlierMoves } from "./devices/projectSnapshot.js";
 import { wireHostExportCompletion } from "./devices/export.js";
 import { RenderQueue } from "./services/renderQueue.js";
 import { migrateQuickActions } from "./services/migrateQuickActions.js";
@@ -86,6 +88,7 @@ function invalidAt(error: { code?: string; details?: unknown }): string {
 export function createApp(options: ServerOptions): ScarletApp {
   const partial = createContext(options);
   const ctx = partial as Ctx;
+  secureEarlierMoves(ctx.db);
   const projects = ctx.db.prepare(`SELECT id, head, media_paused FROM projects WHERE deleted_at IS NULL
     ORDER BY updated_at DESC LIMIT 2000`).all() as { id: string; head: string | null; media_paused: number }[];
   logStateChanges(ctx, projects);
@@ -342,6 +345,12 @@ export function createApp(options: ServerOptions): ScarletApp {
   const auth = authMiddleware(ctx);
   api.use("*", async (c, next) => {
     if (c.req.method === "OPTIONS") return next();
+    if (c.req.header(PEER_HEADER) === "1") {
+      // Project and media records also turn up in edit and import replies. Filter while serializing
+      // this request's JSON, so large replies aren't buffered twice and file streams stay untouched.
+      c.json = ((value: unknown, status?: ContentfulStatusCode, headers?: Record<string, string | string[]>): Response =>
+        c.body(JSON.stringify(value, peerMediaValue), status, { "Content-Type": "application/json", ...headers })) as typeof c.json;
+    }
     return auth(c, next);
   });
   // Counted once the request has succeeded, so a refused or failed one isn't reported as use.

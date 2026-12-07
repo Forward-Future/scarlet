@@ -12,7 +12,7 @@ import { ensureColumn } from "../db.js";
 import { conflict, forbidden, HttpError, notFound } from "../errors.js";
 import { detectComputerKind } from "./computerKind.js";
 import { DeviceId, Hello, PeerAgent, forwardHeaders, isClientAbort, readBoundedJson, readReply, send, sendOverAgent } from "./transport.js";
-import { PEER_HEADER } from "./origin.js";
+import { PEER_HEADER, peerJson } from "./origin.js";
 import { computerName, netBinary, netHostname, TailnetNet, type LinkNet, type NetFactory, type NetPeer, type NetStatus } from "./net.js";
 import { ProjectMoves } from "./moves.js";
 import { FileArrivals } from "./arrivals.js";
@@ -83,6 +83,8 @@ function plainPath(path: string) {
 function workspaceRoute(path: string, method: string) {
   if (!plainPath(path)) return false;
   if (/\/(?:expand-paths|relink|import-file|import-frame|eval-export|youtube)(?:\/|$)/.test(path)) return false;
+  // A prompt is for the local agent host. It embeds file locations in plain text.
+  if (/\/tasks\/[^/]+\/prompt(?:\/|$)/.test(path)) return false;
   if (path === "/api/settings/video-folders") return false;
   // A run on this computer saves skills and styles through these, never the editor. Approving a learning is the
   // editor's own call, from whichever of their computers they are on; the skill it changes reaches the others by sync.
@@ -1027,7 +1029,7 @@ export class DeviceLinks {
       return Response.json({ ok: true });
     }
     if (url.pathname === "/media/reuse" && req.method === "POST") {
-      return Response.json(await receiveMediaReuse(this.ctx, await readBoundedJson(req, 64 * 1024), req.signal));
+      return peerJson(await receiveMediaReuse(this.ctx, await readBoundedJson(req, 64 * 1024), req.signal));
     }
     if (url.pathname.startsWith("/handoff/") && req.method === "GET") return this.handoffs.read(peerId, url.pathname.slice(9));
     if (url.pathname === "/export/save" && req.method === "POST") return Response.json(await saveOnDevice(this.ctx, peerId, await smallJson(req)));

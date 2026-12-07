@@ -33,7 +33,7 @@ export interface AgentConfig {
 /**
  * Where the extra providers are, and whether each is switched off. A local server's address, else OLLAMA_HOST or
  * LMSTUDIO_HOST, else its default; OpenRouter's key, else OPENROUTER_API_KEY; a custom endpoint's address and key,
- * else SCARLET_CUSTOM_URL and SCARLET_CUSTOM_API_KEY. The file wins over the environment.
+ * else SCARLET_CUSTOM_URL and SCARLET_CUSTOM_API_KEY. Each custom key needs its own matching address. The file wins.
  */
 export interface ProvidersConfig {
   ollama?: { url?: string; disabled?: boolean };
