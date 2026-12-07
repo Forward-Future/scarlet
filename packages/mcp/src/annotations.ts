@@ -18,7 +18,7 @@ const READ_TOOLS = new Set<string>([
   "dialogue_scan", "dialogue_check_join", "dialogue_review_inspect",
   "change_get", "change_list", "notes_list", "render_status", "skills_list",
   "edits_list", "mix_list", "version_history", "tasks_list", "scarlet_status",
-  "media_frame", "timeline_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "change_review_cut", "source_audio", "listen", "watch_video", "watch",
+  "media_frame", "timeline_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "change_review_cut", "source_audio", "listen", "watch_video", "watch", "playback_confirm",
   "screen_text", "screen_reading", "screen_motion", "faces", "lip_sync", "multicam_analyze", "graphic_get", "attachment_read", "style_guide_get", "style_guide_preview_get",
   "learn_session_get", "learn_video_frame", "learn_video_clip", "learn_video_audio", "learn_watch", "learn_listen",
 ]);

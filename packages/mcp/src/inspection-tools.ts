@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod/v3";
 import {
@@ -39,6 +40,11 @@ import { json, notePreparing, text, type ToolRegistrar, type ToolResult } from "
 
 /** Frames one contact sheet holds (`SheetOptions.count`). */
 const SHEET_MOST = 12;
+
+export type HelperDelivery = {
+  mediaId?: string; version?: string; learnSessionId?: string; learnVideoId?: string;
+  from: number; to: number; audio: boolean; video: boolean; slow?: number; voice?: "me" | "other voices";
+};
 
 export interface InspectionToolsDeps {
   tool: ToolRegistrar;
@@ -344,15 +350,21 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       return { content };
     });
 
+  // A delivery is not a listen. The server also requires the helper's explicit acknowledgement.
+  async function helperDelivery(clip: HelperDelivery) {
+    if (task?.kind === "listen_check") await postEvent({ type: "log", text: "", data: { kind: "helper_delivery", ...clip } });
+  }
+
   /**
    * A passage of a recording for the model to hear: the audio itself, or the WAV file written to the task folder and
    * where it is. One call's files keep apart by the passage's place, so a second listen to it reads the same file.
    */
   async function heard(mediaId: string, from: number, to: number, voice: z.infer<typeof SourceAudioOptions.voice>): Promise<ToolResult["content"]> {
     const { wav } = await client.sourceAudio(projectId, { mediaId, from, to, ...(voice && { voice }) });
-    if (listen?.by !== "file") return [{ type: "audio", mimeType: "audio/wav", data: wav }];
     const name = `listen/${mediaId}-${from.toFixed(2)}-${to.toFixed(2)}${voice ? `-${voice.replace(/\W+/g, "-")}` : ""}.wav`;
-    const file = await writeArtifact!(name, Buffer.from(wav, "base64"));
+    const file = listen?.by === "file" ? await writeArtifact!(name, Buffer.from(wav, "base64")) : undefined;
+    if (wav) await helperDelivery({ mediaId, from, to, voice, audio: true, video: false });
+    if (!file) return [{ type: "audio", mimeType: "audio/wav", data: wav }];
     return [{ type: "text", text: JSON.stringify({ listen: file, mediaId, from, to, seconds: +(to - from).toFixed(2),
       how: "Open this WAV file with your own file viewer to hear the passage. Its start is the recording's second `from`." }) }];
   }
@@ -376,8 +388,37 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
 
   /** A stretch of the edit this run heard as the viewer will: the closing check sets the joins it held beside the pass's. */
   const noteHeard = (version: string | undefined, from: number, to: number) => version
-    ? postEvent({ type: "log", text: "", data: { kind: "edit_heard", version, from, to } }).catch(() => undefined)
+    ? postEvent({ type: "log", text: "", data: { kind: "edit_heard", confirmed: true, version, from, to } }).catch(() => undefined)
     : undefined;
+
+  // Delivery only gives the model a chance to inspect the clip. A single-use receipt binds its later
+  // observation to the precise version, clock and channels we delivered, even if the head has moved.
+  type Playback = { version: string; from: number; to: number; audio: boolean; video: boolean };
+  const pending = new Map<string, Playback>();
+  function delivered(clip: Playback) {
+    if (!taskId || task?.kind === "listen_check") return {};
+    const receipt = randomUUID();
+    pending.set(receipt, clip);
+    return { receipt, confirm: "After playback call playback_confirm with this receipt and what you heard or saw. Omit any channel you could not inspect. Never confirm a failed playback." };
+  }
+  tool("playback_confirm", "Record what you heard or saw after opening a passage of the edit. Use its receipt once. Only describe channels you actually inspected.",
+    { receipt: z.string().min(1).describe("The receipt returned with this passage of the edit"), heard: z.string().trim().min(1).max(2000).optional(), saw: z.string().trim().min(1).max(2000).optional() },
+    async ({ receipt, heard, saw }) => {
+      const clip = pending.get(receipt);
+      if (!clip) return text("Unknown or already confirmed playback receipt.");
+      if ((!heard && !saw) || (heard && !clip.audio) || (saw && !clip.video)) return text("Describe only what you heard or saw in this clip.");
+      if ([heard, saw].some(s => s && /^(?:NOT HEARD|NOT SEEN)\b|^Done\.?$/i.test(s))) return text("Leave failed playback unconfirmed.");
+      pending.delete(receipt);
+      const { version, from, to } = clip;
+      const result = await postEvent({ type: "log", text: "", data: { kind: heard ? "edit_heard" : "edit_watched",
+        confirmed: true, watched: !!saw, version, from, to, heard, saw } });
+      if (!result.posted) {
+        pending.set(receipt, clip);
+        return text("Playback was not recorded. Retry with the same receipt.");
+      }
+      if (heard && task?.kind === "instruction_check") await postEvent({ type: "log", text: "", data: { kind: "instruction_evidence", clock: "edit", version, from, to } });
+      return json({ confirmed: true, version, from, to });
+    });
 
   /** The edit's own sound over a stretch of timeline seconds, as the viewer will hear it, or why it isn't ready yet. */
   async function editHeard(version: string | undefined, from: number, to: number): Promise<ToolResult["content"] | string> {
@@ -393,11 +434,13 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
     }
     const stale = await reviewVersion(res.version);
     const meta = { clock: "edit", version: res.version, ...stale, from: res.from, to: res.to };
-    await noteHeard(res.version, res.from, res.to);
-    if (task?.kind === "instruction_check") await postEvent({ type: "log", text: "", data: { kind: "instruction_evidence", clock: "edit", version: res.version, from: res.from, to: res.to } });
-    if (listen?.by !== "file") return [{ type: "text", text: JSON.stringify(meta) }, { type: "audio", mimeType: "audio/wav", data: res.wav }];
-    const file = await writeArtifact!(`listen/edit-${res.version}-${res.from.toFixed(2)}-${res.to.toFixed(2)}.wav`, Buffer.from(res.wav, "base64"));
-    return [{ type: "text", text: JSON.stringify({ listen: file, ...meta, seconds: +(res.to - res.from).toFixed(2),
+    const file = listen?.by === "file"
+      ? await writeArtifact!(`listen/edit-${res.version}-${res.from.toFixed(2)}-${res.to.toFixed(2)}.wav`, Buffer.from(res.wav, "base64")) : undefined;
+    const clip = { version: res.version, from: res.from, to: res.to, audio: true, video: false };
+    if (res.wav) await helperDelivery(clip);
+    const receipt = res.wav ? delivered(clip) : {};
+    if (!file) return [{ type: "text", text: JSON.stringify({ ...meta, ...receipt }) }, { type: "audio", mimeType: "audio/wav", data: res.wav }];
+    return [{ type: "text", text: JSON.stringify({ listen: file, ...meta, ...receipt, seconds: +(res.to - res.from).toFixed(2),
       how: "Open this WAV file with your own file viewer to hear the edit as the viewer will: every cut, crossfade, level, effect and music bed. Its start is the edit's timeline second `from`." }) }];
   }
 
@@ -518,12 +561,14 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       const name = `watch/${clip.clock}-${clip.id}-${from.toFixed(2)}-${ends.toFixed(2)}${clip.slow > 1 ? `-slow${clip.slow}` : ""}.mp4`.replace(/[^\w./-]+/g, "-");
       const file = await writeArtifact!(name, Buffer.from(clip.mp4, "base64"));
       const plays = +watchPlays({ from, to: ends, slow: clip.slow }).toFixed(2);
-      if (clip.clock === "edit" && clip.sound && clip.slow <= 1) await noteHeard(clip.id, from, ends);
-      return json({ watch: file, clock: clip.clock, ...(clip.clock === "source" ? { mediaId: clip.id } : { version: clip.id, ...await reviewVersion(clip.id) }), from, to: +ends.toFixed(3), seconds: +(ends - from).toFixed(2),
+      const passage = { from: clip.from, to: ends, audio: clip.sound && clip.slow <= 1, video: true, slow: clip.slow };
+      if (clip.mp4) await helperDelivery({ ...passage, ...(clip.clock === "edit" ? { version: clip.id } : { mediaId: clip.id }) });
+      const receipt = clip.mp4 && clip.clock === "edit" ? delivered({ version: clip.id, ...passage }) : {};
+      return json({ watch: file, ...receipt, clock: clip.clock, ...(clip.clock === "source" ? { mediaId: clip.id } : { version: clip.id, ...await reviewVersion(clip.id) }), from, to: +ends.toFixed(3), seconds: +(ends - from).toFixed(2),
         ...(ends < to - 0.05 && { ends: `${clip.clock === "edit" ? "The edit" : "The recording"} ends at ${+ends.toFixed(2)} s.` }),
         ...(clip.slow > 1 && { slow: clip.slow, plays }),
         ...(!clip.sound && { sound: clip.slow > 1 ? "A slowed clip has no sound." : "This recording has no sound." }),
-        ...(clip.clock === "edit" && { next: "Fix any real problem you spot while watching and verify it, or bring anything left unfixed to the editor in Needs review with edit_flag (or a todo marker if no edit covers that spot)." }),
+        ...(clip.clock === "edit" && task?.kind !== "watch_review_check" && task?.kind !== "listen_check" && { next: "Fix any real problem you spot while watching and verify it, or bring anything left unfixed to the editor in Needs review with edit_flag (or a todo marker if no edit covers that spot)." }),
         how: "Open this MP4 with your own file viewer to watch it" + (clip.sound ? ", picture and sound." : ".") + (clip.labelled
           ? ` Each picture shows its time on the ${clip.clock === "edit" ? "edit's timeline" : "recording's own clock"} in its top-left corner.`
           : ` The clip starts at ${clip.clock === "edit" ? "timeline" : "source"} second ${from}${clip.slow > 1 ? ` and plays ${clip.slow} times slower: divide the clip's own times by ${clip.slow}, then add that` : ": add that to the clip's own times"}.`) });
@@ -558,7 +603,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
         const by = seen.state === "unavailable" ? undefined : modelDisplayName(seen.by);
         if (by && (seen.state === "seen" || seen.state === "watching")) await noteHelper("Vision", by);
         const where = watchTarget(mediaId, pinned, s.from, s.to);
-        if (seen.state === "seen" && !mediaId && !(s.slow && s.slow > 1)) await noteHeard(pinned, s.from, s.to);
+        if (seen.state === "seen" && seen.heard && !mediaId && !(s.slow && s.slow > 1)) await noteHeard(pinned, s.from, s.to);
         if (seen.state === "seen") return { from: s.from, to: s.to, ...(s.slow && s.slow > 1 && { slow: s.slow }), seenBy: by, seen: seen.answer };
         if (seen.state === "watching") return { from: s.from, to: s.to, watching: `${by} is still watching ${where}. Call watch again with the same stretch and question for its answer.` };
         if (seen.state === "failed") return { from: s.from, to: s.to, error: `${by} couldn't watch ${where}: ${seen.error} Ask again to have it watch afresh.` };
@@ -805,6 +850,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
 
   return {
     inspect,
+    helperDelivery,
     rendersDone,
     sourceFrame,
     sourceFrameBytes,

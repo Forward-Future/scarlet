@@ -7,9 +7,9 @@ import type { AgentAvailability, AgentHost, Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import type { Ctx } from "../context.js";
 import { createVersionBranch, updateBranchHead } from "./branches.js";
-import { heardAnswer, listenerFor, listenFor, watcherFor, watchFor } from "./listening.js";
+import { heardAnswer, helperAnswer, listenerFor, listenFor, watcherFor, watchFor } from "./listening.js";
 import { taskPrompt } from "./taskPrompts.js";
-import { cancelTask, completeTask, createTask } from "./tasks.js";
+import { appendTaskEvent, cancelTask, completeTask, createTask } from "./tasks.js";
 import { claimTask } from "./taskQueue.js";
 import { ensureProjectHead, storeVersion } from "./timeline.js";
 
@@ -18,6 +18,10 @@ let workspace: ScarletApp;
 let ctx: Ctx;
 const by = { type: "human", name: "Editor" } as const;
 const ask = { mediaId: "mic", from: 1074.5, to: 1089.75, question: "Where does the abandoned first try end?" };
+
+function deliver(task: Task, clip: Record<string, unknown>) {
+  appendTaskEvent(ctx, ctx.repos.tasks.get(task.id)!, { type: "log", text: "", data: { kind: "helper_delivery", ...clip } });
+}
 
 beforeEach(async () => {
   dataDir = await mkdtemp(join(tmpdir(), "scarlet-listening-"));
@@ -96,7 +100,8 @@ it("has the listener hear the passage beside the request, while it works, and gi
   expect(prompt.instruction).toContain("Open that file with your own file viewer to hear it.");
   // A side check: it starts in a check slot while the request holds its own.
   expect(claimTask(ctx, host, undefined, [], undefined, ["gemini"])?.id).toBe(check!.id);
-  completeTask(ctx, ctx.repos.tasks.get(check!.id)!, { state: "done", summary: "The first try ends at 1077.9 s on “pace”." });
+  deliver(check!, { ...ask, audio: true });
+  completeTask(ctx, ctx.repos.tasks.get(check!.id)!, { state: "done", summary: "HEARD\nThe first try ends at 1077.9 s on “pace”." });
   // Asked again for the same passage and question, the answer already given comes back, with no second listen.
   expect(await listenFor(ctx, claude.id, ask, 0)).toEqual({ state: "heard", answer: "The first try ends at 1077.9 s on “pace”.", by: { agent: "gemini" } });
   expect(await listenFor(ctx, claude.id, { ...ask, question: " Where does the abandoned first try end? " }, 0)).toMatchObject({ state: "heard" });
@@ -189,7 +194,8 @@ describe("watching", () => {
     expect(prompt.systemPrompt).toMatch(/^# You are watching one stretch of video/);
     expect(prompt.instruction).toContain("When does the lower third land?");
     expect(prompt.instruction).toContain("watch_video");
-    completeTask(ctx, ctx.repos.tasks.get(check!.id)!, { state: "done", summary: "It slides in at 24.0 s." });
+    deliver(check!, { ...watchAsk, video: true, audio: false });
+    completeTask(ctx, ctx.repos.tasks.get(check!.id)!, { state: "done", summary: "SEEN\nIt slides in at 24.0 s." });
     expect(await watchFor(ctx, claude.id, watchAsk, 0)).toEqual({ state: "seen", answer: "It slides in at 24.0 s.", by: { agent: "gemini", model: "gemini-4-neon" } });
     expect(ctx.repos.tasks.select("kind = 'listen_check'")).toHaveLength(1);
     await expect(watchFor(ctx, claude.id, { ...watchAsk, to: 1900 }, 0)).rejects.toThrow(/up to 30 minutes/);
@@ -209,7 +215,12 @@ it("hands back no answer for a reply that heard nothing, and listens again on th
   expect(heardAnswer("  ")).toEqual({ error: "The helper finished without an answer." });
   expect(heardAnswer("NOT HEARD: the file played no sound.")).toEqual({ error: "the file played no sound." });
   expect(heardAnswer("NOT SEEN\nThe clip wouldn't open.")).toEqual({ error: "The clip wouldn't open." });
-  expect(heardAnswer("He says “we can verify” twice, at 1460.2 s and 1462.9 s.")).toEqual({ answer: "He says “we can verify” twice, at 1460.2 s and 1462.9 s." });
+  expect(heardAnswer("I couldn't open the audio file, so I cannot tell.")).toHaveProperty("error");
+  expect(heardAnswer("SEEN\nThe cut looks clean.")).toHaveProperty("error");
+  expect(heardAnswer("HEARD")).toHaveProperty("error");
+  expect(heardAnswer("SEEN\nA chart.", "SEEN")).toEqual({ answer: "A chart." });
+  expect(heardAnswer("SEEN AND HEARD\nA chart as the speaker says hello.", "SEEN")).toEqual({ answer: "A chart as the speaker says hello.", heard: true });
+  expect(heardAnswer("HEARD\nHe says “we can verify” twice, at 1460.2 s and 1462.9 s.")).toEqual({ answer: "He says “we can verify” twice, at 1460.2 s and 1462.9 s." });
 
   const host = hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true }]);
   const claude = request("claude");
@@ -223,7 +234,55 @@ it("hands back no answer for a reply that heard nothing, and listens again on th
   const second = checks.find(t => t.id !== first!.id)!;
   completeTask(ctx, ctx.repos.tasks.get(second.id)!, { state: "done", summary: "NOT HEARD: the WAV wouldn't open." });
   expect(await listenFor(ctx, claude.id, ask, 0)).toMatchObject({ state: "listening" });
-  expect(ctx.repos.tasks.select("kind = 'listen_check'")).toHaveLength(3);
+  const third = ctx.repos.tasks.select("kind = 'listen_check' AND state = 'queued'")[0]!;
+  completeTask(ctx, third, { state: "done", summary: "I couldn't open the audio file, so I cannot tell." });
+  expect(await listenFor(ctx, claude.id, ask, 0)).toMatchObject({ state: "listening" });
+  expect(ctx.repos.tasks.select("kind = 'listen_check'")).toHaveLength(4);
+});
+
+it("never caches an acknowledgement without delivery of the whole passage on the requested recording and voice", async () => {
+  hostWith([{ id: "gemini", installed: true }]);
+  const parent = request("claude");
+  const passage = { ...ask, voice: "me" as const };
+  const listen = () => listenFor(ctx, parent.id, passage, 0);
+  const queued = () => ctx.repos.tasks.select("kind = 'listen_check' AND state = 'queued'")[0]!;
+  const summary = "HEARD\nThe line starts over.";
+  expect((await listen()).state).toBe("listening");
+  completeTask(ctx, queued(), { state: "done", summary });
+  expect((await listen()).state).toBe("listening");
+  const partial = queued();
+  deliver(partial, { ...passage, audio: true, to: 1080 });
+  deliver(partial, { ...passage, audio: true, from: 1081 });
+  deliver(partial, { ...passage, audio: true, mediaId: "other" });
+  deliver(partial, { ...passage, audio: true, voice: "other voices" });
+  completeTask(ctx, partial, { state: "done", summary });
+  expect((await listen()).state).toBe("listening");
+  const full = queued();
+  deliver(full, { ...passage, audio: true, from: 1082.5 });
+  deliver(full, { ...passage, audio: true, to: 1082.5 });
+  completeTask(ctx, full, { state: "done", summary });
+  expect(await listen()).toMatchObject({ state: "heard", answer: "The line starts over." });
+});
+
+it("validates a watch against the delivered version, speed and sound, and a Learn listen against its reference", () => {
+  const parent = request("claude");
+  const part = { from: 0, to: 8, question: "What happens?" };
+  const check = (context: Task["context"]) => createTask(ctx, { projectId: parent.projectId, kind: "listen_check",
+    agent: "gemini", instruction: "Inspect", context: { checksTaskId: parent.id, ...context }, createdBy: by, state: "running" });
+  const watch = check({ watchCheck: { ...part, version: "current" } });
+  const watched = () => helperAnswer(ctx, { ...watch, summary: "SEEN AND HEARD\nThe title appears as she speaks." });
+  deliver(watch, { ...part, version: "previous", video: true, audio: true });
+  deliver(watch, { ...part, version: "current", video: true, audio: true, slow: 2 });
+  deliver(watch, { ...part, version: "current", video: true, audio: false });
+  expect(watched()).toHaveProperty("error");
+  deliver(watch, { ...part, version: "current", video: true, audio: true });
+  expect(watched()).toMatchObject({ heard: true });
+  const reference = check({ listenCheck: { ...part, learnSessionId: "study", learnVideoId: "music" } });
+  const heard = () => helperAnswer(ctx, { ...reference, summary: "HEARD\nMusic." });
+  deliver(reference, { ...part, learnSessionId: "study", learnVideoId: "other", audio: true });
+  expect(heard()).toHaveProperty("error");
+  deliver(reference, { ...part, learnSessionId: "study", learnVideoId: "music", audio: true });
+  expect(heard()).toEqual({ answer: "Music." });
 });
 
 it("listens afresh when the request asks again, and hears the edit itself pinned to the version asked about", async () => {
@@ -232,7 +291,8 @@ it("listens afresh when the request asks again, and hears the edit itself pinned
   expect(claimTask(ctx, host, claude.id)?.state).toBe("claimed");
   await listenFor(ctx, claude.id, ask, 0);
   const [first] = ctx.repos.tasks.select("kind = 'listen_check'");
-  completeTask(ctx, ctx.repos.tasks.get(first!.id)!, { state: "done", summary: "The first try ends at 1077.9 s." });
+  deliver(first!, { ...ask, audio: true });
+  completeTask(ctx, ctx.repos.tasks.get(first!.id)!, { state: "done", summary: "HEARD\nThe first try ends at 1077.9 s." });
   expect(await listenFor(ctx, claude.id, ask, 0)).toMatchObject({ state: "heard" });
   expect(await listenFor(ctx, claude.id, ask, 0, true)).toMatchObject({ state: "listening" });
   expect(ctx.repos.tasks.select("kind = 'listen_check'")).toHaveLength(2);

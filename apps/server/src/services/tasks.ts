@@ -29,6 +29,7 @@ import {
 import { describeDialogueRemovals, dialogueReceipt, dialogueRemovals, newId, type Author, type Change } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { fromLinkedComputer } from "../devices/origin.js";
+import { latestAttempt } from "./changes/common.js";
 import { checkSpokenInstructions } from "./instructionCheck.js";
 import { checkWatchReviews } from "./watchReviewCheck.js";
 import { now } from "../db.js";
@@ -424,6 +425,18 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): T
   if (FINISHED_TASK.has(task.state)) {
     throw conflict("task_finished", `task is already ${task.state}`);
   }
+  // A host can post its result more than once. The first completion already released this host.
+  if (task.pendingHandOffs) return task;
+  // Keep ownership of the timeline and let the host go. A hand-off may still be waiting for a slot or
+  // saving edits. Finishing now would cancel it and run final review against an incomplete version.
+  if (body.state === "done" && isProjectEditTask(task)) {
+    const active = openChecks(ctx, task, "hand_off");
+    if (active.length) {
+      const pendingHandOffs = { ids: active.map(run => run.id), summary: body.summary };
+      return saveTask(ctx, { ...task, state: "running", hostId: null, pendingHandOffs, session: undefined, sessionWorkspaceId: undefined,
+        changeIds: [...new Set([...task.changeIds, ...(body.changeIds ?? [])])] });
+    }
+  }
   // A host can finish after an unsuccessful save. Keep the actual passage and the editor's answer
   // attached to this request even when the agent ended its turn without asking its own question.
   if (body.state === "done" && task.cutConflict) {
@@ -575,7 +588,30 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): T
     projectId: saved.projectId,
     link: reviewItemPath(saved.projectId, saved.id),
   });
+  finishHandOffParent(ctx, saved);
   return saved;
+}
+
+/** Check only work still in flight when the parent finished. A previous failure may already have been dealt with. */
+export function settleHandOffs(ctx: Ctx, parent: Task): void {
+  const pending = parent.pendingHandOffs;
+  if (!pending || parent.state !== "running") return;
+  const children = pending.ids.map(id => {
+    const child = latestAttempt(ctx, id);
+    return child?.projectId === parent.projectId && child.context.checksTaskId === parent.id ? child : undefined;
+  });
+  // A queued run may be waiting for a slot or a reconnect. Its normal recovery and cancellation rules still apply.
+  if (children.some(c => c && !FINISHED_TASK.has(c.state))) return;
+  const incomplete = children.some(c => c?.state !== "done");
+  completeTask(ctx, { ...parent, pendingHandOffs: undefined }, incomplete
+    ? { state: "failed", interrupted: true, error: "A delegated edit couldn’t finish. Your saved edits are still here. Resume to finish." }
+    : { state: "done", summary: pending.summary });
+}
+
+function finishHandOffParent(ctx: Ctx, task: Task) {
+  if (!isHandOff(task) || !task.context.checksTaskId) return;
+  const parent = ctx.repos.tasks.get(task.context.checksTaskId);
+  if (parent?.projectId === task.projectId) settleHandOffs(ctx, parent);
 }
 
 /** The side checks of one kind a request started that haven't finished. */
@@ -623,7 +659,7 @@ export function cancelTask(ctx: Ctx, task: Task, opts: { withdrawn?: boolean } =
   if (FINISHED_TASK.has(task.state)) return task;
   const finishedAt = now();
   const closed = recordWorkThrough(task, finishedAt);
-  const saved = saveTask(ctx, { ...closed, workedMs: closed.workedMs ?? pausedWork(ctx, task), state: "cancelled", finishedAt });
+  const saved = saveTask(ctx, { ...closed, workedMs: closed.workedMs ?? pausedWork(ctx, task), state: "cancelled", pendingHandOffs: undefined, finishedAt });
   recordTaskFinished(ctx, saved);
   const ran = since(task.startedAt, Date.parse(saved.finishedAt!));
   ctx.log(`[task] ${task.id} cancelled while ${task.state}${ran ? ` after ${ran}` : ""}${opts.withdrawn ? ", withdrawn" : ""}`);
@@ -640,6 +676,7 @@ export function cancelTask(ctx: Ctx, task: Task, opts: { withdrawn?: boolean } =
   for (const check of openChecks(ctx, task, "hand_off")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "layer_check")) cancelTask(ctx, check);
   ctx.bus.taskQueued({ taskId: saved.id, projectId: saved.projectId });
+  finishHandOffParent(ctx, saved);
   return saved;
 }
 

@@ -20,6 +20,23 @@ describe("skillCommands", () => {
     ]);
   });
 
+  it("takes punctuation around a command out of its name and replacement range", () => {
+    const draft = 'Use /Talking-head, then (/frame-screen). Try “/short!”';
+    const commands = skillCommands(draft);
+    expect(commands.map(c => c.name)).toEqual(["talking-head", "frame-screen", "short"]);
+    expect(commands.map(c => draft.slice(c.start, c.end))).toEqual(["/Talking-head", "/frame-screen", "/short"]);
+    expect(dialogueCommand("Use /tighten-pauses-here.")).toBe("local-pauses");
+    expect(dialogueCommand("/dialogue-pass, please.")).toBe("first-cut");
+    expect(dialogueCommand("Try /my-edit?", [skill("my-edit", "Use /dialogue-pass.")])).toBe("first-cut");
+  });
+
+  it("does not start a command from a file extension, URL, path or query", () => {
+    const paths = "(/dialogue-pass.mp4), /clip.mov /usr/bin /foo?bar=1 http://example.com/clip. `/code`";
+    expect(skillCommands(paths)).toEqual([]);
+    expect(skillExtends({ content: paths })).toEqual([]);
+    expect(dialogueCommand(paths)).toBeUndefined();
+  });
+
   it("counts a lone slash as an empty command and skips paths and slashes inside words", () => {
     expect(skillCommands("Type / to list")).toEqual([{ start: 5, end: 6, name: "" }]);
     expect(skillCommands("see a/b and /usr/bin and http://x")).toEqual([]);

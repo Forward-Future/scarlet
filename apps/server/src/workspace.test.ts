@@ -4946,6 +4946,38 @@ function dialoguePassInParts(length = 20) {
   };
 }
 
+it("still lets a request withdraw an unanswered dialogue draft", async () => {
+  const { task, base, staged, submit } = dialoguePassInParts();
+  const { review } = await submit(base, [staged(2, 3), staged(6, 7)]);
+  const option = await api("POST", projectsPath() + "/changes?summary=true", {
+    taskId: task.id, fromVersion: base, intent: "alternative", description: "Try a shorter ending", skipRender: true,
+    ops: [{ op: "rippleDelete", start: 15, end: 16 }], withdraws: [review.id],
+  });
+  expect(option.status).toBe(201);
+  expect(workspace.ctx.repos.changes.get(review.id)?.state).not.toBe("ready");
+});
+
+it("a later option cannot withdraw a dialogue review or the editor's decisions", async () => {
+  const { ctx } = workspace;
+  const { task, base, staged, submit, assess, choose } = dialoguePassInParts();
+  const { review } = await submit(base, [staged(2, 3), staged(6, 7)]);
+  expect((await assess(review, [2, 6].map((start, index) => ({
+    index, start, end: start + 1, verdict: "ask", reason: "Both takes land.",
+  })))).status).toBe(200);
+  expect((await choose(review, [{ index: 0, choice: "keep" }])).status).toBe(200);
+  const option = await api("POST", projectsPath() + "/changes?summary=true", {
+    taskId: task.id, fromVersion: base, intent: "alternative", description: "Try a shorter ending", skipRender: true,
+    ops: [{ op: "rippleDelete", start: 15, end: 16 }], withdraws: [review.id],
+  });
+  expect(option.status).toBe(400);
+  expect((await option.json()).error.code).toBe("invalid_withdrawal");
+  expect(ctx.repos.changes.get(review.id)).toMatchObject({ state: "ready", cutChoices: [{ index: 0, choice: "keep" }] });
+  const retry = await submit(base, [{ start: 2, end: 3, review: false, reason: "Retake." }]);
+  expect(retry.editorDecided).toEqual([{ start: 2, end: 3 }]);
+  expect(ctx.repos.projects.header(project.id)!.head).toBe(base);
+  expect(retry.review.cutAssessments?.[1]?.verdict).toBe("ask");
+});
+
 it("tells the closing check which staged cuts have no recommendation and which of its doubts still hold, and lets it take one back", async () => {
   const { ctx } = workspace;
   const { task, base, staged, submit, assess } = dialoguePassInParts();
@@ -7851,6 +7883,29 @@ it("records the editor's dialogue shortcut across rewords, answers, retries, not
   await api("POST", "/skills", { name: "dialogue-pass", content: "# My different guide", scope: "team" });
   expect((await task("/dialogue-pass")).context.dialogueOperation).toBe("first-cut");
   expect(ctx.repos.tasks.get(reworded.id)!.context.dialogueOperation).toBe("local-pauses");
+});
+
+it("checks the final pause ranges against speech and keeps a short word between trims", async () => {
+  const { ctx } = workspace;
+  const { base } = dialoguePassInParts();
+  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "/tighten-pauses-here",
+    context: { version: base, time: 5 }, createdBy: { type: "human", name: "Editor" } });
+  const word = { text: "I", start: 5.01, end: 5.06 };
+  ctx.repos.transcripts.put({ id: "mic-words", projectId: project.id, mediaId: "mic",
+    segments: [{ id: "s", ...word, words: [word] }] });
+  const pause = (start: number, end: number) => ({ kind: "pause", start, end, review: false, reason: "Shorten the wait." });
+  const submit = (...cuts: object[]) => api("POST", projectsPath() + "/dialogue-cuts", {
+    taskId: task.id, fromVersion: base, description: "Tighten the pauses.", range: { start: 4, end: 8 }, cuts,
+  });
+  const refused = await submit(pause(4, 6));
+  expect(refused.status).toBe(400);
+  expect((await refused.json()).error.message).toContain("“I”");
+  expect(ctx.repos.projects.header(project.id)!.head).toBe(base);
+  // The gap between two trims would normally be closed as a two-frame flash.
+  const saved = await submit(pause(4, 5), pause(5 + 2 / 30, 6));
+  expect(saved.status).toBe(201);
+  const applied = ctx.repos.changes.get((await saved.json()).changes[0].id)!;
+  expect(applied.ops).toMatchObject([{ start: expect.closeTo(5 + 2 / 30), end: 6 }, { start: 4, end: 5 }]);
 });
 
 it("limits each part of a local pause task to its first passage and finishes without a whole-edit repeat check", async () => {

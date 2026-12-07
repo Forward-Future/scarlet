@@ -7,7 +7,7 @@ import type { ClosingLeftover, Task } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { localUser } from "../auth.js";
-import { proposeChange } from "./changes.js";
+import { proposeChange, rejectChange } from "./changes.js";
 import { taskPrompt } from "./taskPrompts.js";
 import { appendTaskEvent, completeTask, createTask, saveTask } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
@@ -69,7 +69,8 @@ function setupEditWithWatch(watchType: "edit" | "source" | "none" = "edit") {
       },
       createdBy: task.createdBy, state: "running",
     });
-    done(watch, "At 14 s the chart card clips the top row, and at 55 s the ending cuts off abruptly.");
+    appendTaskEvent(ctx, watch, { type: "log", text: "", data: { kind: "helper_delivery", ...watch.context.watchCheck, video: true, audio: true } });
+    done(watch, "SEEN\nAt 14 s the chart card clips the top row, and at 55 s the ending cuts off abruptly.");
   }
   return { task, graphicChange, watchedVersion };
 }
@@ -180,7 +181,7 @@ it("hands the review what the closing check left, and flags what it reports or l
 
 // The review heard a stretch of the edit as the viewer will (`edit_heard`, logged by its listens).
 const heard = (check: Task, from: number, to: number) =>
-  appendTaskEvent(app.ctx, app.ctx.repos.tasks.get(check.id)!, { type: "log", text: "", data: { kind: "edit_heard", version: head().version, from, to } });
+  appendTaskEvent(app.ctx, app.ctx.repos.tasks.get(check.id)!, { type: "log", text: "", data: { kind: "edit_heard", confirmed: true, version: head().version, from, to } });
 
 it("flags a closing-check finding the review cleared without hearing it close up", () => {
   const { task } = setupEditWithWatch("none");
@@ -220,9 +221,65 @@ it("flags what the closing check left when the review fails", () => {
   leaveFindings(task, LEFT.slice(1, 2));
   done(task, "Done");
   app.ctx.db.transaction(() => completeTask(app.ctx, app.ctx.repos.tasks.get(checks()[0]!.id)!, { state: "failed", error: "Signed out" }), "immediate")();
+  expect(app.ctx.repos.tasks.get(task.id)?.reviewPlayback?.status).toBe("unverified");
   const all = [...app.ctx.repos.changes.select("project_id = ?", [projectId]).flatMap(c => c.flags ?? []).map(f => f.check),
     ...head().markers.filter(m => m.kind === "todo").map(m => m.text)];
   expect(all).toContain("Plays twice: “we strongly support”");
+});
+
+it("starts final review when the last open proposal is rejected", () => {
+  const { ctx } = app;
+  const { task, watchedVersion } = setupEditWithWatch("none");
+  const user = localUser(ctx);
+  const options = [30, 50].map(start => proposeChange(ctx, user, projectId, {
+    taskId: task.id, intent: "suggestion", description: "Tighten a pause", skipRender: true,
+    ops: [{ op: "rippleDelete", start, end: start + 1 }],
+  }).change);
+  leaveFindings(task, LEFT.slice(0, 1));
+  done(task, "Done");
+  const reject = (change: Change) => ctx.db.transaction(() => rejectChange(ctx, user, change), "immediate")();
+  reject(options[0]!);
+  expect(checks()).toHaveLength(0);
+  reject(options[1]!);
+  expect(checks()).toEqual([expect.objectContaining({ context: expect.objectContaining({
+    finalReview: true, version: watchedVersion, checksTaskId: task.id,
+  }) })]);
+  expect(watchReviewCheckContext(ctx, checks()[0]!).final!.closingCheckLeft).toEqual(LEFT.slice(0, 1));
+});
+
+it("reviews replies, skill selections and confirmed watch-throughs added after a restart", () => {
+  const { ctx } = app;
+  const { task, watchedVersion: version } = setupEditWithWatch("none");
+  const skill = ctx.repos.skills.select("1=1", [], "name ASC").find(s => s.enabled)!;
+  const resumed = createTask(ctx, { projectId, kind: "edit", agent: task.agent, instruction: "Continue",
+    createdBy: task.createdBy, context: { ...task.context, skillIds: [skill.id] }, resumeRootId: task.id, state: "running" });
+  saveTask(ctx, { ...ctx.repos.tasks.get(task.id)!, state: "failed", retryTaskId: resumed.id });
+  const waiting = appendTaskEvent(ctx, resumed, { type: "question", text: "Which chart?" }).task;
+  const answered = appendTaskEvent(ctx, waiting, { type: "answer", text: "Only the second one." }).task;
+  saveTask(ctx, { ...answered, state: "running" });
+  const watchCheck = { version, from: 10, to: 20, question: "What is on the card?" };
+  const watch = createTask(ctx, { projectId, kind: "listen_check", agent: "gemini", instruction: "Check the card",
+    context: { checksTaskId: resumed.id, watchCheck }, createdBy: task.createdBy, state: "running" });
+  appendTaskEvent(ctx, watch, { type: "log", text: "", data: { kind: "helper_delivery", ...watchCheck, video: true, audio: true } });
+  done(watch, "SEEN\nThe second chart is on screen.");
+  done(resumed, "Done");
+  const review = watchReviewCheckContext(ctx, checks()[0]!);
+  expect(review.asked).toBe(task.instruction);
+  expect(review.answers).toEqual([{ question: "Which chart?", answer: "Only the second one." }]);
+  expect(review.watches.map(w => w.id)).toEqual([watch.id]);
+  expect(review.final!.skills.map(s => s.name)).toContain(skill.name);
+});
+
+it("uses the latest closing check even when a resumed run cleared every finding", () => {
+  const { ctx } = app;
+  const { task, watchedVersion: version } = setupEditWithWatch("none");
+  const resumed = createTask(ctx, { projectId, kind: "edit", agent: task.agent, instruction: task.instruction,
+    createdBy: task.createdBy, context: task.context, resumeRootId: task.id, state: "running" });
+  saveTask(ctx, { ...ctx.repos.tasks.get(task.id)!, state: "failed", retryTaskId: resumed.id,
+    repeatAudit: { version, checkedAt: "2026-12-01T10:00:00.000Z", remaining: 1, returns: 0, left: LEFT.slice(0, 1) } });
+  saveTask(ctx, { ...resumed, repeatAudit: { version, checkedAt: "2026-12-01T10:01:00.000Z", remaining: 0, returns: 0 } });
+  done(resumed, "Done");
+  expect(watchReviewCheckContext(ctx, checks()[0]!).final!.closingCheckLeft).toEqual([]);
 });
 
 it("reviews a pass that waited on the editor's calls once it goes in", () => {
@@ -243,4 +300,55 @@ it("ends a note longer than an edit's card holds at a word, and flags the rest o
   expect(fitCheck(long)).toBe("The cut removes 'But quantum,' leaving the sentence starting abruptly on 'computers have always been something that's…");
   expect(fitCheck(long).length).toBeLessThanOrEqual(120);
   expect(fitCheck("  Plays twice:\n “we strongly” ")).toBe("Plays twice: “we strongly”");
+});
+
+it("gives a reviewer without playback the editor's answers and records an empty review as unverified", () => {
+  const { task } = setupEditWithWatch("none");
+  const { ctx } = app;
+  const waiting = appendTaskEvent(ctx, ctx.repos.tasks.get(task.id)!, { type: "question", text: "Replace the introduction?" }).task;
+  const answer = "Leave the opening alone. Only use the chart.";
+  const queued = appendTaskEvent(ctx, waiting, { type: "answer", text: answer }).task;
+  saveTask(ctx, { ...queued, state: "running" });
+  done(task, "Made the chart.");
+  const check = checks()[0]!;
+  expect(check.agent).toBe("codex");
+  const prompt = taskPrompt(ctx, check);
+  expect(prompt.instruction).toContain(answer);
+  expect(prompt.systemPrompt).toContain("timeline_join_audit");
+  expect(prompt.systemPrompt).not.toMatch(/Hear every join|watch_video|source_audio|playback_confirm/);
+  done(check, "[]");
+  const all = [{ start: 0, end: 60 }];
+  expect(ctx.repos.tasks.get(task.id)?.reviewPlayback).toEqual({ version: head().version, status: "unverified", unheard: all, unwatched: all });
+  expect(head().markers).toHaveLength(0);
+});
+
+it.each([false, true])("distinguishes unverified picture and sound on the pinned edit (complete %s)", complete => {
+  const { task } = setupEditWithWatch("none");
+  done(task, "Done");
+  const check = checks()[0]!;
+  const version = head().version;
+  const record = (data: Record<string, unknown>) => appendTaskEvent(app.ctx, check, { type: "log", text: "", data });
+  record({ kind: "edit_heard", version, from: 0, to: 60 }); // Old delivery, never confirmed.
+  record({ kind: "edit_heard", version: "wrong", confirmed: true, watched: true, from: 0, to: 60 });
+  record({ kind: "edit_watched", version, confirmed: true, watched: true, from: 0, to: 25 });
+  record({ kind: "edit_heard", version, confirmed: true, watched: true, from: 25, to: 60 });
+  if (complete) heard(check, 0, 25);
+  done(check, "[]");
+  expect(app.ctx.repos.tasks.get(task.id)?.reviewPlayback).toEqual({
+    version, status: complete ? "complete" : "partial", unheard: complete ? [] : [{ start: 0, end: 25 }], unwatched: [],
+  });
+});
+
+it("honors disabled playback tools and records a review that never returned a readable result", () => {
+  const { task } = setupEditWithWatch("none");
+  done(task, "Done");
+  const check = checks()[0]!;
+  const reviewer = { ...check, agent: "gemini" as const, model: "gemini-4-neon" };
+  expect(taskPrompt(app.ctx, reviewer).systemPrompt).toContain("watch_video");
+  app.ctx.options.env!.SCARLET_AGENT_CAPS = JSON.stringify({ videoFiles: false, audioFiles: false, images: false });
+  expect(taskPrompt(app.ctx, reviewer).systemPrompt).not.toMatch(/watch_video|source_audio|frame_contact_sheet_batch/);
+  done(check, "invalid");
+  expect(checks()).toHaveLength(2);
+  done(checks()[1]!, "still invalid");
+  expect(app.ctx.repos.tasks.get(task.id)?.reviewPlayback?.status).toBe("unverified");
 });
