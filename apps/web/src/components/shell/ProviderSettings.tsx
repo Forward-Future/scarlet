@@ -1,11 +1,13 @@
 import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
 import { AGENT_LABEL, PROVIDER_DEFAULT_URL, type AgentAvailability, type ExtraProvider } from "@scarlet/shared";
+import { activeDevice, IS_MOCK } from "../../lib/client";
+import { showsThisComputer } from "../../lib/computerApi";
 import { desktop, isDesktop, type ProviderSettingsView } from "../../lib/desktop";
 import { isComposing } from "../../lib/hotkeys";
-import { useHostsStore } from "../../stores/hosts";
+import { isConfiguredAgent, useHostsStore } from "../../stores/hosts";
 import { ProviderIcon } from "../agent/ModelProviders";
-import { useLocalHost } from "./AgentSignIn";
-import { ConfirmDialog, InlineError, SectionTitle, Toggle } from "../ui/primitives";
+import { AgentSignIn, AgentUpdate, authLabel, canSignIn, SIGN_IN_ORDER, useLocalHost } from "./AgentSignIn";
+import { ConfirmDialog, InlineError, Loading, SectionTitle, Toggle } from "../ui/primitives";
 
 const ROWS: ExtraProvider[] = ["ollama", "lmstudio", "openrouter", "custom"];
 
@@ -46,7 +48,7 @@ export function providerStatus(id: ExtraProvider, agent: AgentAvailability | und
   settings: ProviderSettingsView | null): string {
   const view = settings?.[id];
   if (view?.disabled && isProviderConfigured(id, agent, settings)) return "Off";
-  if (claude && !claude.installed) return "Needs Claude Code, which runs the edit. Install it under General.";
+  if (claude && !claude.installed) return "Needs Claude Code, which runs the edit. Install it above.";
   if (id === "custom") return customStatus(agent, settings?.custom);
   if (id === "openrouter" && settings && !settings.openrouter.hasKey) return "Add your OpenRouter key to use its models.";
   const customUrl = id !== "openrouter" ? settings?.[id].url : null;
@@ -152,11 +154,55 @@ export function ProviderSettings() {
     void save(id === "openrouter" ? { provider: id, apiKey: value || null, ...reenable } : { provider: id, url: value || null, ...reenable });
   };
 
+  const remote = Boolean(activeDevice) && !showsThisComputer();
+  const showSignIn = !IS_MOCK && !remote;
+  const signInAgents = showSignIn
+    ? (host?.agents ?? [])
+      .filter((a): a is AgentAvailability & { id: (typeof SIGN_IN_ORDER)[number] } => canSignIn(a.id))
+      .sort((a, b) => SIGN_IN_ORDER.indexOf(a.id) - SIGN_IN_ORDER.indexOf(b.id))
+    : [];
+
   return (
     <section className="card p-5" aria-labelledby="providers-heading">
-      <SectionTitle><span id="providers-heading">Other providers</span></SectionTitle>
-      <p className="text-[13px] text-muted mb-3">Models on this computer through Ollama or LM Studio, hosted ones through OpenRouter, or any server or proxy that speaks Anthropic’s API. Each appears in the model selector once it’s ready.</p>
-      <ul className="divide-y divide-line/60">
+      <SectionTitle><span id="providers-heading">Providers</span></SectionTitle>
+      <p className="text-[13px] text-muted mb-4">Sign in or re-sign in to Claude Code, Codex or Gemini, or connect local and custom model servers. Each appears in the model selector once it’s ready.</p>
+      {showSignIn && (
+        <div className="mb-5" data-provider-group="sign-in">
+          <h3 className="eyebrow border-b border-line py-2">Sign in</h3>
+          {host?.error && <div className="mt-2"><InlineError>{host.error}</InlineError></div>}
+          {!host ? (
+            <div className="py-3"><Loading /></div>
+          ) : signInAgents.length === 0 ? (
+            <div className="py-3 text-muted text-[12.5px]">Looking for Claude Code, Codex and Gemini on this computer…</div>
+          ) : (
+            <ul className="divide-y divide-line/60" aria-label="Sign in providers">
+              {signInAgents.map(a => {
+                const signedIn = isConfiguredAgent(a);
+                const disconnected = a.installed && !signedIn;
+                return (
+                  <li key={a.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5" data-provider={a.id}>
+                    <ProviderIcon id={a.id} size={16} />
+                    <div className="min-w-[140px] flex-1">
+                      <div className="flex items-center gap-2 text-[13px]">
+                        <span className="whitespace-nowrap">{AGENT_LABEL[a.id]}</span>
+                        <span className={`size-1.5 rounded-full shrink-0 ${signedIn ? "bg-ok" : disconnected ? "bg-warn" : "bg-dim"}`} aria-hidden />
+                      </div>
+                      <div className={`text-[12px] ${signedIn ? "text-muted" : disconnected ? "text-warn" : "text-dim"}`}>
+                        {signedIn ? authLabel(a) : disconnected ? "Not signed in" : "Not installed on this computer"}
+                      </div>
+                      <AgentUpdate agent={a} />
+                    </div>
+                    <AgentSignIn agent={a} />
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
+      <div data-provider-group="other">
+        {showSignIn && <h3 className="eyebrow border-b border-line py-2">Other providers</h3>}
+        <ul className="divide-y divide-line/60" aria-label="Other providers">
         {ROWS.map(id => {
           const agent = agentOf(id);
           const view = settings?.[id];
@@ -209,7 +255,8 @@ export function ProviderSettings() {
             </li>
           );
         })}
-      </ul>
+        </ul>
+      </div>
       {error && <InlineError>{error}</InlineError>}
       <ConfirmDialog open={removingKey === "openrouter"} onClose={() => setRemovingKey(null)}
         onConfirm={() => save({ provider: "openrouter", apiKey: null, ...(settings?.openrouter.disabled ? { disabled: false } : {}) })}

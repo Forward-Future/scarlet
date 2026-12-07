@@ -8,11 +8,13 @@ import { useEffect, useState } from "react";
 import type { AgentAvailability } from "@scarlet/shared";
 import { desktop, isDesktop, type AgentLoginStatus, type HostStatus } from "../../lib/desktop";
 import { errorMessage, IS_MOCK } from "../../lib/client";
-import { AGENT_LABEL } from "../../stores/hosts";
+import { AGENT_LABEL, useHostsStore } from "../../stores/hosts";
 import { InlineError, Spinner } from "../ui/primitives";
 import { followDesktop } from "./followDesktop";
 
 type SignInAgent = "claude" | "codex" | "gemini";
+
+export const SIGN_IN_ORDER: readonly SignInAgent[] = ["claude", "codex", "gemini"];
 
 const SIGN_IN: Record<SignInAgent, { button: string; plan: string }> = {
   claude: { button: "Sign in with Claude", plan: "Claude Pro or Max" },
@@ -46,9 +48,14 @@ function useAgentLogin(agent: SignInAgent) {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    setError(null);
     if (!isDesktop()) return;
     return followDesktop<AgentLoginStatus>(
-      on => desktop.onAgentLogin(s => { if (s.agent === agent) on(s); }),
+      on => desktop.onAgentLogin(s => {
+        if (s.agent !== agent) return;
+        on(s);
+        if (s.state === "done") void useHostsStore.getState().load();
+      }),
       async () => {
         const latest = await desktop.agentLoginStatus(agent);
         return latest?.state === "waiting" ? latest : null;
@@ -246,13 +253,13 @@ export function AgentSignIn({ agent, compact = false }: { agent: AgentAvailabili
 
   if (login.waiting) return <LoginWaiting id={id} login={login} compact={compact} />;
 
-  const signedInWithSub = agent.loggedIn !== false && agent.auth === "subscription";
-  if (signedInWithSub) {
+  const signedIn = agent.loggedIn !== false && agent.auth !== "api_key";
+  if (signedIn) {
     if (compact) return null;
     return (
       <div className="min-w-0 max-w-full">
-        <button className="btn-quiet py-0.5" title="Sign in with a different account" onClick={start}>
-          Switch account
+        <button type="button" className="btn-quiet py-0.5" title="Sign in again or switch account" onClick={start}>
+          Sign in again
         </button>
         <InlineError>{login.error}</InlineError>
       </div>

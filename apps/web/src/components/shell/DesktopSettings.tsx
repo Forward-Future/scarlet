@@ -75,10 +75,10 @@ export function DesktopAgents({ onConnected }: { onConnected?: () => void }) {
         <ul className="divide-y divide-line/60">
           {agents.map((a) => (
             <li key={a.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5">
-              <span className={`size-2 rounded-full shrink-0 ${isConfiguredAgent(a) ? "bg-ok" : "bg-dim"}`} />
+              <span className={`size-2 rounded-full shrink-0 ${isConfiguredAgent(a) ? "bg-ok" : a.installed ? "bg-warn" : "bg-dim"}`} />
               <div className="flex-1 min-w-[140px]">
                 <div className="text-[13px] whitespace-nowrap">{AGENT_LABEL[a.id]}</div>
-                <div className={`text-[12px] ${isConfiguredAgent(a) ? "text-muted" : "text-dim"}`}>{isConfiguredAgent(a) ? authLabel(a) : a.installed ? "Not signed in" : "Not installed on this computer"}</div>
+                <div className={`text-[12px] ${isConfiguredAgent(a) ? "text-muted" : a.installed ? "text-warn" : "text-dim"}`}>{isConfiguredAgent(a) ? authLabel(a) : a.installed ? "Not signed in" : "Not installed on this computer"}</div>
                 <AgentUpdate agent={a} />
               </div>
               <AgentSignIn agent={a} />
