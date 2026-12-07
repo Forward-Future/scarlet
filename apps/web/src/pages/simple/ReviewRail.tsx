@@ -373,7 +373,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
       <button type="button" className={count ? "review-sec" : "review-sec is-none"} aria-expanded={shown} disabled={!count}
         onClick={letGo(() => onOpen(key, !shown))}>
         {sectionLabel(name, count, key === "working" && !shown ? workingBump : undefined)}
-        {count > 0 && <Icon name="chevron" size={10} />}
+        <Icon name="chevron" size={10} />
       </button>
       <div className="review-sec-body" role="group" aria-label={name} hidden={!shown}>
         {key === "done" ? doneQuestions : workingConversations}
