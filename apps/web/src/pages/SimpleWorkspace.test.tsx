@@ -1809,7 +1809,7 @@ it("uses quiet timestamp links instead of Check pills when an edit has several w
   expect(previews).toHaveBeenLastCalledWith({ start: 9, end: 15 }, expect.any(Number), undefined, false);
 });
 
-it("opens where web B-roll came from behind the card's source icon, folded again on the next edit, with no kind pill", async () => {
+it("opens where a captured graphic came from behind the card's source icon, folded again on the next edit, with no kind pill", async () => {
   appliedEdits();
   // Scarlet laid a page it captured over the picture, and said where the page came from.
   const url = "https://theledger.example/2026/11/everyone-is-building-agents";
@@ -1824,7 +1824,7 @@ it("opens where web B-roll came from behind the card's source icon, folded again
   vi.mocked(api.threadEdits).mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
     edits: threadId !== threadWith("chg_approved_2").id ? [] : [
       { changeId: "chg_approved_2", spot: 0, label: "music bed", range: { start: 0, end: 16 }, previous: [] },
-      { changeId: "chg_approved_2", spot: 1, label: "The Ledger’s article", range: { start: 3, end: 6.5 }, previous: [], kind: "broll" as const,
+      { changeId: "chg_approved_2", spot: 1, label: "The Ledger’s article", range: { start: 3, end: 6.5 }, previous: [], kind: "graphic" as const,
         summary: "Laid The Ledger’s article over “everyone is building an agent”." },
       { changeId: "chg_approved_2", spot: 2, label: "wrap", range: { start: 11.5, end: 16 }, previous: [], kind: "overlay" as const },
     ] }));

@@ -1,4 +1,5 @@
-import { clipRange, type MediaAsset, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { clipRange, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { visualKind, type VisualFile } from "./visualKind.js";
 
 /** Maximum gap (in seconds) between consecutive B-roll clips that still read as one continuous section. */
 export const BROLL_CONTIGUOUS_GAP = 0.12;
@@ -21,12 +22,12 @@ export function stretchesContiguous(a?: TimeRange, b?: TimeRange, maxGap = BROLL
 
 /**
  * Find every continuous B-roll section currently on `timeline`: runs of back-to-back or overlapping B-roll clips
- * (footage or web pictures laid over the main picture) with no gap back to the main footage. Motion graphics,
+ * (footage or photos laid over the main picture) with no gap back to the main footage. Motion graphics,
  * disabled clips, hidden tracks, and shrunk picture-in-picture insets of the main camera are excluded.
  */
 export function continuousBrollSections(
   timeline: Timeline | null | undefined,
-  media: readonly Pick<MediaAsset, "id" | "kind" | "source">[] | undefined,
+  media: readonly VisualFile[] | undefined,
 ): BrollSection[] {
   if (!timeline || !media?.length) return [];
   const baseVideo = timeline.tracks.find(t => t.kind === "video");
@@ -43,7 +44,7 @@ export function continuousBrollSections(
     for (const clip of track.clips) {
       if (clip.enabled === false || clip.kind !== "media") continue;
       const file = files.get(clip.mediaId);
-      if (!file || file.kind === "graphic" || (file.kind !== "video" && !file.source)) continue;
+      if (visualKind(file) !== "broll") continue;
       // A shrunk inset of the base camera (e.g. presenter PiP over a screen or graphic) is not standalone B-roll.
       if (baseMediaIds.has(clip.mediaId) && (clip.transform?.scale ?? 1) < 0.99) continue;
       let range: TimeRange;

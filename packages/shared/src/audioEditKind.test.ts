@@ -47,8 +47,8 @@ it("ignores a hidden screen when identifying the visible edit", () => {
     { op: "updateClip", clipId: "right", patch: { volume: 0.8 } }])).toBe("audio");
 });
 
-it("keeps a trim of the visible web image itself tagged as B-roll", () => {
-  expect(kind([{ op: "updateClip", clipId: paper.id, patch: { sourceOut: 3.5 } }])).toBe("broll");
+it("tags a trim of the paper itself as Graphic", () => {
+  expect(kind([{ op: "updateClip", clipId: paper.id, patch: { sourceOut: 3.5 } }])).toBe("graphic");
 });
 
 it("keeps an independent sound change when a later shot moves in the same save", () => {
