@@ -36,6 +36,8 @@ import (
 	"syscall"
 	"time"
 
+	"scarlet/net/internal/artifacts"
+
 	"tailscale.com/client/local"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
@@ -460,6 +462,15 @@ func (n *Node) Handler() http.Handler {
 }
 
 func main() {
+	// The packaged engine uses this existing signed binary for confined file
+	// operations. This mode never starts the network or reads its credentials.
+	if len(os.Args) > 1 && os.Args[1] == "artifact" {
+		if err := artifacts.Run(os.Args[2:], os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	cfg := Config{Dir: os.Getenv("SCARLET_NET_DIR"), Hostname: os.Getenv("SCARLET_NET_HOSTNAME"), Token: os.Getenv("SCARLET_NET_TOKEN"),
 		Forward: os.Getenv("SCARLET_NET_FORWARD"), ControlURL: os.Getenv("SCARLET_NET_CONTROL_URL")}
 	if cfg.Dir == "" || cfg.Hostname == "" || len(cfg.Token) < 32 || cfg.Forward == "" {

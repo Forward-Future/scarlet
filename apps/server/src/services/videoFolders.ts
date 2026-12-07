@@ -4,8 +4,10 @@ import { link, lstat, mkdir, realpath, rename, rm, stat } from "node:fs/promises
 import { homedir } from "node:os";
 import { basename, extname, isAbsolute, join, parse, resolve } from "node:path";
 import { resolveMediaFileAsync } from "@scarlet/render";
+import { handoffFileNames } from "@scarlet/timeline";
 import type { FolderVideoItem, VideoFolderEntry, VideoFoldersResponse } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
+import type { ProbeResult } from "../render/adapter.js";
 import { badRequest } from "../errors.js";
 import { errorMessage } from "../util.js";
 import { isInsideDir, insidePrivateLibrary, samePathKey, scanVideoFolder } from "./videoFolderScan.js";
@@ -170,11 +172,25 @@ export async function videoFoldersInfo(ctx: Ctx): Promise<VideoFoldersResponse> 
   };
 }
 
-function sanitizeVideoFileName(rawName: string): string {
-  const base = basename(rawName).replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/^\.+/, "").trim();
-  const ext = extname(base).slice(0, 12);
-  const stem = (ext ? base.slice(0, -ext.length) : base).slice(0, 160).trim() || "Video";
-  return stem + (ext || ".mp4");
+// Only mirror containers the local decoder recognized. Each row names the permitted extensions
+// for an ffprobe demuxer, with the first used for recordings whose display name has no extension.
+const videoExtensions = new Map<string, string[]>([
+  ["mov", [".mp4", ".mov", ".m4v", ".3gp", ".3g2", ".f4v", ".insv"]],
+  ["matroska", [".mkv", ".webm"]], ["avi", [".avi"]], ["asf", [".wmv", ".asf"]],
+  ["mpegts", [".mts", ".m2ts"]], ["mpeg", [".mpg", ".mpeg", ".vob"]],
+  ["mpegvideo", [".m2v"]], ["mxf", [".mxf"]], ["flv", [".flv"]], ["ogg", [".ogv"]], ["dv", [".dv"]],
+]);
+
+function transferredVideoName(rawName: string, probe: ProbeResult): string | undefined {
+  const extensions = videoExtensions.get(probe.formatName?.split(",")[0] ?? "");
+  if (!extensions || probe.kind !== "video" || !probe.width || !probe.height) return undefined;
+  const base = handoffFileNames([basename(rawName).replace(/[\u202a-\u202e\u2066-\u2069]/g, "_")])[0]!;
+  const suffix = extname(base);
+  // Keep transport streams recognizable as video even on computers that open .ts as source code.
+  const ext = suffix.toLowerCase() === ".ts" && probe.formatName === "mpegts" ? ".mts" : suffix || extensions[0]!;
+  if (!extensions.includes(ext.toLowerCase())) return undefined;
+  const stem = base.slice(0, Math.min(160, base.length - suffix.length)).trim() || "Video";
+  return stem + ext;
 }
 
 async function hashFileSha256(filePath: string, signal?: AbortSignal): Promise<string> {
@@ -276,7 +292,7 @@ export interface SaveTransferredResult {
 export async function saveTransferredVideoToDefaultFolder(
   ctx: Ctx,
   sourcePath: string,
-  opts: { name: string; hash?: string; duration?: number; allowMove?: boolean; signal?: AbortSignal },
+  opts: { name: string; hash?: string; probe: ProbeResult; allowMove?: boolean; signal?: AbortSignal },
 ): Promise<SaveTransferredResult | undefined> {
   const dir = defaultVideoFolder(ctx);
   let partial: string | undefined;
@@ -285,15 +301,17 @@ export async function saveTransferredVideoToDefaultFolder(
     const dirReal = await realpath(dir);
     const srcInfo = await stat(sourcePath);
     if (!srcInfo.isFile()) return undefined;
-    const cleanName = sanitizeVideoFileName(opts.name);
+    const cleanName = transferredVideoName(opts.name, opts.probe);
+    if (!cleanName) {
+      ctx.log("[media] kept a transfer in its project because the file and name could not be verified as a supported video");
+      return undefined;
+    }
 
     if (opts.hash) {
       const existing = await findExistingByHash(ctx, dirReal, srcInfo.size, opts.hash, cleanName, opts.signal);
       if (existing) {
-        if (opts.duration !== undefined) {
-          const info = await stat(existing).catch(() => null);
-          if (info) writeFolderVideoMeta(ctx, existing, info.size, info.mtimeMs, { duration: opts.duration, hash: opts.hash });
-        }
+        const info = await stat(existing).catch(() => null);
+        if (info) writeFolderVideoMeta(ctx, existing, info.size, info.mtimeMs, { duration: opts.probe.duration, hash: opts.hash });
         return { path: existing, moved: false };
       }
     }
@@ -326,7 +344,7 @@ export async function saveTransferredVideoToDefaultFolder(
     const savedReal = await realpath(savedPath).catch(() => savedPath);
     const savedInfo = await stat(savedReal);
     writeFolderVideoMeta(ctx, savedReal, savedInfo.size, savedInfo.mtimeMs, {
-      duration: opts.duration,
+      duration: opts.probe.duration,
       hash: opts.hash,
     });
     return { path: savedReal, moved };
@@ -341,7 +359,7 @@ export async function saveTransferredVideoToDefaultFolder(
 }
 
 /** Best-effort mirror of human videos in a project moved from another computer into Scarlet's default video folder. */
-export async function mirrorMovedProjectVideos(ctx: Ctx, projectId: string): Promise<void> {
+export async function mirrorMovedProjectVideos(ctx: Ctx, projectId: string, hashes: ReadonlyMap<string, string>): Promise<void> {
   const signal = ctx.projectSignal(projectId);
   if (signal.aborted) return;
   const root = ctx.paths.media(projectId);
@@ -350,10 +368,17 @@ export async function mirrorMovedProjectVideos(ctx: Ctx, projectId: string): Pro
     if (signal.aborted) return;
     const resolved = await resolveMediaFileAsync(root, media);
     if (!resolved || signal.aborted) continue;
+    // The sending computer supplies the kind, duration and hash. Trust only what we read here.
+    const probe = await ctx.render.probeMedia(resolved, signal).catch(() => undefined);
+    if (signal.aborted) return;
+    if (!probe) {
+      ctx.log(`[media] kept ${media.id} in its project because the video could not be read`);
+      continue;
+    }
     await saveTransferredVideoToDefaultFolder(ctx, resolved, {
       name: media.name,
-      hash: media.hash,
-      duration: media.duration,
+      hash: hashes.get("media/" + media.path),
+      probe,
       allowMove: false,
       signal,
     });

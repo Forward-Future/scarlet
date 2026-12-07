@@ -10,7 +10,7 @@ import { ingestMedia } from "../services/ingest.js";
 import { importTranscriptionPolicy } from "../transcribe/index.js";
 import { Id } from "./files.js";
 import type { DeviceLinks } from "./links.js";
-import { askedFrom } from "./origin.js";
+import { askedFrom, peerJson } from "./origin.js";
 import { readBoundedJson } from "./transport.js";
 
 /** Partial uploads from linked computers stay resumable for a week unless cancelled, completed, or unlinked. */
@@ -255,7 +255,7 @@ export class IncomingSends {
         const imported = this.ctx.repos.projects.importedMedia(project.id, id);
         if (imported) {
           await this.drop(id);
-          return Response.json({ done: true, media: imported });
+          return peerJson({ done: true, media: imported });
         }
         const existing = this.row(id);
         if (existing && existing.peer !== peer) throw forbidden("That transfer belongs to another computer.");
@@ -400,7 +400,7 @@ export class IncomingSends {
         const existing = this.row(id);
         if (!existing) {
           const already = body.projectId && this.ctx.repos.projects.importedMedia(body.projectId, id);
-          if (already) return Response.json({ media: already }, { status: 201 });
+          if (already) return peerJson({ media: already }, 201);
           throw new HttpError(409, "transfer_missing", "The staged transfer was reset.");
         }
         if (existing.peer !== peer) throw forbidden("That transfer belongs to another computer.");
@@ -412,7 +412,7 @@ export class IncomingSends {
         const already = this.ctx.repos.projects.importedMedia(project.id, id);
         if (already) {
           await this.drop(id);
-          return Response.json({ media: already }, { status: 201 });
+          return peerJson({ media: already }, 201);
         }
         if (existing.received !== existing.size) {
           throw new HttpError(409, "offset_mismatch", "The file has not finished transferring.", { offset: existing.received });
@@ -466,7 +466,7 @@ export class IncomingSends {
           ));
           this.ctx.telemetry.record("feature.used", { feature: "media.upload" });
           await this.drop(id);
-          return Response.json({ media }, { status: 201 });
+          return peerJson({ media }, 201);
         } catch (err) {
           await rm(staged, { force: true }).catch(() => {});
           if (!linkedCopy) {

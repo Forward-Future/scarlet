@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serve } from "@hono/node-server";
 import { ScarletClient, type ComputerKind, type FileSend } from "@scarlet/shared";
-import { timelineFromKeepRanges } from "@scarlet/timeline";
+import { createProject, timelineFromKeepRanges } from "@scarlet/timeline";
 import { WebSocket } from "ws";
 import { afterEach, expect, it, onTestFailed, vi } from "vitest";
 import { createApp } from "../app.js";
@@ -28,7 +28,7 @@ import { storeVersion } from "../services/timeline.js";
 import { editorFirst } from "../services/editorFirst.js";
 import { FFMPEG } from "../render/ffmpeg.js";
 import { defaultVideoFolder, resolveHomeDir } from "../services/videoFolders.js";
-import { installRows, snapshot } from "./projectSnapshot.js";
+import { installRows, manifestForPeer, snapshot } from "./projectSnapshot.js";
 
 const clean:Array<()=>Promise<void>>=[];
 afterEach(async()=>{vi.restoreAllMocks(); for(const f of clean.splice(0).reverse()) await f();});
@@ -128,6 +128,61 @@ async function paired() {
   await linked(studio.links,laptop.links);
   return {studio,laptop,account};
 }
+
+it("keeps linked footage paths here while sharing the project, edits and original bytes", async () => {
+  const { studio, laptop } = await paired();
+  const remote = laptop.remote(studio.links);
+  const { project } = await studio.client.createProject({ name: "Footage" });
+  const path = join(studio.root, "original.mov");
+  await writeFile(path, "sample footage");
+  const media = studio.ctx.repos.projects.putMedia(project.id, { id: "med_camera", name: "Camera.mov", path, kind: "video", storage: "linked" }, "ready");
+  const { version } = storeVersion(studio.ctx, project.id, timelineFromKeepRanges(project.id, media.id, [{ start: 0, end: 1 }]), { parent: null });
+  const remoteExport = await (await fetch(remote.otioUrl(project.id, version))).json();
+  expect(JSON.stringify(remoteExport)).toContain('"target_url":"original.mov"');
+  expect(await (await fetch(studio.client.otioUrl(project.id, version))).text()).toContain("file://");
+  const replies = [
+    remoteExport,
+    await remote.project(project.id), await remote.projectInfo(project.id), await remote.workspace(project.id),
+    await remote.updateProject(project.id, { name: "Updated" }),
+    await (await laptop.links.request(studio.links.id, `/api/projects/${project.id}/media`)).json(),
+  ];
+  for (const reply of replies) {
+    expect(JSON.stringify(reply)).toContain(media.id);
+    expect(JSON.stringify(reply)).not.toContain(studio.root);
+  }
+  expect((await studio.client.project(project.id)).project.media[0]?.path).toBe(path);
+  for (const route of ["/api/tasks/tsk_local/prompt", `/api/projects/${project.id}/tasks/tsk_local/prompt`]) {
+    expect((await laptop.links.request(studio.links.id, route)).status).toBe(403);
+  }
+  const playback = await fetch(remote.mediaFileUrl(media.id));
+  expect(await playback.text()).toBe("sample footage");
+});
+
+it("handles an earlier move before startup resumes requests and leaves subsequent local work alone", async () => {
+  const root = await mkdtemp(join(tmpdir(), "scarlet-older-move-"));
+  const open = () => createApp({ dataDir: root, env: {}, log: () => {} }).ctx;
+  let ctx = open();
+  clean.push(async () => { await ctx.close(); await rm(root, { recursive: true, force: true }); });
+  const projectId = "prj_earlier";
+  ctx.db.exec("CREATE TABLE linked_incoming (target TEXT, state TEXT); INSERT INTO linked_incoming VALUES ('prj_earlier','done')");
+  ctx.repos.projects.insert({ ...createProject("Earlier move"), id: projectId });
+  const request = () => createTask(ctx, { projectId, kind: "edit", agent: "claude", instruction: "Finish",
+    createdBy: { type: "human", name: "Editor" }, state: "done", wordsRead: true });
+  const imported = request();
+  ctx.repos.tasks.put({ ...imported, continueWhenReady: true, needsTranscripts: ["med_earlier"] });
+  ctx.repos.transcripts.put({ id: "trs_earlier", projectId, mediaId: "med_earlier", segments: [] });
+  await ctx.close();
+  ctx = open();
+  expect(ctx.repos.tasks.get(imported.id)?.context.fromLinkedComputer).toBe(true);
+  expect(ctx.repos.tasks.get(imported.id)?.continueWhenReady).toBeUndefined();
+  expect(ctx.repos.tasks.get(imported.id)?.retryTaskId).toBeUndefined();
+  const local = request();
+  ctx.repos.tasks.put({ ...local, continueWhenReady: true, needsTranscripts: ["med_earlier"] });
+  await ctx.close();
+  ctx = open();
+  expect(ctx.repos.tasks.get(local.id)?.context.fromLinkedComputer).toBeFalsy();
+  expect(ctx.repos.tasks.get(local.id)?.retryTaskId).toBeTruthy();
+});
 
 it("deletes only the confirmed project copy across the link and keeps linked originals on disk", async () => {
   const { laptop, studio } = await paired();
@@ -425,6 +480,8 @@ it("moves project records and linked footage, retains a recoverable original, an
   studio.ctx.db.prepare("INSERT INTO media(id,project_id,status,json,created_at) VALUES(?,?,'ready',?,?)").run(id,project.id,JSON.stringify(asset),new Date().toISOString());
   const { note }=await studio.client.createNote(project.id,{time:1,mediaId:id,text:"Keep this answer."});
   await writeFile(join(studio.ctx.paths.notes(project.id),"notes.txt"),"Director’s notes");
+  const { manifest } = await snapshot(studio.ctx, project.id);
+  expect(manifestForPeer(manifest)).not.toContain(studio.root);
   const job=studio.links.moves.start(project.id,laptop.links.id);
   await vi.waitFor(()=>expect(job.state,job.error).toBe("done"),{timeout:10000});
   expect(studio.ctx.repos.projects.listDeleted().map(p=>p.id)).toContain(project.id);

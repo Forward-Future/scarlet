@@ -14,6 +14,7 @@ import { z } from "zod/v3";
 import { EditActionRequest, EditReviewRequest, RunChoice, threadTimeline, type KeptCallRanges, type ThreadEdit, threadRevision, ThreadDisposition, CreateProjectRequest, UpdateProjectRequest, WorkspaceEditSection, type ProjectDetail } from "@scarlet/shared";
 import { createProject, hasInitialTimeline, type Timeline } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
+import { PEER_HEADER, peerMediaValue } from "../devices/origin.js";
 import type { Ctx } from "../context.js";
 import { resolveTimeline } from "../services/timeline.js";
 import { branchForAttempt, resolveBranchHeader, resolveBranchProject } from "../services/branches.js";
@@ -130,7 +131,9 @@ export function projectRoutes(ctx: Ctx) {
         return { project, timeline };
       })();
       const project = { ...snapshot.project, media: await annotateMissingMedia(ctx, id, snapshot.project.media) };
-      return c.body(`{"project":${JSON.stringify(project)},"timeline":${snapshot.timeline}}`, 200, { "Content-Type": "application/json" });
+      // This fast path sends the saved timeline directly and bypasses the normal JSON responder.
+      const shown = JSON.stringify(project, c.req.header(PEER_HEADER) === "1" ? peerMediaValue : undefined);
+      return c.body(`{"project":${shown},"timeline":${snapshot.timeline}}`, 200, { "Content-Type": "application/json" });
     }
     const project = resolveBranchProject(ctx, id, branch);
     const annotated = { ...project, media: await annotateMissingMedia(ctx, id, project.media) };

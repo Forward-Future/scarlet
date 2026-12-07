@@ -5,6 +5,7 @@ import { resolveMediaFileAsync } from "@scarlet/render";
 import { z } from "zod/v3";
 import { newId } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
+import { ensureColumn, type Db } from "../db.js";
 import { conflict, notFound } from "../errors.js";
 import { checkedProjectDir, projectBusy } from "../services/storage.js";
 import { verifiedAssetHash } from "./fileFingerprints.js";
@@ -92,6 +93,41 @@ export async function snapshot(ctx: Ctx, project: string) {
   const manifest: Manifest = { version:1, project, sourceRoot:ctx.paths.root, rows,
     files: files.map(({name,size}) => ({name,size})), external };
   return { manifest, files, revision:digest(JSON.stringify(rows)) };
+}
+
+// The receiver needs stable names to rebase file references. Give it placeholders, never
+// the library location or the source paths. Leave the local snapshot intact for retries.
+export function manifestForPeer(m: Manifest): string {
+  const root = "scarlet-library";
+  const aliases = new Map(Object.entries(m.external).map(([path, name]) => [path, `linked/${name}`]));
+  const external = Object.fromEntries(Object.values(m.external).map(name => [`linked/${name}`, name]));
+  function portable(value: string) {
+    const alias = aliases.get(value);
+    if (alias) return alias;
+    if (value === m.sourceRoot) return root;
+    if (value.startsWith(m.sourceRoot + "/") || value.startsWith(m.sourceRoot + "\\")) return root + value.slice(m.sourceRoot.length);
+    return value;
+  }
+  const documents = new Set(["json", "settings", "completed_threads", "style_guide", "result", "alignment"]);
+  return JSON.stringify({ ...m, sourceRoot: root, external }, (key, value: unknown) => {
+    if (typeof value !== "string") return value;
+    if (!documents.has(key)) return portable(value);
+    if (!value.includes("/") && !value.includes("\\")) return value;
+    let parsed: unknown;
+    try { parsed = JSON.parse(value); } catch { return portable(value); }
+    return JSON.stringify(parsed, (_key, field: unknown) => typeof field === "string" ? portable(field) : field);
+  });
+}
+
+// Earlier moves recorded the receiving project but not the requests it arrived with. Pause
+// outstanding automatic resumes in those projects once, before startup can act on them.
+export function secureEarlierMoves(db: Db) {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='linked_incoming'").get()) return;
+  ensureColumn(db, "linked_incoming", "origin_checked", `
+    ALTER TABLE linked_incoming ADD COLUMN origin_checked INTEGER NOT NULL DEFAULT 1;
+    UPDATE tasks SET json=json_remove(json_set(json, '$.context.fromLinkedComputer', json('true')), '$.continueWhenReady')
+      WHERE project_id IN (SELECT target FROM linked_incoming WHERE state='done')
+        AND state='done' AND json_extract(json, '$.continueWhenReady')=1 AND json_extract(json, '$.retryTaskId') IS NULL;`);
 }
 
 export async function checkFiles(files: LocalFile[]) {
