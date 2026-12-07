@@ -29,8 +29,7 @@ import { focusAround } from "../../components/player/SimpleProgress";
 import { useCutReview, type SingleCutDrafts } from "../../components/review/useCutReview";
 import { callToPrepare, editToPrepare, usePrepareReview, type PreparedCut } from "../../components/review/usePrepareNextCut";
 import { reviewPassage, reviewPlaybackQueue } from "../../components/review/reviewPlayback";
-import { CutWordsLine } from "../../components/review/CutTranscript";
-import { editDetail, editTransitionWord } from "../../lib/editDetail";
+import { editComparison, editDetail, editTransitionWord } from "../../lib/editDetail";
 import { editSource } from "../../components/review/EditSource";
 import { useReviewTimeline } from "../../components/review/useReviewTimeline";
 import { ExportSheet } from "../../components/review/ExportVideo";
@@ -1298,9 +1297,13 @@ export function Workspace() {
   // The applied edit on screen, so Revise is about it and not a proposal still waiting.
   // An edit another request made is open here when this request flagged it (`Thread.flagged`).
   const shownChange = changeForEdit(focusChanges, shownEdit);
-  // The card names voice cleanup only where its edit put it on or changed it, read against the version the edit was made on.
-  const shownCleanup = !!shownChange?.ops?.some(o => o.op === "updateClip" && JSON.stringify(o.patch).includes("voiceCleanup"));
-  const shownChangeBefore = useReviewTimeline(current.id, shownCleanup ? shownChange!.fromVersion : undefined, timeline).timeline;
+  // Only an edit with a comparable value needs the previous timeline. Cuts already load their own version.
+  const compareChange = shownEdit?.kind && shownEdit.kind !== "other" && !shownEdit.beforeCut && !shownEdit.marker
+    && !shownEdit.onlyCheck && !shownEdit.rejected && !threadTimeline.selectedMoment ? shownChange : undefined;
+  const shownChangeBefore = useReviewTimeline(current.id, compareChange?.appliedOnto ?? compareChange?.fromVersion, timeline).timeline;
+  // A whole-timeline save has no steps to read. A newer project version may have changed the same passage again.
+  const resultVersion = compareChange && !compareChange.ops?.length ? compareChange.appliedVersion ?? compareChange.toVersion : undefined;
+  const savedResult = useReviewTimeline(current.id, resultVersion, timeline).timeline;
   // Keep (K) records that the edit was reviewed and moves on to the next flagged edit that hasn't been; Revise (R) changes this one.
   const reviewingEdit = shownEdit && shownChange && focusThread ? shownEdit : undefined;
   const threadEdits = threadTimeline.edits;
@@ -1387,7 +1390,7 @@ export function Workspace() {
   const { edit: cutEdit, edits: cutEdits } = useSteadyCut(current.id, reviewingEdit, threadEdits, openBase, timeline);
   const {
     cutBase, madeBy, afterSource, appliedAfterVersion, preparedEdit, rebasedCut, beforeCut, cutBefore, beforeTimeline, originalTimeline, beforeDuration, beforeCacheUrl,
-    cutKey, appliedCut, shownSide, appliedSide, visiting, afterTimeline, workingAfter, afterFallback, fallbackAt,
+    cutKey, appliedCut, shownSide, appliedSide, visiting, afterTimeline, workingAfter, afterFallback, showCutResult, fallbackAt,
     otherEdits, otherCuts, afterListen, appliedListen, appliedJoined,
     appliedCache, preparedAfter, joinPending, cutLoadError, heardPick, chooseCutSide, stagedAround, playedListen,
   } = useAppliedCut({ current, reviewingEdit: cutEdit, focusThread, threadTimeline, threadEdits: cutEdits, head, timeline, fps, cutSide, setCutSide,
@@ -2272,15 +2275,20 @@ export function Workspace() {
   // A marker left for the editor changed nothing in the video: its card has nothing to compare or keep.
   const shownMarker = !!reviewingEdit?.marker;
   const hasTodo = shownMarker || !!reviewingEdit?.decision?.todo;
-  // The card's first line says exactly what the edit did: a cut's words in red (with no strikethrough), or for any other edit what its steps
-  // set (a caption's words, the file laid over the picture, how far a zoom goes). A moment holds several edits, and a
-  // spot marked for the editor changed nothing, so neither has one.
-  const editDid = !reviewingEdit || threadTimeline.selectedMoment || shownMarker ? undefined
-    : beforeCut ? cutBefore.timeline && <CutWordsLine key={`what ${editKey(reviewingEdit)}`} timeline={cutBefore.timeline} media={media}
-      range={beforeCut.removed} length={lengthLabel(removedLength)} verb="Cut" />
-    : reviewingEdit.kind === "graphic" ? (title => title && <p className="edit-card-what">{title}</p>)(editRowTitle(reviewingEdit).trim())
-    : (detail => detail && <p className="edit-card-what">{detail}</p>)(editDetail(shownChange, reviewingEdit, { timeline, before: shownChangeBefore, media, fps })
-      ?? (shownChange?.author.type === "human" && threadTimeline.originalChange !== shownChange ? editDetail(threadTimeline.originalChange, reviewingEdit, { timeline, before: shownChangeBefore, media, fps }) : undefined));
+  const editDid = useMemo(() => {
+    if (!compareChange || !reviewingEdit) return;
+    const context = { timeline: resultVersion ? savedResult : timeline, before: shownChangeBefore, media, fps };
+    const pair = editComparison(compareChange, reviewingEdit, context);
+    if (pair) return pair;
+    // A graphic's title describes it better than incidental camera changes saved with it.
+    const detail = reviewingEdit.kind === "graphic" ? editRowTitle(reviewingEdit).trim()
+      : editDetail(compareChange, reviewingEdit, context)
+        ?? (compareChange.author.type === "human" && threadTimeline.originalChange !== compareChange
+          ? editDetail(threadTimeline.originalChange, reviewingEdit, context) : undefined);
+    return detail ? { after: detail } : undefined;
+  }, [compareChange, reviewingEdit, timeline, resultVersion, savedResult, shownChangeBefore, media, fps, threadTimeline.originalChange]);
+  const skippedInCard = useMemo(() => stagedAround.length ? [...otherCuts, ...stagedAround.map(c => c.removed)] : otherCuts,
+    [otherCuts, stagedAround]);
   // The transcript stays folded away. Its icon on the card opens it for this edit only.
   const scriptKey = reviewingEdit && beforeCut ? editKey(reviewingEdit) : undefined;
   const scriptOpen = !!scriptKey && scriptFor === scriptKey;
@@ -2399,7 +2407,7 @@ export function Workspace() {
     && openEditRow?.section === "done";
   const editCard = reviewingEdit && !reviewingEdit.rejected && shownChange && focusThread && (!editSentBack || !!editAsks)
     ? <AppliedEditCard projectId={current.id} focusThread={focusThread} reviewingEdit={reviewingEdit}
-        editDid={editDid} selectedMoment={threadTimeline.selectedMoment}
+        editDid={editDid} selectedMoment={threadTimeline.selectedMoment} skippedInCard={skippedInCard} showCutResult={showCutResult}
         shownMarker={shownMarker} reviewRange={reviewRange} onPlayCheck={threadTimeline.playCheck} visiting={visiting}
         beforeCut={beforeCut} cutBeforeTimeline={cutBefore.timeline} cutBeforeError={cutBefore.error} onRetryCutBefore={cutBefore.retry}
         media={media} removedLength={removedLength} otherCuts={otherCuts} scriptKey={scriptKey} scriptOpen={scriptOpen}

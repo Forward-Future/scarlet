@@ -1,6 +1,7 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import type { Change, MediaAsset, TimeRange, Timeline } from "@scarlet/timeline";
 import type { Task, ThreadEdit } from "@scarlet/shared";
+import { EditCardRow } from "../../components/review/EditCardRow";
 import { BeforeToggle } from "../../components/review/BeforeToggle";
 import { CutMark, CutWordsLine, EditPassage } from "../../components/review/CutTranscript";
 import { SourceLink, SourceRow } from "../../components/review/EditSource";
@@ -10,7 +11,7 @@ import { AddTodo, EditVersion, RejectEdit, type RejectedEdit } from "../../compo
 import { Linked, linkedText } from "../../components/ui/Linked";
 import { Icon } from "../../components/ui/primitives";
 import { useProjectStore } from "../../stores/project";
-import { editCardContent, editNote, editRowTitle } from "../../lib/editKind";
+import { checkBody, editCardContent, editNote, editRowTitle } from "../../lib/editKind";
 import { clock as clockLabel, lengthLabel } from "../../lib/format";
 import { blurOnPointerClick, useHotkeys } from "../../lib/hotkeys";
 import { ariaKeyShortcut, matchesBinding, matchesShortcut, shortKeyLabel, useShortcutsStore } from "../../stores/shortcuts";
@@ -175,20 +176,22 @@ function useRestored(projectId: string, key: string) {
 export function RejectedEditCard({ edit }: { edit: ThreadEdit }) {
   return <section className="edit-card is-rejected" role="region" aria-label="Rejected edit">
     <div className="edit-card-bar">
-      <EditNote key={editKey(edit)} text={editNote(edit)} />
+      <EditCardRow label="Edit"><EditNote key={editKey(edit)} text={editNote(edit)} /></EditCardRow>
       <span className="edit-card-length is-kind">Rejected</span>
     </div>
   </section>;
 }
 
-export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid, selectedMoment,
+export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid, selectedMoment, skippedInCard, showCutResult,
   shownMarker, reviewRange, onPlayCheck, visiting, beforeCut, cutBeforeTimeline, cutBeforeError, onRetryCutBefore,
   media, removedLength, otherCuts, scriptKey, scriptOpen, onToggleScript, shownSource, sourceKey, sourceOpen, onToggleSource, cutSwitched, cutTake, appliedSide, workspaceActive,
   cutKey, onChooseCutSide, setCompareHost, onRevise, onKeep, kept, onSentAdd, onPressAdd, onFailedAdd, appliedTarget, rejectTarget, openEditKey, rejectedEdits, onEngineReject, onSentReject, asking }: {
   projectId: string;
   focusThread: Thread;
   reviewingEdit: ThreadEdit;
-  editDid?: ReactNode;
+  editDid?: { before?: string; after: string };
+  skippedInCard: TimeRange[];
+  showCutResult: boolean;
   selectedMoment?: { edits: ThreadEdit[]; members: ThreadEdit[] };
   shownMarker: boolean;
   reviewRange?: TimeRange;
@@ -247,29 +250,40 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
   const content = editCardContent(reviewingEdit, !!reviewRange);
   const hasChecks = content.checks.length > 0;
   const hasSeveral = content.checks.length > 1;
-  const fallbackLabel = !editDid && !shownMarker && !selectedMoment ? editRowTitle(reviewingEdit).trim() : "";
-  const heading = editDid ?? (fallbackLabel && (hasChecks || (content.note && fallbackLabel.toLowerCase() !== content.note.trim().toLowerCase()))
-    ? <p className="edit-card-what">{fallbackLabel}</p> : undefined);
-  // Keep every card at most 3 lines at rest: heading on line 1, amber-dot check on line 2, and a 1-line expandable note
-  // on line 3 (up to 2 lines when unflagged). When a heading already has 2+ warnings, skip the dim note.
-  const showNote = Boolean(content.note) && !(heading && hasSeveral);
-  const note = showNote ? <EditNote key={editKey(reviewingEdit)} text={content.note!} compact oneLine={hasChecks} /> : null;
+  const cut = beforeCut && !selectedMoment && !shownMarker ? beforeCut : undefined;
+  const paired = !!(cut && cutBeforeTimeline) || !!editDid?.before;
+  const detail = !cut && !shownMarker ? editDid?.after ?? editRowTitle(reviewingEdit).trim() : undefined;
+  const note = content.note && content.note.toLowerCase() !== detail?.toLowerCase() ? content.note : undefined;
+  // With a full comparison the review cue gets the third line. Keep the reason available on hover.
+  const noteRow = note && <EditCardRow label={shownMarker ? "To do" : reviewingEdit.reason ? "Why" : "Note"}>
+    <EditNote key={editKey(reviewingEdit)} text={note} compact oneLine={hasChecks || paired} />
+  </EditCardRow>;
+  const showNote = shownMarker || !hasChecks || (!paired && !hasSeveral);
   const checkTimeLink = (range: TimeRange, index: number, cue?: string) =>
     <button type="button" className="simple-link edit-card-check-time" aria-label={cue && `Check: ${cue}, ${checkSpan(range)}`}
       title={`Play the part to check, ${checkSpan(range)}`} onClick={e => { blurOnPointerClick(e); onPlayCheck(index); }}>{checkSpan(range)}</button>;
-  const structured = Boolean(heading || hasChecks);
   return <section className={restored ? "edit-card is-restored" : "edit-card"} role="region" aria-label="Applied edit">
     {/* Whose footage is playing, and nothing else: the lit icon in the row under it is the way back, and names its key. */}
     {visiting && <PlayingTakenOut at={visiting.at} />}
     <div className="edit-card-bar">
-      {/* Compact 3-line max card text: title, amber-dot check line(s), and 1-line expandable note. */}
-      {structured ? <div className="edit-card-text">
-        {heading}
-        {hasChecks && <ul className="edit-card-checks" aria-label={hasSeveral ? "Warnings on this edit" : "What to check"}>{content.checks.map(cue =>
-          <li key={cue.index}><span className="edit-card-check-body" title={linkedText(cue.text, true)}><Linked text={cue.text} compact /></span>
-            {hasSeveral && reviewRange && cue.range && checkTimeLink(cue.range, cue.index, cue.text)}</li>)}</ul>}
-        {note}
-      </div> : note}
+      <div className="edit-card-text">
+        {cut && (cutBeforeTimeline
+          ? <CutWordsLine key={editKey(reviewingEdit)} timeline={cutBeforeTimeline} media={media} range={cut.removed}
+              length={lengthLabel(removedLength)} others={skippedInCard} showAfter={showCutResult}
+              fallbackNote={!showNote && !hasSeveral && noteRow} />
+          : <EditCardRow label="Cut"><p className="edit-card-what">{lengthLabel(removedLength)}</p></EditCardRow>)}
+        {editDid?.before && <EditCardRow label="Before"><p className="edit-card-what" title={editDid.before}>{editDid.before}</p></EditCardRow>}
+        {detail && <EditCardRow label={reviewingEdit.onlyCheck ? "Spot" : editDid ? "After" : "Edit"}>
+          <p className="edit-card-what" title={detail}>{detail}</p>
+        </EditCardRow>}
+        {showNote && noteRow}
+        {hasChecks && <EditCardRow label="Check">
+          <ul className="edit-card-checks" aria-label={hasSeveral ? "Warnings on this edit" : "What to check"}>{content.checks.map(cue =>
+            <li key={cue.index}><span className="edit-card-check-body" title={linkedText(note && !showNote ? `${cue.text}\n${note}` : cue.text, true)}>
+              <Linked text={checkBody(cue.text)} compact /></span>
+              {hasSeveral && reviewRange && cue.range && checkTimeLink(cue.range, cue.index, cue.text)}</li>)}</ul>
+        </EditCardRow>}
+      </div>
       {/* A moment of a pass's list is its edits together: the tag says how many, and names them on hover. */}
       {selectedMoment && <span className="edit-card-length is-kind" title={selectedMoment.members.map(e => e.label).join("\n")}>
         {selectedMoment.edits.length} edits</span>}
@@ -360,11 +374,13 @@ export function CallCard({ projectId, pass, openCall, listening, callAt, callHis
       <span className="edit-card-count">{callAt !== undefined ? `Cut ${callAt}` : "Cut"}</span>
       {callHistory.length > 0 && <EditVersion n={callHistory.length + 1}
         title={`v${callHistory.length}: ${callHistory.at(-1)!.reason ?? "Scarlet’s earlier version."}${callHistory.at(-1)!.note ? `\nYou: “${callHistory.at(-1)!.note}”` : ""}`} />}
-      {/* What Keep would take out, over Scarlet's reason. A revision that leaves the footage in has no such line. */}
-      {callWords && !conflict && approves(openCall) === "cut" ? <div className="edit-card-text">
-        <CutWordsLine key={`what ${callKey}`} timeline={callWords.timeline} media={media} range={callWords.range} length={callLength} verb="Cut" />
-        <EditNote key={callKey} text={openCall.reason} unchecked={openCall.unchecked} /></div>
-        : <EditNote key={callKey} text={openCall.reason} unchecked={openCall.unchecked} />}
+      <div className="edit-card-text">
+        {callWords && !conflict && approves(openCall) === "cut" &&
+          <CutWordsLine key={`what ${callKey}`} timeline={callWords.timeline} media={media} range={callWords.range} length={callLength} />}
+        <EditCardRow label="Check">
+          <EditNote key={callKey} text={openCall.unchecked ? openCall.reason : checkBody(openCall.reason)} unchecked={openCall.unchecked} oneLine />
+        </EditCardRow>
+      </div>
     </div>
     {/* A call hasn't come out yet, so its words are marked in amber. When the pass's version couldn't be loaded there
         is nothing to read them on: the passage stops waiting and offers to ask again, as it does for the words. */}
@@ -401,7 +417,7 @@ export function SuggestionCard({ suggestionId, note, stripError, side, workspace
   return <section className="edit-card is-suggestion" role="region" aria-label="Suggestion">
     {stripError && <p className="text-bad" role="alert">{stripError}</p>}
     <div className="edit-card-bar">
-      <EditNote key={suggestionId} text={note} />
+      <EditCardRow label="Proposal"><EditNote key={suggestionId} text={note} /></EditCardRow>
     </div>
     <div className="edit-card-controls">
       <span className="edit-card-side">

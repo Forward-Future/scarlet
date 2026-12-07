@@ -641,6 +641,8 @@ it("keeps a reframe's card open, on the side it was on, when → or a press on t
   await click(buttonIn(turnFor("chg_approved_2"), "See edit")!);
   await act(async () => {});
   expect(openTitle()).toBe("Camera full screen");
+  expect([...editPanel()!.querySelectorAll(".edit-card-label")].map(e => e.textContent)).toEqual(["Before", "After", "Note"]);
+  expect([...editPanel()!.querySelectorAll(".edit-card-what")].map(e => e.textContent)).toEqual(["Scale 100%", "Scale 140%"]);
   // It plays from two seconds ahead of the edit, as a cut does. Before holds the frame as it was framed before the edit.
   await click(compareButton(editPanel()!));
   expect([sideShown(), usePlayerStore.getState().time]).toEqual(["Before", 0]);
@@ -1168,7 +1170,7 @@ it("opens a located review check where it needs a look, then replays the edit fr
 
   const previews = vi.spyOn(player, "previewRange");
   await openWaiting();
-  // The card omits the Check pill, shows the review ask on its own distinct check line above the plain note,
+  // The card omits the Check pill, shows the review ask on its own labeled line after the plain note,
   // and leaves out the time Scarlet wrote, which a later save may have moved.
   expect(editPanel()!.querySelector(".edit-card-length")).toBeNull();
   expect(editPanel()?.querySelector(".edit-card-what")?.textContent).toBe("Assembled the opening and demos");
@@ -1187,6 +1189,27 @@ it("opens a located review check where it needs a look, then replays the edit fr
   await click(keptRow);
   expect(previews).toHaveBeenLastCalledWith({ start: 0, end: 16 }, expect.any(Number), undefined, false);
 }, 15_000);
+
+it("compares the volume on the applied version, with the question on the final line", async () => {
+  const changeId = "chg_approved_2";
+  const check = "Can you still hear the host?";
+  const reason = "Lowered the opening to match the rest.";
+  data = { ...data, changes: data.changes.filter(c => c.id === changeId).map(c => ({ ...c, appliedOnto: "before_audio",
+    ops: [{ op: "updateClip", clipId: "clip_a", patch: { volume: 0.5 } }] })), tasks: [], notes: [] };
+  useProjectStore.setState({ current: data });
+  vi.spyOn(api, "timeline").mockImplementation(async (_, version = "head") => ({ timeline: { ...data.timeline!, version } }));
+  vi.mocked(api.threadEdits).mockResolvedValue({ version: data.project.head!, edits: [
+    { changeId, spot: 0, label: "Quiet the opening", kind: "audio", range: { start: 1, end: 4 }, previous: [], check, reason },
+  ] });
+  await showFolded();
+  await openWaiting();
+  const card = editPanel()!;
+  expect([...card.querySelectorAll(".edit-card-label")].map(el => el.textContent)).toEqual(["Before", "After", "Check"]);
+  expect([...card.querySelectorAll(".edit-card-what")].map(el => el.textContent)).toEqual(["Cold open 0 dB", "Cold open −6 dB"]);
+  expect(card.querySelector(".edit-card-check-body")?.textContent).toBe(check);
+  expect(card.querySelector(".edit-card-check-body")?.getAttribute("title")).toContain(reason);
+  expect(card.querySelector(".edit-card-title")).toBeNull();
+});
 
 it("structures a flagged graphic edit card cleanly in 3 lines without stray 100% zooms or source links", async () => {
   const changeId = "chg_approved_2";
@@ -1214,7 +1237,8 @@ it("structures a flagged graphic edit card cleanly in 3 lines without stray 100%
   expect(panel.querySelector(".edit-card-what")?.textContent).toBe(label);
   expect(panel.querySelector(".edit-card-sources")).toBeNull();
   expect(panel.querySelectorAll("a").length).toBe(0);
-  expect([...panel.querySelectorAll(".edit-card-checks li")].map(li => li.textContent)).toEqual([check]);
+  expect([...panel.querySelectorAll(".edit-card-label")].map(el => el.textContent)).toEqual(["After", "Why", "Check"]);
+  expect([...panel.querySelectorAll(".edit-card-checks li")].map(li => li.textContent)).toEqual(["the market window and the shorter opening wording."]);
   const note = panel.querySelector(".edit-card-title")!;
   expect(note.textContent).toBe("Plotted Dec 2–3 prices from Yahoo Finance.");
   expect(note.classList.contains("is-one-line")).toBe(true);
@@ -1836,6 +1860,8 @@ it("uses quiet timestamp links instead of Check pills when an edit has several w
   await openWaiting();
   const panel = editPanel()!;
   expect(panel.querySelector(".edit-card-length")).toBeNull();
+  expect([...panel.querySelectorAll(".edit-card-label")].map(el => el.textContent)).toEqual(["After", "Check"]);
+  expect([...panel.querySelectorAll(".edit-card-check-body")].map(el => el.textContent)).toEqual(["First overlap", "Small text"]);
   const links = [...panel.querySelectorAll<HTMLButtonElement>("button.edit-card-check-time")];
   expect(links.map(b => b.textContent)).toEqual(["0:04 – 0:05", "0:11 – 0:12"]);
   const previews = vi.spyOn(player, "previewRange");
@@ -1918,6 +1944,7 @@ it("opens a marker Scarlet left for the editor as a to-do: what to add first, no
   const panel = editPanel()!;
   expect(panel.querySelector(".edit-card-title")?.textContent)
     .toBe("Add the other boat renders. Marked “throw it on the screen now” where the boat comparison belongs.");
+  expect([...panel.querySelectorAll(".edit-card-label")].map(el => el.textContent)).toEqual(["To do"]);
   // With no Before to show, the version before it isn't read.
   const earlier = data.changes.find(c => c.id === "chg_approved_2")!.fromVersion;
   expect(timeline.mock.calls.filter(([, version]) => version === earlier)).toEqual([]);

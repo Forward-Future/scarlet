@@ -80,6 +80,15 @@ function stripDuplicate(text: string, phrase: string): string {
   return text.replace(re, " ").replace(/\s+([.,;:!?])/g, "$1").replace(/\s{2,}/g, " ").trim();
 }
 
+/** The Check label replaces the introductory verb. Keep the original meaning of free-form notes and links. */
+export function checkBody(text: string): string {
+  const cue = text.trim();
+  // Turn a simple check about a quoted phrase into a direct question. Never reword the quotation.
+  const quoted = /^check (?:that|whether|if) (“[^”]+”|"[^"]+") has ((?:a|an|one|two|the) [^.!?]+)\.?$/i.exec(cue);
+  if (quoted) return `Does ${quoted[1]} have ${quoted[2]}?`;
+  return cue.replace(/^check(?:\s*[:–—]\s*|\s+)(?=\S)/i, "") || text;
+}
+
 export interface EditCardCheck {
   text: string;
   range?: TimeRange;
@@ -137,8 +146,8 @@ export function editCardContent(
   const hasRealCheck = !!edit.check && edit.check !== REVISED_CHECK;
   if (hasRealCheck) {
     const rawCheck = (reviewFirst && edit.reviewSays) || edit.check!;
-    const checkBody = cleanProse(rawCheck);
-    checks.push({ text: checkBody || rawCheck.trim(), range: reviewFirst ? edit.reviewRange : undefined, index: 0 });
+    const cleaned = cleanProse(rawCheck);
+    checks.push({ text: cleaned || rawCheck.trim(), range: reviewFirst ? edit.reviewRange : undefined, index: 0 });
     let noteText = edit.reason || edit.summary || "";
     noteText = stripDuplicate(noteText, rawCheck);
     if (edit.reviewSays && edit.check) noteText = stripDuplicate(noteText, edit.check);

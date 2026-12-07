@@ -1,8 +1,9 @@
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { timelineDuration, withHandles, type MediaAsset, type TimeRange, type Timeline } from "@scarlet/timeline";
 import { cutWords, type MappedWord } from "../../lib/transcriptMap";
 import { useTranscriptWindow } from "../transcript/useTranscriptWindow";
 import { Icon } from "../ui/primitives";
+import { EditCardRow } from "./EditCardRow";
 
 function Words({ items }: { items: MappedWord[] }) {
   return <>{items.map(({ word, index }, i) => <Fragment key={index}>{i > 0 && " "}{word.text}</Fragment>)}</>;
@@ -24,23 +25,53 @@ function useCutPassage(timeline: Timeline, media: MediaAsset[], range: TimeRange
     }
     return { before, removed, after };
   }, [timeline, transcripts, range.start, range.end, window]);
-  return { ...parts, pending: loading && !transcripts.length, error, retry };
+  return { ...parts, loading, pending: loading && !transcripts.length, error, retry };
 }
 
-/** At most this many of a cut's words read in the line at the top of its card; more end in an ellipsis. */
+/** Keep both edges of a long removal visible between the words that meet at the join. */
 const LINE_WORDS = 10;
+const read = (words: MappedWord[]) => words.map(w => w.word.text).join(" ");
+const leadIn = (words: MappedWord[]) => words.length ? `…${read(words.slice(-3))}` : "";
+function tail(words: MappedWord[]) {
+  if (!words.length) return "";
+  const shown = words.slice(0, 6);
+  const stop = shown.findIndex(endsSentence);
+  return stop < 0 ? read(shown) + "…" : read(shown.slice(0, stop + 1));
+}
+
+function cutElsewhere(word: MappedWord, others: TimeRange[]) {
+  const mid = midOf(word);
+  return others.some(r => mid >= r.start && mid < r.end);
+}
 
 /**
- * The line at the top of a cut's card that says exactly what it takes out: its words, in red (amber on a call) without
- * strikethrough, or its length when it took out no words (a pause) or they haven't arrived.
+ * Before plays the original passage. After also skips neighboring removals, so take its context
+ * from the nearest surviving words, by occurrence rather than by matching repeated text.
  */
-export function CutWordsLine({ timeline, media, range, length, verb }: {
-  timeline: Timeline; media: MediaAsset[]; range: TimeRange; length: string; verb: string;
+export function CutWordsLine({ timeline, media, range, length, others = [], showAfter = true, fallbackNote }: {
+  timeline: Timeline; media: MediaAsset[]; range: TimeRange; length: string; others?: TimeRange[]; showAfter?: boolean; fallbackNote?: ReactNode;
 }) {
-  const { removed } = useCutPassage(timeline, media, range);
-  const shown = removed.slice(0, LINE_WORDS);
-  return <p className="edit-card-what">{verb}{" "}
-    {shown.length ? <del className="review-removed">“<Words items={shown} />{removed.length > shown.length && " …"}”</del> : length}</p>;
+  const { before, removed, after, loading, error } = useCutPassage(timeline, media, range);
+  const kept = (word: MappedWord) => !cutElsewhere(word, others);
+  const left = leadIn(before.filter(kept)), right = tail(after.filter(kept));
+  const full = loading || error ? "" : read(removed);
+  const shown = full && removed.length > LINE_WORDS
+    ? `${read(removed.slice(0, LINE_WORDS / 2))} … ${read(removed.slice(-LINE_WORDS / 2))}` : full;
+  // A wordless gap needs speech on both sides to show a join. At either end of a clip
+  // a spoken cut can still show the remaining side. Never guess at missing transcript pages.
+  if (!showAfter || loading || error || !(left || right) || (!full && !(left && right))) {
+    return <><EditCardRow label="Cut"><p className="edit-card-what" title={full || length}>
+      {shown ? <del className="review-removed">“{shown}”</del> : length}
+    </p></EditCardRow>{fallbackNote}</>;
+  }
+  const lead = leadIn(before), end = tail(after);
+  const result = [left, right].filter(Boolean).join(" ");
+  return <>
+    <EditCardRow label="Before"><p className="edit-card-what" title={[lead, full || length, end].filter(Boolean).join(" ")}>
+      {lead && lead + " "}<del className="review-removed">{shown || length}</del>{end && " " + end}
+    </p></EditCardRow>
+    <EditCardRow label="After"><p className="edit-card-what" title={result}>{result}</p></EditCardRow>
+  </>;
 }
 
 /** An edit card reads at least this many words either side of its cut, a whole sentence or more, and at most CONTEXT_MOST. */
@@ -80,8 +111,7 @@ const midOf = ({ placements: [p] }: MappedWord) => (p!.start + p!.end) / 2;
 function KeptRun({ items, others }: { items: MappedWord[]; others: TimeRange[] }) {
   const runs: { other: boolean; items: MappedWord[] }[] = [];
   for (const word of items) {
-    const mid = midOf(word);
-    const other = others.some(r => mid >= r.start && mid < r.end);
+    const other = cutElsewhere(word, others);
     const last = runs.at(-1);
     if (last && last.other === other) last.items.push(word);
     else runs.push({ other, items: [word] });
