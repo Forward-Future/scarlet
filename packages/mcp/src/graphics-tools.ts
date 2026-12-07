@@ -23,10 +23,11 @@ import {
   type StyleGuideRecord,
   type Task,
 } from "@scarlet/shared";
-import type { Author } from "@scarlet/timeline";
+import { applyOps, type Author } from "@scarlet/timeline";
 import type { MediaSession } from "./media-session.js";
 import type { SessionErrorHelpers } from "./media-state.js";
 import type { RecordingAreas } from "./show-area.js";
+import { CAMERA_MOTION_NEXT, newCameraMotions, type CameraMotionIssue } from "./camera-motion.js";
 import { computeFramingPlan, FramingSpecSchema } from "./framing-plan.js";
 import { graphicChecks, visualWords } from "./visual-cues.js";
 import { round3 } from "./analysis.js";
@@ -184,6 +185,7 @@ export function registerGraphics(deps: GraphicsDeps) {
       const extraAssets = (args as { assets?: string[] }).assets;
       const waitSeconds = deps.waitLeft ? deps.waitLeft(20, 200) : 200;
       let outcome;
+      let previewCameraMotion: CameraMotionIssue[] = [];
       if (jobId) {
         if (html !== undefined || path !== undefined || styleGuideId !== undefined || graphicId !== undefined || basedOn !== undefined || framing !== undefined) {
           return errorText("Pass jobId by itself to wait for a graphic render already in progress.");
@@ -221,6 +223,9 @@ export function registerGraphics(deps: GraphicsDeps) {
           );
           checkOps = plan.ops as Array<Record<string, unknown>>;
           checkVersion = base.version;
+          try {
+            previewCameraMotion = newCameraMotions(base, applyOps(base, plan.ops), project.media, project.settings);
+          } catch { /* ignore invalid preview ops */ }
         }
         const context = deps.task?.context;
         const playhead = context && !context.mediaId ? context.time : undefined;
@@ -272,6 +277,7 @@ export function registerGraphics(deps: GraphicsDeps) {
         ...(result.missingFonts.length && { missingFonts: result.missingFonts, ...(result.installedFonts && { installedFonts: result.installedFonts }),
           next: "Not added. A font the editor named: ask them whether they will add its file or which installed font to use. A font you chose: use an installed one." }),
         ...(result.problems.length && { problems: result.problems }),
+        ...(previewCameraMotion.length && { cameraMotion: previewCameraMotion.slice(0, 20), cameraMotionNext: CAMERA_MOTION_NEXT }),
         checks, ...(result.checkAt !== undefined && { checkAt: result.checkAt }), renderSeconds: round3(result.renderMs / 1000),
       };
       return { content: [{ type: "text", text: JSON.stringify(summary) }, ...checkPictures(result.checks)] };
