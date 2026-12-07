@@ -1,3 +1,3 @@
 ## December 6, 2026
 
-- You can now choose a different model for each project from the chat header or let it follow your app default.
+- Each project remembers the model you pick in chat. Set the default for new projects in Settings → Models.

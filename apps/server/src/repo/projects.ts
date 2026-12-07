@@ -191,7 +191,7 @@ export class ProjectsRepo {
   /**
    * Update project metadata. Only a new head or a change to the video format moves "Last edited".
    */
-  update(id: string, patch: { chatModel?: ChatModel | null; mediaPaused?: boolean; name?: string; archived?: boolean; settings?: Partial<ProjectSettings>; head?: string | null }): Project {
+  update(id: string, patch: { chatModel?: ChatModel; mediaPaused?: boolean; name?: string; archived?: boolean; settings?: Partial<ProjectSettings>; head?: string | null }): Project {
     const row = this.db.prepare("SELECT * FROM projects WHERE id = ?").get(id) as ProjectRow | undefined;
     if (!row) throw new Error(`project ${id} not found`);
     const before = ProjectSettings.parse(JSON.parse(row.settings));
@@ -205,7 +205,7 @@ export class ProjectsRepo {
       .prepare(
         `UPDATE projects SET name = coalesce(?, name), settings = coalesce(?, settings),
            head = CASE WHEN ? THEN ? ELSE head END, archived = coalesce(?, archived), media_paused = coalesce(?, media_paused),
-           chat_model = CASE WHEN ? THEN ? ELSE chat_model END,
+           chat_model = coalesce(?, chat_model),
            format_set = CASE WHEN ? THEN 1 ELSE format_set END, updated_at = CASE WHEN ? THEN ? ELSE updated_at END WHERE id = ?`,
       )
       .run(
@@ -214,7 +214,7 @@ export class ProjectsRepo {
         Number(patch.head !== undefined), patch.head ?? null,
         patch.archived === undefined ? null : Number(patch.archived),
         patch.mediaPaused === undefined ? null : Number(patch.mediaPaused),
-        Number(patch.chatModel !== undefined), patch.chatModel ? JSON.stringify(ChatModel.parse(patch.chatModel)) : null,
+        patch.chatModel ? JSON.stringify(ChatModel.parse(patch.chatModel)) : null,
         Number(patch.settings !== undefined || !!patch.head), Number(edited), now(),
         id,
       );

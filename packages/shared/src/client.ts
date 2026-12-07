@@ -18,7 +18,7 @@ import type { AudioTrackSelection, Author, Change, CutAssessment, CutReview, Dia
 import type { EditActionRequest, EditActionResponse, WorkspaceEditSection, WorkspaceStateResponse } from "./workspaceState.js";
 import type { TransitionPack } from "./transitions.js";
 import type { SavedLut } from "./luts.js";
-import type { ActivityEntry, ExpandMediaPathsResponse, MusicReading, TrashedProject, FullRenderKeys, PlaybackCacheStatus, SourceCacheStatus, ProjectDetail, ProjectSummary, UpdateProjectRequest, Render, RenderFileInfo, RenderRequest, ServerSettings, User, WaveformResponse, RetakeGroup, LocalModelStatus, TelemetryUnavailable, HandoffResponse } from "./api.js";
+import type { ActivityEntry, ExpandMediaPathsResponse, MusicReading, TrashedProject, FullRenderKeys, PlaybackCacheStatus, SourceCacheStatus, ProjectDetail, ProjectSummary, CreateProjectRequest, UpdateProjectRequest, Render, RenderFileInfo, RenderRequest, ServerSettings, User, WaveformResponse, RetakeGroup, LocalModelStatus, TelemetryUnavailable, HandoffResponse } from "./api.js";
 import type { AgentHost, RunChoice } from "./agents.js";
 import type { AnswerOptions, CompleteTaskRequest, CreateTaskRequest, PictureMarks, RewordTaskRequest, TaskAttachment, Task, TaskEvent, TaskPrompt, TaskSkillDraft } from "./tasks.js";
 import type { KeepEditsRequest, UnkeepEditsRequest, KeptEdit, ApproveResponse, CreateNoteRequest, ProposeChangeRequest, ReviseRequest, UpdateNoteRequest, VersionSummary, DialogueCutsRequest, JoinCrossfades, FlagEditRequest, CutChoicesRequest, StagedCutRevision } from "./changes.js";
@@ -98,11 +98,11 @@ export class ScarletClient extends ClientTransport {
   projects() {
     return this.get<{ projects: ProjectSummary[] }>("/projects");
   }
-  createProject(body: { name: string; settings?: Partial<Project["settings"]> }) {
+  createProject(body: CreateProjectRequest) {
     return this.post<{ project: Project }>("/projects", body);
   }
-  createSampleProject() {
-    return this.post<{ project: Project }>("/projects/sample", {});
+  createSampleProject(body: Pick<CreateProjectRequest, "chatModel"> = {}) {
+    return this.post<{ project: Project }>("/projects/sample", body);
   }
   project(id: string) {
     return this.get<ProjectDetail>(`/projects/${id}`);

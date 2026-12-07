@@ -7,6 +7,7 @@ import { createProject, type MediaAsset } from "@scarlet/timeline";
 import type { LibraryMediaProject } from "@scarlet/shared";
 import * as client from "../../lib/client";
 import type { ScarletApi } from "../../lib/api";
+import { useModelPreferences } from "../../stores/modelPicker";
 import * as deviceProjects from "./deviceProjects";
 import { NewProjectModal } from "./NewProjectModal";
 
@@ -127,7 +128,10 @@ it("shows videos available on another computer, auto-names from selection, clear
   ];
   localStorage.setItem("scarlet.newProjectDevice", "dev-studio");
 
+  const prefs = useModelPreferences.getState();
+  const chatModel = { agent: "gemini", model: "gemini-4-neon" } as const;
   try {
+    prefs.setDefaultProjectModel(chatModel);
     await act(async () => root.render(
       <MemoryRouter>
         <NewProjectModal homes={homes} initialFiles={[]} empty={false} notice="" onClose={vi.fn()} />
@@ -177,7 +181,7 @@ it("shows videos available on another computer, auto-names from selection, clear
     await act(async () => submit.click());
     await flush();
 
-    expect(studioClient.createProject).toHaveBeenCalledWith({ name: "Screen Vertical" });
+    expect(studioClient.createProject).toHaveBeenCalledWith({ name: "Screen Vertical", chatModel });
     expect(studioClient.importMedia).toHaveBeenCalledTimes(2);
     expect(studioClient.importMedia).toHaveBeenNthCalledWith(1, created.id, expect.objectContaining({ mediaId: "med_b", deferFormat: true }));
     expect(studioClient.importMedia).toHaveBeenNthCalledWith(2, created.id, expect.objectContaining({ mediaId: "med_a", deferFormat: true }));
@@ -188,6 +192,7 @@ it("shows videos available on another computer, auto-names from selection, clear
     });
     expect(assign).toHaveBeenCalledWith(`/p/${created.id}?device=dev-studio&panel=media`);
   } finally {
+    useModelPreferences.setState(prefs, true);
     Object.defineProperty(window, "location", { value: prevLocation, configurable: true });
   }
 });

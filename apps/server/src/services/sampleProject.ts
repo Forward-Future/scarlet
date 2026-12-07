@@ -68,22 +68,22 @@ function existingSample(ctx: Ctx): SampleProject | null {
 const making = new WeakMap<Ctx, Promise<SampleProject>>();
 
 /** Opens the sample, making it first when the library doesn't have it. A second press while it is made gets the same one. */
-export function openSampleProject(ctx: Ctx, user?: User): Promise<SampleProject> {
+export function openSampleProject(ctx: Ctx, user?: User, chatModel?: Project["chatModel"]): Promise<SampleProject> {
   const found = existingSample(ctx);
   if (found) return Promise.resolve(found);
   const pending = making.get(ctx);
   if (pending) return pending;
-  const made = makeSampleProject(ctx, user ?? localUser(ctx)).finally(() => making.delete(ctx));
+  const made = makeSampleProject(ctx, user ?? localUser(ctx), chatModel).finally(() => making.delete(ctx));
   making.set(ctx, made);
   return made;
 }
 
 /** The sample project, as the library's Try a sample project button opens it. */
-export async function createSampleProject(ctx: Ctx, user?: User): Promise<Project> {
-  return (await openSampleProject(ctx, user)).project;
+export async function createSampleProject(ctx: Ctx, user?: User, chatModel?: Project["chatModel"]): Promise<Project> {
+  return (await openSampleProject(ctx, user, chatModel)).project;
 }
 
-async function makeSampleProject(ctx: Ctx, user: User): Promise<SampleProject> {
+async function makeSampleProject(ctx: Ctx, user: User, chatModel?: Project["chatModel"]): Promise<SampleProject> {
   const sample = readSample(ctx.options.sampleDir);
   const mediaId = newId("med");
   const asset: MediaAsset = {
@@ -94,7 +94,7 @@ async function makeSampleProject(ctx: Ctx, user: User): Promise<SampleProject> {
     transcriptId: newId("trs"),
     lastTranscription: { ...sample.media.lastTranscription, completedAt: now() },
   };
-  const project = ctx.repos.projects.insert(createProject(sample.name, videoFormat(asset) ?? {}), true);
+  const project = ctx.repos.projects.insert(createProject(sample.name, videoFormat(asset), chatModel), true);
   ctx.paths.ensureProject(project.id);
   const destination = join(ctx.paths.media(project.id), asset.path);
   try {

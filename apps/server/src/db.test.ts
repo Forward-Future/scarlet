@@ -347,7 +347,7 @@ it("finds what the start-up repairs and the export list look for without reading
   } finally { await ctx.close(); }
 });
 
-it("opens older projects with the default model and keeps a project choice through a restart", () => {
+it("opens older projects without a saved model and keeps the first choice through a restart", () => {
   const file = join(directory, "project-model.db");
   const library = openDb(file);
   const project = createRepos(library).projects.insert(createProject("Interview"));

@@ -44,14 +44,15 @@ export function projectRoutes(ctx: Ctx) {
 
   r.post("/projects", async (c) => {
     const body = await jsonBody(c, CreateProjectRequest);
-    const project = ctx.repos.projects.insert(createProject(body.name, body.settings ?? {}), !!body.settings && Object.keys(body.settings).length > 0);
+    const project = ctx.repos.projects.insert(createProject(body.name, body.settings, body.chatModel), !!body.settings && Object.keys(body.settings).length > 0);
     ctx.paths.ensureProject(project.id);
     ctx.bus.publish({ type: "project.updated", projectId: project.id, project });
     return c.json({ project }, 201);
   });
 
   r.post("/projects/sample", async (c) => {
-    const project = await createSampleProject(ctx, c.get("user"));
+    const { chatModel } = await jsonBody(c, CreateProjectRequest.pick({ chatModel: true }));
+    const project = await createSampleProject(ctx, c.get("user"), chatModel);
     return c.json({ project }, 201);
   });
 

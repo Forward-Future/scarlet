@@ -23,7 +23,7 @@ import { AgentSignIn, AgentUpdate, canSignIn, useLocalHost } from "../shell/Agen
 import { Icon } from "../ui/primitives";
 import { MENU_ITEM_CLASS } from "../shell/WorkspaceNavigation";
 
-export const PROJECT_MODEL_UNAVAILABLE = "This project’s model is unavailable. Choose another model or use the app default.";
+export const PROJECT_MODEL_UNAVAILABLE = "This project’s model is unavailable. Choose another model.";
 export const NO_AGENT_REASON = "Sign in with Claude, ChatGPT or Google to let Scarlet edit";
 
 /** True when `choice` picks a different model, effort, or speed tier than `task` is currently set to run with. */
@@ -103,7 +103,7 @@ function agentAvailability(
     : available.length ? "Show a model in Settings to start an edit"
     : agents.length ? "Couldn’t read the model list. Refresh models to try again."
     : hasConfiguredHost ? "The model is offline" : NO_AGENT_REASON;
-  return { pick, projectModel, missing, agents, choices, selected, effective, none: !effective, unavailableReason, hasCatalog: available.length > 0, hasConfiguredHost };
+  return { pick, missing, agents, choices, selected, effective, none: !effective, unavailableReason, hasCatalog: available.length > 0, hasConfiguredHost };
 }
 
 /** A grid, so that why a sign-in failed, which AgentSignIn draws after its button, is a row under the name and the button. */
@@ -151,7 +151,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
 }) {
   const inProject = !!useMatch("/p/:id/*");
   const setSetupOpen = useUiStore((s) => s.setAgentSetupOpen);
-  const { pick, projectModel, missing, agents, choices, selected, effective, none, unavailableReason, hasCatalog, hasConfiguredHost } = useAgentAvailability(modelScope);
+  const { pick, missing, agents, choices, selected, effective, none, unavailableReason, hasCatalog, hasConfiguredHost } = useAgentAvailability(modelScope);
   const projectId = useProjectStore(s => modelScope === "project" ? s.current?.id : undefined);
   const [saveError, setSaveError] = useState("");
   const lastSave = useRef(0);
@@ -218,11 +218,8 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
 
   useLayoutEffect(() => {
     if (!open || !panel.current || !trigger.current) return;
-    // With just one or two models, make room for the settings menu inside the scrolling panel.
-    const gear = gearMenu.current;
-    panel.current.style.minHeight = gear ? `${gear.offsetTop + gear.offsetHeight + 8}px` : "";
     placeModelSelector(panel.current, trigger.current, direction, variant === "menu");
-  }, [open, drawer, gearOpen, direction, variant]);
+  }, [open, drawer, direction, variant]);
 
   useEffect(() => {
     if (open && searchOpen) searchField.current?.focus();
@@ -324,7 +321,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
     );
   }
 
-  const saveProjectModel = (chatModel: AgentPick | null) => {
+  const saveProjectModel = (chatModel: AgentPick) => {
     if (!projectId) return;
     const attempt = ++lastSave.current;
     setSaveError("");
@@ -550,13 +547,6 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
                   // The shared menu's surface and rows (Dropdown, MENU_ITEM_CLASS), as the header's ⋯ menu has.
                   className="absolute right-2 top-[38px] z-20 w-44 card shadow-2xl p-1"
                 >
-                  {projectId && effective && (
-                    <button type="button" role="menuitem" className={`${MENU_ITEM_CLASS} text-fg`}
-                      title="Use this model in every project without its own choice"
-                      onClick={() => { setAppModel(effective); setGearOpen(false); gearButton.current?.focus(); }}>
-                      Set as app default
-                    </button>
-                  )}
                   {inProject ? (
                     <>
                       <button
@@ -723,27 +713,9 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
               )}
             </>
           )}
-          {projectId && (projectModel || effective) && (
-            <div className="flex shrink-0 items-center justify-between gap-2 border-t border-line/60 px-3 py-2 text-[12px]">
-              <span className={missing ? "truncate text-warn" : "truncate text-muted"} role="status">
-                {missing ? `${pick.model ?? AGENT_LABEL[pick.agent]} unavailable`
-                  : projectModel ? "This project only" : "Using app default"}
-              </span>
-              <button type="button" className="shrink-0 font-medium text-muted hover:text-fg hover:underline"
-                title={projectModel ? "Follow the app default for this project" : "Keep this model even if the app default changes"}
-                onClick={() => {
-                  saveProjectModel(projectModel ? null : effective);
-                  if (projectModel) {
-                    setScope("all");
-                    setSearch("");
-                    setSearchOpen(false);
-                    setDrawer("none");
-                  }
-                }}>
-                {projectModel ? "Use app default" : "Keep for this project"}
-              </button>
-            </div>
-          )}
+          {missing && <p role="status" className="border-t border-line/60 px-3 py-2 text-[12px] text-warn break-words">
+            {pick.model ?? AGENT_LABEL[pick.agent]} is unavailable. Choose another model.
+          </p>}
           {saveError && <p role="alert" className="border-t border-line/60 px-3 py-2 text-[12px] text-warn">{saveError}</p>}
         </div>
       )}

@@ -19,6 +19,7 @@ import type {
   KitPreference,
   CreateNoteRequest,
   UpdateNoteRequest,
+  CreateProjectRequest,
   UpdateProjectRequest,
   ReviseRequest,
   CreateTaskRequest,
@@ -42,7 +43,7 @@ import type {
   VersionSummary,
 } from "@scarlet/shared";
 import type { AudioTrackSelection, Change, MediaAsset, Note, Project, Timeline, TimelineDiff, TimeRange, Transcript } from "@scarlet/timeline";
-import { adjustCut, adjustEdit, applyOps, aspectSize, diffTimelines, frameAligned, newId, putBackCut, timelineDuration, ASPECT_PRESETS } from "@scarlet/timeline";
+import { adjustCut, adjustEdit, applyOps, aspectSize, diffTimelines, frameAligned, newId, putBackCut, timelineDuration, createProject } from "@scarlet/timeline";
 import type { ApproveResponse, FilesOnTheWay, HandoffResponse, StagedCutRevision, TrashedProject } from "@scarlet/shared";
 import type { ScarletApi } from "../api";
 import { bootBackgroundActivity } from "./background";
@@ -109,19 +110,9 @@ export class MockClient implements ScarletApi {
     const projects = this.store.db.projects.filter(p => !this.trashBin.has(p.id)).map(p => ({ ...this.store.summary(p.id) }));
     return this.latency({ projects }, 200);
   }
-  async createProject(body: { name: string; settings?: Partial<Project["settings"]> }): Promise<{ project: Project }> {
+  async createProject(body: CreateProjectRequest): Promise<{ project: Project }> {
     this.requireAuth();
-    const aspect = body.settings?.aspect ?? "16:9";
-    const dims = ASPECT_PRESETS[aspect] ?? { width: 1920, height: 1080 };
-    const project: Project = {
-      id: newId("prj"),
-      name: body.name,
-      settings: { fps: 30, sampleRate: 48000, audioChannels: 2, aspect, ...dims, ...body.settings },
-      media: [],
-      head: null,
-      createdAt: now(),
-      updatedAt: now(),
-    };
+    const project = createProject(body.name, body.settings, body.chatModel);
     this.store.projectBranches(project);
     this.store.db.projects.unshift(project);
     this.store.db.summaries[project.id] = { id: project.id, name: project.name, settings: project.settings, head: null, mediaCount: 0, pendingChanges: 0, openNotes: 0, createdAt: project.createdAt, updatedAt: project.updatedAt };
@@ -129,11 +120,11 @@ export class MockClient implements ScarletApi {
     this.store.db.versions[project.id] = [];
     return this.latency({ project }, 250);
   }
-  async createSampleProject(): Promise<{ project: Project }> {
+  async createSampleProject(body: Pick<CreateProjectRequest, "chatModel"> = {}): Promise<{ project: Project }> {
     this.requireAuth();
     const demo = this.store.db.projects[0];
     if (demo) return this.latency({ project: demo }, 250);
-    return this.createProject({ name: "Sample project" });
+    return this.createProject({ name: "Sample project", ...body });
   }
   async workspace(id: string) {
     this.requireAuth();
@@ -189,7 +180,7 @@ export class MockClient implements ScarletApi {
     const s = this.store.summary(id);
     const expected = body.expectedFormat;
     if (expected && (project.head !== expected.head || JSON.stringify(project.settings) !== JSON.stringify(expected.settings))) return { project };
-    if (body.chatModel !== undefined) project.chatModel = body.chatModel ?? undefined;
+    if (body.chatModel) project.chatModel = body.chatModel;
     if (typeof body.mediaPaused === "boolean") project.mediaPaused = body.mediaPaused;
     if (typeof body.archived === "boolean") {
       project.archived = body.archived;
