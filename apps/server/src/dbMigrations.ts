@@ -1,3 +1,4 @@
+import { STYLE_GUIDE_LIMITS } from "@scarlet/shared";
 import { LEFT_OUT_READING } from "@scarlet/timeline";
 import type { Db } from "./db.js";
 import { humanDuration } from "./logText.js";
@@ -466,6 +467,52 @@ export function ensureProjectRowRevision(db: Db): void {
     BEGIN UPDATE projects SET row_revision = OLD.row_revision + 1 WHERE id = NEW.id; END;`);
 }
 
+const STYLE_TRIM_WS = "' ' || char(9, 10, 13)";
+
+function styleGuideValidationBody(): string {
+  const L = STYLE_GUIDE_LIMITS;
+  const trim = (expr: string) => `trim(${expr}, ${STYLE_TRIM_WS})`;
+  const itemCheck = (field: "graphics" | "transitions" | "sounds" | "assets", condition: string, message: string) =>
+    `  SELECT RAISE(ABORT, '${message}') WHERE json_type(NEW.json, '$.${field}') = 'array' AND EXISTS (SELECT 1 FROM json_each(NEW.json, '$.${field}') WHERE ${condition});`;
+
+  return [
+    "  SELECT RAISE(ABORT, 'style_guides.json must be a valid JSON object') WHERE CASE WHEN NOT json_valid(NEW.json) THEN 1 ELSE json_type(NEW.json) != 'object' END;",
+    ...(["graphics", "transitions", "sounds", "assets"] as const).flatMap(field => [
+      `  SELECT RAISE(ABORT, 'style_guides.${field} must be a JSON array') WHERE json_type(NEW.json, '$.${field}') IS NOT NULL AND json_type(NEW.json, '$.${field}') != 'array';`,
+      `  SELECT RAISE(ABORT, 'style_guides.${field} items must be JSON objects') WHERE json_type(NEW.json, '$.${field}') = 'array' AND EXISTS (SELECT 1 FROM json_each(NEW.json, '$.${field}') WHERE type != 'object');`,
+    ]),
+    itemCheck("graphics", `coalesce(json_type(value, '$.name'), '') != 'text' OR length(${trim("json_extract(value, '$.name')")}) NOT BETWEEN 1 AND ${L.itemName}`, `style_guides graphic name must be 1 to ${L.itemName} characters`),
+    itemCheck("graphics", `json_type(value, '$.usageRule') IS NOT NULL AND (json_type(value, '$.usageRule') != 'text' OR length(${trim("json_extract(value, '$.usageRule')")}) > ${L.usageRule})`, `style_guides graphic usageRule must be at most ${L.usageRule} characters`),
+    itemCheck("graphics", `json_type(value, '$.placement') IS NOT NULL AND (json_type(value, '$.placement') != 'text' OR length(${trim("json_extract(value, '$.placement')")}) > ${L.graphicPlacement})`, `style_guides graphic placement must be at most ${L.graphicPlacement} characters`),
+    itemCheck("graphics", `json_type(value, '$.html') IS NOT NULL AND (json_type(value, '$.html') != 'text' OR length(json_extract(value, '$.html')) > ${L.graphicHtml})`, `style_guides graphic html must be at most ${L.graphicHtml} characters`),
+    itemCheck("transitions", `coalesce(json_type(value, '$.name'), '') != 'text' OR length(${trim("json_extract(value, '$.name')")}) NOT BETWEEN 1 AND ${L.itemName}`, `style_guides transition name must be 1 to ${L.itemName} characters`),
+    itemCheck("transitions", `json_type(value, '$.usageRule') IS NOT NULL AND (json_type(value, '$.usageRule') != 'text' OR length(${trim("json_extract(value, '$.usageRule')")}) > ${L.usageRule})`, `style_guides transition usageRule must be at most ${L.usageRule} characters`),
+    itemCheck("transitions", `json_type(value, '$.soundId') IS NOT NULL AND (json_type(value, '$.soundId') != 'text' OR length(${trim("json_extract(value, '$.soundId')")}) NOT BETWEEN 1 AND ${L.transitionSoundId})`, `style_guides transition soundId must be 1 to ${L.transitionSoundId} characters`),
+    itemCheck("transitions", `json_type(value, '$.packId') IS NOT NULL AND (json_type(value, '$.packId') != 'text' OR length(json_extract(value, '$.packId')) > ${L.transitionPackId})`, `style_guides transition packId must be at most ${L.transitionPackId} characters`),
+    itemCheck("transitions", `json_type(value, '$.packName') IS NOT NULL AND (json_type(value, '$.packName') != 'text' OR length(json_extract(value, '$.packName')) > ${L.transitionPackName})`, `style_guides transition packName must be at most ${L.transitionPackName} characters`),
+    itemCheck("sounds", `coalesce(json_type(value, '$.name'), '') != 'text' OR length(${trim("json_extract(value, '$.name')")}) NOT BETWEEN 1 AND ${L.itemName}`, `style_guides sound name must be 1 to ${L.itemName} characters`),
+    itemCheck("sounds", `json_type(value, '$.usageRule') IS NOT NULL AND (json_type(value, '$.usageRule') != 'text' OR length(${trim("json_extract(value, '$.usageRule')")}) > ${L.usageRule})`, `style_guides sound usageRule must be at most ${L.usageRule} characters`),
+    itemCheck("sounds", `json_type(value, '$.builtInId') IS NOT NULL AND (json_type(value, '$.builtInId') != 'text' OR length(${trim("json_extract(value, '$.builtInId')")}) NOT BETWEEN 1 AND ${L.soundBuiltInId})`, `style_guides sound builtInId must be 1 to ${L.soundBuiltInId} characters`),
+    itemCheck("assets", `coalesce(json_type(value, '$.name'), '') != 'text' OR length(json_extract(value, '$.name')) NOT BETWEEN 1 AND ${L.assetName}`, `style_guides asset name must be 1 to ${L.assetName} characters`),
+    itemCheck("assets", `json_type(value, '$.mime') IS NOT NULL AND (json_type(value, '$.mime') != 'text' OR length(json_extract(value, '$.mime')) > ${L.assetMime})`, `style_guides asset mime must be at most ${L.assetMime} characters`),
+    "  SELECT RAISE(ABORT, 'style_guides.colorLook must be a JSON object') WHERE json_type(NEW.json, '$.colorLook') IS NOT NULL AND json_type(NEW.json, '$.colorLook') != 'object';",
+    `  SELECT RAISE(ABORT, 'style_guides colorLook name must be at most ${L.colorLookName} characters') WHERE json_type(NEW.json, '$.colorLook') = 'object' AND json_type(NEW.json, '$.colorLook.name') IS NOT NULL AND (json_type(NEW.json, '$.colorLook.name') != 'text' OR length(${trim("json_extract(NEW.json, '$.colorLook.name')")}) > ${L.colorLookName});`,
+    `  SELECT RAISE(ABORT, 'style_guides colorLook notes must be at most ${L.colorLookNotes} characters') WHERE json_type(NEW.json, '$.colorLook') = 'object' AND json_type(NEW.json, '$.colorLook.notes') IS NOT NULL AND (json_type(NEW.json, '$.colorLook.notes') != 'text' OR length(${trim("json_extract(NEW.json, '$.colorLook.notes')")}) > ${L.colorLookNotes});`,
+    `  SELECT RAISE(ABORT, 'style_guides colorLook lutName must be at most ${L.colorLookLutName} characters') WHERE json_type(NEW.json, '$.colorLook') = 'object' AND json_type(NEW.json, '$.colorLook.lutName') IS NOT NULL AND (json_type(NEW.json, '$.colorLook.lutName') != 'text' OR length(${trim("json_extract(NEW.json, '$.colorLook.lutName')")}) > ${L.colorLookLutName});`,
+    "  SELECT RAISE(ABORT, 'style_guides.previewBackdrop must be a JSON object') WHERE json_type(NEW.json, '$.previewBackdrop') IS NOT NULL AND json_type(NEW.json, '$.previewBackdrop') != 'object';",
+    `  SELECT RAISE(ABORT, 'style_guides previewBackdrop name must be 1 to ${L.backdropName} characters') WHERE json_type(NEW.json, '$.previewBackdrop') = 'object' AND (coalesce(json_type(NEW.json, '$.previewBackdrop.name'), '') != 'text' OR length(${trim("json_extract(NEW.json, '$.previewBackdrop.name')")}) NOT BETWEEN 1 AND ${L.backdropName});`,
+    `  SELECT RAISE(ABORT, 'style_guides previewBackdrop sourceProjectName must be at most ${L.backdropProjectName} characters') WHERE json_type(NEW.json, '$.previewBackdrop') = 'object' AND json_type(NEW.json, '$.previewBackdrop.sourceProjectName') IS NOT NULL AND (json_type(NEW.json, '$.previewBackdrop.sourceProjectName') != 'text' OR length(${trim("json_extract(NEW.json, '$.previewBackdrop.sourceProjectName')")}) > ${L.backdropProjectName});`,
+  ].join("\n");
+}
+
+function styleGuideValidationTriggers(): Array<{ name: string; sql: string }> {
+  const body = styleGuideValidationBody();
+  return [
+    { name: "style_guides_validate_insert", sql: `CREATE TRIGGER style_guides_validate_insert BEFORE INSERT ON style_guides\nBEGIN\n${body}\nEND` },
+    { name: "style_guides_validate_update", sql: `CREATE TRIGGER style_guides_validate_update BEFORE UPDATE OF json ON style_guides\nBEGIN\n${body}\nEND` },
+  ];
+}
+
 /**
  * A project's style guide. Like the read indexes, it is installed by name rather than by a migration number, so a
  * checkout and a release sharing a library don't take each other's numbers. A library from a build that had saved
@@ -482,6 +529,19 @@ export function ensureGraphics(db: Db): void {
     updated_at TEXT NOT NULL
   );
   CREATE UNIQUE INDEX IF NOT EXISTS style_guides_name ON style_guides(name COLLATE NOCASE);`);
+  // Enforce the style guide record's field-length and JSON-shape limits inside SQLite itself so even direct
+  // database writes cannot persist an over-long usageRule or placement that would fail when Scarlet reads styles.
+  const triggers = styleGuideValidationTriggers();
+  const stale = () => triggers.filter(({ name, sql }) => {
+    const row = db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = ?").get(name) as { sql: string | null } | undefined;
+    return row?.sql !== sql;
+  });
+  if (!stale().length) return;
+  db.transaction(() => {
+    for (const { name, sql } of stale()) {
+      db.exec(`DROP TRIGGER IF EXISTS ${name}; ${sql};`);
+    }
+  }, "immediate")();
 }
 
 /** Learn mode sessions: reference videos studied into linked styles and skills. */
