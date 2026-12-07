@@ -382,6 +382,30 @@ describe("timeline_framing", () => {
     } finally { await c.close(); }
   });
 
+  it("keeps the visual's identity when its supporting camera plan becomes ordinary timeline ops", async () => {
+    const c = await connect();
+    try {
+      mock.state.timeline.tracks = [
+        { id: "v1", kind: "video", name: "Camera", muted: false, hidden: false,
+          clips: [makeMediaClip("m1", 0, 30, 0, { id: "speaker", volume: 0 })] },
+      ];
+      await ok(c, "timeline_get");
+      await ok(c, "timeline_propose", {
+        description: "Show the demo beside the speaker", reason: "Keep both in view.",
+        ops: [
+          { op: "addTrack", track: { id: "visuals", kind: "video", name: "Inserts", muted: false, hidden: false, clips: [] } },
+          { op: "addClip", trackId: "visuals", clip: { kind: "media", id: "demo", mediaId: "scr", timelineIn: 5, sourceIn: 0, sourceOut: 5, volume: 0 } },
+        ],
+        framing: { mediaId: "m1", trackId: "v1", framings: [
+          { at: 4.5, show: [35, 5, 65, 85], align: "left", over: 0.5 },
+          { at: 10, show: [0, 0, 100, 100], over: 0.5 },
+        ], to: 10.5 },
+      });
+      expect(proposed()).toMatchObject([{ framedVisualId: "demo" }]);
+      expect(proposed()[0]!.ops.some(op => op.op === "updateClip")).toBe(true);
+    } finally { await c.close(); }
+  });
+
   it("refuses saving an empty side-shift via timeline_framing ahead of graphics, and bundles graphic + framing atomically in timeline_propose", async () => {
     mock.state.project.media.push(
       { id: "gfx_rumor", kind: "graphic", name: "Rumor.png", path: "gfx_rumor.png", duration: 9, width: 1920, height: 1080, hasAlpha: true, hasAudio: false },
@@ -473,6 +497,7 @@ describe("timeline_framing", () => {
         ],
       });
       expect(bundled.isError).toBeFalsy();
+      expect(savedBody).not.toHaveProperty("framedVisualId"); // A shared move has no single owner.
       const submittedOps = savedBody!.ops as Array<{ op: string }>;
       expect(submittedOps.some(o => o.op === "addClip")).toBe(true);
       expect(submittedOps.some(o => o.op === "updateClip")).toBe(true);

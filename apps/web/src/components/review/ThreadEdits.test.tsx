@@ -174,7 +174,7 @@ it("waits for the engine's first edit list instead of flashing raw saved edits, 
 });
 
 it("words the request to reject one edit by its time and name", () => {
-  expect(rejectInstruction({ time: 62, label: "captions" })).toBe("The editor rejected the edit at 1:02, “captions”. Put back exactly what it changed and leave every other edit as it is.");
+  expect(rejectInstruction({ time: 62, label: "captions" })).toBe("The editor rejected the edit at 1:02, “captions”. Undo the whole edit and preserve independent edits.");
   expect(rejectInstruction({ label: "captions" })).toMatch(/^The editor rejected “captions”\. /);
   expect(rejectInstruction({})).toMatch(/^The editor rejected this edit\. /);
 });

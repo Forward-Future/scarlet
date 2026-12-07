@@ -50,6 +50,35 @@ export function mergeSameMomentEdits(edits: readonly Named[], keepApart: (edit: 
   return edits.flatMap((edit, i) => dropped.has(i) ? [] : [mergedAt.get(i) ?? edit]);
 }
 
+/**
+ * The placement tool explicitly paired one visual with its framing. Keep that decision
+ * together even when the author listed the move separately and flagged the visual.
+ * Multiple independent revision targets or checks that cannot fit must stay addressable.
+ */
+export function framedVisualEdit(body: ProposeChangeRequest, ranges: readonly TimeRange[]): Named | undefined {
+  const id = body.framedVisualId;
+  if (!id || !body.ops || ranges.length !== 1) return;
+  const placements = body.ops.filter(op => op.op === "addClip");
+  if (placements.length !== 1 || placements[0]!.clip.id !== id || placements[0]!.clip.kind !== "media") return;
+  if (!body.ops.some(op => op.op === "updateClip" && op.clipId !== id)) return;
+  if (!body.ops.every(op => op.op === "addClip" || (op.op === "addTrack" && !op.track.clips.length) ||
+      op.op === "splitClip" || (op.op === "updateClip" && (op.clipId === id ||
+        Object.keys(op.patch).every(key => key === "transform" || key === "keyframes" || key === "mask"))))) return;
+  const parts = body.timelineEdits ?? [];
+  if (parts.some(e => e.range.start >= ranges[0]!.end || e.range.end <= ranges[0]!.start)) return;
+  const checks = distinct(parts.map(e => e.check)).join(" ");
+  const revisions = parts.flatMap(e => e.replaces ? [e.replaces] : []);
+  if (checks.length > 120 || revisions.length > 1) return;
+  const range = ranges[0]!;
+  const row = parts.length ? combine(parts) : { label: body.description.slice(0, LABEL_MAX), reason: body.reason, range };
+  return {
+    ...row,
+    range: { start: Math.min(range.start, row.range.start), end: Math.max(range.end, row.range.end) },
+    ...(checks && { check: checks }),
+    ...(revisions.length && { replaces: revisions[0] }),
+  };
+}
+
 function combine(parts: readonly Named[]): Named {
   const range: TimeRange = {
     start: Math.min(...parts.map(p => p.range.start)),
