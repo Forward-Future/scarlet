@@ -1,4 +1,4 @@
-import { ProgressStage, type Task, type TaskEvent } from "@scarlet/shared";
+import { createdMixOf, offersExport, ProgressStage, type Task, type TaskEvent } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { appliedEditSummary } from "../components/review/cutReviewDetails";
 import { lengthLabel, plural } from "./format";
@@ -160,7 +160,7 @@ function extractHandOffMilestones(
 
   for (const event of handOff.events) {
     if (event.type === "log" && event.data?.kind === "editor_progress") {
-      if (event.data.scanPage || typeof event.data.reviewCounter === "string") continue;
+      if (event.data.scanPage || typeof event.data.reviewCounter === "string" || offersExport(event) || createdMixOf(event)) continue;
       if (typeof event.data.stageResult === "string") {
         const res = event.data.stageResult.trim();
         if (res && plain(res) && res.length <= 120) stageResult = res;
@@ -326,7 +326,7 @@ export function requestProgress({
     }
 
     if (event.type === "log" && event.data?.kind === "editor_progress") {
-      if (event.data.scanPage || typeof event.data.reviewCounter === "string") continue;
+      if (event.data.scanPage || typeof event.data.reviewCounter === "string" || offersExport(event) || createdMixOf(event)) continue;
       if (event.data.stage) {
         const parsed = ProgressStage.safeParse(event.data);
         if (parsed.success && plain(parsed.data.stage)) {

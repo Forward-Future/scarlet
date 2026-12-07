@@ -152,6 +152,8 @@ export interface ChatActions {
   reviewLearning?(learningId: string): void;
   /** Open Export, from the Open Export pill under a reply that pointed the editor there instead of rendering. */
   openExport?(range?: TimeRange): void;
+  /** Switch directly to a new mix created by a thread. */
+  openMix?(branch: string): Promise<void> | void;
 }
 
 /** Which part of the column of edits a request was last looked at in: Needs review ("need", or none), Working or Done. */

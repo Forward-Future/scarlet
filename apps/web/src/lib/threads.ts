@@ -1,4 +1,4 @@
-import { closingCheckFailed, harnessOf, taskDialogueOperation, matchesEdit, noteThread, DialogueScanPage, offersExport, requestText, taskRecoveryAction, taskWasStopped, type Task, type TaskEvent, type Thread, type ThreadEdit } from "@scarlet/shared";
+import { closingCheckFailed, createdMixOf, harnessOf, taskDialogueOperation, matchesEdit, noteThread, DialogueScanPage, offersExport, requestText, taskRecoveryAction, taskWasStopped, type Task, type TaskEvent, type Thread, type ThreadEdit } from "@scarlet/shared";
 import { clock, parseTimestamp } from "./format";
 import { cutSummary, dialogueReceipt, mergeRanges, rangesOverlap, reviewReasons, type TimeRange, type Author, type Change, type Note } from "@scarlet/timeline";
 import { appliedEditSummary, passReceipt } from "../components/review/cutReviewDetails";
@@ -249,8 +249,8 @@ export function threadConversation(thread: Thread, notes: Note[], events: Record
         }
         continue;
       }
-      // Pointing the editor to Export is the reply's Open Export button, not words of its own (`Turn`).
-      if (ev.type === "log" && ev.data?.kind === "editor_progress" && ev.text.trim() && !offersExport(ev)) {
+      // Pointing the editor to Export or a newly created mix renders its own link control in `Turn`, not a plain progress line.
+      if (ev.type === "log" && ev.data?.kind === "editor_progress" && ev.text.trim() && !offersExport(ev) && !createdMixOf(ev)) {
         const entry: ProgressEntry = { kind: "progress", taskId: t.id, at: ev.at ?? t.createdAt ?? "", text: ev.text.trim() };
         const result = ev.data.scanPage ? DialogueScanPage.safeParse(ev.data.scanPage) : undefined;
         if (result?.success) {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Change, Note } from "@scarlet/timeline";
 import { Task } from "./tasks.js";
-import { buildThreads, countReviewDecisions, noteThread, requestText, reuseThreads, threadRevision } from "./threads.js";
+import { archivedMixName, buildThreads, countReviewDecisions, isArchivedMixName, noteThread, requestText, reuseThreads, threadRevision, unarchivedMixName } from "./threads.js";
 import { aboutChange, openDialogueReview, sameRun } from "./taskQueue.js";
 import { callNumbers } from "./passCalls.js";
 import { taskRunKind } from "./skillCommands.js";
@@ -422,5 +422,15 @@ describe("reuseThreads", () => {
     const first = buildThreads({ changes: [made], tasks: [edit], notes: [] });
     const next = buildThreads({ changes: [{ ...made }], tasks: [edit], notes: [] });
     expect(reuseThreads(first, next)[0]).toBe(next[0]);
+  });
+});
+
+describe("archivedMixName", () => {
+  it("detects and strips the retired suffix while leaving ordinary mix names intact", () => {
+    const retired = archivedMixName("Vertical Short (v1)");
+    expect(isArchivedMixName(retired)).toBe(true);
+    expect(unarchivedMixName(retired)).toBe("Vertical Short (v1)");
+    expect(isArchivedMixName("Vertical Short (deleted)")).toBe(false);
+    expect(unarchivedMixName("Vertical Short (deleted)")).toBe("Vertical Short (deleted)");
   });
 });
