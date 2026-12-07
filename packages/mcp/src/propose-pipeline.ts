@@ -67,6 +67,7 @@ import { changedInserts, insertCues, insertFrames } from "./visual-cues.js";
 import type { MediaSession } from "./media-session.js";
 import type { SessionErrorHelpers } from "./media-state.js";
 import type { registerPerception } from "./perception-tools.js";
+import { CAMERA_MOTION_NEXT, newCameraMotions } from "./camera-motion.js";
 import { newReturnFramings, RETURN_FRAMING_NEXT } from "./return-framing.js";
 import { NO_AREA_UNCHECKED_NEXT, showAreaFindings, showAreaRefusal, type NoAreaSet, type RecordingAreas } from "./show-area.js";
 import { insetStretches, presetInset, type FaceReading, type InsetPresenter, type PresetInset } from "./sync-layout.js";
@@ -493,13 +494,14 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       }
       return { cues, pictures };
     }
-    const [{ bare, beneath, returns }, briefNow, framedNow, insetNow, eyesNow, snapNow, edgesNow, inserts] = await together(
+    const [{ bare, beneath, returns, motion }, briefNow, framedNow, insetNow, eyesNow, snapNow, edgesNow, inserts] = await together(
       async () => checked ? await readProject().then(({ project }) => ({
         bare: backgroundShows(before, checked, project.media, project.settings),
         beneath: pictureBeneathShows(before, checked, project.media, project.settings),
         returns: newReturnFramings(before, checked, project.media, project.settings),
+        motion: newCameraMotions(before, checked, project.media, project.settings),
       }))
-        .catch(withoutOnce("failed to check what this edit shows with nothing behind it", { bare: [], beneath: [], returns: [] })) : { bare: [], beneath: [], returns: [] },
+        .catch(withoutOnce("failed to check what this edit shows with nothing behind it", { bare: [], beneath: [], returns: [], motion: [] })) : { bare: [], beneath: [], returns: [], motion: [] },
       async () => checked ? await briefOn(before, checked, early, readProject).catch(error => { noteUnmeasured("the pictures this edit shows briefly", error); return undefined; }) : undefined,
       () => framing = checked ? framedOn(before, checked, undefined, readProject).catch(error => { noteUnmeasured("the framing this edit made", error); return undefined; }) : framing,
       async () => caps.images && checked ? await insetLooks(before, checked, readProject).catch(error => { noteUnmeasured("pictures of the inset", error); return undefined; }) : undefined,
@@ -542,6 +544,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       ...(edges.length && { edgeStrips: edges.slice(0, 20), edgeStripsNext: EDGE_STRIPS_NEXT }),
       ...(brief.length && { briefPictures: brief.slice(0, 20), briefNext: briefPicturesNext(brief) }),
       ...(returns.length && { returnFraming: returns.slice(0, 20), returnFramingNext: RETURN_FRAMING_NEXT }),
+      ...(motion.length && { cameraMotion: motion.slice(0, 20), cameraMotionNext: CAMERA_MOTION_NEXT }),
       ...(graphicEnds.length && { graphicEndsBeforeCut: graphicEnds.slice(0, 20), graphicEndsBeforeCutNext: GRAPHIC_ENDS_BEFORE_CUT_NEXT }),
       ...(graphicReturnHolds.length && { graphicHoldsDuringReturn: graphicReturnHolds.slice(0, 20), graphicHoldsDuringReturnNext: GRAPHIC_HOLDS_DURING_RETURN_NEXT }),
       ...(briefNow?.unread.length && { recordingCutsUnread: briefNow.unread }),

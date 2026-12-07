@@ -38,6 +38,7 @@ import {
   round3,
 } from "./analysis.js";
 import { BriefPicturesInput, type RecordingCut } from "./brief-pictures.js";
+import { CAMERA_MOTION_NEXT, newCameraMotions } from "./camera-motion.js";
 import { parseSubRip } from "./subrip.js";
 import { firstCutRanges, KeepsNeedRevision } from "./first-cut-ranges.js";
 import { cornerOf, CORNERS, coverOnText, frameShown, boxInCorner, type Box } from "./framing.js";
@@ -120,13 +121,12 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
         if (emptyShifts.length) throw new Error(emptySideShiftError(emptyShifts, "timeline_framing"));
       }
       // Check whether any gliding move runs across a screen change (recording cut or clip source jump across one).
-      const mediaRun = (() => {
-        const laid = (() => { try { return applyOps(before, plan.ops); } catch { return before; } })();
-        return laid.tracks
-          .filter(t => t.kind === "video" && !t.hidden && (!trackId || t.id === trackId))
-          .flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false && c.mediaId === mediaId))
-          .sort((a, b) => a.timelineIn - b.timelineIn);
-      })();
+      const laid = (() => { try { return applyOps(before, plan.ops); } catch { return before; } })();
+      const mediaRun = laid.tracks
+        .filter(t => t.kind === "video" && !t.hidden && (!trackId || t.id === trackId))
+        .flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false && c.mediaId === mediaId))
+        .sort((a, b) => a.timelineIn - b.timelineIn);
+      const previewCameraMotion = preview ? newCameraMotions(before, laid, project.media, project.settings) : [];
       const hasMoves = plan.frames.some(f => f.arrives === "move");
       const mediaAsset = project.media.find(m => m.id === mediaId);
       const mediaSize = { width: mediaAsset?.width || project.settings.width, height: mediaAsset?.height || project.settings.height };
@@ -213,6 +213,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
           // Named once ahead of the list: among a hundred framings, the few with text under a cover or a glide across a screen change were read past.
           ...(covered.length && { textUnderCover: covered }),
           ...(acrossChange.length && { movesAcrossScreenChange: acrossChange }),
+          ...(previewCameraMotion.length && { cameraMotion: previewCameraMotion.slice(0, 20), cameraMotionNext: CAMERA_MOTION_NEXT }),
           video: `${project.settings.width}x${project.settings.height}`, framings: report,
           ...(unread && { textUnread: `The recording's text at ${unread} of these frames isn't read yet. It is being read now: a later call, or a preview, reports it.` }) }) }];
       if (caps.images && !saved?.isError) {

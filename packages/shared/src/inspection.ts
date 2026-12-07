@@ -187,10 +187,16 @@ export const SMALL_TEXT_PERCENT = 2.5;
  */
 export const RETURN_FRAMING_SECONDS = 3;
 
+/**
+ * Seconds of steady wide hold between zooming out and zooming right back in below which the pair is listed by the save
+ * report and closing check (`cameraMotion` `quickReversal`).
+ */
+export const CAMERA_MOTION_GAP_SECONDS = 2;
+
 /** A picture finding the closing check lists, read by Scarlet's MCP server on the version checked. */
 export const PictureCheckFinding = z.object({
   id: z.string().min(1),
-  kind: z.enum(["brief", "returnFraming", "graphicEndBeforeCut", "graphicHoldsDuringReturn", "offPicture", "moveAcrossCut", "clippedText", "underCover", "smallText", "blankScreen", "playerControls"]),
+  kind: z.enum(["brief", "returnFraming", "cameraMotion", "graphicEndBeforeCut", "graphicHoldsDuringReturn", "offPicture", "moveAcrossCut", "clippedText", "underCover", "smallText", "blankScreen", "playerControls"]),
   from: z.number().finite(), to: z.number().finite(),
 }).passthrough();
 export type PictureCheckFinding = z.infer<typeof PictureCheckFinding>;
