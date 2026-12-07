@@ -16,7 +16,7 @@ import { SendProgress } from "../../components/media/SendProgress";
 import { Dropzone, UploadList, useImportCount, useUploader } from "../../components/media/UploadDropzone";
 import { Dropdown, MenuItem } from "../../components/shell/WorkspaceNavigation";
 import { ReconnectButton } from "../../components/shell/ReconnectButton";
-import { trashChanged } from "../../components/shell/TrashButton";
+import { trashChanged } from "../../components/shell/TrashView";
 import { ComputerIcon, ConnectedDot } from "../../components/ui/ComputerIcon";
 import { ConfirmDialog, Field, Icon, InlineError, Modal } from "../../components/ui/primitives";
 
