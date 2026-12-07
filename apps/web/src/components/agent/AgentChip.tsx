@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isComposing } from "../../lib/hotkeys";
 import { Link, useMatch } from "react-router-dom";
 import type { RunChoice, Task } from "@scarlet/shared";
-import { computerApi } from "../../lib/computerApi";
+import { activeDevice } from "../../lib/client";
+import { computerApi, showsThisComputer } from "../../lib/computerApi";
 import { isDesktop, type AgentPick, type HostStatus } from "../../lib/desktop";
 import { AGENT_LABEL, isConfiguredAgent, onlineAgents, useHostsStore } from "../../stores/hosts";
 import { isChoiceHidden, modelChoices, OPT_IN_PROVIDERS, selectVisibleModel, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
@@ -104,16 +105,25 @@ function SignInRows({ agents }: { agents: HostStatus["agents"] }) {
   ));
 }
 
+/** True when an online host just registered and hasn't published its first assistant scan yet. */
+function hasDiscoveringHost(hosts: readonly { online: boolean; agents: readonly unknown[] }[]) {
+  return hosts.some((h) => h.online && h.agents.length === 0);
+}
+
 /**
- * Scarlet is still finding its models: the list of hosts hasn't arrived, this computer's host hasn't said what is
- * installed, or it hasn't reached the engine yet. That passes by itself, so nothing is marked for it.
+ * Scarlet is still finding its models: the list of hosts hasn't arrived, a host just registered and is scanning its
+ * assistants, or this computer's host hasn't reached the engine yet. That passes by itself, so nothing is marked for it.
  */
-function stillConnecting(hostsReady: boolean, localHost: HostStatus | null) {
-  return !hostsReady || (isDesktop() && !localHost?.agents.length) || (!!localHost && !localHost.connected && !localHost.error);
+function stillConnecting(hostsReady: boolean, localHost: HostStatus | null, discoveringHost = false, remote = false) {
+  if (!hostsReady || discoveringHost) return true;
+  if (remote) return false;
+  return (isDesktop() && !localHost?.agents.length) || (!!localHost && !localHost.connected && !localHost.error);
 }
 
 /** Nothing is signed in and nothing is on its way: the editor has a model to set up. An empty or offline catalog doesn't establish that. */
-function setupNeeded(hostsReady: boolean, localHost: HostStatus | null, hasConfiguredHost: boolean) {
+function setupNeeded(hostsReady: boolean, localHost: HostStatus | null, hasConfiguredHost: boolean, discoveringHost = false, remote = false) {
+  if (discoveringHost) return false;
+  if (remote) return hostsReady && !hasConfiguredHost;
   const checkingLocalAgents = isDesktop() && !localHost?.agents.length;
   return hostsReady && !checkingLocalAgents && !hasConfiguredHost && !localHost?.agents.some(isConfiguredAgent);
 }
@@ -123,9 +133,13 @@ export const CONNECTING_REASON = "Still connecting. Try again in a moment.";
 
 /** True while the model button reads "Connecting…": no model is online yet and Scarlet is still finding them. */
 export function useModelsConnecting({ agents, hasConfiguredHost }: Pick<ReturnType<typeof useAgentAvailability>, "agents" | "hasConfiguredHost">) {
+  const hosts = useHostsStore((s) => s.hosts);
   const hostsReady = useHostsStore(s => s.status === "ready");
   const localHost = useLocalHost();
-  return !agents.length && !setupNeeded(hostsReady, localHost, hasConfiguredHost) && stillConnecting(hostsReady, localHost);
+  const remote = Boolean(activeDevice) && !showsThisComputer();
+  const discoveringHost = hasDiscoveringHost(hosts);
+  return !agents.length && !setupNeeded(hostsReady, localHost, hasConfiguredHost, discoveringHost, remote)
+    && stillConnecting(hostsReady, localHost, discoveringHost, remote);
 }
 
 /**
@@ -137,6 +151,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
   const inProject = !!useMatch("/p/:id/*");
   const setSetupOpen = useUiStore((s) => s.setAgentSetupOpen);
   const { agents, choices, selected, effective, none, unavailableReason, hasCatalog, hasConfiguredHost } = useAgentAvailability();
+  const hosts = useHostsStore((s) => s.hosts);
   const hostsReady = useHostsStore(s => s.status === "ready");
   const refreshingQuota = useHostsStore((s) => s.refreshingQuota);
   const refreshQuota = useHostsStore((s) => s.refreshQuota);
@@ -243,12 +258,16 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
     };
   }, [open, gearOpen, searchOpen]);
 
+  const remote = Boolean(activeDevice) && !showsThisComputer();
+  const discoveringHost = hasDiscoveringHost(hosts);
+  const localAgents = remote ? [] : (localHost?.agents ?? []);
+
   // Installed on this computer but not signed in yet: offer the one-click sign-in.
-  const needsSignIn = (localHost?.agents ?? []).filter((a) => a.installed && canSignIn(a.id) && a.loggedIn === false && !agents.some((x) => x.id === a.id));
+  const needsSignIn = localAgents.filter((a) => a.installed && canSignIn(a.id) && a.loggedIn === false && !agents.some((x) => x.id === a.id));
 
   // A newer Claude Code, Codex or Gemini the app can update in place: the header's button carries the amber dot and the
   // selector offers the update, as Settings does.
-  const updates = (localHost?.agents ?? []).filter((a) => a.installed && a.latestVersion && canSignIn(a.id));
+  const updates = localAgents.filter((a) => a.installed && a.latestVersion && canSignIn(a.id));
   const updateNote = updates.length ? `A newer ${updates.map((a) => AGENT_LABEL[a.id]).join(" and ")} is available` : undefined;
   const updateRows = updates.map((a) => (
     <div key={a.id} className="px-3 py-2 grid grid-cols-[1fr_auto] items-center gap-x-2 gap-y-1 border-t border-line/60" data-agent-update={a.id}>
@@ -257,7 +276,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
     </div>
   ));
 
-  const needsSetup = setupNeeded(hostsReady, localHost, hasConfiguredHost);
+  const needsSetup = setupNeeded(hostsReady, localHost, hasConfiguredHost, discoveringHost, remote);
   const inMenu = variant === "menu";
   const inHeader = variant === "header";
   const iconOnly = variant === "icon";
@@ -265,7 +284,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
   if (!open && !iconOnly && !agents.length && !needsSetup) {
     // The menu row and header button stay and say why no request can run. Still connecting needs nothing from the editor.
     // A host that was signed in and is offline does: the control carries the amber mark and opens sign-in, which says why.
-    const connecting = stillConnecting(hostsReady, localHost);
+    const connecting = stillConnecting(hostsReady, localHost, discoveringHost, remote);
     if (inMenu) return <button type="button" role="menuitem" className={`${MENU_ITEM_CLASS} text-fg`} onClick={() => setSetupOpen(true)}>
       <EffortDial level={0} />Model<span className="menu-value">{connecting ? "Connecting…" : "Offline"}</span>{!connecting && <span className="menu-dot" aria-hidden />}</button>;
     if (inHeader) {
