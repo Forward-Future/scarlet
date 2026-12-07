@@ -34,6 +34,10 @@ import {
   updateStyleGuide,
 } from "./styleGuides.js";
 import { createSkill } from "./skills.js";
+import { createVersionBranch } from "./branches.js";
+import { proposeChange } from "./changes.js";
+import { recordHistoryEdit } from "./cutHistory.js";
+import { taskPrompt } from "./taskPrompts.js";
 import { createTask, saveTask } from "./tasks.js";
 
 // Drawing a page needs a real headless Chrome: stand in for it so previews are fast and certain.
@@ -408,6 +412,62 @@ describe("which style guides a request uses", () => {
     const task = baseTask();
     expect(resolvePromptStyleGuides(ctx(), task, [skill("Use @skill-look and @unknown-look."), skill("Again @skill-look")]).map(g => g.name)).toEqual(["skill-look"]);
     expect(resolvePromptStyleGuides(ctx(), task, [])).toEqual([]);
+  });
+
+  it("keeps house rules without letting an unused skill or an unsaved request select a style", () => {
+    guide("normal", { isDefault: true });
+    guide("promo", { instructions: "Use large yellow lettering." });
+    const other = createSkill(ctx(), editor, { name: "other-client", content: "Keep names intact. Use @promo for this client." });
+    const active = (task: Task) => resolveActiveStyleGuides(ctx(), { taskId: task.id }).map(g => [g.name, g.reason]);
+    const fix = () => baseTask({ instruction: "Fix the caption spelling" });
+    const first = fix();
+    expect(active(first)).toEqual([["normal", "default"]]);
+    const prompt = taskPrompt(ctx(), first, { fresh: true }).systemPrompt;
+    expect(prompt).toContain("Keep names intact.");
+    expect(prompt).toContain("## @normal");
+    expect(prompt).not.toContain("Use large yellow lettering.");
+
+    createVersionBranch(ctx(), editor, project.id, { name: "Trailer" });
+    for (const [branch, state] of [["Trailer", "failed"], ["main", "failed"], ["main", "done"]] as const) {
+      baseTask({ state, context: { branch, skillIds: [other.id] } });
+      const followUp = fix();
+      expect(active(followUp)).toEqual([["normal", "default"]]);
+      expect(taskPrompt(ctx(), followUp, { fresh: true }).systemPrompt).not.toContain("The editor made this video with this skill");
+    }
+    const selected = baseTask({ context: { skillIds: [other.id] } });
+    expect(active(selected)).toEqual([["promo", "skill"]]);
+    const chosen = taskPrompt(ctx(), selected, { fresh: true }).systemPrompt;
+    expect(chosen).toContain("A skill used for this edit names @promo.");
+    expect(chosen).not.toContain("Explicitly chosen for this request");
+    expect(active(baseTask({ instruction: "Use @normal", context: { skillIds: [other.id] } }))).toEqual([["normal", "mentioned"]]);
+  });
+
+  it("inherits styles only from saves still in the mix, including a shared ancestor", () => {
+    guide("normal", { isDefault: true });
+    guide("promo");
+    const skill = createSkill(ctx(), editor, { name: "trailers", content: "Titles in @promo." });
+    createVersionBranch(ctx(), editor, project.id, { name: "Other" });
+    const first = baseTask({ state: "running", context: { skillIds: [skill.id] } });
+    const { timeline, change } = proposeChange(ctx(), editor, project.id, {
+      taskId: first.id, intent: "requested", description: "Mark the opening", skipRender: true,
+      ops: [{ op: "addMarker", marker: { id: "opening", time: 0, kind: "chapter", text: "Opening", resolved: false } }],
+    });
+    saveTask(ctx(), { ...ctx().repos.tasks.get(first.id)!, state: "done" });
+    guide("unrelated");
+    const other = createSkill(ctx(), editor, { name: "announcements", content: "Use @unrelated." });
+    const referred = baseTask({ context: { skillIds: [other.id] } });
+    saveTask(ctx(), { ...referred, state: "done", changeIds: [change.id] });
+    createVersionBranch(ctx(), editor, project.id, { name: "Fork" });
+    const active = (branch: string) => {
+      const task = baseTask({ context: { branch } });
+      return resolveActiveStyleGuides(ctx(), { taskId: task.id }).map(g => g.name);
+    };
+    expect(active("Other")).toEqual(["normal"]);
+    expect(active("main")).toEqual(["promo"]);
+    expect(active("Fork")).toEqual(["promo"]);
+    recordHistoryEdit(ctx(), editor, project.id, timeline.version, "revert", timeline.version, "main");
+    expect(active("main")).toEqual(["normal"]);
+    expect(active("Fork")).toEqual(["promo"]);
   });
 
   it("gives a guide's sounds as linear levels and its LUT's file and path", async () => {

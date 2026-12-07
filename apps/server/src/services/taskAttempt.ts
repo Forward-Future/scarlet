@@ -13,7 +13,7 @@ export function requireActiveAttempt(ctx: Ctx, attempt: TaskAttempt | undefined,
   if (!attempt && !taskId) return;
   const task = ctx.repos.tasks.get(taskId ?? attempt!.taskId);
   if (!task || task.projectId !== projectId) throw badRequest("invalid_task", "Task must belong to this project.");
-  if (!attempt?.startedAt || task.id !== attempt.taskId ||
+  if (!attempt?.startedAt || task.id !== attempt.taskId || task.pendingHandOffs ||
       task.startedAt !== attempt.startedAt || (task.state !== "claimed" && task.state !== "running")) {
     throw conflict("inactive_task_attempt", "This run is no longer active. Continue from the editor's current request.");
   }

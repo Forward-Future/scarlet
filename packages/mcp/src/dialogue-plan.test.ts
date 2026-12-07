@@ -3,7 +3,7 @@ import { DialogueCutsRequest } from "@scarlet/shared";
 import { createProject, emptyTimeline, makeMediaClip, type MediaAsset, type MediaClip, type TimeRange } from "@scarlet/timeline";
 import { DialogueEvidence } from "./dialogue-decisions.js";
 import { joinEvidence, type JoinPage } from "./dialogue-join.js";
-import { cutsReach, dialogueGate, equivalentShifts, joinPlays, keptText, planDialogueCuts, quotesAwayFromCut, resolveCutRange, timelineWordsNear, type DialogueCutInput, type DialoguePlanSources } from "./dialogue-plan.js";
+import { cutsReach, dialogueGate, equivalentShifts, joinPlays, keptText, planDialogueBatch, planDialogueCuts, quotesAwayFromCut, resolveCutRange, timelineWordsNear, type DialogueCutInput, type DialoguePlanSources } from "./dialogue-plan.js";
 import { firstCutRanges, KeepsNeedRevision } from "./first-cut-ranges.js";
 
 const words = [
@@ -106,6 +106,22 @@ describe("dialogue plan", () => {
     expect(line!.evidence).toContain("but the scan read “feel, uh,” at 1.55–2.30 s in mic");
     expect(line!.evidence).toContain("The trim takes out only the quiet beside them, and they play on.");
     expect(line!.evidence).toContain("Saved as you placed it");
+  });
+
+  it("a pause cannot remove a spoken word by its transcript index", async () => {
+    const { tl, sources } = fixture();
+    // Word #1 is “first”. A word range removes that word, unlike afterWord, which trims the quiet following it.
+    const bad = cut({ ...refs.word, kind: "pause" });
+    const local = { tl, localPauses: true, range: { start: 0, end: 5 } };
+    expect(await planDialogueCuts({ ...local, cuts: [bad] }, sources)).toMatchObject({
+      outcome: "needsRevision", disputedEdges: [{ cuts: [0], reason: expect.stringContaining("afterWord") }],
+    });
+    expect(await planDialogueCuts({ ...local, cuts: [{ ...bad, decision: "keep" }] }, sources)).toMatchObject({ outcome: "preserved" });
+    const quiet = cut({ kind: "pause", mediaId: "mic", afterWord: 1, leave: .2 });
+    const batch = await planDialogueBatch({ tl, localPauses: false, cuts: [{ ...bad, decision: "review" }, quiet] }, sources);
+    expect(batch.setAside?.cuts).toEqual([0]);
+    expect(batch.plan).toMatchObject({ outcome: "ready", decisions: [{ kind: "pause", review: false }] });
+    if (batch.plan.outcome === "ready") expect(batch.plan.decisions[0]!.start).toBeGreaterThanOrEqual(words[1]!.end);
   });
 
   it("reads a pause given in seconds for words and holds one whose edge stays in a word, as it does a pause named by its word", async () => {

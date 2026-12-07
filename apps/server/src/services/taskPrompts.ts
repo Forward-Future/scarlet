@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { buildPromptParts, type EarlierRequest } from "@scarlet/mcp/prompt";
-import { agentCapabilities, cutText, harnessResumes, wellFormed, isAsideTask, isHandOff, isLearnFromVideo, isLayerCheck, isLearningCheck, isListenCheck, isProjectEditTask, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, taskRunKind, workspaceCapabilities, type Skill, type Task, type TaskEvent, type TaskPrompt } from "@scarlet/shared";
+import { agentCapabilities, cutText, harnessResumes, wellFormed, isAsideTask, isHandOff, isLearnFromVideo, isLayerCheck, isLearningCheck, isListenCheck, isProjectEditTask, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, taskRunKind, workspaceCapabilities, type Skill, type Task, type TaskPrompt } from "@scarlet/shared";
 import type { Change, Project } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now as nowIso } from "../db.js";
@@ -14,11 +14,11 @@ import { layerCheckContext } from "./layerCheck.js";
 import { learningCheckContext } from "./learnings.js";
 import { learnEdits } from "./learn.js";
 import { listenerFor, watcherFor } from "./listening.js";
-import { taskSkills } from "./skills.js";
+import { taskSkillContext } from "./skills.js";
 import { listTransitionPacks } from "./transitions.js";
 import { listLuts } from "./luts.js";
 import { resolvePromptStyleGuides, styleGuideAssetPaths, styleGuideEdits, styleGuidePreviewBackdropPath } from "./styleGuides.js";
-import { runAttempts, runRoot } from "./runAttempts.js";
+import { pairQuestionsAndAnswers, requestAnswers, runAttempts, runRoot } from "./runAttempts.js";
 import { handOffTypes, requestOf } from "./taskModels.js";
 import { answerHandoffInstruction, recoveryInstruction, savedChanges, sinceStoppedInstruction } from "./taskRecap.js";
 import { activeBranchTaskStates, resolveBranchProject } from "./branches.js";
@@ -46,20 +46,6 @@ const REFUSED_TOOL = "Scarlet refused {tool}: only Scarlet's own tools (the scar
   "Carry on with the request using Scarlet's tools.";
 const REFUSED_OUTSIDE = "Scarlet refused {tool}: it reaches outside your task folder. Keep your files in the task folder, " +
   "and read the project's footage and the video through Scarlet's tools. Carry on.";
-
-/** Pair each `question` event with the `answer` that followed it. */
-export function pairQuestionsAndAnswers(events: Pick<TaskEvent, "type" | "text">[]): Array<{ question: string; answer: string }> {
-  const out: Array<{ question: string; answer: string }> = [];
-  let pending: string | null = null;
-  for (const e of events) {
-    if (e.type === "question") pending = e.text;
-    else if (e.type === "answer" && pending !== null) {
-      out.push({ question: pending, answer: e.text });
-      pending = null;
-    }
-  }
-  return out;
-}
 
 /**
  * What the agent is told. Every host fetches this, so there is one prompt.
@@ -115,6 +101,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
   // look at one frame, a read for a rule, a skill's revision. An edit's area checks each asked for a prompt, up to 20.
   // A hand-off edits the video for the request that handed it the work, so it is told what a request is.
   const handOff = isHandOff(task);
+  const owner = handOff ? requestOf(ctx, task) : task;
   const aside = (isAsideTask(task) && !handOff) || task.kind === "skill_from_change";
   const notes = c.noteIds?.length ? ctx.repos.notes.select("project_id = ? AND id IN (SELECT value FROM json_each(?))", [task.projectId, JSON.stringify(c.noteIds)]) : undefined;
   // A request about one staged cut names the pass as it stood when the editor sent it. A revision ahead of it in the
@@ -163,12 +150,13 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
   // The run is launched with its harness's to-do tool, and asked to lay out its steps, when the harness has one and the
   // chat will show the plan. A dialogue pass shows the stages Scarlet measures and a request about one staged cut its
   // own two, and a skill edit changes no video: none is given the tool or asked, so each runs exactly as it did.
+  const capabilities = agentCapabilities(task.agent, (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS, task.model);
   const plans = task.kind !== "skill_from_change" && !isAsideTask(task) && !taskRunKind(task)
-    && agentCapabilities(task.agent, (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS).plan;
+    && capabilities.plan;
   // The final review hears and watches the edit through files it opens, as a listen does.
   const listens = isListenCheck(task) || isLearnFromVideo(task) || task.kind === "watch_review_check";
   const told = { ...task, instruction };
-  const activeSkills = aside ? [] : taskSkills(ctx, task);
+  const { skills, styleSkills } = aside ? { skills: [], styleSkills: [] } : taskSkillContext(ctx, task);
   const workspace = aside || (!isProjectEditTask(task) && !handOff) ? undefined : (() => {
     try {
       return computeWorkspaceStateSummary(ctx, project.id, task.context.branch ?? project.branch);
@@ -188,11 +176,11 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     change,
     replacedPass: now && named?.id,
     // A resumed session already holds the earlier questions and answers.
-    qa: resumeSession ? undefined : pairQuestionsAndAnswers(events),
+    qa: resumeSession ? undefined : handOff ? requestAnswers(ctx, owner) : pairQuestionsAndAnswers(events),
     earlier: earlierRequests(ctx, task),
     otherVersions: aside || !isProjectEditTask(task) ? undefined : otherVersionsSummary(ctx, project),
     workspace,
-    skills: activeSkills,
+    skills,
     editSkill: editSkill ?? undefined,
     editStyleGuide,
     learnSession,
@@ -210,9 +198,9 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     workDir: opts.workDir,
     timeLimitMinutes: opts.timeLimitMinutes,
     // A request has its harness's own shell, file and web tools; a run that edits no video has Scarlet's alone.
-    capabilities: { ...(aside && !listens ? agentCapabilities(task.agent) : workspaceCapabilities(agentCapabilities(task.agent, undefined, task.model))), plan: plans,
+    capabilities: { ...(aside && !listens ? capabilities : workspaceCapabilities(capabilities)), plan: plans,
       ...(opts.shell === false && { shell: false }) },
-    ...graphicsContext(ctx, project, task, activeSkills),
+    ...graphicsContext(ctx, project, task, styleSkills),
     ...(!aside && (() => {
       const packs = listTransitionPacks(ctx);
       return packs.length ? { transitionPacks: packs.map(p => ({ id: p.id, name: p.name, mode: p.mode, duration: p.duration })) } : {};
@@ -223,7 +211,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     })()),
     // The kinds of work the editor gave other models, for a request to hand off; what a hand-off is doing, for one.
     ...(handOff && c.handOff ? { handOff: { name: c.handOff.name, description: c.handOff.description,
-      request: requestText(requestOf(ctx, task)), ...unknownGraphics(ctx, task, activeSkills) } }
+      request: owner.context.asked ?? requestText(owner), ...unknownGraphics(ctx, task, styleSkills) } }
       : { taskModels: offeredTaskModels }),
     hasListener: !aside && Boolean(listenerFor(ctx, task)),
   };

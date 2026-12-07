@@ -553,7 +553,7 @@ describe("saying each thing once", () => {
       askedOffStyle: [{ graphic: "gfx_mb_split", asked: ["Use gfx_mb_split with Matt in the left 62%."] }],
       recordings: [{ mediaId: "screen", name: "screen.mov", kind: "video", plays: false }],
     };
-    const prompt = buildSystemPrompt({ project: "", skills: [], watchReviewCheck: { asked: "Edit it", version: "v1", duration: 60, watches: [], appliedEdits: [], todos: [], final } });
+    const prompt = buildSystemPrompt({ project: "", skills: [], capabilities: { images: true, audio: false, files: true, videoFiles: true, audioFiles: true }, watchReviewCheck: { asked: "Edit it", version: "v1", duration: 60, watches: [], appliedEdits: [], todos: [], final } });
     expect(prompt).toContain("final review");
     expect(prompt).toContain("Hear every join in `joins`");
     expect(prompt).toContain("screen_text with `standing`");

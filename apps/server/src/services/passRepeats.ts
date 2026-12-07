@@ -135,7 +135,7 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     for (const row of rows) {
       const data = JSON.parse(row.data);
       if (data.kind === "repeat_kept" && Array.isArray(data.ids)) for (const id of data.ids) kept.add(id);
-      if (data.kind === "edit_heard" && typeof data.version === "string" && Number.isFinite(data.from) && Number.isFinite(data.to))
+      if (data.kind === "edit_heard" && data.confirmed === true && typeof data.version === "string" && Number.isFinite(data.from) && Number.isFinite(data.to))
         heardStretches.push({ version: data.version, from: data.from, to: data.to });
       if (data.kind === "dialogue_preserved" && typeof data.version === "string") {
         const ranges = TimeRange.array().safeParse(data.ranges);

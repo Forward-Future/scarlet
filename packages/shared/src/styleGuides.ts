@@ -296,7 +296,7 @@ export const ActiveStyleGuide = z.object({
   description: z.string(),
   instructions: z.string(),
   captionStyle: CaptionStyle.partial().optional(),
-  reason: z.enum(["mentioned", "default"]),
+  reason: z.enum(["mentioned", "skill", "default"]),
   assets: z.array(StyleGuideAsset.extend({ path: z.string() })),
   transitions: z.array(StyleGuideTransition).optional(),
   graphics: z.array(StyleGuideGraphicObject.extend({ volumeLinear: z.number().optional() })).optional(),

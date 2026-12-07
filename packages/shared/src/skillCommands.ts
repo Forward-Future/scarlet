@@ -9,9 +9,9 @@ import type { Task } from "./tasks.js";
  */
 export type RunKind = "pass" | "cut";
 
-/** Whole whitespace-delimited tokens, also used to locate commands in the composer. */
+/** Punctuation may wrap a command. Require a word boundary after it all, so /clip.mov and /path/to/file stay paths. */
 export function skillCommands(draft: string) {
-  return Array.from(draft.matchAll(/(?:^|\s)(\/([a-z0-9][a-z0-9-]*)?)(?=\s|$)/gi), match => {
+  return Array.from(draft.matchAll(/(?:^|[\s([{"'“‘])(\/([a-z0-9][a-z0-9-]*)?)(?=[.,;:!?…)\]}"'”’]*(?:\s|$))/gi), match => {
     const end = match.index + match[0].length;
     return { start: end - match[1]!.length, end, name: (match[2] ?? "").toLowerCase() };
   });
@@ -75,9 +75,8 @@ export function commandGuides(command: string, library: readonly Skill[]): Skill
 export function skillExtends(skill: Pick<Skill, "content"> & Partial<Pick<Skill, "name">>): string[] {
   const front = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(skill.content);
   const header = headerList(skill.content, "extends");
-  // A call in the text: a whole word after a space or an opening bracket, so a path or a name in code isn't one.
   const body = skill.content.slice(front?.[0].length ?? 0);
-  const called = Array.from(body.matchAll(/(?:^|[\s(])\/([a-z0-9][a-z0-9-]*)(?=[\s.,;:!?)]|$)/gim), match => match[1]!.toLowerCase());
+  const called = skillCommands(body).map(command => command.name).filter(Boolean);
   const own = skill.name ?? (front && /^name:[ \t]*(.*)$/m.exec(front[1]!)?.[1]?.trim());
   return [...new Set([...header, ...called])].filter(name => name !== own);
 }

@@ -199,7 +199,11 @@ export const Task = z.object({
        * The kind of work a hand_off task does for the request in `checksTaskId`, as the editor named it in Task models,
        * and what the model running that request asked of it.
        */
-      handOff: z.object({ typeId: z.string().max(40), name: z.string().max(40), description: z.string().max(300).optional(), brief: z.string().min(1).max(8000) }).optional(),
+      handOff: z.object({
+        typeId: z.string().max(40), name: z.string().max(40), description: z.string().max(300).optional(), brief: z.string().min(1).max(8000),
+        /** Latest editor answer included when this work was requested. */
+        answerId: Id.optional(),
+      }).optional(),
       time: Seconds.optional(),
       end: Seconds.optional(),
       clipIds: z.array(Id).optional(),
@@ -247,6 +251,11 @@ export const Task = z.object({
   resultStyleGuideId: Id.optional(),
   /** The Learn session a learn_from_video task updated. */
   resultLearnSessionId: Id.optional(),
+  /** Playback coverage of a finished review. No reported defects does not imply every passage was inspected. */
+  reviewPlayback: z.object({
+    version: Id, status: z.enum(["complete", "partial", "unverified"]),
+    unheard: z.array(TimeRange), unwatched: z.array(TimeRange),
+  }).optional(),
   /**
    * What the pass's latest repeat check measured, on the version it read: evidence kept with the request for the window
    * and the evals. It holds nothing open: a pass that says it is done is done (2026-11-21).
@@ -274,6 +283,8 @@ export const Task = z.object({
     /** The pass had finished and the closing check an earlier engine sent it back for couldn't run: why. */
     failed: z.string().optional(),
   }).optional(),
+  /** The editor's model has finished, but these delegated edits are still saving against this request. */
+  pendingHandOffs: z.object({ ids: z.array(Id).min(1), summary: z.string().optional() }).optional(),
   /** Change(s) produced. */
   changeIds: z.array(Id).default([]),
   /** Median running time of recent comparable completed requests, when available. */

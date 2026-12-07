@@ -139,6 +139,11 @@ async function resolveAndValidatePlanCuts(req: DialoguePlanRequest, sources: Dia
       unplaced.push({ reason: `cuts[${i}]: ${err.message}${noTrim ? " It was left out of this save; the other cuts are unaffected." : ""}`, cuts: [i] });
     });
     if (!resolved) return undefined;
+    // fromWord/toWord and removeRepeat name words to *remove*. Only afterWord names the quiet beside one.
+    if (c.kind === "pause" && c.decision !== "keep" && c.picture !== "protect" && afterWord === undefined && "wordRef" in resolved) {
+      unplaced.push({ reason: `cuts[${i}]: This range removes “${resolved.words}”. A pause trim removes quiet only. Give afterWord with leave, or the quiet in timeline seconds.`, cuts: [i] });
+      return undefined;
+    }
     // A pause is quiet, and trimming one takes out quiet. Sound at speaking level in it is words the transcript missed
     // or mistimed, and whether they stay is a decision about words, which nobody made by asking for a shorter pause.
     // Applied with a note, as it once was, a trim after “Opus” took out the “5.5” of “Opus 5.5” (2026-11-16).
