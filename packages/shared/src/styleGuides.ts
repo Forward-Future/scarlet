@@ -80,6 +80,8 @@ export type SetStyleGuidePreviewBackdropRequest = z.infer<typeof SetStyleGuidePr
 export const StyleGuideGraphicKind = z.enum(["graphic", "overlay", "sting", "intro", "outro"]);
 export type StyleGuideGraphicKind = z.infer<typeof StyleGuideGraphicKind>;
 
+const MAX_USAGE_RULE_LENGTH = 500;
+
 const StyleGuideGraphicObject = z.object({
   id: Id,
   name: z.string().trim().min(1).max(80),
@@ -101,7 +103,7 @@ const StyleGuideGraphicObject = z.object({
   /** Suggested placement on screen (e.g. "top right", "lower left", "full screen"). */
   placement: z.string().trim().max(80).optional(),
   /** Editorial usage rule, e.g. "Covers the join on Topic change". */
-  usageRule: z.string().trim().max(240).default(""),
+  usageRule: z.string().trim().max(MAX_USAGE_RULE_LENGTH).default(""),
 });
 
 /** Draft graphic item accepted by `style_guide_update`: existing graphics may omit `html` to preserve their saved HTML. */
@@ -137,7 +139,7 @@ export const StyleGuideTransition = z.object({
   /** Optional sound effect id: either a `StyleGuideSound.id` in this guide or `"builtin:<slug>"`. */
   soundId: z.string().trim().min(1).max(120).optional(),
   /** Editorial usage rule, e.g. "Default between sections". */
-  usageRule: z.string().trim().max(240).default(""),
+  usageRule: z.string().trim().max(MAX_USAGE_RULE_LENGTH).default(""),
   isDefault: z.boolean().default(false),
 });
 export type StyleGuideTransition = z.infer<typeof StyleGuideTransition>;
@@ -156,7 +158,7 @@ export const StyleGuideSound = z.object({
   /** Duration in seconds when known. */
   duration: z.number().positive().max(120).optional(),
   /** Editorial usage rule, e.g. "Plays when lower thirds enter". */
-  usageRule: z.string().trim().max(240).default(""),
+  usageRule: z.string().trim().max(MAX_USAGE_RULE_LENGTH).default(""),
 });
 export type StyleGuideSound = z.infer<typeof StyleGuideSound>;
 
@@ -362,7 +364,7 @@ const StyleGuideDefinitionSoundInput = z.object({
   assetId: Id.optional(),
   volumeDb: z.number().min(-48).max(6).optional(),
   duration: z.number().positive().max(120).optional(),
-  usageRule: z.string().trim().max(240).optional(),
+  usageRule: z.string().trim().max(MAX_USAGE_RULE_LENGTH).optional(),
 });
 
 const StyleGuideDefinitionGraphicInput = z.object({
@@ -379,7 +381,7 @@ const StyleGuideDefinitionGraphicInput = z.object({
   hasAudio: z.boolean().optional(),
   volumeDb: z.number().min(-48).max(6).optional(),
   placement: z.string().trim().max(80).optional(),
-  usageRule: z.string().trim().max(240).optional(),
+  usageRule: z.string().trim().max(MAX_USAGE_RULE_LENGTH).optional(),
 });
 
 const StyleGuideDefinitionTransitionInput = z.object({
@@ -396,7 +398,7 @@ const StyleGuideDefinitionTransitionInput = z.object({
   packMode: TransitionPackMode.optional(),
   soundId: z.string().trim().min(1).max(120).optional(),
   sound: z.string().trim().min(1).max(120).optional(),
-  usageRule: z.string().trim().max(240).optional(),
+  usageRule: z.string().trim().max(MAX_USAGE_RULE_LENGTH).optional(),
   isDefault: z.boolean().optional(),
 });
 
