@@ -269,9 +269,9 @@ it("fills the to-do an Add asked for with the first edit that changes the video,
   const graphic = proposeChange(ctx, localUser(ctx), project.id, { taskId: add.id, intent: "requested", description: "Added the Sudoku grids",
     ops: [{ op: "addTrack", track: { id: "g1", kind: "video", name: "Graphics", muted: false, hidden: false, clips: [] } },
       { op: "addClip", trackId: "g1", clip: { id: "sudoku", kind: "media", mediaId: "gfx", timelineIn: 29, sourceIn: 0, sourceOut: 4 } }],
-    timelineEdits: [{ label: "Sudoku grids", range: { start: 29, end: 33 }, reason: "Shows the grid as you explain checking it." }] }).change;
+    timelineEdits: [{ kind: "graphic", label: "Sudoku grids", range: { start: 29, end: 33 }, reason: "Shows the grid as you explain checking it." }] }).change;
   expect(graphic.state).toBe("approved");
-  expect(graphic.timelineEdits?.[0]?.replaces).toEqual({ changeId: todos.id, spot: 1 });
+  expect(ctx.repos.changes.get(graphic.id)?.timelineEdits?.[0]).toMatchObject({ kind: "graphic", replaces: { changeId: todos.id, spot: 1 } });
   expect(markers(graphic.toVersion)).toEqual([["t1", false], ["t2", true]]);
 
   // Ticking it off again changes nothing, so the request's own model can't add an empty "resolved" edit.

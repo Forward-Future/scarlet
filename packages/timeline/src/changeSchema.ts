@@ -11,6 +11,19 @@ export const SUMMARY_MAX = 600;
 /** A plain sentence explaining why an edit was made. */
 export const EditReason = z.string().trim().min(1).max(600);
 
+/** The primary review tag chosen when naming an edit. Marker actions come from the timeline itself. */
+export const TimelineEditKind = z.enum([
+  "cut", "restore", "insert", "move", "audio", "dip", "voice", "zoom", "reframe",
+  "text", "broll", "overlay", "graphic", "speed", "transition", "split", "other",
+]);
+export type TimelineEditKind = z.infer<typeof TimelineEditKind>;
+
+/** A combined review row keeps a tag only when its parts agree. */
+export function commonEditKind(parts: readonly { kind?: TimelineEditKind }[]) {
+  const kind = parts[0]?.kind;
+  return kind && parts.every(part => part.kind === kind) ? { kind } : {};
+}
+
 export const Author = z.object({
   type: z.enum(["human", "agent", "scarlet"]),
   /** User id or agent name. */
@@ -132,6 +145,8 @@ export const Change = z.object({
   rejects: z.literal(true).optional(),
   /** Named, individually playable edits on toVersion. A save's edits over the same moment are saved as one (`mergeSameMomentEdits` in apps/server). */
   timelineEdits: z.array(z.object({ label: z.string().trim().min(1).max(180), range: TimeRange,
+    /** Older saves and automatically generated rows may have no tag. */
+    kind: TimelineEditKind.optional(),
     /** Editorial reason shown on the edit's card. Optional for earlier edits. */
     reason: EditReason.optional(),
     /** Why the editor should look or listen before keeping this edit. */
