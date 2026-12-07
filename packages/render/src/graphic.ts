@@ -627,6 +627,8 @@ export interface GraphicLegibilitySample {
     /** Tallest text line ink height normalized to 1080p pixels. */
     maxLinePx: number;
     lineCount: number;
+    /** A borderline paragraph, with closely spaced lines measured center to center at 1080p. */
+    lineSpacingPx?: number;
     /** Visible crop in 0..1 source coordinates so callers can cross-check against exact metadata. */
     sourceLeft: number;
     sourceTop: number;
@@ -1039,55 +1041,62 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
               const mx = Math.max(4, Math.round(cw * 0.03));
               const my = Math.max(3, Math.round(ch * 0.02));
               const spanW = Math.max(1, cw - 2 * mx);
-              const rowText = new Uint8Array(ch);
-              const rowBg = new Uint8Array(ch);
-              const rowTr = new Uint16Array(ch);
-              for (let y = my; y < ch - my; y++) {
-                const off = y * cw;
-                let prev = 0, ink = 0, trans = 0;
-                for (let x = mx; x < cw - mx; x++) {
-                  const p = off + x;
-                  const cur = opaqueMask[p] && Math.abs(gray[p] - bgLum) > 26 ? 1 : 0;
-                  if (cur) ink++;
-                  if (cur !== prev) { trans++; prev = cur; }
+              const findLines = (contrast) => {
+                const rowText = new Uint8Array(ch);
+                const rowBg = new Uint8Array(ch);
+                const rowTr = new Uint16Array(ch);
+                for (let y = my; y < ch - my; y++) {
+                  const off = y * cw;
+                  let prev = 0, ink = 0, trans = 0;
+                  for (let x = mx; x < cw - mx; x++) {
+                    const p = off + x;
+                    const cur = opaqueMask[p] && Math.abs(gray[p] - bgLum) > contrast ? 1 : 0;
+                    if (cur) ink++;
+                    if (cur !== prev) { trans++; prev = cur; }
+                  }
+                  rowTr[y] = trans;
+                  if (ink <= spanW * 0.015) rowBg[y] = 1;
+                  if (trans >= 10 && ink < spanW * 0.58) rowText[y] = 1;
                 }
-                rowTr[y] = trans;
-                if (ink <= spanW * 0.015) rowBg[y] = 1;
-                if (trans >= 10 && ink < spanW * 0.58) rowText[y] = 1;
-              }
-              const bands = [];
-              let y = my;
-              while (y < ch - my) {
-                if (!rowText[y]) { y++; continue; }
-                const y0 = y;
-                let maxTr = 0, sumTr = 0;
-                while (y < ch - my && rowText[y]) {
-                  if (rowTr[y] > maxTr) maxTr = rowTr[y];
-                  sumTr += rowTr[y];
-                  y++;
+                const bands = [];
+                let y = my;
+                while (y < ch - my) {
+                  if (!rowText[y]) { y++; continue; }
+                  const y0 = y;
+                  let maxTr = 0, sumTr = 0;
+                  while (y < ch - my && rowText[y]) {
+                    if (rowTr[y] > maxTr) maxTr = rowTr[y];
+                    sumTr += rowTr[y];
+                    y++;
+                  }
+                  let cleanAbove = false;
+                  for (let k = Math.max(my, y0 - 3); k < y0; k++) if (rowBg[k]) { cleanAbove = true; break; }
+                  let cleanBelow = false;
+                  for (let k = y; k < Math.min(ch - my, y + 3); k++) if (rowBg[k]) { cleanBelow = true; break; }
+                  const hBand = y - y0;
+                  if (hBand >= 4 && hBand <= 72 && maxTr >= 14 && cleanAbove && cleanBelow) {
+                    bands.push({ h: hBand, y0, y1: y, avgTr: sumTr / hBand, maxTr });
+                  }
                 }
-                let cleanAbove = false;
-                for (let k = Math.max(my, y0 - 3); k < y0; k++) if (rowBg[k]) { cleanAbove = true; break; }
-                let cleanBelow = false;
-                for (let k = y; k < Math.min(ch - my, y + 3); k++) if (rowBg[k]) { cleanBelow = true; break; }
-                const hBand = y - y0;
-                if (hBand >= 4 && hBand <= 72 && maxTr >= 14 && cleanAbove && cleanBelow) {
-                  bands.push({ h: hBand, y0, y1: y, avgTr: sumTr / hBand, maxTr });
+                const merged = [];
+                for (const b of bands) {
+                  const prev = merged.length ? merged[merged.length - 1] : null;
+                  if (prev && b.y0 - prev.y1 <= 2 && (b.h <= 5 || prev.h <= 5)) {
+                    prev.y1 = b.y1;
+                    prev.h = prev.y1 - prev.y0;
+                    prev.avgTr = Math.max(prev.avgTr, b.avgTr);
+                    prev.maxTr = Math.max(prev.maxTr, b.maxTr);
+                  } else {
+                    merged.push({ ...b });
+                  }
                 }
-              }
-              const merged = [];
-              for (const b of bands) {
-                const prev = merged.length ? merged[merged.length - 1] : null;
-                if (prev && b.y0 - prev.y1 <= 2 && (b.h <= 5 || prev.h <= 5)) {
-                  prev.y1 = b.y1;
-                  prev.h = prev.y1 - prev.y0;
-                  prev.avgTr = Math.max(prev.avgTr, b.avgTr);
-                  prev.maxTr = Math.max(prev.maxTr, b.maxTr);
-                } else {
-                  merged.push({ ...b });
-                }
-              }
-              const lines = merged.filter(b => b.h >= 6);
+                return merged.filter(b => b.h >= 6);
+              };
+              // Downsampling can blur adjacent letters together until a line looks like a solid bar.
+              // Keep faint text on the first pass. If it found too few lines, retry on the darker
+              // (or lighter, on dark pages) cores of the strokes using the same cached pixels.
+              let lines = findLines(26);
+              if (lines.length < 3) lines = findLines(60);
               if (lines.length >= 3) {
                 const weighted = [];
                 let maxLinePx = 0;
@@ -1100,6 +1109,19 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
                 const medianLinePx = weighted[weighted.length >> 1];
                 if ((medianLinePx <= 14 && maxLinePx <= 28) || (medianLinePx <= 12 && lines.length >= 4)) {
                   scan = { medianLinePx, maxLinePx, lineCount: lines.length };
+                } else if (medianLinePx <= 21 && lines.length >= 4) {
+                  // A passage can be cramped even when its letters are individually legible.
+                  // Look for several close pairs, ignoring paragraph breaks and isolated labels.
+                  const gaps = [];
+                  for (let i = 1; i < lines.length; i++) {
+                    const a = lines[i - 1], b = lines[i];
+                    const gap = (b.y0 + b.y1 - a.y0 - a.y1) / 2;
+                    if (gap <= 27) gaps.push(gap);
+                  }
+                  if (gaps.length >= 3) {
+                    gaps.sort((a, b) => a - b);
+                    scan = { medianLinePx, maxLinePx, lineCount: lines.length, lineSpacingPx: Math.round(gaps[gaps.length >> 1]) };
+                  }
                 }
               }
             }
@@ -1114,9 +1136,7 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
           path: p,
           width: Math.round(visW),
           height: Math.round(visH),
-          medianLinePx: scan.medianLinePx,
-          maxLinePx: scan.maxLinePx,
-          lineCount: scan.lineCount,
+          ...scan,
           sourceLeft: Math.round((sx / im.el.naturalWidth) * 10000) / 10000,
           sourceTop: Math.round((sy / im.el.naturalHeight) * 10000) / 10000,
           sourceRight: Math.round(((sx + sw) / im.el.naturalWidth) * 10000) / 10000,
