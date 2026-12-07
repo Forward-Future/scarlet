@@ -5,6 +5,7 @@ import {
   applyOps,
   assignSpots,
   bulkSweepOnly,
+  commonEditKind,
   clipById,
   clipRange,
   cutSliverLimit,
@@ -379,7 +380,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
     const reason = body.reason ?? named.find(edit => edit.reason)?.reason;
     const check = named.find(edit => edit.check)?.check;
     const replaces = named.find(edit => edit.replaces)?.replaces;
-    body = { ...body, timelineEdits: [{ label: todoRowLabel(body.description), range: { start: inTime.start, end: Math.min(inTime.end, ends) },
+    body = { ...body, timelineEdits: [{ ...commonEditKind(named), label: todoRowLabel(body.description), range: { start: inTime.start, end: Math.min(inTime.end, ends) },
       ...(reason && { reason }), ...(check && { check }), ...(replaces && { replaces }) }] };
   }
   // A uniform whole-video sweep (such as removing 30 sound effects or adjusting levels/effects/styles across 3+ clips)
@@ -399,6 +400,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
       ...body,
       timelineEdits: [{
         label,
+        ...commonEditKind(namedForSweep),
         range: { start: sweep.start, end: Math.min(sweep.end, ends) },
         ...(summary && { summary }),
         ...(reason && { reason }),

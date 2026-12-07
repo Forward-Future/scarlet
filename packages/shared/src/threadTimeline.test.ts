@@ -15,6 +15,21 @@ const change = Change.parse({ id: "batch", projectId: "project", threadId: "requ
 function thread(changes: Change[]) { return buildThreads({ changes, notes: [], tasks: [] })[0]!; }
 
 describe("reviewing one thread on the working interview timeline", () => {
+  it("shows the model's tag on the saved row before and after loading the video", () => {
+    const clip = makeMediaClip("paper", 0, 7, 12, { id: "source" });
+    const track = makeTrack("video", "References", "references");
+    const saved = Change.parse({ ...change, fromVersion: earlier.version, toVersion: head.version,
+      ops: [{ op: "addClip", trackId: track.id, clip }],
+      timelineEdits: [{ label: "Study", kind: "graphic", range: { start: 12, end: 19 } }] });
+    const before = { ...earlier, tracks: [...earlier.tracks, track] };
+    const after = { ...head, tracks: [...head.tracks, { ...track, clips: [clip] }] };
+    const media = [{ id: "paper", kind: "image" as const, name: "01.jpg" }];
+    const review = thread([saved]);
+    expect(threadEditList(review, media)).toMatchObject([{ kind: "graphic" }]);
+    expect(threadTimeline(review, after, links, v => v === earlier.version ? before : after, 30, media))
+      .toMatchObject([{ kind: "graphic" }]);
+  });
+
   it("places a named passage without inspecting every join for missing footage", () => {
     const inspect = vi.spyOn(timeline, "straightenJoinFades");
     try {

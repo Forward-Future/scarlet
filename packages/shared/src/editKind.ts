@@ -1,4 +1,4 @@
-import { clipEnd, clipRange, intervalCandidates, SOUND_EFFECTS, sameJson as equal, sourceAt, sourceToTimeline, timelineDuration, type Change, type Clip, type Timeline, type TimeRange, type Track } from "@scarlet/timeline";
+import { clipEnd, clipRange, intervalCandidates, SOUND_EFFECTS, sameJson as equal, sourceAt, sourceToTimeline, timelineDuration, type Change, type Clip, type Timeline, type TimelineEditKind, type TimeRange, type Track } from "@scarlet/timeline";
 import { visualKind, type VisualFile } from "./visualKind.js";
 
 /**
@@ -19,7 +19,7 @@ import { visualKind, type VisualFile } from "./visualKind.js";
  * - `split` moved where a join's sound cuts against its picture: a J cut or an L cut.
  * - `other` did several of these at once, or something else (an assembly, a sync).
  */
-export type EditKind = "cut" | "restore" | "insert" | "move" | "audio" | "dip" | "voice" | "zoom" | "reframe" | "text" | "broll" | "overlay" | "graphic" | "speed" | "transition" | "split" | "other";
+export type EditKind = TimelineEditKind;
 
 type Op = Record<string, unknown>;
 /**
@@ -725,6 +725,23 @@ function wholeSaveFacets(before: Timeline, after: Timeline, media: Clocks["media
 
 /** What an edit did, or `marker` when all it did was leave markers for the editor. */
 type Verdict = EditKind | "marker";
+type PlacedEdit = { verdict: Verdict; here: Placed[]; nothing?: true };
+
+const structural = (kind: EditKind) => kind === "cut" || kind === "restore" || kind === "insert" || kind === "move";
+const visual = (kind: Facet) => kind === "graphic" || kind === "broll" || kind === "overlay";
+
+/** A tag describes the purpose of a change. Only the timeline can establish a join or a marker. */
+function reviewKind(chosen: EditKind | undefined, { verdict, here, nothing }: PlacedEdit, clocks: Clocks): EditKind {
+  if (verdict === "marker") return "other";
+  if (!chosen || nothing || chosen === verdict || structural(verdict)) return verdict;
+  if (chosen === "other") return chosen;
+  // Do not invent a join or new footage. Without versions, some other steps cannot be placed yet.
+  if (structural(chosen)) return verdict;
+  if (!here.length) return clocks.before && clocks.after ? verdict : chosen;
+  // The same image can be a document, photograph or overlay. Its purpose comes from the edit.
+  if (here.some(({ facet }) => facet === chosen || (visual(chosen) && visual(facet)))) return chosen;
+  return verdict;
+}
 
 /** `whole`: the facets are all the change's, so how much longer or shorter it left the cut is this edit's doing. */
 function decide(facets: Facet[], { before, after, excerpt }: Clocks, whole = false): Verdict {
@@ -770,8 +787,8 @@ function decide(facets: Facet[], { before, after, excerpt }: Clocks, whole = fal
 }
 
 /**
- * The kind of each of a change's edits, given each edit's range in the change's own clock. An edit takes the kind of the
- * ops that land on it. One that none lands on takes the kind of the ops that couldn't be placed, which may be its own.
+ * The kind of each of a change's edits, given each edit's range in the change's own clock. A compatible saved tag
+ * takes priority. Untagged edits take the kind of the ops that land on them. One that none lands on takes the kind of the ops that couldn't be placed, which may be its own.
  * When every op that says something was placed on another edit, this one did nothing a word names: a cut made
  * elsewhere in the change doesn't make it a cut. `rippleJoins` are a change's joins when they are already known, each a
  * cut unless it says it put footage back: they are read in place of the ops, beside any markers the ops left.
@@ -788,7 +805,8 @@ export function editKinds(change: Change, ranges: TimeRange[], clocks: Clocks = 
  * wrote those words, rather than only moving a marker that already said them.
  */
 export function classifyEdits(change: Change, ranges: TimeRange[], clocks: Clocks = {},
-  rippleJoins?: readonly { range: TimeRange; facet?: "restore" }[]): {
+  rippleJoins?: readonly { range: TimeRange; facet?: "restore" }[],
+  entries: Change["timelineEdits"] = change.timelineEdits): {
   kinds: EditKind[]; markers: boolean[]; asks: (string | undefined)[]; restated: boolean[];
   /** The edit has no step of its own and none the change couldn't place: Scarlet named it and changed nothing there. */
   nothing: boolean[];
@@ -814,7 +832,11 @@ export function classifyEdits(change: Change, ranges: TimeRange[], clocks: Clock
     });
   }
   return {
-    kinds: found.map(({ verdict }) => verdict === "marker" ? "other" : verdict),
+    kinds: found.map((result, spot) => {
+      const entry = entries?.[spot], range = ranges[spot]!;
+      const matches = entry && entry.range.start === range.start && entry.range.end === range.end;
+      return reviewKind(matches ? entry.kind : undefined, result, clocks);
+    }),
     markers: found.map(({ verdict }) => verdict === "marker"),
     asks: found.map(({ verdict, here }) => {
       if (verdict !== "marker") return;
@@ -873,7 +895,7 @@ function placeEdits(change: Change, ranges: TimeRange[], clocks: Clocks = {},
     : [...steps, ...wholeFacets];
   if (!rippleJoins || !change.ops?.length) facets.push(...movedPictures(change, ranges, clocks));
   const verdict = (here: Placed[], all = false) => ({ verdict: decide(here.map(f => f.facet), clocks, all), here });
-  let found: { verdict: Verdict; here: Placed[]; nothing?: true }[];
+  let found: PlacedEdit[];
   if (ranges.length <= 1 || !facets.length) {
     const whole = verdict(facets, true);
     // A save of the whole video has no steps to place, so what it did is read from how much longer or shorter it left

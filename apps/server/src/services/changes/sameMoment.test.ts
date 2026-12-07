@@ -41,3 +41,10 @@ it("names many parts by their first two and a count, and the same title once", (
   expect(mergeSameMomentEdits([edit("Zoom", 0, 5), edit("zoom", 1, 4), edit("Caption", 1, 3), edit("Level", 2, 4), edit("Colour", 2, 5)])[0]!.label)
     .toBe("Zoom + Caption + 2 more");
 });
+
+it("preserves an agreed tag and never assigns a mixed row just the first part's tag", () => {
+  const card = edit("Card", 10, 14, { kind: "graphic" });
+  const merged = mergeSameMomentEdits([card, edit("Chart", 11, 15, { kind: "graphic" })]);
+  expect(merged).toMatchObject([{ kind: "graphic", range: { start: 10, end: 15 } }]);
+  expect(mergeSameMomentEdits([card, edit("Photo", 11, 15, { kind: "broll" })])[0]).not.toHaveProperty("kind");
+});

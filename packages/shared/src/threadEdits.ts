@@ -2,7 +2,7 @@
  * The edits a thread's applied changes made, each in the clock of the version that saved it. `threadTimeline` places
  * them on the working cut.
  */
-import { appliedReviewChange, bulkSweepFromOps, bulkSweepOnly, cutKindRow, type BulkSweep, intervalCandidates, removedJoins, replacedStretches, reviewCutSummaries, timelineDuration, reviewKindRows, reviewReasons, type Change, type Clip, type CutAssessment, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { commonEditKind, appliedReviewChange, bulkSweepFromOps, bulkSweepOnly, cutKindRow, type BulkSweep, intervalCandidates, removedJoins, replacedStretches, reviewCutSummaries, timelineDuration, reviewKindRows, reviewReasons, type Change, type Clip, type CutAssessment, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { VisualFile } from "./visualKind.js";
 import type { Thread } from "./threads.js";
 import { classifyEdits, clipMutations, editMarkerIds, editPlacedClips, sourceSplits, touchedMarkerIds, type ClipMutations, type EditKind, type FramingChange, type PlacedClip } from "./editKind.js";
@@ -401,6 +401,7 @@ function collapsedSweepNamed(
   const reason = change.reason ?? named.find(e => e.reason)?.reason;
   return [{
     label: title,
+    ...commonEditKind(named),
     range: { start: sweep.start, end: sweep.end },
     ...(reason && { reason }),
   }];
@@ -417,8 +418,8 @@ function approvedNotes(change: Change, applied: Change) {
       const notes = named(proposedAt - NAMED_SLACK, proposedAt + NAMED_SLACK);
       const note = notes.length === 1 ? notes[0] : undefined;
       if (!note || joins(note.range.start - NAMED_SLACK, note.range.start + NAMED_SLACK).length !== 1) return;
-      const { label, check, summary, reason } = note;
-      if (summary || reason) return { label, check, summary, reason };
+      const { label, kind, check, summary, reason } = note;
+      if (kind || summary || reason) return { label, kind, check, summary, reason };
     });
   }
   if (!change.approvedSpots) return;
@@ -432,9 +433,9 @@ function approvedNotes(change: Change, applied: Change) {
     const notes = named(spot.start, spot.end);
     const note = notes.length === 1 ? notes[0] : undefined;
     if (!note || proposal(note.range.start, note.range.end).length !== 1) return;
-    const { range, label, check, summary, reason } = note;
+    const { range, label, kind, check, summary, reason } = note;
     const contained = (range.start <= spot.start && spot.end <= range.end) || (spot.start <= range.start && range.end <= spot.end);
-    if (contained && (summary || reason)) return { label, check, summary, reason };
+    if (contained && (kind || summary || reason)) return { label, kind, check, summary, reason };
   });
 }
 
@@ -684,7 +685,7 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
       const summary = cutNotes?.[index]?.summary ?? summaries?.[index] ?? note?.summary;
       const combined = reason && assessment && !plannedReasons?.includes(assessment)
         ? `${reason}${/[.!?]$/.test(reason) ? " " : ". "}${assessment}` : reason ?? assessment;
-      return { range, label: note?.label ?? summary ?? kindRows?.[index] ?? (planned || change.description), summary, reason: combined ?? note?.reason,
+      return { range, kind: note?.kind, label: note?.label ?? summary ?? kindRows?.[index] ?? (planned || change.description), summary, reason: combined ?? note?.reason,
         check: note?.check, replaces: undefined };
     });
     const ranges = entries.map(e => e.range);
@@ -695,7 +696,7 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
       : { media, fps, ...(excerpt && { excerpt: true }) };
     const joinsForClassify = rippleJoins ?? (taken && returned && [...taken,
       ...returned.map(range => ({ range, facet: "restore" as const }))]);
-    const classified = classifyEdits(change, ranges, clocks, joinsForClassify);
+    const classified = classifyEdits(change, ranges, clocks, joinsForClassify, entries);
     const markerIdsBySpot = named && classified.markers.some(Boolean) ? editMarkerIds(change, ranges, clocks, joinsForClassify) : undefined;
     const placedClipsBySpot = !rippleJoins && change.ops?.length ? editPlacedClips(change, ranges, clocks, joinsForClassify) : undefined;
     const fromSteps = classified.kinds;

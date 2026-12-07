@@ -1,5 +1,5 @@
 import type { ProposeChangeRequest } from "@scarlet/shared";
-import { SUMMARY_MAX, type TimeRange } from "@scarlet/timeline";
+import { commonEditKind, SUMMARY_MAX, type TimeRange } from "@scarlet/timeline";
 
 type Named = NonNullable<ProposeChangeRequest["timelineEdits"]>[number];
 
@@ -87,6 +87,7 @@ function combine(parts: readonly Named[]): Named {
   const summary = joinSentences(distinct(parts.map(p => p.summary)), SUMMARY_MAX);
   const reason = joinSentences(distinct(parts.map(p => p.reason)), REASON_MAX);
   return {
+    ...commonEditKind(parts),
     label: joinLabels(distinct(parts.map(p => p.label))),
     range,
     ...(summary && { summary }),

@@ -12,6 +12,44 @@ const change = (ops: Record<string, unknown>[]) => Change.parse({ id: "c", proje
 const one = { start: 10, end: 20 };
 
 describe("telling what an applied edit did", () => {
+  it("keeps the saved visual purpose per edit even when filenames and capture history say otherwise", () => {
+    const media = [{ id: "paper", kind: "image" as const, name: "01.jpg" },
+      { id: "photo", kind: "image" as const, source: { url: "https://example.org/a", capture: "sources/page.png" } }];
+    const clips = media.map((file, i) => makeMediaClip(file.id, 0, 10, 10 + 10 * i, { id: file.id }));
+    const clocks = { before: base, after: after(t => t.tracks.push({ ...upper, clips })), media };
+    const ranges = [one, { start: 20, end: 30 }];
+    const legacy = change(clips.map(clip => ({ op: "addClip", trackId: "v2", clip })));
+    const saved = Change.parse(JSON.parse(JSON.stringify({ ...legacy, timelineEdits: ranges.map((range, i) =>
+      ({ label: "Reference", kind: i ? "broll" : "graphic", range })) })));
+    expect(editKinds(legacy, ranges, clocks)).toEqual(["broll", "graphic"]);
+    expect(editKinds(saved, ranges, clocks)).toEqual(["graphic", "broll"]);
+    expect(editKinds(saved, ranges, { ...clocks, media: [] })).toEqual(["graphic", "broll"]);
+    expect(editKinds({ ...saved, ops: undefined }, ranges, clocks)).toEqual(["graphic", "broll"]);
+  });
+
+  it("lets the author choose the primary change when sound and picture changed together", () => {
+    const clip = makeMediaClip("photo", 0, 10, 10, { id: "photo" });
+    const clocks = { before: base, after: after(t => t.tracks.push({ ...upper, clips: [clip] })),
+      media: [{ id: "photo", kind: "image" as const, name: "01.jpg" }] };
+    const mixed = change([{ op: "addClip", trackId: "v2", clip },
+      { op: "updateClip", clipId: shot.id, patch: { volume: 0.8 } }]);
+    for (const kind of ["audio", "broll", "other"] as const) {
+      expect(editKinds({ ...mixed, timelineEdits: [{ label: "Opening", kind, range: one }] }, [one], clocks)).toEqual([kind]);
+    }
+  });
+
+  it("keeps cuts, sound changes and to-dos intact despite contradictory tags", () => {
+    const tagged = (op: Record<string, unknown>, kind = "broll") => Change.parse({
+      ...change([op]), timelineEdits: [{ label: "Note", kind, range: one }],
+    });
+    const audio = { op: "updateClip", clipId: shot.id, patch: { volume: 0.8 } };
+    expect(editKinds(tagged(audio), [one], { before: base })).toEqual(["audio"]);
+    expect(editKinds(tagged(audio, "cut"), [one], { before: base })).toEqual(["audio"]);
+    expect(editKinds(tagged({ op: "rippleDelete", start: 10, end: 12 }), [one])).toEqual(["cut"]);
+    expect(classifyEdits(tagged({ op: "addMarker", marker: { id: "todo", kind: "todo", time: 10, text: "Add the ad" } }), [one]))
+      .toMatchObject({ kinds: ["other"], markers: [true] });
+  });
+
   it("names a ripple delete a cut and a ripple insert a restore", () => {
     expect(editKinds(change([{ op: "rippleDelete", start: 10, end: 12 }]), [one])).toEqual(["cut"]);
     expect(editKinds(change([{ op: "rippleInsertGap", at: 10, duration: 1.2 },
