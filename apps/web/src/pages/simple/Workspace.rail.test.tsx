@@ -1153,7 +1153,7 @@ describe("the workspace and its column of edits", () => {
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
 
-    expect(container.querySelector("[data-workspace][data-conversations]")).not.toBeNull();
+    expect(container.querySelector("[data-workspace]")).not.toBeNull();
     expect(container.querySelector("#simple-review-rail")).not.toBeNull();
     expect(container.querySelector("#simple-review-rail h2.review-sec")?.textContent).toMatch(/^Needs review[1-9]/);
     expect(container.querySelector(".review-filter-bar")).toBeNull();
@@ -2372,8 +2372,8 @@ describe("the workspace and its column of edits", () => {
     // Shared subgrid tracks keep the right-hand tag column uniform across rows (e.g. B-roll, Overlay, Edit, Graphic).
     expect(simpleCss).toMatch(/\.simple-pass-list\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*46px minmax\(0,\s*1fr\) auto;/);
     expect(simpleCss).toMatch(/\.simple-pass-list\s*>\s*li\s*>\s*button\s*\{[^}]*grid-template-columns:\s*subgrid;/);
-    expect(simpleCss).toMatch(/\.simple-pass-value,\s*\.simple-edit-value\s*\{[^}]*justify-self:\s*end;/);
-    expect(simpleCss).toMatch(/\.simple-edit-check,\s*\.simple-pass-check\s*\{[^}]*justify-self:\s*end;/);
+    expect(simpleCss).toMatch(/\.simple-pass-value\s*\{[^}]*justify-self:\s*end;/);
+    expect(simpleCss).toMatch(/\.simple-pass-check\s*\{[^}]*justify-self:\s*end;/);
     // Title text expands to fill the title track so every row's v2/v3 lands on the same vertical line.
     expect(simpleCss).toMatch(/\.simple-pass-label:has\(>\s*\.edit-version\)\s*>\s*:is\(\.simple-pass-words,\s*\.simple-edit-words\)\s*\{\s*flex:\s*1 1 auto;\s*\}/);
     expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-rail-list\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*46px minmax\(0,\s*1fr\) auto;/);

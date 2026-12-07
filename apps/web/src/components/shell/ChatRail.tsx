@@ -32,8 +32,8 @@ type RailProps = {
   resizes?: string;
 };
 
-export function ChatRail({ compact, children, id = "edit-chat", className = "workspace-rail requests-panel", label = "Edits", hidden, railRef,
-  storageKey = "scarlet.chatWidth", initialWidth = available => available * 0.4, minWidth = MIN_WIDTH, maxWidth, beside, reserve = 0, side = "left", resizes = "chat" }: RailProps) {
+export function ChatRail({ compact, children, id = "simple-chat", className = "simple-rail", label = "Edits and conversations", hidden, railRef,
+  storageKey = "scarlet.conversationsWidth", initialWidth = available => available * 0.35, minWidth = MIN_WIDTH, maxWidth, beside, reserve = 0, side = "left", resizes = "sidebar" }: RailProps) {
   // Dragging toward the player widens the rail, whichever side it is on.
   const toward = side === "left" ? 1 : -1;
   const rail = useRef<HTMLElement>(null);
