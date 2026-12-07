@@ -1,3 +1,4 @@
+import { graphicEdgeMoves } from "@scarlet/shared";
 import {
   clipEnd,
   makeTimeMap,
@@ -28,20 +29,24 @@ function spread<T>(items: T[], limit: number): T[] {
 }
 
 /** A demo's midpoint misses a stray shot at the start or end. Keep the batch within timelinePictures' limit. */
-export function insertFrames<T extends Span & { kind: MediaAsset["kind"] }>(inserts: T[]) {
-  if (inserts.length > MAX_MIDS) {
-    return spread(inserts, MAX_MIDS)
-      .map(cue => ({ cue, at: (cue.from + cue.to) / 2 }))
-      .sort((a, b) => a.at - b.at);
-  }
-  const middles = inserts.map(cue => ({ cue, at: (cue.from + cue.to) / 2 }));
-  const videos = inserts.filter(cue => cue.kind === "video" && cue.to > cue.from);
+export function insertFrames<T extends Span & { kind: MediaAsset["kind"]; cameraEntry?: Span; cameraExit?: Span }>(inserts: T[]) {
+  const middles = spread(inserts, MAX_MIDS).map(cue => ({ cue, at: (cue.from + cue.to) / 2 }));
+  const videos = inserts.length > MAX_MIDS ? [] : inserts.filter(cue => cue.kind === "video" && cue.to > cue.from);
   const edgePairs = Math.floor((MAX_FRAMES - middles.length) / 2);
   const edges = spread(videos, edgePairs).flatMap(cue => {
     const inside = Math.min(.1, (cue.to - cue.from) / 4);
     return [{ cue, at: cue.from + inside }, { cue, at: cue.to - inside }];
   });
-  return [...middles, ...edges].sort((a, b) => a.at - b.at);
+  // Include the camera halfway through each glide, even if the graphic itself missed that moment.
+  const sampled = new Set([...middles, ...edges].map(p => p.at));
+  const glides = inserts.flatMap(cue => [cue.cameraEntry, cue.cameraExit].flatMap(move => {
+    if (!move) return [];
+    const at = (move.from + move.to) / 2;
+    if (sampled.has(at)) return [];
+    sampled.add(at);
+    return [{ cue, at }];
+  }));
+  return [...middles, ...edges, ...spread(glides, MAX_FRAMES - middles.length - edges.length)].sort((a, b) => a.at - b.at);
 }
 
 /** Read existing transcripts only, once per audible recording. A visual check never starts a transcription. */
@@ -188,6 +193,7 @@ export async function insertCues(before: Timeline | null, saved: Timeline, media
   const all = changedInserts(before, saved, media, fps);
   if (!all.length) return;
   const shown = spread(all, 20);
+  const end = timelineDuration(saved);
   const words = await visualWords(saved, shown, read);
   // A synced screen is often parked at zero opacity under the finished insert. Give its real
   // source time for media_frame without claiming it is visible or that it supports the claim.
@@ -199,7 +205,11 @@ export async function insertCues(before: Timeline | null, saved: Timeline, media
     inserts: shown.map(s => {
       const at = (s.from + s.to) / 2;
       const other = parked.find(c => c.mediaId !== s.mediaId && c.timelineIn <= at && clipEnd(c) > at);
+      const overlay = s.kind === "image" || (s.kind === "graphic" && !media.find(m => m.id === s.mediaId)?.graphic?.fullFrame);
+      const { entry, exit } = overlay ? graphicEdgeMoves(saved, media, s.from, s.to, fps, s.clip) : {};
       return { clip: s.clip, kind: s.kind, name: s.name, from: round3(s.from), to: round3(s.to), ...cueWords(words, s),
+        ...(entry && { cameraEntry: { from: round3(Math.max(0, entry.start)), to: round3(Math.min(end, entry.end)) } }),
+        ...(exit && { cameraExit: { from: round3(Math.max(0, exit.start)), to: round3(Math.min(end, exit.end)) } }),
         ...(other && { hiddenRecording: { mediaId: other.mediaId, sourceTime: round3(timelineToSource(other, at)) } }) };
     }),
     ...(all.length > shown.length && { more: all.length - shown.length }),

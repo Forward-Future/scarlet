@@ -281,6 +281,31 @@ describe("drawing a graphic", () => {
     expect(workspace.ctx.repos.projects.get(project.id)!.media).toEqual([]);
   });
 
+  it("previews both camera glides around a long hold and reports a late entrance or early end without moving either", async () => {
+    missingFont();
+    const { ctx } = workspace;
+    ctx.repos.projects.putMedia(project.id, { id: "camera", name: "camera.mov", path: "camera.mov", kind: "video", duration: 60 }, "ready");
+    const tl = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 60 }]);
+    const v = storeVersion(ctx, project.id, tl, { parent: null });
+    ctx.repos.projects.update(project.id, { head: v.version });
+    const checkOps = [{ op: "updateClip", clipId: tl.tracks[0]!.clips[0]!.id, patch: { keyframes: [
+      { time: 5, transform: { scale: 1 } }, { time: 5.8, transform: { scale: 1.4 }, ease: "hold" },
+      { time: 24.2, transform: { scale: 1.4 } }, { time: 25, transform: { scale: 1 } },
+    ] } }];
+    const together = await draw({ options: { checkAt: 5, duration: 20, checkOps } });
+    expect(together.problems).toEqual([]);
+    expect(together.checks.map(c => c.time)).toEqual([0.4, 3, 10, 17, 19.6]);
+
+    const late = await draw({ options: { checkAt: 5.6, duration: 18.6, checkOps, checkTimes: [2, 4] } });
+    expect(late.problems).toEqual([expect.stringContaining("starts at 5.600 s"), expect.stringContaining("ends at 24.200 s")]);
+    expect(late.checks.map(c => c.time)).toEqual([2, 4]);
+    expect(late.duration).toBe(18.6);
+
+    const heldOnly = await draw({ options: { checkAt: 5.8, duration: 18.4, checkOps } });
+    expect(heldOnly.problems).toHaveLength(2);
+    expect(heldOnly.checks).toHaveLength(3);
+  });
+
   it("checks the moments asked for, never past the last frame, at the size asked for", async () => {
     missingFont();
     drawing.renderGraphic.mockResolvedValue({ output: "", frames: 1, missingFonts: [{ family: "Brand Sans", sample: "T" }], installedFonts: [], problems: ["404 logo.png"], elapsedMs: 3 });
