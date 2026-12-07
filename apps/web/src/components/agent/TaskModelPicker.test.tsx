@@ -2,8 +2,9 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { OnlineAgent } from "../../stores/hosts";
+import { useHostsStore, type OnlineAgent } from "../../stores/hosts";
 import { useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
+import { ModelSelectorPicker } from "./ModelSelectorPicker";
 import { TaskModelPicker } from "./TaskModelPicker";
 
 let root: Root;
@@ -302,4 +303,73 @@ it("places the selector again when the window resizes or scrolls, and stops once
   menu.style.top = "";
   await act(async () => { window.dispatchEvent(new Event("resize")); });
   expect(menu.style.top).toBe("");
+});
+
+it("shows the shared subscription quota pill and drawer in the dock when subscription quota is available", async () => {
+  const refreshQuota = vi.fn().mockResolvedValue(undefined);
+  const oldRefresh = useHostsStore.getState().refreshQuota;
+  useHostsStore.setState({ refreshQuota });
+  const now = new Date().toISOString();
+  const quotaAgents: OnlineAgent[] = [
+    {
+      ...agent("claude"),
+      auth: "subscription",
+      plan: "Max",
+      quota: { fetchedAt: now, buckets: [{ id: "5h", label: "5-hour limit", remainingPercent: 82, window: "5h" }] },
+    },
+    {
+      ...agent("gemini"),
+      auth: "subscription",
+      quota: { fetchedAt: now, buckets: [{ id: "gemini", label: "Gemini Models", remainingPercent: 95 }] },
+    },
+  ];
+  try {
+    await show({ value: "gemini:gemini-3-pro", agents: quotaAgents });
+    await open();
+    const quotaBtn = byLabel("Subscription quota");
+    expect(quotaBtn.textContent).toContain("95%");
+    await act(async () => quotaBtn.click());
+    expect(byLabel("Subscription quota details").textContent).toContain("Claude");
+    expect(byLabel("Subscription quota details").textContent).toContain("82%");
+    await act(async () => byLabel("Refresh subscription quota").click());
+    expect(refreshQuota).toHaveBeenCalledWith({ force: true });
+    const doneBtn = [...container.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes("Done"))!;
+    await act(async () => doneBtn.click());
+    expect(container.querySelector('[aria-label="Subscription quota details"]')).toBeNull();
+    expect(byLabel("Subscription quota").textContent).toContain("95%");
+  } finally {
+    useHostsStore.setState({ refreshQuota: oldRefresh });
+  }
+});
+
+it("closes on model pick and hides tuning when allowTuning is false, while keeping search and special options", async () => {
+  const onChange = vi.fn();
+  const tunedChoices = [
+    choice("gemini", "gemini-4-neon", "Gemini 4 Neon", {
+      defaultEffort: "medium",
+      profiles: [{ efforts: [{ id: "medium" }, { id: "high" }], defaultEffort: "medium", speeds: [] }],
+    }),
+  ];
+  await act(async () => root.render(
+    <ModelSelectorPicker
+      id="task-model-motion"
+      label="Hearing model"
+      value="auto"
+      allowTuning={false}
+      choices={tunedChoices}
+      agents={[agent("gemini")]}
+      leadingOptions={[{ value: "auto", label: "Automatic", description: "Gemini 4 Neon" }]}
+      triggerLabel="Gemini 4 Neon"
+      triggerAgent="gemini"
+      onChange={onChange}
+    />,
+  ));
+  expect(trigger().textContent).toBe("Gemini 4 Neon");
+  expect(container.querySelector("[data-task-model-effort]")).toBeNull();
+  await open();
+  expect(rows()).toEqual(["AutomaticGemini 4 Neon", "Gemini · Gemini 4 Neon"]);
+  expect(container.querySelector('[aria-label^="Tune "]')).toBeNull();
+  await act(async () => byLabel("Gemini · Gemini 4 Neon").click());
+  expect(onChange).toHaveBeenLastCalledWith({ model: "gemini:gemini-4-neon" });
+  expect(panel()).toBeNull();
 });

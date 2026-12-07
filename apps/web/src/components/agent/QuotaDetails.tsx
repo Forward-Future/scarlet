@@ -6,8 +6,39 @@ import {
 } from "./subscriptionQuota";
 
 /**
- * The model selector's drawer listing each subscription's remaining quota, with its own refresh and Done. AgentChip
- * calls it as a function (it holds no hooks) so the drawer reconciles in place with the dock.
+ * The collapsed subscription quota button shared by every model selector's dock. Called as a function alongside
+ * `QuotaDetails` so the dock reconciles cleanly across expand/collapse.
+ */
+export function QuotaSummaryButton({ pillText, low, title, onOpen }: {
+  pillText: string;
+  low: boolean;
+  title: string;
+  onOpen: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-expanded={false}
+      aria-label="Subscription quota"
+      data-low={low ? "true" : "false"}
+      title={title}
+      onClick={onOpen}
+      className={`inline-flex shrink-0 items-center gap-1.5 px-2.5 py-2 text-[11.5px] font-medium tabular-nums transition-colors ${
+        low
+          ? "bg-warn/10 text-warn hover:bg-warn/15"
+          : "text-muted hover:bg-raised/60 hover:text-fg"
+      }`}
+    >
+      <GaugeIcon size={12} />
+      <span>{pillText}</span>
+      <Icon name="down" size={10} />
+    </button>
+  );
+}
+
+/**
+ * The model selector's drawer listing each subscription's remaining quota, with its own refresh and Done. Model selectors
+ * call it as a function (it holds no hooks) so the drawer reconciles in place with the dock.
  */
 export function QuotaDetails({ quotaProviders, refreshingQuota, onRefresh, onDone }: {
   quotaProviders: QuotaAgent[];

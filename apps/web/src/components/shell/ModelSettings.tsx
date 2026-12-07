@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { RECOMMENDED_MODELS, type AgentId } from "@scarlet/shared";
-import { ModelProviders, ProviderIcon } from "../agent/ModelProviders";
+import { ModelProviders } from "../agent/ModelProviders";
 import { Link } from "react-router-dom";
 import { ModelRefreshButton, ModelRefreshFeedback, useModelRefresh } from "../agent/ModelRefresh";
+import { ModelSelectorPicker } from "../agent/ModelSelectorPicker";
 import { AGENT_LABEL, onlineAgents, useHostsStore } from "../../stores/hosts";
 import { isChoiceHidden, modelChoices, newProjectModel, OPT_IN_PROVIDERS, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
 import { useUiStore } from "../../stores/ui";
-import { PreferenceSelect } from "../ui/PreferenceSelect";
 import { FavoriteButton } from "../agent/FavoriteButton";
 import { Icon, Loading, SectionTitle, Toggle } from "../ui/primitives";
 
@@ -70,7 +70,16 @@ export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
   const startingModel = newProjectModel(appModel, agents, prefs);
   const defaultChoice = startingModel && choices.find(m => m.agent === startingModel.agent && m.model === startingModel.model);
   const selectable = choices.filter(m => !isHidden(m));
-  const unavailable = startingModel && (!defaultChoice || isHidden(defaultChoice));
+  const unavailable = Boolean(startingModel && (!defaultChoice || isHidden(defaultChoice)));
+  const defaultKey = startingModel ? `${startingModel.agent}:${startingModel.model ?? ""}` : "";
+  const defaultMissing = unavailable && startingModel && status !== "loading"
+    ? {
+      agent: startingModel.agent,
+      model: startingModel.model,
+      name: defaultChoice?.label ?? startingModel.model ?? AGENT_LABEL[startingModel.agent],
+      status: defaultChoice ? "hidden" : "offline",
+    }
+    : undefined;
   const visible = catalog.filter(m => !isHidden(m)).length;
   const matches = catalog.filter(m => `${m.label} ${m.model ?? ""}`.toLowerCase().includes(query));
 
@@ -166,18 +175,28 @@ export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
       {(startingModel || selectable.length > 0) && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
           <label className="text-[13px] font-medium text-fg" htmlFor="default-project-model">Default model for new projects</label>
-          <div className="task-model-pick w-56 max-w-full">
-            <PreferenceSelect id="default-project-model"
-              value={defaultChoice?.key ?? ""}
-              valueLabel={unavailable ? status === "loading" ? "…" : `${defaultChoice?.label ?? startingModel.model ?? AGENT_LABEL[startingModel.agent]} (${defaultChoice ? "hidden" : "offline"})` : undefined}
-              className={unavailable && status !== "loading" ? "is-warn" : undefined}
-              options={selectable.map(m => ({
-                value: m.key, label: m.label, group: AGENT_LABEL[m.agent], icon: <ProviderIcon id={m.agent} size={13} />,
-              }))}
-              onChange={key => {
-                const choice = selectable.find(m => m.key === key);
-                if (choice) prefs.setDefaultProjectModel({ agent: choice.agent, model: choice.model });
-              }} />
+          <div className="task-model-pick w-60 max-w-full">
+            <ModelSelectorPicker
+              id="default-project-model"
+              label="Default model for new projects"
+              value={defaultKey}
+              effort={startingModel?.effort}
+              serviceTier={startingModel?.serviceTier}
+              choices={selectable}
+              agents={agents}
+              missing={defaultMissing}
+              emptyMessage="Show a model below to choose it here."
+              onChange={({ model, effort, serviceTier }) => {
+                const choice = selectable.find(m => m.key === model);
+                if (!choice) return;
+                prefs.setDefaultProjectModel({
+                  agent: choice.agent,
+                  ...(choice.model !== undefined ? { model: choice.model } : {}),
+                  ...(effort ? { effort } : {}),
+                  ...(serviceTier ? { serviceTier } : {}),
+                });
+              }}
+            />
           </div>
         </div>
       )}
