@@ -40,7 +40,7 @@ import { moviePcm, planAudioSeek } from "./audioSeek.js";
 import { audioMixStreamsFilter, resolveAudioTrack, type ResolvedAudioTrack } from "./audioTrack.js";
 import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffmpegMajor, fnum, logReason, logRender, requireDrawtext, threadedAvcPreview } from "./exec.js";
 import { seekInput } from "./matroskaSeek.js";
-import { audioEffectDelay, effectFilters, effectKind, hasAlphaVaryingEffect, hasSdrGrade, logConversionFilters } from "./effects.js";
+import { audioEffectDelay, effectFilters, effectKind, hasAlphaVaryingEffect, hasSdrGrade, logConversionFilters, staticOnStill } from "./effects.js";
 import { convertTransfer, transferTag } from "./hdrConversion.js";
 import { canZscale, toneMapChain, type HdrTransfer } from "./hdr.js";
 import { clipSoundContext, masterSoundEffects, samplePlacement, sectionMixSpan, sourceSampleOverride } from "./masterSound.js";
@@ -475,6 +475,9 @@ async function writeFilterGraph(
     const chain: string[] = [];
     const div = speed !== 1 && !still ? `/${fnum(speed)}` : "";
     const localStart = videoClockStart(clip, p.local0, clipEffects);
+    const pictureFilters = effectFilters(clipEffects, "video", {
+      ...effectCtx, constantAlpha: opaque && !still && !freeze && staticOnStill(clipEffects),
+    });
     // A still's clock ticks once a frame and setpts drops the fraction, so 0.033333 s would land a frame early.
     // A take's clock can tick once a frame too: its file's own does (`countsFrames`), or it has been put on the
     // project's frames (`fps`) before it is moved, as an animated or speed-ramped take is. A time written to six
@@ -515,7 +518,7 @@ async function writeFilterGraph(
       });
       chain.push("trim=end_frame=1");
       chain.push(...toneMap);
-      chain.push(...effectFilters(clipEffects, "video", effectCtx));
+      chain.push(...pictureFilters);
       // A still's pixel-aspect tag is ignored as image viewers do, so the fit and the cover check agree.
       if (still) chain.push("setsar=1");
       chain.push(...stages.prepare);
@@ -555,14 +558,14 @@ async function writeFilterGraph(
       }
       if (localStart > 0) chain.push(`setpts=PTS${offset(localStart)}`);
       chain.push(...toneMap);
-      chain.push(...effectFilters(clipEffects, "video", effectCtx));
+      chain.push(...pictureFilters);
       chain.push(...stages.prepare);
       chain.push(...stages.animate);
     } else if (freeze) {
       // Freeze frame without animated zoom: process frame 0 once, then repeat for the clip's visible duration.
       chain.push("trim=end_frame=1");
       chain.push(...toneMap);
-      chain.push(...effectFilters(clipEffects, "video", effectCtx));
+      chain.push(...pictureFilters);
       // As for a photo, fit the held frame once. Fades and transitions still run on the clip's clock below.
       const fittedOnce = (opaque || Boolean(heldStatic)) && !tf.base.shadow && !tf.base.borderWidth && !tf.mask && !isAnimatedTransform(tf);
       const fit = transformChain(tf, W, H, { tenBit, opaque, singleFrame: opts.singleFrame || fittedOnce, name: () => `round${labelN++}` }, frameAspect);
@@ -573,11 +576,10 @@ async function writeFilterGraph(
       chain.push(`setpts=(PTS-STARTPTS)${localStart > 0 ? offset(localStart) : ""}`);
       if (!fittedOnce) chain.push(...fit);
     } else {
-      // A still whose picture doesn't change over the clip (no keyframes, mask or picture effects) is fitted once and
-      // that one picture repeated: every frame would have come out the same. Fades still run on every frame. A drop
-      // shadow keeps its work on every frame: on a layer with see-through edges FFmpeg doesn't draw it the same twice.
+      // Filter and fit a stationary photo once. Fades still run on the clock below. Keep shadows on
+      // every frame because FFmpeg can draw them differently on a layer with see-through edges.
       const fittedOnce = held && !cudaScale && !reversed && !ramped && sharedStart === undefined && !tf.mask && !tf.base.shadow &&
-        !isAnimatedTransform(tf) && !clipEffects.some(e => e.enabled !== false && effectKind(e.type) === "video");
+        !isAnimatedTransform(tf) && staticOnStill(clipEffects);
       const repeat = ["loop=loop=-1:size=1:start=0", "settb=AVTB", `setpts=N/${fnum(fps)}/TB`, `fps=${fnum(fps)}`];
       // Repeat the first picture on the clock the image demuxer's loop gives a still: one tick a frame.
       if (held && !fittedOnce) chain.push(...repeat);
@@ -620,7 +622,7 @@ async function writeFilterGraph(
       // Standard outputs work in SDR. Original quality keeps the source's HDR signal through the transform, unless the
       // clip has a grade (`sdrGraded` below).
       chain.push(...toneMap);
-      chain.push(...effectFilters(clipEffects, "video", effectCtx));
+      chain.push(...pictureFilters);
       // A still's pixel-aspect tag is ignored as image viewers do, so the fit and the cover check agree.
       if (still) chain.push("setsar=1");
       chain.push(...transformChain(tf, W, H, { tenBit, opaque, copyOpaque: !!copyOpaque, singleFrame: opts.singleFrame || fittedOnce, name: () => `round${labelN++}` }, frameAspect));

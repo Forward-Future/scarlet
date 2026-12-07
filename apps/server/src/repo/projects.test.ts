@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Task } from "@scarlet/shared";
-import { Change, createProject, timelineFromKeepRanges } from "@scarlet/timeline";
+import { applyOps, Change, createProject, timelineFromKeepRanges, type TimelineOp } from "@scarlet/timeline";
 import { ensureBranchSettings } from "../dbMigrations.js";
 import { openDb, type Db } from "../db.js";
 import { createRepos, type Repos } from "./index.js";
@@ -172,6 +172,40 @@ it("keeps a project's threads until one of its edits, requests or notes changes,
   expect(repos.projects.threads(project.id)).toBe(kept);
 });
 
+it("skips saved timelines for ordinary markers but checks a moved to-do against the video", () => {
+  const { id } = repos.projects.insert(createProject("Interview"));
+  const createdAt = new Date(0).toISOString();
+  const start = { ...timelineFromKeepRanges(id, "camera", [{ start: 0, end: 60 }]), version: "v0" };
+  start.markers.push({ id: "todo", time: 5, kind: "todo", text: "Add the opening", resolved: false });
+  repos.versions.insert({ version: start.version, projectId: id, parent: null, timeline: start, changeId: null, createdAt });
+  function save(parent: typeof start, version: string, ops: TimelineOp[]) {
+    const timeline = { ...applyOps(parent, ops), version };
+    repos.versions.insert({ version, projectId: id, parent: parent.version, timeline, changeId: version, createdAt });
+    repos.projects.update(id, { head: version });
+    repos.changes.put(Change.parse({
+      id: version, projectId: id, state: "approved", fromVersion: parent.version, toVersion: version,
+      description: "Mark the opening", author: { type: "agent", name: "Scarlet" }, createdAt, ops,
+      timelineEdits: [{ label: "Opening", range: { start: 10, end: 10 } }],
+    }));
+    return timeline;
+  }
+  const marked = save(start, "v1", [
+    { op: "addMarker", marker: { id: "note", time: 10, text: "Good take", kind: "note", resolved: false } },
+    { op: "addMarker", marker: { id: "chapter", time: 10, text: "Opening", kind: "chapter", resolved: false } },
+  ]);
+  const read = vi.spyOn(repos.versions, "get");
+  const tasks = vi.spyOn(repos.tasks, "select");
+  const notes = vi.spyOn(repos.notes, "select");
+  expect(repos.projects.summaries(id)[0]!.pendingChanges).toBe(0);
+  expect(read).not.toHaveBeenCalled();
+  expect(tasks).not.toHaveBeenCalled();
+  expect(notes).not.toHaveBeenCalled();
+
+  // Moving a marker needn't repeat its kind or the words that ask the editor to act.
+  save(marked, "v2", [{ op: "updateMarker", markerId: "todo", patch: { time: 10 } }]);
+  expect(repos.projects.summaries(id)[0]!.pendingChanges).toBe(1);
+});
+
 it("reads a shared version once when counting consecutive requests in the library", () => {
   const { id } = repos.projects.insert(createProject("Interview"));
   for (let i = 0; i <= 3; i++) {
@@ -236,7 +270,9 @@ it("counts unkept flagged edits and to-do markers on approved changes, updates w
   db.prepare("INSERT INTO cut_branches (project_id, name, head, settings) VALUES (?, ?, ?, ?)")
     .run(project.id, "short 1", "ver_short", JSON.stringify(project.settings));
   db.prepare("UPDATE projects SET branch = 'short 1', head = 'ver_short' WHERE id = ?").run(project.id);
+  const read = vi.spyOn(repos.versions, "get");
   expect(count()).toBe(0);
+  expect(read).not.toHaveBeenCalled();
   db.prepare("UPDATE projects SET branch = 'main', head = 'ver_1' WHERE id = ?").run(project.id);
   expect(count()).toBe(2);
 });

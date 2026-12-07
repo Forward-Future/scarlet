@@ -373,3 +373,16 @@ it("follows the player's mute, and keeps a parked video silent whatever it says"
   await show();
   expect(video().muted).toBe(false);
 });
+
+it("releases a discarded preview's file without reloading it when promoted to the player", async () => {
+  await show({ parkedAt: 2 });
+  const el = video();
+  const load = vi.spyOn(el, "load").mockImplementation(() => {});
+  await show();
+  expect(video()).toBe(el);
+  expect(el.getAttribute("src")).toBe("/renders/r1/file");
+  expect(load).not.toHaveBeenCalled();
+  await act(async () => root.render(null));
+  expect(el.hasAttribute("src")).toBe(false);
+  expect(load).toHaveBeenCalledTimes(1);
+});

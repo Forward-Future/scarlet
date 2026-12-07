@@ -155,14 +155,16 @@ it("reads the timeline again when a project update moved its head and the first 
 
 it("skips unchanged library refreshes and immediately publishes changed review counts", async () => {
   const summary = buildDb().summaries[PRJ]!;
-  const apiList = vi.spyOn(api, "projects").mockResolvedValue({projects: [summary]});
+  const other = { ...summary, id: "other" };
+  const apiList = vi.spyOn(api, "projects").mockResolvedValue({ projects: [other, summary] });
   await initial.loadList();
   const before = useProjectStore.getState();
-  apiList.mockResolvedValue({projects: [structuredClone(summary)]});
+  apiList.mockResolvedValue({ projects: structuredClone([other, summary]) });
   await initial.loadList();
   expect(useProjectStore.getState()).toBe(before);
-  apiList.mockResolvedValue({projects: [{...summary, pendingChanges: summary.pendingChanges + 1}]});
+  apiList.mockResolvedValue({ projects: [{ ...summary, pendingChanges: summary.pendingChanges + 1 }, structuredClone(other)] });
   await initial.loadList();
+  expect(useProjectStore.getState().list[1]).toBe(before.list[0]);
   expect(useProjectStore.getState().list[0]!.pendingChanges).toBe(summary.pendingChanges + 1);
 });
 

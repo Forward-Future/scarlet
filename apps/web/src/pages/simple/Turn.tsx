@@ -1,8 +1,8 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { Change } from "@scarlet/timeline";
+import type { Change, Note } from "@scarlet/timeline";
 import { closingCheckFailed, continuousBrollSections, editRevisionCount, editVersion, exportOfferRange, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, offersExport, requestTargetKey, requestText, threadEditList, type Learning, type Task, type ThreadEdit } from "@scarlet/shared";
-import { useAgentAvailability } from "../../components/agent/AgentChip";
+import { currentRunChoice } from "../../components/agent/AgentChip";
 import { MessageAttachments } from "../../components/agent/ComposerAttachments";
 import { ImagePreviewModal } from "../../components/ui/ImagePreviewModal";
 import { RequestMetrics, RunBundle, runEnded, Said } from "../../components/review/RunBundle";
@@ -18,6 +18,7 @@ import { isDialoguePass, isOpenPass, openPass, waitsToPlay } from "../../lib/pas
 import { aboutOne, aimOf, closingReply, notesStillAsked, threadRuns, waitingToStart, type Run } from "../../lib/requestRuns";
 import { runIsActive, spentLabel } from "../../lib/taskRun";
 import { firstCutDeliveries, isRecheck, isRedo, requestTarget, revisionTarget, threadConversation, type Thread, type ThreadEntry } from "../../lib/threads";
+import { useSameItems } from "../../lib/uiHooks";
 import { useNearView } from "../../lib/useNearView";
 import { useProjectStore } from "../../stores/project";
 import { useShownCut } from "../../stores/shownCut";
@@ -111,11 +112,22 @@ function ChangeReply({ thread, entry, actions }: { thread: Thread; entry: Extrac
   </div>;
 }
 
+// All turns use the same project history, including requests on sibling versions. Prepare it once per
+// change instead of filtering every task for every turn on each notification from the engine.
+export function useTurnHistory(tasks: Task[], notes: Note[]) {
+  const allTasks = useSameItems(useMemo(() => tasks.filter(t => t.kind !== "transcribe"), [tasks]));
+  // Finished transcriptions still count when checking whether a failed request was tried again and done.
+  const doneTranscriptions = useSameItems(useMemo(() => tasks.filter(t => t.kind === "transcribe" && t.state === "done"), [tasks]));
+  const asked = useMemo(() => notesStillAsked(notes, allTasks), [notes, allTasks]);
+  return useMemo(() => ({ notes: asked, allTasks, doneTranscriptions }), [asked, allTasks, doneTranscriptions]);
+}
+
 /**
  * One thread's requests. Each is the editor's message as a bubble, then what Scarlet is doing about it or what it made,
  * with its edit rows reported to the Edits and conversations list.
  */
-export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, actions, list: passList, reportReviewMarkers, askingRowKey, showStages, conversationFocus }: { projectId: string; thread: Thread; threadOrder?: number; actions: ChatActions;
+export const Turn = memo(function Turn({ projectId, history, thread, threadOrder = 0, actions, list: passList, reportReviewMarkers, askingRowKey, showStages, conversationFocus }: { projectId: string; thread: Thread; threadOrder?: number; actions: ChatActions;
+  history: ReturnType<typeof useTurnHistory>;
   reportReviewMarkers?: ReportReviewMarkers;
   /** Which of this request's lists is open. */
   list: PassList;
@@ -125,7 +137,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
   showStages?: boolean;
   conversationFocus?: { row: UnifiedRailRow; taskIds: ReadonlySet<string> } }) {
   const rail = useReviewRailReporter();
-  const notes = useProjectStore(s => s.current?.notes ?? []);
+  const { notes, allTasks, doneTranscriptions } = history;
   const media = useProjectStore(s => s.current?.media ?? []);
   const projectChanges = useProjectStore(s => s.current?.changes);
   // Only this thread's runs: every streamed event replaces the project's map, and this thread rebuilds only for its own.
@@ -136,17 +148,10 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
   const loadTaskEvents = useProjectStore(s => s.loadTaskEvents);
   const cancelTask = useProjectStore(s => s.cancelTask);
   const editingPaused = useProjectStore(s => s.current?.id === projectId && s.current.project.editingPaused);
-  const retryRun = useProjectStore(s => s.retryTask);
-  // Retry and Resume run on the model picked now, which may not be the one that failed.
-  const { effective } = useAgentAvailability();
-  const retryTask = (taskId: string) => retryRun(taskId, effective ?? undefined);
+  // Retry and Resume use the current model. Prior turns don't need to redraw when the model changes.
+  const retryTask = (taskId: string) => useProjectStore.getState().retryTask(taskId, currentRunChoice() ?? undefined);
   const continueWhenReady = useProjectStore(s => s.continueWhenReady);
-  // The project's requests (no transcription is one), the same list while they are: a transcription's progress ticks
-  // about once a second and doesn't draw the chat again.
   const handOffs = useProjectStore(s => s.current?.handOffs);
-  const allTasks = useProjectStore(useShallow(s => (s.current?.tasks ?? []).filter(t => t.kind !== "transcribe")));
-  // Finished transcriptions, for the one place a task of any kind counts: whether a request was asked again and done.
-  const doneTranscriptions = useProjectStore(useShallow(s => (s.current?.tasks ?? []).filter(t => t.kind === "transcribe" && t.state === "done")));
   // The tokens each run reported, while those show (Settings → Usage).
   const showTokens = useUiStore(s => s.showRunTokens);
   const usage = useProjectStore(s => showTokens ? s.current?.taskUsage : undefined);
@@ -209,7 +214,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
   const passTasks = useMemo(() => new Set([...firstCuts.keys()]), [firstCuts]);
   const hasDecidedCalls = thread.changes.some(c => c.state === "approved" && !!c.cutChoices?.length);
   const summed = passTasks.size > 0 || pendingPass || hasDecidedCalls;
-  const { entries } = useMemo(() => threadConversation(thread, notesStillAsked(notes, allTasks), events, firstCuts, handOffs), [thread, notes, allTasks, events, firstCuts, handOffs]);
+  const { entries } = useMemo(() => threadConversation(thread, notes, events, firstCuts, handOffs), [thread, notes, events, firstCuts, handOffs]);
   // Why a press on one of this thread's requests failed (Stop, Resume, Retry), and which request. The line is that
   // request's own: it reads at the end of its block and goes where the block goes, above the message box too.
   const [failed, setFailed] = useState<{ run: string; text: string }>();

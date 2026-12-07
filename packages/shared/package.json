@@ -11,6 +11,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./devices": {
+      "types": "./dist/devices.d.ts",
+      "import": "./dist/devices.js"
+    },
     "./clientTransport": {
       "types": "./dist/clientTransport.d.ts",
       "import": "./dist/clientTransport.js"

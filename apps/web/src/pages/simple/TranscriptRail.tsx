@@ -1,6 +1,6 @@
-import { lazy, Suspense } from "react";
 import { ChatRail } from "../../components/shell/ChatRail";
-import { Icon, Loading } from "../../components/ui/primitives";
+import { TranscriptPane } from "../../components/transcript/TranscriptPane";
+import { Icon } from "../../components/ui/primitives";
 
 /**
  * The Transcript's column beside the player: wide enough for a few lines of words, never more of the window than the
@@ -8,8 +8,6 @@ import { Icon, Loading } from "../../components/ui/primitives";
  */
 const transcriptRailWidth = (available: number) => Math.max(300, Math.min(400, available * 0.26));
 export const TRANSCRIPT_RAIL_MIN = 260;
-
-const TranscriptPane = lazy(async () => ({ default: (await import("../../components/transcript/TranscriptPane")).TranscriptPane }));
 
 type TranscriptPaneProps = Parameters<typeof TranscriptPane>[0];
 
@@ -32,11 +30,11 @@ export function TranscriptRail({ compact, paneKey, draft, displayClock, source, 
     <header className="simple-header" data-tauri-drag-region="deep"><h1 title={source?.name}>Transcript{source && <span className="simple-header-sub"> · {source.name}</span>}</h1>
       <button type="button" className="btn-icon" aria-label="Close transcript" title="Close transcript (Esc)"
         onClick={onClose}><Icon name="x" /></button></header>
-    <div className="simple-transcript"><Suspense fallback={<Loading label="Opening transcript…" />}>
+    <div className="simple-transcript">
       {/* An applied cut plays on the version before it, so its transcript is that version's: the working cut's
           would highlight and seek early by everything the pass took out before that point. */}
       <TranscriptPane key={paneKey} draft={draft} source={source} displayClock={displayClock}
         onAsk={onAsk} />
-    </Suspense></div>
+    </div>
   </ChatRail>;
 }

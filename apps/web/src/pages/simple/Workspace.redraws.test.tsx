@@ -137,6 +137,27 @@ describe("a redraw of the workspace that has nothing to do with the requests", (
   const chat = () => container.querySelector(".simple-chat")?.innerHTML ?? "";
   const column = () => container.querySelector(".review-rail")?.innerHTML ?? "";
 
+  it("shows the latest working step without rebuilding the list on each progress event", async () => {
+    const { views } = await open();
+    const task = Task.parse({ id: "busy", projectId: PRJ, kind: "edit", agent: "claude",
+      instruction: "Tighten the interview", state: "running", createdBy: { type: "human", name: "Editor" },
+      createdAt: "2026-11-24T11:00:00.000Z" });
+    await act(async () => useProjectStore.getState().applyEvent({ type: "task.updated", projectId: PRJ, task }));
+    const progress = (text: string) => act(async () => useProjectStore.getState().applyEvent({
+      type: "task.event", projectId: PRJ, taskId: task.id,
+      event: { type: "log", text, data: { kind: "editor_progress" }, at: "2026-11-24T11:01:00.000Z" },
+    }));
+    const step = () => container.querySelector(".review-work-step")?.textContent;
+    await progress("I will tighten the interview.");
+    await progress("Checking the opening");
+    expect(step()).toContain("Checking the opening");
+    const before = views.size;
+    await progress("Checking the ending");
+    expect(step()).toContain("Checking the ending");
+    expect(step()).not.toContain("Checking the opening");
+    expect(views.size).toBe(before);
+  });
+
   it("draws no request again and builds the column once, as a transcription moves on", async () => {
     const { transcribe, views, reads } = await open();
     expect(rows()).toBeGreaterThan(10);
@@ -174,6 +195,25 @@ describe("a redraw of the workspace that has nothing to do with the requests", (
     expect({ chat: chat(), column: column() }).toEqual(before);
     expect(turns).toBe(0);
     expect(built).toBe(0);
+  });
+
+  it("retries with the newly selected model without redrawing every conversation on a model switch", async () => {
+    useUiStore.setState({ agent: { agent: "claude", model: "opus" } });
+    await open();
+    const retryTask = vi.fn().mockResolvedValue(undefined);
+    const failed = Task.parse({ id: "failed", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Review this interview",
+      state: "failed", error: "Connection lost", createdBy: { type: "human", name: "Editor" }, changeIds: [], createdAt: "2026-11-24T11:00:00.000Z" });
+    await act(async () => {
+      useProjectStore.setState(s => ({ retryTask, current: s.current && { ...s.current, tasks: [...s.current.tasks, failed] } }));
+    });
+    const recover = container.querySelector<HTMLButtonElement>('.unit[data-run="failed"] .req-recover')!;
+    expect(recover).toBeTruthy();
+    const before = drawn.turns;
+    await act(async () => useUiStore.setState({ agent: { agent: "claude", model: "sonnet" } }));
+    expect(container.querySelector(".simple-model")?.getAttribute("aria-label")).toContain("Sonnet");
+    expect(drawn.turns).toBe(before);
+    await act(async () => recover.click());
+    expect(retryTask).toHaveBeenCalledWith(failed.id, { agent: "claude", model: "sonnet" });
   });
 
   it("still draws every request again when what they show changes", async () => {

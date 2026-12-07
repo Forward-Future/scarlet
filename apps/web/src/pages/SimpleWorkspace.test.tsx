@@ -48,6 +48,7 @@ vi.mock("../components/agent/Composer", () => ({ Composer: (props: BoxProps) => 
 vi.mock("../components/agent/AgentChip", async importOriginal => ({
   ...await importOriginal<typeof import("../components/agent/AgentChip")>(),
   useAgentAvailability: () => ({ effective: { agent: "claude", model: "opus" }, none: false, unavailableReason: "" }),
+  currentRunChoice: () => ({ agent: "claude", model: "opus" }),
 }));
 
 let root: Root;

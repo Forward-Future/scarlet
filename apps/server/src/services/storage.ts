@@ -223,11 +223,9 @@ export function unusedGraphics(ctx: Ctx, id: string, opts?: { olderThanMs?: numb
 
 export async function storageProjects(ctx: Ctx): Promise<StorageProject[]> {
   const rows = ctx.db.prepare("SELECT id,name,updated_at AS updatedAt,deleted_at AS deletedAt FROM projects ORDER BY name COLLATE NOCASE,id").all() as (StorageSelection & { name: string; updatedAt: string })[];
-  const result: StorageProject[] = [];
-  for (const row of rows) {
+  async function inspect(row: (typeof rows)[number]): Promise<StorageProject> {
     if (row.deletedAt) {
-      result.push({ ...row, segments: [], renders: [], proxies: [], unusedGraphics: [], busy: projectBusy(ctx, row.id), missingSource: false });
-      continue;
+      return { ...row, segments: [], renders: [], proxies: [], unusedGraphics: [], busy: projectBusy(ctx, row.id), missingSource: false };
     }
     const protectedRenders = protectedRenderNames(ctx, row.id);
     const [segments, renders, proxies] = await Promise.all([
@@ -237,7 +235,7 @@ export async function storageProjects(ctx: Ctx): Promise<StorageProject[]> {
     ]);
     const drafts = unusedGraphics(ctx, row.id);
     const hasRebuildable = segments.length > 0 || renders.length > 0 || proxies.length > 0;
-    result.push({
+    return {
       ...row,
       segments,
       renders,
@@ -245,7 +243,15 @@ export async function storageProjects(ctx: Ctx): Promise<StorageProject[]> {
       unusedGraphics: drafts,
       busy: projectBusy(ctx, row.id),
       missingSource: hasRebuildable && await missingSource(ctx, row.id),
-    });
+    };
+  }
+
+  // Overlap directory reads without opening the whole library at once. Promise.all
+  // preserves the list order even when a linked source takes longer to answer.
+  const result: StorageProject[] = [];
+  const batchSize = 8;
+  for (let i = 0; i < rows.length; i += batchSize) {
+    result.push(...await Promise.all(rows.slice(i, i + batchSize).map(inspect)));
   }
   return result;
 }

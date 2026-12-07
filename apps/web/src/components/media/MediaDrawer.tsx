@@ -1,10 +1,9 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
+import { MediaPage } from "../../pages/MediaPage";
 import { useMediaDragStore } from "../../stores/mediaDrag";
-import { Drawer, Loading } from "../ui/primitives";
+import { Drawer } from "../ui/primitives";
 import { MediaDragGhost } from "./MediaDragGhost";
 import { Dropzone, type useUploader } from "./UploadDropzone";
-
-const MediaPage = lazy(async () => ({ default: (await import("../../pages/MediaPage")).MediaPage }));
 
 export function MediaDrawer({ uploads, notice, openId, onPlay, onClose }: {
   uploads: ReturnType<typeof useUploader>;
@@ -25,9 +24,7 @@ export function MediaDrawer({ uploads, notice, openId, onPlay, onClose }: {
           {contents}
         </Dropzone>
       )}>
-      <Suspense fallback={<Loading label="Opening media…" />}>
-        <MediaPage uploads={uploads} openId={openId} headerSlot={headerSlot} inDrawer onPlay={onPlay} />
-      </Suspense>
+      <MediaPage uploads={uploads} openId={openId} headerSlot={headerSlot} inDrawer onPlay={onPlay} />
     </Drawer>
     <MediaDragGhost />
   </>;

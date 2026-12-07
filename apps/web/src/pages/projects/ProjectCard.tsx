@@ -3,7 +3,7 @@ import { projectAddress } from "../../lib/deviceScope";
 import { seedRemoteProjectHint } from "../../lib/remoteSnapshot";
 import { addDeviceFiles, libraryKey, type LibraryProject } from "./deviceProjects";
 import type { ImportSource } from "../../components/media/importQueue";
-import { useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { Link } from "react-router-dom";
 import type { DeviceIdentity, FileSend, ProjectMove, ProjectActivity, ProjectSummary } from "@scarlet/shared";
 import { api, clientForDevice, errorMessage } from "../../lib/client";
@@ -205,7 +205,7 @@ function ProjectActions({ project, homes, here, refresh, onMove }: DeviceActions
     </div>
     {!dialog && <InlineError>{error}</InlineError>}
     {/* A rename given up on takes its failure with it: left behind, it would show under the project's row. */}
-    <Modal open={dialog === "rename"} onClose={() => { if (!busy) { setDialog(null); setError(""); } }} title="Rename project">
+    {dialog === "rename" && <Modal open onClose={() => { if (!busy) { setDialog(null); setError(""); } }} title="Rename project">
       <form onSubmit={e => { e.preventDefault(); if (name.trim()) void save({ name: name.trim() }); }}>
         <Field label="Project name" htmlFor={`rename-${project.id}`}>
           <input autoFocus id={`rename-${project.id}`} className="field" value={name} onChange={e => setName(e.target.value)} />
@@ -216,7 +216,7 @@ function ProjectActions({ project, homes, here, refresh, onMove }: DeviceActions
           <button className="btn-primary" disabled={busy || !name.trim()}>Save</button>
         </div>
       </form>
-    </Modal>
+    </Modal>}
     {dialog === "trash" && <ConfirmDialog open onClose={() => setDialog(null)} danger
       title={`Move “${project.name}” to Trash?`} confirmLabel="Move to Trash"
       body="You can restore it from Trash for 30 days."
@@ -227,10 +227,10 @@ function ProjectActions({ project, homes, here, refresh, onMove }: DeviceActions
   </>;
 }
 
-export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, here, refresh, move, onMove, sends }: DeviceActions & {
+export const ProjectCard = memo(function ProjectCard({ p, lastEdited = relTime(p.updatedAt), notice, selected, selecting, onSelect, homes, here, refresh, move, onMove, sends }: DeviceActions & {
   sends?: FileSend[];
   move?: ProjectMove & {source:string};
-  p: LibraryProject; notice: string; selected: boolean; selecting: boolean; onSelect: (range: boolean) => void;
+  p: LibraryProject; lastEdited?: string; notice: string; selected: boolean; selecting: boolean; onSelect: (id: string, range: boolean) => void;
 }) {
   const { items, start, startPaths, dismiss } = useUploader(p.id, p);
   const pending = useImportCount(p.id);
@@ -245,7 +245,7 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
   }
   const moving=move?.state==="copying"||move?.state==="finishing";
   const [failedPosters, setFailedPosters] = useState<ReadonlySet<string>>(() => new Set());
-  useEffect(() => { setFailedPosters(new Set()); }, [p.id, p.device?.id]);
+  useEffect(() => { setFailedPosters(prev => prev.size ? new Set() : prev); }, [p.id, p.device?.id]);
   const hasProjectPoster = !!projectPoster && !failedPosters.has(projectPoster);
   const poster = hasProjectPoster ? projectPoster : sendPosters.find(url => !failedPosters.has(url));
   const showsPoster = !!poster;
@@ -259,7 +259,7 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
     if (selecting || e.metaKey || e.ctrlKey || e.shiftKey) {
       e.preventDefault();
       checkbox.current?.focus();
-      onSelect(e.shiftKey);
+      onSelect(libraryKey(p), e.shiftKey);
       return;
     }
     if (p.device) seedRemoteProjectHint(p.device.id, p.device.name, p);
@@ -311,7 +311,7 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
       <span className="project-size-total">{sizeInfo.label}</span>
       {sizeInfo.cacheLabel && <span className="project-size-cache">{sizeInfo.cacheLabel}</span>}
     </div>
-    <time className="project-date" dateTime={p.updatedAt} title={projectDateTitle(p.updatedAt, p.createdAt)}>{relTime(p.updatedAt)}</time>
+    <time className="project-date" dateTime={p.updatedAt} title={projectDateTitle(p.updatedAt, p.createdAt)}>{lastEdited}</time>
   </>;
   const describedBy = [
     `project-meta-${p.id}`,
@@ -324,7 +324,7 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
       <div className="project-entry" {...flip}>
         <label className="project-selector" title={`Select ${p.name} · Shift-click to select a range`}>
           <input ref={checkbox} id={checkboxId} type="checkbox" aria-label={`Select ${p.name}`} checked={selected}
-            onChange={e => onSelect((e.nativeEvent as MouseEvent).shiftKey)} />
+            onChange={e => onSelect(libraryKey(p), (e.nativeEvent as MouseEvent).shiftKey)} />
         </label>
         {unavailable ? <div className="project-link" aria-disabled="true">{contents}</div> : selecting
           ? <label className="project-link" htmlFor={checkboxId} onClickCapture={onRowClick}>{contents}</label>
@@ -357,4 +357,4 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
       <UploadList items={items} onDismiss={dismiss} />
     </Dropzone>
   );
-}
+});
