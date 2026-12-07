@@ -51,4 +51,6 @@ export interface StorageCleanup {
   projects: StorageSelection[];
   /** Optional subset of cache scopes when `kind === "cache"`. Omit to clear all rebuildable caches. */
   scopes?: StorageCacheScope[];
+  /** When `kind === "trash"`, stop active jobs on trashed projects and delete them anyway. */
+  force?: boolean;
 }

@@ -342,18 +342,20 @@ export async function saveTransferredVideoToDefaultFolder(
 
 /** Best-effort mirror of human videos in a project moved from another computer into Scarlet's default video folder. */
 export async function mirrorMovedProjectVideos(ctx: Ctx, projectId: string): Promise<void> {
+  const signal = ctx.projectSignal(projectId);
+  if (signal.aborted) return;
   const root = ctx.paths.media(projectId);
   const assets = ctx.repos.projects.listMedia(projectId).filter(m => isEditorMedia(m) && m.kind === "video");
   for (const media of assets) {
-    if (ctx.shutdown.aborted) return;
+    if (signal.aborted) return;
     const resolved = await resolveMediaFileAsync(root, media);
-    if (!resolved) continue;
+    if (!resolved || signal.aborted) continue;
     await saveTransferredVideoToDefaultFolder(ctx, resolved, {
       name: media.name,
       hash: media.hash,
       duration: media.duration,
       allowMove: false,
-      signal: ctx.shutdown,
+      signal,
     });
   }
 }

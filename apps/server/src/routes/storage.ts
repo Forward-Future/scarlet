@@ -51,16 +51,17 @@ export function storageRoutes(ctx: Ctx) {
     }
   });
   r.post("/storage/cleanup", async c => {
-    const { kind, projects, scopes } = await jsonBody(c, z.object({
+    const { kind, projects, scopes, force } = await jsonBody(c, z.object({
       kind: z.enum(["cache", "trash"]),
       projects: z.array(z.object({ id: z.string().regex(/^[a-zA-Z0-9_-]+$/), deletedAt: z.string().datetime().nullable() })).min(1),
       scopes: z.array(z.enum(["segments", "renders", "proxies", "unusedGraphics"])).min(1).optional(),
+      force: z.boolean().optional(),
     }));
     if (new Set(projects.map(p => p.id)).size !== projects.length ||
         projects.some(p => (kind === "trash") !== (p.deletedAt !== null))) {
       throw badRequest("storage_selection", "Invalid storage selection.");
     }
-    if (kind === "trash") await removeTrashed(ctx, projects);
+    if (kind === "trash") await removeTrashed(ctx, projects, false, { force });
     else {
       const targetScopes = scopes ?? ALL_CACHE_SCOPES;
       const needsSources = targetScopes.some(s => s !== "unusedGraphics");

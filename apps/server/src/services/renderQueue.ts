@@ -614,6 +614,25 @@ export class RenderQueue {
     for (const job of jobs) {
       if (!previewsOnly || (isFullPreview(job) && !job.export && !job.youtubeUploadId && job.id !== uploadRender)) this.cancel(job.id);
     }
+    if (!previewsOnly) {
+      // Permanent deletion removes the render rows before stopping workers; clear any in-memory queued or running jobs too.
+      let removedPlayback = false;
+      for (let i = this.queue.length - 1; i >= 0; i--) {
+        if (this.queue[i]!.projectId !== projectId) continue;
+        const [removed] = this.queue.splice(i, 1);
+        removed!.rest?.timer?.abort();
+        this.owners.delete(removed!.id);
+        if (removed!.playback) removedPlayback = true;
+      }
+      for (const worker of this.running.values()) {
+        if (worker.job.projectId === projectId) {
+          this.owners.delete(worker.job.id);
+          worker.controller.abort();
+        }
+      }
+      if (removedPlayback) this.pump();
+      return;
+    }
     // A cache already let go of finishes its batches only while the project's media may be prepared.
     for (const worker of this.running.values()) {
       if (worker.draining && worker.job.projectId === projectId) worker.controller.abort();

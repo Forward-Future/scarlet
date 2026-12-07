@@ -143,6 +143,7 @@ export function TrashButton({ here, others = [], libraryCount = 0, onChange }: {
     deletedAt: p.deletedAt,
     device: computerOf(p),
     size: sizeOf(p),
+    busy: p.busy,
   }));
   const total = formatTrashTotal(emptyItems.map((p) => p.size), measuring);
 
@@ -190,7 +191,10 @@ export function TrashButton({ here, others = [], libraryCount = 0, onChange }: {
             return (
               <li key={trashKey(p)} className="py-2.5 flex items-center gap-3">
                 <div className="min-w-0 flex-1">
-                  <div className="truncate font-medium text-fg" title={p.name}>{p.name}</div>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="truncate font-medium text-fg" title={p.name}>{p.name}</span>
+                    {p.busy && <span className="empty-trash-busy">Active jobs</span>}
+                  </div>
                   <div className="trash-row-meta">
                     <DotList items={[
                       computer && (
@@ -235,19 +239,23 @@ export function TrashButton({ here, others = [], libraryCount = 0, onChange }: {
         </ul>
         <InlineError>{error}</InlineError>
       </Modal>
-      {/* The engine refuses the whole selection if a project was restored or is busy, so nothing is half-deleted. */}
+      {/* The engine refuses the whole selection if a project was restored (or is busy without force), so nothing is half-deleted. */}
       <EmptyTrashDialog
         open={open && emptying}
         items={emptyItems}
         measuring={measuring}
         onClose={() => setEmptying(false)}
-        onConfirm={async () => {
+        onConfirm={async ({ force }) => {
           try {
             // Each computer empties its own Trash. One that fails says so; the others are emptied all the same.
             const byComputer = new Map<string, TrashItem[]>();
             for (const p of items) byComputer.set(p.device?.id ?? "", [...(byComputer.get(p.device?.id ?? "") ?? []), p]);
             const results = await Promise.allSettled([...byComputer.values()].map((list) =>
-              clientFor(list[0]!).cleanStorage({ kind: "trash", projects: list.map(({ id, deletedAt }) => ({ id, deletedAt })) })));
+              clientFor(list[0]!).cleanStorage({
+                kind: "trash",
+                projects: list.map(({ id, deletedAt }) => ({ id, deletedAt })),
+                ...(force && { force: true }),
+              })));
             const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
             if (failed) throw failed.reason;
             openRef.current = false;
