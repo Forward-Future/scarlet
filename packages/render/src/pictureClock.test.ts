@@ -52,6 +52,56 @@ it.each([24, 30, 60])("keeps the same pictures across independent sections at %i
   expect(Buffer.concat([first, middle, last]).equals(whole)).toBe(true);
 });
 
+it("advances once per frame after a near-half-frame cut on a millisecond recording", async () => {
+  const { asset, project, clip, render } = fixture(29.9700417);
+  asset.path = "camera.mkv";
+  delete project.media[0]!.previewClock;
+  const source = path.join(dir, asset.path), copy = path.join(dir, "camera.mp4");
+  // Give each frame its own shade. Both files retain the camera's alternating 33/34 ms timestamps.
+  await ff("-f", "lavfi", "-i", `nullsrc=s=${width}x${height}:r=30000/1001:d=4,geq=lum=40+N:cb=128:cr=128`,
+    "-c:v", "ffv1", source);
+  await ff("-i", source, "-fps_mode", "passthrough", "-enc_time_base", "1:1000",
+    "-c:v", "libx264", "-qp", "0", "-bf", "0", copy);
+  Object.assign(clip, { sourceIn: 0, sourceOut: 3, timelineIn: 52.49137 / fps });
+  const stride = width * height * 1.5;
+  for (const proxy of [undefined, { file: copy, start: 0 }]) {
+    const pixels = await render(0, 120, proxy);
+    expect(pixels[52 * stride]).toBe(16);
+    expect(Array.from({ length: 67 }, (_, i) => pixels[(53 + i) * stride])).toEqual(
+      Array.from({ length: 67 }, (_, i) => 41 + i));
+  }
+});
+
+it("keeps a real gap and covers the last visible tick without showing footage beyond the trim", async () => {
+  const { asset, clip, render } = fixture(30000 / 1001);
+  asset.path = "gap.mkv";
+  await ff("-f", "lavfi", "-i", `nullsrc=s=${width}x${height}:r=30000/1001:d=3,geq=lum=40+N:cb=128:cr=128`,
+    "-vf", "select='not(eq(n,10))'", "-fps_mode", "passthrough", "-c:v", "ffv1", path.join(dir, asset.path));
+  Object.assign(clip, { sourceIn: 0, sourceOut: 2, timelineIn: 12.49 / fps });
+  const pixels = await render(0, 75);
+  const shades = (frames: number[]) => frames.map(i => pixels[i * width * height * 1.5]);
+  expect(shades([21, 22, 23])).toEqual([49, 49, 51]);
+  expect(shades([71, 72, 73])).toEqual([99, 99, 16]);
+});
+
+it("only retires affected section pictures at normal speed", () => {
+  const { project, timeline, clip, asset } = fixture(29.9700417);
+  const changed = (start: number) => {
+    const key = (previousPlacement: boolean) => segmentKey(project, timeline, { start, end: 4 },
+      { quality: "delivery", pictureOnly: true, previousPlacement });
+    return key(true) !== key(false);
+  };
+  expect(changed(0)).toBe(false);
+  clip.timelineIn = 12.49 / fps;
+  expect(changed(0)).toBe(true);
+  expect(changed(1)).toBe(false);
+  clip.speed = 0.8;
+  expect(changed(0)).toBe(false);
+  clip.speed = 1;
+  asset.fps = 24;
+  expect(changed(0)).toBe(false);
+});
+
 it("keeps the same source picture when a finer preview clock places it half a millisecond earlier", async () => {
   const { asset, clip, render } = fixture(30000 / 1001);
   clip.sourceIn = 15 / asset.fps;
