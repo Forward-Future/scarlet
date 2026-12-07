@@ -1211,13 +1211,15 @@ it("structures a flagged graphic edit card with a clean title, distinct check li
   await showFolded();
   await openWaiting();
   const panel = editPanel()!;
-  expect(panel.querySelector(".edit-card-what")?.textContent).toBe(label);
-  expect([...panel.querySelectorAll(".edit-card-checks li")].map(li => li.textContent)).toEqual([check]);
-  expect(panel.querySelector(".edit-card-title")?.textContent).toBe("Plotted Dec 2–3 prices from Yahoo Finance.");
-  expect([...panel.querySelectorAll(".edit-card-sources a")].map(a => [a.textContent, a.getAttribute("title")])).toEqual([
+  expect(panel.querySelector(".edit-card-head .edit-card-what")?.textContent).toBe(label);
+  expect([...panel.querySelectorAll(".edit-card-head .edit-card-sources a")].map(a => [a.textContent, a.getAttribute("title")])).toEqual([
     ["Yahoo Finance · BTC-USD", "https://finance.yahoo.com/quote/BTC-USD/history"],
     ["Yahoo Finance · NET", "https://finance.yahoo.com/quote/NET/history"],
   ]);
+  expect([...panel.querySelectorAll(".edit-card-checks li")].map(li => li.textContent)).toEqual([check]);
+  const note = panel.querySelector(".edit-card-title")!;
+  expect(note.textContent).toBe("Plotted Dec 2–3 prices from Yahoo Finance.");
+  expect(note.classList.contains("is-one-line")).toBe(true);
 });
 
 /**
