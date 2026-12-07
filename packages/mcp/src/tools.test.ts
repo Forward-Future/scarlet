@@ -691,6 +691,125 @@ describe("timeline_framing", () => {
     }
   });
 
+  it("reports cameraMotion on timeline_propose, timeline_framing preview/save, and dialogue_check_repeats for double zoom-outs and quick zoom reversals", async () => {
+    mock.state.project.media = [
+      ...mock.state.project.media,
+      { id: "g_rail", kind: "graphic", name: "Rail.mov", path: "g_rail.mov", duration: 10, width: 1920, height: 1080, hasAudio: false, hasAlpha: true, graphic: { source: "graphics/rail/index.html" } },
+    ];
+    mock.state.timeline = {
+      ...mock.state.timeline,
+      version: "v_cm",
+      tracks: [
+        {
+          id: "v1", kind: "video", name: "Camera", muted: false, hidden: false,
+          clips: [
+            { id: "cam1", kind: "media", mediaId: "m1", sourceIn: 0, sourceOut: 26, timelineIn: 0, volume: 1, opacity: 1, enabled: true, speed: 1, audioFadeIn: 0, audioFadeOut: 0, videoFadeIn: 0, videoFadeOut: 0 },
+            // Orphaned zoom-out left on the next clip after a cut (reproduces 0:26 double zoom-out).
+            { id: "cam_orphan", kind: "media", mediaId: "m1", sourceIn: 30, sourceOut: 30.75, timelineIn: 26, volume: 1, opacity: 1, enabled: true, speed: 1, audioFadeIn: 0, audioFadeOut: 0, videoFadeIn: 0, videoFadeOut: 0,
+              transform: { x: -0.1584, y: 0.1584, scale: 1.3197, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 },
+              keyframes: [
+                { time: 0, transform: { x: -0.1584, y: 0.1584, scale: 1.3197 }, ease: [0.3, 0, 0.2, 1] },
+                { time: 0.75, transform: { x: 0, y: 0, scale: 1.003 }, ease: "linear" },
+              ] },
+            { id: "cam_mid", kind: "media", mediaId: "m1", sourceIn: 30.75, sourceOut: 40.95, timelineIn: 26.75, volume: 1, opacity: 1, enabled: true, speed: 1, audioFadeIn: 0, audioFadeOut: 0, videoFadeIn: 0, videoFadeOut: 0 },
+            // Upcoming graphic zoom-in starting at 36.95 (reproduces 0:36 quick zoom out/in).
+            { id: "cam_next_gfx", kind: "media", mediaId: "m1", sourceIn: 40.95, sourceOut: 50, timelineIn: 36.95, volume: 1, opacity: 1, enabled: true, speed: 1, audioFadeIn: 0, audioFadeOut: 0, videoFadeIn: 0, videoFadeOut: 0,
+              transform: { x: 0, y: 0, scale: 1.003, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 },
+              keyframes: [
+                { time: 0, transform: { x: 0, y: 0, scale: 1.003 }, ease: [0.3, 0, 0.2, 1] },
+                { time: 0.75, transform: { x: 0.2253, y: 0.2253, scale: 1.4536 }, ease: "linear" },
+              ] },
+          ],
+        },
+        {
+          id: "v2", kind: "video", name: "Graphics", muted: false, hidden: false,
+          clips: [
+            { id: "g2", kind: "media", mediaId: "g_rail", sourceIn: 0, sourceOut: 10, timelineIn: 36.95, volume: 0, opacity: 1, enabled: true, speed: 1, audioFadeIn: 0, audioFadeOut: 0, videoFadeIn: 0, videoFadeOut: 0 },
+          ],
+        },
+      ],
+    };
+    const audits: Array<{ pictures?: { findings: Array<{ kind: string; issue?: string }> } }> = [];
+    const prevExtra = mock.state.extra;
+    mock.state.extra = (req, res) => {
+      if (req.method === "POST" && req.path.endsWith("/repeat-audit")) {
+        const body = req.body as { version: string; pictures?: { findings: Array<{ kind: string; issue?: string }> } };
+        audits.push(body);
+        return reply(res, { version: body.version, heard: 0, staged: 0, remaining: body.pictures?.findings.length ?? 0, repeats: [], pictures: body.pictures?.findings });
+      }
+      return prevExtra ? prevExtra(req, res) : false;
+    };
+    const c = await connect({ taskId: "tsk_cm" });
+    try {
+      await ok(c, "timeline_get");
+      // 1. Shifting a graphic earlier with framing ending at 26.0 surfaces doubleMove against cam_orphan (26.0..26.75).
+      const shifted = JSON.parse(textOf(await ok(c, "timeline_propose", {
+        intent: "requested",
+        ops: [{ op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "g_rail", sourceIn: 0, sourceOut: 5.2, timelineIn: 20.8, volume: 0 } }],
+        framing: {
+          mediaId: "m1", trackId: "v1", to: 26,
+          framings: [
+            { at: 20.8, show: [24, 0, 100, 76], over: 0.75, ease: [0.3, 0, 0.2, 1] },
+            { at: 25.25, show: [0, 0, 100, 100], over: 0.75, ease: [0.3, 0, 0.2, 1] },
+          ],
+        },
+        description: "Shifted Musk graphic earlier",
+        reason: "Lands right after the chart.",
+      })).split("\n")[0]!);
+      expect(shifted.cameraMotion).toEqual([expect.objectContaining({
+        issue: "doubleMove",
+        snapAt: 26,
+        nextClip: "cam_orphan",
+        fromZoom: 1.32,
+        toZoom: 1,
+        nextFromZoom: 1.32,
+        nextToZoom: 1,
+      })]);
+      expect(shifted.cameraMotionNext).toContain("doubleMove");
+
+      // 2. Previewing an emphasis zoom-out at 35.55..36.30 (0.65 s before cam_next_gfx at 36.95) warns BEFORE saving.
+      const preview = JSON.parse(textOf(await ok(c, "timeline_framing", {
+        intent: "requested",
+        mediaId: "m1", trackId: "v1", preview: true, to: 36.3,
+        framings: [
+          { at: 28.6, show: [9, 0, 91, 82], over: 0.75, ease: [0.3, 0, 0.2, 1] },
+          { at: 35.55, show: [0, 0, 100, 100], over: 0.75, ease: [0.3, 0, 0.2, 1] },
+        ],
+      })).split("\n")[0]!);
+      expect(preview.cameraMotion).toEqual([
+        expect.objectContaining({
+          issue: "quickReversal",
+          clip: "cam_orphan",
+          gap: 1.85,
+          fromZoom: 1.32,
+          toZoom: 1,
+          nextFromZoom: 1,
+          nextToZoom: 1.22,
+        }),
+        expect.objectContaining({
+          issue: "quickReversal",
+          gap: 0.65,
+          nextClip: "cam_next_gfx",
+          fromZoom: 1.22,
+          toZoom: 1,
+          nextFromZoom: 1,
+          nextToZoom: 1.45,
+        }),
+      ]);
+      expect(preview.cameraMotionNext).toContain("quickReversal");
+
+      // 3. Closing check lists cameraMotion in pictures.
+      await ok(c, "dialogue_check_repeats", { version: shifted.toVersion });
+      expect(audits.at(-1)?.pictures?.findings).toContainEqual(expect.objectContaining({
+        kind: "cameraMotion",
+        issue: "doubleMove",
+      }));
+    } finally {
+      mock.state.extra = prevExtra;
+      await c.close();
+    }
+  });
+
   it("pairs the saved insert picture with the reading around its actual edges", async () => {
     mock.state.project.media.push({ id: "card", kind: "graphic", name: "Title", path: "title.mov", duration: 2, hasAudio: false });
     let rev = 0;

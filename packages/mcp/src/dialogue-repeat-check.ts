@@ -4,6 +4,7 @@
  */
 import type { RepeatEvidence, ScarletClient, Task } from "@scarlet/shared";
 import { BRIEF_PICTURE_SECONDS, briefPictures, graphicEndsBeforeCut, graphicHoldsDuringReturn } from "./brief-pictures.js";
+import { cameraMotions } from "./camera-motion.js";
 import type { MediaSession } from "./media-session.js";
 import type { SessionErrorHelpers } from "./media-state.js";
 import { OFF_PICTURE_NEXT } from "./framing-report.js";
@@ -86,10 +87,11 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
           getPerception().cutsOn(tl, project, { wait: 0 }).catch(without("where the recordings cut", undefined))]);
         const brief = briefPictures(tl, project.media, project.settings, BRIEF_PICTURE_SECONDS, cuts?.cuts);
         const returns = returnFramings(tl, project.media, project.settings, { windowSeconds: returnFramingUnder, existingBrief: brief });
+        const motions = cameraMotions(tl, project.media, project.settings);
         const graphicEnds = graphicEndsBeforeCut(tl, project.media, project.settings, brief);
         const graphicReturnHolds = graphicHoldsDuringReturn(tl, project.media, project.settings);
         const unread = [...new Set([...framed.unread, ...cuts?.unread ?? []])];
-        return { version: tl.version, findings: pictureFindings(tl, brief, framed.framed, framed.words, returns, graphicEnds, graphicReturnHolds), ...(unread.length && { unread }) };
+        return { version: tl.version, findings: pictureFindings(tl, brief, framed.framed, framed.words, returns, graphicEnds, graphicReturnHolds, motions), ...(unread.length && { unread }) };
       })();
       // "head" names a different version after each save: only a named one is kept, and only an answer, so a read
       // that failed or had unread screen perception is made again at the next check.
