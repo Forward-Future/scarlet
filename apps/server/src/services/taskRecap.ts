@@ -3,6 +3,7 @@ import { DialogueScanPage, planText, taskPlan, type Task } from "@scarlet/shared
 import { mergeRanges, type Change, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { prepareCutReview } from "./changes.js";
+import { requestInstruction } from "./editConversation.js";
 import { runAttempts } from "./runAttempts.js";
 import { hasTranscript } from "./tasks.js";
 
@@ -118,7 +119,7 @@ export function recoveryInstruction(ctx: Ctx, task: Task, rootId?: string, curre
   const attempts = run ? ctx.repos.tasks.select(run.where, run.params, "created_at, rowid").filter(t => t.id !== current) : [task];
   const events = attempts.flatMap(t => ctx.repos.taskEvents.list(t.id, rootId ? "conversation" : "questionsAndAnswers"));
   const first = attempts[0]!;
-  const initial = first.instruction.trim()
+  const initial = requestInstruction(first).trim()
     || (first.context.attachments?.length ? `Attached ${first.context.attachments.map(a => a.name).join(", ")}.` : "");
   const lines = [initial];
   for (const ev of events) {
@@ -153,7 +154,7 @@ export function answerHandoffInstruction(ctx: Ctx, task: Task, before?: Task): s
     .flatMap(t => ctx.repos.taskEvents.list(t.id, "questionsAndAnswers"));
   const work = workRecapLines(ctx, attempts, task, events);
   const first = attempts[0]!;
-  const initial = first.instruction.trim()
+  const initial = requestInstruction(first).trim()
     || (first.context.attachments?.length ? `Attached ${first.context.attachments.map(a => a.name).join(", ")}.` : "");
   if (!work.length && !priorQa.length && !task.resumeRootId) return initial;
   const lines = [initial];

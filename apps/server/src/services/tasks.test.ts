@@ -960,6 +960,132 @@ it("tells a new request the chat before it: what the editor asked and what Scarl
   expect((await prompt(check)).instruction).not.toContain("# Earlier in this chat");
 });
 
+it("keeps the history of one edit through rewording and revisions, separate from its parent, siblings and project chat", async () => {
+  const send = async (instruction: string, context?: Task["context"]) =>
+    (await api<{ task: Task }>("POST", `/projects/${project.id}/tasks`, { kind: "edit", agent: "claude", instruction, context })).body.task;
+  const finish = (task: Task, reply: string) => saveTask(app.ctx, { ...task, state: "done", reply });
+  const other = await send("Unrelated project discussion");
+  finish({ ...other, createdAt: "2026-01-01T00:00:00.000Z" }, "Unrelated project reply");
+  const parent = await send("Run the entire workflow");
+  finish(parent, "Parent recap");
+  const threadId = parent.id;
+  const ts = new Date().toISOString();
+  const change = (id: string, timelineEdits: Change["timelineEdits"]) => app.ctx.repos.changes.put({
+    id, threadId, projectId: project.id, fromVersion: "v1", toVersion: "v2", description: "Two graphics", timelineEdits,
+    author: { type: "agent", name: "Claude" }, noteIds: [], ranges: [], state: "approved", renders: [], createdAt: ts, updatedAt: ts,
+  } as Change);
+  change("chg_pair", [{ label: "Opening graphic", range: { start: 2, end: 3 } }, { label: "Closing graphic", range: { start: 6, end: 7 } }]);
+  const opening = { threadId, changeId: "chg_pair", editIndex: 0 };
+  const closing = { ...opening, editIndex: 1 };
+  const first = await send("Move the opening higher", opening);
+  expect(first.instruction).toBe("Move the opening higher");
+  const sibling = await send("Use green on the closing", closing);
+  finish(sibling, "Changed the closing to green");
+  const second = await send("Try it again", opening);
+  const reworded = (await api<{ task: Task }>("POST", `/tasks/${second.id}/reword`, { text: "A little higher" })).body.task;
+  expect(reworded.instruction).toBe("A little higher");
+  // The earlier turn can finish after the follow-up was queued.
+  const question = appendTaskEvent(app.ctx, first, { type: "question", text: "Above the title?" });
+  const answer = appendTaskEvent(app.ctx, question.task, { type: "answer", text: "Yes, just above" });
+  finish(answer.task, "Moved the opening up");
+  const later = await send("Later request about the opening", opening);
+  const prompt = (t: Task) => taskPrompt(app.ctx, t, { fresh: true }).instruction;
+  const told = prompt(reworded);
+  expect(told).toContain("Opening graphic");
+  expect(told).toContain("Move the opening higher");
+  expect(told).toContain("Moved the opening up");
+  expect(told).toContain("Above the title?");
+  expect(told).toContain("Yes, just above");
+  expect(told).toContain("A little higher");
+  expect(told).not.toMatch(/Unrelated project|entire workflow|Parent recap|green|Try it again|Later request|Earlier in this chat/);
+  expect(prompt(sibling)).not.toContain("Move the opening higher");
+  // A pre-update queued reply already has the original thread baked into its saved instruction.
+  expect(prompt({ ...later, instruction: "This continues an earlier request in the same thread.\n- Asked: Parent recap\n\nNow: Later request about the opening" }))
+    .not.toContain("Parent recap");
+  change("chg_v2", [{ label: "Revised opening", range: { start: 2, end: 3 }, replaces: { changeId: "chg_pair", spot: 0 } }]);
+  const revision = await send("Keep that position", { threadId, changeId: "chg_v2", editIndex: 0 });
+  expect(prompt(revision)).toContain("Moved the opening up");
+  expect(prompt(revision)).not.toContain("green");
+  // Changing the leading member of a grouped row keeps the same conversation.
+  const together = await send("Match this pair", { ...opening, momentEdits: [{ changeId: "chg_pair", spot: 1 }] });
+  const reordered = await send("Try the pair again", { ...closing, momentEdits: [{ changeId: "chg_pair", spot: 0 }] });
+  expect(prompt(reordered)).toContain("Match this pair");
+  expect(prompt(await send("Just the opening", opening))).not.toContain(together.instruction);
+});
+
+it("resumes an edit's own question but rebuilds an answer that inherited the original session before the update", () => {
+  const threadId = "tsk_original";
+  const reply = createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "Resize the title",
+    createdBy: { type: "human", name: "Editor" }, context: { threadId, changeId: "chg_title", editIndex: 0, message: "Resize the title" } });
+  const question = appendTaskEvent(app.ctx, reply, { type: "question", text: "How much smaller?" });
+  const { task } = appendTaskEvent(app.ctx, question.task, { type: "answer", text: "Half the size" });
+  const session = { agent: task.agent, id: "sess_title" };
+  expect(taskPrompt(app.ctx, { ...task, session }).resumeSession).toBe(session.id);
+  const old = { ...task, session, sessionWorkspaceId: threadId,
+    instruction: "This continues an earlier request in the same thread.\n- Asked: Shared history\n\nNow: Resize the title" };
+  const fresh = taskPrompt(app.ctx, old);
+  expect(fresh.resumeSession).toBeUndefined();
+  expect(fresh.sessionWorkspaceId).toBe(task.id);
+  expect(fresh.instruction).toContain("Resize the title");
+  expect(fresh.instruction).toContain("Half the size");
+  expect(fresh.instruction).not.toContain("Shared history");
+});
+
+it("keeps a staged cut's conversation when another cut takes its old number", () => {
+  const ts = new Date().toISOString();
+  const threadId = "tsk_pass";
+  const pass = (id: string, starts: number[], replacedBy?: string) => app.ctx.repos.changes.put({
+    id, threadId, projectId: project.id, fromVersion: "ver_a", toVersion: `ver_${id}`,
+    description: "Dialogue pass", author: { type: "agent", name: "Claude" }, intent: "suggestion", noteIds: [], ranges: [], renders: [],
+    cutReasons: starts.map(start => ({ start, end: start + 1, reason: "Stumble" })), createdAt: ts, updatedAt: ts,
+    state: replacedBy ? "rejected" : "ready", replacedBy,
+  } as Change);
+  pass("chg_first", [10, 20], "chg_next");
+  pass("chg_next", [5, 10, 20]);
+  const reply = (changeId: string, cutIndex: number, instruction: string) => createTask(app.ctx, {
+    projectId: project.id, kind: "revise", agent: "claude", instruction, createdBy: { type: "human", name: "Editor" },
+    context: { threadId, changeId, cutIndex, message: instruction },
+  });
+  reply("chg_first", 0, "Leave a breath here");
+  reply("chg_first", 1, "Remove the whole pause");
+  const told = taskPrompt(app.ctx, reply("chg_next", 1, "Just a little more")).instruction;
+  expect(told).toContain("Leave a breath here");
+  expect(told).not.toContain("Remove the whole pause");
+  // Only the second staged cut was applied. It is now the first applied spot.
+  app.ctx.repos.changes.put({ ...app.ctx.repos.changes.get("chg_next")!, state: "approved",
+    appliedReview: { originalVersion: "ver_a", originalDuration: 30, duration: 29, joins: [{ at: 10, removed: { start: 10, end: 11 }, reviewIndex: 1 }] } });
+  const applied = createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "Why this cut?",
+    createdBy: { type: "human", name: "Editor" }, context: { threadId, changeId: "chg_next", editIndex: 0 } });
+  const after = taskPrompt(app.ctx, applied).instruction;
+  expect(after).toContain("Leave a breath here");
+  expect(after).toContain("Just a little more");
+  expect(after).not.toContain("Remove the whole pause");
+});
+
+it("does not reopen a project or sibling model session when replying to an edit", async () => {
+  const { body: { host } } = await api<{ host: { id: string } }>("POST", "/hosts/register", { name: "test", platform: "test", agents: [{ id: "claude", installed: true }] });
+  const run = async (instruction: string, context?: Task["context"]) => {
+    const { body } = await api<{ task: Task }>("POST", `/projects/${project.id}/tasks`, { kind: "edit", agent: "claude", instruction, context });
+    const { body: { task } } = await api<{ task: Task }>("POST", `/hosts/${host.id}/claim`, { taskId: body.task.id });
+    const prompt = taskPrompt(app.ctx, task);
+    await api("POST", `/tasks/${task.id}/events`, { startedAt: task.startedAt, type: "log", text: "Started", data: { kind: "init", sessionId: "sess_" + task.id } });
+    const done = (await api<{ task: Task }>("POST", `/tasks/${task.id}/complete`, { state: "done", summary: "Done" })).body.task;
+    return { done, prompt };
+  };
+  const parent = (await run("Original full project run")).done;
+  expect(parent.sessionWarmUntil).toBeDefined();
+  const target = { threadId: parent.id, changeId: "chg_graphics", editIndex: 0 };
+  const a = await run("Make the first graphic blue", target);
+  expect(a.prompt.resumeSession).toBeUndefined();
+  expect(a.prompt.sessionWorkspaceId).toBeUndefined();
+  const b = await run("Make the second graphic bigger", { ...target, editIndex: 1 });
+  expect(b.prompt.resumeSession).toBeUndefined();
+  expect(b.prompt.instruction).not.toMatch(/Original full project run|first graphic blue/);
+  const again = await run("Darker", target);
+  expect(again.prompt.instruction).toContain("Make the first graphic blue");
+  expect(again.prompt.instruction).not.toContain("second graphic bigger");
+});
+
 it("names the staged cut a request is about from the pass that waits when it runs, after the editor's words as said", () => {
   const editor = { type: "human" as const, name: "Editor" };
   const ts = new Date().toISOString();
