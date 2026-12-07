@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { TranscriptSegment, TranscriptWord } from "@scarlet/timeline";
 import { alignerHeard } from "./ctcAlign.js";
 import { fillTranscriptHoles, heardInHoles, squashedStretches, transcriptHoles, wavLevels, withHoleWords, withoutStretches, withoutUnheardSegments, wordsOnSound, writeHoleAudio } from "./transcriptHoles.js";
@@ -130,6 +130,69 @@ it("reads the holes once, places what it heard, and returns the transcript uncha
     // A transcript with a word on every sound never runs Whisper again.
     const whole = [...transcript, seg(["which", 5, 5.6], ["includes", 5.7, 6.5])];
     expect(await fillTranscriptHoles({ ...base, segments: whole, read: async () => { throw new Error("not read"); }, align: async f => f })).toBe(whole);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("recovers a short final word only when the recording and a fresh read agree", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-ending-"));
+  try {
+    const wav = join(dir, "a.wav");
+    const segments = [seg(["we", 1, 1.3], ["are", 1.3, 1.6]), seg(["next", 6, 6.4])];
+    // Less speech than the usual gap check needs. The timing model also finds a separate word.
+    await recording(wav, 8, [[1, 1.6], [1.68, 1.9], [6, 6.4]]);
+    const anchor = { text: "are", start: 1.32, end: 1.56 };
+    const extra = { text: "ready", start: 1.66, end: 1.94 };
+    const base = { wav, segments, tmpDir: dir, signal: new AbortController().signal, log: () => {},
+      acoustic: async () => [[anchor, extra]],
+      read: async () => [seg(["are", 2.3, 2.6], ["Ready.", 2.66, 2.94])],
+      align: async (found: TranscriptSegment[]) => found.map(s => {
+        for (const w of s.words) alignerHeard.set(w, true);
+        return s;
+      }) };
+    const filled = await fillTranscriptHoles(base);
+    expect(filled.flatMap(s => s.words)).toEqual([...segments[0]!.words, { ...extra, text: "Ready." }, ...segments[1]!.words]);
+    expect(filled[0]).toMatchObject({ text: "we are Ready.", end: 1.94 });
+    expect(segments[0]!.text).toBe("we are");
+    // Alignment sees both words and may lead the new word by one frame, without moving its neighbor.
+    const alignPair = vi.fn(async (found: TranscriptSegment[]) => {
+      const copy = structuredClone(found);
+      copy[0]!.words.at(-1)!.start = 1.58;
+      return base.align(copy);
+    });
+    const touching = await fillTranscriptHoles({ ...base, align: alignPair });
+    expect(alignPair.mock.calls[0]![0][0]!.words.map(w => w.text)).toEqual(["are", "Ready."]);
+    expect(touching[0]!.words.at(-1)).toMatchObject({ text: "Ready.", start: 1.6 });
+    expect(await fillTranscriptHoles({ ...base, read: async () => [seg(["are", 1.3, 1.6], ["steady", 1.66, 1.94])] })).toBe(segments);
+    expect(await fillTranscriptHoles({ ...base, read: async () => [seg(["not", 1.3, 1.6], ["ready", 1.66, 1.94])] })).toBe(segments);
+    expect(await fillTranscriptHoles({ ...base, align: async found => found })).toBe(segments);
+    for (const [start, end] of [[1.5, 1.9], [1.7, 6.1], [3, 3.3]] as const) {
+      const align = async (found: TranscriptSegment[]) => {
+        Object.assign(found[0]!.words.at(-1)!, { start, end });
+        return base.align(found);
+      };
+      expect(await fillTranscriptHoles({ ...base, align })).toBe(segments);
+    }
+    const noRead = vi.fn(async () => []);
+    expect(await fillTranscriptHoles({ ...base, acoustic: undefined, read: noRead })).toBe(segments);
+    for (const runs of [[], [[anchor]], [[anchor], [extra]], [[anchor, { ...extra, start: 2, end: 2.4 }]]]) {
+      expect(await fillTranscriptHoles({ ...base, acoustic: async () => runs, read: noRead })).toBe(segments);
+    }
+    expect(await fillTranscriptHoles({ ...base, segments: filled, read: noRead })).toBe(filled);
+    expect(noRead).not.toHaveBeenCalled();
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("recovers a short final word at the end of a recording even when it shares a suffix with the preceding word", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-last-word-"));
+  try {
+    const wav = join(dir, "a.wav");
+    await recording(wav, 7, [[3.1, 3.8], [3.84, 4.02]]);
+    const segments = [seg(["the", 3.1, 3.35], ["television", 3.35, 3.8])];
+    const input = { wav, segments, tmpDir: dir, signal: new AbortController().signal, log: () => {},
+      acoustic: async () => [seg(["television", 3.39, 3.75], ["on", 3.82, 4.04]).words],
+      read: async () => [seg(["television", 2.55, 3], ["on", 3.02, 3.24])],
+      align: async (found: TranscriptSegment[]) => { alignerHeard.set(found[0]!.words.at(-1)!, true); return found; } };
+    expect((await fillTranscriptHoles(input))[0]!.text).toBe("the television on");
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

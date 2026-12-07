@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { gapSound, roomLevel, speakingLevel, type GapLevels } from "@scarlet/mcp/gap-sound";
 import { normalizeTranscriptToken } from "@scarlet/shared";
 import { newId, type TimeRange, type TranscriptSegment, type TranscriptWord } from "@scarlet/timeline";
-import { alignerHeard, SAMPLE_RATE } from "./ctcAlign.js";
+import { alignerHeard, FRAME_SECONDS, SAMPLE_RATE } from "./ctcAlign.js";
 import { openWav, pcmWavHeader } from "./wordAlign.js";
 
 /** A stretch without words is read again from this length. Shorter ones are the pauses inside a sentence. */
@@ -79,25 +79,93 @@ function recordingGapSound(levels: GapLevels, step: number) {
  * apart, before the first word or after the last. Word times must be the aligned ones: Whisper's own stretch a word
  * across the wait beside it, which hides exactly these.
  */
-export function transcriptHoles(segments: TranscriptSegment[], levels: GapLevels): TimeRange[] {
+export function transcriptHoles(segments: TranscriptSegment[], levels: GapLevels, short?: ShortEnding[]): TimeRange[] {
   const words = segments.flatMap(s => s.words).filter(spoken).sort((a, b) => a.start - b.start);
   const step = levels.rms.length ? (levels.to - levels.from) / levels.rms.length : 0;
   if (!step) return [];
   const readGap = recordingGapSound(levels, step);
   const holes: TimeRange[] = [];
+  let previous: TranscriptWord | undefined;
   const consider = (start: number, end: number) => {
     if (end - start < HOLE_GAP) return;
     const sound = readGap({ start, end });
-    if (!sound || sound.seconds < HOLE_SOUND || !sound.runs.some(r => r.end - r.start >= HOLE_RUN)) return;
+    const first = sound?.runs[0];
+    if (!sound || !first) return;
+    if (sound.seconds < HOLE_SOUND || !sound.runs.some(r => r.end - r.start >= HOLE_RUN)) {
+      if (previous && first.start - start <= HOLE_PAD) short?.push({ previous, first, end });
+      return;
+    }
     holes.push({ start: Math.max(start, sound.runs[0]!.start - HOLE_PAD), end: Math.min(end, sound.runs.at(-1)!.end + HOLE_PAD) });
   };
   let cursor = levels.from;
   for (const w of words) {
     consider(cursor, Math.min(w.start, levels.to));
-    cursor = Math.max(cursor, w.end);
+    if (w.end > cursor) { cursor = w.end; previous = w; }
   }
   if (words.length) consider(cursor, levels.to);
   return holes;
+}
+
+interface ShortEnding { previous: TranscriptWord; first: TimeRange; end: number }
+type AcousticReading = (from: number, to: number) => Promise<TranscriptWord[][]>;
+
+/**
+ * A final word can be too short for the level check above. Look for a separate word in the aligner's
+ * unprompted reading, immediately after the same timed word. Never join across a gap in the measurements.
+ * The letters can be phonetic, so only a fresh transcription of the phrase can supply the spelling.
+ */
+async function restoreShortEndings(input: HoleInput, segments: TranscriptSegment[], short: ShortEnding[]) {
+  const { acoustic, read, signal } = input;
+  if (!acoustic || !read || !short.length) return segments;
+  const pending = new Map<string, { gap: ShortEnding; segment: TranscriptSegment }>();
+  for (const gap of short) {
+    signal.throwIfAborted();
+    const { previous, first, end } = gap;
+    // Include the end of the phrase so the recognizer has context, even for a single syllable.
+    const start = Math.max(0, previous.end - 2);
+    const runs = await acoustic(start, Math.min(end, first.end + 1));
+    const anchor = normalizeTranscriptToken(previous.text);
+    for (const run of runs) {
+      const at = run.findLastIndex(w => w.end > previous.start && w.start < previous.end);
+      const extra = at < 0 ? undefined : run[at + 1];
+      if (!extra || extra.start < previous.end || extra.start >= first.end || extra.end <= first.start ||
+          extra.end + HOLE_PAD > end || !spoken(extra)) continue;
+      const laid = join(input.tmpDir, newId("ending") + ".wav");
+      try {
+        await writeHoleAudio(input.wav, [{ start, end: extra.end + HOLE_PAD }], laid);
+        signal.throwIfAborted();
+        const words = (await read(laid)).flatMap(s => s.words).filter(spoken);
+        const last = words.at(-1), before = words.at(-2);
+        if (last && before && normalizeTranscriptToken(before.text) === anchor &&
+            normalizeTranscriptToken(last.text) === normalizeTranscriptToken(extra.text)) {
+          const id = newId("seg");
+          const word = { text: last.text, start: extra.start, end: extra.end };
+          // Align the pair together. On its own a short word can borrow letters from the one before it.
+          pending.set(id, { gap, segment: { id, start: previous.start, end: word.end,
+            text: previous.text + " " + word.text, words: [{ ...previous }, word] } });
+        }
+      } finally { await rm(laid, { force: true }); }
+      break;
+    }
+  }
+  if (!pending.size) return segments;
+  // Require the timing search to find that word at the original sound, wholly between the existing words.
+  const additions = new Map<TranscriptWord, TranscriptWord>();
+  for (const placed of await input.align([...pending.values()].map(p => p.segment))) {
+    const gap = pending.get(placed.id)?.gap, word = placed.words[1];
+    // The aligner leads a word's first letter by one frame. Don't borrow that frame from its neighbor.
+    if (!gap || !word || !alignerHeard.get(word) || !spoken(word) || word.start < gap.previous.end - FRAME_SECONDS - 1e-6 || word.end > gap.end ||
+        word.start >= gap.first.end || word.end <= gap.first.start) continue;
+    additions.set(gap.previous, { ...word, start: Math.max(gap.previous.end, word.start) });
+  }
+  if (!additions.size) return segments;
+  input.log(`[transcribe] recovered ${additions.size} short phrase ${additions.size === 1 ? "ending" : "endings"}`);
+  // The two readings distinguish a new word from a shared suffix ("position on"). Keep it in its own phrase.
+  return segments.map(s => {
+    if (!s.words.some(w => additions.has(w))) return s;
+    const words = s.words.flatMap(w => additions.has(w) ? [w, additions.get(w)!] : [w]);
+    return { ...s, words, text: words.map(w => w.text).join(" "), end: Math.max(s.end, words.at(-1)!.end) };
+  });
 }
 
 /** This many words in a row, said in less than this each on average, weren't said there: nobody says 14 words a second. */
@@ -385,13 +453,21 @@ export function withHoleWords(segments: TranscriptSegment[], found: TranscriptSe
   return out.sort((a, b) => (a.words[0]?.start ?? a.start) - (b.words[0]?.start ?? b.start));
 }
 
+interface HoleInput {
+  wav: string; segments: TranscriptSegment[]; tmpDir: string; signal: AbortSignal;
+  /** Whole words decoded independently of the transcript, from the cached English alignment. */
+  acoustic?: AcousticReading;
+  /** Without `read`, the words are only brought in to the sound. */
+  read?(wav: string): Promise<TranscriptSegment[]>;
+  align(found: TranscriptSegment[]): Promise<TranscriptSegment[]>;
+  log(message: string): void;
+}
+
 /**
  * Read the holes of an aligned transcript once more and return it with the words found. `read` transcribes the
  * laid-out audio and `align` places the found words on the recording, as the caller does for the transcript itself.
  */
-export async function fillTranscriptHoles(input: { wav: string; segments: TranscriptSegment[]; tmpDir: string; signal: AbortSignal;
-  /** Without `read`, the words are only brought in to the sound. */
-  read?(wav: string): Promise<TranscriptSegment[]>; align(found: TranscriptSegment[]): Promise<TranscriptSegment[]>; log(message: string): void }) {
+export async function fillTranscriptHoles(input: HoleInput) {
   const { wav, signal } = input;
   const levels = await wavLevels(wav, signal);
   const heardOnly = withoutUnheardSegments(input.segments, levels, word => alignerHeard.get(word));
@@ -400,7 +476,8 @@ export async function fillTranscriptHoles(input: { wav: string; segments: Transc
     input.log(`[transcribe] took out ${lines.length} ${lines.length === 1 ? "line" : "lines"} Whisper wrote where nobody spoke: ${lines.slice(0, 6).join(", ")}${lines.length > 6 ? ", …" : ""}`);
   }
   // Placed on the sound first: a word stretched over a wait would hide the stretch the holes are looked for in.
-  const { segments, moved } = wordsOnSound(heardOnly.segments, levels);
+  const { segments: fitted, moved } = wordsOnSound(heardOnly.segments, levels);
+  let segments = fitted;
   if (moved) input.log(`[transcribe] brought ${moved} ${moved === 1 ? "word" : "words"} in from the quiet beside ${moved === 1 ? "it" : "them"}`);
   if (!input.read) return segments;
   // Words squeezed into times nobody could say them in are taken out, so their stretch is read again with the holes
@@ -408,7 +485,8 @@ export async function fillTranscriptHoles(input: { wav: string; segments: Transc
   // produces usable, non-squashed words replace the originals; any other stretch keeps its original segments untouched.
   const squashed = squashedStretches(segments);
   const reading = squashed.length ? withoutStretches(segments, squashed) : segments;
-  const gaps = transcriptHoles(reading, levels);
+  const short: ShortEnding[] = [];
+  const gaps = transcriptHoles(reading, levels, short);
   const keptWords = squashed.length ? reading.flatMap(s => s.words).filter(spoken).sort((a, b) => a.start - b.start) : [];
   const squashedTargets = squashed.map(r => {
     const before = keptWords.filter(w => w.end <= r.start + 1e-6).at(-1);
@@ -418,6 +496,13 @@ export async function fillTranscriptHoles(input: { wav: string; segments: Transc
     return { start, end };
   }).filter(r => r.end > r.start);
   const holes = mergeTouching([...gaps, ...squashedTargets]);
+  try {
+    const candidates = short.filter(s => !squashedTargets.some(h => h.start < s.end && h.end > s.previous.end));
+    segments = await restoreShortEndings(input, segments, candidates);
+  } catch (error) {
+    signal.throwIfAborted();
+    input.log(`[transcribe] couldn't check short endings: ${String(error)}`);
+  }
   if (!holes.length) return segments;
   if (squashed.length) input.log(`[transcribe] read ${squashed.length} ${squashed.length === 1 ? "stretch" : "stretches"} again whose words were squeezed into times nobody could say them in: ${squashed.map(r => `${r.start.toFixed(1)}–${r.end.toFixed(1)} s`).join(", ")}`);
   // Keep each laid-out WAV within dialogueWindow's 60 s contract.
