@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { REVISED_CHECK, type ThreadEdit } from "@scarlet/shared";
-import { editCardContent, editFocus, editKindWord, editNote, editRowTitle, editRowWord } from "./editKind";
+import { checkBody, editCardContent, editFocus, editKindWord, editNote, editRowTitle, editRowWord } from "./editKind";
 
 const edit = (extra: Partial<ThreadEdit>): ThreadEdit => ({ changeId: "c", spot: 0, label: "An edit", range: { start: 27, end: 200 }, previous: [], ...extra });
 
@@ -191,4 +191,13 @@ describe("structured edit card content", () => {
     ]);
     expect(multi.note).toBe("Shows the charts beside you.");
   });
+});
+
+it("lets the Check label replace just an introductory verb without rewriting the editor's cue", () => {
+  expect(checkBody("Check that “bug, which” has one clean “wh” after the trim.")).toBe("Does “bug, which” have one clean “wh” after the trim?");
+  expect(checkBody("Check that the date is correct.")).toBe("that the date is correct.");
+  expect(checkBody("Check: are the names right?")).toBe("are the names right?");
+  for (const cue of ["Does it flow?", "Check-in starts at noon.", "Checklist", "Check", "[Check the source](https://example.org)"]) {
+    expect(checkBody(cue)).toBe(cue);
+  }
 });
