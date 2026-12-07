@@ -615,15 +615,18 @@ describe.skipIf(!hasChrome())("graphics", () => {
       return out.problems ?? [];
     };
 
-    // No web typography or OCR. Downsampling a document can blur adjacent letters together.
+    // Fixed letter shapes keep the blur independent of the host's fonts. At half size the
+    // edges of adjacent strokes run together, but their darker cores still separate.
     const page = join(work, "paper.html");
     await writeFile(page, `<!doctype html><body style="margin:0;background:white">
-      <svg width="780" height="214" style="filter:blur(1px);font:16px serif">
-        <text x="390" y="56" text-anchor="middle" font-size="20" font-weight="bold">A STUDY OF THE MOTION OF WAVES</text>
-        <text x="390" y="106" text-anchor="middle">AUTHORS</text>
-        <text x="70" y="157" textLength="640" lengthAdjust="spacingAndGlyphs">Abstract. We consider the motion of water in a shallow channel as the depth changes over time.</text>
-        <text x="70" y="175" textLength="640" lengthAdjust="spacingAndGlyphs">The results show how the height and speed of the waves depend on the length of the channel.</text>
-        <text x="70" y="193" textLength="500" lengthAdjust="spacingAndGlyphs">We compare these predictions with observations from the experiment.</text>
+      <svg width="780" height="214" style="filter:blur(1px)">
+        <pattern id="letters" width="16" height="18" patternUnits="userSpaceOnUse">
+          <path stroke="black" stroke-width="1.25" d="M1.5 0v10 M5.5 0v10 M1.5 5h4 M9.5 0v10"/>
+        </pattern>
+        <g transform="translate(70 146)" fill="url(#letters)">
+          <rect width="640" height="36"/>
+          <rect y="36" width="500" height="18"/>
+        </g>
       </svg></body>`);
     const paper = await renderGraphicStill({ htmlFile: page, width: 780, height: 214, time: 0, outputWidth: 1560 });
     await writeFile(join(work, "paper.png"), paper.png);
