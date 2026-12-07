@@ -94,6 +94,16 @@ class UpdateTest(unittest.TestCase):
         with patch.object(updater.signal, "signal"), patch.dict(os.environ):
             updater.watch()
 
+    def test_local_build_skips_link_time_optimization(self):
+        def check(attend):
+            self.assertEqual(os.environ["CARGO_PROFILE_RELEASE_LTO"], "off")
+            self.assertEqual(os.environ["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"], "16")
+            raise StopIteration
+
+        with patch.dict(os.environ, CARGO_PROFILE_RELEASE_LTO="thin", CARGO_PROFILE_RELEASE_CODEGEN_UNITS="1"), \
+                patch.object(updater, "check", check), self.assertRaises(StopIteration):
+            self.watch()
+
     def test_waits_for_regular_helpers_but_review_can_stay_open(self):
         review = str(updater.APP.with_name("Scarlet Episode Review.app") / "Contents/MacOS/scarlet-desktop")
         helper = str(updater.APP / "Contents/MacOS/ffmpeg")
@@ -428,7 +438,7 @@ class UpdateTest(unittest.TestCase):
                                            cwd=source, stderr=subprocess.DEVNULL, text=True).strip()
 
         fixture_root = Path(__file__).resolve().parents[3]
-        files = ["package.json", "apps/desktop/src-tauri/Cargo.toml", "apps/desktop/src-tauri/Cargo.lock",
+        files = [".gitignore", "package.json", "apps/desktop/src-tauri/Cargo.toml", "apps/desktop/src-tauri/Cargo.lock",
                  "apps/desktop/src-tauri/Info.plist", "apps/desktop/src-tauri/tauri.conf.json",
                  "apps/server/src/telemetry/config.ts", "apps/agent/src/modelCatalog.ts", "packages/mcp/src/server.ts",
                  updater.VERSION_SCRIPT]
@@ -449,10 +459,21 @@ class UpdateTest(unittest.TestCase):
         progress = updater.Progress(rev)
         info = source / "apps/desktop/src-tauri/Info.plist"
         info.write_bytes(plistlib.dumps(dict(plistlib.loads(info.read_bytes()), ScarletSourceRevision=rev)))
+        # Leave the previous helper for build-net to verify, but discard interrupted builds and stale engines.
+        binaries = info.parent / "binaries"
+        binaries.mkdir()
+        triple = updater.mac_target()
+        helper = f"scarlet-net-{triple}"
+        cached = {helper, f".{helper}.receipt", "scarlet-net-notices.txt"}
+        other = "scarlet-net-x86_64-apple-darwin" if triple.startswith("aarch64") else "scarlet-net-aarch64-apple-darwin"
+        for name in cached | {helper + ".partial", f"scarlet-engine-{triple}", other, f".{other}.receipt"}:
+            (binaries / name).write_text(name)
+
         def run(*args):
             if args[0] == "git" or args[:2] == ("node", updater.VERSION_SCRIPT):
                 subprocess.run(args, cwd=source, check=True, stdout=subprocess.DEVNULL)
             elif "tauri" in args:
+                self.assertEqual({f.name: f.read_text() for f in binaries.glob("*")}, {name: name for name in cached})
                 config = json.loads((source / "apps/desktop/src-tauri/tauri.conf.json").read_text())
                 self.assertEqual(config["version"], version)
                 (candidate / "Contents").mkdir(parents=True)
