@@ -1649,6 +1649,81 @@ it("reports live librarySync state across synced, syncing, out-of-sync, poke, an
   expect(laptop.links.library.status().state).toBe("synced");
 }, 30_000);
 
+it("keeps GET /api/devices healthy and preserves saved styles when a stored style row fails schema validation", async () => {
+  const { studio, laptop } = await paired();
+  const { styleGuide } = await laptop.client.createStyleGuide({ name: "studio-look", instructions: "Clean white captions.", isDefault: true });
+  await laptop.client.createSkill({ name: "fast-cut", content: "Cut pauses." });
+  await studio.links.library.sync();
+  await laptop.links.library.sync();
+  expect(laptop.links.library.status().state).toBe("synced");
+
+  // Simulate an out-of-schema style written directly into SQLite (exceeding the usageRule limit).
+  const raw = (laptop.ctx.db.prepare("SELECT json FROM style_guides WHERE id = ?").get(styleGuide.id) as { json: string }).json;
+  const corrupted = JSON.parse(raw) as Record<string, unknown>;
+  corrupted.graphics = [{
+    id: "gfx_bad_rule",
+    name: "Float over the shoulder",
+    kind: "graphic",
+    html: "<div>Card</div>",
+    editableText: true,
+    usageRule: "x".repeat(600),
+  }];
+  laptop.ctx.db.prepare("UPDATE style_guides SET json = ? WHERE id = ?").run(JSON.stringify(corrupted), styleGuide.id);
+
+  // GET /api/devices must stay 200 with live Tailscale/peer state and truthful out_of_sync style status.
+  const devicesRes = await fetch(laptop.baseUrl + "/api/devices", { headers: { authorization: "Bearer " + laptop.token } });
+  expect(devicesRes.status).toBe(200);
+  const devicesBody = await devicesRes.json() as Awaited<ReturnType<typeof laptop.links.view>>;
+  expect(devicesBody.state).toBe("on");
+  expect(devicesBody.peers[0]).toMatchObject({ id: studio.links.id, online: true, status: "online" });
+  expect(devicesBody.librarySync).toMatchObject({
+    state: "out_of_sync",
+    kinds: { style: "out_of_sync", skill: "synced", transition: "synced", lut: "synced" },
+  });
+  expect(devicesBody.librarySync?.peers[0]?.error).toMatch(/style_guides.*usageRule/);
+
+  // Reading the broken table directly surfaces a clear stored-record error (500), never 400 "request validation failed".
+  const stylesRes = await fetch(laptop.baseUrl + "/api/style-guides", { headers: { authorization: "Bearer " + laptop.token } });
+  expect(stylesRes.status).toBe(500);
+  const stylesBody = await stylesRes.json() as { error: { code: string; message: string } };
+  expect(stylesBody.error.code).toBe("internal_error");
+  expect(stylesBody.error.message).toMatch(/Saved style_guides record is invalid.*usageRule/);
+
+  // Scanning/syncing must never tombstone saved styles or delete them on the peer.
+  await laptop.links.library.sync();
+  await studio.links.library.sync();
+  const assetRow = laptop.ctx.db.prepare("SELECT deleted FROM linked_assets WHERE kind = 'style' AND id = ?").get(styleGuide.id) as { deleted: number };
+  expect(assetRow.deleted).toBe(0);
+  expect(studio.ctx.repos.styleGuides.get(styleGuide.id)?.name).toBe("studio-look");
+
+  // Other healthy library kinds keep syncing normally while styles are unreadable.
+  const { skill: peerSkill } = await studio.client.createSkill({ name: "keep-syncing", content: "Tighten gaps." });
+  await laptop.links.library.sync();
+  expect(laptop.ctx.repos.skills.get(peerSkill.id)?.name).toBe("keep-syncing");
+
+  // Even an unexpected error in library.status() cannot break GET /api/devices.
+  vi.spyOn(laptop.links.library, "status").mockImplementationOnce(() => { throw new Error("unexpected sync status failure"); });
+  const guardedRes = await fetch(laptop.baseUrl + "/api/devices", { headers: { authorization: "Bearer " + laptop.token } });
+  expect(guardedRes.status).toBe(200);
+  expect((await guardedRes.json() as { state: string }).state).toBe("on");
+
+  // Fixing the stored usageRule (including a 320-char rule within the raised 500-char limit) recovers sync cleanly.
+  const longValidRule = "Float a screenshot over the studio camera. ".repeat(8).trim();
+  expect(longValidRule.length).toBeGreaterThan(240);
+  expect(longValidRule.length).toBeLessThanOrEqual(500);
+  (corrupted.graphics as Array<Record<string, unknown>>)[0]!.usageRule = longValidRule;
+  laptop.ctx.db.prepare("UPDATE style_guides SET json = ? WHERE id = ?").run(JSON.stringify(corrupted), styleGuide.id);
+
+  await laptop.links.library.sync();
+  await studio.links.library.sync();
+  await laptop.links.library.sync();
+  const recovered = laptop.links.library.status();
+  expect(recovered.state).toBe("synced");
+  expect(recovered.kinds).toEqual({ style: "synced", skill: "synced", transition: "synced", lut: "synced" });
+  expect(recovered.peers[0]?.error).toBeUndefined();
+  expect(studio.ctx.repos.styleGuides.get(styleGuide.id)?.graphics[0]?.usageRule).toBe(longValidRule);
+}, 30_000);
+
 it("serves cached local preview thumbnails for visual items while a file send is active", async () => {
   const { studio, laptop } = await paired();
   const { project } = await studio.client.createProject({ name: "Transfer Thumbs" });

@@ -32,6 +32,11 @@ type Saved = Revision & { fingerprint:string };
 const sameSkill = (a:Skill,b:Skill) => JSON.stringify(Skill.parse({...a,name:b.name})) === JSON.stringify(Skill.parse(b));
 type Item = Skill | StyleGuideRecord | SavedLut | TransitionPack;
 type Local = {kind:Kind; item:Item};
+interface LocalRead {
+  items: Local[];
+  stockSkills: Set<string>;
+  errors: Partial<Record<Kind, string>>;
+}
 const MAX_FUTURE_SKEW_MS = 5 * 60_000;
 const MAX_REVISIONS = 5000;
 /** Grace window before a local edit not yet reflected on an online peer switches from "syncing" to "out_of_sync". */
@@ -88,6 +93,7 @@ export class SharedLibrary {
   private initializedScan = false;
   private localEditsSinceStart = new Set<string>();
   private peerState = new Map<string, PeerTrack>();
+  private loggedLocalErrors: Partial<Record<Kind, string>> = {};
   private lastStatusSig = "";
   private readonly onBusEvent = (event: WsEvent) => {
     if (this.applying || !LOCAL_LIBRARY_EVENTS.has(event.type)) return;
@@ -173,9 +179,9 @@ export class SharedLibrary {
     if (!peers.length) {
       return { state: "synced", kinds: emptyKinds("synced"), syncing: false, peers: [] };
     }
-    const { saved, current } = this.scan();
+    const { saved, current, localErrors } = this.scan();
     const localMap = new Map<string, Revision>();
-    for (const [k, r] of saved) if (r.deleted || current.has(k)) localMap.set(k, r);
+    for (const [k, r] of saved) if (r.deleted || current.has(k) || localErrors[r.kind]) localMap.set(k, r);
 
     const peerViews: PeerLibrarySync[] = peers.map(peer => {
       const track = this.peerState.get(peer.id);
@@ -190,7 +196,7 @@ export class SharedLibrary {
               if (!key.startsWith(kind + "/")) continue;
               editedIds.push(key.slice(kind.length + 1));
             }
-            if (editedIds.length > 0) {
+            if (localErrors[kind] || editedIds.length > 0) {
               pending[kind] = editedIds;
               kinds[kind] = "out_of_sync";
             } else {
@@ -208,7 +214,7 @@ export class SharedLibrary {
                 diffIds.push(key.slice(prefix.length));
               }
             }
-            if (diffIds.length > 0 || track.errors[kind]) {
+            if (localErrors[kind] || diffIds.length > 0 || track.errors[kind]) {
               pending[kind] = diffIds;
               kinds[kind] = "out_of_sync";
             } else {
@@ -216,7 +222,8 @@ export class SharedLibrary {
             }
           }
         }
-        const error = track ? Object.values(track.errors).find(Boolean) ?? track.fetchError : undefined;
+        const error = Object.values(localErrors).find(Boolean)
+          ?? (track ? Object.values(track.errors).find(Boolean) ?? track.fetchError : undefined);
         return {
           id: peer.id,
           name: peer.name,
@@ -234,8 +241,16 @@ export class SharedLibrary {
           for (const kind of sharedLibraryKinds) kinds[kind] = "out_of_sync";
           return { id: peer.id, name: peer.name, state: "out_of_sync", kinds, pending, error: track.fetchError };
         }
-        for (const kind of sharedLibraryKinds) kinds[kind] = "syncing";
-        return { id: peer.id, name: peer.name, state: "syncing", kinds, pending };
+        for (const kind of sharedLibraryKinds) kinds[kind] = localErrors[kind] ? "out_of_sync" : "syncing";
+        const error = Object.values(localErrors).find(Boolean);
+        return {
+          id: peer.id,
+          name: peer.name,
+          state: worstLibrarySyncState(Object.values(kinds)),
+          kinds,
+          pending,
+          ...(error && { error }),
+        };
       }
 
       if (track.fetchError) {
@@ -263,7 +278,7 @@ export class SharedLibrary {
             track.aheadSince.delete(key);
           }
         }
-        if (track.errors[kind]) {
+        if (localErrors[kind] || track.errors[kind]) {
           pending[kind] = diffKeys.map(k => k.slice(prefix.length));
           kinds[kind] = "out_of_sync";
         } else if (diffKeys.length > 0) {
@@ -282,7 +297,7 @@ export class SharedLibrary {
           kinds[kind] = "synced";
         }
       }
-      const error = Object.values(track.errors).find(Boolean);
+      const error = Object.values(localErrors).find(Boolean) ?? Object.values(track.errors).find(Boolean);
       return {
         id: peer.id,
         name: peer.name,
@@ -306,13 +321,41 @@ export class SharedLibrary {
       peers: peerViews,
     };
   }
-  private locals(): Local[] {
-    return [
-      ...this.ctx.repos.skills.select("1=1").filter(s => !outOfBoxSkill(s)).map(item=>({kind:"skill" as const,item})),
-      ...listStyleGuides(this.ctx).map(item=>({kind:"style" as const,item})),
-      ...listLuts(this.ctx).map(item=>({kind:"lut" as const,item})),
-      ...listTransitionPacks(this.ctx).map(item=>({kind:"transition" as const,item})),
-    ];
+  private readLocals(): LocalRead {
+    const items: Local[] = [];
+    const stockSkills = new Set<string>();
+    const errors: Partial<Record<Kind, string>> = {};
+    const collect = (kind: Kind, load: () => void) => {
+      try {
+        load();
+      } catch (err) {
+        const message = err instanceof Error ? err.message : `Couldn’t read local ${kind} library.`;
+        errors[kind] = message;
+        if (!this.ctx.shutdown.aborted && this.loggedLocalErrors[kind] !== message) {
+          this.loggedLocalErrors[kind] = message;
+          this.ctx.log(`[devices] Couldn’t read local ${kind}s for sync: ${message}`);
+        }
+      }
+    };
+    collect("skill", () => {
+      for (const item of this.ctx.repos.skills.select("1=1")) {
+        if (outOfBoxSkill(item)) stockSkills.add(itemKey("skill", item.id));
+        else items.push({ kind: "skill", item });
+      }
+    });
+    collect("style", () => {
+      for (const item of listStyleGuides(this.ctx)) items.push({ kind: "style", item });
+    });
+    collect("lut", () => {
+      for (const item of listLuts(this.ctx)) items.push({ kind: "lut", item });
+    });
+    collect("transition", () => {
+      for (const item of listTransitionPacks(this.ctx)) items.push({ kind: "transition", item });
+    });
+    for (const kind of sharedLibraryKinds) {
+      if (!errors[kind]) delete this.loggedLocalErrors[kind];
+    }
+    return { items, stockSkills, errors };
   }
   private record(r:Revision, item?:Item) {
     this.ctx.db.prepare("INSERT OR REPLACE INTO linked_assets VALUES(?,?,?,?,?,?)").run(r.kind,r.id,r.time,r.origin,Number(r.deleted),
@@ -321,7 +364,7 @@ export class SharedLibrary {
   private scan() {
     const saved = new Map<string,Saved>((this.ctx.db.prepare("SELECT * FROM linked_assets").all() as Saved[])
       .map(r => [itemKey(r.kind,r.id),{...r,deleted:!!r.deleted,over:r.deleted && r.fingerprint ? Number(r.fingerprint) : undefined}]));
-    const locals = this.locals();
+    const { items: locals, stockSkills: stock, errors: localErrors } = this.readLocals();
     let time = Date.now();
     const maxAllowed = time + MAX_FUTURE_SKEW_MS;
     for (const r of saved.values()) if (r.time <= maxAllowed) time = Math.max(time,r.time);
@@ -335,14 +378,14 @@ export class SharedLibrary {
       if (this.initializedScan && !this.applying) this.localEditsSinceStart.add(k);
     }
     // A shared skill set back to the text Scarlet ships is a stock skill here again. That isn't a delete elsewhere.
-    const stock = new Set(this.ctx.repos.skills.select("1=1").filter(outOfBoxSkill).map(s => itemKey("skill",s.id)));
-    for (const [k,r] of saved) if (!r.deleted && !current.has(k) && !stock.has(k)) {
+    // Never mark a kind's saved items deleted when that kind couldn't be read locally.
+    for (const [k,r] of saved) if (!r.deleted && !localErrors[r.kind] && !current.has(k) && !stock.has(k)) {
       const gone = {...r,over:r.time,time:++time,origin:this.links.id,deleted:true,fingerprint:""};
       this.record(gone); saved.set(k,gone);
       if (this.initializedScan && !this.applying) this.localEditsSinceStart.add(k);
     }
     this.initializedScan = true;
-    return {saved,current};
+    return {saved,current,localErrors};
   }
   sync() {
     if (!this.running) this.running = this.pull().catch(err => {
@@ -367,12 +410,13 @@ export class SharedLibrary {
         continue;
       }
       if (this.unchecked) this.restoreNames();
-      const {saved} = this.scan();
+      const {saved, localErrors} = this.scan();
       const deleted = new Map(revisions.filter(r => r.deleted && r.kind === "skill").map(r => [r.id,r]));
       const failedKinds = new Set<Kind>();
       // Skills are deleted last: one that took another's place brings along what used it.
       for (const r of [...revisions.filter(r => !deleted.has(r.id)),...deleted.values()]) {
         if (r.time > Date.now() + MAX_FUTURE_SKEW_MS) continue;
+        if (localErrors[r.kind]) continue;
         const k = itemKey(r.kind,r.id);
         if (!newer(r,saved.get(k))) continue;
         try {
@@ -384,11 +428,11 @@ export class SharedLibrary {
         }
       }
       for (const kind of sharedLibraryKinds) {
-        if (!failedKinds.has(kind)) delete track.errors[kind];
+        if (!localErrors[kind] && !failedKinds.has(kind)) delete track.errors[kind];
       }
       const after = this.scan();
       const localMap = new Map<string, Revision>();
-      for (const [k, r] of after.saved) if (r.deleted || after.current.has(k)) localMap.set(k, r);
+      for (const [k, r] of after.saved) if (r.deleted || after.current.has(k) || after.localErrors[r.kind]) localMap.set(k, r);
       const now = Date.now();
       for (const key of new Set([...localMap.keys(), ...track.revisions.keys()])) {
         if (revisionsMatch(localMap.get(key), track.revisions.get(key))) {
@@ -418,10 +462,11 @@ export class SharedLibrary {
       return new Response(null, { status: 204 });
     }
     if (req.method !== "GET") throw notFound("Shared asset");
-    const {saved,current} = this.scan();
-    if (path === "/library/index") return Response.json([...saved].filter(([k,r]) => r.deleted || current.has(k)).map(([,r]) => r).map(({fingerprint,...r})=>r));
+    const {saved,current,localErrors} = this.scan();
+    if (path === "/library/index") return Response.json([...saved].filter(([k,r]) => !localErrors[r.kind] && (r.deleted || current.has(k))).map(([,r]) => r).map(({fingerprint,...r})=>r));
     const [, , rawKind, rawId, part] = path.split("/");
     const kind = Kind.parse(rawKind), id = Id.parse(rawId), key = itemKey(kind,id);
+    if (localErrors[kind]) throw conflict("library_unreadable", localErrors[kind]!);
     const item = current.get(key), rev = saved.get(key);
     if (!item || !rev) throw notFound("Shared asset");
     const files = await this.assets(kind,item);
@@ -477,7 +522,8 @@ export class SharedLibrary {
   }
   /** Gives skills an earlier Scarlet renamed as it synced them their names back. */
   private restoreNames() {
-    const {saved} = this.scan();
+    const {saved, localErrors} = this.scan();
+    if (localErrors.skill) return;
     for (const skill of this.ctx.repos.skills.select("1=1")) {
       const revision = saved.get(itemKey("skill",skill.id));
       if (revision && ownName(skill) !== skill.name) this.placeSkill(skill,this.ctx.repos.skillVersions.list(skill.id),revision);
