@@ -212,7 +212,7 @@ fn child_env_with(home: &Path, wait_for_login_path: bool) -> HashMap<String, Str
     let mut env = env_map();
     let key = env.keys().find(|k| k.eq_ignore_ascii_case("PATH")).cloned().unwrap_or_else(|| "PATH".into());
     #[cfg(target_os = "macos")]
-    let login = if wait_for_login_path { login_shell_path() } else { LOGIN_PATH.get().and_then(|p| p.as_deref()) };
+    let login = if wait_for_login_path { login_shell_path() } else { LOGIN_PATH.known() };
     #[cfg(not(target_os = "macos"))]
     let _ = wait_for_login_path;
     #[cfg(target_os = "macos")]
@@ -235,44 +235,89 @@ fn child_env_with(home: &Path, wait_for_login_path: bool) -> HashMap<String, Str
 /// Environment that turns off the agent CLIs' own usage metrics and error reports. See docs/telemetry.md.
 pub const CLI_TELEMETRY_OFF: [(&str, &str); 2] = [("DISABLE_TELEMETRY", "1"), ("DISABLE_ERROR_REPORTING", "1")];
 
+/// An answer worth asking for again when the first try gave none: kept once found, and until then asked for at most
+/// once per `rest`, so a caller never waits on a try another caller just lost.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) struct FoundLater {
+    found: std::sync::OnceLock<String>,
+    tried: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl FoundLater {
+    pub(crate) const fn new() -> Self {
+        Self { found: std::sync::OnceLock::new(), tried: std::sync::Mutex::new(None) }
+    }
+
+    /// What was found, without asking.
+    pub(crate) fn known(&'static self) -> Option<&'static str> {
+        self.found.get().map(String::as_str)
+    }
+
+    pub(crate) fn get(&'static self, rest: std::time::Duration, ask: impl FnOnce() -> Option<String>) -> Option<&'static str> {
+        if let Some(found) = self.known() {
+            return Some(found);
+        }
+        // Held while asking: callers that arrive meanwhile wait for this answer instead of asking too.
+        let mut tried = self.tried.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(found) = self.known() {
+            return Some(found);
+        }
+        if tried.is_some_and(|at| at.elapsed() < rest) {
+            return None;
+        }
+        let answer = ask();
+        *tried = Some(std::time::Instant::now());
+        let answer = answer?;
+        Some(self.found.get_or_init(|| answer).as_str())
+    }
+}
+
 #[cfg(target_os = "macos")]
-static LOGIN_PATH: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+static LOGIN_PATH: FoundLater = FoundLater::new();
+
+/// How long a login shell that didn't answer is left alone before the next caller asks it again.
+#[cfg(target_os = "macos")]
+pub const LOGIN_PATH_RETRY: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Apps opened from the Dock or Finder get launchd's minimal PATH, not the one
 /// the user's shell builds (Homebrew, nvm, asdf, mise, custom installs), so
-/// `claude` or `codex` would look missing. Ask the login shell once, the way
-/// Terminal sees it. Gives up after 5 s (a shell waiting on input, say).
+/// `claude` or `codex` would look missing. Ask the login shell, the way
+/// Terminal sees it. Gives up after 5 s (a shell waiting on input, say), and asks again on a later call: a shell
+/// too slow to answer as the Mac restarted into an update left Scarlet on the built-in search paths for as long as
+/// it stayed open, where it found an old second copy of Claude that was signed out and no Gemini (2026-12-06).
 #[cfg(target_os = "macos")]
 pub fn login_shell_path() -> Option<&'static str> {
+    LOGIN_PATH.get(LOGIN_PATH_RETRY, ask_login_shell_path)
+}
+
+#[cfg(target_os = "macos")]
+fn ask_login_shell_path() -> Option<String> {
     use std::io::Read;
-    LOGIN_PATH
-        .get_or_init(|| {
-            const MARK: &str = "__SCARLET_PATH__";
-            let shell = std::env::var("SHELL").ok().filter(|s| s.starts_with('/')).unwrap_or_else(|| "/bin/zsh".into());
-            let mut child = std::process::Command::new(&shell)
-                .args(["-ilc", &format!("printf '{MARK}%s{MARK}' \"$PATH\"")])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .ok()?;
-            let mut out = child.stdout.take()?;
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let mut s = String::new();
-                let _ = out.read_to_string(&mut s);
-                let _ = tx.send(s);
-            });
-            let text = rx.recv_timeout(std::time::Duration::from_secs(5)).ok();
-            let _ = child.kill();
-            let _ = child.wait();
-            let text = text?;
-            let start = text.find(MARK)? + MARK.len();
-            let end = start + text[start..].find(MARK)?;
-            let path = text[start..end].trim();
-            (!path.is_empty()).then(|| path.to_string())
-        })
-        .as_deref()
+    const MARK: &str = "__SCARLET_PATH__";
+    let shell = std::env::var("SHELL").ok().filter(|s| s.starts_with('/')).unwrap_or_else(|| "/bin/zsh".into());
+    let mut child = std::process::Command::new(&shell)
+        .args(["-ilc", &format!("printf '{MARK}%s{MARK}' \"$PATH\"")])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut out = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = out.read_to_string(&mut s);
+        let _ = tx.send(s);
+    });
+    let text = rx.recv_timeout(std::time::Duration::from_secs(5)).ok();
+    let _ = child.kill();
+    let _ = child.wait();
+    let text = text?;
+    let start = text.find(MARK)? + MARK.len();
+    let end = start + text[start..].find(MARK)?;
+    let path = text[start..end].trim();
+    (!path.is_empty()).then(|| path.to_string())
 }
 
 pub fn home_dir() -> PathBuf {
@@ -721,6 +766,28 @@ mod tests {
         let path = augmented_path(&HashMap::new(), home.path());
         let nodes = |under: &Path| path.split(':').filter_map(|p| Path::new(p).strip_prefix(under).ok()?.iter().next()?.to_str()).collect::<Vec<_>>();
         assert_eq!([nodes(&nvm), nodes(&fnm)], [["v24.11.0", "v9.11.2", "v8.17.0"], ["v22.20.0", "v22.9.0", "v10.0.0"]], "three newest, newest first");
+    }
+
+    /// A login shell too slow to answer once is asked again later, not written off for as long as Scarlet stays open.
+    #[test]
+    fn an_answer_missed_once_is_asked_for_again_after_a_rest_and_kept_once_found() {
+        use std::time::Duration;
+        let later: &'static FoundLater = Box::leak(Box::new(FoundLater::new()));
+        let asked = std::cell::Cell::new(0);
+        let ask = |answer: Option<&str>, rest: Duration| {
+            later.get(rest, || {
+                asked.set(asked.get() + 1);
+                answer.map(String::from)
+            })
+        };
+        assert_eq!(ask(None, Duration::ZERO), None);
+        // Within the rest nobody waits on another try.
+        assert_eq!(ask(Some("/late/bin"), Duration::from_secs(3600)), None);
+        assert_eq!((asked.get(), later.known()), (1, None));
+        // After it, the next caller asks again, and what it finds is kept.
+        assert_eq!(ask(Some("/late/bin"), Duration::ZERO), Some("/late/bin"));
+        assert_eq!(ask(Some("/other/bin"), Duration::ZERO), Some("/late/bin"));
+        assert_eq!((asked.get(), later.known()), (2, Some("/late/bin")));
     }
 
     #[test]

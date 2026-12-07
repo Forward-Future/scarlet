@@ -225,9 +225,28 @@ pub fn run() {
 
             // Read the login shell's PATH off the main thread before anything needs it.
             #[cfg(target_os = "macos")]
-            std::thread::spawn(|| {
-                let found = util::login_shell_path().is_some();
-                log::info!("login shell PATH {}", if found { "loaded" } else { "unavailable; using the built-in search paths" });
+            let late = app.handle().clone();
+            #[cfg(target_os = "macos")]
+            std::thread::spawn(move || {
+                let mut found = util::login_shell_path().is_some();
+                log::info!("login shell PATH {}", if found { "loaded" } else { "unavailable; using the built-in search paths for now" });
+                // A Mac restarting into an update can be too busy for its shell to answer in time. Keep asking for
+                // ten minutes, and look for the assistants again once it does: the built-in paths can find another
+                // copy of one, signed out, or none.
+                let mut tries = 0;
+                while !found && tries < 30 {
+                    std::thread::sleep(util::LOGIN_PATH_RETRY + std::time::Duration::from_secs(1));
+                    tries += 1;
+                    found = util::login_shell_path().is_some();
+                }
+                if found && tries > 0 {
+                    log::info!("login shell PATH loaded on try {}; checking the assistants again", tries + 1);
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(state) = late.try_state::<AppState>() {
+                            state.host.refresh_agents().await;
+                        }
+                    });
+                }
             });
             let handle = app.handle().clone();
             let update_source = updates::source(&handle);
