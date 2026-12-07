@@ -4,7 +4,6 @@ import { errorMessage } from "../../lib/client";
 import { computerApi } from "../../lib/computerApi";
 import { plural, relTime, tokenBreakdown, tokenLabel } from "../../lib/format";
 import { AGENT_LABEL, onlineAgents, useHostsStore } from "../../stores/hosts";
-import { useUiStore } from "../../stores/ui";
 import { ProviderIcon } from "../agent/ModelProviders";
 import {
   LOW_QUOTA_THRESHOLD,
@@ -17,7 +16,7 @@ import {
   providerShortName,
   type QuotaAgent,
 } from "../agent/subscriptionQuota";
-import { DotList, Icon, InlineError, Toggle } from "../ui/primitives";
+import { DotList, Icon, InlineError } from "../ui/primitives";
 
 type BreakdownTab = "project" | "agent" | "model";
 
@@ -240,8 +239,6 @@ export function UsageSettings() {
   const [hoveredDay, setHoveredDay] = useState<string | null>(null);
 
   const hosts = useHostsStore(s => s.hosts);
-  const showRunTokens = useUiStore(s => s.showRunTokens);
-  const setShowRunTokens = useUiStore(s => s.setShowRunTokens);
 
   // Map model IDs to friendly display labels and owning providers from known hosts.
   const modelCatalog = useMemo(() => {
@@ -576,16 +573,6 @@ export function UsageSettings() {
             </div>
           </div>
         )}
-
-        <div className="usage-band usage-footer" aria-label="Token counts in edits">
-          <div className="flex items-center justify-between gap-4">
-            <div className="min-w-0">
-              <div className="text-[13px] font-medium text-fg">Show tokens in the chat</div>
-              <p className="mt-0.5 text-[12px] text-muted">Display token counts beside active requests and on hover.</p>
-            </div>
-            <Toggle checked={showRunTokens} onChange={setShowRunTokens} label="Show tokens in the chat" />
-          </div>
-        </div>
       </section>
     </div>
   );

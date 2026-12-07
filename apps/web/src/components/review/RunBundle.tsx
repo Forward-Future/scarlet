@@ -5,7 +5,6 @@ import type { Change } from "@scarlet/timeline";
 import { useHostsStore } from "../../stores/hosts";
 import { useProjectStore } from "../../stores/project";
 import { stagedCuts } from "../../lib/threads";
-import { useUiStore } from "../../stores/ui";
 import { blurOnPointerClick } from "../../lib/hotkeys";
 import { requestProgress, stageActivity, type HandOffProgressInput, type ProgressMilestone, type ProgressStageEntry, type RequestProgress } from "../../lib/requestStages";
 import { runProgress } from "../../lib/runProgress";
@@ -130,10 +129,9 @@ export function RunBundle(props: RunBundleProps) {
   return runIsActive(props.task) ? <WaitingRun {...props} /> : <FinishedRun {...props} />;
 }
 
-/** The tokens a run used, when those show. A run under a heading has them in the heading, so its rows don't. */
+/** The tokens a run used. A run under a heading has them in the heading, so its rows don't. */
 function useRunUsage(taskId: string, shown = true) {
-  const show = useUiStore(s => s.showRunTokens) && shown;
-  return useProjectStore(s => show ? s.current?.taskUsage?.[taskId] : undefined);
+  return useProjectStore(s => shown ? s.current?.taskUsage?.[taskId] : undefined);
 }
 
 function useEarlierEvents(task: Task, attempts?: readonly Task[], requireAll = true) {

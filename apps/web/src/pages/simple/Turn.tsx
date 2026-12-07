@@ -23,7 +23,6 @@ import { useNearView } from "../../lib/useNearView";
 import { useProjectStore } from "../../stores/project";
 import { useShownCut } from "../../stores/shownCut";
 import { useSkillsStore } from "../../stores/skills";
-import { useUiStore } from "../../stores/ui";
 import { OpenExportPill } from "./OpenExportPill";
 import { RevisionRecovery } from "./RevisionRecovery";
 import { ReplyJumpPill } from "./ReplyJumpPill";
@@ -158,9 +157,8 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   };
   const continueWhenReady = useProjectStore(s => s.continueWhenReady);
   const handOffs = useProjectStore(s => s.current?.handOffs);
-  // The tokens each run reported, while those show (Settings → Usage).
-  const showTokens = useUiStore(s => s.showRunTokens);
-  const usage = useProjectStore(s => showTokens ? s.current?.taskUsage : undefined);
+  // The tokens each run reported.
+  const usage = useProjectStore(s => s.current?.taskUsage);
   // The changes a request about one cut or edit can name, to tell which edit it is across its revisions (`requestTargetKey`).
   const threadChanges = useMemo(() => [...thread.changes, ...thread.flagged ?? []], [thread.changes, thread.flagged]);
   const threadHandOffs = useMemo(() => {
@@ -464,7 +462,7 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
       failed?.run === about.root ? failed.text : "",
       editingPaused ? "1" : "0", actions.nextQueuedId === about.task.id ? "1" : "0", about.task.state === "queued" ? actions.queuedWord?.(about.task.id) ?? "" : "",
       actions.answering === about.task.id ? "1" : "0", leadQuestionId === about.task.id ? "1" : "0", runHeld,
-      showTokens ? JSON.stringify(usage?.[about.task.id] ?? null) : "",
+      JSON.stringify(usage?.[about.task.id] ?? null),
     ].join("|");
   };
 
