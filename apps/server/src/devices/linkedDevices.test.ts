@@ -13,6 +13,7 @@ import { WebSocket } from "ws";
 import { afterEach, expect, it, onTestFailed, vi } from "vitest";
 import { createApp } from "../app.js";
 import type { Ctx } from "../context.js";
+import { ensureGraphics } from "../db.js";
 import { accessToken } from "../auth.js";
 import { attachWebSocket } from "../ws.js";
 import { AppUpdates } from "./appUpdates.js";
@@ -1668,7 +1669,7 @@ it("keeps GET /api/devices healthy and preserves saved styles when a stored styl
   await laptop.links.library.sync();
   expect(laptop.links.library.status().state).toBe("synced");
 
-  // Simulate an out-of-schema style written directly into SQLite (exceeding the usageRule limit).
+  // Direct SQLite writes exceeding the usageRule limit are blocked by the style_guides validation trigger.
   const raw = (laptop.ctx.db.prepare("SELECT json FROM style_guides WHERE id = ?").get(styleGuide.id) as { json: string }).json;
   const corrupted = JSON.parse(raw) as Record<string, unknown>;
   corrupted.graphics = [{
@@ -1679,7 +1680,15 @@ it("keeps GET /api/devices healthy and preserves saved styles when a stored styl
     editableText: true,
     usageRule: "x".repeat(600),
   }];
+  expect(() =>
+    laptop.ctx.db.prepare("UPDATE style_guides SET json = ? WHERE id = ?").run(JSON.stringify(corrupted), styleGuide.id),
+  ).toThrow(/style_guides graphic usageRule must be at most 500 characters/);
+
+  // Simulate a pre-existing out-of-schema row left behind by an earlier build before the trigger existed,
+  // then re-run ensureGraphics so the trigger is back in place for subsequent writes.
+  laptop.ctx.db.exec("DROP TRIGGER style_guides_validate_update;");
   laptop.ctx.db.prepare("UPDATE style_guides SET json = ? WHERE id = ?").run(JSON.stringify(corrupted), styleGuide.id);
+  ensureGraphics(laptop.ctx.db);
 
   // GET /api/devices must stay 200 with live Tailscale/peer state and truthful out_of_sync style status.
   const devicesRes = await fetch(laptop.baseUrl + "/api/devices", { headers: { authorization: "Bearer " + laptop.token } });
