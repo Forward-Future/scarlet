@@ -1,4 +1,5 @@
-import { clipEnd, clipRange, intervalCandidates, SOUND_EFFECTS, sameJson as equal, sourceAt, sourceToTimeline, timelineDuration, type Change, type Clip, type MediaAsset, type Timeline, type TimeRange, type Track } from "@scarlet/timeline";
+import { clipEnd, clipRange, intervalCandidates, SOUND_EFFECTS, sameJson as equal, sourceAt, sourceToTimeline, timelineDuration, type Change, type Clip, type Timeline, type TimeRange, type Track } from "@scarlet/timeline";
+import { visualKind, type VisualFile } from "./visualKind.js";
 
 /**
  * What an applied edit did to the cut, so the timeline can draw it for what it is:
@@ -10,9 +11,9 @@ import { clipEnd, clipRange, intervalCandidates, SOUND_EFFECTS, sameJson as equa
  * - `voice` cleaned a voice of the noise and the room around it.
  * - `zoom` and `reframe` moved or scaled the picture.
  * - `text` added or changed captions and titles.
- * - `broll` laid footage, or a picture taken from the web, over the picture: B-roll.
+ * - `broll` laid supplementary footage or a photograph over the picture.
  * - `overlay` laid anything else over the picture (a logo or a lower third from a file, a colour card), or B-roll mixed with it.
- * - `graphic` laid a graphic Scarlet made (a lower third, a title card) over the picture: a clip whose file is a graphic.
+ * - `graphic` laid a designed graphic, document, chart or screenshot over the picture.
  * - `speed` changed how fast footage plays.
  * - `transition` set how the picture moves from one clip to the next at a join (a swipe, a dissolve, a dip).
  * - `split` moved where a join's sound cuts against its picture: a J cut or an L cut.
@@ -154,24 +155,20 @@ interface Clocks {
   before?: Timeline;
   after?: Timeline;
   /** The project's files, so a clip laid over the picture can be told for a graphic or for B-roll by what its file is. */
-  media?: readonly Pick<MediaAsset, "id" | "kind" | "source">[];
+  media?: readonly VisualFile[];
   fps?: number;
   /** The save rebuilt a short or excerpt from a much longer timeline, so overall shortening isn't a cut edit. */
   excerpt?: boolean;
 }
 
-/**
- * What a clip laid over the picture is, from the project's files: a graphic Scarlet made, B-roll (footage, or a picture
- * taken from the web) or another overlay. A shrunk picture-in-picture inset of the main camera is an overlay, not
- * B-roll. Without the files, an overlay.
- */
+/** A shrunk inset of the main camera is an overlay even though its file is video. */
 function laidFiles(media: Clocks["media"], baseMediaIds?: ReadonlySet<string>) {
   const files = new Map(media?.map(m => [m.id, m]));
   return (clip: Clip): "graphic" | "broll" | "overlay" => {
-    const file = clip.kind === "media" ? files.get(clip.mediaId) : undefined;
-    if (file?.kind === "graphic") return "graphic";
-    if (clip.kind === "media" && baseMediaIds?.has(clip.mediaId) && (clip.transform?.scale ?? 1) < 0.99) return "overlay";
-    return file && (file.kind === "video" || file.source) ? "broll" : "overlay";
+    if (clip.kind !== "media") return "overlay";
+    const file = files.get(clip.mediaId);
+    if (file?.kind === "video" && baseMediaIds?.has(clip.mediaId) && (clip.transform?.scale ?? 1) < 0.99) return "overlay";
+    return visualKind(file);
   };
 }
 
@@ -450,7 +447,7 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
             }
             if (!found && fallbackPlaced && clipId && typeof patch.mediaId === "string") {
               const file = mediaById.get(patch.mediaId);
-              const facet: Facet = file?.kind === "graphic" ? "graphic" : file && (file.kind === "video" || file.source) ? "broll" : "overlay";
+              const facet = visualKind(file);
               return { facet, range: at, clipId, placedClip: { id: clipId, mediaId: patch.mediaId } };
             }
             return { facet: "other" as const, range: at, ...(clipId && { clipId }) };
