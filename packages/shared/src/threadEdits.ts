@@ -2,7 +2,8 @@
  * The edits a thread's applied changes made, each in the clock of the version that saved it. `threadTimeline` places
  * them on the working cut.
  */
-import { appliedReviewChange, bulkSweepFromOps, bulkSweepOnly, cutKindRow, type BulkSweep, intervalCandidates, removedJoins, replacedStretches, reviewCutSummaries, timelineDuration, reviewKindRows, reviewReasons, type Change, type Clip, type CutAssessment, type MediaAsset, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { appliedReviewChange, bulkSweepFromOps, bulkSweepOnly, cutKindRow, type BulkSweep, intervalCandidates, removedJoins, replacedStretches, reviewCutSummaries, timelineDuration, reviewKindRows, reviewReasons, type Change, type Clip, type CutAssessment, type Timeline, type TimeRange } from "@scarlet/timeline";
+import type { VisualFile } from "./visualKind.js";
 import type { Thread } from "./threads.js";
 import { classifyEdits, clipMutations, editMarkerIds, editPlacedClips, sourceSplits, touchedMarkerIds, type ClipMutations, type EditKind, type FramingChange, type PlacedClip } from "./editKind.js";
 import { playsSame } from "./playsSame.js";
@@ -475,7 +476,7 @@ export function changeRemovals(change: Change): { removed: TimeRange[]; version:
 }
 
 /** The project's files, so an edit that laid a graphic over the picture is told from b-roll. */
-export type ProjectFiles = readonly Pick<MediaAsset, "id" | "kind" | "source">[];
+export type ProjectFiles = readonly VisualFile[];
 
 /** Updated text written by `updateMarker` ops in `change` for any of `markerIds`, when timeline snapshots aren't loaded. */
 function updatedMarkerText(change: Change, markerIds?: readonly string[]): string | undefined {

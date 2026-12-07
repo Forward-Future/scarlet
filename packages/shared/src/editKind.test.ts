@@ -211,18 +211,45 @@ describe("telling what an applied edit did", () => {
       { before: base, after: both, media })).toEqual(["overlay"]);
   });
 
-  it("names a picture taken from the web B-roll, and a picture from a file, such as a logo, an overlay", () => {
-    const media = [{ id: "article", kind: "image" as const, source: { url: "https://example.com/story" } }, { id: "logo", kind: "image" as const }];
+  it("keeps a captured article Graphic through fades and an imported logo Overlay", () => {
+    const media = [{ id: "article", kind: "image" as const, name: "IMG_2026.png", source: { url: "https://example.com/story", capture: "sources/page.png" } }, { id: "logo", kind: "image" as const }];
     const article = makeMediaClip("article", 0, 4, 10, { id: "a" });
     const logo = makeMediaClip("logo", 0, 4, 30, { id: "o" });
     const laid = after(t => { t.tracks.push({ ...upper, clips: [article, logo] }); });
-    expect(editKinds(change([{ op: "addClip", trackId: "v2", clip: article }]), [one], { before: base, after: laid, media })).toEqual(["broll"]);
-    // Faded in afterwards, it is still B-roll.
-    expect(editKinds(change([{ op: "updateClip", clipId: "a", patch: { videoFadeIn: 0.3 } }]), [one], { before: laid, after: laid, media })).toEqual(["broll"]);
+    expect(editKinds(change([{ op: "addClip", trackId: "v2", clip: article }]), [one], { before: base, after: laid, media })).toEqual(["graphic"]);
+    // Faded in afterwards, it is still a graphic.
+    expect(editKinds(change([{ op: "updateClip", clipId: "a", patch: { videoFadeIn: 0.3 } }]), [one], { before: laid, after: laid, media })).toEqual(["graphic"]);
     expect(editKinds(change([{ op: "addClip", trackId: "v2", clip: logo }]), [one], { before: base, after: laid, media })).toEqual(["overlay"]);
     // A fade on the main picture is no B-roll.
     expect(editKinds(change([{ op: "updateClip", clipId: shot.id, patch: { videoFadeIn: 0.3 } }]), [one], { before: base, after: base, media }))
       .toEqual(["overlay"]);
+  });
+
+  it.each([
+    ["page-1.png", "https://example.org/research/study.pdf#page=1", "graphic"],
+    ["excerpt.png", "https://x.com/author/status/123", "graphic"],
+    ["figure.png", "https://example.org/charts/growth", "graphic"],
+    ["Screenshot 2026-11-05 at 5.12 PM.png", undefined, "graphic"],
+    ["quarterly_chart.png", undefined, "graphic"],
+    ["paper-page-2.jpg", undefined, "graphic"],
+    ["tweet-2.png", undefined, "graphic"],
+    ["portrait.jpg", "https://example.org/article", "broll"],
+    ["IMG_1234.HEIC", undefined, "broll"],
+    ["harbor.jpg", undefined, "broll"],
+    ["logo.png", undefined, "overlay"],
+    ["logo.jpg", undefined, "overlay"],
+    ["IMG_42.png", "https://example.org/study.pdf", "graphic"],
+    ["shot.png", "https://example.org/project/blob/main/README.md", "graphic"],
+    ["coast.jpg", "https://cdn.example.org/coast.jpg?from=screen-shot", "broll"],
+  ] as const)("labels %s the same on insert, replacement and full saves", (name, url, expected) => {
+    const media = [{ id: "still", kind: "image" as const, name, source: url ? { url } : undefined }];
+    const clip = makeMediaClip("still", 0, 4, 10, { id: "still-clip" });
+    const laid = after(t => { t.tracks.push({ ...upper, clips: [clip] }); });
+    const add = change([{ op: "addClip", trackId: "v2", clip }]);
+    const swap = change([{ op: "updateClip", clipId: clip.id, patch: { mediaId: clip.mediaId } }]);
+    expect(editKinds(add, [one], { before: base, after: laid, media })).toEqual([expected]);
+    expect(editKinds(change([]), [one], { before: base, after: laid, media })).toEqual([expected]);
+    expect(editKinds(swap, [one], { after: laid, media })).toEqual([expected]);
   });
 
   it("names a speed change speed, not a cut, even though the cut gets shorter", () => {
