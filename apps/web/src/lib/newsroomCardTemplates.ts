@@ -63,6 +63,30 @@ function buildTickerMarkup(spec: TickerBackdropSpec): string {
   </div>`;
 }
 
+// Embedded in each transparent design so saved copies keep working independently of the app.
+// Invert the camera's cubic-bezier(.30, 0, .20, 1) by time, including on the way out.
+const OVERLAY_MOTION = `
+  const ENTRY_DUR = 0.75;
+  const cameraEase = (x) => {
+    if (x <= 0 || x >= 1) return x <= 0 ? 0 : 1;
+    let lo = 0, hi = 1;
+    for (let i = 0; i < 18; i++) {
+      const t = (lo + hi) / 2, u = 1 - t;
+      if (3 * u * u * t * .30 + 3 * u * t * t * .20 + t * t * t < x) lo = t;
+      else hi = t;
+    }
+    const t = (lo + hi) / 2;
+    return t * t * (3 - 2 * t);
+  };
+  // Compress overlapping ramps proportionally on a short clip. A zero duration is a cut.
+  const fit = Math.min(1, DURATION / (ENTRY_DUR + EXIT_DUR || 1));
+  const inTime = ENTRY_DUR * fit, outTime = EXIT_DUR * fit;
+  const presenceAt = (t) => {
+    if (inTime > 0 && t < inTime) return cameraEase(t / inTime);
+    if (outTime > 0 && t > DURATION - outTime) return 1 - cameraEase((t - (DURATION - outTime)) / outTime);
+    return 1;
+  };`;
+
 /**
  * Assemble a self-contained 1920x1080 Forward Future editorial card motion graphic.
  * Follows the Forward Future palette with restrained FF Orange usage:
@@ -83,7 +107,6 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
   const hlEnd = opts.highlightEnd ?? 1.42;
   const opaque = opts.backdrop?.mode === "full";
   const exitDuration = opts.exitDuration ?? (opaque ? 0 : 0.75);
-  const backdropMode = opts.backdrop?.mode ?? "none";
 
   return `<!doctype html>
 <html lang="en">
@@ -515,7 +538,6 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
 <script>
 (() => {
   const DURATION = ${duration};
-  const BACKDROP_MODE = ${JSON.stringify(backdropMode)};
   const ENTER_X = ${enterX};
   const ENTER_Y = ${enterY};
   const CENTER_X = ${centerX};
@@ -523,6 +545,7 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
   const HL_START = ${hlStart};
   const HL_END = ${hlEnd};
   const EXIT_DUR = ${exitDuration};
+  ${opaque ? "" : OVERLAY_MOTION}
 
   const scrim = document.getElementById("ff-scrim");
   const backdrop = document.getElementById("ff-backdrop");
@@ -564,26 +587,21 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
 
   window.scarletSeek = function(seconds) {
     const t = Math.max(0, Number(seconds) || 0);
-    const exitDur = EXIT_DUR > 0 ? Math.min(EXIT_DUR, Math.max(0.15, DURATION * 0.35)) : 0;
-    const exitStart = DURATION - exitDur;
-    // Ease-out exit matches a smooth camera return to full screen so the card and edge fade clear out immediately instead of lingering over the speaker.
-    const exitP = exitDur > 0 && t > exitStart ? easeOutCubic((t - exitStart) / exitDur) : 0;
+    ${opaque ? `const exitDur = Math.min(EXIT_DUR, Math.max(0.15, DURATION * 0.35));
+    const exitP = exitDur > 0 ? easeOutCubic((t - DURATION + exitDur) / exitDur) : 0;
+    const cardIn = easeOutCubic((t - 0.08) / 0.34);
+    const opacity = clamp01(cardIn * 1.4) * (1 - exitP);
+    const settleFrac = clamp01((t - 0.45) / Math.max(1, DURATION - 0.8));
+    const scale = 0.98 + 0.02 * cardIn + 0.012 * settleFrac - 0.028 * exitP;
+    const dx = (1 - cardIn) * ENTER_X + exitP * ENTER_X * 1.6;
+    const dy = (1 - cardIn) * ENTER_Y + exitP * (ENTER_Y || 8);` : `const opacity = presenceAt(t);
+    const scale = 0.98 + 0.02 * opacity;
+    const dx = (1 - opacity) * ENTER_X;
+    const dy = (1 - opacity) * ENTER_Y;`}
 
-    // 0. Soft edge scrim wash behind floating cards (fades in smoothly and exits with the card)
-    if (scrim) {
-      const scrimIn = easeOutCubic(t / 0.34);
-      scrim.style.opacity = String(clamp01(scrimIn * 1.25) * (1 - exitP));
-    }
-
-    // 1. Backdrop fade-in + slow ticker (exits smoothly with the card when EXIT_DUR > 0)
+    if (scrim) scrim.style.opacity = String(opacity);
     if (backdrop) {
-      if (BACKDROP_MODE === "rail-right") {
-        const bgIn = easeOutCubic(t / 0.34);
-        backdrop.style.opacity = String(clamp01(bgIn * 1.25) * (1 - exitP));
-      } else {
-        const bgIn = easeOutCubic(t / 0.28);
-        backdrop.style.opacity = String(bgIn * (1 - exitP * 0.85));
-      }
+      backdrop.style.opacity = String(${opaque ? "easeOutCubic(t / 0.28) * (1 - exitP * 0.85)" : "opacity"});
       for (let i = 0; i < rowMeta.length; i++) {
         const m = rowMeta[i];
         const raw = m.baseOffset + m.dir * t * m.speed;
@@ -592,19 +610,12 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
       }
     }
 
-    // 2. Crisp Forward Future card entrance, subtle continuous life, and smooth glide-away exit when EXIT_DUR > 0
-    const cardDelay = BACKDROP_MODE === "none" ? 0 : 0.08;
-    const cardIn = easeOutCubic((t - cardDelay) / 0.34);
-    const settleFrac = clamp01((t - 0.45) / Math.max(1, DURATION - 0.8));
-    const scale = 0.98 + 0.02 * cardIn + 0.012 * settleFrac - 0.028 * exitP;
-    const dx = (1 - cardIn) * ENTER_X + exitP * ENTER_X * 1.6;
-    const dy = (1 - cardIn) * ENTER_Y + exitP * (ENTER_Y || 8);
     const tx = CENTER_X ? "calc(-50% + " + dx.toFixed(2) + "px)" : dx.toFixed(2) + "px";
     const ty = CENTER_Y ? "calc(-50% + " + dy.toFixed(2) + "px)" : dy.toFixed(2) + "px";
     card.style.transform = "translate3d(" + tx + ", " + ty + ", 0) scale(" + scale.toFixed(4) + ")";
-    card.style.opacity = String(clamp01(cardIn * 1.4) * (1 - exitP));
+    card.style.opacity = String(opacity);
 
-    // 3. Staggered line-by-line animated highlighter sweep
+    // Staggered line-by-line animated highlighter sweep
     if (hlLines.length > 0) {
       const span = Math.max(0.15, HL_END - HL_START);
       const perLine = span / hlLines.length;
@@ -801,22 +812,14 @@ function buildFloatingPhotoCardHtml(opts: {
 
   const card = document.getElementById("ff-card");
 
-  const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
-  const easeOutCubic = (v) => 1 - Math.pow(1 - clamp01(v), 3);
-
+  ${OVERLAY_MOTION}
   window.scarletSeek = function(seconds) {
-    const t = Math.max(0, Number(seconds) || 0);
-    const exitDur = EXIT_DUR > 0 ? Math.min(EXIT_DUR, Math.max(0.15, DURATION * 0.35)) : 0;
-    const exitStart = DURATION - exitDur;
-    const exitP = exitDur > 0 && t > exitStart ? easeOutCubic((t - exitStart) / exitDur) : 0;
-
-    const pIn = easeOutCubic(t / 0.34);
-    const settleFrac = clamp01((t - 0.45) / Math.max(1, DURATION - 0.8));
-    const scale = 0.97 + 0.03 * pIn + 0.012 * settleFrac - 0.028 * exitP;
-    const dx = (1 - pIn) * 40 + exitP * 76;
-    const dy = (1 - pIn) * 14 + exitP * 10;
+    const opacity = presenceAt(Math.max(0, Number(seconds) || 0));
+    const scale = 0.97 + 0.03 * opacity;
+    const dx = (1 - opacity) * 40;
+    const dy = (1 - opacity) * 14;
     card.style.transform = "translate3d(" + dx.toFixed(2) + "px, " + dy.toFixed(2) + "px, 0) scale(" + scale.toFixed(4) + ")";
-    card.style.opacity = String(clamp01(pIn * 1.4) * (1 - exitP));
+    card.style.opacity = String(opacity);
   };
 
   window.scarletSeek(1.5);

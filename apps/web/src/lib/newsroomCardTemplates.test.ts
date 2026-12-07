@@ -1,3 +1,5 @@
+import { runInNewContext } from "node:vm";
+import { cubicBezierAt } from "@scarlet/timeline";
 import { describe, expect, it } from "vitest";
 import { extractGraphicSlots, instantiateGraphicTemplate, StyleGuideGraphic } from "@scarlet/shared";
 import { NEWSROOM_CARD_GRAPHICS } from "./newsroomCardTemplates";
@@ -59,7 +61,7 @@ describe("NEWSROOM_CARD_GRAPHICS", () => {
     for (const g of NEWSROOM_CARD_GRAPHICS) {
       const slots = extractGraphicSlots(g.html!);
       if (g.id === "gfx_ff_floating_photo") {
-        expect(slots.map(s => s.name)).toEqual(["photo", "name", "subtitle", "exitDuration"]);
+        expect(slots.map(s => s.name)).toEqual(["photo", "name", "subtitle", "entryDuration", "exitDuration"]);
       } else {
         expect(slots.length).toBeGreaterThanOrEqual(8);
         expect(slots.map(s => s.name)).toContain("tag");
@@ -135,6 +137,58 @@ describe("NEWSROOM_CARD_GRAPHICS", () => {
     });
     expect(customExit.unknownFields).toEqual([]);
     expect(customExit.html).toContain("const EXIT_DUR = 0.45;");
+  });
+
+  // Exercise the saved page script at arbitrary seek positions, as the graphic renderer does.
+  function motion(html: string) {
+    const card = { style: { opacity: "", transform: "" } };
+    const shade = { style: { opacity: "" }, querySelectorAll: () => [] };
+    const window = {} as { scarletSeek(t: number): void };
+    const document = {
+      querySelectorAll: () => [],
+      getElementById: (id: string) => id === "ff-card" ? card : html.includes(`id="${id}"`) ? shade : null,
+    };
+    runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)![1]!, { window, document });
+    return (t: number) => {
+      window.scarletSeek(t);
+      if (html.includes('id="ff-backdrop"') || html.includes('id="ff-scrim"')) expect(shade.style.opacity).toBe(card.style.opacity);
+      return { opacity: Number(card.style.opacity), transform: card.style.transform };
+    };
+  }
+
+  it("moves each transparent card and any backing together on the camera curve", () => {
+    for (const g of NEWSROOM_CARD_GRAPHICS.filter(g => g.hasAlpha)) {
+      const seek = motion(g.html!);
+      const hold = seek(1);
+      expect(hold.opacity).toBe(1);
+      expect(seek(g.duration! - 1)).toEqual(hold);
+      for (const t of [0, 1 / 30, 0.2, 0.375, 0.6, 0.75]) {
+        const progress = cubicBezierAt(0.3, 0, 0.2, 1, t / 0.75);
+        expect(seek(t).opacity, g.id).toBeCloseTo(progress, 4);
+        expect(seek(g.duration! - 0.75 + t).opacity, g.id).toBeCloseTo(1 - progress, 4);
+      }
+      expect(seek(0.2).transform).not.toBe(hold.transform);
+      expect(seek(g.duration! - 0.4).transform).not.toBe(hold.transform);
+      expect(seek(0).transform).toBe(seek(g.duration!).transform);
+    }
+  });
+
+  it("matches unequal glide lengths, fits short beats, and holds cleanly on hard cuts", () => {
+    for (const g of NEWSROOM_CARD_GRAPHICS.filter(g => g.hasAlpha)) {
+      const custom = (duration: number, entryDuration: number, exitDuration: number) => {
+        const filled = instantiateGraphicTemplate(g.html!, { duration, fields: { entryDuration, exitDuration } });
+        expect(filled.unknownFields).toEqual([]);
+        return motion(filled.html);
+      };
+      const seek = custom(6, 1.2, 0.6);
+      expect(seek(0.6).opacity).toBeCloseTo(1 - seek(5.7).opacity, 4);
+      expect(seek(1.2)).toEqual(seek(5.4));
+      const short = custom(0.6, 0.75, 0.75);
+      expect(short(0.3).opacity).toBeCloseTo(1);
+      const cut = custom(3, 0, 0);
+      expect(cut(0).opacity).toBe(1);
+      expect(cut(0)).toEqual(cut(3));
+    }
   });
 
   it("includes native X engagement stat counter slots (replies, reposts, likes, views) on every tweet template", () => {
