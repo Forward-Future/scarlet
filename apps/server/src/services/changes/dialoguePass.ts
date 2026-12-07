@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
+import { audibleMediaClips, timelineWords, wordsByMidpoint } from "@scarlet/mcp";
 import { cutAnchorOn, cutScope, selectedRange, taskDialogueOperation, type DialogueCutsRequest, type JoinCrossfades, type Task, type User } from "@scarlet/shared";
 import {
+  clipEnd,
   cutSliverLimit,
   describeDialogueRemovals,
   frameAlignedRemoval,
@@ -17,6 +19,7 @@ import {
   type CutAssessment,
   type CutChoice,
   type TimeRange,
+  type Timeline,
 } from "@scarlet/timeline";
 import type { Ctx } from "../../context.js";
 import { badRequest, conflict, notFound } from "../../errors.js";
@@ -27,6 +30,7 @@ import { currentCutRanges } from "../stagedCutRecovery.js";
 import { editsDialogue, FINISHED_TASK, saveTask } from "../tasks.js";
 import { resolveBranchHeader } from "../branches.js";
 import { resolveTimeline } from "../timeline.js";
+import { linkedTranscript } from "../transcriptReader.js";
 import { CARRIED, EDITOR_ASKED_MEANWHILE, editorAskedSince, LEFT_OF_STAGED_CUT, putAway, saveChange } from "./common.js";
 import { prepareCutReview } from "./cutReview.js";
 import { cutCrossfade, joinCrossfadeReport, storeRevisedCutPreview } from "./joinCrossfades.js";
@@ -97,6 +101,26 @@ function assertCutRanges(cuts: readonly TimeRange[], duration: number): void {
   if (past) throw badRequest("invalid_cuts", `The range ${span(past)} runs past the end of the timeline at ${duration.toFixed(2)} s.`);
   if (second > 0) throw badRequest("invalid_cuts", `The ranges ${span(sorted[second - 1]!)} and ${span(sorted[second]!)} overlap. End the first where the second starts, or merge them.`);
   if (sorted.reduce((n, c) => n + c.end - c.start, 0) >= duration - 1e-7) throw badRequest("invalid_cuts", "These ranges remove the whole timeline. Retain some footage.");
+}
+
+/** Check the version being saved, after any rebase. A word belongs to the range containing its midpoint,
+ * as it does in the planner. Use only real word timings, never estimates made from an entire segment. */
+function pauseWords(ctx: Ctx, projectId: string, tl: Timeline, pauses: TimeRange[], margin: number) {
+  if (!pauses.length) return () => undefined;
+  const range = { start: pauses[0]!.start - margin, end: pauses.at(-1)!.end + margin };
+  const mediaIds = new Set(audibleMediaClips(tl).filter(c => c.timelineIn < range.end && clipEnd(c) > range.start).map(c => c.mediaId));
+  const transcripts = new Map([...mediaIds].flatMap(id => {
+    const media = ctx.repos.projects.getMedia(id);
+    if (!media || media.projectId !== projectId || media.hasAudio === false) return [];
+    const transcript = linkedTranscript(ctx, projectId, id, media.transcriptId);
+    return transcript ? [[id, transcript.segments.flatMap(s => s.words)] as const] : [];
+  }));
+  const words = timelineWords(tl, transcripts, range).filter(w => w.text);
+  const within = wordsByMidpoint(words);
+  return (start: number, end: number) => {
+    const first = within(start, end)[0];
+    return first === undefined ? undefined : words[first];
+  };
 }
 
 /** A cut of a plan as it goes onto the frame grid. */
@@ -473,6 +497,13 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
     const aligned = onWholeFrames(cuts, fps, duration, { range: body.range, kept, rebasing: !!toHead });
     cuts = aligned.cuts;
     const onFrames = aligned.onFrames;
+    const pauses = cuts.filter(c => c.submitted && c.kind === "pause");
+    const sliver = cutSliverLimit(fps);
+    const wordIn = pauseWords(ctx, projectId, headTimeline, pauses, sliver);
+    for (const pause of pauses) {
+      const word = wordIn(pause.start, pause.end);
+      if (word) throw badRequest("invalid_cuts", `The pause at ${pause.start.toFixed(2)}–${pause.end.toFixed(2)} s would remove “${word.text}” at ${word.start} s. Trim only the quiet.`);
+    }
     // Close any 1–3 frame slivers between adjacent cuts (including newly submitted cuts beside carried cuts)
     // and between submitted cuts and existing joins on the target version, without crossing scope, kept footage,
     // or merging protected review slots.
@@ -484,7 +515,6 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
     const ms = (seconds: number) => `${Math.round(seconds * 1000)} ms`;
     const at = (r: TimeRange) => `${r.start.toFixed(2)}–${r.end.toFixed(2)} s`;
     if (cuts.length && !boundedRebase) {
-      const sliver = cutSliverLimit(fps);
       const isApplied = (c: Planned) => requested && !c.review;
       const scopeMin = body.range ? body.range.start : 0;
       const scopeMax = body.range ? body.range.end : duration;
@@ -516,6 +546,7 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
         const gap = after.start - before.end;
         if (gap <= 1e-6 || gap > sliver) continue;
         if (!before.submitted && !after.submitted) continue;
+        if ((before.kind === "pause" || after.kind === "pause") && wordIn(before.end, after.start)) continue;
         if (kept.some(k => k.start < after.start - 1e-9 && k.end > before.end + 1e-9)) continue;
         if (before.end < scopeMin - 1e-9 || after.start > scopeMax + 1e-9) continue;
         const bApp = isApplied(before), aApp = isApplied(after);
@@ -565,6 +596,7 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
             sliver,
             { min, max },
             reach => kept.some(k => k.start < reach.end - 1e-9 && k.end > reach.start + 1e-9)
+              || (c.kind === "pause" && !!wordIn(reach.start, reach.end))
               || cuts.some((o, k) => k !== i && o.originalRange && o.originalRange.start < reach.end - 1e-9 && o.originalRange.end > reach.start + 1e-9),
           );
           if (!snapped.length) continue;

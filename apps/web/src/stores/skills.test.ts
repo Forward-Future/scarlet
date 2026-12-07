@@ -23,7 +23,8 @@ it("finds the skill commands in a message as whole words, and leaves paths, link
   // A lone slash is a command being typed: it has a place and no name yet.
   expect(skillCommands("make it shorter /")).toEqual([{ start: 16, end: 17, name: "" }]);
   expect(skillCommands("line one\n/captions")).toEqual([{ start: 9, end: 18, name: "captions" }]);
-  for (const text of ["see /Users/me/clip.mov", "https://example.com/a/b", "keep the A/B take", "50/50", "/captions, please", "/-bad"]) {
+  expect(skillCommands("/captions, please")).toEqual([{ start: 0, end: 9, name: "captions" }]);
+  for (const text of ["see /Users/me/clip.mov", "https://example.com/a/b", "keep the A/B take", "50/50", "/captions.mov", "/-bad"]) {
     expect(skillCommands(text)).toEqual([]);
   }
 });
@@ -52,6 +53,7 @@ it("turns the commands in a message into skill ids, loading the library first wh
   await expect(commandSkillIds("/captions and /tighten-pauses-here then /captions again, /dialogue-pass")).resolves.toEqual(["skl_captions", "skl_dialogue-pass"]);
   expect(read).toHaveBeenCalledTimes(1);
   // Loaded: not read again. A name that isn't an enabled skill is refused by name.
+  await expect(commandSkillIds("Use /captions.")).resolves.toEqual(["skl_captions"]);
   await expect(commandSkillIds("/off")).rejects.toThrow("No enabled skill named /off.");
   await expect(commandSkillIds("/nothing-like-it")).rejects.toThrow("No enabled skill named /nothing-like-it.");
   expect(read).toHaveBeenCalledTimes(1);

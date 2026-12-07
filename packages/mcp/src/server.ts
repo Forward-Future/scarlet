@@ -98,14 +98,14 @@ const LEARN_TOOLS: ReadonlySet<string> = new Set([
 const LEARNING_CHECK_TOOLS: ReadonlySet<string> = new Set(["skills_list", "learning_suggest"]);
 /** Only read the recording and playback. The engine saves any resulting To dos. */
 const INSTRUCTION_CHECK_TOOLS = new Set(["timeline_get", "timeline_at", "timeline_transcript", "timeline_frame",
-  "source_audio", "transcript_get"]);
+  "source_audio", "playback_confirm", "transcript_get"]);
 /** Only read the finished edit. The engine flags unfixed watch findings or leaves To dos. */
 /**
  * The final review watches and hears the finished edit, reads what the recordings show and what the editor's style and
  * skills ask, and answers in words: it changes nothing.
  */
 const WATCH_REVIEW_CHECK_TOOLS = new Set(["timeline_get", "timeline_at", "timeline_transcript", "timeline_frame", "timeline_join_audit", "source_audio", "watch_video",
-  "media_frame", "frame_contact_sheet", "screen_text", "screen_reading", "transcript_search", "style_guide_get", "skills_list"]);
+  "media_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "playback_confirm", "screen_text", "screen_reading", "transcript_search", "style_guide_get", "skills_list"]);
 /** A layer check reads one request and the skills it names, and answers in words. */
 const LAYER_CHECK_TOOLS: ReadonlySet<string> = new Set(["skills_list"]);
 /** An area check looks at one frame and says what of it viewers may see, and nothing else. */
@@ -288,6 +288,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
   /** Whether this session offers a tool: what its harness can use, and the few tools a side check or a skill's revision has. */
   function offers(name: ScarletToolName): boolean {
     if (name === "source_audio" && !listening(caps, true)) return false;
+    if (name === "playback_confirm" && (!ctx.taskId || !(listening(caps, true) || watching(caps, true)))) return false;
     if (name === "watch_video" && !watching(caps, true)) return false;
     // Only a harness with file tools can put anything in the artifact directory for asset_add to import.
     if (name === "asset_add" && !caps.files) return false;
@@ -571,7 +572,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
 
     registerLearnTools({
       tool, client, projectId, taskId: ctx.taskId, agent: ctx.agent, task: ctx.task, caps,
-      listener: ctx.listener, watcher: ctx.watcher, fetchImpl, writeArtifact: writeFile,
+      listener: ctx.listener, watcher: ctx.watcher, fetchImpl, writeArtifact: writeFile, helperDelivery: inspection.helperDelivery,
     });
 
     registerExportAndTaskTools({

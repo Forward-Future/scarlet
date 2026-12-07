@@ -5,13 +5,16 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject, type Change, type Project } from "@scarlet/timeline";
 import { ATTEMPT_HEADER, TASK_HEADER, queueOrder, queueWait, REJECT_MESSAGE, taskPlan, type Task, type TaskEvent, type TaskPrompt, type WsEvent } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
-import { accessToken } from "../auth.js";
+import { accessToken, localUser } from "../auth.js";
+import { proposeChange } from "./changes.js";
 import { PLAN_STEPS } from "@scarlet/mcp/prompt";
 import { appendTaskEvent, createTask, saveTask } from "./tasks.js";
-import { pairQuestionsAndAnswers, taskPrompt } from "./taskPrompts.js";
+import { pairQuestionsAndAnswers } from "./runAttempts.js";
+import { taskPrompt } from "./taskPrompts.js";
 import { recoverTasks } from "./taskRecovery.js";
 import { runAttemptIds } from "./runAttempts.js";
 import { learningCheckContext } from "./learnings.js";
+import { seedSkillList } from "./skillSeed.js";
 
 let dataDir: string;
 let app: ScarletApp;
@@ -58,6 +61,47 @@ async function claimed(agent = "claude", instruction = "Tighten the intro", cont
   return task;
 }
 
+it("rebuilds a saved session for an answer with a new skill, even if the host reports the old session late", async () => {
+  seedSkillList(app.ctx, [{ folder: "new-logo", content: "---\nname: new-logo\ndescription: A news logo\n---\n\nPosition the cyan logo at the bottom left." }]);
+  const skill = app.ctx.repos.skills.select("name = ?", ["new-logo"])[0]!;
+  const task = await claimed("codex", "Add the logo.");
+  const read = async () => (await api<TaskPrompt>("GET", `/tasks/${task.id}/prompt`)).body;
+  expect((await read()).systemPrompt).not.toContain("Position the cyan logo");
+  const question = { startedAt: task.startedAt, text: "Which logo?" };
+  await api("POST", `/tasks/${task.id}/question`, question);
+  const reply = await api<{ task: Task }>("POST", `/tasks/${task.id}/answer`, { text: "Use /new-logo", skillIds: [skill.id] });
+  expect(reply.status).toBe(200);
+  await api("POST", `/tasks/${task.id}/question`, { ...question, sessionId: "stale" });
+  const prompt = await read();
+  expect(prompt.resumeSession).toBeUndefined();
+  expect(prompt.systemPrompt).toContain("Position the cyan logo");
+  expect(prompt.instruction).toContain("Use /new-logo");
+});
+
+it("sends a picture and the editor's marks with a reply to a saved session", async () => {
+  const task = await claimed("codex", "Add the logo.");
+  const path = `/tasks/${task.id}`;
+  await api("GET", `${path}/prompt`);
+  const form = new FormData();
+  form.append("file", new Blob(["png"], { type: "image/png" }), "updated-logo.png");
+  const uploaded = await app.app.request(`/api/projects/${task.projectId}/attachments`, {
+    method: "POST", body: form, headers: { Authorization: `Bearer ${accessToken(app.ctx)}` },
+  });
+  const { attachment } = await uploaded.json() as { attachment: { id: string; name: string } };
+  await api("POST", `${path}/question`, { startedAt: task.startedAt, text: "Where should it go?", sessionId: "old" });
+  const reply = await api<{ task: Task }>("POST", `${path}/answer`, {
+    text: "Use this position.", attachments: [attachment],
+    pictureMarks: { attachmentId: attachment.id, time: 7, marks: [{ kind: "box", box: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 } }] },
+  });
+  expect(reply.status).toBe(200);
+  const prompt = (await api<TaskPrompt>("GET", `${path}/prompt`)).body;
+  expect(prompt.resumeSession).toBeUndefined();
+  expect(prompt.instruction).toContain(attachment.name);
+  expect(prompt.instruction).toContain(`Attachments with this answer: ${attachment.id}`);
+  expect(prompt.instruction).toContain("The editor drew");
+  expect(prompt.instruction).toContain("Use this position.");
+});
+
 it("builds the one prompt every host uses, with volatile context and answers in instruction and static rules in systemPrompt", async () => {
   const task = await claimed();
   const workDir = "/work/tasks-v2/abc/artifacts";
@@ -100,6 +144,10 @@ it("gives a fix the skill the editor made the video with, in full, though the fi
   const prompt = async (task: Task) => (await api<TaskPrompt>("GET", `/tasks/${task.id}/prompt`)).body.systemPrompt;
   const first = await ask("Cut it", { skillIds: [guide.id] });
   expect(await prompt(first)).not.toContain("The editor made this video with this skill");
+  proposeChange(app.ctx, localUser(app.ctx), own.id, {
+    taskId: first.id, intent: "requested", description: "Mark the opening", skipRender: true,
+    ops: [{ op: "addMarker", marker: { id: "opening", time: 0, kind: "chapter", text: "Opening", resolved: false } }],
+  });
   await api("POST", `/tasks/${first.id}/complete`, { state: "done" });
   const fix = await prompt(await ask("The graphic at 3:04 has the wrong word"));
   expect(fix).toMatch(/## dialogue-pass\n\n[\s\S]*?The editor made this video with this skill/);

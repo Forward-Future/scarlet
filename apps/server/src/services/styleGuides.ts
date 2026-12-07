@@ -47,7 +47,7 @@ import { clip, humanDuration, throttledPerCtx } from "../logText.js";
 import { errorMessage } from "../util.js";
 import { actorFor, authorName, logActivity, quote } from "./activity.js";
 import { ingestMedia } from "./ingest.js";
-import { taskSkills } from "./skills.js";
+import { taskSkillContext } from "./skills.js";
 import {
   adoptLinkedFiles,
   attachmentName,
@@ -1018,7 +1018,7 @@ export interface ResolvedPromptStyleGuide {
   description: string;
   instructions: string;
   captionStyle?: Partial<CaptionStyle>;
-  reason: "mentioned" | "default";
+  reason: ActiveStyleGuide["reason"];
   assets: Array<StyleGuideAsset & { path: string }>;
   transitions: StyleGuideTransition[];
   graphics: Array<StyleGuideGraphic & { volumeLinear?: number }>;
@@ -1057,7 +1057,7 @@ export function resolvePromptStyleGuides(ctx: Ctx, task: Task, activeSkills: rea
   for (const id of explicitIds) addMessage(byId.get(id));
   for (const slug of styleGuideMentions(messageText)) addMessage(byName.get(slug));
 
-  const format = (guides: StyleGuideRecord[], reason: "mentioned" | "default"): ResolvedPromptStyleGuide[] =>
+  const format = (guides: StyleGuideRecord[], reason: ActiveStyleGuide["reason"]): ResolvedPromptStyleGuide[] =>
     guides.map(g => {
       const assets = styleGuideAssetPaths(ctx, g);
       const lutAsset = g.colorLook?.lutAssetId ? assets.find(a => a.id === g.colorLook!.lutAssetId) : undefined;
@@ -1097,7 +1097,7 @@ export function resolvePromptStyleGuides(ctx: Ctx, task: Task, activeSkills: rea
       }
     }
   }
-  if (fromSkills.length) return format(fromSkills, "mentioned");
+  if (fromSkills.length) return format(fromSkills, "skill");
 
   const fallback = all.find(g => g.isDefault);
   return fallback ? format([fallback], "default") : [];
@@ -1112,7 +1112,7 @@ export function resolveActiveStyleGuides(ctx: Ctx, opts: { projectId?: string; t
     const task = ctx.repos.tasks.get(opts.taskId);
     if (task && (!opts.projectId || task.projectId === opts.projectId)) {
       const aside = (isAsideTask(task) && !isHandOff(task)) || task.kind === "skill_from_change";
-      const activeSkills = aside ? [] : taskSkills(ctx, task);
+      const activeSkills = aside ? [] : taskSkillContext(ctx, task).styleSkills;
       return resolvePromptStyleGuides(ctx, task, activeSkills);
     }
   }

@@ -471,6 +471,8 @@ export function rejectChange(ctx: Ctx, user: User, change: Change, reason?: stri
     summary: `${user.name} rejected ${quote(saved.description)}${reason ? `: ${quote(reason, 120)}` : ""}`,
     data: { changeId: saved.id, threadId: saved.threadId },
   });
+  // The last open option can close either way. Review any work from the same request that is already in the edit.
+  if (change.state === "ready") ctx.db.afterCommit(() => reviewAppliedPass(ctx, saved));
   return saved;
 }
 

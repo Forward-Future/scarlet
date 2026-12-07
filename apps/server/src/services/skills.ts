@@ -3,12 +3,13 @@ import { lstatSync, rmdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { BUILT_IN_COMMANDS, commandGuides, PROJECT_EDIT_TASK_KINDS, savedLearningIds, Skill, skillExtends, skillGuides, takeChanges, textChanges, withOtherWording, type SettleSkillConflictRequest, type SkillConflict, type Task, type UpsertSkillRequest, type User } from "@scarlet/shared";
 import type { Author } from "@scarlet/timeline";
-import { newId } from "@scarlet/timeline";
+import { historyLineage, newId } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, conflict, HttpError } from "../errors.js";
 import { atomicWriteFileSync } from "../util.js";
 import { actorFor, authorName, logActivity, quote } from "./activity.js";
+import { resolveBranchHeader } from "./branches.js";
 
 export { addCommandHeaders, migrateGlobalSkills, retireMergedSkills, seedSkillList, seedSkills } from "./skillSeed.js";
 
@@ -308,16 +309,30 @@ export function deleteSkill(ctx: Ctx, skill: Skill, user?: User | null) {
 
 const MADE_WITH = "The editor made this video with this skill. What it says they like holds for every change to the video: follow it in what this request touches, and leave the rest of its steps alone.";
 
+/** Follow the edit's history, including saves shared with a fork, excluding saves made only in another mix or undone. */
+function skillsUsedInEdit(ctx: Ctx, task: Task): Set<string> {
+  const { head } = resolveBranchHeader(ctx, task.projectId, task.context.branch, task.context.branchId);
+  if (!head) return new Set();
+  const links = ctx.repos.versions.links(task.projectId);
+  const { lineage, undone } = historyLineage(links, head);
+  const applied = new Set(links.flatMap(v => v.changeId && lineage.has(v.version) && !undone.has(v.version) ? [v.changeId] : []));
+  if (!applied.size) return new Set();
+  // A completion can list other requests' changes. Read the owner of each actual save in one query.
+  const prior = ctx.repos.tasks.select(`project_id = ? AND id != ? AND state NOT IN ('queued', 'cancelled')
+    AND kind IN (${PROJECT_EDIT_TASK_KINDS.map(() => "?").join(", ")}) AND json_type(json, '$.context.skillIds') = 'array'
+    AND id IN (SELECT json_extract(json, '$.taskId') FROM changes WHERE project_id = ? AND state = 'approved'
+      AND id IN (SELECT value FROM json_each(?)))`,
+  [task.projectId, task.id, ...PROJECT_EDIT_TASK_KINDS, task.projectId, JSON.stringify([...applied])]);
+  return new Set(prior.flatMap(t => t.context.skillIds ?? []));
+}
+
 /**
  * The skills a request's prompt carries. A fix that chooses no skill gets the ones the editor ran on this video, in full:
  * none of the 51 follow-ups on one edit had looked theirs up, so rules they had just approved were broken by the next
  * fix and asked for again (2026-12-03). A hand-off also carries in full every enabled skill whose header names its kind of
  * work under `runs:`, so renaming the skill or the kind keeps the link (it once went by a skill named as the kind's id).
  */
-export function taskSkills(ctx: Ctx, task: Task): Skill[] {
-  const ran = ctx.repos.tasks.select(`project_id = ? AND id != ? AND state NOT IN ('queued', 'cancelled')
-    AND kind IN (${PROJECT_EDIT_TASK_KINDS.map(() => "?").join(", ")}) AND json_type(json, '$.context.skillIds') = 'array'`,
-  [task.projectId, task.id, ...PROJECT_EDIT_TASK_KINDS]).flatMap(t => t.context.skillIds ?? []);
+export function taskSkillContext(ctx: Ctx, task: Task) {
   const all = ctx.repos.skills.select("1=1", [], "name ASC");
   const handOffType = task.kind === "hand_off" ? task.context.handOff?.typeId?.trim().toLowerCase() : undefined;
   const handOffSkills = handOffType ? all.filter(s => s.enabled && skillGuides(s).includes(handOffType)).map(s => s.id) : [];
@@ -325,7 +340,15 @@ export function taskSkills(ctx: Ctx, task: Task): Skill[] {
     ? [...new Set([...task.context.skillIds, ...handOffSkills])]
     : task.context.skillIds;
   const expandFull = !selected?.length && handOffSkills.length ? new Set(handOffSkills) : undefined;
-  return assistantSkills(all, selected, true, new Set(ran), expandFull);
+  const ran = selected?.length ? new Set<string>() : skillsUsedInEdit(ctx, task);
+  const skills = assistantSkills(all, selected, true, ran, expandFull);
+  // Standing instructions still reach the model in full. Only a guide actually used for this edit can select a style.
+  const styleSkills = selected?.length ? skills : skills.filter(s => ran.has(s.id) || expandFull?.has(s.id));
+  return { skills, styleSkills };
+}
+
+export function taskSkills(ctx: Ctx, task: Task): Skill[] {
+  return taskSkillContext(ctx, task).skills;
 }
 
 // Pinned skills guide the prompt. The agent can look up any enabled skill.

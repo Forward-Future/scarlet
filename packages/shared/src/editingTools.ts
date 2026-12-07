@@ -19,7 +19,7 @@ export const EDITING_TOOL_GROUPS = [
   { title: "Frame inspection", description: "Examine a source frame or several moments from an edit together.",
     tools: ["media_frame", "timeline_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "screen_area"] },
   { title: "Edit comparison", description: "Listen to source audio and watch video, or have a model that hears or watches do it for one that can't, and compare both sides of a suggested edit.",
-    tools: ["change_review_cut", "source_audio", "listen", "watch_video", "watch"] },
+    tools: ["change_review_cut", "source_audio", "listen", "watch_video", "watch", "playback_confirm"] },
   { title: "Caption generation", description: "Build captions from the transcript or import timed SubRip text.",
     tools: ["captions_generate", "captions_import_srt"] },
   { title: "Asset import and timeline export", description: "Bring in new assets and export a timeline to another editor.",

@@ -299,8 +299,15 @@ export function taskRoutes(ctx: Ctx) {
         effort: body.effort,
         fast: body.fast,
         serviceTier: body.serviceTier,
-        ...(switched && { session: undefined, sessionRevokedFor: task.startedAt }),
       } : { ...task };
+      // A saved session has a frozen skill library and only receives the reply text and media references.
+      // Rebuild the full request (including prior saves and Q&A) when the editor supplies new instructions or files.
+      // Revoke even before the host reports its session id, so a late question callback can't undo this.
+      if (switched || attached?.length || body.skillIds?.some(id => !task.context.skillIds?.includes(id))) {
+        prepared.session = undefined;
+        prepared.sessionWorkspaceId = undefined;
+        prepared.sessionRevokedFor = task.startedAt;
+      }
       if (fromLinkedComputer()) prepared.context = { ...prepared.context, fromLinkedComputer: true };
       if (body.skillIds?.length) prepared.context = { ...prepared.context, skillIds: [...new Set([...(prepared.context.skillIds ?? []), ...body.skillIds])] };
       if (attached) {
@@ -319,7 +326,12 @@ export function taskRoutes(ctx: Ctx) {
       const answerText = body.text
         || (attached?.length ? `Attached ${attached.map(a => a.name).join(", ")}.` : "")
         || (referencedMediaIds?.length ? `Referenced ${referencedMediaIds.length} project media ${referencedMediaIds.length === 1 ? "asset" : "assets"}.` : "");
-      const { task: updated } = appendTaskEvent(ctx, prepared, { type: "answer", text: answerText, ...(referencedMediaIds && { data: { mediaIds: referencedMediaIds } }) });
+      const data = {
+        ...(referencedMediaIds && { mediaIds: referencedMediaIds }),
+        ...(attached?.length && { attachmentIds: attached.map(a => a.id) }),
+        ...(body.pictureMarks && { pictureMarks: body.pictureMarks }),
+      };
+      const { task: updated } = appendTaskEvent(ctx, prepared, { type: "answer", text: answerText, ...(Object.keys(data).length && { data }) });
       if (switched) ctx.log(`[task] ${task.id} switched ${task.agent}/${task.model ?? "default"} → ${updated.agent}/${updated.model ?? "default"} on answer`);
       logActivity(ctx, { projectId: task.projectId, actor: actorFor(c.var.user), type: "question.answered", summary: `${c.var.user.name} answered ${agentName(updated.agent)}: ${quote(answerText, 120)}`, data: { taskId: task.id, threadId: task.context.threadId, question: task.question } });
       return updated;
@@ -334,7 +346,7 @@ export function taskRoutes(ctx: Ctx) {
     const waiting = ctx.db.transaction(() => {
       let task = requireTask(c.req.param("taskId"), c.req.param("projectId"));
       // A lost response may be retried by the MCP process or its host, even after an answer and a new claim.
-      if (task.startedAt !== startedAt) return false;
+      if (task.startedAt !== startedAt || task.pendingHandOffs) return false;
       if (task.state === "claimed" || task.state === "running") task = appendTaskEvent(ctx, task, { type: "question", text, ...(choices && { data: { choices } }) }).task;
       // The host may hand the question over before the MCP process does, without the answers it offers: they join it.
       else if (choices && task.state === "waiting_for_user" && task.question === text && !task.questionChoices) task = saveTask(ctx, { ...task, questionChoices: questionChoicesOf({ choices }) });
