@@ -41,6 +41,7 @@ export function showThisComputer(on: boolean) {
     const ui = useUiStore.getState();
     ui.setAlphaFeatures(settings.alphaFeatures ?? {});
     ui.setEditorUsage(editorRequests, sampleThreadId);
+    useHostsStore.getState().applyModelSettings(settings);
     if (settings.alphaFeatures?.learnFromVideos) void useLearnStore.getState().load();
   }).catch(() => {
     if (current()) useUiStore.setState({ alphaFeaturesLoaded: true });

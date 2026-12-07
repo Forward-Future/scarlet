@@ -4,6 +4,7 @@ import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest } from "../errors.js";
 import { createTask, parseAssignTo } from "./tasks.js";
+import { assertSelectedModelsAvailable } from "./modelValidation.js";
 import { ensureBranchHead } from "./branches.js";
 import { actorFor, agentName, logActivity, quote } from "./activity.js";
 
@@ -24,6 +25,7 @@ export interface CreateNoteInput {
   effort?: string;
   serviceTier?: string;
   changeId?: string;
+  allowUnavailableHelpers?: boolean;
 }
 
 /** Source notes belong to one file and are saved for the editor's later requests. */
@@ -44,6 +46,14 @@ export async function createNote(ctx: Ctx, user: User, projectId: string, input:
     const text = input.text;
     const ts = now();
     const target = input.assignTo ? parseAssignTo(input.assignTo, ctx.settings().defaultAgent) : null;
+    if (target) {
+      assertSelectedModelsAvailable(ctx, {
+        agent: target.agent,
+        model: target.model,
+        kind: "note",
+        allowUnavailableHelpers: input.allowUnavailableHelpers,
+      });
+    }
     let note: Note = {
       id: newId("note"),
       projectId: project.id,

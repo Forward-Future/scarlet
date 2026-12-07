@@ -392,7 +392,7 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
       async ({ type, brief, handoffId }) => {
         if (!handoffId && (!type || !brief)) return text("Give the kind of work and a brief, or the handoffId of a hand-off under way.");
         const result = await client.handOff(projectId, { taskId, ...(type && { type }), ...(brief && { brief }), ...(handoffId && { handoffId }) }, waitLeft(10, 240));
-        if (result.state === "unavailable") return text(result.reason);
+        if (result.state === "unavailable") return { content: [{ type: "text" as const, text: result.reason }], isError: true };
         const by = nameOf(result.by);
         const kind = offers.find(o => o.id === type || o.name.toLowerCase() === type?.toLowerCase())?.name ?? type ?? "the work";
         // The chat says once that the work went to another model: as it is handed over. A call that only asks after a

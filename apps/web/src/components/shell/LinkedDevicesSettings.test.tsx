@@ -4,7 +4,16 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const state = vi.hoisted(() => ({ view: null as LinkedDevicesView | null, reconnected: null as LinkedDevicesView | null, calls: [] as string[], bodies: [] as unknown[], refresh: vi.fn(), opened: [] as string[], awakeAsked: 0 }));
+const state = vi.hoisted(() => ({ view: null as LinkedDevicesView | null, reconnected: null as LinkedDevicesView | null, calls: [] as string[], bodies: [] as unknown[], refresh: vi.fn(), opened: [] as string[], awakeAsked: 0, peerHosts: {} as Record<string, unknown[]> }));
+vi.mock("../../lib/client", async () => {
+  const actual = await vi.importActual<typeof import("../../lib/client")>("../../lib/client");
+  return {
+    ...actual,
+    clientForDevice: (id: string) => ({
+      hosts: async () => ({ hosts: state.peerHosts[id] ?? [] }),
+    }),
+  };
+});
 vi.mock("../../lib/linkedDevices", () => ({
   devicesAvailable: true,
   useDeviceList: () => ({ view: state.view, peers: [], refresh: state.refresh, error: "" }),
@@ -28,7 +37,7 @@ const text = () => el.textContent?.replace(/\s+/g, " ") ?? "";
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  state.calls = []; state.bodies = []; state.opened = []; state.reconnected = null; state.refresh.mockClear(); state.awakeAsked = 0;
+  state.calls = []; state.bodies = []; state.opened = []; state.reconnected = null; state.refresh.mockClear(); state.awakeAsked = 0; state.peerHosts = {};
   el = document.createElement("div");
   document.body.append(el);
   root = createRoot(el);
@@ -223,5 +232,23 @@ describe("LinkedDevicesSettings", () => {
     expect(text()).toContain("Synced automatically");
     expect(text()).toContain("Styles, skills, custom transitions, and LUTs sync across your computers.");
     expect(el.querySelector(".linked-sync-row .sync-status")?.textContent).toBe("Up to date");
+  });
+
+  it("shows signed-out providers in amber on connected linked computers", async () => {
+    state.peerHosts[studio.id] = [{
+      id: "hst_studio",
+      name: "Mac Studio",
+      platform: "darwin",
+      online: true,
+      agents: [
+        { id: "claude", installed: true, loggedIn: true, models: ["claude-opus-4-6"] },
+        { id: "gemini", installed: true, loggedIn: false, models: [] },
+      ],
+    }];
+    await show({ state: "on", account: "you@gmail.com", device, peers: [{ ...studio, online: true, projects: 2 }] });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(text()).toContain("Mac Studio");
+    expect(text()).toContain("Connected · 2 projects");
+    expect(el.querySelector(".linked-setting-row .text-warn")?.textContent).toBe("Gemini signed out");
   });
 });

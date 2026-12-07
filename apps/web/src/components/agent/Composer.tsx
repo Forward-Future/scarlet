@@ -1,9 +1,11 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { agentTarget, expectedQuestionOf, type PictureMarks, type Task, type TaskAttachment } from "@scarlet/shared";
+import { AGENT_LABEL, agentTarget, expectedQuestionOf, inspectSelectedModels, type PictureMarks, type SelectedModelIssue, type Task, type TaskAttachment } from "@scarlet/shared";
 import { canStartCutReview, cutSummary, type Note, type Project } from "@scarlet/timeline";
 import { recordEditReview, requestPosition } from "../../lib/editReviews";
 import { recordUndo } from "../../lib/undo";
 import { activeDevice, api, errorMessage } from "../../lib/client";
+import { useActiveComputer } from "../../lib/activeComputer";
+import { useHostsStore } from "../../stores/hosts";
 import { player } from "../../lib/player";
 import { pastedWordsWithPicture } from "../../lib/dropTargets";
 import { aimKind, failure, requestLog } from "../../lib/requestLog";
@@ -158,10 +160,31 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
   const [error, setError] = useState("");
   // Enter was pressed with no agent or model to send to. The line under the box says why for as long as that is so.
   const [refused, setRefused] = useState(false);
+  // Enter was pressed while an explicitly selected Vision or Hearing model was unavailable on the target computer.
+  const [helperBlocked, setHelperBlocked] = useState(false);
+  const [dismissedNoticeKey, setDismissedNoticeKey] = useState("");
   const availability = useAgentAvailability("project");
   const { effective, none } = availability;
+  const hosts = useHostsStore((s) => s.hosts);
+  const modelSettings = useHostsStore((s) => s.modelSettings);
+  const activeComputer = useActiveComputer();
+  const remoteComputerName = activeComputer.remote ? activeComputer.name : undefined;
+  const modelReport = useMemo(
+    () => inspectSelectedModels({
+      hosts,
+      main: effective ?? (availability.missing ? availability.pick : undefined),
+      settings: modelSettings,
+      computerName: remoteComputerName,
+    }),
+    [hosts, effective, availability.missing, availability.pick, modelSettings, remoteComputerName],
+  );
   // While Scarlet is still finding its models the header says "Connecting…", and the box says the same, not "Sign in".
-  const unavailableReason = useModelsConnecting(availability) ? CONNECTING_REASON : availability.unavailableReason;
+  const specificUnavailableReason = availability.missing && modelReport.mainIssue
+    ? modelReport.mainIssue.reason === "model_unavailable"
+      ? `This project’s model is unavailable${remoteComputerName ? ` on ${remoteComputerName}` : ""} (${modelReport.mainIssue.modelLabel}). Choose another model.`
+      : `${modelReport.mainIssue.message} Choose another model.`
+    : availability.unavailableReason;
+  const unavailableReason = useModelsConnecting(availability) ? CONNECTING_REASON : specificUnavailableReason;
   const [busy, setBusy] = useState(false);
   const voiceAnchor = useRef<AgentContext | null | undefined>(undefined);
   // Dictated words that just landed in the box: the cursor goes after them once the box shows them.
@@ -257,6 +280,44 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
   // An answer goes to the agent that asked. Anything else needs an agent and a model to send to.
   // A note goes to no model, so it can be saved with none signed in.
   const unavailable = !noteMode && none && (!question || availability.missing);
+  const blockingHelperIssues: SelectedModelIssue[] = !noteMode && !rewording && !question && !unavailable
+    ? modelReport.activeHelperIssues.filter((i) => i.explicit)
+    : [];
+  const taskHelperIssues: SelectedModelIssue[] = !noteMode && !rewording && !question && !unavailable
+    ? modelReport.explicitHelperIssues.filter((i) => i.role === "task")
+    : [];
+  const advisoryHelperIssues: SelectedModelIssue[] = !noteMode && !rewording && !question && !unavailable && !blockingHelperIssues.length
+    ? [...modelReport.activeHelperIssues, ...taskHelperIssues]
+    : [];
+  const allNoticeIssues = blockingHelperIssues.length ? [...blockingHelperIssues, ...taskHelperIssues] : advisoryHelperIssues;
+  const noticeKey = allNoticeIssues.map((i) => `${i.role}:${i.taskTypeId ?? ""}:${i.agent ?? ""}:${i.model ?? ""}:${i.reason}:${remoteComputerName ?? ""}`).join("|");
+  useEffect(() => {
+    if (!blockingHelperIssues.length) setHelperBlocked(false);
+  }, [blockingHelperIssues.length]);
+  const modelNotice = useMemo(() => {
+    if (!allNoticeIssues.length) return null;
+    const blocking = blockingHelperIssues.length > 0;
+    if (!blocking && dismissedNoticeKey === noticeKey) return null;
+    const uniqueAgents = [...new Set(allNoticeIssues.map((i) => i.agent).filter(Boolean))];
+    const uniqueRoles = [...new Set(allNoticeIssues.map((i) => i.roleLabel))];
+    const where = remoteComputerName ? ` on ${remoteComputerName}` : "";
+    let text: string;
+    if (uniqueAgents.length === 1 && allNoticeIssues.every((i) => i.reason === "signed_out")) {
+      const provider = AGENT_LABEL[uniqueAgents[0]!];
+      const rolesText = uniqueRoles.length > 1
+        ? `${uniqueRoles.slice(0, -1).join(", ")} and ${uniqueRoles.at(-1)}`
+        : uniqueRoles[0]!;
+      const verb = blocking || allNoticeIssues.some((i) => i.explicit) ? "can’t run" : uniqueRoles.length > 1 ? "aren’t available" : "isn’t available";
+      text = `${provider} is signed out${where} — ${rolesText} ${verb}.`;
+    } else {
+      text = allNoticeIssues.map((i) => i.message).join(" ");
+    }
+    return { text, blocking, title: allNoticeIssues.map((i) => i.message).join(" ") };
+  }, [allNoticeIssues, blockingHelperIssues.length, dismissedNoticeKey, noticeKey, remoteComputerName]);
+  const missingHelperRolesLabel = useMemo(() => {
+    const roles = [...new Set(blockingHelperIssues.map((i) => i.roleLabel))];
+    return roles.length > 1 ? `${roles.slice(0, -1).join(", ")} & ${roles.at(-1)}` : roles[0] ?? "helpers";
+  }, [blockingHelperIssues]);
   const pinnedChange = displayAnchor?.changeId && thread?.changes.find(c => c.id === displayAnchor.changeId);
   const olderCutProposal = thread?.latest?.state === "ready" && thread.latest.fromVersion !== head && canStartCutReview(thread.latest);
   const revising = !conversation && replying && (!olderCutProposal || pinnedChange === thread.latest) && !thread.active && (!displayAnchor?.changeId || pinnedChange === thread.latest) &&
@@ -293,9 +354,10 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
   });
   /** Continue the focused thread, start a note at a moment, or start a new request. */
   /** Sends the message, and says whether the files and project media attached to it went with it. An answer to Scarlet's question carries them as any other message does. */
-  const send = async (text: string, anchor = displayAnchor, skillIds?: string[], files?: TaskAttachment[], drawn?: PictureMarks, styleGuideIds?: string[], mediaIds?: string[]): Promise<boolean> => {
+  const send = async (text: string, anchor = displayAnchor, skillIds?: string[], files?: TaskAttachment[], drawn?: PictureMarks, styleGuideIds?: string[], mediaIds?: string[], opts?: { allowUnavailableHelpers?: boolean }): Promise<boolean> => {
     const attachments = files?.length ? files : undefined;
     const refs = mediaIds?.length ? mediaIds : undefined;
+    const allowUnavailableHelpers = opts?.allowUnavailableHelpers ? true : undefined;
     const carried = (attachments || refs)
       ? { ...(attachments && { attachments }), ...(refs && { mediaIds: refs }), ...(drawn && { pictureMarks: drawn }) }
       : undefined;
@@ -317,7 +379,7 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
       const position = anchor && { ...requestPosition(anchor), ...stoppedAt() };
       // A revision takes no files or referenced media, so one that carries some is a request in the thread, as a reply is.
       if (revising && !carried) {
-        const task = await revise(revising.id, { ...mix, text, skillIds, ...assignment(effective), ...(position && { position }) });
+        const task = await revise(revising.id, { ...mix, text, skillIds, ...assignment(effective), ...(position && { position }), ...(allowUnavailableHelpers && { allowUnavailableHelpers }) });
         recordEditReview(project.id, anchor, "revise");
         if (task) recordRevision(task);
         return true;
@@ -329,13 +391,13 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
       // A note at a moment takes no files or referenced media, so a message that carries some is a request about that moment.
       context = { skillIds, ...guides, version: anchor.version ?? head, time: anchor.time, end: anchor.end, clipIds: anchor.clipIds, markedRange: requestPosition(anchor).markedRange, ...carried };
     } else if (anchor) {
-      const { task } = await createNote(project.id, { ...mix, skillIds, time: anchor.time, end: anchor.end, clipIds: anchor.clipIds, text, version: anchor.version ?? head, ...assignment(effective) });
+      const { task } = await createNote(project.id, { ...mix, skillIds, time: anchor.time, end: anchor.end, clipIds: anchor.clipIds, text, version: anchor.version ?? head, ...assignment(effective), ...(allowUnavailableHelpers && { allowUnavailableHelpers }) });
       if (task) onCreated?.(task);
       return true;
     } else {
       context = { skillIds, ...guides, version: head, ...carried };
     }
-    const task = await createTask(project.id, { kind: "edit", ...effective, ...(fromNote && { fromNoteId: fromNote.id }), instruction: text, context: { ...context, ...mix } });
+    const task = await createTask(project.id, { kind: "edit", ...effective, ...(fromNote && { fromNoteId: fromNote.id }), instruction: text, context: { ...context, ...mix, ...(allowUnavailableHelpers && { allowUnavailableHelpers }) } });
     // A reply stays in its thread; anything else is a new request the page goes to.
     if (!replying) onCreated?.(task);
     else if (!conversation) {
@@ -388,7 +450,7 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
     return box.draftOwner !== owner || (!box.agentDraft && (!box.agentContext || box.agentContext === "whole"));
   };
 
-  const submitText = async () => {
+  const submitText = async (opts?: { allowUnavailableHelpers?: boolean }) => {
     if (rewording) {
       const words = rewording.text.trim();
       const held = !words ? "empty" : busy ? "still-sending" : (recording || micState !== "idle") ? "recording" : speech.busy ? "listening" : undefined;
@@ -410,10 +472,18 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
       requestLog("send-refused", { reason: "no-model", why: unavailableReason, ...sendFields("typed", text.length) }, "warn");
       return setRefused(true);
     }
+    // Never silently drop an explicitly selected Vision or Hearing model that is signed out/unavailable.
+    if (!opts?.allowUnavailableHelpers && blockingHelperIssues.length > 0) {
+      const why = blockingHelperIssues.map((i) => i.message).join(" ");
+      requestLog("send-refused", { reason: "helper-unavailable", why, ...sendFields("typed", text.length) }, "warn");
+      setHelperBlocked(true);
+      return;
+    }
     speech.clearRetry();
     requestLog("send", sendFields("typed", text.length));
     setError("");
     setRefused(false);
+    setHelperBlocked(false);
     setBusy(true);
     if (question) onSendingAnswer?.(question.id);
     const revision = !question && !noteMode && !fromNote && replying && !conversation && displayAnchor?.changeId;
@@ -426,7 +496,7 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
       } else {
         const [skillIds, styleGuideIds] = await Promise.all([commandSkillIds(draft), commandStyleGuideIds(draft)]);
         const { files, drawn, mediaIds, done } = await filesFor();
-        done(await send(text, displayAnchor, skillIds, files, drawn, styleGuideIds, mediaIds));
+        done(await send(text, displayAnchor, skillIds, files, drawn, styleGuideIds, mediaIds, opts));
       }
       clearSentDraft(owner, { agentDraft: draft, agentContext: context });
       if (boxIsFree()) onSent?.();
@@ -659,6 +729,7 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
       captureTarget();
     }
     setRefused(false);
+    setHelperBlocked(false);
     setDraft(text);
   }
   // A time picked on the timeline (Shift + click, Shift + drag, N) goes into the words where the cursor is.
@@ -722,7 +793,10 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
     isRecording && "is-recording",
     voiceBar && (!hasDraft && !wordTag ? "is-voice-only" : "is-voice-docked"),
   ].filter(Boolean).join(" ");
-  const errorText = error || (refused && unavailable && unavailableReason) || "";
+  const helperBlockedReason = helperBlocked && blockingHelperIssues.length > 0
+    ? blockingHelperIssues.map((i) => i.message).join(" ")
+    : "";
+  const errorText = error || (refused && unavailable && unavailableReason) || helperBlockedReason || "";
 
   const editor = (
     <div className="composer-input">
@@ -775,6 +849,31 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
             onClick={() => void submitChoice(choice)}>{choice}</button>)}
         </div>}
       </div>}
+      {/* Selected helper / provider unavailability notice above the box so signed-out Vision/Hearing/Task models are never a surprise. */}
+      {modelNotice && !asked && (
+        <div className="composer-model-notice" role="status" data-composer-model-notice title={modelNotice.title}>
+          <span className="composer-ask-dot" aria-hidden />
+          <span className="composer-model-notice-text">{modelNotice.text}</span>
+          <button
+            type="button"
+            className="simple-link composer-model-notice-action"
+            onClick={() => useUiStore.getState().setAgentSetupOpen(true)}
+          >
+            Providers
+          </button>
+          {!modelNotice.blocking && (
+            <button
+              type="button"
+              className="composer-ask-clear"
+              aria-label="Dismiss notice"
+              title="Dismiss"
+              onClick={() => setDismissedNoticeKey(noticeKey)}
+            >
+              <Icon name="x" size={11} />
+            </button>
+          )}
+        </div>
+      )}
       {/* Where the message goes (a cut, an edit, a moment, a stretch marked on the ruler) is a flush context header
           on top of the box, so the box keeps its whole width for the words. */}
       {aimItem && <div className="composer-aim-line">
@@ -879,6 +978,25 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
     <InlineError>
       {errorText ? <>
         <span>{errorText}</span>
+        {helperBlockedReason && !busy && !dictating && !transcribing && (
+          <span className="composer-blocked-actions">
+            <button
+              type="button"
+              className="simple-link text-fg"
+              onClick={() => useUiStore.getState().setAgentSetupOpen(true)}
+            >
+              Check providers
+            </button>
+            <button
+              type="button"
+              className="simple-link text-fg"
+              data-send-without-helpers
+              onClick={() => void submitText({ allowUnavailableHelpers: true })}
+            >
+              Edit without {missingHelperRolesLabel}
+            </button>
+          </span>
+        )}
         {error && speech.canRetry && !busy && !dictating && !transcribing && (
           <button type="button" className="simple-link composer-retry" onClick={() => void retryVoice()}>Retry</button>
         )}

@@ -298,6 +298,8 @@ export interface PromptContext {
   }>;
   /** The kinds of work the editor gave other models in Task models, signed in now: the request hands them off (`hand_off`). */
   taskModels?: Array<{ name: string; description?: string; by: { agent: string; model?: string; label?: string } }>;
+  /** Editing task models explicitly selected by the editor that are currently signed out or unavailable. */
+  unavailableTaskModels?: Array<{ name: string; description?: string; model: string; reason: string }>;
   /** Whether a listening helper model (`listen`) is available for this run when its own model cannot hear directly. */
   hasListener?: boolean;
   /** What a hand_off task does for the request that handed it the work: the editor's kind of work, and what they asked. */
@@ -580,6 +582,11 @@ const HAND_OFF_RULES = `# You are doing one part of a request
 - Nobody can answer a question while you work. Where something isn't settled, choose what the editor's words and skills point to, and whenever that involves a fallback, substitution, unverified source, or judgment call the editor should verify, put \`check\` on that edit (or call \`edit_flag\`, or leave a \`todo\` marker) so it lands in the editor's Needs review instead of only mentioning it in your closing words.
 - The editor's style and skills decide the look, not the brief: where the brief names a graphic, layout or transition the style doesn't have or rules out, use what the style has and say so in your closing words.
 - Your closing words go to the model that handed you this, not to the editor: say what you saved, with the change ids, where it is on the timeline, and anything it should know (including any fallback or judgment call you flagged or left open).`;
+
+function unavailableTaskModelsSection(types: NonNullable<PromptContext["unavailableTaskModels"]>): string {
+  const list = types.map(t => `- ${t.name} (${t.model}): ${t.reason}${t.description ? ` — ${t.description}` : ""}`).join("\n");
+  return `# Selected task models currently unavailable\n\nThe editor assigned these kinds of work to specific models that are currently unavailable:\n${list}\n\nDo not silently substitute your own model for any of these kinds of work. If this request requires one of them, pause and ask the editor with \`task_question\` (or explain clearly in your reply) so they know why the selected model couldn't run.`;
+}
 
 /** Per-task specifics of a hand_off run (placed in the first user message so the cached system prompt stays static). */
 function handOffContextSection(handOff: NonNullable<PromptContext["handOff"]>): string {
@@ -1153,7 +1160,10 @@ export function buildPromptParts(ctx: PromptContext): PromptParts {
   }
 
   if (ctx.handOff) contextParts.push(handOffContextSection(ctx.handOff));
-  else if (ctx.taskModels?.length) contextParts.push(taskModelsSection(ctx.taskModels));
+  else {
+    if (ctx.taskModels?.length) contextParts.push(taskModelsSection(ctx.taskModels));
+    if (ctx.unavailableTaskModels?.length) contextParts.push(unavailableTaskModelsSection(ctx.unavailableTaskModels));
+  }
 
   // Task
   if (ctx.task) {

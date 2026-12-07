@@ -238,6 +238,8 @@ export const Task = z.object({
       spawnedFromTaskId: Id.optional(),
       /** Sent, answered or reworded on another of the editor's computers. Its run can't do what only this computer's editor may. */
       fromLinkedComputer: z.boolean().optional(),
+      /** The editor explicitly chose to send this request even though a selected Vision or Hearing model isn't available. */
+      allowUnavailableHelpers: z.boolean().optional(),
     })
     .default({}),
   state: TaskState,

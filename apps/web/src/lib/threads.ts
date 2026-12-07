@@ -237,8 +237,18 @@ export function threadConversation(thread: Thread, notes: Note[], events: Record
     const taskEvents = events[t.id] ?? [];
     const pending = t.state === "waiting_for_user" ? taskEvents.findLast(ev => ev.type === "question" && ev.text === t.question) : undefined;
     const scans = new Set<string>();
+    const modelWarnings = new Set<string>();
     const reviewCounters = new Map<string, { count: number; entry: ProgressEntry }>();
     for (const ev of taskEvents) {
+      // Mid-run helper unavailability (Vision, Hearing, or Editing task model signed out) surfaces visibly in chat.
+      if (ev.type === "log" && ev.data?.kind === "editor_progress" && ev.data?.warning === "model_unavailable" && ev.text.trim()) {
+        const text = ev.text.trim();
+        if (!modelWarnings.has(text)) {
+          modelWarnings.add(text);
+          out.push({ kind: "system", at: ev.at ?? t.createdAt ?? "", text, tone: "warn" });
+        }
+        continue;
+      }
       // Pointing the editor to Export is the reply's Open Export button, not words of its own (`Turn`).
       if (ev.type === "log" && ev.data?.kind === "editor_progress" && ev.text.trim() && !offersExport(ev)) {
         const entry: ProgressEntry = { kind: "progress", taskId: t.id, at: ev.at ?? t.createdAt ?? "", text: ev.text.trim() };

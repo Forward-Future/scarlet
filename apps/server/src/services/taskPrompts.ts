@@ -20,7 +20,7 @@ import { listTransitionPacks } from "./transitions.js";
 import { listLuts } from "./luts.js";
 import { resolvePromptStyleGuides, styleGuideAssetPaths, styleGuideEdits, styleGuidePreviewBackdropPath } from "./styleGuides.js";
 import { pairQuestionsAndAnswers, requestAnswers, runAttempts, runRoot } from "./runAttempts.js";
-import { handOffTypes, requestOf } from "./taskModels.js";
+import { handOffTypes, requestOf, unavailableHandOffTypes } from "./taskModels.js";
 import { answerHandoffInstruction, recoveryInstruction, savedChanges, sinceStoppedInstruction } from "./taskRecap.js";
 import { activeBranchTaskStates, resolveBranchProject } from "./branches.js";
 import { rejectionContext } from "./rejection.js";
@@ -179,6 +179,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     }
   })();
   const offeredTaskModels = handOff ? undefined : handOffTypes(ctx, task);
+  const unavailableTaskModels = handOff ? undefined : unavailableHandOffTypes(ctx, task);
   const promptInput = {
     project: { project, timeline },
     task: now ? { ...told, context: { ...c, changeId: now.change.id, cutIndex: now.index } } : told,
@@ -226,7 +227,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     // The kinds of work the editor gave other models, for a request to hand off; what a hand-off is doing, for one.
     ...(handOff && c.handOff ? { handOff: { name: c.handOff.name, description: c.handOff.description,
       request: owner.context.asked ?? requestText(owner), ...unknownGraphics(ctx, task, styleSkills) } }
-      : { taskModels: offeredTaskModels }),
+      : { taskModels: offeredTaskModels, ...(unavailableTaskModels?.length && { unavailableTaskModels }) }),
     hasListener: !aside && Boolean(listenerFor(ctx, task)),
   };
   const { systemPrompt: builtSystemPrompt, contextMessage, includesInstruction } = buildPromptParts(promptInput);

@@ -332,7 +332,7 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
         if (entry.change.state === "approved" && (hasRows || !listLoaded)) return null;
         return <ChangeReply key={i} thread={thread} entry={entry} actions={actions} />;
       case "system":
-        return <div key={i} className={`simple-note${entry.tone === "bad" ? " is-bad" : ""}`}>{entry.text}</div>;
+        return <div key={i} className={`simple-note${entry.tone === "bad" ? " is-bad" : entry.tone === "warn" ? " is-warn" : ""}`}>{entry.text}</div>;
       default:
         return null;
     }

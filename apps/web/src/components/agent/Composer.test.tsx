@@ -7,6 +7,7 @@ import { builtInCommand, commandGuides } from "@scarlet/shared";
 
 /** The skill that guides the dialogue pass, by what its header says. */
 const dialogueGuide = (skills: Parameters<typeof commandGuides>[1]) => commandGuides(builtInCommand("first-cut").name, skills)[0];
+import * as client from "../../lib/client";
 import { api } from "../../lib/client";
 import { player } from "../../lib/player";
 import { flushAppLog, startAppLog, stopAppLog } from "../../lib/appLog";
@@ -2513,4 +2514,53 @@ it("hides skill suggestions in Notes mode, while answering a question, or when f
   useAttachmentsStore.getState().addMedia(PRJ, source.id);
   await show({ suggestSkills: true });
   expect(container.querySelector(".composer-suggestions")).toBeNull();
+});
+
+it("shows a model status notice, blocks silent send when explicit Vision is signed out, and lets the editor continue without Vision", async () => {
+  const studioId = "2f1b15a7-5282-4989-9b16-2fb18f7114c5";
+  const oldHosts = useHostsStore.getState();
+  localStorage.setItem("scarlet.device." + studioId, "Mac Studio");
+  const spy = vi.spyOn(client, "activeDevice", "get").mockReturnValue(studioId);
+  useHostsStore.setState({
+    hosts: [{
+      ...db.hosts[0]!,
+      id: "hst_studio",
+      name: "Mac Studio",
+      online: true,
+      agents: [
+        { id: "claude", installed: true, loggedIn: true, models: ["claude-opus-4-6"] },
+        { id: "gemini", installed: true, loggedIn: false, models: [] },
+      ],
+    }],
+    modelSettings: { watching: "gemini:gemini-4-neon", listening: "auto", taskModels: [] },
+    status: "ready",
+  });
+  useProjectStore.setState({ current: { ...current, project: { ...project, chatModel: { agent: "claude", model: "claude-opus-4-6" } } } });
+  try {
+    await show();
+    const notice = container.querySelector(".composer-model-notice")!;
+    expect(notice).not.toBeNull();
+    expect(notice.textContent).toContain("Gemini is signed out on Mac Studio");
+    expect(notice.textContent).toContain("Vision");
+
+    // Trying to send does NOT silently send without Vision.
+    await type("Watch the screen recording and tighten it");
+    await submit();
+    expect(useProjectStore.getState().createTask).not.toHaveBeenCalled();
+    const alert = container.querySelector('[role="alert"]')!;
+    expect(alert.textContent).toContain("Gemini is signed out on Mac Studio");
+    const proceed = [...alert.querySelectorAll("button")].find(b => b.textContent?.includes("Edit without Vision"))!;
+    expect(proceed).toBeDefined();
+
+    // Clicking "Edit without Vision" explicitly sends with allowUnavailableHelpers: true.
+    await act(async () => proceed.click());
+    expect(useProjectStore.getState().createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({
+      instruction: "Watch the screen recording and tighten it",
+      context: expect.objectContaining({ allowUnavailableHelpers: true }),
+    }));
+  } finally {
+    spy.mockRestore();
+    localStorage.removeItem("scarlet.device." + studioId);
+    useHostsStore.setState(oldHosts, true);
+  }
 });

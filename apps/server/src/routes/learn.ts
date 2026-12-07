@@ -18,6 +18,7 @@ import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.js";
 import { actorFor, agentName, logActivity, quote } from "../services/activity.js";
+import { assertSelectedModelsAvailable } from "../services/modelValidation.js";
 import {
   MAX_LEARN_VIDEO_BYTES,
   addLearnVideoFromPath,
@@ -262,10 +263,16 @@ export function learnRoutes(ctx: Ctx) {
       const home = ctx.db.prepare("SELECT id FROM projects WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1").get() as { id: string } | undefined;
       if (!home) throw conflict("no_project", "Create a project first. Scarlet runs its requests from one.");
       const instruction = prompt || `Study the reference ${videoIds.length === 1 ? "video" : "videos"} and build a matching Style and Skill.`;
+      const agent = body.agent ?? ctx.settings().defaultAgent;
+      assertSelectedModelsAvailable(ctx, {
+        agent,
+        model: body.model,
+        kind: "learn_from_video",
+      });
       const task = createTask(ctx, {
         projectId: home.id,
         kind: "learn_from_video",
-        agent: body.agent ?? ctx.settings().defaultAgent,
+        agent,
         model: body.model,
         effort: body.effort,
         fast: body.fast,

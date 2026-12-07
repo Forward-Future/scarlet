@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isComposing } from "../../lib/hotkeys";
 import { Link, useMatch } from "react-router-dom";
-import type { RunChoice, Task } from "@scarlet/shared";
+import { inspectSelectedModels, type RunChoice, type Task } from "@scarlet/shared";
 import { activeDevice } from "../../lib/client";
+import { useActiveComputer } from "../../lib/activeComputer";
 import { computerApi, showsThisComputer } from "../../lib/computerApi";
 import { errorMessage } from "../../lib/requestError";
 import { useProjectStore } from "../../stores/project";
@@ -11,7 +12,8 @@ import { AGENT_LABEL, isConfiguredAgent, onlineAgents, useHostsStore } from "../
 import { isChoiceHidden, modelChoices, OPT_IN_PROVIDERS, selectVisibleModel, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
 import { ProviderIcon, type ModelScope } from "./ModelProviders";
 import { ModelRefreshButton, ModelRefreshFeedback, useModelRefresh } from "./ModelRefresh";
-import { helperModelsLine, ModelRow, ModelScopeBar, ModelSearch, scopeModels } from "./ModelSelectorParts";
+import { compactReasonLabel, describeHelperModels, ModelRow, ModelScopeBar, ModelSearch, scopeModels } from "./ModelSelectorParts";
+import { ComputerIcon } from "../ui/ComputerIcon";
 import { QuotaDetails, QuotaSummaryButton } from "./QuotaDetails";
 import { moveSelectorFocus, placeModelSelector } from "./modelSelectorLayout";
 import { EffortDial, GaugeIcon, TuneDrawer, TuneSummaryButton } from "./ModelControls";
@@ -185,16 +187,16 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   const setAppModel = useUiStore((s) => s.setAgent);
   const localHost = useLocalHost();
   const modelRefresh = useModelRefresh();
+  const activeComputer = useActiveComputer();
+  const modelSettings = useHostsStore((s) => s.modelSettings);
   const [open, setOpen] = useState(false);
-  // Hearing and Vision choices for the quiet footer line when the selected main model can't hear or watch video.
-  const [helperSettings, setHelperSettings] = useState<{ listening?: string; watching?: string }>({});
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
     let active = true;
-    void computerApi().settings?.().then(r => {
-      if (active && r?.settings) setHelperSettings({ listening: r.settings.listening, watching: r.settings.watching });
+    void computerApi().settings?.()?.then(r => {
+      if (active && r?.settings) useHostsStore.getState().applyModelSettings(r.settings);
     }).catch(() => {});
     return () => { active = false; };
   }, [open]);
@@ -278,8 +280,43 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   }, [open, gearOpen, searchOpen]);
 
   const remote = Boolean(activeDevice) && !showsThisComputer();
+  const remoteComputerName = remote ? activeComputer.name : undefined;
   const discoveringHost = hasDiscoveringHost(hosts);
   const localAgents = remote ? [] : (localHost?.agents ?? []);
+
+  // Live provider & selected-model status for whichever computer this workspace targets (local or linked).
+  const modelReport = inspectSelectedModels({
+    hosts,
+    main: effective ?? (missing ? pick : undefined),
+    settings: modelSettings,
+    computerName: remoteComputerName,
+  });
+  const remoteSignedOutProviders = remote ? modelReport.signedOutProviders : [];
+  const taskModelIssues = modelReport.explicitHelperIssues.filter((i) => i.role === "task");
+  const effectiveUnavailableReason = missing && modelReport.mainIssue
+    ? `${modelReport.mainIssue.message} Choose another model.`
+    : unavailableReason;
+  const helperWarning = (() => {
+    const active = modelReport.activeHelperIssues;
+    const explicit = modelReport.explicitHelperIssues;
+    if (active.length) {
+      const explicitActive = active.filter((i) => i.explicit);
+      if (explicitActive.length) return explicitActive.map((i) => i.message).join(" ");
+      // Combine auto vision + hearing warnings for the same signed-out provider into one crisp sentence.
+      if (active.length === 2 && active[0]!.agent && active[0]!.agent === active[1]!.agent) {
+        const provider = AGENT_LABEL[active[0]!.agent];
+        const where = remoteComputerName ? ` on ${remoteComputerName}` : "";
+        return `${provider} is signed out${where} — Vision and Hearing aren’t available.`;
+      }
+      return active.map((i) => i.message).join(" ");
+    }
+    if (explicit.length) return explicit.map((i) => i.message).join(" ");
+    if (remote && remoteSignedOutProviders.length > 0) {
+      const names = remoteSignedOutProviders.map((p) => p.label).join(" and ");
+      return `${names} ${remoteSignedOutProviders.length === 1 ? "is" : "are"} signed out on ${remoteComputerName}.`;
+    }
+    return undefined;
+  })();
 
   // Installed on this computer but not signed in yet: offer the one-click sign-in.
   const needsSignIn = localAgents.filter((a) => a.installed && canSignIn(a.id) && a.loggedIn === false && !agents.some((x) => x.id === a.id));
@@ -400,9 +437,10 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   const { query, scoped, favRows, otherRows, multiProvider } = scopeModels(choices, favorites, search, active);
   const selectedInView = Boolean(selected && scoped.some((m) => m.key === selected.key));
 
-  const warning = saveError || (missing ? unavailableReason : undefined);
+  const warning = saveError || (missing ? effectiveUnavailableReason : undefined);
+  const headerAttention = warning || helperWarning || updateNote;
   const triggerTip = iconOnly || inHeader
-    ? selected ? `Model: ${details}` : iconOnly ? "Choose model" : undefined
+    ? selected ? (helperWarning ? `Model: ${details} — ${helperWarning}` : `Model: ${details}`) : iconOnly ? "Choose model" : undefined
     : selected ? effortTitle : undefined;
   const renderModelRow = (m: (typeof choices)[number]) => (
     <ModelRow key={m.key} choice={m} selected={selected?.key === m.key} multiProvider={multiProvider} onPick={() => choose({ agent: m.agent, model: m.model })} />
@@ -416,8 +454,8 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={iconOnly ? "Choose model" : emptyCatalog ? "Refresh models" : `Model: ${details}. Change model, effort or speed`}
-        aria-description={warning ?? (iconOnly && selected ? details : inHeader && emptyCatalog ? unavailableReason : inHeader ? updateNote : undefined)}
-        title={warning ?? (emptyCatalog && !iconOnly ? unavailableReason : triggerTip)}
+        aria-description={warning ?? (iconOnly && selected ? details : inHeader && emptyCatalog ? effectiveUnavailableReason : inHeader ? (helperWarning ?? updateNote) : undefined)}
+        title={warning ?? (emptyCatalog && !iconOnly ? effectiveUnavailableReason : triggerTip)}
         onClick={() => {
           if (!open) {
             setScope(selected?.agent ?? "all");
@@ -440,21 +478,21 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
         {...(inMenu && { role: "menuitem" })}
         className={inMenu ? `${MENU_ITEM_CLASS} text-fg`
           : iconOnly ? "btn-icon aria-expanded:bg-raised aria-expanded:text-fg"
-          : inHeader ? `${selected && !updateNote && !saveError ? "btn-icon" : "btn-quiet"} simple-model aria-expanded:bg-raised aria-expanded:text-fg${none || updateNote || saveError ? " needs-you" : ""}`
+          : inHeader ? `${selected && !headerAttention ? "btn-icon" : "btn-quiet"} simple-model aria-expanded:bg-raised aria-expanded:text-fg${none || headerAttention ? " needs-you" : ""}`
           : `inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] hover:text-fg ${none ? "border-warn/40 text-warn" : "border-line text-muted hover:border-dim"}`}
       >
         {iconOnly ? <EffortDial level={effortLevel(efforts, dialEffort?.id)} /> : inMenu ? <>
           <EffortDial level={selected ? effortLevel(efforts, dialEffort?.id) : 0} />
           {emptyCatalog ? label : <>Model<span className="menu-value truncate">{label}</span></>}
-          {none && <span className="menu-dot" aria-hidden />}
+          {(none || helperWarning) && <span className="menu-dot" aria-hidden />}
         </> : inHeader ? <>
           {selected ? (
             dialEffort ? <EffortDial level={effortLevel(efforts, dialEffort.id)} size={16} /> : <GaugeIcon size={16} />
           ) : <>
             <span className="truncate">{label}</span>
-            <span className="menu-dot" role="img" aria-label={unavailableReason} />
+            <span className="menu-dot" role="img" aria-label={effectiveUnavailableReason} />
           </>}
-          {selected && (saveError || updateNote) && <span className="menu-dot" role="img" aria-label={saveError || updateNote} />}
+          {selected && headerAttention && <span className="menu-dot" role="img" aria-label={headerAttention} />}
         </> : <>
           {none && <span className="size-1.5 rounded-full bg-warn" aria-hidden />}
           <span className="truncate">{label}</span>
@@ -486,17 +524,55 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
           }}
           className="fixed z-50 flex w-[22rem] !max-w-[calc(100vw-16px)] flex-col overflow-y-auto card shadow-2xl outline-none"
         >
+          {remote && (
+            <div
+              data-model-computer={remoteComputerName}
+              className="flex shrink-0 items-center justify-between gap-2 border-b border-line/60 bg-bg/60 px-3 py-1.5 text-[11.5px] text-muted"
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                {activeComputer.device && <ComputerIcon device={activeComputer.device} size={12} />}
+                <span className="truncate">On <strong className="font-medium text-fg">{remoteComputerName}</strong></span>
+              </span>
+              {remoteSignedOutProviders.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => { setOpen(false); setSetupOpen(true); }}
+                  className="shrink-0 flex items-center gap-1.5 text-[11.5px] text-warn hover:underline"
+                  title={`View provider status on ${remoteComputerName}`}
+                >
+                  <span className="size-1.5 rounded-full bg-warn" aria-hidden />
+                  <span>{remoteSignedOutProviders.map((p) => p.label).join(", ")} signed out</span>
+                </button>
+              )}
+            </div>
+          )}
           {!choices.length ? (
             <>
-              <p className="px-3 py-3 text-[13px] text-muted">{unavailableReason}</p>
+              <p className="px-3 py-3 text-[13px] text-muted">{effectiveUnavailableReason}</p>
               <SignInRows agents={needsSignIn} />
+              {remoteSignedOutProviders.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  data-remote-signed-out={p.id}
+                  onClick={() => { setOpen(false); setSetupOpen(true); }}
+                  className="flex w-full items-center justify-between gap-2 border-t border-line/60 px-3 py-2 text-left text-[12.5px] transition-colors hover:bg-raised/60"
+                >
+                  <span className="flex min-w-0 items-center gap-2 text-fg">
+                    <span className="size-1.5 shrink-0 rounded-full bg-warn" aria-hidden />
+                    <ProviderIcon id={p.id} size={13} />
+                    <span className="truncate">{p.label}</span>
+                  </span>
+                  <span className="shrink-0 text-[11.5px] text-warn">Signed out on {remoteComputerName}</span>
+                </button>
+              ))}
               {updateRows}
               <div className="border-t border-line/60 px-3 py-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
                   <ModelRefreshButton action={modelRefresh} />
                   {inProject ? <>
-                    <button type="button" className="text-[12px] whitespace-nowrap text-muted hover:text-fg" onClick={() => { setOpen(false); setSetupOpen("models"); }}>Manage models…</button>
-                    <button type="button" className="text-[12px] whitespace-nowrap text-dim hover:text-muted" onClick={() => { setOpen(false); setSetupOpen(true); }}>Manage sign-in…</button>
+                    <button type="button" className="text-[12px] whitespace-nowrap text-muted hover:text-fg" onClick={() => { setOpen(false); setSetupOpen("models"); }}>{remote ? `Models on ${remoteComputerName}…` : "Manage models…"}</button>
+                    <button type="button" className="text-[12px] whitespace-nowrap text-dim hover:text-muted" onClick={() => { setOpen(false); setSetupOpen(true); }}>{remote ? `Providers on ${remoteComputerName}…` : "Manage sign-in…"}</button>
                   </> : <>
                     <Link to="/settings#models" className="text-[12px] whitespace-nowrap text-muted hover:text-fg" onClick={() => setOpen(false)}>Manage models…</Link>
                     <Link to="/settings#hosts" className="text-[12px] whitespace-nowrap text-dim hover:text-muted" onClick={() => setOpen(false)}>Manage sign-in…</Link>
@@ -507,7 +583,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
             </>
           ) : (
             <>
-              <div className="flex h-[39px] shrink-0 items-center gap-1 border-b border-line/60 px-2">
+              <div className="relative flex h-[39px] shrink-0 items-center gap-1 border-b border-line/60 px-2">
                 {searchOpen ? (
                   <ModelSearch inputRef={searchField} value={search} onChange={setSearch}
                     onClose={() => { setSearch(""); setSearchOpen(false); panel.current?.focus(); }} />
@@ -529,70 +605,70 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
                     </button>
                   </ModelScopeBar>
                 )}
-              </div>
 
-              {gearOpen && (
-                <div
-                  ref={gearMenu}
-                  role="menu"
-                  aria-label="Model settings"
-                  // The shared menu's surface and rows (Dropdown, MENU_ITEM_CLASS), as the header's ⋯ menu has.
-                  className="absolute right-2 top-[38px] z-20 w-44 card shadow-2xl p-1"
-                >
-                  {inProject ? (
-                    <>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className={`${MENU_ITEM_CLASS} text-fg hover:bg-raised`}
-                        onClick={() => { setGearOpen(false); setOpen(false); setSetupOpen("models"); }}
-                      >
-                        Manage models…
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className={`${MENU_ITEM_CLASS} text-fg hover:bg-raised`}
-                        onClick={() => { setGearOpen(false); setOpen(false); setSetupOpen(true); }}
-                      >
-                        Manage sign-in…
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <Link
-                        to="/settings#models"
-                        role="menuitem"
-                        className={`${MENU_ITEM_CLASS} text-fg hover:bg-raised`}
-                        onClick={() => { setGearOpen(false); setOpen(false); }}
-                      >
-                        Manage models…
-                      </Link>
-                      <Link
-                        to="/settings#hosts"
-                        role="menuitem"
-                        className={`${MENU_ITEM_CLASS} text-fg hover:bg-raised`}
-                        onClick={() => { setGearOpen(false); setOpen(false); }}
-                      >
-                        Manage sign-in…
-                      </Link>
-                    </>
-                  )}
-                  <div className="my-1 border-t border-line" role="separator" />
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={modelRefresh.busy}
-                    className={`${MENU_ITEM_CLASS} text-fg`}
-                    onClick={() => void modelRefresh.refresh()}
+                {gearOpen && (
+                  <div
+                    ref={gearMenu}
+                    role="menu"
+                    aria-label="Model settings"
+                    // The shared menu's surface and rows (Dropdown, MENU_ITEM_CLASS), as the header's ⋯ menu has.
+                    className="absolute right-2 top-[38px] z-20 min-w-44 card shadow-2xl p-1"
                   >
-                    <span className={modelRefresh.busy ? "inline-flex animate-spin" : "inline-flex"}>
-                      <Icon name="refresh" size={12} />
-                    </span>
-                    {modelRefresh.busy ? "Refreshing…" : "Refresh models"}
-                  </button>
-                </div>
-              )}
+                    {inProject ? (
+                      <>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className={`${MENU_ITEM_CLASS} text-fg hover:bg-raised whitespace-nowrap`}
+                          onClick={() => { setGearOpen(false); setOpen(false); setSetupOpen("models"); }}
+                        >
+                          {remote ? `Models on ${remoteComputerName}…` : "Manage models…"}
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className={`${MENU_ITEM_CLASS} text-fg hover:bg-raised whitespace-nowrap`}
+                          onClick={() => { setGearOpen(false); setOpen(false); setSetupOpen(true); }}
+                        >
+                          {remote ? `Providers on ${remoteComputerName}…` : "Manage sign-in…"}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <Link
+                          to="/settings#models"
+                          role="menuitem"
+                          className={`${MENU_ITEM_CLASS} text-fg hover:bg-raised`}
+                          onClick={() => { setGearOpen(false); setOpen(false); }}
+                        >
+                          Manage models…
+                        </Link>
+                        <Link
+                          to="/settings#hosts"
+                          role="menuitem"
+                          className={`${MENU_ITEM_CLASS} text-fg hover:bg-raised`}
+                          onClick={() => { setGearOpen(false); setOpen(false); }}
+                        >
+                          Manage sign-in…
+                        </Link>
+                      </>
+                    )}
+                    <div className="my-1 border-t border-line" role="separator" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={modelRefresh.busy}
+                      className={`${MENU_ITEM_CLASS} text-fg`}
+                      onClick={() => void modelRefresh.refresh()}
+                    >
+                      <span className={modelRefresh.busy ? "inline-flex animate-spin" : "inline-flex"}>
+                        <Icon name="refresh" size={12} />
+                      </span>
+                      {modelRefresh.busy ? "Refreshing…" : "Refresh models"}
+                    </button>
+                  </div>
+                )}
+              </div>
 
               <div role="radiogroup" aria-label="Models" className="min-h-0 flex-1 max-h-[min(40vh,17rem)] overflow-y-auto p-1.5">
                 {favRows.map(renderModelRow)}
@@ -669,22 +745,94 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
               )}
 
               {(() => {
-                const helperLine = helperModelsLine(effective, agents, helperSettings);
-                return helperLine ? (
+                const helper = describeHelperModels(effective, agents, modelSettings ?? {}, { hosts, computerName: remoteComputerName, omitLocationInText: remote });
+                if (!helper) return null;
+                const rowClass = `flex w-full items-center justify-between gap-2 border-t border-line/60 bg-bg/40 px-3 py-1.5 text-left text-[11.5px] transition-colors hover:bg-raised/60 ${helper.warn ? "text-warn" : "text-muted hover:text-fg"}`;
+                const inner = (
+                  <>
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      {helper.warn && <span className="size-1.5 shrink-0 rounded-full bg-warn" aria-hidden />}
+                      <span className="truncate">{helper.text}</span>
+                    </span>
+                    <span className="shrink-0 opacity-70"><Icon name="chevron" size={11} /></span>
+                  </>
+                );
+                return remote ? (
+                  <button
+                    type="button"
+                    data-model-helpers
+                    data-helper-warn={helper.warn ? "true" : undefined}
+                    title={helper.title ?? `View Hearing and Vision models on ${remoteComputerName}`}
+                    onClick={() => { setOpen(false); setSetupOpen("models"); }}
+                    className={rowClass}
+                  >
+                    {inner}
+                  </button>
+                ) : (
                   <Link
                     to="/settings#models"
                     data-model-helpers
-                    title="Change Hearing and Vision models in Settings"
+                    data-helper-warn={helper.warn ? "true" : undefined}
+                    title={helper.title ?? "Change Hearing and Vision models in Settings"}
                     onClick={() => setOpen(false)}
-                    className="flex items-center justify-between gap-2 border-t border-line/60 bg-bg/40 px-3 py-1.5 text-[11.5px] text-muted transition-colors hover:bg-raised/60 hover:text-fg"
+                    className={rowClass}
                   >
-                    <span className="truncate">{helperLine}</span>
-                    <span className="shrink-0 opacity-70"><Icon name="chevron" size={11} /></span>
+                    {inner}
                   </Link>
-                ) : null;
+                );
               })()}
 
+              {taskModelIssues.map((issue) => (
+                remote ? (
+                  <button
+                    key={issue.taskTypeId ?? issue.roleLabel}
+                    type="button"
+                    data-task-model-issue={issue.taskTypeId ?? issue.roleLabel}
+                    title={issue.message}
+                    onClick={() => { setOpen(false); setSetupOpen("models"); }}
+                    className="flex w-full items-center justify-between gap-2 border-t border-line/60 bg-bg/40 px-3 py-1.5 text-left text-[11.5px] text-warn transition-colors hover:bg-raised/60"
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="size-1.5 shrink-0 rounded-full bg-warn" aria-hidden />
+                      <span className="truncate">{issue.roleLabel} · {issue.modelLabel} ({compactReasonLabel(issue.reason)})</span>
+                    </span>
+                    <span className="shrink-0 opacity-70"><Icon name="chevron" size={11} /></span>
+                  </button>
+                ) : (
+                  <Link
+                    key={issue.taskTypeId ?? issue.roleLabel}
+                    to="/settings#models"
+                    data-task-model-issue={issue.taskTypeId ?? issue.roleLabel}
+                    title={issue.message}
+                    onClick={() => setOpen(false)}
+                    className="flex w-full items-center justify-between gap-2 border-t border-line/60 bg-bg/40 px-3 py-1.5 text-left text-[11.5px] text-warn transition-colors hover:bg-raised/60"
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="size-1.5 shrink-0 rounded-full bg-warn" aria-hidden />
+                      <span className="truncate">{issue.roleLabel} · {issue.modelLabel} ({compactReasonLabel(issue.reason)})</span>
+                    </span>
+                    <span className="shrink-0 opacity-70"><Icon name="chevron" size={11} /></span>
+                  </Link>
+                )
+              ))}
+
               <SignInRows agents={needsSignIn} />
+              {remoteSignedOutProviders.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  data-remote-signed-out={p.id}
+                  onClick={() => { setOpen(false); setSetupOpen(true); }}
+                  className="flex w-full items-center justify-between gap-2 border-t border-line/60 px-3 py-2 text-left text-[12.5px] transition-colors hover:bg-raised/60"
+                >
+                  <span className="flex min-w-0 items-center gap-2 text-fg">
+                    <span className="size-1.5 shrink-0 rounded-full bg-warn" aria-hidden />
+                    <ProviderIcon id={p.id} size={13} />
+                    <span className="truncate">{p.label}</span>
+                  </span>
+                  <span className="shrink-0 text-[11.5px] text-warn">Signed out on {remoteComputerName}</span>
+                </button>
+              ))}
               {updateRows}
 
               {modelRefresh.result !== null && (
@@ -695,7 +843,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
             </>
           )}
           {missing && <p role="status" className="border-t border-line/60 px-3 py-2 text-[12px] text-warn break-words">
-            {pick.model ?? AGENT_LABEL[pick.agent]} is unavailable. Choose another model.
+            {modelReport.mainIssue ? `${modelReport.mainIssue.message} Choose another model.` : `${pick.model ?? AGENT_LABEL[pick.agent]} is unavailable. Choose another model.`}
           </p>}
           {saveError && <p role="alert" className="border-t border-line/60 px-3 py-2 text-[12px] text-warn">{saveError}</p>}
         </div>
