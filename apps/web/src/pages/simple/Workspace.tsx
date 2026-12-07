@@ -80,6 +80,7 @@ import { savedOpenLists, saveOpenLists } from "./openListsStorage";
 import { AppliedEditCard, CallCard, RejectedEditCard, SuggestionCard, UndoError } from "./ReviewCards";
 import { useRevisionMotion } from "./useRevisionMotion";
 import { ReviewRail } from "./ReviewRail";
+import { guessWorkingThumbnail } from "./workingThumbnail";
 import { doneInTimelineOrder, RailStore, ReviewRailContext, type RailRow, type RailSection, type UnifiedRailRow } from "./railStore";
 import { useHandedOffModel } from "../../lib/workingModel";
 import { showRequestInChat, TimelineWorking } from "../../components/review/TimelineWorking";
@@ -3788,6 +3789,9 @@ export function Workspace() {
         ? timelineFrameUrl(cutFrameUrl(current.project, timeline,
           Math.max(0, Math.min(time, cutDuration - 1 / (current.project.settings.fps || 30))), true))
         : undefined,
+      workingThumbnail: (task, inspectedMediaId) => guessWorkingThumbnail({
+        project: current.project, timeline, cutDuration, media,
+      }, task, inspectedMediaId),
       threadForRow: conversations.threadForRow,
       callTime: actions.callTime,
     }}
