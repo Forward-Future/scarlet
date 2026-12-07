@@ -21,7 +21,7 @@ import { usePlayerStore } from "../../stores/player";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useSkillsStore } from "../../stores/skills";
 import { useUiStore, type AgentContext } from "../../stores/ui";
-import { NO_AGENT_REASON } from "./AgentChip";
+import { currentRunChoice, NO_AGENT_REASON } from "./AgentChip";
 import * as mic from "./MicButton";
 import { Composer, NEW_EDIT_HINT } from "./Composer";
 import { ProjectLayout } from "../shell/ProjectLayout";
@@ -165,7 +165,17 @@ it("logs what each press of send did, never the words: sent, ignored and why, or
   }
 });
 
+function saveProjectChoice() {
+  return vi.spyOn(api, "updateProject").mockImplementation(async (id, body) => {
+    const { project } = useProjectStore.getState().current!;
+    expect(project.id).toBe(id);
+    return { project: { ...project, chatModel: body.chatModel } };
+  });
+}
+
 it("switches models above the draft and sends the edit with the selected model", async () => {
+  const saved = saveProjectChoice();
+  const appModel = useUiStore.getState().agent;
   await show();
   await type("Tighten the opening");
   const box = container.querySelector(".composer-box")!;
@@ -176,10 +186,71 @@ it("switches models above the draft and sends the edit with the selected model",
   await act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Claude Code"]')!.click());
   await act(() => container.querySelector<HTMLButtonElement>('[role="radio"][aria-label="Claude Code · Fable 5.1"]')!.click());
   expect(picker.textContent).toContain("Fable 5.1");
+  expect(saved).toHaveBeenCalledWith(PRJ, { chatModel: { agent: "claude", model: "fable" } });
+  expect(useUiStore.getState().agent).toBe(appModel);
   await submit();
   expect(useProjectStore.getState().createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({
     instruction: "Tighten the opening", agent: "claude", model: "fable",
   }));
+});
+
+it("remembers each project's model across switches and uses it for new requests", async () => {
+  const saved = saveProjectChoice();
+  const appModel = { agent: "claude", model: "opus" } as const;
+  const choice = { agent: "codex", model: "gpt-6-astra" } as const;
+  useUiStore.setState({ agent: appModel });
+  await show();
+  const byLabel = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+  const click = (b: HTMLButtonElement) => act(async () => b.click());
+  await click(container.querySelector<HTMLButtonElement>('.composer-model [aria-haspopup="dialog"]')!);
+  expect(container.textContent).not.toMatch(/app default|Keep for this project/i);
+  await click(byLabel("Codex"));
+  await click(byLabel("Codex · gpt-6-astra"));
+  expect(currentRunChoice()).toEqual(choice);
+  expect(useUiStore.getState().agent).toEqual(appModel);
+  const picked = useProjectStore.getState().current!;
+  const other = db.projects.find(p => p.id !== PRJ)!;
+  await act(async () => useProjectStore.setState({ current: { ...current, id: other.id, project: other } }));
+  expect(currentRunChoice()).toEqual(appModel);
+  await type("Shorten the intro");
+  await submit();
+  expect(useProjectStore.getState().createTask).toHaveBeenLastCalledWith(other.id, expect.objectContaining(appModel));
+  await act(async () => useProjectStore.setState({ current: picked }));
+  expect(currentRunChoice()).toEqual(choice);
+  await type("Shorten the outro");
+  await submit();
+  expect(useProjectStore.getState().createTask).toHaveBeenLastCalledWith(PRJ, expect.objectContaining(choice));
+  expect(saved).toHaveBeenCalledExactlyOnceWith(PRJ, { chatModel: choice });
+});
+
+it("holds a one-click answer when the project's model is missing instead of resuming the old provider", async () => {
+  const asking = buildThreads(current).find(t => t.question)!;
+  const task = { ...asking.question!, questionChoices: ["Cut it", "Keep it"] };
+  const chatModel = { agent: "ollama", model: "offline" } as const;
+  useProjectStore.setState({ current: { ...current, project: { ...project, chatModel } } });
+  await show({ thread: asking, askedTask: task, targetTag: "Answer" });
+  await act(async () => [...container.querySelectorAll("button")].find(b => b.textContent === "Cut it")!.click());
+  expect(useProjectStore.getState().answerTask).not.toHaveBeenCalled();
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("model is unavailable");
+});
+
+it("holds an edit when the saved local model is unavailable and uses it when it reconnects", async () => {
+  const chatModel = { agent: "ollama", model: "qwen3:8b" } as const;
+  useProjectStore.setState({ current: { ...current, project: { ...project, chatModel } } });
+  await show();
+  await type("Edit this locally");
+  await act(async () => {
+    container.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  expect(useProjectStore.getState().createTask).not.toHaveBeenCalled();
+  expect(currentRunChoice()).toBeNull();
+  expect(container.textContent).toContain("model is unavailable");
+  const host = db.hosts[0]!;
+  await act(async () => useHostsStore.setState({ hosts: [{ ...host, agents: [...host.agents,
+    { id: "ollama", installed: true, loggedIn: true, models: [chatModel.model] }] }] }));
+  expect(currentRunChoice()).toEqual(chatModel);
+  await submit();
+  expect(useProjectStore.getState().createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({ ...chatModel, instruction: "Edit this locally" }));
 });
 
 it.each([
@@ -650,6 +721,7 @@ it("keeps unsent drafts on this computer, so a quit doesn't lose a message being
 });
 
 it("dictates into the box aimed at the explicitly attached moment or open thread, and sends on Enter", async () => {
+  saveProjectChoice();
   let micProps!: ComponentProps<typeof mic.MicButton>;
   vi.spyOn(mic, "MicButton").mockImplementation(props => { micProps = props; return <></>; });
   vi.spyOn(api, "speechToText").mockResolvedValue({ text: "Keep the last word" });

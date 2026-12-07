@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { RECOMMENDED_MODELS, type AgentId } from "@scarlet/shared";
-import { ModelProviders } from "../agent/ModelProviders";
+import { ModelProviders, ProviderIcon } from "../agent/ModelProviders";
 import { Link } from "react-router-dom";
 import { ModelRefreshButton, ModelRefreshFeedback, useModelRefresh } from "../agent/ModelRefresh";
 import { AGENT_LABEL, onlineAgents, useHostsStore } from "../../stores/hosts";
-import { isChoiceHidden, modelChoices, OPT_IN_PROVIDERS, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
+import { isChoiceHidden, modelChoices, newProjectModel, OPT_IN_PROVIDERS, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
+import { useUiStore } from "../../stores/ui";
+import { PreferenceSelect } from "../ui/PreferenceSelect";
 import { FavoriteButton } from "../agent/FavoriteButton";
 import { Icon, Loading, SectionTitle, Toggle } from "../ui/primitives";
 
@@ -50,6 +52,7 @@ export function ManageSignIn({ onSignIn }: { onSignIn?: () => void }) {
 export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
   const { hosts, customOpenaiModels, customClaudeModels, customGeminiModels, status, error } = useHostsStore();
   const prefs = useModelPreferences();
+  const appModel = useUiStore(s => s.agent);
   const { favorites, setVisible } = prefs;
   const [provider, setProvider] = useState<AgentId>();
   const [search, setSearch] = useState("");
@@ -64,6 +67,10 @@ export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
   const active = providers.find(id => id === provider) ?? providers[0];
   const catalog = choices.filter(m => m.agent === active);
   const isHidden = (choice: ModelChoice) => isChoiceHidden(prefs, choice, choices);
+  const startingModel = newProjectModel(appModel, agents, prefs);
+  const defaultChoice = startingModel && choices.find(m => m.agent === startingModel.agent && m.model === startingModel.model);
+  const selectable = choices.filter(m => !isHidden(m));
+  const unavailable = startingModel && (!defaultChoice || isHidden(defaultChoice));
   const visible = catalog.filter(m => !isHidden(m)).length;
   const matches = catalog.filter(m => `${m.label} ${m.model ?? ""}`.toLowerCase().includes(query));
 
@@ -156,6 +163,24 @@ export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
     <section className="card p-5">
       <SectionTitle right={<ModelRefreshButton action={refresh} />}>Model selector</SectionTitle>
       <ModelRefreshFeedback action={refresh} loadError={error} />
+      {(startingModel || selectable.length > 0) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
+          <label className="text-[13px] font-medium text-fg" htmlFor="default-project-model">Default model for new projects</label>
+          <div className="task-model-pick w-56 max-w-full">
+            <PreferenceSelect id="default-project-model"
+              value={defaultChoice?.key ?? ""}
+              valueLabel={unavailable ? status === "loading" ? "…" : `${defaultChoice?.label ?? startingModel.model ?? AGENT_LABEL[startingModel.agent]} (${defaultChoice ? "hidden" : "offline"})` : undefined}
+              className={unavailable && status !== "loading" ? "is-warn" : undefined}
+              options={selectable.map(m => ({
+                value: m.key, label: m.label, group: AGENT_LABEL[m.agent], icon: <ProviderIcon id={m.agent} size={13} />,
+              }))}
+              onChange={key => {
+                const choice = selectable.find(m => m.key === key);
+                if (choice) prefs.setDefaultProjectModel({ agent: choice.agent, model: choice.model });
+              }} />
+          </div>
+        </div>
+      )}
       {!choices.length && (status === "loading" ? <Loading label="Reading models…" /> :
         // Every model a signed-in agent offers is listed, so none at all means its list couldn't be read.
         agents.length ? <p className="mt-4 text-[13px] text-muted">Couldn’t read the model list. Refresh models to try again, and update Claude Code, Codex or Gemini if it still fails.</p> :

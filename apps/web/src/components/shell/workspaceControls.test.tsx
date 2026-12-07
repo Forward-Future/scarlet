@@ -285,7 +285,7 @@ it("sends only the name for a rename and includes format for a frame rate or asp
   }, updateProject });
   useUiStore.setState({ projectSettingsOpen: true });
   await mount(<ProjectSettingsDrawer onDeleted={vi.fn()} />);
-  // The project's own settings and nothing else: the model is the same for every project, and is picked in the menu.
+  // The project's model is picked in the chat header.
   expect([...el.querySelectorAll(".label")].map(label => label.textContent)).toEqual(["Name", "Frame rate", "Aspect", "Resolution"]);
   // The name is the one field in view: the format matches the footage, so it is folded behind More options, which
   // says what it is (the editor's decision, 2026-11-28).

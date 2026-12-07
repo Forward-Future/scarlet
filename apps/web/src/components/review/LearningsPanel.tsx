@@ -101,7 +101,7 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
   const [error, setError] = useState("");
   const saving = learning.state === "saving";
   // The rule is saved by the model chosen now, not the one the request it came from ran on.
-  const { effective } = useAgentAvailability();
+  const { effective, missing, unavailableReason } = useAgentAvailability("project");
   // Skills are listed by name, as they are everywhere else. The suggested one stays on offer even if it was switched off since.
   const options = skills.filter(s => s.enabled || s.id === learning.skillId).sort((a, b) => a.name.localeCompare(b.name))
     .map(s => ({ value: s.id, label: s.name }));
@@ -247,6 +247,7 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
         {/* A skill that was deleted since isn't on offer: the dropdown asks for one, and Approve waits for it. */}
         <button type="button" className="btn-primary" disabled={busy || !options.some(o => o.value === chosen)}
           onClick={() => void decide(async () => {
+            if (missing) throw new Error(unavailableReason);
             if (await revised.current) await store().approveLearning(learning.id, chosen, effective ?? undefined);
           })}>Approve</button>
         <button type="button" className="edit-card-icon" aria-label="Decline" title="Decline" disabled={busy}

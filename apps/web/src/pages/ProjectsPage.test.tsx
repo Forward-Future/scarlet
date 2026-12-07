@@ -326,7 +326,7 @@ it("manages a project from either library layout", async () => {
   vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings });
   const trash = vi.spyOn(api, "trash").mockResolvedValue({ projects: [] });
   const update = vi.spyOn(api, "updateProject").mockImplementation(async (_id, patch) => ({
-    project: { ...project, name: summary.name, ...patch },
+    project: { ...project, name: patch.name ?? summary.name, archived: patch.archived, mediaPaused: patch.mediaPaused },
   }));
   const remove = vi.spyOn(api, "deleteProject").mockResolvedValue({});
   const container = document.createElement("div");
@@ -419,7 +419,7 @@ it("selects visible projects across layouts and retries only failed bulk actions
   vi.spyOn(api, "trash").mockResolvedValue({ projects: [] });
   const archive: typeof api.updateProject = async (id, patch) => {
     library = library.map(p => p.id === id ? { ...p, archived: !!patch.archived } : p);
-    return { project: { ...project, id, name: id, ...patch } };
+    return { project: { ...project, id, name: id, archived: patch.archived } };
   };
   const update = vi.spyOn(api, "updateProject").mockImplementation(archive);
   const remove = vi.spyOn(api, "deleteProject").mockImplementation(async id => {
