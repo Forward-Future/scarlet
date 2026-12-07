@@ -37,7 +37,7 @@ window.scarletPlaybackBench = {
     };
     const menu = () => shown(q('[role=menuitem]'));
     const tabs = {
-      General: "Ask me to check", Accounts: "YouTube", Connections: "Your other computers", Models: "Other providers",
+      General: "Ask me to check", "Models & accounts": "YouTube", Connections: "Your other computers",
       Media: "All media", Skills: "Getting started", Styles: "Built-in styles", Shortcuts: "Keyboard shortcuts",
       Usage: "Cached files", Advanced: "Requests at once", About: "What’s new",
     };

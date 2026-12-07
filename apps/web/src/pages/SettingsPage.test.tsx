@@ -215,19 +215,25 @@ it("leaves Esc to an open list, which closes without leaving Settings", async ()
   expect(el.textContent).toBe("Project library");
 });
 
-it("says who is signed in once on Accounts, in the card, and has no default to pick on Media that the selector would override", async () => {
+it("says who is signed in once on Models & accounts, and has no default to pick on Media that the selector would override", async () => {
   const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } as typeof settings }));
   await open("/settings#accounts");
-  // No menu over the card lists the same sign-ins again.
+  // Old #accounts link opens the combined Models & accounts section, with no duplicate sign-in card.
+  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Models & accounts");
   expect(el.querySelector('[aria-haspopup="menu"]')).toBeNull();
   expect(el.querySelectorAll("#hosts")).toHaveLength(1);
-  expect(el.querySelector(".settings-page")!.firstElementChild!.nextElementSibling!.id).toBe("hosts");
   // A link to the sign-in card opens the section it's in.
   await act(async () => root.unmount());
   root = createRoot(el);
   await open("/settings#hosts");
-  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Accounts");
+  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Models & accounts");
   expect(el.querySelectorAll("#hosts")).toHaveLength(1);
+  // A link to YouTube also opens the combined Models & accounts section.
+  await act(async () => root.unmount());
+  root = createRoot(el);
+  await open("/settings#youtube");
+  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Models & accounts");
+  expect(el.querySelector("#youtube-settings")).not.toBeNull();
   await press("Media");
   // The model is picked in the selector, which a default here never changed once one was picked.
   expect(el.querySelector("form h2")?.textContent).toBe("Speech transcription");
@@ -747,15 +753,15 @@ it("lists the sections down the left in groups, with the open one named over its
   await open("/settings");
   const nav = el.querySelector('aside nav[aria-label="Settings sections"]')!;
   expect([...nav.querySelectorAll(".settings-nav-group")].map(group => [...group.querySelectorAll("a")].map(a => a.textContent)))
-    .toEqual([["General", "Accounts", "Models", "Media"], ["Skills", "Styles", "Shortcuts"], ["Usage", "Advanced", "About"]]);
+    .toEqual([["General", "Models & accounts", "Media"], ["Skills", "Styles", "Shortcuts"], ["Usage", "Advanced", "About"]]);
   expect(heading()).toBe("Settings");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("General");
-  // General is how Scarlet works with the editor; what it signs in to and the footage have sections of their own.
+  // General is how Scarlet works with the editor; models/accounts and footage have sections of their own.
   for (const card of [".check-in-preferences", ".learning-preferences", "#import-export"]) expect(el.querySelector(card)).not.toBeNull();
   for (const id of ["#hosts", "#youtube-settings", "#linked-settings", "#tr-provider", "#media-storage"]) expect(el.querySelector(id)).toBeNull();
-  await press("Accounts");
-  expect(el.querySelector(".settings-section-title")?.textContent).toBe("Accounts");
-  expect(nav.querySelector('a[aria-current="page"]')?.textContent).toBe("Accounts");
+  await press("Models & accounts");
+  expect(el.querySelector(".settings-section-title")?.textContent).toBe("Models & accounts");
+  expect(nav.querySelector('a[aria-current="page"]')?.textContent).toBe("Models & accounts");
 });
 
 it("hides the Learn section until Learn from videos is turned on in Alpha features", async () => {
@@ -776,8 +782,8 @@ it("gives the editor's other computers a section of their own, Connections, list
   const sections = () => [...el.querySelectorAll('nav[aria-label="Settings sections"] a')].map(a => a.textContent);
   linked.available = true;
   linked.view = { state: "off", device: { id: "11111111-1111-4111-8111-111111111111", name: "MacBook Pro" }, peers: [] } as unknown as LinkedDevicesView;
-  await open("/settings#accounts");
-  expect(sections().slice(0, 4)).toEqual(["General", "Accounts", "Connections", "Models"]);
+  await open("/settings#models");
+  expect(sections().slice(0, 4)).toEqual(["General", "Models & accounts", "Connections", "Media"]);
   expect(el.querySelector("#linked-settings")).toBeNull();
   await press("Connections");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("Connections");
