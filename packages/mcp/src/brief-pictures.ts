@@ -99,6 +99,13 @@ function clipFadesOut(clip: MediaClip, asset: MediaAsset | undefined): boolean {
  */
 export function briefPictures(timeline: Timeline, media: readonly MediaAsset[], canvas: { width: number; height: number },
   min = BRIEF_PICTURE_SECONDS, cuts?: ReadonlyMap<string, readonly RecordingCut[]>): BriefPicture[] {
+  return briefPicturesIn(pictureChanges(timeline, media, canvas, cuts), min);
+}
+
+type Cut = NonNullable<BriefPicture["recordingCuts"]>[number];
+
+function pictureChanges(timeline: Timeline, media: readonly MediaAsset[], canvas: { width: number; height: number },
+  cuts?: ReadonlyMap<string, readonly RecordingCut[]>) {
   const assets = new Map(media.map(m => [m.id, m]));
   const layers: Layer[] = timeline.tracks.flatMap((track, order) => track.kind !== "video" || track.hidden ? [] :
     track.clips.flatMap(clip => {
@@ -148,7 +155,6 @@ export function briefPictures(timeline: Timeline, media: readonly MediaAsset[], 
     if (last && t - last[1] < 1e-3) last[1] = t;
     else edges.push([t, t]);
   }
-  type Cut = NonNullable<BriefPicture["recordingCuts"]>[number];
   const changes: { at: number; exactAt: number; before: Shown[]; after: Shown[]; cut?: Cut }[] = [];
   for (const [first, last] of edges) {
     const before = picture(first - 1e-6), after = picture(last + 1e-6);
@@ -223,9 +229,15 @@ export function briefPictures(timeline: Timeline, media: readonly MediaAsset[], 
     (clip.transitionIn && near(clip.timelineIn, c.exactAt, 0.002)) ||
     (clip.videoFadeIn > 0 && near(clip.timelineIn, c.exactAt, 0.002)) ||
     (clip.videoFadeOut > 0 && near(clipEnd(clip), c.exactAt, 0.002)));
+  const filling = (shown: readonly Shown[]) => shown.find(fills);
+  return { assets, changes, picture, filling, blended, start, end };
+}
+
+type PictureChanges = ReturnType<typeof pictureChanges>;
+
+function briefPicturesIn({ assets, changes, picture, filling, blended, start, end }: PictureChanges, min: number): BriefPicture[] {
   const found: BriefPicture[] = [];
   const coveredByOverlayGap = new Set<number>();
-  const filling = (shown: readonly Shown[]) => shown.find(fills);
   const maxFadeLimit = min >= BRIEF_PICTURE_SECONDS ? Math.max(min, BRIEF_FADE_GAP_SECONDS) : min;
 
   // Opening picture at t = 0 lasting under `min` before the first hard change (when start > 0, `start` is already in `changes`).
@@ -328,12 +340,55 @@ export function briefPictures(timeline: Timeline, media: readonly MediaAsset[], 
   return found;
 }
 
+/** A visible zoom or reposition followed by a different full-frame picture, possibly with the old one as an inset.
+ * This is save feedback only. The framing can land exactly on the cut, with no intermediate clip to find or trim. */
+function movesBeforeSwitch({ changes, picture, filling, blended, assets }: PictureChanges) {
+  const moves = [];
+  let visibleSince = 0;
+  for (const change of changes) {
+    const outgoing = filling(change.before)?.clip, incoming = filling(change.after)?.clip;
+    const shownFrom = visibleSince;
+    if (outgoing !== incoming) visibleSince = change.exactAt;
+    if (!outgoing?.keyframes?.length || !incoming || outgoing.mediaId === incoming.mediaId) continue;
+    if (outgoing.mask || incoming.mask || blended(change)) continue;
+    if (near(incoming.timelineIn, change.exactAt, 0.002) && clipFadesIn(incoming, assets.get(incoming.mediaId))) continue;
+    if (near(clipEnd(outgoing), change.exactAt, 0.002) && clipFadesOut(outgoing, assets.get(outgoing.mediaId))) continue;
+
+    const keys = outgoing.keyframes.filter(k => !k.mask || Object.keys(k.transform ?? {}).length > 0).sort((a, b) => a.time - b.time);
+    for (let i = keys.length - 1; i > 0; i--) {
+      const a = keys[i - 1]!, b = keys[i]!;
+      const moveTo = outgoing.timelineIn + b.time;
+      const gap = change.exactAt - moveTo;
+      if (gap >= BRIEF_PICTURE_SECONDS) break;
+      if (gap < -0.001 || a.ease === "hold") continue;
+      const moveFrom = Math.max(shownFrom, outgoing.timelineIn, outgoing.timelineIn + a.time);
+      if (moveTo <= moveFrom) break;
+      // Compare what was actually visible. A move under a cutaway or straight into the inset isn't a second move.
+      const start = picture(moveFrom + 1e-6).find(s => s.clip === outgoing);
+      const end = filling(picture(Math.min(change.exactAt, moveTo) - 1e-6));
+      if (!start || end?.clip !== outgoing || !start.box.some((v, j) => Math.abs(v - end.box[j]!) >= 0.03)) continue;
+      const inset = change.after.find(s => s.clip.mediaId === outgoing.mediaId);
+      moves.push({
+        clip: outgoing.id, moveFrom: round3(moveFrom), moveTo: round3(moveTo),
+        switchAt: change.at, gap: Math.max(0, round3(gap)), nextClip: incoming.id,
+        ...(inset && { inset: inset.clip.id }),
+      });
+      break;
+    }
+  }
+  return moves;
+}
+
+export const MOVE_BEFORE_SWITCH_NEXT =
+  "In moveBeforeSwitch, `clip` changes framing from `moveFrom` to `moveTo`, then `nextClip` fills the frame at `switchAt`. " +
+  "`gap` is the hold in seconds (0 means the move lands on the switch). `inset` is the same recording still visible over the new shot. Check the two moves together against the brief and skills.";
+
 /**
  * The brief pictures an edit makes: those it leaves as they were (the same recordings for the same time) aren't news.
  * `fresh` names recordings whose cuts weren't known when the run last saved: a brief picture at one of their cuts is
  * news, as it wasn't reported then.
  */
-export function newBriefPictures(before: Timeline | null, after: Timeline, media: readonly MediaAsset[], canvas: { width: number; height: number },
+function comparePictures(before: Timeline | null, after: Timeline, media: readonly MediaAsset[], canvas: { width: number; height: number },
   cuts?: ReadonlyMap<string, readonly RecordingCut[]>, fresh: ReadonlySet<string> = new Set()) {
   // Each timeline's clips by id, read once for all its brief pictures.
   const clipsOf = new Map<Timeline, Map<string, Timeline["tracks"][number]["clips"][number]>>();
@@ -346,9 +401,27 @@ export function newBriefPictures(before: Timeline | null, after: Timeline, media
     ? `${f.seconds}|${mediaIds(tl, f.shows)}|fade|${mediaIds(tl, f.before)}>${mediaIds(tl, f.after)}`
     : `${f.seconds}|${mediaIds(tl, f.shows)}`;
   const mediaOf = new Map(after.tracks.flatMap(t => t.clips.map(c => [c.id, c.kind === "media" ? c.mediaId : ""] as const)));
-  const had = new Set(before ? briefPictures(before, media, canvas, BRIEF_PICTURE_SECONDS, cuts).map(f => sig(before, f)) : []);
-  return briefPictures(after, media, canvas, BRIEF_PICTURE_SECONDS, cuts)
+  const previous = before && pictureChanges(before, media, canvas, cuts);
+  const current = pictureChanges(after, media, canvas, cuts);
+  const had = new Set(before && previous ? briefPicturesIn(previous, BRIEF_PICTURE_SECONDS).map(f => sig(before, f)) : []);
+  const brief = briefPicturesIn(current, BRIEF_PICTURE_SECONDS)
     .filter(f => !had.has(sig(after, f)) || f.recordingCuts?.some(c => fresh.has(mediaOf.get(c.clip) ?? "")));
+  return { brief, previous, current };
+}
+
+/** Only brief pictures can participate in the existing clip-edge placement logic. */
+export function newBriefPictures(...args: Parameters<typeof comparePictures>) {
+  return comparePictures(...args).brief;
+}
+
+/** Check camera moves on the saved edit only, reusing the visible pictures at each cut. */
+export function newPictureWarnings(...args: Parameters<typeof comparePictures>) {
+  const { brief, previous, current } = comparePictures(...args);
+  const moveKey = (m: ReturnType<typeof movesBeforeSwitch>[number]) =>
+    [m.clip, m.nextClip, m.inset, round3(m.moveTo - m.moveFrom), m.gap].join("|");
+  const earlier = new Set(previous ? movesBeforeSwitch(previous).map(moveKey) : []);
+  const moves = movesBeforeSwitch(current).filter(m => !earlier.has(moveKey(m)));
+  return { brief, moves };
 }
 
 export const BRIEF_PICTURES_NEXT = `Each stretch in briefPictures shows that picture for under ${BRIEF_PICTURE_SECONDS} s between two others (or at the start or end of the edit), from \`from\` to \`to\` in seconds of the edit. ` +
@@ -834,11 +907,12 @@ export function graphicEndsBeforeCut(
         if (first < gEnd - 0.05) continue;
         if (first > gEnd + GRAPHIC_CUT_GAP_SECONDS + 1e-6) break;
       } else {
-        if (first <= gEnd + 0.002) continue;
+        if (last < gEnd - 0.002) continue;
         if (first >= gEnd + GRAPHIC_CUT_GAP_SECONDS - 1e-6) break;
       }
       if (isUnderlyingCut(first, last, order) || isHardCutToIncomingOpaque(first, clip, order)) {
-        cutAt = first;
+        // A graphic held to the switch is already on its cut. Don't chase a later cut in the next shot.
+        if (fades || first > gEnd + 0.002) cutAt = first;
         break;
       }
     }
