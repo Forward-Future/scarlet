@@ -181,9 +181,9 @@ export interface RepeatAuditResult {
 export const SMALL_TEXT_PERCENT = 2.5;
 
 /**
- * Seconds after a full-screen overlay or B-roll ends within which a framing or zoom change on the revealed picture is
- * listed by the save report and closing check (`returnFraming`) when no other bar is given. Matches what the shipped
- * punch-in skill says.
+ * Seconds at the start of the video or after a full-screen overlay or B-roll ends within which a framing or zoom
+ * change is listed by the save report and closing check (`returnFraming`) when no other bar is given. Matches what
+ * the shipped punch-in skill says.
  */
 export const RETURN_FRAMING_SECONDS = 3;
 

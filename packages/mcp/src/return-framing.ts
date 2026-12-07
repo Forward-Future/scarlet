@@ -10,28 +10,30 @@ export const RETURN_JUMP_CUT_SECONDS = BRIEF_PICTURE_SECONDS;
 export type ReturnFramingChange = "framingCut" | "zoomMove" | "jumpCut";
 
 /**
- * A full-screen overlay or B-roll clip ending back onto a lower-track picture (usually the camera) that then changes
- * zoom/framing or jump-cuts shortly afterward.
+ * Either the opening shot at the start of the video (`opening: true`) or a lower-track picture revealed when a
+ * full-screen overlay/B-roll clip (`overlay`) ends that then changes zoom/framing or jump-cuts shortly afterward.
  */
 export interface ReturnFraming {
-  /** Timeline second where the full-screen overlay ends and the picture beneath returns. */
+  /** Timeline second where the opening shot begins or the full-screen overlay ends and the picture beneath returns. */
   from: number;
   /** Timeline second where the framing cut, smooth zoom/reframe move, or jump cut begins. */
   to: number;
-  /** Seconds the returning picture held before that change. */
+  /** Seconds the picture held before that change. */
   seconds: number;
   /**
    * `framingCut`: cuts (or snaps via `ease: "hold"` keyframe) to a different zoom, crop, position, or split-screen mask.
-   * `zoomMove`: starts (or is mid-way through) a smooth keyframed zoom or reframe right after returning.
-   * `jumpCut`: a same-framing source-jump cut plays right after returning (under 1 s).
+   * `zoomMove`: starts (or is mid-way through) a smooth keyframed zoom or reframe right away.
+   * `jumpCut`: a same-framing source-jump cut plays right after returning from an overlay (under 1 s).
    */
   change: ReturnFramingChange;
-  /** The full-screen overlay clip that ended. */
-  overlay: string;
-  /** The returning clip beneath it, and its recording. */
+  /** The full-screen overlay clip that ended (omitted when `opening` is true). */
+  overlay?: string;
+  /** True when the framing shifts right at the start of the video rather than after an overlay. */
+  opening?: true;
+  /** The opening or returning clip, and its recording. */
   shows: string;
   mediaId: string;
-  /** Next clip on the returning track when the change lands on a clip cut. */
+  /** Next clip on the same track when the change lands on a clip cut. */
   afterClip?: string;
   /** Effective zoom before and after (`1` = full frame width), when framing changes. */
   fromZoom?: number;
@@ -41,7 +43,7 @@ export interface ReturnFraming {
 }
 
 export interface ReturnFramingOptions {
-  /** Seconds after a full-screen overlay ends to look for a framing/zoom change. Defaults to `RETURN_FRAMING_SECONDS` (3 s); `0` disables. */
+  /** Seconds at the start of the video or after a full-screen overlay ends to look for a framing/zoom change. Defaults to `RETURN_FRAMING_SECONDS` (3 s); `0` disables. */
   windowSeconds?: number;
   /** Seconds after a full-screen overlay ends to look for a same-framing source-jump cut. Defaults to `RETURN_JUMP_CUT_SECONDS` (1 s). */
   jumpCutSeconds?: number;
@@ -143,6 +145,7 @@ export function returnFramings(
   if (!layers.length) return [];
 
   const lowestOrder = Math.min(...layers.map(l => l.order));
+  const start = Math.min(...layers.map(l => l.clip.timelineIn));
   const end = Math.max(0, ...layers.map(l => clipEnd(l.clip)));
   const byTrack = new Map<number, Layer[]>();
   for (const l of layers) byTrack.set(l.order, [...byTrack.get(l.order) ?? [], l]);
@@ -174,41 +177,18 @@ export function returnFramings(
   const found: ReturnFraming[] = [];
   const seenExits = new Set<string>();
 
-  for (const overlay of layersDesc) {
-    if (overlay.order <= lowestOrder) continue;
-    const tEnd = clipEnd(overlay.clip);
-    if (tEnd <= 0 || tEnd >= end - 0.02) continue;
-
-    // Confirm this overlay was actually the visible full-screen picture just before it ended.
-    const tBefore = Math.max(overlay.clip.timelineIn, tEnd - Math.min(0.01, (tEnd - overlay.clip.timelineIn) / 2));
-    if (!fillsCanvas(overlay.clip, tBefore - overlay.clip.timelineIn, overlay.source, canvas)) continue;
-    if (fullScreenCovering(tBefore, overlay.order + 1)) continue;
-
-    // Skip if another full-screen overlay on the same or a higher track immediately takes over (no return beneath).
-    if (fullScreenCovering(tEnd + 0.002, overlay.order, overlay.clip.id) ||
-        fullScreenCovering(tEnd + 0.04, overlay.order, overlay.clip.id)) continue;
-
-    // Find the topmost lower-track opaque clip revealed right after `tEnd` covering a meaningful share of the canvas.
-    const tAfter = tEnd + 0.002;
-    const revealed = layersDesc.find(l => {
-      if (l.order >= overlay.order) return false;
-      if (!(l.clip.timelineIn <= tAfter + 0.02 && tAfter < clipEnd(l.clip) - 1e-6)) return false;
-      const box = visibleCanvasBox(l.clip, Math.max(0, tAfter - l.clip.timelineIn), l.source, canvas);
-      return !!box && boxArea(box) >= MIN_REVEALED_SHARE;
-    });
-    if (!revealed) continue;
-
+  const scanRevealed = (tEnd: number, revealed: Layer, origin: { overlay: string } | { opening: true }) => {
     const exitKey = `${revealed.order}@${Math.round(tEnd * 1000)}`;
-    if (seenExits.has(exitKey)) continue;
+    if (seenExits.has(exitKey)) return;
     seenExits.add(exitKey);
 
     // Walk forward along the revealed recording on its track until `limit` (window end, next full-screen cover, or media change).
     const limit = nextFullCoverAfter(tEnd, revealed.order + 1, Math.min(end, tEnd + windowSeconds));
-    if (limit <= tEnd + 1e-3) continue;
+    if (limit <= tEnd + 1e-3) return;
 
     const trackClips = byTrack.get(revealed.order) ?? [];
     const startIdx = trackClips.findIndex(l => l.clip.id === revealed.clip.id);
-    if (startIdx < 0) continue;
+    if (startIdx < 0) return;
 
     const run: Layer[] = [revealed];
     for (let i = startIdx + 1; i < trackClips.length; i++) {
@@ -226,7 +206,7 @@ export function returnFramings(
       }
     };
 
-    // 1. Check clip-to-clip cuts inside the run (framing cut within `windowSeconds`, or same-framing source jump within `jumpCutSeconds`).
+    // 1. Check clip-to-clip cuts inside the run (framing cut within `windowSeconds`, or same-framing source jump within `jumpCutSeconds` after an overlay).
     for (let i = 1; i < run.length; i++) {
       const prev = run[i - 1]!, curr = run[i]!;
       const cutAt = curr.clip.timelineIn;
@@ -238,15 +218,15 @@ export function returnFramings(
         if (dt <= windowSeconds + 1e-4 && !coveredByBrief(tEnd, cutAt)) {
           consider({
             from: round3(tEnd), to: round3(cutAt), seconds: round3(dt),
-            change: "framingCut", overlay: overlay.clip.id, shows: prev.clip.id,
+            change: "framingCut", ...origin, shows: prev.clip.id,
             mediaId: revealed.clip.mediaId, afterClip: curr.clip.id,
             fromZoom: round2(beforeState!.zoom), toZoom: round2(afterState!.zoom),
           });
         }
-      } else if (dt < jumpCutSeconds - 1e-4 && Math.abs(curr.clip.sourceIn - prev.clip.sourceOut) > 0.05) {
+      } else if (!("opening" in origin) && dt < jumpCutSeconds - 1e-4 && Math.abs(curr.clip.sourceIn - prev.clip.sourceOut) > 0.05) {
         consider({
           from: round3(tEnd), to: round3(cutAt), seconds: round3(dt),
-          change: "jumpCut", overlay: overlay.clip.id, shows: prev.clip.id,
+          change: "jumpCut", ...origin, shows: prev.clip.id,
           mediaId: revealed.clip.mediaId, afterClip: curr.clip.id,
         });
       }
@@ -271,7 +251,7 @@ export function returnFramings(
           if (framingChanged(beforeState, afterState) && dt <= windowSeconds + 1e-4 && !coveredByBrief(tEnd, atB)) {
             consider({
               from: round3(tEnd), to: round3(atB), seconds: round3(dt),
-              change: "framingCut", overlay: overlay.clip.id, shows: layer.clip.id,
+              change: "framingCut", ...origin, shows: layer.clip.id,
               mediaId: revealed.clip.mediaId,
               fromZoom: round2(beforeState!.zoom), toZoom: round2(afterState!.zoom),
             });
@@ -291,7 +271,7 @@ export function returnFramings(
         if (dt <= windowSeconds + 1e-4) {
           consider({
             from: round3(tEnd), to: round3(visStart), seconds: round3(dt),
-            change: "zoomMove", overlay: overlay.clip.id, shows: layer.clip.id,
+            change: "zoomMove", ...origin, shows: layer.clip.id,
             mediaId: revealed.clip.mediaId,
             fromZoom: round2(startState!.zoom), toZoom: round2(endState!.zoom),
             moveTo: round3(Math.min(cEnd, atB)),
@@ -301,6 +281,44 @@ export function returnFramings(
     }
 
     if (earliest) found.push(earliest);
+  };
+
+  // Opening of the video (t = 0): shifting framing/zoom right after the video begins reads the same as shifting right after B-roll returns.
+  if (start <= 1e-3 && end > 0.02) {
+    const tOpen = start + 0.002;
+    const openingClip = layersDesc.find(l => {
+      if (!(l.clip.timelineIn <= tOpen + 0.02 && tOpen < clipEnd(l.clip) - 1e-6)) return false;
+      const box = visibleCanvasBox(l.clip, Math.max(0, tOpen - l.clip.timelineIn), l.source, canvas);
+      return !!box && boxArea(box) >= MIN_REVEALED_SHARE;
+    });
+    if (openingClip) scanRevealed(start, openingClip, { opening: true });
+  }
+
+  for (const overlay of layersDesc) {
+    if (overlay.order <= lowestOrder) continue;
+    const tEnd = clipEnd(overlay.clip);
+    if (tEnd <= 0 || tEnd >= end - 0.02) continue;
+
+    // Confirm this overlay was actually the visible full-screen picture just before it ended.
+    const tBefore = Math.max(overlay.clip.timelineIn, tEnd - Math.min(0.01, (tEnd - overlay.clip.timelineIn) / 2));
+    if (!fillsCanvas(overlay.clip, tBefore - overlay.clip.timelineIn, overlay.source, canvas)) continue;
+    if (fullScreenCovering(tBefore, overlay.order + 1)) continue;
+
+    // Skip if another full-screen overlay on the same or a higher track immediately takes over (no return beneath).
+    if (fullScreenCovering(tEnd + 0.002, overlay.order, overlay.clip.id) ||
+        fullScreenCovering(tEnd + 0.04, overlay.order, overlay.clip.id)) continue;
+
+    // Find the topmost lower-track opaque clip revealed right after `tEnd` covering a meaningful share of the canvas.
+    const tAfter = tEnd + 0.002;
+    const revealed = layersDesc.find(l => {
+      if (l.order >= overlay.order) return false;
+      if (!(l.clip.timelineIn <= tAfter + 0.02 && tAfter < clipEnd(l.clip) - 1e-6)) return false;
+      const box = visibleCanvasBox(l.clip, Math.max(0, tAfter - l.clip.timelineIn), l.source, canvas);
+      return !!box && boxArea(box) >= MIN_REVEALED_SHARE;
+    });
+    if (!revealed) continue;
+
+    scanRevealed(tEnd, revealed, { overlay: overlay.clip.id });
   }
 
   return found.sort((a, b) => a.from - b.from || a.to - b.to);
@@ -319,12 +337,13 @@ export function newReturnFramings(
 ): ReturnFraming[] {
   const sigOf = (tl: Timeline, item: ReturnFraming) => {
     const clips = new Map(tl.tracks.flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media").map(c => [c.id, c] as const)));
-    const ov = clips.get(item.overlay);
+    const ov = item.overlay ? clips.get(item.overlay) : undefined;
     const sh = clips.get(item.shows);
     const src = sh && item.from >= sh.timelineIn - 0.05 && item.from <= clipEnd(sh) + 0.05
       ? (sh.sourceIn + Math.max(0, item.from - sh.timelineIn) * (sh.speed ?? 1)).toFixed(1)
       : item.from.toFixed(1);
-    return `${item.change}|${ov?.mediaId ?? item.overlay}|${item.mediaId}@${src}|${item.seconds.toFixed(1)}|${item.fromZoom ?? ""}>${item.toZoom ?? ""}`;
+    const originKey = item.opening ? "opening" : (ov?.mediaId ?? item.overlay ?? "");
+    return `${item.change}|${originKey}|${item.mediaId}@${src}|${item.seconds.toFixed(1)}|${item.fromZoom ?? ""}>${item.toZoom ?? ""}`;
   };
   const beforeOpts: ReturnFramingOptions = {
     windowSeconds: opts.windowSeconds,
@@ -341,5 +360,5 @@ export function newReturnFramings(
 }
 
 export const RETURN_FRAMING_NEXT =
-  `Each item in returnFraming has a full-screen overlay (\`overlay\`) ending at \`from\` onto \`shows\`, which then changes framing (\`framingCut\` or smooth \`zoomMove\`) or hits a jump cut (\`jumpCut\`) \`seconds\` later at \`to\`. ` +
-  "To avoid a jarring shift right after returning from full-screen B-roll, land already in the target framing when the overlay ends (including when going straight into a split-screen or side-shift), hold the returning framing steady through the next beat, or extend the overlay onto the cut — or leave it if the move is intentional.";
+  `Each item in returnFraming has either the opening shot (\`opening: true\`) or a full-screen overlay (\`overlay\`) ending at \`from\` onto \`shows\`, which then changes framing (\`framingCut\` or smooth \`zoomMove\`) or hits a jump cut (\`jumpCut\`) \`seconds\` later at \`to\`. ` +
+  "To avoid a jarring shift right at the start of the video or right after returning from full-screen B-roll, land already in the target framing when the video opens or the overlay ends (including when opening or returning straight into a split-screen or side-shift instead of starting wide and cutting or zooming in right away), hold the framing steady through the next beat, or extend the overlay onto the cut — or leave it if the move is intentional.";
