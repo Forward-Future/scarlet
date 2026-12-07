@@ -372,7 +372,11 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
         askedFor = body;
         askedMade = asked;
         const had = new Set(before.tracks.flatMap(t => t.clips.map(c => c.id)));
-        const named = new Set((body.ops ?? []).flatMap(op => op.op === "addClip" && op.clip.id ? [op.clip.id] : []));
+        const named = new Set((body.ops ?? []).flatMap(op =>
+          op.op === "addClip" && op.clip.id ? [op.clip.id]
+            : op.op === "splitClip" && op.newClipId ? [op.newClipId]
+            : op.op === "addTrack" ? op.track.clips.flatMap(c => c.id ? [c.id] : [])
+            : []));
         const { project } = await readProject();
         const stable = (id: string) => !!body.timeline || had.has(id) || named.has(id);
         const closed = flashesOntoCuts(before, asked, project.media, project.settings, stable);

@@ -424,12 +424,12 @@ async function writeFilterGraph(
   };
 
   /** Lay `layer` over the stack where its transform, at `localT`, and its transition `moves` put it. */
-  const overlay = (layer: string, pos: { x: string; y: string }, moves: TransitionMotion[], p: Placement, filled = false, blendMode?: BlendMode) => {
+  const overlay = (layer: string, pos: { x: string; y: string }, moves: TransitionMotion[], p: Placement, blendMode?: BlendMode) => {
     directPicture = undefined;
     const moved = motionOffsets(moves, W, H);
     const x = moved.x ? (pos.x === "0" ? moved.x : `${pos.x}+${moved.x}`) : pos.x;
     const y = moved.y ? (pos.y === "0" ? moved.y : `${pos.y}+${moved.y}`) : pos.y;
-    const { enable } = overlayWindow(p, filled);
+    const { enable } = overlayWindow(p);
     const out = label("s");
     if (blendMode && blendMode !== "normal") {
       const ffMode = BLEND_MODE_FFMPEG[blendMode];
@@ -455,10 +455,8 @@ async function writeFilterGraph(
       stack = out;
       return;
     }
-    // The layer's own end stops it. Its start needs the test: overlay shows a layer from the base frame
-    // nearest its first picture, which can be the frame before. A filled layer holds its last picture for as
-    // long as its source showed it, which can be past the clip, so its window also ends on the clip's last
-    // frame, as a caption's does. Any other layer keeps the frame it has when its clip ends just after one.
+    // Every layer shares the same half-open `[pos - FRAME_SLACK, pos + vis - FRAME_SLACK)` window, so two clips
+    // meeting at a cut — even a fraction of a millisecond past a frame — hand off cleanly on the exact same frame.
     lines.push(
       `${stack}${layer}overlay=x='${x}':y='${y}':eof_action=pass:enable='${enable}'${overlayFormat}${out}`,
     );
@@ -500,7 +498,6 @@ async function writeFilterGraph(
     const smoothStart = (still || freeze) && !opts.singleFrame
       ? localStart + (Math.round(p.pos * fps) / fps - p.pos)
       : localStart;
-    let overlayFilled = filled;
 
     if (smooth && (still || freeze)) {
       // Static image or freeze frame: prepare frame 0 once (toneMap, effects, crop, pre-scale, pad).
@@ -553,7 +550,6 @@ async function writeFilterGraph(
         if (!opts.singleFrame) {
           chain.push(onFrames);
           if (ramped) chain.push(`trim=duration=${fnum(p.vis)}`);
-          overlayFilled = true;
           framed = true;
         }
       }
@@ -596,7 +592,6 @@ async function writeFilterGraph(
         if (reversed) chain.push("reverse", "setpts=PTS-STARTPTS");
         if (ramped && rampSlices) {
           chain.push(`setpts='(${speedRampPtsExpr(rampSlices)})/TB'`, onFrames, `trim=duration=${fnum(p.vis)}`);
-          overlayFilled = true;
           framed = true;
         } else {
           chain.push(`setpts=(PTS-STARTPTS)${div}`);
@@ -669,7 +664,7 @@ async function writeFilterGraph(
       // With zero weight on the canvas, blend copies the second picture without making or
       // compositing a full alpha plane. As in overlay, the first input still supplies every
       // output tick, its tags and the picture outside the window or after an early EOF.
-      const { enable } = overlayWindow(p, overlayFilled);
+      const { enable } = overlayWindow(p);
       const out = label("s");
       lines.push(`${stack}${rawLbl}blend=all_mode=normal:all_opacity=0:eof_action=pass:enable='${enable}'${out}`);
       directPicture = undefined;
@@ -686,11 +681,7 @@ async function writeFilterGraph(
     }
     const lbl = applyLayerMotions(rawLbl, moves, W, H, c => ffColor(c), label, lines, m => lumaMasks.get(m));
     const pos = smooth ? { x: "0", y: "0" } : overlayPosition(tf, shift ? `(t${signed(-shift)})` : "t");
-    // A layer merged with a matte runs on for as long as the matte does, holding its last picture. The lead-in
-    // before a join ends while its matte still plays, so its window ends on its own last frame, as a filled layer's
-    // does: on the join's frame a see-through picture was drawn twice, once held and once as the clip itself.
-    const outlasted = [...lumaMasks.keys()].some(m => m.end > p.pos + p.vis);
-    overlay(lbl, pos, moves, p, overlayFilled || outlasted, clip.blendMode);
+    overlay(lbl, pos, moves, p, clip.blendMode);
   };
 
   const videoForColor = (clip: ColorClip, p: Placement, trackEffects?: Effect[]) => {
@@ -737,7 +728,7 @@ async function writeFilterGraph(
     const rawLbl = label("c");
     lines.push(`${chain.join(",")}${rawLbl}`);
     const lbl = applyLayerMotions(rawLbl, moves, W, H, c => ffColor(c), label, lines);
-    overlay(lbl, canvasAligned ? { x: "0", y: "0" } : overlayPosition(tf, "t"), moves, p, false, clip.blendMode);
+    overlay(lbl, canvasAligned ? { x: "0", y: "0" } : overlayPosition(tf, "t"), moves, p, clip.blendMode);
   };
 
   const audioForMedia = (
@@ -860,7 +851,7 @@ async function writeFilterGraph(
       // Both layers must use the same enabled frame window, including the rounding at each cut.
       if (clip?.kind !== "media" || motionsOf(clip.id).length || timeline.tracks[trackIndex]!.effects?.length ||
           !onCanvasClock(clip, media.get(clip.mediaId), fps) ||
-          overlayWindow(p, true).enable !== overlayWindow(c.check.placement, true).enable) return false;
+          overlayWindow(p).enable !== overlayWindow(c.check.placement).enable) return false;
       const top = c.check.clip;
       if (!coverChecks.has(top)) {
         const file = path.join(tmp, `cover-${coverChecks.size}.txt`);
