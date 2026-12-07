@@ -11,26 +11,56 @@ import { api } from "../../lib/client";
 import { TaskModelsSettings } from "./TaskModelsSettings";
 import { ModelSettings } from "./ModelSettings";
 
-it("sets a persistent default for new projects without changing the editor model", async () => {
+it("sets a persistent default for new projects with the full model selector and effort/speed tuning without changing the editor model", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const hosts = useHostsStore.getState(), prefs = useModelPreferences.getState(), ui = useUiStore.getState();
   const host = buildDb().hosts[0]!;
   const previous = { agent: "claude", model: "opus" } as const;
   const local = { agent: "ollama", model: "qwen3:8b" } as const;
-  const claude = { id: previous.agent, installed: true, models: ["opus", "sonnet"], modelLabels: { opus: "Opus" } };
+  const claude = {
+    id: previous.agent,
+    installed: true,
+    models: ["opus", "sonnet"],
+    modelLabels: { opus: "Opus", sonnet: "Sonnet" },
+    modelOptions: {
+      opus: {
+        efforts: [{ id: "low" }, { id: "high" }],
+        defaultEffort: "high",
+        speeds: [{ id: "standard", label: "Standard" }, { id: "fast", label: "Fast" }],
+      },
+    },
+  };
   const ollama = { id: local.agent, installed: true, loggedIn: true, models: [local.model] };
   useHostsStore.setState({ status: "ready", hosts: [{ ...host, online: true, agents: [claude, ollama] }] });
   useUiStore.setState({ agent: previous });
   useModelPreferences.setState({ defaultProjectModel: undefined, hidden: [], shown: [], favorites: [] });
   const container = document.createElement("div");
+  document.body.append(container);
   const root = createRoot(container);
   const field = () => container.querySelector<HTMLButtonElement>("#default-project-model")!;
+  const dialog = () => container.querySelector<HTMLElement>('[role="dialog"][aria-label="Model selector"]');
   try {
     await act(() => root.render(<MemoryRouter><ModelSettings /></MemoryRouter>));
-    expect(field().textContent).toBe("Opus");
+    expect(field().textContent).toContain("Opus");
+    expect(field().textContent).toContain("High");
     await act(() => field().click());
-    const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
-    expect(options.map(o => o.textContent)).toEqual(["Opus", local.model]);
+    // Opens the full model selector with provider scope bar, search, and tuning dock.
+    expect(dialog()).not.toBeNull();
+    expect(dialog()!.querySelector('[role="group"][aria-label="Providers"]')).not.toBeNull();
+    expect(dialog()!.querySelector('button[aria-label="Search models"]')).not.toBeNull();
+    // Tuning effort and speed saves them onto defaultProjectModel without changing the editor's active model.
+    await act(() => dialog()!.querySelector<HTMLButtonElement>('button[aria-label="Tune Opus options"]')!.click());
+    const low = [...dialog()!.querySelectorAll<HTMLButtonElement>('[aria-label="Effort"] [role="radio"]')].find(b => b.textContent === "Low")!;
+    await act(() => low.click());
+    const fast = [...dialog()!.querySelectorAll<HTMLButtonElement>('[aria-label="Speed"] [role="radio"]')].find(b => b.textContent === "Fast")!;
+    await act(() => fast.click());
+    expect(useModelPreferences.getState().defaultProjectModel).toEqual({ agent: "claude", model: "opus", effort: "low", serviceTier: "fast" });
+    expect(useUiStore.getState().agent).toEqual(previous);
+    // Switching to All lists every visible provider's models; choosing Ollama persists cleanly.
+    const allBtn = [...dialog()!.querySelectorAll<HTMLButtonElement>('[aria-label="Providers"] button')].find(b => b.textContent === "All")!;
+    await act(() => allBtn.click());
+    const options = [...dialog()!.querySelectorAll<HTMLElement>('[aria-label="Models"] [role="radio"]')];
+    expect(options.map(o => o.getAttribute("aria-label"))).toEqual(["Claude Code · Opus", `Ollama · ${local.model}`]);
     await act(() => options[1]!.click());
     expect(field().textContent).toBe(local.model);
     expect(useUiStore.getState().agent).toEqual(previous);
@@ -38,9 +68,11 @@ it("sets a persistent default for new projects without changing the editor model
     expect(JSON.parse(localStorage.getItem("scarlet.modelPicker.v1")!).state.defaultProjectModel).toEqual(local);
     await act(() => useHostsStore.setState({ hosts: [{ ...host, online: true, agents: [claude] }] }));
     expect(field().textContent).toBe("qwen3:8b (offline)");
+    expect(field().className).toContain("is-warn");
     expect(useModelPreferences.getState().defaultProjectModel).toEqual(local);
   } finally {
     await act(() => root.unmount());
+    container.remove();
     useUiStore.setState(ui, true);
     useHostsStore.setState(hosts, true);
     useModelPreferences.setState(prefs, true);
@@ -307,15 +339,27 @@ it("lets the editor pick Hearing and Vision models inside Task models, or turn e
     expect(shown("vision-model")).toBe("Gemini 4 Neon");
     expect(container.querySelector("#vision-model")?.getAttribute("title")).toBe("Automatic · Gemini 4 Neon");
     expect(status("vision-heading")).toBe("Gemini 4 Neon watches video for models that can’t, so Scarlet sees how cuts, graphics and demos play with sound.");
-    // Hearing lists all models that can hear (including Flash, and no Codex model), while Vision lists only video-watching models.
+    // Hearing opens the full model selector listing all models that can hear (including Flash, and no Codex model),
+    // while Vision opens the same selector with only video-watching models.
     await act(async () => container.querySelector<HTMLButtonElement>("#hearing-model")!.click());
-    expect([...document.querySelectorAll("[role=option]")].map(o => o.textContent)).toEqual(["Automatic", "Gemini 4 Neon", "Gemini 3.8 Flash", "Off"]);
-    await act(async () => [...document.querySelectorAll<HTMLElement>("[role=option]")].find(o => o.textContent === "Gemini 3.8 Flash")!.click());
+    const hearingDialog = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Model selector"]')!;
+    expect(hearingDialog).not.toBeNull();
+    expect(hearingDialog.querySelector('[role="group"][aria-label="Providers"]')).not.toBeNull();
+    expect(hearingDialog.querySelector('button[aria-label="Search models"]')).not.toBeNull();
+    expect([...hearingDialog.querySelectorAll<HTMLElement>('[aria-label="Models"] [role="radio"]')].map(o => o.getAttribute("aria-label") ?? o.textContent))
+      .toEqual(["AutomaticGemini", "Gemini · Gemini 4 Neon", "Gemini · Gemini 3.8 Flash"]);
+    await act(async () => hearingDialog.querySelector<HTMLElement>('[role="radio"][aria-label="Gemini · Gemini 3.8 Flash"]')!.click());
+    expect(container.querySelector('[role="dialog"][aria-label="Model selector"]')).toBeNull();
     expect(update).toHaveBeenLastCalledWith({ listening: "gemini:gemini-3.8-flash" });
     expect(status("hearing-heading")).toMatch(/^Gemini 3.8 Flash hears the sound/);
     await act(async () => container.querySelector<HTMLButtonElement>("#vision-model")!.click());
-    expect([...document.querySelectorAll("[role=option]")].map(o => o.textContent)).toEqual(["Automatic", "Gemini 4 Neon", "Off"]);
-    await act(async () => [...document.querySelectorAll<HTMLElement>("[role=option]")].find(o => o.textContent === "Gemini 4 Neon")!.click());
+    const visionDialog = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Model selector"]')!;
+    expect(visionDialog).not.toBeNull();
+    expect(visionDialog.querySelector('[role="group"][aria-label="Providers"]')).not.toBeNull();
+    expect([...visionDialog.querySelectorAll<HTMLElement>('[aria-label="Models"] [role="radio"]')].map(o => o.getAttribute("aria-label") ?? o.textContent))
+      .toEqual(["AutomaticGemini 4 Neon", "Gemini · Gemini 4 Neon"]);
+    await act(async () => visionDialog.querySelector<HTMLElement>('[role="radio"][aria-label="Gemini · Gemini 4 Neon"]')!.click());
+    expect(container.querySelector('[role="dialog"][aria-label="Model selector"]')).toBeNull();
     expect(update).toHaveBeenLastCalledWith({ watching: "gemini:gemini-4-neon" });
     // A picked Hearing model Scarlet can't use says so in amber while Vision keeps working independently.
     saved = { ...saved, listening: "codex:gpt-6-astra-audio" };
