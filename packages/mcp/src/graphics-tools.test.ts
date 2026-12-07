@@ -468,6 +468,17 @@ describe("web_capture", () => {
     expect((await call(c, "web_capture", { url: "https://example.com/post", colorScheme: "sepia" })).isError).toBe(true);
   });
 
+  // How a graphic should look is the editor's skills' and style's to say, once (docs/AI-AGENTS.md rules 3 and 5).
+  it("keeps taste out of the graphics tools' own words", async () => {
+    const c = await connect();
+    const said = (await c.listTools()).tools.filter(t => t.name === "graphic_render" || t.name === "web_capture");
+    expect(said.map(t => t.name).sort()).toEqual(["graphic_render", "web_capture"]);
+    for (const tool of said) {
+      const text = `${tool.description} ${JSON.stringify(tool.inputSchema)}`;
+      for (const taste of [/always (prefer|pass)/i, /never cram/i, /feel free/i, /text-only/i, /clean camera/i, /480–560/]) expect(text, tool.name).not.toMatch(taste);
+    }
+  });
+
   it("is not offered to a harness without a shell", async () => {
     const c = await connect({ capabilities: bare });
     const names = await tools(c);

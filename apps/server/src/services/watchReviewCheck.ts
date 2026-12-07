@@ -466,19 +466,21 @@ function finish(ctx: Ctx, check: Task) {
   }
   // Each finding of the closing check is heard: reported, cleared with what plays there, or, left unsaid, flagged as it is.
   // A finding is cleared only once the review heard it close up: a long passage of the edit reads as the transcript does.
+  // What the picture does is cleared by a close watch instead: no listen shows a picture that flashes by.
   const left = leftNow();
   const playback = confirmedPlayback(ctx, check, project.head);
-  const listens = playback.filter(p => p.heard && p.to - p.from <= CLEAR_HEARD_MOST + 0.01);
+  const close = playback.filter(p => p.to - p.from <= CLEAR_HEARD_MOST + 0.01);
+  const listens = close.filter(p => p.heard), watches = close.filter(p => p.watched);
   if (final) reportPlayback(ctx, task, check, playback);
   const duration = timelineDuration(resolveTimeline(ctx, project, project.head));
   const cleared = read.cleared.filter(c => {
     const item = left.find(l => l.id === c.left);
-    return !!item && heardClose(listens, item, duration);
+    return !!item && heardClose(item.kind === "picture" ? watches : listens, item, duration);
   });
   const accounted = new Set([...read.findings.flatMap(f => f.left ? [f.left] : []), ...cleared.map(c => c.left)]);
   const unsaid = left.filter(l => !accounted.has(l.id)).map(l => ({ start: l.start, end: l.end, check: l.what }));
   if (cleared.length) ctx.log(`[watch-review] ${task.id}: heard ${cleared.length} closing-check finding${cleared.length === 1 ? "" : "s"} play right`);
-  if (read.cleared.length > cleared.length) ctx.log(`[watch-review] ${task.id}: ${read.cleared.length - cleared.length} cleared without a close listen, flagged as found`);
+  if (read.cleared.length > cleared.length) ctx.log(`[watch-review] ${task.id}: ${read.cleared.length - cleared.length} cleared without a close listen or watch, flagged as found`);
   const items: Flaggable[] = [...read.findings, ...unsaid];
   if (!items.length) return;
   const { flagged, todos } = bringToEditor(ctx, task, check, branch, items, final ? "Flagged what the final review found" : "Flagged unfixed watch-through findings", retry);
