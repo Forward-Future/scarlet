@@ -36,6 +36,8 @@ beforeEach(() => {
     custom: { url: null, urlFromEnv: false, hasKey: false, keyFromEnv: false, disabled: false },
   };
   vi.spyOn(desktop, "onHostStatus").mockImplementation(async cb => { report = cb; return () => { report = () => {}; }; });
+  vi.spyOn(desktop, "onAgentLogin").mockResolvedValue(() => {});
+  vi.spyOn(desktop, "agentLoginStatus").mockResolvedValue(null);
   vi.spyOn(desktop, "hostStatus").mockResolvedValue(host([
     claude,
     { id: "ollama", installed: true, loggedIn: true, models: ["qwen3:8b"] },
@@ -94,10 +96,11 @@ it("shows nothing outside the desktop app", async () => {
   expect(desktop.providerSettings).not.toHaveBeenCalled();
 });
 
-it("lists Ollama, LM Studio, OpenRouter and a custom endpoint with where each stands on this computer", async () => {
+it("lists sign-in providers alongside Ollama, LM Studio, OpenRouter and a custom endpoint with where each stands on this computer", async () => {
   await show();
-  expect(container.querySelector("#providers-heading")?.textContent).toBe("Other providers");
-  expect([...container.querySelectorAll("[data-provider]")].map(r => r.getAttribute("data-provider"))).toEqual(["ollama", "lmstudio", "openrouter", "custom"]);
+  expect(container.querySelector("#providers-heading")?.textContent).toBe("Providers");
+  expect([...container.querySelectorAll('[data-provider-group="sign-in"] [data-provider]')].map(r => r.getAttribute("data-provider"))).toEqual(["claude"]);
+  expect([...container.querySelectorAll('[data-provider-group="other"] [data-provider]')].map(r => r.getAttribute("data-provider"))).toEqual(["ollama", "lmstudio", "openrouter", "custom"]);
   expect(status("ollama")).toBe("1 model ready");
   expect(status("lmstudio")).toBe("Couldn’t reach LM Studio at http://gpu:1234.");
   expect(status("openrouter")).toBe("Add your OpenRouter key to use its models.");
@@ -109,6 +112,28 @@ it("lists Ollama, LM Studio, OpenRouter and a custom endpoint with where each st
   // Running/configured providers have interactive on/off switches; unconfigured ones show off and disabled.
   expect([toggle("Ollama"), toggle("LM Studio"), toggle("OpenRouter"), toggle("Custom endpoint")].map(t => [t.getAttribute("aria-checked"), t.disabled]))
     .toEqual([["true", false], ["true", false], ["false", true], ["false", true]]);
+});
+
+it("lets you sign in to a disconnected provider or sign in again right from Providers", async () => {
+  vi.mocked(desktop.hostStatus).mockResolvedValue(host([
+    { id: "claude", installed: true, loggedIn: true, auth: "subscription", plan: "max" },
+    { id: "codex", installed: true, loggedIn: false },
+    { id: "gemini", installed: false },
+  ]));
+  const start = vi.spyOn(desktop, "agentLoginStart").mockImplementation(async agent => ({ agent, state: "waiting", acceptsCode: agent !== "codex" }));
+  await show();
+  expect([...container.querySelectorAll('[data-provider-group="sign-in"] [data-provider]')].map(r => r.getAttribute("data-provider")))
+    .toEqual(["claude", "codex", "gemini"]);
+  expect(row("claude").textContent).toContain("Max subscription");
+  expect(button(row("claude"), "Sign in again")).toBeDefined();
+  expect(row("codex").textContent).toContain("Not signed in");
+  expect(button(row("codex"), "Sign in with ChatGPT")).toBeDefined();
+  expect(row("gemini").textContent).toContain("Not installed on this computer");
+  expect(button(row("gemini"), "Install Gemini")).toBeDefined();
+  await act(async () => button(row("codex"), "Sign in with ChatGPT")!.click());
+  expect(start).toHaveBeenCalledWith("codex");
+  await act(async () => button(row("claude"), "Sign in again")!.click());
+  expect(start).toHaveBeenCalledWith("claude");
 });
 
 it("disables switches on local servers that aren't running and have no custom address", async () => {

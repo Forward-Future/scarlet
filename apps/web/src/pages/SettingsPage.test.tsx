@@ -215,19 +215,25 @@ it("leaves Esc to an open list, which closes without leaving Settings", async ()
   expect(el.textContent).toBe("Project library");
 });
 
-it("says who is signed in once on Accounts, in the card, and has no default to pick on Media that the selector would override", async () => {
+it("says who is signed in once on Models & accounts, and has no default to pick on Media that the selector would override", async () => {
   const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } as typeof settings }));
   await open("/settings#accounts");
-  // No menu over the card lists the same sign-ins again.
+  // Old #accounts link opens the combined Models & accounts section, with no duplicate sign-in card.
+  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Models & accounts");
   expect(el.querySelector('[aria-haspopup="menu"]')).toBeNull();
   expect(el.querySelectorAll("#hosts")).toHaveLength(1);
-  expect(el.querySelector(".settings-page")!.firstElementChild!.nextElementSibling!.id).toBe("hosts");
   // A link to the sign-in card opens the section it's in.
   await act(async () => root.unmount());
   root = createRoot(el);
   await open("/settings#hosts");
-  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Accounts");
+  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Models & accounts");
   expect(el.querySelectorAll("#hosts")).toHaveLength(1);
+  // A link to YouTube also opens the combined Models & accounts section.
+  await act(async () => root.unmount());
+  root = createRoot(el);
+  await open("/settings#youtube");
+  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Models & accounts");
+  expect(el.querySelector("#youtube-settings")).not.toBeNull();
   await press("Media");
   // The model is picked in the selector, which a default here never changed once one was picked.
   expect(el.querySelector("form h2")?.textContent).toBe("Speech transcription");
@@ -636,6 +642,48 @@ it("says on Models what is true signed in or not: no models until Claude Code or
   }
 });
 
+it("shows disconnected provider sign-in and Sign in again right inside Settings → Models on desktop", async () => {
+  const prevHosts = useHostsStore.getState();
+  (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+  const claude = { id: "claude" as const, installed: true, loggedIn: true, auth: "subscription" as const, plan: "max", models: ["opus"], modelLabels: { opus: "Opus 5.5" } };
+  const gemini = { id: "gemini" as const, installed: true, loggedIn: false };
+  vi.spyOn(desktop, "onHostStatus").mockResolvedValue(() => {});
+  vi.spyOn(desktop, "hostStatus").mockResolvedValue({
+    hostId: "local",
+    agents: [claude, gemini],
+    running: [],
+    connected: true,
+    serverUrl: null,
+    name: "Studio Mac",
+    error: null,
+    mcpCommand: null,
+    configured: true,
+  });
+  vi.spyOn(desktop, "onAgentLogin").mockResolvedValue(() => {});
+  vi.spyOn(desktop, "agentLoginStatus").mockResolvedValue(null);
+  vi.spyOn(desktop, "providerSettings").mockResolvedValue({
+    ollama: { url: null, disabled: false },
+    lmstudio: { url: null, disabled: false },
+    openrouter: { hasKey: false, keyFromEnv: false, disabled: false },
+    custom: { url: null, urlFromEnv: false, hasKey: false, keyFromEnv: false, disabled: false },
+  });
+  const startLogin = vi.spyOn(desktop, "agentLoginStart").mockResolvedValue({ agent: "gemini", state: "waiting", acceptsCode: true });
+  try {
+    useHostsStore.setState({ status: "ready", error: null, hosts: [{ ...buildDb().hosts[0]!, online: true, agents: [claude, gemini] }] });
+    await open("/settings#models");
+    await act(async () => {});
+    expect(el.querySelector("#providers-heading")?.textContent).toBe("Providers");
+    const geminiRow = el.querySelector('[data-provider-group="sign-in"] [data-provider="gemini"]')!;
+    expect(geminiRow.textContent).toContain("Not signed in");
+    const signInBtn = [...geminiRow.querySelectorAll("button")].find(b => b.textContent?.trim() === "Sign in with Google")!;
+    await act(async () => signInBtn.click());
+    expect(startLogin).toHaveBeenCalledWith("gemini");
+  } finally {
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    await act(async () => useHostsStore.setState(prevHosts, true));
+  }
+});
+
 it("omits the removed dictation review and workspace layout settings", async () => {
   await open("/settings");
   expect(el.textContent).not.toContain("Review dictation before sending");
@@ -705,15 +753,15 @@ it("lists the sections down the left in groups, with the open one named over its
   await open("/settings");
   const nav = el.querySelector('aside nav[aria-label="Settings sections"]')!;
   expect([...nav.querySelectorAll(".settings-nav-group")].map(group => [...group.querySelectorAll("a")].map(a => a.textContent)))
-    .toEqual([["General", "Accounts", "Models", "Media"], ["Skills", "Styles", "Shortcuts"], ["Usage", "Advanced", "About"]]);
+    .toEqual([["General", "Models & accounts", "Media"], ["Skills", "Styles", "Shortcuts"], ["Usage", "Advanced", "About"]]);
   expect(heading()).toBe("Settings");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("General");
-  // General is how Scarlet works with the editor; what it signs in to and the footage have sections of their own.
+  // General is how Scarlet works with the editor; models/accounts and footage have sections of their own.
   for (const card of [".check-in-preferences", ".learning-preferences", "#import-export"]) expect(el.querySelector(card)).not.toBeNull();
   for (const id of ["#hosts", "#youtube-settings", "#linked-settings", "#tr-provider", "#media-storage"]) expect(el.querySelector(id)).toBeNull();
-  await press("Accounts");
-  expect(el.querySelector(".settings-section-title")?.textContent).toBe("Accounts");
-  expect(nav.querySelector('a[aria-current="page"]')?.textContent).toBe("Accounts");
+  await press("Models & accounts");
+  expect(el.querySelector(".settings-section-title")?.textContent).toBe("Models & accounts");
+  expect(nav.querySelector('a[aria-current="page"]')?.textContent).toBe("Models & accounts");
 });
 
 it("hides the Learn section until Learn from videos is turned on in Alpha features", async () => {
@@ -734,8 +782,8 @@ it("gives the editor's other computers a section of their own, Connections, list
   const sections = () => [...el.querySelectorAll('nav[aria-label="Settings sections"] a')].map(a => a.textContent);
   linked.available = true;
   linked.view = { state: "off", device: { id: "11111111-1111-4111-8111-111111111111", name: "MacBook Pro" }, peers: [] } as unknown as LinkedDevicesView;
-  await open("/settings#accounts");
-  expect(sections().slice(0, 4)).toEqual(["General", "Accounts", "Connections", "Models"]);
+  await open("/settings#models");
+  expect(sections().slice(0, 4)).toEqual(["General", "Models & accounts", "Connections", "Media"]);
   expect(el.querySelector("#linked-settings")).toBeNull();
   await press("Connections");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("Connections");

@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { RECOMMENDED_MODELS, type AgentId } from "@scarlet/shared";
+import { activeDevice, IS_MOCK } from "../../lib/client";
+import { showsThisComputer } from "../../lib/computerApi";
+import { isDesktop } from "../../lib/desktop";
 import { ModelProviders } from "../agent/ModelProviders";
 import { Link } from "react-router-dom";
 import { ModelRefreshButton, ModelRefreshFeedback, useModelRefresh } from "../agent/ModelRefresh";
@@ -8,6 +11,7 @@ import { AGENT_LABEL, onlineAgents, useHostsStore } from "../../stores/hosts";
 import { isChoiceHidden, modelChoices, newProjectModel, OPT_IN_PROVIDERS, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
 import { useUiStore } from "../../stores/ui";
 import { FavoriteButton } from "../agent/FavoriteButton";
+import { AgentSignIn, canSignIn, SIGN_IN_ORDER, useLocalHost } from "./AgentSignIn";
 import { Icon, Loading, SectionTitle, Toggle } from "../ui/primitives";
 
 interface ScrollCue {
@@ -60,11 +64,24 @@ export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
   const listRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const refresh = useModelRefresh();
+  const localHost = useLocalHost();
+  const remote = Boolean(activeDevice) && !showsThisComputer();
+  const localAgents = isDesktop() && !IS_MOCK && !remote ? (localHost?.agents ?? []) : [];
   const agents = onlineAgents(hosts, customOpenaiModels, customClaudeModels, customGeminiModels);
   const choices = modelChoices(agents);
   const query = search.trim().toLowerCase();
-  const providers = agents.filter(a => choices.some(m => m.agent === a.id)).map(a => a.id);
+  const onlineProviders = agents.filter(a => choices.some(m => m.agent === a.id)).map(a => a.id);
+  const disconnectedLocal = localAgents.filter(a => a.installed && canSignIn(a.id) && a.loggedIn === false && !onlineProviders.includes(a.id));
+  const disconnectedIds = disconnectedLocal.map(a => a.id);
+  const providers: AgentId[] = disconnectedLocal.length === 0
+    ? onlineProviders
+    : [
+      ...SIGN_IN_ORDER.filter(id => onlineProviders.includes(id) || disconnectedIds.includes(id)),
+      ...onlineProviders.filter(id => !canSignIn(id)),
+    ];
   const active = providers.find(id => id === provider) ?? providers[0];
+  const activeLocalSignIn = active && canSignIn(active) ? localAgents.find(a => a.id === active) : undefined;
+  const activeDisconnected = Boolean(active && disconnectedIds.includes(active));
   const catalog = choices.filter(m => m.agent === active);
   const isHidden = (choice: ModelChoice) => isChoiceHidden(prefs, choice, choices);
   const startingModel = newProjectModel(appModel, agents, prefs);
@@ -203,9 +220,21 @@ export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
       {!choices.length && (status === "loading" ? <Loading label="Reading models…" /> :
         // Every model a signed-in agent offers is listed, so none at all means its list couldn't be read.
         agents.length ? <p className="mt-4 text-[13px] text-muted">Couldn’t read the model list. Refresh models to try again, and update Claude Code, Codex or Gemini if it still fails.</p> :
-        <p className="mt-4 text-[13px] text-muted">Models appear when Claude Code, Codex or Gemini is online. <ManageSignIn onSignIn={onSignIn} /></p>)}
+        !providers.length && <p className="mt-4 text-[13px] text-muted">Models appear when Claude Code, Codex or Gemini is online. <ManageSignIn onSignIn={onSignIn} /></p>)}
       {active && <div className="mt-4">
-        <ModelProviders providers={providers} active={active} onChange={id => { setProvider(id); setSearch(""); }} />
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
+          <ModelProviders providers={providers} active={active} warnProviders={disconnectedIds} borderless onChange={id => { setProvider(id); setSearch(""); }} />
+          {!activeDisconnected && activeLocalSignIn && <AgentSignIn key={activeLocalSignIn.id} agent={activeLocalSignIn} />}
+        </div>
+        {activeDisconnected && activeLocalSignIn ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 py-4" data-provider-disconnected={active}>
+            <div className="min-w-0">
+              <div className="text-[13px] font-medium text-fg">{AGENT_LABEL[active]} isn’t signed in</div>
+              <p className="mt-0.5 text-[12px] text-muted">Sign in to use {AGENT_LABEL[active]} models in Scarlet.</p>
+            </div>
+            <AgentSignIn key={activeLocalSignIn.id} agent={activeLocalSignIn} />
+          </div>
+        ) : <>
         <div className="flex flex-wrap items-center gap-2 py-3">
           <label className="field flex min-w-32 flex-1 items-center gap-2 text-muted">
             <Icon name="search" />
@@ -270,6 +299,7 @@ export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
               </button>
             </div>
           )}
+        </>}
         </>}
       </div>}
     </section>
