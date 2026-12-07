@@ -1,18 +1,19 @@
 import { stripFrontmatter, type WatchReviewCheckContext } from "@scarlet/mcp/prompt";
 import { CLEAR_HEARD_MOST, editFlagGroup, FLAG_CHECK_MOST, FlagEditRequest, isProjectEditTask, namedTimelineEdits, requestText, threadTimeline, type AgentId, type ClosingLeftover, type Task } from "@scarlet/shared";
-import { clipEnd, makeTimeMap, mergeRanges, newId, timelineDuration, type Marker, type Timeline } from "@scarlet/timeline";
+import { clipEnd, makeTimeMap, mergeRanges, newId, subtractRanges, timelineDuration, type Marker, type Timeline } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
 import { HttpError } from "../errors.js";
 import { resolveBranchHeader, resolveBranchProject } from "./branches.js";
 import { flagEdit } from "./changes/editReviews.js";
 import { persistProposal } from "./changes/propose.js";
-import { heardAnswer, reviewerFor } from "./listening.js";
+import { helperAnswer, reviewerFor } from "./listening.js";
 import { HEARD_AROUND, versionJoins } from "./joinsHeard.js";
-import { taskSkills } from "./skills.js";
+import { taskSkillContext } from "./skills.js";
 import { resolvePromptStyleGuides } from "./styleGuides.js";
-import { runAttemptIds, runAttempts, runRoot } from "./runAttempts.js";
-import { createTask } from "./tasks.js";
+import { requestAnswers, runAttemptIds, runAttempts, runRoot } from "./runAttempts.js";
+import { logActivity } from "./activity.js";
+import { createTask, saveTask } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
 
@@ -20,20 +21,14 @@ const seconds = (n: number) => +n.toFixed(3);
 
 /** Completed edit watch-throughs (not raw-source watches) requested by this run, its earlier attempts, or its hand-offs. */
 export function editWatchIdsFor(ctx: Ctx, task: Task): string[] {
-  const attempts = runAttemptIds(task.projectId, runRoot(task));
-  const handOffs = ctx.repos.tasks.select(
-    `project_id = ? AND kind = 'hand_off' AND json_extract(json, '$.context.checksTaskId') IN (${attempts.sql})`,
-    [task.projectId, ...attempts.params],
-  );
-  const askers = [...attempts.params, ...handOffs.map(h => h.id)];
-  const placeholders = askers.map(() => "?").join(", ");
   const watches = ctx.repos.tasks.select(
-    `project_id = ? AND kind = 'listen_check' AND state = 'done' AND json_extract(json, '$.context.checksTaskId') IN (${placeholders})`,
-    [task.projectId, ...askers],
+    `project_id = ? AND kind = 'listen_check' AND state = 'done'
+      AND json_extract(json, '$.context.checksTaskId') IN (SELECT value FROM json_each(?))`,
+    [task.projectId, JSON.stringify(runTaskIds(ctx, task))],
     "created_at ASC, rowid ASC",
   );
   return watches
-    .filter(w => Boolean(w.context.watchCheck?.version) && "answer" in heardAnswer(w.summary))
+    .filter(w => Boolean(w.context.watchCheck?.version) && "answer" in helperAnswer(ctx, w))
     .map(w => w.id);
 }
 
@@ -71,15 +66,33 @@ function askedOffStyle(ctx: Ctx, task: Task, known: ReadonlySet<string>): Array<
   return [...asks].map(([graphic, asked]) => ({ graphic, asked }));
 }
 
-/** Stretches of `version` the review heard as the viewer will, each at most `CLEAR_HEARD_MOST` seconds long. */
-function closeListens(ctx: Ctx, check: Task, version: string): Array<{ from: number; to: number }> {
+/** Delivery events from older hosts, a different version or a different reviewer cannot clear this review. */
+function confirmedPlayback(ctx: Ctx, check: Task, version: string) {
   const rows = ctx.db.prepare(`SELECT json_extract(json,'$.data') AS data FROM task_events
-    WHERE task_id = ? AND json_extract(json,'$.data.kind') = 'edit_heard'`).all(check.id) as { data: string }[];
+    WHERE task_id = ? AND json_extract(json,'$.data.kind') IN ('edit_heard','edit_watched')
+      AND json_extract(json,'$.data.confirmed') = 1 AND json_extract(json,'$.data.version') = ?`).all(check.id, version) as { data: string }[];
   return rows.flatMap(row => {
-    const data = JSON.parse(row.data) as { version?: unknown; from?: unknown; to?: unknown };
-    const from = Number(data.from), to = Number(data.to);
-    return data.version === version && Number.isFinite(from) && Number.isFinite(to) && to > from && to - from <= CLEAR_HEARD_MOST + 0.01
-      ? [{ from, to }] : [];
+    const { kind, from, to, watched } = JSON.parse(row.data);
+    return Number.isFinite(from) && Number.isFinite(to) && from >= 0 && to > from
+      ? [{ from: seconds(from), to: seconds(to), heard: kind === "edit_heard", watched: watched === true }] : [];
+  });
+}
+
+/** Keep separate gaps for picture and sound. Silent or slowed playback cannot cover a listen. */
+function reportPlayback(ctx: Ctx, task: Task, check: Task, playback: ReturnType<typeof confirmedPlayback>) {
+  const { version, final } = watchReviewCheckContext(ctx, check);
+  if (!final?.scope.length) return;
+  const gaps = (channel: "heard" | "watched") => subtractRanges(final.scope,
+    playback.filter(p => p[channel]).map(p => ({ start: p.from, end: p.to })));
+  const unheard = gaps("heard"), unwatched = gaps("watched");
+  const none = !playback.some(p => (p.heard || p.watched) && final.scope.some(r => p.from < r.end && p.to > r.start));
+  const status = none ? "unverified" : unheard.length || unwatched.length ? "partial" : "complete";
+  const reviewPlayback = { version, status, unheard, unwatched } satisfies NonNullable<Task["reviewPlayback"]>;
+  saveTask(ctx, { ...task, reviewPlayback });
+  if (status !== "complete") logActivity(ctx, {
+    projectId: task.projectId, actor: { type: "scarlet", name: "Scarlet" }, type: "request.review_incomplete",
+    summary: none ? "Scarlet couldn’t verify playback of this edit." : "Scarlet verified only part of this edit’s playback.",
+    data: { taskId: task.id, ...reviewPlayback },
   });
 }
 
@@ -103,10 +116,10 @@ function runChanges(ctx: Ctx, task: Task) {
 
 /** What the pass's closing check left, the latest reading of the run, where it plays on `head`; what a later edit took out is gone. */
 function closingLeftOn(ctx: Ctx, task: Task, head: Timeline, fps: number): ClosingLeftover[] {
-  const audits = ctx.repos.tasks.select(runAttempts(task.projectId, runRoot(task)).where, runAttempts(task.projectId, runRoot(task)).params)
-    .filter(t => t.repeatAudit?.left?.length && t.repeatAudit.checkedAt)
-    .sort((a, b) => (a.repeatAudit!.checkedAt! < b.repeatAudit!.checkedAt! ? -1 : 1));
-  const audit = audits.at(-1)?.repeatAudit;
+  // A completed check with no findings supersedes earlier findings too. Break timestamp ties by attempt.
+  const attempts = runAttempts(task.projectId, runRoot(task));
+  const audit = ctx.repos.tasks.select(attempts.where, attempts.params,
+    "json_extract(json, '$.repeatAudit.checkedAt') DESC, created_at DESC, rowid DESC").find(t => t.repeatAudit?.checkedAt)?.repeatAudit;
   if (!audit?.left?.length) return [];
   const read = audit.version === head.version ? head : ctx.repos.versions.get(task.projectId, audit.version)?.timeline;
   if (!read) return [];
@@ -146,7 +159,7 @@ function start(ctx: Ctx, task: Task, watchCheckIds: string[], again = false) {
     agent: by.agent as AgentId,
     model: by.model,
     fast: by.agent === task.agent && by.model === task.model ? task.fast : undefined,
-    instruction: "Review the finished edit: watch it, hear every join, check it against what the editor asked, their skills, style and notes. Return what plays wrong and isn't already flagged as JSON.",
+    instruction: "Review the finished edit using the available evidence against the editor’s request, replies, skills, style and notes. Return what plays wrong and isn't already flagged as JSON.",
     context: {
       checksTaskId: task.id,
       watchCheckIds,
@@ -201,7 +214,7 @@ export function watchReviewCheckContext(ctx: Ctx, check: Task): WatchReviewCheck
     const w = ctx.repos.tasks.get(id);
     const wc = w?.context.watchCheck;
     if (!w || w.projectId !== task.projectId || !wc?.version) continue;
-    const heard = heardAnswer(w.summary);
+    const heard = helperAnswer(ctx, w);
     if (!("answer" in heard)) continue;
     const watchedTl = read(wc.version);
     const map = watchedTl ? makeTimeMap(watchedTl, head, project.settings.fps) : undefined;
@@ -265,9 +278,9 @@ export function watchReviewCheckContext(ctx: Ctx, check: Task): WatchReviewCheck
   const covered = touched.reduce((sum, r) => sum + r.end - r.start, 0);
   const reviewed = covered > duration * WHOLE_WHEN ? [{ start: 0, end: seconds(duration) }] : touched.map(r => ({ start: seconds(r.start), end: seconds(r.end) }));
   const inScope = (t: number) => reviewed.some(r => r.start <= t && t <= r.end);
-  const skills = final ? taskSkills(ctx, root) : [];
+  const { skills, styleSkills } = final ? taskSkillContext(ctx, task) : { skills: [], styleSkills: [] };
   const usedMedia = new Set(head.tracks.flatMap(t => t.clips.flatMap(c => c.kind === "media" ? [c.mediaId] : [])));
-  const styles = final ? resolvePromptStyleGuides(ctx, root, skills) : [];
+  const styles = final ? resolvePromptStyleGuides(ctx, task, styleSkills) : [];
   const mediaById = new Map(project.media.map(m => [m.id, m]));
   // Each graphic the review watches, as it plays: the review sets its layout beside the style's.
   const graphics = final ? head.tracks.filter(t => !t.hidden).flatMap(t => t.clips.flatMap(c => {
@@ -281,6 +294,7 @@ export function watchReviewCheckContext(ctx: Ctx, check: Task): WatchReviewCheck
   const offStyle = final ? askedOffStyle(ctx, task, new Set(styles.flatMap(g => g.graphics.map(gr => gr.id)))) : [];
   return {
     asked: requestText(root),
+    ...(final && { answers: requestAnswers(ctx, task) }),
     version: head.version,
     duration: seconds(duration),
     watches,
@@ -444,13 +458,18 @@ function finish(ctx: Ctx, check: Task) {
   const read = parseFindings(check.summary);
   if (read === null) {
     ctx.log(`[watch-review] unreadable check output for ${task.id}`);
-    if (check.context.recheckingWatchReview) flagLeftovers(ctx, task, branch, leftNow());
+    if (check.context.recheckingWatchReview && final) {
+      reportPlayback(ctx, task, check, []);
+      flagLeftovers(ctx, task, branch, leftNow());
+    }
     return retry();
   }
   // Each finding of the closing check is heard: reported, cleared with what plays there, or, left unsaid, flagged as it is.
   // A finding is cleared only once the review heard it close up: a long passage of the edit reads as the transcript does.
   const left = leftNow();
-  const listens = closeListens(ctx, check, project.head);
+  const playback = confirmedPlayback(ctx, check, project.head);
+  const listens = playback.filter(p => p.heard && p.to - p.from <= CLEAR_HEARD_MOST + 0.01);
+  if (final) reportPlayback(ctx, task, check, playback);
   const duration = timelineDuration(resolveTimeline(ctx, project, project.head));
   const cleared = read.cleared.filter(c => {
     const item = left.find(l => l.id === c.left);
@@ -482,6 +501,7 @@ export function checkWatchReviews(ctx: Ctx, task: Task) {
       }
       if (task.context.finalReview) {
         const project = resolveBranchProject(ctx, req.projectId, task.context.branch ?? req.context.branch);
+        if (project.head === task.context.version) reportPlayback(ctx, req, task, []);
         if (project.head) flagLeftovers(ctx, req, { branch: task.context.branch, branchId: task.context.branchId },
           closingLeftOn(ctx, req, resolveTimeline(ctx, project, project.head), project.settings.fps));
       }

@@ -5,14 +5,15 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { createProject, type Change } from "@scarlet/timeline";
 import { ATTEMPT_HEADER, DEFAULT_TASK_MODELS, TASK_HEADER, type AgentAvailability, type AgentHost, type Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
-import { accessToken } from "../auth.js";
+import { accessToken, localUser } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { handOff, handOffTypes } from "./taskModels.js";
 import { startDecisionCheck } from "./learnings.js";
 import { followUpInstruction, taskPrompt } from "./taskPrompts.js";
 import { appendTaskEvent, cancelTask, completeTask, createTask } from "./tasks.js";
 import { claimTask } from "./taskQueue.js";
-import { holdProjectEditing, recoverTasks } from "./taskRecovery.js";
+import { finishRun, holdProjectEditing, interruptTask, recoverTasks } from "./taskRecovery.js";
+import { createNote } from "./notes.js";
 
 let dataDir: string;
 let workspace: ScarletApp;
@@ -69,6 +70,30 @@ it("hands off only kinds of work given to another model that is signed in now", 
   // The prompt lists each kind, its model, and what counts as it so hand_off's tool schema stays static.
   expect(prompt).toContain("Motion graphics");
   expect(prompt).toContain("`hand_off`");
+});
+
+it("gives a hand-off the selected image, previous answers, notes, review choice and target edit", async () => {
+  ctx.repos.settings.update({ taskModels: graphics("gemini:gemini-3-pro") });
+  const host = hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true, models: ["gemini-3-pro"] }]);
+  const project = ctx.repos.projects.insert(createProject("Interview"));
+  for (const id of ["still_a", "still_b"]) {
+    ctx.repos.projects.putMedia(project.id, { id, kind: "image", name: id + ".png", path: id + ".png", width: 1280, height: 720 }, "ready");
+  }
+  const { note } = await createNote(ctx, localUser(ctx), project.id, { time: 5, text: "Keep the title below the logo." });
+  const selected = { time: 5, mediaIds: ["still_b"], reviewAllCuts: true, noteIds: [note.id], changeId: "chg_title", editIndex: 0 };
+  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "Use this still for the title.", context: selected, createdBy: by });
+  const asked = appendTaskEvent(ctx, claimTask(ctx, host, task.id)!, { type: "question", text: "Which colour?" }).task;
+  const reply = appendTaskEvent(ctx, asked, { type: "answer", text: "Use bright teal." }).task;
+  const parent = claimTask(ctx, host, reply.id)!;
+  await handOff(ctx, parent.id, { type: "Motion graphics", brief: "Make the title." }, 0);
+  const [run] = ctx.repos.tasks.select("kind = 'hand_off'");
+  expect(run?.context).toMatchObject(selected);
+  const prompt = taskPrompt(ctx, run!).instruction;
+  expect(prompt).toContain('Project media referenced by the editor: "still_b.png"');
+  expect(prompt).toContain("Use bright teal.");
+  expect(prompt).toContain(note.text);
+  expect(prompt).toContain("requested individual review");
+  expect(prompt).toContain("Selected edit index: 0");
 });
 
 it("runs the hand-off beside the request with the editor's model, and its edits join the request with who made them", async () => {
@@ -137,6 +162,92 @@ async function handOffWithLook() {
     context: { checksTaskId: run.id, areaCheck: { mediaId: "med_screen", at: 12 } }, createdBy: run.createdBy });
   return { host, claude, run, look };
 }
+
+it("uses the latest answer for a repeated brief without duplicating work or changing an explicit poll", async () => {
+  const { host, claude, run } = await handOffWithLook();
+  const ask = (brief: string) => handOff(ctx, claude.id, { type: "Motion graphics", brief }, 0);
+  completeTask(ctx, run, { state: "done", summary: "Used the old logo." });
+  expect(await ask(run.instruction)).toMatchObject({ state: "done", handoffId: run.id });
+  await ask("Add a bumper");
+  const active = claimTask(ctx, host, undefined, [], undefined, ["gemini"])!;
+  const queued = await ask("Add closing credits");
+  ctx.repos.projects.putMedia(claude.projectId, { id: "logo", kind: "image", name: "corrected.png", path: "corrected.png" }, "ready");
+  appendTaskEvent(ctx, ctx.repos.tasks.get(claude.id)!, { type: "question", text: "Which logo?" });
+  const answer = await api("POST", `/tasks/${claude.id}/answer`, { text: "Use the corrected logo.", mediaIds: ["logo"] }, {});
+  expect(answer.status).toBe(200);
+  expect(claimTask(ctx, host, claude.id)?.state).toBe("claimed");
+
+  expect(await handOff(ctx, claude.id, { handoffId: run.id }, 0)).toMatchObject({ state: "done", summary: "Used the old logo." });
+  expect(await ask("Add a bumper")).toMatchObject({ state: "working", handoffId: active.id });
+  expect(ctx.repos.tasks.get(active.id)?.state).toBe("claimed");
+  const revised = await ask(run.instruction);
+  expect(revised.state).toBe("working");
+  expect(await ask(run.instruction)).toEqual(revised);
+  expect(await ask("Add closing credits")).toEqual(queued);
+  const all = ctx.repos.tasks.select("kind = 'hand_off'");
+  expect(all).toHaveLength(4);
+  for (const child of all.filter(t => t.state === "queued")) {
+    expect(child.context.mediaIds).toEqual(["logo"]);
+    expect(taskPrompt(ctx, child).instruction).toContain("Use the corrected logo.");
+  }
+  const title = all.find(t => t.state === "queued" && t.instruction === run.instruction)!;
+  completeTask(ctx, claimTask(ctx, host, title.id)!, { state: "done", summary: "Used the corrected logo." });
+  expect(await ask(run.instruction)).toMatchObject({ state: "done", handoffId: title.id, summary: "Used the corrected logo." });
+});
+
+it("keeps the request open for all hand-offs, including their late saves, after the main model finishes", async () => {
+  const { host, claude, run } = await handOffWithLook();
+  await handOff(ctx, claude.id, { type: "Motion graphics", brief: "Add a second title" }, 0);
+  const second = ctx.repos.tasks.select("kind = 'hand_off' AND state = 'queued'")[0]!;
+  const finish = () => finishRun(ctx, ctx.repos.tasks.get(claude.id)!, { state: "done", summary: "Added both titles." });
+  const pending = finish();
+  expect(pending).toMatchObject({ state: "running", hostId: null });
+  expect(finish().pendingHandOffs?.ids).toHaveLength(2);
+  expect(interruptTask(ctx, claude.id).state).toBe("running");
+  const late = await api("POST", `/tasks/${claude.id}/question`, { text: "Still there?", startedAt: pending.startedAt }, {});
+  expect(await late.json()).toEqual({ waiting: false });
+  const stale = await api("POST", `/projects/${claude.projectId}/hand-off?wait=0`, { taskId: claude.id, type: "Motion graphics", brief: "A late title" },
+    { [TASK_HEADER]: claude.id, [ATTEMPT_HEADER]: pending.startedAt! });
+  expect(stale.status).toBe(409);
+  expect(ctx.repos.tasks.get(run.id)?.state).toBe("claimed");
+  expect(ctx.repos.tasks.select("kind = 'watch_review_check'")).toHaveLength(0);
+  const saved = await api("POST", `/projects/${claude.projectId}/changes`, { intent: "requested", description: "First title",
+    ops: [{ op: "addMarker", marker: { id: "m", time: 5, text: "Ana" } }] }, { [TASK_HEADER]: run.id, [ATTEMPT_HEADER]: run.startedAt! });
+  expect(saved.status, await saved.clone().text()).toBe(201);
+  const { change } = await saved.json() as { change: Change };
+  completeTask(ctx, ctx.repos.tasks.get(run.id)!, { state: "done" });
+  expect(ctx.repos.tasks.get(claude.id)?.state).toBe("running");
+  const last = claimTask(ctx, host, second.id)!;
+  expect(last.state).toBe("claimed");
+  completeTask(ctx, last, { state: "done" });
+  expect(ctx.repos.tasks.get(claude.id)).toMatchObject({ state: "done", summary: "Added both titles.", changeIds: [change.id] });
+  expect(ctx.repos.tasks.get(claude.id)?.pendingHandOffs).toBeUndefined();
+});
+
+it("waits through a hand-off reconnect and accepts the replacement worker's result", async () => {
+  const { host, claude, run } = await handOffWithLook();
+  completeTask(ctx, ctx.repos.tasks.get(claude.id)!, { state: "done", summary: "Added the title." });
+  const dropped = ctx.db.transaction(() => finishRun(ctx, run, {
+    state: "failed", error: "There was a network issue connecting to the server, please try again.",
+  }), "immediate")();
+  const next = ctx.repos.tasks.get(dropped.retryTaskId!)!;
+  expect(next.state).toBe("queued");
+  recoverTasks(ctx, true);
+  expect(ctx.repos.tasks.get(claude.id)?.state).toBe("running");
+  ctx.repos.tasks.put({ ...next, retryAfter: undefined });
+  const claimed = claimTask(ctx, host, next.id)!;
+  completeTask(ctx, claimed, { state: "done" });
+  expect(ctx.repos.tasks.get(claude.id)).toMatchObject({ state: "done", summary: "Added the title." });
+});
+
+it("cannot report success for an unfinished hand-off, even after recovery", async () => {
+  const { claude, run } = await handOffWithLook();
+  const pending = completeTask(ctx, ctx.repos.tasks.get(claude.id)!, { state: "done", summary: "Added it." });
+  expect(pending.state).toBe("running");
+  ctx.repos.tasks.put({ ...run, state: "failed", error: "Render failed." });
+  recoverTasks(ctx, true);
+  expect(ctx.repos.tasks.get(claude.id)).toMatchObject({ state: "failed", interrupted: true, error: expect.stringContaining("delegated edit") });
+});
 
 it("leaves no look at a frame waiting once the hand-off that asked for it finishes or is stopped", async () => {
   const done = await handOffWithLook();

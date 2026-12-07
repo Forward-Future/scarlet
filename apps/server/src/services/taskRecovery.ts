@@ -15,7 +15,7 @@ import { saveLayers } from "./layerCheck.js";
 import { recoverOrphanedLearnings, skillEditEnded, startLearningCheck } from "./learnings.js";
 import { runAttempts, runRoot } from "./runAttempts.js";
 import { recoveryInstruction, savedChanges } from "./taskRecap.js";
-import { appendTaskEvent, cancelTask, completeTask, createTask, dropOrphanedChecks, dropWaitingLooks, editsDialogue, FINISHED_TASK, hasTranscript, PROJECT_EDIT_KINDS, recordWorkThrough, returnRulesLeftWithQuestions, saveTask } from "./tasks.js";
+import { appendTaskEvent, cancelTask, completeTask, createTask, dropOrphanedChecks, dropWaitingLooks, editsDialogue, FINISHED_TASK, hasTranscript, PROJECT_EDIT_KINDS, recordWorkThrough, returnRulesLeftWithQuestions, saveTask, settleHandOffs } from "./tasks.js";
 
 /** A run that keeps losing its worker stops carrying on by itself after this many attempts, and waits for the editor. */
 const LOST_WORKER_ATTEMPTS = 3;
@@ -178,6 +178,7 @@ function reconcileTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, 
  * carries on by itself in its CLI session after a wait, so the editor isn't left to notice and ask again.
  */
 export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest): Task {
+  if (task.pendingHandOffs) return task;
   if (body.sessionId && !task.session && harnessResumes(task.agent)) {
     task = saveTask(ctx, { ...task, session: { agent: task.agent, id: body.sessionId } });
   }
@@ -353,7 +354,7 @@ export function interruptTask(ctx: Ctx, taskId: string, ifStartedAt?: string, qu
   return ctx.db.transaction(() => {
     const task = ctx.repos.tasks.get(taskId);
     if (!task) throw notFound("task");
-    if (ifStartedAt && task.startedAt !== ifStartedAt) return task;
+    if (task.pendingHandOffs || (ifStartedAt && task.startedAt !== ifStartedAt)) return task;
     // A question, editor cancellation or completion may already have won the race with shutdown.
     if (task.state !== "claimed" && task.state !== "running") return task;
     const worker = ctx.db.prepare("SELECT worker_pid FROM tasks WHERE id = ?").get(taskId) as { worker_pid: number | null };
@@ -374,7 +375,8 @@ export function recoverTasks(ctx: Ctx, starting = false, inherited = false): voi
     for (const id of ctx.transcriptions.keys()) renew.run(now(), id);
     const workers = ctx.db.prepare(`SELECT id, worker_pid, worker_seen_at FROM tasks WHERE
       (state IN ('claimed','running') OR (kind = 'transcribe' AND state = 'queued'))
-      AND (worker_pid IS NOT NULL OR worker_seen_at IS NULL OR worker_seen_at <= ?)`)
+      AND (worker_pid IS NOT NULL OR worker_seen_at IS NULL OR worker_seen_at <= ?)
+      AND json_extract(json, '$.pendingHandOffs') IS NULL`)
       .all(cutoff) as Array<{ id: string; worker_pid: number | null; worker_seen_at: string | null }>;
     for (const { id, worker_pid: pid, worker_seen_at: seen } of workers) {
       // A worker last heard from before the computer started, or whose PID was reused by this engine after a crash, is gone.
@@ -397,6 +399,14 @@ export function recoverTasks(ctx: Ctx, starting = false, inherited = false): voi
         });
       } catch (err) {
         ctx.log(`[task] ${id} couldn’t be recovered and will be tried again: ${errorMessage(err)}`);
+      }
+    }
+    // The request's own host already reported completion. Only the delegated workers need recovery.
+    for (const task of ctx.repos.tasks.select("state = 'running' AND host_id IS NULL AND json_extract(json, '$.pendingHandOffs') IS NOT NULL")) {
+      try {
+        ctx.db.savepoint(() => settleHandOffs(ctx, task));
+      } catch (err) {
+        ctx.log(`[task] ${task.id} couldn’t settle delegated work: ${errorMessage(err)}`);
       }
     }
     if (starting) {

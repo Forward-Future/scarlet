@@ -162,6 +162,9 @@ function withdrawable(ctx: Ctx, projectId: string, body: ProposeChangeRequest): 
         !["suggestion", "alternative"].includes(earlier.intent ?? "")) {
       throw badRequest("invalid_withdrawal", `${id} isn't a suggestion or alternative of this request that is waiting for the editor, so it can't be withdrawn.`);
     }
+    // Only an unanswered draft can be withdrawn. A dialogue save carries the editor’s choices forward.
+    if (earlier.cutChoices?.length || earlier.adjustedCut || earlier.applyWhenDone)
+      throw badRequest("invalid_withdrawal", `${id} holds a dialogue review. Revise the dialogue cuts so the editor's decisions carry forward.`);
     return earlier;
   });
 }

@@ -58,7 +58,7 @@ describe("brief tools", () => {
     const index = call.description!.split("\nTools:\n")[1]!.split("\n");
     // Gemini hears a passage and watches a clip Scarlet writes to its folder, so it has source_audio and watch_video
     // where Claude Code, which can do neither, hasn't.
-    expect(index.filter(line => !line.startsWith("source_audio:") && !line.startsWith("watch_video:"))).toEqual(full.filter(t => !ALWAYS_LOADED_TOOLS.has(t.name)).map(t => indexLine(t.name, t.description!)));
+    expect(index.filter(line => !line.startsWith("source_audio:") && !line.startsWith("watch_video:") && !line.startsWith("playback_confirm:"))).toEqual(full.filter(t => !ALWAYS_LOADED_TOOLS.has(t.name)).map(t => indexLine(t.name, t.description!)));
     expect(index.some(line => line.startsWith("source_audio: Listen to up to 60 seconds"))).toBe(true);
     expect(index.some(line => line.startsWith("watch_video: Watch video with sound."))).toBe(true);
     for (const line of index) expect(line.length).toBeLessThanOrEqual(line.indexOf(":") + 2 + INDEX_LINE_MAX);

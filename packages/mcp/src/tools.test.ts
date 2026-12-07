@@ -1504,6 +1504,29 @@ describe("hearing and seeing the edit itself", () => {
     } finally { await c.close(); mock.state.project.head = pristine.head; }
   });
 
+  it("never counts a failed write or an unopened WAV as hearing the edit", async () => {
+    const { writeFile, unlink } = await import("node:fs/promises");
+    const workDir = mkdtempSync(join(tmpdir(), "scarlet-playback-"));
+    const taskId = "no-playback";
+    const c = await connect({ agent: "gemini", taskId, workDir, capabilities: { images: true, audio: false, files: true, audioFiles: true } });
+    mock.state.extra = (req, res) => req.path === "/projects/prj_test/edit-audio"
+      ? reply(res, { state: "ready", wav: "UklGRg==", version: "v7", from: 10, to: 14 }) : false;
+    const heard = () => sent("/projects/prj_test/tasks/no-playback/events").filter(r => (r.body as { data?: { kind?: string } }).data?.kind === "edit_heard");
+    const args = { version: "v7", from: 10, to: 14 };
+    try {
+      await writeFile(join(workDir, "listen"), "block directory creation");
+      const failed = await call(c, "source_audio", args);
+      expect(textOf(failed)).not.toContain("receipt");
+      expect(heard()).toHaveLength(0);
+      await unlink(join(workDir, "listen"));
+      const delivery = JSON.parse(textOf(await ok(c, "source_audio", args)));
+      expect(delivery.receipt).toBeTruthy();
+      expect(heard()).toHaveLength(0);
+      await ok(c, "playback_confirm", { receipt: delivery.receipt, heard: "The speaker repeats the line." });
+      expect(heard()).toHaveLength(1);
+    } finally { await c.close(); rmSync(workDir, { recursive: true, force: true }); }
+  });
+
   it("records each stretch of the edit a run hears, and asks the closing check for the joins it hasn't", async () => {
     mock.state.extra = (req, res) => req.path === "/projects/prj_test/edit-audio"
       ? reply(res, { state: "ready", wav: "UklGRg==", version: (req.body as { version: string }).version, from: 10, to: 14 })
@@ -1511,8 +1534,19 @@ describe("hearing and seeing the edit itself", () => {
     mock.state.project.head = "v7";
     const c = await connect({ agent: "codex", taskId: "edit-task", capabilities: { images: true, audio: true, files: true }, author: { type: "agent", name: "codex" } });
     try {
-      await ok(c, "source_audio", { from: 10, to: 14 });
-      expect(mock.requests.findLast(r => r.path.endsWith("/tasks/edit-task/events"))?.body).toMatchObject({ data: { kind: "edit_heard", version: "v7", from: 10, to: 14 } });
+      const { receipt } = JSON.parse(textOf(await ok(c, "source_audio", { from: 10, to: 14 })));
+      const events = () => sent("/projects/prj_test/tasks/edit-task/events").filter(r => (r.body as { data?: { kind?: string } }).data?.kind === "edit_heard");
+      expect(events()).toHaveLength(0);
+      expect(textOf(await ok(c, "playback_confirm", { receipt, saw: "A card." }))).toContain("only what you heard or saw");
+      expect(events()).toHaveLength(0);
+      expect(textOf(await ok(c, "playback_confirm", { receipt, heard: "NOT HEARD" }))).toContain("unconfirmed");
+      expect(events()).toHaveLength(0);
+      mock.state.project.head = "v8";
+      const confirmation = { receipt, heard: "The speaker repeats the word twice." };
+      await ok(c, "playback_confirm", confirmation);
+      expect(events()[0]?.body).toMatchObject({ data: { kind: "edit_heard", confirmed: true, version: "v7", from: 10, to: 14 } });
+      expect(textOf(await ok(c, "playback_confirm", confirmation))).toContain("already confirmed");
+      expect(events()).toHaveLength(1);
       await ok(c, "dialogue_check_repeats", { version: "v7" });
       expect(sent("/projects/prj_test/tasks/edit-task/repeat-audit").at(-1)!.body).toMatchObject({ listenSeconds: 8 });
     } finally { await c.close(); mock.state.project.head = pristine.head; }
@@ -1629,11 +1663,20 @@ describe("listen", () => {
     } finally { await Promise.all(sessions.map(c => c.close())); }
   });
   it("gives the run that listens the passage as a file and nothing else", async () => {
+    mock.state.extra = (req, res) => req.path === "/projects/prj_test/source-audio" ? reply(res, { wav: "UklGRg==" })
+      : req.path === "/projects/prj_test/edit-audio" ? reply(res, { state: "ready", wav: "UklGRg==", version: "v8", from: 10, to: 14 }) : false;
     const check = Task.parse({ ...base, id: "listen-task", agent: "gemini", kind: "listen_check", instruction: "Hear m2",
       context: { checksTaskId: "edit-task", listenCheck: { mediaId: "m2", from: 1074.5, to: 1089.75, question: "Where does the first try end?" } } });
     const c = await connect({ agent: "gemini", taskId: check.id, task: check, capabilities: agentCapabilities("gemini"), author: { type: "agent", name: "gemini" } });
     try {
       expect((await c.listTools()).tools.map(t => t.name)).toEqual(["source_audio"]);
+      await ok(c, "source_audio", { mediaId: "m2", from: 1074.5, to: 1089.75 });
+      await ok(c, "source_audio", { version: "v8", from: 10, to: 14 });
+      const events = sent("/projects/prj_test/tasks/listen-task/events").map(r => (r.body as { data: unknown }).data);
+      expect(events).toEqual([
+        { kind: "helper_delivery", mediaId: "m2", from: 1074.5, to: 1089.75, audio: true, video: false },
+        { kind: "helper_delivery", version: "v8", from: 10, to: 14, audio: true, video: false },
+      ]);
     } finally { await c.close(); }
   });
 });
@@ -1718,6 +1761,11 @@ describe("watch_video and watch", () => {
       expect(earlier).toMatchObject({ version: "older", currentVersion: "v_watch", earlierVersion: expect.stringContaining("different cut") });
       const latest = JSON.parse(textOf(await ok(c, "watch", { from: 1, to: 3, question: "What plays here?" })));
       expect(latest.earlierVersion).toBeUndefined();
+      const heard = () => mock.state.events.filter(e => e.data?.kind === "edit_heard");
+      expect(heard()).toEqual([]);
+      answer = { state: "seen", heard: true, answer: "The speaker starts the next sentence.", by: { agent: "gemini", model: "gemini-4-neon" } };
+      await ok(c, "watch", { from: 1, to: 3, question: "What plays here?" });
+      expect(heard().map(e => e.data)).toEqual([{ kind: "edit_heard", confirmed: true, version: "v_watch", from: 1, to: 3 }]);
       // Progress announces the Vision helper once for the run rather than repeating for every passage.
       const progress = mock.state.events.filter(e => e.type === "log" && e.data?.kind === "editor_progress");
       expect(progress.map(e => e.text)).toEqual(["Vision · gemini-4-neon"]);
@@ -1798,11 +1846,31 @@ describe("watch_video and watch", () => {
   });
 
   it("gives the run that watches the stretch as a file and nothing else", async () => {
+    mock.state.extra = (req, res) => req.path === "/projects/prj_test/watch-clip"
+      ? reply(res, { ...clip(req.body as Parameters<typeof clip>[0]), to: 30, sound: false }) : false;
     const check = Task.parse({ ...base, id: "watch-task", agent: "gemini", model: "gemini-4-neon", kind: "listen_check", instruction: "Watch m2",
       context: { checksTaskId: "edit-task", watchCheck: { mediaId: "m2", from: 20, to: 32, question: "When does the lower third land?" } } });
     const c = await connect({ agent: "gemini", taskId: check.id, task: check, capabilities: agentCapabilities("gemini", undefined, "gemini-4-neon"), author: { type: "agent", name: "gemini" } });
     try {
       expect((await c.listTools()).tools.map(t => t.name)).toEqual(["watch_video"]);
+      await ok(c, "watch_video", { mediaId: "m2", from: 20, to: 32 });
+      expect(sent("/projects/prj_test/tasks/watch-task/events").at(-1)?.body).toMatchObject({
+        data: { kind: "helper_delivery", mediaId: "m2", from: 20, to: 30, slow: 1, video: true, audio: false },
+      });
+    } finally { await c.close(); }
+  });
+
+  it.each(["learn_video_audio", "learn_video_clip"])("records the reference and delivered channels for a %s helper", async name => {
+    const target = { learnSessionId: "study", learnVideoId: "video", from: 10, to: 25, question: "What happens here?" };
+    const video = name === "learn_video_clip";
+    const check = Task.parse({ ...base, id: "learn-helper", agent: "gemini", kind: "listen_check", instruction: "Study this reference.",
+      context: { checksTaskId: "study-task", ...(video ? { watchCheck: target } : { listenCheck: target }) } });
+    const c = await connect({ agent: "gemini", taskId: check.id, task: check, fetch: async () => new Response("clip") });
+    try {
+      await ok(c, name, { videoId: "video", from: 10, to: 25 });
+      expect(sent("/projects/prj_test/tasks/learn-helper/events").at(-1)?.body).toMatchObject({
+        data: { kind: "helper_delivery", learnSessionId: "study", learnVideoId: "video", from: 10, to: 25, audio: true, video },
+      });
     } finally { await c.close(); }
   });
 });
@@ -2010,7 +2078,7 @@ describe("tool annotations", () => {
       await connect({ agent: "codex", taskId: check.id, task: check }),
       await connect({ agent: "codex", taskId: edit.id, task: edit, capabilities: { ...agentCapabilities("codex"), briefTools: false } }), await connect({ taskId: edit.id, task: edit, listener: { agent: "gemini" }, watcher: { agent: "gemini" },
         taskModels: [{ id: "motion-graphics", name: "Motion graphics", by: { agent: "gemini" } }] }),
-      await connect({ agent: "gemini", capabilities: { ...agentCapabilities("gemini", undefined, "gemini-4-neon"), files: true, briefTools: false } })];
+      await connect({ agent: "gemini", taskId: edit.id, capabilities: { ...agentCapabilities("gemini", undefined, "gemini-4-neon"), files: true, briefTools: false } })];
     try {
       const tools = (await Promise.all(sessions.map(c => c.listTools()))).flatMap(l => l.tools);
       // The hearing session lists every editing tool; the skill request adds the tool that saves its revision, the
@@ -2040,9 +2108,9 @@ describe("tool annotations", () => {
   });
 
   it("gives the final review read tools only, and ears and eyes to a model that has them", async () => {
-    const reads = ["frame_contact_sheet", "media_frame", "screen_reading", "screen_text", "skills_list", "style_guide_get", "timeline_at", "timeline_frame",
+    const reads = ["frame_contact_sheet", "frame_contact_sheet_batch", "media_frame", "screen_reading", "screen_text", "skills_list", "style_guide_get", "timeline_at", "timeline_frame",
       "timeline_get", "timeline_join_audit", "timeline_transcript", "transcript_search"];
-    for (const [agent, more] of [["claude", []], ["gemini", ["source_audio", "watch_video"]]] as const) {
+    for (const [agent, more] of [["claude", []], ["gemini", ["source_audio", "watch_video", "playback_confirm"]]] as const) {
       const check = Task.parse({ state: "running", projectId: "prj_test", agent, hostId: "host_a", createdBy: { type: "scarlet", name: "Scarlet" },
         id: "watch-rev", kind: "watch_review_check", instruction: "Review the finished edit", context: { checksTaskId: "edit-task", finalReview: true } });
       const client = await connect({ taskId: check.id, task: check, agent, workDir: tmpdir(),

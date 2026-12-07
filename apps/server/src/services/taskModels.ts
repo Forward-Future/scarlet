@@ -11,7 +11,7 @@ import { waitFor } from "../events.js";
 import { threadOf } from "./changes/common.js";
 import { handedOffBy } from "./handOffScope.js";
 import { runAttemptIds, runRoot } from "./runAttempts.js";
-import { FINISHED_TASK, createTask } from "./tasks.js";
+import { FINISHED_TASK, createTask, saveTask } from "./tasks.js";
 
 /** How long since a host's last heartbeat it still counts as online (`ONLINE_WINDOW_MS` in routes/hosts.ts). */
 const HOST_ONLINE_MS = 90_000;
@@ -89,16 +89,13 @@ export function handOffTypes(ctx: Ctx, task: Task): Array<TaskModelType & { by: 
 
 /** The position, files and skills of the request a hand-off works for, so it is told what the request was told. */
 function sharedContext(asker: Task): Task["context"] {
-  const c = asker.context;
-  return {
-    ...(c.version && { version: c.version }), ...(c.mediaId && { mediaId: c.mediaId }), ...(c.time !== undefined && { time: c.time }),
-    ...(c.end !== undefined && { end: c.end }), ...(c.clipIds && { clipIds: c.clipIds }), ...(c.markedRange && { markedRange: c.markedRange }),
-    ...(c.messageTime && { messageTime: c.messageTime }), ...(c.attachments && { attachments: c.attachments }),
-    ...(c.pictureMarks && { pictureMarks: c.pictureMarks }), ...(c.skillIds && { skillIds: c.skillIds }),
-    ...(c.styleGuideIds && { styleGuideIds: c.styleGuideIds }),
-    ...(c.dialogueOperation && { dialogueOperation: c.dialogueOperation }), ...(c.branch && { branch: c.branch }),
-    ...(c.message && { message: c.message }),
-  };
+  // Keep the editor's selection, including zero-valued indices, and leave the parent's routing and queues behind.
+  const keys = [
+    "branch", "branchId", "version", "mediaId", "mediaIds", "time", "end", "clipIds", "markedRange", "messageTime",
+    "attachments", "pictureMarks", "skillIds", "styleGuideIds", "dialogueOperation", "dialogueRange", "message", "asked",
+    "changeId", "cutIndex", "editIndex", "momentEdits", "noteIds", "reviewAllCuts", "fromLinkedComputer", "recordTranscriptDigests",
+  ] as const satisfies readonly (keyof Task["context"])[];
+  return Object.fromEntries(keys.filter(key => asker.context[key] !== undefined).map(key => [key, asker.context[key]]));
 }
 
 export interface HandOffAsk {
@@ -112,8 +109,8 @@ export interface HandOffAsk {
 
 /**
  * Hand a piece of a request's work to the model the editor chose for that kind of work, and wait up to `waitMs` for
- * what it saved and said. Asked again with the same kind and brief, the request waits on the run already at work or
- * hears what it said; with `handoffId`, it waits on that one.
+ * what it saved and said. A repeated brief reuses work for the same editor answer. Asking by `handoffId`
+ * always follows that particular run, even after the editor gives new direction.
  */
 export async function handOff(ctx: Ctx, askerId: string, ask: HandOffAsk, waitMs: number, signal?: AbortSignal): Promise<HandOffResult> {
   const asker = ctx.repos.tasks.get(askerId);
@@ -138,8 +135,18 @@ export async function handOff(ctx: Ctx, askerId: string, ask: HandOffAsk, waitMs
     if (!signedIn(ctx, by)) return { state: "unavailable", reason: `${by.model ?? by.agent}, the model the editor chose for ${type.name}, isn't signed in on this computer. Do it yourself, and say so in your closing words.` };
     const brief = ask.brief?.trim();
     if (!brief) throw badRequest("bad_request", "Say what the model should do in `brief`.");
-    // A hand-off that failed without auto-resuming is asked again; one done or under way (including from an earlier attempt) serves this call.
-    run = mine().find(t => t.context.handOff?.typeId === type.id && t.context.handOff.brief === brief && t.state !== "failed" && t.state !== "cancelled");
+    const answer = ctx.db.prepare(`SELECT id FROM task_events INDEXED BY task_events_kind
+      WHERE task_id IN (${attempts.sql}) AND event_kind = 'answer' ORDER BY rowid DESC LIMIT 1`)
+      .get(...attempts.params) as { id: string } | undefined;
+    const context = { ...sharedContext(asker), threadId: threadOf(asker), checksTaskId: asker.id,
+      handOff: { typeId: type.id, name: type.name, ...(type.description && { description: type.description }), brief, ...(answer && { answerId: answer.id }) } };
+    // Never start a second writer beside an active one. Only a completed result for the current answer is reusable.
+    run = mine().find(t => t.context.handOff?.typeId === type.id && t.context.handOff.brief === brief &&
+      (!FINISHED_TASK.has(t.state) || (t.state === "done" && t.context.handOff.answerId === answer?.id)));
+    // An unclaimed job has nothing to restart. A reconnect, by contrast, can already have saved work and a session.
+    if (run?.state === "queued" && !run.startedAt && !run.resumeRootId && run.context.handOff?.answerId !== answer?.id) {
+      run = saveTask(ctx, { ...run, context: { ...run.context, ...context } });
+    }
     if (!run) {
       const tuning = resolvedTuning(ctx, by);
       run = createTask(ctx, {
@@ -147,8 +154,8 @@ export async function handOff(ctx: Ctx, askerId: string, ask: HandOffAsk, waitMs
         ...(tuning.effort && { effort: tuning.effort }),
         ...(tuning.serviceTier && { serviceTier: tuning.serviceTier }),
         instruction: brief,
-        context: { ...sharedContext(asker), threadId: threadOf(asker), checksTaskId: asker.id,
-          handOff: { typeId: type.id, name: type.name, ...(type.description && { description: type.description }), brief } },
+        stagedCutRevision: asker.stagedCutRevision,
+        context,
         createdBy: asker.createdBy, wordsRead: true,
       });
       ctx.log(`[hand-off] ${asker.id}: ${type.name} to ${by.agent}${by.model ? `/${by.model}` : ""}${tuning.effort ? ` (${tuning.effort})` : ""}${tuning.serviceTier ? ` [${tuning.serviceTier}]` : ""} as ${run.id}`);

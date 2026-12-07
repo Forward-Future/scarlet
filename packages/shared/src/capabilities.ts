@@ -333,7 +333,7 @@ export function listenerAmong(agents: ReadonlyArray<SignedInAgent>): Listener | 
 
 /** What a request saw through the model that watches for it (`POST /projects/:id/watch`). */
 export type WatchResult =
-  | { state: "seen"; answer: string; by: Listener }
+  | { state: "seen"; answer: string; heard?: true; by: Listener }
   | { state: "watching"; by: Listener }
   | { state: "failed"; error: string; by: Listener }
   | { state: "unavailable"; reason: string };

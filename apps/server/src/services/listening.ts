@@ -1,4 +1,5 @@
 import { agentCapabilities, canHear, chooseWatcher, isHandOff, isLearnFromVideo, isProjectEditTask, chooseListener, workspaceCapabilities, WATCH_SECONDS, WATCH_SLOWEST, watchPlays, type AgentId, type Listener, type ListenResult, type Task, type WatchResult } from "@scarlet/shared";
+import { mergeRanges } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
 import { waitFor } from "../events.js";
@@ -28,12 +29,38 @@ export interface ListenAsk {
  * helper that couldn't open the file says so on its first line: neither is something it heard or saw, so neither is
  * handed back as one, nor kept for the next ask of the same passage.
  */
-export function heardAnswer(summary: string | null | undefined): { answer: string } | { error: string } {
+export function heardAnswer(summary: string | null | undefined, expected: "HEARD" | "SEEN" = "HEARD"): { answer: string; heard?: true } | { error: string } {
   const answer = summary?.trim() ?? "";
   if (!answer || /^done\.?$/i.test(answer)) return { error: "The helper finished without an answer." };
   const first = answer.split("\n", 1)[0]!.trim();
   if (/^(?:NOT HEARD|NOT SEEN)\b/i.test(first)) return { error: answer.replace(/^(?:NOT HEARD|NOT SEEN)[:.\s-]*/i, "").trim() || "The helper couldn't open the clip." };
-  return { answer };
+  // A free-form error (or the other medium's answer) must never be cached as a successful inspection.
+  const observation = answer.slice(first.length).trim();
+  const withSound = expected === "SEEN" && first === "SEEN AND HEARD";
+  if ((!withSound && first !== expected) || !observation || /^(?:NOT HEARD|NOT SEEN)\b|^done\.?$/i.test(observation)) return { error: "The helper did not confirm playback." };
+  return withSound ? { answer: observation, heard: true } : { answer: observation };
+}
+
+/** Require both the helper's acknowledgement and delivery of the passage it was asked to inspect.
+ * A WAV can arrive in several calls. Ignore other targets, voices, speeds and media channels. */
+export function helperAnswer(ctx: Ctx, task: Task): ReturnType<typeof heardAnswer> {
+  const { watchCheck: watch, listenCheck: listen } = task.context;
+  const ask = watch ?? listen;
+  const answer = heardAnswer(task.summary, watch ? "SEEN" : "HEARD");
+  if ("error" in answer) return answer;
+  if (!ask || task.kind !== "listen_check") return { error: "No playback was requested." };
+  const rows = ctx.db.prepare(`SELECT json_extract(json, '$.data') AS data FROM task_events
+    WHERE task_id = ? AND json_extract(json, '$.data.kind') = 'helper_delivery'`).all(task.id) as { data: string }[];
+  const parts = rows.flatMap(row => {
+    const d = JSON.parse(row.data);
+    if (d.mediaId !== ask.mediaId || d.version !== ask.version || d.learnSessionId !== ask.learnSessionId ||
+        d.learnVideoId !== ask.learnVideoId || d.voice !== listen?.voice || (d.slow ?? 1) !== (watch?.slow ?? 1) ||
+        (watch && d.video !== true) || ((!watch || answer.heard) && (d.audio !== true || (d.slow ?? 1) > 1))) return [];
+    return Number.isFinite(d.from) && Number.isFinite(d.to) && d.to > d.from ? [{ start: d.from, end: d.to }] : [];
+  });
+  // The prompt gives inline audio calls in milliseconds.
+  return mergeRanges(parts).some(r => r.start <= ask.from + 0.0005 && r.end >= ask.to - 0.0005)
+    ? answer : { error: "The helper did not receive the whole requested passage." };
 }
 
 /** Online agents on hosts seen recently. */
@@ -68,7 +95,7 @@ const sameAsk = (a: ListenAsk, b: ListenAsk) => a.mediaId === b.mediaId && a.ver
   && Math.abs(a.from - b.from) < 0.0005 && Math.abs(a.to - b.to) < 0.0005
   && a.voice === b.voice && a.question.trim() === b.question.trim();
 /** A finished check whose reply was no answer is asked again, as a failed one is. */
-const answered = (task: Task) => task.state !== "done" || "answer" in heardAnswer(task.summary);
+const answered = (ctx: Ctx, task: Task) => task.state !== "done" || "answer" in helperAnswer(ctx, task);
 
 /**
  * If this request's most recent finished listen/watch check on `helper` already failed because the assistant itself is
@@ -129,7 +156,7 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
   ).filter(task => task.context.listenCheck && sameAsk(task.context.listenCheck as ListenAsk, ask) && task.state !== "cancelled");
   // A listen that failed, or finished with no answer, is asked again; one heard or under way serves this call, unless
   // the request asks `again` because what came back doesn't hold up.
-  let check = again ? earlier.find(task => !FINISHED_TASK.has(task.state)) : earlier.find(task => task.state !== "failed" && answered(task));
+  let check = again ? earlier.find(task => !FINISHED_TASK.has(task.state)) : earlier.find(task => task.state !== "failed" && answered(ctx, task));
   if (!check) {
     const blocked = unavailableFromPriorFailure(ctx, asker, listener, "The model that listens isn't available right now.");
     if (blocked) return { state: "unavailable", reason: blocked };
@@ -157,7 +184,7 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
       return { state: "failed", error: now.error ?? "The model that listens couldn't finish.", by };
     }
     if (now.state === "done") {
-      const heard = heardAnswer(now.summary);
+      const heard = helperAnswer(ctx, now);
       return "answer" in heard ? { state: "heard", answer: heard.answer, by } : { state: "failed", error: heard.error, by };
     }
     if (FINISHED_TASK.has(now.state) || signal?.aborted || Date.now() >= deadline) return { state: "listening", by };
@@ -263,7 +290,7 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
   ).filter(task => task.context.watchCheck && sameWatch(task.context.watchCheck, ask) && task.state !== "cancelled");
   // A watch that failed, or finished with no answer, is asked again; one seen or under way serves this call, unless the
   // request asks `again`.
-  let check = again ? earlier.find(task => !FINISHED_TASK.has(task.state)) : earlier.find(task => task.state !== "failed" && answered(task));
+  let check = again ? earlier.find(task => !FINISHED_TASK.has(task.state)) : earlier.find(task => task.state !== "failed" && answered(ctx, task));
   if (!check) {
     const blocked = unavailableFromPriorFailure(ctx, asker, watcher, "The model that watches video isn't available right now.");
     if (blocked) return { state: "unavailable", reason: blocked };
@@ -291,8 +318,8 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
       return { state: "failed", error: now.error ?? "The model that watches couldn't finish.", by };
     }
     if (now.state === "done") {
-      const seen = heardAnswer(now.summary);
-      return "answer" in seen ? { state: "seen", answer: seen.answer, by } : { state: "failed", error: seen.error, by };
+      const seen = helperAnswer(ctx, now);
+      return "answer" in seen ? { state: "seen", ...seen, by } : { state: "failed", error: seen.error, by };
     }
     if (FINISHED_TASK.has(now.state) || signal?.aborted || Date.now() >= deadline) return { state: "watching", by };
     await waitFor(ctx.bus, "ws", Math.min(500, deadline - Date.now()), e => e.type === "task.updated" && e.task.id === check.id, signal);

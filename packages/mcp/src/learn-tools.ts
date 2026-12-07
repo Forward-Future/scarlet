@@ -8,6 +8,7 @@ import {
   type Task,
 } from "@scarlet/shared";
 import { errorText, json, type ToolRegistrar } from "./tool-result.js";
+import type { HelperDelivery } from "./inspection-tools.js";
 
 export interface LearnToolsDeps {
   tool: ToolRegistrar;
@@ -21,6 +22,7 @@ export interface LearnToolsDeps {
   watcher?: Listener;
   fetchImpl: typeof fetch;
   writeArtifact: (path: string, data: Uint8Array) => Promise<string>;
+  helperDelivery(clip: HelperDelivery): Promise<void>;
 }
 
 async function fetchBytes(fetchImpl: typeof fetch, url: string): Promise<Buffer> {
@@ -238,6 +240,9 @@ export function registerLearnTools(deps: LearnToolsDeps) {
         const bytes = await fetchBytes(fetchImpl, url);
         const fileName = `learn-${videoId}-${Math.round(from)}-${Math.round(to)}${slow && slow > 1 ? `-${slow}x` : ""}.mp4`;
         const path = await writeArtifact(fileName, bytes);
+        // Reference extraction caps the returned clip at 120 seconds, even for a longer request.
+        if (bytes.length) await deps.helperDelivery({ learnSessionId: sid, learnVideoId: videoId, from, to: Math.min(to, from + 120),
+          slow, audio: (slow ?? 1) === 1, video: true });
         return json({ path, videoId, from, to, ...(slow && { slow }), bytes: bytes.byteLength });
       },
     );
@@ -257,7 +262,11 @@ export function registerLearnTools(deps: LearnToolsDeps) {
       async ({ videoId, from, to }) => {
         const url = client.learnVideoAudioUrl(sid, videoId, from, to);
         const bytes = await fetchBytes(fetchImpl, url);
-        if (caps.audio) {
+        const fileName = `learn-${videoId}-${Math.round(from)}-${Math.round(to)}.wav`;
+        const path = caps.audio ? undefined : await writeArtifact(fileName, bytes);
+        if (bytes.length) await deps.helperDelivery({ learnSessionId: sid, learnVideoId: videoId, from, to: Math.min(to, from + 120),
+          audio: true, video: false });
+        if (!path) {
           return {
             content: [
               { type: "text", text: JSON.stringify({ videoId, from, to, bytes: bytes.byteLength }) },
@@ -265,8 +274,6 @@ export function registerLearnTools(deps: LearnToolsDeps) {
             ],
           };
         }
-        const fileName = `learn-${videoId}-${Math.round(from)}-${Math.round(to)}.wav`;
-        const path = await writeArtifact(fileName, bytes);
         return json({ path, videoId, from, to, bytes: bytes.byteLength });
       },
     );
