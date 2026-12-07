@@ -13,6 +13,7 @@ import { appendTaskEvent, cancelTask, createTask, FINISHED_TASK, holdForRewordin
 import { projectSpotMapper } from "../services/taskQueue.js";
 import { resolveBranchHeader } from "../services/branches.js";
 import { now } from "../db.js";
+import { isEditReply } from "../services/editConversation.js";
 import { followUpInstruction, taskPrompt } from "../services/taskPrompts.js";
 import { readPassRepeats } from "../services/passRepeats.js";
 import { callSentBack, prepareNextDecision } from "../services/changes.js";
@@ -104,7 +105,8 @@ export function taskRoutes(ctx: Ctx) {
     // A request about one staged cut is told that cut as its prompt is built, from the pass that waits then, and its
     // words are kept apart as for a follow-up.
     const aboutCut = !!changeId && cutIndex !== undefined && body.context?.time !== undefined && ctx.repos.changes.get(changeId)?.projectId === project.id;
-    const instruction = threadId ? followUpInstruction(ctx, project.id, threadId, body.instruction) : body.instruction;
+    // Edit replies get their own history when they run, after any earlier reply has finished.
+    const instruction = threadId && !isEditReply(body.context) ? followUpInstruction(ctx, project.id, threadId, body.instruction) : body.instruction;
     // What the person said is the request itself, unless the app sent their words apart from what it asks of the
     // agent: Undo edit, pressed on an edit's card, reads "Undo" in the chat and tells the agent which edit to put back.
     // What was asked is then kept too, for the thread's later requests: "Undo" alone doesn't say which edit.

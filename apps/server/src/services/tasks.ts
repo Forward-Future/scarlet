@@ -44,6 +44,7 @@ import { renamedTo } from "./skillSeed.js";
 import { notify } from "./notify.js";
 import { restoreUnreplacedProposal } from "./revisionState.js";
 import { runAttemptIds, runRoot } from "./runAttempts.js";
+import { isEditReply } from "./editConversation.js";
 import { followUpInstruction, loadPromptSnapshot } from "./taskPrompts.js";
 
 /** How long a finished project-edit CLI session stays warm on its host for a follow-up request on the same branch. */
@@ -57,7 +58,7 @@ const WARM_SESSION_MAX_CONTEXT = 120_000;
  * compacted, and below the context-size ceiling.
  */
 function canKeepSessionWarm(ctx: Ctx, task: Task): boolean {
-  if (!isProjectEditTask(task) || !task.session?.id || task.session.agent !== task.agent || !harnessResumes(task.agent)) return false;
+  if (!isProjectEditTask(task) || isEditReply(task.context) || !task.session?.id || task.session.agent !== task.agent || !harnessResumes(task.agent)) return false;
   const workspaceId = task.sessionWorkspaceId ?? runRoot(task);
   if (!loadPromptSnapshot(ctx, workspaceId)) return false;
   const attempts = runAttemptIds(task.projectId, runRoot(task));
@@ -694,9 +695,8 @@ export function rewordTask(ctx: Ctx, user: User, task: Task, text: string, skill
   stillWaiting(task);
   const said = task.context.message ?? task.instruction;
   if (text === said) return holdForRewording(ctx, task, false);
-  // A revision of a staged change has its words alone (the cut it's about is named as its prompt is built). Any other
-  // request has what came before it in its thread too, which is nothing for one that began its thread.
-  const instruction = task.kind === "revise" ? text : followUpInstruction(ctx, task.projectId, task.context.threadId ?? task.id, text, task.id);
+  // Scoped replies, like staged revisions, get their context only when they run.
+  const instruction = task.kind === "revise" || isEditReply(task.context) ? text : followUpInstruction(ctx, task.projectId, task.context.threadId ?? task.id, text, task.id);
   const message = task.context.message !== undefined ? { message: text } : {};
   // Reworded, the request is the editor's own words: what the app had worded for them, such as an undo, no longer stands.
   const skills = skillIds?.length ? [...new Set(skillIds)] : undefined;
