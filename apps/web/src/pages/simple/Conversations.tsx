@@ -291,6 +291,8 @@ export interface ConversationList {
   open(id: string, row?: UnifiedRailRow): void;
   close(): void;
   thumbnail(time: number): string | undefined;
+  /** Guessed thumbnail for a Working row with no single timeline time (whole video or raw file). */
+  workingThumbnail?(task?: Task, inspectedMediaId?: string): string | undefined;
   threadForRow(row: UnifiedRailRow): Thread | undefined;
   callTime?(changeId: string, cutIndex: number): number | undefined;
 }

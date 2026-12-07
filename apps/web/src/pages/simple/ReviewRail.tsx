@@ -1,5 +1,6 @@
 import { ConversationButton, editConversation, WorkingStep, useConversationListRef, type ConversationList } from "./Conversations";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { Task } from "@scarlet/shared";
 import { showRequestInChat } from "../../components/review/TimelineWorking";
 import { recordRevisionReceipt, useRevisionReceipt } from "../../lib/revisionNotices";
 import { AimRow, AimWords } from "../../components/review/AimRow";
@@ -12,6 +13,7 @@ import { useProjectStore } from "../../stores/project";
 import { doneInTimelineOrder, type RailSection, type RailStore, type UnifiedRailRow } from "./railStore";
 import { letGo, type HoveredReviewRow, type Nest } from "./types";
 import { WorkingElapsed } from "./WorkingElapsed";
+import { latestVisualMediaId } from "./workingThumbnail";
 import { WorkSpin } from "./WorkSpin";
 
 /**
@@ -59,6 +61,21 @@ function ReviewPoster({ src, chat, kept }: { src?: string; chat?: boolean; kept?
       onError={() => setFailed(src)} />}
     {kept && <span className="review-poster-kept"><Icon name="check" size={22} /></span>}
   </span>;
+}
+
+function hasThumbnailContext(task?: Task): boolean {
+  const c = task?.context;
+  return !!(c && (c.mediaId || c.markedRange?.mediaId || c.mediaIds?.length || c.attachments?.length || c.clipIds?.length));
+}
+
+function WorkingRowPoster({ task, activeTaskId, chat, kept, resolve }: {
+  task?: Task; activeTaskId?: string; chat?: boolean; kept?: boolean;
+  resolve(task?: Task, inspectedMediaId?: string): string | undefined;
+}) {
+  const inspectedMediaId = useProjectStore(s =>
+    activeTaskId && s.current ? latestVisualMediaId(s.current.taskEvents[activeTaskId], s.current.media) : undefined,
+  );
+  return <ReviewPoster src={resolve(task, inspectedMediaId)} chat={chat} kept={kept} />;
 }
 
 export function ReviewRail({ conversations, projectId, store, open, onOpen, selected, spotlightRows, quietWorking = false, onStopWorking, onHover, hidden = false }: {
@@ -230,10 +247,19 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
         const detail = row.skipped ? "Skipped" : row.rejected ? "Rejected" : applied ? "Applied"
           : kept ? row.decision ?? (row.isMarker ? "Done" : "Kept") : statusWord ?? value;
         // Folded lists can contain hundreds of edits. Only the open edit still needs a picture in the composer.
-        const picture = (expanded || row.on) && !row.placeLabel
-          ? conversations.thumbnail(row.displayAt) : undefined;
-        const poster = <ReviewPoster src={picture} chat={request && request.tasks.length > 1}
-          kept={kept && lingerKind === "done"} />;
+        const matchedTask = inlineWork
+          ? (activeTask || thread?.tasks.find(t => row.workingTaskIds?.includes(t.id)) || thread?.active || thread?.tasks.at(-1))
+          : undefined;
+        const rootTask = inlineWork && row.workingRunId && matchedTask?.id !== row.workingRunId
+          ? thread?.tasks.find(t => t.id === row.workingRunId)
+          : undefined;
+        const posterTask = hasThumbnailContext(matchedTask) ? matchedTask : rootTask ?? matchedTask;
+        const poster = (expanded || row.on) && row.placeLabel && conversations.workingThumbnail
+          ? <WorkingRowPoster task={posterTask} activeTaskId={activeTask ? activeTask.id : undefined}
+              chat={request && request.tasks.length > 1} kept={kept && lingerKind === "done"}
+              resolve={conversations.workingThumbnail} />
+          : <ReviewPoster src={(expanded || row.on) && !row.placeLabel ? conversations.thumbnail(row.displayAt) : undefined}
+              chat={request && request.tasks.length > 1} kept={kept && lingerKind === "done"} />;
         const itemClass = [leaving && "is-leaving", arriving && "is-arriving", canStopRow && "has-stop"].filter(Boolean).join(" ") || undefined;
         const spotlight = !spotlightRows ? undefined : spotlightRows.has(row.key) ? "match" : "dim";
         return <li key={row.key} className={itemClass}
