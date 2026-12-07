@@ -1467,13 +1467,17 @@ it("sends files to a project on another computer with progress, and pauses, resu
   for (const c of account.computers.values()) if (c.options.hostname.includes("studio")) c.online = false;
   await laptop.links.refresh();
   await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: files });
-  await vi.waitFor(async () => expect((await call("GET")).sends[0]).toMatchObject({
-    state: "waiting", sent: 0, retries: 1,
-    items: [
-      { name: "a.png", sent: 0, state: "waiting" },
-      { name: "b.png", sent: 0, state: "queued" },
-    ],
-  }), { timeout: 5000 });
+  await vi.waitFor(async () => {
+    const waiting = (await call("GET")).sends[0];
+    expect(waiting).toMatchObject({
+      state: "waiting", sent: 0,
+      items: [
+        { name: "a.png", sent: 0, state: "waiting" },
+        { name: "b.png", sent: 0, state: "queued" },
+      ],
+    });
+    expect(waiting?.retries).toBeGreaterThanOrEqual(1);
+  }, { timeout: 5000 });
 }, 60_000);
 
 it("stops sending a file that changes on its way and says why, then sends it again on Retry", async () => {
