@@ -19,7 +19,7 @@ import type { AgentContext } from "../../stores/ui";
 /** What Scarlet is asked to do when the editor rejects an edit the engine can't put back itself. One × is one edit. */
 export function rejectInstruction(target: Partial<Pick<AgentContext, "label" | "time">>) {
   const which = [target.time !== undefined && `the edit at ${clockLabel(target.time)}`, target.label && `“${target.label}”`].filter(Boolean).join(", ");
-  return `The editor rejected ${which || "this edit"}. Put back exactly what it changed and leave every other edit as it is.`;
+  return `The editor rejected ${which || "this edit"}. Undo the whole edit and preserve independent edits.`;
 }
 
 /** An edit as the engine needs it to put back what it changed: where it is in the video now and, for a cut, what it took out. */

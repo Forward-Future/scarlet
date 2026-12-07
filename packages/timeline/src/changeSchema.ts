@@ -188,6 +188,8 @@ export const Change = z.object({
    * that moved since, or applied spot by spot.
    */
   ops: z.array(z.record(z.unknown())).optional(),
+  /** A visual placed with its own supporting camera move. Both belong to the same review decision. */
+  framedVisualId: Id.optional(),
   /** Whether the visible spots can be approved independently. Absent on older rows. */
   canApproveSpots: z.boolean().optional(),
   /** Verified against this proposal's immutable base, operations and ranges at the given frame rate. */

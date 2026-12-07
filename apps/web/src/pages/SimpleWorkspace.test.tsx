@@ -1520,7 +1520,7 @@ it("rejects one applied edit with the × after Keep, asking Scarlet to put back 
   expect(createTask).toHaveBeenCalledTimes(1);
   expect(createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({
     kind: "edit", agent: "claude", model: "opus",
-    instruction: "The editor rejected the edit at 0:00, “captions”. Put back exactly what it changed and leave every other edit as it is.",
+    instruction: "The editor rejected the edit at 0:00, “captions”. Undo the whole edit and preserve independent edits.",
     // The editor's own words for it are "Reject edit": the instruction is what Scarlet is told.
     context: expect.objectContaining({ changeId: "chg_approved_2", editIndex: 1, threadId: threadWith("chg_approved_2").id, message: "Reject edit" }),
   }));

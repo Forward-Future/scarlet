@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { buildPromptParts, type EarlierRequest } from "@scarlet/mcp/prompt";
-import { agentCapabilities, cutText, harnessResumes, wellFormed, isAsideTask, isHandOff, isLearnFromVideo, isLayerCheck, isLearningCheck, isListenCheck, isProjectEditTask, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, taskRunKind, workspaceCapabilities, type Skill, type Task, type TaskPrompt } from "@scarlet/shared";
+import { agentCapabilities, cutText, harnessResumes, wellFormed, isAsideTask, isHandOff, isLearnFromVideo, isLayerCheck, isLearningCheck, isListenCheck, isProjectEditTask, isRejectRequest, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, taskRunKind, workspaceCapabilities, type Skill, type Task, type TaskPrompt } from "@scarlet/shared";
 import type { Change, Project } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now as nowIso } from "../db.js";
@@ -23,6 +23,7 @@ import { pairQuestionsAndAnswers, requestAnswers, runAttempts, runRoot } from ".
 import { handOffTypes, requestOf } from "./taskModels.js";
 import { answerHandoffInstruction, recoveryInstruction, savedChanges, sinceStoppedInstruction } from "./taskRecap.js";
 import { activeBranchTaskStates, resolveBranchProject } from "./branches.js";
+import { rejectionContext } from "./rejection.js";
 import { resolveTimeline } from "./timeline.js";
 import { computeWorkspaceStateSummary } from "./workspaceState.js";
 
@@ -153,9 +154,12 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
   const asked = !resumeSession && isProjectEditTask(task) && isEditReply(c) && c.threadId
     ? followUpInstruction(ctx, task.projectId, c.threadId, request, rootId, task)
     : request;
+  const timeline = !aside && project.head ? resolveTimeline(ctx, project, "head") : null;
+  const rejection = isRejectRequest(task) && record?.projectId === project.id && c.editIndex !== undefined && timeline
+    ? "\n\n" + rejectionContext(ctx, project, timeline, record, c.editIndex) : "";
   // A request about one staged cut is told that cut as the pass that waits now has it, after the editor's words as
   // they said them. One saved before Scarlet did this has the reference in its words already, and keeps it.
-  const instruction = asked + (FROZEN_CUT_REFERENCE.test(asked) || !record || record.projectId !== task.projectId ? ""
+  const instruction = asked + rejection + (FROZEN_CUT_REFERENCE.test(asked) || !record || record.projectId !== task.projectId ? ""
     : aboutStagedCut(record, now?.index ?? c.cutIndex, c));
   // The run is launched with its harness's to-do tool, and asked to lay out its steps, when the harness has one and the
   // chat will show the plan. A dialogue pass shows the stages Scarlet measures and a request about one staged cut its
@@ -176,7 +180,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
   })();
   const offeredTaskModels = handOff ? undefined : handOffTypes(ctx, task);
   const promptInput = {
-    project: { project, timeline: !aside && project.head ? resolveTimeline(ctx, project, "head") : null },
+    project: { project, timeline },
     task: now ? { ...told, context: { ...c, changeId: now.change.id, cutIndex: now.index } } : told,
     notes,
     // A request that names no notes is told how many are open, so it needn't list them to find out.
@@ -285,7 +289,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     const deltaAsked = sameThread
       ? (c.asked ?? c.message ?? rawInstruction)
       : rawInstruction;
-    const deltaInstruction = deltaAsked + (FROZEN_CUT_REFERENCE.test(deltaAsked) || !record || record.projectId !== task.projectId
+    const deltaInstruction = deltaAsked + rejection + (FROZEN_CUT_REFERENCE.test(deltaAsked) || !record || record.projectId !== task.projectId
       ? "" : aboutStagedCut(record, now?.index ?? c.cutIndex, c));
     const deltaParts = buildPromptParts({
       ...promptInput,

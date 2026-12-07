@@ -1,0 +1,74 @@
+import { matchesEdit, threadTimeline } from "@scarlet/shared";
+import { mergeSave, planApply, TimelineOp, type Change, type Project, type Timeline } from "@scarlet/timeline";
+import type { Ctx } from "../context.js";
+
+/**
+ * A request can save different parts of one edit separately. Project its surviving edits onto
+ * the current cut, just as review does. Overlap is evidence to inspect, never permission to
+ * revert another edit. In particular, a single supporting change can span many other edits.
+ */
+export function rejectionPeers(ctx: Ctx, project: Project, head: Timeline, change: Change, spots: ReadonlySet<number>) {
+  const threads = ctx.repos.projects.threads(project.id);
+  const thread = threads.find(t => t.changes.some(c => c.id === change.id));
+  if (!thread) return [];
+  const changes = threads.flatMap(t => t.changes);
+  const byId = new Map(changes.map(c => [c.id, c]));
+  const edits = threadTimeline({ ...thread, flagged: undefined }, head, ctx.repos.versions.links(project.id),
+    version => ctx.repos.versions.get(project.id, version)?.timeline, project.settings.fps, project.media, changes);
+  const refs = [...spots].map(spot => ({ changeId: change.id, spot }));
+  const targets = edits.filter(e => !e.rejected && refs.some(ref => matchesEdit(e, ref)));
+  const run = (c?: Change) => c?.handedOff?.taskId ?? c?.taskId;
+  const origins = new Set(targets.flatMap(e => [e, ...e.previous]).map(ref => run(byId.get(ref.changeId))));
+  origins.delete(undefined);
+  return edits.flatMap(edit => {
+    if (targets.includes(edit) || edit.rejected || edit.onlyCheck || edit.marker || edit.at !== undefined) return [];
+    if (!targets.some(t => edit.range.start < t.range.end && edit.range.end > t.range.start)) return [];
+    const saved = byId.get(edit.changeId);
+    if (!saved) return [];
+    return [{ edit, saved, sameRun: origins.has(run(saved)) }];
+  }).sort((a, b) => Number(b.sameRun) - Number(a.sameRun));
+}
+
+export function rejectionContext(ctx: Ctx, project: Project, head: Timeline, change: Change, spot: number) {
+  const peers = rejectionPeers(ctx, project, head, change, new Set([spot]));
+  // The change diff alone doesn't say which other parts of a shared move still have a use.
+  const siblings = change.timelineEdits?.flatMap((edit, i) => i === spot ? [] : [{ spot: i, label: edit.label, range: edit.range }]);
+  const lines = peers.slice(0, 12).map(({ edit, saved, sameRun }) => {
+    const why = edit.reason ?? saved.reason;
+    return JSON.stringify({
+      changeId: saved.id, spot: edit.spot, label: edit.label, reason: why, sameRun, kept: saved.kept?.some(k => k.spot === edit.spot),
+      rangeNow: edit.range, before: saved.appliedOnto ?? saved.fromVersion, after: saved.appliedVersion ?? saved.toVersion,
+    });
+  });
+  return [
+    "The rejected edit includes work done solely to support it, even if saved separately. Compare the original and current versions. Restore only the affected portion, including any lead-in or return. Preserve other uses of shared work, kept decisions and independent edits. Verify the result in context.",
+    ...(siblings?.length ? [`Other entries in this save on version ${change.toVersion} (check which still play): ${JSON.stringify(siblings.slice(0, 12))}`] : []),
+    ...(lines.length ? ["Other edits from this request playing here (overlap alone does not establish a dependency):", ...lines] : []),
+  ].join("\n");
+}
+
+/**
+ * A review row isn't a diff index. Only invert a part of a batch when the actual changes
+ * and named rows correspond one-to-one and selective replay proves the remainder stands
+ * on its own. Merge that inverse onto today's video so later work survives.
+ */
+export function putBackBundle(head: Timeline, before: Timeline, after: Timeline, change: Change, spot: number, fps: number) {
+  const named = change.timelineEdits;
+  const assignment = change.spotAssignment;
+  const owners = assignment?.owners;
+  if (!named || named.length < 2 || named.length !== change.ranges.length || !named[spot] ||
+      !owners || assignment.fps !== fps || change.approvedSpots ||
+      before.version !== change.fromVersion || after.version !== change.toVersion) return;
+  const ops = TimelineOp.array().safeParse(change.ops);
+  if (!ops.success || ops.data.length !== owners.length || !ops.data.every(op => op.op === "addClip" || op.op === "updateClip" || op.op === "splitClip")) return;
+  const rowsByRange = change.ranges.map(range => named.flatMap((edit, i) =>
+    range.start < edit.range.end && range.end > edit.range.start ? [i] : []));
+  if (rowsByRange.some(rows => rows.length !== 1) || new Set(rowsByRange.flat()).size !== named.length) return;
+  const index = rowsByRange.findIndex(rows => rows[0] === spot);
+  const own = ops.data.filter((_, i) => owners[i] === index);
+  if (!own.some(op => op.op === "addClip") || !own.some(op => op.op === "updateClip")) return;
+  const spots = change.ranges.flatMap((_, i) => i === index ? [] : [i]);
+  const plan = planApply({ from: before, to: after, head: before, ops: ops.data, changeRanges: change.ranges, spots, fps }, owners);
+  if (plan.kind !== "partial") return;
+  return mergeSave(after, plan.timeline, head, fps) ?? undefined;
+}

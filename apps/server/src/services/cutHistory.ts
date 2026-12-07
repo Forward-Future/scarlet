@@ -5,6 +5,7 @@ import { now } from "../db.js";
 import { conflict, notFound } from "../errors.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { ensureBranchHead, publishBranches, updateBranchHead } from "./branches.js";
+import { putBackBundle, rejectionPeers } from "./rejection.js";
 import { ensureProjectHead, resolveTimeline, storeVersion } from "./timeline.js";
 
 export function checkoutVersion(ctx: Ctx, user: User, projectId: string, target: string) {
@@ -153,6 +154,13 @@ export function rejectEdits(ctx: Ctx, user: User, projectId: string, threadId: s
           WHERE json_extract(e.value, '$.replaces.changeId') = ?)`, [projectId, change.id]);
         if (before && after && collapsedSweep(change, named, { before, after }, replacing)) everyEdit = true;
       }
+      // A placement saved alone can still have supporting edits on the underlying clips.
+      // When the same run changed those separately, reversing just the placement is ambiguous.
+      if (everyEdit && !change.framedVisualId && change.taskId && change.ops?.some(op => op.op === "addClip")) {
+        const full = ctx.repos.projects.withMedia(project);
+        if (rejectionPeers(ctx, full, timeline, change, spots).some(({ edit, saved, sameRun }) =>
+          sameRun && !byChange.get(saved.id)?.some(e => e.spot === edit.spot) && saved.ops?.some(op => op.op === "updateClip"))) throw unclear();
+      }
       return { change, version, edits, everyEdit, unlistedTodos };
     });
     let reverted = false;
@@ -187,7 +195,8 @@ export function rejectEdits(ctx: Ctx, user: User, projectId: string, threadId: s
           const range = named?.[edit.spot]?.range ?? (edit.marker ? unlistedTodos.find(t => t.spot === edit.spot)?.range : undefined);
           const next = range && (edit.marker ? putBackMarkers(result, before, after, range, fps)
             : named ? putBackLooks(result, before, after, change.ops, range, named.map(item => item.range), fps)
-              ?? putBackSplit(result, before, after, change.ops, range) : undefined);
+              ?? putBackSplit(result, before, after, change.ops, range)
+              ?? putBackBundle(result, before, after, change, edit.spot, fps) : undefined);
           if (!next) throw unclear();
           result = next;
         }
