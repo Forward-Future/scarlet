@@ -59,7 +59,23 @@ it("reads live project metadata without loading timelines or counting project ac
   for (const view of ["project", "header"]) expect((await api("GET", path + "?view=" + view)).status).toBe(404);
 });
 
-it("shares a chat model across a project's versions and can return it to the default without editing the video", async () => {
+it("saves the starting chat model with the new project without fixing the video format", async () => {
+  const { ctx } = workspace;
+  const updates: Project[] = [];
+  ctx.bus.on("ws", event => { if (event.type === "project.updated") updates.push(event.project); });
+  const chatModel = { agent: "codex", model: "gpt-6.2-sol", effort: "high", serviceTier: "priority" };
+  const response = await api("POST", "/projects", { name: "New project", chatModel });
+  expect(response.status).toBe(201);
+  const { project: created } = await response.json();
+  expect(created).toMatchObject({ chatModel, rowRevision: 0 });
+  expect(updates).toEqual([created]);
+  expect(ctx.repos.projects.get(created.id)).toEqual(created);
+  expect(ctx.repos.projects.formatSet(created.id)).toBe(false);
+  expect((await api("POST", "/projects", { name: "Invalid", chatModel: { agent: "unknown" } })).status).toBe(400);
+  expect(ctx.repos.projects.summaries()).toHaveLength(2);
+});
+
+it("shares the saved model across a project's versions without editing the video", async () => {
   const { ctx } = workspace;
   const other = ctx.repos.projects.insert(createProject("Other"));
   const path = "/projects/" + project.id;
@@ -82,19 +98,13 @@ it("shares a chat model across a project's versions and can return it to the def
   expect(switched.status).toBe(200);
   const short = await reopened();
   expect(short).toMatchObject({ name: "Renamed", branch: "Short", chatModel });
-
-  const cleared = (await (await api("PATCH", path, { chatModel: null })).json()).project;
-  const { chatModel: _removed, ...rest } = short;
-  expect(cleared).toEqual({ ...rest, rowRevision: short.rowRevision + 1 });
-  expect(updates.at(-1)).toEqual(cleared);
-  expect(await reopened()).toEqual(cleared);
 });
 
 it("rejects invalid project models and tuning without replacing a saved choice", async () => {
   const path = "/projects/" + project.id;
   const saved = (await (await api("PATCH", path, { chatModel: { agent: "claude" } })).json()).project;
   expect(saved.chatModel).toEqual({ agent: "claude" });
-  for (const chatModel of [{ model: "opus" }, { agent: "unknown" }, { agent: "claude", effort: "--bad" },
+  for (const chatModel of [null, { model: "opus" }, { agent: "unknown" }, { agent: "claude", effort: "--bad" },
     { agent: "codex", serviceTier: "two words" }]) {
     expect((await api("PATCH", path, { chatModel })).status).toBe(400);
   }

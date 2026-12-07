@@ -44,7 +44,7 @@ export const ChatModel = z.object({
 export type ChatModel = z.infer<typeof ChatModel>;
 
 export const Project = z.object({
-  /** Shared by all versions of this project. Without a choice, the chat uses the editor's default. */
+  /** Copied from the new-project default at creation, then shared by all versions of this project. */
   chatModel: ChatModel.optional(),
   /** Orders saved project metadata independently of the timeline head and the displayed Last edited time. */
   rowRevision: z.number().int().nonnegative().optional(),

@@ -18,6 +18,18 @@ it("asks for a token before a call reaches the demo's state", async () => {
   await expect(api.releaseRender("rnd_missing", "owner")).rejects.toMatchObject({ status: 401 });
 });
 
+it("opens a new demo project with the model it was given", async () => {
+  const api = new MockClient(() => "mock");
+  const chatModel = { agent: "ollama", model: "qwen3:8b" } as const;
+  const created = api.createProject({ name: "Interview", chatModel });
+  await vi.advanceTimersByTimeAsync(250);
+  const { project } = await created;
+  expect(project.chatModel).toEqual(chatModel);
+  const reopened = api.workspace(project.id);
+  await vi.advanceTimersByTimeAsync(180);
+  expect((await reopened).project.chatModel).toEqual(chatModel);
+});
+
 it("answers a note after the demo's pretend latency, and sends its events through the client's emitter", async () => {
   const api = new MockClient(() => "mock");
   const events: WsEvent[] = [];

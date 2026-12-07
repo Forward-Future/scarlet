@@ -169,7 +169,7 @@ function saveProjectChoice() {
   return vi.spyOn(api, "updateProject").mockImplementation(async (id, body) => {
     const { project } = useProjectStore.getState().current!;
     expect(project.id).toBe(id);
-    return { project: { ...project, chatModel: body.chatModel ?? undefined } };
+    return { project: { ...project, chatModel: body.chatModel } };
   });
 }
 
@@ -194,17 +194,16 @@ it("switches models above the draft and sends the edit with the selected model",
   }));
 });
 
-it("keeps a project’s provider across switches, follows the app default on reset, and uses it for retries too", async () => {
+it("remembers each project's model across switches and uses it for new requests", async () => {
   const saved = saveProjectChoice();
   const appModel = { agent: "claude", model: "opus" } as const;
   const choice = { agent: "codex", model: "gpt-6-astra" } as const;
   useUiStore.setState({ agent: appModel });
   await show();
-  const button = (label: string) => [...container.querySelectorAll("button")].find(b => b.textContent === label)!;
   const byLabel = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
   const click = (b: HTMLButtonElement) => act(async () => b.click());
   await click(container.querySelector<HTMLButtonElement>('.composer-model [aria-haspopup="dialog"]')!);
-  expect(container.textContent).toContain("Using app default");
+  expect(container.textContent).not.toMatch(/app default|Keep for this project/i);
   await click(byLabel("Codex"));
   await click(byLabel("Codex · gpt-6-astra"));
   expect(currentRunChoice()).toEqual(choice);
@@ -221,15 +220,7 @@ it("keeps a project’s provider across switches, follows the app default on res
   await type("Shorten the outro");
   await submit();
   expect(useProjectStore.getState().createTask).toHaveBeenLastCalledWith(PRJ, expect.objectContaining(choice));
-  await click(button("Use app default"));
-  expect(saved).toHaveBeenLastCalledWith(PRJ, { chatModel: null });
-  expect(currentRunChoice()).toEqual(appModel);
-  await click(button("Keep for this project"));
-  expect(saved).toHaveBeenLastCalledWith(PRJ, { chatModel: appModel });
-  await act(async () => useUiStore.setState({ agent: choice }));
-  expect(currentRunChoice()).toEqual(appModel);
-  await click(button("Use app default"));
-  expect(currentRunChoice()).toEqual(choice);
+  expect(saved).toHaveBeenCalledExactlyOnceWith(PRJ, { chatModel: choice });
 });
 
 it("holds a one-click answer when the project's model is missing instead of resuming the old provider", async () => {

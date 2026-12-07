@@ -32,6 +32,8 @@ import { createHeldProjectController, mergeSinceLoad, READ_AGAIN_AFTER_MS, sameV
 import { moveUndoHistory } from "../lib/undo";
 import { beginBranchCreate, beginBranchDelete, beginBranchRename, clearVersionPlaces, deleteVersionPlace, renameVersionPlace } from "./versionPlaces";
 import { useUiStore } from "./ui";
+import { onlineAgents, useHostsStore } from "./hosts";
+import { newProjectModel, useModelPreferences } from "./modelPicker";
 
 type Status = "idle" | "loading" | "ready" | "error";
 
@@ -151,6 +153,14 @@ interface ProjectState {
   setMediaAudioTrack(mediaId: string, audioTrack: AudioTrackSelection): Promise<void>;
 }
 
+/** Read once when the editor creates the project, including on a linked computer. */
+export function newProjectDefaults() {
+  const { hosts, customOpenaiModels, customClaudeModels, customGeminiModels } = useHostsStore.getState();
+  const agents = onlineAgents(hosts, customOpenaiModels, customClaudeModels, customGeminiModels);
+  const chatModel = newProjectModel(useUiStore.getState().agent, agents, useModelPreferences.getState());
+  return chatModel ? { chatModel } : {};
+}
+
 export const useProjectStore = create<ProjectState>((set, get, store) => {
   let renderLookup = 0;
   let projectLoad = 0;
@@ -198,7 +208,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     const send = () => client.updateProject(projectId, body);
     const previous = modelWrites.get(projectId);
     const request = previous ? previous.request.then(send, send) : send();
-    const choice = body.chatModel ?? undefined;
+    const choice = body.chatModel;
     modelWrites.set(projectId, { choice, request });
     patch(projectId, d => ({ project: showHeld(heldFor(d)) }));
     try {
@@ -392,7 +402,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       return job;
     },
     async createProject(body) {
-      const { project } = await api.createProject(body);
+      const { project } = await api.createProject({ ...body, ...newProjectDefaults() });
       listRevision++;
       const summary: ProjectSummary = { id: project.id, name: project.name, settings: project.settings, head: project.head, mediaPaused: project.mediaPaused,
         createdAt: project.createdAt, updatedAt: project.updatedAt, mediaCount: 0, poster: null, pendingChanges: 0, openNotes: 0 };
@@ -400,7 +410,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       return project;
     },
     async createSampleProject() {
-      const { project } = await api.createSampleProject();
+      const { project } = await api.createSampleProject(newProjectDefaults());
       listRevision++;
       const summary: ProjectSummary = { id: project.id, name: project.name, settings: project.settings, head: project.head, mediaPaused: project.mediaPaused,
         createdAt: project.createdAt, updatedAt: project.updatedAt, mediaCount: project.media.length, poster: null, pendingChanges: 0, openNotes: 0 };
