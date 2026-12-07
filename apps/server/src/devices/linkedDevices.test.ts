@@ -1693,8 +1693,8 @@ it("reuses existing raw video files on the destination when moving a project, wi
   const movedMatch = moved.media.find(m => m.name === "2026-12-03 10-20-30.mp4")!;
   const movedDiff = moved.media.find(m => m.name === "different-content.mp4")!;
   await rm(existingOnLaptop, { force: true });
-  expect(await readFile(join(laptop.ctx.paths.media(project.id), movedMatch.path))).toEqual(sampleVideo);
-  expect(await readFile(join(laptop.ctx.paths.media(project.id), movedDiff.path))).toEqual(altVideo);
+  expect((await readFile(join(laptop.ctx.paths.media(project.id), movedMatch.path))).equals(sampleVideo)).toBe(true);
+  expect((await readFile(join(laptop.ctx.paths.media(project.id), movedDiff.path))).equals(altVideo)).toBe(true);
 }, 30_000);
 
 it("falls back to normal upload when moving a project to an older peer that rejects /move/:id/reuse", async () => {

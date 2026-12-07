@@ -630,11 +630,16 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(await draw("paper.png", 780)).toEqual([expect.stringContaining("too small to read")]);
     expect(await draw("paper.png", 1560)).toEqual([]);
 
-    // At the same type size, only the tightly set paragraph should get the gentler suggestion.
+    // Repeat fixed 18px "HI" glyphs so the host's serif font cannot change the warning level.
+    // Only the spacing between lines changes.
     const paragraph = async (spacing: number) => {
-      const lines = "<div>Many different observations helped explain the motion of the waves.</div>".repeat(8);
-      await writeFile(page, `<!doctype html><body style="margin:32px;background:white;font:20px/${spacing}px serif">
-        <div style="white-space:nowrap">${lines}</div></body>`);
+      await writeFile(page, `<!doctype html><body style="margin:32px;background:white">
+        <svg width="700" height="${spacing * 8}">
+          <pattern id="lines" width="28" height="${spacing}" patternUnits="userSpaceOnUse">
+            <path stroke="black" stroke-width="2" d="M2 0v18 M12 0v18 M2 9h10 M20 0v18"/>
+          </pattern>
+          <rect width="100%" height="100%" fill="url(#lines)"/>
+        </svg></body>`);
       const shot = await renderGraphicStill({ htmlFile: page, width: 780, height: 340, time: 0, outputWidth: 1560 });
       await writeFile(join(work, "passage.png"), shot.png);
       return draw("passage.png", 780);
