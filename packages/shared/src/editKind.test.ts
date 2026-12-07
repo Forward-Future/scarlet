@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyOps, Change, emptyTimeline, makeMediaClip, makeTrack, splitJoinOps, timelineFromKeepRanges, type Timeline } from "@scarlet/timeline";
+import { applyOps, Change, emptyTimeline, makeMediaClip, makeTrack, splitJoinOps, timelineFromKeepRanges, type Timeline, type TimelineOp } from "@scarlet/timeline";
 import { classifyEdits, editKinds } from "./editKind.js";
 
 const base = timelineFromKeepRanges("project", "interview", [{ start: 0, end: 120 }]);
@@ -32,6 +32,76 @@ describe("telling what an applied edit did", () => {
     // Without the finished picture, a file the main picture never played is still new to it.
     expect(editKinds(change(clip), spot, { before: joined })).toEqual(["insert"]);
     expect(editKinds(change(back), spot, { before: joined })).toEqual(["restore"]);
+  });
+
+  it("names the relocated pickup Move, leaves its ad to-do separate and ignores the shots shifted to make room", () => {
+    const before = timelineFromKeepRanges("project", "camera", [
+      { start: 0, end: 10 }, { start: 10, end: 25 }, { start: 25, end: 43 }, { start: 43, end: 60 },
+      { start: 90, end: 94 }, { start: 98, end: 102 },
+    ], { audioMediaId: "camera", layer: { mediaId: "screen", offset: 0, duration: 105 } });
+    const media = ["camera", "screen"].map(id => ({ id, kind: "video" as const }));
+    const screen = before.tracks.find(t => t.id === "v2")!;
+    screen.hidden = screen.muted = true;
+    const mic = before.tracks.find(t => t.kind === "audio")!;
+    // The detached dialogue still comes from a video file and cuts one frame before the picture.
+    for (const clip of mic.clips) {
+      if (clip.timelineIn > 0) clip.timelineIn -= 1 / 30;
+      else if (clip.kind === "media") clip.sourceOut -= 1 / 30;
+    }
+    // Move the last two shots from 60–68 to 10–18. The three in between just slide along.
+    const ops: TimelineOp[] = before.tracks.flatMap(t => t.clips.slice(1).map((clip, i) => ({
+      op: "moveClip" as const, clipId: clip.id, timelineIn: clip.timelineIn + (i < 3 ? 8 : -50),
+    })));
+    ops.push(
+      { op: "updateClip", clipId: mic.clips[5]!.id, patch: { audioFadeOut: 0.06 } },
+      { op: "addMarker", marker: { id: "ad", kind: "todo", time: 18, text: "Insert the ad", resolved: false } },
+      { op: "updateClip", clipId: mic.clips[2]!.id, patch: { volume: 0.8 } },
+    );
+    const ranges = [{ start: 10, end: 18 }, { start: 18, end: 18 }, { start: 33, end: 51 }];
+    expect(classifyEdits(change(ops), ranges, { before, after: applyOps(before, ops), media }))
+      .toMatchObject({ kinds: ["move", "other", "audio"], markers: [false, true, false], asks: [undefined, "Insert the ad", undefined] });
+  });
+
+  it.each([5, 7])("keeps a to-do after a %i-second passage moved across an equal or shorter shot", length => {
+    const before = timelineFromKeepRanges("project", "camera", [{ start: 0, end: 5 }, { start: 5, end: 5 + length }]);
+    const [opening, pickup] = before.tracks[0]!.clips;
+    const ops: TimelineOp[] = [
+      { op: "moveClip", clipId: opening!.id, timelineIn: length },
+      { op: "moveClip", clipId: pickup!.id, timelineIn: 0 },
+      { op: "addMarker", marker: { id: "more", kind: "todo", time: length, text: "Add the next clip", resolved: false } },
+    ];
+    const ranges = [{ start: 0, end: length }, { start: length, end: length }];
+    expect(classifyEdits(change(ops), ranges, { before, after: applyOps(before, ops) }))
+      .toMatchObject({ kinds: ["move", "other"], markers: [false, true] });
+  });
+
+  it("recognizes a shot moved later from either the saved steps or the two timelines", () => {
+    const before = timelineFromKeepRanges("project", "camera", [{ start: 0, end: 4 }, { start: 4, end: 20 }, { start: 20, end: 30 }]);
+    const [first, middle, last] = before.tracks[0]!.clips;
+    const ops: TimelineOp[] = [
+      { op: "updateClip", clipId: first!.id, patch: { timelineIn: 26 } },
+      { op: "updateClip", clipId: middle!.id, patch: { timelineIn: 0 } },
+      { op: "updateClip", clipId: last!.id, patch: { timelineIn: 16 } },
+    ];
+    const versions = { before, after: applyOps(before, ops) };
+    expect(editKinds(change(ops), [{ start: 26, end: 30 }], versions)).toEqual(["move"]);
+    expect(editKinds(change([]), [{ start: 26, end: 30 }], versions, [])).toEqual(["move"]);
+  });
+
+  it("recognizes a shot moved within a gap without crossing another shot", () => {
+    const before = emptyTimeline("project");
+    before.tracks[0]!.clips = [makeMediaClip("camera", 0, 4, 0), makeMediaClip("camera", 4, 20, 4, { id: "middle" }),
+      makeMediaClip("camera", 20, 30, 35)];
+    const ops: TimelineOp[] = [{ op: "moveClip", clipId: "middle", timelineIn: 12 }];
+    expect(editKinds(change(ops), [{ start: 12, end: 28 }], { before, after: applyOps(before, ops) })).toEqual(["move"]);
+  });
+
+  it("keeps a removal a cut when later shots are moved up to close the gap", () => {
+    const before = timelineFromKeepRanges("project", "camera", [{ start: 0, end: 5 }, { start: 5, end: 9 }, { start: 9, end: 22 }]);
+    const [removed, ...rest] = before.tracks[0]!.clips;
+    const ops: TimelineOp[] = [{ op: "removeClip", clipId: removed!.id },
+      ...rest.map(clip => ({ op: "moveClip" as const, clipId: clip.id, timelineIn: clip.timelineIn - 5 }))];
+    expect(editKinds(change(ops), [{ start: 0, end: 0 }], { before, after: applyOps(before, ops) })).toEqual(["cut"]);
   });
 
   it("names level changes and room tone on an audio track audio, and a cut that smooths its join still a cut", () => {
@@ -304,7 +374,8 @@ describe("telling what an applied edit did", () => {
       });
     });
     expect(editKinds(change([{ op: "updateClip", clipId: "bv", patch: { timelineIn: 10, sourceOut: 3.5 } }]), [{ start: 10, end: 13.5 }], { before: withBroll, after: withBroll, media })).toEqual(["broll"]);
-    expect(editKinds(change([{ op: "moveClip", clipId: "bv", timelineIn: 11 }]), [{ start: 11, end: 15 }], { before: withBroll, after: withBroll, media })).toEqual(["broll"]);
+    const move: TimelineOp[] = [{ op: "moveClip", clipId: "bv", timelineIn: 21 }];
+    expect(editKinds(change(move), [{ start: 21, end: 25 }], { before: withBroll, after: applyOps(withBroll, move), media })).toEqual(["broll"]);
     expect(editKinds(change([{ op: "updateClip", clipId: "bs", patch: { keyframes: [{ time: 0, transform: { scale: 1.0 } }, { time: 4, transform: { scale: 1.08 } }] } }]), [{ start: 14, end: 18 }], { before: withBroll, after: withBroll, media })).toEqual(["broll"]);
     // Framing keyframes on a video overlay (such as a screen recording zoom) still classify as zoom.
     expect(editKinds(change([{ op: "updateClip", clipId: "bv", patch: { keyframes: [{ time: 0, transform: { scale: 1.0 } }, { time: 4, transform: { scale: 1.5 } }] } }]), [{ start: 10, end: 14 }], { before: withBroll, after: withBroll, media })).toEqual(["zoom"]);
