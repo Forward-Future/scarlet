@@ -1,5 +1,5 @@
 import { aspectSize, MediaAsset, Project, ProjectSettings, StyleGuide, Timeline, timelineDuration, type Change, type Note } from "@scarlet/timeline";
-import { buildThreads, countReviewDecisions, mayHaveFlaggedEdits, type ProjectSummary, type ReviewDecisionOptions, type Task, type Thread } from "@scarlet/shared";
+import { buildThreads, countReviewDecisions, filterBranchReview, mayHaveFlaggedEdits, type ProjectSummary, type ReviewDecisionOptions, type Task, type Thread } from "@scarlet/shared";
 import { now, type Db } from "../db.js";
 import type { JsonStore } from "./store.js";
 import type { VersionsRepo } from "./versions.js";
@@ -71,21 +71,23 @@ export class ProjectsRepo {
     return this.db.inTransaction ? read() : this.db.transaction(read)();
   }
 
-  private reviewCount(
-    projectId: string,
-    revision: number,
-    completed: string,
-    branch: string,
-    head: string | null,
-    fps: number,
-  ): number {
+  private reviewCount(project: Omit<Project, "media">, revision: number, hasPendingTask: boolean): number {
+    const { id: projectId, branch = "main", head } = project;
     const cached = this.reviewCounts.get(projectId);
     if (cached && cached.revision === revision && cached.branch === branch && cached.head === head) return cached.count;
+    const remember = (count: number) => {
+      this.db.afterCommit(() => this.reviewCounts.set(projectId, { revision, branch, head, count }));
+      return count;
+    };
     const changes = this.review.changes.select("project_id = ?", [projectId], "created_at DESC");
+    // A finished project with no proposal or flagged edit needs none of its old requests or notes.
+    if (!hasPendingTask && !changes.some(c => c.state === "ready") && !mayHaveFlaggedEdits(changes)) return remember(0);
     const tasks = this.review.tasks.select("project_id = ? AND kind != 'transcribe'", [projectId], "created_at DESC");
     const notes = this.review.notes.select("project_id = ? AND json_extract(json, '$.changeId') IS NOT NULL", [projectId]);
-    let options: ReviewDecisionOptions = { branch };
-    if (head && this.review.versions && mayHaveFlaggedEdits(changes)) {
+    // A flag on another branch should not make the library load this branch's timeline.
+    const scoped = filterBranchReview({ changes, tasks, notes }, branch);
+    let options: ReviewDecisionOptions | undefined;
+    if (head && this.review.versions && mayHaveFlaggedEdits(scoped.changes)) {
       const headTimeline = this.review.versions.get(projectId, head)?.timeline;
       if (headTimeline) {
         const versions = this.review.versions;
@@ -93,7 +95,6 @@ export class ProjectsRepo {
         // reading the next version, without holding the entire decoded history in memory.
         const recent = new Map<string, Timeline>();
         options = {
-          branch,
           head: headTimeline,
           links: versions.links(projectId),
           readVersion: version => {
@@ -106,14 +107,12 @@ export class ProjectsRepo {
             }
             return timeline;
           },
-          fps,
+          fps: project.settings.fps,
           media: this.listMedia(projectId),
         };
       }
     }
-    const count = countReviewDecisions({ changes, tasks, notes }, JSON.parse(completed), options);
-    this.db.afterCommit(() => this.reviewCounts.set(projectId, { revision, branch, head, count }));
-    return count;
+    return remember(countReviewDecisions(scoped, project.completedThreads, options));
   }
 
   /** A head saved before versions kept their length has none stored: it is worked out from its timeline, once, and kept. */
@@ -252,15 +251,17 @@ export class ProjectsRepo {
     const rows = this.db.indexed(`SELECT p.*, poster.id AS poster_id, json_extract(poster.json, '$.duration') AS poster_duration,
         (SELECT count(*) FROM media WHERE project_id = p.id) AS media_count,
         (SELECT duration FROM timeline_versions INDEXED BY timeline_versions_meta WHERE project_id = p.id AND version = p.head) AS head_duration,
-        (EXISTS(SELECT 1 FROM changes WHERE project_id = p.id AND state IN ('ready','approved')) OR EXISTS(SELECT 1 FROM tasks
-          WHERE project_id = p.id AND kind != 'transcribe' AND state IN ('claimed','running','waiting_for_user','queued'))) AS may_wait,
+        EXISTS(SELECT 1 FROM changes WHERE project_id = p.id AND state IN ('ready','approved')) AS has_changes,
+        EXISTS(SELECT 1 FROM tasks
+          WHERE project_id = p.id AND kind != 'transcribe' AND state IN ('claimed','running','waiting_for_user','queued')) AS pending_task,
         (SELECT count(*) FROM notes WHERE project_id = p.id AND state IN ('open','in_progress')) AS open_notes
       FROM projects p
       LEFT JOIN media poster ON poster.rowid = (
         SELECT rowid FROM media WHERE project_id = p.id AND json_extract(json, '$.kind') = 'video' ORDER BY created_at, rowid LIMIT 1
       ) WHERE p.deleted_at IS NULL ${id === undefined ? "" : "AND p.id = ?"} ORDER BY p.updated_at DESC`,
       s => s.all(...(id === undefined ? [] : [id]))) as Array<ProjectRow & {
-        poster_id: string | null; poster_duration: number | null; media_count: number; head_duration: number | null; may_wait: number; open_notes: number; review_revision: number;
+        poster_id: string | null; poster_duration: number | null; media_count: number; head_duration: number | null;
+        has_changes: number; pending_task: number; open_notes: number; review_revision: number;
       }>;
     // Nothing waits on the editor without a ready or approved change (for open calls, suggestions, flagged edits, or
     // to-do markers), a question, or a request still to run (a pass with one cut sent back keeps its other calls open
@@ -270,7 +271,7 @@ export class ProjectsRepo {
       const header = projectHeader(row, false);
       return {
         ...header, mediaCount: row.media_count,
-        pendingChanges: row.may_wait ? this.reviewCount(row.id, row.review_revision, row.completed_threads, header.branch ?? "main", header.head, header.settings.fps) : 0,
+        pendingChanges: row.has_changes || row.pending_task ? this.reviewCount(header, row.review_revision, !!row.pending_task) : 0,
         openNotes: row.open_notes,
         poster: row.poster_id ? { mediaId: row.poster_id, time: Math.min(2, (row.poster_duration ?? 4) / 2) } : null,
         duration: row.head_duration ?? (row.head ? this.headDuration(row.id, row.head) : undefined),

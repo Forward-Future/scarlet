@@ -55,4 +55,5 @@ export function refreshUpdateStatus() {
   void poll();
 }
 
-export { buildPercent } from "@scarlet/shared";
+// Startup needs the updater before the editor loads. Keep its calculation independent of the editor schemas.
+export { buildPercent } from "@scarlet/shared/devices";

@@ -1193,7 +1193,19 @@ export class ScarletClient extends ClientTransport {
   videoFolders() {
     return this.get<VideoFoldersResponse>("/settings/video-folders");
   }
+  // Several cards mount together. Share just that synchronous group of reads, never an
+  // answer across turns (e.g. after an import, a reconnect or another window's change).
+  private settingsBatch?: ReturnType<ScarletClient["readSettings"]>;
   settings() {
+    if (typeof this.tokenSource === "function") return this.readSettings();
+    if (this.settingsBatch) return this.settingsBatch;
+    const read = this.settingsBatch = this.readSettings();
+    queueMicrotask(() => {
+      if (this.settingsBatch === read) this.settingsBatch = undefined;
+    });
+    return read;
+  }
+  private readSettings() {
     return this.get<{
       settings: ServerSettings;
       transcriptionAvailable?: boolean;
@@ -1206,6 +1218,7 @@ export class ScarletClient extends ClientTransport {
     }>("/settings");
   }
   updateSettings(body: Partial<ServerSettings>) {
+    this.settingsBatch = undefined;
     return this.patch<{ settings: ServerSettings }>("/settings", body);
   }
 

@@ -45,6 +45,19 @@ function fixture() {
   return { project, timeline, clip, render };
 }
 
+it.each(["blur", "pixelate"])("reuses a rounded %s edge on opaque footage while the picture moves", async mode => {
+  const { project, clip, render } = fixture();
+  clip.effects = [{ type: "spotBlur", enabled: true, params: { mode, box: [0.1, 0.2, 0.85, 0.9], cornerRadius: 0.17 } }];
+  const once = await render();
+  expect(once.graph).toContain("trim=end_frame=1,alphaextract,geq=");
+  // Unknown or changing source transparency still draws the edge against each frame's actual alpha.
+  project.media[0]!.hasAlpha = true;
+  const every = await render();
+  expect(every.graph).not.toContain("trim=end_frame=1,alphaextract,geq=");
+  expect(every.graph).toContain("alpha(X,Y)*");
+  expect(await frames(once.args)).toEqual(await frames(every.args));
+});
+
 it("keeps every colour and changing alpha sample and timestamp under a fixed hard rectangle", async () => {
   const input = "testsrc2=s=160x96:r=30000/1001:d=1,format=yuva420p,geq=lum='p(X,Y)':a='mod(X+Y+40*N,256)':i=nearest";
   for (const layer of [

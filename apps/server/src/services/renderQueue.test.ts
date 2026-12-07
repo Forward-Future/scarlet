@@ -799,6 +799,39 @@ it("names a playback window by the sound elsewhere only when the whole mix has s
   expect(key(saved(0.5, limiter), { start: 18, end: 20 })).not.toBe(key(saved(1, limiter), { start: 18, end: 20 }));
 });
 
+it.each(["master", "track"])("reuses %s loudness fingerprints across seeks while checking source files and track selection", async scope => {
+  const { ctx } = workspace;
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 30 }]);
+  const loudness = [{ type: "loudnorm", params: { i: -16 }, enabled: true }];
+  if (scope === "master") timeline.audioEffects = loudness;
+  else timeline.tracks[0]!.effects = loudness;
+  const v = storeVersion(ctx, project.id, timeline, { parent: version }).version;
+  const current = ctx.repos.projects.get(project.id)!;
+  const versions = new Map<string, renderKeys.RenderVersion>();
+  const digest = vi.spyOn(await import("@scarlet/render"), "segmentKey");
+  const key = (start = 0, cache = versions) => computeRenderContentKey(ctx, cache, current, {
+    projectId: project.id, version: v, kind: "playback", quality: "preview", range: { start, end: start + 2 },
+  });
+  const first = key();
+  for (let i = 1; i <= 8; i++) key(i * 2);
+  digest.mockClear();
+  expect(key()).toBe(first);
+  expect(digest).not.toHaveBeenCalled();
+
+  // A file arriving or being replaced changes the outer fingerprint even on a digest hit.
+  mkdirSync(ctx.paths.media(project.id), { recursive: true });
+  writeFileSync(join(ctx.paths.media(project.id), "camera.mp4"), "replacement");
+  const replaced = key();
+  expect(replaced).not.toBe(first);
+  expect(replaced).toBe(key(0, new Map()));
+
+  // Track selection lives in the mutable catalog, outside the immutable version.
+  current.media[0]!.audioTrack = 1;
+  const switched = key();
+  expect(switched).not.toBe(replaced);
+  expect(switched).toBe(key(0, new Map()));
+});
+
 it("checks only the recordings needed for stream loudness, including later tracks and clips", async () => {
   const { ctx } = workspace;
   const audio = await import("@scarlet/render");

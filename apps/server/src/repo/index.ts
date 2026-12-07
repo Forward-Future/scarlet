@@ -3,7 +3,7 @@ import { ActivityEntry, Learning, LearnSession, QuickAction, Render, Skill, Skil
 import type { PriceLookup } from "./modelPrices.js";
 import { Author, Change, Note, Transcript } from "@scarlet/timeline";
 import { now, type Db } from "../db.js";
-import { JsonStore } from "./store.js";
+import { JsonStore, ReviewStore } from "./store.js";
 import { HostsRepo } from "./hosts.js";
 import { UsersRepo } from "./users.js";
 import { ProjectsRepo } from "./projects.js";
@@ -80,7 +80,7 @@ class SkillVersionsRepo {
   }
 }
 
-class TasksRepo extends JsonStore<Task> {
+class TasksRepo extends ReviewStore<Task> {
   constructor(private readonly database: Db) {
     super(database, "tasks", Task, t => ({
       project_id: t.projectId,
@@ -107,16 +107,15 @@ class TasksRepo extends JsonStore<Task> {
 
   override get(id: string): Task | null {
     const row = this.database.prepare("SELECT json, rowid, created_at FROM tasks WHERE id = ?").get(id) as TaskRow | undefined;
-    return row ? this.read(row) : null;
+    return row ? this.read(row, this.parse(row.json)) : null;
   }
 
   override select(where = "1=1", params: unknown[] = [], orderBy = "created_at ASC"): Task[] {
     const rows = this.database.prepare(`SELECT json, rowid, created_at FROM tasks WHERE ${where} ORDER BY ${orderBy}`).all(...params) as TaskRow[];
-    return rows.map(row => this.read(row));
+    return this.parseRows(rows).map((task, i) => this.read(rows[i]!, task));
   }
 
-  private read(row: TaskRow): Task {
-    const task = this.parse(row.json);
+  private read(row: TaskRow, task: Task): Task {
     return { ...task, createdAt: task.createdAt ?? row.created_at, queueSequence: row.rowid };
   }
 
@@ -164,12 +163,12 @@ class TasksRepo extends JsonStore<Task> {
 type TaskRow = { json: string; rowid: number; created_at: string };
 
 export function createRepos(db: Db, defaultProvider: DefaultProvider = "none", prices?: PriceLookup) {
-  const changes = new JsonStore<Change>(db, "changes", Change, (c) => ({
+  const changes = new ReviewStore<Change>(db, "changes", Change, (c) => ({
     project_id: c.projectId,
     state: c.state,
     created_at: c.createdAt ?? now(),
   }));
-  const notes = new JsonStore<Note>(db, "notes", Note, (n) => ({
+  const notes = new ReviewStore<Note>(db, "notes", Note, (n) => ({
     project_id: n.projectId,
     state: n.state,
     created_at: n.createdAt ?? now(),

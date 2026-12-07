@@ -3,7 +3,7 @@ import { isComposing } from "../../lib/hotkeys";
 import { Link, useMatch } from "react-router-dom";
 import type { RunChoice, Task } from "@scarlet/shared";
 import { computerApi } from "../../lib/computerApi";
-import { isDesktop, type HostStatus } from "../../lib/desktop";
+import { isDesktop, type AgentPick, type HostStatus } from "../../lib/desktop";
 import { AGENT_LABEL, isConfiguredAgent, onlineAgents, useHostsStore } from "../../stores/hosts";
 import { isChoiceHidden, modelChoices, OPT_IN_PROVIDERS, selectVisibleModel, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
 import { ProviderIcon, type ModelScope } from "./ModelProviders";
@@ -46,12 +46,28 @@ export function useAgentAvailability() {
   const customOpenaiModels = useHostsStore((s) => s.customOpenaiModels);
   const customClaudeModels = useHostsStore((s) => s.customClaudeModels);
   const customGeminiModels = useHostsStore((s) => s.customGeminiModels);
-  const agents = onlineAgents(hosts, customOpenaiModels, customClaudeModels, customGeminiModels);
   const pick = useUiStore((s) => s.agent);
   const hidden = useModelPreferences((s) => s.hidden);
   const shown = useModelPreferences((s) => s.shown);
   const favorites = useModelPreferences((s) => s.favorites);
   const tuningByModel = useModelPreferences((s) => s.tuningByModel);
+  return agentAvailability({ hosts, customOpenaiModels, customClaudeModels, customGeminiModels }, pick,
+    { hidden, shown, favorites, tuningByModel });
+}
+
+/** Read the pick when an action runs. A control that doesn't display it can skip model-list subscriptions. */
+export function currentRunChoice() {
+  return agentAvailability(useHostsStore.getState(), useUiStore.getState().agent, useModelPreferences.getState()).effective;
+}
+
+function agentAvailability(
+  { hosts, customOpenaiModels, customClaudeModels, customGeminiModels }: Pick<ReturnType<typeof useHostsStore.getState>,
+    "hosts" | "customOpenaiModels" | "customClaudeModels" | "customGeminiModels">,
+  pick: AgentPick,
+  { hidden, shown, favorites, tuningByModel }: Pick<ReturnType<typeof useModelPreferences.getState>,
+    "hidden" | "shown" | "favorites" | "tuningByModel">,
+) {
+  const agents = onlineAgents(hosts, customOpenaiModels, customClaudeModels, customGeminiModels);
   const available = modelChoices(agents);
   // The model already picked stays listed though it is off its provider's recommended ones, as a task's does in Settings,
   // so the next request goes to it and not to another model. One the editor hid themselves is hidden, and so is one of a

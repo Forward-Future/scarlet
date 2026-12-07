@@ -88,6 +88,16 @@ function watchFileStart(el: HTMLVideoElement) {
 export function CachedVideo({ url, preview = false, label, hidden, active, autoPlay, joins, parkedAt, fps = 30, windowed, frameAspect, onHdrFallback }: { preview?: boolean; onHdrFallback?: (reason: "slow" | "error") => void; url: string; label: string; hidden: boolean; active: boolean; autoPlay: boolean; joins?: JoinClock; parkedAt?: number; fps?: number; frameAspect?: number;
   windowed?: { file: CutPlaybackWindow; duration: number; outOfRange(time: number, playing: boolean): void } }) {
   const video = useRef<HTMLVideoElement>(null);
+  // Removing a video from the document can leave its file loading until garbage
+  // collection. Release detached players after the transport and stream cleanup.
+  useEffect(() => {
+    const el = video.current;
+    return () => {
+      if (!el || el.isConnected || !el.hasAttribute("src")) return;
+      el.removeAttribute("src");
+      el.load();
+    };
+  }, []);
   useEffect(() => {
     if (onHdrFallback && active && !hidden) return watchHdrPlayback(video.current!, () => onHdrFallback("slow"));
   }, [onHdrFallback, active, hidden]);

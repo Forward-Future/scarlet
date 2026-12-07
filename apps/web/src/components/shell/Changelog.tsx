@@ -42,7 +42,10 @@ export function Changelog({ days = CHANGELOG }: { days?: ChangelogDay[] }) {
 }
 
 function EarlierDay({ date, changes }: ChangelogDay) {
-  return <details className="about-release-day">
+  // Most visits never open an older day. Build its list on first use and keep it
+  // mounted so closing and reopening the history preserves the reader’s place.
+  const [visited, setVisited] = useState(false);
+  return <details className="about-release-day" onToggle={e => { if (e.currentTarget.open) setVisited(true); }}>
     <summary>
       <span className="about-release-date">{date}</span>
       <span className="about-release-meta">
@@ -50,7 +53,7 @@ function EarlierDay({ date, changes }: ChangelogDay) {
         <Icon name="chevron" size={11} />
       </span>
     </summary>
-    <ChangeList changes={changes} />
+    {visited && <ChangeList changes={changes} />}
   </details>;
 }
 

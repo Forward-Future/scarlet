@@ -27,7 +27,7 @@ import { ReportLink } from "../components/shell/ReportLink";
 
 const AUDIO_WAVE_HEIGHTS = [10, 22, 14, 30, 24, 12, 28, 34, 18, 26, 15, 20, 11];
 
-function Thumb({ m, variant = "card" }: { m: MediaAsset; variant?: "card" | "still" }) {
+function Thumb({ m, variant = "card", firstRow = false }: { m: MediaAsset; variant?: "card" | "still"; firstRow?: boolean }) {
   const [failed, setFailed] = useState(false);
   useEffect(() => { setFailed(false); }, [m.path, m.missing]);
   if (m.missing) {
@@ -62,7 +62,7 @@ function Thumb({ m, variant = "card" }: { m: MediaAsset; variant?: "card" | "sti
     );
   }
   const width = variant === "still" ? 320 : 640;
-  return <img src={api.frameUrl(m.id, thumbTime(m), width)} alt="" draggable={false} className="media-thumb object-cover bg-black" loading="lazy" onError={() => setFailed(true)} />;
+  return <img src={api.frameUrl(m.id, thumbTime(m), width)} alt="" draggable={false} className="media-thumb object-cover bg-black" loading={firstRow ? "eager" : "lazy"} onError={() => setFailed(true)} />;
 }
 
 /** The second a thumbnail shows: one second in, or the middle of a shorter clip. A still has only its first frame. */
@@ -263,7 +263,7 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
     </>
   ) : null;
 
-  const renderClipCard = (m: MediaAsset) => {
+  const renderClipCard = (m: MediaAsset, index: number) => {
     const isOpen = m.id === openId;
     const noteCount = notes?.get(m.id)?.length ?? 0;
     const canOpen = canPreviewMedia(m);
@@ -284,10 +284,10 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
           {canOpen ? (
             <button type="button" className="media-thumb-button" aria-label={`Preview source ${m.name}`}
               title={canTakeNotes ? "Watch and take notes" : "Preview source"} onClick={() => { if (!isOpen) onPlay(m.id); }}>
-              <Thumb m={m} variant="card" />
+              <Thumb m={m} variant="card" firstRow={index < 2} />
               {!isOpen && <span className="media-thumb-play"><Icon name="play" size={16} /></span>}
             </button>
-          ) : <Thumb m={m} variant="card" />}
+          ) : <Thumb m={m} variant="card" firstRow={index < 2} />}
 
           {m.status === "failed" ? (
             <button type="button" className="edit-card-icon media-remove media-card-remove" aria-label={`Remove ${m.name}`} title="Remove"

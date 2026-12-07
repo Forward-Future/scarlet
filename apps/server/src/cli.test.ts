@@ -248,7 +248,13 @@ it("prints an agent's models as JSON, null when it has none to list, and why whe
   expect(err).toEqual(["[models] claude: spawn /usr/local/bin/claude EACCES"]);
 });
 
-it("starts the audio helper and the agent tools, and reports either one failing", async () => {
+it("starts the audio helper and the agent tools without loading the server, and reports either one failing", async ({ onTestFinished }) => {
+  vi.doMock("./devices/links.js", () => { throw Error("Workers should not load linked computers"); });
+  vi.doMock("./services/machine.js", () => { throw Error("Workers should not load server diagnostics"); });
+  onTestFinished(() => {
+    vi.doUnmock("./devices/links.js");
+    vi.doUnmock("./services/machine.js");
+  });
   vi.doMock("./transcribe/audioWorker.js", () => ({ serveAudioWorker: workers.serveAudioWorker }));
   workers.serveAudioWorker.mockImplementationOnce(() => {}).mockImplementationOnce(() => { throw new Error("no model"); });
   await engine("audio-worker");

@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { RESOLUTION_SHORT_SIDES, sizeForShortSide, type ProjectSettings } from "@scarlet/timeline";
+import { RESOLUTION_SHORT_SIDES, sizeForShortSide, type Project, type ProjectSettings } from "@scarlet/timeline";
 import { activeDevice, errorMessage } from "../../lib/client";
 import { useDeviceList } from "../../lib/linkedDevices";
 import { useProjectStore } from "../../stores/project";
@@ -23,16 +23,22 @@ const resolutionName = (shortSide: number) =>
   shortSide === 4320 ? "8K" : shortSide === 2160 ? "4K" : `${shortSide}p`;
 
 export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) {
-  const navigate = useNavigate();
   const open = useUiStore((s) => s.projectSettingsOpen);
-  const setOpen = useUiStore((s) => s.setProjectSettingsOpen);
   const project = useProjectStore(s => open ? s.current?.project : undefined);
-  const branches = useProjectStore(s => open ? s.current?.branches : undefined);
+  // A different project starts a fresh form. Updates to this one (even a failed save)
+  // must leave the editor's draft and any error intact.
+  return project ? <OpenProjectSettings key={project.id} project={project} onDeleted={onDeleted} /> : null;
+}
+
+function OpenProjectSettings({ project, onDeleted }: { project: Project; onDeleted: () => void }) {
+  const navigate = useNavigate();
+  const setOpen = useUiStore((s) => s.setProjectSettingsOpen);
+  const branches = useProjectStore(s => s.current?.branches);
   const updateProject = useProjectStore((s) => s.updateProject);
   const deleteProject = useProjectStore((s) => s.deleteProject);
   const styleGuides = useStyleGuidesStore((s) => s.styleGuides);
   const { view: devices } = useDeviceList();
-  const [name, setName] = useState("");
+  const [name, setName] = useState(project.name);
   // Unset until the editor picks one: a format matched to the first clip while the drawer is open shows, and a Save
   // that only renames doesn't put the old format back.
   const [pickedFps, setFps] = useState<number>();
@@ -45,20 +51,6 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
   // 2026-11-28); the name is the one thing set by hand here.
   const [moreOpen, setMoreOpen] = useState(false);
 
-  // The form starts from the project when the drawer opens. A save that fails puts the project's name back in the
-  // store, which must not take what was typed, or the reason it failed, with it.
-  useEffect(() => {
-    if (project) {
-      setName(project.name);
-      setFps(undefined);
-      setAspect(undefined);
-      setShortSide(undefined);
-      setErr(null);
-      setMoreOpen(false);
-    }
-  }, [project?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  if (!project) return null;
   const settings = project.settings;
   // A rate picked that reads the same as the project's is the project's own: the first clip can match the project to
   // its footage while the drawer is open.
@@ -100,7 +92,7 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
   const close = () => { if (!busy) setOpen(false); };
 
   return (
-    <Drawer open={open} onClose={close} title="Project settings">
+    <Drawer open onClose={close} title="Project settings">
       <form
         onSubmit={async (e) => {
           e.preventDefault();

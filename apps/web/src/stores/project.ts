@@ -346,11 +346,17 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       const client = api;
       const job = client.projects().then(({ projects }) => {
         if (client !== api || revision !== listRevision) return;
-        // A visibility or ten-second refresh usually returns the same library.
+        // A single active project can change on every poll and move to the top.
+        // Keep the other summaries so their cards can stay as they are.
         const state = get();
+        const previous = new Map(state.list.map(p => [p.id, p]));
+        const list = projects.map(p => {
+          const old = previous.get(p.id);
+          return old && JSON.stringify(old) === JSON.stringify(p) ? old : p;
+        });
         if (state.listStatus === "ready" && !state.listError &&
-            state.list.length === projects.length && JSON.stringify(state.list) === JSON.stringify(projects)) return;
-        set({ list: projects, listStatus: "ready", listError: null });
+            state.list.length === list.length && list.every((p, i) => p === state.list[i])) return;
+        set({ list, listStatus: "ready", listError: null });
       }).catch(err => {
         if (client === api && revision === listRevision) set({ listStatus: "error", listError: errorMessage(err) });
       }).finally(() => {

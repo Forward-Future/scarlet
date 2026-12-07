@@ -89,6 +89,13 @@ describe("Changelog", () => {
       ["November 19, 2026", "2"],
       ["November 18, 2026", "1"],
     ]);
+    expect(items(disclosure)).toEqual([]);
+    await act(async () => {
+      disclosure.open = true;
+      earlierDays[0]!.open = true;
+      earlierDays[0]!.dispatchEvent(new Event("toggle"));
+    });
     expect(items(earlierDays[0]!)).toEqual(["First yesterday.", "Second yesterday."]);
+    expect(items(earlierDays[1]!)).toEqual([]);
   });
 });

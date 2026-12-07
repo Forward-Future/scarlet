@@ -919,6 +919,14 @@ it("groups Raw files and Images, omits the Your edit strip, and lets the whole r
   }
 });
 
+it("loads the first row of posters immediately and leaves later rows lazy", async () => {
+  const media = ["one", "two", "three"].map(id => fixtureVideo({ id, name: id + ".mp4" }));
+  await showMedia({ media }, async container => {
+    expect([...container.querySelectorAll(".media-grid img.media-thumb")].map(img => img.getAttribute("loading")))
+      .toEqual(["eager", "eager", "lazy"]);
+  });
+});
+
 it("spans a lone raw clip full width and places Preparing N files beside Pause in the Raw files header", async () => {
   const only = fixtureVideo({ id: "solo", name: "solo.mp4" });
   await showMedia({ media: [only], caches: [{ mediaId: "solo", state: "caching", progress: 0.35 }] }, async container => {
