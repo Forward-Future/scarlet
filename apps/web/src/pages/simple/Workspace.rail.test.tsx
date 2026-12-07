@@ -2112,8 +2112,8 @@ describe("the workspace and its column of edits", () => {
     const sections = [...rail.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")];
     expect(sections.map(b => b.textContent)).toEqual(["Working0", "Done0"]);
     expect(sections.every(b => b.disabled)).toBe(true);
-    // With nothing in it a section has nothing to open, so it draws no arrow.
-    expect(sections.every(b => !b.querySelector("svg"))).toBe(true);
+    // Empty sections stay disabled, but keep their chevron so Working and Done counts line up.
+    expect(sections.every(b => !!b.querySelector("svg"))).toBe(true);
   });
 
   it("never flashes stale saved edits while threadEdits loads on project open", async () => {
