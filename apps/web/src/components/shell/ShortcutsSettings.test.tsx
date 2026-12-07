@@ -189,8 +189,12 @@ it("says Shift + a step key is taken by that step, and records a macOS Option de
 
 it("customizes timeline scrolling (Alt/Option + scroll to zoom, normal scroll to pan) and newly unlocked keys", async () => {
   await mount();
-  const zoomTrigger = el.querySelector<HTMLButtonElement>("#timeline-wheel-zoom")!;
-  const panTrigger = el.querySelector<HTMLButtonElement>("#timeline-wheel-pan")!;
+  const scrollCard = el.querySelector<HTMLElement>(".shortcuts-scroll-card")!;
+  const editorCard = el.querySelector<HTMLElement>(".shortcuts-editor-card")!;
+  expect(editorCard.querySelector("#shortcut-preset")).not.toBeNull();
+  expect(Boolean(editorCard.compareDocumentPosition(scrollCard) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+  const zoomTrigger = scrollCard.querySelector<HTMLButtonElement>("#timeline-wheel-zoom")!;
+  const panTrigger = scrollCard.querySelector<HTMLButtonElement>("#timeline-wheel-pan")!;
   expect(zoomTrigger.textContent).toBe("Scroll");
   expect(panTrigger.textContent).toBe("Sideways or Shift + scroll");
 

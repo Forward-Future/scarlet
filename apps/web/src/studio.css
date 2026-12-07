@@ -3850,18 +3850,60 @@
   .usage-storage-row { flex-wrap: wrap; gap: 6px 12px; }
 }
 
-/* Settings → Shortcuts: preset picker + timeline scrolling + click-to-rebind key table in Scarlet's achromatic studio palette. */
-.shortcuts-preset-actions, .shortcuts-preset-actions form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.shortcuts-preset-actions { padding: 0 20px 16px; }
-.shortcuts-preset-actions .field { width: 220px; min-height: 32px; padding: 5px 10px; font-size: 12.5px; }
-.shortcuts-preset-actions [role="alert"] { font-size: 12px; color: var(--color-warn); }
-.shortcuts-scroll-top {
-  display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
-  padding: 18px 20px 14px;
+/* Settings → Shortcuts: compact timeline scrolling strip + unified keyboard shortcuts card (preset header + key table). */
+.shortcuts-scroll-card {
+  container-type: inline-size;
+  padding: 12px 20px 14px;
 }
+.shortcuts-scroll-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(376px, 442px);
+  align-items: center;
+  gap: 10px 18px;
+}
+.shortcuts-scroll-heading { min-width: 0; }
+.shortcuts-scroll-title-row {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+}
+.shortcuts-scroll-heading h2,
+.shortcuts-card-head h2 {
+  font-size: 15px; line-height: 1.25; font-weight: 600; letter-spacing: -.02em; color: var(--color-fg);
+}
+.shortcuts-scroll-heading p { margin-top: 3px; font-size: 11.5px; line-height: 1.4; color: var(--color-dim); }
+.shortcuts-scroll-title-row .shortcuts-inline-btn { margin: -3px 0; }
 .shortcuts-scroll-fields {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px;
-  padding: 0 20px 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.22fr);
+  gap: 10px;
+  min-width: 0;
+}
+.shortcuts-scroll-fields .label { font-size: 11.5px; margin-bottom: 4px; }
+.preference-select.shortcuts-select { min-height: 30px; padding: 4px 10px; gap: 8px; font-size: 12.5px; }
+.shortcuts-card-head {
+  container-type: inline-size;
+  padding: 12px 20px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 55%, transparent);
+}
+.shortcuts-card-head-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px 14px; flex-wrap: wrap;
+}
+.shortcuts-preset-controls {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0;
+}
+.shortcuts-preset-field { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.shortcuts-preset-label { font-size: 12px; font-weight: 500; color: var(--color-muted); white-space: nowrap; }
+.preference-select.shortcuts-preset-select { width: auto; min-width: 168px; max-width: 240px; }
+.shortcuts-card-head.is-naming .preference-select.shortcuts-preset-select { min-width: 140px; max-width: 220px; }
+.shortcuts-preset-actions, .shortcuts-preset-actions form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.shortcuts-preset-actions .field { width: 156px; min-height: 30px; padding: 4px 9px; font-size: 12px; }
+.shortcuts-head-btn { min-height: 30px; padding: 4px 10px; font-size: 12px; border-radius: 7px; }
+.shortcuts-preset-error { margin-top: 6px; font-size: 12px; color: var(--color-warn); text-align: right; }
+@container (max-width: 640px) {
+  .shortcuts-scroll-row { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
+  .shortcuts-scroll-title-row { justify-content: space-between; }
+}
+@container (max-width: 440px) {
+  .shortcuts-scroll-fields { grid-template-columns: minmax(0, 1fr); }
 }
 .shortcuts-editor-card { overflow: hidden; }
 .shortcuts-toolbar {
@@ -3940,7 +3982,6 @@
   font-size: 12px; color: var(--color-dim);
 }
 @media (max-width: 640px) {
-  .shortcuts-scroll-fields { grid-template-columns: minmax(0, 1fr); }
   .shortcuts-row-where, .shortcuts-group-detail { display: none; }
   .shortcuts-row-keys { min-width: auto; }
 }
