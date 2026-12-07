@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentAvailability } from "@scarlet/shared";
 import { desktop, type AgentLoginStatus, type HostStatus } from "../../lib/desktop";
+import { useHostsStore } from "../../stores/hosts";
 import { AgentSignIn, authLabel, canSignIn, useLocalHost } from "./AgentSignIn";
 
 let root: Root;
@@ -173,7 +174,10 @@ it("takes a pasted code when the browser showed one, and says when the app refus
 it("offers what fits how the agent is signed in, and only the button in a menu", async () => {
   vi.spyOn(desktop, "agentLoginStart").mockResolvedValue({ agent: "claude", state: "waiting", acceptsCode: true });
   await show({ id: "claude", installed: true, auth: "subscription", plan: "max" });
-  expect([...container.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Switch account"]);
+  expect([...container.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Sign in again"]);
+  expect(button("Sign in again")?.title).toBe("Sign in again or switch account");
+  await show({ id: "gemini", installed: true, loggedIn: true });
+  expect([...container.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Sign in again"]);
   await show({ id: "claude", installed: true, auth: "subscription" }, true);
   expect(container.textContent).toBe("");
   await show({ id: "claude", installed: true, auth: "api_key" });
@@ -188,6 +192,21 @@ it("offers what fits how the agent is signed in, and only the button in a menu",
   await click("Sign in with Claude");
   await act(async () => report({ agent: "claude", state: "waiting", acceptsCode: true, url: "https://example.test/sign-in" }));
   expect([...container.querySelectorAll("button")].map(b => b.textContent?.trim())).toEqual(["Cancel"]);
+});
+
+it("reloads hosts when a sign-in finishes", async () => {
+  const prevHosts = useHostsStore.getState();
+  const load = vi.fn(async () => {});
+  useHostsStore.setState({ load });
+  try {
+    vi.spyOn(desktop, "agentLoginStart").mockResolvedValue({ agent: "gemini", state: "waiting", acceptsCode: true });
+    await show({ id: "gemini", installed: true, loggedIn: false });
+    await click("Sign in with Google");
+    await act(async () => report({ agent: "gemini", state: "done", acceptsCode: true }));
+    expect(load).toHaveBeenCalledTimes(1);
+  } finally {
+    useHostsStore.setState(prevHosts, true);
+  }
 });
 
 it("offers to install a missing agent in the app, and says what else is needed", async () => {

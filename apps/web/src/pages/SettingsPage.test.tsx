@@ -636,6 +636,48 @@ it("says on Models what is true signed in or not: no models until Claude Code or
   }
 });
 
+it("shows disconnected provider sign-in and Sign in again right inside Settings → Models on desktop", async () => {
+  const prevHosts = useHostsStore.getState();
+  (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+  const claude = { id: "claude" as const, installed: true, loggedIn: true, auth: "subscription" as const, plan: "max", models: ["opus"], modelLabels: { opus: "Opus 5.5" } };
+  const gemini = { id: "gemini" as const, installed: true, loggedIn: false };
+  vi.spyOn(desktop, "onHostStatus").mockResolvedValue(() => {});
+  vi.spyOn(desktop, "hostStatus").mockResolvedValue({
+    hostId: "local",
+    agents: [claude, gemini],
+    running: [],
+    connected: true,
+    serverUrl: null,
+    name: "Studio Mac",
+    error: null,
+    mcpCommand: null,
+    configured: true,
+  });
+  vi.spyOn(desktop, "onAgentLogin").mockResolvedValue(() => {});
+  vi.spyOn(desktop, "agentLoginStatus").mockResolvedValue(null);
+  vi.spyOn(desktop, "providerSettings").mockResolvedValue({
+    ollama: { url: null, disabled: false },
+    lmstudio: { url: null, disabled: false },
+    openrouter: { hasKey: false, keyFromEnv: false, disabled: false },
+    custom: { url: null, urlFromEnv: false, hasKey: false, keyFromEnv: false, disabled: false },
+  });
+  const startLogin = vi.spyOn(desktop, "agentLoginStart").mockResolvedValue({ agent: "gemini", state: "waiting", acceptsCode: true });
+  try {
+    useHostsStore.setState({ status: "ready", error: null, hosts: [{ ...buildDb().hosts[0]!, online: true, agents: [claude, gemini] }] });
+    await open("/settings#models");
+    await act(async () => {});
+    expect(el.querySelector("#providers-heading")?.textContent).toBe("Providers");
+    const geminiRow = el.querySelector('[data-provider-group="sign-in"] [data-provider="gemini"]')!;
+    expect(geminiRow.textContent).toContain("Not signed in");
+    const signInBtn = [...geminiRow.querySelectorAll("button")].find(b => b.textContent?.trim() === "Sign in with Google")!;
+    await act(async () => signInBtn.click());
+    expect(startLogin).toHaveBeenCalledWith("gemini");
+  } finally {
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    await act(async () => useHostsStore.setState(prevHosts, true));
+  }
+});
+
 it("omits the removed dictation review and workspace layout settings", async () => {
   await open("/settings");
   expect(el.textContent).not.toContain("Review dictation before sending");
