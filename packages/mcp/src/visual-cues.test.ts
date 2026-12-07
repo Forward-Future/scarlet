@@ -37,6 +37,29 @@ describe("checking pictures against the saved narration", () => {
     expect(read.mock.calls).toEqual([["camera", false]]);
   });
 
+  it("shows the actual camera glides when a graphic arrives late across a cut and leaves on the return", async () => {
+    const { tl, read, cards } = scene();
+    tl.tracks[0]!.clips = [
+      makeMediaClip("camera", 0, 0.8, 0, { keyframes: [
+        { time: 0.3, transform: { scale: 1 }, ease: "easeInOut" }, { time: 1.1, transform: { scale: 1.3 }, ease: "hold" },
+      ] }),
+      makeMediaClip("camera", 4, 10, 0.8, { keyframes: [
+        { time: -0.5, transform: { scale: 1 }, ease: "easeInOut" }, { time: 0.3, transform: { scale: 1.3 }, ease: "hold" },
+        { time: 1.4, transform: { scale: 1.3 }, ease: "easeInOut" }, { time: 2.2, transform: { scale: 1 }, ease: "linear" },
+      ] }),
+    ];
+    const cues = await insertCues(null, tl, media, read);
+    expect(cues!.inserts[0]).toMatchObject({ from: 1, to: 3, cameraEntry: { from: 0.3, to: 1.1 }, cameraExit: { from: 2.2, to: 3 } });
+    expect(insertFrames(cues!.inserts).map(p => p.at)).toEqual([expect.closeTo(0.7), 2, 2.6]);
+
+    // An upper track is never the backing camera.
+    const cut = tl.tracks[0]!;
+    tl.tracks = [cards, cut];
+    const above = await insertCues(null, tl, media, read);
+    expect(above?.inserts.find(c => c.clip === "quote")).toBeDefined();
+    expect(above?.inserts.find(c => c.clip === "quote")?.cameraEntry).toBeUndefined();
+  });
+
   it("pairs each preview sample with its timeline words across a cut", async () => {
     const { tl, read } = scene();
     const words = await visualWords(tl, [{ from: 1, to: 3 }], read);
@@ -59,6 +82,12 @@ describe("checking pictures against the saved narration", () => {
     expect(insertFrames(threeDemos).map(p => p.at)).toEqual([0.1, 2, 3.9, 10.1, 12, 13.9, 20.1, 22, 23.9]);
     const batch = Array.from({ length: 51 }, (_, i) => ({ ...demo, from: i * 4, to: i * 4 + 4 }));
     expect(insertFrames(batch).map(p => p.at)).toEqual([2, 42, 82, 122, 162, 202]);
+    const cards = batch.map(({ from, to }) => ({ kind: "graphic" as const, from, to,
+      cameraEntry: { from, to: from + 0.8 }, cameraExit: { from: to - 0.8, to } }));
+    const samples = insertFrames(cards);
+    expect(samples).toHaveLength(12);
+    expect(samples[0]!.at).toBeCloseTo(0.4);
+    expect(samples.at(-1)!.at).toBeCloseTo(203.6);
   });
 
   it("reports moved, reframed or newly visible inserts, keeps silent demos, and ignores hidden or unchanged layers", async () => {

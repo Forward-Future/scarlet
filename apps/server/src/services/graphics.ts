@@ -26,6 +26,7 @@ import {
 } from "@scarlet/render";
 import {
   extractGraphicSlots,
+  graphicEdgeMoves,
   instantiateGraphicTemplate,
   type GraphicRenderPending,
   type GraphicRenderRequest,
@@ -296,9 +297,30 @@ export function graphicMedia(ctx: Ctx, projectId: string, mediaId: string): { me
   return { media, page };
 }
 
-/** Moments spread through a graphic to check: as it comes in, held, and as it goes. */
-function defaultCheckTimes(duration: number, fps: number) {
-  return [0.15, 0.5, 0.85].map(f => Math.round(duration * f * fps) / fps);
+function defaultCheckTimes(duration: number, fps: number, extra: number[] = []) {
+  const times = [0.15, 0.5, 0.85].map(f => duration * f).concat(extra);
+  const frames = new Set(times.map(t => Math.round(t * fps)));
+  return [...frames].sort((a, b) => a - b).map(n => n / fps);
+}
+
+/** A long hold can put all three regular samples after the entrance and before the return.
+ * Check the moving picture too, and report edges that miss the move without retiming the edit. */
+function checkGraphicTiming(start: number, duration: number, fps: number, { entry, exit }: ReturnType<typeof graphicEdgeMoves>, notices: string[]) {
+  const end = start + duration;
+  const frame = 1 / fps;
+  if (entry && start > entry.start + frame) {
+    notices.push(`The graphic starts at ${start.toFixed(3)} s. The camera starts moving at ${entry.start.toFixed(3)} s and settles at ${entry.end.toFixed(3)} s. Check the entrance over the move.`);
+  }
+  if (exit && end < exit.end - frame) {
+    notices.push(`The graphic ends at ${end.toFixed(3)} s. The camera moves from ${exit.start.toFixed(3)} to ${exit.end.toFixed(3)} s. Check the exit over the move.`);
+  }
+  const times: number[] = [];
+  for (const move of [entry, exit]) {
+    if (!move) continue;
+    const from = Math.max(start, move.start), to = Math.min(end, move.end);
+    if (to - from > frame) times.push((from + to) / 2 - start);
+  }
+  return times;
 }
 
 export interface GraphicInput {
@@ -851,12 +873,17 @@ async function collectGraphicChecks(
   taskId: string | undefined,
   signal: AbortSignal,
 ) {
-  const checkTimes = (o.checkTimes?.length ? o.checkTimes : defaultCheckTimes(dims.duration, dims.fps))
-    .map(t => Math.min(t, Math.max(0, dims.duration - 1 / dims.fps)));
-  const coverage = await graphicCoverage(artifact, checkTimes, { width: dims.width, height: dims.height }, { signal });
   const { base: baseTimeline, preview: timeline } = resolveCheckTimeline(ctx, project, o);
   const checkAt = timeline ? o.checkAt : undefined;
   const checkVersion = baseTimeline?.version;
+  const timingNotices: string[] = [];
+  const extra = timeline && checkAt !== undefined
+    ? checkGraphicTiming(checkAt, dims.duration, project.settings.fps,
+      graphicEdgeMoves(timeline, project.media, checkAt, checkAt + dims.duration, project.settings.fps), timingNotices)
+    : [];
+  const checkTimes = (o.checkTimes?.length ? o.checkTimes : defaultCheckTimes(dims.duration, dims.fps, extra))
+    .map(t => Math.min(t, Math.max(0, dims.duration - 1 / dims.fps)));
+  const coverage = await graphicCoverage(artifact, checkTimes, { width: dims.width, height: dims.height }, { signal });
   let pictures: Array<Buffer | undefined> = [];
   if (o.pictures) {
     const size = { width: 960, height: Math.round(960 * dims.height / dims.width) };
@@ -887,7 +914,7 @@ async function collectGraphicChecks(
     }));
   }
   const checks = coverage.map(({ time, box }, i) => ({ time, box, ...(pictures[i] && { jpeg: pictures[i]!.toString("base64") }) }));
-  return { checkTimes, coverage, checkAt, checkVersion, checks };
+  return { checkTimes, coverage, checkAt, checkVersion, checks, timingNotices };
 }
 
 interface PreparedProjectGraphic {
@@ -1054,12 +1081,12 @@ function executePreparedGraphic(
             stat(existingPage).catch(() => null),
           ]);
           if (artStat?.isFile() && pageStat?.isFile()) {
-            const { checkAt, checkVersion, checks } = await collectGraphicChecks(ctx, project, existingArtifact, o, { width, height, fps, duration }, input.taskId, signal);
+            const { checkAt, checkVersion, checks, timingNotices } = await collectGraphicChecks(ctx, project, existingArtifact, o, { width, height, fps, duration }, input.taskId, signal);
             ctx.log(`[graphics] graphic-reused task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} media=${logId(existing.id)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}`);
             return {
               missingFonts: [],
               problems: [
-                ...notices,
+                ...notices, ...timingNotices,
                 ...(existing.graphic.identicalFrames ? [NO_MOTION] : []),
                 ...(existing.graphic.readabilityWarnings ?? []),
               ],
@@ -1110,8 +1137,8 @@ function executePreparedGraphic(
       if (identicalFrames) notices.push(NO_MOTION);
       const artifact = drawn.output;
       const format = drawn.format ?? "mov";
-      const { checkTimes, coverage, checkAt, checkVersion, checks } = await collectGraphicChecks(ctx, project, artifact, o, { width, height, fps, duration }, input.taskId, signal);
-      const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: [...notices, ...drawn.problems], checks, ...(checkAt !== undefined && { checkAt, checkVersion }),
+      const { checkTimes, coverage, checkAt, checkVersion, checks, timingNotices } = await collectGraphicChecks(ctx, project, artifact, o, { width, height, fps, duration }, input.taskId, signal);
+      const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: [...notices, ...timingNotices, ...drawn.problems], checks, ...(checkAt !== undefined && { checkAt, checkVersion }),
         width, height, fps, duration, renderMs: drawn.elapsedMs };
       const drawnLine = `task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} ${duration}s ${width}x${height}${scale !== 1 ? ` drawn-at=${Math.round(width * scale)}x${Math.round(height * scale)}` : ""}@${fps} format=${format} drawn in ${humanDuration(drawn.elapsedMs)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}${drawn.problems.length ? ` problems=${drawn.problems.length}` : ""}`;
       if (drawn.missingFonts.length) {
