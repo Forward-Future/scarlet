@@ -1729,7 +1729,7 @@ describe("the workspace and its column of edits", () => {
       versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
     };
-    useUiStore.setState({ ...oldUi, showRunTokens: true }, true);
+    useUiStore.setState({ ...oldUi }, true);
     useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
     vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
     vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
