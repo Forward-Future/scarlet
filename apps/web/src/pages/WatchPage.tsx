@@ -282,9 +282,9 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   // Before the first call opens the queued preview can warm its decoder without taking the working transport.
   const canWarmNext = allowStandby && !source && (!playing || (!!reviewCut && playbackReady));
   const nextCut = canWarmNext ? simple.nextCutPlayback : undefined;
-  // Pausing background media preparation must not put the audio device to sleep
-  // while the editor is seeking or playing an already prepared video.
-  useCutAudio(allowStandby && !!(reviewCut || nextCut), active && visible);
+  // Keep the silent clock across panels, including the jump from Media to a playing
+  // file in Notes. A hidden window still releases it, and idle time still counts.
+  useCutAudio({ visible, active, review: allowStandby && !!reviewCut, preparing: !!nextCut });
   const pairKey = reviewCut?.key ?? nextCut?.key;
   const revision = current.renderSettingsRevision;
   const upcoming = useRef<{ revision?: number; plan: PreparedCut }>(undefined);

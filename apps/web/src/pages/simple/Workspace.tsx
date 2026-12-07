@@ -13,7 +13,7 @@ import { QueueInChat, useRewordingHold, type QueuedRequest } from "../../compone
 import { editReplyTarget, recordEditReview, recordEditReviews } from "../../lib/editReviews";
 import { forgetCalls, recordUndo, undoLast, type CallStep } from "../../lib/undo";
 import { editKey, keepEdits, notYetKept } from "../../lib/keptEdits";
-import { resumeRunChoice, useAgentAvailability } from "../../components/agent/AgentChip";
+import { currentRunChoice, resumeRunChoice } from "../../components/agent/AgentChip";
 import type { AskedSubject, PausedAt } from "../../components/agent/Composer";
 import { STARTER_REQUEST_LIMIT } from "../../components/agent/skillSuggestions";
 import { sameQuestionRange, type QuestionTimeline } from "../../components/agent/QuestionText";
@@ -81,10 +81,9 @@ import { AppliedEditCard, CallCard, RejectedEditCard, SuggestionCard, UndoError 
 import { useRevisionMotion } from "./useRevisionMotion";
 import { ReviewRail } from "./ReviewRail";
 import { doneInTimelineOrder, RailStore, ReviewRailContext, type RailRow, type RailSection, type UnifiedRailRow } from "./railStore";
-import { runNow } from "../../lib/runNow";
 import { useHandedOffModel } from "../../lib/workingModel";
 import { showRequestInChat, TimelineWorking } from "../../components/review/TimelineWorking";
-import { Turn } from "./Turn";
+import { Turn, useTurnHistory } from "./Turn";
 import { fallbackRevisionTitle, revisionActionLabel, type RevisionTargetInfo } from "./RevisionTargetHeader";
 import { useCallListen } from "./useCallListen";
 import { nextQuestionQueue, sameWaitingQuestion, type QuestionQueueState } from "./questionQueue";
@@ -123,6 +122,7 @@ export function Workspace() {
     return { id, project, changes, tasks, notes, timeline, media, renderSettingsRevision, reviewStatus, reviewError, headError };
   }))!;
   const { media } = current;
+  const turnHistory = useTurnHistory(current.tasks, current.notes);
   const activeBranch = current.project.branch ?? "main";
   const scoped = useMemo(() => filterBranchReview({ changes: current.changes, tasks: current.tasks, notes: current.notes }, activeBranch),
     [current.changes, current.tasks, current.notes, activeBranch]);
@@ -2998,7 +2998,7 @@ export function Workspace() {
   }), [queued, tasks, changes, threadEdits, threadTimeline.rejected, threads, pass, passThread, allCalls, passEditNo, callNo, footage, focusThread?.id, rail, railVersion, media, listening, reviewingEdit]); // eslint-disable-line react-hooks/exhaustive-deps
   // Newly submitted localized spot/range requests appear in Working in the Edits column while queued or running,
   // so the editor sees and can highlight or stop them without leaving an older edit selected.
-  const taskEvents = useProjectStore(s => s.current?.taskEvents);
+  // WorkingStep follows its own events. Keeping live progress off the row data lets the list stay put.
   const handedOffAt = useHandedOffModel();
   const openPendingSpotRef = useRef<(taskId: string, range: TimeRange) => void>(noop);
   openPendingSpotRef.current = (taskId, range) => {
@@ -3037,8 +3037,6 @@ export function Workspace() {
       const fullText = requestText(task).trim();
       // A time the editor wrote stays in the words of a row that doesn't lead with one.
       const label = noTime && fullText ? `${fullText.charAt(0).toUpperCase()}${fullText.slice(1)}` : pendingSpotLabel(task);
-      const events = busy ? taskEvents?.[task.id] : undefined;
-      const liveStep = events?.length ? runNow(events) : undefined;
       return {
         key: `spot/${task.id}`,
         threadId: "__pending_spots__",
@@ -3072,7 +3070,6 @@ export function Workspace() {
         version: 0,
         tipText: fullText || label,
         tipMeta: noTime?.full ?? (display.end > display.start ? `${preciseRange(display.start, display.end)} · ${lengthLabel(display.end - display.start)}` : clockLabel(display.start)),
-        tipDetail: liveStep ?? (held && held.line !== held.word ? held.line : undefined),
         logControl: "open-edit",
         logLabel: "Working edit",
         open: range ? () => openPendingSpotRef.current(task.id, range) : undefined,
@@ -3087,7 +3084,7 @@ export function Workspace() {
       rows,
       listLoaded: true,
     });
-  }, [rail, pendingSpotTasks, otherWork, editingPaused, nextQueuedId, queueStatusKey, handedOffAt, taskEvents, ordered.length, rootOf, activePendingSpot?.task.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [rail, pendingSpotTasks, otherWork, editingPaused, nextQueuedId, queueStatusKey, handedOffAt, ordered.length, rootOf, activePendingSpot?.task.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => rail.report("__pending_spots__"), [rail]);
   // Exporting is the next step once the video has edits and nothing waits: no question, no pass, no flagged edit the
   // editor hasn't decided, and no request Scarlet is on or has waiting its turn. The header's Export is white until
@@ -3483,12 +3480,14 @@ export function Workspace() {
     try { await queueAction(cancelTask(id, true)); } catch { return; }
     if (keep && draftOwner) restoreQueuedDraft(draftOwner, keep);
   };
-  const { effective } = useAgentAvailability();
-  const resumeRunWith = resumeRunChoice(tasks, effective);
+  const continueEditing = () => {
+    const choice = resumeRunChoice(tasks, currentRunChoice());
+    return queueAction(choice ? resumeEditing(current.id, choice) : resumeEditing(current.id)).catch(() => {});
+  };
   // "Edit now instead" on a note just saved: the note comes off, and its words go to Scarlet as an edit about that moment
   // of the file. With no model to send to, they wait in the box as an edit instead.
-  const noteNeedsBox = !effective && (written || speaking || !!rewordingItem);
   const editInsteadOfNote = async ({ note, text }: { note: Note; text: string }) => {
+    const effective = currentRunChoice();
     if (!effective) {
       const box = useUiStore.getState();
       if (box.agentDraft.trim() || box.speaking || rewordingItem) return;
@@ -3530,7 +3529,7 @@ export function Workspace() {
       onWaits={chatQueueAsked ? () => replyToThread(chatQueueAsked, chatQueueAskedTask) : undefined}
       onRemove={id => void removeQueued(id)}
       paused={editingPaused}
-      onContinue={editingPaused ? () => queueAction(resumeRunWith ? resumeEditing(current.id, resumeRunWith) : resumeEditing(current.id)).catch(() => {}) : undefined}
+      onContinue={editingPaused ? continueEditing : undefined}
       // The editor's calls are theirs to put off: the request they hold back can start without them, or without files on their way.
       startHint={firstQueued?.waitingForFiles ? "Start now, without waiting for the files" : undefined}
       onStart={firstQueued?.wait?.review || firstQueued?.waitingForFiles ? id => void queueAction(startBeforeCalls(id)).catch(() => {}) : undefined}
@@ -3753,7 +3752,7 @@ export function Workspace() {
   }}>
     {reviewNotice ?? (ordered.length ? ordered.map((thread, index) => (
         <div key={thread.id} className="conversation-turn" hidden={thread.id !== conversation?.id}>
-          <Turn projectId={current.id} thread={thread} threadOrder={index} actions={chatActions}
+          <Turn projectId={current.id} history={turnHistory} thread={thread} threadOrder={index} actions={chatActions}
             list={listOf(thread.id)}
             askingRowKey={askedInfo?.rowKey} showStages={conversation?.id === thread.id}
             conversationFocus={conversation?.id === thread.id ? conversations.focus : undefined}
@@ -3863,7 +3862,7 @@ export function Workspace() {
           {/* An applied cut plays on the version before it, where the working cut's times don't hold, and a suggestion's
               dots are all its own: neither has dots beside its band. */}
           <CutPreview simple={{ markReview, seekFromMessage, typedTimes, displayClock, expandedCut, hasTopHeader: notesMode,
-            notice: notesMode ? <NoteSavedNotice saved={noteSaved} boxBusy={noteNeedsBox} onEditInstead={saved => void editInsteadOfNote(saved)} onBackToEdit={backToVideo} onDone={() => setNoteSaved(undefined)} />
+            notice: notesMode ? <NoteSavedNotice saved={noteSaved} boxBusy={written || speaking || !!rewordingItem} onEditInstead={saved => void editInsteadOfNote(saved)} onBackToEdit={backToVideo} onDone={() => setNoteSaved(undefined)} />
               : afterFallback && !source ? <div className="cut-fallback-notice" role="status">
                 <span>{afterSource?.version === head
                   ? "Footage around this cut changed later — playing your current video"

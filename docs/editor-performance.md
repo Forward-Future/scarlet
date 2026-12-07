@@ -2,6 +2,120 @@
 
 The [native 4K playback measurements](native-playback-benchmarks.md) cover scrub-to-picture latency, stalls across edit boundaries, and dropped frames during caching.
 
+## December 6, 2026 combined changes
+
+Two independent passes started from the same editor. The measurements in the two December 6 sections below describe those original builds. The combined editor keeps the transcript selection and export improvements from the first pass, the media loading and history improvements from the second, and shares work across both.
+
+We compared the originals again on the same Mac, using the [46-action test](../apps/desktop/scripts/native-playback/SURFACES.md) in one 32-project library. Over 20 rounds, 40 actions in the first build and 46 in the second finished under 50 ms at p95. Opening Media took 56 and 13 ms respectively. Both played two three-second samples without dropping a frame. This test measures the first animation callback with the requested controls present. The Media settings check can finish while individual files are still loading. The [97-project test](../apps/desktop/scripts/native-playback/MACOS.md#timing-navigation-in-the-native-editor) waits for file information and checks a second frame. Compare results within each test.
+
+In 30 alternating pairs with 480 requests and a hand-off, the combined engine refreshed the library in 7–8 ms at p95. The originals took 24 and 20 ms respectively. Reading the same history took about 19 ms in the combined build, versus 52 and 20 ms. Responses matched. The combined version keeps validated rows across small follow-up queries while limiting their total size.
+
+## December 6, 2026 first pass on navigation, transcripts and export
+
+We measured on one Apple Silicon Mac. The final navigation comparison starts from `d79a25f56` so both builds show project format and disk usage. The other comparisons use `1f460549b` as the baseline. Repeated runs varied, especially when opening the audio device. The 95th percentile (p95) is the time within which 95% of trials finished. The native tests, component tests, engine requests and exports below measure different parts of the wait.
+
+### Native navigation
+
+Reopening the sample fell from **520 to 75 ms** at the median. Closing Media fell from **466 to 34 ms**, entering Notes from **490 to 43 ms** and switching to the project grid from **104 to 66 ms**.
+
+We opened the bundled interview in a muted native macOS window with production assets and 96 other projects in a disposable library. After one warm-up round, each build ran the same 37 actions 20 times. Timings start at the click and require the requested content on two successive animation frames. They exclude startup, physical input, thumbnails still loading and time to the first decoded frame. These tests cover common navigation and all eleven default Settings tabs. They omit signed-in services, linked computers and optional tools.
+
+Opening the audio device again could block the interface for over 400 ms. Scarlet now keeps one silent audio clock available for up to 15 seconds when leaving a project or closing a panel. Hiding the app releases the spare clock. The first visit can still pay the full cost. The library also reuses unchanged cards, and Settings shares simultaneous reads and builds older release notes only when expanded.
+
+In an earlier run before the Format and Size columns landed, the median time to reopen the sample fell from 536 to 80 ms. Closing Media fell from 467 to 34 ms. The slowest p95 after the changes was 137 ms for returning to Projects. Other work was running on the Mac, so small differences and isolated slow frames are hard to attribute.
+
+In the final comparison, 21 of 37 actions finished under 50 ms at p95, up from 17. Returning to Projects was slowest at 110 ms, followed by reopening the sample at 109 ms. Some smaller waits rose. Clearing a project selection went from 53 to 66 ms at p95, and opening Usage went from 33 to 48 ms at the median. Neither slowdown repeated in the earlier comparison. Twenty samples per action give only a rough estimate of slower frames.
+
+The sample showed the same format and size in both library views on both builds. After navigation, muted playback advanced 29 frames in about a second on the changed build. Selecting and clearing 24 words, refining and clearing a search, and expanding older release notes also worked.
+
+<details>
+<summary>All 37 actions in milliseconds</summary>
+
+| Native action | Median before | Median after | p95 before | p95 after |
+| --- | ---: | ---: | ---: | ---: |
+| Projects | 104 | 91 | 130 | 110 |
+| Open sample | 520 | 75 | 550 | 109 |
+| Back from settings | 68 | 63 | 81 | 88 |
+| Media drawer | 95 | 65 | 102 | 76 |
+| Grid | 104 | 66 | 117 | 75 |
+| Clear selection | 50 | 50 | 53 | 66 |
+| List | 52 | 48 | 60 | 59 |
+| Leave Notes | 44 | 49 | 48 | 56 |
+| New project | 50 | 50 | 54 | 53 |
+| Notes mode | 490 | 43 | 499 | 52 |
+| Transitions | 40 | 37 | 51 | 52 |
+| Settings / Usage | 33 | 48 | 51 | 52 |
+| Done | 32 | 30 | 46 | 51 |
+| Select first | 45 | 49 | 50 | 51 |
+| Close New project | 48 | 50 | 51 | 51 |
+| Settings / Media | 33 | 34 | 43 | 50 |
+| Settings / General | 33 | 34 | 48 | 44 |
+| Settings / Styles | 38 | 40 | 39 | 42 |
+| Transcript | 33 | 34 | 37 | 37 |
+| Close Media | 466 | 34 | 471 | 36 |
+| Settings / Shortcuts | 33 | 33 | 35 | 36 |
+| Project menu | 33 | 33 | 34 | 35 |
+| Project settings | 44 | 33 | 51 | 35 |
+| Close Project settings | 466 | 33 | 509 | 35 |
+| Export dialog | 49 | 33 | 51 | 35 |
+| Close Export dialog | 466 | 33 | 496 | 35 |
+| Select another | 34 | 34 | 35 | 35 |
+| Settings / Accounts | 34 | 33 | 34 | 35 |
+| Settings / Models | 33 | 33 | 35 | 35 |
+| Settings / Skills | 33 | 34 | 37 | 35 |
+| Settings / Advanced | 33 | 33 | 49 | 35 |
+| Close Transcript | 33 | 32 | 35 | 34 |
+| Close Transitions | 462 | 32 | 471 | 34 |
+| Settings / Connections | 33 | 33 | 35 | 34 |
+| New skill | 33 | 33 | 34 | 34 |
+| Settings / About | 36 | 33 | 51 | 34 |
+| New style | 29 | 27 | 31 | 28 |
+
+</details>
+
+### Long edits and transcripts
+
+These are p95 times for mounted React updates in a simulated document. They exclude native layout, painting and network requests. Two comparisons ran in opposite orders. The progress test used 300 conversations and 1,500 existing events. The active row now reads its own progress. Updates used to rebuild the whole list for unused hover text. The transcript keeps normalized words for subsequent searches and changes only the highlights that moved.
+
+| Work | Before | After |
+| --- | ---: | ---: |
+| One progress update, 500 samples per build | 238 ms | 4.8 ms |
+| Drag across 24 words in a 9,000-word transcript, 50 and 471 samples | 197 ms | 7.4 ms |
+| Refine a search with 600 matches, 255 and 2,058 samples | 11.3 ms | 1.9 ms |
+
+Opening a long transcript still builds all its words. Building and unmounting it took about 585 ms on average in the last component run. Restoring history and then showing ten updates together took 111 ms at p95.
+
+### Library and playback preparation
+
+Across 40 fresh packaged engine runs per build, the first library response fell from 86 to 42 ms at p95. Closed projects with ordinary markers no longer need their timelines read to count pending decisions. That shifts work to the project the editor opens. The first workspace response rose from 19 to 38 ms and history from 8 to 20 ms. Timing all three together on each run, p95 fell from 104 to 75 ms. The fixture had 32 projects, one with 1,200 clips. A second comparison with 256 completed edits across 16 projects matched every summary field in 40 pairs. Its library p95 fell from 30 to 23 ms.
+
+Workers now skip server setup. Connecting the editing tools fell from 233 to 182 ms at p95. There was no reliable improvement in engine startup.
+
+With automatic loudness on a 900-cut timeline, three checks of the same playback section now share the soundtrack digest. Across 40 sections, p95 per section fell from 15.8 to 6.9 ms for whole-video loudness and from 21.6 to 9.0 ms for track loudness. Source stamps are still checked each time. These timings exclude decoding and display.
+
+### Export
+
+Each case used 40 alternating pairs of cold software exports of four seconds of the bundled 360p interview. Decoded frames, audio samples and timestamps matched in every pair. Each case improved in 38 pairs. Tail times varied under load, including a slower p95 for rounded blur in the first batch of 20.
+
+| Effect | Median before | Median after | Pooled p95 before | Pooled p95 after |
+| --- | ---: | ---: | ---: | ---: |
+| Blurred, desaturated 1080p photo overlay | 1.31 s | 0.49 s | 5.11 s | 0.82 s |
+| Large rounded blur on moving footage | 1.93 s | 0.98 s | 3.04 s | 1.88 s |
+
+Scarlet filters stationary photos once when their effects allow it. On opaque video it can reuse the rounded edge while the picture changes. These figures apply to the two tested effects and software encoding.
+
+### Repeat the comparisons
+
+Follow the [native navigation instructions](../apps/desktop/scripts/native-playback/MACOS.md#timing-navigation-in-the-native-editor). For the other comparisons, build both checkouts and point `baseline` at the unchanged checkout. Run the component benchmarks with the same benchmark files in both checkouts. For packaged engine measurements set `SCARLET_BENCH_ENGINE` to the corresponding executable and repeat the editor command, alternating builds. For the export numbers we ran the last command twice.
+
+```sh
+pnpm --filter @scarlet/web exec vitest bench --run bench/activity.bench.tsx bench/transcript-hour.bench.tsx --maxWorkers=1
+node apps/server/scripts/bench-editor.mjs 2 600 48 --layered
+node apps/server/scripts/bench-library.mjs "$baseline/apps/server/dist" 40
+node apps/server/scripts/bench-normalized-playback.mjs "$baseline/apps/server/dist"
+node packages/render/bench/fixed-effects.mjs "$baseline/packages/render/dist" 20
+```
+
 ## Comparing edits, review and delivery
 
 Build both checkouts before comparing them. Use the same machine, recording, encoder and quality. Alternate the order and keep other render jobs idle during timing. Run these from the candidate checkout, with the two shell variables pointing to your baseline checkout and a local camera recording.
@@ -31,6 +145,41 @@ The playback log now counts dropped and total frames over the same interval, inc
 When drops occur, `ms` gives the interval length and `maxGapMs` the longest gap between window updates or the interval endpoints. `seek`, `waited` and `hidden` mark intervals with a seek, a waiting event or a hidden document. A short gap means the window kept updating. It cannot tell us which video frames reached the screen.
 
 We also tried remembering the last playback section's render calculation. Checking one four-cut section repeatedly fell from 63 to 20 microseconds per check, but rotating through twelve sections rose from 76 to 86 microseconds. We left that change out.
+
+## December 6, 2026 second pass on the workspace, history and audio
+
+Compared with `1f460549b` on the same Mac. The timings below are p95 in milliseconds for individual operations. The first two rows measure synchronous React work before drawing. The engine rows include the database and response decoding. The audio rows start with saved loudness measurements and exclude encoding.
+
+| Work measured | Before | After |
+| --- | ---: | ---: |
+| Ten background updates with 300 previous requests | 156 | 20 |
+| Switch the editing model with the same history | 267 | 0.8 |
+| Refresh the library after one of 480 requests changes | 48 | 13 |
+| Read the edits, requests and notes for that project | 56 | 26 |
+| Check saved audio levels for 300 cuts among 800 media files | 184 | 35 |
+| Apply those levels before mixing | 199 | 32 |
+
+The history comparison alternates builds for 30 pairs and checks matching responses. Keeping recently validated rows has a small first-read cost. In a separate 320-request trial the first library read rose from 25.7 to 27.1 ms at the median, while reading the library and history together fell from 59.7 to 41.1 ms. At 1,150 requests the repeated history read still took 55 ms at p95. The audio comparison ran 20 pairs with generated sound. A separate sample preview and export matched frame for frame and sample for sample, including timestamps.
+
+Build both checkouts and run the following from the candidate, with `baseline` pointing to the other checkout. For the React comparison, run the same activity benchmark against both builds. Keep other CPU-intensive jobs idle during comparisons.
+
+```sh
+pnpm --filter @scarlet/web exec vitest bench --run bench/activity.bench.tsx
+node apps/server/scripts/bench-review-history.mjs "$baseline/apps/server/dist" 30 480
+node packages/render/bench/playback-levels.mjs "$baseline/packages/render/dist" 20
+```
+
+The storage scan behind Usage reads up to eight projects at a time. On a busy Mac, the median across 25 alternating pairs fell from 30 to 9 ms for 32 projects and from 297 to 91 ms for 128 projects. These timings cover the engine inventory, before the desktop measures file sizes. Both builds returned the same entries in the same order.
+
+On 20 fresh native renderer loads with the engine already running, the sample interview controls appeared in 213 ms at p95, down from 629 ms. The first Media drawer with its poster took 16 ms instead of 335 ms and the first Transcript with its words took 30 ms instead of 330 ms. The first decoded picture visible to the renderer took 346 ms at p95 in the new build. This fixture used the bundled interview in a 32-project library with local production assets. Timing starts at navigation for the workspace and at the click for each panel. Machine load affects these results.
+
+The [native interface benchmark](../apps/desktop/scripts/native-playback/SURFACES.md) measures 46 interactions in a running Scarlet window. Check initial video readiness and playback separately. Starting audio output while WebKit attached the first video could block the next picture for over 400 ms on this Mac. Check the frame intervals after the workspace appears as well as the time to reach its controls.
+
+Across 60 consecutive rounds in one 1280 × 800 window (20 followed by 40), 44 of the 46 actions took less than 50 ms at p95. Opening the interview took 76 ms and Usage took 53 ms. In the original 20-round comparison those two actions took 484 and 38 ms. Usage varied with machine load and reached 495 ms once, so the faster inventory scan alone does not establish an improvement for that screen. The Media drawer fell from 239 to 27 ms, Notes mode from 472 to 40 ms and returning to Projects from 84 to 38 ms. These runs preceded the addition of format and size columns in the project library.
+
+Closing a drawer restores preview players. Leaving their old files attached until garbage collection made later rounds progressively slower. Releasing detached players explicitly kept the selected video in place and brought the 40-round p95 for returning from Notes to the edit from 63 to 31 ms in paired development runs.
+
+After integrating the project library update at `d79a25f56`, both 20-round runs passed on the same Mac. All 46 actions across the 12 routes had a p95 below 50 ms in each run. Across the 40 samples per action, the slowest p95 was 39 ms for Usage. Opening the interview took 33 ms, the Media drawer 37 ms, Notes mode 38 ms and Projects 38 ms. Five of 1,840 individual actions took at least 50 ms, including a 2,765 ms pause while opening Notes. Both three-second playback samples completed with zero dropped frames. These figures describe a running window on the sample library. They exclude launching the app and engine.
 
 ## December 5, 2026 cache and timeline measurements
 

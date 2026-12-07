@@ -384,8 +384,9 @@ function hasFlaggedSource(change: Change): boolean {
   if (change.flags?.length) return true;
   if (change.timelineEdits?.some(e => !!e.check)) return true;
   if (change.cutReasons?.some(r => !!r.check)) return true;
-  if (change.ops?.some(op => op.op === "addMarker" || op.op === "updateMarker")) return true;
-  return false;
+  // Only a to-do asks for review when added. An update can move a to-do without repeating its kind.
+  return !!change.ops?.some(op => op.op === "updateMarker" ||
+    (op.op === "addMarker" && (op.marker as { kind?: unknown } | undefined)?.kind === "todo"));
 }
 
 /** Whether any approved edit in `changes` could carry a review flag or to-do marker that waits on the editor. */

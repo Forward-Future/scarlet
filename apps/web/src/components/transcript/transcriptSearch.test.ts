@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
-import { findWords, searchTerms } from "./transcriptSearch";
+import { indexSearchWords, searchTerms } from "./transcriptSearch";
 
+const findWords = (words: { word: { text: string } }[], query: string | string[]) => indexSearchWords(words)(query);
 const words = (...texts: string[]) => texts.map(text => ({ word: { text } }));
 
 it("compares words in lower case without their punctuation, and drops a term that is only punctuation", () => {

@@ -3,14 +3,14 @@ import { peerStatus } from "../lib/deviceScope";
 import { libraryKey, type LibraryProject } from "./projects/deviceProjects";
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
 import { computerChoice } from "../components/ui/ComputerIcon";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import type { DeviceIdentity, FileSend, ProjectMove } from "@scarlet/shared";
 import { clientForDevice, errorMessage, IS_MOCK } from "../lib/client";
 import { isDesktop } from "../lib/desktop";
 import { emptyFolderMessage, expandDroppedPaths } from "../lib/expandMediaPaths";
-import { plural } from "../lib/format";
+import { plural, relTime } from "../lib/format";
 import { isEditableTarget } from "../lib/hotkeys";
 import { useProjectStore } from "../stores/project";
 import { hasPendingKeptEdits, whenKeptEditsSent } from "../lib/keptEdits";
@@ -28,9 +28,20 @@ import { FirstSignIn, providerList, SIGN_IN_ORDER } from "./projects/FirstSignIn
 import { isConfiguredAgent, useHostsStore } from "../stores/hosts";
 import { useUiStore } from "../stores/ui";
 
+const noHomes: DeviceIdentity[] = [];
+
+// The header precedes the collection. Only the grid's two controls need a second
+// render once their header slots exist. Keep that update out of every project card.
+type HeaderSlot = RefObject<HTMLSpanElement | null>;
+function GridHeaderItem({ slot, children }: { slot: HeaderSlot; children: ReactNode }) {
+  const [host, setHost] = useState<HTMLSpanElement | null>(null);
+  useLayoutEffect(() => { setHost(slot.current); }, [slot]);
+  return host && createPortal(children, host);
+}
+
 function ProjectCollection({ projects, view, archived, notice, selectionSlot, selectAllSlot, homes, here, moves, sends, refresh, reloadMoves }: {
   projects: LibraryProject[]; sends: FileSend[]; homes: DeviceIdentity[]; here?: DeviceIdentity; moves: (ProjectMove & {source:string})[]; refresh:()=>void; reloadMoves:()=>void; view: "list" | "grid"; archived: boolean; notice: string;
-  selectionSlot: HTMLElement | null; selectAllSlot: HTMLElement | null;
+  selectionSlot: HeaderSlot; selectAllSlot: HeaderSlot;
 }) {
   const update = useProjectStore(s => s.updateProject);
   const remove = useProjectStore(s => s.deleteProject);
@@ -51,21 +62,38 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
     }
   }, [count, projects.length, selected, targets]);
 
-  function select(id: string, range: boolean) {
+  // Shift selection follows the order on screen. Keep the handler stable when a
+  // library refresh moves one project so the other cards can skip that redraw.
+  const visibleProjects = useRef(projects);
+  useLayoutEffect(() => { visibleProjects.current = projects; }, [projects]);
+  const select = useCallback((id: string, range: boolean) => {
     if (busy) return;
-    const next = new Set(selected);
-    const from = projects.findIndex(p => libraryKey(p) === anchor.current);
-    if (range && from >= 0) {
-      const to = projects.findIndex(p => libraryKey(p) === id);
-      for (const p of projects.slice(Math.min(from, to), Math.max(from, to) + 1)) next.add(libraryKey(p));
-    } else {
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      anchor.current = id;
-    }
+    const projects = visibleProjects.current;
+    const from = range ? projects.findIndex(p => libraryKey(p) === anchor.current) : -1;
+    if (from < 0) anchor.current = id;
     setError("");
-    setSelected(next);
-  }
+    setSelected(previous => {
+      const next = new Set(previous);
+      if (from >= 0) {
+        const to = projects.findIndex(p => libraryKey(p) === id);
+        for (const p of projects.slice(Math.min(from, to), Math.max(from, to) + 1)) next.add(libraryKey(p));
+      } else if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, [busy]);
+
+  // Most cards have no transfer. Keep their props stable while other cards update.
+  const sendsByProject = useMemo(() => {
+    const groups = new Map<string, FileSend[]>();
+    for (const send of sends) {
+      const key = send.destination + "/" + send.projectId;
+      const group = groups.get(key);
+      if (group) group.push(send);
+      else groups.set(key, [send]);
+    }
+    return groups;
+  }, [sends]);
 
   function selectVisible(all: boolean) {
     anchor.current = null;
@@ -134,8 +162,8 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
     {busy && <Spinner />}
   </div>;
   return <>
-    {view === "grid" && selectionSlot && createPortal(selection, selectionSlot)}
-    {view === "grid" && selectAllSlot && createPortal(selectAll("library-select-all"), selectAllSlot)}
+    {view === "grid" && selection && <GridHeaderItem slot={selectionSlot}>{selection}</GridHeaderItem>}
+    {view === "grid" && <GridHeaderItem slot={selectAllSlot}>{selectAll("library-select-all")}</GridHeaderItem>}
     <fieldset disabled={busy} className="min-w-0" aria-label="Project library">
       <span className="sr-only" role="status">{count ? `${count} selected` : ""}</span>
       <InlineError>{error}</InlineError>
@@ -150,9 +178,14 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
           <span aria-hidden>Last edited</span>
           {selection}
         </div>}
-        {projects.map(p => <ProjectCard key={libraryKey(p)} p={p} here={here} homes={homes} refresh={refresh}
-          move={moves.find(m=>m.projectId===p.id && m.source===(p.device?.id??here?.id))} onMove={reloadMoves} sends={sends.filter(s => s.projectId === p.id && s.destination === p.device?.id)} notice={notice} selected={selected.has(libraryKey(p))}
-          selecting={count > 0 || busy} onSelect={range => select(libraryKey(p), range)} />)}
+        {projects.map(p => {
+          const key = libraryKey(p);
+          return <ProjectCard key={key} p={p} here={here} homes={homes} refresh={refresh}
+            move={moves.find(m => m.projectId === p.id && m.source === (p.device?.id ?? here?.id))}
+            onMove={reloadMoves} sends={p.device ? sendsByProject.get(key) : undefined}
+            notice={notice} selected={selected.has(key)} selecting={count > 0 || busy}
+            onSelect={select} lastEdited={relTime(p.updatedAt)} />;
+        })}
       </div>
     </fieldset>
     {trashOpen && count > 0 && <ConfirmDialog open danger onClose={() => { if (!busy) setTrashOpen(false); }}
@@ -194,7 +227,9 @@ export function ProjectsPage() {
   const trashComputers = useMemo<DeviceIdentity[]>(() => hasMultipleDevices
     ? peerDevices.filter(p => peerStatus(p) === "online").map(({ id, name, kind }) => ({ id, name, kind })) : [],
   [hasMultipleDevices, peerDevices]);
-  const homes=devices?.state === "on" && hasMultipleDevices ? [devices.device,...peerDevices.filter(p => peerStatus(p) === "online")] : [];
+  const homes = useMemo(() => devices?.state === "on" && hasMultipleDevices
+    ? [devices.device, ...peerDevices.filter(p => peerStatus(p) === "online")] : noHomes,
+  [devices, hasMultipleDevices, peerDevices]);
   const {moves,reload:reloadMoves}=useProjectMoves(homes.map(d=>d.id),refresh);
   const sends = useFileSends(hasMultipleDevices, refresh);
   const status = useProjectStore((s) => s.listStatus);
@@ -237,8 +272,8 @@ export function ProjectsPage() {
   const { notice, local } = useImportTranscription();
   // Where the grid puts what the list has in its heading row: the box that selects every project beside the layout
   // switch, and what is selected over the title.
-  const [selectAllSlot, setSelectAllSlot] = useState<HTMLElement | null>(null);
-  const [selectionSlot, setSelectionSlot] = useState<HTMLElement | null>(null);
+  const selectAllSlot = useRef<HTMLSpanElement>(null);
+  const selectionSlot = useRef<HTMLSpanElement>(null);
 
   const begin = (sources: ImportSource[]) => {
     setDropError("");
@@ -324,14 +359,14 @@ export function ProjectsPage() {
           <main className={empty || signIn ? "library-page library-welcome" : "library-page"}>
             <header className="library-heading" data-tauri-drag-region="deep">
               <h1>{signIn ? "Scarlet" : "Projects"}</h1>
-              <span ref={setSelectionSlot} className="contents" />
+              <span ref={selectionSlot} className="contents" />
               <div className="flex-1" />
               {(archived || list.some(p => p.archived)) && <div className="view-switch library-filter" role="group" aria-label="Project status">
                 <button aria-pressed={!archived} onClick={() => setArchived(false)}>Active</button>
                 <button aria-pressed={archived} onClick={() => setArchived(true)}>Archived</button>
               </div>}
               <TrashButton here={hasMultipleDevices ? devices?.device : undefined} others={trashComputers} libraryCount={list.length} onChange={refresh} />
-              <span ref={setSelectAllSlot} className="contents" />
+              <span ref={selectAllSlot} className="contents" />
               {list.length > 0 && <div className="view-switch" role="group" aria-label="Project layout">
                 <button aria-label="List view" aria-pressed={view === "list"} title="List view" onClick={() => chooseView("list")}><Icon name="diff" size={15} /></button>
                 <button aria-label="Grid view" aria-pressed={view === "grid"} title="Grid view" onClick={() => chooseView("grid")}><Icon name="library" size={14} /></button>

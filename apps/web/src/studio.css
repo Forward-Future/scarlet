@@ -111,7 +111,10 @@
 /* In the grid the box and the menu lie over the picture, so they show only while the pointer or the keyboard is on
    the card, while its menu is open, and, for the box, while any project is selected. At rest the picture is clear. */
 @media (hover: hover) {
-  .grid .project-selector, .grid .project-actions { opacity: 0; transition: opacity .12s ease; }
+  .grid .project-selector, .grid .project-actions { opacity: 0; }
+  /* Switching from list to grid used to animate two controls on every project. Fade
+     them while interacting with the grid, leaving the layout switch instantaneous. */
+  .project-collection.grid:is(:hover, :focus-within) :is(.project-selector, .project-actions) { transition: opacity .12s ease; }
   .grid .project-card:is(:hover, :focus-within, .is-selected) :is(.project-selector, .project-actions),
   .grid:has(.is-selected) .project-selector,
   .grid .project-actions:has([aria-expanded="true"]) { opacity: 1; }

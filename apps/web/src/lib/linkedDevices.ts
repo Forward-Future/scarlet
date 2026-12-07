@@ -42,16 +42,24 @@ export function cachedComputer(id?: string): Pick<DeviceIdentity, "name" | "kind
   return view?.device ?? { name: "This device" };
 }
 
+// A poll normally returns identical JSON. Keep that part of the previous snapshot
+// so a device heartbeat doesn't redraw every project, skill or style on screen.
+function unchanged<T>(before: T, incoming: T | undefined): T {
+  return incoming === undefined || before === incoming || JSON.stringify(before) === JSON.stringify(incoming) ? before : incoming;
+}
+
 function writeCache(patch: { view?: LinkedDevicesView | null; peers?: DeviceProjects[] }) {
   const prev = readCache();
   const next: CachedDevices = {
-    view: patch.view !== undefined ? patch.view : prev.view,
-    peers: patch.peers !== undefined ? patch.peers : prev.peers,
+    view: unchanged(prev.view, patch.view),
+    peers: unchanged(prev.peers, patch.peers),
     at: Date.now(),
   };
   memoryCache = next;
   try { sessionStorage.setItem(CACHE_KEY, JSON.stringify(next)); } catch { /* sessionStorage is optional. */ }
-  for (const listener of cacheListeners) listener();
+  if (next.view !== prev.view || next.peers !== prev.peers) {
+    for (const listener of cacheListeners) listener();
+  }
 }
 
 export function clearDeviceCache() {
@@ -91,13 +99,74 @@ function isReconnecting(view: LinkedDevicesView | null, peers: DeviceProjects[])
   return false;
 }
 
+// A page and its open panels follow the same computers. Share the timer and request
+// until the last reader leaves. Only catalog readers also ask for projects.
+type ReportError = (message: string) => void;
+const polls = new Map<boolean, ReturnType<typeof pollDevices>>();
+
+function pollDevices(catalog: boolean) {
+  const readers = new Set<ReportError>();
+  let timer: number | undefined;
+  let busy = false, queued = false;
+  let error = "";
+
+  async function load() {
+    if (!readers.size) return;
+    if (busy) { queued = true; return; }
+    busy = true;
+    const previousError = error;
+    window.clearTimeout(timer);
+    try {
+      const [view, projects] = await Promise.all([
+        deviceCall<LinkedDevicesView>(""),
+        catalog ? deviceCall<{ devices: DeviceProjects[] }>("/projects?cached=1").catch(() => null) : null,
+      ]);
+      // A reconnect or device-change supersedes this snapshot and asks for a fresh one.
+      if (!readers.size || queued) return;
+      view.peers.forEach(rememberDevice);
+      const peers = Array.isArray(projects?.devices) ? projects.devices : undefined;
+      writeCache({ view, peers: view.peers.length ? peers : [] });
+      error = "";
+    } catch (e) {
+      if (!queued) error = errorMessage(e);
+    } finally {
+      busy = false;
+      if (error !== previousError) for (const report of readers) report(error);
+      if (readers.size) {
+        const { view, peers } = readCache();
+        const fast = isReconnecting(view, catalog ? peers : []);
+        if (queued) { queued = false; void load(); }
+        else timer = window.setTimeout(load, fast ? 1500 : catalog ? 10000 : 5000);
+      }
+    }
+  }
+
+  return {
+    load,
+    subscribe(report: ReportError) {
+      readers.add(report);
+      report(error);
+      if (readers.size === 1) {
+        window.addEventListener("scarlet:device-change", load);
+        void load();
+      }
+      return () => {
+        readers.delete(report);
+        if (readers.size) return;
+        window.clearTimeout(timer);
+        window.removeEventListener("scarlet:device-change", load);
+        polls.delete(catalog);
+      };
+    },
+  };
+}
+
 export function useDeviceList(catalog = false) {
   const initial = devicesAvailable ? readCache() : { view: null, peers: [], at: 0 };
-  const [view,setView]=useState<LinkedDevicesView|null>(initial.view);
-  const [peers,setPeers]=useState<DeviceProjects[]>(catalog ? initial.peers : []);
-  const [error,setError]=useState("");
-  const [revision,setRevision]=useState(0);
-  const refresh=useCallback(()=>setRevision(n=>n+1),[]);
+  const [view, setView] = useState(initial.view);
+  const [peers, setPeers] = useState<DeviceProjects[]>(catalog ? initial.peers : []);
+  const [error, setError] = useState("");
+  const refresh = useCallback(() => { void polls.get(catalog)?.load(); }, [catalog]);
 
   useEffect(() => {
     if (!devicesAvailable) return;
@@ -107,45 +176,14 @@ export function useDeviceList(catalog = false) {
       if (catalog) setPeers(cached.peers);
     };
     cacheListeners.add(sync);
-    return () => { cacheListeners.delete(sync); };
+    // Another reader may have published a snapshot between render and subscription.
+    sync();
+    let poll = polls.get(catalog);
+    if (!poll) polls.set(catalog, poll = pollDevices(catalog));
+    const unsubscribe = poll.subscribe(setError);
+    return () => { cacheListeners.delete(sync); unsubscribe(); };
   }, [catalog]);
-
-  const fastPoll = isReconnecting(view, peers);
-  useEffect(()=>{
-    if(!devicesAvailable) return;
-    let live=true, busy=false, queued=false;
-    async function load() {
-      if (busy) { queued = true; return; }
-      busy=true;
-      queued=false;
-      try {
-        const viewReq = deviceCall<LinkedDevicesView>("");
-        const projectsReq = catalog
-          ? deviceCall<{devices:DeviceProjects[]}>("/projects?cached=1").catch(() => null)
-          : Promise.resolve(null);
-        const [v, pReply] = await Promise.all([viewReq, projectsReq]);
-        if (!live) return;
-        v.peers.forEach(rememberDevice);
-        if (catalog) {
-          const nextPeers = v.peers.length ? (pReply?.devices ?? readCache().peers) : [];
-          writeCache({ view: v, peers: nextPeers });
-        } else {
-          writeCache({ view: v, ...(v.peers.length === 0 ? { peers: [] } : {}) });
-        }
-        if(live) setError("");
-      } catch(e) { if(live) setError(errorMessage(e)); }
-      finally {
-        busy=false;
-        if (queued && live) { queued = false; void load(); }
-      }
-    }
-    void load();
-    const intervalMs = fastPoll ? 1500 : catalog ? 10000 : 5000;
-    const timer=window.setInterval(load, intervalMs);
-    window.addEventListener("scarlet:device-change",load);
-    return ()=>{ live=false; clearInterval(timer); window.removeEventListener("scarlet:device-change",load); };
-  },[catalog,revision,fastPoll]);
-  return {view,peers,refresh,error};
+  return { view, peers, refresh, error };
 }
 /** Files this computer is sending to projects on the others. `arrived` is called when some are in, or were cancelled. */
 export function useFileSends(on = true, arrived?: () => void) {
@@ -248,6 +286,7 @@ export function useProjectMoves(sources: string[], completed:()=>void) {
   },[sourcesKey,refresh]);
   const done=moves.filter(m=>m.state==="done").map(m=>m.id).join(",");
   useEffect(()=>{ if (done) completed(); },[done,completed]);
-  return {moves,reload:()=>setRefresh(n=>n+1)};
+  const reload = useCallback(() => setRefresh(n => n + 1), []);
+  return { moves, reload };
 }
 

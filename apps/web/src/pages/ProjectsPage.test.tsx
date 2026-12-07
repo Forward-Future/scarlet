@@ -452,7 +452,13 @@ it("selects visible projects across layouts and retries only failed bulk actions
     const everyBox = check("Select all visible projects");
     expect(everyBox.closest(".project-columns")).toBeTruthy();
     expect(container.textContent).not.toContain("Select all");
+    // A refresh can move a project between the first click and Shift-click.
+    const original = library;
+    library = [original[0]!, original[2]!, original[1]!, ...original.slice(3)];
+    await act(async () => { await useProjectStore.getState().loadList(); });
     await click(row("A"), { metaKey: true });
+    library = original;
+    await act(async () => { await useProjectStore.getState().loadList(); });
     await click(row("C"), { shiftKey: true });
     expect(selected()).toEqual(["project-select-A", "project-select-B", "project-select-C"]);
     expect(check("Select all visible projects").indeterminate).toBe(true);

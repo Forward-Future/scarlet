@@ -27,6 +27,7 @@ import {
   type CaptionFace,
   type CaptionFonts,
   type PreviousMix,
+  type SegmentKeyOptions,
 } from "@scarlet/render";
 import type { Render, RenderKind } from "@scarlet/shared";
 import {
@@ -68,6 +69,12 @@ export interface RenderInput {
   projectSettings?: Project["settings"];
 }
 
+interface RenderWindow {
+  key: string;
+  timeline: Timeline;
+  sourceIds: Set<string>;
+}
+
 export interface RenderVersion {
   timeline: Timeline;
   duration: number;
@@ -83,7 +90,8 @@ export interface RenderVersion {
    * lengths and the frame rate, named by `key`, could change the plan.
    */
   joins?: { key: string; overlapping: (start: number, end: number) => TransitionJoin[] };
-  windows: Map<string, { timeline: Timeline; sourceIds: Set<string> }>;
+  windows: Map<string, RenderWindow>;
+  normalizedKeys?: Map<string, string>;
   /** The version's playback sections at a frame rate. Empty when the timeline is past the planning limits. */
   sections?: { fps: number; ranges: TimeRange[] };
 }
@@ -293,7 +301,7 @@ export function windowRenderVersion(entry: RenderVersion, range: TimeRange, sett
     });
     return { ...track, clips };
   });
-  return rememberLast(entry.windows, key, { timeline: { ...entry.timeline, tracks }, sourceIds }, 4);
+  return rememberLast(entry.windows, key, { key, timeline: { ...entry.timeline, tracks }, sourceIds }, 4);
 }
 
 /**
@@ -343,6 +351,24 @@ export function projectCaptionFonts(ctx: Ctx, project: Pick<Project, "id">): Cap
   return captionFonts({ fontDirs: [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)] });
 }
 
+// A normalized section can depend on every cut in the project. The queue checks it again when
+// starting work and when serving the result. Keep a few digests beyond the lifetime of the larger
+// windows. File stamps, external LUTs and caption fonts are still checked on every use.
+function playbackSegmentKey(entry: RenderVersion, scope: RenderVersion | RenderWindow, project: Project, range: TimeRange,
+  format: SegmentKeyOptions, legacy: boolean): string {
+  const { timeline } = scope;
+  if (!timeline.audioEffects?.some(isLoudnessEffect) && !timeline.tracks.some(track => track.effects?.some(isLoudnessEffect))) {
+    return segmentKey(project, timeline, range, format, undefined, legacy);
+  }
+  const keys = entry.normalizedKeys ??= new Map();
+  const drawn = { ...format, captionRenderer: format.captionRenderer ?? captionRendererKind() };
+  const window = "key" in scope ? scope.key : null;
+  const signature = sha256(stableStringify([window, project.settings, project.media, range, drawn, legacy]));
+  const known = keys.get(signature);
+  if (known) return known;
+  return rememberLast(keys, signature, segmentKey(project, timeline, range, drawn, undefined, legacy), 16);
+}
+
 export function computeRenderContentKey(
   ctx: Ctx,
   versions: Map<string, RenderVersion>,
@@ -369,7 +395,8 @@ export function computeRenderContentKey(
     encoder: (output?.hwaccel ?? settings.hwaccel) + (input.hdrPreview ? "-hdr" : "") };
   const window = full ? entry : windowRenderVersion(entry, range, project.settings, legacyTransitions ? undefined : project, previousMix === 4);
   // Only during recovery, verify the original, wider set of stamps before upgrading the queued job.
-  const { timeline, sourceIds } = previousMix === 4 && (masterSoundEffects(entry.timeline).length || hasScopedLoudness(entry.timeline)) ? entry : window;
+  const scope = previousMix === 4 && (masterSoundEffects(entry.timeline).length || hasScopedLoudness(entry.timeline)) ? entry : window;
+  const { timeline, sourceIds } = scope;
   const captions = captionInputs(ctx, project, window.timeline, range);
   // The section content as that renderer draws it.
   const drawn = { ...format, previousMix, ...(captions && { captionRenderer: captions.renderer }) };
@@ -414,7 +441,7 @@ export function computeRenderContentKey(
   }
   // Playback of a newly imported recording can overlap its background hash. The source
   // path and physical stamp identify its bytes both before and after that hash arrives.
-  const content = segmentKey(originals, timeline, range, drawn, undefined, legacyTransitions);
+  const content = playbackSegmentKey(entry, scope, originals, range, drawn, legacyTransitions);
   return "range-v2-" + sha256(stableStringify([input.kind, input.projectId, input.range, content, stamps, luts, pictureInputs, ...(captions ? [captions] : []),
     ...(input.audioOnly ? ["audio-only"] : []), ...(input.temporaryLevels ? [hasScopedLoudness(timeline) ? "temporary-levels-2" : "temporary-levels"] : [])])) +
     ASSEMBLY_REVISION + clockSuffix();

@@ -99,6 +99,11 @@ def prepare(args):
     cfg_file = native / "tauri.conf.json"
     cfg = json.loads(cfg_file.read_text())
     identifier = "com.forwardfuture.scarlet.bench." + uuid.uuid4().hex
+    if args.built_renderer:
+        # Serve the compiled assets only to the native window, using the same loopback
+        # origin and deep links as the development renderer.
+        shutil.copytree(repo / "apps/web/dist", tree / "apps/web/dist")
+        cfg["build"]["beforeDevCommand"] = f"pnpm --filter @scarlet/web exec vite preview --host 127.0.0.1 --port {PORT} --strictPort"
     cfg["identifier"] = identifier
     window = cfg["app"]["windows"][0]
     window.update(visible=False, focus=False, focusable=False, backgroundThrottling="disabled", width=1280, height=800)
@@ -274,6 +279,7 @@ def main():
         sub.add_argument("scratch", type=lambda x: Path(x).resolve())
         if action == "prepare":
             sub.add_argument("--repo", type=Path, default=REPO)
+            sub.add_argument("--built-renderer", action="store_true", help="Use the production assets from a built checkout.")
         if action == "start":
             sub.add_argument("data", type=Path)
             sub.add_argument("project")

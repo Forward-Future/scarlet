@@ -102,6 +102,99 @@ it("persists linked device state across remounts and updates immediately on scar
   await vi.waitFor(() => expect(el.querySelector("div")?.getAttribute("data-peer")).toBe("reconnecting"));
 });
 
+it("shares a device check across open panels, ignores unchanged replies, and stops after the last reader", async () => {
+  vi.useFakeTimers();
+  fetchState.view = { state: "off", device: here, peers: [] };
+  let draws = 0;
+  function Probe() {
+    const { view } = useDeviceList();
+    draws++;
+    return <span>{view?.state}</span>;
+  }
+  try {
+    await act(async () => root.render(<><Probe /><Probe /></>));
+    expect(el.textContent).toBe("offoff");
+    expect(fetchState.calls).toEqual(["GET /api/devices"]);
+    const painted = draws;
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(fetchState.calls).toHaveLength(2);
+    expect(draws).toBe(painted);
+
+    await act(async () => root.render(<><Probe /></>));
+    fetchState.view = { state: "starting", device: here, peers: [] };
+    await act(async () => { window.dispatchEvent(new Event("scarlet:device-change")); });
+    expect(el.textContent).toBe("starting");
+    fetchState.view = { state: "on", device: here, peers: [{ ...studio, online: true }] };
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(el.textContent).toBe("on");
+    await act(async () => root.render(null));
+    const done = fetchState.calls.length;
+    await act(async () => {
+      window.dispatchEvent(new Event("scarlet:device-change"));
+      await vi.advanceTimersByTimeAsync(10000);
+    });
+    expect(fetchState.calls).toHaveLength(done);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("applies changes queued during a shared check and discards a response after every reader left", async () => {
+  const { loggedFetch } = await import("./client");
+  let release!: () => void;
+  const hold = () => vi.mocked(loggedFetch).mockImplementationOnce(() => new Promise<Response>(resolve => {
+    release = () => resolve(new Response(JSON.stringify({ state: "off", device: here, peers: [] })));
+  }));
+  function Probe() {
+    const { view } = useDeviceList();
+    return <span>{view?.state}</span>;
+  }
+  fetchState.view = { state: "on", device: here, peers: [{ ...studio, online: true }] };
+  hold();
+  await act(async () => root.render(<><Probe /><Probe /></>));
+  await act(async () => {
+    window.dispatchEvent(new Event("scarlet:device-change"));
+    release();
+  });
+  expect(el.textContent).toBe("onon");
+  expect(fetchState.calls).toEqual(["GET /api/devices"]);
+  hold();
+  await act(async () => { window.dispatchEvent(new Event("scarlet:device-change")); });
+  await act(async () => root.render(null));
+  await act(async () => root.render(<Probe />));
+  await act(async () => release());
+  expect(el.textContent).toBe("on");
+});
+
+it("keeps the project catalog through a stale offline response followed by a failed catalog read", async () => {
+  const { loggedFetch } = await import("./client");
+  const projects = [buildDb().summaries[PRJ]!];
+  fetchState.view = { state: "on", device: here, peers: [{ ...studio, online: true }] };
+  fetchState.devices = [{ ...studio, online: true, projects }];
+  function Probe() {
+    const { peers } = useDeviceList(true);
+    return <span>{peers[0]?.projects.length ?? 0}</span>;
+  }
+  await act(async () => root.render(<Probe />));
+  expect(el.textContent).toBe("1");
+  let release!: () => void;
+  vi.mocked(loggedFetch).mockImplementationOnce(() => new Promise<Response>(resolve => {
+    release = () => resolve(new Response(JSON.stringify({ state: "off", device: here, peers: [] })));
+  }));
+  await act(async () => { window.dispatchEvent(new Event("scarlet:device-change")); });
+  vi.mocked(loggedFetch).mockResolvedValueOnce(new Response(JSON.stringify(fetchState.view)))
+    .mockResolvedValueOnce(new Response("{}", { status: 502 }));
+  await act(async () => {
+    window.dispatchEvent(new Event("scarlet:device-change"));
+    release();
+  });
+  expect(el.textContent).toBe("1");
+  vi.mocked(loggedFetch).mockResolvedValueOnce(new Response(JSON.stringify(fetchState.view)))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ devices: {} })));
+  await act(async () => { window.dispatchEvent(new Event("scarlet:device-change")); });
+  expect(el.textContent).toBe("1");
+});
+
 it("applies sends returned by changeFileSend immediately and ignores older in-flight polls", async () => {
   const { loggedFetch } = await import("./client");
   const activeSend: FileSend = {

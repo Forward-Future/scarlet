@@ -3,6 +3,7 @@
  * strings. Unknown
  * types are skipped with a warning so an agent typo never breaks a render.
  */
+import { roundedCornersFilter } from "./alpha.js";
 import { escapeFilterPath } from "./filterPath.js";
 export { escapeFilterPath } from "./filterPath.js";
 import { fileInDirectory } from "./assetPath.js";
@@ -22,6 +23,8 @@ export interface EffectContext {
   nextLabel?: (prefix: string) => string;
   /** The rate the sound is mixed at, where an effect has to return to it (a measured loudness's true-peak limit). */
   sampleRate?: number;
+  /** Successive pictures have the same alpha, so a region can reuse its rounded edge. */
+  constantAlpha?: boolean;
   warn: (message: string) => void;
 }
 
@@ -31,6 +34,7 @@ export type EffectBuilder = (params: Record<string, unknown>, ctx: EffectContext
 interface Registered {
   kind: EffectKind;
   build: EffectBuilder;
+  staticOnStill?: boolean;
   /** Seconds the filter plays its sound late by. */
   delay?: number;
 }
@@ -39,6 +43,18 @@ const registry = new Map<string, Registered>();
 
 export function registerEffect(type: string, kind: EffectKind, build: EffectBuilder, delay?: number): void {
   registry.set(type, { kind, build, delay });
+}
+
+/** Opt in only when identical input frames always produce the same picture. */
+function registerStaticVideo(type: string, build: EffectBuilder): void {
+  registry.set(type, { kind: "video", build, staticOnStill: true });
+}
+
+export function staticOnStill(effects: readonly Effect[]): boolean {
+  return effects.every(effect => {
+    const registered = registry.get(effect.type);
+    return effect.enabled === false || registered?.kind !== "video" || registered.staticOnStill;
+  });
 }
 
 /**
@@ -236,16 +252,6 @@ function parseRegionBox(p: Record<string, unknown>): NormalizedBox | undefined {
   return { left: l, top: t, right: r, bottom: b };
 }
 
-function spotRoundedAlpha(cornerRadius: number): string {
-  const cr = clamp(cornerRadius, 0, 0.5);
-  const radius = `min(W,H)*${fnum(cr)}`;
-  const edgeX = "min(X+0.5,W-X-0.5)";
-  const edgeY = "min(Y+0.5,H-Y-0.5)";
-  const arc = `clip(${radius}+0.5-hypot(${radius}-${edgeX},${radius}-${edgeY}),0,1)`;
-  const cov = `if(lt(max(${edgeX},${edgeY}),${radius}),${arc},1)`;
-  return `format=yuva420p,geq=lum='p(X,Y)':a='alpha(X,Y)*${cov}':i=nearest`;
-}
-
 function buildRegionCensor(
   box: NormalizedBox,
   mode: "blur" | "pixelate",
@@ -262,7 +268,7 @@ function buildRegionCensor(
   const ox = `trunc(W*${fnum(box.left)}/2)*2`;
   const oy = `trunc(H*${fnum(box.top)}/2)*2`;
   const cr = clamp(pick(p, ["cornerRadius", "radius"], 0), 0, 0.5);
-  const roundSuffix = cr > 0 ? `,${spotRoundedAlpha(cr)}` : "";
+  const roundSuffix = cr > 0 ? `,format=yuva420p,${roundedCornersFilter(cr, ctx.constantAlpha ? tag + "round" : undefined)}` : "";
   if (mode === "pixelate") {
     const block = Math.round(clamp(pick(p, ["blockSize", "size", "amount", "strength"], 16), 2, 128));
     return [
@@ -288,13 +294,13 @@ function buildRegionCensor(
 // ---------------------------------------------------------------------------
 
 /** blur { sigma | amount | radius } (pixels, default 5) */
-registerEffect("blur", "video", (p) => `gblur=sigma=${fnum(clamp(pick(p, ["sigma", "amount", "radius"], 5), 0.1, 1024))}`);
+registerStaticVideo("blur", (p) => `gblur=sigma=${fnum(clamp(pick(p, ["sigma", "amount", "radius"], 5), 0.1, 1024))}`);
 
 /**
  * spotBlur { left, top, right, bottom | x, y, width, height | box: [l,t,r,b], sigma (default 20), mode?: "blur"|"pixelate", blockSize?, cornerRadius? }
  * Blurs or pixelates a normalized region of the source picture while leaving the rest sharp.
  */
-registerEffect("spotBlur", "video", (p, ctx) => {
+registerStaticVideo("spotBlur", (p, ctx) => {
   const box = parseRegionBox(p);
   if (!box) {
     ctx.warn("spotBlur effect without a valid region box ignored");
@@ -308,7 +314,7 @@ registerEffect("spotBlur", "video", (p, ctx) => {
  * pixelate { blockSize | size | amount (default 16), left/top/right/bottom | x/y/width/height | box? (optional region), cornerRadius? }
  * Pixelates a specific region when box coordinates are given, or the entire frame when omitted.
  */
-registerEffect("pixelate", "video", (p, ctx) => {
+registerStaticVideo("pixelate", (p, ctx) => {
   const box = parseRegionBox(p);
   if (box) return buildRegionCensor(box, "pixelate", p, ctx);
   const tag = ctx.nextLabel!("px");
@@ -323,7 +329,7 @@ registerEffect("pixelate", "video", (p, ctx) => {
 });
 
 /** flip { horizontal?: boolean, vertical?: boolean } — mirrors horizontally by default when neither axis is named. */
-registerEffect("flip", "video", (p) => {
+registerStaticVideo("flip", (p) => {
   const hasH = p.horizontal !== undefined || p.x !== undefined;
   const hasV = p.vertical !== undefined || p.y !== undefined;
   const h = hasH ? Boolean(p.horizontal ?? p.x) : !hasV;
@@ -357,13 +363,13 @@ registerEffect("videoDenoise", "video", (p) => {
 });
 
 /** brightness { value | amount } -1..1 (0 = unchanged) */
-registerEffect("brightness", "video", (p) => `eq=brightness=${fnum(clamp(pick(p, ["value", "amount"], 0), -1, 1))}`);
+registerStaticVideo("brightness", (p) => `eq=brightness=${fnum(clamp(pick(p, ["value", "amount"], 0), -1, 1))}`);
 
 /** contrast { value | amount } -1000..1000 (1 = unchanged) */
-registerEffect("contrast", "video", (p) => `eq=contrast=${fnum(clamp(pick(p, ["value", "amount"], 1), -1000, 1000))}`);
+registerStaticVideo("contrast", (p) => `eq=contrast=${fnum(clamp(pick(p, ["value", "amount"], 1), -1000, 1000))}`);
 
 /** saturation { value | amount } 0..3 (1 = unchanged) */
-registerEffect("saturation", "video", (p) => `eq=saturation=${fnum(clamp(pick(p, ["value", "amount"], 1), 0, 3))}`);
+registerStaticVideo("saturation", (p) => `eq=saturation=${fnum(clamp(pick(p, ["value", "amount"], 1), 0, 3))}`);
 
 const LUT_EXTENSION = /\.(?:cube|3dl)$/i;
 
@@ -444,10 +450,10 @@ function rgbTriple(v: unknown): [number, number, number] | undefined {
 }
 
 /** exposure { exposure | value | amount (-3..3 stops), black (-1..1) } */
-registerEffect("exposure", "video", (p) => exposureFilter(pick(p, ["exposure", "value", "amount"], 0), pick(p, ["black"], 0)));
+registerStaticVideo("exposure", (p) => exposureFilter(pick(p, ["exposure", "value", "amount"], 0), pick(p, ["black"], 0)));
 
 /** whiteBalance { warmth | temperature (-1..1), tint (-1..1), kelvin (1000..40000, 6500 neutral) } */
-registerEffect("whiteBalance", "video", (p) => {
+registerStaticVideo("whiteBalance", (p) => {
   const filters = whiteBalanceFilters(
     pick(p, ["warmth", "temperature"], 0),
     pick(p, ["tint"], 0),
@@ -457,7 +463,7 @@ registerEffect("whiteBalance", "video", (p) => {
 });
 
 /** shadowsHighlights { shadows (-1..1), highlights (-1..1), blacks (-1..1), whites (-1..1) } */
-registerEffect("shadowsHighlights", "video", (p) =>
+registerStaticVideo("shadowsHighlights", (p) =>
   shadowsHighlightsFilter(
     pick(p, ["shadows"], 0),
     pick(p, ["highlights"], 0),
@@ -467,7 +473,7 @@ registerEffect("shadowsHighlights", "video", (p) =>
 );
 
 /** colorBalance { rs, gs, bs, rm, gm, bm, rh, gh, bh (-1..1) | shadows/midtones/highlights [r,g,b], preserveLightness } */
-registerEffect("colorBalance", "video", (p) => {
+registerStaticVideo("colorBalance", (p) => {
   const s = rgbTriple(p.shadows);
   const m = rgbTriple(p.midtones);
   const h = rgbTriple(p.highlights);
@@ -489,7 +495,7 @@ registerEffect("colorBalance", "video", (p) => {
  * color { brightness, contrast, saturation, gamma, exposure, black, warmth/temperature, kelvin, tint, shadows, highlights, blacks, whites }
  * Keeps the single `eq=...` pass when only eq parameters are given, and composes exposure, curves, eq, and white balance cleanly when extended grading params are present.
  */
-registerEffect("color", "video", (p) => {
+registerStaticVideo("color", (p) => {
   const hasExtended = ["exposure", "black", "warmth", "temperature", "kelvin", "tint", "shadows", "highlights", "blacks", "whites"]
     .some(k => p[k] !== undefined);
   const brightness = clamp(pick(p, ["brightness"], 0), -1, 1);
@@ -520,12 +526,12 @@ registerEffect("color", "video", (p) => {
 });
 
 /** sharpen { amount } 0..5 via unsharp */
-registerEffect("sharpen", "video", (p) => `unsharp=la=${fnum(clamp(pick(p, ["amount", "value"], 1), -2, 5))}`);
+registerStaticVideo("sharpen", (p) => `unsharp=la=${fnum(clamp(pick(p, ["amount", "value"], 1), -2, 5))}`);
 
 const lutInterpolations = new Set(["nearest", "trilinear", "tetrahedral", "pyramid", "prism", "0", "1", "2", "3", "4"]);
 
 /** lut { file } (.cube/.3dl, relative to mediaRoot or a trusted style guide root), { interp } optional */
-registerEffect("lut", "video", (p, ctx) => {
+registerStaticVideo("lut", (p, ctx) => {
   const file = typeof p.file === "string" ? p.file : typeof p.path === "string" ? p.path : undefined;
   if (!file) {
     ctx.warn('lut effect without a "file" parameter ignored');
@@ -551,7 +557,7 @@ export function logConversionFilters(conversion: LogConversion | undefined): str
  * graph puts a clip's conversion first, before its other effects, and a file that names its curve is converted without
  * one (`clipLogConversion`); here, outside a clip, the curve must be given.
  */
-registerEffect("fromLog", "video", (p, ctx) => {
+registerStaticVideo("fromLog", (p, ctx) => {
   const conversion = logConversionFromParams(p);
   if (!conversion) {
     ctx.warn(`fromLog effect with a curve or gamut Scarlet doesn't know (${JSON.stringify(p.curve ?? null)}, ${JSON.stringify(p.gamut ?? null)}) ignored`);
