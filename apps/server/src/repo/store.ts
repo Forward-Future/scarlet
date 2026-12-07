@@ -1,4 +1,4 @@
-import type { ZodType, ZodTypeDef } from "zod/v3";
+import { ZodError, type ZodType, type ZodTypeDef } from "zod/v3";
 import type { Db } from "../db.js";
 
 /**
@@ -16,7 +16,17 @@ export class JsonStore<T extends { id: string }> {
   ) {}
 
   parse(json: string): T {
-    return this.schema.parse(JSON.parse(json));
+    try {
+      return this.schema.parse(JSON.parse(json));
+    } catch (err) {
+      if (err instanceof ZodError) {
+        const first = err.issues[0];
+        const where = first?.path.length ? ` at ${first.path.join(".")}` : "";
+        const detail = first?.message ? `: ${first.message}` : "";
+        throw new Error(`Saved ${this.table} record is invalid${where}${detail}`, { cause: err });
+      }
+      throw err;
+    }
   }
 
   protected serialize(doc: T): string {

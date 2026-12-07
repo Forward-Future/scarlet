@@ -4,7 +4,7 @@ import type { AddressInfo, Socket } from "node:net";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { getRequestListener } from "@hono/node-server";
-import { ProjectSummary, type ComputerKind, type DeviceIdentity, type FileSendRoute, type HandoffResponse, type DeviceProjects, type LinkedComputer, type LinkedDevicesView, type PeerConnectionStatus } from "@scarlet/shared";
+import { ProjectSummary, type ComputerKind, type DeviceIdentity, type FileSendRoute, type HandoffResponse, type DeviceProjects, type LibrarySyncView, type LinkedComputer, type LinkedDevicesView, type PeerConnectionStatus } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { accessToken, resolveToken } from "../auth.js";
 import type { Ctx } from "../context.js";
@@ -388,7 +388,16 @@ export class DeviceLinks {
     await this.refresh();
     const st = this.last;
     const peers = this.computers();
-    const librarySync = peers.length > 0 ? this.library.status() : undefined;
+    let librarySync: LibrarySyncView | undefined;
+    if (peers.length > 0) {
+      try {
+        librarySync = this.library.status();
+      } catch (err) {
+        if (!this.ctx.shutdown.aborted) {
+          this.ctx.log("[devices] Couldn’t read library sync status: " + (err instanceof Error ? err.message : String(err)));
+        }
+      }
+    }
     if (st.state === "Running") return { state: "on", account: st.account, stayAwake: this.stayAwake(), device, peers, ...(librarySync && { librarySync }) };
     // While this computer's own link is down or asks to sign in again, the others it knows stay listed.
     if (st.state === "NeedsLogin" || st.state === "NeedsMachineAuth") {
