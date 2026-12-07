@@ -14,11 +14,14 @@ interface Client {
   peer: boolean;
 }
 
+// Events owned exclusively by the local desktop session (not forwarded to linked peer sockets).
+// `host.updated` is intentionally allowed for peers: linked computers already read `GET /api/hosts`
+// to pick models on remote projects and need live updates when the remote host finishes starting up
+// or changes model availability.
 const LOCAL_ONLY_WS_EVENTS = new Set<WsEvent["type"]>([
   "youtube.connection.updated",
   "youtube.upload.updated",
   "devices.updated",
-  "host.updated",
   "host.quota_refresh",
   "render.settings.updated",
 ]);

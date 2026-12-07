@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { AgentHost } from "@scarlet/shared";
+import * as client from "../../lib/client";
 import { api } from "../../lib/client";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { desktop, type AgentLoginStatus, type HostStatus } from "../../lib/desktop";
@@ -1299,6 +1300,70 @@ it("keeps the model the editor already picked though it is off the recommended l
     useModelPreferences.setState(oldPrefs, true);
     if (savedPick === null) localStorage.removeItem("scarlet.agent");
     else localStorage.setItem("scarlet.agent", savedPick);
+    vi.unstubAllGlobals();
+  }
+});
+
+it("shows Connecting… while a remote host is still scanning assistants, updates on host.updated, and hides local-host prompts", async () => {
+  const oldHosts = useHostsStore.getState();
+  const oldUi = useUiStore.getState();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  vi.spyOn(client, "activeDevice", "get").mockReturnValue("2f1b15a7-5282-4989-9b16-2fb18f7114c5");
+  // This laptop is already signed in and has a CLI update pending, while the remote Mac Studio just booted with agents: [].
+  const laptopHost: HostStatus = {
+    hostId: "host_laptop",
+    name: "MacBook Pro",
+    connected: true,
+    configured: true,
+    serverUrl: null,
+    error: null,
+    running: [],
+    mcpCommand: null,
+    agents: [
+      { id: "claude", installed: true, loggedIn: true, auth: "subscription", models: ["opus"] },
+      { id: "codex", installed: true, loggedIn: false, version: "0.171.0", latestVersion: "0.174.0" },
+    ],
+  };
+  vi.spyOn(desktop, "hostStatus").mockResolvedValue(laptopHost);
+  vi.spyOn(desktop, "onHostStatus").mockResolvedValue(() => {});
+
+  const studioBooting: AgentHost = { ...buildDb().hosts[0]!, id: "host_studio", name: "Mac Studio", online: true, agents: [] };
+  const studioReady: AgentHost = {
+    ...studioBooting,
+    agents: [{
+      id: "codex",
+      installed: true,
+      loggedIn: true,
+      auth: "subscription",
+      models: ["gpt-6.2-sol"],
+      modelLabels: { "gpt-6.2-sol": "GPT-6.2-Sol" },
+    }],
+  };
+  useHostsStore.setState({ hosts: [studioBooting], status: "ready", error: null });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(() => root.render(<MemoryRouter initialEntries={["/p/prj_remote"]}><AgentChip variant="header" /></MemoryRouter>));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    const bootingBtn = container.querySelector<HTMLButtonElement>(".simple-model")!;
+    expect(bootingBtn.textContent).toBe("Connecting…");
+    expect(bootingBtn.classList.contains("needs-you")).toBe(false);
+    expect(bootingBtn.querySelector(".menu-dot")).toBeNull();
+
+    // Remote host finishes scanning and pushes host.updated over the peer socket.
+    await act(() => useHostsStore.getState().apply(studioReady));
+    const readyBtn = container.querySelector<HTMLButtonElement>(".simple-model")!;
+    expect(readyBtn.textContent).toBe("");
+    expect(readyBtn.title).toContain("Codex · GPT-6.2-Sol");
+    // Laptop's pending Codex update and sign-in prompt must not appear on the remote project's header button.
+    expect(readyBtn.classList.contains("needs-you")).toBe(false);
+    expect(readyBtn.querySelector(".menu-dot")).toBeNull();
+  } finally {
+    await act(() => root.unmount());
+    useHostsStore.setState(oldHosts, true);
+    useUiStore.setState(oldUi, true);
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }
 });

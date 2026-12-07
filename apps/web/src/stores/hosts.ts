@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { AGENT_LABEL, agentCapabilities, CUSTOM_MODEL_HARNESS, isExtraProvider, type AgentAvailability, type AgentHost, type AgentId, type ModelOptions, type SubscriptionQuota } from "@scarlet/shared";
-import { errorMessage, IS_MOCK } from "../lib/client";
-import { computerApi, sameComputer } from "../lib/computerApi";
+import { activeDevice, errorMessage, IS_MOCK } from "../lib/client";
+import { computerApi, sameComputer, showsThisComputer } from "../lib/computerApi";
 import { desktop, isDesktop } from "../lib/desktop";
 import { changedDuringLoad } from "./changedDuringLoad";
 
@@ -27,25 +27,38 @@ let started = 0;
 let shown = 0;
 /** A failed read tries again by itself a few times, so one hiccup at launch doesn't leave the Model row connecting. */
 const RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
+/** Fallback re-checks when a remote computer answers mid-startup (before its desktop host finishes scanning assistants). */
+const STARTUP_RETRY_MS = [2_000, 4_000, 8_000, 15_000];
 let retries = 0;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
+let startupRetries = 0;
+let startupRetryTimer: ReturnType<typeof setTimeout> | undefined;
 let pendingRefresh: Promise<void> | undefined;
 let pendingQuotaRefresh: Promise<void> | undefined;
 let pendingQuotaForced = false;
 let queuedForcedQuotaRefresh: Promise<void> | undefined;
 
-export const useHostsStore = create<HostsState>((set, get) => ({
-  hosts: [],
-  customOpenaiModels: [],
-  customClaudeModels: [],
-  customGeminiModels: [],
-  status: "idle",
-  error: null,
-  refreshingModels: false,
-  refreshingQuota: false,
-  async load() {
+function clearStartupRetry(reset = false) {
+  clearTimeout(startupRetryTimer);
+  startupRetryTimer = undefined;
+  if (reset) startupRetries = 0;
+}
+
+function remoteHostStarting(
+  hosts: AgentHost[],
+  state: Pick<HostsState, "customOpenaiModels" | "customClaudeModels" | "customGeminiModels">,
+) {
+  if (!activeDevice || showsThisComputer()) return false;
+  if (onlineAgents(hosts, state.customOpenaiModels, state.customClaudeModels, state.customGeminiModels).length > 0) return false;
+  return hosts.some((h) => h.online && h.agents.length === 0)
+    || hosts.some((h) => !h.online && h.agents.some(isConfiguredAgent));
+}
+
+export const useHostsStore = create<HostsState>((set, get) => {
+  async function loadHosts(fromStartupRetry = false) {
     clearTimeout(retryTimer);
     retryTimer = undefined;
+    clearStartupRetry(!fromStartupRetry);
     // A list already read stays ready while it is read again, so what waits on it doesn't close and reopen.
     if (get().status !== "ready") set({ status: "loading" });
     const read = reports.begin();
@@ -56,23 +69,49 @@ export const useHostsStore = create<HostsState>((set, get) => ({
       if (seq < shown || !current()) return;
       shown = seq;
       retries = 0;
-      set({ hosts: read.merge(hosts), status: "ready", error: null });
+      const merged = read.merge(hosts);
+      set({ hosts: merged, status: "ready", error: null });
+      if (remoteHostStarting(merged, get())) {
+        const wait = STARTUP_RETRY_MS[startupRetries++];
+        if (wait !== undefined) {
+          startupRetryTimer = setTimeout(() => {
+            startupRetryTimer = undefined;
+            if (current() && get().status === "ready") void loadHosts(true);
+          }, wait);
+        }
+      } else {
+        clearStartupRetry(true);
+      }
     } catch (err) {
       // Only the latest read's failure is the list's: an older one's is stale, and a newer one is still on its way.
       if (seq !== started || !current()) return;
       set({ status: "error", error: errorMessage(err) });
       const wait = RETRY_MS[retries++];
-      if (wait !== undefined) retryTimer = setTimeout(() => { retryTimer = undefined; if (get().status === "error") void get().load(); }, wait);
+      if (wait !== undefined) retryTimer = setTimeout(() => { retryTimer = undefined; if (get().status === "error") void loadHosts(false); }, wait);
     } finally {
       read.end();
     }
+  }
+
+  return {
+  hosts: [],
+  customOpenaiModels: [],
+  customClaudeModels: [],
+  customGeminiModels: [],
+  status: "idle",
+  error: null,
+  refreshingModels: false,
+  refreshingQuota: false,
+  load() {
+    return loadHosts(false);
   },
   refreshModels() {
     if (pendingRefresh) return pendingRefresh;
     set({ refreshingModels: true });
     pendingRefresh = (async () => {
       let hostError: string | null = null;
-      if (!IS_MOCK) {
+      const remote = Boolean(activeDevice) && !showsThisComputer();
+      if (!IS_MOCK && !remote) {
         const host = await desktop.hostRefreshAgents();
         hostError = host.error;
         const { customOpenaiModels, customClaudeModels, customGeminiModels } = await desktop.info();
@@ -134,10 +173,12 @@ export const useHostsStore = create<HostsState>((set, get) => ({
   },
   apply(host) {
     reports.set(host.id, host);
-    const hosts = get().hosts.filter((h) => h.id !== host.id);
-    set({ hosts: [...hosts, host] });
+    const next = [...get().hosts.filter((h) => h.id !== host.id), host];
+    set({ hosts: next });
+    if (!remoteHostStarting(next, get())) clearStartupRetry(true);
   },
-}));
+  };
+});
 
 export interface OnlineAgent {
   id: AgentId;
