@@ -31,7 +31,7 @@ Do not search the web for every person, company, or topic mentioned. Only look u
 - Confirm the author or publication, the date, and the actual wording match what the speaker is attributing. Use the primary post, announcement, or paper rather than third-party commentary or a parody account.
 - Capture and frame the source cleanly using /b-roll and /motion-graphics in the active style:
   - Keep the speaker visible beside the post by default (floating over the shoulder over natural live camera, side-rail, or split-screen) and reserve full-screen for dense passages that genuinely need the width.
-  - Capture at full sharpness (`web_capture` with a narrower `width` around 550–700 px for beside-camera layouts, choosing `colorScheme: "light"` over dark footage or `"dark"` over very bright footage so the card contrasts naturally), crop clutter, keep attribution visible, and highlight the quoted words in place in sync with speech.
+  - Capture at full sharpness (`web_capture` with a narrow `width` of about 480–560 px for beside-camera layouts, choosing `colorScheme: "light"` over dark footage or `"dark"` over very bright footage so the card contrasts naturally), crop clutter, keep attribution visible, and highlight the quoted words in place in sync with speech.
   - On tweets and X posts, keep the native X UI and verified engagement counters (`platform.twitter.com/embed/Tweet.html?id=<id>&theme=light` over dark footage, paired with verified counts from `api.fxtwitter.com/status/<id>` via `web_capture`) — never invent counts.
   - When a generic placeholder or portrait already sits on that exact beat, replace it cleanly with the verified source instead of stacking two visuals over the same moment.
 

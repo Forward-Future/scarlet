@@ -201,6 +201,29 @@ it("flags a closing-check finding the review cleared without hearing it close up
   expect(all).not.toContain("2.0 s with no words");
 });
 
+it("clears a picture finding on a close watch, never on a listen alone", () => {
+  const watched = (check: Task, from: number, to: number) =>
+    appendTaskEvent(app.ctx, app.ctx.repos.tasks.get(check.id)!, { type: "log", text: "", data: { kind: "edit_watched", confirmed: true, watched: true, version: head().version, from, to } });
+  const pictures: ClosingLeftover[] = [
+    { id: "pic1", kind: "picture", start: 14, end: 15, what: "A picture shows for only a moment" },
+    { id: "pic2", kind: "picture", start: 40, end: 41, what: "A recording leaves the picture while it still shows what it showed" },
+  ];
+  const { task } = setupEditWithWatch("none");
+  leaveFindings(task, pictures);
+  done(task, "Done");
+  const [check] = checks();
+  // The first is watched close up. The second is only heard: sound says nothing of a picture that flashes by.
+  watched(check!, 10, 20);
+  heard(check!, 36, 46);
+  done(check!, JSON.stringify([
+    { left: "pic1", fine: "The card holds for a full second and reads." },
+    { left: "pic2", fine: "“and that is the whole story”" },
+  ]));
+  const all = [...app.ctx.repos.changes.select("project_id = ?", [projectId]).flatMap(c => c.flags ?? []).map(f => f.check),
+    ...head().markers.filter(m => m.kind === "todo").map(m => m.text)];
+  expect(all).toEqual(["A recording leaves the picture while it still shows what it showed"]);
+});
+
 it("hands the review each graphic it plays and where a hand-off asked for one the style doesn't have", () => {
   const { task } = setupEditWithWatch("none");
   createTask(app.ctx, {

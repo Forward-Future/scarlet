@@ -93,7 +93,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       framings: z.array(FramingEntrySchema).min(1).max(300).describe("In time order"),
       to: z.number().finite().positive().optional().describe("Timeline seconds where the last frame stops holding. Defaults to the end of the recording's last clip."),
       preview: z.boolean().optional().describe("Work out the frames and show them without saving"),
-      withoutVisual: z.boolean().optional().describe("Allow saving an off-center side-shift (`align: \"left\" | \"right\"`) with no graphic or visual beside the speaker; pass only when the editor explicitly asked for empty space beside them"),
+      withoutVisual: z.boolean().optional().describe("Save an off-center side-shift (`align: \"left\" | \"right\"`) with nothing beside the speaker. Your skill or the editor's words say when an off-center framing over empty space is wanted"),
       ...(caps.images && { picturesFrom: z.number().int().nonnegative().optional().describe("Index of the first framing to picture") }),
       description: z.string().min(1).default("Framed the picture on what is being shown").describe("One short sentence for the chat about what the editor will see"),
       reason: editReasonInput,
