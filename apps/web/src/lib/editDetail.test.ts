@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Change, Timeline } from "@scarlet/timeline";
-import { editDetail } from "./editDetail";
+import { editComparison, editDetail } from "./editDetail";
 
 const media = [{ id: "med_broll", name: "city-skyline.mp4" }, { id: "med_music", name: "Warm bed.wav" }, { id: "med_main", name: "Interview.mov" }];
 const timeline = {
@@ -304,5 +304,90 @@ describe("editDetail", () => {
       .toBe("Market charts");
     expect(editDetail(bundledShift, { kind: "overlay", range: at }, { timeline, media: gfxMedia }))
       .toBe("Market charts");
+  });
+});
+
+describe("editComparison", () => {
+  const context = { timeline, before: timeline, media, fps: 25 };
+  const update = (patch: object, clipId = "clp_main") => ({ op: "updateClip", clipId, patch });
+  const caption = (text: string) => ({ id: "cap", kind: "caption", timelineIn: 10, timelineOut: 14, text });
+  const captioned = (text: string) => ({ ...timeline, tracks: [...timeline.tracks,
+    { id: "captions", kind: "caption", name: "Captions", clips: [caption(text)] }] }) as Timeline;
+
+  it("shows both the removed and revised words, including a replacement saved as a whole timeline", () => {
+    const edit = { kind: "text" as const, range: at };
+    const before = captioned("One small step");
+    const after = captioned("One giant leap");
+    const result = { before: "“One small step”", after: "“One giant leap”" };
+    expect(editComparison(change([update({ text: "One giant leap" }, "cap")]), edit, { before, timeline: captioned("Later revision"), media })).toEqual(result);
+    expect(editComparison({ toVersion: "v2" }, edit, { before, timeline: after, media })).toEqual(result);
+    expect(editComparison({ toVersion: "v3" }, edit, { before, timeline: after, media })).toBeUndefined();
+    expect(editComparison(change([{ op: "removeClip", clipId: "cap" }]), edit, { before, media }))
+      .toEqual({ before: "“One small step”", after: "Without this caption" });
+    expect(editComparison(change([{ op: "addTrack", track: after.tracks.at(-1) }]), edit, { media }))
+      .toEqual({ before: "Without this caption", after: "“One giant leap”" });
+  });
+
+  it.each([
+    ["zoom", { transform: { scale: 1.4 } }, "Scale 100%", "Scale 140%"],
+    ["reframe", { transform: { rotation: 12 } }, "Rotation 0°", "Rotation 12°"],
+    ["reframe", { transform: { x: -0.15, y: 0.08 } }, "Centered", "15% left, 8% down"],
+    ["speed", { speed: 1.5 }, "1× speed", "1.5× speed"],
+    ["voice", { effects: [{ type: "voiceCleanup", params: { mix: 0.6 } }] }, "Voice cleanup off", "Voice cleanup at 60%"],
+    ["audio", { volume: 0.5 }, "Interview 0 dB", "Interview −6 dB"],
+    ["dip", { volumeKeyframes: [{ time: 0, db: 0 }, { time: 1, db: -12 }] }, "Interview 0 dB", "Interview down to −12 dB"],
+    ["split", { splitEdit: { leads: 0.24 } }, "Sound cuts with the picture", "Sound leads by 6 frames"],
+    ["overlay", { opacity: 0.7 }, "100% opacity", "70% opacity"],
+  ] as const)("compares the original and saved %s settings", (kind, patch, before, after) => {
+    expect(editComparison(change([update(patch)]), { kind, range: at }, context)).toEqual({ before, after });
+  });
+
+  it("chooses the matching transition and names a plain cut when it was removed", () => {
+    const before = { ...timeline, tracks: [{ ...timeline.tracks[0]!, clips: [0, 12].map((timelineIn, i) =>
+      ({ ...timeline.tracks[0]!.clips[0]!, timelineIn, id: String(i), transitionIn: { type: "dissolve", duration: 0.2 } })) }] } as Timeline;
+    const changeSet = change([update({ transitionIn: { type: "push" } }, "0"), update({ transitionIn: null }, "1")]);
+    expect(editComparison(changeSet, { kind: "transition", range: at }, { before, media }))
+      .toEqual({ before: "Dissolve, 0.2 s", after: "Straight cut" });
+  });
+
+  it("names only this graphic, not the camera shift or other overlays in the same save", () => {
+    const add = (timelineIn: number) => ({ op: "addClip", trackId: "trk_v2",
+      clip: { ...timeline.tracks[0]!.clips[0]!, id: "b" + timelineIn, timelineIn, sourceOut: 4, mediaId: "med_broll" } });
+    const save = change([add(10), add(14), update({ transform: { scale: 1.25 } })]);
+    expect(editComparison(save, { kind: "graphic", range: at, label: "Market charts" }, context))
+      .toEqual({ before: "Without this graphic", after: "Market charts" });
+    expect(editComparison(save, { kind: "broll", range: at }, context)).toEqual({ before: "Without this B-roll", after: "city-skyline" });
+    expect(editComparison(save, { kind: "overlay", range: { start: 4, end: 10 } }, context)).toBeUndefined();
+  });
+
+  it("uses the source framing of a punch-in split from the middle of a clip", () => {
+    const save = change([
+      { op: "splitClip", clipId: "clp_main", at: 10, newClipId: "middle" },
+      { op: "splitClip", clipId: "middle", at: 14, newClipId: "tail" },
+      update({ transform: { scale: 1.32 } }, "middle"),
+      update({ transform: { scale: 1.44 } }, "tail"),
+    ]);
+    expect(editComparison(save, { kind: "zoom", range: at }, context)).toEqual({ before: "Scale 100%", after: "Scale 132%" });
+  });
+
+  it("keeps simultaneous audio and video placements separate and compares moves by time", () => {
+    const mediaClip = timeline.tracks[0]!.clips[0]!;
+    const save = change([
+      { op: "addClip", trackId: "trk_v1", clip: { ...mediaClip, id: "footage", timelineIn: 10, mediaId: "med_broll" } },
+      { op: "addClip", trackId: "trk_a2", clip: { ...mediaClip, id: "music", timelineIn: 10, mediaId: "med_music" } },
+    ]);
+    for (const kind of ["insert", "restore"] as const) {
+      expect(editComparison(save, { kind, range: at }, context)).toEqual({ before: "Without this clip", after: "city-skyline" });
+    }
+    expect(editComparison(save, { kind: "audio", range: at }, context)).toEqual({ before: "Without this clip", after: "Warm bed" });
+    expect(editComparison(change([{ op: "moveClip", clipId: "clp_main", timelineIn: 12 }]), { kind: "move", range: at }, context))
+      .toEqual({ before: "At 0:00", after: "At 0:12" });
+  });
+
+  it("never invents a starting value or invents a difference after rounding", () => {
+    const edit = { kind: "zoom" as const, range: at };
+    expect(editComparison(change([update({ transform: { scale: 1.3 } })]), edit, { timeline, media })).toBeUndefined();
+    expect(editComparison(change([update({ transform: { scale: 1.003 } })]), edit, context)).toBeUndefined();
+    expect(editComparison(change([update({ transform: { scale: 1.3 } }, "missing")]), edit, context)).toBeUndefined();
   });
 });

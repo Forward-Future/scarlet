@@ -221,12 +221,17 @@ export function useAppliedCut({ current, reviewingEdit, focusThread, threadTimel
   // elsewhere lines up too.
   // The version the cut made and whether it has a saved file are asked for with the version before it, not after,
   // so After starts as soon as that one arrives.
-  const appliedJoined = useMemo(() => {
-    if (!appliedListen || appliedSide !== "after" || !appliedCut || !afterSource || !beforeTimeline || !afterTimeline) return;
+  // Establish the join even while Before plays, so switching sides never changes the card's text.
+  const joinedAfter = useMemo(() => {
+    const listen = appliedSide === "after" ? appliedListen : afterListen;
+    if (!listen || !appliedCut || !afterSource || !beforeTimeline || !afterTimeline) return;
     // The removals saved with the cut's change are in its own version's clock, not the earlier one it opens on.
-    const clock = appliedCutClock(beforeTimeline, afterTimeline, rebasedCut ? undefined : afterSource.removed, fps, appliedCut, appliedListen);
+    const clock = appliedCutClock(beforeTimeline, afterTimeline, rebasedCut ? undefined : afterSource.removed, fps, appliedCut, listen);
     return clock ? { version: afterSource.version, timeline: afterTimeline, clock } : undefined;
-  }, [appliedListen, appliedCut, afterSource, beforeTimeline, afterTimeline, fps]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [appliedListen, afterListen, appliedSide, appliedCut, afterSource, beforeTimeline, afterTimeline, fps, rebasedCut]);
+  const appliedJoined = appliedSide === "after" ? joinedAfter : undefined;
+  const showCutResult = useMemo(() => !afterSource || !!joinedAfter || !!(beforeTimeline && afterTimeline && sameContent(beforeTimeline, afterTimeline)),
+    [afterSource, joinedAfter, beforeTimeline, afterTimeline]);
   const beforeFile = usePlaybackCache(current.project, { version: rebasing ? undefined : beforeCut?.version, settingsRevision: current.renderSettingsRevision });
   const beforeCacheUrl = beforeFile.cache?.url ?? (preparedEdit?.before.version === beforeCut?.version ? preparedEdit?.before.file : undefined);
   const appliedFile = usePlaybackCache(current.project, { version: appliedAfterVersion, settingsRevision: current.renderSettingsRevision });
@@ -240,9 +245,7 @@ export function useAppliedCut({ current, reviewingEdit, focusThread, threadTimel
   // current video. Instead of showing a dead screen, play the current video directly around where this cut sits now
   // (with a quiet note and a one-click switch back to Before). Identical timelines still audition by stepping over
   // the cut's range on the shared footage.
-  const afterFallback = useMemo(() => appliedSide === "after" && !!appliedListen && !!afterSource
-    && !!beforeTimeline && !!afterTimeline && !appliedJoined && !sameContent(beforeTimeline, afterTimeline),
-  [appliedSide, appliedListen, afterSource, beforeTimeline, afterTimeline, appliedJoined]);
+  const afterFallback = appliedSide === "after" && !!appliedListen && !!beforeTimeline && !!afterTimeline && !showCutResult;
   const afterDuration = useMemo(() => afterTimeline ? timelineDuration(afterTimeline) : 0, [afterTimeline]);
   const fallbackAt = useMemo(() => {
     if (!afterFallback || !afterTimeline || !appliedCut) return undefined;
@@ -318,7 +321,7 @@ export function useAppliedCut({ current, reviewingEdit, focusThread, threadTimel
   };
   return {
     cutBase, madeBy, afterSource, appliedAfterVersion, preparedEdit, rebasedCut, beforeCut, cutBefore, beforeTimeline, originalTimeline: reviewingEdit?.savedCut ? savedBefore.timeline : ownBefore.timeline ?? beforeTimeline, beforeDuration, beforeCacheUrl,
-    cutKey, appliedCut, shownSide, appliedSide, visiting, afterTimeline, workingAfter, afterFallback, fallbackAt, afterDuration,
+    cutKey, appliedCut, shownSide, appliedSide, visiting, afterTimeline, workingAfter, afterFallback, showCutResult, fallbackAt, afterDuration,
     otherEdits, otherCuts, afterListen, appliedListen, appliedJoined,
     appliedCache, preparedAfter, joinPending, cutLoadError, heardPick, chooseCutSide, stagedAround, playedListen,
   };
