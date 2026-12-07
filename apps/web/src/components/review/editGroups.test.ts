@@ -7,6 +7,16 @@ import { editGroups } from "./threadEditState";
 const edit = (label: string, spot: number, range = { start: spot * 10, end: spot * 10 + 5 }, extra: Partial<Omit<ThreadEdit, "at">> = {}): Omit<ThreadEdit, "at"> =>
   ({ changeId: "chg_1", spot, label, range, previous: [], ...extra }) as Omit<ThreadEdit, "at">;
 
+it("keeps explicitly linked decisions independent of adjacent B-roll and identical labels", () => {
+  const decision = { members: [{ changeId: "chg_1", spot: 0 }, { changeId: "chg_1", spot: 1 }] };
+  for (const kind of ["broll", "graphic"] as const) {
+    const one = edit("Opening", 0, { start: 1, end: 5 }, { kind, decision });
+    const other = edit("Opening", 2, { start: 1, end: 5 }, { kind });
+    expect(editGroups([one, other])).toHaveLength(2);
+    expect(editGroups([other, one])).toHaveLength(2);
+  }
+});
+
 it("combines edits only when they share a label and overlap on the timeline exactly, keeping non-overlapping places, cuts, checks, and markers separate", () => {
   const edits = [
     edit("Zoom in on the camera", 0, { start: 0, end: 5 }),

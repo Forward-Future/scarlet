@@ -26,6 +26,8 @@ A straight cut is the default, and most joins stay that way. A transition tells 
 
 The same kind of moment gets the same transition, at the same length, all through the video. When the active style has saved transitions, use those, and play a sound the style pairs with one centred on its join, at the level the style gives it. A transition doesn't change the sound; where the sound jumps at that join too, smooth it with an audio crossfade, or let the sound lead in or carry over the join as a split edit.
 
+Give each transition with a paired sound its own `reviewGroup`. Use the same key on `timeline_transition` and the `timeline_propose` that places its sound. The underlying cut and any dialogue smoothing stay separate.
+
 ## Check it
 
 A transition shows a little footage from either side of the join that the straight cut left out. Look at the frames in the middle of each one in the edit, or watch it back slowed down, so it doesn't bring back a blink, a false start, a look off camera, a mouth moving or a word that was cut. When a join comes back shorter than asked, or as a straight cut, choose a nearby join or leave it.

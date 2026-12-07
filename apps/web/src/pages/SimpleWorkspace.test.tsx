@@ -1940,6 +1940,27 @@ it("opens a marker Scarlet left for the editor as a to-do: what to add first, no
   expect(createTask).not.toHaveBeenCalled();
 });
 
+it("keeps a linked sponsor reminder actionable at its own position inside a single review decision", async () => {
+  appliedEdits();
+  const changeId = "chg_approved_2";
+  const todo = { changeId, spot: 1, label: "Sponsor spot", text: "Insert the approved sponsor clip", range: { start: 9, end: 9 } };
+  vi.mocked(api.threadEdits).mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
+    edits: threadId !== threadWith(changeId).id ? [] : [
+      { changeId, spot: 0, label: "Sponsor intro + Sponsor spot", range: { start: 4, end: 9 }, previous: [], check: todo.text,
+        decision: { members: [{ changeId, spot: 0 }, { changeId, spot: 1 }], todo } },
+    ] }));
+  const createTask = vi.fn().mockResolvedValue({ id: "task_add_sponsor" });
+  useProjectStore.setState({ createTask });
+  await show();
+  await click(rowNamed("Sponsor intro + Sponsor spot"));
+  await act(async () => {});
+  expect([...editPanel()!.querySelectorAll(".edit-card-acts button")].map(b => b.textContent)).toEqual(["Add", "Revise", "Keep", "Reject"]);
+  await click(buttonIn(editPanel()!, "Add")!);
+  expect(createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({
+    instruction: expect.stringContaining(todo.text), context: expect.objectContaining({ changeId, editIndex: 1, time: 9, end: 9 }),
+  }));
+});
+
 it("marks a to-do Done with D: no request to Scarlet and no rejection, it is kept as done, says Done in Done, and ⌘Z takes it back", async () => {
   appliedEdits();
   vi.mocked(api.threadEdits).mockImplementation(async (_project, threadId) => ({ version: data.project.head!,

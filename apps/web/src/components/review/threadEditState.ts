@@ -214,7 +214,7 @@ export function editGroups<T extends ListedEdit>(
 ): { label: string; members: { edit: T; i: number }[]; continuousBroll?: boolean; stretch?: TimeRange }[] {
   type Group = { label: string; members: { edit: T; i: number }[]; brollSectionId?: string; isBroll?: boolean; stretch?: TimeRange };
   const groups: Group[] = [];
-  const isContinuousBroll = (edit: T) => !edit.beforeCut && !edit.marker && !edit.rejected && edit.kind === "broll";
+  const isContinuousBroll = (edit: T) => !edit.decision && !edit.beforeCut && !edit.marker && !edit.rejected && edit.kind === "broll";
   edits.forEach((edit, i) => {
     if (isContinuousBroll(edit)) {
       const section = brollSections ? brollSectionForEdit(brollSections, edit.range) : undefined;
@@ -254,11 +254,11 @@ export function editGroups<T extends ListedEdit>(
         return;
       }
     }
-    const alone = !!edit.beforeCut || !!edit.check || !!edit.marker;
+    const alone = !!edit.decision || !!edit.beforeCut || !!edit.check || !!edit.marker;
     const group = alone ? undefined : groups.findLast(g => {
       if (g.isBroll) return false;
       const first = g.members[0]!.edit;
-      return !first.beforeCut && !first.check && !first.marker && first.label === edit.label && samePlace(first, edit);
+      return !first.decision && !first.beforeCut && !first.check && !first.marker && first.label === edit.label && samePlace(first, edit);
     });
     if (group) { group.members.push({ edit, i }); return; }
     groups.push({ label: edit.label, members: [{ edit, i }] });

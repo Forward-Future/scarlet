@@ -528,6 +528,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       toVersion: change.toVersion,
       affectedRanges: change.ranges,
       timelineEdits: change.timelineEdits,
+      reviewGroup: change.reviewGroup,
       reason: change.reason,
       duration: duration ?? (timeline ? timelineDuration(timeline) : undefined),
       diff: lines,

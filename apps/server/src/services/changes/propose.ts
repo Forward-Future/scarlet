@@ -419,7 +419,15 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
   }
   const composition = !inTime && !collapseSweep && framedVisualEdit(body, diff.ranges);
   if (composition) body = { ...body, timelineEdits: [composition] };
-  if (body.timelineEdits?.length && !inTime && !collapseSweep) {
+  // A supporting save may have no separate title. Keep it addressable even if it only
+  // changes the last frames of an earlier clip, or contains several disjoint ranges.
+  if (body.reviewGroup && !body.timelineEdits?.length && diff.ranges.length) {
+    body = { ...body, timelineEdits: [{
+      label: todoRowLabel(body.description), reason: body.reason,
+      range: { start: diff.ranges[0]!.start, end: Math.min(ends, diff.ranges.at(-1)!.end) },
+    }] };
+  }
+  if (body.timelineEdits?.length && !inTime && !collapseSweep && !body.reviewGroup) {
     const spanning = spanningTimelineEdits(body.timelineEdits, touchedRanges(base, stored, body.ops, diff.ranges), !!body.ops?.length);
     if (spanning.length) {
       throw badRequest("spanning_edit_range", `${spanning.slice(0, 4).join("; ")}${spanning.length > 4 ? `; and ${spanning.length - 4} more` : ""}. ` +
@@ -514,6 +522,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
     ranges: diff.ranges,
     timelineEdits: body.timelineEdits,
     ...(composition && { framedVisualId: body.framedVisualId }),
+    ...(body.reviewGroup && { reviewGroup: body.reviewGroup }),
     state: "ready",
     renders: body.skipRender ? [] : diff.spots.map((spot) => ({ ...spotWindows(diff, spot, handle), before: null, after: null })),
     taskId: body.taskId,
