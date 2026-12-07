@@ -156,3 +156,56 @@ it("lets the editor move Scarlet's library folder to another drive after checkin
     container.remove();
   }
 });
+
+it("lets the editor empty Trash with active jobs after showing a warning", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  invalidateStorageScan();
+  const deletedAt = new Date().toISOString();
+  const purgeAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
+  const projects = [
+    { id: "prj_busy_trash", name: "Reimann2222", busy: true, missingSource: false, segments: [], deletedAt, purgeAt },
+  ];
+  const storageSpy = vi.spyOn(api, "storage").mockResolvedValue({ projects });
+  vi.spyOn(desktop, "measureProjectStorage").mockResolvedValue({
+    prj_busy_trash: { bytes: 24 * 1024 * 1024, files: 1, estimated: false },
+  });
+  const cleanSpy = vi.spyOn(api, "cleanStorage").mockResolvedValue({ projects: 1 });
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<StorageSettings />));
+    await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+
+    // Busy trashed project counts toward space you can free and keeps Empty Trash enabled.
+    expect(container.querySelector('[aria-label="Storage overview"]')?.textContent).toContain("24.0 MB");
+    const trashSection = container.querySelector('section[aria-label="Trash"]')!;
+    expect(trashSection.textContent).toContain("Reimann2222");
+    expect(trashSection.textContent).toContain("Active jobs");
+    expect(trashSection.textContent).not.toContain("Cleanup paused during active work");
+
+    const emptyBtn = [...trashSection.querySelectorAll("button")].find(b => b.textContent?.trim() === "Empty Trash") as HTMLButtonElement;
+    expect(emptyBtn.disabled).toBe(false);
+    await act(async () => emptyBtn.click());
+
+    const dialog = container.querySelector("dialog[open]")!;
+    expect(dialog.textContent).toContain("Active jobs are still running on this project. Deleting now will stop them.");
+
+    storageSpy.mockResolvedValue({ projects: [] });
+    vi.mocked(desktop.measureProjectStorage).mockResolvedValue({});
+    const deleteAnyway = [...dialog.querySelectorAll("button")].find(b => b.textContent?.trim() === "Delete anyway")!;
+    await act(async () => deleteAnyway.click());
+    await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+
+    expect(cleanSpy).toHaveBeenCalledWith({
+      kind: "trash",
+      projects: [{ id: "prj_busy_trash", deletedAt }],
+      force: true,
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toContain("Trash emptied.");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});

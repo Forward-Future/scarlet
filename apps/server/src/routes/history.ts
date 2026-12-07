@@ -6,7 +6,7 @@ import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { notFound } from "../errors.js";
 import { actorFor, logActivity } from "../services/activity.js";
-import { measureTrashedProjectSize } from "../services/storage.js";
+import { measureTrashedProjectSize, projectBusy } from "../services/storage.js";
 import { purgeDate } from "../services/trash.js";
 import { requireProjectHeader } from "./util.js";
 
@@ -50,6 +50,7 @@ export function historyRoutes(ctx: Ctx) {
         updatedAt: p.updatedAt,
         deletedAt: p.deletedAt,
         purgeAt: purgeDate(p.deletedAt),
+        busy: projectBusy(ctx, p.id),
         ...(measured && { bytes: measured.bytes, estimated: measured.estimated }),
       };
     }));

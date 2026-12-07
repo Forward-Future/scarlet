@@ -1,7 +1,10 @@
+import { useEffect, useState } from "react";
 import type { DeviceIdentity } from "@scarlet/shared";
+import { ScarletApiError } from "@scarlet/shared/clientTransport";
 import { absTime, fmtBytes, inlineDay, plural, sameCalendarDay } from "../../lib/format";
+import { errorMessage } from "../../lib/requestError";
 import { ComputerIcon } from "../ui/ComputerIcon";
-import { ConfirmDialog, Spinner } from "../ui/primitives";
+import { Icon, InlineError, Modal, Spinner } from "../ui/primitives";
 
 export interface EmptyTrashSize {
   bytes: number;
@@ -15,6 +18,7 @@ export interface EmptyTrashItem {
   deletedAt: string;
   device?: DeviceIdentity;
   size?: EmptyTrashSize;
+  busy?: boolean;
 }
 
 interface ComputerSummary {
@@ -44,7 +48,8 @@ export function formatTrashTotal(
 /**
  * Confirmation dialog for permanently emptying Trash. Shows each project on its own row with
  * its computer (when multiple computers are linked), edited/trashed dates, and disk space,
- * plus the total space that will be freed.
+ * plus the total space that will be freed. When any project still has active jobs, warns the
+ * editor and lets them stop those jobs and delete permanently anyway.
  */
 export function EmptyTrashDialog({
   open,
@@ -57,12 +62,33 @@ export function EmptyTrashDialog({
   items: EmptyTrashItem[];
   measuring?: boolean;
   onClose: () => void;
-  onConfirm: () => void | Promise<void>;
+  onConfirm: (opts: { force: boolean }) => void | Promise<void>;
 }) {
+  const [submitting, setSubmitting] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [needsForce, setNeedsForce] = useState(false);
+
+  // A dialog that stays mounted while closed opens clean: the last attempt's error or warning isn't this one's.
+  useEffect(() => {
+    if (!open) {
+      setErr(null);
+      setNeedsForce(false);
+    }
+  }, [open]);
+
   const knownSizes = items.map((p) => p.size).filter((s): s is EmptyTrashSize => s !== undefined);
   const allMeasured = items.length > 0 && knownSizes.length === items.length;
   const total = formatTrashTotal(items.map((p) => p.size), measuring);
   const showCalculating = measuring && !allMeasured;
+
+  const busyCount = items.filter((p) => p.busy).length;
+  const hasActiveJobs = needsForce || busyCount > 0;
+  const activeJobsWarning =
+    items.length === 1
+      ? "Active jobs are still running on this project. Deleting now will stop them."
+      : busyCount > 0 && busyCount < items.length
+        ? `Active jobs are still running on ${busyCount} of these projects. Deleting now will stop them.`
+        : "Active jobs are still running on these projects. Deleting now will stop them.";
 
   const byComputer = new Map<string, ComputerSummary>();
   for (const item of items) {
@@ -87,15 +113,45 @@ export function EmptyTrashDialog({
   const showRowSize = measuring || knownSizes.length > 0;
 
   return (
-    <ConfirmDialog
+    <Modal
       open={open}
-      danger
       width={500}
-      onClose={onClose}
+      // The dialog stays until its action settles, as Cancel does: closed by Esc or the ×, a failure would have nowhere to show.
+      onClose={() => { if (!submitting) onClose(); }}
       title="Empty Trash?"
-      confirmLabel="Delete permanently"
-      onConfirm={onConfirm}
-      body={
+      footer={
+        <>
+          <button className="btn-ghost" onClick={onClose} disabled={submitting}>
+            Cancel
+          </button>
+          <button
+            className="btn-danger"
+            disabled={submitting}
+            onClick={async () => {
+              const force = hasActiveJobs;
+              setSubmitting(true);
+              setErr(null);
+              try {
+                await onConfirm({ force });
+                onClose();
+              } catch (e) {
+                if (!force && e instanceof ScarletApiError && e.code === "storage_busy") {
+                  setNeedsForce(true);
+                } else {
+                  setErr(errorMessage(e));
+                }
+              } finally {
+                setSubmitting(false);
+              }
+            }}
+          >
+            {submitting && <Spinner className="size-3" />}
+            {hasActiveJobs ? "Delete anyway" : "Delete permanently"}
+          </button>
+        </>
+      }
+    >
+      <div className="text-muted [overflow-wrap:anywhere]">
         <div>
           <p className="empty-trash-lead">
             {items.length === 1
@@ -165,8 +221,11 @@ export function EmptyTrashDialog({
                     return (
                       <li key={p.key} className="empty-trash-row">
                         <div className="empty-trash-row-top">
-                          <span className="empty-trash-name" title={p.name}>
-                            {p.name}
+                          <span className="empty-trash-name-group">
+                            <span className="empty-trash-name" title={p.name}>
+                              {p.name}
+                            </span>
+                            {p.busy && <span className="empty-trash-busy">Active jobs</span>}
                           </span>
                           {showRowSize && (
                             <span
@@ -213,10 +272,20 @@ export function EmptyTrashDialog({
                   })}
                 </ul>
               </div>
+
+              {hasActiveJobs && (
+                <div role="note" aria-live="polite" className="empty-trash-warning">
+                  <span className="empty-trash-warning-icon">
+                    <Icon name="warning" size={14} />
+                  </span>
+                  <span>{activeJobsWarning}</span>
+                </div>
+              )}
             </>
           )}
         </div>
-      }
-    />
+      </div>
+      <InlineError>{err}</InlineError>
+    </Modal>
   );
 }

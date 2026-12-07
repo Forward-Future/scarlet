@@ -367,7 +367,7 @@ function CloseIcon() {
   );
 }
 
-export type IconName = "fullscreen" | "more" | "undo" | "reply" | "refresh" | "sync" | "update" | "play" | "pause" | "mic" | "stop" | "plus" | "chevron" | "check" | "checks" | "x" | "note" | "chat" | "diff" | "down" | "upload" | "export" | "link" | "trash" | "search" | "zoom" | "settings" | "help" | "compare" | "film" | "folder" | "library" | "history" | "clock" | "stack" | "audio" | "sound" | "sound-off" | "image" | "arrow" | "monitor" | "review" | "star" | "star-filled" | "trim" | "captions" | "scissors" | "bulb" | "pencil" | "archive" | "box" | "point" | "file" | "paperclip" | "transitions"
+export type IconName = "fullscreen" | "more" | "undo" | "reply" | "refresh" | "sync" | "update" | "play" | "pause" | "mic" | "stop" | "plus" | "chevron" | "check" | "checks" | "x" | "note" | "chat" | "diff" | "down" | "upload" | "export" | "link" | "trash" | "search" | "zoom" | "settings" | "help" | "warning" | "compare" | "film" | "folder" | "library" | "history" | "clock" | "stack" | "audio" | "sound" | "sound-off" | "image" | "arrow" | "monitor" | "review" | "star" | "star-filled" | "trim" | "captions" | "scissors" | "bulb" | "pencil" | "archive" | "box" | "point" | "file" | "paperclip" | "transitions"
   | "laptop" | "desktop-pc" | "all-in-one" | "mac-mini" | "mac-studio" | "mac-pro" | "server" | "computer-chip";
 
 const iconPaths: Record<IconName, ReactNode> = {
@@ -435,6 +435,7 @@ const iconPaths: Record<IconName, ReactNode> = {
   "computer-chip": <><rect x="3.7" y="3.7" width="8.6" height="8.6" rx="1.5" /><path d="M6 1.3v2m4-2v2M6 12.7v2m4-2v2M1.3 6h2m-2 4h2m9.4-4h2m-2 4h2" /></>,
   review: <><rect x="2" y="2" width="12" height="12" rx="2" /><path d="m5 8 2 2 4-4" /></>,
   help: <path d="M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM6 6.5a2 2 0 1 1 3 1.7c-.7.4-1 .8-1 1.5M8 12h.01" />,
+  warning: <><path d="M8 2.25 14.25 13.25H1.75Z" /><path d="M8 6.5v3.25M8 11.75h.01" /></>,
   // A frame split down the middle, its earlier half filled: the footage as it was before an edit.
   compare: <><path d="M2.75 5.25A1.75 1.75 0 0 1 4.5 3.5H8v9H4.5a1.75 1.75 0 0 1-1.75-1.75z" fill="currentColor" stroke="none" opacity=".45" /><rect x="2.75" y="3.5" width="10.5" height="9" rx="1.75" /><path d="M8 1.75v12.5" /></>,
   bulb: <path d="M5.6 10.4a4.2 4.2 0 1 1 4.8 0c-.4.3-.6.8-.6 1.3H6.2c0-.5-.2-1-.6-1.3zM6.6 14h2.8" />,
