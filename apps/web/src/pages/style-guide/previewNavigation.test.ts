@@ -14,7 +14,7 @@ it("restricts frame destinations in the document that owns the preview", () => {
   expect(shell.indexOf(policy)).toBeLessThan(shell.indexOf("<script"));
 });
 
-function webKit(html: string): Promise<string[]> {
+function webKit(html: string, opts: { waitFor?: string; settleMilliseconds?: number } = {}): Promise<string[]> {
   return new Promise((resolve, reject) => {
     const child = spawn("xcrun", ["swift", join(import.meta.dirname, "../../../test/measureLayout.swift")]);
     let out = "", err = "";
@@ -25,7 +25,7 @@ function webKit(html: string): Promise<string[]> {
       if (code !== 0) return reject(new Error(err));
       try { resolve(JSON.parse(out)); } catch (error) { reject(error); }
     });
-    child.stdin.end(JSON.stringify({ html, measure: "window.messages", settleMilliseconds: 400 }));
+    child.stdin.end(JSON.stringify({ html, measure: "window.messages", ...opts }));
   });
 }
 
@@ -33,7 +33,8 @@ it.runIf(process.platform === "darwin")("keeps live srcdoc scripts working but b
   const hits: string[] = [];
   const server = createServer((request, response) => {
     hits.push(request.url!);
-    response.end("fixture");
+    response.setHeader("content-type", "text/html");
+    response.end(`<!doctype html><script>parent.postMessage("navigated:" + location.pathname, "*")</script>`);
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   try {
@@ -44,14 +45,14 @@ it.runIf(process.platform === "darwin")("keeps live srcdoc scripts working but b
       const doc = buildGraphicPreviewDocument({ html, mode: "loop", reducedMotion: false, token: "test" });
       return `<iframe sandbox="allow-scripts" srcdoc="${doc.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}"></iframe>`;
     };
-    const frames = `<script>window.messages = []; onmessage = e => { if (e.data === 'running') messages.push(e.data); }</script>`
+    const frames = `<script>window.messages = []; onmessage = e => { if (typeof e.data === 'string') messages.push(e.data); }</script>`
       + frame(`<script>parent.postMessage("running", "*"); location.replace("${url}/script")</script>`)
       + frame(`<meta http-equiv="refresh" content="0;url=${url}/refresh">`);
     // Check that the recorder sees a real navigation without the enclosing policy.
-    await webKit(frames);
+    await webKit(frames, { waitFor: "window.messages.includes('navigated:/script')", settleMilliseconds: 200 });
     expect(hits).toContain("/script");
     hits.length = 0;
-    expect(await webKit(policy + frames)).toContain("running");
+    expect(await webKit(policy + frames, { waitFor: "window.messages.includes('running')", settleMilliseconds: 800 })).toContain("running");
     expect(hits).toEqual([]);
   } finally {
     server.close();
