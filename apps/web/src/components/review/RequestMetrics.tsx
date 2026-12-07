@@ -8,11 +8,9 @@ import { keyboardFocused } from "../../lib/focusRing";
 import { useFloatingPosition } from "../../lib/uiHooks";
 import { useHostsStore } from "../../stores/hosts";
 import { useProjectStore } from "../../stores/project";
-import { useUiStore } from "../../stores/ui";
 
 /**
  * Hovering or focusing the count shows the token breakdown and estimated API cost.
- * Shown only when turned on in Settings → Usage.
  * The note is placed against the window, so the pinned request's scrolling box doesn't clip it.
  */
 type RunUsage = Omit<UsageTotals, "firstAt" | "lastAt" | "models" | "reasoningTokens" | "runs">;
@@ -143,9 +141,8 @@ function runModelName(hosts: readonly AgentHost[], agent: string, id: string) {
 export function RequestMetrics({ attempts, events, quiet }: { attempts: readonly Task[]; events: Record<string, readonly TaskEvent[]>;
   /** A finished request's figures show only when the pointer rests on its heading. */
   quiet?: boolean }) {
-  const show = useUiStore(s => s.showRunTokens);
   const hosts = useHostsStore(s => s.hosts);
-  const reports = useProjectStore(useShallow(s => show ? attempts.map(task => s.current?.taskUsage?.[task.id]) : []));
+  const reports = useProjectStore(useShallow(s => attempts.map(task => s.current?.taskUsage?.[task.id])));
   const working = attempts.some(task => isWorkingTask(task.state));
   const [now, setNow] = useState(Date.now);
   useEffect(() => {

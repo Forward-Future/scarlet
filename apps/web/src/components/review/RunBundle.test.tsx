@@ -8,7 +8,6 @@ import { api } from "../../lib/client";
 import { tokenBreakdown, tokenLabel } from "../../lib/format";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useHostsStore } from "../../stores/hosts";
-import { useUiStore } from "../../stores/ui";
 import type { MediaAsset } from "@scarlet/timeline";
 import { TranscriptLine } from "../media/TranscriptionAction";
 import { UsageSettings } from "../shell/UsageSettings";
@@ -40,7 +39,6 @@ afterEach(() => {
   host?.remove();
   host = undefined;
   act(() => useProjectStore.setState({ current: null }));
-  useUiStore.getState().setShowRunTokens(false);
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -157,19 +155,13 @@ it("surfaces handed-off work as an active stage with live steps and capped recen
   view.unmount();
 });
 
-it("shows tokens in the chat until the editor turns them off", () => {
-  act(() => useUiStore.getState().setShowRunTokens(false));
+it("shows tokens on a finished run line without time or steps", () => {
   openProject({ [task.id]: totals() });
   const view = render(<RunBundle task={task} events={[]} changes={[]} />);
   // One row: what the run amounts to. A finished request has no time on it and no steps to open.
   expect(view.host.querySelector(".run-summary")?.textContent).toBe("Tightened the intro");
   expect(view.host.querySelector(".req-time, .req-steps, .run-chevron")).toBeNull();
-  expect(view.host.querySelector(".run-tokens")).toBeNull();
-
-  act(() => useUiStore.getState().setShowRunTokens(true));
   expect(view.host.querySelector(".run-tokens")?.textContent).toBe("48.2K tokens");
-  act(() => useUiStore.getState().setShowRunTokens(false));
-  expect(view.host.querySelector(".run-tokens")).toBeNull();
   view.unmount();
 });
 
@@ -200,7 +192,6 @@ it("adds no row that repeats what Scarlet's own words already say, unless it ope
 });
 
 it("adds the request's tokens to its finished run line, and updates live", () => {
-  useUiStore.getState().setShowRunTokens(true);
   openProject();
   const view = render(<RunBundle task={task} events={[]} changes={[]} />);
   // One row: what the run amounts to. A finished request has no time on it and no steps to open.
@@ -232,7 +223,6 @@ it("adds the request's tokens to its finished run line, and updates live", () =>
 });
 
 it("shows tokens so far while waiting for an answer, and after a stop", () => {
-  useUiStore.getState().setShowRunTokens(true);
   openProject({ [task.id]: totals({ totalTokens: 900 }) });
   const asking = render(<RunBundle task={{ ...task, state: "waiting_for_user", finishedAt: undefined }} events={[]} changes={[]} />);
   expect(asking.host.textContent).toContain("Needs your answer");
@@ -282,15 +272,8 @@ it("lists tokens by project, provider and model in Settings", async () => {
   expect(text()).not.toMatch(/agent/i);
   expect(text()).not.toMatch(/\$|cost/i);
 
-  // The switch reflects the editor's choice and remembers it.
-  const toggle = view.host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Show tokens in the chat"]')!;
-  expect(toggle.getAttribute("aria-checked")).toBe("false");
-  act(() => toggle.click());
-  expect(toggle.getAttribute("aria-checked")).toBe("true");
-  expect(useUiStore.getState().showRunTokens).toBe(true);
-  expect(localStorage.getItem("scarlet.runTokens")).toBeNull();
-  act(() => toggle.click());
-  expect(localStorage.getItem("scarlet.runTokens")).toBe("hidden");
+  // Settings → Usage no longer exposes a chat tokens toggle.
+  expect(view.host.querySelector('[role="switch"][aria-label="Show tokens in the chat"]')).toBeNull();
   view.unmount();
 });
 
@@ -473,8 +456,7 @@ it("says a run that ended without its transcripts needs them, not that it is pau
   const banded = render(<RunBundle task={paused} events={[]} changes={[]} banded onResume={onResume} onWaitForTranscripts={onWait} />);
   expect([...banded.host.querySelectorAll(".req-row")].map(row => row.textContent)).toEqual(["Transcript 18%Finish when ready"]);
   banded.unmount();
-  // The tokens the run used, when those show, are in the heading: they don't end its row or bring back one that says "Nothing saved".
-  act(() => useUiStore.getState().setShowRunTokens(true));
+  // The tokens the run used are in the heading: they don't end its row or bring back one that says "Nothing saved".
   act(() => useProjectStore.setState(s => ({ current: { ...s.current!, taskUsage: { [paused.id]: totals() } } })));
   const counted = render(<RunBundle task={paused} events={[]} changes={[]} banded onResume={onResume} onWaitForTranscripts={onWait} />);
   expect([...counted.host.querySelectorAll(".req-row")].map(row => row.textContent)).toEqual(["Transcript 18%Finish when ready"]);
@@ -483,7 +465,6 @@ it("says a run that ended without its transcripts needs them, not that it is pau
   const unheaded = render(<RunBundle task={paused} events={[]} changes={[]} onResume={onResume} onWaitForTranscripts={onWait} />);
   expect(unheaded.host.querySelector(".run-wait .req-right .run-tokens")?.getAttribute("data-breakdown")).toBe(tokenBreakdown(totals()));
   unheaded.unmount();
-  act(() => useUiStore.getState().setShowRunTokens(false));
 
   // The transcript stopped: nothing is being made to wait for, so the action is the one that starts it again, as on
   // its Media row. The engine starts it when the run is asked to finish once it's ready.
@@ -652,7 +633,6 @@ it("says what a request in line again waits for when that is the editor, with th
 });
 
 it("leaves a question's tokens to its heading, and has a row for them with no heading", () => {
-  useUiStore.getState().setShowRunTokens(true);
   openProject({ [task.id]: totals({ totalTokens: 900 }) });
   const asking = render(<RunBundle task={{ ...task, state: "waiting_for_user", finishedAt: undefined }} events={[]} changes={[]} banded />);
   expect(asking.host.querySelector(".run-tokens")).toBeNull();
@@ -663,7 +643,6 @@ it("leaves a question's tokens to its heading, and has a row for them with no he
 });
 
 it("leaves a finished request's tokens to its heading, and has them on its row with no heading", () => {
-  useUiStore.getState().setShowRunTokens(true);
   openProject({ [task.id]: totals() });
   const banded = render(<RunBundle task={task} events={[]} changes={[]} banded />);
   expect(banded.host.querySelector(".run-tokens")).toBeNull();
@@ -671,7 +650,6 @@ it("leaves a finished request's tokens to its heading, and has them on its row w
   const bare = render(<RunBundle task={task} events={[]} changes={[]} />);
   expect(bare.host.querySelector(".req-result .req-right > .run-tokens")?.textContent).toBe("48.2K tokens");
   bare.unmount();
-  useUiStore.getState().setShowRunTokens(false);
 });
 
 it("ticks active time, updates reported tokens, and carries both metrics across claims and attempts", () => {
@@ -679,7 +657,6 @@ it("ticks active time, updates reported tokens, and carries both metrics across 
   const startedAt = Date.parse(task.startedAt!);
   vi.setSystemTime(startedAt + 4000);
   const working = { ...task, effort: "high", state: "running" as const, finishedAt: undefined, workedMs: 0 };
-  useUiStore.getState().setShowRunTokens(false);
   openProject();
   const view = render(<RequestMetrics attempts={[working]} events={{}} />);
   const time = () => view.host.querySelector(".run-work-time")?.textContent;
@@ -687,8 +664,6 @@ it("ticks active time, updates reported tokens, and carries both metrics across 
   expect(time()).toBe("4s");
   act(() => vi.advanceTimersByTime(2000));
   expect(time()).toBe("6s");
-  expect(tokens()).toBeNull();
-  act(() => useUiStore.getState().setShowRunTokens(true));
   expect(tokens()).toBeNull();
   const report = (taskId: string, usage: UsageTotals) => act(() => useProjectStore.getState().applyEvent({
     type: "task.usage", projectId: task.projectId, taskId, usage,
@@ -745,8 +720,7 @@ it("ticks active time, updates reported tokens, and carries both metrics across 
   expect(tokens()?.getAttribute("aria-label")).toContain("Model: Not recorded, Thinking effort: High");
   act(() => useHostsStore.setState({ hosts: oldHosts }));
   view.rerender(<RequestMetrics attempts={both} events={{}} />);
-  act(() => useUiStore.getState().setShowRunTokens(false));
-  expect(tokens()).toBeNull();
+  expect(tokens()?.textContent).toBe("12s · 1.4M tokens");
   expect(time()).toBe("12s");
   view.unmount();
 });
@@ -861,7 +835,6 @@ it("names a pass's final check for what it is, and says what it is doing now, no
 it("keeps a finished request's time and tokens out of its heading, and shows them when the pointer rests on it", () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
   const done = { ...task, state: "done" as const, workedMs: 12_000, finishedAt: new Date().toISOString() };
-  useUiStore.getState().setShowRunTokens(true);
   openProject({ [task.id]: totals() });
   const view = render(<div className="unit-msg"><p>Trim the pause</p><RequestMetrics attempts={[done]} events={{}} quiet /></div>);
   const heading = view.host.querySelector<HTMLElement>(".unit-msg")!;
@@ -878,8 +851,8 @@ it("keeps a finished request's time and tokens out of its heading, and shows the
   expect(document.querySelector(".tokens-tip .tokens-tip-total")?.textContent).toBe("Total48,200");
   act(() => { heading.dispatchEvent(new PointerEvent("pointerleave", { pointerType: "mouse" })); });
   expect(document.querySelector(".tokens-tip")).toBeNull();
-  // With tokens off, the hover still says how long it took.
-  act(() => useUiStore.getState().setShowRunTokens(false));
+  // When no token usage was reported, the hover still says how long it took.
+  act(() => openProject({}));
   expect([tokens().classList.contains("is-quiet"), tokens().textContent]).toEqual([true, "12s"]);
   act(() => { heading.dispatchEvent(new PointerEvent("pointerenter", { pointerType: "mouse" })); vi.advanceTimersByTime(400); });
   expect([...document.querySelectorAll(".tokens-tip > span")].map(row => row.textContent)).toEqual(["Active time12s"]);
