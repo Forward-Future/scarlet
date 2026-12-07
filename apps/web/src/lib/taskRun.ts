@@ -407,7 +407,7 @@ export function workTimeLabel(ms: number, working: boolean): string {
 
 /**
  * What the requests about one cut or edit took, for the hover of the word its row ends on: their active time and,
- * with `usage` (when tokens show), the tokens they reported, and nothing else. The request itself leaves the chat once
+ * with `usage`, the tokens they reported, and nothing else. The request itself leaves the chat once
  * it's done, so the row is where this still reads. None when nothing was recorded.
  */
 export function spentLabel(attempts: readonly Task[], events: Record<string, readonly TaskEvent[]>,

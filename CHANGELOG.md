@@ -4,6 +4,10 @@ What changed in Scarlet, newest first, in the words an editor would use. Scarlet
 
 Add one line under today's date for each change an editor would notice. Leave out changes to tests, builds and tooling.
 
+## December 6, 2026
+
+- Removed the “Show tokens in the chat” toggle from Settings › Usage; token details remain available on requests and on hover.
+
 ## December 5, 2026
 
 - On Mac, clicking elsewhere or pausing while switching to fast playback now keeps your latest choice.

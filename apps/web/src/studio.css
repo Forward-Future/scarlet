@@ -3646,7 +3646,6 @@
 .usage-card { container-type: inline-size; overflow: hidden; }
 .usage-band { padding: 20px 22px; }
 .usage-band + .usage-band { border-top: 1px solid color-mix(in srgb, var(--color-line) 72%, transparent); }
-.usage-footer { padding-block: 16px; background: color-mix(in srgb, var(--color-bg) 38%, transparent); }
 .usage-head, .usage-subhead-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .usage-head h3 { font-size: 15px; line-height: 1.25; font-weight: 600; letter-spacing: -.02em; color: var(--color-fg); }
 .usage-subhead { font-size: 13.5px; line-height: 1.25; font-weight: 600; letter-spacing: -.015em; color: var(--color-fg); }

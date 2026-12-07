@@ -94,7 +94,6 @@ export function pointOf(context: AgentContext | "whole" | null | undefined) {
 }
 
 const AGENT_KEY = "scarlet.agent";
-const RUN_TOKENS_KEY = "scarlet.runTokens";
 const FIRST_EDIT_HINT_KEY = "scarlet.firstEditHint";
 const SIGN_IN_LATER_KEY = "scarlet.signInLater";
 const SKILL_SUGGESTIONS_DISMISSED_KEY = "scarlet.skillSuggestionsDismissed";
@@ -204,10 +203,6 @@ interface UiState {
   agentSelected: boolean;
   setAgent(p: AgentPick): void;
   setDefaultAgent(agent: AgentId): void;
-
-  /** Show each agent run's token count in edit threads. Off unless turned on in Settings → Usage. */
-  showRunTokens: boolean;
-  setShowRunTokens(v: boolean): void;
 
   /** Workspace switches synced from ServerSettings. */
   alphaFeatures: AlphaFeatures;
@@ -341,15 +336,6 @@ export const useUiStore = create<UiState>((set, get) => ({
   },
   setDefaultAgent: (agent) => {
     if (!get().agentSelected && get().agent.agent !== agent) set({ agent: { agent } });
-  },
-
-  showRunTokens: (() => { try { return localStorage.getItem(RUN_TOKENS_KEY) !== "hidden"; } catch { return true; } })(),
-  setShowRunTokens: (v) => {
-    try {
-      if (v) localStorage.removeItem(RUN_TOKENS_KEY);
-      else localStorage.setItem(RUN_TOKENS_KEY, "hidden");
-    } catch { /* Keep the choice for this session. */ }
-    set({ showRunTokens: v });
   },
 
   alphaFeatures: { ...DEFAULT_ALPHA_FEATURES },

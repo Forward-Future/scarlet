@@ -83,6 +83,7 @@ it("counts runs once under the token total and switches across breakdown tabs", 
   const view = await renderUsage();
   try {
     expect(view.container.querySelector('[aria-label="Token usage"] h3')!.textContent).toBe("Tokens");
+    expect(view.container.querySelector('[role="switch"][aria-label="Show tokens in the chat"]')).toBeNull();
     const summary = view.container.querySelector('[aria-label="Token usage"] .usage-meta')!.textContent!;
     expect(summary).toContain("42 runs since ");
     expect(summary.match(/\b42\b/g)).toHaveLength(1);
