@@ -343,6 +343,35 @@ def assemble(run, progress, commit, candidate):
             shutil.rmtree(candidate)
 
 
+def trim_engine(run, engine):
+    # Only touch build:sea's private copies, before Tauri signs the bundle.
+    # Keep dynamic exports for Node add-ons and the two separate ONNX runtimes.
+    binaries = engine.parent
+    libraries = [*binaries.glob("speaker-runtime/*.dylib"),
+                 *binaries.glob("uhm-runtime/bin/napi-v6/darwin/*/*.dylib")]
+    files = [engine, *(lib for lib in libraries if not lib.is_symlink())]
+    run("/usr/bin/strip", "-x", *files)
+    run("/usr/bin/codesign", "--force", "--sign", "-", *files)
+
+
+def compact_bundle(run, candidate):
+    # Compress while building, off the restart path. ditto preserves filesystem
+    # compression when staging the verified update on the installation volume.
+    verify = ("/usr/bin/codesign", "--verify", "--deep", "--strict")
+    with tempfile.TemporaryDirectory(dir=CACHE) as folder:
+        compact = Path(folder) / "Scarlet.app"
+        try:
+            run("/usr/bin/ditto", "--noclone", "--hfsCompression", candidate, compact)
+            run(*verify, compact)
+        except subprocess.CalledProcessError:
+            # Some volumes cannot store compressed files. Only use the original
+            # if it independently passes the same signature check.
+            log("Could not compress the update. Checking the original bundle.")
+            run(*verify, candidate)
+        else:
+            swap_in(compact, candidate)
+
+
 def build_app(run, progress, commit, candidate, native, version):
     extra = native / "Info.plist"
     info = plistlib.loads(extra.read_bytes())
@@ -358,7 +387,9 @@ def build_app(run, progress, commit, candidate, native, version):
     progress.start("engine")
     run("pnpm", "--filter", "@scarlet/server...", "run", "build")
     progress.start("bundle")
-    run("pnpm", "--filter", "@scarlet/server", "build:sea", "--out", native / "binaries" / ("scarlet-engine-" + triple))
+    engine = native / "binaries" / ("scarlet-engine-" + triple)
+    run("pnpm", "--filter", "@scarlet/server", "build:sea", "--out", engine)
+    trim_engine(run, engine)
     progress.start("media")
     run("pnpm", "desktop:ffmpeg")
     run("pnpm", "desktop:chrome")
@@ -370,7 +401,7 @@ def build_app(run, progress, commit, candidate, native, version):
     packaged = plistlib.loads((candidate / "Contents/Info.plist").read_bytes())
     if packaged.get("CFBundleShortVersionString") != version:
         raise ValueError(f"The finished app does not identify the requested release {version}")
-    run("/usr/bin/codesign", "--verify", "--deep", "--strict", candidate)
+    compact_bundle(run, candidate)
     run("node", "apps/desktop/scripts/smoke-engine.mjs", candidate / "Contents/MacOS")
 
 
