@@ -4,7 +4,8 @@
  * a random loopback port), the engine/agent-host status, and
  * a few native helpers. The renderer checks this bridge before loading the editor.
  */
-import type { AgentAvailability, AgentEffort, AgentId, HandoffFile, UpdateBuild } from "@scarlet/shared";
+import type { AgentAvailability, HandoffFile, UpdateBuild } from "@scarlet/shared";
+import type { ChatModel as AgentPick } from "@scarlet/timeline";
 import { invoke as nativeInvoke } from "@tauri-apps/api/core";
 import { appLog, errorName, withoutAddresses } from "./appLog";
 
@@ -60,13 +61,7 @@ export interface ProviderSettingsChange {
 
 export type UpdateSource = "local" | "release";
 
-export interface AgentPick {
-  agent: AgentId;
-  model?: string;
-  /** Unset = the CLI's own default. */
-  effort?: AgentEffort;
-  serviceTier?: string;
-}
+export type { AgentPick };
 
 /** Keyboard shortcuts and timeline scrolling as they are saved. `stores/shortcuts.ts` reads what it knows from them. */
 export interface SavedShortcuts {

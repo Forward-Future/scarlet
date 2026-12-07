@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
 import { OPT_IN_PROVIDERS, RECOMMENDED_MODELS, type AgentEffort, type AgentId, type ModelOptions } from "@scarlet/shared";
+import type { AgentPick } from "../lib/desktop";
 import type { OnlineAgent } from "./hosts";
 
 export interface ModelChoice {
@@ -64,7 +65,10 @@ interface ModelPreferences {
   /** Models of a provider whose list is opt-in (`OPT_IN_PROVIDERS`) that the editor chose to show. */
   shown: string[];
   favorites: string[];
-  /** Last remembered effort & speed per model key (`${agent}:${model ?? ""}`). */
+  /** Copied into each new project when it is created. */
+  defaultProjectModel?: AgentPick;
+  setDefaultProjectModel(model: AgentPick): void;
+  /** Last effort and speed per model, keyed by [project ID, model key] for a project or by model key for the app. */
   tuningByModel: Record<string, ModelTuning>;
   setVisible(keys: string[], visible: boolean): void;
   toggleFavorite(key: string): void;
@@ -140,6 +144,7 @@ export const useModelPreferences = create<ModelPreferences>()(persist((set) => (
   hidden: [],
   shown: [],
   favorites: [],
+  setDefaultProjectModel: (defaultProjectModel) => set({ defaultProjectModel }),
   tuningByModel: {},
   setVisible: (keys, visible) => set((state) => {
     const shownKeys = keys.filter(defaultHiddenKey);
@@ -169,4 +174,16 @@ export function selectVisibleModel(choices: ModelChoice[], pick: { agent: AgentI
   return forAgent.find((m) => m.model === pick.model)
     ?? pool.find((m) => m.agent === pool[0]?.agent && m.model === preferredDefault)
     ?? pool[0];
+}
+
+/** Keep an explicit choice even while offline. Before the first pick, use the model the chat would show. */
+export function newProjectModel(appModel: AgentPick, agents: OnlineAgent[], prefs: ModelPreferences): AgentPick | undefined {
+  if (prefs.defaultProjectModel) return prefs.defaultProjectModel;
+  if (appModel.model) return appModel;
+  const choices = modelChoices(agents);
+  const selected = selectVisibleModel(choices.filter(m => !isChoiceHidden(prefs, m, choices)), appModel, agents);
+  // A sample opened before sign-in should work with whichever model the editor signs in with later.
+  if (!selected) return undefined;
+  if (selected.agent === appModel.agent && !selected.model) return appModel;
+  return { agent: selected.agent, model: selected.model, ...prefs.tuningByModel[selected.key] };
 }

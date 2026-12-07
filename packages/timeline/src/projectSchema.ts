@@ -29,7 +29,23 @@ export const StyleGuide = z.object({
 });
 export type StyleGuide = z.infer<typeof StyleGuide>;
 
+/** Providers and option IDs are shared with the run sent by the chat. Option IDs can be CLI arguments on Windows. */
+export const AgentId = z.enum(["claude", "codex", "gemini", "api", "ollama", "lmstudio", "openrouter", "custom"]);
+export type AgentId = z.infer<typeof AgentId>;
+export const AgentOptionId = z.string().regex(/^[a-z0-9][a-z0-9._-]*$/i);
+export type AgentOptionId = z.infer<typeof AgentOptionId>;
+
+export const ChatModel = z.object({
+  agent: AgentId,
+  model: z.string().min(1).optional(),
+  effort: AgentOptionId.optional(),
+  serviceTier: AgentOptionId.optional(),
+});
+export type ChatModel = z.infer<typeof ChatModel>;
+
 export const Project = z.object({
+  /** Copied from the new-project default at creation, then shared by all versions of this project. */
+  chatModel: ChatModel.optional(),
   /** Orders saved project metadata independently of the timeline head and the displayed Last edited time. */
   rowRevision: z.number().int().nonnegative().optional(),
   /** Last conversation revision filed by the editor, independently of the timeline head. */

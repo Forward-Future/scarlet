@@ -39,13 +39,14 @@ export function videoFormat({ kind, width, height, fps }: MediaAsset): Partial<P
   return { width, height, aspect: preset ? preset[0] as ProjectSettings["aspect"] : "custom", ...(fps && fps > 0 ? { fps } : {}) };
 }
 
-export function createProject(name: string, settings: Partial<ProjectSettings> = {}): Project {
+export function createProject(name: string, settings: Partial<ProjectSettings> = {}, chatModel?: Project["chatModel"]): Project {
   const aspect = settings.aspect ?? "16:9";
   const dims = ASPECT_PRESETS[aspect] ?? { width: 1920, height: 1080 };
   const now = new Date().toISOString();
   return ProjectSchema.parse({
     id: newId("prj"),
     name,
+    ...(chatModel && { chatModel }),
     settings: { fps: 30, sampleRate: 48000, audioChannels: 2, ...dims, aspect, ...settings },
     media: [],
     head: null,

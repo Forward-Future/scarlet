@@ -158,7 +158,7 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
   const [error, setError] = useState("");
   // Enter was pressed with no agent or model to send to. The line under the box says why for as long as that is so.
   const [refused, setRefused] = useState(false);
-  const availability = useAgentAvailability();
+  const availability = useAgentAvailability("project");
   const { effective, none } = availability;
   // While Scarlet is still finding its models the header says "Connecting…", and the box says the same, not "Sign in".
   const unavailableReason = useModelsConnecting(availability) ? CONNECTING_REASON : availability.unavailableReason;
@@ -256,7 +256,7 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
   const noteAt = () => notePoint ? { time: notePoint.time, end: notePoint.end } : { time: usePlayerStore.getState().time };
   // An answer goes to the agent that asked. Anything else needs an agent and a model to send to.
   // A note goes to no model, so it can be saved with none signed in.
-  const unavailable = !question && !noteMode && none;
+  const unavailable = !noteMode && none && (!question || availability.missing);
   const pinnedChange = displayAnchor?.changeId && thread?.changes.find(c => c.id === displayAnchor.changeId);
   const olderCutProposal = thread?.latest?.state === "ready" && thread.latest.fromVersion !== head && canStartCutReview(thread.latest);
   const revising = !conversation && replying && (!olderCutProposal || pinnedChange === thread.latest) && !thread.active && (!displayAnchor?.changeId || pinnedChange === thread.latest) &&
@@ -446,6 +446,7 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
   const submitChoice = async (choice: string) => {
     const ignored = !question ? "no-question" : busy ? "still-sending" : speech.busy ? "listening" : undefined;
     if (ignored) return requestLog("send-ignored", { how: "choice", reason: ignored });
+    if (unavailable) return setRefused(true);
     requestLog("send", sendFields("choice", choice.length));
     setError("");
     setBusy(true);
@@ -737,7 +738,7 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
               inputRef.current?.focus();
             }}><Icon name="x" size={11} /></button>
         </div>}
-        {modelPicker && <div className="composer-model"><AgentChip threadInput={thread ? question ? "answer" : "reply" : undefined} /></div>}
+        {modelPicker && <div className="composer-model"><AgentChip modelScope="project" threadInput={thread ? question ? "answer" : "reply" : undefined} /></div>}
       </div>
       {/* Scarlet's question, while the box answers it: attached to the top of the box, with the answers it offers to pick
           with one press. Its × makes the message a new edit instead, as the Answer tag's did. */}

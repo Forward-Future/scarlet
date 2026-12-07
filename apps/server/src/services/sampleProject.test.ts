@@ -57,6 +57,17 @@ it("makes the sample once: its clip transcribed, on the timeline, and one finish
   expect((await openSampleProject(ctx)).project.id).not.toBe(project.id);
 });
 
+it("takes the starting chat model only when the sample is first created", async () => {
+  const { app, ctx } = workspace;
+  const open = (agent: string) => app.request("/api/projects/sample", {
+    method: "POST", headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ chatModel: { agent } }),
+  }).then(r => r.json());
+  const { project } = await open("gemini");
+  expect(project.chatModel).toEqual({ agent: "gemini" });
+  expect(await open("codex")).toMatchObject({ project: { id: project.id, chatModel: { agent: "gemini" } } });
+});
+
 it("opens the sample over the API, and says so when this copy has none", async () => {
   const { app, ctx } = workspace;
   const headers = { Authorization: `Bearer ${accessToken(ctx)}` };
