@@ -382,6 +382,27 @@ describe("timeline_framing", () => {
     } finally { await c.close(); }
   });
 
+  it("can place a shoulder graphic across a straight cut without changing either camera shot", async () => {
+    mock.state.project.media.push({ id: "card", kind: "graphic", name: "Card.mov", path: "card.mov",
+      duration: 6, width: 1920, height: 1080, hasAlpha: true, hasAudio: false });
+    mock.state.timeline.tracks = [
+      { id: "v1", kind: "video", name: "Camera", muted: false, hidden: false, clips: [
+        makeMediaClip("m1", 0, 10, 0, { id: "first", volume: 0 }),
+        makeMediaClip("m1", 12, 22, 10, { id: "second", volume: 0 }),
+      ] },
+      { id: "v2", kind: "video", name: "Graphics", muted: false, hidden: false, clips: [] },
+    ];
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      await ok(c, "timeline_propose", {
+        description: "Show the card over the speaker’s shoulder", reason: "The card fits beside the speaker.",
+        ops: [{ op: "addClip", trackId: "v2", clip: makeMediaClip("card", 0, 6, 7, { id: "overlay", volume: 0 }) }],
+      });
+      expect(proposed()).toMatchObject([{ ops: [{ op: "addClip", trackId: "v2", clip: { id: "overlay" } }] }]);
+    } finally { await c.close(); }
+  });
+
   it("keeps the visual's identity when its supporting camera plan becomes ordinary timeline ops", async () => {
     const c = await connect();
     try {
