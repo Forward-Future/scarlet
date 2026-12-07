@@ -120,13 +120,19 @@ function targetKey(task: QueueTask, changeById: (id: string) => EditLineage | un
   const { changeId, cutIndex, editIndex, threadId } = task.context;
   if (!changeId || (cutIndex === undefined && editIndex === undefined)) return undefined;
   if (cutIndex !== undefined) return JSON.stringify(["call", threadId ?? task.id, cutIndex]);
-  let at = { changeId, spot: editIndex! };
+  const at = originalEditRef(changeId, editIndex!, changeById);
+  return JSON.stringify(["edit", at.changeId, at.spot]);
+}
+
+/** An applied edit keeps its conversation and queue position across revisions. */
+export function originalEditRef(changeId: string, spot: number, changeById: (id: string) => EditLineage | undefined) {
+  let at = { changeId, spot };
   for (let hops = 0; hops < 50; hops++) {
     const back = changeById(at.changeId)?.timelineEdits?.[at.spot]?.replaces;
     if (!back) break;
     at = back;
   }
-  return JSON.stringify(["edit", at.changeId, at.spot]);
+  return at;
 }
 
 const BROAD_DIALOGUE_CUT_RE =
