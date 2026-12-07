@@ -668,3 +668,90 @@ it("omits hover and focus tooltips on edit and conversation cards in Edits and c
     store.dispose();
   }
 });
+
+it("renders a guessed thumbnail for whole-video and raw-file Working rows while keeping chat icons on conversations", async () => {
+  const store = new RailStore();
+  try {
+    const current = useProjectStore.getState().current!;
+    const mainVideo = current.media.find(m => m.kind === "video")!;
+    const rootTask = Task.parse({
+      id: "t_whole_root", projectId: PRJ, kind: "edit", agent: "claude",
+      instruction: "/matt-talking-head", createdBy: { type: "human", name: "Editor" },
+      state: "cancelled", changeIds: [], retryTaskId: "t_whole_active",
+      context: { mediaId: mainVideo.id },
+      createdAt: "2026-12-06T16:40:00.000Z",
+    });
+    const activeTask = Task.parse({
+      id: "t_whole_active", projectId: PRJ, kind: "edit", agent: "claude",
+      instruction: "/matt-talking-head", createdBy: { type: "human", name: "Editor" },
+      state: "running", changeIds: [], resumeRootId: rootTask.id,
+      createdAt: "2026-12-06T16:42:00.000Z", startedAt: "2026-12-06T16:42:01.000Z",
+    });
+    const convTask = Task.parse({
+      id: "t_pure_chat", projectId: PRJ, kind: "edit", agent: "claude",
+      instruction: "What font is the brand guide using?", createdBy: { type: "human", name: "Editor" },
+      state: "waiting_for_user", question: "Should I check the PDF?", changeIds: [],
+      createdAt: "2026-12-06T16:41:00.000Z",
+    });
+    useProjectStore.setState({
+      current: {
+        ...current,
+        tasks: [rootTask, activeTask, convTask],
+        taskEvents: {
+          [activeTask.id]: [
+            { id: "ev_mp", taskId: activeTask.id, at: "2026-12-06T16:42:05.000Z", type: "tool", text: "media_profile", data: { tool: "media_profile", input: { mediaId: mainVideo.id } } },
+          ],
+        },
+      },
+    });
+    const wholeThread = { ...buildThreads({ changes: [], tasks: [rootTask, activeTask], notes: [] })[0]!, id: "th_whole" };
+    const convThread = { ...buildThreads({ changes: [], tasks: [convTask], notes: [] })[0]!, id: "th_chat", question: convTask };
+
+    store.report("__pending_spots__", {
+      you: 0, optional: 0, working: 1, done: 0, threadOrder: 0, listLoaded: true,
+      rows: [
+        graphic(0, 0, "/matt-talking-head", {
+          key: `spot/${activeTask.id}`,
+          place: "working", placeLabel: "All", pending: true, busy: true, open: undefined,
+          workingTaskIds: [activeTask.id], workingRunId: rootTask.id,
+        }),
+      ],
+    });
+
+    const workingThumbnail = vi.fn((task?: Task, inspectedMediaId?: string) =>
+      task || inspectedMediaId ? `/guessed/${task?.context.mediaId ?? "none"}/${inspectedMediaId ?? "none"}` : undefined,
+    );
+    const conversations = {
+      rows: [{ thread: convThread, section: "you" as const, status: "Needs your answer" }],
+      open: vi.fn(), close: vi.fn(), thumbnail: () => "/timed-frame",
+      workingThumbnail,
+      threadForRow: (row: { workingRunId?: string }) => row.workingRunId === rootTask.id ? wholeThread : undefined,
+    };
+
+    // Folded Working does not mount or resolve working thumbnails.
+    await act(async () => root.render(
+      <ReviewRail projectId={PRJ} store={store} open={{ working: false, done: false }} onOpen={vi.fn()} conversations={conversations} />,
+    ));
+    expect(workingThumbnail).not.toHaveBeenCalled();
+    expect(container.querySelector('.review-sec-body[aria-label="Working"] .review-poster img')).toBeNull();
+
+    // Expanded Working renders the guessed thumbnail, inheriting rootTask context and active inspected mediaId.
+    await act(async () => root.render(
+      <ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false }} onOpen={vi.fn()} conversations={conversations} />,
+    ));
+    const workingImg = container.querySelector<HTMLImageElement>('.review-sec-body[aria-label="Working"] .review-poster img');
+    expect(workingImg?.getAttribute("src")).toBe(`/guessed/${mainVideo.id}/${mainVideo.id}`);
+
+    // Pure conversation rows still keep their speech-bubble icon with no image.
+    expect(container.querySelector(".conversation-row .review-poster img")).toBeNull();
+
+    // When no visual footage exists (workingThumbnail returns undefined), no img is rendered so the filmstrip icon stays.
+    workingThumbnail.mockReturnValue(undefined);
+    await act(async () => root.render(
+      <ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false }} onOpen={vi.fn()} conversations={{ ...conversations, workingThumbnail }} />,
+    ));
+    expect(container.querySelector('.review-sec-body[aria-label="Working"] .review-poster img')).toBeNull();
+  } finally {
+    store.dispose();
+  }
+});
