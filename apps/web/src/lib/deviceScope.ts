@@ -47,3 +47,26 @@ export function rememberedDevice(id: string): DeviceIdentity {
   } catch { return { id, name }; }
 }
 
+const LOCAL_DEVICE_KEY = "scarlet.localDevice";
+
+export function rememberLocalDevice(d: DeviceIdentity) {
+  try {
+    localStorage.setItem(LOCAL_DEVICE_KEY, JSON.stringify({ id: d.id, name: d.name, ...(d.kind && { kind: d.kind }) }));
+  } catch { /* Device labels are optional. */ }
+}
+
+export function rememberedLocalDevice(): DeviceIdentity | null {
+  try {
+    const raw = localStorage.getItem(LOCAL_DEVICE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<DeviceIdentity>;
+    if (typeof parsed.id !== "string" || !parsed.id || typeof parsed.name !== "string" || !parsed.name) return null;
+    const kind = computerKinds.find(k => k === parsed.kind);
+    return { id: parsed.id, name: parsed.name, ...(kind && { kind }) };
+  } catch { return null; }
+}
+
+export function clearRememberedLocalDevice() {
+  try { localStorage.removeItem(LOCAL_DEVICE_KEY); } catch { /* Device labels are optional. */ }
+}
+

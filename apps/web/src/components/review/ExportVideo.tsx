@@ -1,5 +1,5 @@
 import { activeDevice } from "../../lib/client";
-import { cachedComputer } from "../../lib/linkedDevices";
+import { cachedComputer, useLocalComputer } from "../../lib/linkedDevices";
 import { computerChoice, ConnectedDot } from "../ui/ComputerIcon";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fullRenderContext, type RenderRequest } from "@scarlet/shared";
@@ -102,6 +102,7 @@ export function ExportSheet({ hasCut, initialRange, onClose }: { hasCut: boolean
 
 function ExportForm({ current, hasCut, initialRange, onClose }: { current: ProjectData; hasCut: boolean; initialRange?: TimeRange; onClose(): void }) {
   const connected = useUiStore(s => s.wsStatus === "open");
+  const localDevice = useLocalComputer();
   const { project } = current;
   const job = useExports(s => s.jobs[current.id]);
   const busy = job && "cancel" in job ? job : undefined;
@@ -379,7 +380,7 @@ function ExportForm({ current, hasCut, initialRange, onClose }: { current: Proje
           {activeDevice && tab==="video" && <div className="export-row">
             <label className="export-row-label" htmlFor="export-device">Save on</label>
             <PreferenceSelect id="export-device" value={saveOn} onChange={setSaveOn} options={[
-              computerChoice("here", cachedComputer(), { label: "This device" }),
+              computerChoice("here", localDevice, { label: "This device" }),
               {...computerChoice("host", cachedComputer(activeDevice), { connected }), detail:"Movies or Videos / Scarlet Exports"}]} />
           </div>}
           {exported && (
