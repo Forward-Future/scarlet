@@ -24,6 +24,7 @@ const WebCaptureRequest = z.object({
   width: z.number().int().min(320).max(3840).optional(),
   height: z.number().int().min(240).max(4000).optional(),
   fullPage: z.boolean().optional(),
+  colorScheme: z.enum(["light", "dark"]).optional(),
   // Pixels per CSS pixel: 4 over a 1920 × 1080 window is an 8K picture.
   scale: z.number().min(1).max(4).optional(),
 });
@@ -174,6 +175,7 @@ export function graphicRoutes(ctx: Ctx) {
     const url = await publicWebAddress(body.url);
     const signal = AbortSignal.any([ctx.projectSignal(project.id), c.req.raw.signal]);
     const shot = await ctx.track(capturePage({ url, width, height, scale, locate: body.locate, fitScale: body.scale === undefined, fullPage: body.fullPage,
+      ...(body.colorScheme && { colorScheme: body.colorScheme }),
       publicOnly: true, chromePath: findChrome(undefined, ctx.options.env ?? process.env), signal }), project.id).catch((error: Error) => {
       if (error.name === "AbortError") throw error;
       throw new HttpError(502, "capture_failed", error.message);

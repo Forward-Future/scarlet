@@ -146,6 +146,10 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
           <div style="margin-top:450px">Still below</div><p>Price<br>changed</p></body>`);
         return;
       }
+      if (req.url === "/scheme") {
+        res.end(`<!doctype html><html><head><style>body{margin:0;width:200px;height:120px;background:#fff}@media (prefers-color-scheme: dark){body{background:#111}}</style></head><body><script>document.title=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';</script></body></html>`);
+        return;
+      }
       res.end(`<!doctype html><html><head><title>Field notes</title></head><body style="margin:0;font:16px sans-serif">
         <h1 style="margin:0;height:100px">Opening</h1><p>Words a reader sees.</p>
         <div style="height:1500px"></div><h2 style="height:50px">Far down</h2><h3></h3></body></html>`);
@@ -170,6 +174,14 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     expect(meta?.blocks?.length).toBeGreaterThanOrEqual(1);
     // The heading past the picture's foot and the empty one are left out.
     expect(capture.headings).toEqual([{ text: "Opening", box: { left: 0, top: 0, right: 1, bottom: 0.1 } }]);
+  }, process.platform === "win32" ? 180_000 : 30_000);
+
+  it("emulates light or dark prefers-color-scheme before loading the page when colorScheme is set", async () => {
+    const light = await capturePage({ url: `${base}/scheme`, width: 200, height: 120, colorScheme: "light" });
+    const dark = await capturePage({ url: `${base}/scheme`, width: 200, height: 120, colorScheme: "dark" });
+    expect(light.title).toBe("light");
+    expect(dark.title).toBe("dark");
+    expect(light.png.equals(dark.png)).toBe(false);
   }, process.platform === "win32" ? 180_000 : 30_000);
 
   it("draws an 8K picture of a 1080p window at scale 4, its words laid out as at 1080p", async () => {

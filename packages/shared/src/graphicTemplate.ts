@@ -74,6 +74,7 @@ const RAW_TEXT_TAGS = new Set(["script", "style"]);
 const OPTIONAL_SLOTS = new Set([
   "kicker", "byline", "highlight", "link", "footerLeft", "footerRight",
   "verified", "highlightStart", "highlightEnd", "exitDuration",
+  "frame", "frame2",
   "stats", "stats2", "stats3", "replies", "reposts", "likes", "views", "impressions",
 ]);
 
