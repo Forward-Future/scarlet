@@ -1711,12 +1711,18 @@ export function Workspace() {
     return time === null ? [] : [{ ...dot, time }];
   }) : workingMarks;
   const snapshotMarks = useMemo(() => shownMarks.map(dot => ({ time: dot.time, need: !!dot.need })), [shownMarks]);
+  const snapshotRowThumbnail = useCallback((time: number) => cutDuration
+    ? timelineFrameUrl(cutFrameUrl(current.project, timeline,
+        Math.max(0, Math.min(time, cutDuration - 1 / (current.project.settings.fps || 30))), true))
+    : undefined, [current.project, timeline, cutDuration]);
   useRemoteWorkspaceSnapshot({
     project: current.project,
     timeline,
     media,
     threads: ordered,
     rail,
+    conversationRows: conversations.rows,
+    rowThumbnail: snapshotRowThumbnail,
     marks: snapshotMarks,
     reviewStatus: current.reviewStatus,
   });

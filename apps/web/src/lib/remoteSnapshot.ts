@@ -8,10 +8,12 @@ const PREFIX = "scarlet.remoteSnapshot.v1:";
 const MAX_SNAPSHOTS = 6;
 const MAX_TURNS = 10;
 const MAX_ROWS = 12;
+const MAX_ROW_THUMBS = 8;
 const MAX_CLIPS = 40;
 const MAX_MARKS = 32;
 const MAX_TEXT = 320;
 const MAX_POSTER_BYTES = 90_000;
+export const MAX_THUMB_BYTES = 14_000;
 
 export interface RememberedTurn {
   id: string;
@@ -28,6 +30,16 @@ export interface RememberedEditRow {
   value?: string;
   version?: number;
   decided?: boolean;
+  thumbDataUrl?: string;
+}
+
+export interface RememberedConversationRow {
+  id: string;
+  title: string;
+  status?: string;
+  answerTime?: string;
+  question?: boolean;
+  needs?: boolean;
 }
 
 export interface RememberedClip {
@@ -58,6 +70,7 @@ export interface RemoteProjectSnapshot {
   full: boolean;
   turns: RememberedTurn[];
   needsCount: number;
+  conversationRows?: RememberedConversationRow[];
   needsRows: RememberedEditRow[];
   safeCount: number;
   workingCount: number;
@@ -75,6 +88,7 @@ export interface SnapshotRailInput {
   youRows: ReadonlyArray<{
     key: string;
     displayAt: number;
+    placeLabel?: string;
     label: string;
     needs: boolean;
     asks: boolean;
@@ -83,6 +97,8 @@ export interface SnapshotRailInput {
     version: number;
     decided: boolean;
   }>;
+  conversationRows?: ReadonlyArray<RememberedConversationRow>;
+  rowThumbs?: ReadonlyMap<string, string>;
   marks?: ReadonlyArray<{ time: number; need?: boolean }>;
 }
 
@@ -156,14 +172,24 @@ export function saveRemoteSnapshot(snapshot: RemoteProjectSnapshot): void {
       localStorage.setItem(key, serialized);
       return;
     } catch {
-      // Storage quota hit: drop older snapshots first, then drop the poster frame if still tight.
+      // Storage quota hit: drop older snapshots first, then row thumbnails, then the poster frame if still tight.
       for (const other of existing) localStorage.removeItem(other.key);
       try {
         localStorage.setItem(key, serialized);
         return;
       } catch {
-        if (snapshot.posterDataUrl) {
-          const { posterDataUrl: _drop, ...withoutPoster } = snapshot;
+        const hasThumbs = snapshot.needsRows.some(r => !!r.thumbDataUrl);
+        const withoutThumbs: RemoteProjectSnapshot = hasThumbs
+          ? { ...snapshot, needsRows: snapshot.needsRows.map(({ thumbDataUrl: _t, ...row }) => row) }
+          : snapshot;
+        if (hasThumbs) {
+          try {
+            localStorage.setItem(key, JSON.stringify(withoutThumbs));
+            return;
+          } catch { /* Fall through and drop poster frame too. */ }
+        }
+        if (withoutThumbs.posterDataUrl) {
+          const { posterDataUrl: _drop, ...withoutPoster } = withoutThumbs;
           localStorage.setItem(key, JSON.stringify(withoutPoster));
         }
       }
@@ -296,14 +322,14 @@ function bytesToBase64(bytes: Uint8Array): string {
 }
 
 /** Fetch a compact preview frame from the engine and encode it as a small inline data URL for offline display. */
-export async function captureFrameDataUrl(url: string, signal?: AbortSignal): Promise<string | undefined> {
+export async function captureFrameDataUrl(url: string, signal?: AbortSignal, maxBytes = MAX_POSTER_BYTES): Promise<string | undefined> {
   try {
     const res = await fetch(url, { signal, credentials: "omit" });
     if (!res.ok) return undefined;
     const type = res.headers.get("content-type")?.split(";")[0]?.trim() || "image/jpeg";
     if (!type.startsWith("image/")) return undefined;
     const buf = await res.arrayBuffer();
-    if (!buf.byteLength || buf.byteLength > MAX_POSTER_BYTES) return undefined;
+    if (!buf.byteLength || buf.byteLength > maxBytes) return undefined;
     return `data:${type};base64,${bytesToBase64(new Uint8Array(buf))}`;
   } catch {
     return undefined;
@@ -324,15 +350,32 @@ export function buildWorkspaceSnapshot(args: {
   const { deviceId, deviceName, project, timeline, media, threads, rail, playhead, posterDataUrl } = args;
   const duration = timeline ? timelineDuration(timeline) : 0;
   const safePlayhead = duration > 0 ? Math.max(0, Math.min(duration, playhead)) : Math.max(0, playhead);
-  const needsRows: RememberedEditRow[] = rail.youRows.slice(0, MAX_ROWS).map(row => ({
-    key: row.key,
-    time: clockLabel(row.displayAt),
-    label: clipText(row.label, 90) ?? "Edit",
-    ...(row.needs || row.asks ? { needs: true } : {}),
-    ...(row.word || row.value ? { value: clipText(row.word || row.value, 24) } : {}),
-    ...(row.version > 0 ? { version: row.version } : {}),
-    ...(row.decided ? { decided: true } : {}),
-  }));
+  let thumbsKept = 0;
+  const needsRows: RememberedEditRow[] = rail.youRows.slice(0, MAX_ROWS).map(row => {
+    const detail = row.word || row.value;
+    const thumb = thumbsKept < MAX_ROW_THUMBS ? rail.rowThumbs?.get(row.key) : undefined;
+    if (thumb) thumbsKept++;
+    return {
+      key: row.key,
+      time: row.placeLabel ?? clockLabel(row.displayAt),
+      label: clipText(row.label, 90) ?? "Edit",
+      ...(row.needs || row.asks ? { needs: true } : {}),
+      ...(detail && detail !== "Edit" ? { value: clipText(detail, 24) } : {}),
+      ...(row.version > 0 ? { version: row.version } : {}),
+      ...(row.decided ? { decided: true } : {}),
+      ...(thumb ? { thumbDataUrl: thumb } : {}),
+    };
+  });
+  const conversationRows: RememberedConversationRow[] = (rail.conversationRows ?? [])
+    .slice(0, MAX_ROWS)
+    .map(row => ({
+      id: row.id,
+      title: clipText(row.title, 90) ?? "Conversation",
+      ...(row.status ? { status: clipText(row.status, 36) } : {}),
+      ...(row.answerTime ? { answerTime: clipText(row.answerTime, 16) } : {}),
+      ...(row.question ? { question: true } : {}),
+      ...(row.needs ? { needs: true } : {}),
+    }));
   const marks: RememberedMark[] = (rail.marks ?? [])
     .filter(m => Number.isFinite(m.time) && m.time >= 0)
     .slice(0, MAX_MARKS)
@@ -355,6 +398,7 @@ export function buildWorkspaceSnapshot(args: {
     full: true,
     turns: summarizeTurns(threads),
     needsCount: rail.need,
+    ...(conversationRows.length ? { conversationRows } : {}),
     needsRows,
     safeCount: rail.optional,
     workingCount: rail.working,

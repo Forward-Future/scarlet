@@ -330,7 +330,8 @@ it("shows the remote reconnecting screen with remembered state instead of generi
   expect(host.querySelector(".remote-reconnect-card")).toBeNull();
   await act(async () => { vi.advanceTimersByTime(2500); });
   expect(host.querySelector(".remote-reconnect-title")?.textContent).toBe("Reconnecting to Mac Studio…");
-  expect(host.querySelector(".remote-reconnect-backdrop")?.textContent).toContain("Cut silence");
+  expect(host.querySelector(".remote-reconnect-backdrop")?.textContent).toContain("Studio Cut");
+  expect(host.querySelector(".remote-reconnect-backdrop")?.textContent).toContain("That’s everything for now");
   expect(host.querySelector('a[href="/"]')?.textContent).toBe("Go to Projects");
   // The engine is up and the project is read next: it is the same wait, so the card doesn't go and come back.
   const { useProjectStore } = await import("../../stores/project");

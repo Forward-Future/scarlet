@@ -4,7 +4,8 @@ import { ScarletApiError, type FilesOnTheWay, type Task, type ThreadEdit } from 
 import { appLog } from "../../lib/appLog";
 import { activeDevice, api, errorMessage, UNEXPLAINED } from "../../lib/client";
 import { deviceName } from "../../lib/deviceScope";
-import { buildWorkspaceSnapshot, captureFrameDataUrl, frameSourceAtPlayhead, loadRemoteSnapshot, saveRemoteSnapshot } from "../../lib/remoteSnapshot";
+import { buildWorkspaceSnapshot, captureFrameDataUrl, frameSourceAtPlayhead, loadRemoteSnapshot, MAX_THUMB_BYTES, saveRemoteSnapshot, type RememberedConversationRow } from "../../lib/remoteSnapshot";
+import type { ConversationRow } from "./Conversations";
 import type { RailStore } from "./railStore";
 import { editKindWord } from "../../lib/editKind";
 import { distinctClock, parseTimestamp } from "../../lib/format";
@@ -498,6 +499,9 @@ export function useChatAutoFollow(
   }, [chat, follow]);
 }
 
+const SNAPSHOT_ATTENTION = new Set(["Needs your answer", "Interrupted", "Couldn’t finish"]);
+const SNAPSHOT_MAX_ROW_THUMBS = 8;
+
 /**
  * Keep a compact, offline-ready snapshot of the workspace whenever a project hosted on another computer is open.
  * Next time Scarlet opens on this remote project while reconnecting, it renders this remembered state greyed out
@@ -509,29 +513,57 @@ export function useRemoteWorkspaceSnapshot(args: {
   media: readonly MediaAsset[];
   threads: readonly Thread[];
   rail: RailStore;
+  conversationRows?: readonly ConversationRow[];
+  rowThumbnail?: (time: number) => string | undefined;
   marks: ReadonlyArray<{ time: number; need?: boolean }>;
   reviewStatus?: "loading" | "error";
 }) {
-  const { project, timeline, media, threads, rail, marks, reviewStatus } = args;
+  const { project, timeline, media, threads, rail, conversationRows, rowThumbnail, marks, reviewStatus } = args;
   const deviceId = activeDevice;
   const latest = useRef(args);
   latest.current = args;
   const posterRef = useRef<{ projectKey: string; frameKey?: string; dataUrl?: string }>({ projectKey: "" });
+  const thumbsRef = useRef<{ projectKey: string; byKey: Map<string, string>; byUrl: Map<string, string> }>({
+    projectKey: "",
+    byKey: new Map(),
+    byUrl: new Map(),
+  });
   const projectKey = `${deviceId}:${project.id}`;
   if (deviceId && posterRef.current.projectKey !== projectKey) {
+    const existing = loadRemoteSnapshot(deviceId, project.id);
     posterRef.current = {
       projectKey,
-      dataUrl: loadRemoteSnapshot(deviceId, project.id)?.posterDataUrl,
+      dataUrl: existing?.posterDataUrl,
     };
+    const seeded = new Map<string, string>();
+    for (const row of existing?.needsRows ?? []) {
+      if (row.thumbDataUrl) seeded.set(row.key, row.thumbDataUrl);
+    }
+    thumbsRef.current = { projectKey, byKey: seeded, byUrl: new Map() };
   }
 
   const flush = useRef<() => void>(() => {});
   flush.current = () => {
     if (!deviceId) return;
     const cur = latest.current;
-    // Wait until edit history has finished loading so we never overwrite remembered turns/edits with empty arrays.
+    // Wait until edit history has finished loading so we never overwrite remembered edits with empty arrays.
     if (cur.reviewStatus) return;
     const view = cur.rail.view();
+    const sections = view.display.sections;
+    const allConversations = cur.conversationRows ?? [];
+    const reviewConversations = allConversations.filter(
+      r => r.section === "you" && (r.answer || !sections.you.some(edit => edit.threadId === r.thread.id && edit.asks)),
+    );
+    const workingConversations = allConversations.filter(r => r.section === "working").length;
+    const doneConversations = allConversations.filter(r => r.section === "done").length;
+    const rememberedConversations: RememberedConversationRow[] = reviewConversations.map(r => ({
+      id: r.thread.id,
+      title: r.thread.title,
+      ...(r.status ? { status: r.status } : {}),
+      ...(r.answerTime ? { answerTime: r.answerTime } : {}),
+      ...(r.thread.question ? { question: true } : {}),
+      ...(r.status && SNAPSHOT_ATTENTION.has(r.status) ? { needs: true } : {}),
+    }));
     saveRemoteSnapshot(buildWorkspaceSnapshot({
       deviceId,
       deviceName: deviceName(deviceId),
@@ -540,11 +572,13 @@ export function useRemoteWorkspaceSnapshot(args: {
       media: cur.media,
       threads: cur.threads,
       rail: {
-        need: view.need,
-        optional: view.optional,
-        working: view.display.working,
-        done: view.display.done,
-        youRows: view.display.sections.you,
+        need: view.need + reviewConversations.length,
+        optional: sections.low.length,
+        working: view.display.working + workingConversations,
+        done: view.display.done + doneConversations,
+        youRows: sections.you,
+        conversationRows: rememberedConversations,
+        rowThumbs: thumbsRef.current.byKey,
         marks: cur.marks,
       },
       playhead: usePlayerStore.getState().time,
@@ -552,7 +586,7 @@ export function useRemoteWorkspaceSnapshot(args: {
     }));
   };
 
-  // Save whenever project, timeline, turns, or rail rows settle, and immediately when hiding/unmounting.
+  // Save whenever project, timeline, turns, conversations, or rail rows settle, and immediately when hiding/unmounting.
   useEffect(() => {
     if (!deviceId || reviewStatus) return;
     let timer: number | undefined;
@@ -573,7 +607,7 @@ export function useRemoteWorkspaceSnapshot(args: {
       window.removeEventListener("pagehide", onPageHide);
       flush.current();
     };
-  }, [deviceId, project, timeline, media, threads, marks, rail, reviewStatus]);
+  }, [deviceId, project, timeline, media, threads, conversationRows, marks, rail, reviewStatus]);
 
   // Capture a compact JPEG of the current video frame once per clip/timestamp so the greyed-out player shows real footage.
   const source = deviceId && !reviewStatus ? frameSourceAtPlayhead(timeline, media, usePlayerStore.getState().time) : null;
@@ -589,6 +623,41 @@ export function useRemoteWorkspaceSnapshot(args: {
     });
     return () => controller.abort();
   }, [deviceId, projectKey, frameKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Capture small inline thumbnails for the visible Needs review rows so the reconnecting list mirrors the real rail.
+  const rowThumbTargets = deviceId && !reviewStatus && rowThumbnail
+    ? rail.view().display.sections.you
+        .slice(0, SNAPSHOT_MAX_ROW_THUMBS)
+        .flatMap(row => {
+          if (row.placeLabel) return [];
+          const url = rowThumbnail(row.displayAt);
+          return url ? [{ key: row.key, url }] : [];
+        })
+    : [];
+  const rowThumbSig = rowThumbTargets.map(t => `${t.key}=${t.url}`).join("\n");
+  useEffect(() => {
+    if (!deviceId || !rowThumbTargets.length) return;
+    const cache = thumbsRef.current;
+    const missing = rowThumbTargets.filter(t => {
+      const hit = cache.byUrl.get(t.url);
+      if (hit) { cache.byKey.set(t.key, hit); return false; }
+      return !cache.byKey.has(t.key);
+    });
+    if (!missing.length) return;
+    const controller = new AbortController();
+    void Promise.all(missing.map(async target => {
+      const dataUrl = await captureFrameDataUrl(target.url, controller.signal, MAX_THUMB_BYTES);
+      if (!controller.signal.aborted && dataUrl) {
+        cache.byUrl.set(target.url, dataUrl);
+        cache.byKey.set(target.key, dataUrl);
+        return true;
+      }
+      return false;
+    })).then(results => {
+      if (!controller.signal.aborted && results.some(Boolean)) flush.current();
+    });
+    return () => controller.abort();
+  }, [deviceId, projectKey, rowThumbSig]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
 const NO_FILES: FilesOnTheWay[] = [];
