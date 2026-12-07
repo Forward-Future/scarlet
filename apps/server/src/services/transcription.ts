@@ -12,6 +12,7 @@ import { extractWav, FfmpegError } from "../render/ffmpeg.js";
 import type { MediaWithStatus } from "../repo/projects.js";
 import { recordTaskFinished } from "../telemetry/events.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
+import { readCachedAcousticWords } from "../transcribe/acousticWords.js";
 import { FRAME_SECONDS } from "../transcribe/ctcAlign.js";
 import { EmissionFile } from "../transcribe/emissions.js";
 import { availableTranscriptionProvider, effectiveProviderName, getTranscriptionProvider, type TranscriptionProvider } from "../transcribe/index.js";
@@ -264,8 +265,10 @@ async function fillAlignedHoles(p: PostAlignContext, alignable: boolean, moreAft
   const full = p.wav ?? join(p.ctx.paths.tmp, newId("recording") + ".wav");
   try {
     if (!p.wav) await extractWav(p.src, full, { signal: p.signal, audio: heardAudio(p.asset) });
+    const emissions = p.provider.name === "whispercpp" ? await emissionStore(p.ctx, p.projectId, p.src, heardAudio(p.asset)) : undefined;
     return await fillTranscriptHoles({
       wav: full, segments, tmpDir: p.ctx.paths.tmp, signal: p.signal,
+      acoustic: emissions && readsEnglishSpeech(p.language) ? (from, to) => readCachedAcousticWords(emissions, from, to) : undefined,
       log: message => p.ctx.log(`${message} (${p.asset.id})`),
       read: p.provider.name !== "whispercpp" ? undefined : async laid =>
         (await p.lane.run(p.work, p.signal, () => p.provider.transcribe({ path: laid, dialogueWindow: {}, tmpDir: p.ctx.paths.tmp, signal: p.signal, language: p.language }),
@@ -273,7 +276,7 @@ async function fillAlignedHoles(p: PostAlignContext, alignable: boolean, moreAft
       align: async found => alignTranscript(p.ctx, {
         source: p.src, wav: full, audio: heardAudio(p.asset),
         language: p.language, segments: found, signal: p.signal,
-        emissions: await emissionStore(p.ctx, p.projectId, p.src, heardAudio(p.asset)), work: p.alignment,
+        emissions, work: p.alignment,
         more: moreAfter && p.lane === audioLane(p.ctx),
       }),
     });
