@@ -62,7 +62,7 @@ export function RejectEdit({ projectId, thread, target, edits, editsOn, onEngine
   /** The engine is asked to put the edit back (`true`), or didn't after all (`false`): the video may change under the card meanwhile. */
   onEngine?(asked: boolean): void;
   onSent(sent: { task?: Task; version?: string }): void }) {
-  const { effective, unavailableReason } = useAgentAvailability();
+  const { effective, unavailableReason } = useAgentAvailability("project");
   const createTask = useProjectStore(s => s.createTask);
   const rejectEdits = useProjectStore(s => s.rejectEdits);
   const head = useProjectStore(s => s.current?.project.head ?? undefined);
@@ -178,7 +178,7 @@ const addFailures = new Map<string, string>();
  */
 export function AddTodo({ projectId, thread, target, ask, onPress, onSent, onFailed }: { projectId: string; thread: Thread; target: AgentContext;
   ask?: string; onPress?(): void; onSent(task: Task): void; onFailed?(): void }) {
-  const { effective, unavailableReason } = useAgentAvailability();
+  const { effective, unavailableReason } = useAgentAvailability("project");
   const createTask = useProjectStore(s => s.createTask);
   const head = useProjectStore(s => s.current?.project.head ?? undefined);
   const branch = useProjectStore(s => s.current?.project.branch ?? "main");

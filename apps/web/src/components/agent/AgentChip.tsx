@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isComposing } from "../../lib/hotkeys";
 import { Link, useMatch } from "react-router-dom";
 import type { RunChoice, Task } from "@scarlet/shared";
+import { errorMessage } from "../../lib/requestError";
+import { useProjectStore } from "../../stores/project";
 import { computerApi } from "../../lib/computerApi";
 import { isDesktop, type AgentPick, type HostStatus } from "../../lib/desktop";
 import { AGENT_LABEL, isConfiguredAgent, onlineAgents, useHostsStore } from "../../stores/hosts";
@@ -21,6 +23,7 @@ import { AgentSignIn, AgentUpdate, canSignIn, useLocalHost } from "../shell/Agen
 import { Icon } from "../ui/primitives";
 import { MENU_ITEM_CLASS } from "../shell/WorkspaceNavigation";
 
+export const PROJECT_MODEL_UNAVAILABLE = "This project’s model is unavailable. Choose another model or use the app default.";
 export const NO_AGENT_REASON = "Sign in with Claude, ChatGPT or Google to let Scarlet edit";
 
 /** True when `choice` picks a different model, effort, or speed tier than `task` is currently set to run with. */
@@ -41,32 +44,36 @@ export function resumeRunChoice(tasks: readonly Pick<Task, "state" | "resumesAft
 }
 
 /** Which agent, model, effort and speed the next instruction goes to, resolved against what is online. */
-export function useAgentAvailability() {
+export function useAgentAvailability(scope: "app" | "project" = "app") {
   const hosts = useHostsStore((s) => s.hosts);
   const customOpenaiModels = useHostsStore((s) => s.customOpenaiModels);
   const customClaudeModels = useHostsStore((s) => s.customClaudeModels);
   const customGeminiModels = useHostsStore((s) => s.customGeminiModels);
-  const pick = useUiStore((s) => s.agent);
+  const appModel = useUiStore((s) => s.agent);
+  const projectModel = useProjectStore(s => scope === "project" ? s.current?.project.chatModel : undefined);
   const hidden = useModelPreferences((s) => s.hidden);
   const shown = useModelPreferences((s) => s.shown);
   const favorites = useModelPreferences((s) => s.favorites);
   const tuningByModel = useModelPreferences((s) => s.tuningByModel);
-  return agentAvailability({ hosts, customOpenaiModels, customClaudeModels, customGeminiModels }, pick,
-    { hidden, shown, favorites, tuningByModel });
+  return agentAvailability({ hosts, customOpenaiModels, customClaudeModels, customGeminiModels }, appModel,
+    { hidden, shown, favorites, tuningByModel }, projectModel);
 }
 
 /** Read the pick when an action runs. A control that doesn't display it can skip model-list subscriptions. */
 export function currentRunChoice() {
-  return agentAvailability(useHostsStore.getState(), useUiStore.getState().agent, useModelPreferences.getState()).effective;
+  return agentAvailability(useHostsStore.getState(), useUiStore.getState().agent, useModelPreferences.getState(),
+    useProjectStore.getState().current?.project.chatModel).effective;
 }
 
 function agentAvailability(
   { hosts, customOpenaiModels, customClaudeModels, customGeminiModels }: Pick<ReturnType<typeof useHostsStore.getState>,
     "hosts" | "customOpenaiModels" | "customClaudeModels" | "customGeminiModels">,
-  pick: AgentPick,
+  appModel: AgentPick,
   { hidden, shown, favorites, tuningByModel }: Pick<ReturnType<typeof useModelPreferences.getState>,
     "hidden" | "shown" | "favorites" | "tuningByModel">,
+  projectModel?: AgentPick,
 ) {
+  const pick = projectModel ?? appModel;
   const agents = onlineAgents(hosts, customOpenaiModels, customClaudeModels, customGeminiModels);
   const available = modelChoices(agents);
   // The model already picked stays listed though it is off its provider's recommended ones, as a task's does in Settings,
@@ -74,7 +81,10 @@ function agentAvailability(
   // provider whose models are all opt-in, where taking a model off the list is how it is hidden.
   const picked = (m: ModelChoice) => m.agent === pick.agent && m.model === pick.model && !hidden.includes(m.key) && !OPT_IN_PROVIDERS.includes(m.agent);
   const choices = available.filter((m) => !isChoiceHidden({ hidden, shown, favorites }, m, available) || picked(m));
-  const selected = selectVisibleModel(choices, pick, agents);
+  // A project pinned to a local model must never silently send its next edit to a cloud provider.
+  const selected = !projectModel ? selectVisibleModel(choices, pick, agents)
+    : pick.model === undefined ? selectVisibleModel(choices.filter(m => m.agent === pick.agent), pick, agents)
+    : choices.find(m => m.agent === pick.agent && m.model === pick.model);
   const same = pick.agent === selected?.agent && pick.model === selected?.model;
   const remembered = selected ? tuningByModel[selected.key] : undefined;
   const rawEffort = same ? pick.effort : remembered?.effort;
@@ -88,10 +98,12 @@ function agentAvailability(
   } : null;
   const hasConfiguredHost = hosts.some(h => h.agents.some(isConfiguredAgent));
   // Every model a signed-in agent offers is listed, so one that offers none is one whose list couldn't be read.
-  const unavailableReason = available.length ? "Show a model in Settings to start an edit"
+  const missing = !!projectModel && !selected;
+  const unavailableReason = missing ? PROJECT_MODEL_UNAVAILABLE
+    : available.length ? "Show a model in Settings to start an edit"
     : agents.length ? "Couldn’t read the model list. Refresh models to try again."
     : hasConfiguredHost ? "The model is offline" : NO_AGENT_REASON;
-  return { agents, choices, selected, effective, none: !effective, unavailableReason, hasCatalog: available.length > 0, hasConfiguredHost };
+  return { pick, projectModel, missing, agents, choices, selected, effective, none: !effective, unavailableReason, hasCatalog: available.length > 0, hasConfiguredHost };
 }
 
 /** A grid, so that why a sign-in failed, which AgentSignIn draws after its button, is a row under the name and the button. */
@@ -133,10 +145,20 @@ export function useModelsConnecting({ agents, hasConfiguredHost }: Pick<ReturnTy
  * `variant="header"` draws it as a quiet header button that marks itself when no model is ready.
  * `variant="menu"` draws it as a row of a menu: "Model", then the one in use, opening the selector beside the row.
  */
-export function AgentChip({ direction = "up", threadInput, variant = "chip" }: { direction?: "up" | "down"; threadInput?: "reply" | "answer"; variant?: "chip" | "menu" | "header" | "icon" }) {
+export function AgentChip({ direction = "up", threadInput, variant = "chip", modelScope = "app" }: {
+  direction?: "up" | "down"; threadInput?: "reply" | "answer"; variant?: "chip" | "menu" | "header" | "icon";
+  modelScope?: "app" | "project";
+}) {
   const inProject = !!useMatch("/p/:id/*");
   const setSetupOpen = useUiStore((s) => s.setAgentSetupOpen);
-  const { agents, choices, selected, effective, none, unavailableReason, hasCatalog, hasConfiguredHost } = useAgentAvailability();
+  const { pick, projectModel, missing, agents, choices, selected, effective, none, unavailableReason, hasCatalog, hasConfiguredHost } = useAgentAvailability(modelScope);
+  const projectId = useProjectStore(s => modelScope === "project" ? s.current?.id : undefined);
+  const [saveError, setSaveError] = useState("");
+  const lastSave = useRef(0);
+  useEffect(() => {
+    lastSave.current++;
+    setSaveError("");
+  }, [projectId]);
   const hostsReady = useHostsStore(s => s.status === "ready");
   const refreshingQuota = useHostsStore((s) => s.refreshingQuota);
   const refreshQuota = useHostsStore((s) => s.refreshQuota);
@@ -147,8 +169,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
   const [searchOpen, setSearchOpen] = useState(false);
   const [gearOpen, setGearOpen] = useState(false);
   const [drawer, setDrawer] = useState<"none" | "tune" | "quota">("none");
-  const pick = useUiStore((s) => s.agent);
-  const setAgent = useUiStore((s) => s.setAgent);
+  const setAppModel = useUiStore((s) => s.setAgent);
   const localHost = useLocalHost();
   const modelRefresh = useModelRefresh();
   const [open, setOpen] = useState(false);
@@ -197,8 +218,11 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
 
   useLayoutEffect(() => {
     if (!open || !panel.current || !trigger.current) return;
+    // With just one or two models, make room for the settings menu inside the scrolling panel.
+    const gear = gearMenu.current;
+    panel.current.style.minHeight = gear ? `${gear.offsetTop + gear.offsetHeight + 8}px` : "";
     placeModelSelector(panel.current, trigger.current, direction, variant === "menu");
-  }, [open, drawer, direction, variant]);
+  }, [open, drawer, gearOpen, direction, variant]);
 
   useEffect(() => {
     if (open && searchOpen) searchField.current?.focus();
@@ -261,8 +285,8 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
   const inMenu = variant === "menu";
   const inHeader = variant === "header";
   const iconOnly = variant === "icon";
-  const emptyCatalog = agents.length > 0 && !hasCatalog;
-  if (!open && !iconOnly && !agents.length && !needsSetup) {
+  const emptyCatalog = agents.length > 0 && !hasCatalog && !missing;
+  if (!open && !iconOnly && !missing && !agents.length && !needsSetup) {
     // The menu row and header button stay and say why no request can run. Still connecting needs nothing from the editor.
     // A host that was signed in and is offline does: the control carries the amber mark and opens sign-in, which says why.
     const connecting = stillConnecting(hostsReady, localHost);
@@ -279,7 +303,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
     return threadInput ? <button type="button" className="btn-quiet" onClick={() => setSetupOpen("models")}>Models</button> : null;
   }
 
-  if (!open && !iconOnly && none && !emptyCatalog && (inProject || inHeader)) {
+  if (!open && !iconOnly && !missing && none && !emptyCatalog && (inProject || inHeader)) {
     const setUp = agents.length ? "Choose visible models" : "Set up a model";
     return inMenu
       ? <button type="button" role="menuitem" className={`${MENU_ITEM_CLASS} text-fg`} onClick={() => setSetupOpen(agents.length ? "models" : true)}>
@@ -292,7 +316,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
         </button>
       : <button type="button" className="btn-quiet" onClick={() => setSetupOpen(agents.length ? "models" : true)}>{setUp}</button>;
   }
-  if (!open && !iconOnly && none && !emptyCatalog && (agents.length || !needsSignIn.length)) {
+  if (!open && !iconOnly && !missing && none && !emptyCatalog && (agents.length || !needsSignIn.length)) {
     return (
       <Link to={agents.length ? "/settings#models" : "/settings#hosts"} className="inline-flex items-center gap-1.5 rounded-full border border-warn/40 px-3 py-1.5 text-[12px] text-warn hover:bg-warn/10" title={unavailableReason}>
         <span className="size-1.5 rounded-full bg-warn" /> {agents.length ? "Choose visible models" : isDesktop() ? "Set up a model" : "No model is ready"}
@@ -300,6 +324,17 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
     );
   }
 
+  const saveProjectModel = (chatModel: AgentPick | null) => {
+    if (!projectId) return;
+    const attempt = ++lastSave.current;
+    setSaveError("");
+    void useProjectStore.getState().updateProject({ chatModel }, projectId).catch(error => {
+      if (lastSave.current === attempt) setSaveError(`Couldn’t save this project’s model. ${errorMessage(error)}`);
+    });
+  };
+  const setAgent = projectId ? saveProjectModel : setAppModel;
+  // Switching away and back restores this project's tuning without changing the defaults for other projects.
+  const tuningKey = (key: string) => projectId ? JSON.stringify([projectId, key]) : key;
   const choose = (next: Partial<typeof pick>) => {
     const base = effective ?? pick;
     const targetAgent = next.agent ?? base.agent;
@@ -309,10 +344,10 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
 
     if (switchingModel) {
       // Capture the outgoing model's explicit tuning before switching away if not stored yet.
-      if (selected && effective && !(selected.key in tuningByModel) && (effective.effort || effective.serviceTier)) {
-        setModelTuning(selected.key, { effort: effective.effort, serviceTier: effective.serviceTier });
+      if (selected && effective && !(tuningKey(selected.key) in tuningByModel) && (effective.effort || effective.serviceTier)) {
+        setModelTuning(tuningKey(selected.key), { effort: effective.effort, serviceTier: effective.serviceTier });
       }
-      const remembered = choice ? tuningByModel[choice.key] : undefined;
+      const remembered = choice ? tuningByModel[tuningKey(choice.key)] ?? tuningByModel[choice.key] : undefined;
       const rawEffort = "effort" in next ? next.effort : remembered?.effort;
       const rawTier = choice
         ? normalizeSpeedTier(choice.agent, choice.profiles, "serviceTier" in next ? next.serviceTier : remembered?.serviceTier)
@@ -326,7 +361,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
     const normalizedTier = choice ? normalizeSpeedTier(choice.agent, choice.profiles, merged.serviceTier) : merged.serviceTier;
     const resolved = supportedOptions(choice?.profiles ?? [], merged.effort, normalizedTier, Boolean(next.serviceTier));
     if (choice) {
-      setModelTuning(choice.key, { effort: resolved.effort, serviceTier: resolved.serviceTier });
+      setModelTuning(tuningKey(choice.key), { effort: resolved.effort, serviceTier: resolved.serviceTier });
     }
     setAgent({ ...merged, ...resolved });
   };
@@ -341,7 +376,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
     speed,
     speedSummary,
   } = describeModelOptions(selected, effective);
-  const label = selected?.name ?? (emptyCatalog ? "Refresh models" : "Sign in to start");
+  const label = selected?.name ?? (missing ? "Choose model" : emptyCatalog ? "Refresh models" : "Sign in to start");
   const details = effective ? `${providerShortName(effective.agent)} · ${label}. ${effortTitle}${speed ? `, speed: ${optionLabel(speed)}` : ""}` : label;
 
   // Subscription quota (strictly omitted for API-key providers).
@@ -376,6 +411,10 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
   const { query, scoped, favRows, otherRows, multiProvider } = scopeModels(choices, favorites, search, active);
   const selectedInView = Boolean(selected && scoped.some((m) => m.key === selected.key));
 
+  const warning = saveError || (missing ? unavailableReason : undefined);
+  const triggerTip = iconOnly || inHeader
+    ? selected ? `Model: ${details}` : iconOnly ? "Choose model" : undefined
+    : selected ? effortTitle : undefined;
   const renderModelRow = (m: (typeof choices)[number]) => (
     <ModelRow key={m.key} choice={m} selected={selected?.key === m.key} multiProvider={multiProvider} onPick={() => choose({ agent: m.agent, model: m.model })} />
   );
@@ -388,8 +427,8 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={iconOnly ? "Choose model" : emptyCatalog ? "Refresh models" : `Model: ${details}. Change model, effort or speed`}
-        aria-description={iconOnly && selected ? details : inHeader && emptyCatalog ? unavailableReason : inHeader ? updateNote : undefined}
-        title={iconOnly ? (selected ? `Model: ${details}` : "Choose model") : inHeader ? (emptyCatalog ? unavailableReason : selected ? `Model: ${details}` : undefined) : emptyCatalog ? unavailableReason : selected ? effortTitle : undefined}
+        aria-description={warning ?? (iconOnly && selected ? details : inHeader && emptyCatalog ? unavailableReason : inHeader ? updateNote : undefined)}
+        title={warning ?? (emptyCatalog && !iconOnly ? unavailableReason : triggerTip)}
         onClick={() => {
           if (!open) {
             setScope(selected?.agent ?? "all");
@@ -412,7 +451,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
         {...(inMenu && { role: "menuitem" })}
         className={inMenu ? `${MENU_ITEM_CLASS} text-fg`
           : iconOnly ? "btn-icon aria-expanded:bg-raised aria-expanded:text-fg"
-          : inHeader ? `${selected && !updateNote ? "btn-icon" : "btn-quiet"} simple-model aria-expanded:bg-raised aria-expanded:text-fg${none || updateNote ? " needs-you" : ""}`
+          : inHeader ? `${selected && !updateNote && !saveError ? "btn-icon" : "btn-quiet"} simple-model aria-expanded:bg-raised aria-expanded:text-fg${none || updateNote || saveError ? " needs-you" : ""}`
           : `inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] hover:text-fg ${none ? "border-warn/40 text-warn" : "border-line text-muted hover:border-dim"}`}
       >
         {iconOnly ? <EffortDial level={effortLevel(efforts, dialEffort?.id)} /> : inMenu ? <>
@@ -426,7 +465,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
             <span className="truncate">{label}</span>
             <span className="menu-dot" role="img" aria-label={unavailableReason} />
           </>}
-          {selected && updateNote && <span className="menu-dot" role="img" aria-label={updateNote} />}
+          {selected && (saveError || updateNote) && <span className="menu-dot" role="img" aria-label={saveError || updateNote} />}
         </> : <>
           {none && <span className="size-1.5 rounded-full bg-warn" aria-hidden />}
           <span className="truncate">{label}</span>
@@ -511,6 +550,13 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
                   // The shared menu's surface and rows (Dropdown, MENU_ITEM_CLASS), as the header's ⋯ menu has.
                   className="absolute right-2 top-[38px] z-20 w-44 card shadow-2xl p-1"
                 >
+                  {projectId && effective && (
+                    <button type="button" role="menuitem" className={`${MENU_ITEM_CLASS} text-fg`}
+                      title="Use this model in every project without its own choice"
+                      onClick={() => { setAppModel(effective); setGearOpen(false); gearButton.current?.focus(); }}>
+                      Set as app default
+                    </button>
+                  )}
                   {inProject ? (
                     <>
                       <button
@@ -677,6 +723,28 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
               )}
             </>
           )}
+          {projectId && (projectModel || effective) && (
+            <div className="flex shrink-0 items-center justify-between gap-2 border-t border-line/60 px-3 py-2 text-[12px]">
+              <span className={missing ? "truncate text-warn" : "truncate text-muted"} role="status">
+                {missing ? `${pick.model ?? AGENT_LABEL[pick.agent]} unavailable`
+                  : projectModel ? "This project only" : "Using app default"}
+              </span>
+              <button type="button" className="shrink-0 font-medium text-muted hover:text-fg hover:underline"
+                title={projectModel ? "Follow the app default for this project" : "Keep this model even if the app default changes"}
+                onClick={() => {
+                  saveProjectModel(projectModel ? null : effective);
+                  if (projectModel) {
+                    setScope("all");
+                    setSearch("");
+                    setSearchOpen(false);
+                    setDrawer("none");
+                  }
+                }}>
+                {projectModel ? "Use app default" : "Keep for this project"}
+              </button>
+            </div>
+          )}
+          {saveError && <p role="alert" className="border-t border-line/60 px-3 py-2 text-[12px] text-warn">{saveError}</p>}
         </div>
       )}
     </div>

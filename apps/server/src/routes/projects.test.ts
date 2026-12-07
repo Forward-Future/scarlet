@@ -59,6 +59,48 @@ it("reads live project metadata without loading timelines or counting project ac
   for (const view of ["project", "header"]) expect((await api("GET", path + "?view=" + view)).status).toBe(404);
 });
 
+it("shares a chat model across a project's versions and can return it to the default without editing the video", async () => {
+  const { ctx } = workspace;
+  const other = ctx.repos.projects.insert(createProject("Other"));
+  const path = "/projects/" + project.id;
+  const updates: Project[] = [];
+  ctx.bus.on("ws", event => {
+    if (event.type === "project.updated" && event.projectId === project.id) updates.push(event.project);
+  });
+
+  const chatModel = { agent: "codex", model: "gpt-6.2-sol", effort: "high", serviceTier: "priority" };
+  const saved = (await (await api("PATCH", path, { chatModel })).json()).project;
+  expect(saved).toEqual({ ...project, chatModel, rowRevision: project.rowRevision! + 1 });
+  expect(updates).toEqual([saved]);
+  expect(ctx.repos.projects.get(other.id)).toEqual(other);
+  expect(ctx.repos.projects.formatSet(project.id)).toBe(false);
+  const reopened = () => api("GET", path + "?view=workspace").then(r => r.json()).then(r => r.project);
+  expect(await reopened()).toEqual(saved);
+
+  await api("PATCH", path, { name: "Renamed" });
+  const switched = await api("POST", path + "/branches", { name: "Short", from: null, expectedHead: null, expectedBranch: "main" });
+  expect(switched.status).toBe(200);
+  const short = await reopened();
+  expect(short).toMatchObject({ name: "Renamed", branch: "Short", chatModel });
+
+  const cleared = (await (await api("PATCH", path, { chatModel: null })).json()).project;
+  const { chatModel: _removed, ...rest } = short;
+  expect(cleared).toEqual({ ...rest, rowRevision: short.rowRevision + 1 });
+  expect(updates.at(-1)).toEqual(cleared);
+  expect(await reopened()).toEqual(cleared);
+});
+
+it("rejects invalid project models and tuning without replacing a saved choice", async () => {
+  const path = "/projects/" + project.id;
+  const saved = (await (await api("PATCH", path, { chatModel: { agent: "claude" } })).json()).project;
+  expect(saved.chatModel).toEqual({ agent: "claude" });
+  for (const chatModel of [{ model: "opus" }, { agent: "unknown" }, { agent: "claude", effort: "--bad" },
+    { agent: "codex", serviceTier: "two words" }]) {
+    expect((await api("PATCH", path, { chatModel })).status).toBe(400);
+  }
+  expect(workspace.ctx.repos.projects.get(project.id)).toEqual(saved);
+});
+
 it("sends the same timeline for the workspace, current cut and named version, including escaped text", async () => {
   const { ctx } = workspace;
   const path = "/projects/" + project.id;

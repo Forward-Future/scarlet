@@ -347,6 +347,27 @@ it("finds what the start-up repairs and the export list look for without reading
   } finally { await ctx.close(); }
 });
 
+it("opens older projects with the default model and keeps a project choice through a restart", () => {
+  const file = join(directory, "project-model.db");
+  const library = openDb(file);
+  const project = createRepos(library).projects.insert(createProject("Interview"));
+  library.exec("ALTER TABLE projects DROP COLUMN chat_model");
+  library.close();
+
+  const chatModel = { agent: "ollama", model: "qwen3:8b" } as const;
+  const upgraded = openDb(file);
+  try {
+    const { projects } = createRepos(upgraded);
+    expect(projects.get(project.id)).toEqual(project);
+    projects.update(project.id, { chatModel });
+  } finally { upgraded.close(); }
+
+  const reopened = openDb(file);
+  try {
+    expect(createRepos(reopened).projects.get(project.id)).toEqual({ ...project, chatModel, rowRevision: project.rowRevision! + 1 });
+  } finally { reopened.close(); }
+});
+
 it("opens and updates a library from a build that still had Make shorts columns", () => {
   const file = join(directory, "legacy-shorts.db");
   const library = openDb(file);

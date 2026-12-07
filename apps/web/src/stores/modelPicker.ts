@@ -64,7 +64,7 @@ interface ModelPreferences {
   /** Models of a provider whose list is opt-in (`OPT_IN_PROVIDERS`) that the editor chose to show. */
   shown: string[];
   favorites: string[];
-  /** Last remembered effort & speed per model key (`${agent}:${model ?? ""}`). */
+  /** Last effort and speed per model, keyed by [project ID, model key] for a project or by model key for the app. */
   tuningByModel: Record<string, ModelTuning>;
   setVisible(keys: string[], visible: boolean): void;
   toggleFavorite(key: string): void;

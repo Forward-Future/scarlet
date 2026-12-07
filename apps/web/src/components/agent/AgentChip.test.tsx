@@ -61,6 +61,52 @@ function refreshButton(container: Element) {
   return button!;
 }
 
+it("keeps project tuning separate from the app picker and only changes the default when asked", async () => {
+  const { container, root } = setupModelRefresh(modelHost(["gpt-6.1-sol", "gpt-6-astra"]));
+  const previous = useProjectStore.getState();
+  const project = buildDb().projects.find(p => p.id === PRJ)!;
+  const saveDefault = vi.spyOn(desktop, "saveEditorModel").mockResolvedValue(undefined);
+  const previousDefault = localStorage.getItem("scarlet.agent");
+  onTestFinished(() => {
+    useProjectStore.setState(previous, true);
+    if (previousDefault === null) localStorage.removeItem("scarlet.agent");
+    else localStorage.setItem("scarlet.agent", previousDefault);
+  });
+  useProjectStore.setState({ current: { id: PRJ, project, timeline: null, media: [], changes: [],
+    notes: [], renders: [], tasks: [], taskEvents: {} } });
+  const save = vi.spyOn(api, "updateProject").mockImplementation(async (_, body) => ({
+    project: { ...project, chatModel: body.chatModel ?? undefined },
+  }));
+  const click = (b: HTMLButtonElement) => act(async () => b.click());
+  const byLabel = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+  const byText = (text: string) => [...container.querySelectorAll("button")].find(b => b.textContent === text)!;
+  await act(async () => root.render(<MemoryRouter>
+    <AgentChip modelScope="project" variant="header" /><AgentChip variant="icon" />
+  </MemoryRouter>));
+  const header = container.querySelector<HTMLButtonElement>(".simple-model")!;
+  await click(header);
+  await click(byLabel("Tune gpt-6.1-sol options"));
+  await click(byText("Standard"));
+  await click(byLabel("Codex · gpt-6-astra"));
+  expect(header.title).toContain("gpt-6-astra");
+  expect(byLabel("Choose model").title).toContain("gpt-6.1-sol");
+  await click(byLabel("Codex · gpt-6.1-sol"));
+  const tuned = { agent: "codex", model: "gpt-6.1-sol", effort: "high" };
+  expect(useProjectStore.getState().current?.project.chatModel).toEqual(tuned);
+  expect(useUiStore.getState().agent).toEqual({ ...tuned, serviceTier: "priority" });
+  expect(saveDefault).not.toHaveBeenCalled();
+  await click(byLabel("Model settings"));
+  await click(byText("Set as app default"));
+  expect(saveDefault).toHaveBeenCalledExactlyOnceWith(tuned);
+  save.mockRejectedValueOnce(new Error("Connection lost."));
+  await click(byLabel("Codex · gpt-6-astra"));
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Connection lost.");
+  expect(useProjectStore.getState().current?.project.chatModel).toEqual(tuned);
+  await click(byText("Use app default"));
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(useProjectStore.getState().current?.project.chatModel).toBeUndefined();
+});
+
 it("refreshes the open picker and shares one discovery with Settings while preserving model preferences", async () => {
   const oldModels = ["gpt-6.1-sol", "gpt-6-luna", "gpt-6-astra"];
   const { container, root, hostStatus, discover, readHosts } = setupModelRefresh(modelHost(oldModels));

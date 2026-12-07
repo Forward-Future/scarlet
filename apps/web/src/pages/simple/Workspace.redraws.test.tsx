@@ -214,6 +214,17 @@ describe("a redraw of the workspace that has nothing to do with the requests", (
     expect(drawn.turns).toBe(before);
     await act(async () => recover.click());
     expect(retryTask).toHaveBeenCalledWith(failed.id, { agent: "claude", model: "sonnet" });
+    const choose = (agent: "codex" | "ollama", model: string) => act(async () => {
+      useProjectStore.setState(s => ({ current: s.current && { ...s.current,
+        project: { ...s.current.project, chatModel: { agent, model } } } }));
+    });
+    await choose("codex", "gpt-6-astra");
+    await act(async () => recover.click());
+    expect(retryTask).toHaveBeenLastCalledWith(failed.id, { agent: "codex", model: "gpt-6-astra" });
+    await choose("ollama", "offline");
+    await act(async () => recover.click());
+    expect(retryTask).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain("model is unavailable");
   });
 
   it("still draws every request again when what they show changes", async () => {
