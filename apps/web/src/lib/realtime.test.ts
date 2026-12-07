@@ -435,3 +435,18 @@ it("forces a fresh socket when reconnectRealtime(true) is called on a restarted 
   second.open();
   expect(reconnected).toHaveBeenCalledTimes(1);
 });
+
+it("dispatches scarlet:reconnected when reconnectRealtime() succeeds after earlier initial connect failures", () => {
+  const reconnected = vi.fn();
+  window.addEventListener("scarlet:reconnected", reconnected);
+  onTestFinished(() => window.removeEventListener("scarlet:reconnected", reconnected));
+  stop = startRealtime();
+  // Remote computer is still restarting: initial attempts fail before ever opening.
+  latest().drop();
+  vi.advanceTimersByTime(2_000);
+  latest().drop();
+  // Remote reconnect clears backoff and opens immediately: listeners still need a refresh.
+  reconnectRealtime();
+  latest().open();
+  expect(reconnected).toHaveBeenCalledTimes(1);
+});

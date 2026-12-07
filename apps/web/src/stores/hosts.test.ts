@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentHost } from "@scarlet/shared";
+import * as client from "../lib/client";
 import { api } from "../lib/client";
+import { desktop } from "../lib/desktop";
 import { useHostsStore } from "./hosts";
 
 const host = (id: string, online = true) => ({ id, name: id, online, agents: [] }) as unknown as AgentHost;
@@ -69,4 +71,55 @@ it("doesn't let an older read's failure mark the list as failed while a newer re
   newer.resolve({ hosts: [host("mac")] });
   await second;
   expect([useHostsStore.getState().status, ids()]).toEqual(["ready", ["mac"]]);
+});
+
+it("re-checks a remote host that answered mid-startup with empty agents, and stops once live agents arrive", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.spyOn(client, "activeDevice", "get").mockReturnValue("2f1b15a7-5282-4989-9b16-2fb18f7114c5");
+    const readyHost: AgentHost = {
+      ...host("studio"),
+      agents: [{ id: "codex", installed: true, loggedIn: true, models: ["gpt-6.2-sol"] }],
+    };
+    const read = vi.spyOn(api, "hosts")
+      .mockResolvedValueOnce({ hosts: [host("studio")] })
+      .mockResolvedValueOnce({ hosts: [readyHost] });
+
+    await useHostsStore.getState().load();
+    expect(useHostsStore.getState().hosts).toEqual([host("studio")]);
+    expect(read).toHaveBeenCalledTimes(1);
+
+    // Fallback poll recovers even if the remote peer didn't push host.updated.
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(useHostsStore.getState().hosts).toEqual([readyHost]);
+
+    // Once agents are online, no further startup retries are scheduled.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(read).toHaveBeenCalledTimes(2);
+
+    // If a live host.updated arrives before the retry fires, the pending timer is cancelled.
+    read.mockResolvedValueOnce({ hosts: [host("studio")] });
+    await useHostsStore.getState().load();
+    expect(read).toHaveBeenCalledTimes(3);
+    useHostsStore.getState().apply(readyHost);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(read).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("refreshes remote models from the remote computer without re-scanning this computer's local host", async () => {
+  vi.spyOn(client, "activeDevice", "get").mockReturnValue("2f1b15a7-5282-4989-9b16-2fb18f7114c5");
+  const localScan = vi.spyOn(desktop, "hostRefreshAgents");
+  const readyHost: AgentHost = {
+    ...host("studio"),
+    agents: [{ id: "codex", installed: true, loggedIn: true, models: ["gpt-6.2-sol"] }],
+  };
+  const read = vi.spyOn(api, "hosts").mockResolvedValueOnce({ hosts: [readyHost] });
+  await useHostsStore.getState().refreshModels();
+  expect(localScan).not.toHaveBeenCalled();
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(useHostsStore.getState().hosts).toEqual([readyHost]);
 });

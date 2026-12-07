@@ -731,24 +731,43 @@ it("enforces peer boundary hardening: blocks YouTube/global mutations, peer hija
   });
   expect(badMove.status).toBe(403);
 
-  // H3: Peer WebSocket filters out local-only host/YouTube events while delivering subscribed project updates.
+  // H3: Peer WebSocket filters out local-only YouTube/quota/settings events while delivering
+  // subscribed project updates and live `host.updated` model availability for the remote host.
   const remote = laptop.remote(studio.links);
   const ws = new WebSocket(remote.wsUrl());
   await once(ws, "open");
   const seen: string[] = [];
+  const seenHosts: Array<{ id: string; agents: Array<{ id: string }> }> = [];
   ws.on("message", data => {
-    const ev = JSON.parse(data.toString()) as { type: string };
+    const ev = JSON.parse(data.toString()) as { type: string; host?: { id: string; agents: Array<{ id: string }> } };
     seen.push(ev.type);
+    if (ev.type === "host.updated" && ev.host) seenHosts.push(ev.host);
   });
   ws.send(JSON.stringify({ type: "subscribe", projectId: project.id }));
   await vi.waitFor(() => expect(seen).toContain("project.subscribed"));
   studio.ctx.bus.publish({ type: "youtube.connection.updated", status: { configured: true, connected: true, source: "builtin", connecting: false } });
   studio.ctx.bus.publish({ type: "render.settings.updated" });
+  studio.ctx.bus.publish({ type: "host.quota_refresh", force: true });
+  studio.ctx.bus.publish({ type: "devices.updated" });
   studio.ctx.bus.publish({ type: "notification", title: "Local only" });
+  const regRes = await fetch(`${studio.baseUrl}/api/hosts/register`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${studio.token}`, "content-type": "application/json" },
+    body: JSON.stringify({ name: "Mac Studio (desktop)", platform: "macos", agents: [] }),
+  });
+  const { host: studioHost } = await regRes.json() as { host: { id: string } };
+  await fetch(`${studio.baseUrl}/api/hosts/${studioHost.id}/heartbeat`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${studio.token}`, "content-type": "application/json" },
+    body: JSON.stringify({ agents: [{ id: "codex", installed: true, loggedIn: true, models: ["gpt-6.2-sol"] }], running: [] }),
+  });
   await remote.updateProject(project.id, { name: "Hardened v2" });
   await vi.waitFor(() => expect(seen).toContain("project.updated"));
+  await vi.waitFor(() => expect(seenHosts.some(h => h.id === studioHost.id && h.agents.some(a => a.id === "codex"))).toBe(true));
   expect(seen).not.toContain("youtube.connection.updated");
   expect(seen).not.toContain("render.settings.updated");
+  expect(seen).not.toContain("host.quota_refresh");
+  expect(seen).not.toContain("devices.updated");
   expect(seen).not.toContain("notification");
   ws.close();
 

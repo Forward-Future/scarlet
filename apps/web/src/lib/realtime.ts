@@ -27,6 +27,8 @@ let confirmedProjectId: string | null = null;
 let pendingSubscription: { id: string; done: Promise<void>; finish(): void; sent: boolean; wait(): void } | undefined;
 let attempts = 0;
 let connectedBefore = false;
+/** True once a connect attempt has failed before the current session opened, even if `reconnectRealtime` resets `attempts`. */
+let missedConnection = false;
 let reconnectTimer: number | null = null;
 let pingTimer: number | null = null;
 let stopped = true;
@@ -181,8 +183,9 @@ function connect() {
   };
   ws.onopen = () => {
     if (socket !== ws || stopped) return;
-    const reconnected = connectedBefore || attempts > 0;
+    const reconnected = connectedBefore || attempts > 0 || missedConnection;
     connectedBefore = true;
+    missedConnection = false;
     appLog("realtime", "connected", { after: attempts ? `${attempts} tries` : undefined, project: currentProjectId ?? undefined });
     attempts = 0;
     useUiStore.getState().setWsStatus("open");
@@ -243,6 +246,7 @@ function connect() {
 
 function scheduleReconnect() {
   if (stopped || reconnectTimer !== null) return;
+  missedConnection = true;
   const delay = Math.min(30_000, 1000 * 2 ** Math.min(attempts, 5)) + Math.random() * 500;
   attempts++;
   reconnectTimer = window.setTimeout(() => {
@@ -318,6 +322,7 @@ export function startRealtime(): () => void {
   // Tries counted against a connection that was stopped say nothing about this one.
   attempts = 0;
   connectedBefore = false;
+  missedConnection = false;
   if (IS_MOCK) {
     const mock = mockClient();
     const off = mock?.events.on(dispatchWsEvent);
