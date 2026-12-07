@@ -14,7 +14,7 @@ import { clipSoundContext, delayedMixClock, samplePlacement, sectionSoundKey, so
 import { TONE_MAP_REVISION } from "./hdr.js";
 import { clipLogConversion, LOG_CONVERSION_REVISION } from "./logConversion.js";
 import { fnum } from "./exec.js";
-import { FRAME_CLOCKED, clipPlacement, endsJustPastFrame, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, previewCopyHeight, proxyHeightForClip, usesExtendedMotion, videoClockStart, wholeFrameShift } from "./graphTransform.js";
+import { FRAME_CLOCKED, clipPlacement, endsJustPastFrame, endsWithinFrameSlack, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, previewCopyHeight, proxyHeightForClip, usesExtendedMotion, videoClockStart, wholeFrameShift } from "./graphTransform.js";
 import { sectionPictureClock } from "./graphOptimize.js";
 import { isMovingAsset, isStillAsset } from "./probe.js";
 import { outputSize, type RenderQuality } from "./render.js";
@@ -40,6 +40,8 @@ export interface SegmentKeyOptions {
   previousMix?: PreviousMix;
   /** Only for verifying sources of interrupted jobs from before fractional placement was corrected. */
   previousPlacement?: boolean;
+  /** Only for verifying sources of interrupted jobs from before overlay end windows became half-open. */
+  previousOverlayEnd?: boolean;
   /** Keep proxy-eligible previews separate from renders which require original pictures. */
   allowProxy?: boolean;
   /** Caption renderer used for caption tracks in this segment. */
@@ -140,7 +142,9 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
     // Drawtext draws the whole caption in one colour. Its picture is independent of word times,
     // which move with the caption when a cut earlier in the video shifts this section.
     if (format.pictureOnly && visual.kind === "caption") return { ...visual, words: undefined, placement, motion };
-    return { ...visual, placement, motion };
+    const endSlack = (!format.previousMix && !format.previousPlacement && !format.previousOverlayEnd &&
+      visual.kind === "color" && !track.hidden && endsWithinFrameSlack(p, settings.fps)) || undefined;
+    return { ...visual, placement, motion, ...(endSlack ? { endSlack } : {}) };
   }
   // The transition into a clip is drawn from `motion`, where it shows; elsewhere it changes nothing.
   delete (rest as Partial<typeof rest> & { transitionIn?: unknown }).transitionIn;
@@ -197,13 +201,18 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   // it. The sections where a take ends so are set apart from the ones cached then; every other clip's key is as it was.
   const lastFrame = (track.kind === "video" && !track.hidden && !!asset && isMovingAsset(asset) && !freeze &&
     (frameFill || smoothTransform !== undefined) && endsJustPastFrame(p, settings.fps)) || undefined;
+  // Unfilled overlays (such as a camera inset at project fps) used to keep their raw end without `- FRAME_SLACK`,
+  // and filled ones used an inclusive `between`, leaving a layer drawn for one extra frame when its end landed
+  // inside `FRAME_SLACK` past a frame tick. Set only those affected sections apart from previously cached renders.
+  const endSlack = (!format.previousMix && !format.previousPlacement && !format.previousOverlayEnd &&
+    track.kind === "video" && !track.hidden && endsWithinFrameSlack(p, settings.fps)) || undefined;
   // Camera Log footage converted to ordinary colour (`clipLogConversion`): the conversion and its maths' revision.
   // Absent for every other clip, so their keys stay as they were.
   const conversion = track.kind === "video" && !track.hidden && !!asset && isMovingAsset(asset) ? clipLogConversion(asset.color, mergedEffects) : undefined;
   const fromLog = conversion && { ...conversion, revision: LOG_CONVERSION_REVISION };
   if (!asset?.hash || mergedEffects.some(effect => effect.enabled && effect.type === "lut")) {
     // Pending/legacy sources and external LUTs retain the old placement-sensitive identity.
-    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), pictureClock, frameFill, lastFrame, lateTail, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
+    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), pictureClock, frameFill, lastFrame, endSlack, lateTail, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
   }
   const { sourceIn, sourceOut: _out, ...input } = rest;
   const audioStart = rest.audioFadeIn || rest.audioFadeOut || rest.volumeKeyframes?.length ? p.local0 : 0;
@@ -217,7 +226,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   return { ...input, placement, media: mediaFingerprint(asset, format),
     seek: fnum(freeze ? sourceIn : win!.start), sourceDuration: fnum(freeze ? p.vis : win!.duration),
     videoStart: fnum(videoStart), audioStart: fnum(audioStart), rampStart, shift: fnum(p.pos - videoStart), delaySamples: format.pictureOnly ? undefined : Math.round(p.pos * settings.sampleRate),
-    pictureClock, videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, lateTail, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
+    pictureClock, videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, endSlack, lateTail, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
 }
 
 /** Fingerprint the rendered window independently of its absolute timeline position. */

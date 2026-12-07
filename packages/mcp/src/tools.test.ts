@@ -969,6 +969,37 @@ describe("timeline_framing", () => {
     } finally { await c.close(); }
   });
 
+  it("snaps a lingering corner inset created inline via addTrack onto the screen cut", async () => {
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      const pip = { scale: 0.25, x: 0.35, y: 0.35, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 };
+      const res = await ok(c, "timeline_propose", {
+        ops: [
+          {
+            op: "addTrack",
+            track: {
+              id: "v_scr", kind: "video", name: "Screen",
+              clips: [{ id: "scr_1", kind: "media", mediaId: "m1", sourceIn: 2, sourceOut: 8, timelineIn: 2, volume: 0 }],
+            },
+          },
+          {
+            op: "addTrack",
+            track: {
+              id: "v_pip", kind: "video", name: "Camera inset",
+              clips: [{ id: "pip_1", kind: "media", mediaId: "m1", sourceIn: 2, sourceOut: 8.033, timelineIn: 2, volume: 0, transform: pip }],
+            },
+          },
+        ],
+        description: "Show screen with camera inset",
+        reason: "Walk through the page with camera in corner.",
+      });
+      const result = JSON.parse(textOf(res).split("\n")[0]!);
+      expect(result.briefPictures).toBeUndefined();
+      expect(result.metCut).toEqual([{ from: 8, to: 8.033, seconds: 0.033, clips: ["pip_1"] }]);
+    } finally { await c.close(); }
+  });
+
   it("keeps a flash's edges where the save placed them with briefPictures keep, and says how in the moved cut's next", async () => {
     const c = await connect();
     try {
