@@ -125,10 +125,12 @@ function coversCanvas(
   return w >= W && h >= H;
 }
 
-/** Keep the exact same rounded window in the compositor and its coverage check. */
-export function overlayWindow(p: Placement, filled: boolean) {
-  const start = fnum(p.pos - FRAME_SLACK), end = fnum(p.pos + p.vis - (filled ? FRAME_SLACK : 0));
-  return { start, end, enable: `between(t,${start},${end})` };
+/** Keep the exact same half-open rounded window in the compositor and its coverage check.
+ * Both start and end test `FRAME_SLACK` early (`[pos - FRAME_SLACK, pos + vis - FRAME_SLACK)`), so two layers
+ * meeting at any cut — including one up to 1 ms past a frame tick — partition every frame with no overlap or gap. */
+export function overlayWindow(p: Placement) {
+  const start = fnum(p.pos - FRAME_SLACK), end = fnum(p.pos + p.vis - FRAME_SLACK);
+  return { start, end, enable: `gte(t,${start})*lt(t,${end})` };
 }
 
 function plainRateConversion(clip: Clip, asset: MediaAsset | undefined, fps: number): clip is MediaClip {
@@ -189,8 +191,8 @@ export function sectionPictureClock(clip: MediaClip, asset: MediaAsset | undefin
  * both ends proves the whole window. The branch writes at most two records and discards its frames.
  */
 export function checkCoverEdges(p: Placement, width: number, height: number, file: string) {
-  const { start, end, enable } = overlayWindow(p, true);
-  const edges = `${enable}*(lt((pts-1)*TB,${start})+gt((pts+1)*TB,${end}))`;
+  const { start, end, enable } = overlayWindow(p);
+  const edges = `${enable}*(lt((pts-1)*TB,${start})+gte((pts+1)*TB,${end}))`;
   const key = "scarlet.cover";
   return {
     filter: `select='${edges}',metadata=add:key=${key}:value=1,` +

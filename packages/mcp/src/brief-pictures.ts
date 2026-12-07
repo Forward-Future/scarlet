@@ -433,6 +433,13 @@ export function flashesOntoCuts(before: Timeline | null, after: Timeline, media:
   const assets = new Map(media.map(m => [m.id, m]));
   const ops: TimelineOp[] = [], met: MetCut[] = [];
   let tl = after;
+  const fillsCanvas = (clip: MediaClip, t: number) => {
+    const asset = assets.get(clip.mediaId);
+    if (!isOpaqueAsset(asset) || clip.opacity < 1 || clip.transform?.rotation) return false;
+    const local = Math.max(0, Math.min(t - clip.timelineIn, Math.max(0, clipEnd(clip) - clip.timelineIn - 1e-4)));
+    const box = pictureBox(clip, local, { width: asset.width || canvas.width, height: asset.height || canvas.height }, canvas);
+    return box[0] <= 0.004 && box[1] <= 0.004 && box[2] >= 0.996 && box[3] >= 0.996;
+  };
   for (const flash of newBriefPictures(before, after, media, canvas).filter(f => !f.throughFade && f.seconds <= FLASH_SECONDS + 1e-3)) {
     // Read as it stands: a clip with a flash at both ends has had its first end moved.
     const tracks = tl.tracks.map((track, order) => ({ track, order })).filter(({ track }) => track.kind === "video" && !track.hidden);
@@ -442,9 +449,27 @@ export function flashesOntoCuts(before: Timeline | null, after: Timeline, media:
     const bottom = Math.min(...tracks.filter(({ track }) => track.clips.some(c => c.timelineIn <= flash.from + 0.002 && clipEnd(c) >= flash.to - 0.002)).map(t => t.order));
     const atFrom = edgesAt(flash.from), atTo = edgesAt(flash.to);
     // The flash's times are rounded: the moved edges go to the bottom picture's cut itself.
-    const [moving, cut] = atTo.some(e => e.order === bottom) && atFrom.length && atFrom.every(e => e.order !== bottom) ? [atFrom, atTo]
-      : atFrom.some(e => e.order === bottom) && atTo.length && atTo.every(e => e.order !== bottom) ? [atTo, atFrom] : [[], []];
-    const to = cut.find(e => e.order === bottom)?.at;
+    let moving: ReturnType<typeof edgesAt> = [];
+    let to: number | undefined;
+    if (atTo.some(e => e.order === bottom) && atFrom.length && atFrom.every(e => e.order !== bottom)) {
+      moving = atFrom;
+      to = atTo.find(e => e.order === bottom)?.at;
+    } else if (atFrom.some(e => e.order === bottom) && atTo.length && atTo.every(e => e.order !== bottom)) {
+      moving = atTo;
+      to = atFrom.find(e => e.order === bottom)?.at;
+    } else {
+      // An inset above a full-screen overlay (such as a camera in the corner over a screen capture) that starts
+      // or ends a frame or two past the overlay's edge snaps onto that full-screen edge too.
+      const insetOverOverlay = (insetEdges: ReturnType<typeof edgesAt>, overlayEdges: ReturnType<typeof edgesAt>) => {
+        const anchor = overlayEdges.find(e => fillsCanvas(e.clip, e.at));
+        if (!anchor || !insetEdges.length) return undefined;
+        return insetEdges.every(e => e.order > anchor.order && !fillsCanvas(e.clip, e.at)) ? anchor.at : undefined;
+      };
+      const ontoFrom = insetOverOverlay(atTo, atFrom);
+      const ontoTo = ontoFrom === undefined ? insetOverOverlay(atFrom, atTo) : undefined;
+      if (ontoFrom !== undefined) { moving = atTo; to = ontoFrom; }
+      else if (ontoTo !== undefined) { moving = atFrom; to = ontoTo; }
+    }
     if (!moving.length || to === undefined) continue;
     // Kept only if no moved clip now overlaps another on its track and the flash is gone. Audio joins overlap on purpose.
     const moved = tryMoveClipEdges(tl, moving, to, assets, stable);

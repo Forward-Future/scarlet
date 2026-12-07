@@ -378,7 +378,7 @@ export function computeRenderContentKey(
   mode?: "local" | "export",
   legacyTransitions = false,
   sources?: SourceStats,
-  previousRevision?: PreviousMix | "before-frame-placement",
+  previousRevision?: PreviousMix | "before-frame-placement" | "before-overlay-end",
 ): string | undefined {
   if (input.kind === "export") {
     const source = computeRenderContentKey(ctx, versions, project, { ...input, kind: "full", range: null },
@@ -386,7 +386,7 @@ export function computeRenderContentKey(
     return source && "export-v1-" + sha256(stableStringify([source, input.version, input.range, input.exportOptions])) + ASSEMBLY_REVISION;
   }
   const full = input.kind === "full" && input.range === null;
-  const previousMix = previousRevision === "before-frame-placement" ? undefined : previousRevision;
+  const previousMix = previousRevision === "before-frame-placement" || previousRevision === "before-overlay-end" ? undefined : previousRevision;
   if (!full && ((input.kind !== "segment" && input.kind !== "playback") || input.quality !== "preview" || !input.range)) return undefined;
   const entry = resolveRenderVersion(ctx, versions, project, input.version);
   const range = full ? { start: 0, end: entry.duration } : snapRange(input.range!, project.settings.fps);
@@ -400,7 +400,13 @@ export function computeRenderContentKey(
   const { timeline, sourceIds } = scope;
   const captions = captionInputs(ctx, project, window.timeline, range);
   // The section content as that renderer draws it.
-  const drawn = { ...format, previousMix, previousPlacement: previousRevision === "before-frame-placement", ...(captions && { captionRenderer: captions.renderer }) };
+  const drawn = {
+    ...format,
+    previousMix,
+    previousPlacement: previousRevision === "before-frame-placement",
+    previousOverlayEnd: previousRevision === "before-overlay-end",
+    ...(captions && { captionRenderer: captions.renderer }),
+  };
   const root = ctx.paths.media(project.id);
   const assets = project.media.filter(asset => sourceIds.has(asset.id)).sort((a, b) => a.id.localeCompare(b.id));
   const luts = entry.hasLut ? lutFileStamps(window.timeline, root, ctx.paths.lutRoots) : [];

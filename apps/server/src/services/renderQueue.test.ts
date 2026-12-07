@@ -1574,6 +1574,33 @@ it.each(["playback", "full", "export"] as const)("rebuilds %s after a fractional
   expect(kind === "playback" ? draw : encode).toHaveBeenCalledTimes(2);
 });
 
+it.each(["playback", "full", "export"] as const)("rebuilds %s after an overlay-end cut within FRAME_SLACK without losing a queued job", async kind => {
+  const { ctx } = workspace;
+  ctx.repos.projects.putMedia(project.id, { id: "camera", kind: "video", name: "Camera", path: "camera.mp4",
+    duration: 30, fps: project.settings.fps, hasAudio: true }, "ready");
+  const cut = Math.round(1.5 * project.settings.fps) / project.settings.fps + 0.00025;
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: cut }, { start: 4, end: 8 }]);
+  const v = storeVersion(ctx, project.id, timeline, { parent: version }).version;
+  const draw = vi.spyOn(ctx.render, "renderPlaybackSegment");
+  const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _cache, file) => { writeFileSync(file, "movie"); });
+  const input = { ...section(), version: v, kind, quality: kind === "export" ? "delivery" as const : "preview" as const,
+    range: kind === "playback" ? { start: 0, end: 4 } : null };
+  const job = ctx.renders.request(input);
+  await settle();
+  const current = ctx.repos.renders.get(job.id)!;
+  const saved = ctx.repos.projects.get(project.id)!;
+  const previous = computeRenderContentKey(ctx, new Map(), saved, input, current, undefined, false, undefined, "before-overlay-end");
+  expect(previous).toBeTruthy();
+  expect(previous).not.toBe(current.previewContentKey);
+  const old = { ...current, previewContentKey: previous };
+  expect(ctx.renders.isCurrent(old, saved)).toBe(false);
+  ctx.repos.renders.put({ ...old, state: "queued", queuePid: undefined });
+  ctx.renders.recover();
+  await settle();
+  expect(ctx.repos.renders.get(job.id)).toMatchObject({ state: "done", previewContentKey: current.previewContentKey });
+  expect(kind === "playback" ? draw : encode).toHaveBeenCalledTimes(2);
+});
+
 it("reconstructs the actual previous engine fingerprint for a partial preview with sound outside the picture", () => {
   // Recorded on ad9065879. Fix the project id and use missing files so the stamps are independent of the machine.
   const { ctx } = workspace;
