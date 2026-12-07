@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createProject, type Project } from "@scarlet/timeline";
-import { ATTEMPT_HEADER, TASK_HEADER, type StyleGuideAsset, type StyleGuideRecord, type Task } from "@scarlet/shared";
+import { ATTEMPT_HEADER, STYLE_GUIDE_LIMITS, TASK_HEADER, type StyleGuideAsset, type StyleGuideRecord, type Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { MAX_ATTACHMENT_BYTES } from "../services/graphics.js";
@@ -235,6 +235,42 @@ describe("a style_guide_edit task saving its guide", () => {
     expect((await save({ description: "x" }, task.id, elsewhere.id)).status).toBe(404);
     saveTask(workspace.ctx, { ...workspace.ctx.repos.tasks.get(task.id)!, context: {} });
     expect((await save({ description: "x" })).status).toBe(403);
+  });
+
+  it("refuses saving over-long graphic usageRule or placement via API or style_guide_edit and leaves the guide unchanged", async () => {
+    const { save, guide } = await runningEdit("limit-save");
+    const validGraphic = {
+      id: "gfx_1",
+      name: "Card",
+      kind: "graphic",
+      html: "<div>Card</div>",
+      placement: "p".repeat(STYLE_GUIDE_LIMITS.graphicPlacement),
+      usageRule: "u".repeat(STYLE_GUIDE_LIMITS.usageRule),
+    };
+    expect((await save({ graphics: [validGraphic] })).status).toBe(200);
+
+    const tooLongRule = { ...validGraphic, usageRule: "u".repeat(STYLE_GUIDE_LIMITS.usageRule + 1) };
+    const tooLongPlacement = { ...validGraphic, placement: "p".repeat(STYLE_GUIDE_LIMITS.graphicPlacement + 1) };
+
+    const taskRuleRes = await save({ graphics: [tooLongRule] });
+    expect(taskRuleRes.status).toBe(400);
+    expect(await errorCode(taskRuleRes)).toBe("validation_error");
+
+    const taskPlacementRes = await save({ graphics: [tooLongPlacement] });
+    expect(taskPlacementRes.status).toBe(400);
+    expect(await errorCode(taskPlacementRes)).toBe("validation_error");
+
+    const putRuleRes = await api("PUT", `/style-guides/${guide.id}`, { graphics: [tooLongRule] });
+    expect(putRuleRes.status).toBe(400);
+    expect(await errorCode(putRuleRes)).toBe("validation_error");
+
+    const createRuleRes = await api("POST", "/style-guides", { name: "too-long-create", graphics: [tooLongRule] });
+    expect(createRuleRes.status).toBe(400);
+    expect(await errorCode(createRuleRes)).toBe("validation_error");
+
+    // The saved guide remains untouched and readable.
+    expect(workspace.ctx.repos.styleGuides.get(guide.id)!.graphics[0]?.usageRule).toBe(validGraphic.usageRule);
+    expect(workspace.ctx.repos.styleGuides.get(guide.id)!.graphics[0]?.placement).toBe(validGraphic.placement);
   });
 });
 
