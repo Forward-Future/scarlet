@@ -21,7 +21,9 @@ import { SkillsPage } from "../../pages/SkillsPage";
 import { SkillEditorPage } from "../../pages/SkillEditorPage";
 import { AppShell } from "./AppShell";
 import { ProjectSettingsDrawer } from "./ProjectSettingsDrawer";
-import { TrashButton } from "./TrashButton";
+import { useState } from "react";
+import type { DeviceIdentity } from "@scarlet/shared";
+import { TrashView, useTrash } from "./TrashView";
 import { ShortcutsModal } from "./ShortcutsModal";
 
 let el: HTMLDivElement;
@@ -506,6 +508,30 @@ it("keeps Project settings open until its save settles, so a failed save is said
   expect(cancel.disabled).toBe(false);
 });
 
+function TrashHarness({ here, others = [] }: { here?: DeviceIdentity; others?: DeviceIdentity[] } = {}) {
+  const [open, setOpen] = useState(false);
+  const trash = useTrash({ others, active: open });
+  return (
+    <>
+      {trash.items.length > 0 && (
+        <button type="button" aria-label={`Trash (${trash.items.length})`} aria-pressed={open} onClick={() => setOpen(true)}>
+          Trash {trash.items.length}
+        </button>
+      )}
+      {open && (
+        <TrashView
+          items={trash.items}
+          here={here}
+          localSizes={trash.localSizes}
+          measuring={trash.measuring}
+          onEmpty={() => setOpen(false)}
+          refresh={trash.refresh}
+        />
+      )}
+    </>
+  );
+}
+
 it("restores one project from Trash at a time and never says a project is gone in 0 days", async () => {
   const deletedAt = new Date(Date.now() - 31 * 86_400_000).toISOString();
   const trashed = [
@@ -515,32 +541,18 @@ it("restores one project from Trash at a time and never says a project is gone i
   vi.spyOn(api, "trash").mockResolvedValue({ projects: trashed } as Awaited<ReturnType<typeof api.trash>>);
   vi.spyOn(desktop, "measureProjectStorage").mockResolvedValue({});
   vi.spyOn(api, "restoreProject").mockReturnValue(new Promise(() => {}));
-  await mount(<TrashButton />);
-  await click([...el.querySelectorAll("button")].find(b => b.textContent?.includes("Trash (2)"))!);
-  expect(el.textContent).toContain("deleted for good today");
-  expect(el.textContent).toContain("deleted for good in 2 days");
-  expect(el.textContent).not.toContain("0 days");
+  await mount(<TrashHarness />);
+  await click(el.querySelector<HTMLButtonElement>('button[aria-label="Trash (2)"]')!);
+  const listText = el.querySelector(".library-trash-list")!.textContent ?? "";
+  expect(listText).toContain("deleted for good today");
+  expect(listText).toContain("deleted for good in 2 days");
+  expect(listText).not.toContain("0 days");
   const restore = () => [...el.querySelectorAll<HTMLButtonElement>("button")].filter(b => b.textContent?.trim() === "Restore");
   await click(restore()[0]!);
   // The first restore is still under way: the second can't start and take its spinner away.
   expect(restore().map(b => b.disabled)).toEqual([true, true]);
   expect(restore()[0]!.querySelector('[role="status"]')).not.toBeNull();
   expect(restore()[1]!.querySelector('[role="status"]')).toBeNull();
-});
-
-it("opens Trash with the keyboard on the dialog, not on the first project's Restore", async () => {
-  const deletedAt = new Date(Date.now() - 3_600_000).toISOString();
-  const purgeAt = new Date(Date.now() + 29 * 86_400_000).toISOString();
-  vi.spyOn(api, "trash").mockResolvedValue({ projects: [
-    { id: "prj_a", name: "Interview", deletedAt, purgeAt }, { id: "prj_b", name: "Launch film", deletedAt, purgeAt },
-  ] });
-  vi.spyOn(desktop, "measureProjectStorage").mockResolvedValue({});
-  await mount(<TrashButton />);
-  await click([...el.querySelectorAll("button")].find(b => b.textContent?.includes("Trash (2)"))!);
-  // Enter presses the button that has focus. It used to be the first Restore, so Enter put back a project nobody picked.
-  const dialog = el.querySelector("dialog")!;
-  expect(document.activeElement).toBe(dialog);
-  expect(dialog.tabIndex).toBe(-1);
 });
 
 it("lists every project moved to Trash in a batch, whatever order the Trash reads come back in", async () => {
@@ -557,14 +569,14 @@ it("lists every project moved to Trash in a batch, whatever order the Trash read
   vi.spyOn(desktop, "measureProjectStorage").mockResolvedValue({});
   const list = names.map((name, i) => ({ id: `prj_${i}`, name })) as unknown as ReturnType<typeof useProjectStore.getState>["list"];
   useProjectStore.setState({ list });
-  await mount(<TrashButton />);
+  await mount(<TrashHarness />);
   // The batch moves one project at a time, and the Trash is read again after each.
   for (let left = names.length - 1; left >= 0; left--) {
     await act(async () => useProjectStore.setState({ list: list.slice(names.length - left) }));
   }
   // The newest read answers first; the older ones, finished after it, must not take projects off the list.
   await act(async () => { for (const read of reads.reverse()) read(); });
-  expect([...el.querySelectorAll("button")].some(b => b.textContent?.includes(`Trash (${names.length})`))).toBe(true);
+  expect(el.querySelector(`button[aria-label="Trash (${names.length})"]`)).toBeTruthy();
 });
 
 it("lists the projects in every linked computer's Trash, and restores and empties each on its own computer", async () => {
@@ -585,21 +597,21 @@ it("lists the projects in every linked computer's Trash, and restores and emptie
   const localClean = vi.spyOn(api, "cleanStorage").mockResolvedValue({ projects: 1 });
   vi.spyOn(api, "projects").mockResolvedValue({ projects: [] });
   useProjectStore.setState({ list: [] });
-  await mount(<TrashButton here={here} others={[studio]} />);
+  await mount(<TrashHarness here={here} others={[studio]} />);
 
-  const trashButton = () => [...el.querySelectorAll("button")].find(b => b.textContent?.includes("Trash ("));
-  expect(trashButton()?.textContent).toContain("Trash (3)");
-  await act(async () => trashButton()!.click());
-  const dialog = el.querySelector("dialog")!;
-  expect(dialog.textContent).toContain("Studio interview");
-  expect(dialog.textContent).toContain("Mac Studio");
-  expect(dialog.textContent).toContain("MacBook Pro");
+  const trashTab = () => el.querySelector<HTMLButtonElement>('button[aria-label^="Trash ("]');
+  expect(trashTab()?.getAttribute("aria-label")).toBe("Trash (3)");
+  await act(async () => trashTab()!.click());
+  const trashPane = el.querySelector(".library-trash")!;
+  expect(trashPane.textContent).toContain("Studio interview");
+  expect(trashPane.textContent).toContain("Mac Studio");
+  expect(trashPane.textContent).toContain("MacBook Pro");
 
-  const row = [...dialog.querySelectorAll("li")].find(li => li.textContent?.includes("Studio interview"))!;
+  const row = [...trashPane.querySelectorAll("li")].find(li => li.textContent?.includes("Studio interview"))!;
   await act(async () => [...row.querySelectorAll("button")].find(b => b.textContent?.includes("Restore"))!.click());
   expect(restore).toHaveBeenCalledWith("prj_s1");
   expect(localRestore).not.toHaveBeenCalled();
-  expect(trashButton()?.textContent).toContain("Trash (2)");
+  expect(trashTab()?.getAttribute("aria-label")).toBe("Trash (2)");
 
   await act(async () => [...el.querySelectorAll("button")].find(b => b.textContent?.trim() === "Empty Trash")!.click());
   await act(async () => [...el.querySelectorAll("button")].find(b => b.textContent?.includes("Delete permanently"))!.click());
@@ -640,9 +652,9 @@ it("shows each trashed project's computer, dates, and space to be freed across l
     prj_h2: { bytes: 512 * 1024 ** 2, files: 2, estimated: false },
   });
 
-  await mount(<TrashButton here={here} others={[studio]} />);
+  await mount(<TrashHarness here={here} others={[studio]} />);
   expect(remoteTrash).toHaveBeenCalledWith();
-  await click([...el.querySelectorAll("button")].find(b => b.textContent?.includes("Trash (3)"))!);
+  await click(el.querySelector<HTMLButtonElement>('button[aria-label="Trash (3)"]')!);
   expect(remoteTrash).toHaveBeenCalledWith({ sizes: true });
 
   await click([...el.querySelectorAll("button")].find(b => b.textContent?.trim() === "Empty Trash")!);
@@ -691,8 +703,8 @@ it("shows a partial space total honestly when an older linked computer omits tra
     prj_h1: { bytes: 2 * 1024 ** 3, files: 3, estimated: false },
   });
 
-  await mount(<TrashButton here={here} others={[studio]} />);
-  await click([...el.querySelectorAll("button")].find(b => b.textContent?.includes("Trash (2)"))!);
+  await mount(<TrashHarness here={here} others={[studio]} />);
+  await click(el.querySelector<HTMLButtonElement>('button[aria-label="Trash (2)"]')!);
   await click([...el.querySelectorAll("button")].find(b => b.textContent?.trim() === "Empty Trash")!);
   const dialog = el.querySelector("dialog[open]")!;
   expect(dialog.querySelector(".empty-trash-summary-value")?.textContent).toBe("At least 2.00 GB");
@@ -714,12 +726,12 @@ it("warns about active jobs in Empty Trash and lets the user delete anyway with 
     return { projects: 1 };
   });
 
-  await mount(<TrashButton />);
-  await click([...el.querySelectorAll("button")].find(b => b.textContent?.includes("Trash (1)"))!);
-  const trashDialog = el.querySelector("dialog[open]")!;
-  expect(trashDialog.textContent).toContain("Active jobs");
+  await mount(<TrashHarness />);
+  await click(el.querySelector<HTMLButtonElement>('button[aria-label="Trash (1)"]')!);
+  const trashPane = el.querySelector(".library-trash")!;
+  expect(trashPane.textContent).toContain("Active jobs");
 
-  await click([...trashDialog.querySelectorAll("button")].find(b => b.textContent?.trim() === "Empty Trash")!);
+  await click([...trashPane.querySelectorAll("button")].find(b => b.textContent?.trim() === "Empty Trash")!);
   const confirmDialog = el.querySelector("dialog[open]")!;
   expect(confirmDialog.textContent).toContain("Active jobs are still running on this project. Deleting now will stop them.");
   expect(confirmDialog.querySelector(".empty-trash-busy")?.textContent).toBe("Active jobs");
@@ -750,8 +762,8 @@ it("falls back to the active-jobs warning if a job starts mid-flight and shows a
       return { projects: 1 };
     });
 
-  await mount(<TrashButton />);
-  await click([...el.querySelectorAll("button")].find(b => b.textContent?.includes("Trash (1)"))!);
+  await mount(<TrashHarness />);
+  await click(el.querySelector<HTMLButtonElement>('button[aria-label="Trash (1)"]')!);
   await click([...el.querySelectorAll("button")].find(b => b.textContent?.trim() === "Empty Trash")!);
 
   const dialog = () => el.querySelector("dialog[open]")!;

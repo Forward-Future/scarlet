@@ -377,11 +377,17 @@ it("manages a project from either library layout", async () => {
     await tap(textButton("Move to Trash"));
     expect(remove).toHaveBeenCalledWith(PRJ);
     expect(container.querySelector(".project-link")).toBeNull();
-    expect(textButton("Trash (1)")).toBeTruthy();
+    const trashTab = (n: number) => container.querySelector<HTMLButtonElement>(`.library-filter button[aria-label="Trash (${n})"]`);
+    expect(trashTab(1)).toBeTruthy();
+    expect(trashTab(1)?.querySelector(".library-tab-count")?.textContent).toBe("1");
+    expect(trashTab(1)?.querySelector("svg")).toBeNull();
     const deletedAt = (await api.trash()).projects[0]!.deletedAt;
     const clean = vi.spyOn(api, "cleanStorage").mockResolvedValue({ projects: 1 });
     const measure = vi.spyOn(desktop, "measureProjectStorage").mockResolvedValue({ [PRJ]: { bytes: 3 * 1024 ** 3, files: 4, estimated: false } });
-    await tap(textButton("Trash (1)")); await tap(textButton("Empty Trash"));
+    await tap(trashTab(1));
+    expect(trashTab(1)?.getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelector(".library-trash")).toBeTruthy();
+    await tap(textButton("Empty Trash"));
     expect(measure).toHaveBeenCalledWith([{ id: PRJ, deletedAt, segments: [] }]);
     const confirmDialog = document.querySelector("dialog[open]")?.textContent ?? "";
     expect(confirmDialog).toContain("Space to be freed");
@@ -395,7 +401,8 @@ it("manages a project from either library layout", async () => {
     trash.mockResolvedValue({ projects: [] });
     await tap(textButton("Delete permanently"));
     expect(clean).toHaveBeenCalledWith({ kind: "trash", projects: [{ id: PRJ, deletedAt }] });
-    expect(textButton("Trash (1)")).toBeFalsy();
+    expect(trashTab(1)).toBeFalsy();
+    expect(container.querySelector(".library-trash")).toBeNull();
   } finally {
     await act(() => root.unmount());
     container.remove();
@@ -507,7 +514,10 @@ it("selects visible projects across layouts and retries only failed bulk actions
     expect(selected()).toEqual([]);
     await click(check("Select C"));
     await click(check("Select A"), { shiftKey: true });
-    await click(button("Move to Trash"));
+    // Bulk Delete stays neutral monochrome like Archive, distinct from the Trash view tab; its dialog confirms moving to Trash.
+    expect(button("Archive", bar()!).className).toBe("btn-ghost");
+    expect(button("Delete", bar()!).className).toBe("btn-ghost");
+    await click(button("Delete"));
     expect(container.querySelector("dialog")?.textContent).toContain("Move 3 projects to Trash?");
     expect(container.querySelector("dialog")?.textContent).toContain("You can restore them from Trash for 30 days.");
     await shortcut("a", { metaKey: true });
@@ -516,12 +526,12 @@ it("selects visible projects across layouts and retries only failed bulk actions
     expect(selected()).toHaveLength(3);
 
     remove.mockRejectedValueOnce(new Error("Project is busy"));
-    await click(button("Move to Trash"));
+    await click(button("Delete"));
     await click(button("Move to Trash", container.querySelector("dialog")!));
     expect(remove.mock.calls.flat()).toEqual(["A", "B", "C"]);
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("A: Project is busy");
     expect(selected()).toEqual(["project-select-A"]);
-    await click(button("Move to Trash"));
+    await click(button("Delete"));
     await click(button("Move to Trash", container.querySelector("dialog")!));
     expect(remove.mock.calls.flat()).toEqual(["A", "B", "C", "A"]);
     expect(library.map(p => p.id)).toEqual(["D", "E"]);
@@ -1096,19 +1106,20 @@ it("reads the Trash again as soon as a project on another computer goes to it, w
   });
   try {
     await act(async () => root.render(<MemoryRouter><ProjectsPage /></MemoryRouter>));
-    expect(button("Trash (1)")).toBeUndefined();
+    const trashTab = (n: number) => container.querySelector<HTMLButtonElement>(`.library-filter button[aria-label="Trash (${n})"]`);
+    expect(trashTab(1)).toBeNull();
     // From the project's own menu.
     await tap(container.querySelector('[aria-label="Actions for Studio cut"]'));
     await tap(button("Move to Trash"));
     await tap(button("Move to Trash", container.querySelector("dialog[open]")!));
     expect(studioApi.deleteProject).toHaveBeenCalledWith("prj_studio_0");
-    await vi.waitFor(() => expect(button("Trash (1)")).toBeTruthy());
+    await vi.waitFor(() => expect(trashTab(1)).toBeTruthy());
     // And from a selection.
     await tap(container.querySelector('input[aria-label="Select B-roll pass"]'));
-    await tap(button("Move to Trash", container.querySelector(".library-selection-bar")!));
+    await tap(button("Delete", container.querySelector(".library-selection-bar")!));
     await tap(button("Move to Trash", container.querySelector("dialog[open]")!));
     expect(studioApi.deleteProject).toHaveBeenCalledWith("prj_studio_1");
-    await vi.waitFor(() => expect(button("Trash (2)")).toBeTruthy());
+    await vi.waitFor(() => expect(trashTab(2)).toBeTruthy());
   } finally {
     await act(() => root.unmount());
     container.remove();

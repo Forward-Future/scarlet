@@ -19,7 +19,7 @@ import { clearVersionPlaces } from "../stores/versionPlaces";
 import { Dropzone, type ImportSource } from "../components/media/UploadDropzone";
 import { useImportTranscription } from "../components/media/TranscriptionAction";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
-import { TrashButton, trashChanged } from "../components/shell/TrashButton";
+import { TrashView, trashChanged, useTrash } from "../components/shell/TrashView";
 import { FfmpegSetupBanner, useFfmpegMissing } from "../components/shell/FfmpegSetup";
 import { ConfirmDialog, EmptyState, ErrorState, Icon, InlineError, Loading, Spinner } from "../components/ui/primitives";
 import { ProjectCard } from "./projects/ProjectCard";
@@ -156,9 +156,9 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
   // its buttons are turned off here while a batch runs.
   const selection = count > 0 && <div className="library-selection-bar">
     <span aria-hidden>{count} selected</span>
-    <button className="btn-ghost" disabled={busy} onClick={() => void apply("archive")}>{archived ? "Unarchive" : "Archive"}</button>
-    <button className="btn-ghost" disabled={busy} onClick={() => setTrashOpen(true)}><Icon name="trash" size={14} /> Move to Trash</button>
-    <button className="btn-quiet" disabled={busy} onClick={() => selectVisible(false)}>Clear selection</button>
+    <button type="button" className="btn-ghost" disabled={busy} onClick={() => void apply("archive")}>{archived ? "Unarchive" : "Archive"}</button>
+    <button type="button" className="btn-ghost" disabled={busy} onClick={() => setTrashOpen(true)}><Icon name="trash" size={14} /> Delete</button>
+    <button type="button" className="btn-quiet" disabled={busy} onClick={() => selectVisible(false)}>Clear selection</button>
     {busy && <Spinner />}
   </div>;
   return <>
@@ -257,7 +257,9 @@ export function ProjectsPage() {
     const timer = window.setInterval(() => setMinute(n => n + 1), 60_000);
     return () => window.clearInterval(timer);
   }, []);
-  const [archived, setArchived] = useState(false);
+  const [tab, setTab] = useState<"active" | "archived" | "trash">("active");
+  const archived = tab === "archived";
+  const trash = useTrash({ others: trashComputers, libraryCount: list.length, active: tab === "trash" });
   const projects = useMemo(() => list.filter(p => Boolean(p.archived) === archived && (activeFilter === "all" || (p.device?.id ?? "local") === activeFilter)), [list, archived, activeFilter]);
   const [view, setView] = useState<"list" | "grid">(() => {
     try { return localStorage.getItem("scarlet.projectView") === "grid" ? "grid" : "list"; }
@@ -291,7 +293,9 @@ export function ProjectsPage() {
     }
   };
 
-  const empty = !list.length && !archived && status === "ready";
+  const empty = !list.length && tab === "active" && status === "ready";
+  const hasArchived = tab === "archived" || list.some(p => p.archived);
+  const hasTrash = tab === "trash" || trash.items.length > 0;
   // Nothing can be edited without a model, so while none is ready the first screen is signing in to one.
   const hostsStatus = useHostsStore(s => s.status);
   // The plans signed in, as one string so the store's answer only changes when they do.
@@ -361,20 +365,23 @@ export function ProjectsPage() {
               <h1>{signIn ? "Scarlet" : "Projects"}</h1>
               <span ref={selectionSlot} className="contents" />
               <div className="flex-1" />
-              {(archived || list.some(p => p.archived)) && <div className="view-switch library-filter" role="group" aria-label="Project status">
-                <button aria-pressed={!archived} onClick={() => setArchived(false)}>Active</button>
-                <button aria-pressed={archived} onClick={() => setArchived(true)}>Archived</button>
+              {!signIn && (hasArchived || hasTrash) && <div className="view-switch library-filter" role="group" aria-label="Project status">
+                <button type="button" aria-pressed={tab === "active"} onClick={() => setTab("active")}>Active</button>
+                {hasArchived && <button type="button" aria-pressed={tab === "archived"} onClick={() => setTab("archived")}>Archived</button>}
+                {hasTrash && <button type="button" aria-pressed={tab === "trash"} aria-label={trash.items.length ? `Trash (${trash.items.length})` : "Trash"} onClick={() => setTab("trash")}>
+                  Trash
+                  {trash.items.length > 0 && <span className="library-tab-count" aria-hidden="true">{trash.items.length}</span>}
+                </button>}
               </div>}
-              <TrashButton here={hasMultipleDevices ? devices?.device : undefined} others={trashComputers} libraryCount={list.length} onChange={refresh} />
               <span ref={selectAllSlot} className="contents" />
-              {list.length > 0 && <div className="view-switch" role="group" aria-label="Project layout">
+              {list.length > 0 && tab !== "trash" && <div className="view-switch" role="group" aria-label="Project layout">
                 <button aria-label="List view" aria-pressed={view === "list"} title="List view" onClick={() => chooseView("list")}><Icon name="diff" size={15} /></button>
                 <button aria-label="Grid view" aria-pressed={view === "grid"} title="Grid view" onClick={() => chooseView("grid")}><Icon name="library" size={14} /></button>
               </div>}
               {!signIn && !empty && newProject}
               <WindowActions />
             </header>
-            {devices && hasMultipleDevices && !signIn && list.length > 0 && <div className="device-filter">
+            {devices && hasMultipleDevices && !signIn && (list.length > 0 || (tab === "trash" && trash.items.length > 0)) && <div className="device-filter">
               <PreferenceSelect compact label="Show projects from" value={activeFilter} onChange={setFilter}
                 options={[
                   { value: "all", label: "All devices" },
@@ -387,6 +394,18 @@ export function ProjectsPage() {
             {signIn ? (
               <FirstSignIn adding={adding} later={firstLook ? () => void openSampleProject(true) : lookAround} laterBusy={creatingSample}
                 laterLabel={adding ? "Done" : firstLook ? "Try a sample project" : empty ? "Look around first" : "Back to projects"} />
+            ) : tab === "trash" ? (
+              <TrashView
+                items={trash.items}
+                here={hasMultipleDevices ? devices?.device : undefined}
+                localSizes={trash.localSizes}
+                measuring={trash.measuring}
+                filterDevice={activeFilter}
+                onShowAllDevices={() => setFilter("all")}
+                onChange={refresh}
+                onEmpty={() => setTab("active")}
+                refresh={trash.refresh}
+              />
             ) : ((status === "loading" || status === "idle") && !list.length) || (empty && needsSignIn && !hostsKnown && !signInLater) ? (
               // Wait for the library, and for whether a model is ready, before offering a first project.
               <Loading />
@@ -395,9 +414,9 @@ export function ProjectsPage() {
             ) : activeFilter !== "all" && !projects.length ? (
               <EmptyState title="No projects on this device" action={<button className="btn-ghost" onClick={()=>setFilter("all")}>Show all devices</button>} />
             ) : archived && !projects.length ? (
-              <EmptyState title="No archived projects" action={<button className="btn-ghost" onClick={() => setArchived(false)}>View active projects</button>} />
+              <EmptyState title="No archived projects" action={<button className="btn-ghost" onClick={() => setTab("active")}>View active projects</button>} />
             ) : list.length > 0 && !projects.length ? (
-              <EmptyState title="No active projects" action={<button className="btn-ghost" onClick={() => setArchived(true)}>View archived projects</button>} />
+              <EmptyState title="No active projects" action={<button className="btn-ghost" onClick={() => setTab("archived")}>View archived projects</button>} />
             ) : empty ? (
               <section className="library-first-edit" aria-labelledby="first-edit-title">
                 <h2 id="first-edit-title">Make your first edit</h2>
