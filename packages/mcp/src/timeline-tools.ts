@@ -371,6 +371,17 @@ ${OPS_DOC}`,
         if (framing) {
           if (!before || before.version === "draft") throw new Error("There is no saved timeline to frame yet.");
           const framed = await applyBundledFraming(cur);
+          // The caller supplied the move as part of the placement. Retain that relationship
+          // before flattening the plan into ordinary timeline ops. An independent zoom, a
+          // mixed save or several visuals sharing a move has no single owner.
+          const placements = body.ops.filter(op => op.op === "addClip");
+          const visual = placements.length === 1 ? placements[0] : undefined;
+          if (!withoutVisual && visual?.clip.kind === "media" && framed.ops.length &&
+              cur.tracks.some(t => t.id === visual.trackId && t.kind === "video") &&
+              body.ops.every(op => op === visual || (op.op === "addTrack" && !op.track.clips.length) ||
+                (op.op === "updateClip" && op.clipId === visual.clip.id))) {
+            body.framedVisualId = visual.clip.id;
+          }
           body.ops = [...body.ops, ...framed.ops];
         }
       } else {

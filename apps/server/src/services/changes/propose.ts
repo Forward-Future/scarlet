@@ -39,7 +39,7 @@ import { editsDialogue, FINISHED_TASK } from "../tasks.js";
 import { branchHead, ensureBranchHead, resolveBranchHeader } from "../branches.js";
 import { resolveTimeline, storeValidatedVersion } from "../timeline.js";
 import { anchorOriginal, authorFor, editorAskedSince, putAway, saveChange, threadOf } from "./common.js";
-import { mergeSameMomentEdits } from "./sameMoment.js";
+import { framedVisualEdit, mergeSameMomentEdits } from "./sameMoment.js";
 import { fadeJoins, proposalJoins } from "./joinCrossfades.js";
 import { alternativeAlreadyChosen, approveChange, rejectChange } from "./lifecycle.js";
 import { fillTodo } from "./todoFill.js";
@@ -415,6 +415,8 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
     throw badRequest("invalid_edit_range", `Edit ranges must lie on the resulting timeline, which is ${ends.toFixed(3)} s long. ` +
       `"${off.label}" is ${off.range.start}-${off.range.end} s.`);
   }
+  const composition = !inTime && !collapseSweep && framedVisualEdit(body, diff.ranges);
+  if (composition) body = { ...body, timelineEdits: [composition] };
   if (body.timelineEdits?.length && !inTime && !collapseSweep) {
     const spanning = spanningTimelineEdits(body.timelineEdits, touchedRanges(base, stored, body.ops, diff.ranges), !!body.ops?.length);
     if (spanning.length) {
@@ -509,6 +511,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
     noteIds: body.noteIds ?? [],
     ranges: diff.ranges,
     timelineEdits: body.timelineEdits,
+    ...(composition && { framedVisualId: body.framedVisualId }),
     state: "ready",
     renders: body.skipRender ? [] : diff.spots.map((spot) => ({ ...spotWindows(diff, spot, handle), before: null, after: null })),
     taskId: body.taskId,
