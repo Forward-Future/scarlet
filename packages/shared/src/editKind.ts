@@ -316,21 +316,23 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
   const ops = (change.ops ?? []) as Op[];
   const beforeClip = clipFinder(before, ops.length > 1);
   const afterClip = before === after ? beforeClip : clipFinder(after, ops.length > 1);
-  const added = new Map<string, Track["kind"]>();
+  const added = new Map<string, Partial<Track>>();
   for (const op of ops) {
     const track = op.op === "addTrack" ? op.track as Partial<Track> | undefined : undefined;
-    if (track?.id && track.kind) added.set(track.id, track.kind);
+    if (track?.id && track.kind) added.set(track.id, track);
   }
-  const trackKind = (id: unknown) => typeof id !== "string" ? undefined
-    : added.get(id) ?? after?.tracks.find(t => t.id === id)?.kind ?? before?.tracks.find(t => t.id === id)?.kind;
+  const trackById = (id: unknown) => typeof id !== "string" ? undefined
+    : after?.tracks.find(t => t.id === id) ?? added.get(id) ?? before?.tracks.find(t => t.id === id);
   // The bottom video track carries the picture; clips on any track above it are laid over it.
   const baseVideo = (after ?? before)?.tracks.find(t => t.kind === "video")?.id;
   // A hidden screen or dialogue taken from a video file can move in sync without changing the visible layers.
   const visibleOverlay = (track: Track) => track.kind === "video" && !track.hidden && track.id !== baseVideo;
   const placed = (clip: Clip, trackId: unknown): Facet => {
+    const track = trackById(trackId);
+    if (track?.kind === "video" && (track.hidden || clip.enabled === false)) return "neutral";
     if (clip.kind === "caption") return "text";
     if (clip.kind === "color") return "overlay";
-    const kind = trackKind(trackId);
+    const kind = track?.kind;
     if (kind === "audio") return "audio";
     if (kind === "caption") return "text";
     if (kind !== "video") return "neutral";
@@ -343,6 +345,32 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
   const markerNow = (id: unknown) => typeof id !== "string" ? undefined
     : after?.markers?.find(m => m.id === id) ?? before?.markers?.find(m => m.id === id);
   const inserts = insertedGaps(ops, baseVideo, before, after);
+  const retimes = (patch: unknown) => !!patch && typeof patch === "object" &&
+    ("sourceIn" in patch || "sourceOut" in patch || "timelineIn" in patch || "timelineOut" in patch);
+  // Dialogue can come from the same video file as the picture. A timing edit on the audio
+  // track is sound work in its own right unless the picture was also trimmed or moved in sync.
+  const pictureTimings = () => {
+    const spans = ops.flatMap(op => {
+      if (op.op !== "moveClip" && !(op.op === "updateClip" && retimes(op.patch))) return [];
+      const found = afterClip(op.clipId) ?? beforeClip(op.clipId);
+      if (!found || found.track.id !== baseVideo || found.track.hidden || found.clip.enabled === false) return [];
+      return range(found.clip) ?? [];
+    });
+    return intervalCandidates(spans, r => r.start, r => r.end);
+  };
+  let picturesAt: ReturnType<typeof pictureTimings> | undefined;
+  const timingFacet = (found: ReturnType<typeof afterClip>): Facet => {
+    if (!found || found.clip.enabled === false) return "neutral";
+    if (found.track.kind === "audio") {
+      picturesAt ??= pictureTimings();
+      const span = range(found.clip);
+      const synced = span && picturesAt(span.start, span.end).some(p =>
+        Math.min(p.end, span.end) - Math.max(p.start, span.start) > TOUCH);
+      return synced ? "neutral" : "audio";
+    }
+    const over = visibleOverlay(found.track) && laid(found.clip);
+    return over === "graphic" || over === "broll" ? over : "neutral";
+  };
   return ops.flatMap((op, index): Placed[] => {
     const now = (time: number) => settled(time, ops.slice(index + 1));
     switch (op.op) {
@@ -359,7 +387,8 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
         if (!clip) return [];
         const trackId = typeof op.trackId === "string" ? op.trackId : undefined;
         let facet = placed(clip, op.trackId);
-        if (facet === "neutral" && fallbackPlaced && !before && !after && clip.kind === "media" && trackId && trackId !== "v1") {
+        if (facet === "neutral" && fallbackPlaced && !before && !after && clip.kind === "media" && clip.enabled !== false
+          && trackId && trackId !== "v1" && !added.has(trackId)) {
           facet = laid(clip);
         }
         const isOverlay = facet !== "picture" && facet !== "neutral";
@@ -384,14 +413,13 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
         const patch = op.patch && typeof op.patch === "object" ? op.patch as Record<string, unknown> : {};
         const found = afterClip(op.clipId) ?? beforeClip(op.clipId);
         const at = range(found?.clip);
-        const overKind = found && visibleOverlay(found.track) ? laid(found.clip) : undefined;
+        const overKind = found && visibleOverlay(found.track) && found.clip.enabled !== false ? laid(found.clip) : undefined;
         const isGraphicOverlay = overKind === "graphic";
         const isBrollOverlay = overKind === "broll";
         const isBrollStill = isBrollOverlay && found?.clip.kind === "media" && mediaById.get(found.clip.mediaId)?.kind === "image";
         const keys = Object.keys(patch).filter(k => !NEUTRAL_KEYS.has(k));
         if (!keys.length) {
-          const retimed = Object.keys(patch).some(k => k === "sourceIn" || k === "sourceOut" || k === "timelineIn" || k === "timelineOut");
-          return [{ facet: retimed ? (isGraphicOverlay ? "graphic" as const : isBrollOverlay ? "broll" as const : "neutral") : "neutral", range: at, ...(clipId && { clipId }) }];
+          return [{ facet: retimes(patch) ? timingFacet(found) : "neutral", range: at, ...(clipId && { clipId }) }];
         }
         return keys.flatMap((key): Placed | Placed[] => {
           // A split edit is at its join, between where the picture cuts and where the sound now does: one for each end.
@@ -404,9 +432,14 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
           // and Ken Burns motion keyframes on a B-roll still photo are still a B-roll edit, not a camera zoom.
           if (FRAMING_KEYS.has(key)) return { facet: isGraphicOverlay ? "graphic" as const : isBrollStill && key === "keyframes" ? "broll" as const : framingFacet(patch, key), range: at, ...(clipId && { clipId }) };
           if (TEXT_KEYS.has(key)) return { facet: "text" as const, range: at, ...(clipId && { clipId }) };
-          if (OVERLAY_KEYS.has(key)) return { facet: found && found.track.id !== baseVideo ? laid(found.clip) : "overlay" as const, range: at, ...(clipId && { clipId }) };
+          if (OVERLAY_KEYS.has(key)) {
+            if (found && (found.track.kind === "audio" || found.track.hidden || found.clip.enabled === false)) return [];
+            return { facet: overKind ?? "overlay", range: at, ...(clipId && { clipId }) };
+          }
           if (key === "mediaId") {
-            if (found && found.track.id !== baseVideo) {
+            if (found?.track.kind === "audio") return { facet: "audio", range: at, ...(clipId && { clipId }) };
+            if (found && (found.track.hidden || found.clip.enabled === false)) return [];
+            if (found && visibleOverlay(found.track)) {
               const next = found.clip.kind === "media" && typeof patch.mediaId === "string" ? { ...found.clip, mediaId: patch.mediaId } : found.clip;
               return {
                 facet: laid(next),
@@ -443,7 +476,7 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
         const patch = Object.keys(patchObj);
         if (patch.includes("effects")) {
           const eff = Array.isArray(patchObj.effects) ? patchObj.effects as EffectFields[] : [];
-          const tk = trackKind(op.trackId);
+          const tk = trackById(op.trackId)?.kind;
           const sound = eff.length > 0 && eff.every(e => typeof e?.type === "string" && SOUND_EFFECTS.has(e.type));
           if (cleansVoice(eff)) return [{ facet: "voice" }];
           return [{ facet: sound || tk === "audio" ? "audio" : "overlay" }];
@@ -459,11 +492,7 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
       case "moveClip": {
         const clipId = typeof op.clipId === "string" ? op.clipId : undefined;
         const found = afterClip(op.clipId) ?? beforeClip(op.clipId);
-        if (found && visibleOverlay(found.track)) {
-          const over = laid(found.clip);
-          if (over === "graphic" || over === "broll") return [{ facet: over, range: range(found.clip), ...(clipId && { clipId }) }];
-        }
-        return [{ facet: "neutral", ...(clipId && { clipId }) }];
+        return [{ facet: timingFacet(found), range: range(found?.clip), ...(clipId && { clipId }) }];
       }
       case "addTrack": {
         const track = op.track as Partial<Track> | undefined;
@@ -569,6 +598,7 @@ function wholeSaveFacets(before: Timeline, after: Timeline, media: Clocks["media
   const beforeAudioClips: MediaClip[] = [];
   const beforeCaptions: Extract<Clip, { kind: "caption" }>[] = [];
   for (const track of before.tracks) {
+    if (track.kind === "video" && track.hidden) continue;
     for (const clip of track.clips) {
       if (clip.enabled === false) continue;
       if (clip.kind === "caption") beforeCaptions.push(clip);
@@ -590,6 +620,7 @@ function wholeSaveFacets(before: Timeline, after: Timeline, media: Clocks["media
   };
   const placed: Placed[] = [];
   for (const track of after.tracks) {
+    if (track.kind === "video" && track.hidden) continue;
     for (const clip of track.clips) {
       if (clip.enabled === false) continue;
       const span = rangeOf(clip);
