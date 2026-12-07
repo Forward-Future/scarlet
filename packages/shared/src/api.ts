@@ -497,6 +497,7 @@ export const TrashedProject = z.object({
   updatedAt: z.string().datetime().optional(),
   deletedAt: z.string().datetime(),
   purgeAt: z.string().datetime(),
+  busy: z.boolean().optional(),
   bytes: z.number().int().nonnegative().optional(),
   estimated: z.boolean().optional(),
 });

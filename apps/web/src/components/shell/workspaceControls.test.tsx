@@ -4,6 +4,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, Route, Routes, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ScarletApiError } from "@scarlet/shared/clientTransport";
 import { api, clientForDevice } from "../../lib/client";
 import { desktop } from "../../lib/desktop";
 import * as realtime from "../../lib/realtime";
@@ -698,4 +699,71 @@ it("shows a partial space total honestly when an older linked computer omits tra
   const rows = [...dialog.querySelectorAll(".empty-trash-row")];
   const remoteRow = rows.find(r => r.textContent?.includes("Remote cut"))!;
   expect(remoteRow.querySelector(".empty-trash-size")?.textContent).toBe("—");
+});
+
+it("warns about active jobs in Empty Trash and lets the user delete anyway with force", async () => {
+  const deletedAt = new Date().toISOString();
+  const purgeAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
+  let remaining = [{ id: "prj_busy", name: "Reimann2222", deletedAt, purgeAt, busy: true }];
+  vi.spyOn(api, "trash").mockImplementation(async () => ({ projects: remaining }));
+  vi.spyOn(desktop, "measureProjectStorage").mockResolvedValue({
+    prj_busy: { bytes: 24 * 1024 * 1024, files: 1, estimated: false },
+  });
+  const clean = vi.spyOn(api, "cleanStorage").mockImplementation(async () => {
+    remaining = [];
+    return { projects: 1 };
+  });
+
+  await mount(<TrashButton />);
+  await click([...el.querySelectorAll("button")].find(b => b.textContent?.includes("Trash (1)"))!);
+  const trashDialog = el.querySelector("dialog[open]")!;
+  expect(trashDialog.textContent).toContain("Active jobs");
+
+  await click([...trashDialog.querySelectorAll("button")].find(b => b.textContent?.trim() === "Empty Trash")!);
+  const confirmDialog = el.querySelector("dialog[open]")!;
+  expect(confirmDialog.textContent).toContain("Active jobs are still running on this project. Deleting now will stop them.");
+  expect(confirmDialog.querySelector(".empty-trash-busy")?.textContent).toBe("Active jobs");
+
+  const deleteAnyway = [...confirmDialog.querySelectorAll("button")].find(b => b.textContent?.trim() === "Delete anyway")!;
+  expect(deleteAnyway).toBeTruthy();
+  await click(deleteAnyway);
+  expect(clean).toHaveBeenCalledWith({
+    kind: "trash",
+    projects: [{ id: "prj_busy", deletedAt }],
+    force: true,
+  });
+});
+
+it("falls back to the active-jobs warning if a job starts mid-flight and shows an error if force still fails", async () => {
+  const deletedAt = new Date().toISOString();
+  const purgeAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
+  let remaining = [{ id: "prj_race", name: "Race project", deletedAt, purgeAt, busy: false }];
+  vi.spyOn(api, "trash").mockImplementation(async () => ({ projects: remaining }));
+  vi.spyOn(desktop, "measureProjectStorage").mockResolvedValue({
+    prj_race: { bytes: 1024 * 1024, files: 1, estimated: false },
+  });
+  const busyError = new ScarletApiError(409, "storage_busy", "Scarlet is working. Try again after the current jobs finish.");
+  const clean = vi.spyOn(api, "cleanStorage")
+    .mockRejectedValueOnce(busyError)
+    .mockImplementationOnce(async () => {
+      remaining = [];
+      return { projects: 1 };
+    });
+
+  await mount(<TrashButton />);
+  await click([...el.querySelectorAll("button")].find(b => b.textContent?.includes("Trash (1)"))!);
+  await click([...el.querySelectorAll("button")].find(b => b.textContent?.trim() === "Empty Trash")!);
+
+  const dialog = () => el.querySelector("dialog[open]")!;
+  expect(dialog().textContent).not.toContain("Active jobs are still running");
+  await click([...dialog().querySelectorAll("button")].find(b => b.textContent?.trim() === "Delete permanently")!);
+
+  // First click hit storage_busy: dialog stays open, shows warning instead of red error, and offers Delete anyway.
+  expect(clean).toHaveBeenNthCalledWith(1, { kind: "trash", projects: [{ id: "prj_race", deletedAt }] });
+  expect(dialog().querySelector('[role="alert"]')).toBeNull();
+  expect(dialog().textContent).toContain("Active jobs are still running on this project. Deleting now will stop them.");
+
+  await click([...dialog().querySelectorAll("button")].find(b => b.textContent?.trim() === "Delete anyway")!);
+  expect(clean).toHaveBeenNthCalledWith(2, { kind: "trash", projects: [{ id: "prj_race", deletedAt }], force: true });
+  expect(el.querySelector("dialog[open]")).toBeNull();
 });

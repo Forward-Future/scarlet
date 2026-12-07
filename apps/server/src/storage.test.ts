@@ -362,3 +362,92 @@ it("measures trashed project folder sizes on GET /trash?sizes=1 without followin
   expect(byId.get(id)).toMatchObject({ bytes: 4096, estimated: true });
   expect(byId.get(emptyId)).toMatchObject({ bytes: 0, estimated: false });
 });
+
+it("reports active jobs on GET /trash, ignores dead ingest_pid, and force-deletes busy trashed projects", async () => {
+  const ctx = workspace.ctx;
+  // Seed a dead ingest_pid on a second project to verify crashed ingests do not falsely report busy.
+  const staleId = ctx.repos.projects.insert(createProject("Stale ingest")).id;
+  ctx.paths.ensureProject(staleId);
+  ctx.db.prepare("INSERT INTO media (id,project_id,status,ingest_pid,json,created_at) VALUES (?,?,?,?,?,?)")
+    .run("med_stale", staleId, "ingesting", 999_999, JSON.stringify({ path: "stale.mov" }), "now");
+  await api("DELETE", `/projects/${staleId}`);
+
+  // Seed active work on `id`: a running transcription controller, an active render row, and tracked work tied to projectSignal.
+  const signal = ctx.projectSignal(id);
+  const transcriptController = new AbortController();
+  ctx.transcriptions.set("tsk_transcribe_1", { controller: transcriptController, done: Promise.resolve(null) });
+  ctx.repos.tasks.put({
+    id: "tsk_transcribe_1",
+    projectId: id,
+    kind: "transcribe",
+    state: "running",
+    agent: "api",
+    instruction: "Transcribe clip",
+    context: {},
+    createdBy: { type: "human", id: "usr_1", name: "Editor" },
+    hostId: null,
+    changeIds: [],
+    question: null,
+    summary: null,
+    createdAt: new Date().toISOString(),
+  });
+  ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)")
+    .run("rnd_busy", id, "k_busy", "v1", "full", "running", JSON.stringify({ id: "rnd_busy", queuePid: process.pid }), "now");
+
+  // Keep a tracked promise that finishes as soon as `signal` aborts.
+  const tracked = ctx.track(new Promise<void>(resolve => {
+    if (signal.aborted) resolve();
+    else signal.addEventListener("abort", () => resolve(), { once: true });
+  }), id);
+
+  ctx.repos.projects.softDelete(id);
+  const trashRes = await (await api("GET", "/trash")).json() as { projects: Array<{ id: string; deletedAt: string; busy?: boolean }> };
+  const busyProject = trashRes.projects.find(p => p.id === id)!;
+  const staleProject = trashRes.projects.find(p => p.id === staleId)!;
+  expect(busyProject.busy).toBe(true);
+  expect(staleProject.busy).toBe(false);
+
+  // Non-forced Trash cleanup still refuses busy projects.
+  const blocked = await api("POST", "/storage/cleanup", {
+    kind: "trash",
+    projects: [{ id, deletedAt: busyProject.deletedAt }],
+  });
+  expect(blocked.status).toBe(409);
+  expect(await blocked.json()).toMatchObject({ error: { code: "storage_busy" } });
+
+  // Cache cleanup never honors force on active projects.
+  const liveId = ctx.repos.projects.insert(createProject("Active render")).id;
+  ctx.paths.ensureProject(liveId);
+  ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)")
+    .run("rnd_live", liveId, "k_live", "v1", "full", "running", "{}", "now");
+  expect((await api("POST", "/storage/cleanup", {
+    kind: "cache",
+    projects: [{ id: liveId, deletedAt: null }],
+    force: true,
+  })).status).toBe(409);
+
+  // Restored project is still rejected even with force: true.
+  ctx.repos.projects.restore(staleId);
+  const restored = await api("POST", "/storage/cleanup", {
+    kind: "trash",
+    projects: [{ id: staleId, deletedAt: staleProject.deletedAt }],
+    force: true,
+  });
+  expect(restored.status).toBe(409);
+  expect(await restored.json()).toMatchObject({ error: { code: "storage_changed" } });
+
+  // Forced Trash cleanup stops active jobs and permanently deletes the project and folder.
+  const forced = await api("POST", "/storage/cleanup", {
+    kind: "trash",
+    projects: [{ id, deletedAt: busyProject.deletedAt }],
+    force: true,
+  });
+  expect(forced.status).toBe(200);
+  expect(signal.aborted).toBe(true);
+  expect(transcriptController.signal.aborted).toBe(true);
+  await tracked;
+  await settle();
+  expect(ctx.repos.projects.listDeleted().find(p => p.id === id)).toBeUndefined();
+  expect(ctx.repos.tasks.get("tsk_transcribe_1")).toBeNull();
+  expect(existsSync(ctx.paths.project(id))).toBe(false);
+});

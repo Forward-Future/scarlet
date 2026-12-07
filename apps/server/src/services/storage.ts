@@ -36,13 +36,16 @@ function checkedSubdir(ctx: Ctx, id: string, sub: "segments" | "renders" | "prox
   if (lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return dir;
 }
 
-/** Whether a project currently has a render queued or encoding, or an active source-cache worker. */
+/** Whether a project currently has a render queued or encoding, an active ingest, or an active source-cache worker. */
 function projectHasActiveMediaWork(ctx: Ctx, id: string): boolean {
   if (ctx.db.prepare(`SELECT 1 WHERE
     EXISTS (SELECT 1 FROM renders WHERE project_id=? AND state IN ('queued','running')) OR
     EXISTS (SELECT 1 FROM media m JOIN projects p ON p.id=m.project_id
       WHERE m.project_id=? AND m.status NOT IN ('ready','failed')
-      AND (m.ingest_pid IS NOT NULL OR (p.deleted_at IS NULL AND p.media_paused=0)))`).get(id, id)) return true;
+      AND p.deleted_at IS NULL AND p.media_paused=0)`).get(id, id)) return true;
+  const ingestWorkers = ctx.db.prepare(`SELECT DISTINCT ingest_pid FROM media
+    WHERE project_id=? AND status NOT IN ('ready','failed') AND ingest_pid IS NOT NULL`).all(id) as { ingest_pid: number }[];
+  if (ingestWorkers.some(({ ingest_pid }) => engineIsAlive(ctx, ingest_pid))) return true;
   const cacheWorkers = ctx.db.prepare(`SELECT DISTINCT r.worker_pid FROM source_cache_requests r
     JOIN media m ON m.id=r.media_id WHERE m.project_id=? AND r.worker_pid IS NOT NULL`).all(id) as { worker_pid: number }[];
   return cacheWorkers.some(({ worker_pid }) => engineIsAlive(ctx, worker_pid));
@@ -257,10 +260,17 @@ export async function storageProjects(ctx: Ctx): Promise<StorageProject[]> {
 }
 
 /** `sourceMissing` is what `missingSource` said of the project, asked before the transaction this check runs in. */
-export function validateSelection(ctx: Ctx, selected: StorageSelection, sourceMissing = false) {
+export function validateSelection(
+  ctx: Ctx,
+  selected: StorageSelection,
+  sourceMissing = false,
+  opts?: { allowBusy?: boolean },
+) {
   const current = ctx.db.prepare("SELECT deleted_at FROM projects WHERE id=?").get(selected.id) as { deleted_at: string | null } | undefined;
   if (!current || current.deleted_at !== selected.deletedAt) throw conflict("storage_changed", "The project changed. Rescan storage.");
-  if (projectBusy(ctx, selected.id)) throw conflict("storage_busy", "Scarlet is working. Try again after the current jobs finish.");
+  if (!(opts?.allowBusy && selected.deletedAt !== null) && projectBusy(ctx, selected.id)) {
+    throw conflict("storage_busy", "Scarlet is working. Try again after the current jobs finish.");
+  }
   checkedProjectDir(ctx, selected.id);
   if (!selected.deletedAt && sourceMissing) {
     throw conflict("storage_source_missing", "Reconnect missing project media before clearing its cache.");

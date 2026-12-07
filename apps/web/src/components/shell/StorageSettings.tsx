@@ -198,7 +198,7 @@ export function StorageSettings() {
     () => [...(scan?.projects.filter(p => !p.deletedAt) ?? [])].sort((a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name)),
     [scan],
   );
-  const eligible = useMemo(() => scan?.projects.filter(p => !p.busy && !p.missingSource) ?? [], [scan]);
+  const eligible = useMemo(() => scan?.projects.filter(p => (p.deletedAt ? true : !p.busy && !p.missingSource)) ?? [], [scan]);
   const eligibleCache = useMemo(() => active.filter(p => !p.busy && !p.missingSource && p.files > 0), [active]);
   const eligibleCacheBreakdowns = useMemo(() => {
     let previewExport = 0;
@@ -510,7 +510,7 @@ export function StorageSettings() {
               <button
                 type="button"
                 className="btn-danger usage-row-action"
-                disabled={lock || trash.some(p => p.busy)}
+                disabled={lock}
                 onClick={() => select({ kind: "trash", rows: trash })}
               >
                 Empty Trash
@@ -534,11 +534,12 @@ export function StorageSettings() {
                     <div key={p.id} className="usage-storage-item">
                       <div className="usage-storage-row">
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-[13px] font-medium text-fg">{p.name}</div>
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="truncate text-[13px] font-medium text-fg">{p.name}</span>
+                            {p.busy && <span className="empty-trash-busy">Active jobs</span>}
+                          </div>
                           <div className="text-[11.5px] text-muted mt-0.5">
-                            {p.busy
-                              ? "Cleanup paused during active work"
-                              : trashedLine(p.deletedAt!, p.purgeAt)}
+                            {trashedLine(p.deletedAt!, p.purgeAt)}
                           </div>
                         </div>
                         <span className="text-[13px] font-medium tabular-nums text-fg shrink-0">
@@ -571,15 +572,17 @@ export function StorageSettings() {
             deletedAt: r.deletedAt!,
             device: thisComputer,
             size: { bytes: r.bytes, estimated: r.estimated },
+            busy: r.busy,
           }))}
           onClose={() => select(undefined)}
-          onConfirm={async () => {
+          onConfirm={async ({ force }) => {
             // What the last cleanup said doesn't stand beside this one's failure.
             setNotice("");
             try {
               await computerApi().cleanStorage({
                 kind: "trash",
                 projects: selection.rows.map(({ id, deletedAt }) => ({ id, deletedAt })),
+                ...(force && { force: true }),
               });
               setNotice("Trash emptied.");
             } finally {
