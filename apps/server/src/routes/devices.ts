@@ -20,6 +20,8 @@ export function deviceRoutes(ctx:Ctx) {
   const progress = new Map<string,number>();
   const sendThumbs = new AnalysisCache<Buffer>(buf => buf.length, 16 * 1024 * 1024, 3);
   r.get("/", async c => c.json(await devices(ctx).view()));
+  // Lightweight local identity (name and hardware kind) without waiting on Tailscale startup or peer probes.
+  r.get("/self", async c => c.json(await devices(ctx).identity()));
   // Signing in opens Tailscale's page in the browser; the same account on each computer links them.
   r.post("/sign-in", async c => c.json(await devices(ctx).signIn()));
   r.post("/sign-out", async c => c.json(await devices(ctx).signOut()));
@@ -29,8 +31,16 @@ export function deviceRoutes(ctx:Ctx) {
   // This computer's desktop app says how its own update stands, and hears of a restart another computer asked for.
   r.put("/app-update", async c => c.json(devices(ctx).updates.report(await jsonBody(c, AppUpdateReport))));
   // The editor's other computers, their installed versions, and any updates ready to install.
-  r.get("/updates", async c => c.json({ computers: await devices(ctx).updates.others() }));
-  r.post("/updates/check", async c => c.json({ computers: await devices(ctx).updates.others(true) }));
+  r.get("/updates", async c => {
+    const links = devices(ctx);
+    const [device, computers] = await Promise.all([links.identity(), links.updates.others()]);
+    return c.json({ device, computers });
+  });
+  r.post("/updates/check", async c => {
+    const links = devices(ctx);
+    const [device, computers] = await Promise.all([links.identity(), links.updates.others(true)]);
+    return c.json({ device, computers });
+  });
   r.post("/updates/restart", async c => {
     const { ids, offers } = await jsonBody(c, z.object({
       ids: z.array(DeviceId).max(64).optional(),

@@ -7,6 +7,7 @@ import { buildDb, PRJ } from "./mock/fixtures";
 
 const fetchState = vi.hoisted(() => ({
   view: null as LinkedDevicesView | null,
+  self: null as { id: string; name: string; kind?: "laptop" | "desktop" | "mac-studio" } | null,
   devices: [] as DeviceProjects[],
   sends: [] as FileSend[],
   calls: [] as string[],
@@ -23,6 +24,9 @@ vi.mock("./client", () => ({
     if (path === "/api/devices") {
       return new Response(JSON.stringify(fetchState.view), { status: 200, headers: { "content-type": "application/json" } });
     }
+    if (path === "/api/devices/self") {
+      return new Response(JSON.stringify(fetchState.self ?? fetchState.view?.device ?? null), { status: 200, headers: { "content-type": "application/json" } });
+    }
     if (path === "/api/devices/projects?cached=1") {
       return new Response(JSON.stringify({ devices: fetchState.devices }), { status: 200, headers: { "content-type": "application/json" } });
     }
@@ -33,7 +37,7 @@ vi.mock("./client", () => ({
   }),
 }));
 
-const { changeFileSend, clearDeviceCache, useDeviceList, useFileSends } = await import("./linkedDevices");
+const { cachedComputer, changeFileSend, clearDeviceCache, rememberLocalComputer, useDeviceList, useFileSends, useLocalComputer } = await import("./linkedDevices");
 
 const here = { id: "11111111-1111-4111-8111-111111111111", name: "MacBook Pro" };
 const studio = { id: "22222222-2222-4222-8222-222222222222", name: "Mac Studio" };
@@ -233,4 +237,28 @@ it("applies sends returned by changeFileSend immediately and ignores older in-fl
   // Turning the hook off clears stale sends.
   await act(async () => root.render(<Probe on={false} />));
   expect(el.querySelector("div")?.getAttribute("data-ids")).toBe("");
+});
+
+it("loads local computer identity via /devices/self and keeps its laptop kind after the 5-minute peer cache expires", async () => {
+  fetchState.self = { id: here.id, name: "Matthew’s MacBook Pro", kind: "laptop" };
+
+  function Probe() {
+    const device = useLocalComputer();
+    return <div data-name={device.name} data-kind={device.kind ?? ""} />;
+  }
+
+  await act(async () => root.render(<Probe />));
+  await vi.waitFor(() => expect(el.querySelector("div")?.getAttribute("data-kind")).toBe("laptop"));
+  expect(el.querySelector("div")?.getAttribute("data-name")).toBe("Matthew’s MacBook Pro");
+  expect(fetchState.calls).toEqual(["GET /api/devices/self"]);
+
+  // Even after sessionStorage is cleared (fresh window / expired 5-minute TTL), cachedComputer keeps the remembered laptop identity.
+  sessionStorage.clear();
+  expect(cachedComputer()).toEqual({ id: here.id, name: "Matthew’s MacBook Pro", kind: "laptop" });
+
+  // Updating local identity from another endpoint (such as /devices/updates) notifies mounted subscribers immediately.
+  await act(async () => {
+    rememberLocalComputer({ id: here.id, name: "Travel MacBook", kind: "laptop" });
+  });
+  expect(el.querySelector("div")?.getAttribute("data-name")).toBe("Travel MacBook");
 });

@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import { computerKindFromName, type ComputerKind } from "@scarlet/shared";
 
 const exec = promisify(execFile);
-const options = { timeout: 2500, windowsHide: true };
+const options = { timeout: 5000, windowsHide: true };
 
 /** Windows and Linux both report SMBIOS enclosure types. Ignore docks and unidentified enclosures. */
 export function chassisKind(types: string): ComputerKind | undefined {
@@ -17,13 +17,33 @@ export function chassisKind(types: string): ComputerKind | undefined {
   return undefined;
 }
 
+/** Built-in battery detection for macOS fallback when system_profiler is slow or unavailable. */
+export function macBatteryIsBuiltIn(output: string): boolean {
+  return /"built-in"\s*=\s*Yes\b/i.test(output);
+}
+
+async function detectDarwinComputerKind(): Promise<ComputerKind | undefined> {
+  try {
+    const { stdout } = await exec("/usr/sbin/system_profiler", ["-json", "SPHardwareDataType"], options);
+    const model = JSON.parse(stdout).SPHardwareDataType?.[0]?.machine_name;
+    const kind = typeof model === "string" ? computerKindFromName(model) : undefined;
+    if (kind) return kind;
+  } catch { /* Fall back to faster kernel and IOKit probes below. */ }
+  try {
+    const { stdout } = await exec("/usr/sbin/sysctl", ["-n", "hw.model"], options);
+    const kind = computerKindFromName(stdout.trim());
+    if (kind) return kind;
+  } catch { /* Apple Silicon model IDs (e.g. Mac17,7) need a battery check to identify laptops. */ }
+  try {
+    const { stdout } = await exec("/usr/sbin/ioreg", ["-rc", "AppleSmartBattery", "-d", "1"], options);
+    if (macBatteryIsBuiltIn(stdout)) return "laptop";
+  } catch { /* Desktop Macs have no built-in battery. */ }
+  return undefined;
+}
+
 export async function detectComputerKind(): Promise<ComputerKind | undefined> {
   try {
-    if (process.platform === "darwin") {
-      const { stdout } = await exec("/usr/sbin/system_profiler", ["-json", "SPHardwareDataType"], options);
-      const model = JSON.parse(stdout).SPHardwareDataType?.[0]?.machine_name;
-      return typeof model === "string" ? computerKindFromName(model) : undefined;
-    }
+    if (process.platform === "darwin") return await detectDarwinComputerKind();
     if (process.platform === "win32") {
       const { stdout } = await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
         "(Get-CimInstance Win32_SystemEnclosure).ChassisTypes"], options);
