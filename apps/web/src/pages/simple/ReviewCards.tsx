@@ -7,7 +7,7 @@ import { SourceLink, SourceRow } from "../../components/review/EditSource";
 import { OtherTakes } from "../../components/review/OtherTakes";
 import { ReviewActions } from "../../components/review/ReviewActions";
 import { AddTodo, EditVersion, RejectEdit, type RejectedEdit } from "../../components/review/ThreadEdits";
-import { Linked, SourceLinks, linkedText } from "../../components/ui/Linked";
+import { Linked, linkedText } from "../../components/ui/Linked";
 import { Icon } from "../../components/ui/primitives";
 import { useProjectStore } from "../../stores/project";
 import { editCardContent, editNote, editRowTitle } from "../../lib/editKind";
@@ -243,29 +243,27 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
   const hasChecks = content.checks.length > 0;
   const hasSeveral = content.checks.length > 1;
   const fallbackLabel = !editDid && !shownMarker && !selectedMoment ? editRowTitle(reviewingEdit).trim() : "";
-  const heading = editDid ?? (fallbackLabel && (hasChecks || content.sources.length > 0 || (content.note && fallbackLabel.toLowerCase() !== content.note.trim().toLowerCase()))
+  const heading = editDid ?? (fallbackLabel && (hasChecks || (content.note && fallbackLabel.toLowerCase() !== content.note.trim().toLowerCase()))
     ? <p className="edit-card-what">{fallbackLabel}</p> : undefined);
-  // Keep every card at most 3 lines at rest: heading + sources share line 1, checks sit on line 2, and a note beside a
-  // check clamps to 1 line (expanding on click if clipped). When a heading already has 2+ warnings, skip the dim note.
+  // Keep every card at most 3 lines at rest: heading on line 1, amber-dot check on line 2, and a 1-line expandable note
+  // on line 3 (up to 2 lines when unflagged). When a heading already has 2+ warnings, skip the dim note.
   const showNote = Boolean(content.note) && !(heading && hasSeveral);
   const note = showNote ? <EditNote key={editKey(reviewingEdit)} text={content.note!} compact oneLine={hasChecks} /> : null;
   const checkTimeLink = (range: TimeRange, index: number, cue?: string) =>
     <button type="button" className="simple-link edit-card-check-time" aria-label={cue && `Check: ${cue}, ${checkSpan(range)}`}
       title={`Play the part to check, ${checkSpan(range)}`} onClick={e => { blurOnPointerClick(e); onPlayCheck(index); }}>{checkSpan(range)}</button>;
-  const sourcesInHead = Boolean(heading && content.sources.length > 0);
-  const structured = Boolean(heading || hasChecks || content.sources.length > 0);
+  const structured = Boolean(heading || hasChecks);
   return <section className={restored ? "edit-card is-restored" : "edit-card"} role="region" aria-label="Applied edit">
     {/* Whose footage is playing, and nothing else: the lit icon in the row under it is the way back, and names its key. */}
     {visiting && <PlayingTakenOut at={visiting.at} />}
     <div className="edit-card-bar">
-      {/* Compact 3-line max card text: title (+ inline sources), amber-dot check line(s), and 1-line expandable note. */}
+      {/* Compact 3-line max card text: title, amber-dot check line(s), and 1-line expandable note. */}
       {structured ? <div className="edit-card-text">
-        {sourcesInHead ? <div className="edit-card-head">{heading}<SourceLinks links={content.sources} /></div> : heading}
+        {heading}
         {hasChecks && <ul className="edit-card-checks" aria-label={hasSeveral ? "Warnings on this edit" : "What to check"}>{content.checks.map(cue =>
           <li key={cue.index}><span className="edit-card-check-body" title={linkedText(cue.text, true)}><Linked text={cue.text} compact /></span>
             {hasSeveral && reviewRange && cue.range && checkTimeLink(cue.range, cue.index, cue.text)}</li>)}</ul>}
         {note}
-        {!sourcesInHead && <SourceLinks links={content.sources} />}
       </div> : note}
       {/* A moment of a pass's list is its edits together: the tag says how many, and names them on hover. */}
       {selectedMoment && <span className="edit-card-length is-kind" title={selectedMoment.members.map(e => e.label).join("\n")}>

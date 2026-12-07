@@ -131,7 +131,7 @@ describe("the note on an applied edit's card", () => {
 });
 
 describe("structured edit card content", () => {
-  it("separates check, plain note, and clean source links without duplicating the check", () => {
+  it("separates check and plain note, strips standalone source URLs, and avoids duplicating the check", () => {
     const content = editCardContent(edit({
       label: "The warning, joint statement and market reaction",
       reason: "Plotted Dec 2–3 prices from Yahoo Finance. https://finance.yahoo.com/quote/BTC-USD/history and https://finance.yahoo.com/quote/NET/history. Check the market window.",
@@ -140,10 +140,6 @@ describe("structured edit card content", () => {
     expect(content).toEqual({
       checks: [{ text: "Check the market window.", index: 0 }],
       note: "Plotted Dec 2–3 prices from Yahoo Finance.",
-      sources: [
-        { url: "https://finance.yahoo.com/quote/BTC-USD/history", label: "Yahoo Finance · BTC-USD" },
-        { url: "https://finance.yahoo.com/quote/NET/history", label: "Yahoo Finance · NET" },
-      ],
     });
   });
 
@@ -151,22 +147,20 @@ describe("structured edit card content", () => {
     expect(editCardContent(edit({ label: "wrap", check: REVISED_CHECK, summary: "Kept the wrap's last word" }))).toEqual({
       checks: [],
       note: "Kept the wrap's last word",
-      sources: [],
     });
   });
 
-  it("surfaces a marker's later recheck on a check line and keeps the to-do ask as the note", () => {
+  it("keeps found links intact on a to-do marker's recheck line while keeping the to-do ask as the note", () => {
     const content = editCardContent(edit({
       label: "Kontorovich clip",
       marker: true,
       todo: "Insert the Kontorovich clip here.",
-      check: "Found it, from 8:28. https://www.youtube.com/watch?v=zqzk43bSdDI&t=508s",
+      check: "Found it, from 8:28: https://www.youtube.com/watch?v=zqzk43bSdDI&t=508s",
       recheck: "2026-11-24T01:43:07.000Z",
     }));
     expect(content).toEqual({
-      checks: [{ text: "Found it, from 8:28.", index: 0 }],
+      checks: [{ text: "Found it, from 8:28: https://www.youtube.com/watch?v=zqzk43bSdDI&t=508s", index: 0 }],
       note: "Insert the Kontorovich clip here.",
-      sources: [{ url: "https://www.youtube.com/watch?v=zqzk43bSdDI&t=508s", label: "YouTube" }],
     });
   });
 
@@ -181,7 +175,6 @@ describe("structured edit card content", () => {
     expect(single).toEqual({
       checks: [{ text: "Should the demo switch?", range: { start: 10, end: 10 }, index: 0 }],
       note: "Plays with the camera mic.",
-      sources: [],
     });
 
     const multi = editCardContent(edit({
