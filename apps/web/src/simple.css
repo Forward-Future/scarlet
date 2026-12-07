@@ -707,13 +707,19 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 1
 .edit-card-bar .edit-card-title.is-clipped, .edit-card-bar .edit-card-title.is-open { cursor: pointer; }
 .edit-card-bar .edit-card-title.is-open { display: block; }
 .edit-card-unchecked { color: var(--color-muted); }
-/* Max 3 lines at rest: clean title, 1-line amber-dot check when flagged, and 1-line expandable note. */
-.edit-card-bar > .edit-card-text { flex: 1 1 12rem; min-width: 0; display: grid; gap: 4px; }
-.edit-card-checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
-.edit-card-checks li { display: flex; align-items: baseline; gap: 7px; min-width: 0; font-size: 12.5px; line-height: 1.4; color: var(--color-muted); }
-.edit-card-checks li::before { content: ""; flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--color-warn); transform: translateY(-1.5px); }
-.edit-card-check-body { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.edit-card-what { margin: 0; min-width: 0; font-size: 13px; font-weight: 500; line-height: 1.4; color: var(--color-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* One label column keeps the two sides and the review cue aligned, even when a check has a time link. */
+.edit-card-bar > :is(.edit-card-text, .edit-card-row) { flex: 1 1 12rem; }
+.edit-card-text, .edit-card-checks { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.edit-card-row { display: grid; grid-template-columns: 49px minmax(0, 1fr); column-gap: 10px; align-items: baseline;
+  min-width: 0; font-size: 13px; font-weight: 400; line-height: 1.4; color: var(--color-muted); }
+.edit-card-label { font-size: 12px; font-weight: 500; color: var(--color-dim); }
+.edit-card-checks { list-style: none; margin: 0; padding: 0; gap: 3px; }
+.edit-card-checks li { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
+.edit-card-check-body, .edit-card-what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.edit-card-check-body { flex: 1 1 auto; }
+.edit-card-what { margin: 0; color: var(--color-fg); font-weight: 500; }
+.edit-card-row[data-label="Before"] .edit-card-what { color: var(--color-muted); font-weight: 400; }
+.edit-card-row:is([data-label="Check"], [data-label="To do"], [data-label="Proposal"], [data-label="Edit"]) .edit-card-title { font-size: inherit; color: inherit; }
 .edit-card-what .review-removed { padding: 0; background: none; color: var(--color-bad); text-decoration: none; }
 .edit-card.is-call .edit-card-what .review-removed { color: var(--color-warn); }
 .edit-card-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; color: var(--color-dim); }

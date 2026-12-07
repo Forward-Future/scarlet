@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { emptyTimeline, makeMediaClip, type MediaAsset, type Timeline, type Transcript } from "@scarlet/timeline";
 import { api } from "../../lib/client";
+import { forgetTranscriptPages } from "../transcript/useTranscriptWindow";
 import { CutWordsLine, EditPassage } from "./CutTranscript";
 import { OtherTakes } from "./OtherTakes";
 import { cutSource, otherTakes } from "./retakeLookup";
@@ -28,6 +29,7 @@ let container: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  forgetTranscriptPages();
   container = document.createElement("div");
   root = createRoot(container);
 });
@@ -37,6 +39,74 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 const settle = () => act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
+
+const line = (label: string) => container.querySelector<HTMLElement>(`[data-label="${label}"] .edit-card-what`);
+async function compare(start: number, end: number, options: { others?: { start: number; end: number }[]; showAfter?: boolean } = {}) {
+  await act(async () => root.render(<CutWordsLine timeline={timeline()} media={[mic]} range={{ start, end }} length={`${end - start} s`} {...options} />));
+  await settle();
+}
+
+it("shows the precise repeated words that came out and updates the join when a trim moves", async () => {
+  const segment = spoken("bug, which was which was j- which was just a couple", 10, 1);
+  vi.spyOn(api, "transcript").mockResolvedValue({ id: "tr_mic", mediaId: "mic", segments: [segment] } as Transcript);
+  await compare(11, 16);
+  expect(line("Before")?.textContent).toBe("…bug, which was which was j- which was just a couple…");
+  expect(line("Before")?.querySelector("del")?.textContent).toBe("which was which was j-");
+  expect(line("After")?.textContent).toBe("…bug, which was just a couple…");
+  await compare(13, 16);
+  expect(line("Before")?.querySelector("del")?.textContent).toBe("which was j-");
+  expect(line("After")?.textContent).toBe("…bug, which was which was just a couple…");
+});
+
+it("skips other cuts only in After and selects the nearest surviving context on either side", async () => {
+  const segment = spoken("one two three four five six remove seven eight nine ten eleven twelve thirteen.", 10, 1);
+  vi.spyOn(api, "transcript").mockResolvedValue({ id: "tr_mic", mediaId: "mic", segments: [segment] } as Transcript);
+  await compare(16, 17, { others: [{ start: 13, end: 16 }, { start: 17, end: 23 }] });
+  expect(line("Before")?.textContent).toBe("…four five six remove seven eight nine ten eleven twelve…");
+  expect(line("After")?.textContent).toBe("…one two three thirteen.");
+});
+
+it("places words by their midpoints across an earlier cut and stops at the sentence end", async () => {
+  const segments = [spoken("still um", 38, 1), spoken("gone", 50), spoken("here. Next sentence.", 60, 1)];
+  vi.spyOn(api, "transcript").mockResolvedValue({ id: "tr_mic", mediaId: "mic", segments } as Transcript);
+  // The earlier cut puts source second 60 at second 40 on this timeline.
+  await compare(39.15, 40.15);
+  expect(line("Before")?.textContent).toBe("…still um here.");
+  expect(line("Before")?.querySelector("del")?.textContent).toBe("um");
+  expect(line("After")?.textContent).toBe("…still here.");
+});
+
+it("shows an interior pause as a duration, and uses a single Cut row without a reliable join", async () => {
+  vi.spyOn(api, "transcript").mockResolvedValue({ id: "tr_mic", mediaId: "mic", segments: [spoken("wait", 10), spoken("here.", 13)] } as Transcript);
+  await compare(11, 13);
+  expect(line("Before")?.querySelector("del")?.textContent).toBe("2 s");
+  expect(line("After")?.textContent).toBe("…wait here.");
+  await compare(10, 11, { showAfter: false });
+  expect(line("Cut")?.textContent).toBe("“wait”");
+  expect(line("After")).toBeNull();
+  await compare(10, 14);
+  expect(line("Cut")?.textContent).toBe("“wait here.”");
+  await compare(14, 16);
+  expect(line("Cut")?.textContent).toBe("2 s");
+  expect(line("Before")).toBeNull();
+});
+
+it("keeps both ends of a long cut and shows only real context at a boundary", async () => {
+  const segment = spoken("a b c d e f g h i j k l finish.", 0, 1);
+  vi.spyOn(api, "transcript").mockResolvedValue({ id: "tr_mic", mediaId: "mic", segments: [segment] } as Transcript);
+  await compare(0, 12);
+  expect(line("Before")?.querySelector("del")?.textContent).toBe("a b c d e … h i j k l");
+  expect(line("Before")?.title).toBe(segment.text);
+  expect(line("After")?.textContent).toBe("finish.");
+});
+
+it("does not invent a comparison when the transcript is unavailable", async () => {
+  vi.spyOn(api, "transcript").mockRejectedValue(new Error("Transcript unavailable"));
+  await compare(1, 3);
+  expect(line("Cut")?.textContent).toBe("2 s");
+  expect(line("Before")).toBeNull();
+  expect(line("After")).toBeNull();
+});
 
 it("reads an edit card's cut as the words either side of one mark, which opens a long cut's words, with no speaker tags", async () => {
   const segment = spoken("It broke last week. click the problem is still building on my computer okay test the new model from Deepseek flew under the radar.", 10);
@@ -80,13 +150,13 @@ it("styles cut words in red (and calls in amber) without a strikethrough", async
   try {
     await act(async () => root.render(<>
       <section className="edit-card">
-        <CutWordsLine timeline={timeline()} media={[mic]} range={{ start: 9.9, end: 14.5 }} length="4.6 s" verb="Cut" />
+        <CutWordsLine timeline={timeline()} media={[mic]} range={{ start: 9.9, end: 14.5 }} length="4.6 s" />
         <div className="thread-passage">
           <EditPassage timeline={timeline()} media={[mic]} range={{ start: 9.9, end: 11.5 }} length="1.6 s" />
         </div>
       </section>
       <section className="edit-card is-call">
-        <CutWordsLine timeline={timeline()} media={[mic]} range={{ start: 9.9, end: 14.5 }} length="4.6 s" verb="Cut" />
+        <CutWordsLine timeline={timeline()} media={[mic]} range={{ start: 9.9, end: 14.5 }} length="4.6 s" />
       </section>
     </>));
     await settle();

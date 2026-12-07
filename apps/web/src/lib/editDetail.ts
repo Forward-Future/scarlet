@@ -1,5 +1,6 @@
-import { clipRange, splitEditWords, transitionDetailLabel, transitionKindLabel, type Change, type Clip, type MediaAsset, type Timeline, type TimeRange, type Transition } from "@scarlet/timeline";
+import { clipRange, shiftClip, splitClip, splitEditWords, transitionDetailLabel, transitionKindLabel, type Change, type Clip, type MediaAsset, type MediaClip, type Timeline, type TimelineOp, type TimeRange, type Transition } from "@scarlet/timeline";
 import type { EditKind } from "@scarlet/shared";
+import { distinctClock } from "./format";
 
 type Op = Record<string, unknown>;
 
@@ -129,19 +130,14 @@ export function editTransitionWord(
   return transitionKindLabel(findEditTransition(change, edit, timeline));
 }
 
-/**
- * One plain line that says exactly what an edit did, from the steps of the change that made it: the words a caption
- * reads, the file laid over the picture, how far a zoom goes, how loud the sound now plays, how far a join's sound
- * leads or trails its picture. None when the steps say nothing a line can name, or the edit is a cut, whose words are
- * read from its transcript. `fps` lets a split edit under a second read in frames.
- */
-export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind?: EditKind; range: TimeRange; at?: number },
-  { timeline, before, media, fps }: { timeline?: Timeline | null; before?: Timeline | null; media: readonly Pick<MediaAsset, "id" | "name">[]; fps?: number }): string | undefined {
-  if (!change || !edit.kind || !DETAILED.has(edit.kind)) return;
-  if (edit.kind === "transition") {
-    const tx = findEditTransition(change, edit, timeline);
-    if (tx) return transitionWords(tx);
-  }
+interface EditDetailContext {
+  timeline?: Timeline | null;
+  before?: Timeline | null;
+  media: readonly Pick<MediaAsset, "id" | "name">[];
+  fps?: number;
+}
+
+function detailContext(target: TimeRange, media: EditDetailContext["media"]) {
   const mediaName = (clip: Clip | undefined) => {
     if (clip?.kind !== "media") return;
     const labeled = helpfulName(clip.label);
@@ -154,9 +150,27 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
     try { return clipRange(clip); } catch { return; }
   };
   // A clip that only touches an edit of some length belongs to the edit beside it: a punch-in starting where an inset ends.
-  const near = (range: TimeRange | undefined) => !range || (range.start <= edit.range.end + SLACK && range.end >= edit.range.start - SLACK
-    && (edit.range.end - edit.range.start <= TOUCH || range.end - range.start <= TOUCH
-      || Math.min(range.end, edit.range.end) - Math.max(range.start, edit.range.start) > TOUCH));
+  const near = (range: TimeRange | undefined) => !range || (range.start <= target.end + SLACK && range.end >= target.start - SLACK
+    && (target.end - target.start <= TOUCH || range.end - range.start <= TOUCH
+      || Math.min(range.end, target.end) - Math.max(range.start, target.start) > TOUCH));
+
+  return { mediaName, rangeOf, near };
+}
+
+/**
+ * One plain line that says exactly what an edit did, from the steps of the change that made it: the words a caption
+ * reads, the file laid over the picture, how far a zoom goes, how loud the sound now plays, how far a join's sound
+ * leads or trails its picture. None when the steps say nothing a line can name, or the edit is a cut, whose words are
+ * read from its transcript. `fps` lets a split edit under a second read in frames.
+ */
+export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind?: EditKind; range: TimeRange; at?: number },
+  { timeline, before, media, fps }: EditDetailContext): string | undefined {
+  if (!change || !edit.kind || !DETAILED.has(edit.kind)) return;
+  if (edit.kind === "transition") {
+    const tx = findEditTransition(change, edit, timeline);
+    if (tx) return transitionWords(tx);
+  }
+  const { mediaName, rangeOf, near } = detailContext(edit.range, media);
 
   // Whole-timeline saves carry no ops: read the framing, text, speed, or overlay directly from the clips in this range.
   if (!change?.ops?.length) {
@@ -443,4 +457,160 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
   // Two say most edits whole. A change of many steps (a run of captions) names its first two and counts the rest.
   const shown = lines.slice(0, 2).join(" · ");
   return lines.length > 2 ? `${shown} · ${lines.length - 2} more` : shown;
+}
+
+type Comparison = { before: string; after: string };
+
+function speedLabel(clip: MediaClip) {
+  if (clip.freezeFrame) return "Freeze frame";
+  const speeds = clip.speedKeyframes?.map(k => k.speed) ?? [];
+  const rate = (value: number) => `${Math.round(value * 100) / 100}×`;
+  const low = speeds.length ? Math.min(...speeds) : clip.speed ?? 1;
+  const high = speeds.length ? Math.max(...speeds) : low;
+  const speed = low === high ? rate(low) : `${rate(low)} – ${rate(high)}`;
+  return `${speed} speed${clip.reverse ? ", reversed" : ""}`;
+}
+
+function scaleLabel(clip: MediaClip) {
+  const scales = clip.keyframes?.flatMap(k => k.transform?.scale === undefined ? [] : [percent(k.transform.scale)]) ?? [];
+  if (scales.length > 1 && scales[0] !== scales.at(-1)) return `Scale ${scales[0]} → ${scales.at(-1)}`;
+  if (scales.some(scale => scale !== scales[0])) return `Scale ${scales[0]} → ${scales.find(scale => scale !== scales[0])} → ${scales.at(-1)}`;
+  return `Scale ${scales[0] ?? percent(clip.transform?.scale ?? 1)}`;
+}
+
+function positionLabel(clip: MediaClip) {
+  const { x = 0, y = 0 } = clip.transform ?? {};
+  const horizontal = roundedPercent(x) && `${percent(Math.abs(x))} ${x < 0 ? "left" : "right"}`;
+  const vertical = roundedPercent(y) && `${percent(Math.abs(y))} ${y < 0 ? "up" : "down"}`;
+  return [horizontal, vertical].filter(Boolean).join(", ") || "Centered";
+}
+
+function levelLabel(clip: MediaClip, name: string) {
+  const volume = clip.volume ?? 1;
+  const level = volume === 0 ? "muted" : levelWords(clip.volumeKeyframes, volume) ?? decibels(20 * Math.log10(volume));
+  return `${name} ${level}`;
+}
+
+/**
+ * Match both sides to the same clip and setting. A saved patch supplies the new value even if another edit
+ * has changed it again since. With no trustworthy pair the card uses its one-sided description instead.
+ */
+export function editComparison(
+  change: Partial<Pick<Change, "ops" | "toVersion" | "appliedVersion">> | undefined,
+  edit: { kind?: EditKind; range: TimeRange; at?: number; label?: string },
+  { timeline, before, media, fps }: EditDetailContext,
+): Comparison | undefined {
+  const kind = edit.kind;
+  if (!change || !kind || kind === "cut" || kind === "other") return;
+  const { mediaName, rangeOf, near } = detailContext(edit.range, media);
+  const matches = (clip: Clip) => kind === "transition" ? Math.abs(clip.timelineIn - transitionJoinAt(edit)) <= SLACK : near(rangeOf(clip));
+  const previous = new Map<string, Clip>();
+  const tracks = new Map<string, string>();
+  const clipTracks = new Map<string, string>();
+  for (const track of timeline?.tracks ?? []) tracks.set(track.id, track.kind);
+  for (const track of before?.tracks ?? []) {
+    tracks.set(track.id, track.kind);
+    for (const clip of track.clips) { previous.set(clip.id, clip); clipTracks.set(clip.id, track.id); }
+  }
+  const changes = new Map<string, Clip | undefined>();
+  const updates: Comparison[] = [];
+  const pair = (a?: string, b?: string) => { if (a && b && a !== b) updates.push({ before: a, after: b }); };
+
+  const add = (clip: Clip, trackId: string) => {
+    if (!clip?.id) return;
+    changes.set(clip.id, clip);
+    clipTracks.set(clip.id, trackId);
+  };
+  const ops = (change.ops ?? []) as TimelineOp[];
+  if (!before && ops.some(op => op.op === "removeClip" || op.op === "removeTrack")) return;
+  if (!ops.length) {
+    // A whole-timeline save has no patch. Only compare its own saved version, never a later working copy.
+    const version = change.appliedVersion ?? change.toVersion;
+    if (!before || !timeline || (version && timeline.version !== version)) return;
+    for (const track of timeline.tracks) for (const clip of track.clips) add(clip, track.id);
+    for (const id of previous.keys()) if (!changes.has(id)) changes.set(id, undefined);
+  }
+  for (const op of ops) {
+    if (op.op === "addTrack" && op.track) {
+      tracks.set(op.track.id, op.track.kind);
+      for (const clip of op.track.clips ?? []) add(clip, op.track.id);
+    }
+    if (op.op === "addClip") add(op.clip, op.trackId);
+    if (op.op === "removeClip") changes.set(op.clipId, undefined);
+    if (op.op === "removeTrack") for (const clip of before?.tracks.find(t => t.id === op.trackId)?.clips ?? []) changes.set(clip.id, undefined);
+    // Punch-ins often split out a new, short clip before changing just its framing.
+    if (op.op === "splitClip" && op.newClipId && !changes.has(op.clipId)) {
+      const base = previous.get(op.clipId);
+      if (base && op.at > base.timelineIn && op.at < clipRange(base).end) {
+        const [left, right] = splitClip(base, op.at, op.newClipId);
+        previous.set(left.id, left);
+        previous.set(right.id, right);
+      }
+    }
+    if (op.op === "moveClip" || op.op === "updateClip") {
+      const clip = changes.get(op.clipId) ?? previous.get(op.clipId);
+      if (clip) changes.set(clip.id, op.op === "moveClip" ? shiftClip(clip, op.timelineIn - clip.timelineIn) : { ...clip, ...op.patch });
+    }
+    if (op.op === "updateTrack" && kind === "audio" && typeof op.patch?.muted === "boolean") {
+      const track = before?.tracks.find(t => t.id === op.trackId);
+      if (track) pair(`${track.name} ${track.muted ? "muted" : "unmuted"}`, `${track.name} ${op.patch.muted ? "muted" : "unmuted"}`);
+    }
+  }
+
+  const added: string[] = [], removed: string[] = [];
+  const placement = (clip: Clip) => {
+    if (kind === "text") return clip.kind === "caption" ? quote(clip.text) : undefined;
+    if (clip.kind === "caption") return;
+    const trackKind = tracks.get(clipTracks.get(clip.id) ?? "");
+    if (trackKind && trackKind !== (kind === "audio" ? "audio" : "video")) return;
+    if (kind === "graphic") return edit.label?.trim() || mediaName(clip);
+    if (kind === "overlay" && clip.kind === "color") return "A color card";
+    if (["insert", "restore", "overlay", "broll", "audio"].includes(kind)) return mediaName(clip);
+  };
+  for (const [id, after] of changes) {
+    const old = previous.get(id);
+    const here = after ?? old;
+    if (!here || !matches(here)) continue;
+    if (!old || !after) {
+      const name = placement(here);
+      if (name) (old ? removed : added).push(name);
+      continue;
+    }
+    if (kind === "move") {
+      const times = [old.timelineIn, after.timelineIn];
+      pair(`At ${distinctClock(old.timelineIn, times)}`, `At ${distinctClock(after.timelineIn, times)}`);
+    }
+    if (kind === "text" && old.kind === "caption" && after.kind === "caption") pair(quote(old.text), quote(after.text));
+    if (old.kind !== "media" || after.kind !== "media") continue;
+    const compare = (label: (c: MediaClip) => string) => pair(label(old), label(after));
+    if (kind === "zoom" || kind === "reframe") {
+      compare(scaleLabel);
+      if (kind === "reframe" && ![old, after].some(c => c.keyframes?.some(k => k.transform?.x !== undefined || k.transform?.y !== undefined))) compare(positionLabel);
+      compare(c => `Rotation ${degrees(c.transform?.rotation ?? 0)}`);
+      compare(c => c.mask ? maskWords(c.mask, !!c.keyframes?.some(k => k.mask)) : "No mask");
+    }
+    if (kind === "speed") compare(speedLabel);
+    if (kind === "transition") compare(c => c.transitionIn ? transitionWords(c.transitionIn) ?? "" : "Straight cut");
+    if (kind === "split") compare(c => splitEditWords(c.splitEdit, fps).join(" · ") || "Sound cuts with the picture");
+    if (kind === "audio" || kind === "dip") compare(c => levelLabel(c, mediaName(old) ?? "Sound"));
+    if (kind === "voice" || kind === "audio") compare(c => {
+      const mix = voiceWords(c.effects);
+      return mix === undefined ? "Voice cleanup off" : `Voice cleanup ${mix || "on"}`;
+    });
+    if (kind === "overlay") compare(c => `${percent(c.opacity ?? 1)} opacity`);
+    if (old.mediaId !== after.mediaId && ["insert", "restore", "broll", "graphic", "overlay", "audio"].includes(kind)) pair(mediaName(old), mediaName(after));
+  }
+
+  const summarize = (lines: string[]) => {
+    const unique = [...new Set(lines)];
+    return unique.slice(0, 2).join(" · ") + (unique.length > 2 ? ` · ${unique.length - 2} more` : "");
+  };
+  if (added.length || removed.length) {
+    const missing = kind === "text" ? (added.length + removed.length > 1 ? "Without these captions" : "Without this caption") : kind === "graphic" ? "Without this graphic"
+      : kind === "overlay" ? "Without this overlay" : kind === "broll" ? "Without this B-roll" : "Without this clip";
+    pair(summarize(removed) || missing, summarize(added) || missing);
+  }
+  if (!updates.length) return;
+  const was = summarize(updates.map(s => s.before)), now = summarize(updates.map(s => s.after));
+  return was !== now ? { before: was, after: now } : undefined;
 }
