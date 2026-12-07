@@ -1,23 +1,10 @@
 /** The agent runtimes Scarlet runs requests on, the hosts that run them, and the model options the editor picks. */
 import { z } from "zod/v3";
-import { Id } from "@scarlet/timeline";
+import { AgentId, AgentOptionId, ChatModel, Id } from "@scarlet/timeline";
 
-/** Provider option IDs are also passed as CLI arguments on Windows. */
-export const AgentOptionId = z.string().regex(/^[a-z0-9][a-z0-9._-]*$/i);
+export { AgentId, AgentOptionId };
 export const AgentEffort = AgentOptionId;
-
-export const ModelTuning = z.object({
-  effort: AgentEffort.optional(),
-  serviceTier: AgentOptionId.optional(),
-});
-
-/**
- * Known agent runtimes. Hosts report which are installed and logged in. `ollama`, `lmstudio`, `openrouter` and
- * `custom` are model providers rather than harnesses: their runs go through Claude Code pointed at the provider
- * (`EXTRA_PROVIDERS`).
- */
-export const AgentId = z.enum(["claude", "codex", "gemini", "api", "ollama", "lmstudio", "openrouter", "custom"]);
-export type AgentId = z.infer<typeof AgentId>;
+export const ModelTuning = ChatModel.pick({ effort: true, serviceTier: true });
 
 /** What each agent is called, in the interface and in the sentences the engine keeps in a project's history. */
 export const AGENT_LABEL: Record<AgentId, string> = {
@@ -125,7 +112,6 @@ export const ModelOptions = z.object({
 });
 export type ModelOptions = z.infer<typeof ModelOptions>;
 export type AgentEffort = z.infer<typeof AgentEffort>;
-export type AgentOptionId = z.infer<typeof AgentOptionId>;
 
 export const QuotaBucket = z.object({
   id: z.string(),

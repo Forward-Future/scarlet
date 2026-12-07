@@ -224,10 +224,12 @@ export type ProjectDetail = z.infer<typeof ProjectDetail>;
 
 export const CreateProjectRequest = z.object({
   name: z.string().min(1),
+  chatModel: Project.shape.chatModel,
   settings: ProjectSettings.partial().optional(),
 });
 export const ThreadDisposition = z.object({ done: z.boolean(), revision: z.string().max(2048) });
 export const UpdateProjectRequest = z.object({
+  chatModel: Project.shape.chatModel,
   mediaPaused: z.boolean().optional(),
   /** Only initialize a new project’s format while it still matches the creation snapshot. */
   expectedFormat: z.object({ settings: ProjectSettings, head: Id.nullable() }).optional(),

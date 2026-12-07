@@ -2,7 +2,7 @@ import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactElement
 import { useShallow } from "zustand/react/shallow";
 import type { Change, Note } from "@scarlet/timeline";
 import { closingCheckFailed, continuousBrollSections, editRevisionCount, editVersion, exportOfferRange, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, offersExport, requestTargetKey, requestText, threadEditList, type Learning, type Task, type ThreadEdit } from "@scarlet/shared";
-import { currentRunChoice } from "../../components/agent/AgentChip";
+import { currentRunChoice, PROJECT_MODEL_UNAVAILABLE } from "../../components/agent/AgentChip";
 import { MessageAttachments } from "../../components/agent/ComposerAttachments";
 import { ImagePreviewModal } from "../../components/ui/ImagePreviewModal";
 import { RequestMetrics, RunBundle, runEnded, Said } from "../../components/review/RunBundle";
@@ -150,7 +150,12 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   const cancelTask = useProjectStore(s => s.cancelTask);
   const editingPaused = useProjectStore(s => s.current?.id === projectId && s.current.project.editingPaused);
   // Retry and Resume use the current model. Prior turns don't need to redraw when the model changes.
-  const retryTask = (taskId: string) => useProjectStore.getState().retryTask(taskId, currentRunChoice() ?? undefined);
+  const retryTask = async (taskId: string) => {
+    const choice = currentRunChoice();
+    const store = useProjectStore.getState();
+    if (!choice && store.current?.project.chatModel) throw new Error(PROJECT_MODEL_UNAVAILABLE);
+    return store.retryTask(taskId, choice ?? undefined);
+  };
   const continueWhenReady = useProjectStore(s => s.continueWhenReady);
   const handOffs = useProjectStore(s => s.current?.handOffs);
   // The tokens each run reported, while those show (Settings → Usage).

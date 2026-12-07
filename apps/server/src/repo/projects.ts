@@ -1,4 +1,4 @@
-import { aspectSize, MediaAsset, Project, ProjectSettings, StyleGuide, Timeline, timelineDuration, type Change, type Note } from "@scarlet/timeline";
+import { aspectSize, ChatModel, MediaAsset, Project, ProjectSettings, StyleGuide, Timeline, timelineDuration, type Change, type Note } from "@scarlet/timeline";
 import { buildThreads, countReviewDecisions, filterBranchReview, mayHaveFlaggedEdits, type ProjectSummary, type ReviewDecisionOptions, type Task, type Thread } from "@scarlet/shared";
 import { now, type Db } from "../db.js";
 import type { JsonStore } from "./store.js";
@@ -13,6 +13,7 @@ interface ProjectRow {
   row_revision?: number;
   completed_threads: string;
   style_guide?: string | null;
+  chat_model: string | null;
   media_paused: number;
   editing_paused: number;
   archived: number;
@@ -168,10 +169,11 @@ export class ProjectsRepo {
     const ts = now();
     this.db
       .prepare(
-        `INSERT INTO projects (id, name, settings, head, archived, created_at, updated_at, format_set)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO projects (id, name, settings, head, archived, created_at, updated_at, format_set, chat_model)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(p.id, p.name, JSON.stringify(p.settings), p.head, Number(p.archived ?? false), p.createdAt ?? ts, p.updatedAt ?? ts, Number(formatSet));
+      .run(p.id, p.name, JSON.stringify(p.settings), p.head, Number(p.archived ?? false), p.createdAt ?? ts, p.updatedAt ?? ts, Number(formatSet),
+        p.chatModel ? JSON.stringify(p.chatModel) : null);
     return this.get(p.id)!;
   }
 
@@ -187,10 +189,9 @@ export class ProjectsRepo {
   }
 
   /**
-   * Update name/settings/head (media is managed through the media methods). "Last edited" moves only when the video
-   * does: a new head, or a setting that changes it. A new name, archiving and pausing its media leave it where it was.
+   * Update project metadata. Only a new head or a change to the video format moves "Last edited".
    */
-  update(id: string, patch: { mediaPaused?: boolean; name?: string; archived?: boolean; settings?: Partial<ProjectSettings>; head?: string | null }): Project {
+  update(id: string, patch: { chatModel?: ChatModel; mediaPaused?: boolean; name?: string; archived?: boolean; settings?: Partial<ProjectSettings>; head?: string | null }): Project {
     const row = this.db.prepare("SELECT * FROM projects WHERE id = ?").get(id) as ProjectRow | undefined;
     if (!row) throw new Error(`project ${id} not found`);
     const before = ProjectSettings.parse(JSON.parse(row.settings));
@@ -204,6 +205,7 @@ export class ProjectsRepo {
       .prepare(
         `UPDATE projects SET name = coalesce(?, name), settings = coalesce(?, settings),
            head = CASE WHEN ? THEN ? ELSE head END, archived = coalesce(?, archived), media_paused = coalesce(?, media_paused),
+           chat_model = coalesce(?, chat_model),
            format_set = CASE WHEN ? THEN 1 ELSE format_set END, updated_at = CASE WHEN ? THEN ? ELSE updated_at END WHERE id = ?`,
       )
       .run(
@@ -212,6 +214,7 @@ export class ProjectsRepo {
         Number(patch.head !== undefined), patch.head ?? null,
         patch.archived === undefined ? null : Number(patch.archived),
         patch.mediaPaused === undefined ? null : Number(patch.mediaPaused),
+        patch.chatModel ? JSON.stringify(ChatModel.parse(patch.chatModel)) : null,
         Number(patch.settings !== undefined || !!patch.head), Number(edited), now(),
         id,
       );
@@ -345,8 +348,11 @@ export class ProjectsRepo {
 }
 
 const Header = Project.omit({ media: true });
-function projectHeader(row: ProjectRow, styleGuide = true): Omit<Project, "media"> {
-  // The list of projects leaves the guide out: pasted text can be long, and only an open project shows it.
-  return Header.parse({ ...(styleGuide && row.style_guide && { styleGuide: JSON.parse(row.style_guide) }), id: row.id, completedThreads: JSON.parse(row.completed_threads), name: row.name, mediaPaused: !!row.media_paused, editingPaused: !!row.editing_paused, archived: Boolean(row.archived), branch: row.branch, branchId: row.branch_id ?? undefined, settings: JSON.parse(row.settings), head: row.head,
+function projectHeader(row: ProjectRow, details = true): Omit<Project, "media"> {
+  // Only the open project needs the chat model and the style guide, which can contain a long piece of pasted text.
+  return Header.parse({
+    ...(details && row.chat_model && { chatModel: JSON.parse(row.chat_model) }),
+    ...(details && row.style_guide && { styleGuide: JSON.parse(row.style_guide) }),
+    id: row.id, completedThreads: JSON.parse(row.completed_threads), name: row.name, mediaPaused: !!row.media_paused, editingPaused: !!row.editing_paused, archived: Boolean(row.archived), branch: row.branch, branchId: row.branch_id ?? undefined, settings: JSON.parse(row.settings), head: row.head,
     createdAt: row.created_at, updatedAt: row.updated_at, rowRevision: row.row_revision });
 }

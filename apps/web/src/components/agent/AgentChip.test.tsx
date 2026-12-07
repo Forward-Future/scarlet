@@ -62,6 +62,49 @@ function refreshButton(container: Element) {
   return button!;
 }
 
+it("saves project choices without changing the default and recovers from a failed save", async () => {
+  const { container, root } = setupModelRefresh(modelHost(["gpt-6.1-sol", "gpt-6-astra"]));
+  const previous = useProjectStore.getState();
+  const project = buildDb().projects.find(p => p.id === PRJ)!;
+  const saveDefault = vi.spyOn(desktop, "saveEditorModel").mockResolvedValue(undefined);
+  onTestFinished(() => { useProjectStore.setState(previous, true); });
+  useProjectStore.setState({ current: { id: PRJ, project, timeline: null, media: [], changes: [],
+    notes: [], renders: [], tasks: [], taskEvents: {} } });
+  const save = vi.spyOn(api, "updateProject").mockImplementation(async (_, body) => ({
+    project: { ...project, chatModel: body.chatModel },
+  }));
+  const click = (b: HTMLButtonElement) => act(async () => b.click());
+  const byLabel = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+  const byText = (text: string) => [...container.querySelectorAll("button")].find(b => b.textContent === text)!;
+  await act(async () => root.render(<MemoryRouter>
+    <AgentChip modelScope="project" variant="header" /><AgentChip variant="icon" />
+  </MemoryRouter>));
+  const header = container.querySelector<HTMLButtonElement>(".simple-model")!;
+  await click(header);
+  await click(byLabel("Tune gpt-6.1-sol options"));
+  await click(byText("Standard"));
+  await click(byLabel("Codex · gpt-6-astra"));
+  expect(header.title).toContain("gpt-6-astra");
+  expect(byLabel("Choose model").title).toContain("gpt-6.1-sol");
+  await click(byLabel("Codex · gpt-6.1-sol"));
+  const tuned = { agent: "codex", model: "gpt-6.1-sol", effort: "high" };
+  expect(useProjectStore.getState().current?.project.chatModel).toEqual(tuned);
+  expect(useUiStore.getState().agent).toEqual({ ...tuned, serviceTier: "priority" });
+  expect(saveDefault).not.toHaveBeenCalled();
+  expect(container.textContent).not.toMatch(/app default|This project only|Keep for this project/i);
+  await click(byLabel("Model settings"));
+  expect(container.textContent).not.toContain("Set as app default");
+  await click(byLabel("Model settings"));
+  save.mockRejectedValueOnce(new Error("Connection lost."));
+  await click(byLabel("Codex · gpt-6-astra"));
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Connection lost.");
+  expect(useProjectStore.getState().current?.project.chatModel).toEqual(tuned);
+  await click(byLabel("Codex · gpt-6-astra"));
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(useProjectStore.getState().current?.project.chatModel?.model).toBe("gpt-6-astra");
+  expect(saveDefault).not.toHaveBeenCalled();
+});
+
 it("refreshes the open picker and shares one discovery with Settings while preserving model preferences", async () => {
   const oldModels = ["gpt-6.1-sol", "gpt-6-luna", "gpt-6-astra"];
   const { container, root, hostStatus, discover, readHosts } = setupModelRefresh(modelHost(oldModels));
@@ -1304,9 +1347,13 @@ it("keeps the model the editor already picked though it is off the recommended l
   }
 });
 
-it("shows Connecting… while a remote host is still scanning assistants, updates on host.updated, and hides local-host prompts", async () => {
+it.each(["app", "project"] as const)("waits for a remote host's scan, updates the %s picker and hides local prompts", async modelScope => {
   const oldHosts = useHostsStore.getState();
   const oldUi = useUiStore.getState();
+  const previous = useProjectStore.getState();
+  const project = { ...buildDb().projects[0]!, id: "prj_remote", chatModel: { agent: "codex" as const, model: "gpt-6.2-sol" } };
+  useProjectStore.setState({ current: { id: project.id, project, timeline: null, media: [], changes: [],
+    notes: [], renders: [], tasks: [], taskEvents: {} } });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("__TAURI_INTERNALS__", {});
   vi.spyOn(client, "activeDevice", "get").mockReturnValue("2f1b15a7-5282-4989-9b16-2fb18f7114c5");
@@ -1344,7 +1391,7 @@ it("shows Connecting… while a remote host is still scanning assistants, update
   const container = document.createElement("div");
   const root = createRoot(container);
   try {
-    await act(() => root.render(<MemoryRouter initialEntries={["/p/prj_remote"]}><AgentChip variant="header" /></MemoryRouter>));
+    await act(() => root.render(<MemoryRouter initialEntries={["/p/prj_remote"]}><AgentChip variant="header" modelScope={modelScope} /></MemoryRouter>));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
     const bootingBtn = container.querySelector<HTMLButtonElement>(".simple-model")!;
     expect(bootingBtn.textContent).toBe("Connecting…");
@@ -1363,6 +1410,7 @@ it("shows Connecting… while a remote host is still scanning assistants, update
     await act(() => root.unmount());
     useHostsStore.setState(oldHosts, true);
     useUiStore.setState(oldUi, true);
+    useProjectStore.setState(previous, true);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }

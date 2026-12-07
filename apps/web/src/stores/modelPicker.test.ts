@@ -1,9 +1,19 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it } from "vitest";
-import { isConfiguredAgent } from "./hosts";
-import { isChoiceHidden, isModelHidden, useModelPreferences } from "./modelPicker";
+import { isConfiguredAgent, type OnlineAgent } from "./hosts";
+import { isChoiceHidden, isModelHidden, newProjectModel, useModelPreferences } from "./modelPicker";
 
 beforeEach(() => useModelPreferences.setState({ hidden: [], shown: [], favorites: [] }));
+
+it("starts with a visible model and its remembered settings when no model has been chosen yet", () => {
+  const agent: OnlineAgent = { id: "claude", hostNames: ["Studio"], modelLabels: {}, modelOptions: {},
+    models: ["opus", "fable"], defaultModel: "fable" };
+  const prefs = { ...useModelPreferences.getState(), tuningByModel: { "claude:fable": { effort: "high" } } };
+  expect(newProjectModel({ agent: "claude" }, [], prefs)).toBeUndefined();
+  expect(newProjectModel({ agent: "claude" }, [agent], prefs)).toEqual({ agent: "claude", model: "fable", effort: "high" });
+  expect(newProjectModel({ agent: "claude" }, [agent], { ...prefs, hidden: ["claude:fable"] }))
+    .toEqual({ agent: "claude", model: "opus" });
+});
 
 it("ignores a local server that has no tool models ready yet", () => {
   expect(isConfiguredAgent({ id: "ollama", installed: true, loggedIn: true, models: [] })).toBe(false);

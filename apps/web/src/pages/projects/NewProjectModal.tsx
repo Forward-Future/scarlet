@@ -11,7 +11,7 @@ import { desktop } from "../../lib/desktop";
 import { emptyFolderMessage, expandDroppedPaths } from "../../lib/expandMediaPaths";
 import { bestVideoFormat, matchFirstClip } from "../../lib/firstClipFormat";
 import { ACCEPTED_MEDIA, MEDIA_FORMAT_HINT } from "../../lib/upload";
-import { useProjectStore } from "../../stores/project";
+import { newProjectDefaults, useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { Dropzone, enqueueImports, filename, type ImportSource } from "../../components/media/UploadDropzone";
 import { importRemoteVideos, RemoteLibraryVideos, type RemoteVideoItem, type SelectedRemoteVideo } from "../../components/media/RemoteLibraryVideos";
@@ -136,7 +136,7 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
       if (remoteDevice && remoteClient) {
         // Files that couldn't be read leave the dialog open. Trying again adds to the project already made.
         if (made.current?.home !== remoteDevice.id) {
-          const { project } = await remoteClient.createProject({ name: name.trim() || "Untitled project" });
+          const { project } = await remoteClient.createProject({ name: name.trim() || "Untitled project", ...newProjectDefaults() });
           made.current = { home: remoteDevice.id, project };
           deferredRemoteFormat.current = false;
         }

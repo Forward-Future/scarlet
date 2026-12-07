@@ -65,6 +65,7 @@ Scarlet is built around a simple split: **AI agents edit the cut list, Scarlet r
 
 - **Use the subscription you already pay for:** Sign in to **Claude Code**, **Codex**, or **Gemini** in **Settings → Accounts**. Scarlet runs your agent locally over MCP with no separate AI billing or terminal setup.
 - **Local & custom model providers:** Connect **Ollama**, **LM Studio**, or **OpenRouter** models in **Settings → Models** (run through Claude Code) once you have tool-capable models ready. A **Custom endpoint** takes any server or proxy that speaks Anthropic’s API (a company gateway, LiteLLM, a self-hosted router): give its address and, if it needs one, a key.
+- **Per-project models** — Choose the default for new projects in **Settings → Models**. Each project remembers the model you pick in its chat header.
 - **Task models (`Settings → Models`):** Assign a specific model to each kind of work—such as Cutting, Motion graphics, or your own custom tasks—and let your chat model hand that work off automatically.
 - **Hearing & Vision helpers (`Settings → Models`):** When editing with a model that can't hear audio or watch video, let a multimodal model (such as Gemini) automatically listen to cuts for stumbles and clipped words and watch how cuts, graphics, and demos play with sound.
 
