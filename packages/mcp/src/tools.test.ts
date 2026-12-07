@@ -891,7 +891,7 @@ describe("timeline_framing", () => {
     } finally { await c.close(); }
   });
 
-  it("reports a graphic that fades out right before a jump cut and clears the warning once videoFadeOut is removed", async () => {
+  it("reports graphic exit timing and distinguishes a camera return across a jump cut from one into a new layout", async () => {
     mock.state.project.media = [
       ...mock.state.project.media,
       { id: "lt1", kind: "graphic", name: "Lower third.mov", path: "lt1.mov", duration: 5, width: 1920, height: 1080, hasAudio: false, hasAlpha: true, graphic: { source: "graphics/lt1/index.html" } },
@@ -955,6 +955,7 @@ describe("timeline_framing", () => {
         { clip: "gfx_lt", mediaId: "lt1", graphicEnd: 10, moveFrom: 9.25, moveTo: 10, underClip: "cam_a", underMediaId: "m1" },
       ]);
       expect(heldOverReturn.graphicHoldsDuringReturnNext).toContain("exit seamlessly together all at once");
+      expect(heldOverReturn.moveBeforeSwitch).toBeUndefined();
 
       // Giving the overlay a smooth exit clears graphicHoldsDuringReturn without triggering graphicEndsBeforeCut.
       const smoothExit = JSON.parse(textOf(await ok(c, "timeline_propose", {
@@ -964,6 +965,33 @@ describe("timeline_framing", () => {
       })).split("\n")[0]!);
       expect(smoothExit.graphicHoldsDuringReturn).toBeUndefined();
       expect(smoothExit.graphicEndsBeforeCut).toBeUndefined();
+
+      // The same zoom now ends on the very frame the screen takes over with the camera in the corner.
+      const switched = JSON.parse(textOf(await ok(c, "timeline_propose", {
+        ops: [
+          { op: "addTrack", track: { id: "v5", kind: "video", name: "Notes", clips: [] } },
+          { op: "addTrack", track: { id: "v6", kind: "video", name: "Presenter", clips: [] } },
+          { op: "addClip", trackId: "v5", clip: { id: "notes", kind: "media", mediaId: "scr", sourceIn: 12, sourceOut: 24, timelineIn: 10, volume: 0 } },
+          { op: "addClip", trackId: "v6", clip: { id: "corner", kind: "media", mediaId: "m1", sourceIn: 18, sourceOut: 30, timelineIn: 10, volume: 0, transform: inset } },
+        ],
+        description: "Switched to the notes with the speaker in the corner",
+        reason: "The speaker starts reading the notes here.",
+      })).split("\n")[0]!);
+      expect(switched.moveBeforeSwitch).toMatchObject([
+        { clip: "cam_a", moveFrom: 9.25, moveTo: 10, switchAt: 10, gap: 0, nextClip: "notes", inset: "corner" },
+      ]);
+      expect(switched.moveBeforeSwitchNext).toEqual(expect.any(String));
+
+      const steady = JSON.parse(textOf(await ok(c, "timeline_propose", {
+        ops: [
+          { op: "updateClip", clipId: "cam_a", patch: { keyframes: [] } },
+          { op: "updateClip", clipId: "gfx_lt", patch: { videoFadeOut: 0 } },
+        ],
+        description: "Held the camera and graphic through the cut",
+        reason: "Go straight to the notes.",
+      })).split("\n")[0]!);
+      expect(steady.moveBeforeSwitch).toBeUndefined();
+      expect(steady.moveBeforeSwitchNext).toBeUndefined();
     } finally { await c.close(); }
   });
 
