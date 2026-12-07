@@ -156,7 +156,7 @@ export function rejectEdits(ctx: Ctx, user: User, projectId: string, threadId: s
       }
       // A placement saved alone can still have supporting edits on the underlying clips.
       // When the same run changed those separately, reversing just the placement is ambiguous.
-      if (everyEdit && change.taskId && change.ops?.some(op => op.op === "addClip")) {
+      if (everyEdit && !change.framedVisualId && change.taskId && change.ops?.some(op => op.op === "addClip")) {
         const full = ctx.repos.projects.withMedia(project);
         if (rejectionPeers(ctx, full, timeline, change, spots).some(({ edit, saved, sameRun }) =>
           sameRun && !byChange.get(saved.id)?.some(e => e.spot === edit.spot) && saved.ops?.some(op => op.op === "updateClip"))) throw unclear();

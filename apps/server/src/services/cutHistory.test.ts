@@ -910,3 +910,27 @@ it("does not undo a shared move wholesale when rejecting one of its visuals", as
   expect(context).toContain("Next card");
   expect(context).not.toContain("First card");
 });
+
+it.each(["graphic", "video"] as const)("keeps a flagged %s and its explicit camera move on one line, including the lead-in and return", async kind => {
+  const { proposeChange } = await import("./changes.js");
+  const { ctx, user, first, place, shift, branch } = pairedEdits(kind);
+  const { change } = proposeChange(ctx, user, project.id, {
+    fromVersion: first.version, description: "Show the example beside the speaker", autoApprove: true,
+    framedVisualId: "example",
+    ops: [place("example", 1),
+      { op: "splitClip", clipId: "a", at: 0.5, newClipId: "camera_move" },
+      { op: "splitClip", clipId: "camera_move", at: 9.5, newClipId: "camera_return" },
+      shift("camera_move")],
+    timelineEdits: [
+      { label: "Example", range: { start: 1, end: 9 }, reason: "Shows the example.", check: "Check the fine print." },
+      { label: "Reframe", range: { start: 0.5, end: 9.5 }, reason: "Keeps the speaker visible." },
+    ],
+  });
+  const read = (version: string) => ctx.repos.versions.get(project.id, version)?.timeline;
+  const listed = threadTimeline(buildThreads({ changes: [change], notes: [], tasks: [] })[0]!, read(change.toVersion)!,
+    ctx.repos.versions.links(project.id), read, project.settings.fps, ctx.repos.projects.listMedia(project.id));
+  expect(ctx.repos.changes.get(change.id)?.framedVisualId).toBe("example");
+  expect(listed).toMatchObject([{ spot: 0, range: { start: 0.5, end: 9.5 }, check: "Check the fine print." }]);
+  const { timeline } = rejectEdits(ctx, user, project.id, change.threadId, [listed[0]!], change.toVersion, branch);
+  expect(timeline.tracks).toEqual(first.tracks);
+});
