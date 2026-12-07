@@ -570,6 +570,8 @@ describe("saying each thing once", () => {
     expect(prompt).toContain("at most 20 s around it");
     expect(prompt).toContain("Look at each graphic in `graphics`");
     expect(prompt).toContain("each graphic whose layout the style doesn't have or rules out, or that plays broken");
+    expect(prompt).toContain("words or claims the speaker hasn't said there");
+    expect(prompt).toContain("or a graphic the skills or style rule out (including repeated identical cards or filler visuals on beats they say stay on clean camera)");
     // How a graphic should look is the skills' and style's, handed to the review as they are, not written here.
     expect(prompt).not.toMatch(/brand bar|single-stat|text-only/);
     expect(prompt).toContain("the whole graphic or clip when the issue applies to all of it");
