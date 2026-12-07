@@ -43,13 +43,6 @@ export type UndoStep = {
   threadId?: string;
   edit?: EditRef & { single?: boolean };
 } | {
-  /** Mark all done / Keep all: Keep on every low-risk edit of the column at once, which may be several requests'. One ⌘Z takes it all back. */
-  kind: "keepAll";
-  word: "Mark all done" | "Keep all";
-  parts: { threadId: string; refs: KeptRef[] }[];
-  /** How many the button said it would keep, when it counts rows that hold several edits (a moment, one stretch of B-roll). */
-  count?: number;
-} | {
   /** Taking back a Keep from a kept row's hover control: ⌘Z keeps it again. */
   kind: "unkeep";
   word: "Unkeep";
@@ -277,8 +270,7 @@ export function undoPhrases(word: string): UndoPhrases {
 const restoredBy = (step: UndoStep) => step.kind === "keep" ? editKey(step.edit)
   : step.kind === "revision" && step.edit ? editKey(step.edit)
   : step.kind === "call" ? `call:${step.index}` : undefined;
-const stepName = (step: UndoStep) => step.kind === "keepAll"
-  ? (n => `${n} ${n === 1 ? "edit" : "edits"}`)(step.count ?? step.parts.reduce((n, part) => n + part.refs.length, 0)) : step.name;
+const stepName = (step: UndoStep) => step.name;
 
 export interface UndoOptions {
   branch?: string;
@@ -305,7 +297,7 @@ export function lastStep(steps: readonly UndoStep[], projectId: string, branch =
     ? step.projectId === projectId && step.branchId === branchId : sameMix(step, projectId, branch));
 }
 
-const stepWord = (step: UndoStep) => step.kind === "keep" || step.kind === "keepAll" || step.kind === "unkeep" ? step.word : step.word ?? "revision";
+const stepWord = (step: UndoStep) => step.kind === "keep" || step.kind === "unkeep" ? step.word : step.word ?? "revision";
 
 /**
  * Take back the newest step in this project. A Keep is taken back here and on the engine, and the edit waits on the
@@ -357,7 +349,6 @@ export async function undoLast(projectId: string, project: { changes: readonly C
       if (step.refs.length) keepEdits(projectId, step.threadId, step.refs);
       for (const part of step.extraParts ?? []) if (part.refs.length) keepEdits(projectId, part.threadId, part.refs);
     }
-    else if (step.kind === "keepAll") for (const part of step.parts) unkeepEdits(projectId, part.threadId, part.refs);
     else if (step.kind === "call") {
       if (!uncall) throw new Error("its pass isn’t open here.");
       uncall(step);
@@ -374,8 +365,7 @@ export async function undoLast(projectId: string, project: { changes: readonly C
     else if (step.version) await revert(step.version);
     else if (step.taskId) await undoRevision(projectId, step.taskId, project, revert, options);
     appLog("action", "undo", { project: projectId, kind: step.kind, ...(step.kind === "keep" && { change: step.edit.changeId }),
-      ...(step.kind === "unkeep" && { count: step.refs.length + (step.extraParts?.reduce((n, part) => n + part.refs.length, 0) ?? 0) }),
-      ...(step.kind === "keepAll" && { count: step.parts.reduce((n, part) => n + part.refs.length, 0) }) });
+      ...(step.kind === "unkeep" && { count: step.refs.length + (step.extraParts?.reduce((n, part) => n + part.refs.length, 0) ?? 0) }) });
     useUndoStore.setState(s => ({ steps: s.steps.filter(other => other.id !== step.id) }));
     // A step that opens its edit again says it is done once that edit's card is up (or after a moment regardless).
     if (options.holdNotice?.(step)) setTimeout(() => finishUndoNotice(step.id), NOTICE_HOLD_MS);

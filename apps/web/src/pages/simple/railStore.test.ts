@@ -61,17 +61,31 @@ describe("RailStore", () => {
     store.report("a", { you: 2, optional: 5, working: 1, done: 0 });
     store.report("b", { you: 1, optional: 0, working: 0, done: 4 });
     expect([store.total("you"), store.total("optional"), store.total("working"), store.total("done"), heard.mock.calls.length]).toEqual([3, 5, 1, 4, 2]);
-    // The same counts with a new way to open its first row: the row to open is the latest, and nobody is told.
-    const openFirst = vi.fn();
-    store.report("a", { you: 2, optional: 5, working: 1, done: 0, openFirst });
+    // Reporting the same counts again notifies nobody.
+    store.report("a", { you: 2, optional: 5, working: 1, done: 0 });
     expect(heard).toHaveBeenCalledTimes(2);
-    store.info("a")!.openFirst!();
-    expect(openFirst).toHaveBeenCalledTimes(1);
     // A request that has left takes its rows out of every count.
     store.report("a");
     expect([store.total("you"), store.total("optional"), heard.mock.calls.length]).toEqual([1, 0, 3]);
     store.report("a");
     expect(heard).toHaveBeenCalledTimes(3);
+
+    // Refreshing a row's callback without changing its visible state keeps the callback fresh without notifying.
+    const firstOpen = vi.fn();
+    store.report("c", {
+      you: 1, optional: 0, working: 0, done: 0,
+      rows: [makeRow({ key: "c1/0", threadId: "c", threadOrder: 0, at: 10, label: "Trim pause", place: "you", open: firstOpen })],
+    });
+    expect(heard).toHaveBeenCalledTimes(4);
+    const nextOpen = vi.fn();
+    store.report("c", {
+      you: 1, optional: 0, working: 0, done: 0,
+      rows: [makeRow({ key: "c1/0", threadId: "c", threadOrder: 0, at: 10, label: "Trim pause", place: "you", open: nextOpen })],
+    });
+    expect(heard).toHaveBeenCalledTimes(4);
+    store.view().sections.you[0]!.open!();
+    expect(firstOpen).not.toHaveBeenCalled();
+    expect(nextOpen).toHaveBeenCalledTimes(1);
   });
 
   it("unifies all four sections into single lists sorted by video time rather than stacked by request", () => {
@@ -106,15 +120,15 @@ describe("RailStore", () => {
     store.report("t_old", {
       you: 0, optional: 2, working: 0, done: 0, threadOrder: 0,
       rows: [
-        makeRow({ key: "c1/0", threadId: "t_old", threadOrder: 0, requestLabel: "First edit", at: 5, label: "Old cut at 0:05", place: "optional", editKind: "cut" }),
-        makeRow({ key: "c1/1", threadId: "t_old", threadOrder: 0, requestLabel: "First edit", at: 20, label: "Old cut at 0:20", place: "optional", editKind: "cut" }),
+        makeRow({ key: "c1/0", threadId: "t_old", threadOrder: 0, at: 5, label: "Old cut at 0:05", place: "optional", editKind: "cut" }),
+        makeRow({ key: "c1/1", threadId: "t_old", threadOrder: 0, at: 20, label: "Old cut at 0:20", place: "optional", editKind: "cut" }),
       ],
     });
     store.report("t_new", {
       you: 0, optional: 2, working: 0, done: 0, threadOrder: 1,
       rows: [
-        makeRow({ key: "c2/0", threadId: "t_new", threadOrder: 1, requestLabel: "B-roll links", at: 180, label: "New title at 3:00", place: "optional", editKind: "graphic" }),
-        makeRow({ key: "c2/1", threadId: "t_new", threadOrder: 1, requestLabel: "B-roll links", at: 90, label: "New title at 1:30", place: "optional", editKind: "graphic" }),
+        makeRow({ key: "c2/0", threadId: "t_new", threadOrder: 1, at: 180, label: "New title at 3:00", place: "optional", editKind: "graphic" }),
+        makeRow({ key: "c2/1", threadId: "t_new", threadOrder: 1, at: 90, label: "New title at 1:30", place: "optional", editKind: "graphic" }),
       ],
     });
     const byTime = store.view();

@@ -42,22 +42,21 @@ const fullSnapshot: RemoteProjectSnapshot = {
   playhead: 4.5,
   hasMedia: true,
   full: true,
-  turns: [
-    { id: "t1", prompt: "Tighten the opening pauses", reply: "Trimmed two hesitant pauses.", replyPill: "2 edits" },
-  ],
   needsCount: 2,
-  needsRows: [
-    { key: "r1", time: "0:04", label: "Tighten opening pause", needs: true },
+  conversationRows: [
+    { id: "t2", title: "Should I keep the intro music?", status: "Needs your answer", question: true, needs: true },
   ],
-  safeCount: 1,
+  needsRows: [
+    { key: "r1", time: "0:04", label: "Tighten opening pause", needs: true, value: "−0.4s", thumbDataUrl: "data:image/jpeg;base64,/9j/thumb" },
+  ],
   workingCount: 0,
-  doneCount: 2,
+  doneCount: 3,
   clips: [{ start: 0, end: 18.6 }],
   marks: [{ time: 4.5, need: true }],
   posterDataUrl: "data:image/jpeg;base64,/9j/4AAQ",
 };
 
-it("shows the last remembered workspace greyed out and inert behind Reconnecting and Go to Projects", async () => {
+it("shows the last remembered unified 2-column workspace greyed out and inert behind Reconnecting and Go to Projects", async () => {
   const goToProjects = vi.fn();
   vi.useFakeTimers();
   onTestFinished(() => { vi.useRealTimers(); });
@@ -78,13 +77,24 @@ it("shows the last remembered workspace greyed out and inert behind Reconnecting
   const backdrop = host.querySelector(".remote-reconnect-backdrop")!;
   expect(backdrop.getAttribute("aria-hidden")).toBe("true");
   expect(backdrop.hasAttribute("inert")).toBe(true);
-  expect(backdrop.textContent).toContain("Tighten the opening pauses");
-  expect(backdrop.textContent).toContain("Trimmed two hesitant pauses.");
+  // Single unified Edits and conversations column beside the player — never the legacy 3-column layout.
+  expect(backdrop.querySelector(".rr-rail")).not.toBeNull();
+  expect(backdrop.querySelector(".rr-stage")).not.toBeNull();
+  expect(backdrop.querySelector(".rr-chat")).toBeNull();
+  expect(backdrop.querySelector(".rr-edits")).toBeNull();
+  expect(backdrop.textContent).toContain("Should I keep the intro music?");
+  expect(backdrop.textContent).toContain("Needs your answer");
   expect(backdrop.textContent).toContain("Tighten opening pause");
+  expect(backdrop.textContent).toContain("−0.4s");
   expect(backdrop.textContent).not.toContain("Safe edits");
-  expect(backdrop.querySelector(".rr-edits-foot .rr-sec:last-child")?.textContent).toBe("Done3");
+  expect(backdrop.querySelector(".rr-sec.is-heading")?.textContent).toBe("Needs review2");
+  expect(backdrop.querySelector(".rr-rail-foot .rr-sec:last-child")?.textContent).toBe("Done3");
   expect(backdrop.textContent).not.toContain("That’s everything for now");
-  expect(backdrop.querySelector<HTMLImageElement>("img.rr-poster")?.src).toBe("data:image/jpeg;base64,/9j/4AAQ");
+  expect(backdrop.querySelector<HTMLImageElement>(".rr-edit-row .rr-poster img")?.src).toBe("data:image/jpeg;base64,/9j/thumb");
+  expect(backdrop.querySelector<HTMLImageElement>("img.rr-poster-img")?.src).toBe("data:image/jpeg;base64,/9j/4AAQ");
+  expect(backdrop.querySelector(".rr-project-pill")?.textContent).toContain("Founder Interview — Episode 14");
+  expect(backdrop.querySelector(".rr-version-pill")?.textContent).toContain("Main");
+  expect(backdrop.querySelector(".rr-version-pill")?.textContent).toContain("16:9");
 
   // The card waits a moment: a project that opens in its own time never shows it.
   expect(host.querySelector(".remote-reconnect-card")).toBeNull();
@@ -156,4 +166,34 @@ it("shows offline status with Try now and Go to Projects, and sign-in or setting
   expect(host.querySelector(".remote-reconnect-title")?.textContent).toBe("Computer linking is off");
   expect(host.querySelector('a[href="/settings"]')?.textContent).toBe("Settings");
   expect(host.querySelector('a[href="/"]')?.textContent).toBe("Go to Projects");
+});
+
+it("renders completed snapshots cleanly in the unified 2-column layout with fallback posters and completion state", async () => {
+  const { conversationRows: _dropConv, ...base } = fullSnapshot;
+  const completed: RemoteProjectSnapshot = {
+    ...base,
+    needsCount: 0,
+    needsRows: [],
+    workingCount: 0,
+    doneCount: 3,
+  };
+  await act(async () => root.render(
+    <MemoryRouter>
+      <RemoteReconnectView
+        deviceId={DEVICE}
+        deviceName="Mac Studio"
+        projectId="prj_remote"
+        status="reconnecting"
+        snapshot={completed}
+      />
+    </MemoryRouter>,
+  ));
+
+  const backdrop = host.querySelector(".remote-reconnect-backdrop")!;
+  expect(backdrop.querySelector(".rr-rail")).not.toBeNull();
+  expect(backdrop.querySelector(".rr-chat")).toBeNull();
+  expect(backdrop.querySelector(".rr-edits")).toBeNull();
+  expect(backdrop.querySelector(".rr-sec.is-heading")?.textContent).toBe("Needs review0");
+  expect(backdrop.textContent).toContain("That’s everything for now");
+  expect(backdrop.querySelector(".rr-rail-foot .rr-sec:last-child")?.textContent).toBe("Done3");
 });

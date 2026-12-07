@@ -33,21 +33,76 @@ const CARD_AFTER_MS = 2500;
 /** When the wait on screen began. The window's own wait for the engine and the project's are one wait. */
 let waitingSince: number | undefined;
 
-const WAVE_BARS = 54;
+const RAIL_MIN = 320;
+const STAGE_MIN = 360;
+const WAVE_BARS = 64;
 const GENERIC_DEVICE = "Linked device";
 
-function savedWidth(key: string, fallback: number, min: number, max: number): number {
+function readSavedRailWidth(): number | undefined {
   try {
-    const raw = Number(localStorage.getItem(key));
-    if (Number.isFinite(raw) && raw >= min && raw <= max) return Math.round(raw);
+    const raw = Number(localStorage.getItem("scarlet.conversationsWidth"));
+    if (Number.isFinite(raw) && raw >= RAIL_MIN) return raw;
   } catch { /* Ignore storage errors. */ }
-  return fallback;
+  return undefined;
+}
+
+function useRailWidth(): number {
+  const [available, setAvailable] = useState(() => (typeof window !== "undefined" ? window.innerWidth : 1280));
+  const [saved] = useState(readSavedRailWidth);
+  useEffect(() => {
+    const onResize = () => setAvailable(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const max = Math.max(RAIL_MIN, available - STAGE_MIN);
+  return Math.round(Math.max(RAIL_MIN, Math.min(max, saved ?? available * 0.35)));
 }
 
 function hostLabel(name: string, snapshot: RemoteProjectSnapshot | null): string {
   if (name && name !== GENERIC_DEVICE) return name;
   if (snapshot?.deviceName && snapshot.deviceName !== GENERIC_DEVICE) return snapshot.deviceName;
   return "";
+}
+
+function branchDisplayName(branch?: string): string {
+  if (!branch || branch === "main") return "Main";
+  return branch;
+}
+
+function aspectDisplay(snapshot: RemoteProjectSnapshot | null): string {
+  if (snapshot?.aspect && snapshot.aspect !== "custom") return snapshot.aspect;
+  if (snapshot && snapshot.width > 0 && snapshot.height > 0) {
+    const r = snapshot.width / snapshot.height;
+    if (Math.abs(r - 16 / 9) < 0.05) return "16:9";
+    if (Math.abs(r - 9 / 16) < 0.05) return "9:16";
+    if (Math.abs(r - 1) < 0.05) return "1:1";
+    if (Math.abs(r - 4 / 5) < 0.05) return "4:5";
+  }
+  return "16:9";
+}
+
+function AspectRect({ aspect }: { aspect: string }) {
+  const [x, y, w, h] = aspect === "9:16"
+    ? [4.5, 1.75, 7, 12.5]
+    : aspect === "1:1"
+      ? [3, 3, 10, 10]
+      : aspect === "4:5"
+        ? [3.5, 2.25, 9, 11.5]
+        : [1.75, 4, 12.5, 8];
+  return (
+    <svg width={14} height={14} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+      <rect x={x} y={y} width={w} height={h} rx="1.5" />
+    </svg>
+  );
+}
+
+function rulerTicks(duration: number): number[] {
+  if (duration <= 0) return [0];
+  const stepCandidates = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
+  const step = stepCandidates.find(s => duration / s <= 7) ?? 600;
+  const ticks: number[] = [];
+  for (let t = 0; t <= duration + 0.001; t += step) ticks.push(t);
+  return ticks;
 }
 
 function headingFor(status: RemoteReconnectStatus, host: string, hasRemembered: boolean): string {
@@ -88,29 +143,39 @@ function detailFor(status: RemoteReconnectStatus, host: string, hasRemembered: b
   }
 }
 
-function RememberedWorkspace({ snapshot }: { snapshot: RemoteProjectSnapshot | null }) {
-  const doneCount = (snapshot?.doneCount ?? 0) + (snapshot?.safeCount ?? 0);
-  const chatWidth = savedWidth("scarlet.conversationsWidth", 340, 320, 520);
-  const reviewWidth = savedWidth("scarlet.simpleReviewWidth", 340, 220, 460);
+function RememberedWorkspace({ snapshot, host }: { snapshot: RemoteProjectSnapshot | null; host: string }) {
+  const railWidth = useRailWidth();
   const hasFull = !!snapshot?.full;
+  const conversationRows = snapshot?.conversationRows ?? [];
+  const needsRows = snapshot?.needsRows ?? [];
+  const needsCount = snapshot?.needsCount ?? (needsRows.length + conversationRows.length);
+  const workingCount = snapshot?.workingCount ?? 0;
+  const doneCount = snapshot?.doneCount ?? 0;
+  const hasYouRows = conversationRows.length > 0 || needsRows.length > 0;
   const duration = snapshot?.duration ?? 0;
+  const pastHour = duration >= 3600;
   const playhead = snapshot?.playhead ?? 0;
   const playheadPct = duration > 0 ? Math.max(0, Math.min(100, (playhead / duration) * 100)) : 0;
-  const aspect = snapshot && snapshot.width > 0 && snapshot.height > 0
-    ? `${snapshot.width} / ${snapshot.height}`
-    : "16 / 9";
+  const width = snapshot && snapshot.width > 0 ? snapshot.width : 16;
+  const height = snapshot && snapshot.height > 0 ? snapshot.height : 9;
+  const aspect = `${width} / ${height}`;
+  const ratio = width / height;
+  const aspectLabel = aspectDisplay(snapshot);
+  const branchLabel = branchDisplayName(snapshot?.branch);
+  const hasVideo = !!snapshot?.hasMedia || duration > 0 || !!snapshot?.posterDataUrl;
   const clips = snapshot?.clips.length
     ? snapshot.clips
     : duration > 0
       ? [{ start: 0, end: duration }]
       : [];
+  const ticks = rulerTicks(duration);
 
   return (
     <div className="remote-reconnect-backdrop" aria-hidden="true" inert>
-      {/* Chat column */}
-      <div className="rr-chat" style={{ width: chatWidth }}>
+      {/* Unified Edits and conversations column */}
+      <div className="rr-rail" style={{ width: railWidth }}>
         <div className="rr-head">
-          <span className="rr-head-icon">
+          <span className="rr-head-icon rr-head-back">
             <span className="rotate-180 inline-flex"><Icon name="arrow" size={13} /></span>
           </span>
           <div className="rr-head-tools">
@@ -119,117 +184,206 @@ function RememberedWorkspace({ snapshot }: { snapshot: RemoteProjectSnapshot | n
             <span className="rr-head-icon"><Icon name="more" size={14} /></span>
           </div>
         </div>
-        <div className="rr-chat-body">
-          {hasFull && snapshot.turns.length > 0 ? (
-            snapshot.turns.map(turn => (
-              <div key={turn.id} className="rr-turn">
-                <div className="rr-bubble">{turn.prompt}</div>
-                {turn.reply && (
-                  <div className="rr-reply">
-                    <p>{turn.reply}</p>
-                    {turn.replyPill && (
-                      <span className="rr-jump-pill">
-                        <svg width="8" height="8" viewBox="0 0 10 10"><path d="M2.2 1.4 8.6 5 2.2 8.6z" fill="currentColor" /></svg>
-                        <span>{turn.replyPill}</span>
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
-            ))
-          ) : hasFull ? (
-            <p className="rr-empty">
-              {snapshot.hasMedia ? "Ask Scarlet to edit your video." : "Say what you want to make, or drop files here to attach them."}
-            </p>
-          ) : (
-            <>
-              <div className="rr-skel-bubble" />
-              <div className="rr-skel-lines">
-                <span className="rr-skel-line" style={{ width: "84%" }} />
-                <span className="rr-skel-line" style={{ width: "62%" }} />
-              </div>
-            </>
-          )}
-        </div>
-        <div className="rr-composer">
-          <div className="rr-composer-box">
-            <span>Describe an edit, / skills</span>
-          </div>
-        </div>
-      </div>
 
-      {/* Edits column */}
-      <div className="rr-edits" style={{ width: reviewWidth }}>
-        <div className="rr-head">
+        <div className="rr-sec is-heading">
           <span>Needs review</span>
-          {(snapshot?.needsCount ?? 0) > 0 && <span className="rr-edits-count">{snapshot!.needsCount}</span>}
+          <b>{needsCount}</b>
         </div>
-        <div className="rr-edits-scroll">
+
+        <div className="rr-rail-scroll">
           {hasFull ? (
             <>
-              {snapshot.needsRows.length > 0 && (
-                <ol className="rr-edit-list">
-                  {snapshot.needsRows.map(row => (
+              {conversationRows.map(row => (
+                <div key={row.id} className="rr-conv-row">
+                  <span className="rr-poster">
+                    <Icon name="chat" size={19} />
+                  </span>
+                  <span className="rr-row-body">
+                    <span className="rr-row-title">{row.title}</span>
+                    {(row.status || row.answerTime) && (
+                      <span className={row.needs ? "rr-row-meta is-need" : "rr-row-meta"}>
+                        {row.question && <span className="rr-ask-dot" />}
+                        {row.answerTime && `${row.answerTime} · `}
+                        {row.status ?? "Replied"}
+                      </span>
+                    )}
+                  </span>
+                  <span className="rr-row-chev"><Icon name="chevron" size={12} /></span>
+                </div>
+              ))}
+              {needsRows.length > 0 && (
+                <ol className={pastHour ? "rr-edit-list has-hours" : "rr-edit-list"}>
+                  {needsRows.map(row => (
                     <li key={row.key} className="rr-edit-row">
-                      <span className={row.needs ? "rr-edit-time is-need" : "rr-edit-time"}>{row.time}</span>
-                      <span className="rr-edit-label">{row.label}</span>
-                      {row.value && <span className="rr-edit-val">{row.value}</span>}
+                      <span className="rr-poster">
+                        {row.thumbDataUrl ? (
+                          <img src={row.thumbDataUrl} alt="" />
+                        ) : (
+                          <Icon name="film" size={19} />
+                        )}
+                      </span>
+                      <span className="rr-row-body">
+                        <span className="rr-row-head">
+                          <span className="rr-row-title">{row.label}</span>
+                          {row.version && row.version > 0 ? <span className="rr-row-version">v{row.version}</span> : null}
+                        </span>
+                        <span className="rr-row-meta">
+                          <span className="rr-row-time">{row.time}</span>
+                          {row.value && row.value !== "Edit" ? <> · {row.value}</> : null}
+                        </span>
+                      </span>
                     </li>
                   ))}
                 </ol>
               )}
-              {snapshot.needsCount === 0 && snapshot.needsRows.length === 0 && (
-                snapshot.workingCount > 0 || doneCount === 0
-                  ? <p className="rr-empty">{snapshot.workingCount > 0 ? "Nothing waits on you." : "Edits Scarlet makes show up here."}</p>
+              {!hasYouRows && (
+                workingCount > 0 || doneCount === 0
+                  ? <p className="rr-empty">{workingCount > 0 ? "Nothing waits on you." : "Edits Scarlet makes show up here."}</p>
                   : <p className="rr-edits-end">That’s everything for now</p>
               )}
             </>
           ) : (
-            <div>
-              <div className="rr-skel-row"><i /><span style={{ width: "78%" }} /></div>
-              <div className="rr-skel-row"><i /><span style={{ width: "64%" }} /></div>
-              <div className="rr-skel-row"><i /><span style={{ width: "72%" }} /></div>
+            <div className="rr-skel-list">
+              <div className="rr-skel-row">
+                <span className="rr-skel-poster" />
+                <span className="rr-skel-text">
+                  <i style={{ width: "78%" }} />
+                  <b style={{ width: "44%" }} />
+                </span>
+              </div>
+              <div className="rr-skel-row">
+                <span className="rr-skel-poster" />
+                <span className="rr-skel-text">
+                  <i style={{ width: "64%" }} />
+                  <b style={{ width: "36%" }} />
+                </span>
+              </div>
+              <div className="rr-skel-row">
+                <span className="rr-skel-poster" />
+                <span className="rr-skel-text">
+                  <i style={{ width: "72%" }} />
+                  <b style={{ width: "40%" }} />
+                </span>
+              </div>
             </div>
           )}
         </div>
-        <div className="rr-edits-foot">
-          <div className={snapshot?.workingCount ? "rr-sec" : "rr-sec is-none"}>
-            <span>Working</span><b>{snapshot?.workingCount ?? 0}</b>
+
+        <div className="rr-rail-foot">
+          <div className="rr-sec">
+            <span>Working</span>
+            <b>{workingCount}</b>
+            <Icon name="chevron" size={10} />
           </div>
-          <div className={doneCount ? "rr-sec" : "rr-sec is-none"}>
-            <span>Done</span><b>{doneCount}</b>
+          <div className="rr-sec is-divider">
+            <span>Done</span>
+            <b>{doneCount}</b>
+            <Icon name="chevron" size={10} />
+          </div>
+        </div>
+
+        <div className="rr-composer">
+          <div className="rr-composer-box">
+            <span>Describe an edit or ask a question…</span>
+            <span className="rr-composer-mic">
+              <Icon name="mic" size={14} />
+            </span>
           </div>
         </div>
       </div>
 
       {/* Player & Timeline column */}
       <div className="rr-stage">
-        <div className="rr-viewport">
-          <div className="rr-frame" style={{ "--rr-aspect": aspect } as CSSProperties}>
-            {snapshot?.posterDataUrl ? (
-              <img src={snapshot.posterDataUrl} alt="" className="rr-poster" />
-            ) : (
-              <div className="rr-frame-empty">
-                <Icon name="film" size={30} />
-                {snapshot?.projectName && <span>{snapshot.projectName}</span>}
+        <div className="rr-stage-topbar">
+          <div className="rr-topbar-start">
+            {hasVideo && (
+              <div className="rr-mark-tools">
+                <Icon name="pencil" size={13} />
+                <Icon name="box" size={13} />
+                <Icon name="point" size={13} />
+                <span className="rr-mark-sep" />
+                <Icon name="undo" size={13} />
+                <Icon name="x" size={13} />
               </div>
+            )}
+          </div>
+          {snapshot?.projectName && (
+            <div className="rr-topbar-center">
+              <span className="rr-project-pill">
+                <span className="rr-project-name">{snapshot.projectName}</span>
+                {host && (
+                  <>
+                    <span className="rr-project-sep">·</span>
+                    <span className="rr-project-host">{host}</span>
+                  </>
+                )}
+                <span className="rr-project-chev"><Icon name="down" size={11} /></span>
+              </span>
+            </div>
+          )}
+          <div className="rr-topbar-end">
+            {hasVideo && (
+              <span className="rr-version-pill">
+                <AspectRect aspect={aspectLabel} />
+                <span>{branchLabel}</span>
+                <span className="rr-version-sep">·</span>
+                <span className="rr-version-aspect">{aspectLabel}</span>
+                <span className="rr-version-chev"><Icon name="down" size={11} /></span>
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="rr-viewport">
+          <div className="rr-monitor" style={{ "--rr-aspect": aspect, "--rr-ratio": ratio } as CSSProperties}>
+            <div className="rr-frame">
+              {snapshot?.posterDataUrl ? (
+                <img src={snapshot.posterDataUrl} alt="" className="rr-poster-img" />
+              ) : (
+                <div className="rr-frame-empty">
+                  <Icon name="film" size={30} />
+                  {snapshot?.projectName && <span>{snapshot.projectName}</span>}
+                </div>
+              )}
+            </div>
+            {hasVideo && (
+              <>
+                <span className="rr-monitor-playback">
+                  <Icon name="play" size={14} />
+                </span>
+                <span className="rr-monitor-controls">
+                  <Icon name="sound" size={14} />
+                  <span className="rr-speed">1×</span>
+                  <Icon name="down" size={10} />
+                  <Icon name="fullscreen" size={13} />
+                </span>
+              </>
             )}
           </div>
         </div>
 
         <div className="rr-timeline">
           <div className="rr-ruler">
-            <span>0:00</span>
-            {duration > 0 && <span>{clockLabel(duration / 2)}</span>}
-            {duration > 0 && <span>{clockLabel(duration)}</span>}
+            {duration > 0 ? (
+              ticks.map((t, i) => {
+                const offset = t / duration;
+                return (
+                  <span key={i} className="rr-ruler-tick" style={{ left: `${offset * 100}%` }}>
+                    {offset <= 0.9 && <span>{clockLabel(t)}</span>}
+                  </span>
+                );
+              })
+            ) : (
+              <span className="rr-ruler-tick" style={{ left: "0%" }}><span>0:00</span></span>
+            )}
           </div>
           <div className="rr-lanes">
             <div className="rr-filmstrip">
               {duration > 0 && clips.map((clip, i) => {
                 const left = (clip.start / duration) * 100;
-                const width = Math.max(0.8, ((clip.end - clip.start) / duration) * 100);
+                const clipWidth = Math.max(0.8, ((clip.end - clip.start) / duration) * 100);
                 return (
-                  <span key={i} className="rr-clip" style={{ left: `${left}%`, width: `calc(${width}% - 2px)` }} />
+                  <span key={i} className="rr-clip" style={{ left: `${left}%`, width: `calc(${clipWidth}% - 2px)` }} />
                 );
               })}
               {duration > 0 && snapshot?.marks.map((mark, i) => (
@@ -245,11 +399,16 @@ function RememberedWorkspace({ snapshot }: { snapshot: RemoteProjectSnapshot | n
             {duration > 0 && <div className="rr-playhead" style={{ left: `${playheadPct}%` }} />}
           </div>
           <div className="rr-timeline-foot">
-            <span>
+            <span className="rr-clock">
               {clockLabel(playhead)}
               {duration > 0 && <span className="rr-clock-dim"> / {clockLabel(duration)}</span>}
             </span>
-            <span className="rr-clock-dim">Fit</span>
+            <span className="rr-zoom">
+              <span>−</span>
+              <span className="rr-zoom-track"><i /></span>
+              <span>+</span>
+              <span className="rr-zoom-fit">Fit</span>
+            </span>
           </div>
         </div>
       </div>
@@ -297,7 +456,7 @@ export function RemoteReconnectView({
     <main className="remote-reconnect" aria-busy={activeSpin || undefined}>
       {/* On macOS the window has no title bar of its own: keep the top 54px draggable. */}
       <div className="remote-reconnect-drag" data-tauri-drag-region="deep" aria-hidden="true" />
-      <RememberedWorkspace snapshot={snapshot} />
+      <RememberedWorkspace snapshot={snapshot} host={host} />
       {(status !== "connecting" || slow) && <>
         <div className="remote-reconnect-scrim" aria-hidden="true" />
         <div className="remote-reconnect-center">

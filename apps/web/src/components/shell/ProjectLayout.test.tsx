@@ -168,10 +168,8 @@ it("shows the remembered state greyed out with Reconnecting and Go to Projects w
     playhead: 8,
     hasMedia: true,
     full: true,
-    turns: [{ id: "t1", prompt: "Trim the intro", reply: "Trimmed 3 seconds." }],
     needsCount: 1,
     needsRows: [{ key: "r1", time: "0:08", label: "Intro trim", needs: true }],
-    safeCount: 0,
     workingCount: 0,
     doneCount: 1,
     clips: [{ start: 0, end: 30 }],
@@ -197,7 +195,7 @@ it("shows the remembered state greyed out with Reconnecting and Go to Projects w
         </Routes>
       </MemoryRouter>,
     ));
-    expect(container.querySelector(".remote-reconnect-backdrop")?.textContent).toContain("Trim the intro");
+    expect(container.querySelector(".remote-reconnect-backdrop")?.textContent).toContain("Remote Documentary");
     expect(container.querySelector(".remote-reconnect-backdrop")?.textContent).toContain("Intro trim");
     expect(container.querySelector(".remote-reconnect-title")?.textContent).toBe("Reconnecting to Mac Studio…");
     expect(container.querySelector(".remote-reconnect-card")?.textContent).toContain("Remote Documentary");

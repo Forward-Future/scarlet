@@ -239,11 +239,6 @@ export function EditVersion({ n, title, hover }: { n: number; title?: string;
   return <small className="edit-version" title={title ?? hover} tabIndex={title ? 0 : undefined}>v{n}</small>;
 }
 
-/** The × a rejected edit's row leads with, where a kept one has its tick. */
-export function RejectedMark() {
-  return <span className="simple-pass-tick is-rejected" role="img" aria-label="Rejected"><Icon name="x" size={10} /></span>;
-}
-
 const histories = new WeakMap<VersionSummary[], { head: string | null; result: ReturnType<typeof historyLineage> }>();
 
 /** Every thread in the conversation shares the same immutable version history. */
