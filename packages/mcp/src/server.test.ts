@@ -313,6 +313,17 @@ describe("tool errors", () => {
 });
 
 describe("tools/list", () => {
+  it("asks for the primary tag on each named edit in every save tool", async () => {
+    const { tools } = await client.listTools();
+    for (const name of ["timeline_propose", "timeline_framing", "timeline_switch_cameras"]) {
+      expect(tools.find(t => t.name === name)?.inputSchema.properties?.timelineEdits, name).toMatchObject({
+        items: { required: expect.arrayContaining(["kind"]), properties: {
+          kind: { enum: expect.arrayContaining(["move", "audio", "graphic", "broll", "overlay"]) },
+        } },
+      });
+    }
+  });
+
   it("offers asset_add only to a harness that can write files", async () => {
     const codex = await connect(undefined, undefined, undefined, undefined, "codex");
     try {
@@ -737,7 +748,12 @@ describe("timeline_propose", () => {
     const missing = await propose();
     expect(missing.isError).toBe(true);
     expect(textOf(missing)).toContain("Give reason for the change");
-    const named = { label: "Mark the highlight", range: { start: 1, end: 1 }, summary: "Marked the highlight at 0:01." };
+    const named = { kind: "other", label: "Mark the highlight", range: { start: 1, end: 1 }, summary: "Marked the highlight at 0:01." };
+    for (const kind of [undefined, "sponsor"]) {
+      const invalid = await propose({ timelineEdits: [{ ...named, kind, reason: "Highlight the answer." }] });
+      expect(invalid.isError).toBe(true);
+      expect(textOf(invalid)).toContain("kind");
+    }
     const missingNamed = await propose({ timelineEdits: [named] });
     expect(missingNamed.isError).toBe(true);
     expect(textOf(missingNamed)).toContain("timelineEdits[0].reason");

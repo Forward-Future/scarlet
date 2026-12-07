@@ -8,6 +8,7 @@ import {
   ScarletApiError,
   selectedRange,
   type AgentCapabilities,
+  type ProposeChangeRequest,
   type ScarletClient,
   type Task,
 } from "@scarlet/shared";
@@ -189,7 +190,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
         .sort((a, b) => (b.to - b.from) - (a.to - a.from));
       const edits = timelineEdits ?? (reason && stretch.end > stretch.start
         ? [{ label: description.slice(0, 180), range: stretch, reason, ...(earlier.length && { replaces: { changeId: earlier[0]!.changeId, spot: 0 } }) }] : undefined);
-      const save = (timelineEdits: typeof edits) => propose({ intent, ops: plan.ops, description, reason, noteIds, timelineEdits }, before, [], { briefPictures });
+      const save = (timelineEdits: ProposeChangeRequest["timelineEdits"]) => propose({ intent, ops: plan.ops, description, reason, noteIds, timelineEdits }, before, [], { briefPictures });
       // An earlier framing the editor has since undone, or another request changed, is no longer this run's to revise: the framing is saved as its own edit.
       const saved = preview ? undefined : await save(edits).catch(error => {
         if (!(error instanceof ScarletApiError && error.code === "invalid_replacement") || timelineEdits) throw error;
