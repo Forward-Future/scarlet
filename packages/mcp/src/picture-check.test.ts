@@ -366,4 +366,33 @@ describe("pictureFindings", () => {
       moveTo: 1.15,
     }]);
   });
+
+  it("emits cameraMotion findings with source-anchored IDs that survive earlier timeline shifts", () => {
+    const build = (shift: number) => applyOps(emptyTimeline("p-cam-motion"), [
+      { op: "addClip", trackId: "v1", clip: { id: "c1", kind: "media", mediaId: "camera", timelineIn: 20 + shift, sourceIn: 80, sourceOut: 86, volume: 1 } },
+      { op: "addClip", trackId: "v1", clip: { id: "c2", kind: "media", mediaId: "camera", timelineIn: 26 + shift, sourceIn: 90, sourceOut: 91, volume: 1 } },
+    ]);
+    const a = pictureFindings(build(0), [], [], [], [], [], [], [
+      { issue: "doubleMove", from: 25.25, to: 26.75, mediaId: "camera", clip: "c1", nextClip: "c2", snapAt: 26, fromZoom: 1.32, toZoom: 1, nextFromZoom: 1.32, nextToZoom: 1 },
+    ]);
+    const b = pictureFindings(build(5), [], [], [], [], [], [], [
+      { issue: "doubleMove", from: 30.25, to: 31.75, mediaId: "camera", clip: "c1", nextClip: "c2", snapAt: 31, fromZoom: 1.32, toZoom: 1, nextFromZoom: 1.32, nextToZoom: 1 },
+    ]);
+    expect(a).toEqual([{
+      id: "picture-camera-motion:doubleMove:camera@90.0",
+      kind: "cameraMotion",
+      from: 25.25,
+      to: 26.75,
+      issue: "doubleMove",
+      mediaId: "camera",
+      clip: "c1",
+      nextClip: "c2",
+      snapAt: 26,
+      fromZoom: 1.32,
+      toZoom: 1,
+      nextFromZoom: 1.32,
+      nextToZoom: 1,
+    }]);
+    expect(b[0]!.id).toBe(a[0]!.id);
+  });
 });

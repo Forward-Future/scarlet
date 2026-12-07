@@ -19,6 +19,7 @@
 import { clipEnd, type MediaClip, type Timeline } from "@scarlet/timeline";
 import { round2 } from "./analysis.js";
 import type { BriefPicture, GraphicEndBeforeCut, GraphicHoldsDuringReturn } from "./brief-pictures.js";
+import type { CameraMotionIssue, CameraMotionKind } from "./camera-motion.js";
 import type { Corner } from "./framing.js";
 import type { FramedStretch, ShownBeside } from "./framing-report.js";
 import type { ReturnFraming, ReturnFramingChange } from "./return-framing.js";
@@ -30,6 +31,7 @@ export type PictureFinding = {
   /**
    * `brief`: a picture on screen for under a second between two others.
    * `returnFraming`: full-screen B-roll or a full-screen graphic ends back onto a lower-track picture that then changes framing/zoom or jump-cuts shortly afterward.
+   * `cameraMotion`: a double zoom, an abrupt framing snap directly into or out of a smooth move, or a quick zoom-out-then-back-in reversal on a visible recording.
    * `graphicEndBeforeCut`: a graphic or image fades out or ends right before a visible cut instead of surviving until the cut.
    * `graphicHoldsDuringReturn`: an overlay graphic or image stays frozen at full opacity while the camera beneath it smoothly transitions back to full screen instead of fading/moving away smoothly.
    * `offPicture`: a recording laid over the main picture elsewhere is off picture here while it still shows what it showed beside it.
@@ -39,7 +41,7 @@ export type PictureFinding = {
    * `smallText`: text on screen is smaller than the readability bar at the video's size.
    * `blankScreen`: the framed screen shows almost nothing (blank or loading screen).
    */
-  kind: "brief" | "returnFraming" | "graphicEndBeforeCut" | "graphicHoldsDuringReturn" | "offPicture" | "moveAcrossCut" | "clippedText" | "underCover" | "smallText" | "blankScreen" | "playerControls";
+  kind: "brief" | "returnFraming" | "cameraMotion" | "graphicEndBeforeCut" | "graphicHoldsDuringReturn" | "offPicture" | "moveAcrossCut" | "clippedText" | "underCover" | "smallText" | "blankScreen" | "playerControls";
   /** Timeline seconds. */
   from: number; to: number;
   /** For `brief`: the clips on screen through it, and the ones before and after it, top first. */
@@ -57,6 +59,13 @@ export type PictureFinding = {
   fromZoom?: number;
   toZoom?: number;
   moveTo?: number;
+  /** For `cameraMotion`: kind of camera-move issue, adjacent clip, snap point, hold gap, and second move zooms. */
+  issue?: CameraMotionKind;
+  nextClip?: string;
+  snapAt?: number;
+  gap?: number;
+  nextFromZoom?: number;
+  nextToZoom?: number;
   /** For `graphicEndBeforeCut` and `graphicHoldsDuringReturn`: the graphic clip, cut/move timing, and fade details. */
   clip?: string;
   cutAt?: number;
@@ -97,15 +106,15 @@ interface HeardWord { mediaId: string; index: number; start: number; end: number
 
 const r2 = round2;
 const KIND_ORDER: Record<PictureFinding["kind"], number> = {
-  brief: 0, returnFraming: 1, graphicEndBeforeCut: 2, graphicHoldsDuringReturn: 3, offPicture: 4, moveAcrossCut: 5, blankScreen: 6, playerControls: 7, underCover: 8, clippedText: 9, smallText: 10,
+  brief: 0, returnFraming: 1, cameraMotion: 2, graphicEndBeforeCut: 3, graphicHoldsDuringReturn: 4, offPicture: 5, moveAcrossCut: 6, blankScreen: 7, playerControls: 8, underCover: 9, clippedText: 10, smallText: 11,
 };
 
 /**
  * The picture findings on a version: its brief pictures, quick framing shifts or jump cuts after returning from
- * full-screen overlays, graphics fading out or dropping off right before a cut, overlays staying frozen during a
- * smooth camera return to full screen, off-picture stretches where the recording still shows what it showed, and
- * framing problems across every framed or stand-in stretch (glides across screen changes, clipped text, content under
- * an inset, small unreadable text, and blank/loading screens).
+ * full-screen overlays, double/snapped/whiplash camera moves, graphics fading out or dropping off right before a cut,
+ * overlays staying frozen during a smooth camera return to full screen, off-picture stretches where the recording
+ * still shows what it showed, and framing problems across every framed or stand-in stretch (glides across screen
+ * changes, clipped text, content under an inset, small unreadable text, and blank/loading screens).
  */
 export function pictureFindings(
   tl: Timeline,
@@ -115,6 +124,7 @@ export function pictureFindings(
   returns: readonly ReturnFraming[] = [],
   graphicEnds: readonly GraphicEndBeforeCut[] = [],
   graphicReturnHolds: readonly GraphicHoldsDuringReturn[] = [],
+  motions: readonly CameraMotionIssue[] = [],
 ): PictureFinding[] {
   const mediaClips = tl.tracks.flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media").map(c => ({ trackId: t.id, clip: c })));
   const clips = new Map(mediaClips.map(({ clip }) => [clip.id, clip] as const));
@@ -162,6 +172,32 @@ export function pictureFindings(
       ...(r.fromZoom !== undefined && { fromZoom: r.fromZoom }),
       ...(r.toZoom !== undefined && { toZoom: r.toZoom }),
       ...(r.moveTo !== undefined && { moveTo: r.moveTo }),
+    });
+  }
+
+  for (const m of motions) {
+    const anchor = m.snapAt ?? m.from;
+    const primary = m.snapAt !== undefined && m.nextClip ? clips.get(m.nextClip) : clips.get(m.clip);
+    const fallback = clips.get(m.clip) ?? (m.nextClip ? clips.get(m.nextClip) : undefined);
+    const clip = primary && anchor >= primary.timelineIn - 0.05 && anchor <= clipEnd(primary) + 0.05 ? primary : fallback;
+    const key = clip && anchor >= clip.timelineIn - 0.05 && anchor <= clipEnd(clip) + 0.05
+      ? `${m.mediaId}@${(clip.sourceIn + Math.max(0, anchor - clip.timelineIn) * (clip.speed ?? 1)).toFixed(1)}`
+      : `${m.mediaId}@t${anchor.toFixed(1)}`;
+    out.push({
+      id: uniqueId(`picture-camera-motion:${m.issue}:${key}`),
+      kind: "cameraMotion",
+      from: m.from,
+      to: m.to,
+      issue: m.issue,
+      mediaId: m.mediaId,
+      clip: m.clip,
+      ...(m.nextClip && { nextClip: m.nextClip }),
+      ...(m.snapAt !== undefined && { snapAt: m.snapAt }),
+      ...(m.gap !== undefined && { gap: m.gap }),
+      fromZoom: m.fromZoom,
+      toZoom: m.toZoom,
+      ...(m.nextFromZoom !== undefined && { nextFromZoom: m.nextFromZoom }),
+      ...(m.nextToZoom !== undefined && { nextToZoom: m.nextToZoom }),
     });
   }
 
