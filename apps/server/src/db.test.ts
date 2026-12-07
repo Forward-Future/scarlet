@@ -3,10 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { STYLE_GUIDE_LIMITS } from "@scarlet/shared";
 import { createProject, LEFT_OUT_READING } from "@scarlet/timeline";
 import { createRepos } from "./repo/index.js";
 import { createApp } from "./app.js";
-import { Db, migrate, openDb } from "./db.js";
+import { Db, ensureGraphics, migrate, openDb } from "./db.js";
 import { startWalCheckpointer } from "./walCheckpointer.js";
 import { foldStrandedPasses, recordLeftOutFootage, retireLeftoverPasses } from "./services/changes.js";
 import { migrateDialogueOperations } from "./services/tasks.js";
@@ -414,4 +415,111 @@ it("installs a versioned left-out reread index alongside an earlier build's inde
     const legacy = second.ctx.db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = 'changes_left_out_reread'").get() as { sql: string } | undefined;
     expect(legacy?.sql).toContain("< 2");
   } finally { await second.ctx.close(); }
+});
+
+it("blocks direct SQLite inserts and updates that save over-long or malformed style guides", () => {
+  const file = join(directory, "style-triggers.db");
+  const library = openDb(file);
+  const ts = "2026-12-06T00:00:00.000Z";
+  const base = (overrides: Record<string, unknown> = {}) => JSON.stringify({
+    id: "sg_test",
+    name: "studio-look",
+    description: "",
+    instructions: "Keep captions clean.",
+    isDefault: false,
+    assets: [],
+    transitions: [],
+    graphics: [],
+    sounds: [],
+    createdAt: ts,
+    updatedAt: ts,
+    ...overrides,
+  });
+  const insert = (id: string, name: string, json: string) =>
+    library.prepare("INSERT INTO style_guides (id, name, is_default, json, created_at, updated_at) VALUES (?, ?, 0, ?, ?, ?)").run(id, name, json, ts, ts);
+  const update = (id: string, json: string) =>
+    library.prepare("UPDATE style_guides SET json = ?, updated_at = ? WHERE id = ?").run(json, ts, id);
+
+  try {
+    // Values right at the configured limits (including surrounding ASCII whitespace) are accepted.
+    insert("sg_test", "studio-look", base({
+      graphics: [{
+        id: "gfx_1",
+        name: "n".repeat(STYLE_GUIDE_LIMITS.itemName),
+        kind: "graphic",
+        html: "<div>Card</div>",
+        placement: `  ${"p".repeat(STYLE_GUIDE_LIMITS.graphicPlacement)}  `,
+        usageRule: `\n ${"u".repeat(STYLE_GUIDE_LIMITS.usageRule)} \t`,
+      }],
+      transitions: [{
+        id: "tr_1",
+        name: "Cut",
+        type: "dissolve",
+        soundId: "s".repeat(STYLE_GUIDE_LIMITS.transitionSoundId),
+        usageRule: "t".repeat(STYLE_GUIDE_LIMITS.usageRule),
+      }],
+      sounds: [{
+        id: "sfx_1",
+        name: "Whoosh",
+        source: "builtin",
+        builtInId: "b".repeat(STYLE_GUIDE_LIMITS.soundBuiltInId),
+        usageRule: "s".repeat(STYLE_GUIDE_LIMITS.usageRule),
+      }],
+      colorLook: {
+        name: "c".repeat(STYLE_GUIDE_LIMITS.colorLookName),
+        notes: "k".repeat(STYLE_GUIDE_LIMITS.colorLookNotes),
+        lutName: "l".repeat(STYLE_GUIDE_LIMITS.colorLookLutName),
+      },
+    }));
+
+    // Direct INSERT and UPDATE reject over-long usageRule, placement, item name, colorLook notes, and malformed JSON.
+    const invalidCases: Array<[string, RegExp]> = [
+      ["not json", /valid JSON object/],
+      ["[]", /valid JSON object/],
+      [base({ graphics: "oops" }), /graphics must be a JSON array/],
+      [base({ graphics: ["oops"] }), /graphics items must be JSON objects/],
+      [base({ graphics: [{ id: "g", name: "Card", html: "<div/>", usageRule: "x".repeat(STYLE_GUIDE_LIMITS.usageRule + 1) }] }), /graphic usageRule must be at most 500/],
+      [base({ graphics: [{ id: "g", name: "Card", html: "<div/>", placement: "x".repeat(STYLE_GUIDE_LIMITS.graphicPlacement + 1) }] }), /graphic placement must be at most 80/],
+      [base({ graphics: [{ id: "g", name: "   ", html: "<div/>" }] }), /graphic name must be 1 to 80/],
+      [base({ graphics: [{ id: "g", name: "n".repeat(STYLE_GUIDE_LIMITS.itemName + 1), html: "<div/>" }] }), /graphic name must be 1 to 80/],
+      [base({ transitions: [{ id: "t", name: "Push", type: "push", usageRule: "x".repeat(STYLE_GUIDE_LIMITS.usageRule + 1) }] }), /transition usageRule must be at most 500/],
+      [base({ sounds: [{ id: "s", name: "Pop", source: "builtin", usageRule: "x".repeat(STYLE_GUIDE_LIMITS.usageRule + 1) }] }), /sound usageRule must be at most 500/],
+      [base({ colorLook: { notes: "x".repeat(STYLE_GUIDE_LIMITS.colorLookNotes + 1) } }), /colorLook notes must be at most 500/],
+      [base({ assets: [{ id: "a", name: "", size: 1 }] }), /asset name must be 1 to 255/],
+      [base({ previewBackdrop: { kind: "image", name: "x".repeat(STYLE_GUIDE_LIMITS.backdropName + 1), width: 1920, height: 1080, updatedAt: ts } }), /previewBackdrop name must be 1 to 255/],
+    ];
+    for (const [payload, pattern] of invalidCases) {
+      expect(() => insert("sg_bad", "bad-style", payload)).toThrow(pattern);
+      expect(() => update("sg_test", payload)).toThrow(pattern);
+    }
+
+    // Re-running ensureGraphics replaces an outdated trigger definition and does not fail on a legacy corrupt row.
+    library.exec("DROP TRIGGER style_guides_validate_update; CREATE TRIGGER style_guides_validate_update BEFORE UPDATE ON style_guides BEGIN SELECT 1; END;");
+    update("sg_test", base({ graphics: [{ id: "g", name: "Card", html: "<div/>", usageRule: "x".repeat(STYLE_GUIDE_LIMITS.usageRule + 10) }] }));
+    library.close();
+
+    const reopened = openDb(file);
+    try {
+      expect(() =>
+        reopened.prepare("UPDATE style_guides SET json = ? WHERE id = ?").run(
+          base({ graphics: [{ id: "g", name: "Card", html: "<div/>", usageRule: "x".repeat(STYLE_GUIDE_LIMITS.usageRule + 1) }] }),
+          "sg_test",
+        ),
+      ).toThrow(/graphic usageRule must be at most 500/);
+
+      // Repairing the legacy row back within limits succeeds under the restored trigger.
+      reopened.prepare("UPDATE style_guides SET json = ? WHERE id = ?").run(
+        base({ graphics: [{ id: "g", name: "Card", html: "<div/>", usageRule: "x".repeat(STYLE_GUIDE_LIMITS.usageRule) }] }),
+        "sg_test",
+      );
+      expect(createRepos(reopened).styleGuides.get("sg_test")?.graphics[0]?.usageRule).toHaveLength(STYLE_GUIDE_LIMITS.usageRule);
+
+      // Calling ensureGraphics again when triggers already match is a clean no-op (no trigger drop/recreate).
+      const execSpy = vi.spyOn(reopened, "exec");
+      ensureGraphics(reopened);
+      expect(execSpy).not.toHaveBeenCalledWith(expect.stringContaining("DROP TRIGGER"));
+    } finally { reopened.close(); }
+  } finally {
+    try { library.close(); } catch { /* already closed */ }
+  }
 });

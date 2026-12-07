@@ -7,12 +7,33 @@ import { SkillSlug } from "./skills.js";
 
 export const StyleGuideSlug = SkillSlug;
 
+/** Maximum string lengths enforced on saved style guides (shared by Zod schemas and SQLite write triggers). */
+export const STYLE_GUIDE_LIMITS = {
+  usageRule: 500,
+  itemName: 80,
+  graphicPlacement: 80,
+  graphicHtml: 256 * 1024,
+  transitionPackId: 128,
+  transitionPackName: 120,
+  transitionSoundId: 120,
+  soundBuiltInId: 64,
+  colorLookName: 80,
+  colorLookNotes: 500,
+  colorLookLutName: 255,
+  assetName: 255,
+  assetMime: 200,
+  backdropName: 255,
+  backdropProjectName: 255,
+  description: 1024,
+  instructions: 128 * 1024,
+} as const;
+
 /** A brand asset (font, logo, screenshot, sound effect, video/graphic clip, `.cube`/`.3dl` LUT, brand doc) stored with a style guide. */
 export const StyleGuideAsset = z.object({
   id: Id,
-  name: z.string().min(1).max(255),
+  name: z.string().min(1).max(STYLE_GUIDE_LIMITS.assetName),
   size: z.number().int().nonnegative(),
-  mime: z.string().max(200).optional(),
+  mime: z.string().max(STYLE_GUIDE_LIMITS.assetMime).optional(),
   duration: z.number().positive().optional(),
   width: z.number().int().positive().optional(),
   height: z.number().int().positive().optional(),
@@ -33,12 +54,12 @@ export type StyleGuidePreview = z.infer<typeof StyleGuidePreview>;
 /** Custom footage (uploaded image/video or clip from an existing Scarlet project) used behind design previews. */
 export const StyleGuidePreviewBackdrop = z.object({
   kind: z.enum(["image", "video"]),
-  name: z.string().trim().min(1).max(255),
+  name: z.string().trim().min(1).max(STYLE_GUIDE_LIMITS.backdropName),
   width: z.number().int().positive(),
   height: z.number().int().positive(),
   duration: z.number().positive().optional(),
   sourceProjectId: Id.optional(),
-  sourceProjectName: z.string().trim().max(255).optional(),
+  sourceProjectName: z.string().trim().max(STYLE_GUIDE_LIMITS.backdropProjectName).optional(),
   sourceMediaId: Id.optional(),
   sourceTime: z.number().nonnegative().optional(),
   updatedAt: z.string().datetime(),
@@ -80,16 +101,14 @@ export type SetStyleGuidePreviewBackdropRequest = z.infer<typeof SetStyleGuidePr
 export const StyleGuideGraphicKind = z.enum(["graphic", "overlay", "sting", "intro", "outro"]);
 export type StyleGuideGraphicKind = z.infer<typeof StyleGuideGraphicKind>;
 
-const MAX_USAGE_RULE_LENGTH = 500;
-
 const StyleGuideGraphicObject = z.object({
   id: Id,
-  name: z.string().trim().min(1).max(80),
+  name: z.string().trim().min(1).max(STYLE_GUIDE_LIMITS.itemName),
   kind: StyleGuideGraphicKind.default("graphic"),
   /** StyleGuideAsset id for a file-backed image or video (PNG, WebP, MOV, MP4, WebM, etc.). */
   assetId: Id.optional(),
   /** Complete HTML/CSS source for a motion graphic Scarlet can draw (or redraw with new words per video). */
-  html: z.string().max(256 * 1024).optional(),
+  html: z.string().max(STYLE_GUIDE_LIMITS.graphicHtml).optional(),
   /** True when Scarlet redraws this graphic's words each time it is used (e.g. a speaker's name on a lower third). */
   editableText: z.boolean().default(false),
   /** Probed or default duration in seconds (omitted for static overlays). */
@@ -101,9 +120,9 @@ const StyleGuideGraphicObject = z.object({
   /** Default volume level in dB when the file carries audio (e.g. -12 dB). */
   volumeDb: z.number().min(-48).max(6).optional(),
   /** Suggested placement on screen (e.g. "top right", "lower left", "full screen"). */
-  placement: z.string().trim().max(80).optional(),
+  placement: z.string().trim().max(STYLE_GUIDE_LIMITS.graphicPlacement).optional(),
   /** Editorial usage rule, e.g. "Covers the join on Topic change". */
-  usageRule: z.string().trim().max(MAX_USAGE_RULE_LENGTH).default(""),
+  usageRule: z.string().trim().max(STYLE_GUIDE_LIMITS.usageRule).default(""),
 });
 
 /** Draft graphic item accepted by `style_guide_update`: existing graphics may omit `html` to preserve their saved HTML. */
@@ -123,7 +142,7 @@ export type StyleGuideTransitionType = z.infer<typeof StyleGuideTransitionType>;
 /** A preferred transition saved in a style guide, optionally backed by a sting graphic or paired with a sound effect. */
 export const StyleGuideTransition = z.object({
   id: Id,
-  name: z.string().trim().min(1).max(80),
+  name: z.string().trim().min(1).max(STYLE_GUIDE_LIMITS.itemName),
   type: StyleGuideTransitionType,
   /** Seconds, centred on the join. */
   duration: z.number().positive().max(10).default(0.4),
@@ -133,13 +152,13 @@ export const StyleGuideTransition = z.object({
   /** StyleGuideGraphic id when type === "sting". */
   graphicId: Id.optional(),
   /** type === "pack": the imported transition pack it plays, its name and how it composites, as a timeline transition has them. */
-  packId: z.string().max(128).optional(),
-  packName: z.string().max(120).optional(),
+  packId: z.string().max(STYLE_GUIDE_LIMITS.transitionPackId).optional(),
+  packName: z.string().max(STYLE_GUIDE_LIMITS.transitionPackName).optional(),
   packMode: TransitionPackMode.optional(),
   /** Optional sound effect id: either a `StyleGuideSound.id` in this guide or `"builtin:<slug>"`. */
-  soundId: z.string().trim().min(1).max(120).optional(),
+  soundId: z.string().trim().min(1).max(STYLE_GUIDE_LIMITS.transitionSoundId).optional(),
   /** Editorial usage rule, e.g. "Default between sections". */
-  usageRule: z.string().trim().max(MAX_USAGE_RULE_LENGTH).default(""),
+  usageRule: z.string().trim().max(STYLE_GUIDE_LIMITS.usageRule).default(""),
   isDefault: z.boolean().default(false),
 });
 export type StyleGuideTransition = z.infer<typeof StyleGuideTransition>;
@@ -147,10 +166,10 @@ export type StyleGuideTransition = z.infer<typeof StyleGuideTransition>;
 /** A reusable sound effect in a style guide (either built-in starter SFX or an attached custom audio asset). */
 export const StyleGuideSound = z.object({
   id: Id,
-  name: z.string().trim().min(1).max(80),
+  name: z.string().trim().min(1).max(STYLE_GUIDE_LIMITS.itemName),
   source: z.enum(["builtin", "asset"]),
   /** Starter SFX slug when `source === "builtin"` (e.g. "soft-whoosh"). */
-  builtInId: z.string().trim().min(1).max(64).optional(),
+  builtInId: z.string().trim().min(1).max(STYLE_GUIDE_LIMITS.soundBuiltInId).optional(),
   /** StyleGuideAsset id when `source === "asset"`. */
   assetId: Id.optional(),
   /** Default volume level in dB relative to full scale (e.g. -14 dB). */
@@ -158,7 +177,7 @@ export const StyleGuideSound = z.object({
   /** Duration in seconds when known. */
   duration: z.number().positive().max(120).optional(),
   /** Editorial usage rule, e.g. "Plays when lower thirds enter". */
-  usageRule: z.string().trim().max(MAX_USAGE_RULE_LENGTH).default(""),
+  usageRule: z.string().trim().max(STYLE_GUIDE_LIMITS.usageRule).default(""),
 });
 export type StyleGuideSound = z.infer<typeof StyleGuideSound>;
 
@@ -179,11 +198,11 @@ export type StyleGuideColorAdjustments = z.infer<typeof StyleGuideColorAdjustmen
 
 /** Saved camera color look inside a style guide (sliders and/or an attached `.cube`/`.3dl` LUT asset). */
 export const StyleGuideColorLook = z.object({
-  name: z.string().trim().max(80).default(""),
-  notes: z.string().trim().max(500).default(""),
+  name: z.string().trim().max(STYLE_GUIDE_LIMITS.colorLookName).default(""),
+  notes: z.string().trim().max(STYLE_GUIDE_LIMITS.colorLookNotes).default(""),
   /** Optional `.cube`/`.3dl` LUT asset id stored in `StyleGuideRecord.assets`. */
   lutAssetId: Id.optional(),
-  lutName: z.string().trim().max(255).optional(),
+  lutName: z.string().trim().max(STYLE_GUIDE_LIMITS.colorLookLutName).optional(),
   adjustments: StyleGuideColorAdjustments.default({}),
 });
 export type StyleGuideColorLook = z.infer<typeof StyleGuideColorLook>;
@@ -220,8 +239,8 @@ export type StyleGuideRecord = z.infer<typeof StyleGuideRecord>;
 
 export const CreateStyleGuideRequest = z.object({
   name: StyleGuideSlug,
-  description: z.string().max(1024).optional(),
-  instructions: z.string().max(128 * 1024).optional(),
+  description: z.string().max(STYLE_GUIDE_LIMITS.description).optional(),
+  instructions: z.string().max(STYLE_GUIDE_LIMITS.instructions).optional(),
   captionStyle: CaptionStyle.partial().optional(),
   isDefault: z.boolean().optional(),
   transitions: z.array(StyleGuideTransition).max(32).optional(),
@@ -233,8 +252,8 @@ export type CreateStyleGuideRequest = z.infer<typeof CreateStyleGuideRequest>;
 
 export const UpdateStyleGuideRequest = z.object({
   name: StyleGuideSlug.optional(),
-  description: z.string().max(1024).optional(),
-  instructions: z.string().max(128 * 1024).optional(),
+  description: z.string().max(STYLE_GUIDE_LIMITS.description).optional(),
+  instructions: z.string().max(STYLE_GUIDE_LIMITS.instructions).optional(),
   captionStyle: CaptionStyle.partial().nullable().optional(),
   isDefault: z.boolean().optional(),
   transitions: z.array(StyleGuideTransition).max(32).optional(),
@@ -256,8 +275,8 @@ export type EditStyleGuideRequest = z.infer<typeof EditStyleGuideRequest>;
 
 /** What Scarlet saves to a style guide during a style_guide_edit task. */
 export const TaskStyleGuideDraft = z.object({
-  description: z.string().trim().max(1024).regex(/^[^\r\n]*$/).optional(),
-  instructions: z.string().trim().min(1).max(128 * 1024).optional(),
+  description: z.string().trim().max(STYLE_GUIDE_LIMITS.description).regex(/^[^\r\n]*$/).optional(),
+  instructions: z.string().trim().min(1).max(STYLE_GUIDE_LIMITS.instructions).optional(),
   captionStyle: CaptionStyle.partial().optional().describe("Structured caption style matching this guide (fontFamily or attached .woff2/.ttf/.otf font path, fontWeight, fontSize, color, backgroundColor, borderRadius, backdropBlur, outlineColor, outlineWidth, shadow, y, align, maxWidth, uppercase, highlightColor, highlightStyle, animation)"),
   transitions: z.array(StyleGuideTransition).max(32).optional(),
   graphics: z.array(StyleGuideGraphicDraft).max(64).optional(),
@@ -269,8 +288,8 @@ export type TaskStyleGuideDraft = z.infer<typeof TaskStyleGuideDraft>;
 /** Import a built-in or style-guide sound effect into a project's media library for timeline placement. */
 export const ImportStyleGuideSoundRequest = z.object({
   styleGuideId: Id.optional(),
-  soundId: z.string().trim().min(1).max(120).optional(),
-  builtInId: z.string().trim().min(1).max(64).optional(),
+  soundId: z.string().trim().min(1).max(STYLE_GUIDE_LIMITS.transitionSoundId).optional(),
+  builtInId: z.string().trim().min(1).max(STYLE_GUIDE_LIMITS.soundBuiltInId).optional(),
   assetId: Id.optional(),
 }).refine(
   body => Boolean(body.builtInId || (body.styleGuideId && (body.soundId || body.assetId))),
@@ -282,8 +301,8 @@ export type ImportStyleGuideSoundRequest = z.infer<typeof ImportStyleGuideSoundR
 export const ImportStyleGuideMediaRequest = z.object({
   styleGuideId: Id.optional(),
   graphicId: Id.optional(),
-  soundId: z.string().trim().min(1).max(120).optional(),
-  builtInId: z.string().trim().min(1).max(64).optional(),
+  soundId: z.string().trim().min(1).max(STYLE_GUIDE_LIMITS.transitionSoundId).optional(),
+  builtInId: z.string().trim().min(1).max(STYLE_GUIDE_LIMITS.soundBuiltInId).optional(),
   assetId: Id.optional(),
 }).refine(
   body => Boolean(body.builtInId || (body.styleGuideId && (body.graphicId || body.soundId || body.assetId))),
@@ -357,22 +376,22 @@ export function slugifyStyleGuideName(text: string): string {
 /** Portable JSON definition for importing/exporting a Style Guide's full settings in one file. */
 const StyleGuideDefinitionSoundInput = z.object({
   id: Id.optional(),
-  name: z.string().trim().min(1).max(80).optional(),
+  name: z.string().trim().min(1).max(STYLE_GUIDE_LIMITS.itemName).optional(),
   source: z.enum(["builtin", "asset"]).optional(),
-  builtInId: z.string().trim().min(1).max(64).optional(),
-  builtin: z.string().trim().min(1).max(64).optional(),
+  builtInId: z.string().trim().min(1).max(STYLE_GUIDE_LIMITS.soundBuiltInId).optional(),
+  builtin: z.string().trim().min(1).max(STYLE_GUIDE_LIMITS.soundBuiltInId).optional(),
   assetId: Id.optional(),
   volumeDb: z.number().min(-48).max(6).optional(),
   duration: z.number().positive().max(120).optional(),
-  usageRule: z.string().trim().max(MAX_USAGE_RULE_LENGTH).optional(),
+  usageRule: z.string().trim().max(STYLE_GUIDE_LIMITS.usageRule).optional(),
 });
 
 const StyleGuideDefinitionGraphicInput = z.object({
   id: Id.optional(),
-  name: z.string().trim().min(1).max(80),
+  name: z.string().trim().min(1).max(STYLE_GUIDE_LIMITS.itemName),
   kind: StyleGuideGraphicKind.optional(),
   assetId: Id.optional(),
-  html: z.string().max(256 * 1024).optional(),
+  html: z.string().max(STYLE_GUIDE_LIMITS.graphicHtml).optional(),
   editableText: z.boolean().optional(),
   duration: z.number().positive().max(600).optional(),
   width: z.number().int().positive().optional(),
@@ -380,33 +399,33 @@ const StyleGuideDefinitionGraphicInput = z.object({
   hasAlpha: z.boolean().optional(),
   hasAudio: z.boolean().optional(),
   volumeDb: z.number().min(-48).max(6).optional(),
-  placement: z.string().trim().max(80).optional(),
-  usageRule: z.string().trim().max(MAX_USAGE_RULE_LENGTH).optional(),
+  placement: z.string().trim().max(STYLE_GUIDE_LIMITS.graphicPlacement).optional(),
+  usageRule: z.string().trim().max(STYLE_GUIDE_LIMITS.usageRule).optional(),
 });
 
 const StyleGuideDefinitionTransitionInput = z.object({
   id: Id.optional(),
-  name: z.string().trim().min(1).max(80),
+  name: z.string().trim().min(1).max(STYLE_GUIDE_LIMITS.itemName),
   type: StyleGuideTransitionType,
   duration: z.number().positive().max(10).optional(),
   direction: TransitionDirection.optional(),
   color: RenderColor.optional(),
   graphicId: Id.optional(),
   graphic: z.string().trim().min(1).max(120).optional(),
-  packId: z.string().max(128).optional(),
-  packName: z.string().max(120).optional(),
+  packId: z.string().max(STYLE_GUIDE_LIMITS.transitionPackId).optional(),
+  packName: z.string().max(STYLE_GUIDE_LIMITS.transitionPackName).optional(),
   packMode: TransitionPackMode.optional(),
-  soundId: z.string().trim().min(1).max(120).optional(),
-  sound: z.string().trim().min(1).max(120).optional(),
-  usageRule: z.string().trim().max(MAX_USAGE_RULE_LENGTH).optional(),
+  soundId: z.string().trim().min(1).max(STYLE_GUIDE_LIMITS.transitionSoundId).optional(),
+  sound: z.string().trim().min(1).max(STYLE_GUIDE_LIMITS.transitionSoundId).optional(),
+  usageRule: z.string().trim().max(STYLE_GUIDE_LIMITS.usageRule).optional(),
   isDefault: z.boolean().optional(),
 });
 
 const StyleGuideDefinitionColorLookInput = z.object({
-  name: z.string().trim().max(80).optional(),
-  notes: z.string().trim().max(500).optional(),
+  name: z.string().trim().max(STYLE_GUIDE_LIMITS.colorLookName).optional(),
+  notes: z.string().trim().max(STYLE_GUIDE_LIMITS.colorLookNotes).optional(),
   lutAssetId: Id.optional(),
-  lutName: z.string().trim().max(255).optional(),
+  lutName: z.string().trim().max(STYLE_GUIDE_LIMITS.colorLookLutName).optional(),
   adjustments: StyleGuideColorAdjustments.partial().optional(),
 });
 
@@ -425,16 +444,16 @@ const StyleGuideDefinitionPreviewInput = z.object({
 
 const StyleGuideDefinitionAssetInput = z.object({
   id: Id.optional(),
-  name: z.string().trim().min(1).max(255),
-  mime: z.string().max(200).optional(),
+  name: z.string().trim().min(1).max(STYLE_GUIDE_LIMITS.assetName),
+  mime: z.string().max(STYLE_GUIDE_LIMITS.assetMime).optional(),
   dataBase64: z.string().min(1).max(4 * 1024 * 1024),
 });
 
 const StyleGuideDefinitionSchema = z.object({
   version: z.number().int().positive().optional(),
   name: z.string().trim().max(120).optional(),
-  description: z.string().max(1024).optional(),
-  instructions: z.string().max(128 * 1024).optional(),
+  description: z.string().max(STYLE_GUIDE_LIMITS.description).optional(),
+  instructions: z.string().max(STYLE_GUIDE_LIMITS.instructions).optional(),
   captionStyle: CaptionStyle.partial().nullable().optional(),
   isDefault: z.boolean().optional(),
   transitions: z.array(StyleGuideDefinitionTransitionInput).max(32).optional(),
