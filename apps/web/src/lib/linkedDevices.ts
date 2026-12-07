@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DeviceIdentity, DeviceProjects, FileSend, LinkedDevicesView, ProjectMove } from "@scarlet/shared";
 import { errorMessage, IS_DESKTOP, IS_MOCK, localApi, loggedFetch } from "./client";
-import { rememberDevice, rememberedDevice } from "./deviceScope";
+import { clearRememberedLocalDevice, rememberDevice, rememberedDevice, rememberedLocalDevice, rememberLocalDevice } from "./deviceScope";
 
 const CACHE_KEY = "scarlet.devices.cache.v1";
 const CACHE_TTL_MS = 5 * 60_000;
@@ -13,7 +13,14 @@ interface CachedDevices {
 }
 
 let memoryCache: CachedDevices | null = null;
+let localDevice: DeviceIdentity | null = null;
+let localDeviceLoaded = false;
+let localDeviceRequest: Promise<void> | null = null;
 const cacheListeners = new Set<() => void>();
+
+function notifyCacheListeners() {
+  for (const listener of cacheListeners) listener();
+}
 
 function readCache(): CachedDevices {
   const now = Date.now();
@@ -39,7 +46,7 @@ function readCache(): CachedDevices {
 export function cachedComputer(id?: string): Pick<DeviceIdentity, "name" | "kind"> {
   const view = readCache().view;
   if (id) return view?.peers.find(peer => peer.id === id) ?? rememberedDevice(id);
-  return view?.device ?? { name: "This device" };
+  return view?.device ?? localDevice ?? rememberedLocalDevice() ?? { name: "This device" };
 }
 
 // A poll normally returns identical JSON. Keep that part of the previous snapshot
@@ -48,8 +55,25 @@ function unchanged<T>(before: T, incoming: T | undefined): T {
   return incoming === undefined || before === incoming || JSON.stringify(before) === JSON.stringify(incoming) ? before : incoming;
 }
 
+function storeLocalDevice(device: DeviceIdentity | undefined, notify: boolean): boolean {
+  if (!device?.name) return false;
+  localDeviceLoaded = true;
+  rememberLocalDevice(device);
+  const next = unchanged(localDevice, device);
+  if (next === localDevice) return false;
+  localDevice = next;
+  if (notify) notifyCacheListeners();
+  return true;
+}
+
+/** Record this computer's identity from lightweight endpoints so its icon and name never wait on Tailscale. */
+export function rememberLocalComputer(device: DeviceIdentity | undefined) {
+  storeLocalDevice(device, true);
+}
+
 function writeCache(patch: { view?: LinkedDevicesView | null; peers?: DeviceProjects[] }) {
   const prev = readCache();
+  const localChanged = storeLocalDevice(patch.view?.device, false);
   const next: CachedDevices = {
     view: unchanged(prev.view, patch.view),
     peers: unchanged(prev.peers, patch.peers),
@@ -57,13 +81,17 @@ function writeCache(patch: { view?: LinkedDevicesView | null; peers?: DeviceProj
   };
   memoryCache = next;
   try { sessionStorage.setItem(CACHE_KEY, JSON.stringify(next)); } catch { /* sessionStorage is optional. */ }
-  if (next.view !== prev.view || next.peers !== prev.peers) {
-    for (const listener of cacheListeners) listener();
+  if (localChanged || next.view !== prev.view || next.peers !== prev.peers) {
+    notifyCacheListeners();
   }
 }
 
 export function clearDeviceCache() {
   memoryCache = null;
+  localDevice = null;
+  localDeviceLoaded = false;
+  localDeviceRequest = null;
+  clearRememberedLocalDevice();
   try { sessionStorage.removeItem(CACHE_KEY); } catch { /* sessionStorage is optional. */ }
 }
 
@@ -117,13 +145,17 @@ function pollDevices(catalog: boolean) {
     const previousError = error;
     window.clearTimeout(timer);
     try {
+      const viewReq = deviceCall<LinkedDevicesView>("").then(view => {
+        storeLocalDevice(view.device, true);
+        view.peers.forEach(rememberDevice);
+        return view;
+      });
       const [view, projects] = await Promise.all([
-        deviceCall<LinkedDevicesView>(""),
+        viewReq,
         catalog ? deviceCall<{ devices: DeviceProjects[] }>("/projects?cached=1").catch(() => null) : null,
       ]);
       // A reconnect or device-change supersedes this snapshot and asks for a fresh one.
       if (!readers.size || queued) return;
-      view.peers.forEach(rememberDevice);
       const peers = Array.isArray(projects?.devices) ? projects.devices : undefined;
       writeCache({ view, peers: view.peers.length ? peers : [] });
       error = "";
@@ -184,6 +216,24 @@ export function useDeviceList(catalog = false) {
     return () => { cacheListeners.delete(sync); unsubscribe(); };
   }, [catalog]);
   return { view, peers, refresh, error };
+}
+
+/** Reactive identity of this computer (name and hardware kind), loading immediately via /devices/self when needed. */
+export function useLocalComputer(): Pick<DeviceIdentity, "name" | "kind"> {
+  const [device, setDevice] = useState<Pick<DeviceIdentity, "name" | "kind">>(() => cachedComputer());
+  useEffect(() => {
+    const sync = () => setDevice(prev => unchanged(prev, cachedComputer()));
+    cacheListeners.add(sync);
+    sync();
+    if (devicesAvailable && !localDeviceLoaded && !readCache().view?.device) {
+      localDeviceRequest ??= deviceCall<DeviceIdentity>("/self")
+        .then(found => { storeLocalDevice(found, true); })
+        .catch(() => {})
+        .finally(() => { localDeviceRequest = null; });
+    }
+    return () => { cacheListeners.delete(sync); };
+  }, []);
+  return device;
 }
 /** Files this computer is sending to projects on the others. `arrived` is called when some are in, or were cancelled. */
 export function useFileSends(on = true, arrived?: () => void) {

@@ -12,9 +12,14 @@ const requests: { ids: string[]; offers: unknown[] }[] = [];
 let disconnect = false;
 const checked = vi.fn();
 let listed: ComputerUpdate[] = [];
+let localDevice: { name: string; kind?: "laptop" | "desktop" | "mac-studio" } = { name: "MacBook Pro", kind: "laptop" };
+let updatesLocalDevice: { id: string; name: string; kind?: "laptop" | "desktop" | "mac-studio" } | undefined;
+const rememberedLocal = vi.fn((d: { name: string; kind?: "laptop" | "desktop" | "mac-studio" }) => { localDevice = d; });
 vi.mock("../../lib/linkedDevices", () => ({
   devicesAvailable: true,
-  cachedComputer: () => ({ name: "MacBook Pro", kind: "laptop" }),
+  cachedComputer: () => localDevice,
+  useLocalComputer: () => localDevice,
+  rememberLocalComputer: (d?: { name: string; kind?: "laptop" | "desktop" | "mac-studio" }) => { if (d) rememberedLocal(d); },
   deviceCall: async (path: string, method?: string, body?: typeof requests[number]) => {
     if (path === "/updates/check") {
       expect(method).toBe("POST");
@@ -26,7 +31,7 @@ vi.mock("../../lib/linkedDevices", () => ({
       if (disconnect) return { computers: [], failures: [{ name: "Mac Studio", error: "Connection lost." }] };
       listed = listed.map(c => body!.ids.includes(c.id) ? { ...c, restarting: true } : c);
     }
-    return { computers: listed };
+    return { ...(updatesLocalDevice && { device: updatesLocalDevice }), computers: listed };
   },
 }));
 
@@ -56,8 +61,11 @@ beforeEach(() => {
   vi.useFakeTimers();
   requests.length = 0;
   checked.mockClear();
+  rememberedLocal.mockClear();
   disconnect = false;
   listed = [studio];
+  localDevice = { name: "MacBook Pro", kind: "laptop" };
+  updatesLocalDevice = undefined;
   status.mockResolvedValue({ ready: null, building: null, source: "release" });
   vi.spyOn(desktop, "updateStatus").mockImplementation(status);
   vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
@@ -286,6 +294,18 @@ it("explains a blocked computer and leaves it out of the group", async () => {
   expect(group().textContent).toBe("Update all");
   await press(group());
   expect(requests).toEqual([{ ids: [studio.id], offers: [offer(studio)] }]);
+});
+
+it("records local laptop identity from /updates and keeps the laptop icon even when unnamed", async () => {
+  localDevice = { name: "This device" };
+  updatesLocalDevice = { id: "00000000-0000-4000-8000-000000000000", name: "This computer", kind: "laptop" };
+  await open("dialog");
+  expect(rememberedLocal).toHaveBeenCalledWith(updatesLocalDevice);
+  const firstRow = panel().querySelector(".computer-update-row")!;
+  expect(firstRow.querySelector(".computer-icon")?.getAttribute("title")).toBe("Laptop");
+  expect(firstRow.querySelector(".computer-update-name")?.textContent).toBe("This computer");
+  expect([...firstRow.querySelectorAll(".computer-update-info > span")].map(s => s.textContent))
+    .toEqual([`v${__SCARLET_VERSION__}`, "No update ready"]);
 });
 
 // Last because an accepted local restart lasts until Scarlet closes.
