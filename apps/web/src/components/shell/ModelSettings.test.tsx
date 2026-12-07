@@ -8,6 +8,7 @@ import { useHostsStore } from "../../stores/hosts";
 import { useUiStore } from "../../stores/ui";
 import { useModelPreferences } from "../../stores/modelPicker";
 import { api } from "../../lib/client";
+import { desktop, type HostStatus } from "../../lib/desktop";
 import { TaskModelsSettings } from "./TaskModelsSettings";
 import { ModelSettings } from "./ModelSettings";
 
@@ -376,5 +377,75 @@ it("lets the editor pick Hearing and Vision models inside Task models, or turn e
     act(() => root.unmount());
     useHostsStore.setState(oldHosts, true);
     vi.restoreAllMocks();
+  }
+});
+
+it("keeps disconnected providers visible in Model selector and lets you sign in or sign in again", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+  const oldHosts = useHostsStore.getState();
+  const oldPrefs = useModelPreferences.getState();
+  const host = buildDb().hosts[0]!;
+  const claude = { id: "claude" as const, installed: true, loggedIn: true, auth: "subscription" as const, plan: "max", models: ["opus"], modelLabels: { opus: "Opus 5.5" } };
+  const geminiDisconnected = { id: "gemini" as const, installed: true, loggedIn: false };
+  const localHost: HostStatus = {
+    hostId: "local",
+    agents: [claude, { id: "codex", installed: false }, geminiDisconnected],
+    running: [],
+    connected: true,
+    serverUrl: null,
+    name: "Studio Mac",
+    error: null,
+    mcpCommand: null,
+    configured: true,
+  };
+  useHostsStore.setState({ status: "ready", hosts: [{ ...host, online: true, agents: [claude, geminiDisconnected] }] });
+  useModelPreferences.setState({ hidden: [], shown: [], favorites: [] });
+  vi.spyOn(desktop, "onHostStatus").mockResolvedValue(() => {});
+  vi.spyOn(desktop, "hostStatus").mockResolvedValue(localHost);
+  vi.spyOn(desktop, "onAgentLogin").mockResolvedValue(() => {});
+  vi.spyOn(desktop, "agentLoginStatus").mockResolvedValue(null);
+  const startLogin = vi.spyOn(desktop, "agentLoginStart").mockImplementation(async agent => ({ agent, state: "waiting", acceptsCode: true }));
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const button = (text: string) => [...container.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === text);
+  try {
+    await act(async () => root.render(<MemoryRouter><ModelSettings /></MemoryRouter>));
+    await act(async () => {});
+    // Disconnected installed provider (Gemini) stays visible in the provider bar, while uninstalled Codex stays out.
+    const tabs = [...container.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Providers"] button')];
+    expect(tabs.map(b => b.textContent?.trim())).toEqual(["Claude Code", "Gemini"]);
+    expect(tabs[1]?.getAttribute("title")).toBe("Gemini · Not signed in");
+    expect(tabs[1]?.getAttribute("aria-description")).toBe("Not signed in");
+    // Signed-in Claude Code offers Sign in again right in the provider bar.
+    expect(button("Sign in again")).toBeDefined();
+    await act(async () => button("Sign in again")!.click());
+    expect(startLogin).toHaveBeenCalledWith("claude");
+    // Selecting disconnected Gemini shows its disconnected panel with one-click Sign in with Google.
+    await act(async () => tabs[1]!.click());
+    expect(container.querySelector('[data-provider-disconnected="gemini"]')?.textContent).toContain("Gemini isn’t signed in");
+    expect(button("Sign in with Google")).toBeDefined();
+    await act(async () => button("Sign in with Google")!.click());
+    expect(startLogin).toHaveBeenCalledWith("gemini");
+    // Even when every installed provider is disconnected (zero online models), tabs stay visible to sign back in.
+    vi.mocked(desktop.hostStatus).mockResolvedValue({
+      ...localHost,
+      agents: [{ id: "claude", installed: true, loggedIn: false }, geminiDisconnected],
+    });
+    useHostsStore.setState({ status: "ready", hosts: [{ ...host, online: true, agents: [{ id: "claude", installed: true, loggedIn: false }, geminiDisconnected] }] });
+    await act(async () => root.render(<MemoryRouter><ModelSettings key="all-disconnected" /></MemoryRouter>));
+    await act(async () => {});
+    expect([...container.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Providers"] button')].map(b => b.textContent?.trim()))
+      .toEqual(["Claude Code", "Gemini"]);
+    expect(button("Sign in with Claude")).toBeDefined();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    useHostsStore.setState(oldHosts, true);
+    useModelPreferences.setState(oldPrefs, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   }
 });
