@@ -535,3 +535,23 @@ it("lists the cuts a dialogue pass applied, through later revisions of them, and
   expect(appliedPassCuts(delivery, edits).map(e => e.label)).toEqual(["pass-a", "revision"]);
   expect(appliedPassCuts({ ...delivery, appliedChangeIds: [] }, edits)).toEqual([]);
 });
+
+it("surfaces model_unavailable log warnings as amber system notes in the conversation", () => {
+  const t = task("t_warn", "done", { summary: "Trimmed pauses." });
+  const thread = buildThreads({ tasks: [t], changes: [], notes: [] })[0]!;
+  const items = threadConversation(thread, [], {
+    [t.id]: [{
+      id: "ev_1",
+      taskId: t.id,
+      at: at(1),
+      type: "log",
+      text: "Gemini is signed out on Mac Studio, so Vision (gemini-4-neon) can’t run.",
+      data: { kind: "editor_progress", warning: "model_unavailable", role: "vision" },
+    }],
+  });
+  expect(items.entries).toContainEqual(expect.objectContaining({
+    kind: "system",
+    tone: "warn",
+    text: "Gemini is signed out on Mac Studio, so Vision (gemini-4-neon) can’t run.",
+  }));
+});

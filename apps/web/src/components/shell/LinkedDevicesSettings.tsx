@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import type { LinkedComputer } from "@scarlet/shared";
+import { formatComputerProvidersLine, summarizeComputerProviders, type AgentHost, type LinkedComputer } from "@scarlet/shared";
 import { peerStatus } from "../../lib/deviceScope";
-import { errorMessage } from "../../lib/client";
+import { clientForDevice, errorMessage } from "../../lib/client";
 import { desktop, isDesktop } from "../../lib/desktop";
 import { plural, relTime } from "../../lib/format";
 import { deviceCall, devicesAvailable, useDeviceList } from "../../lib/linkedDevices";
@@ -37,7 +37,22 @@ export function LinkedDevicesSettings() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState<LinkedComputer | null>(null);
+  const [peerHosts, setPeerHosts] = useState<Record<string, AgentHost[]>>({});
   const waiting = view?.state === "signingIn" || view?.state === "starting";
+  const onlinePeerIds = (view?.peers ?? []).filter(p => peerStatus(p) === "online").map(p => p.id).sort().join(",");
+  useEffect(() => {
+    if (!onlinePeerIds) return;
+    let active = true;
+    const ids = onlinePeerIds.split(",").filter(Boolean);
+    for (const id of ids) {
+      void clientForDevice(id).hosts?.().then((res) => {
+        if (active && Array.isArray(res?.hosts)) {
+          setPeerHosts((prev) => ({ ...prev, [id]: res.hosts }));
+        }
+      }).catch(() => {});
+    }
+    return () => { active = false; };
+  }, [onlinePeerIds]);
   // Unchanged device polls leave the page alone. Keep the relative time on offline rows current.
   const showAge = view?.peers.some(peer => peer.lastSeen && peerStatus(peer) === "offline");
   const [, setMinute] = useState(0);
@@ -96,10 +111,26 @@ export function LinkedDevicesSettings() {
       {view.peers.map(peer => {
         const peerState = peerStatus(peer);
         const peerDot = peerState === "online" ? "bg-ok" : peerState === "reconnecting" ? "bg-warn pulse" : "bg-bad";
+        const hostList = peerState === "online" ? peerHosts[peer.id] : undefined;
+        const providerSummary = hostList ? summarizeComputerProviders(hostList) : null;
+        const providerLine = providerSummary?.hasScannedOnlineHost ? formatComputerProvidersLine(providerSummary.providers) : null;
         return <div key={peer.id} className={`linked-setting-row${peerState === "offline" ? " is-offline" : ""}`}>
           <div className="flex items-center gap-3 min-w-0 flex-1">
             <span className={`size-2 rounded-full shrink-0 ${peerDot}`} aria-hidden />
-            <span className="min-w-0"><strong className="block [overflow-wrap:anywhere]"><ComputerIcon device={peer} size={16} />{peer.name}</strong><small>{computerLine(peer)}</small></span>
+            <span className="min-w-0">
+              <strong className="block [overflow-wrap:anywhere]"><ComputerIcon device={peer} size={16} />{peer.name}</strong>
+              <small>
+                {computerLine(peer)}
+                {providerLine?.signedOutText && (
+                  <>
+                    {" · "}
+                    <span className="text-warn" title={providerLine.signedInText ? `${providerLine.signedInText} signed in · ${providerLine.signedOutText}` : providerLine.signedOutText}>
+                      {providerLine.signedOutText}
+                    </span>
+                  </>
+                )}
+              </small>
+            </span>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-1 min-w-0 max-w-full -mr-2">
             {peerState === "offline" && <ReconnectButton device={peer.id} name={peer.name} className={quiet} />}

@@ -1,4 +1,4 @@
-import { agentCapabilities, canHear, chooseWatcher, isHandOff, isLearnFromVideo, isProjectEditTask, chooseListener, workspaceCapabilities, WATCH_SECONDS, WATCH_SLOWEST, watchPlays, type AgentId, type Listener, type ListenResult, type Task, type WatchResult } from "@scarlet/shared";
+import { agentCapabilities, canHear, chooseWatcher, inspectSelectedModels, isHandOff, isLearnFromVideo, isProjectEditTask, chooseListener, workspaceCapabilities, WATCH_SECONDS, WATCH_SLOWEST, watchPlays, type AgentId, type Listener, type ListenResult, type Task, type WatchResult } from "@scarlet/shared";
 import { mergeRanges } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
@@ -6,8 +6,9 @@ import { waitFor } from "../events.js";
 import { resolveBranchHeader } from "./branches.js";
 import { resolveTimeline } from "./timeline.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
+import { computerNameForModelStatus, hostsWithOnline, recordHelperUnavailable } from "./modelValidation.js";
 import { runAttemptIds, runRoot } from "./runAttempts.js";
-import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, createTask } from "./tasks.js";
+import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, cancelTask, createTask } from "./tasks.js";
 
 /** How long since a host's last heartbeat it still counts as online (`ONLINE_WINDOW_MS` in routes/hosts.ts). */
 const HOST_ONLINE_MS = 90_000;
@@ -90,6 +91,24 @@ export function listenerFor(ctx: Ctx, task: Task): Listener | undefined {
   return named(agents, chooseListener(agents, ctx.settings().listening));
 }
 
+function helperUnavailableReason(ctx: Ctx, asker: Task, role: "vision" | "hearing"): string {
+  const setting = role === "vision" ? ctx.settings().watching : ctx.settings().listening;
+  if (setting === "off") return role === "vision" ? "The editor turned vision off." : "The editor turned listening off.";
+  const hosts = hostsWithOnline(ctx);
+  const computerName = computerNameForModelStatus(ctx, asker.context.fromLinkedComputer);
+  const report = inspectSelectedModels({
+    hosts,
+    main: { agent: asker.agent, ...(asker.model && { model: asker.model }) },
+    settings: ctx.settings(),
+    computerName,
+  });
+  const issue = report.activeHelperIssues.find((i) => i.role === role);
+  if (issue) return issue.message;
+  return role === "vision"
+    ? "No model that watches video is signed in on this computer."
+    : "No model that can hear is signed in on this computer.";
+}
+
 const sameAsk = (a: ListenAsk, b: ListenAsk) => a.mediaId === b.mediaId && a.version === b.version
   && a.learnSessionId === b.learnSessionId && a.learnVideoId === b.learnVideoId
   && Math.abs(a.from - b.from) < 0.0005 && Math.abs(a.to - b.to) < 0.0005
@@ -146,8 +165,11 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
     what = "the edit";
   }
   const listener = listenerFor(ctx, asker);
-  if (!listener) return { state: "unavailable", reason: ctx.settings().listening === "off" ? "The editor turned listening off."
-    : "No model that can hear is signed in on this computer." };
+  if (!listener) {
+    const reason = helperUnavailableReason(ctx, asker, "hearing");
+    if (ctx.settings().listening !== "off") recordHelperUnavailable(ctx, asker, "hearing", reason);
+    return { state: "unavailable", reason };
+  }
   const attempts = runAttemptIds(asker.projectId, runRoot(asker));
   const earlier = ctx.repos.tasks.select(
     `project_id = ? AND kind = 'listen_check' AND json_extract(json, '$.context.checksTaskId') IN (${attempts.sql})`,
@@ -159,7 +181,10 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
   let check = again ? earlier.find(task => !FINISHED_TASK.has(task.state)) : earlier.find(task => task.state !== "failed" && answered(ctx, task));
   if (!check) {
     const blocked = unavailableFromPriorFailure(ctx, asker, listener, "The model that listens isn't available right now.");
-    if (blocked) return { state: "unavailable", reason: blocked };
+    if (blocked) {
+      recordHelperUnavailable(ctx, asker, "hearing", blocked);
+      return { state: "unavailable", reason: blocked };
+    }
     check = createTask(ctx, {
       projectId: asker.projectId, kind: "listen_check", agent: listener.agent as AgentId, model: listener.model,
       instruction: `Hear ${what} from ${ask.from} s to ${ask.to} s`,
@@ -174,12 +199,17 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
     const now = ctx.repos.tasks.get(check.id);
     if (!now || now.state === "cancelled") {
       const blocked = unavailableFromPriorFailure(ctx, asker, listener, "The model that listens isn't available right now.");
-      if (blocked) return { state: "unavailable", reason: blocked };
+      if (blocked) {
+        recordHelperUnavailable(ctx, asker, "hearing", blocked);
+        return { state: "unavailable", reason: blocked };
+      }
       return { state: "failed", error: "The listening was stopped.", by };
     }
     if (now.state === "failed") {
       if (ASSISTANT_UNAVAILABLE_REASONS.has(taskFailureReason(now))) {
-        return { state: "unavailable", reason: now.error?.trim() || "The model that listens isn't available right now." };
+        const reason = now.error?.trim() || "The model that listens isn't available right now.";
+        recordHelperUnavailable(ctx, asker, "hearing", reason);
+        return { state: "unavailable", reason };
       }
       return { state: "failed", error: now.error ?? "The model that listens couldn't finish.", by };
     }
@@ -187,9 +217,16 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
       const heard = helperAnswer(ctx, now);
       return "answer" in heard ? { state: "heard", answer: heard.answer, by } : { state: "failed", error: heard.error, by };
     }
+    // If the helper signed out while this check waited in the queue, fail fast instead of hanging until deadline.
+    if (now.state === "queued" && !listenerFor(ctx, asker)) {
+      cancelTask(ctx, now);
+      const reason = helperUnavailableReason(ctx, asker, "hearing");
+      recordHelperUnavailable(ctx, asker, "hearing", reason);
+      return { state: "unavailable", reason };
+    }
     if (FINISHED_TASK.has(now.state) || signal?.aborted || Date.now() >= deadline) return { state: "listening", by };
-    // Woken as the listen's state changes in this engine; read again every half second for one another engine runs.
-    await waitFor(ctx.bus, "ws", Math.min(500, deadline - Date.now()), e => e.type === "task.updated" && e.task.id === check.id, signal);
+    // Woken as the listen's state or host availability changes; read again every half second for one another engine runs.
+    await waitFor(ctx.bus, "ws", Math.min(500, deadline - Date.now()), e => (e.type === "task.updated" && e.task.id === check.id) || e.type === "host.updated", signal);
   }
 }
 
@@ -280,8 +317,11 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
     what = "the edit";
   }
   const watcher = watcherFor(ctx, asker);
-  if (!watcher) return { state: "unavailable", reason: ctx.settings().watching === "off" ? "The editor turned vision off."
-    : "No model that watches video is signed in on this computer." };
+  if (!watcher) {
+    const reason = helperUnavailableReason(ctx, asker, "vision");
+    if (ctx.settings().watching !== "off") recordHelperUnavailable(ctx, asker, "vision", reason);
+    return { state: "unavailable", reason };
+  }
   const attempts = runAttemptIds(asker.projectId, runRoot(asker));
   const earlier = ctx.repos.tasks.select(
     `project_id = ? AND kind = 'listen_check' AND json_extract(json, '$.context.checksTaskId') IN (${attempts.sql})`,
@@ -293,7 +333,10 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
   let check = again ? earlier.find(task => !FINISHED_TASK.has(task.state)) : earlier.find(task => task.state !== "failed" && answered(ctx, task));
   if (!check) {
     const blocked = unavailableFromPriorFailure(ctx, asker, watcher, "The model that watches video isn't available right now.");
-    if (blocked) return { state: "unavailable", reason: blocked };
+    if (blocked) {
+      recordHelperUnavailable(ctx, asker, "vision", blocked);
+      return { state: "unavailable", reason: blocked };
+    }
     check = createTask(ctx, {
       projectId: asker.projectId, kind: "listen_check", agent: watcher.agent as AgentId, model: watcher.model,
       instruction: `Watch ${what} from ${ask.from} s to ${ask.to} s${slow > 1 ? `, ${slow} times slower` : ""}`,
@@ -308,12 +351,17 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
     const now = ctx.repos.tasks.get(check.id);
     if (!now || now.state === "cancelled") {
       const blocked = unavailableFromPriorFailure(ctx, asker, watcher, "The model that watches video isn't available right now.");
-      if (blocked) return { state: "unavailable", reason: blocked };
+      if (blocked) {
+        recordHelperUnavailable(ctx, asker, "vision", blocked);
+        return { state: "unavailable", reason: blocked };
+      }
       return { state: "failed", error: "The watching was stopped.", by };
     }
     if (now.state === "failed") {
       if (ASSISTANT_UNAVAILABLE_REASONS.has(taskFailureReason(now))) {
-        return { state: "unavailable", reason: now.error?.trim() || "The model that watches video isn't available right now." };
+        const reason = now.error?.trim() || "The model that watches video isn't available right now.";
+        recordHelperUnavailable(ctx, asker, "vision", reason);
+        return { state: "unavailable", reason };
       }
       return { state: "failed", error: now.error ?? "The model that watches couldn't finish.", by };
     }
@@ -321,7 +369,13 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
       const seen = helperAnswer(ctx, now);
       return "answer" in seen ? { state: "seen", ...seen, by } : { state: "failed", error: seen.error, by };
     }
+    if (now.state === "queued" && !watcherFor(ctx, asker)) {
+      cancelTask(ctx, now);
+      const reason = helperUnavailableReason(ctx, asker, "vision");
+      recordHelperUnavailable(ctx, asker, "vision", reason);
+      return { state: "unavailable", reason };
+    }
     if (FINISHED_TASK.has(now.state) || signal?.aborted || Date.now() >= deadline) return { state: "watching", by };
-    await waitFor(ctx.bus, "ws", Math.min(500, deadline - Date.now()), e => e.type === "task.updated" && e.task.id === check.id, signal);
+    await waitFor(ctx.bus, "ws", Math.min(500, deadline - Date.now()), e => (e.type === "task.updated" && e.task.id === check.id) || e.type === "host.updated", signal);
   }
 }

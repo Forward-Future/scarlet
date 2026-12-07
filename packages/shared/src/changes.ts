@@ -164,6 +164,8 @@ export const ReviseRequest = ModelTuning.extend({
   voiceTranscript: z.string().optional(),
   /** Agent to send the revision to. Defaults to the change's author. */
   assignTo: z.string().optional(),
+  /** Proceed even when an explicitly selected Vision or Hearing model isn't available. */
+  allowUnavailableHelpers: z.boolean().optional(),
 });
 export type ReviseRequest = z.infer<typeof ReviseRequest>;
 
@@ -228,6 +230,8 @@ export const CreateNoteRequest = ModelTuning.extend({
   /** Agent id (e.g. "claude", "codex", "gemini") to dispatch to; omit to leave the note unassigned. */
   assignTo: z.string().optional(),
   changeId: Id.optional(),
+  /** Proceed even when an explicitly selected Vision or Hearing model isn't available. */
+  allowUnavailableHelpers: z.boolean().optional(),
 });
 export const UpdateNoteRequest = Note.pick({ text: true, state: true, assignedTo: true }).partial();
 export type CreateNoteRequest = z.infer<typeof CreateNoteRequest>;

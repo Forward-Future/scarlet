@@ -504,12 +504,13 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
         if (heard.state === "heard") return { from: p.from, to: p.to, heardBy: by, heard: heard.answer };
         if (heard.state === "listening") return { from: p.from, to: p.to, listening: `${by} is still listening to ${where}. Call listen again with the same passage and question for its answer.` };
         if (heard.state === "failed") return { from: p.from, to: p.to, error: `${by} couldn't listen to ${where}: ${heard.error} Ask again to have it listen afresh.` };
-        return { from: p.from, to: p.to, unavailable: `No model that can hear is available now: ${heard.reason}` };
+        return { from: p.from, to: p.to, unavailable: `Hearing is unavailable: ${heard.reason} Do not pretend you heard this passage — tell the editor clearly why hearing couldn't run.` };
       };
       if (passages?.length) {
         const pinned = mediaId ? undefined : version && version !== "head" ? version : (await getHeader()).project.head ?? undefined;
         const results = await Promise.all(passages.map(p => runOne(p, pinned)));
-        return json({ ...(mediaId ? { mediaId } : { version: pinned, ...await reviewVersion(pinned) }), results });
+        const payload = json({ ...(mediaId ? { mediaId } : { version: pinned, ...await reviewVersion(pinned) }), results });
+        return results.every(r => "unavailable" in r) ? { ...payload, isError: true } : payload;
       }
       if (from === undefined || to === undefined || !question) return text("Give from, to, and question for one passage, or passages (1 to 4) for several.");
       if (!(to > from)) return text(`Choose a passage that ends after it starts: ${from}–${to}.`);
@@ -517,7 +518,8 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       const pinned = mediaId ? undefined : version && version !== "head" ? version : (await getHeader()).project.head ?? undefined;
       const single = await runOne({ from, to, voice, question }, pinned);
       if ("heard" in single) return json({ ...(mediaId ? { mediaId } : { version: pinned, ...await reviewVersion(pinned) }), ...single });
-      return text(single.listening ?? single.unavailable ?? single.error ?? "Couldn't listen to that passage.");
+      if ("unavailable" in single && single.unavailable) return { content: [{ type: "text" as const, text: single.unavailable }], isError: true };
+      return text(single.listening ?? single.error ?? "Couldn't listen to that passage.");
     });
 
   /** Where a stretch is: a recording's own seconds, or the edit's, as the tools take them. */
@@ -607,16 +609,17 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
         if (seen.state === "seen") return { from: s.from, to: s.to, ...(s.slow && s.slow > 1 && { slow: s.slow }), seenBy: by, seen: seen.answer };
         if (seen.state === "watching") return { from: s.from, to: s.to, watching: `${by} is still watching ${where}. Call watch again with the same stretch and question for its answer.` };
         if (seen.state === "failed") return { from: s.from, to: s.to, error: `${by} couldn't watch ${where}: ${seen.error} Ask again to have it watch afresh.` };
-        return { from: s.from, to: s.to, unavailable: `No model that watches video is available now: ${seen.reason}` };
+        return { from: s.from, to: s.to, unavailable: `Vision is unavailable: ${seen.reason} Do not pretend you watched the video — tell the editor clearly why vision couldn't run.` };
       };
       if (stretches?.length) {
         const pinned = mediaId ? undefined : version && version !== "head" ? version : (await getHeader()).project.head ?? undefined;
         const results = await Promise.all(stretches.map(s => runOne(s, pinned)));
-        return json({
+        const payload = json({
           ...(mediaId ? { mediaId } : { version: pinned, ...await reviewVersion(pinned) }),
           results,
           ...(!mediaId && results.some(r => "seen" in r) && { next: "Account for every real problem reported here: fix what you are sure of and verify the fix, or bring anything left unfixed to the editor in Needs review with edit_flag (or a todo marker if no edit covers that spot)." }),
         });
+        return results.every(r => "unavailable" in r) ? { ...payload, isError: true } : payload;
       }
       if (from === undefined || to === undefined || !question) return text("Give from, to, and question for one stretch, or stretches (1 to 4) for several.");
       const refusal = watchRefusal({ mediaId, version, from, to, slow });
@@ -628,7 +631,8 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
         ...single,
         ...(!mediaId && { next: "Account for every real problem reported here: fix what you are sure of and verify the fix, or bring anything left unfixed to the editor in Needs review with edit_flag (or a todo marker if no edit covers that spot)." }),
       });
-      return text(single.watching ?? single.unavailable ?? single.error ?? "Couldn't watch that stretch.");
+      if ("unavailable" in single && single.unavailable) return { content: [{ type: "text" as const, text: single.unavailable }], isError: true };
+      return text(single.watching ?? single.error ?? "Couldn't watch that stretch.");
     });
 
   /** One recording's sound picture over a passage: its layout, the picture, and the audio for a model that can hear. */

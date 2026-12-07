@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { LinkedDevicesView, StyleGuideRecord } from "@scarlet/shared";
 import { buildDb } from "../../lib/mock/fixtures";
+import { useHostsStore } from "../../stores/hosts";
 import { useProjectStore } from "../../stores/project";
 import { useStyleGuidesStore } from "../../stores/styleGuides";
 import { useUiStore } from "../../stores/ui";
@@ -352,4 +353,46 @@ it("shows live monochrome Synced (and amber Out of sync) on library styles for r
   seedProject({ name: "Crypto2 Mac Studio", styleGuide: { name: "Brand.pdf", savedAt: "2026-12-01T00:00:00Z" } });
   await act(async () => { root.render(<ProjectInfoPill />); });
   expect(el.querySelector(".project-info-menu .sync-status")).toBeNull();
+});
+
+it("shows an amber dot and Providers row when a provider is signed out on a linked computer", async () => {
+  const studioId = "22222222-2222-4222-8222-222222222222";
+  const oldHosts = useHostsStore.getState();
+  mocks.activeDevice = studioId;
+  seedProject({ name: "Remote Interview" });
+  mocks.devicesView = {
+    state: "on",
+    device: { id: "11111111-1111-4111-8111-111111111111", name: "MacBook Pro", kind: "laptop" },
+    peers: [{ id: studioId, name: "Mac Studio", kind: "mac-studio", online: true, status: "online" }],
+  };
+  useHostsStore.setState({
+    hosts: [{
+      id: "hst_studio",
+      userId: "usr_local",
+      name: "Mac Studio",
+      platform: "darwin",
+      lastSeenAt: "2026-12-06T00:00:00Z",
+      online: true,
+      agents: [
+        { id: "claude", installed: true, loggedIn: true, models: ["claude-opus-4-6"] },
+        { id: "codex", installed: true, loggedIn: true, models: ["gpt-5.4"] },
+        { id: "gemini", installed: true, loggedIn: false, models: [] },
+      ],
+    }],
+    status: "ready",
+  });
+  try {
+    await act(async () => { root.render(<ProjectInfoPill />); });
+    expect(el.querySelector(".project-info-dot.is-warn")).not.toBeNull();
+    await click(el.querySelector(".project-info-trigger")!);
+    const rows = [...el.querySelectorAll(".project-info-kv-row")];
+    const providersRow = rows.find(r => r.querySelector("dt")?.textContent === "Providers");
+    expect(providersRow?.textContent).toContain("Claude Code, Codex");
+    expect(providersRow?.textContent).toContain("Gemini signed out");
+    await click(providersRow!.querySelector("button")!);
+    expect(useUiStore.getState().agentSetupOpen).toBe(true);
+  } finally {
+    useHostsStore.setState(oldHosts, true);
+    useUiStore.setState({ agentSetupOpen: false });
+  }
 });

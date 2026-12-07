@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { ModelChoice } from "../../stores/modelPicker";
-import { abilitiesSentence, helperModelsLine, ModelRow } from "./ModelSelectorParts";
+import { abilitiesSentence, describeHelperModels, helperModelsLine, ModelRow } from "./ModelSelectorParts";
 
 it("says in one plain sentence what a model can see and hear of the footage", () => {
   expect(abilitiesSentence({ images: true, audio: true, video: true })).toBe("Sees pictures, hears sound and watches video.");
@@ -77,4 +77,33 @@ it("summarizes which Hearing and Vision helpers cover what the chosen main edito
   expect(helperModelsLine({ agent: "claude", model: "opus" }, agents, { listening: "off", watching: "auto" })).toBe("Hearing off · Vision · Gemini 4 Neon");
   expect(helperModelsLine({ agent: "claude", model: "opus" }, agents, { listening: "off", watching: "off" })).toBe("Hearing & vision off");
   expect(helperModelsLine({ agent: "claude", model: "opus" }, [agents[0]!])).toBe("No hearing or vision model");
+});
+
+it("highlights explicitly selected or signed-out Hearing and Vision helpers in amber", () => {
+  const agents: Parameters<typeof describeHelperModels>[1] = [
+    { id: "claude", models: ["opus"], modelLabels: {} },
+  ];
+  const explicit = describeHelperModels(
+    { agent: "claude", model: "opus" },
+    agents,
+    { watching: "gemini:gemini-4-neon", listening: "auto" },
+    {
+      computerName: "Mac Studio",
+      hosts: [{
+        id: "hst_studio",
+        userId: "usr_local",
+        name: "Mac Studio",
+        platform: "darwin",
+        lastSeenAt: "2026-12-06T00:00:00Z",
+        online: true,
+        agents: [
+          { id: "claude", installed: true, loggedIn: true, models: ["opus"] },
+          { id: "gemini", installed: true, loggedIn: false, models: [] },
+        ],
+      }],
+    },
+  );
+  expect(explicit?.warn).toBe(true);
+  expect(explicit?.text).toBe("Vision · gemini-4-neon (signed out on Mac Studio)");
+  expect(explicit?.title).toContain("Gemini is signed out on Mac Studio");
 });
