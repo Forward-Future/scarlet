@@ -221,6 +221,7 @@ export function openDb(path: string, log: (line: string) => void = () => {}): Db
   ensureProjectRowRevision(db);
   ensureBranchSettings(db);
   retireDefaultCuttingTask(db);
+  ensureColumn(db, "projects", "chat_model", "ALTER TABLE projects ADD COLUMN chat_model TEXT;");
   ensureColumn(db, "projects", "editing_paused", "ALTER TABLE projects ADD COLUMN editing_paused INTEGER NOT NULL DEFAULT 0;");
   return db;
 }

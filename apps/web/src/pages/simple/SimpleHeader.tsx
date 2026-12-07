@@ -44,7 +44,7 @@ export function SimpleHeader(props: SimpleHeaderProps) {
     <ConnectionStatus />
     {/* Model and Media mark their own buttons; Export and Learnings bubble onto ⋯ while the menu is closed. */}
     <div className="simple-tools">
-      <AgentChip variant="header" direction="down" threadInput={props.threadInput} />
+      <AgentChip modelScope="project" variant="header" direction="down" threadInput={props.threadInput} />
       <MediaButton importing={props.importing} importFailed={props.importFailed} onOpen={() => props.setPanel(p => p === "media" ? null : "media")} />
       <MoreMenu {...props} />
     </div>

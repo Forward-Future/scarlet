@@ -5,10 +5,48 @@ import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
 import { buildDb } from "../../lib/mock/fixtures";
 import { useHostsStore } from "../../stores/hosts";
+import { useUiStore } from "../../stores/ui";
 import { useModelPreferences } from "../../stores/modelPicker";
 import { api } from "../../lib/client";
 import { TaskModelsSettings } from "./TaskModelsSettings";
 import { ModelSettings } from "./ModelSettings";
+
+it("sets a persistent default for new projects without changing the editor model", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const hosts = useHostsStore.getState(), prefs = useModelPreferences.getState(), ui = useUiStore.getState();
+  const host = buildDb().hosts[0]!;
+  const previous = { agent: "claude", model: "opus" } as const;
+  const local = { agent: "ollama", model: "qwen3:8b" } as const;
+  const claude = { id: previous.agent, installed: true, models: ["opus", "sonnet"], modelLabels: { opus: "Opus" } };
+  const ollama = { id: local.agent, installed: true, loggedIn: true, models: [local.model] };
+  useHostsStore.setState({ status: "ready", hosts: [{ ...host, online: true, agents: [claude, ollama] }] });
+  useUiStore.setState({ agent: previous });
+  useModelPreferences.setState({ defaultProjectModel: undefined, hidden: [], shown: [], favorites: [] });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const field = () => container.querySelector<HTMLButtonElement>("#default-project-model")!;
+  try {
+    await act(() => root.render(<MemoryRouter><ModelSettings /></MemoryRouter>));
+    expect(field().textContent).toBe("Opus");
+    await act(() => field().click());
+    const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
+    expect(options.map(o => o.textContent)).toEqual(["Opus", local.model]);
+    await act(() => options[1]!.click());
+    expect(field().textContent).toBe(local.model);
+    expect(useUiStore.getState().agent).toEqual(previous);
+    expect(useModelPreferences.getState().defaultProjectModel).toEqual(local);
+    expect(JSON.parse(localStorage.getItem("scarlet.modelPicker.v1")!).state.defaultProjectModel).toEqual(local);
+    await act(() => useHostsStore.setState({ hosts: [{ ...host, online: true, agents: [claude] }] }));
+    expect(field().textContent).toBe("qwen3:8b (offline)");
+    expect(useModelPreferences.getState().defaultProjectModel).toEqual(local);
+  } finally {
+    await act(() => root.unmount());
+    useUiStore.setState(ui, true);
+    useHostsStore.setState(hosts, true);
+    useModelPreferences.setState(prefs, true);
+    vi.unstubAllGlobals();
+  }
+});
 
 it("renders each model on one line and places disabled models below active ones", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

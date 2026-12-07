@@ -5,6 +5,8 @@ import { lastStep, recordUndo, useUndoStore } from "../lib/undo";
 import { api } from "../lib/client";
 import { leaveProject, startRealtime } from "../lib/realtime";
 import { buildDb, PRJ } from "../lib/mock/fixtures";
+import { useModelPreferences } from "./modelPicker";
+import { useUiStore } from "./ui";
 import { selectHeadRender, useProjectStore, type ProjectData } from "./project";
 
 const initial = useProjectStore.getState();
@@ -695,6 +697,61 @@ it("keeps a project update received while a rename is failing", async () => {
   expect(store().project).toBe(newer);
 });
 
+it("uses the latest project model immediately and saves rapid picks in order across live updates", async () => {
+  const { project } = open();
+  const first = { agent: "ollama", model: "qwen3:8b" } as const;
+  const last = { agent: "codex", model: "gpt-6.1-sol", effort: "high", serviceTier: "priority" } as const;
+  let release!: (response: { project: ProjectData["project"] }) => void;
+  const save = vi.spyOn(api, "updateProject")
+    .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+    .mockResolvedValueOnce({ project: { ...project, chatModel: last, rowRevision: 3 } });
+  const a = initial.updateProject({ chatModel: first });
+  expect(store().project.chatModel).toEqual(first);
+  const b = initial.updateProject({ chatModel: last });
+  expect(save).toHaveBeenCalledExactlyOnceWith(PRJ, { chatModel: first });
+  expect(store().project.chatModel).toEqual(last);
+  const savedFirst = { ...project, chatModel: first, rowRevision: 2 };
+  initial.applyEvent({ type: "project.updated", projectId: PRJ, project: savedFirst });
+  expect(store().project.chatModel).toEqual(last);
+  release({ project: savedFirst });
+  await Promise.all([a, b]);
+  expect(save).toHaveBeenLastCalledWith(PRJ, { chatModel: last });
+  expect(store().project.chatModel).toEqual(last);
+});
+
+it("saves the next pick after a failed one, independently of another project", async () => {
+  const { project, current, db } = open();
+  const choice = { agent: "gemini", model: "gemini-4-neon" } as const;
+  const other = db.projects.find(p => p.id !== PRJ)!;
+  let fail!: (err: Error) => void;
+  const save = vi.spyOn(api, "updateProject")
+    .mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }))
+    .mockResolvedValueOnce({ project: { ...other, chatModel: choice } })
+    .mockResolvedValueOnce({ project: { ...project, chatModel: choice } });
+  const picking = initial.updateProject({ chatModel: { agent: "claude", model: "opus" } });
+  const retry = initial.updateProject({ chatModel: choice });
+  expect(store().project.chatModel).toEqual(choice);
+  useProjectStore.setState({ current: { ...current, id: other.id, project: other } });
+  await initial.updateProject({ chatModel: choice });
+  expect(save).toHaveBeenNthCalledWith(2, other.id, { chatModel: choice });
+  fail(new Error("Save failed"));
+  await expect(picking).rejects.toThrow("Save failed");
+  await retry;
+  expect(save).toHaveBeenNthCalledWith(3, PRJ, { chatModel: choice });
+  expect(store().project).toEqual({ ...other, chatModel: choice });
+});
+
+it("rolls back an ignored model choice to the latest project from the engine", async () => {
+  const { project } = open();
+  vi.spyOn(api, "updateProject").mockResolvedValue({ project });
+  const saving = initial.updateProject({ chatModel: { agent: "claude", model: "opus" } });
+  const newer = { ...project, mediaPaused: true };
+  initial.applyEvent({ type: "project.updated", projectId: PRJ, project: newer });
+  expect(store().project.chatModel?.model).toBe("opus");
+  await expect(saving).rejects.toThrow("Update Scarlet");
+  expect(store().project).toBe(newer);
+});
+
 it("opens completed conversations in the task snapshot and retains steps received over the socket", async () => {
   const db = buildDb();
   const project = { ...db.projects[0]!, id: "batch-project" };
@@ -1252,6 +1309,33 @@ it("marks a thread filed or open again as the engine has it", async () => {
   useProjectStore.setState({ current: null });
   await initial.setThreadDone("thread_a", true, "rev_1");
   expect(send).toHaveBeenCalledTimes(2);
+});
+
+it("copies the default at creation without changing existing projects or losing an offline model", async () => {
+  const { project } = open();
+  const ui = useUiStore.getState(), prefs = useModelPreferences.getState();
+  const appModel = { agent: "ollama", model: "qwen3:8b" } as const;
+  const next = { agent: "codex", model: "gpt-6.2-sol", effort: "high", serviceTier: "priority" } as const;
+  const create = vi.spyOn(api, "createProject").mockImplementation(async body => ({
+    project: { ...project, id: "prj_new", chatModel: body.chatModel },
+  }));
+  const sample = vi.spyOn(api, "createSampleProject").mockResolvedValue({ project });
+  try {
+    useUiStore.setState({ agent: appModel });
+    const first = await initial.createProject({ name: "First" });
+    expect(create).toHaveBeenCalledWith({ name: "First", chatModel: appModel });
+    prefs.setDefaultProjectModel(next);
+    await initial.createProject({ name: "Next" });
+    await initial.createSampleProject();
+    expect(create).toHaveBeenLastCalledWith({ name: "Next", chatModel: next });
+    expect(sample).toHaveBeenCalledWith({ chatModel: next });
+    expect(first.chatModel).toEqual(appModel);
+    expect(store().project.chatModel).toBeUndefined();
+    expect(useUiStore.getState().agent).toEqual(appModel);
+  } finally {
+    useUiStore.setState(ui, true);
+    useModelPreferences.setState(prefs, true);
+  }
 });
 
 it("puts a new project first in the library, keeps a renamed one in its place, moves one whose video changed first, and takes a deleted one out", async () => {

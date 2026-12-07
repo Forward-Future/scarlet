@@ -17,7 +17,7 @@ export function RevisionRecovery({ projectId, thread, task, root, edits, actions
   const conflict = edits.some(e => e.changeId === receipt?.conflict?.changeId) ? receipt?.conflict : undefined;
   const saved = conflict ? edits.filter(e => e.changeId === conflict.changeId) : edits;
   const count = saved.length;
-  const { effective } = useAgentAvailability();
+  const { effective, missing, unavailableReason } = useAgentAvailability("project");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const audio = conflict?.audio;
@@ -31,6 +31,7 @@ export function RevisionRecovery({ projectId, thread, task, root, edits, actions
   const finishCheck = async () => {
     const { current, createTask } = useProjectStore.getState();
     if (!current || current.id !== projectId || !audio || pending) return;
+    if (missing) return setError(unavailableReason);
     setPending(true);
     setError("");
     try {

@@ -13,7 +13,7 @@ import { QueueInChat, useRewordingHold, type QueuedRequest } from "../../compone
 import { editReplyTarget, recordEditReview, recordEditReviews } from "../../lib/editReviews";
 import { forgetCalls, recordUndo, undoLast, type CallStep } from "../../lib/undo";
 import { editKey, keepEdits, notYetKept } from "../../lib/keptEdits";
-import { currentRunChoice, resumeRunChoice } from "../../components/agent/AgentChip";
+import { currentRunChoice, PROJECT_MODEL_UNAVAILABLE, resumeRunChoice } from "../../components/agent/AgentChip";
 import type { AskedSubject, PausedAt } from "../../components/agent/Composer";
 import { STARTER_REQUEST_LIMIT } from "../../components/agent/skillSuggestions";
 import { sameQuestionRange, type QuestionTimeline } from "../../components/agent/QuestionText";
@@ -3481,8 +3481,13 @@ export function Workspace() {
     try { await queueAction(cancelTask(id, true)); } catch { return; }
     if (keep && draftOwner) restoreQueuedDraft(draftOwner, keep);
   };
-  const continueEditing = () => {
-    const choice = resumeRunChoice(tasks, currentRunChoice());
+  const continueEditing = async () => {
+    const model = currentRunChoice();
+    // Resume releases every mix, including ones outside the active timeline.
+    if (!model && current.project.chatModel && current.tasks.some(t => t.state === "queued" && t.resumesAfterProjectStop && !t.startedAt)) {
+      return setMenuError(PROJECT_MODEL_UNAVAILABLE);
+    }
+    const choice = resumeRunChoice(current.tasks, model);
     return queueAction(choice ? resumeEditing(current.id, choice) : resumeEditing(current.id)).catch(() => {});
   };
   // "Edit now instead" on a note just saved: the note comes off, and its words go to Scarlet as an edit about that moment

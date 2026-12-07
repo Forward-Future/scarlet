@@ -69,10 +69,10 @@ interface HeldProject {
 }
 
 /**
- * Tracks the open project as the engine last described it (`saved`) alongside optimistic local changes (a rename still
- * being saved, and filings an older engine confirmed without sending the project).
+ * Tracks the open project as the engine last described it (`saved`) alongside optimistic local changes (a rename or
+ * model choice still being saved, and filings an older engine confirmed without sending the project).
  */
-export function createHeldProjectController() {
+export function createHeldProjectController(modelWrites: ReadonlyMap<string, { choice: Project["chatModel"] }>) {
   let held: HeldProject | undefined;
   let clock = 0;
 
@@ -97,6 +97,8 @@ export function createHeldProjectController() {
       project = { ...project, completedThreads };
     }
     if (h.rename) project = { ...project, name: h.rename.name };
+    const pending = modelWrites.get(h.projectId);
+    if (pending) project = { ...project, chatModel: pending.choice };
     return h.shown = project;
   };
 
