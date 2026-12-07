@@ -1,5 +1,6 @@
 import { clipEnd, clipRange, findClip, firstIndex, firstIndexBy, historyLineage, makeStagedCutMapper, makeTimeMap, mergeRanges, sourceAt, sourceToTimeline, straightenJoinFades, timelineDuration, unplayedRanges, withHandles, type Change, type Clip, type MediaClip, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { framedPassage } from "./editKind.js";
+import { groupReviewEdits } from "./reviewGroups.js";
 import type { Thread } from "./threads.js";
 import { filterSupersededEdits, matchesEdit, NAMED_SLACK, savedEdits, type ProjectFiles, type SavedEdit, type ThreadEdit } from "./threadEdits.js";
 
@@ -939,5 +940,6 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
     }
     folded.add(edit);
   }
-  return listed.filter(edit => !folded.has(edit)).sort((a, b) => (a.at ?? a.range.start) - (b.at ?? b.range.start));
+  return groupReviewEdits(listed.filter(edit => !folded.has(edit)), thread.changes)
+    .sort((a, b) => (a.at ?? a.range.start) - (b.at ?? b.range.start));
 }

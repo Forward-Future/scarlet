@@ -459,7 +459,7 @@ export function countReviewDecisions(
       if (edit.rejected || !edit.check) continue;
       if (keptKeys.has(editReviewKey(edit)) || (!edit.recheck && !edit.reviewRef && decidedChanges.has(edit.changeId))) continue;
       if (pendingEditRefs.some(ref => matchesEdit(edit, ref))) continue;
-      if (!edit.beforeCut && !edit.marker && edit.kind === "broll") {
+      if (!edit.decision && !edit.beforeCut && !edit.marker && edit.kind === "broll") {
         const section = brollSections ? brollSectionForEdit(brollSections, edit.range) : undefined;
         if (section) {
           if (countedBrollSections.has(section.id)) continue;

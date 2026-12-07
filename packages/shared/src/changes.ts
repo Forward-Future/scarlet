@@ -60,6 +60,7 @@ export const ProposeChangeRequest = z.object({
   autoApprove: z.boolean().optional(),
   timelineEdits: Change.shape.timelineEdits,
   framedVisualId: Change.shape.framedVisualId,
+  reviewGroup: Change.shape.reviewGroup,
   /** Skip before/after segment renders (e.g. metadata-only changes). */
   skipRender: z.boolean().optional(),
   /** This task's own suggestions or alternatives, still waiting for review, that this change replaces. They leave the review. */

@@ -6,10 +6,12 @@ import { rejectedCallIndex } from "./passCalls";
 /** An edit's card and its conversation address the same footage, including grouped edits. */
 export function editReplyTarget(edit: ThreadEdit, head: string | null, group?: readonly ThreadEdit[], reviewRef?: EditRef): AgentContext {
   const cutIndex = rejectedCallIndex(edit);
+  const related = edit.decision?.members.filter(r => r.changeId !== edit.changeId || r.spot !== edit.spot);
   return {
     changeId: edit.changeId, version: head ?? undefined, time: edit.range.start, end: edit.range.end, clipIds: [], label: edit.label,
     // A rejected call has no applied edit. Name the cut of the pass instead.
     ...(cutIndex !== undefined ? { cutIndex } : { editIndex: edit.spot, reviewRef }),
+    ...(related?.length && { momentEdits: related.slice(0, 50) }),
     ...group && { time: Math.min(...group.map(e => e.range.start)), end: Math.max(...group.map(e => e.range.end)),
       momentEdits: group.filter(e => e !== edit).map(e => ({ changeId: e.changeId, spot: e.spot, label: e.label })) },
   };

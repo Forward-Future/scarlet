@@ -107,6 +107,7 @@ export {
   type ThreadEdit,
 } from "./threadEdits.js";
 export * from "./threadTimeline.js";
+export { reviewGroupKey } from "./reviewGroups.js";
 export * from "./revisionState.js";
 export * from "./transcriptSearch.js";
 export * from "./transcriptFix.js";
