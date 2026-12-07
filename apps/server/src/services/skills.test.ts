@@ -279,7 +279,7 @@ describe("the skills Scarlet comes with", () => {
     }
   });
 
-  it("keeps personal portrait framing targets in the opt-in talking-head example", () => {
+  it("keeps portrait spacing personal and lets the talking-head example hold a shot across graphics and cuts", () => {
     seedSkillList(app.ctx, BUNDLED_SKILLS);
     const installed = app.ctx.repos.skills.select();
     const personal = installed.find(skill => skill.name === "matt-talking-head")!;
@@ -291,8 +291,12 @@ describe("the skills Scarlet comes with", () => {
     };
     const zoom = /(?:1\.2[×x]|120%) on a wide studio shot/i;
     const gap = /one head width/i;
-    expect(instructions(personal.name)).toMatch(zoom);
-    expect(instructions(personal.name)).toMatch(gap);
+    const edit = instructions(personal.name);
+    expect(edit).toMatch(gap);
+    expect(edit).not.toMatch(zoom);
+    expect(edit).not.toMatch(/punch in or out at every jump cut/i);
+    expect(edit).toMatch(/over-the-shoulder graphic.*straight cut with no zoom/i);
+    expect(edit).toMatch(/preserve the framing chosen for each graphic/i);
     for (const name of ["talking-head", "b-roll", "motion-graphics"]) {
       const prompt = instructions(name);
       expect(prompt, name).toContain("timeline_frame");
