@@ -240,7 +240,7 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
     const brollSection = singleEdit?.kind === "broll" && brollSections
       ? brollSectionForEdit(brollSections, singleEdit.range, [...(spotClips?.overlayClipIds ?? []), ...(spotClips?.clipIds ?? [])])
       : undefined;
-    const combinable = !!singleEdit && !singleEdit.beforeCut && (singleEdit as ThreadEdit).at === undefined
+    const combinable = !!singleEdit && !singleEdit.decision && !singleEdit.beforeCut && (singleEdit as ThreadEdit).at === undefined
       && singleEdit.kind !== "cut" && !singleEdit.marker && railMembers.length > 0;
     const rowNests = under(entry);
     // A row whose request has stopped to ask the editor counts, flagged or not, as `waitingPassRows` and `ThreadResult` count it.
@@ -465,7 +465,7 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
         : (rowEdits.length === 1 ? editVersion(shown) : 0);
       const spentText = rowEdits.map(e => spent.get(editKey(e))).find(Boolean);
       const isAskingCurrent = !!askingRowKey && rowEdits.some(e => editKey(e) === askingRowKey);
-      const combinable = !shown.beforeCut && (shown as ThreadEdit).at === undefined && shown.kind !== "cut" && !shown.marker;
+      const combinable = !shown.decision && !shown.beforeCut && (shown as ThreadEdit).at === undefined && shown.kind !== "cut" && !shown.marker;
       const stretch: TimeRange = {
         start: Math.min(...rowEdits.map(e => e.range.start)),
         end: Math.max(...rowEdits.map(e => e.range.end)),

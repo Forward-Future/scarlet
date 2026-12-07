@@ -239,6 +239,11 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
   asking?: { run: Task; answer?(): void };
 }) {
   const restored = useRestored(projectId, editKey(reviewingEdit));
+  // A to-do can be part of a placement. Keep and Reject act on the whole decision,
+  // while Add must address the marker itself, at its own time.
+  const todo = reviewingEdit.decision?.todo;
+  const addTarget = todo ? { changeId: todo.changeId, editIndex: todo.spot, label: todo.label, version: rejectTarget?.version,
+    time: todo.range.start, end: todo.range.end, clipIds: [] } : shownMarker ? rejectTarget : undefined;
   const content = editCardContent(reviewingEdit, !!reviewRange);
   const hasChecks = content.checks.length > 0;
   const hasSeveral = content.checks.length > 1;
@@ -294,8 +299,8 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
             find what it says to add, Revise (R) aims the message box at it to change what it proposes, Done (D) says the
             editor has it in hand (later, or outside Scarlet) and files it under Done as a good call, not a rejection,
             and the × rejects it. */}
-        <ReviewActions lead={shownMarker && onSentAdd && rejectTarget && <AddTodo key={`add ${openEditKey}`} projectId={projectId} thread={focusThread}
-            target={rejectTarget} ask={reviewingEdit.todo} onPress={onPressAdd} onSent={onSentAdd} onFailed={onFailedAdd} />}
+        <ReviewActions lead={onSentAdd && addTarget && <AddTodo key={`add ${openEditKey}`} projectId={projectId} thread={focusThread}
+            target={addTarget} ask={todo?.text ?? reviewingEdit.todo} onPress={onPressAdd} onSent={onSentAdd} onFailed={onFailedAdd} />}
           revise={onRevise}
           // An edit already kept, or a to-do already marked done, has nothing left to keep: the card says so where Keep was.
           beside={kept && <span className="edit-card-kept"><Icon name="check" size={11} />{shownMarker ? "Done" : "Kept"}</span>}

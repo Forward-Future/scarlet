@@ -7,6 +7,7 @@ import type { VisualFile } from "./visualKind.js";
 import type { Thread } from "./threads.js";
 import { classifyEdits, clipMutations, editMarkerIds, editPlacedClips, sourceSplits, touchedMarkerIds, type ClipMutations, type EditKind, type FramingChange, type PlacedClip } from "./editKind.js";
 import { playsSame } from "./playsSame.js";
+import { groupReviewEdits } from "./reviewGroups.js";
 
 export interface EditRef { changeId: string; spot: number }
 export interface EditCheck {
@@ -18,6 +19,8 @@ export interface EditCheck {
 type SavedCheck = Pick<NonNullable<Change["flags"]>[number], "check" | "location"> & { at?: string };
 
 export interface ThreadEdit extends EditRef {
+  /** Explicitly related saves are one decision. A linked to-do still has its own Add target. */
+  decision?: { members: EditRef[]; todo?: EditRef & { label: string; text: string; range: TimeRange } };
   label: string;
   range: TimeRange;
   /** Timeline position of a removal, inside its playable context. */
@@ -1118,5 +1121,5 @@ export function threadEditList(thread: Thread, media?: ProjectFiles, projectChan
   const edits = savedEdits(thread, () => true, undefined, 30, media, projectChanges);
   const filtered = filterSupersededEdits(edits, thread, () => true, projectChanges,
     (other, origin) => (Date.parse(other.createdAt ?? "") || 0) > (Date.parse(origin.createdAt ?? "") || 0));
-  return filtered.map(listed).sort((a, b) => a.range.start - b.range.start);
+  return groupReviewEdits(filtered.map(listed), thread.changes).sort((a, b) => a.range.start - b.range.start);
 }

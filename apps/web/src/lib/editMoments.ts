@@ -12,6 +12,7 @@ export interface MomentEdit {
   beforeCut?: { removed: TimeRange };
   check?: string;
   marker?: unknown;
+  decision?: unknown;
   label?: string;
   elsewhere?: unknown;
 }
@@ -64,7 +65,7 @@ export function listMoments<T extends MomentEdit>(edits: readonly T[]): Moment<T
   // An edit joins a moment only when it overlaps the moment's first edit on the timeline exactly, so edits never chain.
   const groups: { members: typeof placed; alone: boolean }[] = [];
   for (const item of placed) {
-    const alone = !!item.edit.check || !!item.edit.marker;
+    const alone = !!item.edit.decision || !!item.edit.check || !!item.edit.marker;
     const group = alone ? undefined : groups.findLast(g => !g.alone && samePlace(g.members[0]!.edit, item.edit));
     if (group) group.members.push(item);
     else groups.push({ members: [item], alone });

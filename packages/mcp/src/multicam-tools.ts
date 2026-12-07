@@ -26,7 +26,7 @@ import {
 } from "@scarlet/timeline";
 import { round3 } from "./analysis.js";
 import { fitSync, matchAudio, syncPoints, syncRate, type SyncFit } from "./audio-sync.js";
-import { editReasonInput, makeIntentInput, timelineEditsInput } from "./mcp-schema.js";
+import { editReasonInput, makeIntentInput, reviewGroupInput, timelineEditsInput } from "./mcp-schema.js";
 import type { MediaSession } from "./media-session.js";
 import { requireMediaAsset, type SessionErrorHelpers } from "./media-state.js";
 import {
@@ -558,6 +558,7 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
       "Re-calling this tool on any stretch cleanly switches that stretch to another angle non-destructively.",
     {
       intent: intentInput,
+      reviewGroup: reviewGroupInput,
       switches: z.array(z.object({
         from: z.number().finite().nonnegative().describe("Timeline start seconds for this camera angle"),
         to: z.number().finite().positive().describe("Timeline end seconds for this camera angle"),
@@ -572,7 +573,7 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
       timelineEdits: timelineEditsInput,
       noteIds: z.array(z.string()).optional(),
     },
-    async ({ intent, switches, programTrackId, fromVersion, description, reason, timelineEdits, noteIds }) => {
+    async ({ intent, reviewGroup, switches, programTrackId, fromVersion, description, reason, timelineEdits, noteIds }) => {
       const { project } = await getProject();
       const before = fromVersion ? await peekTimeline(fromVersion) : await baseTimeline();
       if (before.version === "draft") throw new Error("There is no saved timeline to switch cameras on yet. Sync cameras first with timeline_sync_multicam.");
@@ -594,6 +595,7 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
 
       const saved = await propose({
         intent,
+        reviewGroup,
         ops,
         description,
         reason,

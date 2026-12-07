@@ -40,7 +40,7 @@ import {
 import { FULL_TIMELINE_DEFAULTS, fullTimelinePage, round3, summarizeTimelinePage } from "./analysis.js";
 import { BriefPicturesInput } from "./brief-pictures.js";
 import { joinAudio } from "./dialogue-join.js";
-import { editReasonInput, makeIntentInput, timelineEditsInput } from "./mcp-schema.js";
+import { editReasonInput, makeIntentInput, reviewGroupInput, timelineEditsInput } from "./mcp-schema.js";
 import { EDGES_IN_SOUND, type MediaSession, type SoundingEdge } from "./media-session.js";
 import type { SessionErrorHelpers } from "./media-state.js";
 import type { FrameAdjustment, ProposePipeline } from "./propose-pipeline.js";
@@ -180,6 +180,7 @@ ${OPS_DOC}`,
         .describe("Optional camera framing ({ mediaId, trackId?, framings, to? }, same shape as timeline_framing, or an array of them) applied in this same atomic save after `ops`. Save B-roll, graphics or other overlays with the camera moves made for them. Give each visual and its supporting moves a single timelineEdits entry, including any check or revision, so one Reject undoes both. Save independent zooms separately even when they overlap."),
       withoutVisual: z.boolean().optional().describe("Allow `framing` side-shifts (`align: \"left\" | \"right\"`) with no graphic or visual beside the speaker; pass only when the editor explicitly asked for empty space beside them."),
       intent: intentInput,
+      reviewGroup: reviewGroupInput,
       timelineEdits: timelineEditsInput,
       ...(!taskId && { autoApprove: z.boolean().optional().describe("Apply a standalone edit authored directly by the editor") }),
       skipRender: z.boolean().optional().describe("Skip before/after renders (metadata-only changes like markers)"),
@@ -187,7 +188,7 @@ ${OPS_DOC}`,
       layeredSound: z.boolean().optional().describe("The same moment of a recording is meant to play on two clips at once, louder together: the save keeps them and lists each such stretch in `layeredSound`. Leave it out otherwise"),
       briefPictures: BriefPicturesInput,
     },
-    async ({ ops, timeline, description, reason, noteIds, fromVersion, intent, autoApprove, timelineEdits, skipRender, range, pictureLayout, framing, withoutVisual, withdraws, layeredSound, briefPictures }) => {
+    async ({ ops, timeline, description, reason, noteIds, fromVersion, intent, reviewGroup, autoApprove, timelineEdits, skipRender, range, pictureLayout, framing, withoutVisual, withdraws, layeredSound, briefPictures }) => {
       // Every clip edge the edit makes is measured on its recording, however the edit makes it: a ripple, a clip added
       // or trimmed, a whole new timeline. One pass built its video from added clips, which nothing measured, and began
       // a clip inside the end of an “uh”; the revision the editor then asked for trimmed that join by one frame, into
@@ -225,7 +226,7 @@ ${OPS_DOC}`,
       const before = fromVersion ? await peekTimeline(fromVersion) : await headTimelineOrNull();
       if (range && (typeof pictureLayout === "object" || !before || !ops || ops.some(o => o.op !== "rippleDelete" || o.trackIds)))
         throw new Error("A bounded ripple edit takes only rippleDelete ops across all tracks on the existing timeline.");
-      const body: ProposeChangeRequest = { description, reason, noteIds, intent, autoApprove: !taskId && autoApprove === true ? true : undefined, timelineEdits, skipRender,
+      const body: ProposeChangeRequest = { description, reason, noteIds, intent, reviewGroup, autoApprove: !taskId && autoApprove === true ? true : undefined, timelineEdits, skipRender,
         ...(withdraws?.length && { withdraws }) };
       const frameChanges: FrameAdjustment[] = [];
       let cutEdits: CutEditPlaced[] = [];
@@ -444,17 +445,18 @@ ${OPS_DOC}`,
     "Propose centered audio-only crossfades between touching dialogue clips on the same audible track. Pass the clip ids on either side of each join. The total overlap is `duration`, two project frames when omitted; your skill says which. Uses real source handles and preserves picture timing and manual fades. All joins form one proposal.",
     {
       intent: intentInput,
+      reviewGroup: reviewGroupInput,
       joins: z.array(z.object({ leftClipId: z.string(), rightClipId: z.string() })).min(1),
       duration: z.number().finite().positive().optional().describe("Total overlap in seconds"),
       description: z.string().min(1).default("Smooth the selected dialogue joins"),
       reason: editReasonInput,
       noteIds: z.array(z.string()).optional(),
     },
-    async ({ intent, joins, duration, description, reason, noteIds }) => {
+    async ({ intent, reviewGroup, joins, duration, description, reason, noteIds }) => {
       const { project } = await getProject();
       const before = await baseTimeline();
       const ops = audioCrossfadeOps(before, project.media, joins, duration ?? 2 / project.settings.fps);
-      return propose({ intent, ops, description, reason, noteIds }, before);
+      return propose({ intent, reviewGroup, ops, description, reason, noteIds }, before);
     },
   );
 
@@ -463,6 +465,7 @@ ${OPS_DOC}`,
     "Put a transition on joins between clips on a video track, or take it off (none). A transition is how the picture moves from one clip to the next, centred on the join. Built-in types: dissolve (0.5 s), dip (through a colour, 0.6 s), push / swipe (0.4 s), slide (0.4 s), whip / whip pan (fast push with directional motion blur, 0.3 s), zoom / smooth zoom (optical zoom punch with radial blur and mirrored edges, direction in/out, 0.4 s), blur / blur dissolve (soft Gaussian defocus ramp, 0.4 s), light / light leak (warm organic exposure bloom, 0.5 s), burn / film burn (amber-red analog flash sweep, 0.5 s), wipe / diagonal wipe (angled feathered reveal, 0.4 s), spin / whip spin (rotational whip with motion blur, direction left/right, 0.35 s), or pack (an imported custom video transition pack, named by packId or packName). The sound at the join is not changed. Find a join by the clip it leads into (clipId) or by its time on the track (at, timeline seconds; the bottom video track unless trackId). Most transitions use footage either side of the join (dip, light, burn, and alpha/screen packs also work without spare handles); if handles are shorter than half its length on a side it runs shorter, and with none it stays a straight cut: the result says what each join got. All joins form one proposal.",
     {
       intent: intentInput,
+      reviewGroup: reviewGroupInput,
       joins: z.array(z.object({ clipId: z.string().optional(), at: z.number().finite().nonnegative().optional(), trackId: z.string().optional() })).min(1),
       type: TransitionType.optional(),
       duration: z.number().finite().positive().max(10).optional().describe("Seconds, centred on the join; each type's own length when omitted. Your skill says which."),
@@ -476,7 +479,7 @@ ${OPS_DOC}`,
       reason: editReasonInput,
       noteIds: z.array(z.string()).optional(),
     },
-    async ({ intent, joins, type, duration, direction, color, packId, packName, packMode, none, description, reason, noteIds }) => {
+    async ({ intent, reviewGroup, joins, type, duration, direction, color, packId, packName, packMode, none, description, reason, noteIds }) => {
       const { project } = await getProject();
       const before = await baseTimeline();
       let style: Transition | null = null;
@@ -515,7 +518,7 @@ ${OPS_DOC}`,
         });
       }
       const { ops, report } = transitionOps(before, project.media, project.settings.fps, joins, style);
-      const result = await propose({ intent, ops, description, reason, noteIds }, before);
+      const result = await propose({ intent, reviewGroup, ops, description, reason, noteIds }, before);
       return { ...result, content: [...result.content, { type: "text" as const, text: `Joins:\n${report.join("\n")}` }] };
     },
   );

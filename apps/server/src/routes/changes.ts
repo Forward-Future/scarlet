@@ -35,8 +35,8 @@ export function changeRoutes(ctx: Ctx) {
       () => requireProjectEditAttempt(ctx, attempt, projectId, saver)));
     if (c.req.query("summary") === "true") {
       const viewed = appliedReviewChange(result.change);
-      const { id, state, description, reason, fromVersion, toVersion, ranges, timelineEdits } = viewed;
-      return c.json({ change: { id, state, description, reason, fromVersion, toVersion, ranges, timelineEdits }, duration: result.duration, diffDescription: result.diffDescription,
+      const { id, state, description, reason, fromVersion, toVersion, ranges, timelineEdits, reviewGroup } = viewed;
+      return c.json({ change: { id, state, description, reason, fromVersion, toVersion, ranges, timelineEdits, reviewGroup }, duration: result.duration, diffDescription: result.diffDescription,
         ...(result.onWholeFrames && { onWholeFrames: result.onWholeFrames }), ...(result.notApplied && { notApplied: result.notApplied }) }, 201);
     }
     // The proposal is saved by now, so a failed check must not read as a failed proposal.
