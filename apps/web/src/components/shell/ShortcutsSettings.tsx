@@ -12,7 +12,6 @@ import {
   SHORTCUT_ACTIONS,
   SHORTCUT_GROUPS,
   SHORTCUT_PRESETS,
-  timelineScrollSummary,
   useShortcutsStore,
   validateBinding,
   type ShortcutActionId,
@@ -67,24 +66,6 @@ const CATEGORIES: { id: CategoryFilter; label: string }[] = [
   { id: "marks", label: "Marking" },
   { id: "fixed", label: "Fixed" },
 ];
-
-function KeyboardIcon() {
-  return (
-    <svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <rect x="1.5" y="3.5" width="13" height="9" rx="1.8" />
-      <path d="M4 6.5h1.2M7.4 6.5h1.2M10.8 6.5H12M4.8 9.5h6.4" />
-    </svg>
-  );
-}
-
-function ScrollWheelIcon() {
-  return (
-    <svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <rect x="4" y="1.75" width="8" height="12.5" rx="4" />
-      <path d="M8 4.5v2.75" />
-    </svg>
-  );
-}
 
 export function ShortcutsSettings() {
   const preset = useShortcutsStore(s => s.preset);
@@ -211,110 +192,7 @@ export function ShortcutsSettings() {
   const nothingMatches = groupRows.length === 0 && filteredFixed.length === 0;
 
   return (
-    <div className="space-y-5" data-escape-owner={recordingId || naming ? "" : undefined}>
-      <section className="card transcription-preferences shortcuts-scroll-card" aria-labelledby="shortcuts-scroll-heading">
-        <div className="shortcuts-scroll-top">
-          <div className="transcription-heading">
-            <span className="transcription-glyph"><ScrollWheelIcon /></span>
-            <div>
-              <h2 id="shortcuts-scroll-heading">Timeline scrolling</h2>
-              <p>Choose how scrolling and modifier keys zoom or move along the timeline.</p>
-            </div>
-          </div>
-          {wheelCustomized && (
-            <button
-              type="button"
-              className="btn-ghost shortcuts-inline-btn"
-              onClick={resetTimelineScroll}
-            >
-              Reset scroll
-            </button>
-          )}
-        </div>
-        <div className="shortcuts-scroll-fields">
-          <div className="min-w-0">
-            <label className="label" htmlFor="timeline-wheel-zoom">Zoom timeline</label>
-            <PreferenceSelect
-              id="timeline-wheel-zoom"
-              value={wheelZoom}
-              options={wheelZoomOptions(mac)}
-              onChange={setWheelZoom}
-            />
-          </div>
-          <div className="min-w-0">
-            <label className="label" htmlFor="timeline-wheel-pan">Scroll along timeline</label>
-            <PreferenceSelect
-              id="timeline-wheel-pan"
-              value={wheelPan}
-              options={wheelPanOptions(mac)}
-              onChange={setWheelPan}
-            />
-          </div>
-        </div>
-        <p className="transcription-status text-muted">{timelineScrollSummary(wheelZoom, wheelPan, mac)}</p>
-      </section>
-
-      <section className="card transcription-preferences shortcuts-preset-card" aria-labelledby="shortcuts-preset-heading">
-        <div className="transcription-header">
-          <div className="transcription-heading">
-            <span className="transcription-glyph"><KeyboardIcon /></span>
-            <div>
-              <h2 id="shortcuts-preset-heading">Keyboard shortcuts</h2>
-              <p>Pick a preset or click any shortcut below to assign your own keys.</p>
-            </div>
-          </div>
-          <div className="min-w-0">
-            <label className="label" htmlFor="shortcut-preset">Preset</label>
-            <PreferenceSelect
-              id="shortcut-preset"
-              value={preset}
-              valueLabel={presetCustomized ? `${base.label} (Custom)` : undefined}
-              options={[...PRESET_OPTIONS, ...customPresets.map(p => ({ value: p.id, label: p.name, detail: "Saved by you · keys and timeline scrolling" }))]}
-              onChange={next => {
-                const losesScroll = wheelCustomized && !(builtIn && isBuiltInPreset(next));
-                if (keysCustomized || losesScroll) setSwitchTo(next);
-                else pickPreset(next);
-              }}
-            />
-          </div>
-        </div>
-        <div className="shortcuts-preset-actions">
-          {naming ? (
-            <form
-              onSubmit={e => {
-                e.preventDefault();
-                const error = savePreset(naming.name);
-                setNaming(error ? { ...naming, error } : null);
-              }}
-              onKeyDown={e => {
-                if (e.key !== "Escape" || isComposing(e.nativeEvent)) return;
-                e.stopPropagation();
-                setNaming(null);
-              }}
-            >
-              <input
-                autoFocus
-                className="field"
-                aria-label="Preset name"
-                placeholder="Preset name"
-                maxLength={60}
-                value={naming.name}
-                onChange={e => setNaming({ name: e.target.value })}
-              />
-              <button type="submit" className="btn-primary" disabled={!naming.name.trim()}>Save</button>
-              <button type="button" className="btn-ghost" onClick={() => setNaming(null)}>Cancel</button>
-              {naming.error && <span role="alert">{naming.error}</span>}
-            </form>
-          ) : (
-            <>
-              {!builtIn && presetCustomized && <button type="button" className="btn-primary" onClick={updatePreset}>Save changes</button>}
-              <button type="button" className="btn-ghost" onClick={() => { setRecordingId(null); setNaming({ name: "" }); }}>Save as preset</button>
-              {!builtIn && <button type="button" className="btn-ghost" onClick={() => setDeleting(true)}>Delete</button>}
-            </>
-          )}
-        </div>
-      </section>
-
+    <div className="space-y-4" data-escape-owner={recordingId || naming ? "" : undefined}>
       <ConfirmDialog
         open={switchTo !== null}
         onClose={() => setSwitchTo(null)}
@@ -333,7 +211,66 @@ export function ShortcutsSettings() {
         danger
       />
 
-      <section className="card shortcuts-editor-card" aria-label="Shortcut bindings">
+      <section className="card shortcuts-editor-card" aria-labelledby="shortcuts-preset-heading">
+        <div className={`shortcuts-preset-card shortcuts-card-head${naming ? " is-naming" : ""}`}>
+          <div className="shortcuts-card-head-row">
+            <h2 id="shortcuts-preset-heading">Keyboard shortcuts</h2>
+            <div className="shortcuts-preset-controls">
+              <div className="shortcuts-preset-field">
+                <label className="shortcuts-preset-label" htmlFor="shortcut-preset">Preset</label>
+                <PreferenceSelect
+                  id="shortcut-preset"
+                  className="shortcuts-select shortcuts-preset-select"
+                  value={preset}
+                  valueLabel={presetCustomized ? `${base.label} (Custom)` : undefined}
+                  title={presetCustomized ? `${base.label} (Custom)` : base.label}
+                  options={[...PRESET_OPTIONS, ...customPresets.map(p => ({ value: p.id, label: p.name, detail: "Saved by you · keys and timeline scrolling" }))]}
+                  onChange={next => {
+                    const losesScroll = wheelCustomized && !(builtIn && isBuiltInPreset(next));
+                    if (keysCustomized || losesScroll) setSwitchTo(next);
+                    else pickPreset(next);
+                  }}
+                />
+              </div>
+              <div className="shortcuts-preset-actions">
+                {naming ? (
+                  <form
+                    onSubmit={e => {
+                      e.preventDefault();
+                      const error = savePreset(naming.name);
+                      setNaming(error ? { ...naming, error } : null);
+                    }}
+                    onKeyDown={e => {
+                      if (e.key !== "Escape" || isComposing(e.nativeEvent)) return;
+                      e.stopPropagation();
+                      setNaming(null);
+                    }}
+                  >
+                    <input
+                      autoFocus
+                      className="field"
+                      aria-label="Preset name"
+                      placeholder="Preset name"
+                      maxLength={60}
+                      value={naming.name}
+                      onChange={e => setNaming({ name: e.target.value })}
+                    />
+                    <button type="submit" className="btn-primary shortcuts-head-btn" disabled={!naming.name.trim()}>Save</button>
+                    <button type="button" className="btn-ghost shortcuts-head-btn" onClick={() => setNaming(null)}>Cancel</button>
+                  </form>
+                ) : (
+                  <>
+                    {!builtIn && presetCustomized && <button type="button" className="btn-primary shortcuts-head-btn" onClick={updatePreset}>Save changes</button>}
+                    <button type="button" className="btn-ghost shortcuts-head-btn" onClick={() => { setRecordingId(null); setNaming({ name: "" }); }}>Save as preset</button>
+                    {!builtIn && <button type="button" className="btn-ghost shortcuts-head-btn" onClick={() => setDeleting(true)}>Delete</button>}
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+          {naming?.error && <p className="shortcuts-preset-error" role="alert">{naming.error}</p>}
+        </div>
+
         <div className="shortcuts-toolbar">
           <div className="shortcuts-categories" role="group" aria-label="Shortcut categories">
             {CATEGORIES.map(cat => (
@@ -543,6 +480,48 @@ export function ShortcutsSettings() {
           <span>
             {SHORTCUT_ACTIONS.filter(a => bindings[a.id] !== null).length} active · {FIXED_SHORTCUTS.length} fixed
           </span>
+        </div>
+      </section>
+
+      <section className="card shortcuts-scroll-card" aria-labelledby="shortcuts-scroll-heading">
+        <div className="shortcuts-scroll-row">
+          <div className="shortcuts-scroll-heading">
+            <div className="shortcuts-scroll-title-row">
+              <h2 id="shortcuts-scroll-heading">Timeline scrolling</h2>
+              {wheelCustomized && (
+                <button
+                  type="button"
+                  className="btn-quiet shortcuts-inline-btn"
+                  onClick={resetTimelineScroll}
+                >
+                  Reset scroll
+                </button>
+              )}
+            </div>
+            <p>Trackpad pinch always zooms.</p>
+          </div>
+          <div className="shortcuts-scroll-fields">
+            <div className="min-w-0">
+              <label className="label" htmlFor="timeline-wheel-zoom">Zoom timeline</label>
+              <PreferenceSelect
+                id="timeline-wheel-zoom"
+                className="shortcuts-select"
+                value={wheelZoom}
+                options={wheelZoomOptions(mac)}
+                onChange={setWheelZoom}
+              />
+            </div>
+            <div className="min-w-0">
+              <label className="label" htmlFor="timeline-wheel-pan">Scroll along timeline</label>
+              <PreferenceSelect
+                id="timeline-wheel-pan"
+                className="shortcuts-select"
+                value={wheelPan}
+                options={wheelPanOptions(mac)}
+                onChange={setWheelPan}
+              />
+            </div>
+          </div>
         </div>
       </section>
     </div>
