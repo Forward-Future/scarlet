@@ -180,4 +180,19 @@ describe("selected model validation and non-silent failures", () => {
     const events = ctx.repos.taskEvents.list(asker.id, "conversation");
     expect(events.some((e) => e.type === "log" && e.data?.warning === "model_unavailable")).toBe(true);
   });
+
+  it("allows queuing for another provider when only a partial single-agent host is online, but blocks after a full provider scan", async () => {
+    registerHost([{ id: "claude", installed: true, loggedIn: true, model: "claude-opus-4-6", models: ["claude-opus-4-6"] }]);
+    const partialRes = await postTask({ kind: "edit", agent: "codex", instruction: "Edit with Codex" });
+    expect(partialRes.status).toBe(201);
+
+    // Once a host publishes all primary providers, an unconfigured extra provider is rejected cleanly.
+    registerHost([
+      { id: "claude", installed: true, loggedIn: true, model: "claude-opus-4-6", models: ["claude-opus-4-6"] },
+      { id: "codex", installed: true, loggedIn: true, model: "gpt-5.4", models: ["gpt-5.4"] },
+      { id: "gemini", installed: true, loggedIn: true, model: "gemini-4-neon", models: ["gemini-4-neon"] },
+    ]);
+    const extraRes = await postTask({ kind: "edit", agent: "ollama", model: "qwen3:8b", instruction: "Run locally" });
+    expect(extraRes.status).toBe(409);
+  });
 });

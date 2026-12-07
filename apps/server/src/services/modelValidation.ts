@@ -1,8 +1,10 @@
 import {
   blockingSelectedModelIssues,
   inspectSelectedModels,
+  PRIMARY_PROVIDERS,
   type AgentHost,
   type AgentId,
+  type SelectedModelIssue,
   type SelectedModelRole,
   type Task,
   type TaskKind,
@@ -64,7 +66,15 @@ export function assertSelectedModelsAvailable(
   });
   if (!report.hasScannedOnlineHost) return;
 
-  if (report.mainIssue) {
+  // Real desktop hosts always scan and publish every primary provider (claude, codex, gemini).
+  // If only a partial single-agent worker host is online and has not reported status for an unrelated
+  // provider at all, allow queuing for another host that may serve it instead of spuriously rejecting.
+  const reportedIds = new Set(report.providers.map((p) => p.id));
+  const hasFullPrimaryScan = PRIMARY_PROVIDERS.every((id) => reportedIds.has(id));
+  const isKnownUnavailable = (issue: SelectedModelIssue): boolean =>
+    Boolean(issue.agent && (reportedIds.has(issue.agent) || hasFullPrimaryScan));
+
+  if (report.mainIssue && isKnownUnavailable(report.mainIssue)) {
     throw conflict("selected_model_unavailable", report.mainIssue.message, {
       issues: [report.mainIssue],
       computerName,
@@ -73,7 +83,7 @@ export function assertSelectedModelsAvailable(
 
   if (input.allowUnavailableHelpers || !HELPER_CHECK_KINDS.has(input.kind)) return;
 
-  const blocking = blockingSelectedModelIssues(report);
+  const blocking = blockingSelectedModelIssues(report).filter(isKnownUnavailable);
   if (blocking.length > 0) {
     throw conflict("selected_model_unavailable", blocking.map((i) => i.message).join(" "), {
       issues: blocking,
