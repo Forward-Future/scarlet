@@ -45,10 +45,12 @@ describe("NEWSROOM_CARD_GRAPHICS", () => {
     expect(byId.get("gfx_ff_split_card")).toBeUndefined();
     expect(byId.get("gfx_ff_pip_card")?.hasAlpha).toBe(true);
     expect(byId.get("gfx_ff_pip_card")?.html).not.toContain('id="ff-backdrop"');
-    expect(byId.get("gfx_ff_pip_card")?.html).toContain('id="ff-scrim"');
+    expect(byId.get("gfx_ff_pip_card")?.html).not.toContain('id="ff-scrim"');
     expect(byId.get("gfx_ff_floating_photo")?.hasAlpha).toBe(true);
     expect(byId.get("gfx_ff_floating_photo")?.html).toContain("background: transparent;");
-    expect(byId.get("gfx_ff_floating_photo")?.html).toContain('id="ff-scrim"');
+    expect(byId.get("gfx_ff_floating_photo")?.html).not.toContain('id="ff-scrim"');
+    expect(byId.get("gfx_ff_floating_photo")?.html).toContain("ff-photo-frame");
+    expect(byId.get("gfx_ff_floating_photo")?.html).toContain("#F2EFEA");
     expect(byId.get("gfx_ff_floating_photo")?.html).toContain('data-slot-src="photo"');
   });
 

@@ -2020,6 +2020,8 @@ export interface PageCaptureOptions {
   fitScale?: boolean;
   /** Enforce public-internet-only routing via a DNS-pinning proxy and block all private/loopback/file requests. */
   publicOnly?: boolean;
+  /** Emulate prefers-color-scheme ("light" or "dark") before loading the page. */
+  colorScheme?: "light" | "dark";
   chromePath?: string;
   signal?: AbortSignal;
 }
@@ -2244,7 +2246,7 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       ...opts,
       ...(proxy && { extraArgs: [`--proxy-server=${proxy.url}`, "--proxy-bypass-list=<-loopback>"] }),
     }, async browser => {
-      const page = await openPage(browser, opts.url, { width: opts.width, height: opts.height, scale }, opts.signal, { allowRequest })
+      const page = await openPage(browser, opts.url, { width: opts.width, height: opts.height, scale }, opts.signal, { allowRequest, ...(opts.colorScheme && { colorScheme: opts.colorScheme }) })
         .catch((error: Error) => { throw error instanceof AbortError ? error : new Error(error.message.replace(/the graphic's page/gi, "the page")); });
       await browser.send("Emulation.setDefaultBackgroundColorOverride", {}, page.sessionId);
       await within(new Promise(resolve => setTimeout(resolve, 1500)), 5000, "", opts.signal);
