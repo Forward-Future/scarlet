@@ -23,6 +23,13 @@ describe("drawing an applied edit on the timeline", () => {
     expect([editKindWord(edit({ kind: "restore" })), editRowWord(edit({ kind: "restore" }))]).toEqual(["Put back", "Put back"]);
   });
 
+  it("labels a relocated passage Move in the list, on the card and on the timeline", () => {
+    const moved = edit({ kind: "move", range: { start: 12, end: 20 } });
+    expect(editRowWord(moved)).toBe("Move");
+    expect(editKindWord(moved)).toBe("Move");
+    expect(editFocus(moved, 60)).toMatchObject({ band: moved.range, bandLabel: "Move", tone: "kept" });
+  });
+
   it("marks footage put back as added, with how much", () => {
     expect(editFocus(edit({ kind: "restore", range: { start: 555.4, end: 556.6 } }), 3000))
       .toMatchObject({ bandLabel: "Put back · 1.2 s", tone: "added" });

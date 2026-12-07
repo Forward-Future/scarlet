@@ -4,6 +4,7 @@ import { clipEnd, clipRange, intervalCandidates, SOUND_EFFECTS, sameJson as equa
  * What an applied edit did to the cut, so the timeline can draw it for what it is:
  * - `cut` took footage out, `restore` put footage back in.
  * - `insert` put footage from another file into the video, on the main picture: a clip the editor played on screen, say.
+ * - `move` put an existing passage of the main picture in a different place.
  * - `audio` changed only sound (levels, room tone, a swapped dialogue track).
  * - `dip` moved a clip's level over time, as music dipping under speech does.
  * - `voice` cleaned a voice of the noise and the room around it.
@@ -17,7 +18,7 @@ import { clipEnd, clipRange, intervalCandidates, SOUND_EFFECTS, sameJson as equa
  * - `split` moved where a join's sound cuts against its picture: a J cut or an L cut.
  * - `other` did several of these at once, or something else (an assembly, a sync).
  */
-export type EditKind = "cut" | "restore" | "insert" | "audio" | "dip" | "voice" | "zoom" | "reframe" | "text" | "broll" | "overlay" | "graphic" | "speed" | "transition" | "split" | "other";
+export type EditKind = "cut" | "restore" | "insert" | "move" | "audio" | "dip" | "voice" | "zoom" | "reframe" | "text" | "broll" | "overlay" | "graphic" | "speed" | "transition" | "split" | "other";
 
 type Op = Record<string, unknown>;
 /**
@@ -268,6 +269,46 @@ function insertedGaps(ops: Op[], baseVideo: string | undefined, before: Timeline
   return found;
 }
 
+/** Moving a passage often also slides dozens of shots to make room. Look for the footage that
+ * crossed those shots, in either direction. An ordinary ripple leaves the surviving shots in order. */
+function movedPictures(change: Change, ranges: TimeRange[], { before, after, excerpt }: Clocks): Placed[] {
+  if (!before || !after || before === after || excerpt) return [];
+  const moved = new Set<string>();
+  for (const op of change.ops ?? []) {
+    if (typeof op.clipId !== "string") continue;
+    if (op.op === "moveClip" || (op.op === "updateClip" && typeof (op.patch as Op | undefined)?.timelineIn === "number")) moved.add(op.clipId);
+  }
+  const wholeSave = !change.ops?.length;
+  if (!wholeSave && !moved.size) return [];
+  const was = before.tracks.find(t => t.kind === "video"), now = after.tracks.find(t => t.kind === "video");
+  if (!was || !now || was.id !== now.id || was.hidden || now.hidden) return [];
+  const prior = new Map(was.clips.map(c => [c.id, c]));
+  const destinations = intervalCandidates(ranges.filter(r => r.end - r.start > TOUCH), r => r.start, r => r.end);
+  const kept = now.clips.flatMap(clip => {
+    const old = prior.get(clip.id);
+    if (clip.kind !== "media" || old?.kind !== "media" || old.mediaId !== clip.mediaId || clip.enabled === false || old.enabled === false
+      || Math.min(old.sourceOut, clip.sourceOut) <= Math.max(old.sourceIn, clip.sourceIn)) return [];
+    const named = destinations(clip.timelineIn + TOUCH).some(r => r.end >= clipEnd(clip) - TOUCH);
+    return [{ clip, old, named, distance: Math.abs(clip.timelineIn - old.timelineIn) }];
+  });
+  // Scan from each end. Prefer the passage the edit covers, even if it crossed a shorter shot.
+  // Without a unique destination, the passage that travelled farther displaced the other one.
+  const crossed = new Set<string>();
+  for (const direction of [1, -1]) {
+    let edge: typeof kept[number] | undefined;
+    for (const shot of direction === 1 ? kept : kept.toReversed()) {
+      if (!edge || (shot.old.timelineIn - edge.old.timelineIn) * direction >= 0) edge = shot;
+      else if (shot.named !== edge.named ? shot.named : shot.distance >= edge.distance - TOUCH) crossed.add(shot.clip.id);
+    }
+  }
+  // An isolated move into empty space needn't cross another shot. A trim, addition or removal
+  // can shift everything after it without moving any passage of its own.
+  const slide = !wholeSave && !crossed.size && kept.length === was.clips.length && kept.length === now.clips.length
+    && kept.every(({ clip, old }) => clip.sourceIn === old.sourceIn && clip.sourceOut === old.sourceOut && clip.speed === old.speed);
+  return kept.filter(({ clip, distance }) => (wholeSave || moved.has(clip.id)) && distance > TOUCH && (slide || crossed.has(clip.id)))
+    .map(({ clip }) => ({ facet: "move", range: clipRange(clip), clipId: clip.id }));
+}
+
 /** Each op's facet, and where it lands on the finished cut when that can be told. */
 function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlaced = false): Placed[] {
   const laid = laidFiles(media, baseVideoMediaIds(before, after));
@@ -284,6 +325,8 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
     : added.get(id) ?? after?.tracks.find(t => t.id === id)?.kind ?? before?.tracks.find(t => t.id === id)?.kind;
   // The bottom video track carries the picture; clips on any track above it are laid over it.
   const baseVideo = (after ?? before)?.tracks.find(t => t.kind === "video")?.id;
+  // A hidden screen or dialogue taken from a video file can move in sync without changing the visible layers.
+  const visibleOverlay = (track: Track) => track.kind === "video" && !track.hidden && track.id !== baseVideo;
   const placed = (clip: Clip, trackId: unknown): Facet => {
     if (clip.kind === "caption") return "text";
     if (clip.kind === "color") return "overlay";
@@ -333,7 +376,7 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
         const found = beforeClip(op.clipId);
         if (!found) return [{ facet: "neutral", ...(clipId && { clipId }) }];
         // Off the main picture, the length check decides whether it shortened the cut.
-        const facet = placed(found.clip, found.track.id);
+        const facet = found.track.hidden ? "neutral" : placed(found.clip, found.track.id);
         return [{ facet: facet === "picture" ? "neutral" : facet, range: range(found.clip), ...(clipId && { clipId }) }];
       }
       case "updateClip": {
@@ -341,7 +384,7 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
         const patch = op.patch && typeof op.patch === "object" ? op.patch as Record<string, unknown> : {};
         const found = afterClip(op.clipId) ?? beforeClip(op.clipId);
         const at = range(found?.clip);
-        const overKind = found && found.track.id !== baseVideo ? laid(found.clip) : undefined;
+        const overKind = found && visibleOverlay(found.track) ? laid(found.clip) : undefined;
         const isGraphicOverlay = overKind === "graphic";
         const isBrollOverlay = overKind === "broll";
         const isBrollStill = isBrollOverlay && found?.clip.kind === "media" && mediaById.get(found.clip.mediaId)?.kind === "image";
@@ -416,7 +459,7 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
       case "moveClip": {
         const clipId = typeof op.clipId === "string" ? op.clipId : undefined;
         const found = afterClip(op.clipId) ?? beforeClip(op.clipId);
-        if (found && found.track.id !== baseVideo) {
+        if (found && visibleOverlay(found.track)) {
           const over = laid(found.clip);
           if (over === "graphic" || over === "broll") return [{ facet: over, range: range(found.clip), ...(clipId && { clipId }) }];
         }
@@ -673,6 +716,8 @@ function decide(facets: Facet[], { before, after, excerpt }: Clocks, whole = fal
   if (set.has("restore") && !set.has("cut")) return "restore";
   // An insert places its footage on the main picture, with its sound under it.
   if (set.has("insert") && [...set].every(f => f === "insert" || f === "picture" || f === "audio")) return "insert";
+  // The dialogue and fades can travel with the picture.
+  if (set.has("move") && [...set].every(f => f === "move" || f === "audio")) return "move";
   // A dip or a voice cleanup is what it is beside other sound edits: a music bed added and dipped is a dip.
   for (const sound of ["dip", "voice"] as const) if (set.has(sound) && [...set].every(f => f === sound || f === "audio")) return sound;
   // Scaling up alongside a crop or pan on the same edit is still a zoom.
@@ -798,6 +843,7 @@ function placeEdits(change: Change, ranges: TimeRange[], clocks: Clocks = {},
   const facets: Placed[] = rippleJoins
     ? [...rippleJoins.map(({ range, facet }) => ({ facet: facet ?? "cut" as const, range })), ...wholeFacets, ...steps.filter(f => f.facet === "marker")]
     : [...steps, ...wholeFacets];
+  if (!rippleJoins || !change.ops?.length) facets.push(...movedPictures(change, ranges, clocks));
   const verdict = (here: Placed[], all = false) => ({ verdict: decide(here.map(f => f.facet), clocks, all), here });
   let found: { verdict: Verdict; here: Placed[]; nothing?: true }[];
   if (ranges.length <= 1 || !facets.length) {
