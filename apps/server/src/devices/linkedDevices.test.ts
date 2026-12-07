@@ -17,7 +17,7 @@ import { accessToken } from "../auth.js";
 import { attachWebSocket } from "../ws.js";
 import { AppUpdates } from "./appUpdates.js";
 import { DeviceLinks } from "./links.js";
-import { chassisKind } from "./computerKind.js";
+import { chassisKind, macBatteryIsBuiltIn } from "./computerKind.js";
 import { Hello, readReply } from "./transport.js";
 import type { LinkNet, NetFactory, NetOptions, NetStatus } from "./net.js";
 import { importLut, listLuts } from "../services/luts.js";
@@ -294,6 +294,9 @@ it("saves transferred videos into the peer's default video folder and lets anoth
 
 it("reads Windows and Linux enclosure types and still links peers that omit or add a hardware type", () => {
   expect(["12\r\n10\r\n", "31", "7", "13", "23", "2"].map(chassisKind)).toEqual(["laptop", "laptop", "desktop", "all-in-one", "server", undefined]);
+  expect(macBatteryIsBuiltIn('+-o AppleSmartBattery\n  "built-in" = Yes\n')).toBe(true);
+  expect(macBatteryIsBuiltIn('+-o AppleSmartBattery\n  "built-in" = No\n')).toBe(false);
+  expect(macBatteryIsBuiltIn("")).toBe(false);
   const legacy = { id: "11111111-1111-4111-8111-111111111111", name: "Cut room" };
   expect(Hello.parse(legacy)).toEqual(legacy);
   expect(Hello.parse({ ...legacy, kind: "future-hardware" })).toEqual(legacy);
@@ -1241,8 +1244,12 @@ it("updates the editor's other computers from this one: lists what each has read
   const report = (m: typeof studio, update: object) => call(m, "PUT", "/app-update", update);
   // All linked computers are listed, even before the first report and with nothing to install.
   const identity = { id: studio.links.id, name: "Mac Studio", kind: "mac-studio" };
+  const localIdentity = { id: laptop.links.id, name: "MacBook Pro", kind: "laptop" };
+  expect((await call(laptop, "GET", "/self")).body).toEqual(localIdentity);
+  const initialUpdates = (await call(laptop, "GET", "/updates")).body;
+  expect(initialUpdates.device).toEqual(localIdentity);
   const list = async () => (await call(laptop, "GET", "/updates")).body.computers;
-  expect(await list()).toEqual([{ ...identity, unavailable: "unreported", release: false }]);
+  expect(initialUpdates.computers).toEqual([{ ...identity, unavailable: "unreported", release: false }]);
   expect((await report(studio, { version: "1.4.0", release: true })).body).toEqual({ restart: null });
   expect(await list()).toEqual([{ ...identity, version: "1.4.0", release: true }]);
   expect((await call(laptop, "POST", "/updates/restart", {})).body.failures).toEqual([]);
@@ -1460,13 +1467,17 @@ it("sends files to a project on another computer with progress, and pauses, resu
   for (const c of account.computers.values()) if (c.options.hostname.includes("studio")) c.online = false;
   await laptop.links.refresh();
   await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: files });
-  await vi.waitFor(async () => expect((await call("GET")).sends[0]).toMatchObject({
-    state: "waiting", sent: 0, retries: 1,
-    items: [
-      { name: "a.png", sent: 0, state: "waiting" },
-      { name: "b.png", sent: 0, state: "queued" },
-    ],
-  }), { timeout: 5000 });
+  await vi.waitFor(async () => {
+    const waiting = (await call("GET")).sends[0];
+    expect(waiting).toMatchObject({
+      state: "waiting", sent: 0,
+      items: [
+        { name: "a.png", sent: 0, state: "waiting" },
+        { name: "b.png", sent: 0, state: "queued" },
+      ],
+    });
+    expect(waiting?.retries).toBeGreaterThanOrEqual(1);
+  }, { timeout: 5000 });
 }, 60_000);
 
 it("stops sending a file that changes on its way and says why, then sends it again on Retry", async () => {

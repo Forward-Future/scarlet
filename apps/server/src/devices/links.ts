@@ -4,7 +4,7 @@ import type { AddressInfo, Socket } from "node:net";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { getRequestListener } from "@hono/node-server";
-import { ProjectSummary, type ComputerKind, type DeviceIdentity, type FileSendRoute, type HandoffResponse, type DeviceProjects, type LibrarySyncView, type LinkedComputer, type LinkedDevicesView, type PeerConnectionStatus } from "@scarlet/shared";
+import { computerKindFromName, ProjectSummary, type ComputerKind, type DeviceIdentity, type FileSendRoute, type HandoffResponse, type DeviceProjects, type LibrarySyncView, type LinkedComputer, type LinkedDevicesView, type PeerConnectionStatus } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { accessToken, resolveToken } from "../auth.js";
 import type { Ctx } from "../context.js";
@@ -233,8 +233,8 @@ export class DeviceLinks {
   private row(id: string) { return this.ctx.db.prepare("SELECT * FROM device_peers WHERE id=?").get(id) as PeerRow | undefined; }
   private rowByNode(node: string) { return this.ctx.db.prepare("SELECT * FROM device_peers WHERE node=?").get(node) as PeerRow | undefined; }
 
-  private async identity(): Promise<DeviceIdentity> {
-    const kind = await (this.kind ??= detectComputerKind());
+  async identity(): Promise<DeviceIdentity> {
+    const kind = (await (this.kind ??= detectComputerKind())) ?? computerKindFromName(this.name);
     return { id: this.id, name: this.name, ...(kind && { kind }) };
   }
 

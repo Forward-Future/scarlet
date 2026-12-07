@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { ComputerUpdate } from "@scarlet/shared";
 import type { useAppUpdate } from "../../lib/appUpdate";
-import { cachedComputer } from "../../lib/linkedDevices";
+import { useLocalComputer } from "../../lib/linkedDevices";
 import type { UpdateStatusText, useLocalUpdateCheck } from "../../lib/localUpdateCheck";
 import { canUpdate, waitingForUpdate, type useOtherComputersUpdate } from "../../lib/otherComputersUpdate";
 import { ComputerIcon, ConnectedDot } from "../ui/ComputerIcon";
@@ -19,7 +19,7 @@ function ComputerRow({ device, here, installed, nextVersion, status, warn, worki
   device: Pick<ComputerUpdate, "name" | "kind" | "unavailable">; here?: boolean; installed: string; nextVersion?: string | null;
   status: UpdateStatusText; warn?: boolean; working?: boolean; progress?: number; children?: ReactNode;
 }) {
-  const unnamed = here && device.name === "This device";
+  const unnamed = here && (device.name === "This device" || device.name === "This computer");
   const ready = typeof status !== "string";
   const targetVersion = (ready ? status.readyVersion : null) ?? nextVersion ?? null;
   const clamped = progress != null ? Math.max(0, Math.min(100, progress)) : undefined;
@@ -85,6 +85,7 @@ export function UpdateActions({ local, others, check }: UpdateControls) {
 }
 
 export function ComputerUpdates({ local, others, check, showHeading = true }: UpdateControls & { showHeading?: boolean }) {
+  const localDevice = useLocalComputer();
   const count = readyCount({ local, others });
   const busy = local.restarting || others.asking || others.checking;
   const hereStatus = local.restarting ? "Restarting Scarlet…"
@@ -106,7 +107,7 @@ export function ComputerUpdates({ local, others, check, showHeading = true }: Up
       <h2>Scarlet updates</h2>
       <UpdateActions local={local} others={others} check={check} />
     </header>}
-    <ComputerRow device={cachedComputer()} here status={hereStatus} warn={hereWarn} working={local.restarting}
+    <ComputerRow device={localDevice} here status={hereStatus} warn={hereWarn} working={local.restarting}
       installed={`v${__SCARLET_VERSION__}`} nextVersion={hereNextVersion} progress={hereProgress}>
       {local.canInstall ? update("Update this computer", () => local.install())
         : local.updating || check.waiting ? update("Update this computer")

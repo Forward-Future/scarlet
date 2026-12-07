@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
-import type { ComputerUpdate } from "@scarlet/shared";
-import { deviceCall, devicesAvailable } from "./linkedDevices";
+import type { ComputerUpdate, DeviceIdentity } from "@scarlet/shared";
+import { deviceCall, devicesAvailable, rememberLocalComputer } from "./linkedDevices";
 
 /** Read status more often during checks, preparation and restarts. */
 const POLL_MS = 60_000;
@@ -43,9 +43,10 @@ async function readComputers(check: boolean) {
   const mine = ++round;
   if (check) publish({ requestingCheck: true, error: "" });
   try {
-    const { computers } = await deviceCall<{ computers: ComputerUpdate[] }>(
+    const { device, computers } = await deviceCall<{ device?: DeviceIdentity; computers: ComputerUpdate[] }>(
       check ? "/updates/check" : "/updates", check ? "POST" : "GET",
     );
+    if (device?.name) rememberLocalComputer?.(device);
     if (mine !== round) return;
     if (check || JSON.stringify(computers) !== JSON.stringify(state.computers)) publish({ computers, requestingCheck: false });
   } catch {
