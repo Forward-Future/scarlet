@@ -90,6 +90,8 @@ Report a problem (`ReportLink.tsx`, `ReportProblem.tsx`, `apps/desktop/src-tauri
 
 ## AI editing agents
 
+When the maintainer points out a bad edit, treat the example as feedback for future videos by default. Check what the model saw, put creative preferences in editable skills, and give Scarlet general tools for any missing evidence. Change the example project itself only when asked.
+
 Read `docs/AI-AGENTS.md` before changing the prompt, skills, MCP tools, perception, agent hosts or editor preferences. Use [the skill and tool ownership guide](docs/skills-and-tools.md) to decide where new behavior belongs and how to test it.
 
 When the editor reports a mistake in a dialogue cut, or before any change to how Scarlet cuts dialogue, follow `evals/DIALOGUE.md`: read the history of every earlier report and fix first, add the mistake to the ledger with a check, and ship only when every free check passes. A change to what the model reads (a skill, the prompt, a tool's description or result) also ships with its dialogue scorecard beside main's, on the recordings that have a published video: the editor asked for every dialogue cut change to be measured against it (2026-11-18). That standard run is two passes a recording with Gemini 4 Neon at medium effort (`gemini:gemini-4-neon:medium`, the default for evals and benchmarks since 2026-11-22); say what it cost. Ask before starting any larger run of model passes.

@@ -12,6 +12,7 @@ import {
   SOURCE_AUDIO_IN_RESULT,
   SOURCE_AUDIO_MOST,
   SourceAudioOptions,
+  TimelinePicturesRequest,
   toolWait,
   WATCH_SECONDS,
   WATCH_SLOWEST,
@@ -709,22 +710,28 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   );
 
   // The edit itself, sharp: what frame_contact_sheet draws 320 wide and watch_video 360 high.
+  // Review checks need evidence of what the saved version actually shows.
+  const canPreviewOps = !task || isProjectEditTask(task) || isHandOff(task);
   if (caps.images) tool(
     "timeline_frame",
-    "Look at the edit itself as the viewer will see it, sharp: frames of a version (default head) at TIMELINE seconds, every layer drawn together (graphics, captions, B-roll, insets, framing, blur, colour, transitions), up to 1280 pixels wide. " +
-      "Read a caption's or a graphic's text, check an overlay's edges and what shows round it, a crop, a blur's place or the colour, after you save it. frame_contact_sheet shows more moments, smaller; watch_video or watch shows motion; media_frame shows a recording's own frame.",
+    (canPreviewOps ? "Look at the edit or preview unsaved ops, such as moving a graphic and reframing the camera together. " : "Look at the saved edit. ") +
+      "See frames of a version (default head) at TIMELINE seconds, every layer drawn together (graphics, captions, B-roll, insets, framing, blur, colour, transitions), up to 1280 pixels wide. " +
+      "Read a caption's or a graphic's text, check an overlay's edges and what shows round it, a crop, a blur's place or the colour. frame_contact_sheet shows more moments, smaller; watch_video or watch shows motion; media_frame shows a recording's own frame.",
     {
       version: z.string().min(1).optional().describe("The edit's version; default head"),
+      ...(canPreviewOps && { ops: TimelinePicturesRequest.shape.ops.describe("Raw timeline operations such as addClip or updateClip with transforms and keyframes. Draw them together on this version without saving. Times refer to the resulting preview.") }),
       times: z.array(z.number().finite().nonnegative()).min(1).max(6).describe("Timeline seconds, up to 6"),
       width: z.number().int().min(320).max(1280).optional().describe("Width in pixels, default 1280"),
     },
-    async ({ version, times, width }) => {
+    async ({ version, ops, times, width }) => {
       const pinned = version && version !== "head" ? version : (await getHeader()).project.head;
       if (!pinned) throw new Error("The timeline has no footage yet.");
-      const { pictures } = await client.timelinePictures(projectId, { version: pinned, times, width: width ?? 1280 });
-      if (task?.kind === "instruction_check") await postEvent({ type: "log", text: "",
+      const preview = canPreviewOps && Array.isArray(ops) && ops.length > 0;
+      const { pictures } = await client.timelinePictures(projectId, { version: pinned, times, width: width ?? 1280, ...(preview && { ops }) });
+      if (!preview && task?.kind === "instruction_check") await postEvent({ type: "log", text: "",
         data: { kind: "instruction_evidence", version: pinned, times: pictures.map(p => p.time) } });
-      return { content: [{ type: "text" as const, text: `The edit (version ${pinned}) at ${pictures.map(p => `${p.time.toFixed(3)} s`).join(", ")}, ${width ?? 1280}px wide, in that order.` },
+      const label = preview ? `Unsaved preview based on version ${pinned}` : `The edit (version ${pinned})`;
+      return { content: [{ type: "text" as const, text: `${label} at ${pictures.map(p => `${p.time.toFixed(3)} s`).join(", ")}, ${width ?? 1280}px wide, in that order.` },
         ...pictures.map(p => ({ type: "image" as const, data: p.jpeg, mimeType: "image/jpeg" }))] };
     },
   );
