@@ -1,7 +1,7 @@
 import { activeDevice } from "../../lib/client";
 import { cachedComputer } from "../../lib/linkedDevices";
 import { ComputerIcon, ConnectedDot } from "../../components/ui/ComputerIcon";
-import type { Dispatch, SetStateAction } from "react";
+import { useState, type Dispatch, type SetStateAction } from "react";
 import { Link } from "react-router-dom";
 import { UpdateShortcut, useUpdateMenu } from "../../components/shell/UpdateButton";
 import { ConnectionStatus } from "../../components/shell/StatusIndicators";
@@ -62,8 +62,10 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, s
   const skillConflict = useSkillConflict();
 
   const updates = useUpdateMenu();
-  // Updates marks its own inline status beside ⋯ whenever ready, active, or errored, so ⋯ only flags items tucked inside it.
-  const warnings = [menuSays, exportWarning, skillConflict].filter(Boolean) as string[];
+  const [updatesPopoverOpen, setUpdatesPopoverOpen] = useState(false);
+  // Only an update ready to install steps out beside ⋯; downloading stays quietly in ⋯, while update errors flag ⋯.
+  const updateWarning = !updatesPopoverOpen && updates.tone === "warn" ? updates.error : undefined;
+  const warnings = [menuSays, exportWarning, skillConflict, updateWarning].filter(Boolean) as string[];
   const needsYou = warnings.length > 0;
   const activity = [exportStatus.running ? exportStatus.description ?? exportStatus.status : undefined].filter(Boolean) as string[];
   const summary = [...warnings, ...activity].join(". ") || undefined;
@@ -115,7 +117,7 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, s
   </Dropdown>;
 
   return <>
-    <UpdateShortcut updates={updates} />
+    <UpdateShortcut updates={updates} readyOnly onOpenChange={setUpdatesPopoverOpen} />
     {menu}
   </>;
 }
