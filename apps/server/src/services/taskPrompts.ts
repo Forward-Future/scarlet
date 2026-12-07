@@ -7,6 +7,7 @@ import { now as nowIso } from "../db.js";
 import { notFound } from "../errors.js";
 import { errorMessage } from "../util.js";
 import { changeDiff, cutRevisionReference, passToRevise } from "./changes.js";
+import { editReplies, isEditReply, requestInstruction } from "./editConversation.js";
 import { mimeFor, styleGuidePath } from "./graphics.js";
 import { instructionCheckContext } from "./instructionCheck.js";
 import { watchReviewCheckContext } from "./watchReviewCheck.js";
@@ -139,7 +140,12 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
   const answered = last?.type === "answer";
   // A run interrupted before it finished carries on in the CLI session it was working in, when its host still has it.
   const interrupted = !last && !!task.resumeRootId;
-  const resumeSession = !opts.fresh && (answered || interrupted) && task.session?.agent === task.agent && harnessResumes(task.agent) ? task.session.id : undefined;
+  const rootId = runRoot(task);
+  // A reply already waiting on an older build may have inherited another request's session or its full text.
+  const inheritedChat = isEditReply(c) && ((task.sessionWorkspaceId && task.sessionWorkspaceId !== rootId)
+    || requestInstruction(task) !== task.instruction);
+  const resumeSession = !opts.fresh && !inheritedChat && (answered || interrupted)
+    && task.session?.agent === task.agent && harnessResumes(task.agent) ? task.session.id : undefined;
   // A resumed attempt is told where its run stands as it starts, not as it stood when it was put back in line: the
   // editor may have decided some of what it saved while it waited behind other requests or a pause. One that carries on
   // in its own session is told only what changed since (`sinceStoppedInstruction`): the session holds the rest, and
@@ -148,14 +154,18 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
   const before = recap ? ctx.repos.tasks.select("project_id = ? AND json_extract(json, '$.retryTaskId') = ?", [task.projectId, task.id])[0] : undefined;
   // Its system prompt carries the request as first asked, as the session's first prompt did, not a recap of it.
   const carriesOn = resumeSession && !answered ? ctx.repos.tasks.get(task.resumeRootId!) : undefined;
-  const ownInstruction = carriesOn?.projectId === task.projectId ? carriesOn.instruction : task.instruction;
+  const ownInstruction = requestInstruction(carriesOn?.projectId === task.projectId ? carriesOn : task);
   const rawInstruction = ownInstruction.trim()
     || (isStyleGuideEdit(task) && c.attachments?.length
       ? `Use the attached ${c.attachments.length === 1 ? "file" : "files"} (${c.attachments.map(a => a.name).join(", ")}) to update this style and render its preview.`
       : ownInstruction);
-  const asked = answered && !resumeSession
+  const request = answered && !resumeSession
     ? answerHandoffInstruction(ctx, task, before)
     : before && !resumeSession ? recoveryInstruction(ctx, before, task.resumeRootId, task.id) : rawInstruction;
+  // A fresh session needs just this row's conversation. A resume already has its own request and answers.
+  const asked = !resumeSession && isProjectEditTask(task) && isEditReply(c) && c.threadId
+    ? followUpInstruction(ctx, task.projectId, c.threadId, request, rootId, task)
+    : request;
   // A request about one staged cut is told that cut as the pass that waits now has it, after the editor's words as
   // they said them. One saved before Scarlet did this has the reference in its words already, and keeps it.
   const instruction = asked + (FROZEN_CUT_REFERENCE.test(asked) || !record || record.projectId !== task.projectId ? ""
@@ -229,7 +239,6 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
   };
   const { systemPrompt: builtSystemPrompt, contextMessage, includesInstruction } = buildPromptParts(promptInput);
   const cleanSystemPrompt = wellFormed(builtSystemPrompt);
-  const rootId = runRoot(task);
   const inheritedWorkspaceId = task.sessionWorkspaceId ?? (task.resumeRootId && resumeSession
     ? (() => {
         const root = ctx.repos.tasks.get(task.resumeRootId);
@@ -309,7 +318,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
       ...launch,
     };
   }
-  if (opts.fresh && task.sessionWorkspaceId) {
+  if ((opts.fresh || inheritedChat) && task.sessionWorkspaceId) {
     setTaskSessionWorkspace(ctx, task.id, undefined);
   }
   savePromptSnapshot(ctx, rootId, cleanSystemPrompt);
@@ -317,7 +326,8 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     ? (contextMessage.trim() || instruction.trim())
     : [contextMessage.trim(), instruction.trim()].filter(Boolean).join("\n\n");
   // Every reader takes the prompt: the desktop host's JSON reader refuses a message with half a character in it.
-  return { systemPrompt: cleanSystemPrompt, instruction: wellFormed(firstMessage(rawFirst)), ...launch };
+  return { systemPrompt: cleanSystemPrompt, instruction: wellFormed(firstMessage(rawFirst)),
+    ...(inheritedChat && task.sessionWorkspaceId && { sessionWorkspaceId: rootId }), ...launch };
 }
 
 /**
@@ -329,7 +339,8 @@ function findWarmSession(
   task: Task,
   systemPrompt: string,
 ): { sessionId: string; workspaceId: string; systemPrompt: string; prevTask: Task } | undefined {
-  if (!isProjectEditTask(task) || !harnessResumes(task.agent) || !task.hostId) return undefined;
+  // Project sessions may already contain the original workflow or activity from other rows.
+  if (!isProjectEditTask(task) || isEditReply(task.context) || !harnessResumes(task.agent) || !task.hostId) return undefined;
   const branch = task.context.branch ?? "main";
   // Look at the latest non-queued project-edit task on this branch by execution activity (not only created_at <= task),
   // so an earlier-created queued task never skips past a newer running, finished, or failed task on the same branch.
@@ -341,7 +352,7 @@ function findWarmSession(
     "coalesce(json_extract(json, '$.finishedAt'), json_extract(json, '$.startedAt'), created_at) DESC, rowid DESC LIMIT 1",
   );
   const prev = recent[0];
-  if (!prev || prev.state !== "done") return undefined;
+  if (!prev || prev.state !== "done" || isEditReply(prev.context)) return undefined;
   if (prev.context.branchId && task.context.branchId && prev.context.branchId !== task.context.branchId) return undefined;
   if (!prev.session?.id || prev.session.agent !== task.agent) return undefined;
   if (!prev.sessionWarmUntil || !(Date.parse(prev.sessionWarmUntil) > Date.now())) return undefined;
@@ -449,7 +460,7 @@ function toldEditor(ctx: Ctx, attempts: Task[]): string[] {
  * A run that edits no video is told none of it.
  */
 export function earlierRequests(ctx: Ctx, task: Task): EarlierRequest[] {
-  if (!isProjectEditTask(task)) return [];
+  if (!isProjectEditTask(task) || isEditReply(task.context)) return [];
   const root = runRoot(task);
   const thread = task.context.threadId ?? root;
   // A resumed attempt is told the chat as it stood when its request was first sent.
@@ -512,15 +523,17 @@ export function otherVersionsSummary(ctx: Ctx, project: Project): { current: str
  * what happened so far, keep what the person said in context.message. An earlier request the app worded for the
  * person reads as what it asked: its name in the chat, "Undo", doesn't say which edit was put back.
  */
-export function followUpInstruction(ctx: Ctx, projectId: string, threadId: string, text: string, before?: string): string {
+export function followUpInstruction(ctx: Ctx, projectId: string, threadId: string, text: string, before?: string, target?: Task): string {
   // The editor's requests only: a hand-off shares its request's thread, and what it did is in that request's reply.
   const thread = ctx.repos.tasks.select("project_id = ? AND coalesce(json_extract(json, '$.context.threadId'), id) = ? AND kind IN (SELECT value FROM json_each(?))",
     [projectId, threadId, JSON.stringify(PROJECT_EDIT_TASK_KINDS)], "created_at ASC, rowid ASC");
   // A request reworded in the queue is told what came before it, as it was when first asked.
   const at = before ? thread.findIndex(t => t.id === before) : -1;
-  const tasks = at < 0 ? thread : thread.slice(0, at);
+  if (target && at < 0) return text;
+  const earlier = at < 0 ? thread : thread.slice(0, at);
+  const tasks = target ? editReplies(ctx, target, earlier) : earlier;
   if (!tasks.length) return text;
-  const recentChanges = ctx.repos.changes
+  const recentChanges = target ? [] : ctx.repos.changes
     .select("project_id = ? AND json_extract(json, '$.threadId') = ?", [projectId, threadId], "created_at DESC, rowid DESC LIMIT 5")
     .reverse();
   const lines = ["This continues an earlier request in the same thread."];
