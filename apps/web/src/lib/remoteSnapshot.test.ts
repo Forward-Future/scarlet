@@ -71,6 +71,10 @@ it("builds, saves, and loads a remembered workspace snapshot for a remote projec
       youRows: [
         { key: "chg_1/0", displayAt: 5.2, label: "Trim 0.4 s pause", needs: true, asks: false, value: "−0.4 s", version: 1, decided: false },
       ],
+      conversationRows: [
+        { id: "thr_q", title: "Keep the intro beat?", status: "Needs your answer", question: true, needs: true },
+      ],
+      rowThumbs: new Map([["chg_1/0", "data:image/jpeg;base64,THUMB"]]),
       marks: [{ time: 5.2, need: true }],
     },
     playhead: 5.2,
@@ -93,7 +97,16 @@ it("builds, saves, and loads a remembered workspace snapshot for a remote projec
   });
   expect(loaded!.turns.length).toBeGreaterThan(0);
   expect(loaded!.clips.length).toBeGreaterThan(0);
-  expect(loaded!.needsRows[0]).toMatchObject({ time: "0:05", label: "Trim 0.4 s pause", needs: true, value: "−0.4 s" });
+  expect(loaded!.needsRows[0]).toMatchObject({
+    time: "0:05",
+    label: "Trim 0.4 s pause",
+    needs: true,
+    value: "−0.4 s",
+    thumbDataUrl: "data:image/jpeg;base64,THUMB",
+  });
+  expect(loaded!.conversationRows).toEqual([
+    { id: "thr_q", title: "Keep the intro beat?", status: "Needs your answer", question: true, needs: true },
+  ]);
 });
 
 it("prunes the oldest remote snapshots once more than six are stored", () => {
@@ -104,6 +117,29 @@ it("prunes the oldest remote snapshots once more than six are stored", () => {
   expect(loadRemoteSnapshot(DEVICE, "prj_2")).toBeNull();
   for (let i = 3; i <= 8; i++) {
     expect(loadRemoteSnapshot(DEVICE, `prj_${i}`)).not.toBeNull();
+  }
+});
+
+it("drops row thumbnails before dropping the poster frame if localStorage hits quota", () => {
+  const realSet = localStorage.setItem.bind(localStorage);
+  let calls = 0;
+  const spy = vi.spyOn(localStorage, "setItem").mockImplementation((k: string, v: string) => {
+    calls++;
+    if (v.includes("thumbDataUrl")) throw new DOMException("Quota exceeded", "QuotaExceededError");
+    return realSet(k, v);
+  });
+  try {
+    const withThumb = sampleSnapshot(PRJ, 5000, {
+      needsRows: [{ key: "r1", time: "0:04", label: "Trim pause", needs: true, thumbDataUrl: "data:image/jpeg;base64,THUMB" }],
+    });
+    saveRemoteSnapshot(withThumb);
+    expect(calls).toBeGreaterThanOrEqual(2);
+    const loaded = loadRemoteSnapshot(DEVICE, PRJ);
+    expect(loaded?.projectName).toBe("Founder Interview");
+    expect(loaded?.needsRows[0]?.thumbDataUrl).toBeUndefined();
+    expect(loaded?.posterDataUrl).toBe("data:image/jpeg;base64,/9j/4AAQ");
+  } finally {
+    spy.mockRestore();
   }
 });
 

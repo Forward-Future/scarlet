@@ -197,7 +197,7 @@ it("shows the remembered state greyed out with Reconnecting and Go to Projects w
         </Routes>
       </MemoryRouter>,
     ));
-    expect(container.querySelector(".remote-reconnect-backdrop")?.textContent).toContain("Trim the intro");
+    expect(container.querySelector(".remote-reconnect-backdrop")?.textContent).toContain("Remote Documentary");
     expect(container.querySelector(".remote-reconnect-backdrop")?.textContent).toContain("Intro trim");
     expect(container.querySelector(".remote-reconnect-title")?.textContent).toBe("Reconnecting to Mac Studio…");
     expect(container.querySelector(".remote-reconnect-card")?.textContent).toContain("Remote Documentary");
