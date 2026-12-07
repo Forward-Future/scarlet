@@ -12,13 +12,11 @@ import { isChoiceHidden, modelChoices, OPT_IN_PROVIDERS, selectVisibleModel, use
 import { ProviderIcon, type ModelScope } from "./ModelProviders";
 import { ModelRefreshButton, ModelRefreshFeedback, useModelRefresh } from "./ModelRefresh";
 import { helperModelsLine, ModelRow, ModelScopeBar, ModelSearch, scopeModels } from "./ModelSelectorParts";
-import { QuotaDetails } from "./QuotaDetails";
+import { QuotaDetails, QuotaSummaryButton } from "./QuotaDetails";
 import { moveSelectorFocus, placeModelSelector } from "./modelSelectorLayout";
 import { EffortDial, GaugeIcon, TuneDrawer, TuneSummaryButton } from "./ModelControls";
 import { describeModelOptions, effortLevel, normalizeSpeedTier, optionLabel, supportedOptions } from "./modelOptions";
-import {
-  LOW_QUOTA_THRESHOLD, formatPercent, formatQuotaTooltip, isQuotaStale, isSubscriptionProvider, isThirdPartyGeminiModel, minRemainingPercent, providerShortName, type QuotaAgent,
-} from "./subscriptionQuota";
+import { isQuotaStale, providerShortName, summarizeQuota } from "./subscriptionQuota";
 import { useUiStore } from "../../stores/ui";
 import { AgentSignIn, AgentUpdate, canSignIn, useLocalHost } from "../shell/AgentSignIn";
 import { Icon } from "../ui/primitives";
@@ -396,33 +394,8 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   const details = effective ? `${providerShortName(effective.agent)} · ${label}. ${effortTitle}${speed ? `, speed: ${optionLabel(speed)}` : ""}` : label;
 
   // Subscription quota (strictly omitted for API-key providers).
-  const subscriptionAgents = agents.filter(isSubscriptionProvider);
-  const quotaProviders = subscriptionAgents.filter((a): a is QuotaAgent => Boolean(a.quota));
-  const activeQuotaProvider = quotaProviders.find((a) => a.id === selected?.agent)
-    ?? quotaProviders.reduce<QuotaAgent | undefined>((lowest, cur) => {
-      const curMin = minRemainingPercent(cur.quota, { agentId: cur.id }) ?? 100;
-      const lowMin = lowest ? (minRemainingPercent(lowest.quota, { agentId: lowest.id }) ?? 100) : Infinity;
-      return curMin < lowMin ? cur : lowest;
-    }, undefined);
-  const activeQuotaScope = activeQuotaProvider
-    ? { agentId: activeQuotaProvider.id, model: activeQuotaProvider.id === selected?.agent ? selected?.model : undefined }
-    : undefined;
-  const activeQuotaMin = minRemainingPercent(activeQuotaProvider?.quota, activeQuotaScope);
-  const activeQuotaLow = activeQuotaMin !== undefined && activeQuotaMin < LOW_QUOTA_THRESHOLD;
-  const activeQuotaLabel = activeQuotaProvider
-    ? activeQuotaProvider.id === "gemini" && isThirdPartyGeminiModel(activeQuotaScope?.model)
-      ? "Claude/GPT"
-      : providerShortName(activeQuotaProvider.id)
-    : "Subscription quota";
-  const activeQuotaTitle = activeQuotaProvider
-    ? formatQuotaTooltip(activeQuotaLabel, activeQuotaProvider.quota, activeQuotaScope)
-    : "Subscription quota";
-  const quotaPillText = activeQuotaProvider?.quota.unlimited && !activeQuotaProvider.quota.buckets.length
-    ? "∞"
-    : activeQuotaMin !== undefined
-      ? formatPercent(activeQuotaMin)
-      : undefined;
-  const hasDock = Boolean((effective && hasOptions) || quotaProviders.length > 0);
+  const { subscriptionAgents, quotaProviders, activeQuotaLow, activeQuotaTitle, quotaPillText } = summarizeQuota(agents, selected);
+  const hasDock = Boolean((effective && hasOptions) || quotaPillText);
 
   const { query, scoped, favRows, otherRows, multiProvider } = scopeModels(choices, favorites, search, active);
   const selectedInView = Boolean(selected && scoped.some((m) => m.key === selected.key));
@@ -662,23 +635,12 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
                         <span className="my-1.5 w-px self-stretch bg-line/70" aria-hidden="true" />
                       )}
                       {quotaPillText && (
-                        <button
-                          type="button"
-                          aria-expanded={false}
-                          aria-label="Subscription quota"
-                          data-low={activeQuotaLow ? "true" : "false"}
-                          title={activeQuotaTitle}
-                          onClick={() => { setGearOpen(false); setDrawer("quota"); }}
-                          className={`inline-flex shrink-0 items-center gap-1.5 px-2.5 py-2 text-[11.5px] font-medium tabular-nums transition-colors ${
-                            activeQuotaLow
-                              ? "bg-warn/10 text-warn hover:bg-warn/15"
-                              : "text-muted hover:bg-raised/60 hover:text-fg"
-                          }`}
-                        >
-                          <GaugeIcon size={12} />
-                          <span>{quotaPillText}</span>
-                          <Icon name="down" size={10} />
-                        </button>
+                        QuotaSummaryButton({
+                          pillText: quotaPillText,
+                          low: activeQuotaLow,
+                          title: activeQuotaTitle,
+                          onOpen: () => { setGearOpen(false); setDrawer("quota"); },
+                        })
                       )}
                     </div>
                   ) : drawer === "tune" && effective && hasOptions ? (

@@ -1,7 +1,7 @@
 import { chooseListener, chooseWatcher, hearingModels, listenerKey, watchingModels, type AgentId, type Listener } from "@scarlet/shared";
-import { AGENT_LABEL, useHostsStore } from "../../stores/hosts";
-import { ProviderIcon } from "../agent/ModelProviders";
-import { PreferenceSelect } from "../ui/PreferenceSelect";
+import { AGENT_LABEL, onlineAgents, useHostsStore } from "../../stores/hosts";
+import { modelChoices, type ModelChoice } from "../../stores/modelPicker";
+import { ModelSelectorPicker, type ModelPickerSpecialOption } from "../agent/ModelSelectorPicker";
 import { Icon, InlineError, type IconName } from "../ui/primitives";
 import { ManageSignIn } from "./ModelSettings";
 import { useServerSetting } from "./useServerSetting";
@@ -57,15 +57,31 @@ const VISION_SPEC: HelperSpec = {
 type HelperState = ReturnType<typeof useServerSetting<"listening" | "watching">>;
 
 function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: HelperState; onSignIn?: () => void }) {
-  const { hosts, status } = useHostsStore();
+  const { hosts, customOpenaiModels, customClaudeModels, customGeminiModels, status } = useHostsStore();
   const { value, busy, error, choose } = state;
   if (!value) return error ? <li className="task-model-row-error"><InlineError>{error}</InlineError></li> : null;
-  const agents = hosts.filter(h => h.online).flatMap(h => h.agents);
+  const online = onlineAgents(hosts, customOpenaiModels, customClaudeModels, customGeminiModels);
+  const rawAgents = hosts.filter(h => h.online).flatMap(h => h.agents);
+  const allChoices = modelChoices(online);
   const nameOf = (l: Listener) => l.agent === "gemini" && !l.model ? "Gemini"
-    : agents.find(a => a.id === l.agent)?.modelLabels?.[l.model ?? ""] ?? l.model ?? AGENT_LABEL[l.agent as AgentId];
-  const models = spec.listModels(agents);
+    : rawAgents.find(a => a.id === l.agent)?.modelLabels?.[l.model ?? ""] ?? l.model ?? AGENT_LABEL[l.agent as AgentId];
+  const models = spec.listModels(rawAgents);
+  const choices: ModelChoice[] = models.map(l => {
+    const existing = allChoices.find(c => c.agent === l.agent && c.model === l.model);
+    if (existing) return existing;
+    const label = nameOf(l);
+    return {
+      key: `${l.agent}:${l.model ?? ""}`,
+      agent: l.agent as AgentId,
+      model: l.model,
+      name: label,
+      label,
+      profiles: [],
+    };
+  });
+  const helperAgents = online.filter(a => choices.some(c => c.agent === a.id));
   const picked = value !== "auto" && value !== "off" ? value : undefined;
-  const missing = Boolean(picked && !models.some(l => listenerKey(l) === picked));
+  const missing = Boolean(picked && status !== "loading" && !models.some(l => listenerKey(l) === picked));
   // A model that isn't signed in now goes by the name it was saved under; one saved with no name of its own goes by its maker's.
   const savedAgent = (key: string): AgentId | undefined => {
     const id = key.split(":")[0] ?? "";
@@ -76,33 +92,23 @@ function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: He
     const model = rest.join(":");
     return model && model !== "default" ? model : AGENT_LABEL[agent as AgentId] ?? agent;
   };
-  const pickedName = picked && (missing ? savedName(picked) : nameOf(models.find(l => listenerKey(l) === picked)!));
-  const chosen = spec.chooseModel(agents, value);
-  const options = [
-    { value: "auto", label: "Automatic" },
-    ...models.map((l, i) => ({
-      value: listenerKey(l) as string,
-      label: nameOf(l),
-      icon: <ProviderIcon id={l.agent as AgentId} size={13} />,
-      divider: i === 0,
-    })),
-    ...(missing && picked ? [{
-      value: picked,
-      label: `${pickedName} (not signed in)`,
-      icon: savedAgent(picked) ? <ProviderIcon id={savedAgent(picked)!} size={13} /> : undefined,
-      divider: models.length === 0,
-    }] : []),
-    { value: "off", label: "Off", divider: true },
+  const matched = picked ? models.find(l => listenerKey(l) === picked) : undefined;
+  const pickedName = picked ? (missing ? savedName(picked) : matched ? nameOf(matched) : undefined) : undefined;
+  const chosen = spec.chooseModel(rawAgents, value);
+  const autoChosen = spec.chooseModel(rawAgents, "auto");
+  const pickerValue = value === "auto" || value === "off" ? value : value.replace(/:default$/, ":");
+  const leadingOptions: readonly ModelPickerSpecialOption[] = [
+    { value: "auto", label: "Automatic", description: autoChosen ? nameOf(autoChosen) : "Best available" },
   ];
   const triggerLabel = value === "auto"
     ? (chosen ? nameOf(chosen) : status === "loading" ? "…" : "None")
-    : undefined;
-  const triggerTitle = value === "auto" && chosen
-    ? `Automatic · ${nameOf(chosen)}`
+    : value === "off" ? "Off" : undefined;
+  const triggerTitle = value === "auto"
+    ? (chosen ? `Automatic · ${nameOf(chosen)}` : "Automatic")
     : missing ? `${pickedName} (not signed in)` : undefined;
-  const triggerAgent = chosen?.agent ?? (missing && picked ? savedAgent(picked) : undefined);
-  const triggerIcon = triggerAgent ? <ProviderIcon id={triggerAgent as AgentId} size={13} /> : null;
-  const triggerClass = missing ? "is-warn" : (value === "off" || !chosen) ? "is-muted" : undefined;
+  const triggerAgent = value === "off"
+    ? null
+    : ((chosen?.agent ?? (missing && picked ? savedAgent(picked) : undefined)) as AgentId | undefined) ?? null;
   const signIn = <ManageSignIn onSignIn={onSignIn} />;
 
   return (
@@ -121,17 +127,26 @@ function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: He
         </p>
       </div>
       <div className="task-model-pick">
-        <PreferenceSelect
+        <ModelSelectorPicker
           id={spec.selectId}
           label={spec.selectLabel}
-          value={value}
+          value={pickerValue}
+          allowTuning={false}
           disabled={busy}
-          options={options}
-          onChange={next => void choose(next)}
-          valueLabel={triggerLabel}
-          valueIcon={triggerIcon}
-          className={triggerClass}
-          title={triggerTitle}
+          choices={choices}
+          agents={helperAgents}
+          missing={missing && picked ? { agent: savedAgent(picked), name: pickedName!, status: "not signed in" } : undefined}
+          leadingOptions={leadingOptions}
+          triggerLabel={triggerLabel}
+          triggerAgent={triggerAgent}
+          triggerTitle={triggerTitle}
+          muted={value === "off" || (!missing && !chosen)}
+          warn={missing}
+          onChange={({ model }) => {
+            if (model === "auto") return void choose(model);
+            const choice = choices.find(c => c.key === model);
+            if (choice) void choose(listenerKey({ agent: choice.agent, ...(choice.model ? { model: choice.model } : {}) }));
+          }}
         />
       </div>
       {error && <div className="task-model-row-error"><InlineError>{error}</InlineError></div>}

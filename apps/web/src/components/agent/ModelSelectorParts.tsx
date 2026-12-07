@@ -1,7 +1,7 @@
 /**
  * The pieces of the model selector that every place choosing a model shares: the bar of providers with search, the
- * search field, and a model's row with what it can see and hear. The chat's model button (`AgentChip`) and Task models in Settings
- * (`TaskModelPicker`) draw the same selector from them.
+ * search field, and a model's row with what it can see and hear. The workspace model button (`AgentChip`) and every
+ * field-based model picker (`ModelSelectorPicker`) draw the same selector from them.
  */
 import { useRef, useState, type Ref } from "react";
 import { createPortal } from "react-dom";
@@ -215,10 +215,10 @@ function ModelAbilityIcons({ abilities }: { abilities: ModelAbilities }) {
       onPointerEnter={e => { if (e.pointerType !== "touch") setOpen(true); }} onPointerLeave={() => setOpen(false)}>
       <Icon name={shown.icon} size={12} />
     </span>
-    {/* Over the selector, which sits above the notes the rest of the window shows, and wide enough for the sentence. */}
+    {/* Over the selector, inside any open modal dialog's top layer, and wide enough for the sentence. */}
     {open && createPortal(<span ref={note} className="button-tip" style={{ zIndex: 60, maxWidth: "min(340px, calc(100vw - 16px))" }} aria-hidden>
       {abilitiesSentence(abilities)}
-    </span>, document.body)}
+    </span>, ref.current?.closest("dialog") ?? document.body)}
   </>;
 }
 

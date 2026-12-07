@@ -126,3 +126,46 @@ export function formatRelativeAge(iso?: string, nowMs = Date.now()): string | un
 export function providerShortName(id: AgentId): string {
   return AGENT_LABEL[id]?.replace(/ (Code|CLI)$/, "") ?? id;
 }
+
+/**
+ * Shared subscription-quota summary for every model selector's dock: the subscription providers (for stale-while-revalidate
+ * refresh), the ones carrying a quota snapshot (for `QuotaDetails`), and the active pill label/tooltip/warning state.
+ */
+export function summarizeQuota(
+  agents: readonly OnlineAgent[],
+  selected?: { agent: AgentId; model?: string } | null,
+) {
+  const subscriptionAgents = agents.filter(isSubscriptionProvider);
+  const quotaProviders = subscriptionAgents.filter((a): a is QuotaAgent => Boolean(a.quota));
+  const activeQuotaProvider = quotaProviders.find((a) => a.id === selected?.agent)
+    ?? quotaProviders.reduce<QuotaAgent | undefined>((lowest, cur) => {
+      const curMin = minRemainingPercent(cur.quota, { agentId: cur.id }) ?? 100;
+      const lowMin = lowest ? (minRemainingPercent(lowest.quota, { agentId: lowest.id }) ?? 100) : Infinity;
+      return curMin < lowMin ? cur : lowest;
+    }, undefined);
+  const activeQuotaScope = activeQuotaProvider
+    ? { agentId: activeQuotaProvider.id, model: activeQuotaProvider.id === selected?.agent ? selected?.model : undefined }
+    : undefined;
+  const activeQuotaMin = minRemainingPercent(activeQuotaProvider?.quota, activeQuotaScope);
+  const activeQuotaLow = activeQuotaMin !== undefined && activeQuotaMin < LOW_QUOTA_THRESHOLD;
+  const activeQuotaLabel = activeQuotaProvider
+    ? activeQuotaProvider.id === "gemini" && isThirdPartyGeminiModel(activeQuotaScope?.model)
+      ? "Claude/GPT"
+      : providerShortName(activeQuotaProvider.id)
+    : "Subscription quota";
+  const activeQuotaTitle = activeQuotaProvider
+    ? formatQuotaTooltip(activeQuotaLabel, activeQuotaProvider.quota, activeQuotaScope)
+    : "Subscription quota";
+  const quotaPillText = activeQuotaProvider?.quota.unlimited && !activeQuotaProvider.quota.buckets.length
+    ? "∞"
+    : activeQuotaMin !== undefined
+      ? formatPercent(activeQuotaMin)
+      : undefined;
+  return {
+    subscriptionAgents,
+    quotaProviders,
+    activeQuotaLow,
+    activeQuotaTitle,
+    quotaPillText,
+  };
+}
