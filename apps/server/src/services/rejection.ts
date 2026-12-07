@@ -1,6 +1,52 @@
-import { matchesEdit, threadTimeline } from "@scarlet/shared";
-import { mergeSave, planApply, TimelineOp, type Change, type Project, type Timeline } from "@scarlet/timeline";
+import { matchesEdit, reviewGroupKey, threadTimeline, unlistedTodoMarkers } from "@scarlet/shared";
+import { historyLineage, mergeSave, planApply, TimelineOp, type Change, type Project, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
+import type { RejectedEdit } from "./cutHistory.js";
+import { conflict } from "../errors.js";
+
+/** Only the application's own active version history can grant ownership of another save. */
+function decisionChanges(ctx: Ctx, change: Change, head: Timeline) {
+  const key = reviewGroupKey(change);
+  if (!key) return [];
+  const { lineage, undone } = historyLineage(ctx.repos.versions.links(change.projectId), head.version);
+  const candidates = change.taskId ? ctx.repos.changes.select(
+    "project_id = ? AND state = 'approved' AND json_extract(json, '$.taskId') = ? AND json_extract(json, '$.reviewGroup') = ?",
+    [change.projectId, change.taskId, change.reviewGroup!], "created_at ASC, rowid ASC",
+  ) : [change];
+  return candidates.filter(c => {
+    const version = c.appliedVersion ?? c.toVersion;
+    return reviewGroupKey(c) === key && lineage.has(version) && !undone.has(version);
+  });
+}
+
+/** Expand a single displayed decision before the ordinary atomic history replay. */
+export function expandDecisions(ctx: Ctx, projectId: string, head: Timeline, requested: RejectedEdit[]): RejectedEdit[] {
+  const seen = new Set<string>();
+  return requested.flatMap(edit => {
+    const change = ctx.repos.changes.get(edit.changeId);
+    if (!change?.reviewGroup || change.projectId !== projectId) return [edit];
+    const key = reviewGroupKey(change)!;
+    if (seen.has(key)) return [];
+    seen.add(key);
+    const saves = decisionChanges(ctx, change, head);
+    const ids = new Set(saves.map(c => c.id));
+    // A correction inside the decision can come out with the original. Never
+    // silently take ownership of a separate edit that a later save revised.
+    if (!ids.has(change.id) || (edit.revised && !change.timelineEdits?.[edit.spot]?.replaces) ||
+        saves.some(c => c.approvedSpots || c.appliedReview || c.timelineEdits?.some(e => e.replaces && !ids.has(e.replaces.changeId)))) {
+      throw conflict("needs_scarlet", "This edit can’t be put back as it was.");
+    }
+    const expanded = saves.flatMap(c => {
+      const parts = c.timelineEdits?.length ? c.timelineEdits : c.ranges;
+      const spots = [...parts.map((_, spot) => spot), ...unlistedTodoMarkers(c).map(t => t.spot)];
+      return spots.map(spot => ({ changeId: c.id, spot, label: edit.label, range: edit.range }));
+    });
+    if (!expanded.some(e => e.changeId === edit.changeId && e.spot === edit.spot)) {
+      throw conflict("needs_scarlet", "This edit can’t be put back as it was.");
+    }
+    return expanded;
+  });
+}
 
 /**
  * A request can save different parts of one edit separately. Project its surviving edits onto
@@ -31,6 +77,7 @@ export function rejectionPeers(ctx: Ctx, project: Project, head: Timeline, chang
 
 export function rejectionContext(ctx: Ctx, project: Project, head: Timeline, change: Change, spot: number) {
   const peers = rejectionPeers(ctx, project, head, change, new Set([spot]));
+  const decision = decisionChanges(ctx, change, head);
   // The change diff alone doesn't say which other parts of a shared move still have a use.
   const siblings = change.timelineEdits?.flatMap((edit, i) => i === spot ? [] : [{ spot: i, label: edit.label, range: edit.range }]);
   const lines = peers.slice(0, 12).map(({ edit, saved, sameRun }) => {
@@ -42,7 +89,9 @@ export function rejectionContext(ctx: Ctx, project: Project, head: Timeline, cha
   });
   return [
     "The rejected edit includes work done solely to support it, even if saved separately. Compare the original and current versions. Restore only the affected portion, including any lead-in or return. Preserve other uses of shared work, kept decisions and independent edits. Verify the result in context.",
-    ...(siblings?.length ? [`Other entries in this save on version ${change.toVersion} (check which still play): ${JSON.stringify(siblings.slice(0, 12))}`] : []),
+    ...(decision.length ? [`These saves belong to the rejected decision. Undo them together, preserving later independent work: ${JSON.stringify(decision.map(c => ({
+      changeId: c.id, before: c.appliedOnto ?? c.fromVersion, after: c.appliedVersion ?? c.toVersion, description: c.description,
+    })))}`] : siblings?.length ? [`Other entries in this save on version ${change.toVersion} (check which still play): ${JSON.stringify(siblings.slice(0, 12))}`] : []),
     ...(lines.length ? ["Other edits from this request playing here (overlap alone does not establish a dependency):", ...lines] : []),
   ].join("\n");
 }

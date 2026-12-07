@@ -5,7 +5,7 @@ import { now } from "../db.js";
 import { conflict, notFound } from "../errors.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { ensureBranchHead, publishBranches, updateBranchHead } from "./branches.js";
-import { putBackBundle, rejectionPeers } from "./rejection.js";
+import { expandDecisions, putBackBundle, rejectionPeers } from "./rejection.js";
 import { ensureProjectHead, resolveTimeline, storeVersion } from "./timeline.js";
 
 export function checkoutVersion(ctx: Ctx, user: User, projectId: string, target: string) {
@@ -123,8 +123,9 @@ export function rejectEdits(ctx: Ctx, user: User, projectId: string, threadId: s
     if (head !== expectedHead || (!opts.branchId && project.branch !== branch)) throw conflict("cut_changed", "The video changed. Try again.");
     const fps = project.settings.fps;
     const unclear = () => conflict("needs_scarlet", "This edit can’t be put back as it was.");
-    const cuts = rejected.filter((e): e is RejectedEdit & { at: number; before: NonNullable<RejectedEdit["before"]> } => e.at !== undefined && !!e.before);
-    const others = rejected.filter(e => e.at === undefined || !e.before);
+    const expanded = expandDecisions(ctx, projectId, timeline, rejected);
+    const cuts = expanded.filter((e): e is RejectedEdit & { at: number; before: NonNullable<RejectedEdit["before"]> } => e.at !== undefined && !!e.before);
+    const others = expanded.filter(e => e.at === undefined || !e.before);
     let result = timeline;
     const byChange = new Map<string, RejectedEdit[]>();
     for (const edit of others) byChange.set(edit.changeId, [...byChange.get(edit.changeId) ?? [], edit]);
@@ -156,7 +157,8 @@ export function rejectEdits(ctx: Ctx, user: User, projectId: string, threadId: s
       }
       // A placement saved alone can still have supporting edits on the underlying clips.
       // When the same run changed those separately, reversing just the placement is ambiguous.
-      if (everyEdit && !change.framedVisualId && change.taskId && change.ops?.some(op => op.op === "addClip")) {
+      if (change.reviewGroup) everyEdit = true;
+      if (everyEdit && !change.reviewGroup && !change.framedVisualId && change.taskId && change.ops?.some(op => op.op === "addClip")) {
         const full = ctx.repos.projects.withMedia(project);
         if (rejectionPeers(ctx, full, timeline, change, spots).some(({ edit, saved, sameRun }) =>
           sameRun && !byChange.get(saved.id)?.some(e => e.spot === edit.spot) && saved.ops?.some(op => op.op === "updateClip"))) throw unclear();
@@ -182,7 +184,7 @@ export function rejectEdits(ctx: Ctx, user: User, projectId: string, threadId: s
       } catch (e) {
         if (!(e instanceof HistoryConflict)) throw e;
         // Several changes that can't come out together still go back edit by edit where the engine can tell how.
-        if (found.length === 1) throw unclear();
+        if (found.length === 1 || found.some(f => f.change.reviewGroup)) throw unclear();
       }
     }
     if (!reverted) {

@@ -17,6 +17,8 @@ What surrounds the subject stays out of the video: the desktop, the taskbar or d
 
 What I'm saying and where the action is on screen decide the subject. When it moves, for example from reading the agent's reply to playing what it built, the frame moves with it. It holds still through small pointer moves and only changes when the subject does.
 
+Give each demo placement and the changes made just for it one `reviewGroup`, including the presenter inset, temporary caption positions and the return to the prior layout. Keep the original synced recordings and captions independent.
+
 ## Zooming in and out
 
 When the screen itself changes to something new (another tab, page or demo), the frame cuts with it. Glide only when the subject moves within the same picture. When I start referring to something on the same screen, push in on it: the move starts just as I mention it and takes a little over a second, starting gently and landing softly (`[0.30, 0, 0.20, 1]`). When I move on, pull back out to the wider view, or go straight to the next subject if I name one right away, with the same easing. A zoom out is as smooth as a zoom in.

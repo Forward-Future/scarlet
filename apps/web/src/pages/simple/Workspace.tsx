@@ -2271,6 +2271,7 @@ export function Workspace() {
   const cutSwitched = shownSide?.side === "before" && shownSide.at !== undefined;
   // A marker left for the editor changed nothing in the video: its card has nothing to compare or keep.
   const shownMarker = !!reviewingEdit?.marker;
+  const hasTodo = shownMarker || !!reviewingEdit?.decision?.todo;
   // The card's first line says exactly what the edit did: a cut's words in red (with no strikethrough), or for any other edit what its steps
   // set (a caption's words, the file laid over the picture, how far a zoom goes). A moment holds several edits, and a
   // spot marked for the editor changed nothing, so neither has one.
@@ -2410,12 +2411,12 @@ export function Workspace() {
         // Add asks Scarlet to make or find what the to-do says to add. Its row says Adding… meanwhile, ⌘Z takes the request
         // back as it does a revision, and the card goes on as Keep does, so a run of to-dos is one press each. It goes on
         // at the press, not once the request is in, so a quick run of A presses adds every to-do and skips none.
-        onPressAdd={shownMarker && !reviewed(reviewingEdit) ? () => {
+        onPressAdd={hasTodo && !reviewed(reviewingEdit) ? () => {
           follow.current = true;
           appLog("action", "add-todo", { edit: shownIndex + 1, of: threadEdits.length, change: reviewingEdit.changeId });
           if (openEditNow.current === openEditKey) moveOnFromShown();
         } : undefined}
-        onSentAdd={shownMarker && !reviewed(reviewingEdit) ? task => {
+        onSentAdd={hasTodo && !reviewed(reviewingEdit) ? task => {
           const named = rejectTarget && (cutName(rejectTarget) ?? targetName(rejectTarget));
           recordUndo({ kind: "revision", word: "Add", projectId: current.id, branch: activeBranch, branchId: current.project.branchId, taskId: task.id, threadId: focusThread.id,
             edit: { changeId: reviewingEdit.changeId, spot: reviewingEdit.spot, ...(threadTimeline.single && { single: true }) },

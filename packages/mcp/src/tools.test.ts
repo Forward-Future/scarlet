@@ -581,6 +581,12 @@ describe("timeline_framing", () => {
         ? reply(res, { error: { code: "invalid_replacement", message: "Choose an individual edit in this thread to revise." } }, 400) : applying(req, res);
       await ok(c, "timeline_framing", { intent: "requested", mediaId: "scr", framings: [{ at: 0, show: [10, 10, 90, 90] }], description: "Showed the whole chart", reason: "He compares both ends." });
       expect(edits().slice(4).map(list => (list as Array<{ replaces?: unknown }>)[0]!.replaces)).toEqual([{ changeId: "chg_framed4", spot: 0 }, undefined]);
+      // A demo layout over the same footage is a separate decision, even if it covers an earlier zoom.
+      await ok(c, "timeline_framing", { intent: "requested", reviewGroup: "demo", mediaId: "scr", framings,
+        description: "Frame the example", reason: "The presenter has room to point to it." });
+      expect(sent("/projects/prj_test/changes").at(-1)!.body).toMatchObject({ reviewGroup: "demo" });
+      expect(edits().slice(6)).toHaveLength(1);
+      expect(edits()[6]![0]).not.toHaveProperty("replaces");
     } finally { await c.close(); }
   });
 
@@ -1156,6 +1162,27 @@ describe("timeline_transition", () => {
     mock.state.timeline = tl;
   });
   const proposed = () => sent("/projects/prj_test/changes").map(r => r.body as { ops: Array<{ op: string; clipId: string; patch: Record<string, unknown> }>; description: string });
+  it("carries the same review key from a transition to its separately saved sound and leaves the next save independent", async () => {
+    mock.state.project.media = [...mock.state.project.media, { id: "swoosh", kind: "audio", name: "return.wav", path: "return.wav", duration: 0.4, hasAudio: true }];
+    const c = await connect({ taskId: "task-return" });
+    try {
+      await ok(c, "timeline_get");
+      const wipe = { intent: "requested", joins: [{ clipId: second.id }], type: "wipe", reason: "Return from the sponsor." };
+      for (const reviewGroup of ["   ", "a".repeat(101)]) {
+        expect((await call(c, "timeline_transition", { ...wipe, reviewGroup })).isError).toBe(true);
+      }
+      const receipt = await ok(c, "timeline_transition", { ...wipe, reviewGroup: "  return-1  " });
+      expect(JSON.parse(textOf(receipt).split("\n")[0]!)).toMatchObject({ reviewGroup: "return-1" });
+      await ok(c, "timeline_propose", { intent: "requested", reviewGroup: "return-1", description: "Added a swoosh",
+        reason: "It marks the return.", ops: [{ op: "addClip", trackId: "a1", clip: makeMediaClip("swoosh", 0, 0.4, 1.8) }] });
+      await ok(c, "timeline_propose", { intent: "requested", description: "Added a reminder",
+        reason: "Check the name here.", ops: [{ op: "addMarker", marker: { id: "name", kind: "todo", time: 2, text: "Verify the name." } }] });
+      expect(proposed()).toHaveLength(3);
+      expect(proposed().slice(0, 2)).toMatchObject([{ reviewGroup: "return-1" }, { reviewGroup: "return-1" }]);
+      expect(proposed()[2]).not.toHaveProperty("reviewGroup");
+    } finally { await c.close(); }
+  });
+
   it("takes a type and duration, says where the nearest join is when none is at the time given, and takes a transition off", async () => {
     const c = await connect();
     try {

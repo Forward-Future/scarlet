@@ -1,0 +1,74 @@
+import type { Change } from "@scarlet/timeline";
+import type { EditRef, ThreadEdit } from "./threadEdits.js";
+
+/** A key names one decision within one request. A save without a request can only group its own parts. */
+export function reviewGroupKey(c: Change): string | undefined {
+  return c.reviewGroup && JSON.stringify([c.projectId, c.taskId ?? c.id, c.reviewGroup]);
+}
+
+const ref = ({ changeId, spot }: EditRef): EditRef => ({ changeId, spot });
+const unique = (texts: (string | undefined)[]) => [...new Set(texts.filter((s): s is string => !!s))];
+
+/**
+ * Resolve ownership after placing each part on today's timeline. This preserves displaced, trimmed
+ * and non-overlapping parts, and leaves the original per-spot records addressable for revisions.
+ * A revision (including the record of a rejection) follows the decision it replaced.
+ */
+export function groupReviewEdits(edits: ThreadEdit[], changes: readonly Change[]): ThreadEdit[] {
+  if (!changes.some(c => c.reviewGroup)) return edits;
+  const byId = new Map(changes.map(c => [c.id, c]));
+  const groups = new Map<string, ThreadEdit[]>();
+  const result: ThreadEdit[] = [];
+  for (const edit of edits) {
+    // Filling a reminder is a new creative decision. The marker's own rejection
+    // still belongs with the placement that created it.
+    const previous = edit.rejected ? edit.previous : edit.previous.slice(edit.priorMarkers ?? 0);
+    const source = [...previous, edit].map(r => byId.get(r.changeId)).find(c => c?.reviewGroup);
+    if (!source || edit.elsewhere) { result.push(edit); continue; }
+    const key = JSON.stringify([reviewGroupKey(source), !!edit.rejected]);
+    const members = groups.get(key) ?? [];
+    members.push(edit);
+    groups.set(key, members);
+  }
+  // The original placement names the decision even when its supporting audio starts earlier.
+  const savedAt = (e: ThreadEdit) => byId.get((e.previous[0] ?? e).changeId)?.createdAt ?? "";
+  for (const parts of groups.values()) {
+    parts.sort((a, b) => savedAt(a).localeCompare(savedAt(b)) || a.spot - b.spot);
+    const first = parts.find(e => !e.marker && !e.onlyCheck) ?? parts[0]!;
+    const todo = parts.find(e => e.marker);
+    const row: ThreadEdit = { ...first, decision: {
+      members: parts.map(ref),
+      ...(todo && todo !== first && { todo: { ...ref(todo), label: todo.label, text: todo.todo ?? todo.check ?? todo.label,
+        range: todo.at === undefined ? todo.range : { start: todo.at, end: todo.at } } }),
+    } };
+    result.push(row);
+    if (parts.length === 1) continue;
+    const labels = unique(parts.map(e => e.label));
+    const title = labels.length > 3 ? `${labels.slice(0, 2).join(" + ")} + ${labels.length - 2} more` : labels.join(" + ");
+    row.label = title.length <= 180 ? title : `${title.slice(0, 179).trimEnd()}…`;
+    row.range = {
+      start: Math.min(...parts.map(e => e.at ?? e.range.start)),
+      end: Math.max(...parts.map(e => e.at ?? e.range.end)),
+    };
+    row.joined = [...first.joined ?? [], ...parts.filter(e => e !== first).flatMap(e => [ref(e), ...e.previous, ...e.joined ?? []])];
+    if (row.range.end > row.range.start) {
+      delete row.at;
+      delete row.beforeCut;
+      delete row.savedCut;
+    } else row.range = first.range;
+    const why = unique(parts.map(e => e.reason)).join(" ");
+    if (why) row.reason = why;
+    if (parts.some(e => e.wasCheck)) row.wasCheck = true;
+    const cues = parts.flatMap(e => e.checks ?? (e.check ? [{ check: e.check, reviewRange: e.reviewRange, reviewSays: e.reviewSays }] : []));
+    const latest = parts.findLast(e => e.check);
+    if (latest) {
+      row.check = latest.check;
+      row.checks = cues;
+      row.reviewRange = latest.reviewRange;
+      row.reviewSays = latest.reviewSays;
+      row.recheck = latest.recheck;
+      row.reviewRef = latest.reviewRef ?? (latest !== first ? ref(latest) : first.reviewRef);
+    }
+  }
+  return result;
+}

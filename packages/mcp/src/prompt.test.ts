@@ -513,7 +513,7 @@ describe("the project's other mixes", () => {
 describe("saying each thing once", () => {
   const task = { kind: "edit" as const, instruction: "Add a lower third for Ana", agent: "claude" as const, context: {} };
 
-  it("leaves graphics taste, save grouping and card wording to the skills and the tools' schemas", () => {
+  it("leaves graphics taste and card wording to the skills and the tools' schemas", () => {
     for (const said of ["Choose deliberately between a transparent overlay", "batchTitle", "Use requested intent", "Keep every card short", "loosely as inspiration"])
       expect(SCARLET_INTRO).not.toContain(said);
     expect(SCARLET_INTRO).toContain("the result lists each adjustment with its evidence");
@@ -522,6 +522,14 @@ describe("saying each thing once", () => {
     const motion = readFileSync(new URL("../../../skills/motion-graphics/SKILL.md", import.meta.url), "utf8");
     expect(motion).toContain("treat it loosely as inspiration");
     expect(motion).toContain("Choose deliberately across **split-screen beside the speaker**, **floating overlays beside a shifted or centered camera**, and **full-screen graphics**");
+  });
+
+  it("gives both the main editor and a hand-off the same rule for linking supporting saves", () => {
+    const handOff = buildSystemPrompt({ project: "", skills: [], task, handOff: { name: "Motion graphics", request: "Add a lower third" } });
+    for (const prompt of [SCARLET_INTRO, handOff]) {
+      expect(prompt).toContain("same `reviewGroup` from the first save");
+      expect(prompt).toContain("Keep shared or independent edits separate");
+    }
   });
 
   it("gives a hand-off the reasons the editor reads, not how to write its closing words to the editor", () => {

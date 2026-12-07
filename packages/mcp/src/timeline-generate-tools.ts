@@ -47,6 +47,7 @@ import {
   editReasonInput,
   makeIntentInput,
   paceInput,
+  reviewGroupInput,
   timelineEditsInput,
 } from "./mcp-schema.js";
 import type { MediaSession, SoundingEdge } from "./media-session.js";
@@ -79,12 +80,13 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
   const intentInput = makeIntentInput(Boolean(taskId));
 
   /** The framings this run has saved and that are in the video: a later one over the same stretch takes the earlier one's place in the editor's list. */
-  let framed: Array<{ changeId: string; mediaId: string; trackId?: string; from: number; to: number }> = [];
+  let framed: Array<{ changeId: string; mediaId: string; trackId?: string; reviewGroup?: string; from: number; to: number }> = [];
   tool(
     "timeline_framing",
     "Frame a recording's picture on an area of it over a stretch of the edit: a zoom in on a pane, a move from one subject to the next, a pull back out, a camera side-shift, or a split-screen panel. For side-shifts (`align: \"left\" | \"right\"`) making room for graphics you haven't placed yet, do NOT save ahead with timeline_framing: pass `framing` to `graphic_render` to preview the graphic over the shifted camera privately, then pass `framing` to `timeline_propose` alongside `addClip` so the camera shift and graphic land together in one atomic edit (and rejecting the graphic undoes its zoom too). Use `timeline_framing` for standalone screen-demo framing, centered punch-ins, `preview: true`, or adjusting framing over graphics already on the timeline. Each framing names the area that must be seen (`show`) from a timeline second (`at`), as [left, top, right, bottom] in percent of the SOURCE picture: the units of screen_text's boxes" + (caps.images ? " and media_frame's grid" : "") + ". Scarlet places the tightest frame of the target shape around it — the whole video by default, or `region` ([left, top, right, bottom] in percent of the CANVAS, such as [66.7, 0, 100, 100] for a right 1/3 speaker column or [0, 0, 66.7, 100] for a left 2/3 B-roll panel) — so the picture fills that area with no background beside it and stays cleanly masked to its seam, clear of any picture laid over it. Side `align` targets a whole half of the frame and can zoom further to fill it. To specify the crop directly, omit `align` and give the full source viewport in the target aspect ratio as `show`. `within` is the area the frame may show, one window for example: the frame grows into it and goes past it only when it has to. The same `show`, `within`, `region`, `align` and inset place the same frame again, so a framing you resend unchanged stays as it was while you change others. `inset` moves the picture laid over the recording to another corner of the video from that framing on, at the size and margins it has, travelling with the frame's move; it stays there through `to` unless a later framing moves it again. `inset` as `clear` leaves the choice of corner to what is on screen: the picture's own corner when it sits on none of the frame's text there, else a corner where it sits on none, and the result says which (`inset`) or that no corner is clear (`noCornerClearOfText`). The picture moves to each frame (and smoothly resizes/slides between `region`s, such as split-screen to full-screen) over `over` seconds (default 1; 0 is a straight cut), eased as `ease` says (in and out by default), and holds until the next framing or `to`; a move runs on across the cuts that split the footage into clips. The first framing moves from the frame already there when the footage plays on from before it, and otherwise starts on its frame. Clips of the recording outside the stretch keep their framing. The result gives each frame as placed: `frame` in percent of the source, `region` when smaller than the whole video, `zoom`, `sourcePixels` (source pixels per pixel of the video; under 1 the picture is enlarged past its own detail), `holds` seconds, `hidden` (percent of `show` that a cover or the frame's edge hides), `beyondWithin` (percent of the frame past `within`, by side) with `insideWithin` (the largest frame that stays inside it, and the percent of `show` that one hides), `covers` (other pictures over the video there, in percent of the video), `notOnPicture` when another picture fills the video there, `screenChanged` (with `screenChangeAt`) when a move glides across a cut where the screen itself changes to something new (`over: 0` cuts straight with it; `movesAcrossScreenChange` lists those framings), and `text` where the recording's text has been read (screen_text reads it): the lines in `show`, their smallest and usual height in pixels of the video, any a cover sits on (`underCover`), and the corners where the cover would sit on none (`cornersClearOfText`); `textUnderCover` lists the framings that have such lines." + (caps.images ? ` With a picture of the video at each frame's settled moment, ${FRAMING_PICTURES} a call starting at \`picturesFrom\`.` : "") + " `preview` works all of this out and shows it without saving. A framing saved over a stretch this request already framed takes that edit's place in the editor's list, unless you give `timelineEdits`. For a floating card with rounded corners/shadow, an inset or a rotation, use timeline_propose's updateClip.",
     {
       intent: intentInput,
+      reviewGroup: reviewGroupInput,
       mediaId: z.string().describe("The recording whose picture to frame"),
       trackId: z.string().optional().describe("Only its clips on this track"),
       framings: z.array(FramingEntrySchema).min(1).max(300).describe("In time order"),
@@ -99,7 +101,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       fromVersion: z.string().optional().describe("Version the framing applies to. Defaults to the version you last read."),
       briefPictures: BriefPicturesInput,
     },
-    async ({ intent, mediaId, trackId, framings, to, preview, withoutVisual, description, reason, timelineEdits, noteIds, fromVersion, briefPictures, ...rest }) => {
+    async ({ intent, reviewGroup, mediaId, trackId, framings, to, preview, withoutVisual, description, reason, timelineEdits, noteIds, fromVersion, briefPictures, ...rest }) => {
       const picturesFrom = (rest as { picturesFrom?: number }).picturesFrom ?? 0;
       const { project } = await getProject();
       const before = fromVersion ? await peekTimeline(fromVersion) : await baseTimeline();
@@ -185,12 +187,12 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       // is saved and frames the stretch again: 16 saves for 11 demos on one run (2026-11-16), each a row in the editor's
       // list. A save over a stretch an earlier one of this run framed revises that row.
       const stretch = { start: firstAt, end: Math.max(...plan.frames.map(f => f.settles + f.holds)) };
-      // Of the earlier framings this one covers, the longest is the row it revises.
-      const earlier = !taskId ? [] : framed.filter(f => f.mediaId === mediaId && f.trackId === trackId && stretch.start <= f.from + 0.05 && stretch.end >= f.to - 0.05)
+      // Only revise a framing in this same decision. Two independent ones can cover the exact same stretch.
+      const earlier = !taskId ? [] : framed.filter(f => f.reviewGroup === reviewGroup && f.mediaId === mediaId && f.trackId === trackId && stretch.start <= f.from + 0.05 && stretch.end >= f.to - 0.05)
         .sort((a, b) => (b.to - b.from) - (a.to - a.from));
       const edits = timelineEdits ?? (reason && stretch.end > stretch.start
         ? [{ label: description.slice(0, 180), range: stretch, reason, ...(earlier.length && { replaces: { changeId: earlier[0]!.changeId, spot: 0 } }) }] : undefined);
-      const save = (timelineEdits: ProposeChangeRequest["timelineEdits"]) => propose({ intent, ops: plan.ops, description, reason, noteIds, timelineEdits }, before, [], { briefPictures });
+      const save = (timelineEdits: ProposeChangeRequest["timelineEdits"]) => propose({ intent, reviewGroup, ops: plan.ops, description, reason, noteIds, timelineEdits }, before, [], { briefPictures });
       // An earlier framing the editor has since undone, or another request changed, is no longer this run's to revise: the framing is saved as its own edit.
       const saved = preview ? undefined : await save(edits).catch(error => {
         if (!(error instanceof ScarletApiError && error.code === "invalid_replacement") || timelineEdits) throw error;
@@ -199,7 +201,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       if (saved && !saved.isError) {
         const change = JSON.parse((saved.content[0] as { text: string }).text) as { changeId: string; state: string; notApplied?: unknown };
         if (change.state === "approved" && !change.notApplied) {
-          framed = [...framed.filter(f => f !== earlier[0]), { changeId: change.changeId, mediaId, trackId, from: stretch.start, to: stretch.end }];
+          framed = [...framed.filter(f => f !== earlier[0]), { changeId: change.changeId, mediaId, trackId, reviewGroup, from: stretch.start, to: stretch.end }];
         }
       }
       const content: ToolResult["content"] = [...(saved?.content ?? []),
@@ -429,9 +431,10 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       trackName: z.string().trim().min(1).default("Imported captions"),
       style: CaptionStyle.partial().optional(),
       intent: intentInput,
+      reviewGroup: reviewGroupInput,
       reason: editReasonInput,
     },
-    async ({ srt, trackName, style, intent, reason }) => {
+    async ({ srt, trackName, style, intent, reviewGroup, reason }) => {
       const cues = parseSubRip(srt);
       const head = (await client.workspace(projectId)).timeline;
       if (!head) throw new Error("Assemble an edit before importing timed captions.");
@@ -447,7 +450,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
         ...(captionStyle && { captionStyle }),
         clips: cues.map(cue => ({ ...cue, id: newId("cap"), kind: "caption", enabled: true })),
       };
-      const result = await propose({ intent, reason, description: `Import ${cues.length} timed captions`, ops: [{ op: "addTrack", track }] }, head);
+      const result = await propose({ intent, reviewGroup, reason, description: `Import ${cues.length} timed captions`, ops: [{ op: "addTrack", track }] }, head);
       const notes: string[] = [];
       if (styledGuide) {
         notes.push(`Applied caption style from @${styledGuide.name}${style ? " (with explicit style overrides)" : ""}.`);
@@ -469,6 +472,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
     {
       mediaId: z.string().optional(),
       intent: intentInput,
+      reviewGroup: reviewGroupInput,
       maxWords: z.number().int().positive().default(14).describe("Most words in one caption (14 when omitted). Your skill says which."),
       maxChars: z.number().int().positive().default(80).describe("Most characters in one caption, all its lines together (80 when omitted, about two lines); the style's maxWidth wraps it into lines. Your skill says which."),
       readingRate: z.number().finite().min(5).max(40).default(16).describe("Characters a second a viewer reads: each caption stays up until it can be read at this rate, past its last word if need be, and never into the next caption (16 when omitted). Your skill says which."),
@@ -480,7 +484,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       description: z.string().min(1).default("Generate captions from the transcript"),
       reason: editReasonInput,
     },
-    async ({ intent, mediaId, maxWords, maxChars, maxGap, readingRate, sentences, style, destination, trackName, description, reason }) => {
+    async ({ intent, reviewGroup, mediaId, maxWords, maxChars, maxGap, readingRate, sentences, style, destination, trackName, description, reason }) => {
       const detail = await client.workspace(projectId);
       const head = detail.timeline;
       if (!head) throw new Error("The project has no timeline yet; assemble an edit before generating captions.");
@@ -551,7 +555,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       ops.push({ op: "addTrack", track, ...(target && { index: head.tracks.indexOf(target) }) });
       // The engine validates and applies these generated ops transactionally
       // against this base. Replaying the whole caption track here duplicates it.
-      const result = await propose({ intent, ops, description, reason }, head);
+      const result = await propose({ intent, reviewGroup, ops, description, reason }, head);
       // How fast each caption asks to be read, in characters a second: a measurement for the model to judge, not a limit.
       const rates = captionClips.map(c => ({ at: c.timelineIn, cps: c.text.replace(/\s+/g, " ").trim().length / Math.max(c.timelineOut - c.timelineIn, 1e-3), text: c.text }));
       const sortedRates = rates.map(r => r.cps).sort((a, b) => a - b);
