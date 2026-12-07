@@ -68,13 +68,28 @@ it("lists every safe edit as a row of its own in Done, each at its own time, and
   store.dispose();
 });
 
-it("says what the empty column is for, and draws no arrow on a section with nothing in it", async () => {
+it("says what the empty column is for, and keeps arrows and right-aligned counts consistent across empty and populated sections", async () => {
+  const { readFileSync } = await import("node:fs");
+  const conversationsCss = readFileSync(`${import.meta.dirname}/conversations.css`, "utf8");
+  const workspaceCss = readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8");
   const store = new RailStore();
   await show(store);
   expect(container.querySelector(".simple-review-empty")?.textContent).toBe("Edits Scarlet makes show up here.");
   const sections = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")];
   expect(sections.map(b => b.textContent)).toEqual(["Working0", "Done0"]);
-  expect(sections.every(b => !b.querySelector("svg"))).toBe(true);
+  expect(sections.every(b => b.disabled && b.getAttribute("aria-expanded") === "false" && !!b.querySelector("svg"))).toBe(true);
+  // Populated Done beside empty Working keeps the same chevron slot and right-aligned count styles.
+  await act(async () => { report(store); });
+  await show(store);
+  const mixed = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")];
+  expect(mixed.map(b => [b.textContent, b.disabled, !!b.querySelector("svg")])).toEqual([
+    ["Working0", true, true],
+    ["Done3", false, true],
+  ]);
+  expect(container.querySelector("h2.review-sec svg")).toBeNull();
+  expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-sec\s+b\s*\{[^}]*justify-content:\s*flex-end;/);
+  expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-sec\s+svg\s*\{[^}]*flex:\s*none;/);
+  expect(conversationsCss).toMatch(/\[data-conversations\]\s+h2\.review-sec\s*\{[^}]*padding-right:\s*36px;/);
   store.dispose();
 });
 
