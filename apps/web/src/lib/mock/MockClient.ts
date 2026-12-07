@@ -19,6 +19,7 @@ import type {
   KitPreference,
   CreateNoteRequest,
   UpdateNoteRequest,
+  UpdateProjectRequest,
   ReviseRequest,
   CreateTaskRequest,
   FullRenderKeys,
@@ -182,12 +183,13 @@ export class MockClient implements ScarletApi {
     return { completedThreads };
   }
 
-  async updateProject(id: string, body: Record<string, unknown>): Promise<{ project: Project }> {
+  async updateProject(id: string, body: UpdateProjectRequest): Promise<{ project: Project }> {
     this.requireAuth();
     const project = this.store.projectById(id);
     const s = this.store.summary(id);
-    const expected = body.expectedFormat as Pick<Project, "head" | "settings"> | undefined;
+    const expected = body.expectedFormat;
     if (expected && (project.head !== expected.head || JSON.stringify(project.settings) !== JSON.stringify(expected.settings))) return { project };
+    if (body.chatModel !== undefined) project.chatModel = body.chatModel ?? undefined;
     if (typeof body.mediaPaused === "boolean") project.mediaPaused = body.mediaPaused;
     if (typeof body.archived === "boolean") {
       project.archived = body.archived;
@@ -198,7 +200,7 @@ export class MockClient implements ScarletApi {
       s.name = body.name;
     }
     if (body.settings && typeof body.settings === "object") {
-      const settings = body.settings as Partial<Project["settings"]>;
+      const settings = body.settings;
       const preset = settings.aspect && !settings.width && !settings.height ? aspectSize(settings.aspect, project.settings) : undefined;
       project.settings = { ...project.settings, ...settings, ...preset };
       s.settings = project.settings;

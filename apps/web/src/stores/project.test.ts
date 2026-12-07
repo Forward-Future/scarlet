@@ -695,6 +695,61 @@ it("keeps a project update received while a rename is failing", async () => {
   expect(store().project).toBe(newer);
 });
 
+it("uses the latest project model immediately and saves rapid picks in order across live updates", async () => {
+  const { project } = open();
+  const first = { agent: "ollama", model: "qwen3:8b" } as const;
+  const last = { agent: "codex", model: "gpt-6.1-sol", effort: "high", serviceTier: "priority" } as const;
+  let release!: (response: { project: ProjectData["project"] }) => void;
+  const save = vi.spyOn(api, "updateProject")
+    .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+    .mockResolvedValueOnce({ project: { ...project, chatModel: last, rowRevision: 3 } });
+  const a = initial.updateProject({ chatModel: first });
+  expect(store().project.chatModel).toEqual(first);
+  const b = initial.updateProject({ chatModel: last });
+  expect(save).toHaveBeenCalledExactlyOnceWith(PRJ, { chatModel: first });
+  expect(store().project.chatModel).toEqual(last);
+  const savedFirst = { ...project, chatModel: first, rowRevision: 2 };
+  initial.applyEvent({ type: "project.updated", projectId: PRJ, project: savedFirst });
+  expect(store().project.chatModel).toEqual(last);
+  release({ project: savedFirst });
+  await Promise.all([a, b]);
+  expect(save).toHaveBeenLastCalledWith(PRJ, { chatModel: last });
+  expect(store().project.chatModel).toEqual(last);
+});
+
+it("saves a return to the default after a failed pick, independently of another project", async () => {
+  const { project, current, db } = open();
+  const choice = { agent: "gemini", model: "gemini-4-neon" } as const;
+  const other = db.projects.find(p => p.id !== PRJ)!;
+  let fail!: (err: Error) => void;
+  const save = vi.spyOn(api, "updateProject")
+    .mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }))
+    .mockResolvedValueOnce({ project: { ...other, chatModel: choice } })
+    .mockResolvedValueOnce({ project });
+  const picking = initial.updateProject({ chatModel: choice });
+  const clearing = initial.updateProject({ chatModel: null });
+  expect(store().project.chatModel).toBeUndefined();
+  useProjectStore.setState({ current: { ...current, id: other.id, project: other } });
+  await initial.updateProject({ chatModel: choice });
+  expect(save).toHaveBeenNthCalledWith(2, other.id, { chatModel: choice });
+  fail(new Error("Save failed"));
+  await expect(picking).rejects.toThrow("Save failed");
+  await clearing;
+  expect(save).toHaveBeenNthCalledWith(3, PRJ, { chatModel: null });
+  expect(store().project).toEqual({ ...other, chatModel: choice });
+});
+
+it("rolls back an ignored model choice to the latest project from the engine", async () => {
+  const { project } = open();
+  vi.spyOn(api, "updateProject").mockResolvedValue({ project });
+  const saving = initial.updateProject({ chatModel: { agent: "claude", model: "opus" } });
+  const newer = { ...project, mediaPaused: true };
+  initial.applyEvent({ type: "project.updated", projectId: PRJ, project: newer });
+  expect(store().project.chatModel?.model).toBe("opus");
+  await expect(saving).rejects.toThrow("Update Scarlet");
+  expect(store().project).toBe(newer);
+});
+
 it("opens completed conversations in the task snapshot and retains steps received over the socket", async () => {
   const db = buildDb();
   const project = { ...db.projects[0]!, id: "batch-project" };

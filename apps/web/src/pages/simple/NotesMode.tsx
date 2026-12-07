@@ -148,7 +148,7 @@ export function NoteSavedNotice({ saved, boxBusy, onEditInstead, onBackToEdit, o
 
 // Only a visible offer to edit a saved note needs to follow changes in model availability.
 function EditNoteButton({ sending, boxBusy, onClick }: { sending?: boolean; boxBusy: boolean; onClick(): void }) {
-  const needsBox = !useAgentAvailability().effective && boxBusy;
+  const needsBox = !useAgentAvailability("project").effective && boxBusy;
   return <button type="button" disabled={sending || needsBox} title={needsBox ? "Finish your current message first" : undefined}
     onClick={onClick}>Edit now instead</button>;
 }

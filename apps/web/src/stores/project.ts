@@ -15,6 +15,7 @@ import type {
   Task,
   TaskEvent,
   TrashedProject,
+  UpdateProjectRequest,
   UsageTotals,
   VersionSummary,
   WsEvent,
@@ -97,7 +98,7 @@ interface ProjectState {
   applyEvent(ev: WsEvent): void;
 
   setThreadDone(threadId: string, done: boolean, revision: string): Promise<void>;
-  updateProject(body: { mediaPaused?: boolean; name?: string; archived?: boolean; settings?: Partial<Project["settings"]>; expectedFormat?: Pick<Project, "head" | "settings"> }, projectId?: string): Promise<void>;
+  updateProject(body: UpdateProjectRequest, projectId?: string): Promise<void>;
 
   approve(changeId: string, spots?: number[], restoredCuts?: number[]): Promise<ApproveResponse | undefined>;
   historyEdit(version: string, action: "revert" | "restore"): Promise<void>;
@@ -163,7 +164,8 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
   let headLookup = 0;
   /** The read of the open project's new working cut that is out, and the one more a burst of new ones asked for. */
   let headRead: { projectId: string; job: Promise<void>; again?: Promise<void> } | undefined;
-  const heldProject = createHeldProjectController();
+  const modelWrites = new Map<string, { choice: Project["chatModel"]; request: ReturnType<typeof api.updateProject> }>();
+  const heldProject = createHeldProjectController(modelWrites);
   const { heldFor, showHeld, takeProject } = heldProject;
   const renderLookups = new Set<string>();
   let versionLookup: Promise<void> | undefined;
@@ -189,6 +191,28 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
   const patch = (projectId: string, fn: (d: ProjectData) => Partial<ProjectData>) => {
     const cur = get().current;
     if (cur?.id === projectId) set({ current: { ...cur, ...fn(cur) } });
+  };
+  // A second pick is in effect immediately, but must reach the same computer after the first, even if it failed.
+  const saveModel = async (projectId: string, body: UpdateProjectRequest) => {
+    const client = api;
+    const send = () => client.updateProject(projectId, body);
+    const previous = modelWrites.get(projectId);
+    const request = previous ? previous.request.then(send, send) : send();
+    const choice = body.chatModel ?? undefined;
+    modelWrites.set(projectId, { choice, request });
+    patch(projectId, d => ({ project: showHeld(heldFor(d)) }));
+    try {
+      const { project } = await request;
+      // Older engines accept an update but discard fields they don't understand.
+      const saved = project.chatModel;
+      if (saved?.agent !== choice?.agent || saved?.model !== choice?.model ||
+        saved?.effort !== choice?.effort || saved?.serviceTier !== choice?.serviceTier) {
+        throw new Error("Update Scarlet on the computer hosting this project to save its model.");
+      }
+      return { project };
+    } finally {
+      if (modelWrites.get(projectId)?.request === request) modelWrites.delete(projectId);
+    }
   };
   const refreshListActivity = (projectId: string) => {
     // A Projects read may have counted activity from before the request changed it.
@@ -681,7 +705,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         return { project: showHeld(h) };
       });
       try {
-        const { project } = await api.updateProject(projectId, body);
+        const { project } = await (body.chatModel === undefined ? api.updateProject(projectId, body) : saveModel(projectId, body));
         listRevision++;
         let savedProject = project, stale = false, heldHead: string | null | undefined;
         patch(projectId, d => {
@@ -708,11 +732,10 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         }
         if (body.settings && get().current?.id === projectId) void get().loadBranches().catch(() => {});
       } catch (err) {
-        // A timeline or settings update can arrive during the request. Roll back only our pending name.
-        if (rename) patch(projectId, d => {
+        // A timeline or settings update can arrive during the request. Drop only the failed optimistic changes.
+        if (rename || body.chatModel !== undefined) patch(projectId, d => {
           const h = heldFor(d);
-          if (h.rename !== rename) return {};
-          h.rename = undefined;
+          if (h.rename === rename) h.rename = undefined;
           return { project: showHeld(h) };
         });
         throw err;
