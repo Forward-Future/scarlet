@@ -1,3 +1,3 @@
 ## December 6, 2026
 
-- The talking-head and graphics skills now favor a wider shot with portraits closer to the speaker’s shoulder.
+- Scarlet can preview a camera move and a graphic together before saving, with framing guided by the skills you choose.

@@ -90,7 +90,7 @@ Report a problem (`ReportLink.tsx`, `ReportProblem.tsx`, `apps/desktop/src-tauri
 
 ## AI editing agents
 
-When the maintainer points out a bad edit, treat the example as feedback for future videos by default. Check what the model saw, put creative preferences in editable skills, and give Scarlet general tools for any missing evidence. Change the example project itself only when asked.
+When the maintainer points out a bad edit, treat the example as feedback for future videos by default. Check what the model saw, keep the maintainer’s personal preferences in their own skill, and give Scarlet general tools for any missing evidence. Change the example project itself only when asked.
 
 Read `docs/AI-AGENTS.md` before changing the prompt, skills, MCP tools, perception, agent hosts or editor preferences. Use [the skill and tool ownership guide](docs/skills-and-tools.md) to decide where new behavior belongs and how to test it.
 

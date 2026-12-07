@@ -279,17 +279,25 @@ describe("the skills Scarlet comes with", () => {
     }
   });
 
-  it("delivers portrait framing advice in full edits and when just the graphics work is selected", () => {
+  it("keeps personal portrait framing targets in the opt-in talking-head example", () => {
     seedSkillList(app.ctx, BUNDLED_SKILLS);
-    const library = app.ctx.repos.skills.select().map(skill => ({ ...skill, enabled: true }));
-    for (const name of ["matt-talking-head", "talking-head", "b-roll", "motion-graphics"]) {
+    const installed = app.ctx.repos.skills.select();
+    const personal = installed.find(skill => skill.name === "matt-talking-head")!;
+    expect(personal.enabled).toBe(false);
+    const library = installed.map(skill => skill.id === personal.id ? { ...skill, enabled: true } : skill);
+    const instructions = (name: string) => {
       const selected = library.find(skill => skill.name === name)!;
-      const prompt = assistantSkills(library, [selected.id], true);
-      const guide = name === "talking-head" ? "b-roll" : name;
-      const advice = prompt.find(skill => skill.name === guide)!.content
-        .split("\n").find(line => /portrait/i.test(line) && /medium shot/i.test(line));
-      expect(advice, name).toMatch(/head width/i);
-      expect(advice, name).toMatch(/visible (edge of the )?card/i);
+      return assistantSkills(library, [selected.id], true).map(skill => skill.content).join("\n");
+    };
+    const zoom = /(?:1\.2[×x]|120%) on a wide studio shot/i;
+    const gap = /one head width/i;
+    expect(instructions(personal.name)).toMatch(zoom);
+    expect(instructions(personal.name)).toMatch(gap);
+    for (const name of ["talking-head", "b-roll", "motion-graphics"]) {
+      const prompt = instructions(name);
+      expect(prompt, name).toContain("timeline_frame");
+      expect(prompt, name).not.toMatch(zoom);
+      expect(prompt, name).not.toMatch(gap);
     }
   });
 
