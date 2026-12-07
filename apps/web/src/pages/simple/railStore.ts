@@ -51,8 +51,6 @@ export interface RailRow {
   threadId: string;
   /** Chronological index of the request thread (oldest = 0, newest = N - 1). */
   threadOrder: number;
-  /** Short human label for the request that produced this row (used for group dividers in By-request sort). */
-  requestLabel?: string;
   /** Sort timestamp on the working cut. */
   at: number;
   /** Displayed clock timestamp (e.g. reviewRange.start while flagged and waiting, else `at`). */
@@ -206,12 +204,6 @@ export interface RailInfo {
   rows?: readonly RailRow[];
   /** True once this thread's live edit list has settled (so initial load does not trigger row lingering). */
   listLoaded?: boolean;
-  openFirst?(): void;
-  openLast?(): void;
-  openFirstLow?(): void;
-  openLastLow?(): void;
-  /** The edits of the request's low-risk rows, every place of each: what Keep all keeps. */
-  lowRiskEdits?(): Omit<ThreadEdit, "at">[];
   /** Live located edits reported by this thread so question headers can name the exact edit. */
   edits?: readonly Omit<ThreadEdit, "at">[];
 }
@@ -423,7 +415,6 @@ function synthesizeRow(group: readonly (RailRow & { sourceOrder: number })[]): U
     : undefined;
   const brollTipDetail = continuousBroll ? brollSectionTipDetail(group) : undefined;
   const latestRow = group.reduce((best, r) => r.threadOrder >= best.threadOrder ? r : best, group[0]!);
-  const requestLabel = latestRow.requestLabel ?? [...group].reverse().find(r => r.requestLabel)?.requestLabel;
   return {
     ...lead,
     key,
@@ -437,7 +428,6 @@ function synthesizeRow(group: readonly (RailRow & { sourceOrder: number })[]): U
     section,
     sourceOrder: lead.sourceOrder,
     latestThreadOrder: latestRow.threadOrder,
-    ...(requestLabel && { requestLabel }),
     threadIds: [...new Set(group.map(r => r.threadId))],
     rows: group,
     editKind,
@@ -681,7 +671,7 @@ export function buildUnifiedRail(
 
 function rowSignature(row: RailRow): string {
   return JSON.stringify([
-    row.key, row.threadOrder, row.requestLabel ?? null, row.at, row.displayAt, row.placeLabel ?? null, row.mark ?? null, row.place,
+    row.key, row.threadOrder, row.at, row.displayAt, row.placeLabel ?? null, row.mark ?? null, row.place,
     row.label, row.rawLabel ?? null, row.editKind ?? null,
     row.stretch ? [row.stretch.start, row.stretch.end] : null,
     row.clipIds ?? null, row.overlayClipIds ?? null, row.brollSectionId ?? null,

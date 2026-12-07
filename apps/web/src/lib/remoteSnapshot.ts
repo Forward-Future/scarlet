@@ -1,12 +1,9 @@
-import { requestText, threadEditList, type ProjectSummary } from "@scarlet/shared";
+import type { ProjectSummary } from "@scarlet/shared";
 import { timelineDuration, type MediaAsset, type MediaClip, type Project, type Timeline } from "@scarlet/timeline";
 import { clock as clockLabel } from "./format";
-import { threadRuns } from "./requestRuns";
-import type { Thread } from "./threads";
 
 const PREFIX = "scarlet.remoteSnapshot.v1:";
 const MAX_SNAPSHOTS = 6;
-const MAX_TURNS = 10;
 const MAX_ROWS = 12;
 const MAX_ROW_THUMBS = 8;
 const MAX_CLIPS = 40;
@@ -14,13 +11,6 @@ const MAX_MARKS = 32;
 const MAX_TEXT = 320;
 const MAX_POSTER_BYTES = 90_000;
 export const MAX_THUMB_BYTES = 14_000;
-
-export interface RememberedTurn {
-  id: string;
-  prompt: string;
-  reply?: string;
-  replyPill?: string;
-}
 
 export interface RememberedEditRow {
   key: string;
@@ -68,11 +58,9 @@ export interface RemoteProjectSnapshot {
   hasMedia: boolean;
   /** True when captured from an open workspace; false when seeded as a lightweight hint from Projects. */
   full: boolean;
-  turns: RememberedTurn[];
   needsCount: number;
   conversationRows?: RememberedConversationRow[];
   needsRows: RememberedEditRow[];
-  safeCount: number;
   workingCount: number;
   doneCount: number;
   clips: RememberedClip[];
@@ -82,7 +70,6 @@ export interface RemoteProjectSnapshot {
 
 export interface SnapshotRailInput {
   need: number;
-  optional: number;
   working: number;
   done: number;
   youRows: ReadonlyArray<{
@@ -113,24 +100,53 @@ export function remoteSnapshotKey(deviceId: string, projectId: string): string {
   return `${PREFIX}${deviceId}:${projectId}`;
 }
 
-function isSnapshot(value: unknown): value is RemoteProjectSnapshot {
-  if (!value || typeof value !== "object") return false;
-  const s = value as Partial<RemoteProjectSnapshot>;
-  return s.version === 1
-    && typeof s.savedAt === "number"
-    && typeof s.deviceId === "string"
-    && typeof s.deviceName === "string"
-    && typeof s.projectId === "string"
-    && typeof s.projectName === "string"
-    && typeof s.width === "number"
-    && typeof s.height === "number"
-    && typeof s.duration === "number"
-    && typeof s.playhead === "number"
-    && typeof s.full === "boolean"
-    && Array.isArray(s.turns)
-    && Array.isArray(s.needsRows)
-    && Array.isArray(s.clips)
-    && Array.isArray(s.marks);
+function parseSnapshot(value: unknown): RemoteProjectSnapshot | null {
+  if (!value || typeof value !== "object") return null;
+  const s = value as Partial<RemoteProjectSnapshot> & { safeCount?: unknown };
+  if (
+    s.version !== 1
+    || typeof s.savedAt !== "number"
+    || typeof s.deviceId !== "string"
+    || typeof s.deviceName !== "string"
+    || typeof s.projectId !== "string"
+    || typeof s.projectName !== "string"
+    || typeof s.width !== "number"
+    || typeof s.height !== "number"
+    || typeof s.duration !== "number"
+    || typeof s.playhead !== "number"
+    || typeof s.full !== "boolean"
+    || !Array.isArray(s.needsRows)
+    || !Array.isArray(s.clips)
+    || !Array.isArray(s.marks)
+  ) {
+    return null;
+  }
+  const doneBase = typeof s.doneCount === "number" ? s.doneCount : 0;
+  const legacySafe = typeof s.safeCount === "number" && Number.isFinite(s.safeCount) ? s.safeCount : 0;
+  return {
+    version: 1,
+    savedAt: s.savedAt,
+    deviceId: s.deviceId,
+    deviceName: s.deviceName,
+    projectId: s.projectId,
+    projectName: s.projectName,
+    ...(typeof s.branch === "string" && s.branch ? { branch: s.branch } : {}),
+    ...(typeof s.aspect === "string" && s.aspect ? { aspect: s.aspect } : {}),
+    width: s.width,
+    height: s.height,
+    duration: s.duration,
+    playhead: s.playhead,
+    hasMedia: !!s.hasMedia,
+    full: s.full,
+    needsCount: typeof s.needsCount === "number" ? s.needsCount : s.needsRows.length,
+    ...(Array.isArray(s.conversationRows) && s.conversationRows.length ? { conversationRows: s.conversationRows } : {}),
+    needsRows: s.needsRows,
+    workingCount: typeof s.workingCount === "number" ? s.workingCount : 0,
+    doneCount: doneBase + legacySafe,
+    clips: s.clips,
+    marks: s.marks,
+    ...(typeof s.posterDataUrl === "string" && s.posterDataUrl ? { posterDataUrl: s.posterDataUrl } : {}),
+  };
 }
 
 export function loadRemoteSnapshot(deviceId: string, projectId: string): RemoteProjectSnapshot | null {
@@ -139,7 +155,7 @@ export function loadRemoteSnapshot(deviceId: string, projectId: string): RemoteP
     const raw = localStorage.getItem(remoteSnapshotKey(deviceId, projectId));
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
-    return isSnapshot(parsed) ? parsed : null;
+    return parseSnapshot(parsed);
   } catch {
     return null;
   }
@@ -228,41 +244,13 @@ export function seedRemoteProjectHint(
     playhead: 0,
     hasMedia: project.mediaCount > 0,
     full: false,
-    turns: [],
     needsCount: project.pendingChanges ?? 0,
     needsRows: [],
-    safeCount: 0,
     workingCount: 0,
     doneCount: 0,
     clips: [],
     marks: [],
   });
-}
-
-function summarizeTurns(threads: readonly Thread[]): RememberedTurn[] {
-  const out: RememberedTurn[] = [];
-  for (const thread of threads) {
-    const runs = threadRuns(thread);
-    const firstTask = runs[0]?.task ?? thread.tasks[0];
-    const prompt = clipText(firstTask ? requestText(firstTask) : thread.title, 220);
-    if (!prompt) continue;
-    const latestRun = runs.at(-1)?.task ?? thread.tasks.at(-1);
-    const reply = clipText(
-      latestRun?.summary
-        ?? thread.changes.findLast(c => c.description)?.description,
-      260,
-    );
-    const edits = threadEditList(thread);
-    let replyPill: string | undefined;
-    if (edits.length === 1) {
-      const start = edits[0]?.range?.start;
-      if (typeof start === "number" && Number.isFinite(start)) replyPill = clockLabel(start);
-    } else if (edits.length > 1) {
-      replyPill = `${edits.length} edits`;
-    }
-    out.push({ id: thread.id, prompt, ...(reply && { reply }), ...(replyPill && { replyPill }) });
-  }
-  return out.slice(-MAX_TURNS);
 }
 
 function extractClips(timeline: Timeline | null): RememberedClip[] {
@@ -342,12 +330,11 @@ export function buildWorkspaceSnapshot(args: {
   project: Project;
   timeline: Timeline | null;
   media: readonly MediaAsset[];
-  threads: readonly Thread[];
   rail: SnapshotRailInput;
   playhead: number;
   posterDataUrl?: string;
 }): RemoteProjectSnapshot {
-  const { deviceId, deviceName, project, timeline, media, threads, rail, playhead, posterDataUrl } = args;
+  const { deviceId, deviceName, project, timeline, media, rail, playhead, posterDataUrl } = args;
   const duration = timeline ? timelineDuration(timeline) : 0;
   const safePlayhead = duration > 0 ? Math.max(0, Math.min(duration, playhead)) : Math.max(0, playhead);
   let thumbsKept = 0;
@@ -396,11 +383,9 @@ export function buildWorkspaceSnapshot(args: {
     playhead: safePlayhead,
     hasMedia: media.length > 0,
     full: true,
-    turns: summarizeTurns(threads),
     needsCount: rail.need,
     ...(conversationRows.length ? { conversationRows } : {}),
     needsRows,
-    safeCount: rail.optional,
     workingCount: rail.working,
     doneCount: rail.done,
     clips: extractClips(timeline),

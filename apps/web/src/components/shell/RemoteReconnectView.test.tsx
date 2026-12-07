@@ -42,9 +42,6 @@ const fullSnapshot: RemoteProjectSnapshot = {
   playhead: 4.5,
   hasMedia: true,
   full: true,
-  turns: [
-    { id: "t1", prompt: "Tighten the opening pauses", reply: "Trimmed two hesitant pauses.", replyPill: "2 edits" },
-  ],
   needsCount: 2,
   conversationRows: [
     { id: "t2", title: "Should I keep the intro music?", status: "Needs your answer", question: true, needs: true },
@@ -52,9 +49,8 @@ const fullSnapshot: RemoteProjectSnapshot = {
   needsRows: [
     { key: "r1", time: "0:04", label: "Tighten opening pause", needs: true, value: "−0.4s", thumbDataUrl: "data:image/jpeg;base64,/9j/thumb" },
   ],
-  safeCount: 1,
   workingCount: 0,
-  doneCount: 2,
+  doneCount: 3,
   clips: [{ start: 0, end: 18.6 }],
   marks: [{ time: 4.5, need: true }],
   posterDataUrl: "data:image/jpeg;base64,/9j/4AAQ",
@@ -172,15 +168,14 @@ it("shows offline status with Try now and Go to Projects, and sign-in or setting
   expect(host.querySelector('a[href="/"]')?.textContent).toBe("Go to Projects");
 });
 
-it("renders older v1 snapshots cleanly in the unified 2-column layout with fallback posters and completion state", async () => {
-  const { conversationRows: _dropConv, ...legacy } = fullSnapshot;
-  const completedLegacy: RemoteProjectSnapshot = {
-    ...legacy,
+it("renders completed snapshots cleanly in the unified 2-column layout with fallback posters and completion state", async () => {
+  const { conversationRows: _dropConv, ...base } = fullSnapshot;
+  const completed: RemoteProjectSnapshot = {
+    ...base,
     needsCount: 0,
     needsRows: [],
-    safeCount: 2,
     workingCount: 0,
-    doneCount: 1,
+    doneCount: 3,
   };
   await act(async () => root.render(
     <MemoryRouter>
@@ -189,7 +184,7 @@ it("renders older v1 snapshots cleanly in the unified 2-column layout with fallb
         deviceName="Mac Studio"
         projectId="prj_remote"
         status="reconnecting"
-        snapshot={completedLegacy}
+        snapshot={completed}
       />
     </MemoryRouter>,
   ));

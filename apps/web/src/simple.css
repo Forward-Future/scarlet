@@ -342,11 +342,10 @@
 /* A row is one line, so a long list reads at a glance. The open row reads in full, and its card has the whole note. */
 .simple-edit-words { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .simple-edit.is-on .simple-edit-words { white-space: normal; }
-.simple-edit-value { grid-column: -2 / -1; justify-self: end; }
 /* Sent back or come back revised, a row ends on that word (Revising…, Up next, Revised), where its amount was: one
    word a row, on the row's own line. Amber once it is back and waits on the editor. */
-.simple-edit-check, .simple-pass-check { grid-column: -2 / -1; justify-self: end; font-size: 12px; color: var(--color-warn); white-space: nowrap; }
-.simple-edit-check.is-kept, .simple-pass-check.is-kept { color: var(--color-muted); }
+.simple-pass-check { grid-column: -2 / -1; justify-self: end; font-size: 12px; color: var(--color-warn); white-space: nowrap; }
+.simple-pass-check.is-kept { color: var(--color-muted); }
 /* Which version a revised edit or call is on ("v2"): plain small text, quieter than the row's tag. The same after a
    row's words in either kind of list, aligned into one vertical column against the shared right-hand tag column, and
    before the note on a call's card, where hovering it shows the earlier version and the note that sent it back. */
@@ -677,7 +676,7 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 1
   color: var(--color-warn); font-weight: 600; }
 .simple-pass-time > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* What a row ends in: how much came out, what the edit did, or where it stands. */
-.simple-pass-value, .simple-edit-value { grid-column: -2 / -1; justify-self: end; font-size: 12px; color: var(--color-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.simple-pass-value { grid-column: -2 / -1; justify-self: end; font-size: 12px; color: var(--color-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 /* Where a call's cut sits in the video: "Cut 2:47". */
 .edit-card-count { flex: none; font-size: 12px; color: var(--color-dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
 
@@ -1058,8 +1057,7 @@ button.req-summary:hover > span { text-decoration: underline; text-decoration-co
 .req .simple-pass-list.has-hours .simple-pass-list.is-moment { margin-left: 60px; }
 .simple-pass-list.is-moment > li { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; }
 .simple-pass-list.is-moment > li > button { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; }
-.simple-pass-list > li > button.is-decided :is(.simple-pass-label, .simple-pass-time, .simple-pass-value),
-.simple-edit.is-decided .simple-edit-value { color: var(--color-dim); }
+.simple-pass-list > li > button.is-decided :is(.simple-pass-label, .simple-pass-time, .simple-pass-value) { color: var(--color-dim); }
 .simple-pass-tick { display: inline-block; margin-right: 6px; vertical-align: -1px; color: var(--color-muted); }
 .simple-pass-tick svg { display: inline; }
 /* Inline spinner on a working row, sitting in the same spot before the title as a kept row's check mark. */
@@ -1073,14 +1071,11 @@ button.req-summary:hover > span { text-decoration: underline; text-decoration-co
 @media (prefers-reduced-motion: reduce) {
   .simple-pass-spin { animation: media-link-breathe 2.4s ease-in-out infinite !important; }
 }
-/* While a kept or rejected row lingers briefly in Needs review / Safe edits before moving to Done, light up its mark. */
-:is(.simple-pass-list, .simple-edits) > li[data-lingering="done"] .simple-pass-tick:not(.is-rejected) {
+/* While a kept or rejected row lingers briefly in Needs review before moving to Done, light up its mark. */
+:is(.simple-pass-list, .simple-edits) > li[data-lingering="done"] .simple-pass-tick {
   color: var(--color-ok);
 }
-:is(.simple-pass-list, .simple-edits) > li[data-lingering="done"] .simple-pass-tick.is-rejected {
-  color: var(--color-bad);
-}
-:is(.simple-pass-list, .simple-edits) > li[data-lingering="done"] > button:not(.is-rejected) > :is(.simple-pass-value, .simple-edit-value) {
+:is(.simple-pass-list, .simple-edits) > li[data-lingering="done"] > button:not(.is-rejected) > .simple-pass-value {
   color: var(--color-muted);
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -1089,11 +1084,9 @@ button.req-summary:hover > span { text-decoration: underline; text-decoration-co
   }
   @keyframes review-tick-in { from { opacity: 0; transform: scale(.55); } to { opacity: 1; transform: none; } }
 }
-/* An edit the editor rejected: a × where a kept one has its tick, its words dim, and "Rejected" where it said how much
-   it took. Nothing is left of it to open, so its row doesn't light under the pointer. */
-.simple-pass-tick.is-rejected { color: var(--color-dim); }
+/* An edit the editor rejected: its words dim, and "Rejected" shows beside its time. */
 .simple-pass-list > li > button.is-rejected :is(.simple-pass-label, .simple-pass-time, .simple-pass-value),
-.simple-edit.is-rejected :is(.edit-row-time, .simple-edit-value) { color: var(--color-dim); }
+.simple-edit.is-rejected .edit-row-time { color: var(--color-dim); }
 /* A cut or edit sent back whose request stopped to ask the editor something waits on them again: its row is as bright
    as one that waits, its number amber, and its word says so in amber and holds still. A call's row can't be pressed
    while it is sent back, and isn't dimmed for that here. */

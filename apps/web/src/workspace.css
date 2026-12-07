@@ -44,17 +44,6 @@
 .thread-review-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .thread-review-tools .edit-card-before { margin-left: auto; }
 .timeline-edit-description { flex: 1 1 16rem; min-width: 0; margin: 0; overflow-wrap: anywhere; line-height: 1.4; }
-.workspace-rail {
-  display: flex;
-  flex-direction: column;
-  width: clamp(280px, 24vw, 350px);
-  flex: none;
-  min-height: 0;
-  border-left: 1px solid var(--color-line);
-  background: var(--color-panel);
-}
-/* Keep the conversation and its composer together while the history scrolls. */
-.requests-panel { position: relative; border-left: 0; border-right: 1px solid var(--color-line); }
 .chat-divider { position: absolute; inset-block: 0; right: -5px; width: 10px; touch-action: none; user-select: none; cursor: col-resize; z-index: 3; }
 .chat-divider::after { content: ""; position: absolute; inset-block: 0; left: 4px; width: 2px; }
 .chat-divider:is(:hover, :focus-visible, :active)::after { background: var(--color-muted); }
@@ -317,9 +306,6 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .composer-send svg { transform: rotate(-90deg); }
 @media (max-width: 767px) {
   .edit-workspace { flex-direction: column; }
-  .workspace-rail { width: 100%; border-left: 0; }
-  .requests-panel { order: 1; max-height: 55%; border-right: 0; }
-  .requests-panel .composer-dock { --model-row-gap: 7px; padding: 7px 8px; }
   .cut-preview { padding: 0 12px 12px; }
   .simple-stage .cut-preview { --stage-pad-x: 12px; padding: 12px var(--stage-pad-x) 12px; }
   .simple-stage .cut-preview:not([data-expanded="true"]):has(.timeline-panel) { padding-bottom: 0; }

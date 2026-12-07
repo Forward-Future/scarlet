@@ -1719,7 +1719,6 @@ export function Workspace() {
     project: current.project,
     timeline,
     media,
-    threads: ordered,
     rail,
     conversationRows: conversations.rows,
     rowThumbnail: snapshotRowThumbnail,
@@ -3824,7 +3823,7 @@ export function Workspace() {
     spotlightRows={spotlight?.rows} quietWorking={quietWorking}
     onStopWorking={stopWorking} onHover={lightMark} />;
   const page = <>
-    <main className="min-h-0 flex flex-1 flex-col" data-workspace="" data-conversations="">
+    <main className="min-h-0 flex flex-1 flex-col" data-workspace="">
       <div {...workspaceDropProps} className="edit-workspace simple-workspace">
         <ChatRail compact={false} id="simple-chat" className="simple-rail" label="Edits and conversations"
           storageKey="scarlet.conversationsWidth"
