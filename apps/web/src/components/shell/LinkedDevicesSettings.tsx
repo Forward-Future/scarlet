@@ -33,22 +33,24 @@ function computerLine(peer: LinkedComputer) {
  * stays listed, with Reconnect, until it is removed or this one signs out, even while this computer's own link is down.
  */
 export function LinkedDevicesSettings() {
-  const { view, refresh, error: readError } = useDeviceList();
+  const { view, error: readError } = useDeviceList();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState<LinkedComputer | null>(null);
   const waiting = view?.state === "signingIn" || view?.state === "starting";
-  // While the browser is open, look again often so the card turns as soon as the sign-in finishes.
+  // Unchanged device polls leave the page alone. Keep the relative time on offline rows current.
+  const showAge = view?.peers.some(peer => peer.lastSeen && peerStatus(peer) === "offline");
+  const [, setMinute] = useState(0);
   useEffect(() => {
-    if (!waiting) return;
-    const timer = window.setInterval(refresh, 1500);
+    if (!showAge) return;
+    const timer = window.setInterval(() => setMinute(n => n + 1), 60_000);
     return () => window.clearInterval(timer);
-  }, [waiting, refresh]);
+  }, [showAge]);
   if (!devicesAvailable || !view || view.state === "unavailable") return null;
 
   async function run(action: () => Promise<void>) {
     setBusy(true); setError("");
-    try { await action(); refresh(); window.dispatchEvent(new Event("scarlet:device-change")); }
+    try { await action(); window.dispatchEvent(new Event("scarlet:device-change")); }
     catch (e) { setError(errorMessage(e)); }
     finally { setBusy(false); }
   }
@@ -100,7 +102,7 @@ export function LinkedDevicesSettings() {
             <span className="min-w-0"><strong className="block [overflow-wrap:anywhere]"><ComputerIcon device={peer} size={16} />{peer.name}</strong><small>{computerLine(peer)}</small></span>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-1 min-w-0 max-w-full -mr-2">
-            {peerState === "offline" && <ReconnectButton device={peer.id} name={peer.name} className={quiet} onReconnected={refresh} />}
+            {peerState === "offline" && <ReconnectButton device={peer.id} name={peer.name} className={quiet} />}
             <button type="button" className={quiet} disabled={busy} onClick={() => setRemoving(peer)}>Remove</button>
           </div>
         </div>;

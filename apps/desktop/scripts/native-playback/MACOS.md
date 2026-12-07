@@ -40,3 +40,30 @@ The rVFC measurement requires the requested frame PTS. When WebKit's media times
 The independent 30 Hz window capture compares a 20 × 12 interior RGB grid to the exact composed JPEG after the timed run. It reports a match only when the mean channel error is at most 13/255 and the prior picture was at least five levels worse. Similar or unchanged pictures can remain ambiguous. Read the number of matches, timeouts and missed inputs alongside the percentiles. Keep the sample grids and fixture library private.
 
 Pixel verification also writes `post-start-stalls.json`. It pairs waits after the first presented frame with the next playback event, tests whether media time advanced, and checks the captured window pixels during the hold. An open wait is reported as a lower bound. Distance to the nearest genuine saved cut uses the fixture's full cut list. After both runs, `python3 "$h/compare-macos.py" "$before_trial" "$after_trial"` compares only positions with native presentation evidence in both arms and writes `native-pair-summary.json`.
+
+## Timing navigation in the native editor
+
+Build the workspace with `pnpm -r build` first. The following commands create a private library with the bundled interview and 96 empty projects, then open that interview in the same muted background window used above. No account or model is needed.
+
+```sh
+h=apps/desktop/scripts/native-playback
+trial=$(node apps/server/scripts/prepare-navigation-fixture.mjs)
+scratch="$trial/shell"
+python3 "$h/macos.py" prepare "$scratch" --built-renderer
+python3 "$h/macos.py" start "$scratch" "$trial/data" "$(cat "$trial/project")" &
+driver=$!
+```
+
+Once `$scratch/ready.json` appears, leave the window on the sample and run the following commands. Allow the sample's playback cache to finish before collecting comparable runs.
+
+```sh
+echo '{"rounds":1}' > "$trial/warm.json"
+python3 "$h/macos.py" run "$scratch" "$trial/warm.json" "$trial/warm-result.json" --measure "$h/navigation.js" --timeout 120
+sleep 8
+echo '{"rounds":20}' > "$trial/config.json"
+python3 "$h/macos.py" run "$scratch" "$trial/config.json" "$trial/navigation.json" --measure "$h/navigation.js" --timeout 600
+python3 "$h/macos.py" stop "$scratch"
+wait "$driver"
+```
+
+Each timing starts at a programmatic click inside the native renderer. The requested content must be present and laid out on two successive animation frames. This estimates when the controls are visible. It excludes physical input, display scan-out, and waiting for all thumbnails or a decoded monitor frame. The project check waits for the timeline, sample title and Done count. The library check requires the sample title, format and disk size in the default wide window. Results retain all samples and nearest-rank p50 and p95. A missing control or a timeout fails the run. To compare an older build, repeat with a fresh trial and use the same scripts from this checkout. Pass `--repo /path/to/built/checkout` to `prepare` to select the other renderer and engine. Keep the window size and workload the same. These are in-app navigations and exclude cold application launch, sign-in, linked projects, experimental tabs and external services.

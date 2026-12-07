@@ -2,7 +2,8 @@
  * The sound effects on the whole mix (`Timeline.audioEffects`) as the whole video plays them, wherever it is rendered
  * from: which clips are heard, how far before a section its sound is mixed from, and what that sound depends on.
  */
-import { clipEnd, mediaSourceWindow, sha256, snapToFrame, stableStringify, timelineDuration } from "@scarlet/timeline";
+import { hash } from "node:crypto";
+import { clipEnd, mediaSourceWindow, snapToFrame, stableStringify, timelineDuration } from "@scarlet/timeline";
 import type { Clip, Effect, MediaAsset, MediaClip, Project, Timeline, TimeRange, Track } from "@scarlet/timeline";
 import { audioEffectDelay, audioEffectReach, effectKind, hasRevisedSound } from "./effects.js";
 import { fnum } from "./exec.js";
@@ -255,7 +256,7 @@ export function sectionSoundKey(project: Project, timeline: Timeline, range: Tim
   if (!masterMixes && !scoped) return undefined;
   const clock = (!previousMix || previousMix === 5) && masterMixes && delayedMixClock(audible, { start: from / sampleRate, end: to / sampleRate }, media);
   const around = (a: number, b: number) => a < b ? soundInputs(project, audible, { start: a / sampleRate, end: b / sampleRate }, media, previousMix) : [];
-  return sha256(stableStringify([`section-sound-${SECTION_SOUND_REVISION}`, start - from, to - end, around(from, start), around(end, to),
+  return hash("sha256", stableStringify([`section-sound-${SECTION_SOUND_REVISION}`, start - from, to - end, around(from, start), around(end, to),
     whole ? soundInputs(project, audible, whole, media, previousMix) : null,
     // The loudness measurement includes silence at the end, even if the last clip has no sound.
     ...(whole && previousMix !== 4 ? [{ samples: Math.round(whole.end * sampleRate) }] : []),

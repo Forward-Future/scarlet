@@ -122,12 +122,16 @@ describe("LinkedDevicesSettings", () => {
     const toggle = awakeRow.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Stay awake for your other computers"]')!;
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     expect(el.querySelector(".linked-footer")?.textContent).toContain("Signed in to Tailscale as you@gmail.com");
-    await act(async () => toggle.click());
+    const changed = vi.fn();
+    window.addEventListener("scarlet:device-change", changed);
+    try { await act(async () => toggle.click()); }
+    finally { window.removeEventListener("scarlet:device-change", changed); }
     expect(state.calls).toEqual(["PUT /stay-awake"]);
     expect(state.bodies).toEqual([{ on: false }]);
     // The desktop app asks the engine again at once instead of at its next look.
     expect(state.awakeAsked).toBe(1);
-    expect(state.refresh).toHaveBeenCalled();
+    expect(changed).toHaveBeenCalledOnce();
+    expect(state.refresh).not.toHaveBeenCalled();
     await show({ state: "on", account: "you@gmail.com", stayAwake: false, device, peers: [{ ...studio, online: true, projects: 0 }] });
     expect(el.querySelector('[role="switch"]')!.getAttribute("aria-checked")).toBe("false");
     // Signed out, there's nothing to stay awake for, and no switch.
@@ -145,7 +149,7 @@ describe("LinkedDevicesSettings", () => {
     expect(state.refresh).not.toHaveBeenCalled();
     state.reconnected = { ...offline, peers: [{ ...studio, online: true, projects: 3 }] };
     await act(async () => button("Reconnect")!.click());
-    expect(state.refresh).toHaveBeenCalled();
+    expect(state.refresh).not.toHaveBeenCalled(); // reconnectDevice already refreshed every reader.
     // A connected computer has no Reconnect.
     await show(state.reconnected);
     expect(button("Reconnect")).toBeUndefined();
@@ -158,6 +162,20 @@ describe("LinkedDevicesSettings", () => {
     expect(text()).toContain("Mac StudioOffline");
     expect(button("Reconnect")).toBeDefined();
     expect(text()).not.toContain("Now sign in on your other computers");
+  });
+
+  it("keeps last seen current while the device list stays unchanged", async () => {
+    vi.useFakeTimers();
+    try {
+      const lastSeen = new Date().toISOString();
+      await show({ state: "on", device, peers: [{ ...studio, online: false, lastSeen }] });
+      expect(text()).toContain("last seen just now");
+      await act(async () => vi.advanceTimersByTimeAsync(60_000));
+      expect(text()).toContain("last seen 1m ago");
+      expect(state.refresh).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows Reconnecting… with no Reconnect button while actively reconnecting to a peer", async () => {

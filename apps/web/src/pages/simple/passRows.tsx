@@ -3,7 +3,6 @@
  */
 import { useMemo, useState } from "react";
 import { continuousBrollSections, editVersion, isAddRequest, isRejectRequest, matchesEdit, REVISED_CHECK, type EditRef, type KeptCallRanges, type ThreadEdit } from "@scarlet/shared";
-import { useShallow } from "zustand/react/shallow";
 import { useProjectStore } from "../../stores/project";
 import { useShownCut } from "../../stores/shownCut";
 import { asksEditor, editGroups, revisionWord, useAdding, useRejecting, useReviewed, useRevising, waitingPassRows, waitingRows } from "../../components/review/threadEditState";
@@ -13,7 +12,6 @@ import { callRowTooltip, changeForEdit, cutRemovedSeconds, decidedCallRowTooltip
 import { editKey } from "../../lib/keptEdits";
 import { decidedPassCalls, rejectedCallRef } from "../../lib/passCalls";
 import { rowPlace, type RowPlace } from "../../lib/reviewTabs";
-import { runNow } from "../../lib/runNow";
 import { isRecheck, type Thread } from "../../lib/threads";
 import { useHandedOffModel, useWorkingModel } from "../../lib/workingModel";
 import { callRowKey, isWorking, letGo, listedBefore, noRejected, type ChatActions, type HoveredReviewRow, type Nest, type PassList } from "./types";
@@ -110,11 +108,6 @@ export function usePassFacts({ projectId, thread, edits, rejected, keptCalls, ac
   const adding = useAdding(thread);
   const modelAt = useWorkingModel();
   const handedOffAt = useHandedOffModel();
-  const activeTaskEvents = useProjectStore(useShallow(s => Object.fromEntries(thread.tasks.flatMap(t => {
-    if (!isWorking(t.state)) return [];
-    const own = s.current?.taskEvents[t.id];
-    return own ? [[t.id, own] as const] : [];
-  }))));
   const pass = actions.pass?.threadId === thread.id ? actions.pass : undefined;
   const openCalls = pass?.calls.filter(c => c.state === "open").length ?? 0;
   // Calls the editor decided before the pass applied are rows of Done: approved cuts link to their applied edit row,
@@ -155,7 +148,7 @@ export function usePassFacts({ projectId, thread, edits, rejected, keptCalls, ac
   // is nothing to schedule: its calls haven't arrived. Only its calls hold it: a cut it already applied that asks for a
   // look is kept on its own card, and waits there whether or not the rest of the pass has gone in.
   const waiting = pass && !quiet && !openCalls && !pass.scheduled && !pass.revising && !pass.unchecked;
-  return { reviewed, revising, rejecting, adding, modelAt, handedOffAt, activeTaskEvents, pass, decidedCallEditKeys, decidedCallRows, isForYouEdit, isForYouRejected,
+  return { reviewed, revising, rejecting, adding, modelAt, handedOffAt, pass, decidedCallEditKeys, decidedCallRows, isForYouEdit, isForYouRejected,
     need, hasForYou, fresh, moments, totalRows, unfolded, fold, single, empty, count, quiet, waiting };
 }
 
@@ -171,13 +164,9 @@ interface PassRowOptions {
  * entries a list draws, with edits that play as one change folded into one row, a moment, each placed under one section.
  */
 export function passEntries(f: PassFacts, { thread, edits, rejected, actions, nests }: RequestEdits & { nests: readonly Nest[] }, opts: PassRowOptions = {}) {
-  const { reviewed, revising, rejecting, adding, modelAt, handedOffAt, activeTaskEvents, pass, decidedCallEditKeys, decidedCallRows, isForYouEdit, isForYouRejected, fresh, moments, unfolded } = f;
+  const { reviewed, revising, rejecting, adding, modelAt, handedOffAt, pass, decidedCallEditKeys, decidedCallRows, isForYouEdit, isForYouRejected, fresh, moments, unfolded } = f;
   const { rail } = opts;
   const taskById = new Map(thread.tasks.map(t => [t.id, t]));
-  const liveStepOf = (taskId?: string) => {
-    const evs = taskId ? activeTaskEvents[taskId] : undefined;
-    return evs?.length ? runNow(evs) : undefined;
-  };
   const showing = actions.showing, listening = actions.listening;
   const rows: PassRow[] = [
     ...edits.flatMap((e): PassRow[] => {
@@ -209,9 +198,7 @@ export function passEntries(f: PassFacts, { thread, edits, rejected, actions, ne
       const sentTask = sent ? taskById.get(sent.id) : undefined;
       const busy = !!sent && isWorking(sent.state);
       const workingStatus = busy ? (handedOffAt(sent) ?? word) : word;
-      const liveStep = busy ? liveStepOf(sentTask?.id) : undefined;
-      const baseTip = rail ? editRowTooltip(e, { change: editChange, ...rail, version, status: word ?? decision, by: modelAt(sent) }) : undefined;
-      const tip = baseTip && liveStep ? { ...baseTip, detail: liveStep } : baseTip;
+      const tip = rail ? editRowTooltip(e, { change: editChange, ...rail, version, status: word ?? decision, by: modelAt(sent) }) : undefined;
       const isCardAction = (!!sentTask && (isAddRequest(sentTask) || isRejectRequest(sentTask))) || adding(e);
       return [{ key, id: editKey(e.previous[0] ?? e), was: e.previous.map(editKey),
         at, displayAt, mark: displayAt, hover: { threadId: thread.id, editKey: key },
@@ -233,9 +220,7 @@ export function passEntries(f: PassFacts, { thread, edits, rejected, actions, ne
       const callWord = c.state === "revising" ? (revisionWord(c.run, { recheck: !!c.run && isRecheck(c.run), nextQueuedId: actions.nextQueuedId, queuedWord: actions.queuedWord }) ?? "Revising…") : undefined;
       const callBusy = c.state === "revising" && isWorking(c.run?.state);
       const callWorkingStatus = callBusy ? (handedOffAt(c.run) ?? callWord) : callWord;
-      const callLiveStep = callBusy ? liveStepOf(c.run?.id) : undefined;
-      const baseTip = rail ? callRowTooltip({ summary: c.summary, reason: c.reason, tag: c.tag, range: c.range, length: c.length, state: c.state, version: c.version, earlier: c.earlier, word: callWord, by: modelAt(c.run) }) : undefined;
-      const tip = baseTip && callLiveStep ? { ...baseTip, detail: callLiveStep } : baseTip;
+      const tip = rail ? callRowTooltip({ summary: c.summary, reason: c.reason, tag: c.tag, range: c.range, length: c.length, state: c.state, version: c.version, earlier: c.earlier, word: callWord, by: modelAt(c.run) }) : undefined;
       const callTask = c.run ? taskById.get(c.run.id) : undefined;
       const callIsCardAction = !!callTask && (isAddRequest(callTask) || isRejectRequest(callTask));
       return { key: callRowKey(c), id: callRowKey(c), at: c.start, displayAt: c.start, mark: c.at,

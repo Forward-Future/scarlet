@@ -356,6 +356,56 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     expect(await loudnessReady(project, timeline, cache)).toBe(false);
   }, 60_000);
 
+  it("resumes a partial cache in clip order and checks nested gains again after a source changes", async () => {
+    const cache = path.join(dir, "partial-levels");
+    const effect: Effect = { type: "loudnorm", params: { i: -17 }, enabled: true };
+    const timeline = withMaster([effect]);
+    const track = timeline.tracks[1]!;
+    track.effects = [effect];
+    // Cross several reads of the same loud and quiet samples. The second effect on
+    // each clip depends on the first, and both the track and master depend on them.
+    track.clips = Array.from({ length: 12 }, (_, i) => {
+      const start = i % 2 ? 4 : 0;
+      return makeMediaClip("tone", start, start + 1, i, { effects: [effect, effect] });
+    });
+    const original = structuredClone(timeline);
+    const opts = { mediaRoot: dir };
+    const reference = await resolveLoudness(project, timeline, cache, opts);
+    const before = await fs.readdir(cache);
+    expect(await loudnessReady(project, timeline, cache)).toBe(true);
+    expect(await resolveLoudness(project, timeline, cache, opts)).toEqual(reference);
+
+    // Keep both aggregate measurements while removing the quiet clip's inputs.
+    const quietOnly = emptyTimeline(project.id);
+    quietOnly.tracks[1]!.clips = [track.clips[1]!];
+    const quietCache = path.join(dir, "quiet-only");
+    await resolveLoudness(project, quietOnly, quietCache, opts);
+    const removed = await fs.readdir(quietCache);
+    expect(removed).toHaveLength(2);
+    await Promise.all(removed.map(name => fs.rm(path.join(cache, name))));
+
+    const originalRun = ffmpeg.runFfmpeg;
+    let active = 0, peak = 0;
+    const run = vi.spyOn(ffmpeg, "runFfmpeg").mockImplementation(async (...args) => {
+      peak = Math.max(peak, ++active);
+      try { return await originalRun(...args); }
+      finally { active--; }
+    });
+    try {
+      expect(await loudnessReady(project, timeline, cache)).toBe(false);
+      expect(run).not.toHaveBeenCalled();
+      expect(await resolveLoudness(project, timeline, cache, opts)).toEqual(reference);
+      expect(run).toHaveBeenCalledTimes(removed.length);
+      expect(peak).toBe(1);
+      expect(await loudnessReady(project, timeline, cache)).toBe(true);
+      expect((await fs.readdir(cache)).sort()).toEqual(before.sort());
+      expect(timeline).toEqual(original);
+      const relinked = { ...project, media: project.media.map(asset => ({ ...asset, hash: "new-recording" })) };
+      expect(await loudnessReady(relinked, timeline, cache)).toBe(false);
+      expect(run).toHaveBeenCalledTimes(removed.length);
+    } finally { run.mockRestore(); }
+  });
+
   it("keeps the whole length of a long video's sound with its loudness set", async () => {
     // Seventeen clips: the program is mixed in sections and joined before the effects on the whole mix.
     const timeline = emptyTimeline(project.id);

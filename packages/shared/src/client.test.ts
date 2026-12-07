@@ -53,6 +53,42 @@ describe.each(["keepEdits", "unkeepEdits"] as const)("%s", method => {
   });
 });
 
+describe("settings reads", () => {
+  it("uses one read for cards mounted together, then reads afresh even if the previous request is still pending", async () => {
+    let revision = 0;
+    const { client, calls } = engine(() => json({ settings: { talkingToYou: String(++revision) } }));
+    const first = [client.settings(), client.settings(), client.settings()];
+    expect(calls.map(c => c.path)).toEqual(["/settings"]);
+    await Promise.resolve();
+    const second = client.settings();
+    expect((await Promise.all(first)).map(r => r.settings.talkingToYou)).toEqual(["1", "1", "1"]);
+    expect((await second).settings.talkingToYou).toBe("2");
+  });
+
+  it("keeps separate computers, writes and changing credentials out of the batch", async () => {
+    const local = engine(), remote = engine();
+    let token = "one";
+    const rotating = engine(() => json({}), () => token);
+    const jobs = [local.client.settings(), remote.client.settings(), local.client.updateSettings({}),
+      local.client.settings(), local.client.settings(), rotating.client.settings()];
+    token = "two";
+    await Promise.all([...jobs, rotating.client.settings()]);
+    expect(local.calls.map(c => c.method)).toEqual(["GET", "PATCH", "GET"]);
+    expect(remote.calls).toHaveLength(1);
+    expect(rotating.calls.map(c => c.headers.Authorization)).toEqual(["Bearer one", "Bearer two"]);
+  });
+
+  it("lets every card retry a failed read", async () => {
+    let fail = true;
+    const { client, calls } = engine(() => fail ? engineError(503, "busy", "Try again") : json({ settings: {} }));
+    const errors = await Promise.all([failure(client.settings()), failure(client.settings())]);
+    expect(errors.map(e => e.code)).toEqual(["busy", "busy"]);
+    fail = false;
+    await expect(client.settings()).resolves.toEqual({ settings: {} });
+    expect(calls).toHaveLength(2);
+  });
+});
+
 describe("workspace edit lists", () => {
   it("batches independent reads per project and revalidates a later request", async () => {
     const ranges = { "pass/1": { start: 5, end: 6 } };

@@ -13,7 +13,7 @@ import { useShownCutStore } from "../../stores/shownCut";
 import { useUiStore, type AgentContext } from "../../stores/ui";
 import { EmptyState, Icon, Spinner } from "../ui/primitives";
 
-import { findWords, searchTerms } from "./transcriptSearch";
+import { indexSearchWords, searchTerms } from "./transcriptSearch";
 import { SECTION_GAP_SECONDS, transcriptTurns } from "./transcriptTurns";
 import { useTranscriptWindow } from "./useTranscriptWindow";
 
@@ -39,9 +39,26 @@ function transcriptTime(time: number, displayClock?: TimelineDisplayClock) {
   return sample.cutOffset === undefined ? clock(sample.time) : formatDisplayTime(time, displayClock);
 }
 
-// Word text and timing stay fixed across playback, project updates and selections in other paragraphs.
-const WordParagraph = memo(function WordParagraph({ words, from, to, displayClock }: {
-  words: MappedWord[]; from: number; to: number; displayClock?: TimelineDisplayClock;
+// The selection and the current sentence move independently over the same words. Touch only
+// the ends that changed, even when the editor extends a selection through several paragraphs.
+function highlightRange(nodes: NodeListOf<HTMLElement>, mark: (node: HTMLElement, on: boolean) => void) {
+  let first = 0, last = -1;
+  const paint = (a: number, b: number, on: boolean) => {
+    for (let i = a; i <= b; i++) if (nodes[i]) mark(nodes[i]!, on);
+  };
+  return (start: number, end: number) => {
+    paint(first, Math.min(last, start - 1), false);
+    paint(Math.max(first, end + 1), last, false);
+    paint(start, Math.min(end, first - 1), true);
+    paint(Math.max(start, last + 1), end, true);
+    first = start;
+    last = end;
+  };
+}
+
+// Word text and timing stay fixed across playback, searches and selection changes.
+const WordParagraph = memo(function WordParagraph({ words, displayClock }: {
+  words: MappedWord[]; displayClock?: TimelineDisplayClock;
 }) {
   return <p className="reading-passage">{words.map((w, i) => {
     const key = wordKey(w);
@@ -52,17 +69,16 @@ const WordParagraph = memo(function WordParagraph({ words, from, to, displayCloc
     const pause = gap >= INLINE_PAUSE_SECONDS ? formatPause(gap) : undefined;
     return <Fragment key={key}>{i > 0 && " "}{pause && <><span className="reading-pause" data-pause={pause} aria-hidden="true" title={`${pause} pause`} />{" "}</>}<span data-w={w.index} data-word-key={key} data-cut={w.cut ? "" : undefined} role="button" tabIndex={-1}
       data-log-label="Transcript word" data-log-control="transcript-word" aria-label={w.cut ? `${w.word.text} (unused in edit)` : w.word.text}
-      className={`rounded px-[2px] py-0.5 -mx-px cursor-pointer hover:bg-raised data-[current]:bg-hi data-[current]:text-bg data-[current]:hover:bg-hi ${w.cut ? "line-through text-dim decoration-dim/70" : "text-fg"} ${w.index >= from && w.index <= to ? "bg-hi-dim" : ""}`}
+      className={`rounded px-[2px] py-0.5 -mx-px cursor-pointer hover:bg-raised data-[current]:bg-hi data-[current]:text-bg data-[current]:hover:bg-hi ${w.cut ? "line-through text-dim decoration-dim/70" : "text-fg"}`}
       title={w.cut ? `Unused in edit · source ${clock(w.word.start)}` : `${transcriptTime(w.placements[0]!.start, displayClock)}${w.word.speaker ? ` · ${w.word.speaker}` : ""}`}>
       {w.word.text}
     </span></Fragment>;
   })}</p>;
 });
 
-// Moving between search matches changes the highlights directly on their words.
-const TranscriptTurns = memo(function TranscriptTurns({ groups, assets, hasVoices, severalRecordings, selectedFrom, selectedTo, displayClock }: {
+const TranscriptTurns = memo(function TranscriptTurns({ groups, assets, hasVoices, severalRecordings, displayClock }: {
   groups: ReturnType<typeof transcriptTurns>; assets: MediaAsset[]; hasVoices: boolean; severalRecordings: boolean;
-  selectedFrom: number; selectedTo: number; displayClock?: TimelineDisplayClock;
+  displayClock?: TimelineDisplayClock;
 }) {
   return groups.map((g, gi) => {
     const first = g.words[0];
@@ -102,12 +118,9 @@ const TranscriptTurns = memo(function TranscriptTurns({ groups, assets, hasVoice
                 {g.voice || "Voice unclear"}
               </span>
             )}
-            {g.paragraphs.map(paragraph => {
-              const first = paragraph[0]!, last = paragraph.at(-1)!;
-              const overlaps = selectedFrom <= last.index && selectedTo >= first.index;
-              return <WordParagraph key={wordKey(first)} words={paragraph} displayClock={displayClock}
-                from={overlaps ? Math.max(selectedFrom, first.index) : -1} to={overlaps ? Math.min(selectedTo, last.index) : -1} />;
-            })}
+            {g.paragraphs.map(paragraph => (
+              <WordParagraph key={wordKey(paragraph[0]!)} words={paragraph} displayClock={displayClock} />
+            ))}
           </div>
         </div>
       </Fragment>
@@ -168,26 +181,32 @@ export function TranscriptPane({ source, draft, displayClock, onAsk }: { draft?:
   const sel = selFrom != null && selTo != null ? { from: selFrom, to: selTo } : null;
   const setSel = (span: { from: number; to: number } | null) => setSelected(span
     ? { from: wordKey(words[span.from]!), to: wordKey(words[span.to]!) } : null);
+  const selectedFrom = sel ? Math.min(sel.from, sel.to) : 0;
+  const selectedTo = sel ? Math.max(sel.from, sel.to) : -1;
+  const highlightSelection = useRef<ReturnType<typeof highlightRange> | undefined>(undefined);
   useLayoutEffect(() => {
     wordNodes.current = listRef.current?.querySelectorAll<HTMLElement>("[data-w]");
     keyboardStops.current = undefined;
+    highlightSelection.current = wordNodes.current && highlightRange(wordNodes.current,
+      (node, on) => node.classList.toggle("bg-hi-dim", on));
+    return () => highlightSelection.current?.(0, -1);
   }, [indices, page.loading]);
+  useLayoutEffect(() => {
+    highlightSelection.current?.(selectedFrom, selectedTo);
+  }, [indices, page.loading, selectedFrom, selectedTo]);
   useLayoutEffect(() => {
     const nodes = wordNodes.current;
     if (!nodes?.length) return;
     const at = indexWordTimes(words);
     let previous: HTMLElement | undefined;
-    let nearStart = 0, nearEnd = -1;
+    const near = highlightRange(nodes, (node, on) => node.toggleAttribute("data-near", on));
     // Consecutive words usually share a sentence. Only touch words entering or leaving the highlight.
     const highlight = (i: number) => {
       const ends = (k: number) => /[.?!…]["”’)]*$/.test(words[k]?.word.text ?? "");
       let a = Math.max(0, i), b = i;
       while (a > 0 && i - a < 30 && !ends(a - 1)) a--;
       while (b >= 0 && b < words.length - 1 && b - i < 30 && !ends(b)) b++;
-      for (let k = nearStart; k <= nearEnd; k++) if (k < a || k > b) nodes[k]?.removeAttribute("data-near");
-      for (let k = a; k <= b; k++) if (k < nearStart || k > nearEnd) nodes[k]?.setAttribute("data-near", "");
-      nearStart = a;
-      nearEnd = b;
+      near(a, b);
     };
     const update = ({ time, playing }: ReturnType<typeof usePlayerStore.getState>) => {
       const index = at(time);
@@ -213,22 +232,23 @@ export function TranscriptPane({ source, draft, displayClock, onAsk }: { draft?:
 
   // One list of terms both finds the matches and says how many words each one underlines.
   const terms = useMemo(() => searchTerms(query), [query]);
-  const hits = useMemo(() => findWords(words, terms), [words, terms]);
+  const find = useMemo(() => indexSearchWords(words), [words]);
+  const hits = useMemo(() => find(terms), [find, terms]);
   const shownHit = hits.length ? Math.min(hit, hits.length - 1) : -1;
-  // Matches are marked on the words themselves, so the paragraphs aren't drawn again on each key.
+  // Typing another letter often keeps most of the same matches. Leave those words alone.
+  const marked = useRef(new Set<HTMLElement>());
   useLayoutEffect(() => {
     const nodes = wordNodes.current;
-    if (!nodes || !hits.length) return;
-    const marked: HTMLElement[] = [];
-    hits.forEach(start => {
+    const next = new Set<HTMLElement>();
+    for (const start of hits) {
       for (let k = 0; k < terms.length; k++) {
-        const node = nodes[start + k];
-        if (!node) continue;
-        node.setAttribute("data-match", "");
-        marked.push(node);
+        const node = nodes?.[start + k];
+        if (node) next.add(node);
       }
-    });
-    return () => { for (const node of marked) node.removeAttribute("data-match"); };
+    }
+    for (const node of marked.current) if (!next.has(node)) node.removeAttribute("data-match");
+    for (const node of next) if (!marked.current.has(node)) node.setAttribute("data-match", "");
+    marked.current = next;
   }, [hits, terms]);
   // Stepping between hits only repaints the old and new active words.
   useLayoutEffect(() => {
@@ -268,8 +288,6 @@ export function TranscriptPane({ source, draft, displayClock, onAsk }: { draft?:
   ));
 
   const range = sel ? selectionRange(words, sel.from, sel.to) : null;
-  const selectedFrom = sel ? Math.min(sel.from, sel.to) : -1;
-  const selectedTo = sel ? Math.max(sel.from, sel.to) : -1;
   const wordAt = (target: EventTarget) => {
     const index = target instanceof HTMLElement ? target.dataset.w : undefined;
     return index === undefined ? undefined : words[Number(index)];
@@ -437,7 +455,7 @@ export function TranscriptPane({ source, draft, displayClock, onAsk }: { draft?:
         title="Click a word to place the playhead there · Double-click or drag to choose words · Shift + ← → to select"
         onScroll={() => { userScrolledAt.current = Date.now(); }}>
         <TranscriptTurns groups={groups} assets={assets} hasVoices={hasVoices} severalRecordings={severalRecordings}
-          selectedFrom={selectedFrom} selectedTo={selectedTo} displayClock={displayClock} />
+          displayClock={displayClock} />
         {status}
       </div>
     </div>

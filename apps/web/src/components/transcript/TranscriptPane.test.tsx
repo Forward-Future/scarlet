@@ -13,7 +13,7 @@ import { useProjectStore } from "../../stores/project";
 import { usePlayerStore } from "../../stores/player";
 import { useUiStore } from "../../stores/ui";
 import { TranscriptPane } from "./TranscriptPane";
-import { findWords } from "./transcriptSearch";
+import { indexSearchWords } from "./transcriptSearch";
 import { forgetTranscriptPages, transcriptChunks, useTranscriptWindow } from "./useTranscriptWindow";
 
 const duration = 60;
@@ -223,6 +223,28 @@ it("keeps word activation, range selection and timestamp buttons working with de
   expect(usePlayerStore.getState().time).toBe(0);
 });
 
+it("keeps just the selected words lit when a drag shrinks, reverses and the missing first page arrives", async () => {
+  vi.mocked(api.transcript).mockRejectedValueOnce(new Error("Retry")).mockRejectedValueOnce(new Error("Missing first minute"));
+  await act(async () => root.render(<MemoryRouter><TranscriptPane source={{ ...source, duration: 120 }} onAsk={() => {}} /></MemoryRouter>));
+  const selected = () => [...container.querySelectorAll(".reading-passage .bg-hi-dim")].map(node => node.textContent);
+  const mouse = (i: number, type: string) => act(async () => { at(i).dispatchEvent(new MouseEvent(type, { bubbles: true })); });
+  await mouse(52, "mousedown");
+  await mouse(56, "mouseover");
+  expect(selected()).toEqual(["word112", "word113", "word114", "word115", "word116"]);
+  await mouse(53, "mouseover");
+  expect(selected()).toEqual(["word112", "word113"]);
+  await mouse(51, "mouseover");
+  await mouse(51, "mouseup");
+  expect(selected()).toEqual(["word111", "word112"]);
+  await search("word11");
+  await act(async () => button("Retry transcript")!.click());
+  expect(selected()).toEqual(["word111", "word112"]);
+  expect(at(11).dataset.match).toBe("current");
+  expect(at(111).dataset.match).toBe("");
+  await act(async () => button("Clear")!.click());
+  expect(selected()).toEqual([]);
+});
+
 it("places the playhead on a clicked word without playing, and says so on hover rather than offering to play", async () => {
   await mount();
   const play = vi.spyOn(player, "play");
@@ -236,9 +258,21 @@ it("places the playhead on a clicked word without playing, and says so on hover 
   expect([at(7).title, list.title].join(" ")).not.toMatch(/\bplay\b|play from/i);
 });
 
+it("keeps unchanged matches marked while the search narrows and the current match moves", async () => {
+  await mount();
+  await search("word");
+  expect(at(0).dataset.match).toBe("current");
+  const unchanged = vi.spyOn(at(11), "setAttribute");
+  await search("word1");
+  expect(at(0).dataset.match).toBeUndefined();
+  expect(at(1).dataset.match).toBe("current");
+  expect(at(11).dataset.match).toBe("");
+  expect(unchanged).not.toHaveBeenCalledWith("data-match", "");
+});
+
 it("underlines only the searched words when the search holds a mark that is no word", async () => {
   // "a -": the dash is no word, so each match is the one word, not that word and the one after it.
-  expect(findWords([{ word: { text: "a" } }, { word: { text: "-" } }], "a -")).toEqual([0]);
+  expect(indexSearchWords([{ word: { text: "a" } }, { word: { text: "-" } }])("a -")).toEqual([0]);
   await mount();
   await search("word4 -");
   expect(at(4).hasAttribute("data-match")).toBe(true);

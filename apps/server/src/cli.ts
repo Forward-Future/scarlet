@@ -12,14 +12,12 @@
  *
  *   SCARLET_READY {"port":N,"url":"http://127.0.0.1:N","token":"sct_...","userId":"usr_...","dataDir":"..."}
  */
-import { DeviceLinks, devices } from "./devices/links.js";
 import { existsSync, fstatSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { isSea } from "node:sea";
 import { fileURLToPath } from "node:url";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { logMachine, settingsLine } from "./services/machine.js";
 
 function parseArgs(argv: string[]) {
   const out: Record<string, string | boolean> = {};
@@ -78,7 +76,11 @@ async function runServe(argv: string[]) {
   }
   // Analysis workers and agent tool connections use the same executable.
   // Initialize the HTTP engine only in the process that will serve requests.
-  const [{ serve }, { createApp }, { accessToken, localUser, publishDesktopSession }, { attachWebSocket }, { DEFAULT_POSTHOG_KEY, SCARLET_VERSION }, { humanDuration }] = await Promise.all([
+  const [
+    { DeviceLinks, devices }, { logMachine, settingsLine }, { serve }, { createApp },
+    { accessToken, localUser, publishDesktopSession }, { attachWebSocket }, { DEFAULT_POSTHOG_KEY, SCARLET_VERSION }, { humanDuration },
+  ] = await Promise.all([
+    import("./devices/links.js"), import("./services/machine.js"),
     import("@hono/node-server"), import("./app.js"), import("./auth.js"), import("./ws.js"),
     import("./telemetry/config.js"), import("./logText.js"),
   ]);

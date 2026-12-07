@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { Note } from "@scarlet/timeline";
 import { clock, plural } from "../../lib/format";
 import { blurOnPointerClick } from "../../lib/hotkeys";
+import { useAgentAvailability } from "../../components/agent/AgentChip";
 import { Icon } from "../../components/ui/primitives";
 import { usePlayerStore } from "../../stores/player";
 
@@ -140,8 +141,14 @@ export function NoteSavedNotice({ saved, boxBusy, onEditInstead, onBackToEdit, o
     <Icon name="check" size={12} />
     <span className="note-saved-text">Saved as a note at {clock(saved.note.time)}</span>
     <span className="note-saved-sep" aria-hidden="true">·</span>
-    <button type="button" disabled={saved.sending || boxBusy} title={boxBusy ? "Finish your current message first" : undefined}
-      onClick={() => onEditInstead(saved)}>Edit now instead</button>
+    <EditNoteButton sending={saved.sending} boxBusy={boxBusy} onClick={() => onEditInstead(saved)} />
     {saved.error && <span className="note-saved-error" role="alert" title={saved.error}>{saved.error}</span>}
   </div>;
+}
+
+// Only a visible offer to edit a saved note needs to follow changes in model availability.
+function EditNoteButton({ sending, boxBusy, onClick }: { sending?: boolean; boxBusy: boolean; onClick(): void }) {
+  const needsBox = !useAgentAvailability().effective && boxBusy;
+  return <button type="button" disabled={sending || needsBox} title={needsBox ? "Finish your current message first" : undefined}
+    onClick={onClick}>Edit now instead</button>;
 }

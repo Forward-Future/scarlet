@@ -20,6 +20,25 @@ afterEach(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
+it("keeps storage results in name order across batches of active and trashed projects", async () => {
+  const { ctx } = workspace;
+  const expected = [];
+  for (let i = 10; i >= 0; i--) {
+    const name = (i % 2 ? "episode " : "Episode ") + String(i).padStart(2, "0");
+    const project = ctx.repos.projects.insert(createProject(name));
+    ctx.paths.ensureProject(project.id);
+    const render = "rnd_" + i + ".mp4";
+    writeFileSync(join(ctx.paths.renders(project.id), render), "preview");
+    ctx.repos.projects.putMedia(project.id, { id: "camera" + i, name: "Camera", path: "camera.mp4", kind: "video" }, "ready");
+    const trashed = i % 3 === 1;
+    if (trashed) ctx.repos.projects.softDelete(project.id);
+    expected.unshift({ name, renders: trashed ? [] : [render], missingSource: !trashed });
+  }
+  const listed = await storageProjects(ctx);
+  expect(listed.map(({ name, renders, missingSource }) => ({ name, renders, missingSource })))
+    .toEqual([...expected, { name: "Storage claim", renders: [], missingSource: false }]);
+});
+
 it("keeps a cached render made after the clear was decided, and deletes only the ones it claimed", async () => {
   const dir = workspace.ctx.paths.segments(id);
   const segment = "b".repeat(64) + ".mp4";

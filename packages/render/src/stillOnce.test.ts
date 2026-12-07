@@ -90,7 +90,20 @@ it("fits once a see-through graphic over a photo, and draws one frame of each as
   expect(one.now.equals(one.before)).toBe(true);
 });
 
-it("keeps a still's picture effects and drop shadow on every frame, reading the file once", async () => {
+it("filters a stationary photo once and keeps its fades on the clip clock", async () => {
+  const photo = makeMediaClip("photo", 0, 2.1, 0.17, {
+    videoFadeIn: 0.4, videoFadeOut: 0.6, effects: [
+      { type: "blur", enabled: true, params: { sigma: 7 } },
+      { type: "color", enabled: true, params: { saturation: 0.6 } },
+      { type: "grain", enabled: false, params: {} },
+    ],
+  });
+  const result = await nowAndBefore(30000 / 1001, [photo], { start: 0.31, end: 2.4 });
+  expect(result.graph).toMatch(/gblur=.*eq=.*scale=.*loop=loop=-1.*fade=t=in.*fade=t=out/);
+  expect(result.now.equals(result.before)).toBe(true);
+});
+
+it("keeps a still's changing effects and drop shadow on every frame, reading the file once", async () => {
   const grain = makeMediaClip("photo", 0, 1, 0, { id: "grain", effects: [{ id: "e", type: "grain", params: { amount: 0.3 } }] });
   const result = await nowAndBefore(30, [grain], { start: 0, end: 1 });
   // Grain moves every frame, so the picture is repeated before it.

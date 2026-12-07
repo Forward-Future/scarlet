@@ -5,12 +5,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { renderToString } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
-import type { TaskEvent } from "@scarlet/shared";
+import type { Task, TaskEvent } from "@scarlet/shared";
 import { api } from "../src/lib/client";
 import { runItems, runLines } from "../src/lib/taskRun";
 import { RunBundle } from "../src/components/review/RunBundle";
 import { buildDb, PRJ } from "../src/lib/mock/fixtures";
 import { SimpleWorkspace } from "../src/pages/SimpleWorkspace";
+import { useHostsStore } from "../src/stores/hosts";
 import { usePlayerStore } from "../src/stores/player";
 import { useProjectStore } from "../src/stores/project";
 import { useUiStore } from "../src/stores/ui";
@@ -34,28 +35,47 @@ const history: TaskEvent[] = Array.from({ length: 1500 }, (_, i) => ({
 describe("open editor with 60 pending decisions and 240 completed edits", () => {
   let root: Root, seq: number;
   const container = document.createElement("div");
+  const oldHosts = useHostsStore.getState();
+  const oldUi = useUiStore.getState();
+  const open = async (past: Task[] = []) => {
+    if (past.length) useHostsStore.setState({ hosts: db.hosts });
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings });
+    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: project.head!, edits: [] });
+    useUiStore.setState({ wsStatus: "open", agentDraft: "", agentContext: null });
+    usePlayerStore.setState({ playing: false, time: 0 });
+    useProjectStore.setState({ current: {
+      id: PRJ, project, timeline: db.timelines[project.head!]!, media: project.media, changes, notes: [], renders: [],
+      tasks: [...past, task], taskEvents: { [task.id]: history }, versions: db.versions[PRJ],
+    }, status: "ready", loadTaskEvents: async () => {} });
+    root = createRoot(container);
+    flushSync(() => root.render(<MemoryRouter initialEntries={["/p/" + PRJ]}><SimpleWorkspace /></MemoryRouter>));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (container.querySelectorAll(".simple-turn").length < 300 || !container.querySelector("#simple-review-rail")?.textContent?.includes("Looking at the timeline")) {
+      throw new Error("Expected the loaded conversation and active run");
+    }
+  };
   const options = {
-    async setup() {
-      vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings });
-      vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-      vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-      vi.spyOn(api, "threadEdits").mockResolvedValue({ version: project.head!, edits: [] });
-      useUiStore.setState({ wsStatus: "open", agentDraft: "", agentContext: null });
-      usePlayerStore.setState({ playing: false, time: 0 });
-      useProjectStore.setState({ current: {
-        id: PRJ, project, timeline: db.timelines[project.head!]!, media: project.media, changes, notes: [], renders: [],
-        tasks: [task], taskEvents: { [task.id]: history }, versions: db.versions[PRJ],
-      }, status: "ready", loadTaskEvents: async () => {} });
-      root = createRoot(container);
-      flushSync(() => root.render(<MemoryRouter initialEntries={["/p/" + PRJ]}><SimpleWorkspace /></MemoryRouter>));
-      await new Promise(resolve => setTimeout(resolve, 0));
-      if (container.querySelectorAll(".simple-turn").length < 300 || !container.querySelector("#simple-review-rail")?.textContent?.includes("Looking at the timeline")) {
-        throw new Error("Expected the loaded conversation and active run");
-      }
-    },
-    teardown() { root.unmount(); vi.restoreAllMocks(); },
+    setup: () => open(),
+    teardown() { root.unmount(); useHostsStore.setState(oldHosts, true); useUiStore.setState(oldUi, true); vi.restoreAllMocks(); },
     time: 600, iterations: 5,
   };
+  const past = changes.map((change, i) => ({
+    ...task, id: "request" + i, state: "done" as const, context: { threadId: change.threadId },
+    instruction: "Review passage " + i, changeIds: [change.id], summary: change.description,
+  }));
+  bench("ten background render updates with 300 previous requests", () => {
+    for (let i = 0; i < 10; i++) flushSync(() => useProjectStore.setState(s => ({
+      current: { ...s.current!, renders: [...s.current!.renders] },
+    })));
+  }, { ...options, iterations: 20, setup: () => open(past) });
+  bench("switch the editing model with 300 previous requests", () => {
+    const model = useUiStore.getState().agent.model === "opus" ? "sonnet" : "opus";
+    flushSync(() => useUiStore.setState({ agent: { agent: "claude", model } }));
+    const label = container.querySelector(".simple-model")?.getAttribute("aria-label") ?? "";
+    if (!label.toLowerCase().includes(model)) throw new Error("Model did not switch: " + label);
+  }, { ...options, iterations: 20, setup: () => open(past) });
   function publish(event: Pick<TaskEvent, "type" | "text" | "data">) {
     seq++;
     flushSync(() => useProjectStore.getState().applyEvent({
@@ -84,12 +104,28 @@ describe("open editor with 60 pending decisions and 240 completed edits", () => 
       await press(false);
     }
   }, options);
+  const stepTimes: number[] = [];
   bench("restore a 1,500-event run and display its next ten updates", () => {
     seq = 0;
     flushSync(() => useProjectStore.setState(s => ({ current: { ...s.current!, taskEvents: { [task.id]: history } } })));
-    for (let i = 1; i <= 10; i++) publish({ type: "log", text: "Checking passage " + i, data: { kind: "editor_progress" } });
+    for (let i = 1; i <= 10; i++) {
+      const start = performance.now();
+      publish({ type: "log", text: "Checking passage " + i, data: { kind: "editor_progress" } });
+      stepTimes.push(performance.now() - start);
+    }
     if (!container.querySelector("#simple-review-rail")?.textContent?.includes("Checking passage 10")) throw new Error("Active edit did not update");
-  }, options);
+  }, {
+    ...options,
+    iterations: 25,
+    teardown() {
+      // Separate the cost of one live update from restoring history. Includes React's commit, excludes native paint.
+      stepTimes.sort((a, b) => a - b);
+      const p95 = stepTimes[Math.ceil(stepTimes.length * .95) - 1];
+      if (p95 !== undefined) console.log(`One progress update, ${stepTimes.length} samples, p95 ${p95.toFixed(2)} ms`);
+      stepTimes.length = 0;
+      options.teardown();
+    },
+  });
 });
 
 describe("long run details", () => {
