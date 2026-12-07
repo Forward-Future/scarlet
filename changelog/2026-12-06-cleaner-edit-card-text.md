@@ -1,3 +1,3 @@
 ## December 6, 2026
 
-- Made edit review cards easier to scan by putting what to check on its own line, turning source URLs into short clickable links, keeping Scarlet's notes brief, and removing stray "Zoom to 100%" labels from graphics.
+- Simplified edit review cards to at most 3 lines: clean title with short clickable source links on the first line (no stray "Zoom to 100%" on graphics), a distinct check line when flagged, and a concise expandable note below.
