@@ -380,9 +380,11 @@ function timelineFallbackDetail(edit: EditLike, { timeline, fps }: RowTooltipCon
         if (clip.kind !== "media" || !overlaps(rangeOf(clip))) continue;
         const rawKfs = clip.keyframes ?? [];
         const kfs = rawKfs.map(k => k.transform?.scale).filter((s): s is number => typeof s === "number");
-        if (kfs.length > 1 && kfs[0] !== kfs.at(-1)) {
-          if (kind === "zoom" && kfs.some(s => s > 1.001)) return { detail: zoomRangeWords(kfs[0]!, kfs.at(-1)!) };
-          if (kind === "reframe" && kfs.every(s => s <= 1.001)) return { detail: `Scales to ${percent(kfs.at(-1)!)}` };
+        const fromPct = kfs.length > 1 ? Math.round(kfs[0]! * 100) : undefined;
+        const toPct = kfs.length > 1 ? Math.round(kfs.at(-1)! * 100) : undefined;
+        if (fromPct !== undefined && toPct !== undefined && fromPct !== toPct) {
+          if (kind === "zoom" && kfs.some(s => Math.round(s * 100) > 100)) return { detail: zoomRangeWords(kfs[0]!, kfs.at(-1)!) };
+          if (kind === "reframe" && kfs.every(s => Math.round(s * 100) <= 100)) return { detail: `Scales to ${toPct}%` };
         }
         if (kind === "reframe") {
           const maskKfs = rawKfs.filter(k => k.mask);
@@ -407,9 +409,9 @@ function timelineFallbackDetail(edit: EditLike, { timeline, fps }: RowTooltipCon
         }
         const tr = clip.transform;
         if (tr) {
-          if (kind === "zoom" && typeof tr.scale === "number" && tr.scale > 1.001) return { detail: `Zoom to ${percent(tr.scale)}` };
+          if (kind === "zoom" && typeof tr.scale === "number" && Math.round(tr.scale * 100) > 100) return { detail: `Zoom to ${percent(tr.scale)}` };
           if (kind === "reframe") {
-            if (typeof tr.scale === "number" && tr.scale < 0.999) return { detail: `Inset at ${percent(tr.scale)}` };
+            if (typeof tr.scale === "number" && Math.round(tr.scale * 100) < 100) return { detail: `Inset at ${percent(tr.scale)}` };
             if (typeof tr.rotation === "number" && Math.abs(tr.rotation) > 0.1) return { detail: `Rotated ${Math.round(tr.rotation * 10) / 10}°` };
             const cropped = (tr.cropLeft ?? 0) > 0 || (tr.cropRight ?? 0) > 0 || (tr.cropTop ?? 0) > 0 || (tr.cropBottom ?? 0) > 0;
             const moved = Math.abs(tr.x ?? 0) > 0.005 || Math.abs(tr.y ?? 0) > 0.005;

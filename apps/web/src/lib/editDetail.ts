@@ -12,7 +12,8 @@ const TOUCH = 0.05;
 /** A quote longer than this is cut short. */
 const QUOTE_MOST = 90;
 
-const percent = (value: number) => `${Math.round(value * 100)}%`;
+const roundedPercent = (value: number) => Math.round(value * 100);
+const percent = (value: number) => `${roundedPercent(value)}%`;
 const degrees = (value: number) => `${Math.round(value * 10) / 10}°`;
 const seconds = (value: number) => `${Math.round(value * 10) / 10} s`;
 const maskWords = (mask: { shape?: unknown; angle?: unknown } | undefined, animated: boolean) => {
@@ -180,9 +181,11 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
       for (const { clip } of hits) {
         const rawKfs = clip.keyframes ?? [];
         const scales = rawKfs.map(k => k.transform?.scale).filter((s): s is number => typeof s === "number");
-        if (scales.length > 1 && scales[0] !== scales.at(-1)) {
-          if (edit.kind === "zoom" && scales.some(s => s > 1.001)) return `Zooms ${percent(scales[0]!)} → ${percent(scales.at(-1)!)}`;
-          if (edit.kind === "reframe" && scales.every(s => s <= 1.001)) return `Scales ${percent(scales[0]!)} → ${percent(scales.at(-1)!)}`;
+        const fromPct = scales.length > 1 ? roundedPercent(scales[0]!) : undefined;
+        const toPct = scales.length > 1 ? roundedPercent(scales.at(-1)!) : undefined;
+        if (fromPct !== undefined && toPct !== undefined && fromPct !== toPct) {
+          if (edit.kind === "zoom" && scales.some(s => roundedPercent(s) > 100)) return `Zooms ${fromPct}% → ${toPct}%`;
+          if (edit.kind === "reframe" && scales.every(s => roundedPercent(s) <= 100)) return `Scales ${fromPct}% → ${toPct}%`;
         }
         if (edit.kind === "reframe") {
           const maskKfs = rawKfs.filter(k => k.mask);
@@ -192,9 +195,9 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
         }
         const tr = clip.transform;
         if (tr) {
-          if (edit.kind === "zoom" && typeof tr.scale === "number" && tr.scale > 1.001) return `Zoom to ${percent(tr.scale)}`;
+          if (edit.kind === "zoom" && typeof tr.scale === "number" && roundedPercent(tr.scale) > 100) return `Zoom to ${percent(tr.scale)}`;
           if (edit.kind === "reframe") {
-            if (typeof tr.scale === "number" && tr.scale < 0.999) return `Inset at ${percent(tr.scale)}`;
+            if (typeof tr.scale === "number" && roundedPercent(tr.scale) < 100) return `Inset at ${percent(tr.scale)}`;
             if (typeof tr.rotation === "number" && Math.abs(tr.rotation) > 0.1) return `Rotated ${degrees(tr.rotation)}`;
           }
         }
@@ -235,15 +238,46 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
 
   const ops = change.ops as Op[];
   const clips = new Map<string, Clip>();
+  const clipTrackOf = new Map<string, string>();
   const trackOf = new Map<string, { kind: string; name: string }>();
+  const baseVideoId = timeline?.tracks.find(t => t.kind === "video")?.id;
   for (const track of timeline?.tracks ?? []) {
     trackOf.set(track.id, { kind: track.kind, name: track.name });
-    for (const clip of track.clips) if (!clips.has(clip.id)) clips.set(clip.id, clip);
+    for (const clip of track.clips) {
+      if (!clips.has(clip.id)) clips.set(clip.id, clip);
+      if (!clipTrackOf.has(clip.id)) clipTrackOf.set(clip.id, track.id);
+    }
   }
   for (const op of ops) {
-    const track = op.op === "addTrack" ? op.track as { id?: string; kind?: string; name?: string } | undefined : undefined;
-    if (track?.id && track.kind) trackOf.set(track.id, { kind: track.kind, name: track.name ?? "" });
+    const track = op.op === "addTrack" ? op.track as { id?: string; kind?: string; name?: string; clips?: Clip[] } | undefined : undefined;
+    if (track?.id && track.kind) {
+      trackOf.set(track.id, { kind: track.kind, name: track.name ?? "" });
+      if (Array.isArray(track.clips)) {
+        for (const clip of track.clips) if (!clipTrackOf.has(clip.id)) clipTrackOf.set(clip.id, track.id);
+      }
+    }
+    if (op.op === "addClip" && typeof op.trackId === "string") {
+      const clip = op.clip as { id?: unknown } | undefined;
+      if (typeof clip?.id === "string" && !clipTrackOf.has(clip.id)) clipTrackOf.set(clip.id, op.trackId);
+    }
+    if (op.op === "splitClip" && typeof op.clipId === "string" && typeof op.newClipId === "string") {
+      const parentTrack = clipTrackOf.get(op.clipId);
+      if (parentTrack && !clipTrackOf.has(op.newClipId)) clipTrackOf.set(op.newClipId, parentTrack);
+    }
   }
+  // A graphic or overlay save often bundles a camera side-shift on the base video track to make room beside the
+  // speaker. That framing shift is support for the graphic, not a separate zoom to tack onto the graphic's heading.
+  const hasOverlaidClip = edit.kind === "graphic" || (edit.kind === "overlay" && ops.some(op => {
+    if (op.op === "addClip" && typeof op.trackId === "string") {
+      const track = trackOf.get(op.trackId);
+      return track?.kind === "video" && op.trackId !== baseVideoId;
+    }
+    if (op.op === "addTrack") {
+      const track = op.track as { id?: string; kind?: string; clips?: Clip[] } | undefined;
+      return track?.kind === "video" && track.id !== baseVideoId && Array.isArray(track.clips) && track.clips.length > 0;
+    }
+    return false;
+  }));
 
   const saidAddedClip = (clip: Clip | undefined, trackId: unknown): (string | undefined)[] => {
     if (!clip || !near(rangeOf(clip))) return [];
@@ -273,46 +307,52 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
       const patch = op.patch && typeof op.patch === "object" ? op.patch as Record<string, unknown> : {};
       const name = mediaName(clip);
       const lines: (string | undefined)[] = [];
+      const isBundledCameraFraming = hasOverlaidClip && baseVideoId !== undefined && typeof op.clipId === "string" && clipTrackOf.get(op.clipId) === baseVideoId;
       const transform = patch.transform as { scale?: unknown; rotation?: unknown; flipX?: unknown; flipY?: unknown; borderWidth?: unknown; shadow?: unknown } | undefined;
       const rawKfs = Array.isArray(patch.keyframes)
         ? (patch.keyframes as { transform?: { scale?: unknown; rotation?: unknown; cropLeft?: unknown; cropRight?: unknown; cropTop?: unknown; cropBottom?: unknown }; mask?: Record<string, unknown> }[])
         : [];
-      const keyframes = rawKfs.map(k => k.transform?.scale).filter((s): s is number => typeof s === "number");
-      if (keyframes.length > 1 && keyframes[0] !== keyframes.at(-1)) {
-        if (edit.kind !== "reframe" || keyframes.every(s => s <= 1.001)) {
-          lines.push(`${edit.kind === "zoom" ? "Zooms" : "Scales"} ${percent(keyframes[0]!)} → ${percent(keyframes.at(-1)!)}`);
+      if (!isBundledCameraFraming) {
+        const keyframes = rawKfs.map(k => k.transform?.scale).filter((s): s is number => typeof s === "number");
+        const fromPct = keyframes.length > 1 ? roundedPercent(keyframes[0]!) : undefined;
+        const toPct = keyframes.length > 1 ? roundedPercent(keyframes.at(-1)!) : undefined;
+        if (fromPct !== undefined && toPct !== undefined && fromPct !== toPct) {
+          if (edit.kind !== "reframe" || keyframes.every(s => roundedPercent(s) <= 100)) {
+            lines.push(`${edit.kind === "zoom" ? "Zooms" : "Scales"} ${fromPct}% → ${toPct}%`);
+          }
+        } else if (typeof transform?.scale === "number") {
+          const pct = roundedPercent(transform.scale);
+          if (pct > 100 && edit.kind !== "reframe") lines.push(`Zoom to ${pct}%`);
+          else if (pct < 100) lines.push(`Inset at ${pct}%`);
         }
-      } else if (typeof transform?.scale === "number") {
-        if (transform.scale > 1.001 && edit.kind !== "reframe") lines.push(`Zoom to ${percent(transform.scale)}`);
-        else if (transform.scale < 0.999) lines.push(`Inset at ${percent(transform.scale)}`);
+        const rotations = rawKfs.map(k => k.transform?.rotation).filter((r): r is number => typeof r === "number");
+        if (rotations.length > 1 && rotations[0] !== rotations.at(-1)) {
+          lines.push(`Rotates ${degrees(rotations[0]!)} → ${degrees(rotations.at(-1)!)}`);
+        } else if (typeof transform?.rotation === "number" && Math.abs(transform.rotation) > 0.1) {
+          lines.push(`Rotated ${degrees(transform.rotation)}`);
+        }
+        const cropAnim = (["cropLeft", "cropRight", "cropTop", "cropBottom"] as const).some(side => {
+          const vals = rawKfs.map(k => k.transform?.[side]).filter((v): v is number => typeof v === "number");
+          return vals.length > 1 && vals.some(v => v !== vals[0]);
+        });
+        if (cropAnim) lines.push("Animated crop");
+        const maskKfs = rawKfs.filter(k => k.mask && typeof k.mask === "object");
+        if (patch.mask === null) {
+          lines.push("Removed mask");
+        } else if ((patch.mask && typeof patch.mask === "object") || maskKfs.length > 0) {
+          const clipMask = clip?.kind === "media" ? clip.mask : undefined;
+          const maskObj = (patch.mask && typeof patch.mask === "object" ? patch.mask : clipMask) as { shape?: unknown; angle?: unknown } | undefined;
+          lines.push(maskWords(maskObj, maskKfs.length > 1));
+        }
+        if (transform?.flipX && transform?.flipY) lines.push("Flipped horizontally & vertically");
+        else if (transform?.flipX) lines.push("Flipped horizontally");
+        else if (transform?.flipY) lines.push("Flipped vertically");
+        const hasBorder = typeof transform?.borderWidth === "number" && transform.borderWidth > 0;
+        const hasShadow = Boolean(transform?.shadow);
+        if (hasBorder && hasShadow) lines.push("Border & drop shadow");
+        else if (hasBorder) lines.push("Border");
+        else if (hasShadow) lines.push("Drop shadow");
       }
-      const rotations = rawKfs.map(k => k.transform?.rotation).filter((r): r is number => typeof r === "number");
-      if (rotations.length > 1 && rotations[0] !== rotations.at(-1)) {
-        lines.push(`Rotates ${degrees(rotations[0]!)} → ${degrees(rotations.at(-1)!)}`);
-      } else if (typeof transform?.rotation === "number" && Math.abs(transform.rotation) > 0.1) {
-        lines.push(`Rotated ${degrees(transform.rotation)}`);
-      }
-      const cropAnim = (["cropLeft", "cropRight", "cropTop", "cropBottom"] as const).some(side => {
-        const vals = rawKfs.map(k => k.transform?.[side]).filter((v): v is number => typeof v === "number");
-        return vals.length > 1 && vals.some(v => v !== vals[0]);
-      });
-      if (cropAnim) lines.push("Animated crop");
-      const maskKfs = rawKfs.filter(k => k.mask && typeof k.mask === "object");
-      if (patch.mask === null) {
-        lines.push("Removed mask");
-      } else if ((patch.mask && typeof patch.mask === "object") || maskKfs.length > 0) {
-        const clipMask = clip?.kind === "media" ? clip.mask : undefined;
-        const maskObj = (patch.mask && typeof patch.mask === "object" ? patch.mask : clipMask) as { shape?: unknown; angle?: unknown } | undefined;
-        lines.push(maskWords(maskObj, maskKfs.length > 1));
-      }
-      if (transform?.flipX && transform?.flipY) lines.push("Flipped horizontally & vertically");
-      else if (transform?.flipX) lines.push("Flipped horizontally");
-      else if (transform?.flipY) lines.push("Flipped vertically");
-      const hasBorder = typeof transform?.borderWidth === "number" && transform.borderWidth > 0;
-      const hasShadow = Boolean(transform?.shadow);
-      if (hasBorder && hasShadow) lines.push("Border & drop shadow");
-      else if (hasBorder) lines.push("Border");
-      else if (hasShadow) lines.push("Drop shadow");
       if (typeof patch.volume === "number") lines.push(`${name ? `${name} ` : "Sound "}${gain(patch.volume)}`);
       if ("volumeKeyframes" in patch) {
         const volume = typeof patch.volume === "number" ? patch.volume : clip?.kind === "media" ? clip.volume ?? 1 : 1;

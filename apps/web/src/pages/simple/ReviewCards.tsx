@@ -7,10 +7,10 @@ import { SourceLink, SourceRow } from "../../components/review/EditSource";
 import { OtherTakes } from "../../components/review/OtherTakes";
 import { ReviewActions } from "../../components/review/ReviewActions";
 import { AddTodo, EditVersion, RejectEdit, type RejectedEdit } from "../../components/review/ThreadEdits";
-import { Linked, linkedText } from "../../components/ui/Linked";
+import { Linked, SourceLinks, linkedText } from "../../components/ui/Linked";
 import { Icon } from "../../components/ui/primitives";
 import { useProjectStore } from "../../stores/project";
-import { editNote } from "../../lib/editKind";
+import { editCardContent, editNote, editRowTitle } from "../../lib/editKind";
 import { clock as clockLabel, lengthLabel } from "../../lib/format";
 import { blurOnPointerClick, useHotkeys } from "../../lib/hotkeys";
 import { ariaKeyShortcut, matchesBinding, matchesShortcut, shortKeyLabel, useShortcutsStore } from "../../stores/shortcuts";
@@ -26,13 +26,13 @@ import { approves, checkSpan, inFullScreen, letGo, type Listening, type Side } f
  * Scarlet's note in the card's row: up to two lines, and a longer note opens in full on a click and folds again on the
  * next. A call Scarlet hasn't checked yet says so first.
  */
-function EditNote({ text, unchecked }: { text: string; unchecked?: boolean }) {
+function EditNote({ text, unchecked, compact }: { text: string; unchecked?: boolean; compact?: boolean }) {
   const { ref, clipped, open, opens, toggle } = useClippedExpand<HTMLHeadingElement>(text, 0);
   // No button: the pointer changes over a clipped note, and the hover title carries it for anyone not clicking.
   return <h2 ref={ref} className={`edit-card-title${open ? " is-open" : clipped ? " is-clipped" : ""}`}
-    title={open ? undefined : linkedText(text)}
+    title={open ? undefined : linkedText(text, compact)}
     aria-expanded={opens ? open : undefined} onClick={opens ? toggle : undefined}>
-    {unchecked && <span className="edit-card-unchecked">Not checked yet. </span>}<Linked text={text} /></h2>;
+    {unchecked && <span className="edit-card-unchecked">Not checked yet. </span>}<Linked text={text} compact={compact} /></h2>;
 }
 
 /**
@@ -239,22 +239,28 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
   asking?: { run: Task; answer?(): void };
 }) {
   const restored = useRestored(projectId, editKey(reviewingEdit));
-  const checks = reviewingEdit.checks;
-  const hasSeveral = !!checks && checks.length > 1;
-  const note = <EditNote key={editKey(reviewingEdit)} text={editNote(hasSeveral ? { ...reviewingEdit, check: undefined } : reviewingEdit, !!reviewRange)} />;
+  const content = editCardContent(reviewingEdit, !!reviewRange);
+  const hasSeveral = content.checks.length > 1;
+  const fallbackLabel = !editDid && !shownMarker && !selectedMoment ? editRowTitle(reviewingEdit).trim() : "";
+  const heading = editDid ?? (fallbackLabel && (content.checks.length > 0 || content.sources.length > 0 || (content.note && fallbackLabel.toLowerCase() !== content.note.trim().toLowerCase()))
+    ? <p className="edit-card-what">{fallbackLabel}</p> : undefined);
+  const note = content.note ? <EditNote key={editKey(reviewingEdit)} text={content.note} compact /> : null;
   const checkTimeLink = (range: TimeRange, index: number, cue?: string) =>
     <button type="button" className="simple-link edit-card-check-time" aria-label={cue && `Check: ${cue}, ${checkSpan(range)}`}
       title={`Play the part to check, ${checkSpan(range)}`} onClick={e => { blurOnPointerClick(e); onPlayCheck(index); }}>{checkSpan(range)}</button>;
+  const structured = Boolean(heading || content.checks.length > 0 || content.sources.length > 0);
   return <section className={restored ? "edit-card is-restored" : "edit-card"} role="region" aria-label="Applied edit">
     {/* Whose footage is playing, and nothing else: the lit icon in the row under it is the way back, and names its key. */}
     {visiting && <PlayingTakenOut at={visiting.at} />}
     <div className="edit-card-bar">
-      {/* The note explains the choice and includes any cue for the editor to check. */}
-      {/* It's on up to two lines, so an edit with a short note is a single line. A clipped note opens on a click. */}
-      {editDid || hasSeveral ? <div className="edit-card-text">{editDid}{note}
-        {hasSeveral && <ul className="edit-card-checks" aria-label="Warnings on this edit">{checks.map((cue, i) =>
-          <li key={i}><span><Linked text={cue.reviewSays ?? cue.check} /></span>
-            {reviewRange && cue.reviewRange && checkTimeLink(cue.reviewRange, i, cue.reviewSays ?? cue.check)}</li>)}</ul>}
+      {/* Structured card text: heading, distinct check line(s) when flagged, concise plain note, and clean source links. */}
+      {structured ? <div className="edit-card-text">
+        {heading}
+        {content.checks.length > 0 && <ul className="edit-card-checks" aria-label={hasSeveral ? "Warnings on this edit" : "What to check"}>{content.checks.map(cue =>
+          <li key={cue.index}><span className="edit-card-check-body"><Linked text={cue.text} compact /></span>
+            {hasSeveral && reviewRange && cue.range && checkTimeLink(cue.range, cue.index, cue.text)}</li>)}</ul>}
+        {note}
+        <SourceLinks links={content.sources} />
       </div> : note}
       {/* A moment of a pass's list is its edits together: the tag says how many, and names them on hover. */}
       {selectedMoment && <span className="edit-card-length is-kind" title={selectedMoment.members.map(e => e.label).join("\n")}>

@@ -698,7 +698,7 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 1
   0%, 30% { border-color: color-mix(in srgb, var(--color-fg) 60%, transparent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-fg) 22%, transparent); }
   100% { border-color: var(--color-line); box-shadow: none; }
 }
-.edit-card-title { margin: 0; min-width: 0; font-size: 12.5px; font-weight: 400; line-height: 1.4; color: var(--color-dim); overflow-wrap: anywhere;
+.edit-card-title { margin: 0; min-width: 0; font-size: 12.5px; font-weight: 400; line-height: 1.45; color: var(--color-dim); overflow-wrap: anywhere;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 /* Scarlet's note sits in the card's row after the picker, on up to two lines. One longer than that opens in full on a
    click: no button, only the pointer says so. */
@@ -706,11 +706,19 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 1
 .edit-card-bar .edit-card-title.is-clipped, .edit-card-bar .edit-card-title.is-open { cursor: pointer; }
 .edit-card-bar .edit-card-title.is-open { display: block; }
 .edit-card-unchecked { color: var(--color-muted); }
-/* Over the note, one bright line says exactly what the edit did, and Scarlet's reason reads under it as a caption. */
-.edit-card-bar > .edit-card-text { flex: 1 1 12rem; min-width: 0; display: grid; gap: 3px; }
+/* Over the note, one bright line names the edit, any review check sits right under it with a quiet amber dot, and
+   Scarlet's short plain note and clean source links follow below. */
+.edit-card-bar > .edit-card-text { flex: 1 1 12rem; min-width: 0; display: grid; gap: 5px; }
 .edit-card-checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-.edit-card-checks li { display: flex; align-items: baseline; gap: 6px; overflow-wrap: anywhere; }
-.edit-card-what { margin: 0; min-width: 0; font-size: 13px; line-height: 1.4; color: var(--color-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.edit-card-checks li { display: flex; align-items: baseline; gap: 7px; font-size: 12.5px; line-height: 1.45; color: var(--color-muted); overflow-wrap: anywhere; }
+.edit-card-checks li::before { content: ""; flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--color-warn); transform: translateY(-1.5px); }
+.edit-card-check-body { flex: 1 1 auto; min-width: 0; }
+.edit-card-sources { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 1px; font-size: 11.5px; line-height: 1.35; color: var(--color-dim); }
+.edit-card-source, .said-link.edit-card-source { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; color: var(--color-muted); font-weight: 500; text-decoration: none; cursor: pointer; transition: color .12s ease; }
+.edit-card-source:hover, .edit-card-source:focus-visible, .said-link.edit-card-source:hover, .said-link.edit-card-source:focus-visible { color: var(--color-fg); text-decoration: underline; text-decoration-color: currentColor; text-underline-offset: 3px; }
+.edit-card-source-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.edit-card-source svg { flex: none; opacity: .7; }
+.edit-card-what { margin: 0; min-width: 0; font-size: 13px; font-weight: 500; line-height: 1.4; color: var(--color-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .edit-card-what .review-removed { padding: 0; background: none; color: var(--color-bad); text-decoration: none; }
 .edit-card.is-call .edit-card-what .review-removed { color: var(--color-warn); }
 .edit-card-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; color: var(--color-dim); }
