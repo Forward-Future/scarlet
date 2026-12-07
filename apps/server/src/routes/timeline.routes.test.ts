@@ -469,7 +469,11 @@ it("creates background versions without switching main, isolates spawned edits t
   const parentHeaders = { [TASK_HEADER]: parent.id, [ATTEMPT_HEADER]: parentStartedAt };
 
   const branchEvents: WsEvent[] = [];
-  const onWs = (ev: WsEvent) => { if (ev.type === "branches.updated") branchEvents.push(ev); };
+  const parentTaskEvents: WsEvent[] = [];
+  const onWs = (ev: WsEvent) => {
+    if (ev.type === "branches.updated") branchEvents.push(ev);
+    if (ev.type === "task.event" && ev.taskId === parent.id) parentTaskEvents.push(ev);
+  };
   ctx.bus.on("ws", onWs);
   try {
     const created = await api("POST", path("/branches"), {
@@ -502,6 +506,36 @@ it("creates background versions without switching main, isolates spawned edits t
         styleGuideIds: ["sg_brand"],
         spawnedFromTaskId: parent.id,
       },
+    });
+    // The parent thread records a persistent conversation event pointing to the new mix and broadcasts it live.
+    const createdMixEvents = ctx.repos.taskEvents.list(parent.id, "conversation");
+    expect(createdMixEvents).toEqual([
+      expect.objectContaining({
+        type: "log",
+        text: "Created mix “Clip 1 - Hot take”",
+        data: {
+          kind: "editor_progress",
+          offer: "created_mix",
+          branch: "Clip 1 - Hot take",
+          branchId: created.json.branch.branchId,
+          aspect: "9:16",
+          spawnedTaskId: created.json.task.id,
+        },
+      }),
+    ]);
+    expect(parentTaskEvents.at(-1)).toMatchObject({
+      type: "task.event",
+      projectId: project.id,
+      taskId: parent.id,
+      event: expect.objectContaining({
+        type: "log",
+        data: expect.objectContaining({
+          kind: "editor_progress",
+          offer: "created_mix",
+          branch: "Clip 1 - Hot take",
+          branchId: created.json.branch.branchId,
+        }),
+      }),
     });
     // Editor stays on main untouched, and subscribers receive branches.updated live.
     expect(branchOf()).toBe("main");

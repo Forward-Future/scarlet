@@ -10,6 +10,7 @@ import { editGroups, useReviewed, useRevising, useThreadEdits } from "../../comp
 import { Icon } from "../../components/ui/primitives";
 import { TipButton } from "../../components/ui/TipButton";
 import { errorMessage } from "../../lib/client";
+import { createdMixesForRun } from "../../lib/createdMixes";
 import { editNote, editRowTitle } from "../../lib/editKind";
 import { clock as clockLabel, parseTimestamp } from "../../lib/format";
 import { editKey } from "../../lib/keptEdits";
@@ -23,6 +24,7 @@ import { useNearView } from "../../lib/useNearView";
 import { useProjectStore } from "../../stores/project";
 import { useShownCut } from "../../stores/shownCut";
 import { useSkillsStore } from "../../stores/skills";
+import { CreatedMixLinks } from "./CreatedMixLinks";
 import { OpenExportPill } from "./OpenExportPill";
 import { RevisionRecovery } from "./RevisionRecovery";
 import { ReplyJumpPill } from "./ReplyJumpPill";
@@ -148,6 +150,8 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   const loadTaskEvents = useProjectStore(s => s.loadTaskEvents);
   const cancelTask = useProjectStore(s => s.cancelTask);
   const editingPaused = useProjectStore(s => s.current?.id === projectId && s.current.project.editingPaused);
+  const branches = useProjectStore(s => s.current?.id === projectId ? s.current.branches : undefined);
+  const activeBranch = useProjectStore(s => (s.current?.id === projectId ? s.current.project.branch : undefined) ?? "main");
   // Retry and Resume use the current model. Prior turns don't need to redraw when the model changes.
   const retryTask = async (taskId: string) => {
     const choice = currentRunChoice();
@@ -746,10 +750,13 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
         }
       }
     };
+    const createdMixes = createdMixesForRun(run, { events, allTasks, branches, activeBranch, editingPaused: Boolean(editingPaused) });
+    const createdMixNotice = createdMixes.length > 0
+      ? <CreatedMixLinks mixes={createdMixes} onOpen={actions.openMix} /> : null;
     const bundle = stoppedEdits.length ? <RevisionRecovery projectId={projectId} thread={thread} task={task}
       root={run.root} actions={actions} edits={stoppedEdits} recovery={recovery} /> : <RunBundle task={task} events={events[task.id] ?? []} attempts={run.attempts} changes={thread.changes} finalChange={final} banded={headed} under={isRevision} callTime={actions.callTime}
         showStages={showStages && !!request} onExpandHistory={expandHistory}
-        say={said.length ? <div className="req-said">{said}</div> : undefined} told={told} result={rows} recovery={recovery}
+        say={said.length ? <div className="req-said">{said}</div> : undefined} told={told || (!runEnded(task) && createdMixes.length > 0)} result={rows} recovery={recovery}
         // On a revision bubble whose header already names and opens the edit, skip
         // repeating the edit title when Scarlet already replied. If a revision finishes silently with no reply or note,
         // show "Updated to v2" (or "Updated") rather than echoing the user's prompt from the change summary.
@@ -789,13 +796,14 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
           {!quietMetrics && metrics}
           {requestControl}</div></div>}
       {bundle}
+      {!closingEntries.length && createdMixNotice}
       {learnedIn(run).map(l => <LearnedLine key={l.id} learning={l} onReview={actions.reviewLearning} />)}
       {wrong}
     </div>;
     // Scarlet's closing words on what it applied read under the block and go where it goes.
     const replies = closingEntries.map(({ e, i }, idx) => loose(e, i, idx === closingEntries.length - 1 ? jumpPill : undefined));
     // Always the same shape, so the block isn't mounted anew when its replies change.
-    return <Fragment key={run.root}>{block}{replies}</Fragment>;
+    return <Fragment key={run.root}>{block}{replies}{closingEntries.length > 0 && createdMixNotice}</Fragment>;
   };
   const placed = new Set<string>();
   // Keep the full thread for reporting the rail and its markers. Only narrow the messages in the panel.

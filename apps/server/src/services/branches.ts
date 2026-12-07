@@ -1,11 +1,11 @@
-import { archivedMixName, skillCommands, type BranchSummary, type Task, type TaskAttempt, type User } from "@scarlet/shared";
+import { archivedMixName, CREATED_MIX_OFFER, skillCommands, type BranchSummary, type Task, type TaskAttempt, type User } from "@scarlet/shared";
 import { aspectSize, emptyTimeline, ProjectSettings, type Project } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, conflict, notFound } from "../errors.js";
 import { actorFor, logActivity } from "./activity.js";
 import { renamedTo } from "./skillSeed.js";
-import { createTask, PROJECT_EDIT_KINDS } from "./tasks.js";
+import { appendTaskEvent, createTask, FINISHED_TASK, PROJECT_EDIT_KINDS } from "./tasks.js";
 import { ensureProjectHead, storeVersion } from "./timeline.js";
 
 /** Maximum number of versions one request may spin off via `version_create`. */
@@ -298,6 +298,21 @@ export function createVersionBranch(
   }
   const branch: BranchSummary = { name: input.name, branchId: resolveBranchHeader(ctx, projectId, input.name).branchId, head: fromVersion, settings: createdSettings };
   publishBranches(ctx, projectId);
+  const liveParent = parentTask ? ctx.repos.tasks.get(parentTask.id) : undefined;
+  if (liveParent && !FINISHED_TASK.has(liveParent.state)) {
+    appendTaskEvent(ctx, liveParent, {
+      type: "log",
+      text: `Created mix “${branch.name}”`,
+      data: {
+        kind: "editor_progress",
+        offer: CREATED_MIX_OFFER,
+        branch: branch.name,
+        ...(branch.branchId && { branchId: branch.branchId }),
+        aspect: createdSettings.aspect,
+        ...(task && { spawnedTaskId: task.id }),
+      },
+    });
+  }
   logActivity(ctx, {
     projectId,
     actor: actorFor(user),

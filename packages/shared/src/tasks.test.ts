@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  CreateTaskRequest, DialogueScanPage, EXPORT_OFFER, PROJECT_EDIT_TASK_KINDS, SIDE_CHECK_KINDS, Task, TaskKind, canRetryTask, closingCheckFailed, exportOfferRange, isAsideTask, isProjectEditTask,
+  CREATED_MIX_OFFER, CreateTaskRequest, DialogueScanPage, EXPORT_OFFER, PROJECT_EDIT_TASK_KINDS, SIDE_CHECK_KINDS, Task, TaskKind, canRetryTask, closingCheckFailed, createdMixOf, exportOfferRange, isAsideTask, isProjectEditTask,
   isSideCheck, offersExport, planText, questionChoicesOf, sideCheckSlots, skillEditTarget, skillTaskTarget, styleGuideEditTarget, taskNeedsTranscripts, taskPlan,
   taskRecoveryAction, taskWasStopped, type TaskEvent,
 } from "./tasks.js";
@@ -233,5 +233,32 @@ describe("exportOfferRange", () => {
     expect(exportOfferRange(offer({ start: 20, end: 18 }))).toBeUndefined();
     expect(exportOfferRange(offer({ start: -1, end: 5 }))).toBeUndefined();
     expect(exportOfferRange({ type: "log", data: { kind: "editor_progress", range: { start: 1, end: 2 } } })).toBeUndefined();
+  });
+});
+
+describe("createdMixOf", () => {
+  it("extracts a created mix reference from a created_mix conversation event", () => {
+    expect(createdMixOf({
+      type: "log",
+      data: {
+        kind: "editor_progress",
+        offer: CREATED_MIX_OFFER,
+        branch: "  Vertical Short  ",
+        branchId: "br_123",
+        aspect: "9:16",
+        spawnedTaskId: "tsk_child",
+      },
+    })).toEqual({
+      branch: "Vertical Short",
+      branchId: "br_123",
+      aspect: "9:16",
+      spawnedTaskId: "tsk_child",
+    });
+  });
+
+  it("ignores unrelated events or blank branch names", () => {
+    expect(createdMixOf({ type: "log", data: { kind: "editor_progress", offer: CREATED_MIX_OFFER, branch: "   " } })).toBeUndefined();
+    expect(createdMixOf({ type: "log", data: { kind: "editor_progress", offer: EXPORT_OFFER, branch: "Short" } })).toBeUndefined();
+    expect(createdMixOf({ type: "tool", data: { kind: "editor_progress", offer: CREATED_MIX_OFFER, branch: "Short" } })).toBeUndefined();
   });
 });

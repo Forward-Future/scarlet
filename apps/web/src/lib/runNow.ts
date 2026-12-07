@@ -1,4 +1,4 @@
-import type { TaskEvent } from "@scarlet/shared";
+import { createdMixOf, offersExport, type TaskEvent } from "@scarlet/shared";
 import { clock } from "./format";
 import { pendingMediaWaits, readsPlain, taskActivityLabel, TIDYING, toolName, waitingFor } from "./taskActivity";
 import { noteText } from "./taskRun";
@@ -58,7 +58,7 @@ export function runNow(events: readonly TaskEvent[], aim?: string, callTime?: Ca
           return taskActivityLabel(event);
         }
         if (kind && kind !== "editor_progress") continue;
-        if (event.data?.scanPage || typeof event.data?.reviewCounter === "string") continue;
+        if (event.data?.scanPage || typeof event.data?.reviewCounter === "string" || offersExport(event) || createdMixOf(event)) continue;
         const said = spoken(event.text, aim);
         if (said) return said;
         continue;
@@ -82,7 +82,7 @@ export function waitingOnHandOff(events: readonly TaskEvent[]): boolean {
       if (kind === "reasoning" || kind === "usage" || kind === "compaction") continue;
       if (kind === "editor_progress") {
         if (event.data?.activity === "Handing off" || /^Handed .+ to /i.test(event.text.trim())) return true;
-        if (event.data?.scanPage || typeof event.data?.reviewCounter === "string") continue;
+        if (event.data?.scanPage || typeof event.data?.reviewCounter === "string" || offersExport(event) || createdMixOf(event)) continue;
         return false;
       }
       continue;

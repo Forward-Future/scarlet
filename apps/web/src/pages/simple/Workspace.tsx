@@ -1222,6 +1222,14 @@ export function Workspace() {
   const actions: ChatActions = {
     reviewLearning(id) { setLearnFocus(id); setPanel("learnings"); },
     openExport(range) { setExportRange(range); setPanel("export"); },
+    async openMix(branch) {
+      if (branch === activeBranch) return;
+      player.pause();
+      await useProjectStore.getState().switchBranch(branch);
+      setFocus(undefined);
+      setSourceChoice({ id: "", play: false });
+      setPanel(null);
+    },
     atOnce: tasks.filter(t => isWorking(t.state) && t.kind !== "transcribe" && !isAsideTask(t)
       && !!t.context.changeId && (t.context.cutIndex !== undefined || t.context.editIndex !== undefined)).length,
     pass: openPassState,
