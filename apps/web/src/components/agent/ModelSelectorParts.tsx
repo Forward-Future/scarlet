@@ -5,7 +5,7 @@
  */
 import { useRef, useState, type Ref } from "react";
 import { createPortal } from "react-dom";
-import { chooseListener, chooseWatcher, modelAbilities, type AgentId, type Listener, type ModelAbilities } from "@scarlet/shared";
+import { chooseListener, chooseWatcher, inspectSelectedModels, modelAbilities, type AgentHost, type AgentId, type Listener, type ModelAbilities, type TaskModelType } from "@scarlet/shared";
 import { useFloatingPosition } from "../../lib/uiHooks";
 import { AGENT_LABEL, type OnlineAgent } from "../../stores/hosts";
 import type { ModelChoice } from "../../stores/modelPicker";
@@ -194,6 +194,82 @@ export function helperModelsLine(
   }
   if (needsVision) return watcherName ? `Vision · ${watcherName}` : watching === "off" ? "Vision off" : "No vision model";
   return hearerName ? `Hearing · ${hearerName}` : listening === "off" ? "Hearing off" : "No hearing model";
+}
+
+export interface HelperModelsNotice {
+  text: string;
+  warn: boolean;
+  title?: string;
+}
+
+/**
+ * Richer version of `helperModelsLine` that names explicitly selected unavailable models and
+ * signed-out providers (including which computer they're signed out on) so Vision/Hearing gaps
+ * never hide behind muted generic text.
+ */
+export function compactReasonLabel(reason: string): string {
+  switch (reason) {
+    case "signed_out": return "signed out";
+    case "invalid_key": return "invalid key";
+    case "not_installed": return "not installed";
+    case "host_offline": return "offline";
+    default: return "unavailable";
+  }
+}
+
+export function describeHelperModels(
+  selected: { agent: AgentId; model?: string } | null | undefined,
+  agents: readonly Pick<OnlineAgent, "id" | "models" | "defaultModel" | "modelLabels">[],
+  settings: { listening?: string; watching?: string; taskModels?: readonly TaskModelType[] } = {},
+  opts: { hosts?: readonly AgentHost[]; computerName?: string; omitLocationInText?: boolean } = {},
+): HelperModelsNotice | undefined {
+  if (!selected) return undefined;
+  const baseText = helperModelsLine(selected, agents, settings);
+  if (!baseText) return undefined;
+  if (!opts.hosts?.length) return { text: baseText, warn: false };
+
+  const report = inspectSelectedModels({
+    hosts: opts.hosts,
+    main: selected,
+    settings,
+    computerName: opts.computerName,
+  });
+  if (!report.hasScannedOnlineHost) return { text: baseText, warn: false };
+
+  const visionIssue = report.activeHelperIssues.find((i) => i.role === "vision");
+  const hearingIssue = report.activeHelperIssues.find((i) => i.role === "hearing");
+  if (!visionIssue && !hearingIssue) return { text: baseText, warn: false };
+
+  const where = opts.computerName && !opts.omitLocationInText ? ` on ${opts.computerName}` : "";
+  const lowerFirst = (s: string) => s ? s[0]!.toLowerCase() + s.slice(1) : s;
+  const statusOf = (i: NonNullable<typeof visionIssue>) =>
+    opts.omitLocationInText ? compactReasonLabel(i.reason) : lowerFirst(i.shortStatus);
+  const explicitIssues = [visionIssue, hearingIssue].filter((i): i is NonNullable<typeof i> => Boolean(i?.explicit));
+  if (explicitIssues.length === 2 && visionIssue!.modelLabel === hearingIssue!.modelLabel && visionIssue!.reason === hearingIssue!.reason) {
+    return {
+      text: `Hearing & vision · ${visionIssue!.modelLabel} (${statusOf(visionIssue!)})`,
+      warn: true,
+      title: `${visionIssue!.message} ${hearingIssue!.message}`,
+    };
+  }
+  if (explicitIssues.length > 0) {
+    const parts = explicitIssues.map((i) => `${i.roleLabel} · ${i.modelLabel} (${statusOf(i)})`);
+    return {
+      text: parts.join(" · "),
+      warn: true,
+      title: explicitIssues.map((i) => i.message).join(" "),
+    };
+  }
+
+  // Automatic mode where a capable provider (e.g. Gemini) is signed out.
+  const provider = visionIssue?.agent ?? hearingIssue?.agent;
+  const providerName = provider ? AGENT_LABEL[provider] : "Provider";
+  const roles = visionIssue && hearingIssue ? "No vision or hearing" : visionIssue ? "No vision" : "No hearing";
+  return {
+    text: `${roles} · ${providerName} signed out${where}`,
+    warn: true,
+    title: [visionIssue?.message, hearingIssue?.message].filter(Boolean).join(" "),
+  };
 }
 
 /**

@@ -39,6 +39,7 @@
 .simple-msg.from-scarlet p { color: var(--color-fg); }
 .simple-note { font-size: 12px; color: var(--color-dim); display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
 .simple-note.is-bad { color: var(--color-bad); }
+.simple-note.is-warn { color: var(--color-warn); }
 
 /* A suggestion waiting to be played: its own line is the control, the play mark before its words. */
 .simple-suggest { display: flex; align-items: baseline; gap: 7px; width: 100%; padding: 0; border: 0; background: none; color: var(--color-fg); font: inherit; text-align: left; cursor: pointer; }

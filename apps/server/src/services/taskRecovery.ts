@@ -16,6 +16,7 @@ import { saveLayers } from "./layerCheck.js";
 import { recoverOrphanedLearnings, skillEditEnded, startLearningCheck } from "./learnings.js";
 import { runAttempts, runRoot } from "./runAttempts.js";
 import { recoveryInstruction, savedChanges } from "./taskRecap.js";
+import { assertSelectedModelsAvailable } from "./modelValidation.js";
 import { appendTaskEvent, cancelTask, completeTask, createTask, dropOrphanedChecks, dropWaitingLooks, editsDialogue, FINISHED_TASK, hasTranscript, PROJECT_EDIT_KINDS, recordWorkThrough, returnRulesLeftWithQuestions, saveTask, settleHandOffs } from "./tasks.js";
 
 /** A run that keeps losing its worker stops carrying on by itself after this many attempts, and waits for the editor. */
@@ -571,6 +572,16 @@ function resumeTask(ctx: Ctx, task: Task, opts: { choice?: RunChoice; afterProje
   const resumeRootId = action === "resume" ? task.resumeRootId ?? id : undefined;
   // A new id fences off late events, proposals and completions from the previous worker.
   const run = runChoiceOverride(choice);
+  if (byEditor) {
+    assertSelectedModelsAvailable(ctx, {
+      agent: (run.agent ?? task.agent),
+      model: "model" in run ? run.model : task.model,
+      kind: task.kind,
+      allowUnavailableHelpers: task.context.allowUnavailableHelpers,
+      fromLinkedComputer: task.context.fromLinkedComputer,
+      sample: task.context.sample,
+    });
+  }
   let retry = createTask(ctx, {
     ...task, ...run, state: "queued", instruction: recoveryInstruction(ctx, task, resumeRootId), resumeRootId,
     resumesAfterProjectStop: afterProjectStop || undefined, wordsRead: true,

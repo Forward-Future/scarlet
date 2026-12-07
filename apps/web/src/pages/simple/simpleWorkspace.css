@@ -38,6 +38,16 @@
   border-radius: 12px 12px 0 0; background: color-mix(in srgb, var(--color-warn) 3%, var(--color-panel)); }
 [data-workspace] .composer-ask + .composer-box { border-top-left-radius: 0; border-top-right-radius: 0; }
 [data-workspace] .composer-ask + :is(.composer-aim-line, .composer-files) { border-radius: 0; }
+[data-workspace] .composer-model-notice { display: flex; align-items: center; gap: 7px; min-width: 0;
+  margin-bottom: calc(-1 * var(--model-row-gap, 9px)); padding: 7px 11px 8px;
+  border: 1px solid color-mix(in srgb, var(--color-warn) 24%, var(--color-panel)); border-bottom: 0;
+  border-radius: 12px 12px 0 0; background: color-mix(in srgb, var(--color-warn) 4%, var(--color-panel));
+  font-size: 11.5px; line-height: 1.35; color: var(--color-warn); }
+[data-workspace] .composer-model-notice + .composer-box { border-top-left-radius: 0; border-top-right-radius: 0; }
+[data-workspace] .composer-model-notice + :is(.composer-aim-line, .composer-files) { border-radius: 0; }
+[data-workspace] .composer-model-notice-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+[data-workspace] .composer-model-notice-action { flex: none; font-size: 11.5px; color: var(--color-warn); }
+.composer-blocked-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 4px; }
 [data-workspace] .composer-ask-head { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 11.5px; color: var(--color-warn); }
 [data-workspace] .composer-ask-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--color-warn); }
 [data-workspace] .composer-ask-label { flex: 1 1 auto; display: inline-flex; align-items: center; flex-wrap: nowrap; gap: 4px; min-width: 0; overflow: hidden; white-space: nowrap; }

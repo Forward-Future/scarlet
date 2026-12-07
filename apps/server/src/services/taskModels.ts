@@ -4,14 +4,16 @@
  * request and outside the project's queue, whose edits join the request. The request waits for it and hears back what
  * it saved and said.
  */
-import { isProjectEditTask, taskModelChoice, type AgentEffort, type AgentId, type AgentOptionId, type HandOffModel, type HandOffResult, type Task, type TaskModelType } from "@scarlet/shared";
+import { inspectSelectedModels, isProjectEditTask, taskModelChoice, type AgentEffort, type AgentId, type AgentOptionId, type HandOffModel, type HandOffResult, type Task, type TaskModelType } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
 import { waitFor } from "../events.js";
+import { taskFailureReason } from "../telemetry/failureReason.js";
 import { threadOf } from "./changes/common.js";
 import { handedOffBy } from "./handOffScope.js";
+import { computerNameForModelStatus, hostsWithOnline, recordHelperUnavailable } from "./modelValidation.js";
 import { runAttemptIds, runRoot } from "./runAttempts.js";
-import { FINISHED_TASK, createTask, saveTask } from "./tasks.js";
+import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, cancelTask, createTask, saveTask } from "./tasks.js";
 
 /** How long since a host's last heartbeat it still counts as online (`ONLINE_WINDOW_MS` in routes/hosts.ts). */
 const HOST_ONLINE_MS = 90_000;
@@ -87,6 +89,32 @@ export function handOffTypes(ctx: Ctx, task: Task): Array<TaskModelType & { by: 
   });
 }
 
+/**
+ * Editing task models the editor explicitly chose that are currently signed out or unavailable on scanned online hosts,
+ * so the request knows not to silently substitute its own model for that work without telling the editor.
+ */
+export function unavailableHandOffTypes(ctx: Ctx, task: Task): Array<{ name: string; description?: string; model: string; reason: string }> {
+  if (!isProjectEditTask(task)) return [];
+  const hosts = hostsWithOnline(ctx);
+  const computerName = computerNameForModelStatus(ctx, task.context.fromLinkedComputer);
+  const report = inspectSelectedModels({
+    hosts,
+    main: { agent: task.agent, ...(task.model && { model: task.model }) },
+    settings: ctx.settings(),
+    computerName,
+  });
+  if (!report.hasScannedOnlineHost) return [];
+  const byId = new Map(ctx.settings().taskModels.map((t) => [t.id, t]));
+  return report.explicitHelperIssues
+    .filter((i) => i.role === "task")
+    .map((issue) => ({
+      name: issue.roleLabel,
+      ...(issue.taskTypeId && byId.get(issue.taskTypeId)?.description ? { description: byId.get(issue.taskTypeId)!.description } : {}),
+      model: issue.modelLabel,
+      reason: issue.message,
+    }));
+}
+
 /** The position, files and skills of the request a hand-off works for, so it is told what the request was told. */
 function sharedContext(asker: Task): Task["context"] {
   // Keep the editor's selection, including zero-valued indices, and leave the parent's routing and queues behind.
@@ -132,7 +160,14 @@ export async function handOff(ctx: Ctx, askerId: string, ask: HandOffAsk, waitMs
     if (!type) throw badRequest("unknown_task_type", `The editor has no kind of work called "${ask.type ?? ""}". They have: ${types.map(t => t.name).join(", ") || "none"}.`);
     const by = taskModelChoice(type);
     if (!by || sameModel(ctx, asker, by)) return { state: "unavailable", reason: `The editor left ${type.name} with the model running this request: do it yourself.` };
-    if (!signedIn(ctx, by)) return { state: "unavailable", reason: `${by.model ?? by.agent}, the model the editor chose for ${type.name}, isn't signed in on this computer. Do it yourself, and say so in your closing words.` };
+    if (!signedIn(ctx, by)) {
+      const computerName = computerNameForModelStatus(ctx, asker.context.fromLinkedComputer);
+      const where = computerName ? ` on ${computerName}` : " on this computer";
+      const label = by.model ?? by.agent;
+      const reason = `${label}, the model the editor chose for ${type.name}, isn't signed in${where}. Tell the editor it isn't available instead of silently doing ${type.name} yourself.`;
+      recordHelperUnavailable(ctx, asker, "task", `${label} (${type.name}) isn’t signed in${where}.`);
+      return { state: "unavailable", reason };
+    }
     const brief = ask.brief?.trim();
     if (!brief) throw badRequest("bad_request", "Say what the model should do in `brief`.");
     const answer = ctx.db.prepare(`SELECT id FROM task_events INDEXED BY task_events_kind
@@ -180,7 +215,14 @@ export async function handOff(ctx: Ctx, askerId: string, ask: HandOffAsk, waitMs
       current = next;
     }
     if (!current || current.state === "cancelled") return { state: "failed", handoffId: run.id, error: "The hand-off was stopped.", by };
-    if (current.state === "failed") return { state: "failed", handoffId: run.id, error: current.error ?? "The model couldn't finish.", by };
+    if (current.state === "failed") {
+      if (ASSISTANT_UNAVAILABLE_REASONS.has(taskFailureReason(current))) {
+        const reason = current.error?.trim() || `${by.label ?? by.model ?? by.agent} isn't available right now.`;
+        recordHelperUnavailable(ctx, asker, "task", reason);
+        return { state: "unavailable", reason };
+      }
+      return { state: "failed", handoffId: run.id, error: current.error ?? "The model couldn't finish.", by };
+    }
     if (current.state === "done") {
       const handOffAttempts = runAttemptIds(current.projectId, runRoot(current));
       const changeIds = ctx.repos.changes.select(
@@ -190,8 +232,18 @@ export async function handOff(ctx: Ctx, askerId: string, ask: HandOffAsk, waitMs
       ).map(c => c.id);
       return { state: "done", handoffId: run.id, summary: current.summary?.trim() || "It finished without saying what it did.", changeIds, by };
     }
+    if (current.state === "queued" && !signedIn(ctx, { agent: current.agent, ...(current.model && { model: current.model }) })) {
+      cancelTask(ctx, current);
+      const computerName = computerNameForModelStatus(ctx, asker.context.fromLinkedComputer);
+      const where = computerName ? ` on ${computerName}` : " on this computer";
+      const name = current.context.handOff?.name || "this task";
+      const label = by.label ?? by.model ?? by.agent;
+      const reason = `${label}, the model the editor chose for ${name}, isn't signed in${where}. Tell the editor it isn't available instead of silently doing ${name} yourself.`;
+      recordHelperUnavailable(ctx, asker, "task", `${label} (${name}) isn’t signed in${where}.`);
+      return { state: "unavailable", reason };
+    }
     if (FINISHED_TASK.has(current.state) || signal?.aborted || Date.now() >= deadline) return { state: "working", handoffId: run.id, by };
-    await waitFor(ctx.bus, "ws", Math.min(500, deadline - Date.now()), e => e.type === "task.updated" && e.task.id === run!.id, signal);
+    await waitFor(ctx.bus, "ws", Math.min(500, deadline - Date.now()), e => (e.type === "task.updated" && e.task.id === run!.id) || e.type === "host.updated", signal);
   }
 }
 

@@ -5,6 +5,7 @@ import type { Ctx } from "../../context.js";
 import { now } from "../../db.js";
 import { badRequest, conflict } from "../../errors.js";
 import { actorFor, logActivity, quote } from "../activity.js";
+import { assertSelectedModelsAvailable } from "../modelValidation.js";
 import { createTask, parseAssignTo } from "../tasks.js";
 import { resolveBranchHeader } from "../branches.js";
 import { changeBranch } from "./lifecycle.js";
@@ -72,6 +73,12 @@ export function reviseChange(ctx: Ctx, user: User, change: Change, body: ReviseR
     : change.author.type === "agent" && change.author.id
       ? authorsAgent(ctx, change.author)
       : { agent: ctx.settings().defaultAgent, model: undefined };
+  assertSelectedModelsAvailable(ctx, {
+    agent: target.agent,
+    model: target.model,
+    kind: "revise",
+    allowUnavailableHelpers: body.allowUnavailableHelpers,
+  });
   const assignedTo = agentTarget(target.agent, target.model);
   // The editor's words sit on the part of the cut or edit they marked, when they marked one inside it: that is what
   // they are about. A stretch marked elsewhere is besides it, and the note stays on the cut or edit.
