@@ -118,41 +118,59 @@ function targetsRow(thread: Thread, row: UnifiedRailRow, edits: ReturnType<typeo
   return !!target?.edit || (!!cut && target?.changeId === cut.changeId && target.call === cut.index);
 }
 
-/** The original request is shared. Replies about individual edits follow their edit through revisions. */
-export function rowConversation(thread: Thread, row: UnifiedRailRow, questions: readonly Task[], draft?: string) {
+function rowChanges(row: UnifiedRailRow, edits: ReturnType<typeof rowEdits>) {
+  const ids = edits.flatMap(e => [e, ...e.previous, ...e.joined ?? []].map(ref => ref.changeId));
+  if (row.conversationCut) ids.push(row.conversationCut.changeId);
+  return ids;
+}
+
+/** Keep a request that made several rows apart from the discussion of any one of them. */
+export function rowConversation(thread: Thread, row: UnifiedRailRow, questions: readonly Task[], rows: readonly UnifiedRailRow[], draft?: string) {
   const edits = rowEdits(thread, row);
   const edit = row.threadId === thread.id ? row.editRef ?? edits[0] : edits[0];
-  const cut = row.conversationCut;
   const rootOf = requestRoots(thread.tasks);
-  // Follow-ups can make independent edits in the same thread. Match their saves as
-  // well as explicit revisions, keeping all attempts of the same request together.
-  const changes = new Set(edits.flatMap(e => [e, ...e.previous, ...e.joined ?? []].map(ref => ref.changeId)));
-  if (cut) changes.add(cut.changeId);
-  const made = new Set<string>(), related = new Set<string>();
+  // Count rows, not saves. One save can make many edits, and a request can save several times.
+  const changes = new Set(rowChanges(row, edits));
+  const otherChanges = new Set(rows.flatMap(other => other.key !== row.key && other.threadIds.includes(thread.id)
+    ? rowChanges(other, rowEdits(thread, other)) : []));
+  const made = new Set<string>(), related = new Set<string>(), elsewhere = new Set<string>();
   const byId = new Map(thread.tasks.map(t => [t.id, t]));
   const saved = (task: Task, id: string) => {
-    made.add(rootOf(task));
-    if (changes.has(id)) related.add(rootOf(task));
+    const root = rootOf(task);
+    made.add(root);
+    if (changes.has(id)) related.add(root);
+    if (otherChanges.has(id)) elsewhere.add(root);
   };
   for (const task of thread.tasks) for (const id of task.changeIds) saved(task, id);
   for (const change of thread.changes) {
     const task = change.taskId && byId.get(change.taskId);
     if (task) saved(task, change.id);
   }
-  const excluded = new Set<string>();
+  // A revision is about the edit it targeted, even when it resaved a whole pass.
+  // Keep retries and resumed attempts with the request that started them.
+  const targeted = new Set<string>(), excluded = new Set<string>();
   for (const task of thread.tasks) {
     const { editIndex, cutIndex } = task.context;
-    if (editIndex === undefined && cutIndex === undefined) {
-      if (related.size && made.has(rootOf(task)) && !related.has(rootOf(task))) excluded.add(rootOf(task));
-      continue;
-    }
-    if (!targetsRow(thread, row, edits, task.context)) excluded.add(rootOf(task));
+    if (editIndex === undefined && cutIndex === undefined) continue;
+    (targetsRow(thread, row, edits, task.context) ? targeted : excluded).add(rootOf(task));
   }
-  const tasks = thread.tasks.filter(t => !excluded.has(rootOf(t)));
+  const originalIds = new Set<string>();
+  const tasks = thread.tasks.filter(task => {
+    const root = rootOf(task);
+    if (excluded.has(root)) return false;
+    if (targeted.has(root)) return true;
+    if (related.size && made.has(root) && !related.has(root)) return false;
+    // A review can flag another request's edits without saving them itself.
+    if (otherChanges.size && (!related.has(root) || elsewhere.has(root))) {
+      originalIds.add(task.id);
+      return false;
+    }
+    return true;
+  });
   const taskIds = new Set(tasks.map(t => t.id));
   const question = questions.find(q => taskIds.has(q.id));
   const title = `${clock(row.displayAt)} · ${row.label}`;
-  return { row, edit, edits, taskIds, draft: draft ?? rowDraft(thread, row, edits), thread: { ...thread, tasks, question, title } };
+  return { row, edit, edits, taskIds, originalIds, draft: draft ?? rowDraft(thread, row, edits), thread: { ...thread, tasks, question, title } };
 }
 
 // Select the draft once on opening. An unsent revision in the edit card belongs
@@ -175,7 +193,7 @@ export function useConversations(scope: readonly [string, ...unknown[]], threads
   sections: RailDisplayView["sections"], threadsByRun: ReadonlyMap<string, Thread>, questions: readonly Task[]) {
   const key = "scarlet.conversations." + JSON.stringify(scope);
   const [saved, save] = useState<{ key: string; receipts: Receipts }>(() => ({ key, receipts: loadReceipts(key) }));
-  const [selection, setSelection] = useState<{ id: string; row?: UnifiedRailRow; draft?: string }>();
+  const [selection, setSelection] = useState<{ id: string; row?: UnifiedRailRow; draft?: string; original?: boolean }>();
   useLayoutEffect(() => {
     setSelection(undefined);
     save({ key, receipts: loadReceipts(key) });
@@ -214,8 +232,13 @@ export function useConversations(scope: readonly [string, ...unknown[]], threads
     const picked = selection?.row;
     if (!selectedThread || !picked) return;
     // The edit can move to Working or acquire a new change ID while the conversation is open.
-    const row = Object.values(sections).flat().find(r => r.key === picked.key || r.was?.includes(picked.key));
-    return rowConversation(selectedThread, row ?? picked, questions, selection.draft);
+    const allRows = Object.values(sections).flat();
+    const row = allRows.find(r => r.key === picked.key || r.was?.includes(picked.key));
+    return {
+      ...rowConversation(selectedThread, row ?? picked, questions, allRows, selection.draft),
+      showOriginal: !!selection.original,
+      toggleOriginal: () => setSelection(s => s && { ...s, original: !s.original }),
+    };
   }, [selection, selectedThread, sections, questions]);
   const current = rows.find(row => row.thread.id === selectedThread?.id &&
     (!focus || (row.answerRun && focus.taskIds.has(row.answerRun))));
