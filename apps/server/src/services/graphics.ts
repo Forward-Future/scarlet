@@ -404,8 +404,8 @@ async function computeGraphicRenderHash(
   params: { width: number; height: number; scale: number; fps: number; duration: number; outputScale: number; sourcePictures: string[] },
 ): Promise<string> {
   const hash = createHash("sha256");
-  // Earlier renders predate the screenshot text-readability, skinny headline-strip, background, and highlight legibility checks.
-  hash.update("scarlet-graphic-v5\0");
+  // Earlier renders can lack a readability warning for tightly spaced screenshot text.
+  hash.update("scarlet-graphic-v6\0");
   hash.update(JSON.stringify(params));
   hash.update("\0");
   hash.update(html);
@@ -550,19 +550,11 @@ interface ExactReadabilityFinding {
   cssWidth?: number;
 }
 
-interface CanvasReadabilityFinding {
-  width: number;
-  height: number;
-  medianLinePx: number;
-  maxLinePx: number;
-  lineCount: number;
-}
-
 interface TrackedScreenshot {
   path: string;
   peakArea: number;
   exact?: ExactReadabilityFinding;
-  canvasFlag?: CanvasReadabilityFinding;
+  canvasFlag?: NonNullable<GraphicLegibilitySample["smallTextImages"]>[number];
 }
 
 function weightedMedian(items: ReadonlyArray<{ value: number; weight: number }>): number {
@@ -721,6 +713,8 @@ function evaluateMediaOcrSample(
   };
 }
 
+const SCREENSHOT_SUGGESTION = "If the words matter, crop to the key passage or show it full-screen (Read a page). For a live page, try web_capture at 480–560 CSS px wide with scale omitted for 4× sharpness.";
+
 /**
  * Track rendered screenshot text sizes across a graphic's settled frames so brief entrance animations
  * (e.g. scaling up from 0.7 to 1.0) never false-positive, and report non-blocking readability warnings
@@ -775,13 +769,7 @@ function createScreenshotReadabilityTracker(
         const area = st.width * st.height;
         if (entry.peakArea === 0 || area >= entry.peakArea * 0.92) {
           entry.peakArea = Math.max(entry.peakArea, area);
-          entry.canvasFlag = {
-            width: st.width,
-            height: st.height,
-            medianLinePx: st.medianLinePx,
-            maxLinePx: st.maxLinePx,
-            lineCount: st.lineCount,
-          };
+          entry.canvasFlag = st;
         }
       }
     },
@@ -790,8 +778,7 @@ function createScreenshotReadabilityTracker(
       const scaleTo1080 = 1080 / Math.max(1, pageHeight);
       for (const entry of entries.values()) {
         const name = basename(entry.path) || "the screenshot";
-        if (entry.exact) {
-          if (!entry.exact.tooSmall) continue;
+        if (entry.exact?.tooSmall) {
           const { renderedBodyPx, renderedHeadPx, drawnW, drawnH, sourceKind, cssWidth } = entry.exact;
           const headPart = renderedHeadPx > renderedBodyPx + 2 ? ` / ~${Math.round(renderedHeadPx)}px headline` : "";
           const origin = sourceKind === "web_capture"
@@ -799,9 +786,9 @@ function createScreenshotReadabilityTracker(
             : " from the screen recording";
           const suggestion = sourceKind === "web_capture"
             ? "If viewers are meant to read it, consider recapturing with web_capture at a narrower width (480–560 CSS px, or 400–480 if the site uses small type, leaving scale omitted for 4× sharpness), cropping tighter onto the quoted passage, or showing it full-screen (Read a page)."
-            : "If viewers are meant to read it, consider recapturing the live page with web_capture at a narrow width (480–560 CSS px, leaving scale omitted for 4× sharpness), cropping tighter onto the quoted passage, or showing it full-screen (Read a page).";
+            : SCREENSHOT_SUGGESTION;
           out.push(
-            `${name}${origin} renders with small text (~${Math.round(renderedBodyPx)}px body${headPart} at 1080p) inside a ${drawnW}×${drawnH} px box, which may be hard to read on smaller screens. ${suggestion}`,
+            `${name}${origin} renders with small text (~${Math.round(renderedBodyPx)}px body${headPart} at 1080p) inside a ${drawnW}×${drawnH} px box. This is likely too small to read during playback. ${suggestion}`,
           );
           continue;
         }
@@ -809,9 +796,17 @@ function createScreenshotReadabilityTracker(
           const cf = entry.canvasFlag;
           const drawnW = Math.round(cf.width * scaleTo1080);
           const drawnH = Math.round(cf.height * scaleTo1080);
+          // Font metadata measures type size, but the rendered lines also reveal tight spacing.
+          if (cf.lineSpacingPx !== undefined) {
+            out.push(
+              `${name} has closely spaced text (~${cf.medianLinePx}px tall, ~${cf.lineSpacingPx}px between line centers at 1080p) inside a ${drawnW}×${drawnH} px box. If viewers should read it, a tighter crop on the key passage or a larger card would help.`,
+            );
+            continue;
+          }
+          if (entry.exact) continue;
           const headPart = cf.maxLinePx > cf.medianLinePx + 3 ? ` / ~${cf.maxLinePx}px tallest line` : "";
           out.push(
-            `${name} renders with small text (~${cf.medianLinePx}px body lines${headPart} at 1080p across ${cf.lineCount} lines) inside a ${drawnW}×${drawnH} px box, which may be hard to read on smaller screens. If viewers are meant to read it, consider recapturing the live page with web_capture at a narrow width (480–560 CSS px, leaving scale omitted for 4× sharpness), cropping tighter onto the quoted passage, or showing it full-screen (Read a page).`,
+            `${name} renders with small text (~${cf.medianLinePx}px body lines${headPart} at 1080p across ${cf.lineCount} lines) inside a ${drawnW}×${drawnH} px box. This is likely too small to read during playback. ${SCREENSHOT_SUGGESTION}`,
           );
         }
       }

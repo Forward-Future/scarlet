@@ -602,6 +602,47 @@ describe.skipIf(!hasChrome())("graphics", () => {
     await rm(work, { recursive: true });
   });
 
+  it("warns about small screenshot text and suggests enlarging cramped paragraphs at playback size", async () => {
+    const work = await mkdtemp(join(dir, "paper-card-"));
+    const call = await session({ ...agentCapabilities("claude"), files: true }, undefined, work);
+    const draw = async (file: string, width: number) => {
+      await writeFile(join(work, "card.html"), `<!doctype html><body style="margin:0">
+        <img src="${file}" style="position:absolute;right:56px;top:300px;width:${width}px"></body>`);
+      const result = await call("graphic_render", { path: "card.html", width: 1920, height: 1080, duration: 0.4 });
+      expect(result.isError, textOf(result)).toBeFalsy();
+      const out = JSON.parse(textOf(result));
+      expect(out.mediaId).toMatch(/^med_/);
+      return out.problems ?? [];
+    };
+
+    // No web typography or OCR. Downsampling a document can blur adjacent letters together.
+    const page = join(work, "paper.html");
+    await writeFile(page, `<!doctype html><body style="margin:0;background:white">
+      <svg width="780" height="214" style="filter:blur(1px);font:16px serif">
+        <text x="390" y="56" text-anchor="middle" font-size="20" font-weight="bold">A STUDY OF THE MOTION OF WAVES</text>
+        <text x="390" y="106" text-anchor="middle">AUTHORS</text>
+        <text x="70" y="157" textLength="640" lengthAdjust="spacingAndGlyphs">Abstract. We consider the motion of water in a shallow channel as the depth changes over time.</text>
+        <text x="70" y="175" textLength="640" lengthAdjust="spacingAndGlyphs">The results show how the height and speed of the waves depend on the length of the channel.</text>
+        <text x="70" y="193" textLength="500" lengthAdjust="spacingAndGlyphs">We compare these predictions with observations from the experiment.</text>
+      </svg></body>`);
+    const paper = await renderGraphicStill({ htmlFile: page, width: 780, height: 214, time: 0, outputWidth: 1560 });
+    await writeFile(join(work, "paper.png"), paper.png);
+    expect(await draw("paper.png", 780)).toEqual([expect.stringContaining("too small to read")]);
+    expect(await draw("paper.png", 1560)).toEqual([]);
+
+    // At the same type size, only the tightly set paragraph should get the gentler suggestion.
+    const paragraph = async (spacing: number) => {
+      const lines = "<div>Many different observations helped explain the motion of the waves.</div>".repeat(8);
+      await writeFile(page, `<!doctype html><body style="margin:32px;background:white;font:20px/${spacing}px serif">
+        <div style="white-space:nowrap">${lines}</div></body>`);
+      const shot = await renderGraphicStill({ htmlFile: page, width: 780, height: 340, time: 0, outputWidth: 1560 });
+      await writeFile(join(work, "passage.png"), shot.png);
+      return draw("passage.png", 780);
+    };
+    expect(await paragraph(24)).toEqual([expect.stringMatching(/closely spaced text.*larger card/)]);
+    expect(await paragraph(34)).toEqual([]);
+  });
+
   it("warns without blocking when rendered screenshot text is small, and stays quiet for narrow captures, full-screen stages, and scale-in entrances", async () => {
     const work = await mkdtemp(join(dir, "readable-screenshots-"));
     const call = await session({ ...agentCapabilities("claude"), files: true }, undefined, work);
