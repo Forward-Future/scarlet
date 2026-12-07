@@ -155,17 +155,10 @@
   [data-workspace] .reply-jump-pill { transition: none; }
 }
 
-/* Numbered pass calls short list. */
-[data-workspace] .simple-pass-list.is-short > li > .subunit { margin-left: 16px; padding-left: 16px; }
-[data-workspace] .simple-pass-list:not(.is-short) > li > .subunit { margin-left: 44px; padding-left: 8px; }
-[data-workspace] .simple-pass-list.is-short { display: grid; grid-template-columns: minmax(18px, max-content) minmax(0, 1fr) auto; column-gap: 8px; align-content: start; }
-[data-workspace] .simple-pass-list.is-short > li { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; }
-[data-workspace] .simple-pass-list.is-short > li > * { grid-column: 1 / -1; }
-[data-workspace] .simple-pass-list.is-short > li > button { grid-template-columns: subgrid; align-items: center; }
-[data-workspace] .simple-pass-list.is-short > li > .subunit { justify-self: stretch; contain: inline-size; }
-[data-workspace] .simple-pass-list.is-short :is(.simple-pass-value, .simple-pass-check) { justify-self: end; }
+/* Subunits nested under pass list rows. */
+[data-workspace] .simple-pass-list > li > .subunit { margin-left: 44px; padding-left: 8px; }
 
-/* In-chat queued request bubbles: inline at the end of the chat scroll flow in desktop 3-column mode (no overlap). */
+/* In-chat queued request bubbles: inline at the end of the chat scroll flow (no overlap). */
 [data-workspace] .queue-chat { flex: 0 1 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; min-height: 0; max-height: 34vh; overflow-y: auto;
   padding: 8px 18px 10px; font-size: 12.5px; color: var(--color-muted); }
 [data-workspace] .simple-chat > .queue-chat { flex: none; max-height: none; overflow: visible; padding: 0; }
@@ -203,10 +196,10 @@
 [data-workspace] .queue-batch-close:focus-visible { color: var(--color-fg); }
 
 /* Edits list inside the workspace column. */
-[data-workspace] .review-rail { position: relative; display: flex; flex-direction: column; flex: none; width: clamp(320px, 27vw, 400px); min-height: 0; border-right: 1px solid var(--color-seam); background: #131313; }
+[data-workspace] .review-rail { position: relative; display: flex; flex-direction: column; flex: 1; width: 100%; min-height: 0; border: 0; background: transparent; }
 [data-workspace] .review-rail[hidden] { display: none; }
 [data-workspace] .review-rail-scroll { flex: 1; min-height: 0; overflow-y: auto; }
-[data-workspace] .review-rail-list { display: grid; grid-template-columns: 46px minmax(0, 1fr) auto; column-gap: 8px; align-content: start; padding: 8px 12px 12px; }
+[data-workspace] .review-rail-list { display: grid; grid-template-columns: 46px minmax(0, 1fr) auto; column-gap: 8px; align-content: start; padding: 2px 12px 12px; }
 [data-workspace] .review-rail-list:has(.has-hours) { grid-template-columns: 60px minmax(0, 1fr) auto; }
 [data-workspace] .review-rail-list > * { grid-column: 1 / -1; }
 [data-workspace] .review-rail-list > .simple-review-empty { contain: inline-size; }
@@ -247,11 +240,6 @@
 [data-workspace] .review-rail :is(.simple-pass-list, .simple-edits) { max-height: none; overflow: visible; margin: 0; border-top: 0; }
 [data-workspace] .review-rail .simple-edit { width: 100%; margin: 0; align-items: center; }
 [data-workspace] .review-rail .simple-pass-list > li > button { align-items: center; }
-[data-workspace] .review-rail :is(.simple-pass-time, .edit-row-time) { white-space: nowrap; }
-/* Every row's time wears the same soft tag; one that needs the editor wears it in amber. The negative margin keeps the
-   row's text where it was. */
-[data-workspace] .review-rail :is(.simple-pass-time, .edit-row-time):not(.is-need) { justify-self: start; margin: -1px -5px; padding: 1px 5px; border-radius: 4px;
-  background: rgb(255 255 255 / 6%); }
 [data-workspace] .review-rail .simple-pass-label { display: flex; align-items: baseline; min-width: 0; overflow: hidden; white-space: nowrap; }
 [data-workspace] .review-rail .simple-pass-label > :is(.simple-pass-tick, .simple-pass-spin, .edit-version, .simple-pass-more) { flex: none; }
 
@@ -264,8 +252,8 @@
 [data-workspace] .review-rail .subunit { margin-left: 8px; }
 
 /* One-row in-line revision style everywhere in the workspace. */
-[data-workspace] :is(.simple-edits, .simple-pass-list) > li:where(:has(> .subunit > .req[data-state="working"]):not(:has(> .subunit .is-auto)), [data-working="busy"]):not([data-lingering="working"]) > button > :is(.simple-edit-check, .simple-pass-value, .simple-pass-check) { display: none; }
-[data-workspace] :is(.simple-edits, .simple-pass-list) > li[data-lingering="working"]:is(:hover, :focus-within):has(> .subunit .unit-actions) > button > :is(.simple-edit-check, .simple-pass-value, .simple-pass-check) { opacity: 0; }
+[data-workspace] :is(.simple-edits, .simple-pass-list) > li:where(:has(> .subunit > .req[data-state="working"]):not(:has(> .subunit .is-auto)), [data-working="busy"]):not([data-lingering="working"]) > button > :is(.simple-pass-value, .simple-pass-check) { display: none; }
+[data-workspace] :is(.simple-edits, .simple-pass-list) > li[data-lingering="working"]:is(:hover, :focus-within):has(> .subunit .unit-actions) > button > :is(.simple-pass-value, .simple-pass-check) { opacity: 0; }
 [data-workspace] :is(.simple-edits, .simple-pass-list) > li:has(> .subunit > .req[data-state="working"]):not(:has(> .subunit .is-auto)) > .subunit { position: relative; margin-top: 0; margin-bottom: 6px; border-left-color: transparent; }
 [data-workspace] :is(.simple-edits, .simple-pass-list) > li:has(> .subunit > .req[data-state="working"]):not(:has(> .subunit .is-auto)) > .subunit > .subunit-msg > p {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -274,8 +262,8 @@
 [data-workspace] :is(.simple-edits, .simple-pass-list) > li:has(> .subunit > .req[data-state="working"]:not(:has(> .req-row))):not(:has(> .subunit .is-auto)) > .subunit > .subunit-msg { align-items: center; min-height: 24px; padding: 0; }
 [data-workspace] :is(.simple-edits, .simple-pass-list) > li:has(> .subunit > .req[data-state="working"]:not(:has(> .req-row))):not(:has(> .subunit .is-auto)) > .subunit > .subunit-msg > .unit-actions { margin-left: auto; }
 [data-workspace] :is(.simple-edits, .simple-pass-list) > li:has(> .subunit > .req[data-state="working"]):not(:has(> .subunit .is-auto)) > .subunit .req-now-text { color: var(--color-muted); }
-[data-workspace] .review-rail :is(.simple-edits, .simple-pass-list.is-short) > li:has(> .subunit > .req[data-state="working"]:not(:has(> .req-now))):not(:has(> .subunit .is-auto)) > .subunit { padding-left: 22px; }
-[data-workspace] .review-rail .simple-pass-list:not(.is-short, .is-moment) > li:has(> .subunit > .req[data-state="working"]:not(:has(> .req-now))):not(:has(> .subunit .is-auto)) > .subunit { padding-left: 44px; }
+[data-workspace] .review-rail .simple-edits > li:has(> .subunit > .req[data-state="working"]:not(:has(> .req-now))):not(:has(> .subunit .is-auto)) > .subunit { padding-left: 22px; }
+[data-workspace] .review-rail .simple-pass-list:not(.is-moment) > li:has(> .subunit > .req[data-state="working"]:not(:has(> .req-now))):not(:has(> .subunit .is-auto)) > .subunit { padding-left: 44px; }
 [data-workspace] .review-rail .simple-pass-list.has-hours > li:has(> .subunit > .req[data-state="working"]:not(:has(> .req-now))):not(:has(> .subunit .is-auto)) > .subunit { padding-left: 58px; }
 @media (hover: hover) {
   [data-workspace] :is(.simple-edits, .simple-pass-list) > li:has(> .subunit > .req[data-state="working"]):not(:has(> .subunit .is-auto)):not(:hover, :focus-within) > .subunit .unit-actions { opacity: 0; }
@@ -291,34 +279,24 @@
   position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 [data-workspace] :is(.simple-edits, .simple-pass-list) > li:is(:has(> .subunit > .req > .req-now), [data-lingering="working"][data-working]:not([data-paused])):not(:has(> .subunit .is-auto)) > .subunit > .subunit-msg { position: absolute; top: 5px; right: 6px; z-index: 1; padding: 0; }
 [data-workspace] .req .simple-edits > li:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)) > .subunit > .subunit-msg { right: -2px; }
-/* The leading time slot becomes the 15px spinning ring while working, so hide the inline title spinner. */
-[data-workspace] :is(.simple-edits, .simple-pass-list:not(.is-short, .is-moment)) > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button .simple-pass-spin,
+/* Moment sub-rows show a leading 15px spinning ring while working, hiding the inline title spinner. */
 [data-workspace] .simple-pass-list.is-moment > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"]) > button .simple-pass-spin { display: none; }
-[data-workspace] :is(.simple-edits, .simple-pass-list:not(.is-short, .is-moment)) > li:where(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button :is(.simple-pass-time, .edit-row-time) {
-  position: relative; margin: 0; padding: 0; background: none; color: transparent; }
-[data-workspace] :is(.simple-edits, .simple-pass-list:not(.is-short, .is-moment)) > li:where(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button :is(.simple-pass-time, .edit-row-time)::after { content: ""; display: block; position: absolute; left: 0; top: 50%;
-  width: 15px; height: 15px; margin-top: -7.5px; border-radius: 50%; transform-origin: center; border: 1.5px solid #4c4c4c; border-top-color: var(--color-fg); border-right-color: var(--color-fg); }
 [data-workspace] .simple-pass-list.is-moment > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"]) > button::before { content: ""; display: block; width: 15px; height: 15px;
   border-radius: 50%; transform-origin: center; border: 1.5px solid #4c4c4c; border-top-color: var(--color-fg); border-right-color: var(--color-fg); }
 @media (prefers-reduced-motion: no-preference) {
-  [data-workspace] :is(.simple-edits, .simple-pass-list) > li:where(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button :is(.simple-pass-time, .edit-row-time)::after,
   [data-workspace] .simple-pass-list.is-moment > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"]) > button::before { animation: req-mark-turn 1s linear infinite; will-change: transform; }
 }
 @media (prefers-reduced-motion: reduce) {
-  [data-workspace] :is(.simple-edits, .simple-pass-list) > li:where(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"], [data-lingering="working"][data-working="pending"]:not([data-paused])) > button :is(.simple-pass-time, .edit-row-time)::after,
   [data-workspace] .simple-pass-list.is-moment > li:is(:has(> .subunit > .req > .req-now):not(:has(> .subunit .is-auto)), [data-working="busy"]) > button::before { animation: media-link-breathe 2.4s ease-in-out infinite !important; }
 }
 
-[data-workspace] .review-rail-foot { flex: 0 1 auto; display: flex; flex-direction: column; max-height: max(55%, 82px); min-height: 0; overflow: hidden; padding: 0 0 8px; border-top: 1px solid var(--color-seam); }
-[data-workspace] .review-rail-foot:has(> .review-sec-body:last-child:not([hidden])) { padding-bottom: 0; }
-[data-workspace] .review-sec { flex: none; display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; padding: 0 18px; border: 0; background: none; color: var(--color-muted);
+[data-workspace] .review-rail-foot { flex: 0 1 auto; display: flex; flex-direction: column; max-height: max(55%, 82px); min-height: 0; overflow: hidden; padding: 0; border-top: 1px solid var(--color-seam); }
+[data-workspace] .review-sec { flex: none; display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; padding: 0 18px; border: 0; background: none; color: var(--color-fg);
   font: inherit; font-size: 12.5px; font-weight: 600; text-align: left; cursor: pointer; }
 [data-workspace] .review-sec:focus-visible { outline-offset: -2px; }
 [data-workspace] .review-sec-body + .review-sec { height: 37px; border-top: 1px solid var(--color-seam); }
 [data-workspace] .review-sec:is(:hover, :focus-visible),
 [data-workspace] .review-sec[aria-expanded="true"] { color: var(--color-fg); }
-[data-workspace] .review-sec.is-none,
-[data-workspace] .review-sec.is-none b { color: var(--color-dim); }
 [data-workspace] .review-sec:disabled { cursor: default; }
 [data-workspace] .review-sec b {
   position: relative; display: inline-flex; align-items: center; justify-content: flex-end;
@@ -332,17 +310,10 @@
 [data-workspace] .review-sec-body:last-child { padding-bottom: 12px; }
 [data-workspace] .review-sec-body[hidden] { display: none; }
 [data-workspace] .review-sec-body[aria-label="Working"] :is(.simple-pass-list > li > button, .simple-edit) { transition: background-color .3s ease; }
-/* Inside Working, keep each row's timestamp visible and pair a compact spinning ring with its trailing status. */
-[data-workspace] .review-sec-body[aria-label="Working"] :is(.simple-edits, .simple-pass-list) > li[data-working="busy"] > button :is(.simple-pass-time, .edit-row-time) {
-  margin: -1px -5px; padding: 1px 5px; background: rgb(255 255 255 / 6%); color: var(--color-dim);
-}
-[data-workspace] .review-sec-body[aria-label="Working"] :is(.simple-edits, .simple-pass-list) > li[data-working="busy"] > button :is(.simple-pass-time, .edit-row-time)::after {
-  content: none; animation: none !important; will-change: auto;
-}
 [data-workspace] .review-sec-body[aria-label="Working"] :is(.simple-edits, .simple-pass-list) > li[data-working="busy"] > button > .simple-pass-label {
   grid-column: auto; justify-self: auto; padding-right: 0; contain: none;
 }
-[data-workspace] .review-sec-body[aria-label="Working"] :is(.simple-edits, .simple-pass-list) > li[data-working] > button > :is(.simple-edit-check, .simple-pass-value, .simple-pass-check) {
+[data-workspace] .review-sec-body[aria-label="Working"] :is(.simple-edits, .simple-pass-list) > li[data-working] > button > :is(.simple-pass-value, .simple-pass-check) {
   display: inline-flex; align-items: center; gap: 5px;
 }
 [data-workspace] .review-sec-body[aria-label="Working"] :is(.simple-edits, .simple-pass-list) > li.has-stop > .subunit > .subunit-msg {
@@ -380,7 +351,7 @@
 [data-workspace] .review-rail :is(.simple-pass-list, .simple-edits) > li.has-stop:not(.is-leaving):is(:hover, :focus-within) > button:not(:disabled, .is-on) {
   background: rgba(255, 255, 255, .04);
 }
-[data-workspace] .review-rail :is(.simple-pass-list, .simple-edits) > li.has-stop:not(.is-leaving):is(:hover, :focus-within) > button > :is(.simple-edit-check, .simple-pass-check, .simple-edit-value, .simple-pass-value) {
+[data-workspace] .review-rail :is(.simple-pass-list, .simple-edits) > li.has-stop:not(.is-leaving):is(:hover, :focus-within) > button > :is(.simple-pass-check, .simple-pass-value) {
   opacity: 0; pointer-events: none;
 }
 [data-workspace] .simple-stop {
@@ -419,7 +390,6 @@
   [data-workspace] .review-work-spin { animation: media-link-breathe 2.4s ease-in-out infinite !important; }
   [data-workspace] .review-sec-body[aria-label="Working"] :is(.simple-pass-list > li > button, .simple-edit) { transition: none; }
 }
-@media (max-width: 767px) { [data-workspace] .review-rail { display: none; } }
 
 
 /* Smoother motion: a row or a turn eases in as it arrives, an opened section fades in, and the pills' and chips' colours

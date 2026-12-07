@@ -511,14 +511,13 @@ export function useRemoteWorkspaceSnapshot(args: {
   project: Project;
   timeline: Timeline | null;
   media: readonly MediaAsset[];
-  threads: readonly Thread[];
   rail: RailStore;
   conversationRows?: readonly ConversationRow[];
   rowThumbnail?: (time: number) => string | undefined;
   marks: ReadonlyArray<{ time: number; need?: boolean }>;
   reviewStatus?: "loading" | "error";
 }) {
-  const { project, timeline, media, threads, rail, conversationRows, rowThumbnail, marks, reviewStatus } = args;
+  const { project, timeline, media, rail, conversationRows, rowThumbnail, marks, reviewStatus } = args;
   const deviceId = activeDevice;
   const latest = useRef(args);
   latest.current = args;
@@ -570,12 +569,10 @@ export function useRemoteWorkspaceSnapshot(args: {
       project: cur.project,
       timeline: cur.timeline,
       media: cur.media,
-      threads: cur.threads,
       rail: {
         need: view.need + reviewConversations.length,
-        optional: sections.low.length,
         working: view.display.working + workingConversations,
-        done: view.display.done + doneConversations,
+        done: view.display.done + doneConversations + sections.low.length,
         youRows: sections.you,
         conversationRows: rememberedConversations,
         rowThumbs: thumbsRef.current.byKey,
@@ -586,7 +583,7 @@ export function useRemoteWorkspaceSnapshot(args: {
     }));
   };
 
-  // Save whenever project, timeline, turns, conversations, or rail rows settle, and immediately when hiding/unmounting.
+  // Save whenever project, timeline, conversations, or rail rows settle, and immediately when hiding/unmounting.
   useEffect(() => {
     if (!deviceId || reviewStatus) return;
     let timer: number | undefined;
@@ -607,7 +604,7 @@ export function useRemoteWorkspaceSnapshot(args: {
       window.removeEventListener("pagehide", onPageHide);
       flush.current();
     };
-  }, [deviceId, project, timeline, media, threads, conversationRows, marks, rail, reviewStatus]);
+  }, [deviceId, project, timeline, media, conversationRows, marks, rail, reviewStatus]);
 
   // Capture a compact JPEG of the current video frame once per clip/timestamp so the greyed-out player shows real footage.
   const source = deviceId && !reviewStatus ? frameSourceAtPlayhead(timeline, media, usePlayerStore.getState().time) : null;

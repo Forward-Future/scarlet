@@ -313,12 +313,10 @@ it("shows the remote reconnecting screen with remembered state instead of generi
     playhead: 3,
     hasMedia: true,
     full: true,
-    turns: [{ id: "t1", prompt: "Cut silence", reply: "Removed 3 pauses." }],
     needsCount: 0,
     needsRows: [],
-    safeCount: 2,
     workingCount: 0,
-    doneCount: 0,
+    doneCount: 2,
     clips: [{ start: 0, end: 15 }],
     marks: [],
   });

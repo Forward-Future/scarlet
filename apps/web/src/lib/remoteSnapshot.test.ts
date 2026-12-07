@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildDb, PRJ } from "./mock/fixtures";
-import { buildThreads } from "./threads";
 import {
   buildWorkspaceSnapshot,
   captureFrameDataUrl,
@@ -38,12 +37,10 @@ function sampleSnapshot(projectId = PRJ, savedAt = Date.now(), extra: Partial<Re
     playhead: 4.5,
     hasMedia: true,
     full: true,
-    turns: [{ id: "t1", prompt: "Tighten the intro", reply: "Trimmed 2 pauses.", replyPill: "0:04" }],
     needsCount: 1,
     needsRows: [{ key: "r1", time: "0:04", label: "Tighten opening pause", needs: true }],
-    safeCount: 2,
     workingCount: 0,
-    doneCount: 3,
+    doneCount: 5,
     clips: [{ start: 0, end: 10 }, { start: 10, end: 20 }],
     marks: [{ time: 4.5, need: true }],
     posterDataUrl: "data:image/jpeg;base64,/9j/4AAQ",
@@ -55,19 +52,16 @@ it("builds, saves, and loads a remembered workspace snapshot for a remote projec
   const db = buildDb();
   const project = db.projects.find(p => p.id === PRJ)!;
   const timeline = db.timelines[project.head!]!;
-  const threads = buildThreads({ changes: db.changes, tasks: db.tasks, notes: db.notes });
   const snap = buildWorkspaceSnapshot({
     deviceId: DEVICE,
     deviceName: "Mac Studio",
     project,
     timeline,
     media: project.media,
-    threads,
     rail: {
       need: 2,
-      optional: 3,
       working: 1,
-      done: 4,
+      done: 7,
       youRows: [
         { key: "chg_1/0", displayAt: 5.2, label: "Trim 0.4 s pause", needs: true, asks: false, value: "−0.4 s", version: 1, decided: false },
       ],
@@ -90,12 +84,10 @@ it("builds, saves, and loads a remembered workspace snapshot for a remote projec
     projectName: project.name,
     full: true,
     needsCount: 2,
-    safeCount: 3,
     workingCount: 1,
-    doneCount: 4,
+    doneCount: 7,
     posterDataUrl: "data:image/jpeg;base64,AAAA",
   });
-  expect(loaded!.turns.length).toBeGreaterThan(0);
   expect(loaded!.clips.length).toBeGreaterThan(0);
   expect(loaded!.needsRows[0]).toMatchObject({
     time: "0:05",
@@ -107,6 +99,19 @@ it("builds, saves, and loads a remembered workspace snapshot for a remote projec
   expect(loaded!.conversationRows).toEqual([
     { id: "thr_q", title: "Keep the intro beat?", status: "Needs your answer", question: true, needs: true },
   ]);
+});
+
+it("upgrades older stored snapshots that still carry legacy turns and safeCount fields", () => {
+  localStorage.setItem(remoteSnapshotKey(DEVICE, PRJ), JSON.stringify({
+    ...sampleSnapshot(PRJ, 5000, { doneCount: 1 }),
+    turns: [{ id: "t1", prompt: "Legacy turn" }],
+    safeCount: 2,
+  }));
+  const loaded = loadRemoteSnapshot(DEVICE, PRJ)!;
+  expect(loaded).not.toBeNull();
+  expect(loaded.doneCount).toBe(3);
+  expect("turns" in loaded).toBe(false);
+  expect("safeCount" in loaded).toBe(false);
 });
 
 it("prunes the oldest remote snapshots once more than six are stored", () => {
@@ -176,7 +181,6 @@ it("seeds a lightweight hint without overwriting a full remembered workspace sna
   expect(preserved.full).toBe(true);
   expect(preserved.projectName).toBe("Renamed project");
   expect(preserved.deviceName).toBe("Studio M4");
-  expect(preserved.turns).toHaveLength(1);
   expect(preserved.needsRows).toHaveLength(1);
   expect(preserved.posterDataUrl).toBe("data:image/jpeg;base64,/9j/4AAQ");
 });

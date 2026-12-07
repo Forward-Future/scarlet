@@ -89,7 +89,7 @@ it("says what the empty column is for, and keeps arrows and right-aligned counts
   expect(container.querySelector("h2.review-sec svg")).toBeNull();
   expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-sec\s+b\s*\{[^}]*justify-content:\s*flex-end;/);
   expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-sec\s+svg\s*\{[^}]*flex:\s*none;/);
-  expect(conversationsCss).toMatch(/\[data-conversations\]\s+h2\.review-sec\s*\{[^}]*padding-right:\s*36px;/);
+  expect(conversationsCss).toMatch(/\[data-workspace\]\s+h2\.review-sec\s*\{[^}]*padding-right:\s*36px;/);
   store.dispose();
 });
 
@@ -165,7 +165,7 @@ it("keeps Working timestamps and status visible and gives Stop and Remove their 
     });
     const thread = buildThreads(buildDb())[0]!;
     await act(async () => root.render(
-      <div data-workspace="" data-conversations="">
+      <div data-workspace="">
         <ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false }} onOpen={vi.fn()} onStopWorking={vi.fn()}
           conversations={emptyConversations({ threadForRow: () => thread })} />
       </div>,
@@ -184,7 +184,7 @@ it("keeps Working timestamps and status visible and gives Stop and Remove their 
     expect(busyStep.textContent).toBe("Adding…");
     expect(busyRow.querySelector(".review-work-spin")).not.toBeNull();
     // Guard against `:is(:has(...), [data-working="busy"])` out-ranking `.review-sec-body[aria-label="Working"]` in real browsers.
-    expect(workspaceCss).not.toMatch(/>\s*li:is\([^;\n]*\[data-working="busy"\]\)[^;\n]*>\s*button\s*>\s*:is\([^;\n]*\.simple-edit-check/);
+    expect(workspaceCss).not.toMatch(/>\s*li:is\([^;\n]*\[data-working="busy"\]\)[^;\n]*>\s*button\s*>\s*:is\([^;\n]*\.simple-pass-check/);
     expect(workspaceCss).not.toMatch(/>\s*li:is\([^;\n]*\[data-working="busy"\][^;\n]*\)\s*>\s*button\s+:is\(\.simple-pass-time,\s*\.edit-row-time\)/);
 
     expect(getComputedStyle(busyBtn).gridRow).toMatch(/^1\b/);
@@ -238,7 +238,7 @@ it("always renders a spinning indicator on busy Working rows, survives reduced-m
       ],
     });
     await act(async () => root.render(
-      <div data-workspace="" data-conversations="">
+      <div data-workspace="">
         <ReviewRail projectId={PRJ} conversations={emptyConversations()} store={store} open={{ working: true, done: false }} onOpen={() => {}} onStopWorking={() => {}} />
       </div>,
     ));
@@ -258,10 +258,10 @@ it("always renders a spinning indicator on busy Working rows, survives reduced-m
     expect(getComputedStyle(nestedSubMsg).display).toBe("none");
 
     // Spinner keyframes define explicit start/end angles, .review-work-spin is blockified with reduced-motion !important,
-    // and Working rows disable the hidden ::after spinner animation so WebKit doesn't run a ghost animation.
+    // and no legacy ::after spinner animation exists on time slots.
     expect(simpleCss).toMatch(/@keyframes req-mark-turn\s*\{\s*from\s*\{\s*transform:\s*rotate\(0deg\);\s*\}\s*to\s*\{\s*transform:\s*rotate\(360deg\);\s*\}\s*\}/);
     expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-work-spin\s*\{[^}]*display:\s*inline-block;/);
-    expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-sec-body\[aria-label="Working"\][^\n{]*::after\s*\{\s*content:\s*none;\s*animation:\s*none !important;/);
+    expect(workspaceCss).not.toMatch(/:is\(\.simple-pass-time,\s*\.edit-row-time\)::after/);
     const reducedBlocks = [...workspaceCss.matchAll(/@media \(prefers-reduced-motion: reduce\) \{((?:[^{}]|\{[^{}]*\})*)\}/g)].map(m => m[1]!).join("\n");
     expect(reducedBlocks).toMatch(/\[data-workspace\]\s+\.review-work-spin\s*\{\s*animation:\s*media-link-breathe 2\.4s ease-in-out infinite !important;\s*\}/);
   } finally {
@@ -289,7 +289,7 @@ it("spotlights only the selected reply’s rows", async () => {
       ],
     });
     await act(async () => root.render(
-      <div data-workspace="" data-conversations="">
+      <div data-workspace="">
         <ReviewRail projectId={PRJ} conversations={emptyConversations()} store={store} open={{ working: false, done: true }} onOpen={() => {}} spotlightRows={new Set([store.view().findForEdit("t1", { changeId: "chg", spot: 1 })!.key])} />
       </div>,
     ));
@@ -303,7 +303,7 @@ it("spotlights only the selected reply’s rows", async () => {
 
     // Clearing spotlight removes data-spotlight attributes from every row.
     await act(async () => root.render(
-      <div data-workspace="" data-conversations="">
+      <div data-workspace="">
         <ReviewRail projectId={PRJ} conversations={emptyConversations()} store={store} open={{ working: false, done: true }} onOpen={() => {}} />
       </div>,
     ));
@@ -570,7 +570,7 @@ it("shows live elapsed time on working edits, sums resumed attempts, freezes whe
 
     // Collapsed Working section does not tick until opened.
     await act(async () => root.render(
-      <div data-workspace="" data-conversations="">
+      <div data-workspace="">
         <ReviewRail projectId={PRJ} store={store} open={{ working: false, done: false }} onOpen={vi.fn()} onStopWorking={vi.fn()} conversations={conversations} />
       </div>,
     ));
@@ -583,7 +583,7 @@ it("shows live elapsed time on working edits, sums resumed attempts, freezes whe
 
     // Expanding Working syncs immediately and ticks live every second across every Working row type.
     await act(async () => root.render(
-      <div data-workspace="" data-conversations="">
+      <div data-workspace="">
         <ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false }} onOpen={vi.fn()} onStopWorking={vi.fn()} conversations={conversations} />
       </div>,
     ));
@@ -651,7 +651,7 @@ it("omits hover and focus tooltips on edit and conversation cards in Edits and c
       threadForRow: () => thread,
     };
     await act(async () => root.render(
-      <div data-workspace="" data-conversations="">
+      <div data-workspace="">
         <ReviewRail projectId={PRJ} store={store} open={{ working: false, done: true }} onOpen={vi.fn()} conversations={conversations} />
       </div>,
     ));

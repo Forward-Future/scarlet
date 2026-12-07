@@ -150,7 +150,7 @@ function RememberedWorkspace({ snapshot, host }: { snapshot: RemoteProjectSnapsh
   const needsRows = snapshot?.needsRows ?? [];
   const needsCount = snapshot?.needsCount ?? (needsRows.length + conversationRows.length);
   const workingCount = snapshot?.workingCount ?? 0;
-  const doneCount = (snapshot?.doneCount ?? 0) + (snapshot?.safeCount ?? 0);
+  const doneCount = snapshot?.doneCount ?? 0;
   const hasYouRows = conversationRows.length > 0 || needsRows.length > 0;
   const duration = snapshot?.duration ?? 0;
   const pastHour = duration >= 3600;
