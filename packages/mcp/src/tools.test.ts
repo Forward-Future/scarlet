@@ -464,7 +464,7 @@ describe("timeline_framing", () => {
           ],
           to: 27,
         },
-        timelineEdits: [{ label: "CIRG", range: { start: 16, end: 26 }, reason: "Shows the CIRG card." }],
+        timelineEdits: [{ kind: "graphic", label: "CIRG", range: { start: 16, end: 26 }, reason: "Shows the CIRG card." }],
       });
       expect(partialRefused.isError).toBe(true);
       expect(textOf(partialRefused)).toContain("4.75–16.00 s");
@@ -491,13 +491,14 @@ describe("timeline_framing", () => {
           to: 27,
         },
         timelineEdits: [
-          { label: "Rumor", range: { start: 4.5, end: 12 }, reason: "Shows the rumor card." },
-          { label: "Reply", range: { start: 12.1, end: 15.9 }, reason: "Shows the reply card." },
-          { label: "CIRG", range: { start: 16, end: 26 }, reason: "Shows the CIRG card." },
+          { kind: "graphic", label: "Rumor", range: { start: 4.5, end: 12 }, reason: "Shows the rumor card." },
+          { kind: "graphic", label: "Reply", range: { start: 12.1, end: 15.9 }, reason: "Shows the reply card." },
+          { kind: "graphic", label: "CIRG", range: { start: 16, end: 26 }, reason: "Shows the CIRG card." },
         ],
       });
       expect(bundled.isError).toBeFalsy();
       expect(savedBody).not.toHaveProperty("framedVisualId"); // A shared move has no single owner.
+      expect(savedBody!.timelineEdits).toMatchObject([{ kind: "graphic" }, { kind: "graphic" }, { kind: "graphic" }]);
       const submittedOps = savedBody!.ops as Array<{ op: string }>;
       expect(submittedOps.some(o => o.op === "addClip")).toBe(true);
       expect(submittedOps.some(o => o.op === "updateClip")).toBe(true);
@@ -2941,12 +2942,12 @@ describe("lip_sync and timeline_picture_sync", () => {
       await ok(c, "timeline_get");
       const saved = JSON.parse(textOf(await ok(c, "timeline_propose", { intent: "requested", description: "Matched your camera to your voice", reason: "Your voice was ahead of your mouth.",
         ops: [{ op: "updateClip", clipId: opening.id, patch: { sourceIn: 10.2, sourceOut: 20.2 } }, { op: "updateClip", clipId: rest.id, patch: { sourceIn: 30.2, sourceOut: 40.2 } }],
-        timelineEdits: [{ label: "Opening in sync", range: { start: 0, end: 10 }, reason: "Mouth late." }, { label: "Rest in sync", range: { start: 10, end: 20 }, reason: "Mouth late." }] })));
+        timelineEdits: [{ kind: "other", label: "Opening in sync", range: { start: 0, end: 10 }, reason: "Mouth late." }, { kind: "other", label: "Rest in sync", range: { start: 10, end: 20 }, reason: "Mouth late." }] })));
       expect(saved.oneEdit).toEqual({ listed: 2 });
       expect(saved.oneEditNext).toContain("the editor's list has it as one edit");
       // Any other save keeps the edits as named.
       const cut = JSON.parse(textOf(await ok(c, "timeline_propose", { intent: "requested", description: "Took out a pause", reason: "Dead air.",
-        ops: [{ op: "rippleDelete", start: 5, end: 5.5 }], timelineEdits: [{ label: "Pause", range: { start: 5, end: 5 }, reason: "Dead air." }] })));
+        ops: [{ op: "rippleDelete", start: 5, end: 5.5 }], timelineEdits: [{ kind: "cut", label: "Pause", range: { start: 5, end: 5 }, reason: "Dead air." }] })));
       expect(cut.oneEdit).toBeUndefined();
     } finally { await c.close(); }
   });
