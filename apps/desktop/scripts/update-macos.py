@@ -253,8 +253,7 @@ def read_youtube_client_secret():
 
 
 def build(transcript, head, attend):
-    # Only this private clone is disposable. Keep the media tools whose hashes
-    # are rechecked by fetch-ffmpeg.mjs, fetch-chrome.mjs and build-whisper.mjs on every build.
+    # Only this private clone is disposable.
     if not SOURCE.exists():
         with tempfile.TemporaryDirectory(dir=CACHE) as folder:
             checkout = Path(folder) / "source"
@@ -307,13 +306,20 @@ def clean_source(run):
     journal.unlink(missing_ok=True)
 
 
+def mac_target():
+    return {"arm64": "aarch64-apple-darwin", "x86_64": "x86_64-apple-darwin"}[platform.machine()]
+
+
 def assemble(run, progress, commit, candidate):
     clean_source(run)
     run("git", "reset", "--hard", commit)
+    # Each build rechecks the media tools. build-net.mjs also checks its recipe and
+    # the hashes of both the linking helper and its notices before reusing them.
+    triple = mac_target()
     keep = []
-    for name in ("ffmpeg-*", "ffprobe-*", ".pinned-media-*", "whisper-cli-*", "chrome-headless-shell", ".pinned-chrome.json"):
+    for name in ("ffmpeg-*", "ffprobe-*", ".pinned-media-*", "whisper-cli-*", "chrome-headless-shell", ".pinned-chrome.json",
+                 f"scarlet-net-{triple}", f".scarlet-net-{triple}.receipt", "scarlet-net-notices.txt"):
         keep.extend(["-e", "/apps/desktop/src-tauri/binaries/" + name])
-    # Other untracked files were rejected above; the -e patterns preserve verified media tool caches.
     run("git", "clean", "-ffdx", *keep)
     native = SOURCE / "apps/desktop/src-tauri"
     run("node", VERSION_SCRIPT, "check")
@@ -337,6 +343,35 @@ def assemble(run, progress, commit, candidate):
             shutil.rmtree(candidate)
 
 
+def trim_engine(run, engine):
+    # Only touch build:sea's private copies, before Tauri signs the bundle.
+    # Keep dynamic exports for Node add-ons and the two separate ONNX runtimes.
+    binaries = engine.parent
+    libraries = [*binaries.glob("speaker-runtime/*.dylib"),
+                 *binaries.glob("uhm-runtime/bin/napi-v6/darwin/*/*.dylib")]
+    files = [engine, *(lib for lib in libraries if not lib.is_symlink())]
+    run("/usr/bin/strip", "-x", *files)
+    run("/usr/bin/codesign", "--force", "--sign", "-", *files)
+
+
+def compact_bundle(run, candidate):
+    # Compress while building, off the restart path. ditto preserves filesystem
+    # compression when staging the verified update on the installation volume.
+    verify = ("/usr/bin/codesign", "--verify", "--deep", "--strict")
+    with tempfile.TemporaryDirectory(dir=CACHE) as folder:
+        compact = Path(folder) / "Scarlet.app"
+        try:
+            run("/usr/bin/ditto", "--noclone", "--hfsCompression", candidate, compact)
+            run(*verify, compact)
+        except subprocess.CalledProcessError:
+            # Some volumes cannot store compressed files. Only use the original
+            # if it independently passes the same signature check.
+            log("Could not compress the update. Checking the original bundle.")
+            run(*verify, candidate)
+        else:
+            swap_in(compact, candidate)
+
+
 def build_app(run, progress, commit, candidate, native, version):
     extra = native / "Info.plist"
     info = plistlib.loads(extra.read_bytes())
@@ -344,7 +379,7 @@ def build_app(run, progress, commit, candidate, native, version):
     pending_info = CACHE / "build-info.tmp"
     pending_info.write_bytes(plistlib.dumps(info))
     pending_info.replace(extra)
-    triple = {"arm64": "aarch64-apple-darwin", "x86_64": "x86_64-apple-darwin"}[platform.machine()]
+    triple = mac_target()
     if candidate.exists():
         shutil.rmtree(candidate)
     progress.start("install")
@@ -352,7 +387,9 @@ def build_app(run, progress, commit, candidate, native, version):
     progress.start("engine")
     run("pnpm", "--filter", "@scarlet/server...", "run", "build")
     progress.start("bundle")
-    run("pnpm", "--filter", "@scarlet/server", "build:sea", "--out", native / "binaries" / ("scarlet-engine-" + triple))
+    engine = native / "binaries" / ("scarlet-engine-" + triple)
+    run("pnpm", "--filter", "@scarlet/server", "build:sea", "--out", engine)
+    trim_engine(run, engine)
     progress.start("media")
     run("pnpm", "desktop:ffmpeg")
     run("pnpm", "desktop:chrome")
@@ -364,7 +401,7 @@ def build_app(run, progress, commit, candidate, native, version):
     packaged = plistlib.loads((candidate / "Contents/Info.plist").read_bytes())
     if packaged.get("CFBundleShortVersionString") != version:
         raise ValueError(f"The finished app does not identify the requested release {version}")
-    run("/usr/bin/codesign", "--verify", "--deep", "--strict", candidate)
+    compact_bundle(run, candidate)
     run("node", "apps/desktop/scripts/smoke-engine.mjs", candidate / "Contents/MacOS")
 
 
@@ -595,10 +632,10 @@ def finish_restart(intent):
 
 def watch():
     CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # A local build of main is replaced within the hour, so it optimizes the shell with thin LTO across parallel
-    # codegen units instead of the published installers' whole-program pass, which took most of each build.
+    # The version changes on every update. Skip the costly link-time optimization
+    # pass for these frequent local rebuilds. Published installers keep their profile.
     os.environ.update(CARGO_TARGET_DIR=str(CACHE / "target"), GIT_TERMINAL_PROMPT="0", CI="true",
-                      CARGO_PROFILE_RELEASE_LTO="thin", CARGO_PROFILE_RELEASE_CODEGEN_UNITS="16")
+                      CARGO_PROFILE_RELEASE_LTO="off", CARGO_PROFILE_RELEASE_CODEGEN_UNITS="16")
     # One attendant for as long as the worker runs: a verified build stays on offer while GitHub is asked and from one
     # build to the next, not only between checks. It is closed where the worker installs or rests, answering no one.
     with (CACHE / "worker.lock").open("w") as lock, contextlib.closing(Attendant()) as attend:
