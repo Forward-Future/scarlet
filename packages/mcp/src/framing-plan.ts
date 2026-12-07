@@ -52,9 +52,10 @@ export const FramingSpecSchema = z.object({
 export type FramingSpecInput = z.infer<typeof FramingSpecSchema>;
 
 /**
- * Longest uncovered gap (seconds) allowed inside a side-shifted (`align: "left" | "right"`) camera hold
- * before refusing the save. Allows brief breaths between back-to-back graphics while catching empty zooms
- * saved ahead of graphics or extending past them.
+ * How long (seconds) nothing may sit beside the speaker inside a side-shifted (`align: "left" | "right"`) camera hold
+ * before a save says so and asks for `withoutVisual`. Brief breaths between back-to-back graphics pass; a shift
+ * saved ahead of its graphic, or held past it, comes back with where it is empty. Whether an off-center framing
+ * over empty space is wanted is the skill's and the editor's to say, so the model answers with `withoutVisual`.
  */
 export const MAX_EMPTY_SIDE_SHIFT_GAP = 2.0;
 
@@ -151,15 +152,15 @@ export function emptySideShiftError(issues: readonly EmptySideShift[], tool: "ti
   const stretches = issues.slice(0, 6).map(issue =>
     `${issue.from.toFixed(2)}–${issue.to.toFixed(2)} s (framings[${issue.index}] align "${issue.align}")`).join(", ");
   const extra = issues.length > 6 ? `, and ${issues.length - 6} more` : "";
+  const meant = `Where an off-center framing over empty space is what you mean (your skill or the editor's words say when), pass withoutVisual: true.`;
   if (tool === "timeline_propose") {
-    return `Nothing sits beside the speaker at ${stretches}${extra}, so saving this side-shift would leave an empty zoomed camera hold. ` +
-      `Only shift the speaker over stretches that have graphics or visuals placed in this save (or already on the timeline). ` +
-      `Wait to include a graphic's stretch until that graphic is ready, or pass withoutVisual: true only if the editor explicitly asked for an empty off-center framing.`;
+    return `Nothing sits beside the speaker at ${stretches}${extra}, so this side-shift would hold the camera off-center over empty space. ` +
+      `A shift made for a graphic is saved with it: include a stretch once its graphic is placed in this save or already on the timeline. ${meant}`;
   }
   return `Nothing sits beside the speaker on the timeline at ${stretches}${extra}. ` +
-    `Don't save camera side-shifts ahead of your graphics — pass this framing to graphic_render (to preview each graphic over the shifted camera privately without changing the live video) ` +
-    `and pass it as \`framing\` to timeline_propose when placing the graphic(s) so the camera shift and graphic land together in one edit (and rejecting the graphic undoes its zoom too). ` +
-    `Use timeline_framing with preview: true to inspect framing alone, or pass withoutVisual: true only if the editor explicitly asked for an empty off-center framing with no graphic.`;
+    `A shift made for a graphic is saved with it: pass this framing to graphic_render to preview the graphic over the shifted camera without changing the video, ` +
+    `and as \`framing\` to timeline_propose when placing the graphic, so the move and the graphic are one edit and rejecting the graphic undoes its zoom. ` +
+    `timeline_framing with preview: true inspects a framing alone. ${meant}`;
 }
 
 export interface PlanFramingDeps {
