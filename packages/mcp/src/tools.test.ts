@@ -1536,6 +1536,32 @@ describe("hearing and seeing the edit itself", () => {
       expect(sent("/projects/prj_test/timeline-pictures")[0]!.body).toEqual({ version: "v7", times: [3.5, 12], width: 1280 });
     } finally { await c.close(); mock.state.project.head = pristine.head; }
   });
+
+  it.each(["standalone", "edit", "hand_off"])("previews camera and graphic ops together without saving or recording review evidence (%s)", async kind => {
+    const path = "/projects/prj_test/timeline-pictures";
+    mock.state.extra = (req, res) => req.path === path && reply(res, { pictures: [{ time: 4, jpeg: "/9j/" }] });
+    mock.state.project.head = "v8";
+    const task = kind === "standalone" ? undefined : Task.parse({
+      id: "preview", kind, state: "running", projectId: "prj_test", agent: "claude", hostId: "host_a",
+      createdBy: { type: "human", name: "Editor" }, instruction: "Place a graphic", context: {},
+    });
+    const c = await connect({ taskId: task?.id, task });
+    try {
+      const ops = [
+        { op: "updateClip", clipId: "camera", patch: { transform: { scale: 1.2, x: -.09 } } },
+        { op: "updateClip", clipId: "card", patch: { transform: { x: -.08 }, keyframes: [
+          { time: 3, transform: { x: -.08 } }, { time: 4, transform: { x: 0 } },
+        ] } },
+      ];
+      const r = await ok(c, "timeline_frame", { version: "v7", times: [4], width: 960, ops });
+      expect(textOf(r)).toContain("Unsaved preview based on version v7");
+      expect(r.content[1]).toMatchObject({ type: "image", data: "/9j/" });
+      expect(sent(path).map(req => req.body)).toEqual([{ version: "v7", times: [4], width: 960, ops }]);
+      expect(sent("/projects/prj_test/changes")).toHaveLength(0);
+      expect(mock.state.project.head).toBe("v8");
+      expect(mock.state.events.some(e => e.data?.kind === "instruction_evidence")).toBe(false);
+    } finally { await c.close(); }
+  });
 });
 
 describe("listen", () => {
@@ -2003,9 +2029,12 @@ describe("tool annotations", () => {
       ? reply(res, { pictures: [{ time: 3.5, jpeg: "/9j/" }] }) : false;
     const client = await connect({ taskId: check.id, task: check });
     try {
-      const names = (await client.listTools()).tools.map(t => t.name);
+      const tools = (await client.listTools()).tools;
+      const names = tools.map(t => t.name);
       expect(names.sort()).toEqual(["timeline_at", "timeline_frame", "timeline_get", "timeline_transcript", "transcript_get"]);
+      expect(tools.find(t => t.name === "timeline_frame")!.inputSchema.properties).not.toHaveProperty("ops");
       await ok(client, "timeline_frame", { version: "v7", times: [3.5, 12] });
+      expect(sent("/projects/prj_test/timeline-pictures")[0]!.body).toEqual({ version: "v7", times: [3.5, 12], width: 1280 });
       expect(mock.requests.findLast(r => r.path.endsWith("/tasks/spoken/events"))?.body).toMatchObject({ data: { kind: "instruction_evidence", version: "v7", times: [3.5] } });
     } finally { await client.close(); }
   });
@@ -2019,8 +2048,10 @@ describe("tool annotations", () => {
       const client = await connect({ taskId: check.id, task: check, agent, workDir: tmpdir(),
         ...(agent === "gemini" && { capabilities: { ...agentCapabilities("gemini", undefined, "gemini-4-neon"), briefTools: false } }) });
       try {
-        const names = (await client.listTools()).tools.map(t => t.name);
+        const tools = (await client.listTools()).tools;
+        const names = tools.map(t => t.name);
         expect(names.filter(n => n !== "tool_help").sort()).toEqual([...reads, ...more].sort());
+        expect(tools.find(t => t.name === "timeline_frame")!.inputSchema.properties).not.toHaveProperty("ops");
       } finally { await client.close(); }
     }
   });

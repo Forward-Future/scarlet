@@ -31,10 +31,10 @@ export const FramingEaseSchema = z.union([
 
 export const FramingEntrySchema = z.object({
   at: z.number().finite().nonnegative().describe("Timeline seconds where the picture starts moving to this frame"),
-  show: percentBox.describe("The area that must be seen: [left, top, right, bottom] in percent of the source picture"),
+  show: percentBox.describe("[left, top, right, bottom] in percent of the source. The frame fits this area tightly. Include the surroundings you want visible. For a specific crop, give the entire viewport in the target aspect ratio and omit align."),
   within: percentBox.optional().describe("The area the frame may show, in the same units"),
   region: percentBox.optional().describe("Optional canvas region [left, top, right, bottom] in percent of the video this picture fills (e.g. [66.7, 0, 100, 100] for a right 1/3 column or [0, 0, 66.7, 100] for a left 2/3 panel). Whole video [0, 0, 100, 100] when omitted."),
-  align: z.enum(ALIGNMENTS).optional().describe("Where to place `show` horizontally inside the frame: `left` (slides subject to the left half so the right half stays open over the real background), `right` (slides subject to the right half so the left half stays open), or `center` (default). Automatically zooms just enough to keep the picture edge-to-edge with headroom intact."),
+  align: z.enum(ALIGNMENTS).optional().describe("Place `show` in the left or right half, or center it (default). Side alignment can increase the zoom and crop the bottom of `show` to fill the frame. It does not measure the contents of transparent overlays."),
   over: z.number().finite().min(0).max(30).default(1).describe("Seconds the move takes; 0 cuts straight to the frame. 1 when omitted; your skill says which"),
   ease: FramingEaseSchema.optional().describe("How the move speeds up and settles: easeInOut, easeOut, easeIn, linear, expoOut (snappy), expoIn, expoInOut, cubicOut, cubicIn, cubicInOut, or cubic-bezier [x1, y1, x2, y2]. easeInOut when omitted; your skill says which"),
   inset: z.enum([...CORNERS, "clear"]).optional().describe("Move the picture laid over the recording to this corner of the video from here on, or `clear` for a corner where it sits on none of the frame's text"),
