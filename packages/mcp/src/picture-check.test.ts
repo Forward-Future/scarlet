@@ -340,4 +340,30 @@ describe("pictureFindings", () => {
     }]);
     expect(b[0]!.id).toBe(a[0]!.id);
   });
+
+  it("emits opening returnFraming findings without an overlay field", () => {
+    const tl = applyOps(emptyTimeline("p-open"), [
+      { op: "addClip", trackId: "v1", clip: { id: "c0", kind: "media", mediaId: "camera", timelineIn: 0, sourceIn: 44.6, sourceOut: 45 } },
+      { op: "addClip", trackId: "v1", clip: { id: "c1", kind: "media", mediaId: "camera", timelineIn: 0.4, sourceIn: 45, sourceOut: 53 } },
+    ]);
+    const found = pictureFindings(tl, [], [], [], [{
+      from: 0, to: 0.4, seconds: 0.4, change: "zoomMove",
+      opening: true, shows: "c1", mediaId: "camera",
+      fromZoom: 1, toZoom: 1.32, moveTo: 1.15,
+    }]);
+    expect(found).toEqual([{
+      id: "picture-return:camera@t0.0",
+      kind: "returnFraming",
+      from: 0,
+      to: 0.4,
+      seconds: 0.4,
+      change: "zoomMove",
+      opening: true,
+      shows: ["c1"],
+      mediaId: "camera",
+      fromZoom: 1,
+      toZoom: 1.32,
+      moveTo: 1.15,
+    }]);
+  });
 });

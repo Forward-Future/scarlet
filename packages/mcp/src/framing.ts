@@ -498,10 +498,27 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
   });
   if (problems.length) throw new Error(`${problems.join("; ")}. Nothing was saved. timeline_at maps a time to the clips under it.`);
 
-  // The frame in place where the path begins, to move from: only footage that plays on from before it has one.
+  // The frame in place where the path begins, to move from: only footage that plays on from before it has one,
+  // including across a continuous split made by an earlier framing pass (where sourceOut meets sourceIn without a cut).
   const startsIn = playing(timeline, from)!;
   const startsInside = from > startsIn.clip.timelineIn + frameSec;
-  const before = startsInside ? frameInRegionShown(startsIn.clip, from - startsIn.clip.timelineIn, source, canvas) : null;
+  const continuousPrev = !startsInside
+    ? allVideo.find(l => {
+      if (l.track !== startsIn.track || l.clip.id === startsIn.clip.id || l.clip.mediaId !== startsIn.clip.mediaId) return false;
+      if ((l.clip.speed ?? 1) !== (startsIn.clip.speed ?? 1)) return false;
+      if (Boolean(l.clip.reverse) !== Boolean(startsIn.clip.reverse) || Boolean(l.clip.freezeFrame) !== Boolean(startsIn.clip.freezeFrame)) return false;
+      if (Math.abs(clipEnd(l.clip) - startsIn.clip.timelineIn) > frameSec + 1e-6) return false;
+      const srcGap = startsIn.clip.freezeFrame
+        ? Math.abs(l.clip.sourceIn - startsIn.clip.sourceIn)
+        : Math.abs(startsIn.clip.reverse ? l.clip.sourceIn - startsIn.clip.sourceOut : l.clip.sourceOut - startsIn.clip.sourceIn);
+      return srcGap <= 0.05;
+    })
+    : undefined;
+  const before = startsInside
+    ? frameInRegionShown(startsIn.clip, from - startsIn.clip.timelineIn, source, canvas)
+    : continuousPrev
+      ? frameInRegionShown(continuousPrev.clip, Math.max(0, clipEnd(continuousPrev.clip) - continuousPrev.clip.timelineIn - 1e-4), source, canvas)
+      : null;
 
   const baseTrack = Math.min(...allVideo.filter(l => mine(l, timeline)).map(l => l.track));
   const boxOf = (clip: MediaClip, local = 0) => {

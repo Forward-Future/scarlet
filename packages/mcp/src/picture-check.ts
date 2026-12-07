@@ -48,10 +48,11 @@ export type PictureFinding = {
   recordingCuts?: BriefPicture["recordingCuts"];
   /** For `brief`: true when an upper-track graphic or overlay faded out to reveal the picture beneath and another faded back in. */
   throughFade?: true;
-  /** For `returnFraming`: seconds before the shift, kind of shift, ending overlay clip, next clip on a cut, zoom before/after, and move settle time. */
+  /** For `returnFraming`: seconds before the shift, kind of shift, ending overlay clip (or `opening: true`), next clip on a cut, zoom before/after, and move settle time. */
   seconds?: number;
   change?: ReturnFramingChange;
   overlay?: string;
+  opening?: true;
   afterClip?: string;
   fromZoom?: number;
   toZoom?: number;
@@ -154,7 +155,9 @@ export function pictureFindings(
     out.push({
       id: uniqueId(`picture-return:${key}`), kind: "returnFraming",
       from: r.from, to: r.to, seconds: r.seconds, change: r.change,
-      overlay: r.overlay, shows: [r.shows], mediaId: r.mediaId,
+      ...(r.overlay && { overlay: r.overlay }),
+      ...(r.opening && { opening: true }),
+      shows: [r.shows], mediaId: r.mediaId,
       ...(r.afterClip && { afterClip: r.afterClip }),
       ...(r.fromZoom !== undefined && { fromZoom: r.fromZoom }),
       ...(r.toZoom !== undefined && { toZoom: r.toZoom }),
