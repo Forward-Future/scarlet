@@ -165,6 +165,105 @@
   [data-workspace] .reply-jump-pill { transition: none; }
 }
 
+/* Created mix link card inside a thread: explicitly states a new mix was made and links straight to it. */
+[data-workspace] .created-mix-wrap { min-width: 0; }
+[data-workspace] .unit > .created-mix-wrap { margin-top: 12px; }
+[data-workspace] .created-mix-card {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0;
+  padding: 9px 11px; border: 1px solid rgb(255 255 255 / 11%); border-radius: 10px;
+  background: rgb(255 255 255 / 3.5%); color: var(--color-fg); text-align: left;
+  transition: background-color .12s ease, border-color .12s ease;
+}
+[data-workspace] button.created-mix-card { cursor: pointer; }
+[data-workspace] button.created-mix-card:is(:hover, :focus-visible):not(:disabled) {
+  background: rgb(255 255 255 / 7%); border-color: rgb(255 255 255 / 21%);
+}
+[data-workspace] button.created-mix-card:focus-visible { outline: 1px solid var(--color-focus); outline-offset: 2px; }
+[data-workspace] button.created-mix-card:disabled { opacity: .68; cursor: default; }
+[data-workspace] .created-mix-card.is-removed,
+[data-workspace] .created-mix-row.is-removed { opacity: .62; }
+[data-workspace] .created-mix-glyph {
+  flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 7px;
+  background: rgb(255 255 255 / 6%); color: var(--color-muted);
+  transition: background-color .12s ease, color .12s ease;
+}
+[data-workspace] .created-mix-glyph.is-compact { width: 24px; height: 24px; border-radius: 6px; }
+[data-workspace] :is(button.created-mix-card, button.created-mix-row):is(:hover, :focus-visible):not(:disabled) .created-mix-glyph {
+  background: rgb(255 255 255 / 11%); color: var(--color-fg);
+}
+[data-workspace] .created-mix-body {
+  flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px;
+}
+[data-workspace] .created-mix-eyebrow {
+  font-size: 11.5px; font-weight: 500; line-height: 1.35; color: var(--color-muted);
+}
+[data-workspace] .created-mix-title-line {
+  flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline; gap: 6px;
+}
+[data-workspace] .created-mix-name {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 13px; font-weight: 500; line-height: 1.35; color: var(--color-fg);
+}
+[data-workspace] .created-mix-aspect {
+  flex: none; font: 400 11px/1.35 var(--font-time); font-variant-numeric: tabular-nums;
+  color: var(--color-dim); white-space: nowrap;
+}
+[data-workspace] .created-mix-trailing {
+  flex: none; display: inline-flex; align-items: center; gap: 7px; margin-left: 4px;
+}
+[data-workspace] .created-mix-badge {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 999px;
+  background: rgb(255 255 255 / 7%); color: var(--color-muted);
+  font-size: 11px; font-weight: 500; line-height: 1.4; white-space: nowrap;
+}
+[data-workspace] .created-mix-badge.is-editing { padding-left: 6px; color: var(--color-fg); }
+[data-workspace] .created-mix-badge.is-editing .req-mark { width: 10px; height: 10px; }
+[data-workspace] .created-mix-badge.is-need { background: color-mix(in srgb, var(--color-warn) 14%, transparent); color: var(--color-warn); }
+[data-workspace] .created-mix-open {
+  font-size: 12px; font-weight: 500; color: var(--color-muted); white-space: nowrap;
+  transition: color .12s ease;
+}
+[data-workspace] :is(button.created-mix-card, button.created-mix-row):is(:hover, :focus-visible):not(:disabled) .created-mix-open {
+  color: var(--color-fg);
+}
+[data-workspace] .created-mix-status {
+  flex: none; font-size: 11.5px; color: var(--color-dim); white-space: nowrap;
+}
+[data-workspace] .created-mix-chev {
+  flex: none; display: inline-flex; color: var(--color-dim);
+  transition: color .12s ease, transform .12s ease;
+}
+[data-workspace] :is(button.created-mix-card, button.created-mix-row):is(:hover, :focus-visible):not(:disabled) .created-mix-chev {
+  color: var(--color-fg); transform: translateX(1px);
+}
+[data-workspace] .created-mix-group {
+  border: 1px solid rgb(255 255 255 / 11%); border-radius: 10px;
+  background: rgb(255 255 255 / 3%); overflow: hidden;
+}
+[data-workspace] .created-mix-group-head {
+  padding: 7px 11px; border-bottom: 1px solid var(--color-seam);
+  font-size: 11.5px; font-weight: 500; line-height: 1.35; color: var(--color-muted);
+}
+[data-workspace] .created-mix-list { display: flex; flex-direction: column; padding: 4px; gap: 2px; }
+[data-workspace] .created-mix-row {
+  display: flex; align-items: center; gap: 9px; width: 100%; min-width: 0;
+  padding: 6px 7px; border: 0; border-radius: 7px; background: transparent;
+  color: var(--color-fg); text-align: left; transition: background-color .12s ease;
+}
+[data-workspace] button.created-mix-row { cursor: pointer; }
+[data-workspace] button.created-mix-row:is(:hover, :focus-visible):not(:disabled) { background: rgb(255 255 255 / 7%); }
+[data-workspace] button.created-mix-row:focus-visible { outline: 1px solid var(--color-focus); outline-offset: -1px; }
+[data-workspace] button.created-mix-row:disabled { opacity: .68; cursor: default; }
+[data-workspace] .created-mix-error { margin: 6px 2px 0; font-size: 12px; }
+@media (prefers-reduced-motion: reduce) {
+  [data-workspace] .created-mix-card,
+  [data-workspace] .created-mix-row,
+  [data-workspace] .created-mix-glyph,
+  [data-workspace] .created-mix-open,
+  [data-workspace] .created-mix-chev { transition: none; }
+  [data-workspace] :is(button.created-mix-card, button.created-mix-row):is(:hover, :focus-visible):not(:disabled) .created-mix-chev { transform: none; }
+}
+
 /* Subunits nested under pass list rows. */
 [data-workspace] .simple-pass-list > li > .subunit { margin-left: 44px; padding-left: 8px; }
 

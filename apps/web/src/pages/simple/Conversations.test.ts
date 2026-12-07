@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
-import { ADD_MESSAGE, REJECT_MESSAGE, Task, type Thread } from "@scarlet/shared";
+import { ADD_MESSAGE, CREATED_MIX_OFFER, REJECT_MESSAGE, Task, type Thread } from "@scarlet/shared";
 import { conversationRow, indexThreadsByRun } from "./Conversations";
 
 const task = Task.parse({
@@ -83,5 +83,30 @@ describe("conversation rows", () => {
     expect(conversationRow(failed, receipt)?.section).toBe("done");
     expect(conversationRow(failed, receipt)?.status).toBeUndefined();
     expect(conversationRow({ ...failed, updatedAt: "2026-12-04T10:05:00.000Z" }, receipt)).toMatchObject({ section: "you" });
+  });
+
+  it("labels threads that created a new mix in the Edits list, even without a text reply, and keeps the label after reading or Done", () => {
+    const makeShort = { ...task, id: "short", instruction: "/short", summary: null, reply: undefined };
+    const mixCtx = {
+      events: {
+        short: [{
+          id: "ev1",
+          taskId: "short",
+          type: "log" as const,
+          text: "Created mix “Vertical Short”",
+          data: { kind: "editor_progress", offer: CREATED_MIX_OFFER, branch: "Vertical Short", branchId: "br_short", aspect: "9:16" },
+        }],
+      },
+      allTasks: [makeShort],
+      branches: [{ name: "main", branchId: "br_main", head: "v1" }, { name: "Vertical Short", branchId: "br_short", head: "v1" }],
+      activeBranch: "main",
+      editingPaused: false,
+    };
+    const unread = conversationRow(thread(makeShort), undefined, false, mixCtx)!;
+    expect(unread).toMatchObject({ section: "you", status: "New reply", subtitle: "Created mix · Vertical Short" });
+    const read = conversationRow(thread(makeShort), { answer: unread.answer!, done: false }, false, mixCtx)!;
+    expect(read).toMatchObject({ section: "you", status: undefined, subtitle: "Created mix · Vertical Short" });
+    const filed = conversationRow(thread(makeShort), { answer: unread.answer!, done: true }, false, mixCtx)!;
+    expect(filed).toMatchObject({ section: "done", status: undefined, subtitle: "Created mix · Vertical Short" });
   });
 });

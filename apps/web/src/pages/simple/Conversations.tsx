@@ -4,6 +4,7 @@ import { useWorkingProgress } from "../../components/review/RunBundle";
 import { useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { Icon } from "../../components/ui/primitives";
+import { createdMixesForRun, createdMixSummary, type CreatedMixContext, type ResolvedCreatedMix } from "../../lib/createdMixes";
 import { clock, parseTimestamp } from "../../lib/format";
 import { isDialoguePass, waitsToPlay } from "../../lib/passCalls";
 import { aboutOne, aimOf, requestRoots, threadRuns, type Run } from "../../lib/requestRuns";
@@ -19,6 +20,8 @@ export type ConversationRow = {
   thread: Thread;
   section: "you" | "working" | "done";
   status?: string;
+  /** Quiet factual subtitle (e.g. created mix name) shown in the Edits list both before and after reading. */
+  subtitle?: string;
   answer?: string;
   answerTime?: string;
   answerRun?: string;
@@ -40,7 +43,12 @@ export function editConversation(thread: Thread, request?: Task): Thread {
 // A completed request with no edits is a text reply. Requests that saved edits
 // already have their own rows in the edit list, so only questions, failures,
 // unreviewed proposals and edit-free replies stay in Needs review.
-export function conversationRow(thread: Thread, receipt?: Receipt, hasReviewCall = false): ConversationRow | undefined {
+export function conversationRow(
+  thread: Thread,
+  receipt?: Receipt,
+  hasReviewCall = false,
+  mixCtx?: CreatedMixContext,
+): ConversationRow | undefined {
   if (thread.question) return { thread: editConversation(thread), section: "you", status: "Needs your answer" };
   if (thread.active && !requestTargetKey(thread.active, thread.changes)) return;
   // A request that stopped early, or an edit whose version couldn't be prepared (which has nothing to review), says so
@@ -59,7 +67,7 @@ export function conversationRow(thread: Thread, receipt?: Receipt, hasReviewCall
   // can finish out of order, so use the last edit-free reply to arrive for the receipt.
   const targets = new Set<string>();
   const runs = threadRuns(thread);
-  let latest: { run: Run; at: number } | undefined;
+  let latest: { run: Run; at: number; mixes: ResolvedCreatedMix[] } | undefined;
   for (let i = runs.length - 1; i >= 0; i--) {
     const run = runs[i]!;
     const task = run.task;
@@ -71,23 +79,25 @@ export function conversationRow(thread: Thread, receipt?: Receipt, hasReviewCall
     if (typedRequest(request) && isProjectEditTask(task) && !task.retryTaskId && task.state === "done") {
       const saved = run.attempts.some(t => t.changeIds.length || thread.changes.some(c => c.taskId === t.id));
       const replied = !!(task.reply?.trim() || task.summary?.trim());
-      if (!saved && replied) {
+      const mixes = !saved && mixCtx ? createdMixesForRun(run, mixCtx) : [];
+      if (!saved && (replied || mixes.length > 0)) {
         const at = parseTimestamp(task.finishedAt);
-        if (!latest || at > latest.at) latest = { run, at };
+        if (!latest || at > latest.at) latest = { run, at, mixes };
       }
     }
     if (!target) break;
   }
   if (!latest) return;
-  const { run } = latest;
+  const { run, mixes } = latest;
   const { task } = run;
   const request = aimOf(run);
   const answer = JSON.stringify([task.id, task.finishedAt]);
   const seen = receipt?.answer === answer;
   const time = aboutOne(run) ? request.context.time : taskSpotRange(request)?.start;
+  const subtitle = createdMixSummary(mixes);
   return { thread: editConversation(thread, aboutOne(run) ? request : undefined), answer, answerRun: run.root,
     answerTime: time === undefined ? undefined : clock(time), section: seen && receipt.done ? "done" : "you",
-    status: seen ? undefined : "New reply" };
+    status: seen ? undefined : "New reply", ...(subtitle && { subtitle }) };
 }
 
 function loadReceipts(key: string): Receipts {
@@ -221,12 +231,24 @@ export function useConversations(scope: readonly [string, ...unknown[]], threads
     }
     return { linked, reviewCalls };
   }, [sections, threadForRow]);
+  const allTasks = useProjectStore(s => s.current?.tasks);
+  const taskEvents = useProjectStore(s => s.current?.taskEvents);
+  const branches = useProjectStore(s => s.current?.branches);
+  const activeBranch = useProjectStore(s => s.current?.project.branch ?? "main");
+  const editingPaused = useProjectStore(s => Boolean(s.current?.project.editingPaused));
+  const mixCtx = useMemo<CreatedMixContext>(() => ({
+    events: taskEvents ?? {},
+    allTasks: allTasks ?? [],
+    branches,
+    activeBranch,
+    editingPaused,
+  }), [taskEvents, allTasks, branches, activeBranch, editingPaused]);
   const rows = useMemo(() => saved.key === key ? threads.flatMap<ConversationRow>(thread => {
-    const row = conversationRow(thread, saved.receipts[thread.id], reviewCalls.has(thread.id));
+    const row = conversationRow(thread, saved.receipts[thread.id], reviewCalls.has(thread.id), mixCtx);
     if (row) return [row];
     if (linked.has(thread.id)) return [];
     return [{ thread, section: thread.status === "working" ? "working" : "done" }];
-  }).sort((a, b) => b.thread.updatedAt.localeCompare(a.thread.updatedAt)) : [], [key, threads, saved, linked, reviewCalls]);
+  }).sort((a, b) => b.thread.updatedAt.localeCompare(a.thread.updatedAt)) : [], [key, threads, saved, linked, reviewCalls, mixCtx]);
   const selectedThread = selection && saved.key === key ? byId.get(selection.id) : undefined;
   const focus = useMemo(() => {
     const picked = selection?.row;
@@ -331,8 +353,8 @@ export function WorkingStep({ task, thread, callTime }: {
 /** Only rows that genuinely require the editor to respond or recover wear the amber attention color. */
 const NEEDS_ATTENTION = new Set(["Needs your answer", "Interrupted", "Couldn’t finish"]);
 
-export function ConversationButton({ thread, status, answer, answerTime, work, selected, open }: {
-  thread: Thread; status?: string; answer?: string; answerTime?: string;
+export function ConversationButton({ thread, status, subtitle, answer, answerTime, work, selected, open }: {
+  thread: Thread; status?: string; subtitle?: string; answer?: string; answerTime?: string;
   /** In Working: what Scarlet is on, under the title, as the edit rows there say it. */
   work?: ReactNode;
   selected?: string; open(id: string, button: HTMLButtonElement): void;
@@ -345,9 +367,9 @@ export function ConversationButton({ thread, status, answer, answerTime, work, s
       <span>{thread.title}</span>
       {work && <small className="review-work-line">{work}</small>}
       {/* A reply already read says so, with or without a time, so a row left in Needs review says why it's there. */}
-      {!work && (status || answer || answerTime) && <small className={status && NEEDS_ATTENTION.has(status) ? "is-need" : undefined}>
+      {!work && (subtitle || status || answer || answerTime) && <small className={!subtitle && status && NEEDS_ATTENTION.has(status) ? "is-need" : undefined}>
         {thread.question && <span className="composer-ask-dot" aria-hidden="true" />}
-        {answerTime && `${answerTime} · `}{status ?? "Replied"}
+        {answerTime && `${answerTime} · `}{subtitle ?? status ?? "Replied"}
       </small>}
     </span>
     <Icon name="chevron" size={12} />

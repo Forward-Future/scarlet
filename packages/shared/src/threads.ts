@@ -302,9 +302,21 @@ export function requestText(t: Task): string {
   return t.context.message ?? t.instruction;
 }
 
+const ARCHIVED_MIX_SUFFIX = / \(deleted [0-9a-z]{72}\)$/;
+
 /** Retain a deleted mix's history under a unique key longer than any user-facing mix name (80 characters). */
 export function archivedMixName(name: string): string {
   return `${name} (deleted ${newId(undefined, 72)})`;
+}
+
+/** True when a mix key was retired by `archivedMixName` after the mix was deleted. */
+export function isArchivedMixName(name: string): boolean {
+  return ARCHIVED_MIX_SUFFIX.test(name);
+}
+
+/** Recover the original user-facing mix name from an archived mix key. */
+export function unarchivedMixName(name: string): string {
+  return name.replace(ARCHIVED_MIX_SUFFIX, "");
 }
 
 /** Mirror a mix rename or retirement in a loaded snapshot, including older unscoped requests on main. */
