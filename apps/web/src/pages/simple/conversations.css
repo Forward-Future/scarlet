@@ -153,6 +153,8 @@
 [data-conversations] #conversation-panel h2 { font-size: 14px; }
 [data-conversations] #conversation-panel .conversation-turn:not([hidden]) { display: contents; }
 [data-conversations] #conversation-panel .simple-chat { padding-top: 22px; }
+[data-conversations] .original-request { margin-left: 6px; gap: 3px; }
+[data-conversations] .original-request[aria-expanded="true"] svg { transform: rotate(90deg); }
 [data-conversations] #conversation-panel .composer-dock { margin: 0; padding: 12px; }
 [data-conversations] .conversation-pending {
   flex: none; align-self: flex-start; margin: 6px 18px; color: var(--color-warn);
