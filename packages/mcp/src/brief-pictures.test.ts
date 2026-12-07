@@ -253,6 +253,37 @@ describe("flashesOntoCuts", () => {
     expect(flashesOntoCuts(over(83.05, 86.25), over(83.05, 86.25), media, canvas, all).met).toEqual([]);
     expect(flashesOntoCuts(plain, over(83.05, 86.25), media, canvas, id => id !== "insert").met).toEqual([]);
   });
+
+  it("snaps a corner camera inset that starts or lingers a frame past a screen capture over continuous camera", () => {
+    const continuous = applyOps(emptyTimeline("p"), [
+      { op: "addClip", trackId: "v1", clip: { id: "cam", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 30, timelineIn: 0 } },
+    ] as never);
+    const pip = { x: 0.35, y: 0.35, scale: 0.25, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 };
+    const withInset = (insetStart: number, insetEnd: number) => applyOps(continuous, [
+      { op: "addTrack", track: { id: "v_screen", kind: "video", name: "Screen", clips: [] } },
+      { op: "addTrack", track: { id: "v_inset", kind: "video", name: "Camera inset", clips: [] } },
+      { op: "addClip", trackId: "v_screen", clip: { id: "scr", kind: "media", mediaId: "screen", sourceIn: 10, sourceOut: 20, timelineIn: 5, volume: 0 } },
+      { op: "addClip", trackId: "v_inset", clip: { id: "inset", kind: "media", mediaId: "camera", sourceIn: insetStart, sourceOut: insetEnd, timelineIn: insetStart, volume: 0, transform: pip } },
+    ] as never);
+
+    // Camera inset lingers 1 frame (~0.033 s) past screen capture end (15.0) onto the returning full-screen camera.
+    const late = withInset(5, 15.033);
+    const lateFix = flashesOntoCuts(continuous, late, media, canvas, all);
+    expect(lateFix.met).toEqual([{ from: 15, to: 15.033, seconds: 0.033, clips: ["inset"] }]);
+    const lateFixed = applyOps(late, lateFix.ops);
+    const lateInset = lateFixed.tracks.find(t => t.id === "v_inset")!.clips[0] as MediaClip;
+    expect(clipEnd(lateInset)).toBeCloseTo(15, 6);
+    expect(briefPictures(lateFixed, media, canvas)).toEqual([]);
+
+    // Camera inset starts 1 frame early before screen capture start (5.0).
+    const early = withInset(4.967, 15);
+    const earlyFix = flashesOntoCuts(continuous, early, media, canvas, all);
+    expect(earlyFix.met).toEqual([{ from: 4.967, to: 5, seconds: 0.033, clips: ["inset"] }]);
+    const earlyFixed = applyOps(early, earlyFix.ops);
+    const earlyInset = earlyFixed.tracks.find(t => t.id === "v_inset")!.clips[0] as MediaClip;
+    expect(earlyInset.timelineIn).toBeCloseTo(5, 6);
+    expect(briefPictures(earlyFixed, media, canvas)).toEqual([]);
+  });
 });
 
 

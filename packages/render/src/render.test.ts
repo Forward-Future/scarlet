@@ -1426,26 +1426,26 @@ describe("render", () => {
           graph: [
             "color=c=0x000000:s=64x64:r=30:d=4[base]",
             `[0:v]trim=duration=0.666667,setpts=(PTS-STARTPTS),${fit}[v0]`,
-            `[base][v0]${over}:enable='between(t,-0.001,0.666667)'[s1]`,
+            `[base][v0]${over}:enable='gte(t,-0.001)*lt(t,0.665667)'[s1]`,
             `[1:a]${sound("0.666667")},${stereo}[a2]`,
             `[2:v]trim=duration=0.7,setpts=(PTS-STARTPTS),${fit},setpts=PTS+0.666667/TB[v3]`,
-            `[s1][v3]${over}:enable='between(t,0.665667,1.366667)'[s4]`,
+            `[s1][v3]${over}:enable='gte(t,0.665667)*lt(t,1.365667)'[s4]`,
             `[3:a]${sound("0.7")},${stereo},adelay=32000S:all=1[a5]`,
             `[0:v]trim=duration=0.666667,setpts=(PTS-STARTPTS),${fit},setpts=PTS+1.366667/TB[v6]`,
-            `[s4][v6]${over}:enable='between(t,1.365667,2.033333)'[s7]`,
+            `[s4][v6]${over}:enable='gte(t,1.365667)*lt(t,2.032333)'[s7]`,
             `[1:a]${sound("0.666667")},${stereo},adelay=65600S:all=1[a8]`,
             `[2:v]trim=duration=0.7,setpts=(PTS-STARTPTS),${fit},setpts=PTS+2.033333/TB[v9]`,
-            `[s7][v9]${over}:enable='between(t,2.032333,2.733333)'[s10]`,
+            `[s7][v9]${over}:enable='gte(t,2.032333)*lt(t,2.732333)'[s10]`,
             `[3:a]${sound("0.7")},${stereo},adelay=97600S:all=1[a11]`,
             `[4:v]trim=duration=1.266667,setpts=(PTS-STARTPTS),${fit},setpts=PTS+2.733333/TB[v12]`,
-            `[s10][v12]${over}:enable='between(t,2.732333,4)'[s13]`,
+            `[s10][v12]${over}:enable='gte(t,2.732333)*lt(t,3.999)'[s13]`,
             `[5:a]${sound("1.266667")},${stereo},adelay=131200S:all=1[a14]`,
             `color=c=0x00FF00@0.5:s=64x64:r=30:d=0.333333,format=yuva420p,${fit},setpts=PTS+round(0.166667/TB)[c15]`,
-            `[s13][c15]${over}:enable='between(t,0.165667,0.5)'[s16]`,
+            `[s13][c15]${over}:enable='gte(t,0.165667)*lt(t,0.499)'[s16]`,
             `[6:v]setsar=1,${fit},loop=loop=-1:size=1:start=0,settb=AVTB,setpts=N/30/TB,fps=30,trim=duration=0.333333,setpts=(PTS-STARTPTS),setpts=PTS+round(0.833333/TB)[v17]`,
-            `[s16][v17]${over}:enable='between(t,0.832333,1.166667)'[s18]`,
+            `[s16][v17]${over}:enable='gte(t,0.832333)*lt(t,1.165667)'[s18]`,
             `[7:v]trim=duration=0.333333,setpts=(PTS-STARTPTS),${fit},fade=t=out:st=0.233333:d=0.1:alpha=1,setpts=PTS+3.166667/TB[v19]`,
-            `[s18][v19]${over}:enable='between(t,3.165667,3.5)'[s20]`,
+            `[s18][v19]${over}:enable='gte(t,3.165667)*lt(t,3.499)'[s20]`,
             `[8:a]${sound("0.333333")},volume=0.5,${stereo},adelay=152000S:all=1[a21]`,
             "[s20]trim=duration=4,setpts=PTS-STARTPTS,format=yuv420p[vout]",
             "[a2][a5][a8][a11][a14][a21]amix=inputs=6:normalize=0:duration=longest:dropout_transition=0,apad=whole_dur=4,atrim=duration=4,asetpts=PTS-STARTPTS[aout]",
@@ -1461,11 +1461,11 @@ describe("render", () => {
           "-ss 1.433333 -t 0.833333 -i red.mp4 -ss 2 -t 0.333333 -i red.mp4",
         ]);
         expect(parts.map(part => createHash("sha256").update(part.graph).digest("hex"))).toEqual([
-          "25781bfa069564cc43f63d8c2039f7c916da721d98cfda2658b7b7dbc60f9a4c",
-          "4ec0f5b46eb7a9f98fa620efdbe40ea830ad8789c6f023b8b152e5bf9a8aa7b1",
-          "cf903040fc1a174830db5acd32ddc11c1a4146c064c4f46f5619dbc7f26c31ff",
-          "93924223109fcfa16be39529d5f26e8466053e8a03e0f7c5585ce02c1badc309",
-          "8e8ceef9ceb9a7ce028a6e438a01579509c7da28d6bcd780be65e4f0624ab248",
+          "d313164cfe1637c48b1ae1bd729f202b3a2176d6eba619cd220c4e714a77d155",
+          "4c1e9045e818568c9d60d70c51614b3b520bf2654906321d533edba990f821ca",
+          "67bb43a1c8460794310fb5f92abc01ea23fb612364e6b5d17a5bc13c5c698a19",
+          "41b6d2195b5107405ed6dae5eeb6915fafb191042b547c3143de58d45a7edaf1",
+          "f8851f861fde99c5cbda0ba773eeac5967b48763aeab12bf6d768e44df4fc3a1",
         ]);
       };
       await unchanged();
@@ -1570,6 +1570,58 @@ describe("render", () => {
         const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", output, "-an", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]);
         expect([rate, colours(Array.from({ length: stdout.length / size }, (_, frame) => stdout.subarray(frame * size, (frame + 1) * size)))]).toEqual([rate, whole]);
       }
+    });
+
+    it("ends a corner camera inset on the exact cut frame when returning to full-screen camera within FRAME_SLACK of a frame", async () => {
+      // Screen capture (blue) + camera in corner (red, at project fps so unfilled) end together at `cut`,
+      // and the returning full-screen camera (green) starts at `cut`. When `cut` falls within FRAME_SLACK (0..1 ms)
+      // past a frame (as millisecond-rounded times like 6:31.658 do), the screen and inset must always end together
+      // on the exact frame before the returning full-screen camera begins — never lingering for one extra frame.
+      const green = path.join(dir, "green30-inset.mp4");
+      await runCapture(resolveFfmpeg(), [...common, "-f", "lavfi", "-i", "color=c=green:s=64x64:r=30:d=4", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", green]);
+      const corner = { x: 0.25, y: 0.25, scale: 0.5, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, cornerRadius: 0.1 };
+      const movie = (id: string, file: string, fps = 30) => ({ id, kind: "video" as const, name: id, path: file, duration: 4, fps, width: 64, height: 64, hasAudio: false, hasAlpha: false });
+      for (const [rate, frameIdx, delta, expectedBefore] of [
+        [30, 20, 0.000225, 20],
+        [30, 20, 0.0005, 20],
+        [30, 20, 0.001, 21],   // 20/30 rounds up to 0.666667, so frame 20 stays screen+inset together
+        [30, 30, 0.001, 30],   // exact integer 1.000 tie: half-open lt(t,1) ends inset before gte(t,1) camera starts
+        [25, 30, 0.001, 30],   // filled inset at exact integer 1.000 tie
+      ] as const) {
+        const insetFile = rate === 30 ? "red.mp4" : "red25-inset.mp4";
+        if (rate === 25) {
+          await runCapture(resolveFfmpeg(), [...common, "-f", "lavfi", "-i", "color=c=red:s=64x64:r=25:d=4", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", path.join(dir, insetFile)]);
+        }
+        stills.media = [movie("screen", "blue.mp4"), movie("camera", "green30-inset.mp4"), movie("inset", insetFile, rate)];
+        const cut = frameIdx / 30 + delta;
+        const timeline = edit(
+          track([makeMediaClip("screen", 0, cut, 0), makeMediaClip("camera", 0, 2 - cut, cut)]),
+          { ...track([makeMediaClip("inset", 0, cut, 0, { transform: corner })]), id: "pip" },
+        );
+        const frames = await pictures(stills, timeline, { start: 0, end: 2 });
+        const pixelAt = (frame: Buffer, x: number, y: number) => {
+          const [r, g, b] = frame.subarray((y * 64 + x) * 3);
+          return r! > 200 && g! < 60 && b! < 60 ? "r" : g! > 100 && r! < 60 && b! < 60 ? "g" : b! > 200 && r! < 60 && g! < 60 ? "b" : "?";
+        };
+        // Main video (top-left) switches from blue screen to green camera at `expectedBefore`.
+        expect([rate, frameIdx, delta, frames.map(f => pixelAt(f, 8, 8)).join("")])
+          .toEqual([rate, frameIdx, delta, "b".repeat(expectedBefore) + "g".repeat(60 - expectedBefore)]);
+        // Corner inset (bottom-right) ends on the exact same frame — never lingering red over green camera.
+        expect([rate, frameIdx, delta, frames.map(f => pixelAt(f, 48, 48)).join("")])
+          .toEqual([rate, frameIdx, delta, "r".repeat(expectedBefore) + "g".repeat(60 - expectedBefore)]);
+      }
+      // Segment cache keys distinguish a clip ending inside FRAME_SLACK from an exact whole-frame cut.
+      stills.media = [movie("screen", "blue.mp4"), movie("camera", "green30-inset.mp4"), movie("inset", "red.mp4", 30)];
+      const format = { quality: "preview" as const, height: 64, encoder: "libx264" };
+      const atSlack = edit(
+        track([makeMediaClip("screen", 0, 1.0005, 0), makeMediaClip("camera", 0, 0.9995, 1.0005)]),
+        { ...track([makeMediaClip("inset", 0, 1.0005, 0, { transform: corner })]), id: "pip" },
+      );
+      const exact = edit(
+        track([makeMediaClip("screen", 0, 1, 0), makeMediaClip("camera", 0, 1, 1)]),
+        { ...track([makeMediaClip("inset", 0, 1, 0, { transform: corner })]), id: "pip" },
+      );
+      expect(segmentKey(stills, atSlack, { start: 0, end: 2 }, format)).not.toBe(segmentKey(stills, exact, { start: 0, end: 2 }, format));
     });
 
     it("draws a caption on its last frame when a section starts on that frame", async () => {

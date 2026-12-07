@@ -136,6 +136,18 @@ export function endsJustPastFrame(p: Placement, fps: number): boolean {
   return last >= 0 && last / fps >= p.pos - FRAME_SLACK && end - last / fps < 0.5 / fps;
 }
 
+/** Whether a placed clip ends inside `FRAME_SLACK` past a frame tick (`0 < end - k/fps <= FRAME_SLACK`).
+ * Before overlays shared a half-open `[pos - FRAME_SLACK, pos + vis - FRAME_SLACK)` window, an unfilled overlay
+ * kept its raw `end` (and a filled one used inclusive `between`), so a clip ending here stayed drawn on frame `k`
+ * after the next clip had already started. The graph's cache key uses this to set only those sections apart. */
+export function endsWithinFrameSlack(p: Placement, fps: number): boolean {
+  const end = p.pos + p.vis;
+  if (!(end > 0)) return false;
+  const tick = Math.floor(end * fps + 1e-9);
+  const past = end - tick / fps;
+  return tick >= 0 && past > 1e-6 && past <= FRAME_SLACK + 1e-6;
+}
+
 /** Whether a span of sound, written as it is passed to ffmpeg, is a sample or more. ffmpeg reads a length of no
  * samples as no limit, and the clip would play on to the end of the range. The graph and its cache key share this. */
 export function holdsSample(seconds: number, sampleRate: number): boolean {
