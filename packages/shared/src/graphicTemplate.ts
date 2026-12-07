@@ -9,7 +9,7 @@
  *    `.ff-byline`, `.ff-excerpt`, `.ff-avatar`, `.ff-author-name`, `.ff-verified`, `.ff-handle`,
  *    `.ff-body > p`, `.ff-hl-wrap`, `.ff-link`, `.ff-foot > span`) so existing style guides work
  *    immediately without re-importing.
- * 4. Deterministic `<script>` timing constants (`DURATION`, `HL_START`, `HL_END`, `EXIT_DUR` / `exitDur`).
+ * 4. Deterministic `<script>` timing constants (`DURATION`, `HL_START`, `HL_END`, `ENTRY_DUR`, `EXIT_DUR` / `exitDur`).
  */
 
 export type GraphicSlotKind = "text" | "lines" | "boolean" | "number";
@@ -73,7 +73,7 @@ const RAW_TEXT_TAGS = new Set(["script", "style"]);
 
 const OPTIONAL_SLOTS = new Set([
   "kicker", "byline", "highlight", "link", "footerLeft", "footerRight",
-  "verified", "highlightStart", "highlightEnd", "exitDuration",
+  "verified", "highlightStart", "highlightEnd", "entryDuration", "exitDuration",
   "frame", "frame2",
   "stats", "stats2", "stats3", "replies", "reposts", "likes", "views", "impressions",
 ]);
@@ -273,7 +273,7 @@ interface DiscoveredBinding {
     | { mode: "toggle"; el: HtmlElementSpan }
     | { mode: "src"; el: HtmlElementSpan }
     | { mode: "mustache"; token: string }
-    | { mode: "script-const"; constName: "HL_START" | "HL_END" | "EXIT_DUR" }
+    | { mode: "script-const"; constName: Exclude<keyof typeof SCRIPT_CONST_PATTERNS, "DURATION"> }
   >;
 }
 
@@ -299,6 +299,7 @@ const SCRIPT_CONST_PATTERNS = {
   DURATION: /\b((?:const|let|var)\s+DURATION\s*=\s*)(-?\d+(?:\.\d+)?)(\s*;)/g,
   HL_START: /\b((?:const|let|var)\s+HL_START\s*=\s*)(-?\d+(?:\.\d+)?)(\s*;)/g,
   HL_END: /\b((?:const|let|var)\s+HL_END\s*=\s*)(-?\d+(?:\.\d+)?)(\s*;)/g,
+  ENTRY_DUR: /\b((?:const|let|var)\s+ENTRY_DUR\s*=\s*)(-?\d+(?:\.\d+)?)(\s*;)/g,
   EXIT_DUR: /\b((?:const|let|var)\s+(?:EXIT_DUR|exitDur)\s*=\s*)(-?\d+(?:\.\d+)?)(\s*;)/g,
 } as const;
 
@@ -456,12 +457,13 @@ function discoverBindings(html: string): {
     }
   }
 
-  // 4. Deterministic highlight & exit timing constants in <script>
+  // 4. Deterministic highlight and motion timing constants in <script>
   for (const script of scripts) {
     const body = html.slice(script.openEnd, script.closeStart);
     for (const [slotName, constName] of [
       ["highlightStart", "HL_START"],
       ["highlightEnd", "HL_END"],
+      ["entryDuration", "ENTRY_DUR"],
       ["exitDuration", "EXIT_DUR"],
     ] as const) {
       if (bindings.has(slotName)) continue;
@@ -622,7 +624,7 @@ export function instantiateGraphicTemplate(
   const unknownFields: string[] = [];
   const edits: TextEdit[] = [];
   const mustacheReplacements = new Map<string, string>();
-  const scriptConstUpdates = new Map<"DURATION" | "HL_START" | "HL_END" | "EXIT_DUR", number>();
+  const scriptConstUpdates = new Map<keyof typeof SCRIPT_CONST_PATTERNS, number>();
 
   if (opts.duration !== undefined && Number.isFinite(opts.duration) && opts.duration > 0) {
     scriptConstUpdates.set("DURATION", opts.duration);

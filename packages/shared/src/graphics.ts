@@ -1,6 +1,6 @@
 /** Graphics Scarlet draws from a page, and the project's style guide. */
 import { z } from "zod/v3";
-import { Id } from "@scarlet/timeline";
+import { clipEnd, Id, type MediaAsset, type Timeline } from "@scarlet/timeline";
 
 /** Phrases the model wants to locate in a web capture. */
 export const CapturePhrases = z.array(z.string().trim().min(1).max(300)).min(1).max(8);
@@ -47,13 +47,48 @@ export const GraphicRenderRequest = z.object({
   checkVersion: z.string().trim().min(1).max(120).optional(),
   /** Unsaved timeline ops (e.g. planned camera framing) applied only in memory when drawing check pictures. */
   checkOps: z.array(z.record(z.unknown())).max(2000).optional(),
-  /** Seconds into the graphic to check; default three moments spread through it. */
+  /** Seconds into the graphic to check. Defaults include the camera moves at either end. */
   checkTimes: z.array(z.number().nonnegative()).max(6).optional(),
   /** Return the check pictures (JPEG), for a model that can see them. */
   pictures: z.boolean().optional(),
   provenance: z.object({ name: z.string().optional(), model: z.string().optional(), prompt: z.string().max(4000).optional() }).optional(),
 });
 export type GraphicRenderRequest = z.infer<typeof GraphicRenderRequest>;
+
+type CameraMove = { start: number; end: number };
+
+/** The camera glides touching a graphic on the preview or saved timeline. A move crossing a cut
+ * keeps its original keyframe times on both pieces, even when one key falls outside the clip. */
+export function graphicEdgeMoves(timeline: Timeline, media: readonly MediaAsset[], from: number, to: number, fps: number, graphicClipId?: string) {
+  const frame = 1 / fps;
+  const videos = new Set(media.filter(m => m.kind === "video").map(m => m.id));
+  let entry: CameraMove | undefined, exit: CameraMove | undefined;
+  for (const track of timeline.tracks) {
+    if (track.hidden || track.kind !== "video") continue;
+    if (graphicClipId && track.clips.some(c => c.id === graphicClipId)) break;
+    for (const clip of track.clips) {
+      if (clip.kind !== "media" || clip.enabled === false || clip.opacity <= 0 || !clip.keyframes?.length || !videos.has(clip.mediaId)) continue;
+      const first = clip.timelineIn, last = clipEnd(clip);
+      const covers = (at: number) => first <= at + frame && last >= at - frame;
+      if (!covers(from) && !covers(to)) continue;
+      const keys = clip.keyframes.filter(k => !k.mask || Object.keys(k.transform).length).sort((a, b) => a.time - b.time);
+      for (let i = 1; i < keys.length; i++) {
+        const a = keys[i - 1]!, b = keys[i]!;
+        const start = first + a.time, end = first + b.time;
+        if (a.ease === "hold" || end - start <= frame || end <= first || start >= last) continue;
+        const moves = (["x", "y", "scale"] as const).some(key => {
+          const base = clip.transform?.[key] ?? (key === "scale" ? 1 : 0);
+          return (a.transform[key] ?? base) !== (b.transform[key] ?? base);
+        });
+        if (!moves) continue;
+        const touches = (at: number) => covers(at) && at >= start - frame && at <= end + frame;
+        if (touches(from) && (!entry || Math.abs(start - from) < Math.abs(entry.start - from))) entry = { start, end };
+        if (touches(to) && (!exit || Math.abs(end - to) < Math.abs(exit.end - to))) exit = { start, end };
+      }
+    }
+  }
+  return { entry, exit };
+}
 
 const GraphicCheck = z.object({
   /** Seconds into the graphic. */
