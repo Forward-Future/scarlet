@@ -326,14 +326,26 @@ function UpdatePopover({ id, anchorRef, lastBoxRef, onClose }: {
   );
 }
 
-export function UpdateShortcut({ updates, onClick }: { updates: ReturnType<typeof useUpdateMenu>; onClick?: () => void }) {
+export function UpdateShortcut({
+  updates,
+  onClick,
+  readyOnly = false,
+  onOpenChange,
+}: {
+  updates: ReturnType<typeof useUpdateMenu>;
+  onClick?: () => void;
+  readyOnly?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}) {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const lastBoxRef = useRef<DOMRect | null>(null);
   const popoverId = useId();
   const closePopover = useCallback(() => setOpen(false), []);
+  useEffect(() => { onOpenChange?.(open); }, [open, onOpenChange]);
 
-  if (!updates.visible && !open) return null;
+  const showTrigger = readyOnly ? updates.tone === "ok" || (open && updates.visible) : updates.visible;
+  if (!showTrigger && !open) return null;
   const { tone, label, ariaLabel, title, progress, showSpinner } = updates;
   const toneClass = tone === "ok" ? " is-ready" : tone === "warn" ? " is-warn" : " is-busy";
   const busyPercent = tone === "busy" && !showSpinner && progress != null;
@@ -348,7 +360,7 @@ export function UpdateShortcut({ updates, onClick }: { updates: ReturnType<typeo
   }
 
   return <>
-    {updates.visible && (
+    {showTrigger && (
       <button
         ref={triggerRef}
         type="button"
