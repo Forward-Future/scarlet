@@ -1,12 +1,19 @@
 import { create } from "zustand";
-import { AGENT_LABEL, agentCapabilities, CUSTOM_MODEL_HARNESS, isExtraProvider, type AgentAvailability, type AgentHost, type AgentId, type ModelOptions, type SubscriptionQuota } from "@scarlet/shared";
+import { AGENT_LABEL, agentCapabilities, CUSTOM_MODEL_HARNESS, isExtraProvider, type AgentAvailability, type AgentHost, type AgentId, type ModelOptions, type ServerSettings, type SubscriptionQuota, type TaskModelType } from "@scarlet/shared";
 import { activeDevice, errorMessage, IS_MOCK } from "../lib/client";
 import { computerApi, sameComputer, showsThisComputer } from "../lib/computerApi";
 import { desktop, isDesktop } from "../lib/desktop";
 import { changedDuringLoad } from "./changedDuringLoad";
 
+export type ComputerModelSettings = {
+  listening?: string;
+  watching?: string;
+  taskModels?: TaskModelType[];
+};
+
 interface HostsState {
   hosts: AgentHost[];
+  modelSettings: ComputerModelSettings | null;
   customOpenaiModels: string[];
   customClaudeModels: string[];
   customGeminiModels: string[];
@@ -18,6 +25,7 @@ interface HostsState {
   refreshModels(): Promise<void>;
   refreshQuota(opts?: { force?: boolean }): Promise<void>;
   apply(host: AgentHost): void;
+  applyModelSettings(settings: Pick<ServerSettings, "listening" | "watching" | "taskModels"> | ComputerModelSettings): void;
 }
 
 /** Hosts the socket reported while a read of the list was on its way: they are newer than that read. */
@@ -64,6 +72,17 @@ export const useHostsStore = create<HostsState>((set, get) => {
     const read = reports.begin();
     const seq = ++started;
     const current = sameComputer();
+    const settingsRead = computerApi().settings?.()?.then((r) => {
+      if (current() && r?.settings) {
+        set({
+          modelSettings: {
+            listening: r.settings.listening,
+            watching: r.settings.watching,
+            taskModels: r.settings.taskModels,
+          },
+        });
+      }
+    }).catch(() => {});
     try {
       const { hosts } = await computerApi().hosts();
       if (seq < shown || !current()) return;
@@ -71,6 +90,7 @@ export const useHostsStore = create<HostsState>((set, get) => {
       retries = 0;
       const merged = read.merge(hosts);
       set({ hosts: merged, status: "ready", error: null });
+      void settingsRead;
       if (remoteHostStarting(merged, get())) {
         const wait = STARTUP_RETRY_MS[startupRetries++];
         if (wait !== undefined) {
@@ -95,6 +115,7 @@ export const useHostsStore = create<HostsState>((set, get) => {
 
   return {
   hosts: [],
+  modelSettings: null,
   customOpenaiModels: [],
   customClaudeModels: [],
   customGeminiModels: [],
@@ -176,6 +197,15 @@ export const useHostsStore = create<HostsState>((set, get) => {
     const next = [...get().hosts.filter((h) => h.id !== host.id), host];
     set({ hosts: next });
     if (!remoteHostStarting(next, get())) clearStartupRetry(true);
+  },
+  applyModelSettings(settings) {
+    set({
+      modelSettings: {
+        listening: settings.listening,
+        watching: settings.watching,
+        taskModels: settings.taskModels,
+      },
+    });
   },
   };
 });

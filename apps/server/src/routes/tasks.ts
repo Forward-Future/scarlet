@@ -21,6 +21,7 @@ import { jsonBody, requireProjectHeader, requireScoped } from "./util.js";
 import { actorFor, agentName, logActivity, quote } from "../services/activity.js";
 import { continueWhenReady, finishRun, interruptTask, retryTask } from "../services/taskRecovery.js";
 import { listenerFor, watcherFor } from "../services/listening.js";
+import { assertSelectedModelsAvailable } from "../services/modelValidation.js";
 import { handOffTypes } from "../services/taskModels.js";
 import { requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js";
 
@@ -123,6 +124,14 @@ export function taskRoutes(ctx: Ctx) {
         }
       }
       for (const id of body.context?.noteIds ?? []) requireScoped(ctx.repos.notes, "note", id, project.id);
+      assertSelectedModelsAvailable(ctx, {
+        agent: body.agent,
+        model: body.model,
+        kind: body.kind,
+        allowUnavailableHelpers: body.context?.allowUnavailableHelpers,
+        fromLinkedComputer: fromLinkedComputer() || body.context?.fromLinkedComputer,
+        sample: body.context?.sample,
+      });
       const target = resolveBranchHeader(ctx, project.id, branch, submissionBranch);
       const task = createTask(ctx, {
         projectId: project.id,

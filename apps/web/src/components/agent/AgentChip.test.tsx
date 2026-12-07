@@ -1415,3 +1415,67 @@ it.each(["app", "project"] as const)("waits for a remote host's scan, updates th
     vi.unstubAllGlobals();
   }
 });
+
+it("shows remote computer name, amber status dot, signed-out provider, and opens remote modal instead of local Settings", async () => {
+  const oldHosts = useHostsStore.getState();
+  const oldUi = useUiStore.getState();
+  const previous = useProjectStore.getState();
+  const studioId = "2f1b15a7-5282-4989-9b16-2fb18f7114c5";
+  const project = { ...buildDb().projects[0]!, id: "prj_remote_warn", chatModel: { agent: "claude" as const, model: "claude-opus-4-6" } };
+  useProjectStore.setState({ current: { id: project.id, project, timeline: null, media: [], changes: [],
+    notes: [], renders: [], tasks: [], taskEvents: {} } });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  localStorage.setItem("scarlet.device." + studioId, "Mac Studio");
+  vi.spyOn(client, "activeDevice", "get").mockReturnValue(studioId);
+  useHostsStore.setState({
+    hosts: [{
+      ...buildDb().hosts[0]!,
+      id: "host_studio",
+      name: "Mac Studio",
+      online: true,
+      agents: [
+        { id: "claude", installed: true, loggedIn: true, auth: "subscription", models: ["claude-opus-4-6"], modelLabels: { "claude-opus-4-6": "Claude Opus 4.6" } },
+        { id: "gemini", installed: true, loggedIn: false, models: [] },
+      ],
+    }],
+    modelSettings: {
+      watching: "gemini:gemini-4-neon",
+      listening: "auto",
+      taskModels: [{ id: "motion-graphics", name: "Motion graphics", description: "Titles", model: "gemini:gemini-4-neon" }],
+    },
+    status: "ready",
+    error: null,
+  });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(() => root.render(<MemoryRouter initialEntries={["/p/prj_remote_warn"]}><AgentChip variant="header" modelScope="project" /></MemoryRouter>));
+    const btn = container.querySelector<HTMLButtonElement>(".simple-model")!;
+    expect(btn.classList.contains("needs-you")).toBe(true);
+    expect(btn.querySelector(".menu-dot")).not.toBeNull();
+    expect(btn.title).toContain("Gemini is signed out on Mac Studio");
+
+    // Open popover and verify remote computer scope, signed-out Gemini row, task warning, and amber helper footer.
+    await act(() => btn.click());
+    const pop = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(pop.textContent).toContain("On Mac Studio");
+    expect(pop.textContent).toContain("Gemini");
+    expect(pop.textContent).toContain("Signed out on Mac Studio");
+    expect(pop.textContent).toContain("Motion graphics");
+    const helperBtn = pop.querySelector<HTMLButtonElement>('[data-model-helpers][data-helper-warn="true"]')!;
+    expect(helperBtn).not.toBeNull();
+    expect(helperBtn.textContent).toContain("Vision");
+    await act(() => helperBtn.click());
+    expect(useUiStore.getState().agentSetupOpen).toBe("models");
+  } finally {
+    await act(() => root.unmount());
+    container.remove();
+    localStorage.removeItem("scarlet.device." + studioId);
+    useHostsStore.setState(oldHosts, true);
+    useUiStore.setState({ ...oldUi, agentSetupOpen: false }, true);
+    useProjectStore.setState(previous, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});

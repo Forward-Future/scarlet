@@ -20,6 +20,7 @@ import { BootSplash, startup } from "./BootSplash";
 import { DesktopAgents } from "./DesktopSettings";
 import { ModelSettings } from "./ModelSettings";
 import { ProviderSettings } from "./ProviderSettings";
+import { RemoteProvidersView } from "./RemoteProvidersView";
 import { ProjectSettingsDrawer } from "./ProjectSettingsDrawer";
 import { openExternal } from "./ReconnectButton";
 import { RemoteReconnectView, type RemoteReconnectStatus } from "./RemoteReconnectView";
@@ -473,9 +474,28 @@ export function ProjectLayout() {
         </DialogSurface>
       </Suspense>}
       <ProjectSettingsDrawer onDeleted={() => navigate("/")} />
-      <Modal open={!!setup} onClose={closeSetup} title={setup === "models" ? "Choose models" : "Sign in"} width={560}
-        footer={<button className="btn-primary" onClick={closeSetup}>Back to project</button>}>
-        {setup === "models" ? <div className="space-y-4"><ModelSettings onSignIn={() => useUiStore.getState().setAgentSetupOpen(true)} /><ProviderSettings /></div> : <DesktopAgents onConnected={closeSetup} />}
+      <Modal
+        open={!!setup}
+        onClose={closeSetup}
+        title={remoteDevice
+          ? `${setup === "models" ? "Models" : "Providers"} on ${cachedComputer(remoteDevice).name || remoteReconnect.hostName || "other computer"}`
+          : setup === "models" ? "Choose models" : "Sign in"}
+        width={560}
+        footer={<button className="btn-primary" onClick={closeSetup}>Back to project</button>}
+      >
+        {remoteDevice ? (
+          <RemoteProvidersView
+            computerName={cachedComputer(remoteDevice).name || remoteReconnect.hostName || "other computer"}
+            device={cachedComputer(remoteDevice)}
+          />
+        ) : setup === "models" ? (
+          <div className="space-y-4">
+            <ModelSettings onSignIn={() => useUiStore.getState().setAgentSetupOpen(true)} />
+            <ProviderSettings />
+          </div>
+        ) : (
+          <DesktopAgents onConnected={closeSetup} />
+        )}
       </Modal>
     </div>
   );

@@ -1,5 +1,5 @@
 import { stripFrontmatter, type WatchReviewCheckContext } from "@scarlet/mcp/prompt";
-import { CLEAR_HEARD_MOST, editFlagGroup, FLAG_CHECK_MOST, FlagEditRequest, isProjectEditTask, namedTimelineEdits, requestText, threadTimeline, type AgentId, type ClosingLeftover, type Task } from "@scarlet/shared";
+import { CLEAR_HEARD_MOST, editFlagGroup, FLAG_CHECK_MOST, FlagEditRequest, inspectSelectedModels, isProjectEditTask, namedTimelineEdits, requestText, threadTimeline, type AgentId, type ClosingLeftover, type Task } from "@scarlet/shared";
 import { clipEnd, makeTimeMap, mergeRanges, newId, subtractRanges, timelineDuration, type Marker, type Timeline } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
@@ -7,7 +7,8 @@ import { HttpError } from "../errors.js";
 import { resolveBranchHeader, resolveBranchProject } from "./branches.js";
 import { flagEdit } from "./changes/editReviews.js";
 import { persistProposal } from "./changes/propose.js";
-import { helperAnswer, reviewerFor } from "./listening.js";
+import { helperAnswer, reviewerFor, watcherFor } from "./listening.js";
+import { computerNameForModelStatus, hostsWithOnline, recordHelperUnavailable } from "./modelValidation.js";
 import { HEARD_AROUND, versionJoins } from "./joinsHeard.js";
 import { taskSkillContext } from "./skills.js";
 import { resolvePromptStyleGuides } from "./styleGuides.js";
@@ -153,6 +154,18 @@ function start(ctx: Ctx, task: Task, watchCheckIds: string[], again = false) {
   const project = resolveBranchHeader(ctx, task.projectId, task.context.branch, task.context.branchId);
   if (!project.head) return;
   const by = reviewerFor(ctx, task);
+  // If Vision was expected for the final review but couldn't run because the chosen Vision model or provider is signed out,
+  // record a visible note on the request instead of silently falling back to a non-vision model.
+  if (by.agent === task.agent && by.model === task.model && !watcherFor(ctx, task) && ctx.settings().watching !== "off") {
+    const report = inspectSelectedModels({
+      hosts: hostsWithOnline(ctx),
+      main: { agent: task.agent, ...(task.model && { model: task.model }) },
+      settings: ctx.settings(),
+      computerName: computerNameForModelStatus(ctx, task.context.fromLinkedComputer),
+    });
+    const visionIssue = report.activeHelperIssues.find((i) => i.role === "vision");
+    if (visionIssue) recordHelperUnavailable(ctx, task, "vision", visionIssue.message);
+  }
   createTask(ctx, {
     projectId: task.projectId,
     kind: "watch_review_check",
