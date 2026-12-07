@@ -263,7 +263,7 @@ export async function openPage(
   url: string,
   size: { width: number; height: number; scale: number },
   signal?: AbortSignal,
-  opts?: { beforeNavigateScript?: string; allowRequest?: (url: string) => boolean | Promise<boolean>; newWindow?: boolean; pauseAnimations?: boolean },
+  opts?: { beforeNavigateScript?: string; allowRequest?: (url: string) => boolean | Promise<boolean>; newWindow?: boolean; pauseAnimations?: boolean; colorScheme?: "light" | "dark" },
 ): Promise<CdpPage> {
   const { targetId } = await browser.send("Target.createTarget", {
     url: "about:blank",
@@ -315,6 +315,7 @@ export async function openPage(
       browser.send("Runtime.enable", {}, sessionId), browser.send("Log.enable", {}, sessionId),
       browser.send("Emulation.setDeviceMetricsOverride", { width: size.width, height: size.height, deviceScaleFactor: size.scale, mobile: false }, sessionId),
       browser.send("Emulation.setDefaultBackgroundColorOverride", { color: { r: 0, g: 0, b: 0, a: 0 } }, sessionId),
+      ...(opts?.colorScheme ? [browser.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: opts.colorScheme }] }, sessionId)] : []),
       ...(opts?.pauseAnimations ? [browser.send("Animation.setPlaybackRate", { playbackRate: 0 }, sessionId)] : []),
       ...(opts?.allowRequest ? [browser.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] }, sessionId)] : []),
       ...(opts?.beforeNavigateScript ? [browser.send("Page.addScriptToEvaluateOnNewDocument", { source: opts.beforeNavigateScript }, sessionId)] : []),
