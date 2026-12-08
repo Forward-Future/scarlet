@@ -558,12 +558,15 @@ describe("saying each thing once", () => {
       styles: [{ name: "brand", instructions: "Never use a split box.", graphics: [{ id: "gfx_float", name: "Float", kind: "graphic" }], transitions: [] }],
       editorNotes: [{ mediaId: "cam", time: 12, text: "Show the chart here" }],
       graphics: [{ start: 10, end: 18, name: "NSA advisory" }],
+      broll: [{ start: 24, end: 36, name: "documentary_clip" }],
       askedOffStyle: [{ graphic: "gfx_mb_split", asked: ["Use gfx_mb_split with Matt in the left 62%."] }],
       recordings: [{ mediaId: "screen", name: "screen.mov", kind: "video", plays: false }],
     };
     const prompt = buildSystemPrompt({ project: "", skills: [], capabilities: { images: true, audio: false, files: true, videoFiles: true, audioFiles: true }, watchReviewCheck: { asked: "Edit it", version: "v1", duration: 60, watches: [], appliedEdits: [], todos: [], final } });
     expect(prompt).toContain("final review");
     expect(prompt).toContain("Hear every join in `joins`");
+    expect(prompt).toContain("For every B-roll clip in `broll`, also inspect its exact entry and exit boundaries");
+    expect(prompt).toContain("documentary_clip");
     expect(prompt).toContain("screen_text with `standing`");
     expect(prompt).toContain("Account for every id");
     // A clear counts once the review heard it close up, and says every word it heard.

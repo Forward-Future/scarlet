@@ -7,7 +7,7 @@ import { Transform as TransformSchema, parseColor } from "@scarlet/timeline";
 import type { Clip, Effect, MediaAsset, MediaClip, Timeline, TimeRange } from "@scarlet/timeline";
 import { effectKind, escapeFilterPath } from "./effects.js";
 import { fnum } from "./exec.js";
-import { FRAME_SLACK, clipPlacement, fillsFrames, fittedLayerSize, type FrameAspect, type Placement } from "./graphTransform.js";
+import { FRAME_SLACK, clipPlacement, fillsFrames, fittedLayerSize, wholeFrameShift, type FrameAspect, type Placement } from "./graphTransform.js";
 import { hasIndexedAvc, hasIndexedClock, isQuickTimeAvc, verifiedQuickTimeIndex, isMovingAsset, matchesCanvasFormat, parseRate, sampleAspectRatio, storedAsShown, type FfprobeOutput, type ProbeResult } from "./probe.js";
 import type { TransitionMotion } from "./transitions.js";
 
@@ -169,17 +169,40 @@ export function sectionPictureClock(clip: MediaClip, asset: MediaAsset | undefin
     if (end <= start) return;
     return { rate, start, end, graphicOffset: p.pos - at / speed };
   }
-  if (asset.hasAlpha !== false || !plainRateConversion(clip, asset, fps)) return;
-  const position = (p.pos - p.local0) * fps;
-  const shift = Math.round(position);
-  if (Math.abs(position - shift) > 1e-6) return;
-  const origin = Math.ceil(clip.sourceIn * rate - 1e-7);
-  // Leave room on both sides for rounded container timestamps and the fps filter's next
-  // picture. Keep the read bounded even deep into a long recording.
-  const start = Math.max(0, Math.floor(origin + p.local0 * rate) - 2);
-  const end = Math.min(Math.ceil(clip.sourceOut * rate - 1e-7), Math.ceil(origin + (p.local0 + p.vis + 1 / fps) * rate) + 1);
-  if (end <= origin) return;
-  return { rate, origin, start, end, shift };
+  if (asset.hasAlpha === false && plainRateConversion(clip, asset, fps)) {
+    const position = (p.pos - p.local0) * fps;
+    const shift = Math.round(position);
+    if (Math.abs(position - shift) <= 1e-6) {
+      const origin = Math.ceil(clip.sourceIn * rate - 1e-7);
+      // Leave room on both sides for rounded container timestamps and the fps filter's next
+      // picture. Keep the read bounded even deep into a long recording.
+      const start = Math.max(0, Math.floor(origin + p.local0 * rate) - 2);
+      const end = Math.min(Math.ceil(clip.sourceOut * rate - 1e-7), Math.ceil(origin + (p.local0 + p.vis + 1 / fps) * rate) + 1);
+      if (end <= origin) return;
+      return { rate, origin, start, end, shift };
+    }
+  }
+  // Keep off-grid, cropped/scaled, retimed, or faded video clips on their exact source frame clock
+  // across section boundaries so mid-clip seeks never reset timestamps early and pull frames past
+  // `clip.sourceOut` (or before `clip.sourceIn`) into the cut.
+  if (asset.kind === "video" && asset.previewClock.videoStart === 0 && clip.sourceIn >= 0 &&
+      !clip.reverse && !clip.freezeFrame && !clip.speedKeyframes?.length &&
+      !clip.keyframes?.length && !clip.mask) {
+    if (wholeFrameShift(clip, asset, p, fps) !== undefined && clip.sourceIn === 0) return;
+    const speed = clip.speed ?? 1;
+    const at = clip.sourceIn + p.local0 * speed;
+    const needsClock = fillsFrames(clip, asset, fps) || Math.abs(at * rate - Math.round(at * rate)) > 1e-4;
+    if (!needsClock) return;
+    const minStart = Math.max(0, Math.floor(clip.sourceIn * rate + 1e-4));
+    const start = Math.max(0, Math.floor(at * rate) - 2);
+    const end = Math.min(Math.ceil(clip.sourceOut * rate - 1e-4), Math.ceil((at + (p.vis + 1 / fps) * speed) * rate) + 1);
+    if (end <= minStart || end <= start) return;
+    if (clip.videoFadeIn > 0 || clip.videoFadeOut > 0) {
+      return { rate, start, minStart, end, clipOffset: -clip.sourceIn / speed, segmentShift: p.pos - p.local0 };
+    }
+    return { rate, start, minStart, end, offset: p.pos - at / speed };
+  }
+  return undefined;
 }
 
 /**

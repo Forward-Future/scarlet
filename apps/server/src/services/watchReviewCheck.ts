@@ -304,6 +304,23 @@ export function watchReviewCheckContext(ctx: Ctx, check: Task): WatchReviewCheck
     return [{ start: seconds(start), end: seconds(end), name: media.name.replace(/\.(mov|mp4|webm|png)$/i, ""),
       ...(media.graphic?.graphicId && { fromStyle: media.graphic.graphicId }) }];
   })).sort((a, b) => a.start - b.start) : [];
+  // Each video B-roll / overlay insert in scope so the review can inspect its exact entry and exit frames for 1–2 frame scene flashes.
+  const visibleVideoTracks = head.tracks.filter(t => t.kind === "video" && !t.hidden);
+  const baseCameraIds = new Set(
+    (visibleVideoTracks[0]?.clips ?? [])
+      .filter(c => c.kind === "media" && c.enabled !== false && !mediaById.get(c.mediaId)?.source?.url)
+      .map(c => c.kind === "media" ? c.mediaId : ""),
+  );
+  const broll = final ? visibleVideoTracks.flatMap((t, idx) => t.clips.flatMap(c => {
+    if (c.kind !== "media" || c.enabled === false) return [];
+    const media = mediaById.get(c.mediaId);
+    if (media?.kind !== "video") return [];
+    if (idx === 0 && !media.source?.url) return [];
+    if (baseCameraIds.has(c.mediaId)) return [];
+    const start = c.timelineIn, end = clipEnd(c);
+    if (!reviewed.some(r => r.start < end && start < r.end)) return [];
+    return [{ start: seconds(start), end: seconds(end), name: media.name.replace(/\.(mov|mp4|webm|mkv)$/i, "") }];
+  })).sort((a, b) => a.start - b.start) : [];
   const offStyle = final ? askedOffStyle(ctx, task, new Set(styles.flatMap(g => g.graphics.map(gr => gr.id)))) : [];
   return {
     asked: requestText(root),
@@ -329,6 +346,7 @@ export function watchReviewCheckContext(ctx: Ctx, check: Task): WatchReviewCheck
         editorNotes: ctx.repos.notes.select("project_id = ? AND state = 'open' AND json_extract(json, '$.mediaId') IS NOT NULL", [task.projectId])
           .map(n => ({ mediaId: n.mediaId!, time: seconds(n.time), text: n.text })),
         graphics,
+        ...(broll.length && { broll }),
         ...(offStyle.length && { askedOffStyle: offStyle }),
         // Every recording the editor added, played or not: a screen recording the edit only took captures from can
         // still carry the editor's outline.

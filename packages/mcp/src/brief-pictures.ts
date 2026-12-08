@@ -30,7 +30,7 @@ export interface BriefPicture {
 }
 
 /** A cut in a recording's picture, as the engine reads it (`/picture-cuts`): source seconds and the cells it changed. */
-export interface RecordingCut { at: number; share: number; cells: string }
+export interface RecordingCut { at: number; exactAt?: number; share: number; cells: string }
 /** The grid a recording cut's cells are on, columns by rows, row by row, one bit each. */
 export const CUT_GRID = { cols: 64, rows: 36 } as const;
 /** A cut in a recording that changes at least this share of what a clip shows of it changes the picture on screen. */
@@ -211,16 +211,21 @@ function pictureChanges(timeline: Timeline, media: readonly MediaAsset[], canvas
   }
   // A cut in a recording, inside a clip that shows it, changes the picture there unless it falls on a clip edge.
   if (cuts?.size) for (const { clip, source } of layers) {
+    const asset = assets.get(clip.mediaId);
     for (const cut of cuts.get(clip.mediaId) ?? []) {
-      if (cut.at <= clip.sourceIn + 1e-3 || cut.at >= clip.sourceOut - 1e-3) continue;
-      const at = sourceToTimeline(clip, cut.at);
-      if (edges.some(([first, last]) => at >= first - 1e-3 && at <= last + 1e-3)) continue;
+      const baseCut = cut.exactAt ?? cut.at;
+      const cutAt = asset?.fps && Math.abs(Math.round(baseCut * asset.fps) / asset.fps - baseCut) <= 0.0006
+        ? Math.round(baseCut * asset.fps) / asset.fps : baseCut;
+      const edgeEps = cut.exactAt !== undefined ? 1e-4 : 1e-3;
+      if (cutAt <= clip.sourceIn + edgeEps || cutAt >= clip.sourceOut - edgeEps) continue;
+      const at = sourceToTimeline(clip, cutAt);
+      if (edges.some(([first, last]) => at >= first - edgeEps && at <= last + edgeEps)) continue;
       const shown = picture(at);
       if (!shown.some(s => s.clip === clip)) continue;
       const area = sourceOnScreen(clip, at - clip.timelineIn, source, canvas);
       const share = area ? cutShareOf(cut, area) : 0;
       if (share < CUT_SHOWN) continue;
-      changes.push({ at: round3(at), exactAt: at, before: shown, after: shown, cut: { at: round3(at), clip: clip.id, source: round3(cut.at), changed: Math.round(share * 100) } });
+      changes.push({ at: round3(at), exactAt: at, before: shown, after: shown, cut: { at: round3(at), clip: clip.id, source: round3(cutAt), changed: Math.round(share * 100) } });
     }
   }
   changes.sort((a, b) => a.exactAt - b.exactAt);
@@ -618,14 +623,24 @@ export function edgesOntoRecordingCuts(before: Timeline | null, after: Timeline,
       // Only a tail: an insert that would lose as much as it keeps is mostly brief pictures, and what to show there is the run's call.
       const kept = holder.end === "end" ? to - holder.clip.timelineIn : clipEnd(holder.clip) - to;
       if (Math.abs(edge - to) >= kept) continue;
-      const moved = tryMoveClipEdges(tl, moving.map(({ clip, end }) => ({ clip, side: end })), to, assets, stable);
-      if (!moved || !fillsFrame(moved.next, media, canvas, (edge + to) / 2) ||
-        briefPictures(moved.next, media, canvas, BRIEF_PICTURE_SECONDS, cuts).some(f => near(f.from, to, 0.002) || near(f.to, to, 0.002))) continue;
+      // Snap onto the exact source cut frame rather than the millisecond-rounded `flash` timestamp,
+      // so trimming `sourceOut` never rounds UP across the cut frame (or `sourceIn` DOWN before it).
+      const cut = flashes.flatMap(f => f.recordingCuts!).find(c => near(c.at, to, 0.002))!;
+      const rawCut = cuts.get(holder.clip.mediaId)?.find(c => near(c.exactAt ?? c.at, cut.source, 0.002));
+      const holderAsset = assets.get(holder.clip.mediaId);
+      const rawCutAt = rawCut?.exactAt ?? rawCut?.at;
+      const exactCutSource = rawCutAt !== undefined
+        ? (holderAsset?.fps && Math.abs(Math.round(rawCutAt * holderAsset.fps) / holderAsset.fps - rawCutAt) <= 0.0006
+          ? Math.round(rawCutAt * holderAsset.fps) / holderAsset.fps : rawCutAt)
+        : undefined;
+      const exactTo = exactCutSource !== undefined ? sourceToTimeline(holder.clip, exactCutSource) : to;
+      const moved = tryMoveClipEdges(tl, moving.map(({ clip, end }) => ({ clip, side: end })), exactTo, assets, stable);
+      if (!moved || !fillsFrame(moved.next, media, canvas, (edge + exactTo) / 2) ||
+        briefPictures(moved.next, media, canvas, BRIEF_PICTURE_SECONDS, cuts).some(f => near(f.from, exactTo, 0.002) || near(f.to, exactTo, 0.002))) continue;
       tl = moved.next;
       ops.push(...moved.patches);
       done.push(edge);
-      const cut = flashes.flatMap(f => f.recordingCuts!).find(c => near(c.at, to, 0.002))!;
-      met.push({ from: round3(edge), to: round3(to), seconds: round3(Math.abs(edge - to)), clips: moving.map(e => e.clip.id), source: cut.source });
+      met.push({ from: round3(edge), to: round3(exactTo), seconds: round3(Math.abs(edge - exactTo)), clips: moving.map(e => e.clip.id), source: cut.source });
       break;
     }
   }

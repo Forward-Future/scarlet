@@ -378,6 +378,34 @@ describe("edgesOntoRecordingCuts", () => {
     expect(edgesOntoRecordingCuts(base, laid(70, 76, 100), media, canvas, late, id => id !== "inset").met).toEqual([]);
     expect(edgesOntoRecordingCuts(laid(70, 76, 100), laid(70, 76, 100), media, canvas, late, all).met).toEqual([]);
   });
+
+  it("snaps sourceOut onto the exact source cut timestamp without rounding up across the next scene frame", () => {
+    // 23.976 fps B-roll with frame 320 at 13.346667 s (which r3 rounds UP to 13.347 s).
+    // Trimming to the rounded 13.347 would leak frame 320; snapping must land on exactAt (13.346667).
+    const rate = 24000 / 1001;
+    const exactCut = Number((320 / rate).toFixed(6)); // 13.346667
+    const brollMedia = [
+      ...media,
+      { id: "broll", kind: "video", width: 1920, height: 1080, fps: rate, duration: 14.014, hasAlpha: false } as MediaAsset,
+    ];
+    const cuts = new Map<string, RecordingCut[]>([
+      ["broll", [{ at: 13.347, exactAt: exactCut, share: 0.9, cells: Buffer.alloc(CUT_GRID.cols * CUT_GRID.rows / 8, 0xff).toString("base64") }]],
+    ]);
+    const after = applyOps(base, [
+      { op: "addClip", trackId: "v_screen", clip: { id: "broll_clip", kind: "media", mediaId: "broll", sourceIn: 0, sourceOut: 14, timelineIn: 75, volume: 0 } },
+    ] as never);
+    const { ops, met } = edgesOntoRecordingCuts(base, after, brollMedia, canvas, cuts, all);
+    expect(met).toHaveLength(1);
+    const fixed = applyOps(after, ops).tracks.find(t => t.id === "v_screen")!.clips[0] as MediaClip;
+    expect(fixed.sourceOut).toBeLessThanOrEqual(exactCut + 1e-9);
+    expect(Math.ceil(fixed.sourceOut * rate - 1e-7)).toBe(320);
+    // And a clip manually left at rounded 13.347 (0.333 ms past exactCut) is still flagged by briefPictures.
+    const leaked = applyOps(base, [
+      { op: "addClip", trackId: "v_screen", clip: { id: "broll_clip", kind: "media", mediaId: "broll", sourceIn: 0, sourceOut: 13.347, timelineIn: 75, volume: 0 } },
+    ] as never);
+    expect(briefPictures(leaked, brollMedia, canvas, undefined, cuts)).toHaveLength(1);
+    expect(briefPictures(applyOps(after, ops), brollMedia, canvas, undefined, cuts)).toEqual([]);
+  });
 });
 
 describe("briefPictures across full-screen graphics and fades over A-roll", () => {

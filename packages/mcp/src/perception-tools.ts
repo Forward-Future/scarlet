@@ -4,7 +4,7 @@
  */
 import { z } from "zod/v3";
 import { DEFAULT_RESULT_CHARS, ScarletApiError, type ProjectDetail, type ScarletClient, type WaveformResponse } from "@scarlet/shared";
-import { sourceAt, timelineDuration, type Project, type Timeline, type TimeRange, type TranscriptWord } from "@scarlet/timeline";
+import { sourceAt, timelineDuration, type MediaClip, type Project, type Timeline, type TimeRange, type TranscriptWord } from "@scarlet/timeline";
 import { auditJoin, formatTimelineTranscript, heardOnlyVerbatim, joinTook, newJoins, timelineJoins, timelineWords, type HeardOnly, type JoinAudit, type TimelineJoin, type TimelineWord } from "./timeline-perception.js";
 import { pictureEntranceReader } from "./picture-entrance.js";
 import { levelProfile, pauseStats, retakeGroups } from "./media-profile.js";
@@ -178,13 +178,22 @@ export function registerPerception(deps: PerceptionDeps) {
   }
 
   /**
-   * The cuts in each recording whose picture plays on a timeline and whose sound isn't the one heard (the screen beside
-   * a camera, a clip laid over it), by media id, with the recordings not read through yet. `wait` seconds for those.
+   * The cuts in each recording whose picture plays on a timeline — silent inserts/screen recordings as well as
+   * audible B-roll overlays (anything other than the primary spoken camera on the bottom video track), by media id,
+   * with the recordings not read through yet. `wait` seconds for those.
    */
   async function cutsOn(tl: Timeline, project: Project, opts: { wait: number }) {
     const transcripts = await wordsFor(tl, project).catch(without("failed to read the words heard on the timeline", new Map<string, TranscriptWord[]>()));
     const heard = new Set(transcripts.size ? timelineWords(tl, transcripts).map(w => w.mediaId) : []);
-    const sources = pictureSources(tl, project, { start: 0, end: timelineDuration(tl) }, heard).filter(s => !heard.has(s.id));
+    const baseVideo = tl.tracks.find(t => t.kind === "video" && !t.hidden);
+    const primaryCamera = new Set(
+      (baseVideo?.clips ?? [])
+        .filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false && heard.has(c.mediaId))
+        .map(c => c.mediaId),
+    );
+    const webSources = new Set(project.media.filter(m => m.kind === "video" && m.source?.url).map(m => m.id));
+    const exclude = new Set([...primaryCamera].filter(id => !webSources.has(id)));
+    const sources = pictureSources(tl, project, { start: 0, end: timelineDuration(tl) }, exclude).filter(s => !exclude.has(s.id));
     const { reads, unread } = await readPictures<{ cuts: RecordingCut[] }>("picture-cuts", sources, opts.wait);
     return { cuts: new Map(reads.map(({ id, read }) => [id, read.cuts])), unread, unreadIds: reads.filter(({ read }) => !read.done).map(({ id }) => id) };
   }

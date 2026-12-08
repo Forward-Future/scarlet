@@ -13,7 +13,7 @@ import type { Ctx } from "../context.js";
 import { pictureReader, r3, readingIdentity, withFrames, type VideoMedia } from "./pictureReading.js";
 
 /** Bump when the reading changes: the sampling, the grid or what counts as a cut. Kept readings are read again. */
-const CUTS_VERSION = 1;
+const CUTS_VERSION = 2;
 /** Seconds of a recording read and kept together. */
 const CUTS_WINDOW = 60;
 /** Frames a second compared, at most: every frame of most recordings. */
@@ -26,11 +26,18 @@ const CHANGED = 8;
 const HOLD = 3;
 /** The fewest cells, as a share of the frame, that a cut changes: fewer is a pointer, a cursor or a blinking dot. */
 const LEAST = 0.01;
+/** Minimum mean cell grey jump, changed-cell share, and spike factor above surrounding motion for a hard whole-scene cut. */
+const SCENE_MAD = 8.5;
+const SCENE_SHARE = 0.25;
+const SCENE_RATIO = 3;
+const SCENE_MARGIN = 4.5;
 
 /** A cut in a recording's picture. */
 export interface PictureCut {
-  /** Source seconds of the first frame of the new picture. */
+  /** Source seconds of the first frame of the new picture, rounded to milliseconds. */
   at: number;
+  /** Exact source seconds of the first frame of the new picture (microsecond precision) so trims never round across the cut frame. */
+  exactAt?: number;
   /** The share of the frame's cells that changed at once. */
   share: number;
   /** Which cells changed, CUT_COLS by CUT_ROWS row by row, one bit each, in base64. */
@@ -38,38 +45,104 @@ export interface PictureCut {
 }
 
 /**
- * The cuts in a run of frames' cell greys, frame `i` at `times[i]`. A cell cuts at frame `i` when it changes from frame
- * `i - 1` and holds still for HOLD frames before that and after the frame that follows: a redraw over two frames is one
- * cut, and a scroll or an animation, whose cells keep changing, is none.
+ * Whether frame `k` is a hard whole-scene cut even in moving footage or within `HOLD` frames of a clip edge.
+ * Compares the frame's mean grey delta against the 2nd-largest neighboring delta so continuous motion and choppy
+ * periodic scrolling stay quiet while a single-frame flash (`A -> B -> A`) still fires on both edges.
  */
-export function cutsIn(greys: readonly Float32Array[], times: readonly number[], cols = CUT_COLS, rows = CUT_ROWS): PictureCut[] {
-  const cells = cols * rows;
-  // changed[k]: the cells that changed from frame k - 1 to frame k.
-  const changed = greys.map((g, k) => {
-    const out = new Uint8Array(cells);
-    if (k === 0) return out;
-    const prev = greys[k - 1]!;
-    for (let i = 0; i < cells; i++) if (Math.abs(g[i]! - prev[i]!) > CHANGED) out[i] = 1;
-    return out;
-  });
-  const found: Array<{ k: number; bits: Uint8Array; count: number }> = [];
-  for (let k = HOLD + 1; k + 1 + HOLD < greys.length; k++) {
-    // A picture drawn over two frames, part in each, is one cut at the first.
-    const prev = found.at(-1);
-    const last = prev?.k === k - 1 && prev.count >= LEAST * cells ? prev : undefined;
-    const into = last ?? { k, bits: new Uint8Array(Math.ceil(cells / 8)), count: 0 };
-    for (let i = 0; i < cells; i++) {
-      if (!changed[k]![i] || (into.bits[i >> 3]! >> (i & 7)) & 1) continue;
+function isSceneSpike(k: number, mad: Float64Array, changedCount: Uint32Array, cells: number): boolean {
+  const m = mad[k]!;
+  if (m < SCENE_MAD || changedCount[k]! < SCENE_SHARE * cells) return false;
+  // Inspect a symmetric window of 2 * HOLD neighbors, shifting inward near clip edges so
+  // periodic motion (like every-other-frame scrolling) still fills both top slots.
+  const maxIdx = mad.length - 1;
+  const lo = Math.max(1, Math.min(k - HOLD, maxIdx - 2 * HOLD));
+  const hi = Math.min(maxIdx, Math.max(k + HOLD, 1 + 2 * HOLD));
+  let top1 = 0, top2 = 0, seen = 0;
+  for (let j = lo; j <= hi; j++) {
+    if (j === k) continue;
+    const v = mad[j]!;
+    seen++;
+    if (v >= top1) { top2 = top1; top1 = v; }
+    else if (v > top2) top2 = v;
+  }
+  const baseline = seen >= 2 ? top2 : top1;
+  return m >= SCENE_RATIO * baseline + SCENE_MARGIN;
+}
+
+/** Share of `changed` cells that were already marked in `prevBits`: low for a 2-frame partial redraw, high for a 1-frame flash back. */
+function overlapShare(changed: Uint8Array, prevBits: Uint8Array, count: number): number {
+  if (!count) return 0;
+  let overlap = 0;
+  for (let i = 0; i < changed.length; i++) {
+    if (changed[i] && ((prevBits[i >> 3]! >> (i & 7)) & 1)) overlap++;
+  }
+  return overlap / count;
+}
+
+function collectFrameCut(
+  k: number,
+  greysLen: number,
+  cells: number,
+  changed: readonly Uint8Array[],
+  mad: Float64Array,
+  changedCount: Uint32Array,
+  found: Array<{ k: number; bits: Uint8Array; count: number }>,
+) {
+  const spike = isSceneSpike(k, mad, changedCount, cells);
+  const interior = k >= HOLD + 1 && k + 1 + HOLD < greysLen;
+  if (!spike && !interior) return;
+  // A picture drawn over two frames (disjoint cells in each) is one cut at the first;
+  // a 1-frame flash (`A -> B -> A`) flips the same cells back and stays two separate cuts.
+  const prev = found.at(-1);
+  const canMerge = prev?.k === k - 1 && prev.count >= LEAST * cells &&
+    overlapShare(changed[k]!, prev.bits, changedCount[k]!) < 0.25;
+  const into = canMerge ? prev! : { k, bits: new Uint8Array(Math.ceil(cells / 8)), count: 0 };
+  const row = changed[k]!;
+  for (let i = 0; i < cells; i++) {
+    if (!row[i] || ((into.bits[i >> 3]! >> (i & 7)) & 1)) continue;
+    if (!spike) {
       let still = true;
       for (let d = 1; d <= HOLD && still; d++) if (changed[k - d]![i] || changed[k + 1 + d]![i]) still = false;
       if (!still) continue;
-      into.bits[i >> 3]! |= 1 << (i & 7);
-      into.count++;
     }
-    if (!last && into.count) found.push(into);
+    into.bits[i >> 3]! |= 1 << (i & 7);
+    into.count++;
   }
+  if (!canMerge && into.count) found.push(into);
+}
+
+/**
+ * The cuts in a run of frames' cell greys, frame `i` at `times[i]`. Finds both still-bordered UI switches
+ * (holding still for `HOLD` frames either side) and hard whole-scene cuts in moving footage or near clip edges
+ * (where the frame-to-frame jump spikes sharply above neighboring motion).
+ */
+export function cutsIn(greys: readonly Float32Array[], times: readonly number[], cols = CUT_COLS, rows = CUT_ROWS): PictureCut[] {
+  const cells = cols * rows;
+  const changed: Uint8Array[] = new Array(greys.length);
+  const mad = new Float64Array(greys.length);
+  const changedCount = new Uint32Array(greys.length);
+  for (let k = 0; k < greys.length; k++) {
+    const out = new Uint8Array(cells);
+    if (k > 0) {
+      const g = greys[k]!, prev = greys[k - 1]!;
+      let sum = 0, count = 0;
+      for (let i = 0; i < cells; i++) {
+        const d = Math.abs(g[i]! - prev[i]!);
+        sum += d;
+        if (d > CHANGED) { out[i] = 1; count++; }
+      }
+      mad[k] = sum / cells;
+      changedCount[k] = count;
+    }
+    changed[k] = out;
+  }
+  const found: Array<{ k: number; bits: Uint8Array; count: number }> = [];
+  for (let k = 1; k < greys.length; k++) collectFrameCut(k, greys.length, cells, changed, mad, changedCount, found);
   return found.filter(f => f.count >= LEAST * cells)
-    .map(f => ({ at: r3(times[f.k]!), share: r3(f.count / cells), cells: Buffer.from(f.bits).toString("base64") }));
+    .map(f => {
+      const exactAt = Math.floor(times[f.k]! * 1e6 + 1e-6) / 1e6;
+      return { at: r3(times[f.k]!), exactAt, share: r3(f.count / cells), cells: Buffer.from(f.bits).toString("base64") };
+    });
 }
 
 const YIELD_EVERY_FRAMES = 60;
@@ -85,12 +158,20 @@ export async function cutsInAsync(
 ): Promise<PictureCut[]> {
   const cells = cols * rows;
   const changed: Uint8Array[] = new Array(greys.length);
+  const mad = new Float64Array(greys.length);
+  const changedCount = new Uint32Array(greys.length);
   for (let k = 0; k < greys.length; k++) {
     const out = new Uint8Array(cells);
     if (k > 0) {
-      const g = greys[k]!;
-      const prev = greys[k - 1]!;
-      for (let i = 0; i < cells; i++) if (Math.abs(g[i]! - prev[i]!) > CHANGED) out[i] = 1;
+      const g = greys[k]!, prev = greys[k - 1]!;
+      let sum = 0, count = 0;
+      for (let i = 0; i < cells; i++) {
+        const d = Math.abs(g[i]! - prev[i]!);
+        sum += d;
+        if (d > CHANGED) { out[i] = 1; count++; }
+      }
+      mad[k] = sum / cells;
+      changedCount[k] = count;
     }
     changed[k] = out;
     if ((k + 1) % YIELD_EVERY_FRAMES === 0) {
@@ -99,30 +180,22 @@ export async function cutsInAsync(
     }
   }
   const found: Array<{ k: number; bits: Uint8Array; count: number }> = [];
-  for (let k = HOLD + 1; k + 1 + HOLD < greys.length; k++) {
-    const prev = found.at(-1);
-    const last = prev?.k === k - 1 && prev.count >= LEAST * cells ? prev : undefined;
-    const into = last ?? { k, bits: new Uint8Array(Math.ceil(cells / 8)), count: 0 };
-    for (let i = 0; i < cells; i++) {
-      if (!changed[k]![i] || (into.bits[i >> 3]! >> (i & 7)) & 1) continue;
-      let still = true;
-      for (let d = 1; d <= HOLD && still; d++) if (changed[k - d]![i] || changed[k + 1 + d]![i]) still = false;
-      if (!still) continue;
-      into.bits[i >> 3]! |= 1 << (i & 7);
-      into.count++;
-    }
-    if (!last && into.count) found.push(into);
+  for (let k = 1; k < greys.length; k++) {
+    collectFrameCut(k, greys.length, cells, changed, mad, changedCount, found);
     if ((k + 1) % YIELD_EVERY_FRAMES === 0) {
       signal?.throwIfAborted();
       await yieldEventLoop();
     }
   }
   return found.filter(f => f.count >= LEAST * cells)
-    .map(f => ({ at: r3(times[f.k]!), share: r3(f.count / cells), cells: Buffer.from(f.bits).toString("base64") }));
+    .map(f => {
+      const exactAt = Math.floor(times[f.k]! * 1e6 + 1e-6) / 1e6;
+      return { at: r3(times[f.k]!), exactAt, share: r3(f.count / cells), cells: Buffer.from(f.bits).toString("base64") };
+    });
 }
 
 function identity(media: MediaAsset) {
-  return readingIdentity(CUTS_VERSION, media, CUTS_FPS, CUT_COLS, CUT_ROWS, CHANGED, HOLD, LEAST, CUTS_WINDOW);
+  return readingIdentity(CUTS_VERSION, media, CUTS_FPS, CUT_COLS, CUT_ROWS, CHANGED, HOLD, LEAST, CUTS_WINDOW, SCENE_MAD, SCENE_SHARE, SCENE_RATIO, SCENE_MARGIN);
 }
 
 /** Compare a window's frames one after another, with a few frames' margin either side, and keep its cuts. */

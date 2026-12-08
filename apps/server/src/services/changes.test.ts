@@ -628,4 +628,24 @@ it("leaves no sub-frame piece of a clip that starts or ends off the frame grid b
   ]);
 });
 
+it("snaps B-roll sourceIn and sourceOut to the clip's own frame rate rather than the project frame grid", () => {
+  // On a 29.97 fps timeline, 1.000 s is within 1 ms of project frame 30 (1.001 s).
+  // Snapping a 24 fps B-roll clip's sourceOut to the project grid used to push 1.000 s up to 1.001 s,
+  // crossing frame 24 and leaking a flash frame from the next scene.
+  const { ctx } = workspace;
+  const user = localUser(ctx);
+  const ntsc = ctx.repos.projects.insert(createProject("NTSC", { fps: 30000 / 1001 }));
+  const task = createTask(ctx, { projectId: ntsc.id, kind: "edit", agent: "custom", instruction: "Add B-roll", createdBy: { type: "human", name: "Editor" } });
+  ctx.repos.projects.putMedia(ntsc.id, { id: "broll24", name: "broll24.mp4", path: "broll24.mp4", kind: "video", duration: 10, fps: 24, hasAudio: false }, "ready");
+  const { timeline } = proposeChange(ctx, user, ntsc.id, {
+    intent: "requested", taskId: task.id, description: "Add 24 fps B-roll", skipRender: true,
+    ops: [
+      { op: "addClip", trackId: "v1", clip: { id: "b1", kind: "media", mediaId: "broll24", timelineIn: 0, sourceIn: 0, sourceOut: 2 } },
+      { op: "updateClip", clipId: "b1", patch: { sourceOut: 1 } },
+    ],
+  });
+  const clip = timeline.tracks[0]!.clips[0]!;
+  expect(clip.kind === "media" && clip.sourceOut).toBe(1);
+});
+
 

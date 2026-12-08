@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cutsIn } from "./pictureCuts.js";
+import { cutsIn, cutsInAsync } from "./pictureCuts.js";
 
 const cols = 8, rows = 4, cells = cols * rows;
 /** Frames 1/30 s apart whose cells are `grey(frame, cell)`. */
@@ -37,5 +37,34 @@ describe("cutsIn", () => {
     expect(cutsIn(pointer.greys, pointer.times, 64, 36)).toEqual([]);
     const faint = frames(20, (f) => f >= 10 ? 25 : 20);
     expect(cutsIn(faint.greys, faint.times, cols, rows)).toEqual([]);
+  });
+
+  it("finds 1- and 2-frame scene flashes at the very start or end of a clip", async () => {
+    // 1-frame flash at start (frame 0 is Scene A, frames 1..19 are Scene B).
+    const startOne = frames(20, (f) => f === 0 ? 180 : 30);
+    expect(cutsIn(startOne.greys, startOne.times, cols, rows).map(c => c.at)).toEqual([10.033]);
+    // 2-frame flash at end (frames 0..17 are Scene A, frames 18..19 are Scene B).
+    const endTwo = frames(20, (f) => f >= 18 ? 190 : 35);
+    expect(cutsIn(endTwo.greys, endTwo.times, cols, rows).map(c => c.at)).toEqual([10.6]);
+    // 1-frame flash at the very last frame (frame 19).
+    const endOne = frames(20, (f) => f === 19 ? 190 : 35);
+    expect((await cutsInAsync(endOne.greys, endOne.times, cols, rows)).map(c => c.at)).toEqual([10.633]);
+  });
+
+  it("keeps both edges of a single-frame flash in the middle instead of merging them", () => {
+    const flash = frames(20, (f) => f === 10 ? 200 : 30);
+    expect(cutsIn(flash.greys, flash.times, cols, rows).map(c => [c.at, c.share])).toEqual([
+      [10.333, 1],
+      [10.367, 1],
+    ]);
+  });
+
+  it("detects a hard scene cut inside moving B-roll without firing on continuous camera pans", () => {
+    // Scene A moves steadily (+3 grey/frame), hard-cuts at frame 12 to Scene B (also moving steadily +3 grey/frame).
+    const movingCut = frames(24, (f, c) => f < 12 ? 30 + (f * 3) + (c % cols) * 4 : 160 + ((f - 12) * 3) + ((cols - 1 - (c % cols)) * 4));
+    expect(cutsIn(movingCut.greys, movingCut.times, cols, rows).map(c => c.at)).toEqual([10.4]);
+    // Fast continuous pan across all frames has uniform high frame-to-frame motion and zero cuts.
+    const pan = frames(24, (f, c) => 30 + ((f * 15 + (c % cols) * 20) % 160));
+    expect(cutsIn(pan.greys, pan.times, cols, rows)).toEqual([]);
   });
 });

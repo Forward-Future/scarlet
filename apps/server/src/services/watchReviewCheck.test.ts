@@ -239,6 +239,24 @@ it("hands the review each graphic it plays and where a hand-off asked for one th
   expect(final.recordings).toEqual(expect.arrayContaining([expect.objectContaining({ mediaId: "screen", plays: false }), expect.objectContaining({ mediaId: "cam", plays: true })]));
 });
 
+it("lists video B-roll overlays in scope for frame-level boundary review while skipping primary camera", () => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none");
+  const user = localUser(ctx);
+  ctx.repos.projects.putMedia(projectId, { id: "broll1", name: "demo_clip.mp4", path: "demo_clip.mp4", kind: "video", duration: 14, fps: 24000 / 1001, hasAudio: true }, "ready");
+  proposeChange(ctx, user, projectId, {
+    taskId: task.id, intent: "requested", description: "Add B-roll clip", skipRender: true,
+    ops: [
+      { op: "addTrack", track: { id: "v_broll", kind: "video", name: "B-roll", clips: [] } },
+      { op: "addClip", trackId: "v_broll", clip: { id: "broll_1", kind: "media", mediaId: "broll1", sourceIn: 0, sourceOut: 10, timelineIn: 12, volume: 0 } },
+      { op: "addClip", trackId: "v_broll", clip: { id: "cam_pip", kind: "media", mediaId: "cam", sourceIn: 22, sourceOut: 26, timelineIn: 22, volume: 0 } },
+    ],
+  });
+  done(task, "Done");
+  const final = watchReviewCheckContext(ctx, checks()[0]!).final!;
+  expect(final.broll).toEqual([{ start: 12, end: 22, name: "demo_clip" }]);
+});
+
 it("flags what the closing check left when the review fails", () => {
   const { task } = setupEditWithWatch("none");
   leaveFindings(task, LEFT.slice(1, 2));

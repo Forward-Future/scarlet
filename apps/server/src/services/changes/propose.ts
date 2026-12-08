@@ -205,12 +205,39 @@ function opsOnWholeFrames(ctx: Ctx, projectId: string, body: ProposeChangeReques
   const fps = project.settings.fps;
   // Old versions may lack the duration saved with the timeline. Only a removal needs its end.
   let duration = row.duration;
-  const near = <T extends object>(o: T, keys: string[]): T => {
+  const near = <T extends object>(o: T, keys: string[], rate = fps): T => {
     const values = o as Record<string, unknown>;
-    const moved = keys.filter(k => typeof values[k] === "number" && onFrame(values[k], fps) !== values[k]);
-    return moved.length ? { ...o, ...Object.fromEntries(moved.map(k => [k, onFrame(values[k] as number, fps)])) } : o;
+    const moved = keys.filter(k => typeof values[k] === "number" && onFrame(values[k], rate) !== values[k]);
+    return moved.length ? { ...o, ...Object.fromEntries(moved.map(k => [k, onFrame(values[k] as number, rate)])) } : o;
   };
-  const clipTimes = ["timelineIn", "sourceIn", "sourceOut"];
+  // Lazily read per-media frame rates so sourceIn/sourceOut snap to each clip's own frame clock rather than
+  // shifting a 24fps/25fps B-roll trim onto a 29.97fps project frame (which can cross a scene cut by up to 1 ms).
+  let mediaFps: Map<string, number> | undefined;
+  const sourceFpsFor = (mediaId: unknown): number => {
+    if (typeof mediaId !== "string" || !mediaId) return fps;
+    if (!mediaFps) {
+      mediaFps = new Map();
+      const rows = ctx.db.prepare("SELECT id, json_extract(json, '$.fps') AS fps FROM media WHERE project_id = ?").all(projectId) as Array<{ id: string; fps: number | null }>;
+      for (const r of rows) if (typeof r.fps === "number" && r.fps > 0) mediaFps.set(r.id, r.fps);
+    }
+    return mediaFps.get(mediaId) ?? fps;
+  };
+  const addedClipMedia = new Map<string, string>();
+  let existingClipMedia: Map<string, string> | undefined;
+  const clipMediaFor = (clipId: string): string | undefined => {
+    const added = addedClipMedia.get(clipId);
+    if (added) return added;
+    if (!existingClipMedia) {
+      existingClipMedia = new Map();
+      const tl = cur ?? resolveTimeline(ctx, project, version);
+      for (const t of tl.tracks) for (const c of t.clips) if (c.kind === "media") existingClipMedia.set(c.id, c.mediaId);
+    }
+    return existingClipMedia.get(clipId);
+  };
+  const snapClipTimes = <T extends object>(o: T, mediaId: unknown): T => {
+    const withTimeline = near(o, ["timelineIn"], fps);
+    return near(withTimeline, ["sourceIn", "sourceOut"], sourceFpsFor(mediaId));
+  };
   const pureGlobalRipples = body.ops.every(op => op.op === "rippleDelete" && !op.trackIds);
   const sliver = cutSliverLimit(fps);
   // Only the next removal needs the updated joins. Own one scratch timeline
@@ -264,10 +291,16 @@ function opsOnWholeFrames(ctx: Ctx, projectId: string, body: ProposeChangeReques
     const hasAudioFade = (o: Record<string, unknown>) =>
       (typeof o.audioFadeIn === "number" && o.audioFadeIn > 0) || (typeof o.audioFadeOut === "number" && o.audioFadeOut > 0);
     if (op.op === "addClip" && op.clip && typeof op.clip === "object") {
-      return hasAudioFade(op.clip as Record<string, unknown>) ? op : { ...op, clip: near(op.clip, clipTimes) };
+      const clip = op.clip as Record<string, unknown>;
+      if (typeof clip.id === "string" && typeof clip.mediaId === "string") addedClipMedia.set(clip.id, clip.mediaId);
+      return hasAudioFade(clip) ? op : { ...op, clip: snapClipTimes(op.clip, clip.mediaId) };
     }
     if (op.op === "updateClip" && op.patch && typeof op.patch === "object") {
-      return hasAudioFade(op.patch as Record<string, unknown>) ? op : { ...op, patch: near(op.patch, clipTimes) };
+      const patch = op.patch as Record<string, unknown>;
+      if (hasAudioFade(patch)) return op;
+      const needsSourceFps = typeof patch.sourceIn === "number" || typeof patch.sourceOut === "number";
+      const mediaId = typeof patch.mediaId === "string" ? patch.mediaId : needsSourceFps ? clipMediaFor(op.clipId) : undefined;
+      return { ...op, patch: snapClipTimes(op.patch, mediaId) };
     }
     return op;
   }) };
