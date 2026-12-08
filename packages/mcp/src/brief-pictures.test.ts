@@ -821,3 +821,147 @@ describe("graphicEndsBeforeCut", () => {
     expect(newGraphicHoldsDuringReturn(frozen, frozen, gfxMedia, hd)).toEqual([]);
   });
 });
+
+describe("general quick-scene-switch detection and flash closing", () => {
+  const all = () => true;
+  const fullCut = (at: number, exactAt = at): RecordingCut => ({
+    at,
+    exactAt,
+    share: 1,
+    cells: Buffer.alloc(CUT_GRID.cols * CUT_GRID.rows / 8, 0xff).toString("base64"),
+  });
+  const base = applyOps(emptyTimeline("p"), [
+    { op: "addClip", trackId: "v1", clip: { id: "cam", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 40, timelineIn: 0 } },
+  ] as never);
+
+  it("still detects and trims a hard recording scene cut inside a fading or transitioned overlay", () => {
+    const cuts = new Map([["screen", [fullCut(10.0), fullCut(14.8)]]]);
+    const after = applyOps(base, [
+      { op: "addTrack", track: { id: "v_broll", kind: "video", name: "B-roll", clips: [] } },
+      { op: "addClip", trackId: "v_broll", clip: {
+        id: "broll", kind: "media", mediaId: "screen", sourceIn: 9.8, sourceOut: 15.0, timelineIn: 5, volume: 0,
+        videoFadeIn: 0.2, videoFadeOut: 0.2,
+      } },
+    ] as never);
+    // Both the 0.2 s wrong-scene lead-in inside videoFadeIn and the 0.2 s wrong-scene tail inside videoFadeOut are detected.
+    expect(briefPictures(after, media, canvas, undefined, cuts)).toHaveLength(2);
+    const { ops, met } = edgesOntoRecordingCuts(base, after, media, canvas, cuts, all);
+    expect(met).toHaveLength(2);
+    const fixed = applyOps(after, ops);
+    const clip = fixed.tracks.find(t => t.id === "v_broll")!.clips[0] as MediaClip;
+    expect(clip.sourceIn).toBeCloseTo(10.0, 5);
+    expect(clip.sourceOut).toBeCloseTo(14.8, 5);
+    expect(briefPictures(fixed, media, canvas, undefined, cuts)).toEqual([]);
+  });
+
+  it("detects a brief shot cut from a multi-scene recording when recording cuts separate its scenes", () => {
+    const cuts = new Map([["screen", [fullCut(12), fullCut(25)]]]);
+    const tl = applyOps(emptyTimeline("p"), [
+      { op: "addClip", trackId: "v1", clip: { id: "s1", kind: "media", mediaId: "screen", sourceIn: 0, sourceOut: 5, timelineIn: 0 } },
+      { op: "addClip", trackId: "v1", clip: { id: "s2", kind: "media", mediaId: "screen", sourceIn: 15, sourceOut: 15.35, timelineIn: 5 } },
+      { op: "addClip", trackId: "v1", clip: { id: "s3", kind: "media", mediaId: "screen", sourceIn: 30, sourceOut: 35, timelineIn: 5.35 } },
+    ] as never);
+    // Without scene cuts (static camera), same-media jump cuts stay ignored; with scene cuts between the source ranges, the 0.35 s shot is caught.
+    expect(briefPictures(tl, media, canvas)).toEqual([]);
+    expect(briefPictures(tl, media, canvas, undefined, cuts)).toEqual([
+      { from: 5, to: 5.35, seconds: 0.35, shows: ["s2"], before: ["s1"], after: ["s3"] },
+    ]);
+  });
+
+  it("detects and closes a brief flash of an opaque color clip", () => {
+    const after = applyOps(base, [
+      { op: "addTrack", track: { id: "v_card", kind: "video", name: "Cards", clips: [] } },
+      { op: "addClip", trackId: "v_card", clip: { id: "flash_card", kind: "color", timelineIn: 10, timelineOut: 10.06, color: "#000000" } },
+    ] as never);
+    expect(briefPictures(after, media, canvas)).toEqual([
+      { from: 10, to: 10.06, seconds: 0.06, shows: ["flash_card"], before: ["cam"], after: ["cam"] },
+    ]);
+    const { ops, met } = flashesOntoCuts(base, after, media, canvas, all);
+    expect(met).toEqual([{ from: 10, to: 10.06, seconds: 0.06, clips: ["flash_card"] }]);
+    expect(briefPictures(applyOps(after, ops), media, canvas)).toEqual([]);
+  });
+
+  it("closes a brief camera flash between two upper-track overlays, including on a muted track", () => {
+    const after = applyOps(base, [
+      { op: "addTrack", track: { id: "v_broll", kind: "video", name: "B-roll", muted: true, clips: [] } },
+      { op: "addClip", trackId: "v_broll", clip: { id: "b1", kind: "media", mediaId: "screen", sourceIn: 0, sourceOut: 5, timelineIn: 5, volume: 1 } },
+      { op: "addClip", trackId: "v_broll", clip: { id: "b2", kind: "media", mediaId: "screen", sourceIn: 10, sourceOut: 15, timelineIn: 10.07, volume: 1 } },
+    ] as never);
+    const { ops, met } = flashesOntoCuts(base, after, media, canvas, all);
+    expect(met).toEqual([{ from: 10, to: 10.07, seconds: 0.07, clips: ["b1"] }]);
+    const fixed = applyOps(after, ops);
+    const b1 = fixed.tracks.find(t => t.id === "v_broll")!.clips[0] as MediaClip;
+    expect(clipEnd(b1)).toBeCloseTo(10.07, 5);
+    expect(briefPictures(fixed, media, canvas)).toEqual([]);
+  });
+
+  it("closes a brief overhang between two stacked upper-track full-screen overlays and removes a stray 2-frame sliver", () => {
+    const stackedMedia = [
+      ...media,
+      { id: "card", kind: "graphic", width: 3840, height: 2160, duration: 5, hasAlpha: true, graphic: { source: "graphics/c/index.html", fullFrame: true } },
+    ] as MediaAsset[];
+    const stacked = applyOps(base, [
+      { op: "addTrack", track: { id: "v_broll", kind: "video", name: "B-roll", clips: [] } },
+      { op: "addTrack", track: { id: "v_gfx", kind: "video", name: "Gfx", clips: [] } },
+      { op: "addClip", trackId: "v_broll", clip: { id: "b1", kind: "media", mediaId: "screen", sourceIn: 0, sourceOut: 5.06, timelineIn: 5, volume: 0 } },
+      { op: "addClip", trackId: "v_gfx", clip: { id: "g1", kind: "media", mediaId: "card", sourceIn: 0, sourceOut: 5, timelineIn: 5, volume: 0 } },
+    ] as never);
+    const overFix = flashesOntoCuts(base, stacked, stackedMedia, canvas, all);
+    expect(overFix.met).toEqual([{ from: 10, to: 10.06, seconds: 0.06, clips: ["b1"] }]);
+    expect(briefPictures(applyOps(stacked, overFix.ops), stackedMedia, canvas)).toEqual([]);
+
+    const sliver = applyOps(base, [
+      { op: "addTrack", track: { id: "v_broll", kind: "video", name: "B-roll", clips: [] } },
+      { op: "addClip", trackId: "v_broll", clip: { id: "stray", kind: "media", mediaId: "screen", sourceIn: 0, sourceOut: 0.06, timelineIn: 12, volume: 0 } },
+    ] as never);
+    const sliverFix = flashesOntoCuts(base, sliver, media, canvas, all);
+    expect(sliverFix.met).toEqual([{ from: 12, to: 12.06, seconds: 0.06, clips: ["stray"] }]);
+    expect(applyOps(sliver, sliverFix.ops).tracks.find(t => t.id === "v_broll")!.clips).toEqual([]);
+  });
+
+  it("never extends a clip across a recording cut when closing a flash, and anchors trim onto a touching cut", () => {
+    const cuts = new Map([["screen", [fullCut(5.0)]]]);
+    // 1. Extending b1 from 10.0 to 10.07 to meet b2 would cross the recording cut at source 5.0: stretch speed instead of extending sourceOut.
+    const gapAtCut = applyOps(base, [
+      { op: "addTrack", track: { id: "v_broll", kind: "video", name: "B-roll", clips: [] } },
+      { op: "addClip", trackId: "v_broll", clip: { id: "b1", kind: "media", mediaId: "screen", sourceIn: 0, sourceOut: 5.0, timelineIn: 5, volume: 0 } },
+      { op: "addClip", trackId: "v_broll", clip: { id: "b2", kind: "media", mediaId: "screen", sourceIn: 10, sourceOut: 15, timelineIn: 10.07, volume: 0 } },
+    ] as never);
+    const gapFix = flashesOntoCuts(base, gapAtCut, media, canvas, all, cuts);
+    expect(gapFix.met).toHaveLength(1);
+    const stretched = applyOps(gapAtCut, gapFix.ops).tracks.find(t => t.id === "v_broll")!.clips[0] as MediaClip;
+    expect(stretched.sourceOut).toBeLessThanOrEqual(5.0 + 1e-6);
+    expect(clipEnd(stretched)).toBeCloseTo(10.07, 5);
+    expect(briefPictures(applyOps(gapAtCut, gapFix.ops), media, canvas, undefined, cuts)).toEqual([]);
+
+    // 2. B-roll runs 0.05 s past a recording cut at 5.0 right against a camera punch-in at 10.05 (which can't move):
+    // edgesOntoRecordingCuts trims sourceOut to 5.0 and keeps the clip ending flush at 10.05 with zero camera flash.
+    const withPunch = applyOps(emptyTimeline("p"), [
+      { op: "addClip", trackId: "v1", clip: { id: "wide", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 10.05, timelineIn: 0 } },
+      { op: "addClip", trackId: "v1", clip: { id: "punch", kind: "media", mediaId: "camera", sourceIn: 10.05, sourceOut: 25, timelineIn: 10.05, transform: tight } },
+    ] as never);
+    const leaked = applyOps(withPunch, [
+      { op: "addTrack", track: { id: "v_broll", kind: "video", name: "B-roll", clips: [] } },
+      { op: "addClip", trackId: "v_broll", clip: { id: "b1", kind: "media", mediaId: "screen", sourceIn: 0, sourceOut: 5.05, timelineIn: 5, volume: 0 } },
+    ] as never);
+    const recFix = edgesOntoRecordingCuts(withPunch, leaked, media, canvas, cuts, all);
+    expect(recFix.met).toHaveLength(1);
+    const anchored = applyOps(leaked, recFix.ops).tracks.find(t => t.id === "v_broll")!.clips[0] as MediaClip;
+    expect(anchored.sourceOut).toBeCloseTo(5.0, 5);
+    expect(clipEnd(anchored)).toBeCloseTo(10.05, 5);
+    expect(briefPictures(applyOps(leaked, recFix.ops), media, canvas, undefined, cuts)).toEqual([]);
+  });
+
+  it("closes a full 3-frame flash on 23.976 fps timelines when fps is provided", () => {
+    const rate = 24000 / 1001;
+    const threeFrames = 3 / rate; // ~0.1251 s
+    const after = applyOps(base, [
+      { op: "addTrack", track: { id: "v_broll", kind: "video", name: "B-roll", clips: [] } },
+      { op: "addClip", trackId: "v_broll", clip: { id: "b1", kind: "media", mediaId: "screen", sourceIn: 0, sourceOut: 5, timelineIn: 5, volume: 0 } },
+      { op: "addClip", trackId: "v_broll", clip: { id: "b2", kind: "media", mediaId: "screen", sourceIn: 10, sourceOut: 15, timelineIn: 10 + threeFrames, volume: 0 } },
+    ] as never);
+    const fix = flashesOntoCuts(base, after, media, { ...canvas, fps: rate }, all);
+    expect(fix.met).toHaveLength(1);
+    expect(briefPictures(applyOps(after, fix.ops), media, canvas)).toEqual([]);
+  });
+});

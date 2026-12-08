@@ -8,7 +8,7 @@
  * pictures in two seconds (2026-11-18). What a stretch of a recording shows between its frames is measured here; whether
  * a picture plays too briefly is the model's call.
  */
-import type { MediaAsset } from "@scarlet/timeline";
+import { clipEnd, type MediaAsset, type MediaClip, type Project, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { pictureReader, r3, readingIdentity, withFrames, type VideoMedia } from "./pictureReading.js";
 
@@ -251,4 +251,62 @@ export async function pictureChanges(ctx: Ctx, media: MediaAsset & { projectId: 
     else read.push([w.start, w.end]);
   }
   return { read, at: result.ready.flatMap(w => w.value).filter(c => c.share >= share).map(c => c.at).sort((a, b) => a - b) };
+}
+
+/** Synchronously read any cached picture cuts on disk for `media` matching the current detector identity. */
+export function cachedPictureCuts(ctx: Ctx, media: VideoMedia): PictureCut[] | undefined {
+  const chunks = reading.cached(ctx, media);
+  if (!chunks) return undefined;
+  return chunks.flat().sort((a, b) => (a.exactAt ?? a.at) - (b.exactAt ?? b.at));
+}
+
+/** Video clips on `timeline` (other than non-web spoken primary camera on the bottom track) and their played source ranges. */
+export function timelineCutCandidates(
+  project: Project,
+  timeline: Timeline,
+  scope?: ReadonlyArray<{ start: number; end: number }>,
+): Array<{ media: VideoMedia; from: number; to: number }> {
+  const mediaById = new Map(project.media.map(m => [m.id, m]));
+  const visibleVideo = timeline.tracks.filter(t => t.kind === "video" && !t.hidden);
+  const primaryCamera = new Set(
+    (visibleVideo[0]?.clips ?? [])
+      .filter((c): c is MediaClip => {
+        if (c.kind !== "media" || c.enabled === false) return false;
+        const asset = mediaById.get(c.mediaId);
+        return !!asset && asset.kind === "video" && asset.hasAudio !== false && !asset.source?.url;
+      })
+      .map(c => c.mediaId),
+  );
+  const spans = new Map<string, { from: number; to: number }>();
+  for (const track of visibleVideo) {
+    for (const clip of track.clips) {
+      if (clip.kind !== "media" || clip.enabled === false) continue;
+      if (primaryCamera.has(clip.mediaId)) continue;
+      const asset = mediaById.get(clip.mediaId);
+      if (!asset || asset.kind !== "video" || !asset.duration) continue;
+      const cStart = clip.timelineIn, cEnd = clipEnd(clip);
+      if (scope?.length && !scope.some(r => r.start < cEnd && cStart < r.end)) continue;
+      const from = Math.max(0, clip.sourceIn - 1);
+      const to = Math.min(asset.duration, clip.sourceOut + 1);
+      const prev = spans.get(asset.id);
+      spans.set(asset.id, prev ? { from: Math.min(prev.from, from), to: Math.max(prev.to, to) } : { from, to });
+    }
+  }
+  return [...spans].flatMap(([id, range]) => {
+    const asset = mediaById.get(id);
+    return asset ? [{ media: { ...asset, projectId: project.id }, ...range }] : [];
+  });
+}
+
+/** Start (and optionally wait up to `waitMs` for) picture-cut detection on non-camera video clips in `timeline`. */
+export async function warmTimelinePictureCuts(
+  ctx: Ctx,
+  project: Project,
+  timeline: Timeline,
+  opts: { waitMs?: number; scope?: ReadonlyArray<{ start: number; end: number }>; signal?: AbortSignal } = {},
+): Promise<void> {
+  const candidates = timelineCutCandidates(project, timeline, opts.scope);
+  if (!candidates.length) return;
+  await Promise.all(candidates.map(({ media, from, to }) =>
+    pictureCuts(ctx, media, { from, to }, { waitMs: opts.waitMs ?? 0, signal: opts.signal }).catch(() => undefined)));
 }

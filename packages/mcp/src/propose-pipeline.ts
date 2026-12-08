@@ -380,20 +380,22 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
             : []));
         const { project } = await readProject();
         const stable = (id: string) => !!body.timeline || had.has(id) || named.has(id);
-        const closed = flashesOntoCuts(before, asked, project.media, project.settings, stable);
-        if (closed.ops.length) {
-          body = body.timeline ? { ...body, timeline: applyOps(body.timeline, closed.ops) } : { ...body, ops: [...body.ops!, ...closed.ops] };
-          metCut = closed.met;
-        }
-        // An insert's edge that runs under a second past a cut in its recording goes onto that cut, reported as metRecordingCut.
-        const laid = closed.ops.length ? applyOps(asked, closed.ops) : asked;
-        early = await cutsRead(laid, readProject).catch(withoutOnce("failed to read where the recordings cut before placing the edit", undefined));
+        // Trim any insert edge that runs under a second past a cut in its own recording first, then close
+        // remaining 1–3 frame flashes across tracks without ever extending a clip back across a recording cut.
+        early = await cutsRead(asked, readProject).catch(withoutOnce("failed to read where the recordings cut before placing the edit", undefined));
+        let laid = asked;
         if (early?.read?.cuts.size) {
           const onCuts = edgesOntoRecordingCuts(before, laid, project.media, project.settings, early.read.cuts, stable, early.fresh);
           if (onCuts.ops.length) {
             body = body.timeline ? { ...body, timeline: applyOps(body.timeline, onCuts.ops) } : { ...body, ops: [...body.ops!, ...onCuts.ops] };
             metRecordingCut = onCuts.met;
+            laid = applyOps(laid, onCuts.ops);
           }
+        }
+        const closed = flashesOntoCuts(before, laid, project.media, project.settings, stable, early?.read?.cuts);
+        if (closed.ops.length) {
+          body = body.timeline ? { ...body, timeline: applyOps(body.timeline, closed.ops) } : { ...body, ops: [...body.ops!, ...closed.ops] };
+          metCut = closed.met;
         }
       }
     }

@@ -5,6 +5,7 @@
  * asked for are held by a pause of the project's media work.
  */
 import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { mkdir, open as openFile, readFile, rm, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { probeMedia, resolveMediaFileAsync, screenFrameSize, screenFrames } from "@scarlet/render";
@@ -253,10 +254,26 @@ export function pictureReader<W>(spec: PictureReading<W>) {
       ...(state.error && ready.length < wanted.length && { error: state.error }) };
   }
 
+  /** Synchronously read any already-cached chunks from disk for this media's current identity. */
+  function cached(ctx: Ctx, media: VideoMedia): W[] | undefined {
+    const id = spec.identity(media);
+    try {
+      const data = JSON.parse(readFileSync(keptPath(ctx, media), "utf8")) as Kept<W>;
+      if (!data.chunks || typeof data.chunks !== "object" || data.identity !== id) return undefined;
+      return Object.entries(data.chunks)
+        .map(([k, value]) => [Number(k), value] as const)
+        .filter(([k]) => Number.isFinite(k))
+        .sort((a, b) => a[0] - b[0])
+        .map(([, value]) => value);
+    } catch {
+      return undefined;
+    }
+  }
+
   /** How many recordings the reader keeps in memory. */
   const kept = () => recordings.size;
 
-  return { read, kept };
+  return { read, cached, kept };
 }
 
 /**

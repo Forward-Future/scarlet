@@ -393,3 +393,55 @@ it("honors disabled playback tools and records a review that never returned a re
   done(checks()[1]!, "still invalid");
   expect(app.ctx.repos.tasks.get(task.id)?.reviewPlayback?.status).toBe("unverified");
 });
+
+it("automatically checks for quick scene switches on any finished edit even without a dialogue closing check", () => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none");
+  const user = localUser(ctx);
+  ctx.repos.projects.putMedia(projectId, { id: "b1", name: "b1.mp4", path: "b1.mp4", kind: "video", width: 1920, height: 1080, duration: 10, hasAudio: false, hasAlpha: false }, "ready");
+  ctx.repos.projects.putMedia(projectId, { id: "b2", name: "b2.mp4", path: "b2.mp4", kind: "video", width: 1920, height: 1080, duration: 10, hasAudio: false, hasAlpha: false }, "ready");
+  // Place two full-screen B-roll clips with a 0.25 s flash of camera between them (no dialogue_check_repeats called).
+  proposeChange(ctx, user, projectId, {
+    taskId: task.id, intent: "requested", description: "Add B-roll", skipRender: true,
+    ops: [
+      { op: "addTrack", track: { id: "v_broll", kind: "video", name: "B-roll", clips: [] } },
+      { op: "addClip", trackId: "v_broll", clip: { id: "clip1", kind: "media", mediaId: "b1", sourceIn: 0, sourceOut: 5, timelineIn: 25, volume: 0 } },
+      { op: "addClip", trackId: "v_broll", clip: { id: "clip2", kind: "media", mediaId: "b2", sourceIn: 0, sourceOut: 5, timelineIn: 30.25, volume: 0 } },
+    ],
+    timelineEdits: [{ label: "B-roll sequence", range: { start: 25, end: 35.25 } }],
+  });
+  done(task, "Done");
+  const [check] = checks();
+  const final = watchReviewCheckContext(ctx, check!).final!;
+  expect(final.closingCheckLeft).toEqual([
+    expect.objectContaining({ kind: "picture", start: 30, end: 30.25, what: "A shot shows for only 0.25 s before switching" }),
+  ]);
+  // If the final review misses it and returns [], Scarlet still flags it for the editor.
+  done(check!, "[]");
+  const flagged = [...ctx.repos.changes.select("project_id = ?", [projectId]).flatMap(c => c.flags ?? []).map(f => f.check),
+    ...head().markers.filter(m => m.kind === "todo").map(m => m.text)];
+  expect(flagged).toContain("A shot shows for only 0.25 s before switching");
+});
+
+it("respects explicitly kept brief-picture ids during final review", () => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none");
+  const user = localUser(ctx);
+  ctx.repos.projects.putMedia(projectId, { id: "b1", name: "b1.mp4", path: "b1.mp4", kind: "video", width: 1920, height: 1080, duration: 10, hasAudio: false, hasAlpha: false }, "ready");
+  ctx.repos.projects.putMedia(projectId, { id: "b2", name: "b2.mp4", path: "b2.mp4", kind: "video", width: 1920, height: 1080, duration: 10, hasAudio: false, hasAlpha: false }, "ready");
+  proposeChange(ctx, user, projectId, {
+    taskId: task.id, intent: "requested", description: "Add B-roll", skipRender: true,
+    ops: [
+      { op: "addTrack", track: { id: "v_broll", kind: "video", name: "B-roll", clips: [] } },
+      { op: "addClip", trackId: "v_broll", clip: { id: "clip1", kind: "media", mediaId: "b1", sourceIn: 0, sourceOut: 5, timelineIn: 25, volume: 0 } },
+      { op: "addClip", trackId: "v_broll", clip: { id: "clip2", kind: "media", mediaId: "b2", sourceIn: 0, sourceOut: 5, timelineIn: 30.25, volume: 0 } },
+    ],
+    timelineEdits: [{ label: "B-roll sequence", range: { start: 25, end: 35.25 } }],
+  });
+  appendTaskEvent(ctx, ctx.repos.tasks.get(task.id)!, {
+    type: "log", text: "", data: { kind: "repeat_kept", version: head().version, ids: ["picture-brief:cam@30.1"] },
+  });
+  done(task, "Done");
+  const [check] = checks();
+  expect(watchReviewCheckContext(ctx, check!).final!.closingCheckLeft).toEqual([]);
+});
