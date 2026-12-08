@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { discoverModels } from "./modelCatalog.js";
 import { spawnLines, type SpawnHandle } from "./runners/spawn.js";
@@ -151,4 +154,40 @@ it("reports a failed or malformed later page without exposing its contents", asy
 
   peer(({ id }) => id === 1 ? { id, result: {} } : { id, result: { data: [], nextCursor: "again" } });
   await expect(discoverModels("codex", "codex", {})).rejects.toMatchObject({ message: "repeated_cursor" });
+});
+
+it("distinguishes genuine auth_required from offline network failures during session discovery", async () => {
+  const home = await mkdtemp(join(tmpdir(), "scarlet-catalog-auth-"));
+  try {
+    peer(({ id, method }) => method === "initialize"
+      ? { id, result: {} }
+      : { id, error: { code: -32000, message: "Authentication required" } });
+    await expect(discoverModels("gemini", "agy", { HOME: home })).rejects.toMatchObject({ reason: "auth_required" });
+
+    // Offline token-validation failure in a fresh log stays a transient request_failed, never auth_required.
+    const logDir = join(home, ".gemini", "antigravity-cli", "log");
+    await mkdir(logDir, { recursive: true });
+    vi.mocked(spawnLines).mockImplementation((_file, _args, opts) => {
+      let finish!: () => void;
+      const done = new Promise<void>((resolve) => { finish = resolve; });
+      const stdin = {
+        write(line: string) {
+          const { id, method } = JSON.parse(line);
+          if (method === "initialize") {
+            queueMicrotask(() => opts.onLine(JSON.stringify({ id, result: {} })));
+          } else {
+            void writeFile(
+              join(logDir, "acp-server-offline.log"),
+              'W1208 keyring.go:74] keyringAuth: token validation failed due to network error: dial tcp: lookup oauth2.googleapis.com: no such host\n',
+            ).then(() => opts.onLine(JSON.stringify({ id, error: { code: -32000, message: "Authentication required" } })));
+          }
+        },
+        end: finish,
+      };
+      return { child: { stdin }, done, kill: finish } as unknown as SpawnHandle;
+    });
+    await expect(discoverModels("gemini", "agy", { HOME: home })).rejects.toMatchObject({ reason: "request_failed" });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
 });

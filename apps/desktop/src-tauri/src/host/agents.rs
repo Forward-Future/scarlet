@@ -82,6 +82,15 @@ impl HostRuntime {
             if let Some(old) = agents.iter().find(|a| a.id == agent.id && a.version == agent.version) {
                 agent.latest_version = old.latest_version.clone();
             }
+            // A timed-out sign-in check during a later refresh preserves a previously confirmed login.
+            if agent.logged_in.is_none() {
+                if let Some(old) = agents.iter().find(|a| a.id == agent.id && a.logged_in == Some(true)) {
+                    agent.logged_in = old.logged_in;
+                    if agent.auth.is_none() {
+                        agent.auth = old.auth.clone();
+                    }
+                }
+            }
             if is_quota_eligible(agent) {
                 if let Some(old) = agents.iter().find(|a| a.id == agent.id) {
                     agent.quota = old.quota.clone();
@@ -327,21 +336,43 @@ impl HostRuntime {
             return false;
         }
         self.mcp.load_catalogs(&mut asked, &child_env(&self.paths.home), &self.paths.custom_claude_models(), &self.paths.custom_gemini_models()).await;
-        let (read, left, assistants) = {
+        let (read, resolved_signed_out, left, assistants) = {
             let mut agents = self.agents.write().await;
             let mut read = false;
-            for found in asked.into_iter().filter(|a| a.models.is_some()) {
-                // A refresh or a sign-in that finished meanwhile has the newer answer. Only an assistant still
-                // without a list takes this one.
-                let Some(agent) = agents.iter_mut().find(|a| a.id == found.id && lacks_models(a)) else { continue };
-                take_catalog(agent, found.model, found.model_options, found.models, found.model_labels);
-                read = true;
+            let mut resolved_signed_out = false;
+            for found in asked {
+                if found.models.is_some() {
+                    // A refresh or a sign-in that finished meanwhile has the newer answer. Only an assistant still
+                    // without a list takes this one.
+                    let Some(agent) = agents.iter_mut().find(|a| a.id == found.id && lacks_models(a)) else { continue };
+                    if agent.logged_in.is_none() && found.logged_in.is_some() {
+                        agent.logged_in = found.logged_in;
+                        if agent.auth.is_none() {
+                            agent.auth = found.auth;
+                        }
+                    }
+                    if agent.plan.is_none() && found.plan.is_some() {
+                        agent.plan = found.plan;
+                    }
+                    take_catalog(agent, found.model, found.model_options, found.models, found.model_labels);
+                    read = true;
+                } else if found.logged_in == Some(false) {
+                    let Some(agent) = agents.iter_mut().find(|a| a.id == found.id && a.logged_in.is_none() && a.models.is_none()) else { continue };
+                    agent.logged_in = Some(false);
+                    agent.auth = None;
+                    agent.quota = None;
+                    resolved_signed_out = true;
+                }
             }
-            (read, agents.iter().any(lacks_models), describe_agents(&agents))
+            (read, resolved_signed_out, agents.iter().any(lacks_models), describe_agents(&agents))
         };
         // A host that has stopped tells nobody: its engine may be gone, and the window shows the host after it.
-        if read && !self.cancel.is_cancelled() {
-            log::info!("model list read on a later try; assistants: {assistants}");
+        if (read || resolved_signed_out) && !self.cancel.is_cancelled() {
+            if read {
+                log::info!("model list read on a later try; assistants: {assistants}");
+            } else {
+                log::info!("assistant status read on a later try; assistants: {assistants}");
+            }
             self.heartbeat().await;
             self.wake.notify_one();
             self.emit_status();

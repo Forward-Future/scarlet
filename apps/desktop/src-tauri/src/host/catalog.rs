@@ -69,6 +69,11 @@ impl McpLauncher {
             model_options: BTreeMap<String, Value>,
         }
 
+        enum CatalogProbe {
+            Loaded(String, Catalog),
+            AuthRequired(String),
+        }
+
         let probes = agents.iter().filter(|a| a.installed && a.logged_in != Some(false)).map(|a| async move {
             // The copy a run starts, so the models listed are the ones it has.
             let Ok(file) = spawn::resolve_cli(detect::cli_binary(&a.id), env) else {
@@ -89,7 +94,7 @@ impl McpLauncher {
                 let prefix = format!("[models] {}: ", a.id);
                 let detail_prefix = format!("[models] {} detail: ", a.id);
                 let reason = result.stderr.lines().filter_map(|line| line.strip_prefix(&prefix))
-                    .find(|reason| matches!(*reason, "initialize_failed" | "request_failed" | "invalid_response" | "repeated_cursor" |
+                    .find(|reason| matches!(*reason, "initialize_failed" | "request_failed" | "auth_required" | "invalid_response" | "repeated_cursor" |
                         "timed_out" | "process_failed" | "incomplete_response"))
                     .unwrap_or(if result.stderr.trim() == "timed out" { "timed_out" } else { "process_failed" });
                 let detail = result.stderr.lines().find_map(|line| line.strip_prefix(&detail_prefix)).map(str::trim).filter(|s| !s.is_empty());
@@ -98,34 +103,55 @@ impl McpLauncher {
                 } else {
                     log::warn!("[host] model-catalog provider={} reason={reason}", a.id);
                 }
+                if reason == "auth_required" {
+                    return Some(CatalogProbe::AuthRequired(a.id.clone()));
+                }
                 return None;
             }
             let catalog = serde_json::from_str::<Catalog>(&result.stdout)
                 .map_err(|_| log::warn!("[host] model-catalog provider={} reason=invalid_response", a.id)).ok()?;
-            Some((a.id.clone(), catalog))
+            Some(CatalogProbe::Loaded(a.id.clone(), catalog))
         });
-        for (id, mut catalog) in futures_util::future::join_all(probes).await.into_iter().flatten() {
-            let extras = match id.as_str() {
-                "claude" => extra_claude,
-                "gemini" => extra_gemini,
-                _ => &[],
-            };
-            let default_opts = catalog
-                .model_options
-                .get("")
-                .or_else(|| catalog.model.as_ref().and_then(|m| catalog.model_options.get(m)))
-                .cloned();
-            for m in extras.iter().filter(|m| !m.is_empty()) {
-                if catalog.models.contains(m) { continue; }
-                catalog.models.push(m.clone());
-                catalog.model_labels.entry(m.clone()).or_insert_with(|| m.clone());
-                if let Some(ref o) = default_opts { catalog.model_options.entry(m.clone()).or_insert_with(|| o.clone()); }
-            }
-            if let Some(a) = agents.iter_mut().find(|a| a.id == id) {
-                if a.plan.is_none() {
-                    a.plan = catalog.plan;
+        for probe in futures_util::future::join_all(probes).await.into_iter().flatten() {
+            match probe {
+                CatalogProbe::AuthRequired(id) => {
+                    // Only settle an unconfirmed startup timeout (`logged_in: None`) to signed out.
+                    if let Some(a) = agents.iter_mut().find(|a| a.id == id && a.logged_in.is_none()) {
+                        a.logged_in = Some(false);
+                        a.auth = None;
+                        a.quota = None;
+                    }
                 }
-                take_catalog(a, catalog.model, catalog.model_options, Some(catalog.models), catalog.model_labels);
+                CatalogProbe::Loaded(id, mut catalog) => {
+                    let extras = match id.as_str() {
+                        "claude" => extra_claude,
+                        "gemini" => extra_gemini,
+                        _ => &[],
+                    };
+                    let default_opts = catalog
+                        .model_options
+                        .get("")
+                        .or_else(|| catalog.model.as_ref().and_then(|m| catalog.model_options.get(m)))
+                        .cloned();
+                    for m in extras.iter().filter(|m| !m.is_empty()) {
+                        if catalog.models.contains(m) { continue; }
+                        catalog.models.push(m.clone());
+                        catalog.model_labels.entry(m.clone()).or_insert_with(|| m.clone());
+                        if let Some(ref o) = default_opts { catalog.model_options.entry(m.clone()).or_insert_with(|| o.clone()); }
+                    }
+                    if let Some(a) = agents.iter_mut().find(|a| a.id == id) {
+                        if a.logged_in.is_none() {
+                            a.logged_in = Some(true);
+                            if a.auth.is_none() {
+                                a.auth = Some(detect::SUBSCRIPTION.into());
+                            }
+                        }
+                        if a.plan.is_none() {
+                            a.plan = catalog.plan;
+                        }
+                        take_catalog(a, catalog.model, catalog.model_options, Some(catalog.models), catalog.model_labels);
+                    }
+                }
             }
         }
     }
@@ -215,7 +241,11 @@ pub(super) fn describe_agents(agents: &[AgentAvailability]) -> String {
             return format!("{} not installed", a.id);
         }
         let version = a.version.as_deref().map(|v| format!(" {v}")).unwrap_or_default();
-        let signed = if a.logged_in == Some(false) { "signed out" } else { "signed in" };
+        let signed = match a.logged_in {
+            Some(false) => "signed out",
+            Some(true) => "signed in",
+            None => "status unknown",
+        };
         let auth = a.auth.as_deref().map(|auth| format!(", {auth}")).unwrap_or_default();
         let models = a.models.as_ref().map(|m| format!(", {} models", m.len())).unwrap_or_else(|| ", no model list".into());
         format!("{}{version} ({signed}{auth}{models})", a.id)

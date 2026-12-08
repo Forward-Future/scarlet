@@ -143,15 +143,13 @@ impl LogSnapshot {
     }
 }
 
-/// Inspect only new log files or newly appended bytes written inside `<gemini_dir>/antigravity-cli/log/`
-/// during this attempt. Returns `true` when `agy` logged a network/DNS failure during OAuth token refresh or validation.
-pub(in crate::host) fn agy_log_shows_network_error(gemini_dir: Option<&Path>, before: &LogSnapshot) -> bool {
+fn changed_agy_log_tails(gemini_dir: Option<&Path>, before: &LogSnapshot) -> Vec<String> {
     let Some(dir) = gemini_dir else {
-        return false;
+        return Vec::new();
     };
     let log_dir = dir.join("antigravity-cli").join("log");
     let Ok(entries) = std::fs::read_dir(&log_dir) else {
-        return false;
+        return Vec::new();
     };
     let mut changed: Vec<(std::time::SystemTime, PathBuf, u64)> = entries
         .filter_map(|entry| entry.ok())
@@ -176,14 +174,27 @@ pub(in crate::host) fn agy_log_shows_network_error(gemini_dir: Option<&Path>, be
         })
         .collect();
     changed.sort_by(|a, b| b.0.cmp(&a.0));
-    for (_, path, offset) in changed.into_iter().take(MAX_LOG_FILES) {
-        if let Some(tail) = read_from_tail(&path, offset, MAX_LOG_READ_BYTES) {
-            if log_text_shows_auth_network_error(&tail) {
-                return true;
-            }
-        }
-    }
-    false
+    changed
+        .into_iter()
+        .take(MAX_LOG_FILES)
+        .filter_map(|(_, path, offset)| read_from_tail(&path, offset, MAX_LOG_READ_BYTES))
+        .collect()
+}
+
+/// Inspect only new log files or newly appended bytes written inside `<gemini_dir>/antigravity-cli/log/`
+/// during this attempt. Returns `true` when `agy` logged a network/DNS failure during OAuth token refresh or validation.
+pub(in crate::host) fn agy_log_shows_network_error(gemini_dir: Option<&Path>, before: &LogSnapshot) -> bool {
+    changed_agy_log_tails(gemini_dir, before)
+        .iter()
+        .any(|tail| log_text_shows_auth_network_error(tail))
+}
+
+/// Inspect only new log files or newly appended bytes written inside `<gemini_dir>/antigravity-cli/log/`
+/// during this attempt. Returns `true` when `agy` already confirmed a saved keyring/OAuth login before exiting or timing out.
+pub(in crate::host) fn agy_log_shows_authenticated(gemini_dir: Option<&Path>, before: &LogSnapshot) -> bool {
+    changed_agy_log_tails(gemini_dir, before)
+        .iter()
+        .any(|tail| log_text_shows_authenticated(tail))
 }
 
 fn read_from_tail(path: &Path, min_offset: u64, max_bytes: u64) -> Option<String> {
@@ -199,6 +210,15 @@ fn read_from_tail(path: &Path, min_offset: u64, max_bytes: u64) -> Option<String
     let mut buf = Vec::new();
     file.read_to_end(&mut buf).ok()?;
     Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+pub(super) fn log_text_shows_authenticated(text: &str) -> bool {
+    text.lines().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.contains("oauth: authenticated successfully")
+            || lower.contains("chainedauth: authenticated via keyring")
+            || lower.contains("keyringauth: loaded token")
+    })
 }
 
 pub(super) fn log_text_shows_auth_network_error(text: &str) -> bool {

@@ -177,21 +177,31 @@ async function readFromTail(path: string, minOffset: number, maxBytes: number): 
   }
 }
 
-/**
- * Inspect only new log files or newly appended bytes written inside `<geminiDir>/antigravity-cli/log/`
- * during this attempt. Returns `true` when `agy` logged a network/DNS failure during OAuth token refresh or validation.
- */
-export async function agyLogShowsNetworkError(
+export function logTextShowsAuthenticated(text: string): boolean {
+  for (const line of text.split(/\r?\n/)) {
+    const lower = line.toLowerCase();
+    if (
+      lower.includes("oauth: authenticated successfully")
+      || lower.includes("chainedauth: authenticated via keyring")
+      || lower.includes("keyringauth: loaded token")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function changedAgyLogTails(
   geminiDir: string | undefined,
   before: LogSnapshot,
-): Promise<boolean> {
-  if (!geminiDir) return false;
+): Promise<string[]> {
+  if (!geminiDir) return [];
   const logDir = join(geminiDir, "antigravity-cli", "log");
   let entries: string[];
   try {
     entries = await readdir(logDir);
   } catch {
-    return false;
+    return [];
   }
   const changed: { mtimeMs: number; path: string; offset: number }[] = [];
   await Promise.all(entries.map(async (name) => {
@@ -211,11 +221,36 @@ export async function agyLogShowsNetworkError(
     }
   }));
   changed.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const tails: string[] = [];
   for (const item of changed.slice(0, MAX_LOG_FILES)) {
     const tail = await readFromTail(item.path, item.offset, MAX_LOG_READ_BYTES);
-    if (tail && logTextShowsAuthNetworkError(tail)) return true;
+    if (tail) tails.push(tail);
   }
-  return false;
+  return tails;
+}
+
+/**
+ * Inspect only new log files or newly appended bytes written inside `<geminiDir>/antigravity-cli/log/`
+ * during this attempt. Returns `true` when `agy` logged a network/DNS failure during OAuth token refresh or validation.
+ */
+export async function agyLogShowsNetworkError(
+  geminiDir: string | undefined,
+  before: LogSnapshot,
+): Promise<boolean> {
+  const tails = await changedAgyLogTails(geminiDir, before);
+  return tails.some((tail) => logTextShowsAuthNetworkError(tail));
+}
+
+/**
+ * Inspect only new log files or newly appended bytes written inside `<geminiDir>/antigravity-cli/log/`
+ * during this attempt. Returns `true` when `agy` already confirmed a saved keyring/OAuth login before exiting or timing out.
+ */
+export async function agyLogShowsAuthenticated(
+  geminiDir: string | undefined,
+  before: LogSnapshot,
+): Promise<boolean> {
+  const tails = await changedAgyLogTails(geminiDir, before);
+  return tails.some((tail) => logTextShowsAuthenticated(tail));
 }
 
 export type ProbeOutcome = "online" | "offline" | "cancelled";
