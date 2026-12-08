@@ -75,7 +75,7 @@ const NET_HELPER_ENV_ALLOWLIST = [
   "SSL_CERT_FILE", "SSL_CERT_DIR",
   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
   "LANG", "LC_ALL", "TZ",
-  "SCARLET_NET_CONTROL_URL", "SCARLET_NET_VERBOSE",
+  "SCARLET_NET_CONTROL_URL", "SCARLET_NET_VERBOSE", "SCARLET_NET_ALLOW_TAILNET_PEERS",
 ] as const;
 
 function netHelperEnv(options: NetOptions): NodeJS.ProcessEnv {
