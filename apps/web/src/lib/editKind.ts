@@ -80,13 +80,18 @@ function stripDuplicate(text: string, phrase: string): string {
   return text.replace(re, " ").replace(/\s+([.,;:!?])/g, "$1").replace(/\s{2,}/g, " ").trim();
 }
 
-/** The Check label replaces the introductory verb. Keep the original meaning of free-form notes and links. */
+/**
+ * Keeps a review cue as a complete, properly capitalized sentence under the Review label,
+ * stripping only a redundant label prefix such as "Check: " or "Review: ".
+ */
 export function checkBody(text: string): string {
   const cue = text.trim();
-  // Turn a simple check about a quoted phrase into a direct question. Never reword the quotation.
-  const quoted = /^check (?:that|whether|if) (“[^”]+”|"[^"]+") has ((?:a|an|one|two|the) [^.!?]+)\.?$/i.exec(cue);
-  if (quoted) return `Does ${quoted[1]} have ${quoted[2]}?`;
-  return cue.replace(/^check(?:\s*[:–—]\s*|\s+)(?=\S)/i, "") || text;
+  const stripped = cue.replace(/^(?:check|review)\s*[:–—]\s*(?=\S)/i, "");
+  if (!stripped) return text;
+  if (stripped === cue) return cue;
+  // Capitalize a lowercase sentence start after a stripped label prefix without altering URLs or camelCase names.
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(stripped)) return stripped;
+  return stripped.replace(/^\p{Ll}(?!\p{Lu})/u, ch => ch.toUpperCase());
 }
 
 export interface EditCardCheck {

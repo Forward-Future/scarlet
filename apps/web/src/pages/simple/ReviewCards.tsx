@@ -260,8 +260,8 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
   </EditCardRow>;
   const showNote = shownMarker || !hasChecks || (!paired && !hasSeveral);
   const checkTimeLink = (range: TimeRange, index: number, cue?: string) =>
-    <button type="button" className="simple-link edit-card-check-time" aria-label={cue && `Check: ${cue}, ${checkSpan(range)}`}
-      title={`Play the part to check, ${checkSpan(range)}`} onClick={e => { blurOnPointerClick(e); onPlayCheck(index); }}>{checkSpan(range)}</button>;
+    <button type="button" className="simple-link edit-card-check-time" aria-label={cue && `Review: ${cue}, ${checkSpan(range)}`}
+      title={`Play the part to review, ${checkSpan(range)}`} onClick={e => { blurOnPointerClick(e); onPlayCheck(index); }}>{checkSpan(range)}</button>;
   return <section className={restored ? "edit-card is-restored" : "edit-card"} role="region" aria-label="Applied edit">
     {/* Whose footage is playing, and nothing else: the lit icon in the row under it is the way back, and names its key. */}
     {visiting && <PlayingTakenOut at={visiting.at} />}
@@ -277,8 +277,8 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
           <p className="edit-card-what" title={detail}>{detail}</p>
         </EditCardRow>}
         {showNote && noteRow}
-        {hasChecks && <EditCardRow label="Check">
-          <ul className="edit-card-checks" aria-label={hasSeveral ? "Warnings on this edit" : "What to check"}>{content.checks.map(cue =>
+        {hasChecks && <EditCardRow label="Review">
+          <ul className="edit-card-checks" aria-label={hasSeveral ? "Warnings on this edit" : "What to review"}>{content.checks.map(cue =>
             <li key={cue.index}><span className="edit-card-check-body" title={linkedText(note && !showNote ? `${cue.text}\n${note}` : cue.text, true)}>
               <Linked text={checkBody(cue.text)} compact /></span>
               {hasSeveral && reviewRange && cue.range && checkTimeLink(cue.range, cue.index, cue.text)}</li>)}</ul>
@@ -377,7 +377,7 @@ export function CallCard({ projectId, pass, openCall, listening, callAt, callHis
       <div className="edit-card-text">
         {callWords && !conflict && approves(openCall) === "cut" &&
           <CutWordsLine key={`what ${callKey}`} timeline={callWords.timeline} media={media} range={callWords.range} length={callLength} />}
-        <EditCardRow label="Check">
+        <EditCardRow label="Review">
           <EditNote key={callKey} text={openCall.unchecked ? openCall.reason : checkBody(openCall.reason)} unchecked={openCall.unchecked} oneLine />
         </EditCardRow>
       </div>

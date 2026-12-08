@@ -193,11 +193,18 @@ describe("structured edit card content", () => {
   });
 });
 
-it("lets the Check label replace just an introductory verb without rewriting the editor's cue", () => {
-  expect(checkBody("Check that “bug, which” has one clean “wh” after the trim.")).toBe("Does “bug, which” have one clean “wh” after the trim?");
-  expect(checkBody("Check that the date is correct.")).toBe("that the date is correct.");
-  expect(checkBody("Check: are the names right?")).toBe("are the names right?");
-  for (const cue of ["Does it flow?", "Check-in starts at noon.", "Checklist", "Check", "[Check the source](https://example.org)"]) {
+it("keeps complete review sentences intact and cleans redundant label prefixes", () => {
+  expect(checkBody("Check the web captures of the NSA, joint statement, Musk and TradingView’s highlighted Dec 3 moves."))
+    .toBe("Check the web captures of the NSA, joint statement, Musk and TradingView’s highlighted Dec 3 moves.");
+  expect(checkBody("Check that “bug, which” has one clean “wh” after the trim."))
+    .toBe("Check that “bug, which” has one clean “wh” after the trim.");
+  expect(checkBody("Check that the date is correct.")).toBe("Check that the date is correct.");
+  expect(checkBody("Check: are the names right?")).toBe("Are the names right?");
+  expect(checkBody("Review: check the opening.")).toBe("Check the opening.");
+  expect(checkBody("Check – does the pause feel tight?")).toBe("Does the pause feel tight?");
+  expect(checkBody("Check: https://example.org")).toBe("https://example.org");
+  expect(checkBody("Check: iOS captions overlap.")).toBe("iOS captions overlap.");
+  for (const cue of ["Does it flow?", "Listen to the join.", "Check-in starts at noon.", "Checklist", "Check", "[Check the source](https://example.org)"]) {
     expect(checkBody(cue)).toBe(cue);
   }
 });
