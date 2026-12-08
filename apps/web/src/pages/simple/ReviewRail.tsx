@@ -52,14 +52,18 @@ function InterruptedConversation({ projectId, notice, label, opened, asks, open 
   </button>;
 }
 
-function ReviewPoster({ src, chat, kept }: { src?: string; chat?: boolean; kept?: boolean }) {
+type PosterOutcome = "kept" | "rejected";
+
+function ReviewPoster({ src, chat, outcome }: { src?: string; chat?: boolean; outcome?: PosterOutcome }) {
   const [failed, setFailed] = useState<string>();
   return <span className="review-poster" aria-hidden="true">
     <Icon name={chat ? "chat" : "film"} size={19} />
     {src && failed !== src && <img src={src} loading="lazy" alt=""
       onLoad={e => { e.currentTarget.dataset.loaded = ""; }}
       onError={() => setFailed(src)} />}
-    {kept && <span className="review-poster-kept"><Icon name="check" size={22} /></span>}
+    {outcome && <span className={outcome === "kept" ? "review-poster-kept" : "review-poster-rejected"}>
+      <Icon name={outcome === "kept" ? "check" : "x"} size={22} />
+    </span>}
   </span>;
 }
 
@@ -68,14 +72,14 @@ function hasThumbnailContext(task?: Task): boolean {
   return !!(c && (c.mediaId || c.markedRange?.mediaId || c.mediaIds?.length || c.attachments?.length || c.clipIds?.length));
 }
 
-function WorkingRowPoster({ task, activeTaskId, chat, kept, resolve }: {
-  task?: Task; activeTaskId?: string; chat?: boolean; kept?: boolean;
+function WorkingRowPoster({ task, activeTaskId, chat, outcome, resolve }: {
+  task?: Task; activeTaskId?: string; chat?: boolean; outcome?: PosterOutcome;
   resolve(task?: Task, inspectedMediaId?: string): string | undefined;
 }) {
   const inspectedMediaId = useProjectStore(s =>
     activeTaskId && s.current ? latestVisualMediaId(s.current.taskEvents[activeTaskId], s.current.media) : undefined,
   );
-  return <ReviewPoster src={resolve(task, inspectedMediaId)} chat={chat} kept={kept} />;
+  return <ReviewPoster src={resolve(task, inspectedMediaId)} chat={chat} outcome={outcome} />;
 }
 
 export function ReviewRail({ conversations, projectId, store, open, onOpen, selected, spotlightRows, quietWorking = false, onStopWorking, onHover, hidden = false }: {
@@ -236,6 +240,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
         const ariaLabel = row.ariaLabel ?? (moment
           ? `${rowTime} ${row.label}, ${moment.more.replace("+ ", "and ")}`
           : row.rejected ? `${rowTime} ${row.label}, rejected`
+          : row.skipped ? `${rowTime} ${row.label}, skipped`
           : `${rowTime}: ${row.label}${statusWord ? `, ${statusWord.replace(/…$/, "").toLowerCase()}` : !applied && row.decided ? (row.isMarker ? ", done" : ", kept") : needTime ? ", needs you" : ""}`);
         const inlineWork = key === "working";
         const thread = conversations.threadForRow(row);
@@ -244,6 +249,10 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
         const activeTask = row.busy && thread?.tasks.find(t => row.workingTaskIds?.includes(t.id) && isWorkingTask(t.state));
         const current = conversations.selected ? !conversations.selectedRow && request?.id === conversations.selected : row.on;
         const kept = !applied && row.decided && !row.skipped && !row.rejected && !row.needs;
+        const rejected = row.rejected || row.skipped;
+        const posterOutcome: PosterOutcome | undefined = lingerKind === "done"
+          ? (kept ? "kept" : rejected ? "rejected" : undefined)
+          : undefined;
         const detail = row.skipped ? "Skipped" : row.rejected ? "Rejected" : applied ? "Applied"
           : kept ? row.decision ?? (row.isMarker ? "Done" : "Kept") : statusWord ?? value;
         // Folded lists can contain hundreds of edits. Only the open edit still needs a picture in the composer.
@@ -256,10 +265,10 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
         const posterTask = hasThumbnailContext(matchedTask) ? matchedTask : rootTask ?? matchedTask;
         const poster = (expanded || row.on) && row.placeLabel && conversations.workingThumbnail
           ? <WorkingRowPoster task={posterTask} activeTaskId={activeTask ? activeTask.id : undefined}
-              chat={request && request.tasks.length > 1} kept={kept && lingerKind === "done"}
+              chat={request && request.tasks.length > 1} outcome={posterOutcome}
               resolve={conversations.workingThumbnail} />
           : <ReviewPoster src={(expanded || row.on) && !row.placeLabel ? conversations.thumbnail(row.displayAt) : undefined}
-              chat={request && request.tasks.length > 1} kept={kept && lingerKind === "done"} />;
+              chat={request && request.tasks.length > 1} outcome={posterOutcome} />;
         const itemClass = [leaving && "is-leaving", arriving && "is-arriving", canStopRow && "has-stop"].filter(Boolean).join(" ") || undefined;
         const spotlight = !spotlightRows ? undefined : spotlightRows.has(row.key) ? "match" : "dim";
         return <li key={row.key} className={itemClass}
@@ -270,7 +279,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
             data-paused={workingState === "pending" && paused ? "" : undefined}
             data-spotlight={spotlight}>
           <button type="button"
-            className={["simple-edit", "with-poster", current && !(quietWorking && row.section === "working" && pressedInWorking !== row.key) && "is-on", row.rejected && "is-rejected", row.asks && "is-asking", row.isAskingCurrent && "is-asking-current", !row.on && !row.rejected && !applied && row.decided && "is-decided"].filter(Boolean).join(" ")}
+            className={["simple-edit", "with-poster", current && !(quietWorking && row.section === "working" && pressedInWorking !== row.key) && "is-on", rejected && "is-rejected", row.asks && "is-asking", row.isAskingCurrent && "is-asking-current", !row.on && !rejected && !applied && row.decided && "is-decided"].filter(Boolean).join(" ")}
             aria-current={current || undefined}
             data-log-control={row.logControl}
             data-log-label={row.logLabel}
