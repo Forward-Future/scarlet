@@ -35,22 +35,40 @@
   /* A revision keeps its existing picture as it moves into Working. */
   [data-workspace] .review-rail li[data-working] .review-poster img { transition: none; }
 }
-/* Confirm a keep inside the picture. Nothing is inserted into the title or time. */
-[data-workspace] .review-poster-kept {
-  position: absolute; inset: 0; display: grid; place-items: center; background: rgb(0 0 0 / 55%);
+/* Confirm a keep or reject inside the picture. Nothing is inserted into the title or time. */
+[data-workspace] :is(.review-poster-kept, .review-poster-rejected) {
+  position: absolute; inset: 0; display: grid; place-items: center; background: rgb(0 0 0 / 58%);
+}
+[data-workspace] :is(.review-poster-kept, .review-poster-rejected) svg {
+  border-radius: 50%;
 }
 [data-workspace] .review-poster-kept svg {
-  padding: 3px; border-radius: 50%; background: #f5f5f5; color: #151515; stroke-width: 2;
+  padding: 3.5px; stroke-width: 2.1;
+  background: color-mix(in srgb, var(--color-ok) 22%, #121815);
+  color: var(--color-ok);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-ok) 52%, transparent);
+}
+[data-workspace] .review-poster-rejected svg {
+  padding: 4.5px; stroke-width: 2.3;
+  background: rgb(28 28 28 / 92%);
+  color: #cfcfcf;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 22%);
 }
 @media (prefers-reduced-motion: no-preference) {
-  [data-workspace] .review-poster-kept { animation: review-keep-shade 160ms ease-out both; }
-  [data-workspace] .review-poster-kept svg { animation: review-keep-pop 400ms cubic-bezier(.2,.8,.3,1) both; }
+  [data-workspace] :is(.review-poster-kept, .review-poster-rejected) { animation: review-keep-shade 160ms ease-out both; }
+  [data-workspace] :is(.review-poster-kept, .review-poster-rejected) svg { animation: review-keep-pop 400ms cubic-bezier(.2,.8,.3,1) both; }
   [data-workspace] .review-poster-kept path {
     stroke-dasharray: 17; animation: review-keep-draw 230ms 95ms ease-out both;
   }
-  [data-workspace] .review-poster-kept::before {
+  [data-workspace] .review-poster-rejected path {
+    stroke-dasharray: 30; animation: review-reject-draw 250ms 95ms ease-out both;
+  }
+  [data-workspace] :is(.review-poster-kept, .review-poster-rejected)::before {
     content: ""; position: absolute; width: 22px; height: 22px; border-radius: 50%;
-    border: 1px solid white; animation: review-keep-ring 450ms 80ms ease-out both;
+    border: 1px solid rgb(255 255 255 / 45%); animation: review-keep-ring 450ms 80ms ease-out both;
+  }
+  [data-workspace] .review-poster-kept::before {
+    border-color: color-mix(in srgb, var(--color-ok) 65%, transparent);
   }
 }
 @keyframes review-keep-shade { from { opacity: 0; } }
@@ -60,6 +78,7 @@
   100% { transform: scale(1); }
 }
 @keyframes review-keep-draw { from { stroke-dashoffset: 17; } to { stroke-dashoffset: 0; } }
+@keyframes review-reject-draw { from { stroke-dashoffset: 30; } to { stroke-dashoffset: 0; } }
 @keyframes review-keep-ring { from { transform: scale(.85); opacity: .55; } to { transform: scale(1.8); opacity: 0; } }
 [data-workspace] .conversation-label, [data-workspace] .with-poster .simple-pass-label { flex: 1; min-width: 0; }
 [data-workspace] .conversation-label > span,

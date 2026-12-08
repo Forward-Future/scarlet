@@ -396,6 +396,11 @@ it("keeps safe edits labeled Applied and shows no Unkeep on any Done row", async
 });
 
 it("confirms Keep over the picture only while leaving, then restores the thumbnail in Done", async () => {
+  const { readFileSync } = await import("node:fs");
+  const conversationsCss = readFileSync(`${import.meta.dirname}/conversations.css`, "utf8");
+  expect(conversationsCss).toMatch(/\.review-poster-kept\s+svg\s*\{[^}]*--color-ok/);
+  expect(conversationsCss).toMatch(/\.review-poster-rejected\s+path\s*\{[^}]*stroke-dasharray:\s*30/);
+
   const store = new RailStore();
   const update = (kept: boolean) => store.report("t1", {
     you: kept ? 0 : 1, optional: 0, working: 0, done: kept ? 1 : 0, threadOrder: 0, listLoaded: true,
@@ -409,6 +414,7 @@ it("confirms Keep over the picture only while leaving, then restores the thumbna
     await act(async () => update(true));
     const row = container.querySelector('.review-rail-list li[data-lingering="done"]')!;
     expect(row.querySelector(".review-poster .review-poster-kept")).toBeTruthy();
+    expect(row.querySelector(".review-poster .review-poster-rejected")).toBeNull();
     expect(container.textContent).not.toContain("That’s everything for now");
     expect(row.querySelector(".simple-pass-tick")).toBeNull();
     expect(row.querySelector(".review-poster-time")?.textContent).toBe("0:10");
@@ -417,6 +423,49 @@ it("confirms Keep over the picture only while leaving, then restores the thumbna
     expect(container.querySelector(".review-rail-list")?.textContent).toBe("That’s everything for now");
     expect(container.querySelector(".review-rail-foot .review-poster img")).toBeTruthy();
     expect(container.querySelector(".review-rail-foot .review-poster-meta")?.textContent).toBe("0:10 · Kept");
+  } finally {
+    store.dispose();
+  }
+});
+
+it("confirms Reject over the picture with an X while leaving for both rejected edits and skipped calls, then restores the thumbnail in Done", async () => {
+  const store = new RailStore();
+  const report = (phase: "waiting" | "decided") => store.report("t1", {
+    you: phase === "waiting" ? 2 : 0, optional: 0, working: 0, done: phase === "waiting" ? 0 : 2, threadOrder: 0, listLoaded: true,
+    rows: [
+      phase === "waiting"
+        ? graphic(0, 10, "Cut pause", { place: "you", needs: true, countsAsNeed: true, decided: false })
+        : graphic(0, 10, "Cut pause", {
+          key: "chg_rej/0", was: ["chg/0"], place: "done", needs: false, countsAsNeed: false,
+          decided: false, rejected: true, decision: "Rejected", value: "Rejected",
+        }),
+      phase === "waiting"
+        ? graphic(1, 20, "Cut filler", { key: "call/0", isCall: true, callIndex: 0, place: "you", needs: true, countsAsNeed: true, decided: false })
+        : graphic(1, 20, "Cut filler", {
+          key: "call/0", isCall: true, callIndex: 0, place: "done", needs: false, countsAsNeed: false,
+          decided: true, skipped: true, decision: "Rejected", value: "Rejected",
+        }),
+    ],
+  });
+  try {
+    report("waiting");
+    await act(async () => root.render(<ReviewRail projectId={PRJ} store={store} open={{ working: false, done: true }} onOpen={() => {}}
+      conversations={{ rows: [], open: vi.fn(), close: vi.fn(), thumbnail: () => "/frame", threadForRow: () => undefined }} />));
+    await act(async () => report("decided"));
+    const rows = [...container.querySelectorAll('.review-rail-list li[data-lingering="done"]')];
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.querySelector(".review-poster .review-poster-rejected svg path")?.getAttribute("d")).toBe("M3 3l10 10M13 3L3 13");
+      expect(row.querySelector(".review-poster .review-poster-kept")).toBeNull();
+      expect(row.querySelector("button.simple-edit")?.classList.contains("is-rejected")).toBe(true);
+      expect(row.querySelector("button.simple-edit")?.classList.contains("is-decided")).toBe(false);
+    }
+    expect(rows[0]!.querySelector("button.simple-edit")?.getAttribute("aria-label")).toBe("0:10 Cut pause, rejected");
+    expect(rows[1]!.querySelector("button.simple-edit")?.getAttribute("aria-label")).toBe("0:20 Cut filler, skipped");
+    await act(async () => { vi.advanceTimersByTime(4000); });
+    expect(container.querySelector(".review-poster-rejected")).toBeNull();
+    expect(container.querySelector(".review-rail-list")?.textContent).toBe("That’s everything for now");
+    expect(container.querySelectorAll(".review-rail-foot .review-poster img")).toHaveLength(2);
   } finally {
     store.dispose();
   }
