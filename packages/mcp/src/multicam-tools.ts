@@ -180,7 +180,7 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
         label: z.string().optional(),
       })).min(1).optional().describe("Optional reference-clock source ranges to assemble instead of the full recordings"),
       crossfade: z.number().min(0).max(2).optional().describe("Optional audio fade in/out in seconds on assembled keep-range audio clips"),
-      description: z.string().min(1).default("Sync multi-camera angles and audio tracks").describe("One short sentence for the chat about what changed"),
+      description: z.string().min(1).default("Synced multi-camera angles and audio").describe("Short plain-English past-tense summary for the chat of what changed"),
       reason: editReasonInput,
       noteIds: z.array(z.string()).optional(),
     },

@@ -3,6 +3,8 @@ import { clock } from "./format";
 import { pendingMediaWaits, readsPlain, taskActivityLabel, TIDYING, toolName, waitingFor } from "./taskActivity";
 import { noteText } from "./taskRun";
 
+const DIALOGUE_APPLY_PROGRESS = /^(?:I[’']m applying the dialogue decisions to the timeline|Applying the dialogue cuts)\.?$/i;
+
 /**
  * What Scarlet is doing this moment, in a few plain words: the one line a working request shows under its heading.
  *
@@ -59,6 +61,12 @@ export function runNow(events: readonly TaskEvent[], aim?: string, callTime?: Ca
         }
         if (kind && kind !== "editor_progress") continue;
         if (event.data?.scanPage || typeof event.data?.reviewCounter === "string" || offersExport(event) || createdMixOf(event)) continue;
+        if (DIALOGUE_APPLY_PROGRESS.test(event.text.trim())) {
+          // dialogue_apply_cuts has a richer tool label ("Saving 8 cuts in 23:05–26:40");
+          // only fall back to a concise phrase when tool events aren't in this history.
+          if (events.slice(0, i).some(prev => prev.type === "tool" && toolName(prev) === "dialogue_apply_cuts")) continue;
+          return "Applying the dialogue cuts";
+        }
         const said = spoken(event.text, aim);
         if (said) return said;
         continue;

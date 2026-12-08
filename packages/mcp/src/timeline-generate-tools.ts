@@ -304,7 +304,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       crossfade: z.number().min(0).max(2).optional().describe("Audio fade in/out per clip, seconds"),
       pace: paceInput,
       leave: z.number().finite().min(0.05).max(10).optional().describe("Seconds the pause between two adjacent keeps still plays, word to word, as the editor hears it. Omitted: pace's after and before together."),
-      description: z.string().min(1).describe("Description for the reviewer"),
+      description: z.string().min(1).describe("Short plain-English past-tense summary of what you placed on the timeline"),
       reason: editReasonInput,
       noteIds: z.array(z.string()).optional(),
     },

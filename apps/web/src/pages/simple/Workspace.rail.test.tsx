@@ -384,7 +384,7 @@ describe("the workspace and its column of edits", () => {
     expect(shown().querySelector("[role=status]")?.textContent).toBe(join.text);
     // Expanding a completed stage reveals its concise update history.
     await act(async () => shown().querySelector<HTMLButtonElement>(".stage-updates-toggle")!.click());
-    expect(shown().textContent).toContain(sync.text);
+    expect(shown().textContent).toContain("Checking both cameras");
     await click('[aria-label="Back to Edits"]');
     expect(container.querySelector(row(task.id))?.textContent).toContain(join.text);
     await click(row(other.id));

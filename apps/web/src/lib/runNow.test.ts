@@ -52,6 +52,15 @@ it("puts Scarlet's own latest sentence on the line, but not the one it opened wi
     log("", { kind: "join_progress", mediaId: "cam", through: 90 }), log("", { kind: "pass_progress", mediaId: "cam", through: 90 }),
     { type: "change", text: "Proposed change chg_1", data: { changeId: "chg_1" } } as TaskEvent];
   expect(runNow(behind)).toBe("Checking how 2 joins sound");
+  // Boilerplate dialogue-apply progress never hides the richer dialogue_apply_cuts tool label, and stays concise alone.
+  expect(runNow([
+    tool("dialogue_apply_cuts", { range: { start: 1385, end: 1600 }, cuts: [{}, {}, {}, {}] }),
+    log("I’m applying the dialogue decisions to the timeline.", { kind: "editor_progress" }),
+  ])).toBe("Saving 4 cuts in 23:05–26:40");
+  expect(runNow([
+    log("Scanning the main recording.", { kind: "editor_progress" }),
+    log("I’m applying the dialogue decisions to the timeline.", { kind: "editor_progress" }),
+  ])).toBe("Applying the dialogue cuts");
 });
 
 it("says when Scarlet starts, thinks, waits or reconnects", () => {

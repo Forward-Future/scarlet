@@ -11,6 +11,7 @@ const keyOf = (text: string) => text.trim().replace(/\s+/g, " ").replace(/[.!?�
 
 const BOILERPLATE_PROGRESS = [
   /^I[’']m applying the dialogue decisions to the timeline\.?$/i,
+  /^Applying the dialogue cuts\.?$/i,
   /^Handed .+ to .+\.?$/i,
   /^(?:Vision|Hearing)\s*·\s*.+$/i,
   /^Review \d+ optional dialogue cuts?\.?$/i,
@@ -20,12 +21,20 @@ const BOILERPLATE_PROGRESS = [
 ];
 
 const DIALOGUE_CUT_BATCH = /^Cut (\d+(?:\.\d+)?) s across (\d+) cuts?\.?$/i;
+const DIALOGUE_SINGLE_CUT = /^Cut (\d+(?:\.\d+)?) s at (\d+:\d{2}(?::\d{2})?)\.?$/i;
 
 const CHANGE_PREFIX = /^(?:Applied|Proposed) change chg_[a-z0-9_]+:\s*/i;
 const MAX_MILESTONE_CHARS = 110;
 
 function isBoilerplate(text: string) {
   return BOILERPLATE_PROGRESS.some(pattern => pattern.test(text));
+}
+
+/** Drop a single trailing period so mixed update notes and edit labels share uniform list punctuation. */
+function trimBulletPeriod(text: string): string {
+  if (!text.endsWith(".") || text.endsWith("..")) return text;
+  if (/(?:^|[\s(])[A-Za-z]\.$/.test(text)) return text;
+  return text.slice(0, -1);
 }
 
 function clipLine(text: string, max = MAX_MILESTONE_CHARS): string {
@@ -40,7 +49,7 @@ function cleanUpdate(text: string): string | undefined {
   const note = noteText(text);
   if (!note) return undefined;
   const first = note.length > MAX_MILESTONE_CHARS ? note.split(/(?<=[.!?…”"])\s+/u, 1)[0] ?? note : note;
-  const line = clipLine(first);
+  const line = trimBulletPeriod(clipLine(first));
   if (!line || isBoilerplate(line) || !plain(line)) return undefined;
   return line;
 }
@@ -49,12 +58,16 @@ function cleanChangeText(text: string, change?: Change): string | undefined {
   if (change && change.state === "proposed" && /^Review \d+ optional dialogue/i.test(change.description)) return undefined;
   const stripped = text.replace(CHANGE_PREFIX, "").replace(/\s+/g, " ").trim();
   let candidate = stripped && !/^Proposed change$/i.test(stripped) ? stripped : undefined;
+  if (candidate && (DIALOGUE_CUT_BATCH.test(candidate) || DIALOGUE_SINGLE_CUT.test(candidate)) && change?.batchTitle?.trim()) {
+    const title = change.batchTitle.replace(/\s+/g, " ").trim();
+    if (title && !isBoilerplate(title) && plain(title)) candidate = title;
+  }
   if (!candidate && change) {
     const summary = appliedEditSummary(change).replace(/\s+/g, " ").trim();
     if (summary && !/^No description was saved for this edit\.?$/i.test(summary)) candidate = summary;
   }
   if (!candidate) return undefined;
-  const line = clipLine(candidate);
+  const line = trimBulletPeriod(clipLine(candidate));
   if (!line || isBoilerplate(line) || !plain(line)) return undefined;
   return line;
 }
@@ -109,20 +122,25 @@ interface InternalStage {
 }
 
 function appendMilestone(list: ProgressMilestone[], next: Omit<ProgressMilestone, "count" | "cutBatch">) {
-  // Roll raw "Cut 73.04 s across 11 cuts." batches into one clean human-readable milestone per stage.
+  // Roll raw "Cut 73.04 s across 11 cuts" / "Cut 4.2 s at 2:05" fallbacks into one clean human-readable milestone per stage.
   const cutMatch = next.kind === "edit" ? DIALOGUE_CUT_BATCH.exec(next.text) : null;
-  if (cutMatch) {
-    const secs = Number(cutMatch[1]);
-    const cuts = Number(cutMatch[2]);
+  const singleCutMatch = !cutMatch && next.kind === "edit" ? DIALOGUE_SINGLE_CUT.exec(next.text) : null;
+  if (cutMatch || singleCutMatch) {
+    const secs = Number((cutMatch ?? singleCutMatch)![1]);
+    const cuts = cutMatch ? Number(cutMatch[2]) : 1;
+    const atSpot = singleCutMatch?.[2];
     if (Number.isFinite(secs) && Number.isFinite(cuts) && cuts > 0) {
       const idx = list.findIndex(item => !!item.cutBatch);
       const prev = idx >= 0 ? list[idx]!.cutBatch! : { seconds: 0, cuts: 0 };
       const totalSeconds = prev.seconds + secs;
       const totalCuts = prev.cuts + cuts;
+      const label = totalCuts === 1 && atSpot
+        ? `Removed ${lengthLabel(totalSeconds)} at ${atSpot}`
+        : `Removed ${lengthLabel(totalSeconds)} in ${plural(totalCuts, "cut")}`;
       const rolled: ProgressMilestone = {
         id: idx >= 0 ? list[idx]!.id : next.id,
         at: next.at ?? (idx >= 0 ? list[idx]!.at : undefined),
-        text: `Cut ${lengthLabel(totalSeconds)} across ${plural(totalCuts, "cut")}`,
+        text: label,
         kind: "edit",
         cutBatch: { seconds: totalSeconds, cuts: totalCuts },
       };
@@ -423,10 +441,13 @@ export function requestProgress({
     }
 
     // If a completed stage saved edits without posting an explicit stageResult, summarize cleanly.
+    const onlyEdit = item.editCount === 1 ? item.milestones.find(m => m.kind === "edit")?.text : undefined;
     const fallbackResult = !item.stageResult && state === "done" && item.editCount > 0
-      ? (item.editCount === 1
-          ? (item.milestones.find(m => m.kind === "edit")?.text ?? "Saved 1 edit.")
-          : `Saved ${item.editCount} edits.`)
+      ? (onlyEdit
+          ? (/[.!?…]$/.test(onlyEdit) ? onlyEdit : `${onlyEdit}.`)
+          : item.editCount === 1
+            ? "Saved 1 edit."
+            : `Saved ${item.editCount} edits.`)
       : item.stageResult;
 
     // Filter out milestones that exactly duplicate the stage title or its displayed result.
