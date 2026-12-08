@@ -115,30 +115,30 @@ it("lets the editor select thinking effort and speed with the same tuning dock a
       defaultEffort: "high",
       profiles: [{ efforts: [{ id: "low" }, { id: "high" }, { id: "max" }], defaultEffort: "high", speeds: [{ id: "standard", label: "Standard" }, { id: "fast", label: "Fast" }] }],
     }),
-    choice("codex", "jupiter-alpha", "jupiter-alpha", {
+    choice("codex", "gpt-6.2-sol", "gpt-6.2-sol", {
       defaultEffort: "medium",
       profiles: [{ efforts: [{ id: "low" }, { id: "medium" }, { id: "high" }, { id: "xhigh", label: "Extra high" }], defaultEffort: "medium", speeds: [{ id: "priority", label: "Fast" }] }],
     }),
   ];
   const onChange = vi.fn();
-  await show({ value: "codex:jupiter-alpha", choices: tunedChoices, onChange });
-  expect(trigger().textContent).toContain("jupiter-alpha");
+  await show({ value: "codex:gpt-6.2-sol", choices: tunedChoices, onChange });
+  expect(trigger().textContent).toContain("gpt-6.2-sol");
   expect(trigger().textContent).toContain("Medium");
-  expect(trigger().title).toBe("Codex · jupiter-alpha. Thinking effort: Medium (provider default)");
+  expect(trigger().title).toBe("Codex · gpt-6.2-sol. Thinking effort: Medium (provider default)");
 
   await open();
   // Collapsed dock summarizes current effort and speed.
-  const tuneBtn = byLabel("Tune jupiter-alpha options");
+  const tuneBtn = byLabel("Tune gpt-6.2-sol options");
   expect(tuneBtn.textContent).toContain("Medium");
   expect(tuneBtn.textContent).toContain("Standard");
   expect(container.querySelector('[aria-label="Effort"]')).toBeNull();
 
   // Switching to another provider tab shows which model is being tuned above the dock.
   await act(async () => byLabel("Claude Code").click());
-  expect(panel()!.textContent).toContain("jupiter-alpha");
+  expect(panel()!.textContent).toContain("gpt-6.2-sol");
 
   // Expanding opens the Effort slider and Speed selector; choosing Effort and Speed saves them cleanly.
-  await act(async () => byLabel("Tune jupiter-alpha options").click());
+  await act(async () => byLabel("Tune gpt-6.2-sol options").click());
   const effortButtons = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="Effort"] [role="radio"]')];
   expect(effortButtons.map(b => b.textContent)).toEqual(["Low", "Medium", "High", "Extra high"]);
   const high = effortButtons.find(b => b.textContent === "High")!;
@@ -146,25 +146,25 @@ it("lets the editor select thinking effort and speed with the same tuning dock a
   await key(document.activeElement!, { key: "ArrowRight" });
   expect(document.activeElement).toBe(high);
   await act(async () => high.click());
-  expect(onChange).toHaveBeenLastCalledWith({ model: "codex:jupiter-alpha", effort: "high" });
+  expect(onChange).toHaveBeenLastCalledWith({ model: "codex:gpt-6.2-sol", effort: "high" });
 
-  await show({ value: "codex:jupiter-alpha", effort: "high", choices: tunedChoices, onChange });
+  await show({ value: "codex:gpt-6.2-sol", effort: "high", choices: tunedChoices, onChange });
   expect(trigger().textContent).toContain("High");
-  expect(trigger().title).toBe("Codex · jupiter-alpha. Thinking effort: High");
+  expect(trigger().title).toBe("Codex · gpt-6.2-sol. Thinking effort: High");
 
   const speedButtons = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="Speed"] [role="radio"]')];
   expect(speedButtons.map(b => b.textContent)).toEqual(["Standard", "Fast"]);
   await act(async () => speedButtons[1]!.click());
-  expect(onChange).toHaveBeenLastCalledWith({ model: "codex:jupiter-alpha", effort: "high", serviceTier: "priority" });
+  expect(onChange).toHaveBeenLastCalledWith({ model: "codex:gpt-6.2-sol", effort: "high", serviceTier: "priority" });
 
-  await show({ value: "codex:jupiter-alpha", effort: "high", serviceTier: "priority", choices: tunedChoices, onChange });
-  expect(trigger().title).toBe("Codex · jupiter-alpha. Thinking effort: High, speed: Fast");
+  await show({ value: "codex:gpt-6.2-sol", effort: "high", serviceTier: "priority", choices: tunedChoices, onChange });
+  expect(trigger().title).toBe("Codex · gpt-6.2-sol. Thinking effort: High, speed: Fast");
 
   // Collapsing with Done folds the drawer back to the summary bar.
   const doneBtn = [...container.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes("Done"))!;
   await act(async () => doneBtn.click());
-  expect(byLabel("Tune jupiter-alpha options").textContent).toContain("High");
-  expect(byLabel("Tune jupiter-alpha options").textContent).toContain("Fast");
+  expect(byLabel("Tune gpt-6.2-sol options").textContent).toContain("High");
+  expect(byLabel("Tune gpt-6.2-sol options").textContent).toContain("Fast");
 });
 
 it("keeps a saved model that isn't signed in chosen, right under Main model", async () => {

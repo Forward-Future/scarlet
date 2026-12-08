@@ -93,9 +93,9 @@ it("logs each usage report a run makes, so the log shows its context growing bet
   const { task } = await api.createTask(project.id, { kind: "edit", agent: "codex", instruction: "Private request" });
   const startedAt = new Date().toISOString();
   workspace.ctx.repos.tasks.put({ ...workspace.ctx.repos.tasks.get(task.id)!, startedAt });
-  await api.recordTaskUsage(task.id, { model: "halo-alpha", inputTokens: 1200, cacheReadTokens: 480000, outputTokens: 90, startedAt });
+  await api.recordTaskUsage(task.id, { model: "gpt-6.2-sol", inputTokens: 1200, cacheReadTokens: 480000, outputTokens: 90, startedAt });
   expect(lines.filter(line => line.startsWith("[task] usage"))).toEqual([
-    `[task] usage task=${task.id} model=halo-alpha input=1200 cacheRead=480000 cacheWrite=0 output=90 reasoning=0`]);
+    `[task] usage task=${task.id} model=gpt-6.2-sol input=1200 cacheRead=480000 cacheWrite=0 output=90 reasoning=0`]);
   expect(lines.join("\n")).not.toContain("Private");
 });
 

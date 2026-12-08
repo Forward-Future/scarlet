@@ -294,8 +294,8 @@ describe("trace", () => {
   it("takes the engine's cost estimate, and none when a model has no price", () => {
     expect(traceMetrics({ ...task, usage: { inputTokens: 10, estimatedApiCostUsd: 4.0954064, models: ["gpt-6.2-sol"] } }, events))
       .toMatchObject({ costUsd: 4.0954, unpricedModels: [], usage: { inputTokens: 10, estimatedApiCostUsd: 4.0954064 } });
-    expect(traceMetrics({ ...task, usage: { inputTokens: 10, estimatedApiCostUsd: null, unpricedModels: ["halo-alpha"] } }, events))
-      .toMatchObject({ costUsd: null, unpricedModels: ["halo-alpha"] });
+    expect(traceMetrics({ ...task, usage: { inputTokens: 10, estimatedApiCostUsd: null, unpricedModels: ["unpriced-model"] } }, events))
+      .toMatchObject({ costUsd: null, unpricedModels: ["unpriced-model"] });
     expect(traceMetrics(task, events)).toMatchObject({ costUsd: null, unpricedModels: [] });
   });
 

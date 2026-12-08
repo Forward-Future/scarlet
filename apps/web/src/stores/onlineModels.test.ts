@@ -8,7 +8,7 @@ import { modelChoices, selectVisibleModel } from "./modelPicker";
 it("lists every model each CLI offers, older releases and early-access ones included", () => {
   const host = buildDb().hosts[0]!;
   const agents = onlineAgents([{ ...host, online: true, agents: [
-    { id: "codex", installed: true, model: "gpt-6-sol", models: ["gpt-5.6-terra", "gpt-6-sol", "gpt-6.1-sol", "aurora-alpha"] },
+    { id: "codex", installed: true, model: "gpt-6-sol", models: ["gpt-5.6-terra", "gpt-6-sol", "gpt-6.1-sol", "custom-preview"] },
     { id: "gemini", installed: true, models: ["auto", "gemini-4-argon"] },
     { id: "claude", installed: true, models: ["opus", "claude-haiku-4-5-20251001"], modelLabels: { opus: "Opus 5.5" } },
   ] }, { ...host, online: true, id: "older-cli", agents: [
@@ -16,11 +16,11 @@ it("lists every model each CLI offers, older releases and early-access ones incl
   ] }]);
   const choices = modelChoices(agents);
   expect(choices.map(m => [m.agent, m.model, m.label])).toEqual([
-    ["codex", "gpt-5.6-terra", "gpt-5.6-terra"], ["codex", "gpt-6-sol", "gpt-6-sol"], ["codex", "gpt-6.1-sol", "gpt-6.1-sol"], ["codex", "aurora-alpha", "aurora-alpha"],
+    ["codex", "gpt-5.6-terra", "gpt-5.6-terra"], ["codex", "gpt-6-sol", "gpt-6-sol"], ["codex", "gpt-6.1-sol", "gpt-6.1-sol"], ["codex", "custom-preview", "custom-preview"],
     ["gemini", "auto", "auto"], ["gemini", "gemini-4-argon", "gemini-4-argon"],
     ["claude", "opus", "Opus 5.5"], ["claude", "claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001"], ["claude", "sonnet", "sonnet"],
   ]);
-  expect(selectVisibleModel(choices, { agent: "codex", model: "aurora-alpha" }, agents)?.model).toBe("aurora-alpha");
+  expect(selectVisibleModel(choices, { agent: "codex", model: "custom-preview" }, agents)?.model).toBe("custom-preview");
   expect(selectVisibleModel(choices, { agent: "codex", model: "gone" }, agents)?.model).toBe("gpt-6-sol");
   expect(selectVisibleModel([], { agent: "codex", model: "gpt-6-sol" }, agents)).toBeUndefined();
 });

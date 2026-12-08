@@ -103,7 +103,7 @@ it("shows concise stages with titles, results, expandable history, and Stop only
 it("surfaces handed-off work as an active stage with live steps and capped recent updates", () => {
   const running: Task = { ...task, state: "running", summary: null, finishedAt: undefined };
   const handOff: Task = {
-    ...running, id: "tsk_ho_1", kind: "hand_off", agent: "codex", model: "helio-alpha",
+    ...running, id: "tsk_ho_1", kind: "hand_off", agent: "codex", model: "gpt-6.2-sol",
     context: { checksTaskId: running.id, handOff: { typeId: "graphics", name: "Motion graphics", brief: "Build graphics" } },
     createdAt: "2026-12-05T23:06:31.424Z", startedAt: "2026-12-05T23:06:31.424Z",
   };
@@ -126,7 +126,7 @@ it("surfaces handed-off work as an active stage with live steps and capped recen
   const view = render(<RunBundle task={running} events={parentEvents} changes={[]} showStages onStop={() => {}} />);
   expect([...view.host.querySelectorAll(".stage-title")].map(n => n.textContent)).toEqual(["Sync and dialogue cut", "Sponsor segue and sound"]);
   expect(view.host.querySelector("[aria-current=step] .stage-heading strong")?.textContent).toBe("Motion graphics");
-  expect(view.host.querySelector("[aria-current=step] .stage-model")?.textContent).toBe("· helio-alpha");
+  expect(view.host.querySelector("[aria-current=step] .stage-model")?.textContent).toBe("· gpt-6.2-sol");
   // Live step shows the handed-off model's actual work, never stuck on Thinking.
   expect(view.host.querySelector("[aria-current=step] [role=status]")?.textContent).toBe("Drawing “CIRG”");
   // Active stage shows latest 3 milestones with a toggle for earlier ones.
@@ -931,7 +931,7 @@ it("stays stable when a matching hand-off has no loaded events yet", () => {
     ...running,
     id: "tsk_ho_unloaded",
     kind: "hand_off",
-    model: "helio-alpha",
+    model: "gpt-6.2-sol",
     context: { branch: "main", checksTaskId: running.id, handOff: { typeId: "motion_graphics", name: "Motion graphics", brief: "Add graphics." } },
   };
   useProjectStore.setState({

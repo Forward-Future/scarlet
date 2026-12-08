@@ -78,7 +78,7 @@ it("prices each run at its model's API rates and tells open windows the new tota
     expect((await api.projectUsage(project, "task")).groups).toEqual([
       expect.objectContaining({ key: task.id, totalTokens: 236, models: ["gpt-5.4", "gpt-6.1-sol"], estimatedApiCostUsd: expect.closeTo(0.000172, 12) }),
     ]);
-    await api.recordTaskUsage(task.id, { model: "halo-alpha", outputTokens: 1, startedAt: claimAt(task.id, "2026-11-05T10:06:00.000Z") });
+    await api.recordTaskUsage(task.id, { model: "unpriced-model", outputTokens: 1, startedAt: claimAt(task.id, "2026-11-05T10:06:00.000Z") });
   } finally {
     workspace.ctx.bus.off("ws", listen);
   }
@@ -87,10 +87,10 @@ it("prices each run at its model's API rates and tells open windows the new tota
     [project, task.id, 1, 15, ["gpt-5.4"], expect.closeTo(0.0001, 12)],
     [project, task.id, 2, 136, ["gpt-5.4", "gpt-6.1-sol"], expect.closeTo(0.000162, 12)],
     [project, task.id, 2, 236, ["gpt-5.4", "gpt-6.1-sol"], expect.closeTo(0.000172, 12)],
-    [project, task.id, 3, 237, ["gpt-5.4", "gpt-6.1-sol", "halo-alpha"], null],
+    [project, task.id, 3, 237, ["gpt-5.4", "gpt-6.1-sol", "unpriced-model"], null],
   ]);
   expect((await api.projectUsage(project, "task")).groups).toEqual([
-    expect.objectContaining({ key: task.id, totalTokens: 237, estimatedApiCostUsd: null, unpricedModels: ["halo-alpha"] }),
+    expect.objectContaining({ key: task.id, totalTokens: 237, estimatedApiCostUsd: null, unpricedModels: ["unpriced-model"] }),
   ]);
 });
 

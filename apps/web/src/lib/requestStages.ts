@@ -72,7 +72,7 @@ export interface ProgressMilestone {
 
 export interface ProgressStageEntry extends ProgressStage {
   key: string;
-  /** Model label shown beside a handed-off stage (e.g. "Helio Alpha"). */
+  /** Model label shown beside a handed-off stage (e.g. "GPT-6.2-Sol"). */
   model?: string;
   milestones: ProgressMilestone[];
   state: "working" | "done" | "failed" | "stopped";
