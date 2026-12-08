@@ -149,6 +149,9 @@ function keptClosingIds(ctx: Ctx, task: Task): Set<string> {
   return kept;
 }
 
+/** Shots on screen for less than this between two others are checked by every final review: about nine frames. */
+const QUICK_SWITCH_SECONDS = 0.3;
+
 /**
  * Brief pictures / quick scene switches measured directly on `head` within `scope`, including any recording scene
  * cuts already cached on disk. Catches 1–2 frame flashes, brief camera glimpses, fade dips, and quick scene switches
@@ -185,6 +188,8 @@ function briefPictureLeftovers(
   };
   const out: ClosingLeftover[] = [];
   for (const b of found) {
+    // Only a switch too quick to read is a defect whatever the style: a deliberate fast montage holds each shot longer.
+    if (b.seconds >= QUICK_SWITCH_SECONDS) continue;
     if (!scope.some(r => b.from <= r.end && b.to >= r.start)) continue;
     const clip = clips.get(b.shows[0] ?? "");
     const at = (b.from + b.to) / 2;

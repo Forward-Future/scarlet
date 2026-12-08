@@ -423,6 +423,25 @@ it("automatically checks for quick scene switches on any finished edit even with
   expect(flagged).toContain("A shot shows for only 0.25 s before switching");
 });
 
+it("leaves a deliberate fast shot of half a second or more to the editing run's judgement", () => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none");
+  const user = localUser(ctx);
+  ctx.repos.projects.putMedia(projectId, { id: "b1", name: "b1.mp4", path: "b1.mp4", kind: "video", width: 1920, height: 1080, duration: 10, hasAudio: false, hasAlpha: false }, "ready");
+  ctx.repos.projects.putMedia(projectId, { id: "b2", name: "b2.mp4", path: "b2.mp4", kind: "video", width: 1920, height: 1080, duration: 10, hasAudio: false, hasAlpha: false }, "ready");
+  proposeChange(ctx, user, projectId, {
+    taskId: task.id, intent: "requested", description: "Add a montage", skipRender: true,
+    ops: [
+      { op: "addTrack", track: { id: "v_broll", kind: "video", name: "B-roll", clips: [] } },
+      { op: "addClip", trackId: "v_broll", clip: { id: "clip1", kind: "media", mediaId: "b1", sourceIn: 0, sourceOut: 0.5, timelineIn: 25, volume: 0 } },
+      { op: "addClip", trackId: "v_broll", clip: { id: "clip2", kind: "media", mediaId: "b2", sourceIn: 0, sourceOut: 0.5, timelineIn: 25.5, volume: 0 } },
+    ],
+    timelineEdits: [{ label: "Montage", range: { start: 25, end: 26 } }],
+  });
+  done(task, "Done");
+  expect(watchReviewCheckContext(ctx, checks()[0]!).final!.closingCheckLeft).toEqual([]);
+});
+
 it("respects explicitly kept brief-picture ids during final review", () => {
   const { ctx } = app;
   const { task } = setupEditWithWatch("none");

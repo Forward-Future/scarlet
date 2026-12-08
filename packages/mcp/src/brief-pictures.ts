@@ -515,7 +515,7 @@ export const BriefPicturesInput = z.enum(["move", "keep"]).optional().describe(
 export type BriefPicturesChoice = z.infer<typeof BriefPicturesInput>;
 
 /** A flash an edit made that Scarlet closed: `clips` had their edges at `from` and now meet the cut at `to`. */
-export interface MetCut { from: number; to: number; seconds: number; clips: string[] }
+export interface MetCut { from: number; to: number; seconds: number; clips: string[]; /** The clips were a silent sliver of a few frames and were taken out. */ removed?: true }
 
 /**
  * The ops that move each flash the edit makes onto the cut beside it, unless the save keeps its edges
@@ -712,7 +712,7 @@ export function flashesOntoCuts(
         if (briefPictures(next, media, canvas, flashLimit, cuts).some(f => near(f.from, flash.from, 0.002) || near(f.to, flash.to, 0.002))) continue;
         tl = next;
         ops.push(...patches);
-        met.push({ from: flash.from, to: flash.to, seconds: flash.seconds, clips: attempt.clips.map(c => c.id) });
+        met.push({ from: flash.from, to: flash.to, seconds: flash.seconds, clips: attempt.clips.map(c => c.id), removed: true });
         break;
       }
       // Kept only if no moved clip now overlaps another on its track and the flash is gone. Audio joins overlap on purpose.
@@ -730,8 +730,8 @@ export function flashesOntoCuts(
 /** How to put a moved edge back: saved again without `keep`, it is moved again. */
 const KEEP_EDGES = "If it cut into the wrong moment or looks abrupt, place the edge where you want it and save with briefPictures: \"keep\", which leaves every edge of that save as placed: saved without it, the edge is moved onto the cut again.";
 
-export const MET_CUT_NEXT = `Each stretch in metCut showed a picture for ${FLASH_SECONDS} s or less between two others: Scarlet moved the listed ` +
-  "clips' edges onto the cut beside it, so the shot over it now changes on that cut. Check the before/at-cut pictures below and watch a short stretch across the snapped cut (with watch_video or watch, using slow up to 30 for frame-by-frame playback) to confirm the moved cut plays cleanly and makes sense. " + KEEP_EDGES;
+export const MET_CUT_NEXT = `Each stretch in metCut showed a picture for a few frames between two others: Scarlet moved the listed ` +
+  "clips' edges onto the cut beside it, so the shot over it now changes on that cut (one marked `removed` was a silent sliver of a few frames on its own, and was taken out). Check the before/at-cut pictures below and watch a short stretch across the snapped cut (with watch_video or watch, using slow up to 30 for frame-by-frame playback) to confirm the moved cut plays cleanly and makes sense. " + KEEP_EDGES;
 
 /** An insert's edge Scarlet moved onto a cut in its recording: it was at `from` and is now at `to`, on `source` seconds of the recording. */
 export interface MetRecordingCut { from: number; to: number; seconds: number; clips: string[]; source: number }
@@ -753,9 +753,10 @@ export interface MetRecordingCut { from: number; to: number; seconds: number; cl
  * view swings round reads as cuts too), and what plays there is the run's call. An edge that can't move, or whose move
  * would leave a brief picture or the empty background where it lands, stays in briefPictures for the run.
  */
-export function edgesOntoRecordingCuts(before: Timeline | null, after: Timeline, media: readonly MediaAsset[], canvas: { width: number; height: number },
+export function edgesOntoRecordingCuts(before: Timeline | null, after: Timeline, media: readonly MediaAsset[], canvas: { width: number; height: number; fps?: number },
   cuts: ReadonlyMap<string, readonly RecordingCut[]>, stable: (clipId: string) => boolean, fresh: ReadonlySet<string> = new Set()): { ops: TimelineOp[]; met: MetRecordingCut[] } {
   const assets = new Map(media.map(m => [m.id, m]));
+  const sliverLimit = canvas.fps ? cutSliverLimit(canvas.fps) : FLASH_SECONDS + 1e-3;
   const ops: TimelineOp[] = [], met: MetRecordingCut[] = [];
   const heard = new Set(after.tracks.flatMap(track => track.clips.flatMap(c => c.kind === "media" && c.volume > 0 && !track.muted &&
     (track.kind === "audio" || assets.get(c.mediaId)?.hasAudio !== false) ? [c.mediaId] : [])));
@@ -808,9 +809,11 @@ export function edgesOntoRecordingCuts(before: Timeline | null, after: Timeline,
         break;
       }
       // If moving the timeline edge onto the recording cut is blocked (e.g. a touching graphic or camera cut can't move,
-      // or shortening would open a brief camera flash), trim the source onto the cut while keeping the timeline edge
-      // anchored via a tiny speed stretch (<= MAX_STRETCH) so the wrong-scene frames disappear with zero gap.
-      if (exactCutSource !== undefined && moving.every(e => stable(e.clip.id)) && !isClipAudible(tl, holder.clip, assets) &&
+      // or shortening would open a brief camera flash), a wrong-scene sliver of a few frames is trimmed off the source
+      // while the timeline edge stays put, the clip playing imperceptibly slower (<= MAX_STRETCH) to fill those frames.
+      // A longer wrong-scene stretch would need a visible slowdown: it stays in briefPictures for the run.
+      const tail = Math.abs(edge - exactTo);
+      if (exactCutSource !== undefined && tail <= sliverLimit && stable(holder.clip.id) && !isClipAudible(tl, holder.clip, assets) &&
         !holder.clip.speedKeyframes?.length && !holder.clip.reverse && !holder.clip.freezeFrame) {
         const origSpan = holder.clip.sourceOut - holder.clip.sourceIn;
         const keptSpan = holder.end === "end" ? exactCutSource - holder.clip.sourceIn : holder.clip.sourceOut - exactCutSource;
@@ -837,20 +840,14 @@ export function edgesOntoRecordingCuts(before: Timeline | null, after: Timeline,
   return { ops, met };
 }
 
-/** Whether an opaque picture fills the whole video at `t`, so no empty background shows. */
+/** Whether an opaque recording or picture fills the whole video at `t`, so no empty background (or plain color) shows. */
 function fillsFrame(tl: Timeline, media: readonly MediaAsset[], canvas: { width: number; height: number }, t: number) {
   const assets = new Map(media.map(m => [m.id, m]));
   return tl.tracks.some(track => track.kind === "video" && !track.hidden && track.clips.some(clip => {
-    if ((clip.kind !== "media" && clip.kind !== "color") || clip.enabled === false || clip.opacity < 1 || !(clip.timelineIn <= t && t < clipEnd(clip))) return false;
-    if (clip.transform?.rotation) return false;
-    const source = clip.kind === "media"
-      ? (() => {
-        const asset = assets.get(clip.mediaId);
-        return isOpaqueAsset(asset) ? { width: asset.width || canvas.width, height: asset.height || canvas.height } : undefined;
-      })()
-      : canvas;
-    if (!source) return false;
-    const box = clipBox(clip, t - clip.timelineIn, source, canvas);
+    if (clip.kind !== "media" || clip.enabled === false || clip.opacity < 1 || !(clip.timelineIn <= t && t < clipEnd(clip))) return false;
+    const asset = assets.get(clip.mediaId);
+    if (!isOpaqueAsset(asset) || clip.transform?.rotation) return false;
+    const box = pictureBox(clip, t - clip.timelineIn, { width: asset.width || canvas.width, height: asset.height || canvas.height }, canvas);
     return box[0] <= 0.004 && box[1] <= 0.004 && box[2] >= 0.996 && box[3] >= 0.996;
   }));
 }

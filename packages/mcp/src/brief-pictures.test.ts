@@ -877,7 +877,7 @@ describe("general quick-scene-switch detection and flash closing", () => {
       { from: 10, to: 10.06, seconds: 0.06, shows: ["flash_card"], before: ["cam"], after: ["cam"] },
     ]);
     const { ops, met } = flashesOntoCuts(base, after, media, canvas, all);
-    expect(met).toEqual([{ from: 10, to: 10.06, seconds: 0.06, clips: ["flash_card"] }]);
+    expect(met).toEqual([{ from: 10, to: 10.06, seconds: 0.06, clips: ["flash_card"], removed: true }]);
     expect(briefPictures(applyOps(after, ops), media, canvas)).toEqual([]);
   });
 
@@ -915,7 +915,7 @@ describe("general quick-scene-switch detection and flash closing", () => {
       { op: "addClip", trackId: "v_broll", clip: { id: "stray", kind: "media", mediaId: "screen", sourceIn: 0, sourceOut: 0.06, timelineIn: 12, volume: 0 } },
     ] as never);
     const sliverFix = flashesOntoCuts(base, sliver, media, canvas, all);
-    expect(sliverFix.met).toEqual([{ from: 12, to: 12.06, seconds: 0.06, clips: ["stray"] }]);
+    expect(sliverFix.met).toEqual([{ from: 12, to: 12.06, seconds: 0.06, clips: ["stray"], removed: true }]);
     expect(applyOps(sliver, sliverFix.ops).tracks.find(t => t.id === "v_broll")!.clips).toEqual([]);
   });
 
@@ -950,6 +950,13 @@ describe("general quick-scene-switch detection and flash closing", () => {
     expect(anchored.sourceOut).toBeCloseTo(5.0, 5);
     expect(clipEnd(anchored)).toBeCloseTo(10.05, 5);
     expect(briefPictures(applyOps(leaked, recFix.ops), media, canvas, undefined, cuts)).toEqual([]);
+
+    // 3. Half a second of the wrong scene would need a visible slowdown to trim in place: it's left for the run instead.
+    const longLeak = applyOps(withPunch, [
+      { op: "addTrack", track: { id: "v_broll", kind: "video", name: "B-roll", clips: [] } },
+      { op: "addClip", trackId: "v_broll", clip: { id: "b1", kind: "media", mediaId: "screen", sourceIn: 0.45, sourceOut: 5.5, timelineIn: 5, volume: 0 } },
+    ] as never);
+    expect(edgesOntoRecordingCuts(withPunch, longLeak, media, canvas, cuts, id => id === "b1").met).toEqual([]);
   });
 
   it("closes a full 3-frame flash on 23.976 fps timelines when fps is provided", () => {
