@@ -1204,7 +1204,7 @@ it("compares the volume on the applied version, with the question on the final l
   await showFolded();
   await openWaiting();
   const card = editPanel()!;
-  expect([...card.querySelectorAll(".edit-card-label")].map(el => el.textContent)).toEqual(["Before", "After", "Check"]);
+  expect([...card.querySelectorAll(".edit-card-label")].map(el => el.textContent)).toEqual(["Before", "After", "Review"]);
   expect([...card.querySelectorAll(".edit-card-what")].map(el => el.textContent)).toEqual(["Cold open 0 dB", "Cold open −6 dB"]);
   expect(card.querySelector(".edit-card-check-body")?.textContent).toBe(check);
   expect(card.querySelector(".edit-card-check-body")?.getAttribute("title")).toContain(reason);
@@ -1237,8 +1237,8 @@ it("structures a flagged graphic edit card cleanly in 3 lines without stray 100%
   expect(panel.querySelector(".edit-card-what")?.textContent).toBe(label);
   expect(panel.querySelector(".edit-card-sources")).toBeNull();
   expect(panel.querySelectorAll("a").length).toBe(0);
-  expect([...panel.querySelectorAll(".edit-card-label")].map(el => el.textContent)).toEqual(["After", "Why", "Check"]);
-  expect([...panel.querySelectorAll(".edit-card-checks li")].map(li => li.textContent)).toEqual(["the market window and the shorter opening wording."]);
+  expect([...panel.querySelectorAll(".edit-card-label")].map(el => el.textContent)).toEqual(["After", "Why", "Review"]);
+  expect([...panel.querySelectorAll(".edit-card-checks li")].map(li => li.textContent)).toEqual(["Check the market window and the shorter opening wording."]);
   const note = panel.querySelector(".edit-card-title")!;
   expect(note.textContent).toBe("Plotted Dec 2–3 prices from Yahoo Finance.");
   expect(note.classList.contains("is-one-line")).toBe(true);
@@ -1860,7 +1860,7 @@ it("uses quiet timestamp links instead of Check pills when an edit has several w
   await openWaiting();
   const panel = editPanel()!;
   expect(panel.querySelector(".edit-card-length")).toBeNull();
-  expect([...panel.querySelectorAll(".edit-card-label")].map(el => el.textContent)).toEqual(["After", "Check"]);
+  expect([...panel.querySelectorAll(".edit-card-label")].map(el => el.textContent)).toEqual(["After", "Review"]);
   expect([...panel.querySelectorAll(".edit-card-check-body")].map(el => el.textContent)).toEqual(["First overlap", "Small text"]);
   const links = [...panel.querySelectorAll<HTMLButtonElement>("button.edit-card-check-time")];
   expect(links.map(b => b.textContent)).toEqual(["0:04 – 0:05", "0:11 – 0:12"]);
