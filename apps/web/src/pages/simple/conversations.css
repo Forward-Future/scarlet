@@ -188,29 +188,53 @@
   display: block; margin-top: 2px; color: #a8a8a8; font-size: 12.5px; line-height: 1.45;
 }
 .request-stages .stage-result {
-  margin: 3px 0 0; color: #c2c2c2; font-size: 12.5px; line-height: 1.45;
+  margin: 4px 0 0; color: #c8c8c8; font-size: 12.5px; line-height: 1.45;
 }
-.request-stages .req-now-text { width: fit-content; max-width: 100%; margin-top: 6px; }
-.request-stages .req-now-text.is-inline { margin-top: 0; }
+.request-stages .stage-live { margin-top: 6px; }
+.request-stages .stage-live.has-milestones {
+  display: grid; grid-template-columns: 12px minmax(0, 1fr); column-gap: 7px; align-items: start;
+  margin-top: 9px;
+}
+.request-stages .stage-live-dot {
+  width: 5px; height: 5px; border-radius: 50%; justify-self: center; margin-top: 6.5px; background: #d0d0d0;
+}
+.request-stages .req-now-text {
+  width: fit-content; max-width: 100%; margin-top: 0; font-size: 12.5px; font-weight: 500; line-height: 1.45;
+}
+.request-stages .req-now-text.is-inline { margin-top: 0; font-size: 13px; font-weight: 400; }
+@media (prefers-reduced-motion: no-preference) {
+  .request-stages .stage-live-dot { animation: stage-live-pulse 1.8s ease-in-out infinite; }
+  @keyframes stage-live-pulse { 0%, 100% { opacity: 0.4; } 50% { opacity: 1; } }
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .request-stages .req-now-text.working-text {
+    background-image: linear-gradient(90deg, #b8b8b8 calc(50% - 5ch), #ffffff 50%, #b8b8b8 calc(50% + 5ch));
+  }
+}
 
 .request-milestones-lead { margin: 4px 0 6px; padding-left: 26px; }
-.stage-milestones { margin-top: 6px; }
-.stage-milestones.is-history { margin-top: 7px; }
+.stage-milestones { margin-top: 8px; }
+.stage-milestones.is-history { margin-top: 8px; }
 .stage-more-updates {
-  display: inline-block; margin-bottom: 4px; padding: 0; color: #828282; font-size: 11.5px; line-height: 16px;
+  display: inline-flex; align-items: center; gap: 4px;
+  margin: 0 0 6px -5px; padding: 2px 6px 2px 5px; border-radius: 5px;
+  color: #848484; font-size: 11.5px; font-weight: 500; line-height: 16px;
 }
-.stage-more-updates:is(:hover, :focus-visible) { color: #cfcfcf; text-decoration: underline; }
-.stage-milestones ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-.stage-milestones:is(.is-history, .is-expanded) ul { max-height: 320px; overflow-y: auto; padding-right: 4px; }
+.stage-more-updates:is(:hover, :focus-visible) { color: #d8d8d8; background: rgb(255 255 255 / 6%); }
+.stage-more-updates svg { transition: transform 140ms ease-out; color: #727272; }
+.stage-more-updates[aria-expanded="true"] svg { transform: rotate(90deg); }
+.stage-milestones ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .stage-milestones li {
-  display: grid; grid-template-columns: 10px minmax(0, 1fr); column-gap: 7px; align-items: start;
-  font-size: 12px; line-height: 1.45; color: #969696;
+  display: grid; grid-template-columns: 12px minmax(0, 1fr); column-gap: 7px; align-items: start;
+  font-size: 12px; line-height: 1.45; color: #8c8c8c;
 }
-.stage-milestones li[data-kind="edit"] { color: #a8a8a8; }
+.stage-milestones li[data-kind="edit"] { color: #b4b4b4; }
 .stage-milestones .milestone-mark {
-  width: 4px; height: 4px; border-radius: 50%; margin-top: 6.5px; justify-self: center; background: #545454;
+  display: grid; place-items: center; width: 12px; height: 17px; color: #787878;
 }
-.stage-milestones li[data-kind="edit"] .milestone-mark { background: #787878; }
+.stage-milestones .milestone-dot {
+  width: 4px; height: 4px; border-radius: 50%; background: #585858;
+}
 .stage-milestones .milestone-text { min-width: 0; overflow-wrap: anywhere; }
 .stage-milestones .milestone-count {
   margin-left: 5px; font-size: 11px; color: #787878; font-family: var(--font-time); font-variant-numeric: tabular-nums;
@@ -226,6 +250,7 @@
 .progress-history-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) {
   .request-stages .stage-updates-toggle svg,
+  .stage-more-updates svg,
   .progress-history-toggle svg { transition: none; }
 }
 

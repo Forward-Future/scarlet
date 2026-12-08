@@ -273,30 +273,35 @@ function milestoneKey(text: string) {
   return text.trim().replace(/\s+/g, " ").replace(/[.!?…]+$/, "").toLowerCase();
 }
 
+function filterMilestones(milestones: readonly ProgressMilestone[], liveText?: string): readonly ProgressMilestone[] {
+  const liveKey = liveText ? milestoneKey(liveText) : "";
+  if (!liveKey) return milestones;
+  return milestones.filter(m => {
+    const mk = milestoneKey(m.text);
+    return mk !== liveKey && liveKey !== `saving “${mk}”` && liveKey !== `drawing “${mk}”`;
+  });
+}
+
 function MilestoneList({ milestones, liveText, showAll = false }: {
   milestones: readonly ProgressMilestone[];
   liveText?: string;
   showAll?: boolean;
 }) {
   const [expanded, setExpanded] = useState(showAll);
-  const filtered = useMemo(() => {
-    const liveKey = liveText ? milestoneKey(liveText) : "";
-    if (!liveKey) return milestones;
-    return milestones.filter(m => {
-      const mk = milestoneKey(m.text);
-      return mk !== liveKey && liveKey !== `saving “${mk}”` && liveKey !== `drawing “${mk}”`;
-    });
-  }, [milestones, liveText]);
+  const filtered = useMemo(() => filterMilestones(milestones, liveText), [milestones, liveText]);
   if (!filtered.length) return null;
   const hiddenCount = !showAll && !expanded ? Math.max(0, filtered.length - ACTIVE_MILESTONES) : 0;
   const visible = hiddenCount > 0 ? filtered.slice(-ACTIVE_MILESTONES) : filtered;
   return <div className={`stage-milestones${showAll ? " is-history" : expanded ? " is-live is-expanded" : " is-live"}`}>
     {!showAll && filtered.length > ACTIVE_MILESTONES && <button type="button" className="stage-more-updates" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-      {expanded ? "Show fewer updates" : `+${hiddenCount} earlier update${hiddenCount === 1 ? "" : "s"}`}
+      <Icon name="chevron" size={10} />
+      <span>{expanded ? "Show fewer updates" : `+${hiddenCount} earlier update${hiddenCount === 1 ? "" : "s"}`}</span>
     </button>}
     <ul>
       {visible.map(item => <li key={item.id} data-kind={item.kind}>
-        <span className="milestone-mark" aria-hidden />
+        <span className="milestone-mark" aria-hidden>
+          {item.kind === "edit" ? <Icon name="check" size={10} /> : <span className="milestone-dot" />}
+        </span>
         <span className="milestone-text" title={item.text}>
           {item.text}{item.count && item.count > 1 ? <span className="milestone-count">×{item.count}</span> : null}
         </span>
@@ -333,6 +338,7 @@ function ProgressStages({ progress, words, controls, history = false }: {
         const active = item.state === "working";
         const stageLive = active ? stageActivity(item, item.live ?? words) : undefined;
         const showResult = !!item.stageResult && (!active || !stageLive || milestoneKey(item.stageResult) !== milestoneKey(stageLive));
+        const hasVisibleMilestones = active && filterMilestones(item.milestones, stageLive).length > 0;
         const stageOpen = !!openStages[item.key];
         const showControls = active && item === primaryActive && !progress.parentFinishing;
         return <li key={item.key} data-stage-state={item.state} aria-current={active ? "step" : undefined}>
@@ -352,7 +358,10 @@ function ProgressStages({ progress, words, controls, history = false }: {
               : <span className="completed-result" title={item.stageResult}>{item.stageResult}</span>)}
             {active && <MilestoneList milestones={item.milestones} liveText={stageLive} />}
             {!active && stageOpen && <MilestoneList milestones={item.milestones} showAll />}
-            {active && stageLive && <div role="status" title={stageLive} className="req-now-text working-text">{stageLive}</div>}
+            {active && stageLive && <div className={`stage-live${hasVisibleMilestones ? " has-milestones" : ""}`}>
+              {hasVisibleMilestones && <span className="stage-live-dot" aria-hidden />}
+              <div role="status" title={stageLive} className="req-now-text working-text">{stageLive}</div>
+            </div>}
           </div>
         </li>;
       })}

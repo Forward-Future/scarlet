@@ -138,6 +138,9 @@ it("surfaces handed-off work as an active stage with live steps and capped recen
   ]);
   const expandBtn = view.host.querySelector<HTMLButtonElement>(".stage-more-updates")!;
   expect(expandBtn.textContent).toBe("+1 earlier update");
+  expect(expandBtn.querySelector("svg")).not.toBeNull();
+  expect(view.host.querySelector("[aria-current=step] .stage-live.has-milestones .stage-live-dot")).not.toBeNull();
+  expect(view.host.querySelectorAll("[aria-current=step] li[data-kind=edit] .milestone-mark svg")).toHaveLength(3);
   act(() => expandBtn.click());
   expect(shownMilestones()).toHaveLength(4);
   // Doesn't duplicate an edit milestone immediately above an identical Saving “...” live line.
@@ -152,6 +155,7 @@ it("surfaces handed-off work as an active stage with live steps and capped recen
   view.rerender(<RunBundle task={running} events={savingEvents} changes={[]} showStages onStop={() => {}} />);
   expect(view.host.querySelector("[aria-current=step] [role=status]")?.textContent).toBe("Saving “What to update”");
   expect(shownMilestones()).not.toContain("What to update");
+  expect(view.host.querySelectorAll("[aria-current=step] li[data-kind=update] .milestone-dot")).toHaveLength(1);
   view.unmount();
 });
 

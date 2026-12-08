@@ -84,9 +84,9 @@ it("interleaves handed-off work as its own stage, cleans change milestones, and 
   ]);
   // Boilerplate dialogue apply & optional-cut noise are omitted from milestones.
   expect(progress.stages[0]!.milestones.map(m => m.text)).toEqual([
-    "Checking the two recordings to align sync.",
+    "Checking the two recordings to align sync",
     "Sync camera and screen onto aligned tracks",
-    "Finished the dialogue cut.",
+    "Finished the dialogue cut",
   ]);
   // Hand-off duplicates are collapsed with a repeat count.
   expect(progress.stages[2]!.milestones.map(m => [m.text, m.count ?? 1])).toEqual([
@@ -135,8 +135,36 @@ it("filters internal Vision/Hearing pings and rolls dialogue cut batches into on
   ];
   const progress = requestProgress({ events, working: false });
   expect(progress.stages[0]!.milestones.map(m => m.text)).toEqual([
-    "Keeping the finished lines.",
-    "Cut 2:52 across 22 cuts",
-    "Done cutting.",
+    "Keeping the finished lines",
+    "Removed 2:52 in 22 cuts",
+    "Done cutting",
+  ]);
+});
+
+it("prefers batchTitle on split dialogue batches, formats single-cut fallbacks, and normalizes bullet periods", () => {
+  const changes = [
+    { id: "chg_named", description: "Cut 64.2 s across 8 cuts.", batchTitle: "Cut stumbles in the intro", state: "approved" },
+  ] as unknown as Change[];
+  const events: TaskEvent[] = [
+    log("Dialogue pass", undefined, "Checking U.S. pricing slide.", "2026-12-05T04:20:00.000Z"),
+    { id: "b1", type: "log", at: "2026-12-05T04:20:30.000Z", text: "Applying the dialogue cuts", data: { kind: "editor_progress" } },
+    { id: "c1", type: "change", at: "2026-12-05T04:21:00.000Z", text: "Cut 64.2 s across 8 cuts.", data: { changeId: "chg_named" } },
+    { id: "c2", type: "change", at: "2026-12-05T04:22:00.000Z", text: "Cut 4.23 s at 2:05.", data: { changeId: "chg_single" } },
+  ];
+  const single = requestProgress({ events, changes, working: true });
+  expect(single.stages[0]!.milestones.map(m => m.text)).toEqual([
+    "Checking U.S. pricing slide",
+    "Cut stumbles in the intro",
+    "Removed 4.2 s at 2:05",
+  ]);
+  const rolled = requestProgress({
+    events: [...events, { id: "c3", type: "change", at: "2026-12-05T04:23:00.000Z", text: "Cut 60 s across 7 cuts.", data: { changeId: "chg_batch" } }],
+    changes,
+    working: true,
+  });
+  expect(rolled.stages[0]!.milestones.map(m => m.text)).toEqual([
+    "Checking U.S. pricing slide",
+    "Cut stumbles in the intro",
+    "Removed 1:04 in 8 cuts",
   ]);
 });
