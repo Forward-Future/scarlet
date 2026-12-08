@@ -907,11 +907,16 @@ fn catalog_script(rt: &mut Arc<HostRuntime>) -> PathBuf {
     let bin = crate::util::assistant_prefix(&rt.paths.home).join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     for cli in CLI_AGENTS {
-        std::fs::write(bin.join(cli), "").unwrap();
-        std::fs::set_permissions(bin.join(cli), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin_name = detect::cli_binary(cli);
+        std::fs::write(bin.join(bin_name), "").unwrap();
+        std::fs::set_permissions(bin.join(bin_name), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let script = rt.paths.work_dir.join("engine.sh");
-    std::fs::write(&script, "echo \"$2\" >> \"$0.asked\"\nwhile [ -e \"$0.hold\" ]; do sleep 0.05; done\nexec cat \"$0.$2.json\"\n").unwrap();
+    std::fs::write(
+        &script,
+        "echo \"$2\" >> \"$0.asked\"\nwhile [ -e \"$0.hold\" ]; do sleep 0.05; done\nif [ -e \"$0.$2.err\" ]; then cat \"$0.$2.err\" >&2; exit 1; fi\nexec cat \"$0.$2.json\"\n",
+    )
+    .unwrap();
     rt.mcp = McpLauncher { program: "/bin/sh".into(), prefix_args: vec![script.to_string_lossy().into_owned()] };
     script
 }
@@ -1009,6 +1014,53 @@ async fn keeps_asking_for_a_missing_model_list_until_it_is_read_or_the_host_stop
     rt.cancel.cancel();
     run(&NEVER).await.expect("the loop outlived the host");
     assert_eq!(tries(), 4);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn resolves_timed_out_startup_sign_in_status_during_catalog_retries() {
+    let engine = api::fake::engine(|_, _| (200, r#"{"cancelled":[]}"#.into())).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rt, sent) = runtime(&engine.url, dir.path());
+    let script = catalog_script(&mut rt);
+    let beside = |name: &str| PathBuf::from(format!("{}.{name}", script.display()));
+    let heartbeats = || engine.bodies("POST /api/hosts/host_1/heartbeat");
+
+    // Startup probe timed out: sign-in status is unknown (`logged_in: None`), not signed out.
+    let unknown = || vec![AgentAvailability { id: "gemini".into(), installed: true, logged_in: None, ..Default::default() }];
+    *rt.agents.write().await = unknown();
+
+    // 1. Transient failure leaves status unknown and keeps retrying.
+    std::fs::write(beside("gemini.err"), "[models] gemini: timed_out\n").unwrap();
+    assert!(rt.load_missing_catalogs().await);
+    assert_eq!(rt.agents.read().await[0].logged_in, None);
+    assert!(heartbeats().is_empty());
+
+    // 2. Successful catalog load confirms subscription sign-in, copies plan, and stops retrying.
+    std::fs::remove_file(beside("gemini.err")).unwrap();
+    std::fs::write(
+        beside("gemini.json"),
+        r#"{"models":["test-model-a"],"model":"test-model-a","plan":"Test Plan","modelLabels":{"test-model-a":"Test Model A"},"modelOptions":{}}"#,
+    )
+    .unwrap();
+    assert!(!rt.load_missing_catalogs().await);
+    let recovered = rt.agents.read().await[0].clone();
+    assert_eq!(recovered.logged_in, Some(true));
+    assert_eq!(recovered.auth.as_deref(), Some("subscription"));
+    assert_eq!(recovered.plan.as_deref(), Some("Test Plan"));
+    assert_eq!(recovered.models, Some(vec!["test-model-a".to_string()]));
+    assert_eq!(heartbeats().len(), 1);
+    assert!(!sent.lock().unwrap().is_empty());
+
+    // 3. Genuine auth_required error settles an unknown status to signed out and stops retrying.
+    *rt.agents.write().await = unknown();
+    std::fs::remove_file(beside("gemini.json")).unwrap();
+    std::fs::write(beside("gemini.err"), "[models] gemini: auth_required\n").unwrap();
+    assert!(!rt.load_missing_catalogs().await);
+    let signed_out = rt.agents.read().await[0].clone();
+    assert_eq!(signed_out.logged_in, Some(false));
+    assert_eq!(signed_out.auth, None);
+    assert_eq!(heartbeats().len(), 2);
 }
 
 /// What a launch finds: Claude Code and Codex in `dir`, signed in with their plans, and the engine as a script

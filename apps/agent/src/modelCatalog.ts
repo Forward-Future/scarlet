@@ -1,11 +1,12 @@
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod/v3";
 import { AgentOptionId, type AgentAvailability, type ModelOptions } from "@scarlet/shared";
 import { hasApiKey } from "./detect.js";
 import { acquireGeminiAuthGate } from "./geminiAuthGate.js";
 import { DEFAULT_GEMINI_EFFORT, findAcpEffortOption, findAcpModelOption, isAcpAuthError } from "./runners/acp.js";
+import { agyLogShowsNetworkError, captureLogSnapshot, isNetworkError } from "./runners/geminiOffline.js";
 import { stderrTail } from "./logText.js";
 import { spawnLines } from "./runners/spawn.js";
 
@@ -79,7 +80,7 @@ function flattenAcpOptions(options: Array<z.infer<typeof acpOptionValue> | z.inf
   return flat;
 }
 
-type ProbeFailure = "initialize_failed" | "request_failed" | "invalid_response" | "repeated_cursor" | "timed_out" | "process_failed" | "incomplete_response";
+type ProbeFailure = "initialize_failed" | "request_failed" | "auth_required" | "invalid_response" | "repeated_cursor" | "timed_out" | "process_failed" | "incomplete_response";
 
 export class ModelCatalogError extends Error {
   /** How the CLI exited and what it last said on stderr, when it failed: for the host's log. */
@@ -117,10 +118,13 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
     let requestId = 1;
     let pendingStep: "initialize" | "authenticate" | "session_new" | "model_list" = "initialize";
     let triedApiKeyAuth = false;
+    let sawAuthError = false;
     let complete = false;
     let failure: ProbeFailure | undefined;
     const cursors = new Set<string>();
     const hasGeminiApiKey = hasApiKey("gemini", env);
+    const geminiHome = agent === "gemini" ? join(env.HOME || env.USERPROFILE || homedir(), ".gemini") : undefined;
+    const logsBefore = agent === "gemini" ? await captureLogSnapshot(geminiHome) : undefined;
     const fail = (reason: ProbeFailure) => {
       failure = reason;
       proc.kill();
@@ -147,13 +151,17 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
         const rpc = rpcResponse.safeParse(msg);
         if (!rpc.success || rpc.data.id !== requestId) return;
         if (rpc.data.error || !rpc.data.result) {
-          if (agent === "gemini" && pendingStep === "session_new" && !triedApiKeyAuth && hasGeminiApiKey) {
+          if (agent === "gemini" && pendingStep === "session_new") {
             const errObj = rpc.data.error && typeof rpc.data.error === "object" ? rpc.data.error as { code?: number; message?: string } : undefined;
-            if (isAcpAuthError(errObj?.code, String(errObj?.message ?? ""))) {
-              triedApiKeyAuth = true;
-              pendingStep = "authenticate";
-              request("authenticate", { methodId: "gemini-api-key" });
-              return;
+            const errText = String(errObj?.message ?? "");
+            if (isAcpAuthError(errObj?.code, errText)) {
+              if (!triedApiKeyAuth && hasGeminiApiKey) {
+                triedApiKeyAuth = true;
+                pendingStep = "authenticate";
+                request("authenticate", { methodId: "gemini-api-key" });
+                return;
+              }
+              if (!isNetworkError(errText)) sawAuthError = true;
             }
           }
           return fail(pendingStep === "initialize" ? "initialize_failed" : "request_failed");
@@ -249,7 +257,12 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
     }
     const outcome = await proc.done;
     if (!complete) {
-      const reason = failure ?? (outcome?.timedOut ? "timed_out" : outcome?.code !== 0 ? "process_failed" : "incomplete_response");
+      let reason = failure ?? (outcome?.timedOut ? "timed_out" : outcome?.code !== 0 ? "process_failed" : "incomplete_response");
+      if (sawAuthError && reason === "request_failed") {
+        const offline = isNetworkError(outcome?.stderr ?? "")
+          || (logsBefore ? await agyLogShowsNetworkError(geminiHome, logsBefore) : false);
+        if (!offline) reason = "auth_required";
+      }
       const tail = stderrTail(outcome?.stderr ?? "", 200);
       throw new ModelCatalogError(reason, reason === "process_failed" ? `exit code ${outcome?.code}${outcome?.signal ? ` (signal ${outcome.signal})` : ""}${tail ? `; stderr: ${tail}` : ""}` : undefined);
     }

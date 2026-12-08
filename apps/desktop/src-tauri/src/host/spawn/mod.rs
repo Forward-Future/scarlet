@@ -310,7 +310,7 @@ pub async fn exec_capture(file: &str, args: &[String], env: &HashMap<String, Str
         Ok(c) => c,
         Err(e) => {
             log::warn!("could not start {name}: {e}");
-            return ExecResult { code: None, stdout: String::new(), stderr: e.to_string() };
+            return ExecResult { code: None, stdout: String::new(), stderr: e.to_string(), timed_out: false };
         }
     };
     let pid = child.id();
@@ -327,18 +327,19 @@ pub async fn exec_capture(file: &str, args: &[String], env: &HashMap<String, Str
                 code: out.status.code(),
                 stdout: String::from_utf8_lossy(&out.stdout).to_string(),
                 stderr: String::from_utf8_lossy(&out.stderr).to_string(),
+                timed_out: false,
             }
         }
         Ok(Err(e)) => {
             log::warn!("{name} could not be waited for: {e}");
-            ExecResult { code: None, stdout: String::new(), stderr: e.to_string() }
+            ExecResult { code: None, stdout: String::new(), stderr: e.to_string(), timed_out: false }
         }
         Err(_) => {
             log::warn!("{name} {} gave no answer in {} and was stopped", args.join(" "), human_duration(timeout));
             if let Some(pid) = pid {
                 kill_tree(pid).await;
             }
-            ExecResult { code: None, stdout: String::new(), stderr: "timed out".into() }
+            ExecResult { code: None, stdout: String::new(), stderr: "timed out".into(), timed_out: true }
         }
     }
 }
@@ -348,4 +349,5 @@ pub struct ExecResult {
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
+    pub timed_out: bool,
 }

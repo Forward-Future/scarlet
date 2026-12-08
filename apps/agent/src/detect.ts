@@ -9,7 +9,7 @@ import { acquireGeminiAuthGate } from "./geminiAuthGate.js";
 import { discoverModels, ModelCatalogError, type CliAgent } from "./modelCatalog.js";
 import { detectProviders, resolveProviders, type FetchFn } from "./providers.js";
 import { stopCliTree } from "./processTree.js";
-import { agyLogShowsNetworkError, captureLogSnapshot, isNetworkError } from "./runners/geminiOffline.js";
+import { agyLogShowsAuthenticated, agyLogShowsNetworkError, captureLogSnapshot, isNetworkError } from "./runners/geminiOffline.js";
 import { CLI_TELEMETRY_OFF, errMsg } from "./runners/spawn.js";
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
@@ -25,6 +25,7 @@ interface ExecResult {
   code: number | null;
   stdout: string;
   stderr: string;
+  timedOut?: boolean;
 }
 
 export type ExecFn = (file: string, args: string[], opts?: { timeoutMs?: number; env?: NodeJS.ProcessEnv }) => Promise<ExecResult>;
@@ -76,9 +77,11 @@ export const defaultExec: ExecFn = (file, args, opts = {}) =>
     });
     let stdout = "";
     let stderr = "";
+    let timedOut = false;
     child.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
     child.stderr.on("data", (d: Buffer) => (stderr += d.toString()));
     const timer = setTimeout(() => {
+      timedOut = true;
       stopCliTree(child);
       // A launcher that already exited can leave a descendant holding these pipes open.
       child.stdout.destroy();
@@ -86,11 +89,16 @@ export const defaultExec: ExecFn = (file, args, opts = {}) =>
     }, opts.timeoutMs ?? 15000);
     child.on("error", (err) => {
       clearTimeout(timer);
-      resolve({ code: null, stdout, stderr: stderr + String(err) });
+      resolve({ code: null, stdout, stderr: stderr + String(err), ...(timedOut ? { timedOut: true } : {}) });
     });
     child.on("close", (code) => {
       clearTimeout(timer);
-      resolve({ code, stdout, stderr });
+      resolve({
+        code: timedOut ? null : code,
+        stdout,
+        stderr: timedOut && !stderr.trim() ? "timed out" : stderr,
+        ...(timedOut ? { timedOut: true } : {}),
+      });
     });
   });
 
@@ -274,12 +282,13 @@ export async function detectGemini(o: DetectCtx): Promise<AgentAvailability> {
       const logsBefore = await captureLogSnapshot(geminiHome);
       const st = await o.exec(path, ["models"]).catch(() => null);
       const logOffline = st ? await agyLogShowsNetworkError(geminiHome, logsBefore) : false;
-      return { st, logOffline };
+      const logAuthed = st ? await agyLogShowsAuthenticated(geminiHome, logsBefore) : false;
+      return { st, logOffline, logAuthed };
     } finally {
       if (typeof release === "function") release();
     }
   };
-  const [v, { st, logOffline }] = await Promise.all([
+  const [v, { st, logOffline, logAuthed }] = await Promise.all([
     o.exec(path, ["--version"]),
     modelsProbe(),
   ]);
@@ -287,25 +296,34 @@ export async function detectGemini(o: DetectCtx): Promise<AgentAvailability> {
   let loggedIn: boolean | undefined;
   let auth: AgentAvailability["auth"];
   // `agy models` runs without API-key vars, so a successful list reflects a signed-in Google account / ADC session.
+  const timedOut = Boolean(st?.timedOut) || (st !== null && st.code === null && st.stderr.trim().toLowerCase() === "timed out");
   const out = st ? `${st.stdout}\n${st.stderr}`.toLowerCase() : "";
   const authPrompt = /not logged in|authentication required|unauthenticated|not authenticated|sign in|please login|run agy/.test(out);
   if (st && st.code === 0 && st.stdout.trim().length > 0 && !authPrompt) {
     loggedIn = true;
     auth = SUBSCRIPTION;
-  } else if (isNetworkError(out) || logOffline) {
-    // Offline while a saved token exists: `agy` logs a network error (and prints "Authentication required"),
-    // whereas a signed-out install has no token to validate. Keep Gemini marked signed in so model discovery
-    // retries once connectivity returns.
+  } else if (isNetworkError(out) || logOffline || (timedOut && !authPrompt && logAuthed)) {
+    // Offline while a saved token exists, or a slow startup after keyring auth already succeeded:
+    // keep Gemini marked signed in so model discovery retries once it answers.
     loggedIn = true;
     auth = SUBSCRIPTION;
-  } else if (authPrompt || (st && st.code !== 0)) {
+  } else if (authPrompt || (!timedOut && st && st.code !== null && st.code !== 0)) {
     loggedIn = false;
   }
   if (loggedIn !== true && hasApiKey("gemini", o.env)) {
     loggedIn = true;
     auth = API_KEY;
   }
-  return { id: "gemini", installed: true, version, loggedIn: loggedIn ?? false, ...(auth ? { auth } : {}) };
+  // When `agy models` timed out without an auth error, sign-in status is unknown rather than signed out:
+  // omitting `loggedIn` lets model discovery confirm it instead of stranding the provider signed out.
+  const finalLoggedIn = loggedIn === undefined && timedOut && !authPrompt ? undefined : (loggedIn ?? false);
+  return {
+    id: "gemini",
+    installed: true,
+    version,
+    ...(finalLoggedIn !== undefined ? { loggedIn: finalLoggedIn } : {}),
+    ...(auth ? { auth } : {}),
+  };
 }
 
 /** Detect the three CLIs and the four extra providers in parallel. Always one entry each: claude, codex, gemini, ollama, lmstudio, openrouter, custom. */
@@ -326,12 +344,22 @@ export async function detect(opts: DetectOptions = {}): Promise<AgentAvailabilit
   const results = await Promise.all([claude, detectCodex(o), detectGemini(o)]);
   const clis = await Promise.all(results.map(async (r) => {
     const path = r.installed && r.loggedIn !== false ? await o.find(cliBinary(r.id)) : null;
+    let resolved: Partial<AgentAvailability> = {};
     const catalog = path ? await (opts.catalog ?? discoverModels)(r.id as CliAgent, path, runnerEnv(r.id, results, env)).catch((err) => {
-      if (err instanceof ModelCatalogError) log(`[host] model-catalog provider=${r.id} reason=${err.reason}${err.detail ? ` detail=${JSON.stringify(err.detail)}` : ""}`);
-      else log(`could not read the ${r.id} model list: ${errMsg(err)}`);
+      if (err instanceof ModelCatalogError) {
+        log(`[host] model-catalog provider=${r.id} reason=${err.reason}${err.detail ? ` detail=${JSON.stringify(err.detail)}` : ""}`);
+        if (err.reason === "auth_required" && r.loggedIn === undefined) {
+          resolved = { loggedIn: false, auth: undefined };
+        }
+      } else {
+        log(`could not read the ${r.id} model list: ${errMsg(err)}`);
+      }
       return undefined;
     }) : undefined;
-    return { ...r, ...catalog, ...(opts.models?.[r.id] ? { model: opts.models[r.id] } : {}) };
+    if (catalog && r.loggedIn === undefined) {
+      resolved = { loggedIn: true, ...(r.auth ? {} : { auth: SUBSCRIPTION }) };
+    }
+    return { ...r, ...resolved, ...catalog, ...(opts.models?.[r.id] ? { model: opts.models[r.id] } : {}) };
   }));
   const providers = (await extras).map((p) => (p.installed && opts.models?.[p.id] ? { ...p, model: opts.models[p.id] } : p));
   return [...clis, ...providers];

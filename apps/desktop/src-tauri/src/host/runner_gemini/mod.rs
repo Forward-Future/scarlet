@@ -30,7 +30,7 @@ use super::spawn::spawn_interactive;
 use super::types::{brief_input, non_empty_str, tail_summary, RunResult, RunnerEvent};
 use super::usage::{add_usage, gemini_usage, AgentUsage};
 use acp_parse::{extract_tool_name, flush_streams};
-pub(in crate::host) use offline::{agy_log_shows_network_error, is_network_error, LogSnapshot};
+pub(in crate::host) use offline::{agy_log_shows_authenticated, agy_log_shows_network_error, is_network_error, LogSnapshot};
 use offline::{
     is_session_auth_error, probe_connectivity, wait_for_connectivity, StartupRetryPolicy, WaitOutcome,
     GEMINI_NOT_SIGNED_IN_ERROR, GEMINI_OFFLINE_ERROR,

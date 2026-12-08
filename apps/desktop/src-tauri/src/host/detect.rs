@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::runner_gemini::{agy_log_shows_network_error, gemini_auth_gate, is_network_error, LogSnapshot};
+use super::runner_gemini::{agy_log_shows_authenticated, agy_log_shows_network_error, gemini_auth_gate, is_network_error, LogSnapshot};
 use super::spawn::{exec_capture, resolve_cli, ExecResult};
 use super::types::AgentAvailability;
 use crate::util::env_get;
@@ -248,9 +248,11 @@ pub async fn detect_gemini<I: DetectIo>(io: &I, o: &DetectOptions<'_>) -> AgentA
         let logs_before = LogSnapshot::capture(Some(&gemini_home));
         let st = io.exec(&path, &["models"]).await;
         let log_offline = agy_log_shows_network_error(Some(&gemini_home), &logs_before);
-        (st, log_offline)
+        let log_authed = agy_log_shows_authenticated(Some(&gemini_home), &logs_before);
+        (st, log_offline, log_authed)
     };
-    let (version, (st, log_offline)) = tokio::join!(cli_version(io, &path), models_probe);
+    let (version, (st, log_offline, log_authed)) = tokio::join!(cli_version(io, &path), models_probe);
+    let timed_out = st.timed_out || (st.code.is_none() && st.stderr.trim().eq_ignore_ascii_case("timed out"));
     let out = format!("{}\n{}", st.stdout, st.stderr).to_lowercase();
     let auth_prompt = ["not logged in", "authentication required", "unauthenticated", "not authenticated", "sign in", "please login", "run agy"]
         .iter()
@@ -258,24 +260,30 @@ pub async fn detect_gemini<I: DetectIo>(io: &I, o: &DetectOptions<'_>) -> AgentA
     if st.code == Some(0) && !st.stdout.trim().is_empty() && !auth_prompt {
         logged_in = Some(true);
         auth = Some(SUBSCRIPTION.into());
-    } else if is_network_error(&out) || log_offline {
-        // Offline while a saved token exists: `agy` logs a network error (and prints "Authentication required"),
-        // whereas a signed-out install has no token to validate. Keep Gemini marked signed in so the catalog
-        // retry loop refreshes its models once connectivity returns.
+    } else if is_network_error(&out) || log_offline || (timed_out && !auth_prompt && log_authed) {
+        // Offline while a saved token exists, or a slow startup after keyring auth already succeeded:
+        // keep Gemini marked signed in so model discovery and the retry loop load its models once it answers.
         logged_in = Some(true);
         auth = Some(SUBSCRIPTION.into());
-    } else if auth_prompt || (st.code.is_some() && st.code != Some(0)) {
+    } else if auth_prompt || (!timed_out && st.code.is_some() && st.code != Some(0)) {
         logged_in = Some(false);
     }
     if logged_in != Some(true) && has_api_key("gemini", o.env) {
         logged_in = Some(true);
         auth = Some(API_KEY.into());
     }
+    // When `agy models` timed out without an auth error, sign-in status is unknown rather than signed out:
+    // leaving `logged_in` as `None` lets model discovery and the background retry loop confirm it.
+    let final_logged_in = if logged_in.is_none() && timed_out && !auth_prompt {
+        None
+    } else {
+        Some(logged_in.unwrap_or(false))
+    };
     AgentAvailability {
         id: "gemini".into(),
         installed: true,
         version,
-        logged_in: Some(logged_in.unwrap_or(false)),
+        logged_in: final_logged_in,
         auth,
         ..Default::default()
     }
@@ -313,15 +321,15 @@ mod tests {
     impl DetectIo for FakeIo {
         async fn exec(&self, file: &str, args: &[&str]) -> ExecResult {
             if file.ends_with("claude") && args[0] == "--version" {
-                return ExecResult { code: Some(0), stdout: "2.1.312 (Claude Code)\n".into(), stderr: String::new() };
+                return ExecResult { code: Some(0), stdout: "2.1.312 (Claude Code)\n".into(), stderr: String::new(), timed_out: false };
             }
             if file.ends_with("claude") && args[0] == "auth" {
-                return ExecResult { code: Some(0), stdout: r#"{"loggedIn":false}"#.into(), stderr: String::new() };
+                return ExecResult { code: Some(0), stdout: r#"{"loggedIn":false}"#.into(), stderr: String::new(), timed_out: false };
             }
             if file.ends_with("codex.cmd") {
-                return ExecResult { code: Some(0), stdout: "codex-cli 0.50.0\n".into(), stderr: String::new() };
+                return ExecResult { code: Some(0), stdout: "codex-cli 0.50.0\n".into(), stderr: String::new(), timed_out: false };
             }
-            ExecResult { code: Some(1), stdout: String::new(), stderr: String::new() }
+            ExecResult { code: Some(1), stdout: String::new(), stderr: String::new(), timed_out: false }
         }
         async fn find(&self, name: &str) -> Option<String> {
             match name {
@@ -387,7 +395,7 @@ mod tests {
                 ("agy", ["models"]) => self.gemini_models,
                 _ => (1, ""),
             };
-            ExecResult { code: Some(code), stdout: out.into(), stderr: String::new() }
+            ExecResult { code: Some(code), stdout: out.into(), stderr: String::new(), timed_out: false }
         }
         async fn find(&self, name: &str) -> Option<String> {
             Some(name.to_string())
@@ -469,7 +477,7 @@ mod tests {
     impl DetectIo for FilesIo {
         async fn exec(&self, _file: &str, args: &[&str]) -> ExecResult {
             let (code, out) = if args == ["--version"] { (0, "v9.8.7-beta.1\n") } else { self.status };
-            ExecResult { code: Some(code), stdout: out.into(), stderr: String::new() }
+            ExecResult { code: Some(code), stdout: out.into(), stderr: String::new(), timed_out: false }
         }
         async fn find(&self, name: &str) -> Option<String> {
             Some(name.to_string())
@@ -597,7 +605,7 @@ mod tests {
         impl DetectIo for OfflineGeminiIo {
             async fn exec(&self, _file: &str, args: &[&str]) -> ExecResult {
                 if args == ["--version"] {
-                    return ExecResult { code: Some(0), stdout: "1.5.24\n".into(), stderr: String::new() };
+                    return ExecResult { code: Some(0), stdout: "1.5.24\n".into(), stderr: String::new(), timed_out: false };
                 }
                 self.started_models.store(true, Ordering::SeqCst);
                 if self.write_network_log {
@@ -608,7 +616,7 @@ mod tests {
                     )
                     .unwrap();
                 }
-                ExecResult { code: Some(1), stdout: String::new(), stderr: self.stderr.into() }
+                ExecResult { code: Some(1), stdout: String::new(), stderr: self.stderr.into(), timed_out: false }
             }
             async fn find(&self, name: &str) -> Option<String> {
                 Some(name.to_string())
@@ -673,6 +681,73 @@ mod tests {
         let res = handle.await.unwrap();
         assert!(started.load(Ordering::SeqCst));
         assert_eq!(sign_in(&res), (Some(true), Some(SUBSCRIPTION)));
+    }
+
+    #[tokio::test]
+    async fn does_not_mark_gemini_signed_out_when_startup_probe_times_out() {
+        struct TimeoutGeminiIo {
+            log_dir: PathBuf,
+            write_auth_log: bool,
+            result: ExecResult,
+        }
+        impl DetectIo for TimeoutGeminiIo {
+            async fn exec(&self, _file: &str, args: &[&str]) -> ExecResult {
+                if args == ["--version"] {
+                    return ExecResult { code: Some(0), stdout: "1.5.26\n".into(), stderr: String::new(), timed_out: false };
+                }
+                if self.write_auth_log {
+                    std::fs::create_dir_all(&self.log_dir).unwrap();
+                    std::fs::write(
+                        self.log_dir.join("cli-fresh.log"),
+                        "I1208 09:21:20.423669 220 keyring.go:64] keyringAuth: loaded token, expired=false\nI1208 09:21:20.423777 1 auth.go:157] ChainedAuth: authenticated via keyring (effective: keyring)\nI1208 09:21:20.423847 1 server_oauth.go:226] OAuth: authenticated successfully as editor@example.com\n",
+                    )
+                    .unwrap();
+                }
+                self.result.clone()
+            }
+            async fn find(&self, name: &str) -> Option<String> {
+                Some(name.to_string())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let log_dir = home.join(".gemini").join("antigravity-cli").join("log");
+        let models = HashMap::new();
+        let env = HashMap::new();
+        let o = DetectOptions { env: &env, home: home.clone(), models: &models };
+
+        // 1. Timeout after keyring/OAuth auth succeeded in a fresh log keeps subscription sign-in.
+        let io = TimeoutGeminiIo {
+            log_dir: log_dir.clone(),
+            write_auth_log: true,
+            result: ExecResult { code: None, stdout: String::new(), stderr: "timed out".into(), timed_out: true },
+        };
+        assert_eq!(sign_in(&detect_gemini(&io, &o).await), (Some(true), Some(SUBSCRIPTION)));
+
+        // 2. Timeout without a fresh auth log (stale log only) leaves status unknown (None), never signed out.
+        let io = TimeoutGeminiIo {
+            log_dir: log_dir.clone(),
+            write_auth_log: false,
+            result: ExecResult { code: None, stdout: String::new(), stderr: "timed out".into(), timed_out: true },
+        };
+        assert_eq!(sign_in(&detect_gemini(&io, &o).await), (None, None));
+
+        // 3. Explicit auth prompt on stderr still reports signed out even if timed_out is set.
+        let io = TimeoutGeminiIo {
+            log_dir: log_dir.clone(),
+            write_auth_log: false,
+            result: ExecResult { code: None, stdout: String::new(), stderr: "Authentication required. Run agy login.\n".into(), timed_out: true },
+        };
+        assert_eq!(sign_in(&detect_gemini(&io, &o).await), (Some(false), None));
+
+        // 4. Non-timeout spawn/exec error without an exit code still reports signed out.
+        let io = TimeoutGeminiIo {
+            log_dir: log_dir.clone(),
+            write_auth_log: false,
+            result: ExecResult { code: None, stdout: String::new(), stderr: "permission denied".into(), timed_out: false },
+        };
+        assert_eq!(sign_in(&detect_gemini(&io, &o).await), (Some(false), None));
     }
 
     #[test]

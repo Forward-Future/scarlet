@@ -6,6 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { apiKeyVars, cmdShellArgs, defaultExec, detect, detectClaude, detectCodex, detectGemini, findOnPath, formatAvailability, needsCmdShell, runnerEnv, stripVars, type ExecFn } from "./detect.js";
 import { acquireGeminiAuthGate } from "./geminiAuthGate.js";
+import { ModelCatalogError } from "./modelCatalog.js";
 
 /** Run the rest of the test as if on another OS. Paths and the file system stay this machine's. */
 function onPlatform(platform: NodeJS.Platform) {
@@ -251,6 +252,64 @@ describe("sign-in detection without a status command to trust", () => {
     } finally {
       if (typeof release === "function") release();
     }
+  });
+
+  it("gemini: does not mark signed out when startup probe times out, and resolves status via catalog discovery", async () => {
+    const home = await tempDir();
+    const logDir = join(home, ".gemini", "antigravity-cli", "log");
+    const baseCtx = (exec: ExecFn) => ({ find: async (name: string) => `/bin/${name}`, exec, env: {}, home });
+
+    // 1. Timeout after keyring/OAuth auth succeeded in a fresh log keeps subscription sign-in.
+    const authedTimeoutExec: ExecFn = async (_f, args) => {
+      if (args[0] === "--version") return { code: 0, stdout: "1.5.26\n", stderr: "" };
+      await mkdir(logDir, { recursive: true });
+      await writeFile(
+        join(logDir, "cli-fresh.log"),
+        "I1208 09:21:20.423669 220 keyring.go:64] keyringAuth: loaded token, expired=false\nI1208 09:21:20.423847 1 server_oauth.go:226] OAuth: authenticated successfully as editor@example.com\n",
+      );
+      return { code: null, stdout: "", stderr: "timed out", timedOut: true };
+    };
+    expect(await detectGemini(baseCtx(authedTimeoutExec))).toMatchObject({ loggedIn: true, auth: "subscription" });
+
+    // 2. Timeout without a fresh auth log leaves loggedIn undefined (unknown), not false.
+    const bareTimeoutExec: ExecFn = async (_f, args) =>
+      args[0] === "--version"
+        ? { code: 0, stdout: "1.5.26\n", stderr: "" }
+        : { code: null, stdout: "", stderr: "timed out", timedOut: true };
+    const unknown = await detectGemini(baseCtx(bareTimeoutExec));
+    expect(unknown.installed).toBe(true);
+    expect(unknown.loggedIn).toBeUndefined();
+
+    // 3. Explicit auth prompt still reports signed out even if timedOut is set.
+    const authPromptTimeoutExec: ExecFn = async (_f, args) =>
+      args[0] === "--version"
+        ? { code: 0, stdout: "1.5.26\n", stderr: "" }
+        : { code: null, stdout: "", stderr: "Authentication required. Run agy login.\n", timedOut: true };
+    expect(await detectGemini(baseCtx(authPromptTimeoutExec))).toMatchObject({ loggedIn: false });
+
+    // 4. Full detect() settles unknown status to signed in when catalog discovery succeeds, or signed out on auth_required.
+    const offlineFetch = (async () => { throw new TypeError("fetch failed"); }) as typeof fetch;
+    const findOnlyGemini = async (name: string) => (name === "agy" ? "/bin/agy" : null);
+    const recovered = await detect({
+      exec: bareTimeoutExec,
+      find: findOnlyGemini,
+      home,
+      env: {},
+      fetch: offlineFetch,
+      catalog: async () => ({ models: ["test-model-a"], modelLabels: { "test-model-a": "Test Model A" }, modelOptions: {} }),
+    });
+    expect(recovered[2]).toMatchObject({ id: "gemini", loggedIn: true, auth: "subscription", models: ["test-model-a"] });
+
+    const confirmedSignedOut = await detect({
+      exec: bareTimeoutExec,
+      find: findOnlyGemini,
+      home,
+      env: {},
+      fetch: offlineFetch,
+      log: () => {},
+      catalog: async () => { throw new ModelCatalogError("auth_required"); },
+    });
+    expect(confirmedSignedOut[2]).toMatchObject({ id: "gemini", loggedIn: false });
   });
 });
 

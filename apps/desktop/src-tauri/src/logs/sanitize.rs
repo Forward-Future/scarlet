@@ -353,7 +353,7 @@ fn sanitize_assistants_summary(summary: &str) -> Option<String> {
     static ENTRY: LazyLock<Regex> = LazyLock::new(|| Regex::new(concat!(
         r"^(?:claude|codex|gemini|ollama|lmstudio|openrouter|custom)",
         r"(?: not installed",
-        r"|(?: [0-9][A-Za-z0-9._+-]{0,47})? \((?:signed in|signed out)(?:, (?:subscription|api_key))?, (?:\d{1,5} models|no model list)\)",
+        r"|(?: [0-9][A-Za-z0-9._+-]{0,47})? \((?:signed in|signed out|status unknown)(?:, (?:subscription|api_key))?, (?:\d{1,5} models|no model list)\)",
         r")$",
     )).expect("valid assistant summary pattern"));
     let kept: Vec<&str> = summary.split("; ").filter(|part| ENTRY.is_match(part)).collect();
@@ -521,7 +521,10 @@ pub(super) fn support_log(text: &str) -> String {
                 if let Some(clean) = sanitize_assistants_summary(rest) {
                     let _ = write!(out, " {clean}");
                 }
-            } else if let Some(rest) = message.strip_prefix("model list read on a later try; assistants: ") {
+            } else if let Some(rest) = message
+                .strip_prefix("model list read on a later try; assistants: ")
+                .or_else(|| message.strip_prefix("assistant status read on a later try; assistants: "))
+            {
                 out.push_str("[host] assistants-retry");
                 if let Some(clean) = sanitize_assistants_summary(rest) {
                     let _ = write!(out, " {clean}");
@@ -855,7 +858,9 @@ mod tests {
     fn preserves_assistant_summaries_and_cli_updates_without_leaking_paths_or_tokens() {
         let raw = [
             "assistants: claude 2.1.330 (signed in, subscription, 4 models); codex 0.160.0-alpha.1 (signed in, subscription, 10 models); gemini (signed out, no model list); ollama not installed; custom (signed in, 2 models)",
+            "assistants: gemini 1.5.26 (status unknown, no model list)",
             "model list read on a later try; assistants: codex 0.172.0 (signed in, api_key, 13 models); bogus /Users/ana/secret (signed in, 1 models); codex sk-secret1234567890 (signed in, 2 models)",
+            "assistant status read on a later try; assistants: gemini 1.5.26 (signed out, no model list)",
             "[update] cli-start provider=codex via=standalone",
             "[update] cli-finished provider=codex via=standalone",
             "[update] cli-failed provider=codex via=standalone exitCode=1 binary=/Users/ana/.codex/codex",
@@ -865,7 +870,9 @@ mod tests {
         let kept: Vec<&str> = safe.lines().map(|line| line.split_once("[INFO] ").unwrap().1).collect();
         assert_eq!(kept, [
             "[host] assistants claude 2.1.330 (signed in, subscription, 4 models); codex 0.160.0-alpha.1 (signed in, subscription, 10 models); gemini (signed out, no model list); ollama not installed; custom (signed in, 2 models)",
+            "[host] assistants gemini 1.5.26 (status unknown, no model list)",
             "[host] assistants-retry codex 0.172.0 (signed in, api_key, 13 models)",
+            "[host] assistants-retry gemini 1.5.26 (signed out, no model list)",
             "[update] cli-start provider=codex via=standalone",
             "[update] cli-finished provider=codex via=standalone",
             "[update] cli-failed provider=codex via=standalone exitCode=1",
