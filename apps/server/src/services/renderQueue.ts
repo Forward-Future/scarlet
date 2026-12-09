@@ -14,7 +14,7 @@ import { errorMessage } from "../util.js";
 import { logActivity } from "./activity.js";
 import { autoSaveHostRender } from "../devices/export.js";
 import { editorFirst } from "./editorFirst.js";
-import { effectiveRenderLimits } from "./machine.js";
+import { effectiveRenderLimits, renderConcurrency } from "./machine.js";
 import { PlaybackLevels } from "./playbackLevels.js";
 import { quietProgress } from "./progressSave.js";
 import {
@@ -789,7 +789,15 @@ export class RenderQueue {
         if (released) return;
         released = true;
         if (worker.activeBatches > 0) worker.activeBatches--;
-        this.pump();
+        // A cache gives the encoder to whatever waits in the queue before it starts its next batch. A render the editor
+        // is waiting on (an export) asks for its next batch first, and the queue has what it leaves: a guess at what
+        // they open next took the encoder at each batch's end, until the export was down to one.
+        if (!worker.draining && this.priority(worker.job) <= Priority.Ahead) {
+          setImmediate(() => {
+            // Nothing is left to catch this turn's failure: the next render to start or end looks through the queue again.
+            try { this.pump(); } catch (e) { this.ctx.log(`[render] ${worker.job.id} couldn’t hand on its encoder: ${errorMessage(e)}`); }
+          });
+        } else this.pump();
       };
     };
     if (canStart()) return claim();
@@ -1097,13 +1105,17 @@ export class RenderQueue {
         } : {};
         const worker = this.running.get(id);
         const fullPreview = isFullPreview(render);
-        const limits = effectiveRenderLimits(this.ctx.settings());
-        const fullConcurrency = fullPreview && !render.export ? Math.min(limits.concurrency, 4) : limits.concurrency;
+        // As many encoders as the computer runs with memory to spare: `acquirePictureBatch` keeps them to what it has room
+        // for now. Sized to a moment when memory was short, the render kept one or two for its whole length.
+        const most = renderConcurrency(this.ctx.settings());
+        const fullConcurrency = fullPreview && !render.export ? Math.min(most, 4) : most;
         encoding = await this.ctx.render.renderFullCached(project, timeline, this.ctx.paths.segments(project.id), output, {
           ...opts, ...custom, concurrency: fullConcurrency,
           shortPreviewRuns: this.priority(job) === Priority.FullCache && !!job.restartDelay,
           beforePictureBatch: worker ? signal => this.acquirePictureBatch(worker, fullPreview, signal) : undefined,
-          stopBeforeBatch: fullPreview && !render.export ? worker?.drain?.signal : undefined,
+          // `drain` only lets go of a preview nobody keeps, whoever asked for it first. One first asked for as a file to
+          // keep never heard it was let go of, and encoded on to its end with none of its encoders counted.
+          stopBeforeBatch: fullPreview ? worker?.drain?.signal : undefined,
           onAssembling: fullPreview ? () => {
             if (worker) worker.assembling = true;
           } : undefined,
