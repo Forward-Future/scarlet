@@ -9,6 +9,7 @@ import { player } from "../../lib/player";
 import { playbackLog } from "../../lib/playbackLog";
 import type { JoinClock } from "../../lib/joinClock";
 import { failureReason } from "../../lib/threads";
+import { useProjectStore } from "../../stores/project";
 import { usePlayerStore } from "../../stores/player";
 import { useCaughtUpStore } from "../../stores/shownCut";
 import { Icon } from "../ui/primitives";
@@ -71,11 +72,19 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
       setStatus("waiting");
       try {
         el.playbackRate = usePlayerStore.getState().rate;
-        session.current = openCutStream(el, ranges, start, playbackLoader(project.id, version), failed, undefined,
+        const load = playbackLoader(project.id, version, project.settings.fps);
+        const current = useProjectStore.getState().current;
+        if (current?.id === project.id && current.playbackWindows) load.windowFps = project.settings.fps;
+        session.current = openCutStream(el, ranges, start, load, failed, undefined,
           () => parkedFrame.current, {
             end: () => player.reviewBufferEnd(el),
             resume: (from, boundary) => player.reviewResume(el, from, boundary),
           });
+        // Opening a decoder under a moving pointer is itself a seek. Coalesce it
+        // with the rest of the gesture before reserving a whole section.
+        if (load.windowFps && parkedFrame.current === undefined && usePlayerStore.getState().scrubGesture) {
+          session.current.seek(start);
+        }
       } catch (reason) {
         playbackLog("stream open-failed", { version, sections: ranges.length, error: String(reason) });
         failed(reason);

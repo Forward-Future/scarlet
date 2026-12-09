@@ -11,6 +11,7 @@ import { FfmpegError, even, failureReason, fnum, machineBusy, runFfmpeg, sampleC
 import type { FontOptions } from "./fonts.js";
 import { buildFilterGraph, type GraphOptions } from "./graph.js";
 import type { CaptionRendererMode } from "./chromeCaptions.js";
+import { nativeMovie } from "./nativeMovie.js";
 import { hdrEncoder } from "./hdrExport.js";
 import { isPlatformDecoder, platformDecoder, platformDecoderFailed } from "./platformDecode.js";
 import { directDevice, encodeDirectPicture } from "./directPicture.js";
@@ -31,6 +32,18 @@ export function timelinePreviewDecoder(accel: HwAccel | undefined, decoder: Grap
 }
 
 export interface RenderOptions extends FontOptions {
+  /** Benchmark control for reusing compatible original AVC pictures in UHD delivery. */
+  smartCopy?: boolean;
+  /** Subset of native pictures passed through from the source without encoding. */
+  onCopiedFrames?: (frames: number) => void;
+  /** Counts successful native pictures, including copies, excluding compatibility fallbacks. */
+  onNativeFrames?: (frames: number) => void;
+  /** The full planned section for a short interactive window. Never rebase clips or their mix on the seek. */
+  playbackSection?: TimeRange;
+  /** The ordered bytes of one fragmented preview, as its keyframes become playable. */
+  onPlaybackChunk?: (chunk: Buffer) => void;
+  /** Shared only by the renderer and the muxer of this particular playback request. */
+  playbackMux?: import("./playbackMux.js").PlaybackMux;
   /** Interactive playback only. Estimate master gain while the full mix is measured. */
   temporaryLevels?: boolean;
   /** A separate 10-bit playback copy, always made from the originals. */
@@ -211,7 +224,33 @@ export async function renderRange(
   // its leading silence carries AV_NOPTS_VALUE PTS, which makes atrim=duration stop at the delay boundary.
   const splitEnd = opts.splits?.length ? Math.max(...opts.splits.map(s => sampleCount(snapped.start, s.range.end, settings.sampleRate))) : 0;
   const audioSamples = opts.pictureOnly ? undefined : Math.max(1, sampleCount(snapped.start, snapped.end, settings.sampleRate), splitEnd);
-  const graph = await buildFilterGraph(project, timeline, snapped, {
+  // Multi-output software runs open one libx264 encoder per split in the same process; bound per-output
+  // threads so 4-8 parallel encoders do not each spin up a full host-sized thread pool and frame lookahead buffer.
+  const splitSoftwareThreads = encoder === "libx264" && (opts.splits?.length ?? 0) > 1
+    ? ["-threads", String(Math.max(1, Math.min(opts.splits!.length > 4 ? 2 : 4, Math.floor(availableParallelism() / opts.splits!.length))))]
+    : [];
+  const outputOptions = (pixelFormat: string) => [
+    "-map_chapters", "-1",
+    "-c:v", encoder,
+    ...encodingArgs,
+    ...splitSoftwareThreads,
+    // Bound the amount of video a random seek must decode in an editor preview.
+    ...(quality === "preview" ? ["-g", String(Math.max(1, Math.round(settings.fps / 2)))] : []),
+    "-pix_fmt", pixelFormat,
+    "-r", fnum(settings.fps),
+    ...(opts.pictureOnly ? [] : audioEncoding(settings, quality === "preview" && opts.exportHeight !== undefined)),
+    ...(quality === "preview" && !opts.pictureOnly && !opts.splits?.length ? previewClock(settings) : []),
+    ...(opts.cacheIntermediate ? [] : ["-movflags", "+faststart"]),
+    ...(opts.extraArgs ?? []),
+  ];
+  const outputArgs = outputOptions(pixelFormat);
+  const native = await nativeMovie(project, timeline, snapped, output, size, opts, outputArgs);
+  if (native) return native;
+  // On a native miss, render the same parent graph as normal, then trim its output by
+  // frame number. Replanning at the window start changes fractional source placement.
+  const section = opts.playbackSection ? snapRange(opts.playbackSection, settings.fps) : snapped;
+  const splits = opts.playbackSection ? [{ range: snapped, output }] : opts.splits;
+  const graph = await buildFilterGraph(project, timeline, section, {
     outputHdr: opts.videoEncoder.hdr,
     directPicture: !!device,
     verifyCoverEdges: opts.verifyCoverEdges ?? true,
@@ -243,33 +282,13 @@ export async function renderRange(
     captionRenderer: opts.captionRenderer,
   });
 
-  // Multi-output software runs open one libx264 encoder per split in the same process; bound per-output
-  // threads so 4-8 parallel encoders do not each spin up a full host-sized thread pool and frame lookahead buffer.
-  const splitSoftwareThreads = encoder === "libx264" && (opts.splits?.length ?? 0) > 1
-    ? ["-threads", String(Math.max(1, Math.min(opts.splits!.length > 4 ? 2 : 4, Math.floor(availableParallelism() / opts.splits!.length))))]
-    : [];
-  const outputOptions = (pixelFormat: string) => [
-    "-map_chapters", "-1",
-    "-c:v", encoder,
-    ...encodingArgs,
-    ...splitSoftwareThreads,
-    // Bound the amount of video a random seek must decode in an editor preview.
-    ...(quality === "preview" ? ["-g", String(Math.max(1, Math.round(settings.fps / 2)))] : []),
-    "-pix_fmt", pixelFormat,
-    "-r", fnum(settings.fps),
-    ...(opts.pictureOnly ? [] : audioEncoding(settings, quality === "preview" && opts.exportHeight !== undefined)),
-    ...(quality === "preview" && !opts.pictureOnly && !opts.splits?.length ? previewClock(settings) : []),
-    ...(opts.cacheIntermediate ? [] : ["-movflags", "+faststart"]),
-    ...(opts.extraArgs ?? []),
-  ];
-  const outputArgs = outputOptions(pixelFormat);
   let args: string[];
-  if (opts.splits?.length) {
-    const lines = splitLines(opts.splits, snapped, settings.fps, settings.sampleRate, !opts.pictureOnly);
+  if (splits?.length) {
+    const lines = splitLines(splits, section, settings.fps, settings.sampleRate, !opts.pictureOnly);
     await fs.appendFile(graph.scriptPath, lines, "utf8");
     graph.graph += lines;
     const inputs = graph.args.slice(0, graph.args.indexOf(graph.scriptPath) + 1);
-    args = ["-y", ...inputs, ...opts.splits.flatMap((s, k) => [
+    args = ["-y", ...inputs, ...splits.flatMap((s, k) => [
       "-map", `[sv${k}]`, ...(opts.pictureOnly ? [] : ["-map", `[sa${k}]`]), ...outputArgs, s.output,
     ])];
   } else {
@@ -348,7 +367,7 @@ export async function renderRange(
   return {
     output,
     range: snapped,
-    duration: graph.duration,
+    duration: opts.playbackSection ? snapped.end - snapped.start : graph.duration,
     width: graph.width,
     height: graph.height,
     fps: graph.fps,

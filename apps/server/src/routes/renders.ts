@@ -1,8 +1,8 @@
 import { join, resolve } from "node:path";
 import { stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
-import { TRANSITION_RENDER_REVISION, effectKind, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, lutFileStamps, mediaFilePath, parseRate, probeMedia, renderTimelineFrame, timelinePreviewDecoder, type CaptionFonts } from "@scarlet/render";
-import { clipEnd, intervalCandidates, previewPixelHeight, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planPlaybackSegments, planSegments, planTransitions, snapToFrame, timelineDuration, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { TRANSITION_RENDER_REVISION, effectKind, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, lutFileStamps, mediaFilePath, nativePictureKey, parseRate, probeMedia, renderTimelineFrame, timelinePreviewDecoder, type CaptionFonts } from "@scarlet/render";
+import { clipEnd, intervalCandidates, isPlaybackWindow, previewPixelHeight, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planPlaybackSegments, planSegments, planTransitions, snapToFrame, timelineDuration, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { Hono } from "hono";
 import { z } from "zod/v3";
 import { fullRenderContext, RenderKind, RenderRequest, type Render } from "@scarlet/shared";
@@ -12,6 +12,7 @@ import { requestAttempt, requireProjectEditAttempt } from "../services/taskAttem
 import { badRequest, conflict, notFound } from "../errors.js";
 import { requestCutPlaybackFile, waitForPlayback } from "../services/playback.js";
 import { serveFile } from "../files.js";
+import { ProgressivePlayback } from "../services/progressivePlayback.js";
 import { parseFmp4Start, serveFmp4Stream } from "../fmp4Stream.js";
 import { PreviewStreams } from "../previewStreams.js";
 import { clip, logId, throttledLog } from "../logText.js";
@@ -182,9 +183,11 @@ export function renderRoutes(ctx: Ctx) {
     // this interval, so retain the complete version identity during the transition.
     const captionStyle = layers.some(layer => layer.kind === "caption") ? timeline.captionStyle : undefined;
     const composition = transitions ? version : [timeline.background, captionStyle, layers];
+    const accel = ctx.settings().render.hwaccel;
+    const pictureInputs = monitor ? nativePictureKey(inputs, { hwaccel: accel }) : inputs;
     const key = source && !transitions
-      ? frameKey([project.id, [timeline.background, source.mediaId], source.frame, size, inputs, dependencies], false)
-      : frameKey([project.id, composition, frame, size, inputs, dependencies], transitions);
+      ? frameKey([project.id, [timeline.background, source.mediaId], source.frame, size, pictureInputs, dependencies], false)
+      : frameKey([project.id, composition, frame, size, pictureInputs, dependencies], transitions);
     const sameFormat = c.req.query("format") === `${width}x${height}@${fps}`;
     return requestFrame(c.req.raw, project.id, key, monitor ? "monitor" : framePriority(c.req.query("priority")), sameFormat ? "private, no-cache" : "no-store", async signal => {
       const time = frame / fps;
@@ -209,12 +212,12 @@ export function renderRoutes(ctx: Ctx) {
       const chromePath = ctx.options.env?.SCARLET_CHROME || undefined;
       const pictures = previewPictures(root, { signal });
       let usedProxy = false;
-      const accel = ctx.settings().render.hwaccel;
       // The editor waits on this picture: the CPU decodes it while the machine has room (`timelinePreviewDecoder`).
       const decoder = timelinePreviewDecoder(accel, await pictureDecoder(accel), !machineBusy());
       try {
         return await renderTimelineFrame(project, timeline, range, root, signal, size, {
           decoder,
+          nativeFrames: monitor && accel !== "none",
           lutRoots,
           fontDirs,
           chromePath,
@@ -235,8 +238,9 @@ export function renderRoutes(ctx: Ctx) {
   });
 
   const requireRender = (renderId: string, projectId?: string) => requireScoped(ctx.repos.renders, "render", renderId, projectId);
-  async function playbackFile(request: Request, render: Render) {
-    const file = await waitForPlayback(ctx, render, AbortSignal.any([request.signal, ctx.shutdown]));
+  async function playbackFile(request: Request, render: Render,
+    pending = waitForPlayback(ctx, render, AbortSignal.any([request.signal, ctx.shutdown]))) {
+    const file = await pending;
     if (!file) return new Response(null, { status: ctx.shutdown.aborted ? 503 : 499 });
     return serveFile(request, file, {
       cacheControl: request.method === "GET" ? "private, max-age=31536000, immutable" : "private, no-store", renderId: render.id,
@@ -348,17 +352,21 @@ export function renderRoutes(ctx: Ctx) {
     if (version !== head && !ctx.repos.versions.exists(project.id, version)) throw notFound(`version ${version}`);
     if ((body.kind === "segment" || body.kind === "playback") && !body.range) throw badRequest("range_required", "segment renders need a range");
     if (body.range && body.range.end <= body.range.start) throw badRequest("empty_range", "a render range must have a positive duration");
-    if (body.kind === "playback") {
-      const requested = body.range!;
-      const matches = (range?: TimeRange) => range?.start === requested.start && range.end === requested.end;
-      // An older desktop may still request its ten-second canonical windows.
-      if (body.quality !== "preview" || (!matches(playbackRangeAt(project, version, requested.start)) &&
-          !matches(playbackRangeAt(project, version, requested.start, true)))) {
-        throw badRequest("invalid_playback_range", "Choose a playback segment from this edit");
-      }
-    }
     const wait = c.req.query("wait") === "1";
     if (wait && body.kind !== "playback") throw badRequest("invalid_wait", "Only playback fragments support an inline response.");
+    const window = c.req.query("window") === "1";
+    if (window && !wait) throw badRequest("invalid_wait", "Playback windows need an inline response.");
+    let playbackSection: TimeRange | undefined;
+    if (body.kind === "playback") {
+      const requested = body.range!;
+      const section = playbackRangeAt(project, version, requested.start);
+      const matches = (range?: TimeRange) => range?.start === requested.start && range.end === requested.end;
+      // Only the current plan can be subdivided. Older desktops can still ask for a complete ten-second section.
+      const valid = window ? section && isPlaybackWindow(section, requested, project.settings.fps)
+        : matches(section) || matches(playbackRangeAt(project, version, requested.start, true));
+      if (body.quality !== "preview" || !valid) throw badRequest("invalid_playback_range", "Choose a playback segment from this edit");
+      if (window) playbackSection = section;
+    }
     if (body.hdrPreview && (body.kind !== "full" || body.range || body.quality !== "preview" || body.export))
       throw badRequest("invalid_hdr_preview", "HDR playback needs a full preview.");
     if (body.exportOptions && body.kind !== "export") throw badRequest("invalid_export_options", "Use an export render for custom output settings.");
@@ -389,31 +397,61 @@ export function renderRoutes(ctx: Ctx) {
       early.delete(key);
       waiting.set(key, reader);
     }
+    const request = c.req.raw;
+    const progressive = wait && c.req.query("progressive") === "1" && !request.headers.has("range");
+    let live: ProgressivePlayback | undefined, detach: (() => void) | undefined;
+    let streaming = false;
+    const release = () => {
+      detach?.();
+      if (key) waiting.delete(key);
+      if (reader?.id) ctx.renders.release(reader.id, reader.owner);
+    };
     try {
       const temporaryLevels = wait ? await ctx.renders.playbackLevels(project, version, c.req.query("stream")?.slice(0, 64)) : undefined;
       const render = await ctx.renders.withSources(project.id, version, () => ctx.db.transaction(() => {
         requireProjectEditAttempt(ctx, attempt, project.id);
         if (wait && c.req.raw.signal.aborted) return;
-        return ctx.renders.request({
+        const queued = ctx.renders.request({
           projectId: project.id,
           version,
           playbackPriority: reader?.priority,
           kind: body.range && body.kind === "full" ? "segment" : body.kind,
           range: body.range ?? null,
+          ...(playbackSection && { playbackSection }),
           quality: body.quality,
           temporaryLevels,
           hdrPreview: body.hdrPreview,
           exportOptions: body.exportOptions,
           projectSettings: project.settings,
         }, reader?.owner ?? body.owner, body.export);
-      }, "immediate")(), body.range && body.kind !== "export" ? { ranges: [body.range], settings: project.settings } : undefined);
+        if (progressive && reader?.priority === "playback" && queued.state === "queued") {
+          const feed = new ProgressivePlayback(request, ctx.shutdown);
+          detach = ctx.renders.listenForPlayback(queued, feed.accept);
+          if (detach) live = feed;
+        }
+        return queued;
+      }, "immediate")(), body.range && body.kind !== "export" ? { ranges: [playbackSection ?? body.range], settings: project.settings } : undefined);
       if (!render) return new Response(null, { status: 499 });
       if (!reader) return c.json({ render }, 201);
       reader.id = render.id;
-      return await playbackFile(c.req.raw, render);
+      const respond = (response: Response) => {
+        if (response.ok && !playbackSection && process.platform === "darwin" && nativePictureKey("", { hwaccel: render.hwaccel })) {
+          response.headers.set("X-Scarlet-Playback-Windows", "1");
+        }
+        return response;
+      };
+      if (!live) return respond(await playbackFile(request, render));
+      const published = waitForPlayback(ctx, render, live.signal);
+      const early = await Promise.race([live.started.then(() => true), published.then(() => false)]);
+      if (!early) return respond(await playbackFile(request, render, published));
+      const response = live.response();
+      // Returning the headers must not release the playback ticket or cancel
+      // the only job still producing the response body.
+      streaming = true;
+      void ctx.track(live.finish(published).finally(release), project.id);
+      return respond(response);
     } finally {
-      if (key) waiting.delete(key);
-      if (reader?.id) ctx.renders.release(reader.id, reader.owner);
+      if (!streaming) release();
     }
   });
   r.get("/exports", c => c.json({ renders: ctx.renders.exports().filter(render => !render.export?.deviceId) }));

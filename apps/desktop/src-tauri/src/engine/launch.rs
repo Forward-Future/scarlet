@@ -201,6 +201,23 @@ fn is_executable_file(path: &Path) -> bool {
     true
 }
 
+/// A dev engine runs under Node, away from the signed sidecars in the Mac app.
+pub(super) fn set_frames_env(env: &mut HashMap<String, String>, bin_dir: &Path, target: &str, development: bool) {
+    const KEY: &str = "SCARLET_NATIVE_FRAMES";
+    // An override from a standalone benchmark must never activate the Windows editor.
+    if target.contains("windows") {
+        env_remove_ci(env, &[KEY]);
+        return;
+    }
+    if !development || target != "aarch64-apple-darwin" || env.keys().any(|key| key.eq_ignore_ascii_case(KEY)) {
+        return;
+    }
+    let helper = bin_dir.join("scarlet-frames");
+    if helper.is_absolute() && is_executable_file(&helper) {
+        env.insert(KEY.into(), helper.to_string_lossy().trim_start_matches(r"\\?\").to_string());
+    }
+}
+
 fn has_bundled_whisper(bin_dir: &Path) -> bool {
     let name = if cfg!(windows) { "whisper-cli.exe" } else { "whisper-cli" };
     let candidates = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
@@ -312,6 +329,41 @@ pub(super) fn newest_mtime(dirs: &[PathBuf]) -> Option<SystemTime> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn dev_frames_require_a_supported_target_and_real_helper_and_respect_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path();
+        let mut env = HashMap::new();
+        let helper = bin.join("scarlet-frames");
+        std::fs::write(&helper, b"").unwrap();
+        set_frames_env(&mut env, bin, "aarch64-apple-darwin", true);
+        assert!(env.is_empty());
+        std::fs::write(&helper, b"built").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        set_frames_env(&mut env, bin, "aarch64-apple-darwin", true);
+        assert_eq!(env["SCARLET_NATIVE_FRAMES"], helper.to_string_lossy().trim_start_matches(r"\\?\"));
+        env.clear();
+        std::fs::copy(&helper, bin.join("scarlet-frames.exe")).unwrap();
+        for development in [false, true] {
+            env.insert("scarlet_native_frames".into(), bin.join("scarlet-frames.exe").display().to_string());
+            set_frames_env(&mut env, bin, "x86_64-pc-windows-msvc", development);
+            assert!(env.is_empty());
+        }
+        set_frames_env(&mut env, bin, "aarch64-apple-darwin", false);
+        assert!(env.is_empty());
+        for target in ["x86_64-apple-darwin", "x86_64-unknown-linux-gnu"] {
+            set_frames_env(&mut env, bin, target, true);
+            assert!(env.is_empty());
+        }
+        env.insert("SCARLET_NATIVE_FRAMES".into(), "off".into());
+        set_frames_env(&mut env, bin, "aarch64-apple-darwin", true);
+        assert_eq!(env["SCARLET_NATIVE_FRAMES"], "off");
+    }
 
     #[test]
     fn newest_mtime_sees_new_files() {

@@ -16,6 +16,7 @@ import {
   lutFileStamps,
   masterSoundEffects,
   mediaFilePath,
+  nativePictureKey,
   MissingFilterError,
   missingTextFilterMessage,
   NO_DRAWTEXT,
@@ -55,6 +56,8 @@ export interface RenderInput {
   version: string;
   kind: RenderKind;
   range: TimeRange | null;
+  /** Parent section used to plan a shorter playback file. */
+  playbackSection?: TimeRange;
   quality: "preview" | "delivery";
   /** A viewer may need this playback fragment next. Its bytes are identical to an opened fragment. */
   speculative?: boolean;
@@ -196,6 +199,7 @@ export function renderKeyFor(
       ...(input.kind === "export" ? { exportOptions: input.exportOptions } : {}),
       version: input.version,
       range: input.range,
+      ...(input.playbackSection && { playbackSection: input.playbackSection }),
       kind: input.kind,
       quality: input.quality,
       projectId: input.projectId,
@@ -378,7 +382,7 @@ export function computeRenderContentKey(
   mode?: "local" | "export",
   legacyTransitions = false,
   sources?: SourceStats,
-  previousRevision?: PreviousMix | "before-frame-placement" | "before-overlay-end",
+  previousRevision?: PreviousMix | "before-frame-placement" | "before-overlay-end" | "before-native-pictures" | "other-renderer",
 ): string | undefined {
   if (input.kind === "export") {
     const source = computeRenderContentKey(ctx, versions, project, { ...input, kind: "full", range: null },
@@ -386,14 +390,20 @@ export function computeRenderContentKey(
     return source && "export-v1-" + sha256(stableStringify([source, input.version, input.range, input.exportOptions])) + ASSEMBLY_REVISION;
   }
   const full = input.kind === "full" && input.range === null;
-  const previousMix = previousRevision === "before-frame-placement" || previousRevision === "before-overlay-end" ? undefined : previousRevision;
+  const previousMix = typeof previousRevision === "number" || previousRevision === "5-before-clock" ? previousRevision : undefined;
   if (!full && ((input.kind !== "segment" && input.kind !== "playback") || input.quality !== "preview" || !input.range)) return undefined;
   const entry = resolveRenderVersion(ctx, versions, project, input.version);
-  const range = full ? { start: 0, end: entry.duration } : snapRange(input.range!, project.settings.fps);
+  const range = full ? { start: 0, end: entry.duration } : snapRange(input.playbackSection ?? input.range!, project.settings.fps);
   if (range.end <= range.start) return undefined;
   const settings = ctx.settings().render;
+  const hwaccel = output?.hwaccel ?? settings.hwaccel;
+  const encoder = hwaccel + (input.hdrPreview ? "-hdr" : "");
+  const otherRenderer = previousRevision === "other-renderer";
+  const best = input.exportOptions?.bestQuality;
+  if (otherRenderer && (input.audioOnly || hwaccel === "none" || input.hdrPreview || best)) return undefined;
   const format = { quality: input.quality, height: output?.height ?? renderOutputHeight(ctx, project.settings, input),
-    encoder: (output?.hwaccel ?? settings.hwaccel) + (input.hdrPreview ? "-hdr" : "") };
+    encoder: input.audioOnly || (previousRevision !== undefined && !otherRenderer) ? encoder
+      : nativePictureKey(encoder, { hwaccel, hdrPreview: input.hdrPreview, best }, otherRenderer ? "other-renderer" : undefined) };
   const window = full ? entry : windowRenderVersion(entry, range, project.settings, legacyTransitions ? undefined : project, previousMix === 4);
   // Only during recovery, verify the original, wider set of stamps before upgrading the queued job.
   const scope = previousMix === 4 && (masterSoundEffects(entry.timeline).length || hasScopedLoudness(entry.timeline)) ? entry : window;
@@ -405,6 +415,8 @@ export function computeRenderContentKey(
     previousMix,
     previousPlacement: previousRevision === "before-frame-placement",
     previousOverlayEnd: previousRevision === "before-overlay-end",
+    previousPictureClock: previousRevision === "before-native-pictures",
+    assembled: full,
     ...(captions && { captionRenderer: captions.renderer }),
   };
   const root = ctx.paths.media(project.id);
@@ -449,7 +461,8 @@ export function computeRenderContentKey(
   // Playback of a newly imported recording can overlap its background hash. The source
   // path and physical stamp identify its bytes both before and after that hash arrives.
   const content = playbackSegmentKey(entry, scope, originals, range, drawn, legacyTransitions);
-  return "range-v2-" + sha256(stableStringify([input.kind, input.projectId, input.range, content, stamps, luts, pictureInputs, ...(captions ? [captions] : []),
+  return "range-v2-" + sha256(stableStringify([input.kind, input.projectId, input.range,
+    ...(input.playbackSection ? [input.playbackSection] : []), content, stamps, luts, pictureInputs, ...(captions ? [captions] : []),
     ...(input.audioOnly ? ["audio-only"] : []), ...(input.temporaryLevels ? [hasScopedLoudness(timeline) ? "temporary-levels-2" : "temporary-levels"] : [])])) +
     ASSEMBLY_REVISION + clockSuffix();
 }

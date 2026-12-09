@@ -5,6 +5,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { createProject, emptyTimeline, makeMediaClip } from "@scarlet/timeline";
 import { resolveFfmpeg, runCapture } from "./exec.js";
 import { buildFilterGraph } from "./graph.js";
+import { nativePlan } from "./nativePlan.js";
 import { segmentKey } from "./segmentKey.js";
 
 let dir: string;
@@ -277,6 +278,15 @@ it("never leaks the next scene frame past sourceOut on off-grid 23.976fps B-roll
     if (!withClock) delete (asset as Partial<typeof asset>).previewClock;
     else asset.previewClock = { frameRate: "24000/1001", startPts: 0, videoStart: 0 };
     Object.assign(clip, { speed: 1, videoFadeOut: 0, transform: undefined, ...patch });
+    const plan = await nativePlan(project, timeline, {
+      start: startFrame / projFps, count: endFrame - startFrame, mediaRoot: dir, width, height, format: "bgra",
+    });
+    expect(plan).toBeDefined();
+    const frames = plan!.frames.flatMap(group => group.map(layer => layer.seek
+      ? Math.ceil(layer.time * rate - 1e-7) + layer.step! : Math.round(layer.time * rate)));
+    expect(frames).toHaveLength(46);
+    if (withClock) expect(Math.max(...frames)).toBe(320);
+    else expect(plan!.frames[45]![0]!.sourceOut).toBe(sourceOut);
     const graph = await buildFilterGraph(project, timeline, { start: startFrame / projFps, end: endFrame / projFps }, {
       mediaRoot: dir, width, height, pictureOnly: true,
     });
@@ -325,6 +335,11 @@ it("never leaks the frame before sourceIn when a clip starts right on a scene cu
   timeline.tracks[0]!.clips = [clip];
   const projFps = project.settings.fps;
   const startFrame = 295, endFrame = 315;
+  const plan = await nativePlan(project, timeline, {
+    start: startFrame / projFps, count: endFrame - startFrame, mediaRoot: dir, width, height, format: "bgra",
+  });
+  expect(plan).toBeDefined();
+  expect(Math.min(...plan!.frames.flatMap(group => group.map(layer => Math.round(layer.time * rate))))).toBe(48);
   const graph = await buildFilterGraph(project, timeline, { start: startFrame / projFps, end: endFrame / projFps }, {
     mediaRoot: dir, width, height, pictureOnly: true,
   });

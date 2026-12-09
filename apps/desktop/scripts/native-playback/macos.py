@@ -12,6 +12,7 @@ import contextlib
 import fcntl
 import json
 import os
+import platform
 from pathlib import Path
 import shlex
 import shutil
@@ -72,6 +73,11 @@ def prepare(args):
     subprocess.run(["rsync", "-a", "--exclude=node_modules", "--exclude=target", "--exclude=dist", "--exclude=binaries",
                     "--exclude=.git", "--relative", "./apps/web", "./apps/desktop", "./skills",
                     "./package.json", "./CHANGELOG.md", "./changelog", "./pnpm-lock.yaml", "./pnpm-workspace.yaml", "./tsconfig.base.json", str(tree)], check=True, cwd=repo)
+    # Newer desktop builds compile the native frame helper from this checkout. Older benchmark
+    # baselines have no helper, so keep the original FFmpeg-only setup for them.
+    frames = Path("packages/render/native/mac")
+    if (repo / frames / "build.mjs").is_file():
+        shutil.copytree(repo / frames, tree / frames, ignore=shutil.ignore_patterns("dist"))
     link_installed_modules(repo, tree)
     # Vite must not reload the private window when a different chat rebuilds
     # a package. Freeze the actual renderer runtime for the entire trial.
@@ -107,7 +113,12 @@ def prepare(args):
     cfg["identifier"] = identifier
     window = cfg["app"]["windows"][0]
     window.update(visible=False, focus=False, focusable=False, backgroundThrottling="disabled", width=1280, height=800)
-    cfg["bundle"].update(externalBin=[], resources={})
+    mac = native / "tauri.macos.conf.json"
+    if mac.exists():
+        cfg["bundle"]["externalBin"] = json.loads(mac.read_text())["bundle"]["externalBin"]
+        mac.unlink()  # The private shell needs only the renderer from this overlay.
+    sidecars = [name for name in cfg["bundle"].get("externalBin", []) if name == "binaries/scarlet-frames"]
+    cfg["bundle"].update(externalBin=sidecars, resources={})
     cfg_file.write_text(json.dumps(cfg, indent=2))
     for name in ["macos-view.m", "mute.js"]:
         shutil.copyfile(HERE / name, native / name)
@@ -200,6 +211,10 @@ def start(args):
            "SCARLET_TELEMETRY_ENABLED": "false", "SCARLET_BENCH_LIBRARY": str(data), "SCARLET_ENGINE_CMD": shlex.join(cmd),
            "SCARLET_BENCH_DRAWABLE": "0" if args.ordered_out else "1",
            "SCARLET_BIN_DIR": os.environ.get("SCARLET_BIN_DIR", "/Applications/Scarlet.app/Contents/MacOS")}
+    # The private shell supplies SCARLET_ENGINE_CMD, so the launcher's ordinary dev resolution
+    # does not apply. Select its own compiled helper unless the trial explicitly disables it.
+    if not args.engine and platform.machine() == "arm64" and "binaries/scarlet-frames" in cfg["bundle"].get("externalBin", []):
+        env.setdefault("SCARLET_NATIVE_FRAMES", str(work / "target/debug/scarlet-frames"))
     logfile = open(work / "native.log", "w")
     child = subprocess.Popen(["pnpm", "desktop:dev"], cwd=tree, env=env, stdout=logfile, stderr=subprocess.STDOUT, start_new_session=True)
     stopped = False

@@ -3,6 +3,7 @@
  * them with abort support, parsing `-progress` output, and a spawn counter
  * that tests use to prove the segment cache avoided work.
  */
+import { pipeline } from "node:stream/promises";
 import { spawn, spawnSync, type ChildProcess, type StdioOptions } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { availableParallelism, homedir, loadavg } from "node:os";
@@ -523,6 +524,10 @@ export function runCapture(bin: string, args: string[], opts: CaptureOptions = {
 }
 
 export interface RunFfmpegOptions {
+  /** A fragmented media output on stdout in place of textual progress. */
+  onMedia?: (chunk: Buffer) => void;
+  /** A backpressured raw picture stream. Reject a short input even if the encoder exits successfully. */
+  frames?: AsyncIterable<Buffer>;
   ffmpegPath?: string;
   signal?: AbortSignal;
   /** Called with the output timestamp (seconds) each time ffmpeg reports progress. */
@@ -532,21 +537,38 @@ export interface RunFfmpegOptions {
 /**
  * Run ffmpeg with `-progress pipe:1` and parse `out_time` for progress.
  * `args` is everything after the binary; `-hide_banner -nostdin -loglevel error`
- * are prepended. Stdout is reserved for progress, so callers that want media on
- * stdout should use `runCapture` instead.
+ * are prepended. Use onMedia for binary output or onProgress for text, never both.
  */
 export function runFfmpeg(args: string[], opts: RunFfmpegOptions = {}): Promise<{ stderr: string }> {
   const bin = resolveFfmpeg(opts.ffmpegPath);
   const full: string[] = [...FFMPEG_BASE_ARGS];
+  if (opts.onProgress && opts.onMedia) throw new Error("FFmpeg stdout already carries media");
   if (opts.onProgress) full.push("-progress", "pipe:1", "-nostats");
   full.push(...args);
 
   let err = "";
   let pending = "";
-  return spawnManaged(bin, full, ["ignore", opts.onProgress ? "pipe" : "ignore", "pipe"], opts.signal, {
+  let writing: Promise<void> | undefined;
+  let inputError: unknown;
+  return spawnManaged(bin, full, [opts.frames ? "pipe" : "ignore", opts.onProgress || opts.onMedia ? "pipe" : "ignore", "pipe"], opts.signal, {
     getStderr: () => err,
+    onSettled: async () => {
+      await writing;
+      if (inputError) throw inputError;
+    },
     onSpawn(child) {
+      if (opts.frames) {
+        writing = pipeline(opts.frames, child.stdin!, { signal: opts.signal }).catch((error: unknown) => {
+          inputError = error;
+          child.kill("SIGKILL");
+        });
+      }
       child.stdout?.on("data", (chunk: Buffer) => {
+        if (opts.onMedia) {
+          try { opts.onMedia(chunk); }
+          catch (error) { inputError = error; child.kill("SIGKILL"); }
+          return;
+        }
         pending += chunk.toString("utf8");
         const lines = pending.split(/\r?\n/);
         pending = lines.pop() ?? "";
@@ -617,6 +639,27 @@ export async function ffmpegMajor(ffmpegPath?: string): Promise<number | undefin
   const line = await ffmpegVersion(ffmpegPath);
   const m = /version\s+n?(\d+)\./i.exec(line);
   return m ? Number(m[1]) : undefined;
+}
+
+/** Older setts versions evaluate expressions on the output clock unconditionally.
+ * Newer versions need prescale enabled to give the same exact integer timestamps. */
+const readSettsClock = cachedPerBinary(async bin => {
+  const { stdout } = await runCapture(bin, ["-hide_banner", "-h", "bsf=setts"], { signal: AbortSignal.timeout(5000) });
+  const help = stdout.toString();
+  if (!/^\s*-time_base\s/m.test(help)) return undefined;
+  return /^\s*-prescale\s/m.test(help) ? ":prescale=1" : "";
+});
+
+/** One cancelled section can leave the shared capability probe to its other readers. */
+export async function settsClock(ffmpegPath?: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const result = readSettsClock(ffmpegPath);
+  if (!signal) return result;
+  return new Promise<Awaited<typeof result>>((resolve, reject) => {
+    const cancel = () => reject(signal.reason);
+    signal.addEventListener("abort", cancel, { once: true });
+    result.then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel));
+  });
 }
 
 /** Some bundled builds omit the local byte-range protocols. */

@@ -94,6 +94,180 @@ it("prepares only the requested canonical fragments of the saved cut and reuses 
   expect(encode).toHaveBeenCalledTimes(2);
 });
 
+function requestPlayback(start: number, end: number, query = "wait=1&window=1", changes: Record<string, unknown> = {}) {
+  const { ctx, app } = workspace;
+  return app.request(`/api/projects/${project.id}/renders?${query}`, {
+    method: "POST", headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ kind: "playback", quality: "preview", version, range: { start, end }, ...changes }),
+  });
+}
+
+it("accepts playback windows only for exact inline preview splits of the saved section", async () => {
+  const { ctx } = workspace;
+  const request = vi.spyOn(ctx.renders, "request");
+  const draw = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, range, _cache, file) => {
+    writeFileSync(file, JSON.stringify(range));
+  });
+  for (const response of await Promise.all([
+    requestPlayback(0, 1, "window=1"), requestPlayback(0, 1, "wait=1"),
+    requestPlayback(0, 1, undefined, { quality: "delivery" }), requestPlayback(0, 1, undefined, { kind: "segment" }),
+    requestPlayback(0, 1.001), requestPlayback(1, 3), requestPlayback(3, 5), requestPlayback(0, 4), requestPlayback(1, 10),
+  ])) expect(response.status).toBe(400);
+  expect(request).not.toHaveBeenCalled();
+
+  const section = { start: 0, end: 4 };
+  const windows = [{ start: 0, end: 1 }, { start: 1, end: 4 }, { start: 3, end: 4 }, { start: 0, end: 3 }];
+  for (const { start, end } of windows) {
+    const result = await requestPlayback(start, end, undefined, { playbackSection: { start: 0, end: 10 } });
+    expect(await result.json()).toEqual({ start, end });
+    expect(draw.mock.calls.at(-1)![5].playbackSection).toEqual(section);
+  }
+  expect(await (await requestPlayback(0, 1)).json()).toEqual(windows[0]);
+  expect(draw).toHaveBeenCalledTimes(windows.length);
+  const rows = ctx.repos.renders.select();
+  expect(new Set(rows.map(r => r.key)).size).toBe(windows.length);
+  expect(new Set(rows.map(r => r.previewContentKey)).size).toBe(windows.length);
+  for (const range of windows) expect(rows).toContainEqual(expect.objectContaining({
+    range, playbackSection: section, durationSeconds: range.end - range.start, state: "done",
+  }));
+  for (const end of [4, 10]) {
+    const whole = await requestPlayback(0, end, "wait=1", { playbackSection: section });
+    expect(await whole.json()).toEqual({ start: 0, end });
+    expect(draw.mock.calls.at(-1)![5].playbackSection).toBeUndefined();
+  }
+  expect(draw).toHaveBeenCalledTimes(windows.length + 2);
+});
+
+function progressiveRequest(query = "", signal?: AbortSignal, rangeHeader?: string) {
+  const { ctx, app } = workspace;
+  const range = planPlaybackSegments(project, ctx.repos.versions.get(project.id, version)!.timeline)[0]!;
+  return app.request("/api/projects/" + project.id + "/renders?wait=1&progressive=1" + query, {
+    method: "POST", signal, headers: { Authorization: "Bearer " + accessToken(ctx), "Content-Type": "application/json",
+      ...(rangeHeader && { Range: rangeHeader }) },
+    body: JSON.stringify({ kind: "playback", quality: "preview", version, range }),
+  });
+}
+
+it("progressive playback sends the prefix before publication and keeps later readers on the complete file", async () => {
+  const { ctx } = workspace;
+  const done = Promise.withResolvers<void>();
+  const ticket = "ad02aef5-6c3d-4407-bc3a-a99365538ff4";
+  ctx.repos.settings.update({ render: { hwaccel: "auto" } });
+  vi.stubEnv("SCARLET_NATIVE_FRAMES", process.execPath);
+  const windows = process.platform === "darwin" ? "1" : null;
+  const request = vi.spyOn(ctx.renders, "request");
+  const render = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, file, opts) => {
+    const source = Buffer.from("first");
+    opts.onPlaybackChunk?.(source);
+    source.fill(0);
+    opts.onProgress?.(.3);
+    await done.promise;
+    opts.onPlaybackChunk?.(Buffer.from("second"));
+    writeFileSync(file, "firstsecondtail");
+  });
+  const stop = AbortSignal.timeout(3000);
+  try {
+    const response = await progressiveRequest("&ticket=" + ticket, stop);
+    expect(response.headers.get("X-Scarlet-Progressive")).toBe("1");
+    expect(response.headers.get("Content-Type")).toBe("video/mp4");
+    expect(response.headers.get("X-Scarlet-Playback-Windows")).toBe(windows);
+    expect(response.headers.get("Access-Control-Expose-Headers")).toContain("X-Scarlet-Playback-Windows");
+    expect(response.headers.has("Content-Length")).toBe(false);
+    const reader = response.body!.getReader();
+    expect(Buffer.from((await reader.read()).value!).toString()).toBe("first");
+    expect(ctx.repos.renders.select()[0]?.state).toBe("running");
+    expect((await progressiveRequest("&ticket=" + ticket)).status).toBe(409);
+    const later = progressiveRequest();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    done.resolve();
+    const tail = [];
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      tail.push(value);
+    }
+    expect(Buffer.concat(tail).toString()).toBe("secondtail");
+    const complete = await later;
+    expect(complete.headers.has("X-Scarlet-Progressive")).toBe(false);
+    expect(await complete.text()).toBe("firstsecondtail");
+    await settle();
+    const warm = await progressiveRequest("&ticket=" + ticket);
+    expect(warm.headers.has("X-Scarlet-Progressive")).toBe(false);
+    expect(warm.headers.get("X-Scarlet-Playback-Windows")).toBe(windows);
+    expect(await warm.text()).toBe("firstsecondtail");
+    expect(render).toHaveBeenCalledOnce();
+    ctx.repos.settings.update({ render: { hwaccel: "none" } });
+    const software = await progressiveRequest("&priority=ahead");
+    expect(software.headers.has("X-Scarlet-Playback-Windows")).toBe(false);
+    expect(await software.text()).toBe("firstsecondtail");
+  } finally { done.resolve(); vi.unstubAllEnvs(); }
+});
+
+it.each(["standby", "ahead", "range", "silent"])("progressive playback keeps the normal %s file response", async mode => {
+  const { ctx } = workspace;
+  const render = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, file) => {
+    writeFileSync(file, "complete");
+  });
+  const response = await progressiveRequest(mode === "range" || mode === "silent" ? "" : "&priority=" + mode,
+    undefined, mode === "range" ? "bytes=2-4" : undefined);
+  expect(!!render.mock.calls[0]![5].onPlaybackChunk).toBe(mode === "silent");
+  expect(response.headers.has("X-Scarlet-Progressive")).toBe(false);
+  expect(response.status).toBe(mode === "range" ? 206 : 200);
+  expect(await response.text()).toBe(mode === "range" ? "mpl" : "complete");
+});
+
+it.each(["mismatch", "truncated", "failed"])("progressive playback rejects a %s result after sending bytes", async mode => {
+  const done = Promise.withResolvers<void>();
+  vi.spyOn(workspace.ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, file, opts) => {
+    opts.onPlaybackChunk!(Buffer.from("live"));
+    await done.promise;
+    if (mode === "failed") throw new Error("encoding failed");
+    writeFileSync(file, mode === "mismatch" ? "diff-tail" : "li");
+  });
+  try {
+    const response = await progressiveRequest("", AbortSignal.timeout(3000));
+    const reader = response.body!.getReader();
+    expect(Buffer.from((await reader.read()).value!).toString()).toBe("live");
+    done.resolve();
+    await expect(reader.read()).rejects.toThrow();
+  } finally { done.resolve(); }
+});
+
+it("progressive playback bounds slow readers and fills the exact remaining bytes from disk", async () => {
+  const fileBytes = Buffer.concat([Buffer.alloc(2 * 1024 * 1024, 27), Buffer.alloc(513, 12)]);
+  vi.spyOn(workspace.ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, file, opts) => {
+    opts.onPlaybackChunk!(fileBytes.subarray(0, -513));
+    opts.onPlaybackChunk!(fileBytes.subarray(-513));
+    writeFileSync(file, fileBytes);
+  });
+  const response = await progressiveRequest();
+  const reader = response.body!.getReader();
+  const parts = [(await reader.read()).value!];
+  expect(parts[0]!.length).toBeLessThan(fileBytes.length - 513);
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+  }
+  expect(Buffer.concat(parts).equals(fileBytes)).toBe(true);
+});
+
+it.each(["request", "body"])("progressive playback cancellation through the %s releases the only owner", async via => {
+  const { ctx } = workspace;
+  const disconnect = new AbortController();
+  const render = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, _file, opts) => {
+    opts.onPlaybackChunk!(Buffer.from("live"));
+    await new Promise<void>(resolve => opts.signal!.addEventListener("abort", () => resolve(), { once: true }));
+  });
+  const response = await progressiveRequest("", AbortSignal.any([disconnect.signal, AbortSignal.timeout(3000)]));
+  expect(response.headers.get("X-Scarlet-Progressive")).toBe("1");
+  if (via === "body") await response.body!.cancel();
+  else disconnect.abort();
+  await settle();
+  expect(render.mock.calls[0]![5].signal!.aborted).toBe(true);
+  expect(ctx.repos.renders.select()[0]?.state).toBe("cancelled");
+});
+
 it("checks prepare positions before warming and skips paused projects and complete previews", async () => {
   const { ctx } = workspace;
   const encode = vi.spyOn(ctx.render, "renderPlaybackSegment");

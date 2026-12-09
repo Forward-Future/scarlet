@@ -189,3 +189,29 @@ it("follows newly created projects in standalone MCP sessions while still isolat
     await standalone.close();
   }
 });
+
+it("keeps each project's cancellation signals alive until pause or Trash, then renews them", async () => {
+  const { ctx } = workspace;
+  const { id } = (await api.createProject({ name: "Cancellation" })).project;
+  const policy = new AbortController();
+  const read = AbortSignal.any([ctx.projectSignal(id), policy.signal]);
+  const cached = AbortSignal.any([ctx.mediaSignal(id), policy.signal]);
+  // A later worker can compose these again after the original caller has gone.
+  expect(ctx.projectSignal(id)).toBe(ctx.projectSignal(id));
+  expect(ctx.mediaSignal(id)).toBe(ctx.mediaSignal(id));
+  const edit = AbortSignal.any([ctx.shutdown, read]);
+  const cache = AbortSignal.any([ctx.shutdown, cached]);
+  await api.updateProject(id, { mediaPaused: true });
+  expect(cache.aborted).toBe(true);
+  expect(edit.aborted).toBe(false);
+  await api.updateProject(id, { mediaPaused: false });
+  const resumed = ctx.mediaSignal(id);
+  expect(resumed.aborted).toBe(false);
+  await api.deleteProject(id);
+  expect(edit.aborted).toBe(true);
+  expect(resumed.aborted).toBe(true);
+  expect(ctx.projectSignal(second).aborted).toBe(false);
+  await api.restoreProject(id);
+  expect(ctx.projectSignal(id).aborted).toBe(false);
+  expect(ctx.mediaSignal(id).aborted).toBe(false);
+});

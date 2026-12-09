@@ -4,16 +4,18 @@
  * the encoded streams.
  */
 import { randomUUID } from "node:crypto";
+import { PlaybackMux, playbackTracks } from "./playbackMux.js";
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { mergeRanges, planPlaybackSegments, planSegments, sourceClockAnchors, timelineDuration, TimelinePlanningError } from "@scarlet/timeline";
+import { isPlaybackWindow, mergeRanges, planPlaybackSegments, planSegments, sourceClockAnchors, timelineDuration, TimelinePlanningError } from "@scarlet/timeline";
 import type { Clip, Project, Timeline, TimeRange } from "@scarlet/timeline";
 import { hdrEncoder } from "./hdrExport.js";
 import { withRenderEncoder } from "./encoder.js";
 import { captionRendererKind, hasVisibleCaptions } from "./chromeCaptions.js";
 import { FfmpegError, LOCAL_MEDIA_INPUT, failureReason, logElapsed, logRender, requireDrawtext, runFfmpeg, sampleCount, spawnObserver } from "./exec.js";
 import { copyOriginalPicture, wholeOriginalPicture } from "./pictureCopy.js";
+import { deliveryRuns, nativeMovie, nativePictureKey, nativeUhdDelivery, pictureConcurrency } from "./nativeMovie.js";
 import { renderProgramAudio, renderSectionSound } from "./programAudio.js";
 import { outputSize, renderRange, type RenderOptions } from "./render.js";
 import { RenderEtaEstimator, segmentComplexity } from "./renderEta.js";
@@ -145,6 +147,8 @@ export interface CachedRenderOptions extends RenderOptions {
   segmentSeconds?: number;
   /** Segments rendered at once (default 1; ffmpeg is already multi-threaded). */
   concurrency?: number;
+  /** The desktop chose its worker count from this machine. An explicit limit always wins. */
+  automaticConcurrency?: boolean;
 }
 
 export interface CachedRenderResult {
@@ -225,9 +229,15 @@ async function writeRun(project: Project, timeline: Timeline, segments: SegmentI
   const [part] = segmentTimelines(timeline, [range]);
   const temps = segments.map(segment => `${segment.file}.${randomUUID()}.part.mp4`);
   try {
-    const result = await renderRange(project, part!, range, temps[0]!, {
-      ...opts, cacheIntermediate: true, onProgress: undefined, splits: segments.map((segment, k) => ({ range: segment.range, output: temps[k]! })),
-    });
+    const split = { ...opts, cacheIntermediate: true,
+      splits: segments.map((segment, k) => ({ range: segment.range, output: temps[k]! })) };
+    // An unsupported delivery run goes back through the original individual
+    // sections. Never build a different FFmpeg graph across their cut points.
+    const result = opts.quality === "delivery"
+      ? await nativeMovie(project, part!, range, temps[0]!,
+          outputSize(project.settings, opts.quality, opts.height, opts.exportHeight), split, [])
+      : await renderRange(project, part!, range, temps[0]!, { ...split, onProgress: undefined });
+    if (!result) return;
     for (const [k, segment] of segments.entries()) {
       if (result.captionFallback) keepAsDrawtext(segment);
       await publishRenderFile(temps[k]!, segment.file, "cache", opts.signal);
@@ -330,35 +340,52 @@ export async function renderPlaybackSegment(project: Project, timeline: Timeline
   }
   const warnings: string[] = [];
   const videoEncoder = opts.videoEncoder;
-  const encoder = videoEncoder.cacheKey;
+  const { fps, sampleRate } = project.settings;
+  const section = opts.playbackSection ?? range;
+  if (opts.playbackSection && !isPlaybackWindow(section, range, fps)) throw new Error("Invalid playback window");
+  // Key windows by the entire section's inputs and their relative frames. The same
+  // source at a different edit position can still reuse the picture.
+  const skip = sampleCount(section.start, range.start, sampleRate);
+  const windowKey = opts.playbackSection
+    ? `-window-${Math.round((range.start - section.start) * fps)}-${Math.round((range.end - section.start) * fps)}` : "";
+  const encoder = nativePictureKey(videoEncoder.cacheKey, opts) + windowKey;
   await fs.mkdir(cacheDir, { recursive: true });
   const media = new Map(project.media.map(asset => [asset.id, asset]));
   const transitions = planTransitions(pictureTimeline(project, timeline), media, project.settings.fps);
-  const [part] = segmentTimelines(transitions.timeline, [range]);
+  const [part] = segmentTimelines(transitions.timeline, [section]);
   const captionRenderer = captionRendererKind({ captionRenderer: opts.captionRenderer, chromePath: opts.chromePath });
-  const seg = segmentInfo(project, part!, range, cacheDir, { quality, height: size.height, encoder, pictureOnly: true, allowProxy: !!opts.pictureSource, captionRenderer }, opts.mediaRoot, media, transitions, opts.lutRoots, captionFonts(opts));
+  const seg = segmentInfo(project, part!, section, cacheDir, { quality, height: size.height, encoder, pictureOnly: true, allowProxy: !!opts.pictureSource, captionRenderer }, opts.mediaRoot, media, transitions, opts.lutRoots, captionFonts(opts));
+  seg.range = range;
   seg.cached = await fileHasContent(seg.file);
-  if (!seg.cached && captionRenderer === "drawtext" && hasVisibleCaptions(part!, range, project.settings.fps, project.settings.sampleRate)) {
+  if (!seg.cached && captionRenderer === "drawtext" && hasVisibleCaptions(part!, section, fps, sampleRate)) {
     await requireDrawtext("draw the video’s captions", opts.ffmpegPath);
   }
   // A level or soundtrack change can reuse the picture, including one made by a full preview.
   const wasCached = seg.cached;
+  const samples = sampleCount(range.start, range.end, project.settings.sampleRate);
+  const live = !wasCached && opts.onPlaybackChunk && videoEncoder.name === "h264_videotoolbox"
+    ? new PlaybackMux(samples, opts, skip) : undefined;
   const sound = await renderWithSound(opts.signal, async signal => {
     warnings.push(...await fillSegment(project, part!, seg, {
-      ...opts, signal, transitions, videoEncoder, quality, pictureOnly: true, editorWaiting: true,
+      ...opts, signal, transitions, videoEncoder, quality, pictureOnly: true, editorWaiting: true, playbackMux: live,
       onProgress: opts.onProgress ? fraction => opts.onProgress!(Math.min(0.92, Math.max(0, fraction) * 0.92)) : undefined,
     }));
-  }, signal => renderSectionSound(project, timeline, range, cacheDir, { ...opts, signal, onMixWarning: warning => warnings.push(warning) }));
+  }, async signal => {
+    const file = await renderSectionSound(project, timeline, section, cacheDir, { ...opts, signal, onMixWarning: warning => warnings.push(warning) });
+    live?.mixed(file);
+    return file;
+  }).catch(error => { live?.cancel(); throw error; });
+  const streamed = await live?.finish();
   const result: PlaybackSegmentResult = { warnings: [...new Set(warnings)], ...(seg.key === seg.drawtext?.key && { captionFallback: true }) };
-  const samples = sampleCount(range.start, range.end, project.settings.sampleRate);
   // `seg.file` is where the section was kept: its drawtext place when FFmpeg's text drew captions Chrome was to draw.
-  const remux = playbackRemuxFile(seg.file, samples, sound);
+  const remux = playbackRemuxFile(seg.file, samples, sound, skip);
   // The same section of footage at a new place on the timeline (every one after a cut) is the same bytes: they
   // are made once beside the section and handed out from there.
-  if (await fileHasContent(remux) && await placeFile(remux, output).then(() => true, () => false)) return result;
+  if (!streamed && await fileHasContent(remux) && await placeFile(remux, output).then(() => true, () => false)) return result;
   opts.onProgress?.(wasCached ? 0.55 : 0.95);
   await withStagedFile(remux, "part.mp4", async staged => {
-    await remuxForPlayback(seg.file, samples, staged, opts, sound);
+    if (streamed) await fs.writeFile(staged, streamed, { signal: opts.signal });
+    else await remuxForPlayback(seg.file, samples, staged, opts, sound, skip);
     // A copy that can't be kept beside the section (one being cleared, a name in use on Windows) still serves this render.
     const kept = await publishRenderFile(staged, remux, "cache", opts.signal).then(() => true, (error: Error) => {
       opts.signal?.throwIfAborted();
@@ -369,7 +396,7 @@ export async function renderPlaybackSegment(project: Project, timeline: Timeline
     // Cleared the moment it was kept: made again for this render alone.
     await placeFile(remux, output).catch(async () => {
       await fs.rm(output, { force: true });
-      await remuxForPlayback(seg.file, samples, output, opts, sound);
+      await remuxForPlayback(seg.file, samples, output, opts, sound, skip);
     });
   });
   return result;
@@ -380,8 +407,8 @@ export async function renderPlaybackSegment(project: Project, timeline: Timeline
  * to and the section's sound (`renderSectionSound`, named by what it is mixed from), which is
  * all its bytes depend on. Change the name if `remuxForPlayback`'s arguments change.
  */
-export function playbackRemuxFile(sectionFile: string, samples: number, sound: string): string {
-  return `${sectionFile}.flac-${samples}.${path.basename(sound, path.extname(sound))}.mp4`;
+export function playbackRemuxFile(sectionFile: string, samples: number, sound: string, skip = 0): string {
+  return `${sectionFile}.flac-${samples}${skip ? "-" + skip : ""}.${path.basename(sound, path.extname(sound))}.mp4`;
 }
 
 /**
@@ -389,11 +416,8 @@ export function playbackRemuxFile(sectionFile: string, samples: number, sound: s
  * so appending the next fragment neither drops nor repeats audio at the join.
  */
 async function remuxForPlayback(sectionFile: string, samples: number, output: string, opts: Pick<RenderOptions, "ffmpegPath" | "signal">,
-  sound: string): Promise<void> {
-  await runFfmpeg(["-y", "-i", sectionFile, "-i", sound, "-map", "0:v:0", "-map", "1:a:0",
-    "-map_chapters", "-1", "-c:v", "copy", "-c:a", "flac", "-sample_fmt", "s16", "-compression_level", "0",
-    "-af", `apad,atrim=end_sample=${samples}`, "-strict", "experimental",
-    "-movflags", "+frag_keyframe+default_base_moof+delay_moov", "-avoid_negative_ts", "disabled", output],
+  sound: string, skip: number): Promise<void> {
+  await runFfmpeg(["-y", "-i", sectionFile, "-i", sound, ...playbackTracks(samples, skip), output],
     { ffmpegPath: opts.ffmpegPath, signal: opts.signal });
 }
 
@@ -445,7 +469,7 @@ async function copyWholeOriginal(project: Project, timeline: Timeline, picture: 
  * Keep delivery sections on the same source frames after an earlier cut moves them. Explicit section
  * lengths retain their requested grid. The extra grid is optional for unusually dense timelines.
  */
-function exportPictureRanges(project: Project, picture: Timeline, duration: number, seconds?: number): TimeRange[] {
+export function exportPictureRanges(project: Project, picture: Timeline, duration: number, seconds?: number): TimeRange[] {
   if (seconds === undefined) {
     const spacing = 10;
     try {
@@ -496,7 +520,7 @@ export async function renderFullCached(
   await fs.mkdir(cacheDir, { recursive: true });
 
   const captionRenderer = captionRendererKind({ captionRenderer: opts.captionRenderer, chromePath: opts.chromePath });
-  const format = { quality, height: size.height, encoder: opts.videoEncoder.cacheKey, pictureOnly: true, allowProxy: !exporting && !!opts.pictureSource, captionRenderer };
+  const format = { quality, height: size.height, encoder: nativePictureKey(opts.videoEncoder.cacheKey, opts), pictureOnly: true, allowProxy: !exporting && !!opts.pictureSource, captionRenderer };
   const media = new Map(project.media.map(asset => [asset.id, asset]));
   const transitions = planTransitions(picture, media, project.settings.fps);
   const parts = segmentTimelines(transitions.timeline, ranges);
@@ -529,7 +553,7 @@ export async function renderFullCached(
     await requireDrawtext("draw the video’s captions", opts.ffmpegPath);
   }
   // Software x264 is already multi-threaded and buffers much more memory per process than hardware encoders.
-  const requestedConcurrency = Math.max(1, opts.concurrency ?? 1);
+  const requestedConcurrency = pictureConcurrency(Math.max(1, opts.concurrency ?? 1), !!opts.automaticConcurrency, size, opts);
   const concurrency = encoder === "libx264" ? Math.min(requestedConcurrency, 2) : requestedConcurrency;
   const probes = opts.probes ?? new Map();
   // Never replace reusable encoded sections. A whole, untouched picture with a cold cache can instead be remuxed losslessly.
@@ -561,7 +585,9 @@ export async function renderFullCached(
   // After an interruption, publish two sections per worker before returning to larger, more
   // efficient batches. A second interruption then loses less work without slowing the whole job.
   const maxRunParts = exporting ? 1 : concurrency > 1 ? Math.min(4, RUN_PARTS) : RUN_PARTS;
-  const runs = planRuns(todo, parts, maxRunParts, opts.shortPreviewRuns ? concurrency : 0);
+  const batchDelivery = nativeUhdDelivery(size, opts) && !opts.extraArgs?.length && !opts.splits?.length;
+  const runs = batchDelivery ? deliveryRuns(todo, project.settings.fps, concurrency)
+    : planRuns(todo, parts, maxRunParts, opts.shortPreviewRuns ? concurrency : 0);
   const complete = (seg: SegmentInfo, i: number, messages: string[]) => {
     if (opts.onCachedRanges) {
       published = mergeRanges([...published, seg.range]);
@@ -576,13 +602,24 @@ export async function renderFullCached(
       const run = runs[index]!;
       const partOpts = { ...opts, transitions, signal: workerSignal, probes, quality, pictureOnly: true };
       if (run.length > 1) {
+        const onProgress = batchDelivery ? (fraction: number) => {
+          const start = run[0]![0].range.start;
+          const position = start + fraction * (run.at(-1)![0].range.end - start);
+          for (const [{ range }, i] of run) {
+            if (position <= range.start) break;
+            const done = Math.min(1, (position - range.start) / (range.end - range.start));
+            if (done <= progress[i]!) continue;
+            if (eta) opts.onRemainingSeconds?.(eta.update(i, done));
+            report(i, done);
+          }
+        } : undefined;
         const release = await opts.beforePictureBatch?.(workerSignal);
         let messages: string[] | undefined;
         try {
           workerSignal.throwIfAborted();
           stop?.throwIfAborted();
           for (const [, i] of run) eta?.markStarted(i);
-          messages = await writeRun(project, transitions.timeline, run.map(([seg]) => seg), partOpts).catch((error: unknown) => {
+          messages = await writeRun(project, transitions.timeline, run.map(([seg]) => seg), { ...partOpts, onProgress }).catch((error: unknown) => {
             // A driver can refuse several encoder sessions in one process. Encode the parts one at a time.
             if (workerSignal.aborted || !(error instanceof FfmpegError)) throw error;
             warn(`${run.length} sections could not be encoded in one pass (${failureReason(error)}); encoded them one at a time.`);
@@ -610,7 +647,7 @@ export async function renderFullCached(
             ...partOpts,
             onProgress: fraction => {
               if (eta) opts.onRemainingSeconds?.(eta.update(i, fraction));
-              report(i, fraction);
+              report(i, Math.max(progress[i]!, fraction));
             },
           });
         } finally {

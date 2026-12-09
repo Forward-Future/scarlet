@@ -2026,7 +2026,7 @@ describe("render", () => {
     for (const result of results) expect((await probeOut(result.output)).duration).toBeCloseTo(5, 1);
   });
 
-  it("lends a shared picture writer the player's live priority until that player leaves", async () => {
+  it("lends shared picture and sound writers the player's live priority until that player leaves", async () => {
     const { project, timeline } = fixture();
     const cache = path.join(dir, "shared-priority");
     const range = { start: 0, end: 2 };
@@ -2034,34 +2034,35 @@ describe("render", () => {
     const viewer = new AbortController();
     const previous = ffmpeg.spawnObserver.priority;
     let background = () => true;
-    let writer!: () => boolean;
-    const changes: boolean[] = [];
+    const writers: Array<() => boolean> = [];
+    const status = () => writers.map(background => background());
+    const changes: boolean[][] = [];
     let resume!: () => void;
     const gate = new Promise<void>(resolve => { resume = resolve; });
     ffmpeg.spawnObserver.priority = {
       current: () => background,
       async run(stillBackground, work) {
-        writer = stillBackground;
+        writers.push(stillBackground);
         await gate;
         return work();
       },
-      check() { changes.push(writer()); },
+      check() { changes.push(status()); },
     };
     const warm = renderPlaybackSegment(project, timeline, range, cache, path.join(dir, "warm.mp4"), options);
     try {
-      await vi.waitFor(() => expect(writer?.()).toBe(true), { timeout: 10_000 });
+      await vi.waitFor(() => expect(status()).toEqual([true, true]), { timeout: 10_000 });
       let waiting = true;
       background = () => !waiting;
       const play = renderPlaybackSegment(project, timeline, range, cache, path.join(dir, "urgent.mp4"), { ...options, signal: viewer.signal });
       const cancelled = expect(play).rejects.toThrow("left");
-      await vi.waitFor(() => expect(changes).toEqual([false]), { timeout: 10_000 });
+      await vi.waitFor(() => expect(changes.at(-1)).toEqual([false, false]), { timeout: 10_000 });
       waiting = false;
-      expect(writer()).toBe(true);
+      expect(status()).toEqual([true, true]);
       waiting = true;
-      expect(writer()).toBe(false);
+      expect(status()).toEqual([false, false]);
       viewer.abort(new Error("left"));
       await cancelled;
-      expect(changes).toEqual([false, true]);
+      expect(changes.at(-1)).toEqual([true, true]);
     } finally {
       viewer.abort();
       resume();

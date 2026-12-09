@@ -249,16 +249,15 @@ interface QuadSeg {
   a: number;
   b: number;
   ya: number;
-  ym: number;
-  yb: number;
+  linear: number;
+  quadratic: number;
 }
 
 /**
- * Compile CSS-style `cubic-bezier(x1, y1, x2, y2)` into a register-free balanced binary tree of
- * exact-endpoint quadratic segments over `p` in [0, 1] with max error < 0.0005.
+ * Approximate a CSS cubic-bezier by quadratic pieces. The native sampler and
+ * FFmpeg expression need the same coefficients, even for subpixel moves.
  */
-function cubicBezierExpr(x1: number, y1: number, x2: number, y2: number, p: string): string {
-  if (x1 === y1 && x2 === y2) return p;
+function bezierPieces(x1: number, y1: number, x2: number, y2: number): QuadSeg[] {
   const f = (x: number) => cubicBezierAt(x1, y1, x2, y2, x);
   const segs: QuadSeg[] = [];
   const subdivide = (a: number, b: number, ya: number, yb: number, depth: number) => {
@@ -273,22 +272,38 @@ function cubicBezierExpr(x1: number, y1: number, x2: number, y2: number, p: stri
       subdivide(a, m, ya, ym, depth + 1);
       subdivide(m, b, ym, yb, depth + 1);
     } else {
-      segs.push({ a, b, ya, ym, yb });
+      const flat = Math.abs(B) < 1e-5;
+      const linear = flat ? (Math.abs(yb - ya) < 1e-6 ? 0 : yb - ya) : A;
+      segs.push({ a, b, ya, linear, quadratic: flat ? 0 : B });
     }
   };
   subdivide(0, 1, 0, 1, 0);
+  return segs;
+}
 
+/** Compile once per keyframe. Use the precision of the constants written into the filter. */
+export function pictureEase(ease: KeyframeEase | undefined): (progress: number) => number {
+  if (!Array.isArray(ease) || (ease[0] === ease[1] && ease[2] === ease[3])) return p => eased(ease, p);
+  const pieces = bezierPieces(...ease).map(s => ({
+    ...s, ya: Number(fnum(s.ya)), linear: Number(fnum(s.linear)), quadratic: Number(fnum(s.quadratic)),
+  }));
+  return progress => {
+    const p = Math.max(0, Math.min(1, progress));
+    const s = pieces.find(piece => p < piece.b) ?? pieces[pieces.length - 1]!;
+    const u = (p - s.a) / (s.b - s.a);
+    return (s.quadratic * u + s.linear) * u + s.ya;
+  };
+}
+
+/** Compile the same pieces to a register-free balanced binary tree. */
+function cubicBezierExpr(x1: number, y1: number, x2: number, y2: number, p: string): string {
+  if (x1 === y1 && x2 === y2) return p;
+  const segs = bezierPieces(x1, y1, x2, y2);
   const evalSeg = (s: QuadSeg): string => {
     const h = s.b - s.a;
     const u = s.a === 0 ? `(${p}/${fnum(h)})` : `((${p}-${fnum(s.a)})/${fnum(h)})`;
-    const A = 4 * s.ym - 3 * s.ya - s.yb;
-    const B = 2 * (s.ya - 2 * s.ym + s.yb);
-    if (Math.abs(B) < 1e-5) {
-      const diff = s.yb - s.ya;
-      if (Math.abs(diff) < 1e-6) return fnum(s.ya);
-      return `(${fnum(s.ya)}${signed(diff)}*${u})`;
-    }
-    return `((${fnum(B)}*${u}${signed(A)})*${u}${signed(s.ya)})`;
+    if (!s.quadratic) return s.linear ? `(${fnum(s.ya)}${signed(s.linear)}*${u})` : fnum(s.ya);
+    return `((${fnum(s.quadratic)}*${u}${signed(s.linear)})*${u}${signed(s.ya)})`;
   };
 
   const buildTree = (lo: number, hi: number): string => {
@@ -644,7 +659,7 @@ const NAMED_RGB: Record<string, [number, number, number]> = {
   pink: [255, 192, 203],
 };
 
-function colorToRgba(input: string, fallback: [number, number, number] = [255, 255, 255]): { r: number; g: number; b: number; alpha: number } {
+export function colorToRgba(input: string, fallback: [number, number, number] = [255, 255, 255]): { r: number; g: number; b: number; alpha: number } {
   const parsed = parseColor(input);
   if (!parsed) return { r: fallback[0], g: fallback[1], b: fallback[2], alpha: 1 };
   if (/^0x[0-9a-f]{6}$/i.test(parsed.color)) {

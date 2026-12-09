@@ -119,7 +119,7 @@ export async function missingSource(ctx: Ctx, id: string): Promise<boolean> {
 
 // A section, the playback copy kept beside it (`playbackRemuxFile`, named by the section's own sound when it has one),
 // a mixed sound, and the loudness measured for the whole video (`resolveLoudness`).
-const segmentName = /^(?:[a-f0-9]{64}\.mp4(?:\.flac-[0-9]+(?:\.section-[a-f0-9]{64})?\.mp4)?|(?:mix|program|section)-[a-f0-9]{64}\.m4a|loudness-[a-f0-9]{64}\.json)$/;
+const segmentName = /^(?:[a-f0-9]{64}\.mp4(?:\.flac-[0-9]+(?:-[0-9]+)?(?:\.section-[a-f0-9]{64})?\.mp4)?|(?:mix|program|section)-[a-f0-9]{64}\.m4a|loudness-[a-f0-9]{64}\.json)$/;
 
 // Engine-written completed render outputs inside `renders/`: unique render IDs (`rnd_*.mp4`) or content-keyed `.mp4`s.
 const renderFileName = /^(?:rnd_[A-Za-z0-9]+|[a-f0-9]{64}(?:-(?:mix\d+|pts\d+))*)\.mp4$/;

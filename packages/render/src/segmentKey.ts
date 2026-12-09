@@ -42,6 +42,10 @@ export interface SegmentKeyOptions {
   previousPlacement?: boolean;
   /** Only for verifying sources of interrupted jobs from before overlay end windows became half-open. */
   previousOverlayEnd?: boolean;
+  /** Verify a queued job from before the native worker and animation clock correction. */
+  previousPictureClock?: boolean;
+  /** A whole program is split into picture sections after this fingerprint is taken. */
+  assembled?: boolean;
   /** Keep proxy-eligible previews separate from renders which require original pictures. */
   allowProxy?: boolean;
   /** Caption renderer used for caption tracks in this segment. */
@@ -191,9 +195,15 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
     ? sectionPictureClock(clip, asset, p, settings.fps, track.effects) ??
       (format.previousPlacement ? undefined : wholeFrameShift(clip, asset, p, settings.fps)) : undefined;
   const videoStart = videoClockStart(rest, p.local0, track.effects);
-  const frameClock = (track.kind === "video" && !track.hidden && !!asset && isMovingAsset(asset) && !freeze &&
-    (FRAME_CLOCKED.test(asset.path) || smoothTransform !== undefined || !!rest.speedKeyframes?.length) &&
-    (Number(fnum(p.pos - videoStart)) !== 0 || videoStart > 0 ||
+  const countsFrames = track.kind === "video" && !track.hidden && !!asset && isMovingAsset(asset) && !freeze &&
+    (FRAME_CLOCKED.test(asset.path) || smoothTransform !== undefined || !!rest.speedKeyframes?.length);
+  // The full job is keyed before splitting. A later section can enter the
+  // clip partway through a tick even when the full job begins on a tick.
+  const usesClipClock = countsFrames && (videoStart > 0 ||
+    (format.assembled && videoClockStart(rest, 1, track.effects) > 0));
+  const frameClock = usesClipClock && !format.previousPictureClock && !format.previousMix &&
+    !format.previousPlacement && !format.previousOverlayEnd ? "whole-tick-return" :
+    (countsFrames && (Number(fnum(p.pos - videoStart)) !== 0 || videoStart > 0 ||
       // Read from before its file's first picture, a take is moved to where that picture is.
       (!rest.reverse && !rest.speedKeyframes?.length && (asset.previewClock?.videoStart ?? 0) > win!.start))) || undefined;
   // Footage put on the project's frames (filled, or drawn with a smooth transform) ended on the frame nearest its end,

@@ -2,8 +2,9 @@
  * Single-frame extraction for thumbnails, scrubbing and agent frame inspection.
  */
 import { FILMSTRIP_SEEK_BATCH, sparseFilmstrip, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { nativeFrameBinary, renderNativeFrames, UnsupportedPicture } from "./nativeFrames.js";
 import { buildFilterGraph, type GraphOptions } from "./graph.js";
-import { FFMPEG_BASE_ARGS, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, failureReason, ffSeconds, requireDrawtext, resolveFfmpeg, runCapture, withStreamInfoFallback } from "./exec.js";
+import { FFMPEG_BASE_ARGS, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, even, failureReason, ffSeconds, requireDrawtext, resolveFfmpeg, runCapture, withStreamInfoFallback } from "./exec.js";
 import { seekInput } from "./matroskaSeek.js";
 import { CUDA_FRAMES_INPUT } from "./mediaInput.js";
 import { isImagePath, withDecoderFallback } from "./probe.js";
@@ -205,6 +206,25 @@ export async function extractFilmstrip(file: string, frames: number[], fps: numb
 
 /** Sample the edited picture, using the same composition as playback. */
 export async function renderTimelineFrame(project: Project, timeline: Timeline, range: TimeRange, mediaRoot: string, signal?: AbortSignal, maxDimension = 160,
+  inputs?: Pick<GraphOptions, "pictureSource" | "decoder" | "fontDirs" | "lutRoots" | "transitionPacks" | "chromePath" | "captionRenderer"> & Pick<FrameOptions, "onFallback"> & { nativeFrames?: boolean }) {
+  if (inputs?.nativeFrames && nativeFrameBinary()) {
+    const { width, height } = project.settings;
+    const scale = Math.min(1, maxDimension / Math.max(width, height));
+    try {
+      for await (const frame of renderNativeFrames(project, timeline, {
+        mediaRoot, start: range.start, count: 1, width: even(width * scale), height: even(height * scale),
+        format: "jpeg", pictureSource: inputs.pictureSource, signal,
+      })) return frame;
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (!(error instanceof UnsupportedPicture)) inputs.onFallback?.(failureReason(error));
+    }
+  }
+  return renderTimelineFrameFFmpeg(project, timeline, range, mediaRoot, signal, maxDimension, inputs);
+}
+
+/** The reference path is also used for matched comparisons on the same edit. */
+export async function renderTimelineFrameFFmpeg(project: Project, timeline: Timeline, range: TimeRange, mediaRoot: string, signal?: AbortSignal, maxDimension = 160,
   inputs?: Pick<GraphOptions, "pictureSource" | "decoder" | "fontDirs" | "lutRoots" | "transitionPacks" | "chromePath" | "captionRenderer"> & Pick<FrameOptions, "onFallback">) {
   const { width, height } = project.settings;
   const scale = Math.min(1, maxDimension / Math.max(width, height));

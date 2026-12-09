@@ -1,0 +1,6 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "externalBin": ["binaries/scarlet-engine", "binaries/whisper-cli", "binaries/scarlet-net", "binaries/scarlet-frames"]
+  }
+}

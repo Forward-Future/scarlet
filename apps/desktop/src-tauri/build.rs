@@ -5,7 +5,47 @@
 //! engine as "missing" and falls back to `SCARLET_ENGINE_CMD` /
 //! `node apps/server/dist/cli.js`; dev builds ignore empty ffmpeg and whisper-cli
 //! placeholders and fall back to a built or installed copy / PATH.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Tauri copies the target-suffixed executable next to the engine before packaging and signing.
+/// Installer builds skip the local beforeBuildCommand, so build it here for both installers and dev.
+fn build_frames(manifest: &Path, target: &str) {
+    let arch = match target {
+        "aarch64-apple-darwin" => "arm64",
+        // The two Mac packages share a sidecar list. Only Apple Silicon enables it by default.
+        "x86_64-apple-darwin" => "x86_64",
+        _ => return,
+    };
+    let source = manifest.join("../../../packages/render/native/mac");
+    println!("cargo:rerun-if-changed={}", source.display());
+    let staged = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("scarlet-frames");
+    let destination = manifest.join("binaries").join(format!("scarlet-frames-{target}"));
+    let status = std::process::Command::new("node")
+        .arg(source.join("build.mjs"))
+        .arg(&staged)
+        .arg(arch)
+        .status();
+    if status.as_ref().is_ok_and(|s| s.success()) && staged.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
+        std::fs::copy(&staged, destination).expect("stage the native frame renderer");
+        // The local updater overrides the shared sidecar array to add FFmpeg on both
+        // platforms. Only its macOS bundle includes this extra executable.
+        let local = manifest.join("binaries/scarlet-frames");
+        std::fs::copy(&staged, &local).expect("stage the local Mac renderer");
+        if arch == "x86_64" {
+            // The Intel linker does not supply the ad hoc signature that arm64 gets by default.
+            let signed = std::process::Command::new("codesign")
+                .args(["--force", "--sign", "-"]).arg(local).status();
+            assert!(signed.is_ok_and(|s| s.success()), "sign the local Mac renderer");
+        }
+    } else if tauri_build::is_dev() {
+        // An unavailable compiler should leave a usable FFmpeg preview, never an old worker.
+        println!("cargo:warning=native frame renderer unavailable ({status:?}), using FFmpeg");
+        std::fs::write(destination, b"").expect("create development renderer placeholder");
+        std::fs::write(staged, b"").expect("clear the development renderer");
+    } else {
+        panic!("could not build the native frame renderer for {target}: {status:?}");
+    }
+}
 
 fn main() {
     let target = std::env::var("TARGET").unwrap_or_default();
@@ -50,6 +90,7 @@ fn main() {
             let _ = std::fs::write(gpu.join("README.txt"), format!("Scarlet tries {note} in this folder before the CPU one.\n"));
         }
     }
+    build_frames(&manifest, &target);
     for name in ["scarlet-engine", "ffmpeg", "ffprobe", "whisper-cli", "scarlet-net"] {
         let sidecar = dir.join(format!("{name}-{target}{ext}"));
         if !sidecar.exists() {
@@ -60,5 +101,6 @@ fn main() {
     println!("cargo:rerun-if-env-changed=SCARLET_RELEASE_CHANNEL");
     println!("cargo:rerun-if-changed=binaries");
     println!("cargo:rerun-if-changed=tauri.conf.json");
+    println!("cargo:rerun-if-changed=tauri.macos.conf.json");
     tauri_build::build()
 }

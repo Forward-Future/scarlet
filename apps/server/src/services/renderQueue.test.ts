@@ -764,6 +764,43 @@ it.each(["playback", "segment"] as const)("loads only the overlapping sources fo
   if (kind === "playback") expect(part.tracks[0]!.clips.map(c => c.id)).toEqual([clips[0]!.id, clips[2]!.id]);
 });
 
+it("checks the entire parent section for a playback window, but publishes only the requested time", async () => {
+  const { ctx } = workspace;
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 30 }]);
+  const file = (id: string) => join(directory, id + ".mp4");
+  for (const id of ["sibling", "distant"]) {
+    writeFileSync(file(id), id);
+    ctx.repos.projects.putMedia(project.id, { id, name: id, kind: "video", path: file(id), storage: "linked", duration: 8 }, "ready");
+  }
+  timeline.tracks[0]!.clips.push(makeMediaClip("sibling", 0, 1, 2), makeMediaClip("distant", 0, 1, 8));
+  const v = storeVersion(ctx, project.id, timeline, { parent: version }).version;
+  const draw = vi.spyOn(ctx.render, "renderPlaybackSegment");
+  const range = { start: 0, end: 1 }, playbackSection = { start: 0, end: 4 };
+  const input = { ...section(), version: v, kind: "playback", quality: "preview", range, playbackSection } as const;
+  const current = ctx.repos.projects.get(project.id)!;
+  const first = ctx.renders.request(input);
+  await settle();
+  const [sources, part, actual, , , opts] = draw.mock.calls[0]!;
+  expect(sources.media.map(m => m.id).sort()).toEqual(["camera", "sibling"]);
+  expect(part.tracks[0]!.clips.map(c => c.kind === "media" && c.mediaId)).toEqual(["camera", "sibling"]);
+  expect(actual).toEqual(range);
+  expect(opts.playbackSection).toEqual(playbackSection);
+  const find = () => ctx.renders.coveringPreview(current, v, range, 1);
+  expect(await find()).toMatchObject({ id: first.id, range, playbackSection, durationSeconds: 1 });
+  expect(await ctx.renders.coveringPreview(current, v, playbackSection, 1)).toBeUndefined();
+  expect(ctx.renders.keyFor(current, { ...input, playbackSection: undefined })).not.toBe(first.key);
+  expect(computeRenderContentKey(ctx, new Map(), current, { ...input, playbackSection: undefined })).not.toBe(first.previewContentKey);
+  writeFileSync(file("distant"), "this file is outside the section");
+  expect(ctx.renders.request(input).id).toBe(first.id);
+  writeFileSync(file("sibling"), "changed since the window was cached");
+  expect(await find()).toBeUndefined();
+  const fresh = ctx.renders.request(input);
+  expect(fresh.id).not.toBe(first.id);
+  expect(fresh.previewContentKey).not.toBe(first.previewContentKey);
+  await settle();
+  expect(await find()).toMatchObject({ id: fresh.id, playbackSection });
+});
+
 it("hands a playback section the whole timeline and all its sources when the whole mix has sound effects", async () => {
   const { ctx } = workspace;
   const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 30 }]);
@@ -1547,6 +1584,77 @@ it("publishes remainingSeconds from renderFullCached and clears it immediately o
   expect(seen).toContainEqual({ state: "running", progress: 0.97, remainingSeconds: undefined });
   expect(ctx.repos.renders.get(job.id)).toMatchObject({ state: "done", progress: 1 });
   expect(ctx.repos.renders.get(job.id)?.remainingSeconds).toBeUndefined();
+});
+
+function animatedCameraVersion() {
+  const { ctx } = workspace;
+  ctx.repos.projects.putMedia(project.id, { id: "camera", kind: "video", name: "Camera", path: "camera.mp4",
+    duration: 30, fps: project.settings.fps, hasAudio: true }, "ready");
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 1.75 }, { start: 4, end: 8 }]);
+  const clip = timeline.tracks.find(track => track.kind === "video")!.clips[1]!;
+  if (clip.kind !== "media") throw new Error("expected camera");
+  clip.keyframes = [{ time: 0, transform: { scale: 1 }, ease: "linear" }, { time: 1, transform: { scale: 1.2 }, ease: "linear" }];
+  return storeVersion(ctx, project.id, timeline, { parent: version }).version;
+}
+
+it.each([
+  { from: "native", changed: false }, { from: "FFmpeg", changed: false },
+  { from: "native", changed: true }, { from: "FFmpeg", changed: true },
+])("rechecks an interrupted export after switching from $from (source changed: $changed)", async ({ from, changed }) => {
+  const { ctx } = workspace;
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  ctx.repos.settings.update({ render: { hwaccel: "auto" } });
+  vi.stubEnv("SCARLET_NATIVE_FRAMES", from === "native" ? process.execPath : "off");
+  const input = { ...section(), version: animatedCameraVersion(), kind: "export" as const, range: null };
+  const media = ctx.paths.media(project.id);
+  mkdirSync(media, { recursive: true });
+  const file = join(media, "camera.mp4");
+  writeFileSync(file, "original picture");
+  const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _cache, output) => {
+    writeFileSync(output, "movie");
+  });
+  const job = ctx.renders.request(input);
+  await settle();
+  const original = ctx.repos.renders.get(job.id)!;
+  expect(original.state).toBe("done");
+
+  vi.stubEnv("SCARLET_NATIVE_FRAMES", from === "native" ? "off" : process.execPath);
+  const saved = ctx.repos.projects.get(project.id)!;
+  const currentKey = computeRenderContentKey(ctx, new Map(), saved, input, original);
+  expect(currentKey).toBeTruthy();
+  expect(currentKey).not.toBe(original.previewContentKey);
+  expect(ctx.renders.isCurrent(original, saved)).toBe(false);
+  ctx.repos.renders.put({ ...original, state: "queued", queuePid: undefined });
+  if (changed) writeFileSync(file, "different picture, different file size");
+  ctx.renders.recover();
+  await settle();
+  expect(ctx.repos.renders.get(job.id)).toMatchObject(changed
+    ? { state: "failed", error: expect.stringContaining("source changed") }
+    : { state: "done", previewContentKey: currentKey });
+  expect(encode).toHaveBeenCalledTimes(changed ? 1 : 2);
+});
+
+it.each(["playback", "full", "export"] as const)("rebuilds %s with the updated animated picture clock without losing a queued job", async kind => {
+  const { ctx } = workspace;
+  const v = animatedCameraVersion();
+  const draw = vi.spyOn(ctx.render, "renderPlaybackSegment");
+  const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _cache, file) => { writeFileSync(file, "movie"); });
+  const input = { ...section(), version: v, kind, quality: kind === "export" ? "delivery" as const : "preview" as const,
+    range: kind === "playback" ? { start: 2, end: 4 } : null };
+  const job = ctx.renders.request(input);
+  await settle();
+  const current = ctx.repos.renders.get(job.id)!;
+  const saved = ctx.repos.projects.get(project.id)!;
+  const previous = computeRenderContentKey(ctx, new Map(), saved, input, current, undefined, false, undefined, "before-native-pictures");
+  expect(previous).toBeTruthy();
+  expect(previous).not.toBe(current.previewContentKey);
+  const old = { ...current, previewContentKey: previous };
+  expect(ctx.renders.isCurrent(old, saved)).toBe(false);
+  ctx.repos.renders.put({ ...old, state: "queued", queuePid: undefined });
+  ctx.renders.recover();
+  await settle();
+  expect(ctx.repos.renders.get(job.id)).toMatchObject({ state: "done", previewContentKey: current.previewContentKey });
+  expect(kind === "playback" ? draw : encode).toHaveBeenCalledTimes(2);
 });
 
 it.each(["playback", "full", "export"] as const)("rebuilds %s after a fractional cut without losing a queued job", async kind => {

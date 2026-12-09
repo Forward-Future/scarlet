@@ -114,7 +114,7 @@ export class ScarletClient extends ClientTransport {
     return this.get<{ project: Pick<Project, "id" | "head" | "settings"> }>(`/projects/${apiPathId(id)}?view=header`);
   }
   workspace(id: string) {
-    return this.get<Pick<ProjectDetail, "project" | "timeline">>(`/projects/${id}?view=workspace`);
+    return this.get<Pick<ProjectDetail, "project" | "timeline"> & { playbackWindows?: boolean }>(`/projects/${id}?view=workspace`);
   }
   /** Authoritative workspace state: Needs review, Safe edits, Working, Done, mixes, tasks, and project status. */
   workspaceState(

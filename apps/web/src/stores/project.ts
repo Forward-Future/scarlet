@@ -38,6 +38,7 @@ import { newProjectModel, useModelPreferences } from "./modelPicker";
 type Status = "idle" | "loading" | "ready" | "error";
 
 export interface ProjectData {
+  playbackWindows?: boolean;
   id: string;
   project: Project;
   timeline: Timeline | null;
@@ -466,7 +467,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         set({
           status: "ready", error: null, errorStatus: null, errorCode: null,
           current: {
-            id, project, timeline: sameVersion(prev?.timeline, detail.timeline), media: detail.project.media,
+            id, project, timeline: sameVersion(prev?.timeline, detail.timeline), media: detail.project.media, playbackWindows: detail.playbackWindows,
             changes: prev?.changes ?? [], notes: prev?.notes ?? [], learnings: prev?.learnings, tasks: prev?.tasks ?? [], renders: [],
             // A reconnect keeps the token counts shown until the fresh read arrives: a total only climbs.
             taskUsage: prev?.taskUsage,

@@ -7,11 +7,13 @@ h=apps/desktop/scripts/native-playback
 bench_root=$(mktemp -d /tmp/scarlet-native.XXXXXX)
 scratch="$bench_root/shell"
 trial="$bench_root/trial"
-node apps/server/scripts/prepare-playback-fixture.mjs --library "$source_library" --project "$project_id" --version "$version" --cache none --out "$trial"
+(umask 077 && node apps/server/scripts/prepare-playback-fixture.mjs --library "$source_library" --project "$project_id" --version "$version" --cache none --out "$trial")
 python3 "$h/macos.py" prepare "$scratch"
 python3 "$h/macos.py" start "$scratch" "$trial/data" "$project_id" &
 native_driver=$!
 ```
+
+The private umask lets the engine open a fresh fixture before it has all the files of an established library. On Apple Silicon the default development engine uses the helper built in the disposable checkout when available. For an FFmpeg control, prefix the `start` command with `SCARLET_NATIVE_FRAMES=off`. When supplying a custom engine, set `SCARLET_NATIVE_FRAMES` to the absolute helper path to test that build.
 
 Wait for `$scratch/ready.json`. The driver uses `pnpm desktop:dev` in a disposable checkout, checks for another native preview before launching, and starts with activation prohibited and its window hidden. It then places that same non-key, mouse-transparent window below the wallpaper to obtain a drawable WebKit surface. It mutes only the private WebView. Native input goes directly to that view. `--ordered-out` reproduces the case where WebKit suppresses its presentation callbacks entirely.
 

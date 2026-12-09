@@ -195,3 +195,31 @@ it("reports missing sound even when the picture and mix are rendered separately"
   const result = await renderPlaybackSegment(project, timeline, { start: 0, end: 1 }, cache, path.join(dir, "missing.mp4"), opts());
   expect(result?.warnings).toContain(`clip ${clip.id}: media missing not in project; skipped`);
 });
+
+it("trims the complete section on software fallback and joins its exact audio samples", async () => {
+  const cache = path.join(dir, "playback-windows");
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: .051, end: 7.94 }]);
+  const section = { start: 0, end: 4 };
+  const render = async (name: string, start: number, end: number, window: boolean) => {
+    const file = path.join(dir, name + ".mp4");
+    await renderPlaybackSegment(project, timeline, { start, end }, cache, file,
+      { ...opts(), playbackSection: window ? section : undefined });
+    const read = async (args: string[]) => (await runCapture(resolveFfmpeg(),
+      ["-v", "error", "-xerror", "-i", file, ...args, "pipe:1"])).stdout;
+    const sound = await read(["-vn", "-acodec", "pcm_s16le", "-f", "s16le"]);
+    const frames = await read(["-an", "-vf", "scale=16:9", "-pix_fmt", "gray", "-f", "rawvideo"]);
+    expect(frames.length).toBe(Math.round(30 * (end - start)) * 16 * 9);
+    return { sound, frames };
+  };
+  const tail = await render("window-tail", 3, 4, true);
+  const head = await render("window-head", 0, 3, true);
+  const normal = await render("window-normal", 0, 4, false);
+  expect(Buffer.concat([head.sound, tail.sound]).equals(normal.sound)).toBe(true);
+  expect(await sections(cache)).toHaveLength(3);
+  await sectionSound(cache);
+  const combined = Buffer.concat([head.frames, tail.frames]);
+  // Recompression at the new keyframe can change a pixel. Timecode and picture order must stay intact.
+  const error = combined.reduce((sum, value, i) => sum + Math.abs(value - normal.frames[i]!), 0);
+  expect(error / combined.length).toBeLessThan(2);
+  await expect(render("invalid-window", 1, 3, true)).rejects.toThrow("Invalid playback window");
+});
