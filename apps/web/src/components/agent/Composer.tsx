@@ -425,10 +425,11 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
     const drawing = frame?.marks.length ? frame : undefined;
     const currentMedia = useProjectStore.getState().current?.media ?? [];
     const stagedMediaIds = (useAttachmentsStore.getState().mediaByProject?.[project.id] ?? []).filter(id => currentMedia.some(m => m.id === id));
-    if (!useAttachmentsStore.getState().byProject[project.id]?.length && !drawing && !stagedMediaIds.length) {
+    const staged = useAttachmentsStore.getState().byProject[project.id] ?? [];
+    if (!staged.length && !drawing && !stagedMediaIds.length) {
       return { files: undefined, drawn: undefined, mediaIds: undefined, done: () => {} };
     }
-    const adding = (useAttachmentsStore.getState().byProject[project.id] ?? []).filter(a => a.state === "adding").map(a => a.key);
+    const adding = staged.filter(a => a.state === "adding").map(a => a.key);
     const ready = await useAttachmentsStore.getState().settled(project.id);
     // A file the message waited for that couldn't be added stops the send: the words stay in the box, and its row too.
     const failed = useAttachmentsStore.getState().byProject[project.id]?.find(a => a.state === "failed" && adding.includes(a.key));
@@ -440,7 +441,7 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
     if (drawn) files.push(drawn.attachment);
     return { files: files.length ? files : undefined, drawn: drawn?.marks, mediaIds: stagedMediaIds.length ? stagedMediaIds : undefined, done: (carried: boolean) => {
       if (!carried) return;
-      useAttachmentsStore.getState().sent(project.id, ready.map(a => a.key), stagedMediaIds);
+      useAttachmentsStore.getState().sent(project.id, staged.map(a => a.key), stagedMediaIds);
       // Marks changed while the message went out stay for the next one.
       if (drawing && usePictureMarksStore.getState().byProject[project.id] === drawing) usePictureMarksStore.getState().clear(project.id);
     } };
@@ -496,8 +497,10 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
         const { note } = await createNote(project.id, { mediaId: notes.mediaId, ...noteAt(), text, ...(head && { version: head }) });
         notes.onSaved?.(note, text);
       } else {
-        const [skillIds, styleGuideIds] = await Promise.all([commandSkillIds(draft), commandStyleGuideIds(draft)]);
-        const { files, drawn, mediaIds, done } = await filesFor();
+        // Capture the files at Send, even if looking up a command or finishing an upload takes a while.
+        const [skillIds, styleGuideIds, { files, drawn, mediaIds, done }] = await Promise.all([
+          commandSkillIds(draft), commandStyleGuideIds(draft), filesFor(),
+        ]);
         done(await send(text, displayAnchor, skillIds, files, drawn, styleGuideIds, mediaIds, opts));
       }
       clearSentDraft(owner, { agentDraft: draft, agentContext: context });

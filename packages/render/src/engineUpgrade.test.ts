@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { applyOps, pictureSyncOps, createProject, makeMediaClip, makeTrack, type Timeline } from "@scarlet/timeline";
 import { buildFilterGraph } from "./graph.js";
 import { FFMPEG_BASE_ARGS, resolveFfmpeg, runCapture } from "./exec.js";
-import { renderProgramAudio } from "./programAudio.js";
+import { renderProgramAudio, renderSectionSound } from "./programAudio.js";
 import { segmentKey } from "./segmentKey.js";
 
 let dir: string;
@@ -393,6 +393,49 @@ describe("engine upgrade bundle — real FFmpeg pixel and audio verification", (
     const late = channelRms(pcm, 72000, 91200);
     expect(early.left).toBeGreaterThan(0.2);
     expect(early.left).toBeGreaterThan(late.left * 2);
+  });
+
+  it("keeps ramped sound present through the last slice and out of the following shot in preview and export", async () => {
+    const project = makeBaseProject();
+    const file = path.join(dir, "ramp-tone.wav");
+    await runCapture(resolveFfmpeg(), [...FFMPEG_BASE_ARGS, "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=6", file]);
+    project.media.push({ id: "tone", kind: "audio", name: "tone", path: file, duration: 6, hasAudio: true });
+    for (const [from, to] of [[0.25, 0.75], [1, 2], [0.5, 0.1]] as const) {
+      // Each consumes 4 * average speed seconds of the tone in four seconds, followed by a silent second.
+      const clip = makeMediaClip("tone", 0, 2 * (from + to), 0, {
+        speedKeyframes: [{ time: 0, speed: from, ease: "linear" }, { time: 4, speed: to, ease: "linear" }],
+      });
+      const timeline = makeTimeline(project.id, [
+        { ...makeTrack("video", "V1"), clips: [makeMediaClip("gray", 0, 5, 0)] },
+        { ...makeTrack("audio", "A1"), clips: [clip] },
+      ]);
+      const opts = { mediaRoot: dir };
+      const section = await renderSectionSound(project, timeline, { start: 0, end: 5 }, dir, opts);
+      const program = await renderProgramAudio(project, timeline, dir, opts);
+      for (const sound of [section, program]) {
+        const { stdout } = await runCapture(resolveFfmpeg(), [...FFMPEG_BASE_ARGS, "-i", sound, "-ac", "2", "-ar", "48000", "-f", "f32le", "-"]);
+        const pcm = new Float32Array(stdout.buffer, stdout.byteOffset, stdout.byteLength / 4);
+        expect(pcm.length).toBeGreaterThanOrEqual(5 * 48000 * 2);
+        // Each 20 ms window contains signal, including the end. Allow a small AAC ringing margin at the cut.
+        for (let at = 0; at < 4 * 48000; at += 960) expect(channelRms(pcm, at, at + 960).left).toBeGreaterThan(0.01);
+        expect(channelRms(pcm, 4 * 48000 + 480).left).toBeLessThan(0.001);
+      }
+    }
+  }, 30000);
+
+  it("retires only audible ramp mixes and preserves the original picture and unaffected sections", () => {
+    const project = makeBaseProject();
+    const clip = makeMediaClip("rgb", 0, 3, 0, {
+      speedKeyframes: [{ time: 0, speed: 1, ease: "linear" }, { time: 2, speed: 2, ease: "linear" }],
+    });
+    const tl = makeTimeline(project.id, [{ ...makeTrack("video", "V1"), clips: [clip] }]);
+    const key = (previousRampAudio: boolean, pictureOnly = false, start = 0) => segmentKey(project, tl, { start, end: start + 2 },
+      { quality: "preview", pictureOnly, previousRampAudio });
+    expect(key(false)).not.toEqual(key(true));
+    expect(key(false, true)).toEqual(key(true, true));
+    expect(key(false, false, 2)).toEqual(key(true, false, 2));
+    clip.volume = 0;
+    expect(key(false)).toEqual(key(true));
   });
 
   it("executes deesser, declick, pan, reverb, vignette, grain, and videoDenoise cleanly in FFmpeg", async () => {

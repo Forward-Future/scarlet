@@ -396,3 +396,38 @@ it("carries on the imports of every project at launch, not only the one on scree
   // A project that can't be read keeps its files for when it can.
   expect(pendingImports("prj_trashed").map(i => i.source)).toEqual(["/clips/c.mov"]);
 });
+
+it.each([true, false])("retries a resumed format save after another disconnect, with all files already imported = %s", async allArrived => {
+  const project = createProject("Portrait");
+  const file = { ...video("phone.mov", 1080, 1920, 24), importId: crypto.randomUUID() };
+  const saved = [{ projectId: project.id, source: "/clips/phone.mov", at: new Date().toISOString(), started: true,
+    importId: file.importId, setsFormat: true }];
+  const { resumeImports } = await relaunch(JSON.stringify(saved));
+  store.current = { id: project.id, project };
+  if (!allArrived) importLocalFile.mockResolvedValueOnce(file);
+  store.updateProject.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  await resumeImports(project.id, allArrived ? [file] : []);
+  expect(JSON.parse(localStorage.getItem(SAVED)!)).toMatchObject(saved);
+  await resumeImports(project.id, [file]);
+  expect(store.updateProject).toHaveBeenCalledTimes(2);
+  expect(store.updateProject).toHaveBeenLastCalledWith(expect.objectContaining({
+    settings: { width: 1080, height: 1920, aspect: "9:16", fps: 24 },
+  }), project.id);
+  expect(importLocalFile).toHaveBeenCalledTimes(allArrived ? 0 : 1);
+  expect(localStorage.getItem(SAVED)).toBeNull();
+});
+
+it("clears a recovered batch with one storage write and leaves other projects alone", async () => {
+  const at = new Date().toISOString();
+  const files = Array.from({ length: 500 }, (_, i) => ({ ...video(`${i}.mov`, 1920, 1080, 30), importId: crypto.randomUUID() }));
+  const other = { projectId: "other", source: "/clips/0.mov", at };
+  const { resumeImports } = await relaunch(JSON.stringify([
+    ...files.map(file => ({ projectId: "prj", source: `/clips/${file.name}`, at, started: true, importId: file.importId })), other,
+  ]));
+  const write = vi.spyOn(localStorage, "setItem");
+  try {
+    await resumeImports("prj", files);
+    expect(write.mock.calls.filter(([key]) => key === SAVED)).toHaveLength(1);
+    expect(JSON.parse(localStorage.getItem(SAVED)!)).toEqual([other]);
+  } finally { write.mockRestore(); }
+});

@@ -33,6 +33,7 @@ import {
   windowRenderVersion,
   workerAlive,
   workerPid,
+  type PreviousRenderRevision,
   type RenderFormat,
   type RenderInput,
   type RenderVersion,
@@ -169,7 +170,7 @@ export class RenderQueue {
     const previousKey = render.previewContentKey;
     // A corrected placement or overlay window retires the old pictures, but an interrupted export can
     // still finish if the same inputs reproduce its original fingerprint.
-    const priorRevision = (rev: "before-frame-placement" | "before-overlay-end" | "before-native-pictures" | "other-renderer") => computeRenderContentKey(
+    const priorRevision = (rev: PreviousRenderRevision) => computeRenderContentKey(
       this.ctx, this.versions, project, { ...render, quality: render.quality ?? "preview" }, render,
       previousKey?.startsWith("local-v1-") ? "local" : undefined, false, this.sources, rev);
     // Mix 6 used the same source fingerprint, including the optional proxy clock.
@@ -178,7 +179,8 @@ export class RenderQueue {
     // kinds without a source key still have none on both sides.
     if (render.key.endsWith("-mix6")) {
       if (previousKey === currentKey?.replace(ASSEMBLY_REVISION, "-mix6") ||
-          (previousKey && (previousKey === priorRevision("before-native-pictures")?.replace(ASSEMBLY_REVISION, "-mix6") ||
+          (previousKey && (previousKey === priorRevision("before-ramp-audio")?.replace(ASSEMBLY_REVISION, "-mix6") ||
+            previousKey === priorRevision("before-native-pictures")?.replace(ASSEMBLY_REVISION, "-mix6") ||
             previousKey === priorRevision("before-overlay-end")?.replace(ASSEMBLY_REVISION, "-mix6") ||
             previousKey === priorRevision("before-frame-placement")?.replace(ASSEMBLY_REVISION, "-mix6")))) return;
       throw conflict("render_source_changed", "This render’s original sources couldn’t be verified. Request a new render.");
@@ -196,6 +198,8 @@ export class RenderQueue {
       if (sameQueuedSource(previousKey, currentKey) ||
           sameQueuedSource(previousKey, priorRevision("other-renderer")) ||
           sameQueuedSource(previousKey, priorRevision("before-native-pictures")) ||
+          sameQueuedSource(previousKey, priorRevision("before-ramp-audio")) ||
+          sameQueuedSource(previousKey, priorRevision("before-ramp-audio-other-renderer")) ||
           sameQueuedSource(previousKey, priorRevision("before-overlay-end")) ||
           sameQueuedSource(previousKey, priorRevision("before-frame-placement")) ||
           sameQueuedSource(previousKey, this.contentKeyOf(render, project, true))) return;

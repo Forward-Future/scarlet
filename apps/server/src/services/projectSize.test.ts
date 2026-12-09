@@ -1,7 +1,7 @@
 import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { invalidateProjectSize, measureProjectSize, withProjectSizes } from "./projectSize.js";
@@ -142,4 +142,56 @@ it("caches size measurements briefly and refreshes on media/update changes or st
   invalidateProjectSize(ctx, projectId);
   const afterInvalidate = await withProjectSizes(ctx, ctx.repos.projects.summaries());
   expect(afterInvalidate[0]).toMatchObject({ sizeBytes: 7_000, cacheBytes: 2_000 });
+});
+
+it("returns expired totals immediately, shares one refresh and never revives a cleared total", async () => {
+  const { ctx } = workspace;
+  const summaries = ctx.repos.projects.summaries();
+  const file = join(ctx.paths.media(projectId), "clip.mp4");
+  const library = async () => (await withProjectSizes(ctx, summaries, "library"))[0]!.sizeBytes;
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  try {
+    writeFileSync(file, Buffer.alloc(50));
+    expect(await library()).toBe(50);
+    writeFileSync(file, Buffer.alloc(80));
+    now.mockReturnValue(Date.now() + 31_000);
+    const before = new Set(ctx.pending);
+    expect(await Promise.all([library(), library()])).toEqual([50, 50]);
+    const work = [...ctx.pending].filter(job => !before.has(job));
+    expect(work).toHaveLength(1);
+    await Promise.all(work);
+    expect(await library()).toBe(80);
+
+    now.mockReturnValue(Date.now() + 31_000);
+    expect(await library()).toBe(80);
+    invalidateProjectSize(ctx, projectId);
+    writeFileSync(file, Buffer.alloc(100));
+    expect(await library()).toBe(100);
+    await Promise.all([...ctx.pending].filter(job => !before.has(job)));
+    expect(await library()).toBe(100);
+  } finally { now.mockRestore(); }
+});
+
+it("measures newly linked media even while a library refresh is scanning the previous revision", async () => {
+  const { ctx } = workspace;
+  const summaries = ctx.repos.projects.summaries();
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  try {
+    expect((await withProjectSizes(ctx, summaries, "library"))[0]?.sizeBytes).toBe(0);
+    now.mockReturnValue(Date.now() + 31_000);
+    await withProjectSizes(ctx, summaries, "library");
+    // The refresh has read linked media and yielded for its first filesystem operation.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    ctx.repos.projects.putMedia(projectId, {
+      id: "med_new",
+      name: "New.mov",
+      kind: "video",
+      path: join(root, "New.mov"),
+      storage: "linked",
+      fingerprintStamp: { size: 20_000, mtimeMs: 1, ctimeMs: 1 },
+    }, "ready");
+    const updated = ctx.repos.projects.summaries();
+    expect((await withProjectSizes(ctx, updated))[0]).toMatchObject({ mediaCount: 1, sizeBytes: 20_000 });
+    expect((await withProjectSizes(ctx, updated, "library"))[0]?.sizeBytes).toBe(20_000);
+  } finally { now.mockRestore(); }
 });

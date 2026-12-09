@@ -18,8 +18,8 @@ import type { AppEnv } from "../auth.js";
 import { PEER_HEADER, peerMediaValue } from "../devices/origin.js";
 import type { Ctx } from "../context.js";
 import { resolveTimeline } from "../services/timeline.js";
-import { branchForAttempt, resolveBranchHeader, resolveBranchProject } from "../services/branches.js";
-import { requestAttempt } from "../services/taskAttempt.js";
+import { branchForAttempt, publishBranches, resolveBranchHeader, resolveBranchProject, saveBranchSettings } from "../services/branches.js";
+import { requestAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
 import { createSampleProject } from "../services/sampleProject.js";
 import { jsonBody, optionalNumberParam, requireProject, requireProjectHeader } from "./util.js";
 import { actorFor, logActivity, quote } from "../services/activity.js";
@@ -40,7 +40,7 @@ export function projectRoutes(ctx: Ctx) {
   });
 
   r.get("/projects", async (c) => {
-    const summaries = await withProjectSizes(ctx, await withActivity(ctx, ctx.repos.projects.summaries()));
+    const summaries = await withProjectSizes(ctx, await withActivity(ctx, ctx.repos.projects.summaries()), "library");
     return c.json({ projects: await Promise.all(summaries.map(summary => withAvailablePoster(ctx, summary))) });
   });
 
@@ -230,12 +230,21 @@ export function projectRoutes(ctx: Ctx) {
     const { expectedFormat, ...body } = await jsonBody(c, UpdateProjectRequest);
     const project = ctx.db.transaction(() => {
       const previous = requireProjectHeader(ctx, c.req.param("id"));
+      const caller = requireProjectLocalPauseTarget(ctx, requestAttempt(c.req.raw), previous.id);
+      const target = caller
+        ? resolveBranchHeader(ctx, previous.id, caller.context.branch, caller.context.branchId)
+        : previous;
+      const background = target.branch !== previous.branch;
       if (expectedFormat) {
         const sameHead = previous.head === expectedFormat.head || (expectedFormat.head === null && hasInitialTimeline(previous));
         if (ctx.repos.projects.formatSet(previous.id, true) || !sameHead || JSON.stringify(previous.settings) !== JSON.stringify(expectedFormat.settings))
           return requireProject(ctx, previous.id);
       }
-      const updated = ctx.repos.projects.update(previous.id, body);
+      // Project-wide fields still belong to the library entry. Format belongs to the request's mix,
+      // even if the editor switched to another mix while the request was running.
+      if (background && body.settings) saveBranchSettings(ctx, previous.id, target.branch!, target.settings, body.settings, false);
+      const updated = ctx.repos.projects.update(previous.id, background ? { ...body, settings: undefined } : body);
+      if (body.settings && caller) publishBranches(ctx, previous.id);
       ctx.bus.publish({ type: "project.updated", projectId: updated.id, project: updated });
       if (body.mediaPaused !== undefined && body.mediaPaused !== previous.mediaPaused) ctx.db.afterCommit(() => {
         if (body.mediaPaused) {
@@ -263,7 +272,7 @@ export function projectRoutes(ctx: Ctx) {
         body.archived === undefined ? null : body.archived ? "archived the project" : "unarchived the project",
       ].filter(Boolean);
       if (what.length) logActivity(ctx, { projectId: previous.id, actor: actorFor(c.var.user), type: "project.updated", summary: `${c.var.user.name} ${what.join(", ")}`, data: body });
-      return updated;
+      return background ? resolveBranchProject(ctx, previous.id, target.branch) : updated;
     }, "immediate")();
     return c.json({ project });
   });

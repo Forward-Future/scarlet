@@ -8,6 +8,7 @@
  * b-roll over b-roll, two music beds), or both cut footage.
  */
 import { sameJson as equal, stableStringify } from "./ids.js";
+import { intervalCandidates } from "./intervals.js";
 import { rangesOverlapWithin } from "./changedSpots.js";
 import { conflict, HistoryConflict, mergeFields, mergeItems } from "./mergeItems.js";
 import { applyOps, OpError, type TimelineOp } from "./ops.js";
@@ -33,9 +34,13 @@ function sameClock(base: Timeline, other: Timeline, fps: number): boolean {
   if (main && !now) return false;
   const lead = (clip: Clip) => clip.kind === "media" ? clip.sourceIn - clip.timelineIn * clip.speed : 0;
   const plain = (clip: Clip) => clip.kind === "media" && !clip.reverse && !clip.freezeFrame && !clip.speedKeyframes?.length;
+  // Only footage intersecting this window can cover it. Include both touching
+  // edges so a split within half a frame still uses the original tolerance.
+  const intersecting = intervalCandidates(now?.clips ?? [], c => c.timelineIn, clipEnd);
   const covered = (clip: Clip) => {
-    if (!plain(clip)) return now!.clips.some(c => c.enabled === clip.enabled && equal(pick(c, PLACE), pick(clip, PLACE)));
-    const under = now!.clips.filter(c => c.kind === "media" && clip.kind === "media" && c.enabled && plain(c)
+    const candidates = intersecting(clip.timelineIn - slack, clipEnd(clip) + slack);
+    if (!plain(clip)) return candidates.some(c => c.enabled === clip.enabled && equal(pick(c, PLACE), pick(clip, PLACE)));
+    const under = candidates.filter(c => c.kind === "media" && clip.kind === "media" && c.enabled && plain(c)
       && c.mediaId === clip.mediaId && c.speed === clip.speed && Math.abs(lead(c) - lead(clip)) <= slack * c.speed);
     return !subtractRanges([span(clip)], mergeRanges(under.map(span), slack)).some(r => r.end - r.start > slack);
   };

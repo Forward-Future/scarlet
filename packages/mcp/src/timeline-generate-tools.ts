@@ -21,6 +21,7 @@ import {
   newId,
   timelineDuration,
   timelineFromKeepRanges,
+  trackDuration,
   Transform,
   type CaptionClip,
   type MediaClip,
@@ -525,16 +526,19 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
         if (map) for (const word of map(clip)) mapped.push(word);
       }
       for (const id of mediaIds) if (!mappers.has(id)) skipped.push(id);
-      const words = dedupeWords(mapped);
+      // Reading time may extend a cue past the last spoken word, never past the program.
+      // Ignore an old caption overhang when regenerating a track.
+      const programEnd = head.tracks.reduce((end, t) => t.kind === "caption" ? end : Math.max(end, trackDuration(t)), 0);
+      const words = dedupeWords(mapped).filter(w => w.start < programEnd);
       if (!words.length) throw new Error(`No transcript words land on the current edit${skipped.length ? ` (no transcript for: ${skipped.join(", ")})` : ""}.`);
       const groups = captionsFromWords(words, { maxWords, maxChars, maxGap, minDuration: 0.1, readingRate, sentences });
       const captionClips: CaptionClip[] = groups.map((g) => ({
         id: newId("cap"),
         kind: "caption",
         timelineIn: g.start,
-        timelineOut: g.end,
+        timelineOut: Math.min(g.end, programEnd),
         text: g.text,
-        words: g.words.map((w) => ({ text: w.text, start: w.start, end: Math.min(w.end, g.end) })),
+        words: g.words.map((w) => ({ text: w.text, start: w.start, end: Math.min(w.end, g.end, programEnd) })),
         enabled: true,
       }));
       const mergedCaptionStyle = (() => {

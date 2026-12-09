@@ -1,11 +1,10 @@
 import { useEffect, useState } from "react";
 import type { PictureMarks, TaskAttachment } from "@scarlet/shared";
 import type { MediaAsset } from "@scarlet/timeline";
-import { attachmentIcon, attachmentKind, attachmentUrl, type AttachmentKind } from "../../lib/attachmentKinds";
+import { attachmentIcon, attachmentKind, attachmentUrl, rememberAttachmentPreview, type AttachmentKind } from "../../lib/attachmentKinds";
 import { api } from "../../lib/client";
 import { clock } from "../../lib/format";
 import { markedFramePicture } from "../../lib/markedFrame";
-import { rememberMarkedFrame } from "../../lib/markedFramePictures";
 import type { PendingAttachment } from "../../stores/attachments";
 import type { MarkedFrame } from "../../stores/pictureMarks";
 import { useProjectStore } from "../../stores/project";
@@ -233,6 +232,6 @@ export async function sendMarks(projectId: string, frame: MarkedFrame): Promise<
   if (!frame.picture) throw new Error("The marked frame has no picture to send. Mark it again.");
   const picture = await markedFramePicture(frame.picture, frame.marks);
   const { attachment } = await api.uploadAttachment(projectId, new File([picture], `Marked frame ${clock(frame.time).replace(/:/g, ".")}.png`, { type: "image/png" }));
-  rememberMarkedFrame(attachment.id, picture);
+  if (typeof URL.createObjectURL === "function") rememberAttachmentPreview(projectId, attachment.id, URL.createObjectURL(picture));
   return { attachment, marks: { attachmentId: attachment.id, ...where } };
 }

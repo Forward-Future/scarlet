@@ -308,7 +308,7 @@ const stepWord = (step: UndoStep) => step.kind === "keep" || step.kind === "unke
  * take back.
  */
 export async function undoLast(projectId: string, project: { changes: readonly Change[]; tasks: readonly Task[] },
-  revert: (version: string) => Promise<void>, uncall?: (step: CallStep) => void, options: UndoOptions = {}): Promise<UndoStep | undefined> {
+  revert: (version: string) => Promise<void>, uncall?: (step: CallStep) => void | Promise<void>, options: UndoOptions = {}): Promise<UndoStep | undefined> {
   const state = useUndoStore.getState();
   if (state.undoing !== undefined) { appLog("action", "undo-skipped", { project: projectId, reason: "busy" }); return; }
   let found: UndoStep | undefined;
@@ -351,7 +351,7 @@ export async function undoLast(projectId: string, project: { changes: readonly C
     }
     else if (step.kind === "call") {
       if (!uncall) throw new Error("its pass isn’t open here.");
-      uncall(step);
+      await uncall(step);
     }
     else if (step.kind === "callAdjust") {
       const made = project.changes.find(c => c.id === step.changeId);

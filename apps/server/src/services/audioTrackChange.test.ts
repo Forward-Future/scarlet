@@ -8,6 +8,7 @@ import { createApp, type ScarletApp } from "../app.js";
 import { OpenAIProvider } from "../transcribe/openai.js";
 import { afterAudioTrackChange, hearsSameTrack, remakeTrackPreview } from "./audioTrackChange.js";
 import { createTask } from "./tasks.js";
+import { continueWhenReady } from "./taskRecovery.js";
 
 let directory: string;
 let workspace: ScarletApp;
@@ -182,6 +183,10 @@ it("keeps the last track's transcript and preview when an earlier switch is stil
   const before = recording(0);
   const task = createTask(ctx, { projectId, kind: "transcribe", agent: "api", instruction: "Transcribe Talk", context: { mediaId: "talk" },
     createdBy: { type: "scarlet", name: "Scarlet" }, state: "running" });
+  const waiting = createTask(ctx, { projectId, kind: "edit", agent: ctx.settings().defaultAgent,
+    instruction: "Trim the interview", createdBy: { type: "human", name: "Editor" }, wordsRead: true });
+  ctx.repos.tasks.put({ ...waiting, state: "done", needsTranscripts: ["talk"] });
+  expect(continueWhenReady(ctx, waiting.id, true).task.continueWhenReady).toBe(true);
   const held = Promise.withResolvers<null>();
   const controller = new AbortController();
   ctx.transcriptions.set(task.id, { controller, done: held.promise });
@@ -199,6 +204,8 @@ it("keeps the last track's transcript and preview when an earlier switch is stil
   }
   expect(transcribe.mock.calls.map(([input]) => input.audio?.audioTrack)).toEqual(["all"]);
   expect(ctx.repos.projects.getMedia("talk")?.transcriptId).toBeTruthy();
+  const resumed = ctx.repos.tasks.select("json_extract(json, '$.resumeRootId') = ?", [waiting.id]);
+  expect(resumed).toMatchObject([{ state: "queued" }]);
   expect(make.mock.calls.map(([, , options]) => options.audioTrack)).toEqual(["all"]);
   expect(readFileSync(proxy(), "utf8")).toBe("all");
 });

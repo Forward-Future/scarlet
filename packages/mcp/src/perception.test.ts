@@ -3,7 +3,7 @@ import { emptyTimeline, makeMediaClip, makeTrack, type Timeline, type TimeRange,
 import { fuzzySearchTranscript, normalizeTranscriptToken } from "@scarlet/shared";
 import { auditJoin, formatTimelineTranscript, heardOnlyVerbatim, newJoins, round, sourceRangeToTimeline, sourceToTimeline, timelineJoins, timelineWords, type Reading } from "./timeline-perception.js";
 import { pictureEntranceReader } from "./picture-entrance.js";
-import { captionSourceClips } from "./analysis.js";
+import { captionSourceClips, mapWordsThroughClip } from "./analysis.js";
 import { levelProfile, pauseStats, retakeGroups } from "./media-profile.js";
 
 const words = (list: Array<[string, number, number, string?]>): TranscriptWord[] =>
@@ -40,6 +40,39 @@ describe("timeline perception", () => {
     const { placed, missing } = sourceRangeToTimeline(tl, "mic", 3, 8);
     expect(placed.map(p => [p.start, p.end])).toEqual([[3, 4], [4, 6]]);
     expect(missing).toEqual([{ start: 4, end: 6 }]);
+  });
+
+  it("merges matching placements but keeps different source ranges that play at the same time", () => {
+    const tl = emptyTimeline("p");
+    tl.tracks[0]!.clips = [makeMediaClip("cam", 0, 2, 0)];
+    tl.tracks[1]!.clips = [makeMediaClip("cam", 0, 2, 0)];
+    tl.tracks.push({ ...tl.tracks[1]!, id: "a2", clips: [makeMediaClip("cam", 2, 4, 0, { reverse: true })] });
+    expect(sourceRangeToTimeline(tl, "cam", 1.5, 2.5)).toEqual({
+      placed: [
+        { start: 1.5, end: 2, source: { start: 1.5, end: 2 }, trackIds: ["v1", "a1"] },
+        { start: 1.5, end: 2, source: { start: 2, end: 2.5 }, trackIds: ["a2"] },
+      ],
+      missing: [],
+    });
+  });
+
+  it("places words, captions and source lookups on the same ramped and reversed clock", () => {
+    const tl = emptyTimeline("p");
+    const ramp = makeMediaClip("mic", 0, 3, 0, { speedKeyframes: [
+      { time: 0, speed: 1, ease: "linear" }, { time: 2, speed: 2, ease: "linear" },
+    ] });
+    const reverse = makeMediaClip("mic", 0, 3, 2, { reverse: true });
+    const still = makeMediaClip("mic", 0, 3, 5, { freezeFrame: true });
+    tl.tracks[0]!.clips = [ramp, reverse, still];
+    const speech = words([["hello", 2.4, 2.6]]);
+    const placed = timelineWords(tl, new Map([["mic", speech]]));
+    expect(placed.map(w => [w.start, w.end])).toEqual([[1.688, 1.795], [2.4, 2.6]]);
+    expect([ramp, reverse, still].flatMap(c => mapWordsThroughClip(c, speech))).toEqual(
+      placed.map(({ start, end, text }) => ({ start, end, text })));
+    expect(sourceRangeToTimeline(tl, "mic", 2.4, 2.6).placed.map(p => [p.start, p.end]))
+      .toEqual(placed.map(w => [w.start, w.end]));
+    expect(sourceToTimeline(tl, "mic", 2.5).map(p => p.time)).toEqual([1.742, 2.5]);
+    expect(captionSourceClips(tl, () => true, "mic")).toEqual([ramp, reverse]);
   });
 
   it("reads the edit's words in playback order with stable indices and marks each join", () => {

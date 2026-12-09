@@ -14,16 +14,29 @@ export interface ProjectSizeMeasurement {
   cacheBytes: number;
 }
 
-interface CachedEntry extends ProjectSizeMeasurement {
+interface SizeRevision {
   updatedAt?: string;
   mediaCount: number;
+}
+
+function sameRevision(a: SizeRevision, b: SizeRevision) {
+  return a.updatedAt === b.updatedAt && a.mediaCount === b.mediaCount;
+}
+
+interface CachedEntry extends ProjectSizeMeasurement, SizeRevision {
   measuredAt: number;
+}
+
+interface SizeJob extends SizeRevision {
+  generation: number;
+  result: Promise<ProjectSizeMeasurement>;
 }
 
 interface CacheState {
   entries: Map<string, CachedEntry>;
-  inflight: Map<string, Promise<ProjectSizeMeasurement>>;
+  inflight: Map<string, SizeJob>;
   generation: number;
+  refreshing?: Promise<void>;
 }
 
 interface LinkedMediaRow {
@@ -172,22 +185,42 @@ export async function measureProjectSize(
  * Attach `sizeBytes` and `cacheBytes` to project summaries for `GET /projects` and `GET /projects/:id`.
  * Results are cached briefly per engine context (30 s idle, 5 s while active) and refreshed immediately
  * whenever a project's `updatedAt` or `mediaCount` changes or storage cleanup invalidates it.
+ * The library can show the last known totals for unchanged projects during a background refresh.
+ * A first measurement, an explicit invalidation or a detail request still waits for current figures.
  */
-export async function withProjectSizes(ctx: Ctx, summaries: ProjectSummary[]): Promise<ProjectSummary[]> {
+export async function withProjectSizes(
+  ctx: Ctx, summaries: ProjectSummary[], mode: "current" | "library" = "current",
+): Promise<ProjectSummary[]> {
   if (!summaries.length) return summaries;
   const state = cacheFor(ctx);
   const now = Date.now();
   const stale: ProjectSummary[] = [];
+  const expired: ProjectSummary[] = [];
   const results = new Map<string, ProjectSizeMeasurement>();
 
   for (const s of summaries) {
     const cached = state.entries.get(s.id);
     const ttl = s.activity?.length ? ACTIVE_TTL_MS : IDLE_TTL_MS;
-    if (cached && cached.updatedAt === s.updatedAt && cached.mediaCount === s.mediaCount && now - cached.measuredAt < ttl) {
+    if (!cached || !sameRevision(cached, s)) {
+      stale.push(s);
+    } else if (now - cached.measuredAt < ttl) {
       results.set(s.id, cached);
+    } else if (mode === "library") {
+      results.set(s.id, cached);
+      expired.push(s);
     } else {
       stale.push(s);
     }
+  }
+
+  if (expired.length && !state.refreshing) {
+    // Defer the linked-media query as well as the directory walks. A later poll picks up the totals.
+    const generation = state.generation;
+    const refresh = new Promise<void>(resolve => setImmediate(resolve)).then(async () => {
+      if (generation === state.generation) await withProjectSizes(ctx, expired);
+    }).catch(() => ctx.log("[storage] Could not refresh project sizes. Will retry on the next library update."))
+      .finally(() => { state.refreshing = undefined; });
+    state.refreshing = ctx.track(refresh);
   }
 
   if (stale.length) {
@@ -214,31 +247,30 @@ export async function withProjectSizes(ctx: Ctx, summaries: ProjectSummary[]): P
       bucket.push(row);
     }
 
+    const gen = state.generation;
     let cursor = 0;
     const worker = async () => {
       while (cursor < stale.length) {
         const s = stale[cursor++]!;
-        let job = state.inflight.get(s.id);
-        if (!job) {
-          const gen = state.generation;
-          const rows = linkedByProject.get(s.id) ?? [];
-          const started = measureProjectSize(ctx, s.id, rows).then(measured => {
-            if (state.generation === gen) {
-              state.entries.set(s.id, {
-                ...measured,
-                updatedAt: s.updatedAt,
-                mediaCount: s.mediaCount,
-                measuredAt: Date.now(),
-              });
-            }
-            return measured;
-          });
-          job = started.finally(() => {
-            if (state.inflight.get(s.id) === job) state.inflight.delete(s.id);
-          });
-          state.inflight.set(s.id, job);
+        const active = state.inflight.get(s.id);
+        if (active?.generation === gen && sameRevision(active, s)) {
+          results.set(s.id, await active.result);
+          continue;
         }
-        results.set(s.id, await job);
+        // Linked media was read before the walk. A newer revision must get its own measurement.
+        const revision = { updatedAt: s.updatedAt, mediaCount: s.mediaCount };
+        const result = measureProjectSize(ctx, s.id, linkedByProject.get(s.id) ?? []);
+        const job = { ...revision, generation: gen, result };
+        if (state.generation === gen) state.inflight.set(s.id, job);
+        try {
+          const measured = await result;
+          results.set(s.id, measured);
+          if (state.generation === gen && state.inflight.get(s.id) === job) {
+            state.entries.set(s.id, { ...measured, ...revision, measuredAt: Date.now() });
+          }
+        } finally {
+          if (state.inflight.get(s.id) === job) state.inflight.delete(s.id);
+        }
       }
     };
 

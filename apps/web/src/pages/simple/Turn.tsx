@@ -14,7 +14,7 @@ import { createdMixesForRun } from "../../lib/createdMixes";
 import { editNote, editRowTitle } from "../../lib/editKind";
 import { clock as clockLabel, parseTimestamp } from "../../lib/format";
 import { editKey } from "../../lib/keptEdits";
-import { markedFrameUrl } from "../../lib/markedFramePictures";
+import { attachmentUrl } from "../../lib/attachmentKinds";
 import { isDialoguePass, isOpenPass, openPass, waitsToPlay } from "../../lib/passCalls";
 import { aboutOne, aimOf, closingReply, notesStillAsked, threadRuns, waitingToStart, type Run } from "../../lib/requestRuns";
 import { runIsActive, spentLabel } from "../../lib/taskRun";
@@ -84,7 +84,7 @@ function MarkedFrameOnRequest({ projectId, task }: { projectId: string; task: Ta
   const count = drawn.marks.length;
   const name = `Marked frame ${clockLabel(drawn.time)}`;
   const detail = count === 1 ? "1 mark" : `${count} marks`;
-  const src = markedFrameUrl(projectId, drawn.attachmentId);
+  const src = attachmentUrl(projectId, drawn.attachmentId);
   return <>
     <button type="button" className="unit-marked-frame" title={`${name} · ${detail}`} aria-label={`Preview ${name}`} onClick={() => setOpen(true)}>
       <img src={src} alt="" />

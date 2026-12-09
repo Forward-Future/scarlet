@@ -10648,3 +10648,51 @@ it("keeps the timeline ruler and clock on the working video's clock when a waiti
   await act(async () => usePlayerStore.setState({ time: 132 })); // 2s before callCut on ver_base = working 1:51
   expect(container.querySelector(".timeline-clock")?.textContent).toBe("1:51 / 4:39");
 });
+
+it("retries the same cut decision when Undo loses its connection", async () => {
+  const { save } = finishedPass();
+  const undo = () => act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true, cancelable: true }));
+  });
+  await show();
+  await reviewCalls();
+  await press("k");
+  await press("k");
+  const steps = useUndoStore.getState().steps;
+  expect(steps).toMatchObject([{ index: 0 }, { index: 1 }]);
+
+  save.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  await undo();
+  expect(useUndoStore.getState().steps).toEqual(steps);
+  expect(useUndoStore.getState().error?.text).toContain("Couldn’t undo");
+  await undo();
+  // Both attempts leave the first decision in place.
+  expect(save.mock.calls.slice(-2).map(([, body]) => body.choices)).toEqual([
+    [{ index: 0, choice: "cut" }], [{ index: 0, choice: "cut" }],
+  ]);
+  expect(useUndoStore.getState().steps).toEqual(steps.slice(0, 1));
+  expect(useUndoStore.getState().error).toBeUndefined();
+});
+
+it("keeps a delayed saved-note action off a different file", async () => {
+  const first = data.media.find(m => m.kind === "video")!;
+  const second = { ...first, id: "med_second", name: "Other.mov" };
+  useProjectStore.setState({ current: { ...data, media: [first, second] } });
+  await show();
+  const openFile = async (name: string) => {
+    await openMedia();
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await click(await vi.waitFor(() => {
+      const button = container.querySelector<HTMLButtonElement>(`button[aria-label="Take notes on ${name}"]`);
+      if (!button) throw new Error("No Take notes button yet");
+      return button;
+    }));
+  };
+  await openFile(first.name);
+  const saved = composer.props!.notes!.onSaved!;
+  await openFile(second.name);
+  const note = { ...data.notes[0]!, mediaId: first.id, time: 17, text: "Trim this" };
+  await act(async () => saved(note, note.text));
+  expect(container.querySelector(".notes-mode-file")?.textContent).toContain(second.name);
+  expect(container.querySelector(".note-saved-notice")).toBeNull();
+});

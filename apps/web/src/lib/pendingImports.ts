@@ -95,7 +95,16 @@ export function retryInterruptedImport(projectId: string, source: string) {
 }
 
 export function removePendingImport(projectId: string, source: string) {
-  write(read().filter(i => i.projectId !== projectId || i.source !== source), projectId, "remove");
+  removePendingImports(projectId, [source]);
+}
+
+/** Remove one batch in a single storage write. A first file still setting the format survives a failed save. */
+export function removePendingImports(projectId: string, sources: Iterable<string>, options?: { keepUnsettledFormat: boolean }) {
+  const done = new Set(sources);
+  if (!done.size) return;
+  const list = read();
+  const left = list.filter(i => i.projectId !== projectId || !done.has(i.source) || (options?.keepUnsettledFormat && i.setsFormat));
+  if (left.length < list.length) write(left, projectId, "remove");
 }
 
 /** The project's format is settled, so the files still waiting leave it alone. */

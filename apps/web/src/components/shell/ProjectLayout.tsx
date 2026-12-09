@@ -10,6 +10,7 @@ import { useHotkeys } from "../../lib/hotkeys";
 import { matchesShortcut, matchesShortcutRelease } from "../../stores/shortcuts";
 import { player } from "../../lib/player";
 import { leaveProject, reconnectRealtime } from "../../lib/realtime";
+import { clearAttachmentPreviews } from "../../lib/attachmentKinds";
 import { rememberPlace, rememberProject } from "../../lib/updatePlace";
 import { resumeImports } from "../media/UploadDropzone";
 import { usePlayerStore } from "../../stores/player";
@@ -355,7 +356,10 @@ export function ProjectLayout() {
 
   useEffect(() => {
     if (id) void load(id);
-    return () => leaveProject(id);
+    return () => {
+      leaveProject(id);
+      clearAttachmentPreviews(id);
+    };
   }, [id, load]);
 
   useEffect(() => {

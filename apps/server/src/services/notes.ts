@@ -1,10 +1,11 @@
-import { agentTarget, type Task, type User } from "@scarlet/shared";
+import { agentTarget, type Task, type TaskAttempt, type User } from "@scarlet/shared";
 import { clock, newId, type Note } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest } from "../errors.js";
 import { createTask, parseAssignTo } from "./tasks.js";
 import { assertSelectedModelsAvailable } from "./modelValidation.js";
+import { requireProjectLocalPauseTarget } from "./taskAttempt.js";
 import { ensureBranchHead } from "./branches.js";
 import { actorFor, agentName, logActivity, quote } from "./activity.js";
 
@@ -37,10 +38,12 @@ export function validateSourceNote(ctx: Ctx, projectId: string, { mediaId, assig
 }
 
 /** Create a review note; optionally dispatch it to an agent as a `note` task. Never touches the timeline. */
-export async function createNote(ctx: Ctx, user: User, projectId: string, input: CreateNoteInput): Promise<{ note: Note; task?: Task }> {
+export async function createNote(ctx: Ctx, user: User, projectId: string, input: CreateNoteInput, attempt?: TaskAttempt): Promise<{ note: Note; task?: Task }> {
   // The task names the note. Resolve its mix under the same write lock that queues it.
   return ctx.db.transaction(() => {
-    const project = input.mediaId ? ensureBranchHead(ctx, projectId) : ensureBranchHead(ctx, projectId, input.branch, input.branchId);
+    const caller = requireProjectLocalPauseTarget(ctx, attempt, projectId);
+    const mix = caller?.context ?? input;
+    const project = input.mediaId ? ensureBranchHead(ctx, projectId) : ensureBranchHead(ctx, projectId, mix.branch, mix.branchId);
     validateSourceNote(ctx, project.id, input);
     // What the editor said is sent as they said it: the model reads their own words, never a rewording of them.
     const text = input.text;

@@ -19,14 +19,28 @@ export function attachmentIcon(kind: AttachmentKind): IconName {
   return kind === "image" ? "image" : kind === "audio" ? "audio" : kind === "video" ? "film" : "file";
 }
 
-/** Local preview URLs for images attached in this window so thumbnails show immediately. */
-const previews = new Map<string, string>();
+/** Keep the latest sent pictures ready for chat. Older pictures load from the project. */
+const previews = new Map<string, { projectId: string; url: string }>();
+const MAX_PREVIEWS = 20;
 
-export function rememberAttachmentPreview(attachmentId: string, url: string) {
-  previews.set(attachmentId, url);
+function releasePreview(id: string) {
+  const entry = previews.get(id);
+  if (entry) URL.revokeObjectURL?.(entry.url);
+  previews.delete(id);
 }
 
-/** URL to load an attachment's file from the local preview cache or the project's attachment route. */
+export function rememberAttachmentPreview(projectId: string, attachmentId: string, url: string) {
+  if (previews.get(attachmentId)?.url === url) return;
+  releasePreview(attachmentId);
+  previews.set(attachmentId, { projectId, url });
+  if (previews.size > MAX_PREVIEWS) releasePreview(previews.keys().next().value!);
+}
+
+export function clearAttachmentPreviews(projectId: string) {
+  for (const [id, entry] of previews) if (entry.projectId === projectId) releasePreview(id);
+}
+
 export function attachmentUrl(projectId: string, attachmentId: string) {
-  return previews.get(attachmentId) ?? api.fileUrl(`/projects/${encodeURIComponent(projectId)}/attachments/${encodeURIComponent(attachmentId)}`);
+  const entry = previews.get(attachmentId);
+  return entry?.projectId === projectId ? entry.url : api.fileUrl(`/projects/${encodeURIComponent(projectId)}/attachments/${encodeURIComponent(attachmentId)}`);
 }

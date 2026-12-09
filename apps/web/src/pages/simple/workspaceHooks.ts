@@ -153,7 +153,7 @@ export function usePassChoices(setDecideError: Dispatch<SetStateAction<string>>)
   const saves = useRef<{ last: Record<string, object>; failed?: string; unsent: Record<string, Set<number>>; sent: number; landed: Record<string, number> }>(
     { last: {}, unsent: {}, sent: 0, landed: {} });
 
-  async function saveChoices(change: Change, calls: Record<number, CutChoice>, passRunning: boolean, apply = passRunning && applyWhenDone(change)) {
+  async function saveChoices(change: Change, calls: Record<number, CutChoice>, passRunning: boolean, apply = passRunning && applyWhenDone(change), source: "decision" | "undo" = "decision") {
     const sent = { calls, applyWhenDone: apply };
     const order = ++saves.current.sent;
     saves.current.last[change.id] = sent;
@@ -184,6 +184,8 @@ export function usePassChoices(setDecideError: Dispatch<SetStateAction<string>>)
     } catch (e) {
       // A later save that has landed carried every call this one did: nothing was lost, and nothing is said.
       if ((saves.current.landed[change.id] ?? 0) > order) return;
+      // Undo holds the step until this write lands, and handles retry and error feedback itself.
+      if (source === "undo") throw e;
       saves.current.unsent[change.id] = new Set(Object.keys(calls).map(Number));
       saves.current.failed = callNotSaved(e);
       setDecideError(saves.current.failed);

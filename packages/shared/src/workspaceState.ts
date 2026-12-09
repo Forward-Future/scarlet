@@ -1,6 +1,6 @@
 /**
  * Unified workspace state and edit-management contracts: lets Scarlet inspect and control
- * Needs review, Safe edits, Working, Done, mixes, tasks, and app/project state using the
+ * Needs review, Working, Done, mixes, tasks, and app/project state using the
  * exact same definitions as the Scarlet workspace UI.
  */
 import { z } from "zod/v3";
@@ -104,6 +104,7 @@ export type WorkspaceTaskItem = z.infer<typeof WorkspaceTaskItem>;
 
 export const WorkspaceEditCounts = z.object({
   needsReview: z.number().int().nonnegative(),
+  /** Legacy subset of Done. Never add this to the section totals. */
   safeEdits: z.number().int().nonnegative(),
   working: z.number().int().nonnegative(),
   done: z.number().int().nonnegative(),

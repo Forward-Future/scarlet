@@ -6,6 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import {
+  AgentId,
   exportOfferRange,
   offersExport,
   ScarletClient,
@@ -253,6 +254,8 @@ describe("edits_list & edit_manage", () => {
       expect(req.query.get("from")).toBe("5");
       expect(req.query.get("to")).toBe("60");
       expect(req.query.get("include")).toBe("edits");
+      await ok(c, "edits_list", { section: "safe_edits" });
+      expect(mock.requests.findLast(r => r.path === req.path)?.query.get("section")).toBe("safe_edits");
     } finally {
       await c.close();
     }
@@ -614,6 +617,12 @@ describe("tasks_list & task_manage", () => {
       // create
       const created = jsonOf<{ taskId: string }>(await ok(c, "task_manage", { action: "create", text: "Normalize audio" }));
       expect(created.taskId).toBe("tsk_created");
+      const other = AgentId.options.find(id => id !== "api" && id !== makeTask().agent)!;
+      await ok(c, "task_manage", { action: "create", agent: other, text: "Tighten the ending" });
+      const sent = mock.requests.filter(r => r.method === "POST" && r.path === "/projects/prj_test/tasks");
+      expect(sent.at(-2)?.body).toMatchObject({ model: makeTask().model });
+      expect(sent.at(-1)?.body).toMatchObject({ agent: other });
+      expect(sent.at(-1)?.body).not.toHaveProperty("model");
     } finally {
       await c.close();
     }
@@ -957,7 +966,7 @@ describe("project_get enrichment, skills_list includeDisabled, prompt formatting
     const summary = sampleSummary({ editingPaused: true, mediaPaused: true });
     const block = formatWorkspaceStatus(summary);
     expect(block).toContain("2 in Needs review");
-    expect(block).toContain("3 Safe edits");
+    expect(block).not.toContain("Safe edits");
     expect(block).toContain("1 Working");
     expect(block).toContain("4 Done");
     expect(block).toContain("Short 1");

@@ -2086,6 +2086,25 @@ describe("timeline_at and captions_generate", () => {
     expect(add.track!.clips[0]!.words.length).toBeGreaterThan(0);
   });
 
+  it("keeps the last generated caption within the edit even if it needs more reading time", async () => {
+    const original = mock.state.timeline;
+    try {
+      const tl = emptyTimeline(mock.state.project.id);
+      tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 1, 0)];
+      mock.state.timeline = tl;
+      const result = await client.callTool({ name: "captions_generate", arguments: {
+        intent: "requested", readingRate: 5, reason: "Caption the closing line.",
+      } }) as CallToolResult;
+      expect(result.isError, textOf(result)).toBeFalsy();
+      const post = mock.requests.find(q => q.method === "POST" && q.path.endsWith("/changes"));
+      expect(post?.body).toMatchObject({ ops: [{ op: "addTrack", track: { clips: [
+        { text: "Hello everyone", timelineIn: 0.2, timelineOut: 1 },
+      ] } }] });
+    } finally {
+      mock.state.timeline = original;
+    }
+  });
+
   it("imports supplied SubRip as a separate track in one proposal", async () => {
     const original = mock.state.timeline;
     const args = { intent: "requested", trackName: "French", reason: "The editor supplied a timed translation." };

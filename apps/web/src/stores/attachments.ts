@@ -87,7 +87,6 @@ export const useAttachmentsStore = create<AttachmentsState>((set, get) => {
         }
         const upload = ("path" in file ? api.uploadAttachment(projectId, { path: file.path }) : api.uploadAttachment(projectId, file, file.name || undefined))
           .then(({ attachment }) => {
-            if (row.previewUrl) rememberAttachmentPreview(attachment.id, row.previewUrl);
             patch(projectId, row.key, { state: "ready", attachment, name: attachment.name, mime: attachment.mime ?? row.mime });
           },
             (e: unknown) => {
@@ -100,7 +99,7 @@ export const useAttachmentsStore = create<AttachmentsState>((set, get) => {
     },
     remove: (projectId, key) => set(state => {
       const removed = (state.byProject[projectId] ?? []).find(a => a.key === key);
-      if (removed?.previewUrl && !removed.attachment && typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(removed.previewUrl);
+      if (removed?.previewUrl) URL.revokeObjectURL?.(removed.previewUrl);
       return {
         byProject: { ...state.byProject, [projectId]: (state.byProject[projectId] ?? []).filter(a => a.key !== key) },
       };
@@ -117,15 +116,26 @@ export const useAttachmentsStore = create<AttachmentsState>((set, get) => {
       mediaByProject: { ...state.mediaByProject, [projectId]: (state.mediaByProject?.[projectId] ?? []).filter(id => id !== mediaId) },
     })),
     settled: async projectId => {
-      const waiting = (get().byProject[projectId] ?? []).flatMap(a => uploads.get(a.key) ?? []);
-      await Promise.all(waiting);
-      return (get().byProject[projectId] ?? []).filter(a => a.state === "ready");
+      const batch = get().byProject[projectId] ?? [];
+      const keys = new Set(batch.map(a => a.key));
+      await Promise.all(batch.flatMap(a => uploads.get(a.key) ?? []));
+      return (get().byProject[projectId] ?? []).filter(a => keys.has(a.key) && a.state === "ready");
     },
-    sent: (projectId, keys, mediaIds) => set(state => ({
-      byProject: { ...state.byProject, [projectId]: (state.byProject[projectId] ?? []).filter(a => !keys.includes(a.key) && a.state !== "failed") },
-      ...(mediaIds?.length && {
-        mediaByProject: { ...state.mediaByProject, [projectId]: (state.mediaByProject?.[projectId] ?? []).filter(id => !mediaIds.includes(id)) },
-      }),
-    })),
+    sent: (projectId, keys, mediaIds) => set(state => {
+      const remaining = (state.byProject[projectId] ?? []).filter(file => {
+        if (!keys.includes(file.key)) return true;
+        if (file.previewUrl) {
+          if (file.attachment) rememberAttachmentPreview(projectId, file.attachment.id, file.previewUrl);
+          else URL.revokeObjectURL?.(file.previewUrl);
+        }
+        return false;
+      });
+      return {
+        byProject: { ...state.byProject, [projectId]: remaining },
+        ...(mediaIds?.length && {
+          mediaByProject: { ...state.mediaByProject, [projectId]: (state.mediaByProject?.[projectId] ?? []).filter(id => !mediaIds.includes(id)) },
+        }),
+      };
+    }),
   };
 });

@@ -4,7 +4,7 @@
  * No I/O here so everything is unit-testable.
  */
 import type { Clip, MediaAsset, MediaClip, Project, TimeRange, Timeline, Transcript, TranscriptWord } from "@scarlet/timeline";
-import { clipEnd, CONVERTED_LOG_CURVES, formatTimecode, mergeRanges, rangesOverlap, timelineDuration } from "@scarlet/timeline";
+import { clipEnd, CONVERTED_LOG_CURVES, formatTimecode, mergeRanges, rangesOverlap, sourceToTimeline, timelineDuration } from "@scarlet/timeline";
 import { isVocalFiller, normalizeTranscriptToken } from "@scarlet/shared";
 
 // ---------------------------------------------------------------------------
@@ -78,21 +78,27 @@ export function downsample(values: number[], n: number): number[] {
 // Captions through the timeline
 // ---------------------------------------------------------------------------
 
+/** Map both ends after clipping in source time. Reverse playback swaps the endpoints. */
+export function placedSourceRange(clip: MediaClip, start: number, end: number): TimeRange {
+  const a = sourceToTimeline(clip, Math.max(start, clip.sourceIn));
+  const b = sourceToTimeline(clip, Math.min(end, clip.sourceOut));
+  return { start: round3(Math.min(a, b)), end: round3(Math.max(a, b)) };
+}
+
 /**
  * Map transcript words (in source time of `clip.mediaId`) into timeline time
  * through a media clip. Words outside the clip's source range are dropped.
  */
 export function mapWordsThroughClip(clip: MediaClip, words: TranscriptWord[]): TranscriptWord[] {
-  const speed = clip.speed ?? 1;
+  if (clip.freezeFrame) return [];
   const out: TranscriptWord[] = [];
   for (const w of words) {
     // Keep words whose midpoint lands inside the kept source range.
     const mid = (w.start + w.end) / 2;
     if (mid < clip.sourceIn || mid >= clip.sourceOut) continue;
-    const start = clip.timelineIn + Math.max(0, w.start - clip.sourceIn) / speed;
-    const end = clip.timelineIn + Math.min(clip.sourceOut - clip.sourceIn, w.end - clip.sourceIn) / speed;
-    out.push({ ...w, start: round3(start), end: round3(Math.max(start, end)) });
+    out.push({ ...w, ...placedSourceRange(clip, w.start, w.end) });
   }
+  if (clip.reverse) out.sort((a, b) => a.start - b.start);
   return out;
 }
 
@@ -135,7 +141,7 @@ export function captionWordMapper(words: readonly TranscriptWord[]): (clip: Medi
 /** Each track's media clips whose audio is actually heard (enabled, unmuted track, volume > 0), track by track. */
 export function audibleClipsByTrack(timeline: Timeline): MediaClip[][] {
   return timeline.tracks.filter(track => track.kind !== "caption" && !track.muted)
-    .map(track => track.clips.filter((clip): clip is MediaClip => clip.kind === "media" && clip.enabled !== false && (clip.volume ?? 1) > 0));
+    .map(track => track.clips.filter((clip): clip is MediaClip => clip.kind === "media" && clip.enabled !== false && !clip.freezeFrame && (clip.volume ?? 1) > 0));
 }
 
 /** Media clips whose audio is actually heard, in timeline order (track order for clips that start together). */
@@ -147,7 +153,7 @@ export function audibleMediaClips(timeline: Timeline): MediaClip[] {
 export function captionSourceClips(timeline: Timeline, available: (id: string) => boolean, mediaId?: string): MediaClip[] {
   if (!mediaId) return audibleMediaClips(timeline).filter(c => available(c.mediaId));
   return timeline.tracks.filter(t => t.kind !== "caption").flatMap(t => t.clips)
-    .filter((c): c is MediaClip => c.kind === "media" && c.enabled && c.mediaId === mediaId && available(c.mediaId))
+    .filter((c): c is MediaClip => c.kind === "media" && c.enabled && !c.freezeFrame && c.mediaId === mediaId && available(c.mediaId))
     .sort((a, b) => a.timelineIn - b.timelineIn);
 }
 

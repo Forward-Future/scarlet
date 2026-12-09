@@ -43,7 +43,7 @@ import { seekInput } from "./matroskaSeek.js";
 import { audioEffectDelay, effectFilters, effectKind, hasAlphaVaryingEffect, hasSdrGrade, logConversionFilters, staticOnStill } from "./effects.js";
 import { convertTransfer, transferTag } from "./hdrConversion.js";
 import { canZscale, toneMapChain, type HdrTransfer } from "./hdr.js";
-import { clipSoundContext, masterSoundEffects, samplePlacement, sectionMixSpan, sourceSampleOverride } from "./masterSound.js";
+import { clipSoundContext, masterSoundEffects, samplePlacement, sectionMixSpan, sourceSampleOverride, usesRampAudio } from "./masterSound.js";
 import { clipLogConversion } from "./logConversion.js";
 import type { FontOptions } from "./fonts.js";
 import { hasVisibleCaptions, renderChromeCaptions, resolveCaptionRenderer, type CaptionRendererMode } from "./chromeCaptions.js";
@@ -742,6 +742,46 @@ async function writeFilterGraph(
     overlay(lbl, canvasAligned ? { x: "0", y: "0" } : overlayPosition(tf, "t"), moves, p, clip.blendMode);
   };
 
+  const stretchRamp = (srcPad: string, prep: string[], srcDur: number, late: number, rampSlices: SpeedRampSlice[]) => {
+    // atempo needs more than a short ramp slice to find matching waveforms. Let it see the following
+    // sound from this clip, then keep exactly the output samples between successive timeline boundaries.
+    // Overlap the extra few milliseconds at each join so independently stretched waves meet smoothly.
+    const ordered = label("aro");
+    const lookahead = Math.ceil(SR * 0.08);
+    const crossfade = Math.max(1, Math.round(SR * 0.005));
+    // A slow final slice may have only a few samples left. Extend the last waveform inside the
+    // filter's lookahead without reading past the chosen source edge into the following take.
+    const size = Math.max(1, Math.round(srcDur * SR));
+    const tail = Math.min(size, lookahead);
+    prep.push(`aloop=loop=${Math.ceil(lookahead / tail)}:size=${tail}:start=${size - tail}`);
+    lines.push(`${srcPad}${prep.join(",")}${ordered}`);
+    const slices = rampSlices.map(s => ({
+      ...s, samples: Math.round(s.outEnd * SR) - Math.round(s.outStart * SR),
+    })).filter(s => s.samples > 0);
+    const inputs = slices.map(() => label("ars"));
+    lines.push(`${ordered}asplit=${inputs.length}${inputs.join("")}`);
+    let joined = "", overlap = 0;
+    for (const [i, s] of slices.entries()) {
+      const next = slices[i + 1];
+      const extra = next ? Math.min(crossfade, s.samples, next.samples) : Math.round(late * SR);
+      const samples = s.samples + extra;
+      const offset = Math.round(s.srcStart * SR);
+      const read = Math.ceil(samples * s.speed + lookahead * Math.max(1, s.speed));
+      const out = label("art");
+      const chain = [`atrim=start_sample=${offset}:end_sample=${offset + read}`, "asetpts=PTS-STARTPTS",
+        `apad=whole_len=${read}`, ...atempoFactors(s.speed).map(f => `atempo=${fnum(f)}`),
+        `apad=whole_len=${samples}`, `atrim=end_sample=${samples}`, "asetpts=N/SR/TB"];
+      lines.push(`${inputs[i]}${chain.join(",")}${out}`);
+      if (joined) {
+        const pair = label("arc");
+        lines.push(`${joined}${out}acrossfade=ns=${overlap}${pair}`);
+        joined = pair;
+      } else joined = out;
+      overlap = extra;
+    }
+    return joined;
+  };
+
   const audioForMedia = (
     clip: MediaClip,
     idx: number,
@@ -800,25 +840,11 @@ async function writeFilterGraph(
     if (p.pos > 0) postChain.push(`adelay=${Math.round(p.pos * SR)}S:all=1`);
     const lbl = label("a");
 
-    if (ramped && rampSlices && rampSlices.length > 1) {
-      const ordered = label("aro");
-      const prep: string[] = [clock, `atrim=start=${fnum(skip)}:duration=${fnum(srcDur)}`, "asetpts=PTS-STARTPTS"];
+    if (rampSlices?.length && usesRampAudio(clip)) {
+      const prep = [clock, `atrim=start=${fnum(skip)}:duration=${fnum(srcDur)}`, "asetpts=PTS-STARTPTS", `aresample=${SR}`];
       if (reversed) prep.push("areverse", "asetpts=PTS-STARTPTS");
-      lines.push(`${srcPad}${prep.join(",")}${ordered}`);
-      const splitOuts = rampSlices.map(() => label("ars"));
-      lines.push(`${ordered}asplit=${rampSlices.length}${splitOuts.join("")}`);
-      const sliceOuts: string[] = [];
-      for (let i = 0; i < rampSlices.length; i++) {
-        const s = rampSlices[i]!;
-        const outS = label("art");
-        const tempos = atempoFactors(s.speed).map(f => `atempo=${fnum(f)}`);
-        const sChain = [`atrim=start=${fnum(s.srcStart)}:end=${fnum(s.srcEnd)}`, "asetpts=PTS-STARTPTS", ...tempos];
-        lines.push(`${splitOuts[i]}${sChain.join(",")}${outS}`);
-        sliceOuts.push(outS);
-      }
-      const cat = label("arc");
-      lines.push(`${sliceOuts.join("")}concat=n=${sliceOuts.length}:v=0:a=1${cat}`);
-      lines.push(`${cat}${postChain.join(",")}${lbl}`);
+      const joined = stretchRamp(srcPad, prep, srcDur, late, rampSlices);
+      lines.push(`${joined}${postChain.join(",")}${lbl}`);
     } else {
       const effectiveSpeed = ramped && rampSlices?.length === 1 ? rampSlices[0]!.speed : speed;
       const trimDur = reversed || ramped ? srcDur : (p.vis + late) * speed;

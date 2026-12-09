@@ -12,11 +12,10 @@ import { previewPixelHeight, type MediaAsset } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { humanDuration, logId } from "../logText.js";
 import type { MediaWithStatus } from "../repo/projects.js";
-import { getTranscriptionProvider } from "../transcribe/index.js";
 import { errorMessage } from "../util.js";
 import { prepareSourceProxies, sourcePreviews } from "./sourcePreviews.js";
 import { cancelTask, hasTranscript } from "./tasks.js";
-import { startTranscription } from "./transcription.js";
+import { replaceTrackTranscription } from "./transcription.js";
 
 type Media = MediaWithStatus & { projectId: string };
 
@@ -82,19 +81,12 @@ export async function afterAudioTrackChange(ctx: Ctx, before: Media, after: Medi
     const { status, error, projectId: _p, transcriptId: _t, lastTranscription: _l, ...rest } = current;
     const saved = ctx.repos.projects.putMedia(current.projectId, rest, status, error);
     ctx.bus.publish({ type: "media.updated", projectId: current.projectId, media: saved });
-    return { running, saved };
+    if (!replaceTrackTranscription(ctx, projectId, rest)) {
+      ctx.log(`[transcribe] ${after.id} cleared the transcript of its previous audio track: nothing is set up to transcribe the new track`);
+    }
+    return { running };
   }, "immediate")();
   if (!change) return;
-  // Register the replacement before yielding. A quick second switch must see the request to transcribe even
-  // if the original had not saved its first words. Cancelled workers cannot publish under the new task's id.
-  if (change.saved && change.saved.hasAudio !== false && getTranscriptionProvider(ctx)) {
-    const { status: _s, error: _e, ...asset } = change.saved;
-    // While the project's media work is paused this waits, as an interrupted transcript does, for Resume.
-    const { done } = startTranscription(ctx, projectId, asset, undefined, "interrupt");
-    ctx.track(done.catch(() => null), projectId);
-  } else if (change.saved) {
-    ctx.log(`[transcribe] ${after.id} cleared the transcript of its previous audio track: nothing is set up to transcribe the new track`);
-  }
   for (const task of change.running) await ctx.transcriptions.get(task.id)?.done.catch(() => null);
 
   // The previews. Those made from the old track are this file's alone (a copy of the recording under its hash may hear
