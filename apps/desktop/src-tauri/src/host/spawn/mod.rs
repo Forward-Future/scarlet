@@ -235,19 +235,20 @@ async fn stop_child(
     child.wait().await
 }
 
-/// How a CLI is named in the log: its task when it runs for one, then the program and its process id.
+/// A job needs only its task and process IDs. Standalone probes keep the program name.
 fn log_name(file: &str, pid: u32, task: Option<&str>) -> String {
     let name = Path::new(file).file_stem().and_then(|s| s.to_str()).unwrap_or(file);
     match task {
-        Some(task) => format!("task {task}: {name} (pid {pid})"),
+        Some(task) => format!("task {task}: process (pid {pid})"),
         None => format!("{name} (pid {pid})"),
     }
 }
 
-/// One line per CLI run, so the app log says how each agent process ended and what it last said on stderr.
+/// Keep the original error for the caller, only a known failure category in the log.
 fn log_outcome(who: &str, elapsed: Duration, opts: &SpawnLinesOptions, outcome: &SpawnOutcome) {
     let ran = human_duration(elapsed);
-    let stderr = stderr_tail_line(&outcome.stderr).map(|t| format!("; stderr: {t}")).unwrap_or_default();
+    let stderr = stderr_tail_line(&outcome.stderr).as_deref().and_then(crate::logs::safe_error_code)
+        .map(|code| format!(" code={code}")).unwrap_or_default();
     if outcome.stalled {
         let quiet = opts.stall.map(human_duration).unwrap_or_default();
         log::warn!("{who} wrote nothing for {quiet} and was stopped after {ran}{stderr}");

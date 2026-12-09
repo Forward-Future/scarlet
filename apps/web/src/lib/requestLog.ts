@@ -6,7 +6,7 @@
  * The desktop app also copies these lines into the log every copy of Scarlet shares, so a message typed in a test
  * or review copy can be found from the regular one.
  */
-import { appLog, errorName, withoutAddresses, type LogFields, type LogLevel } from "./appLog";
+import { appLog, errorName, type LogFields, type LogLevel } from "./appLog";
 
 /** The part of the box's store the draft lines read. */
 interface DraftState { agentDraft: string; draftOwner: string | null; savedDrafts: Record<string, { agentDraft: string }> }
@@ -18,11 +18,9 @@ export function requestLog(event: string, fields?: LogFields, level: LogLevel = 
   appLog(REQUEST_TAG, event, fields, { level });
 }
 
-/** A failure as its kind and the first words of what it said, without addresses or anything typed. */
+/** Keep the failure category. The message can repeat private request details. */
 export function failure(error: unknown) {
-  const said = error instanceof Error ? error.message : typeof error === "string" ? error : "";
-  const flat = withoutAddresses(said).replace(/\s+/g, " ").trim();
-  return { name: errorName(error), error: flat ? (flat.length > 120 ? `${flat.slice(0, 119)}…` : flat) : undefined };
+  return { name: errorName(error) };
 }
 
 /** The project and request a box's draft belongs to, from its owner key (`[projectId, threadId]`). */

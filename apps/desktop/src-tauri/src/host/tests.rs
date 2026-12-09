@@ -600,7 +600,9 @@ async fn a_run_reports_its_start_its_failure_and_its_end_in_that_order() {
     }).await;
     let dir = tempfile::tempdir().unwrap();
     let (rt, _sent) = runtime(&engine.url, dir.path());
-    rt.run_task(unrunnable("tsk_flow"), CancellationToken::new()).await;
+    let job = unrunnable("tsk_flow");
+    let expected = format!("[host] task-started task={} kind={}", job.id, job.kind);
+    rt.run_task(job, CancellationToken::new()).await;
     let routes: Vec<String> = engine.seen.lock().unwrap().iter().map(|(route, _)| route.split('?').next().unwrap().to_string()).collect();
     assert_eq!(routes, [
         "GET /api/tasks/tsk_flow/prompt",
@@ -615,7 +617,10 @@ async fn a_run_reports_its_start_its_failure_and_its_end_in_that_order() {
     let done = &engine.bodies("POST /api/tasks/tsk_flow/complete")[0];
     assert_eq!((&done["state"], &done["error"], &done["interrupted"]), (&json!("failed"), &json!("no runner for agent \"storyboard\""), &json!(false)));
     // Both ends of the run are in the log under the task's id.
-    assert!(crate::util::test_log::find(&["task tsk_flow: storyboard ended (exit code None)"]).is_some());
+    let (_, start) = crate::util::test_log::find(&["[host] task-started task=tsk_flow"]).expect("no start line");
+    assert_eq!(start, expected);
+    let (_, end) = crate::util::test_log::find(&["[host] task-ended task=tsk_flow"]).expect("no exit line");
+    assert_eq!(end, "[host] task-ended task=tsk_flow");
     let (level, _) = crate::util::test_log::find(&["[host] completion task=tsk_flow", "requested=failed state=failed outcome=accepted"]).expect("no failure line");
     assert_eq!(level, log::Level::Warn);
 }

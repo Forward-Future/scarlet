@@ -252,7 +252,7 @@ export function createTask(
   ctx.bus.publish({ type: "task.updated", projectId: task.projectId, task });
   if (task.state === "queued") ctx.bus.taskQueued({ taskId: task.id, projectId: task.projectId });
   if (!input.skipTelemetry) recordTaskRequested(ctx, task);
-  ctx.log(`[task] ${task.id} ${task.state}: ${task.kind} for ${task.agent}${task.model ? `/${task.model}` : ""}${task.effort ? ` (${task.effort})` : ""}` +
+  ctx.log(`[task] ${task.id} ${task.state}: ${task.kind}` +
     ` in ${task.projectId}${task.context.threadId !== task.id ? `, thread ${task.context.threadId}` : ""}${task.resumeRootId ? `, resuming ${task.resumeRootId}` : ""}`);
   // What the editor said is read for a standing rule now, beside the request, so a rule reaches Learnings in seconds
   // and whether or not the request finishes.
@@ -556,7 +556,9 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): T
   }
   const ran = since(saved.startedAt, Date.parse(saved.finishedAt!));
   ctx.db.afterCommit(() => {
-    ctx.log(`[task] ${saved.id} ${saved.state}${ran ? ` after ${ran}` : ""}${body.error ? `: ${clip(body.error, 400)}` : ""}` +
+    // A provider error can echo the selection. Keep the details on the request and log its failure category.
+    const failure = body.error && (saved.kind === "transcribe" ? clip(body.error, 400) : taskFailureReason(saved));
+    ctx.log(`[task] ${saved.id} ${saved.state}${ran ? ` after ${ran}` : ""}${failure ? `: ${failure}` : ""}` +
       `${changeIds.length ? ` (${changeIds.length} change${changeIds.length === 1 ? "" : "s"})` : ""}` +
       `${needsTranscripts.length ? `, without the transcript of ${needsTranscripts.join(", ")}` : ""}`);
     if (needsTranscripts.length) ctx.log(`[task] completion_deferred task=${logId(task.id)} project=${logId(task.projectId)} outcome=awaiting_transcripts reason=transcripts remaining=${needsTranscripts.length}`);

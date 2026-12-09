@@ -987,7 +987,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     async createTask(projectId, body) {
       const context = body.context as { threadId?: string; changeId?: string; attachments?: unknown[]; time?: number } | undefined;
       const { task, note } = await logged("created", api.createTask(projectId, body), {
-        project: projectId, kind: body.kind ?? "edit", agent: body.agent, model: body.model, chars: body.instruction.length,
+        project: projectId, kind: body.kind ?? "edit", chars: body.instruction.length,
         thread: context?.threadId, change: context?.changeId, files: context?.attachments?.length || undefined,
         at: context?.time, voice: body.voiceTranscript ? true : undefined,
       });
@@ -1010,7 +1010,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       return changeEditing(projectId, () => runWith ? api.resumeEditing(projectId, runWith) : api.resumeEditing(projectId));
     },
     async retryTask(taskId, runWith) {
-      const { task } = await logged("retried", api.retryTask(taskId, runWith), { retryOf: taskId, agent: runWith?.agent, model: runWith?.model });
+      const { task } = await logged("retried", api.retryTask(taskId, runWith), { retryOf: taskId });
       const current = get().current;
       if (current?.id !== task.projectId) return;
       // The new attempt can already have been claimed by the time the HTTP request returns.
@@ -1022,7 +1022,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       patch(task.projectId, (d) => ({ tasks: resumed ? upsertAnswered(upsert(d.tasks, task), resumed) : upsert(d.tasks, task) }));
     },
     async answerTask(taskId, text, skillIds, runWith, options) {
-      const fields = { task: taskId, chars: text.length, files: options?.attachments?.length || undefined, media: options?.mediaIds?.length || undefined, agent: runWith?.agent, model: runWith?.model };
+      const fields = { task: taskId, chars: text.length, files: options?.attachments?.length || undefined, media: options?.mediaIds?.length || undefined };
       return taskAnswered(api.answerTask(taskId, text, skillIds, runWith, options), "answered", fields);
     },
     async holdForRewording(taskId, on) {

@@ -471,13 +471,12 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
     if (ignored) return requestLog("send-ignored", { reason: ignored, ...sendFields("typed", text.length) });
     // Nothing can take the message. Enter says why under the box, where it used to do nothing.
     if (unavailable) {
-      requestLog("send-refused", { reason: "no-model", why: unavailableReason, ...sendFields("typed", text.length) }, "warn");
+      requestLog("send-refused", { reason: "unavailable", ...sendFields("typed", text.length) }, "warn");
       return setRefused(true);
     }
     // Never silently drop an explicitly selected Vision or Hearing model that is signed out/unavailable.
     if (!opts?.allowUnavailableHelpers && blockingHelperIssues.length > 0) {
-      const why = blockingHelperIssues.map((i) => i.message).join(" ");
-      requestLog("send-refused", { reason: "helper-unavailable", why, ...sendFields("typed", text.length) }, "warn");
+      requestLog("send-refused", { reason: "helper-unavailable", ...sendFields("typed", text.length) }, "warn");
       setHelperBlocked(true);
       return;
     }
@@ -999,7 +998,7 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
     {/* Why a message couldn't be sent reads right under the box it was written in, not over the question, tag and files. */}
     <InlineError>
       {errorText ? <>
-        <span>{errorText}</span>
+        <span data-log-private>{errorText}</span>
         {helperBlockedReason && !busy && !dictating && !transcribing && (
           <span className="composer-blocked-actions">
             <button

@@ -396,7 +396,7 @@ function sendBack(ctx: Ctx, user: User, change: Change, project: Project, reason
     createdBy: { type: "scarlet", name: "Scarlet" },
   });
   const saved = saveChange(ctx, { ...beginRevision(change, task), error: `Sent back: ${reason}` });
-  ctx.db.afterCommit(() => ctx.log(`[edit] ${change.id} couldn't be merged onto the current edit and went back to ${target.agent} as ${task.id}: ${clip(reason)}`));
+  ctx.db.afterCommit(() => ctx.log(`[edit] ${change.id} couldn't be merged onto the current edit and went back as ${task.id}: ${clip(reason)}`));
   logActivity(ctx, {
     projectId: project.id,
     actor: actorFor(user),

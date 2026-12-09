@@ -261,7 +261,7 @@ async fn hands_over_whole_lines_without_line_endings_or_blanks() {
     assert_eq!(lines, ["first", r#"{"type":"x"}"#, "last, with no newline"]);
     assert_eq!((outcome.code, outcome.killed, outcome.timed_out, outcome.aborted), (Some(0), false, false, false));
     // Its line in the log is under the task's id, at INFO for a clean exit.
-    let (level, line) = crate::util::test_log::find(&["task tsk_lines: node (pid ", "exited with code Some(0)"]).expect("no log line for the run");
+    let (level, line) = crate::util::test_log::find(&["task tsk_lines: process (pid ", "exited with code Some(0)"]).expect("no log line for the run");
     assert_eq!(level, log::Level::Info, "{line}");
 }
 
@@ -312,7 +312,7 @@ async fn stops_a_cancelled_run_at_once() {
     let (outcome, _, elapsed) = run_script(WAITS, "tsk_cancel", |opts| opts.cancel = cancel, None).await;
     assert!(outcome.aborted && outcome.killed && !outcome.timed_out && !outcome.stalled, "{outcome:?}");
     assert!(elapsed < Duration::from_secs(10), "stopped after {elapsed:?}");
-    let (level, _) = crate::util::test_log::find(&["task tsk_cancel: node", "was cancelled after"]).expect("no log line for the cancel");
+    let (level, _) = crate::util::test_log::find(&["task tsk_cancel: process", "was cancelled after"]).expect("no log line for the cancel");
     assert_eq!(level, log::Level::Info);
 }
 
@@ -325,7 +325,7 @@ async fn stops_a_run_at_its_time_limit_however_busy_it_is() {
     assert!(outcome.timed_out && outcome.killed && !outcome.stalled && !outcome.aborted, "{outcome:?}");
     assert!(elapsed >= Duration::from_secs(8) && elapsed < Duration::from_secs(18), "stopped after {elapsed:?}");
     assert!(!lines.is_empty());
-    let (level, line) = crate::util::test_log::find(&["task tsk_limit: node", "hit its 8s run limit"]).expect("no log line for the limit");
+    let (level, line) = crate::util::test_log::find(&["task tsk_limit: process", "hit its 8s run limit"]).expect("no log line for the limit");
     assert_eq!(level, log::Level::Warn, "{line}");
 }
 
@@ -337,7 +337,7 @@ async fn stops_the_process_when_a_line_asks_for_it() {
     assert!(elapsed < Duration::from_secs(10), "stopped after {elapsed:?}");
     assert_eq!(lines, ["ask"]);
     // A stop Scarlet chose is not a failure in the log.
-    let (level, line) = crate::util::test_log::find(&["task tsk_ask: node", "exited with code"]).expect("no log line for the stop");
+    let (level, line) = crate::util::test_log::find(&["task tsk_ask: process", "exited with code"]).expect("no log line for the stop");
     assert_eq!(level, log::Level::Info, "{line}");
 }
 
@@ -349,9 +349,9 @@ async fn keeps_the_end_of_a_long_stderr_and_logs_a_failed_exit() {
     assert_eq!(outcome.code, Some(3));
     assert!(outcome.stderr.len() <= 64_000, "kept {} bytes", outcome.stderr.len());
     assert!(outcome.stderr.trim_end().ends_with("fatal: out of credits"));
-    let (level, line) = crate::util::test_log::find(&["task tsk_stderr: node", "exited with code Some(3)"]).expect("no log line for the failure");
+    let (level, line) = crate::util::test_log::find(&["task tsk_stderr: process", "exited with code Some(3)"]).expect("no log line for the failure");
     assert_eq!(level, log::Level::Warn);
-    assert!(line.ends_with("fatal: out of credits"), "{line}");
+    assert!(!line.contains("out of credits"), "{line}");
 }
 
 #[tokio::test]
@@ -418,7 +418,7 @@ async fn leaves_nothing_running_under_a_probe_that_hung() {
 
 #[test]
 fn names_a_cli_in_the_log_by_its_task_program_and_process() {
-    assert_eq!(log_name("/usr/local/bin/claude", 41, Some("tsk_1")), "task tsk_1: claude (pid 41)");
+    assert_eq!(log_name("/usr/local/bin/private", 41, Some("tsk_1")), "task tsk_1: process (pid 41)");
     assert_eq!(log_name("C:\\npm\\codex.cmd", 7, None), if cfg!(windows) { "codex (pid 7)" } else { "C:\\npm\\codex (pid 7)" });
     assert_eq!(log_name("npm", 9, None), "npm (pid 9)");
 }

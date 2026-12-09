@@ -252,7 +252,7 @@ export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
               onScroll={measureScroll}
               className="model-list-scroll max-h-[46vh] overflow-y-auto pr-2"
             >
-              <div ref={contentRef}>
+              <div ref={contentRef} data-log-private>
                 {sections.map((section, index) => (
                   <section key={section.id} className={index > 0 ? "mt-2" : undefined}>
                     <h4 className="eyebrow flex items-center gap-1.5 border-b border-line py-2">

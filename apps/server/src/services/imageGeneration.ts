@@ -317,7 +317,7 @@ export async function generateImageFor(
         },
         createdBy: asker.createdBy,
       });
-      ctx.log(`[image] ${asker.id}: ${generator.agent}${generator.model ? `/${generator.model}` : ""} generates ${jobId} as ${jobTask.id}`);
+      ctx.log(`[image] ${asker.id} started ${jobId} as ${jobTask.id}`);
     }
   }
 

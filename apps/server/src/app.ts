@@ -320,7 +320,10 @@ export function createApp(options: ServerOptions): ScarletApp {
       if (body?.error) {
         const error = body.error;
         code = typeof error.code === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(error.code) ? error.code : "error";
-        reason = `: ${code}: ${clip(error.message ?? "", 200)}${invalidAt(error)}`;
+        // The response can name a private selection. The error code already describes the failure.
+        if (code !== "selected_model_unavailable" && code !== "agent_unavailable") {
+          reason = `: ${code}: ${clip(error.message ?? "", 200)}${invalidAt(error)}`;
+        }
       }
     }
     // The same request answered the same way again and again (a poll for something that isn't there) is one line

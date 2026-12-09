@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -81,10 +82,11 @@ it("logs a completed compaction, carries live compaction notices in task events,
   await api.postTaskEvent(task.id, { type: "log", text: "Compacting context", data: { kind: "compaction", active: false } }, claimed.startedAt);
   await api.postTaskEvent(task.id, { type: "log", text: "Context compacted", data: { kind: "compaction" } }, claimed.startedAt);
   expect(lines.filter(line => line.startsWith("[task] compacted"))).toEqual([
-    `[task] compacted task=${task.id} agent=claude trigger=auto tokensBefore=161204 tokensAfter=18210`,
-    `[task] compacted task=${task.id} agent=claude`]);
+    `[task] compacted task=${task.id} trigger=auto tokensBefore=161204 tokensAfter=18210`,
+    `[task] compacted task=${task.id}`]);
   expect(workspace.ctx.repos.taskEvents.list(task.id, "all").some(e => e.data?.kind === "compaction" && e.data?.active === true)).toBe(true);
   expect(workspace.ctx.repos.taskEvents.list(task.id, "conversation").some(e => e.data?.kind === "compaction")).toBe(false);
+  expect(lines.join("\n")).not.toContain(host.name);
   expect(lines.join("\n")).not.toContain("Private");
 });
 
@@ -93,9 +95,16 @@ it("logs each usage report a run makes, so the log shows its context growing bet
   const { task } = await api.createTask(project.id, { kind: "edit", agent: "codex", instruction: "Private request" });
   const startedAt = new Date().toISOString();
   workspace.ctx.repos.tasks.put({ ...workspace.ctx.repos.tasks.get(task.id)!, startedAt });
-  await api.recordTaskUsage(task.id, { model: "halo-alpha", inputTokens: 1200, cacheReadTokens: 480000, outputTokens: 90, startedAt });
+  const selection = randomUUID();
+  await api.recordTaskUsage(task.id, { model: selection, inputTokens: 1200, cacheReadTokens: 480000, outputTokens: 90, startedAt });
   expect(lines.filter(line => line.startsWith("[task] usage"))).toEqual([
-    `[task] usage task=${task.id} model=halo-alpha input=1200 cacheRead=480000 cacheWrite=0 output=90 reasoning=0`]);
+    `[task] usage task=${task.id} input=1200 cacheRead=480000 cacheWrite=0 output=90 reasoning=0`]);
+  expect(lines).toContain(`[task] ${task.id} queued: edit in ${project.id}`);
+  const failure = `Unavailable selection: ${selection}`;
+  await api.post(`/tasks/${task.id}/complete`, { state: "failed", error: failure });
+  expect(workspace.ctx.repos.tasks.get(task.id)?.error).toBe(failure);
+  expect(lines.some(line => line.startsWith(`[task] ${task.id} failed`))).toBe(true);
+  expect(lines.join("\n")).not.toContain(selection);
   expect(lines.join("\n")).not.toContain("Private");
 });
 

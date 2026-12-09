@@ -46,7 +46,7 @@ fn stop_noted(dir: &Path) {
         }
         if let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) {
             if still_runs(pid, &cli) {
-                log::warn!("stopping agent CLI {pid} left running by an earlier session ({})", cli.lines().next().unwrap_or_default());
+                log::warn!("stopping agent CLI {pid} left running by an earlier session");
                 kill_group_now(pid);
             }
         }

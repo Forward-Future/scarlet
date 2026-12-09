@@ -49,9 +49,9 @@ it("says a draft was still unsent when the window closed", () => {
   expect(written().at(-1)).toMatch(/ draft-unsent-at-close chars=15 project=prj_1 otherDrafts=1$/);
 });
 
-it("writes failures at once as warnings, without addresses", () => {
+it("writes failures at once as warnings without copying the message", () => {
   requestLog("send-failed", { how: "typed", ...failure(new TypeError("Couldn't reach http://127.0.0.1:4000/api?token=abc")) }, "warn");
-  expect(lines).toEqual([expect.stringMatching(/^\[request\] .* send-failed how=typed name=TypeError error="Couldn't reach …"$/)]);
+  expect(lines).toEqual([expect.stringMatching(/^\[request\] .* send-failed how=typed name=TypeError$/)]);
   expect(levels).toEqual(["warn"]);
 });
 
