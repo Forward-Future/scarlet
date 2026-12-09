@@ -9,7 +9,9 @@ class DesktopPermissionsTest < Minitest::Test
     workflows = File.expand_path("../workflows", __dir__)
     @entry = YAML.safe_load(File.read(File.join(workflows, "desktop.yml")))
     @jobs = @entry.fetch("jobs")
-    installers = YAML.safe_load(File.read(File.join(workflows, "desktop-build.yml")), aliases: true).fetch("jobs")
+    workflow = YAML.safe_load(File.read(File.join(workflows, "desktop-build.yml")), aliases: true)
+    @installer_secrets = (workflow["on"] || workflow.fetch(true)).fetch("workflow_call").fetch("secrets")
+    installers = workflow.fetch("jobs")
     @build = installers.fetch("build")
     @shell_tests = installers.fetch("shell-tests")
     @linux_workflow = YAML.safe_load(File.read(File.join(workflows, "linux-desktop.yml")))
@@ -185,7 +187,10 @@ class DesktopPermissionsTest < Minitest::Test
     assert_equal({"contents" => "read"}, @entry.fetch("permissions"))
     %w[build version].each { |name| refute @jobs.fetch(name).key?("permissions") }
     refute @build.key?("permissions")
-    assert_equal youtube_secret, @jobs.fetch("build").fetch("secrets")
+    apple_names = %w[APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID]
+    apple_secrets = apple_names.to_h { |name| [name, "${{ secrets.#{name} }}"] }
+    assert_equal youtube_secret.merge(apple_secrets), @jobs.fetch("build").fetch("secrets")
+    apple_names.each { |name| assert_equal true, @installer_secrets.dig(name, "required"), name }
     assert_equal youtube_secret, @jobs.fetch("linux").fetch("secrets")
     refute @jobs.fetch("linux").key?("permissions")
     assert_equal({"contents" => "read"}, @linux_workflow.fetch("permissions"))
@@ -200,6 +205,7 @@ class DesktopPermissionsTest < Minitest::Test
     assert_equal "${{ inputs.release && matrix.sign && 'release' || 'desktop-build' }}", @build.fetch("environment")
     secret_steps = @build.fetch("steps").select { |step| step.to_s.include?("secrets.APPLE_") }
     assert_equal ["inputs.release && matrix.sign && runner.os == 'macOS'"], secret_steps.map { |step| step.fetch("if") }
+    assert_equal apple_secrets, secret_steps.first.fetch("env")
     windows_steps = @build.fetch("steps").select { |step| step.to_s.include?("secrets.AZURE_") }
     assert_equal ["inputs.release && matrix.sign && runner.os == 'Windows'"], windows_steps.map { |step| step.fetch("if") }
     refute_includes @build.to_s, "secrets.TAURI_SIGNING_PRIVATE_KEY"

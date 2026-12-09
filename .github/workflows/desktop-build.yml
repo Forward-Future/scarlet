@@ -21,6 +21,18 @@ on:
     secrets:
       SCARLET_YOUTUBE_CLIENT_SECRET:
         required: false
+      APPLE_CERTIFICATE:
+        required: true
+      APPLE_CERTIFICATE_PASSWORD:
+        required: true
+      APPLE_SIGNING_IDENTITY:
+        required: true
+      APPLE_ID:
+        required: true
+      APPLE_PASSWORD:
+        required: true
+      APPLE_TEAM_ID:
+        required: true
 
 env:
   CARGO_TERM_COLOR: always
