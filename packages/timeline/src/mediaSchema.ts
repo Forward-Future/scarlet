@@ -138,6 +138,8 @@ export const MediaAsset = z.object({
    */
   color: z.object({
     hdr: z.enum(["hlg", "pq"]).optional(),
+    /** HLG from a Samsung phone, whose SDR pictures follow the phone's own screen rather than BT.2408's. */
+    sdrLook: z.enum(["samsung"]).optional(),
     log: z.string().optional(),
     gamut: z.string().optional(),
     read: z.number().int().positive().optional(),

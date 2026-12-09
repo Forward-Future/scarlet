@@ -160,7 +160,7 @@ export function inspectionRoutes(ctx: Ctx) {
       // A camera Log file's pictures are converted to ordinary colour, from its original or its preview copy alike.
       const log = logConversionOf(input.media?.color);
       const key = JSON.stringify([project.id, plan.id, file, info.size, info.ctimeMs, info.mtimeMs, picture?.file, picture?.start, copy?.mtimeMs,
-        origin, local, plan.focus, fps, options, input.media?.color?.hdr, input.media && heardAudioKey(heardAudio(input.media)),
+        origin, local, plan.focus, fps, options, input.media?.color?.hdr, ...input.media?.color?.sdrLook ? [input.media.color.sdrLook] : [], input.media && heardAudioKey(heardAudio(input.media)),
         ...log ? [log, LOG_CONVERSION_REVISION] : []]);
       const analysis = await cache.get(key, () => ctx.track((async () => {
         const sheetOptions = { ...options, focus: plan.focus, fps, sourceWidth: input.sourceWidth, signal };
@@ -178,7 +178,7 @@ export function inspectionRoutes(ctx: Ctx) {
         // segments are small enough for the CPU.
         const decoder = fromCopy || !input.media ? undefined : await pictureDecoder(ctx.settings().render.hwaccel);
         // An HDR original's pictures are tone-mapped to SDR, as its preview copy's already are.
-        return fromCopy || lane.run(() => contactSheet(file, local, { ...sheetOptions, origin, decoder, hdr: input.media?.color?.hdr, log }), { signal });
+        return fromCopy || lane.run(() => contactSheet(file, local, { ...sheetOptions, origin, decoder, hdr: input.media?.color?.hdr, sdrLook: input.media?.color?.sdrLook, log }), { signal });
       })(), project.id));
       return { ...plan, range: { start: origin + local.start, end: origin + local.end }, ...analysis };
     }));
@@ -427,7 +427,7 @@ export function inspectionRoutes(ctx: Ctx) {
       if (!file) throw notFound("source file");
       const sound = media.hasAudio !== false && slow === 1;
       const clipOf = (picture?: { file: string; start: number }) => watchClip(file, range,
-        { origin: body.from, clock: "source", audio: media.hasAudio !== false ? heardAudio(media) : false, slow, hdr: media.color?.hdr, log: logConversionOf(media.color), picture, tempDir, signal });
+        { origin: body.from, clock: "source", audio: media.hasAudio !== false ? heardAudio(media) : false, slow, hdr: media.color?.hdr, sdrLook: media.color?.sdrLook, log: logConversionOf(media.color), picture, tempDir, signal });
       return answer(`source:${media.id}`, range, { clock: "source", id: media.id, sound }, async () => {
         // The clip is 360 high, so the recording's preview copy shows what its original would and decodes far faster.
         // An HDR recording is read from its original, which the clip tone-maps.

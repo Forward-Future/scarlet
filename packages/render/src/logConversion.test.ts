@@ -134,7 +134,7 @@ describe("a camera's own metadata", () => {
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=gray:s=64x36:r=25:d=0.2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-y", movie]);
     const plain = await probeMedia(movie);
     expect(plain.color).toBeUndefined();
-    expect(probeToAssetFields(plain).color).toEqual({ read: 2 });
+    expect(probeToAssetFields(plain).color).toEqual({ read: 3 });
 
     // The card's description beside the clip.
     await writeFile(join(dir, "C0001M01.XML"), xml);
@@ -150,7 +150,7 @@ describe("a camera's own metadata", () => {
     await writeFile(inside, Buffer.concat([await readFile(movie), box, body]));
     const probed = await probeMedia(inside);
     expect(probed.color).toMatchObject({ log: "S-Log3", gamut: "S-Gamut3.Cine" });
-    expect(probeToAssetFields(probed).color).toMatchObject({ log: "S-Log3", gamut: "S-Gamut3.Cine", read: 2 });
+    expect(probeToAssetFields(probed).color).toMatchObject({ log: "S-Log3", gamut: "S-Gamut3.Cine", read: 3 });
   });
 });
 

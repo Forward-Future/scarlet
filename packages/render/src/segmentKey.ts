@@ -101,6 +101,7 @@ function mediaFingerprint(asset: MediaAsset | undefined, format: SegmentKeyOptio
     proxyGeometry: format.allowProxy ? [asset.width, asset.height, asset.fps, asset.previewClock] : undefined,
     // An HDR source depends on the colour conversion revision. Absent for every other source, so their keys stay as they were.
     sdr: asset.color?.hdr ? TONE_MAP_REVISION : undefined,
+    sdrLook: asset.color?.hdr ? asset.color.sdrLook : undefined,
   };
 }
 

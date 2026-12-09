@@ -8,7 +8,7 @@ import { FFMPEG_BASE_ARGS, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, even, failureRe
 import { seekInput } from "./matroskaSeek.js";
 import { CUDA_FRAMES_INPUT } from "./mediaInput.js";
 import { isImagePath, withDecoderFallback } from "./probe.js";
-import { toneMapFilters, type HdrTransfer } from "./hdr.js";
+import { toneMapFilters, type HdrTransfer, type SdrLook } from "./hdr.js";
 import { escapeFilterPath, logConversionFilters } from "./effects.js";
 import type { LogConversion } from "./logConversion.js";
 import { drawtextFontArg } from "./fonts.js";
@@ -36,6 +36,8 @@ export interface FrameOptions {
   decoder?: "cuda" | "videotoolbox";
   /** The file's HDR transfer (`MediaAsset.color.hdr`): the frame is tone-mapped to SDR, as every picture made from it is. */
   hdr?: HdrTransfer;
+  /** How the file's HLG picture becomes SDR (`MediaAsset.color.sdrLook`): as the phone that recorded it shows it. */
+  sdrLook?: SdrLook;
   /** The file's camera Log conversion (`logConversionOf`): the frame is shown in ordinary colour, as its clips are. */
   log?: LogConversion;
   /** A LUT file (absolute path) drawn on the frame after that, to see a look on it. */
@@ -113,7 +115,7 @@ async function frameFrom(file: string, tSeconds: number, opts: FrameOptions): Pr
   // An area, native-size frame, lossless PNG or grid is processed on the CPU, where the picture is in memory.
   // So is an HDR picture's tone-mapping, which has no GPU filter in the bundled builds, and a Log picture's conversion.
   const gpu = opts.decoder === "cuda" && !native && format === "jpeg" && !opts.area && !opts.grid && !opts.hdr && !opts.log && !opts.lut;
-  const toneFilters = [...await toneMapFilters(opts.hdr, opts.ffmpegPath), ...logConversionFilters(opts.log),
+  const toneFilters = [...await toneMapFilters(opts.hdr, opts.ffmpegPath, opts.sdrLook), ...logConversionFilters(opts.log),
     ...opts.lut ? [`lut3d=file=${escapeFilterPath(opts.lut)}`] : []];
   const area = opts.area ?? [0, 0, 1, 1];
   const height = opts.grid ? Math.max(2, Math.round(width * (area[3] - area[1]) * opts.grid.height / ((area[2] - area[0]) * opts.grid.width) / 2) * 2) : -2;

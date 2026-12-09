@@ -175,6 +175,7 @@ async function resolveReferenceBytes(
     area,
     fps: media.fps,
     hdr: media.color?.hdr,
+    sdrLook: media.color?.sdrLook,
     log,
     still,
   });

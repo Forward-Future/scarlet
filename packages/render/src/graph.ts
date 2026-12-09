@@ -42,7 +42,7 @@ import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, e
 import { seekInput } from "./matroskaSeek.js";
 import { audioEffectDelay, effectFilters, effectKind, hasAlphaVaryingEffect, hasSdrGrade, logConversionFilters, staticOnStill } from "./effects.js";
 import { convertTransfer, transferTag } from "./hdrConversion.js";
-import { canZscale, toneMapChain, type HdrTransfer } from "./hdr.js";
+import { canZscale, toneMapChain, type HdrTransfer, type SdrLook } from "./hdr.js";
 import { clipSoundContext, masterSoundEffects, samplePlacement, sectionMixSpan, sourceSampleOverride } from "./masterSound.js";
 import { clipLogConversion } from "./logConversion.js";
 import type { FontOptions } from "./fonts.js";
@@ -849,7 +849,8 @@ async function writeFilterGraph(
   let hasHdrSource = false;
   let zscale: Promise<boolean> | undefined;
   let perspectiveOk: Promise<boolean> | undefined;
-  const toneMapFor = async (hdr: HdrTransfer | undefined) => hdr ? toneMapChain(hdr, await (zscale ??= canZscale(opts.ffmpegPath))) : [];
+  const toneMapFor = async (hdr: HdrTransfer | undefined, look: SdrLook | undefined) =>
+    hdr ? toneMapChain(hdr, await (zscale ??= canZscale(opts.ffmpegPath)), look) : [];
   const coverChecks = new Map<MediaClip, ReturnType<typeof checkCoverEdges>>();
   const covers = opts.audioOnly
     ? []
@@ -1073,7 +1074,7 @@ async function writeFilterGraph(
           countsFrames: !proxy && FRAME_CLOCKED.test(file),
           // A preview copy of an HDR file is SDR already. One of a Log file is as shot, as the file is.
           sourceHdr: sdrGraded ? undefined : hdr,
-          toneMap: [...(proxy || (hdrOutput && !sdrGraded) ? [] : await toneMapFor(hdr)), ...logConversionFilters(logConversion)],
+          toneMap: [...(proxy || (hdrOutput && !sdrGraded) ? [] : await toneMapFor(hdr, (await colorOf(asset))?.sdrLook)), ...logConversionFilters(logConversion)],
           tf,
           smooth,
           source: { width: asset.width, height: asset.height, hasAlpha: asset.hasAlpha, sar: smooth && !still ? sampleAspectRatio(await verifiedProbe(asset)) : 1 },

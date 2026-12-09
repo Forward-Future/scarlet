@@ -338,7 +338,7 @@ export async function withFrames<T>(ctx: Ctx, media: VideoMedia, file: string, n
   // The copy's clock runs `copy.start` seconds behind the source; a frame's second stays the source's. The copy is small
   // enough for the CPU, and an HDR original's is already tone-mapped.
   const fromCopy = copy && (() => screenFrames(copy.file, { start: start - copy.start, end: end - copy.start }, { fps, width, height, signal, onFallback }, onFrame));
-  const fromOriginal = () => screenFrames(file, { start, end }, { fps, width, height, decoder, hdr: media.color?.hdr, signal, onFallback }, onFrame);
+  const fromOriginal = () => screenFrames(file, { start, end }, { fps, width, height, decoder, hdr: media.color?.hdr, sdrLook: media.color?.sdrLook, signal, onFallback }, onFrame);
   try {
     await pictureLane(ctx).run(async () => {
       if (fromCopy) {
