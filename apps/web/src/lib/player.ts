@@ -73,13 +73,21 @@ function flushScrub(force = false) {
 }
 /** The attached media plays a version with footage removed while the transport shows the version before it. */
 let clock: JoinClock | undefined;
+/**
+ * Live clock adjustment for seamless edits applied while playing without restarting the decoder:
+ * `timelineTime = mediaTime + liveShift` (for file-backed elements whose clock isn't shifted inside `stream.sourceTime()`).
+ * Cleared automatically on `attach` / `detach`.
+ */
+let liveShift = 0;
+let liveDuration: number | undefined;
+let liveSeekResync: ((time: number, commitTime: () => void) => boolean) | undefined;
 let raf: number | null = null;
 /** Takes the attached element's listeners off again. */
 let detachFn: (() => void) | null = null;
 /** Where a bounded rendered file starts on its version: zero for anything else. */
 const streamOffset = () => stream?.offset ?? 0;
 /** The attached media's length on the transport's clock. */
-const mediaDuration = (el: HTMLVideoElement) => clock?.duration ?? stream?.duration ?? (Number.isFinite(el.duration) ? el.duration : 0);
+const mediaDuration = (el: HTMLVideoElement) => clock?.duration ?? liveDuration ?? stream?.duration ?? (Number.isFinite(el.duration) ? el.duration : 0);
 
 /**
  * An edit that isn't a cut, with a little of the video either side. It plays as a cut's listen does: it stops once
@@ -238,7 +246,7 @@ function stopAtEnd(end: number) {
 
 function readClock(el: HTMLVideoElement) {
   if (el !== video || el.readyState < 1 || borrower || queuedScrub !== undefined || isFastStreamSwapping(el) || awaitingPreviewSeek(el)) return;
-  const media = stream?.sourceTime?.() ?? el.currentTime + streamOffset();
+  const media = stream?.sourceTime?.() ?? el.currentTime + streamOffset() + liveShift;
   const t = clock ? clock.toView(media) : media;
   if (passage && (!el.paused || el.ended) && !el.seeking) {
     const prev = lastClock;
@@ -362,6 +370,9 @@ export const player = {
     stream = controls;
     parkedFrame = preparedAt;
     clock = undefined;
+    liveShift = 0;
+    liveDuration = undefined;
+    liveSeekResync = undefined;
     suppressPauseClock = null;
     if (!el) return;
     playbackLog("transport attach", { el: logId(el), name: el.getAttribute("aria-label"), streamed: !!controls, at: usePlayerStore.getState().time });
@@ -463,6 +474,9 @@ export const player = {
     video = null;
     stream = undefined;
     clock = undefined;
+    liveShift = 0;
+    liveDuration = undefined;
+    liveSeekResync = undefined;
     suppressPauseClock = null;
     usePlayerStore.getState().setDuration(0);
     usePlayerStore.getState().setPlaying(false);
@@ -556,6 +570,21 @@ export const player = {
     }
     ranOut = false;
     const clamped = Math.max(0, Math.min(max, target));
+    if (liveSeekResync) {
+      let committed = false;
+      const commitTime = () => {
+        if (!committed) {
+          committed = true;
+          st.setTime(clamped, true);
+        }
+      };
+      if (liveSeekResync(clamped, commitTime)) {
+        commitTime();
+        playbackLog("transport seek", { to: clamped, resync: true, playing: isPlaying(), scrub: !!st.scrubGesture || undefined, ready: video?.readyState }, "transport seek");
+        if (resume) this.play();
+        return;
+      }
+    }
     const media = clock ? clock.toMedia(clamped) : clamped;
     const halfFrame = 0.5 / frameRate();
     const prepared = parkedFrame !== undefined && Math.abs(media - parkedFrame) < halfFrame && video && video.paused && !video.seeking
@@ -896,6 +925,26 @@ export const player = {
     clock = joins;
     playbackLog("transport joins", { el: logId(el), removed: joins?.removed.map(r => [r.start, r.end]), duration: joins?.duration });
     usePlayerStore.getState().setDuration(mediaDuration(el));
+  },
+  /**
+   * Synchronize the transport's live clock shift, duration, and seek-resync hook after a seamless edit
+   * applied while playing without pausing or seeking the decoder.
+   */
+  setLiveClock(el: HTMLVideoElement | null, opts: {
+    shift?: number;
+    duration?: number;
+    time?: number;
+    onSeekResync?: (time: number, commitTime: () => void) => boolean;
+  }) {
+    if (!el || el !== video) return;
+    if (opts.shift !== undefined) liveShift = opts.shift;
+    if (opts.duration !== undefined) liveDuration = opts.duration;
+    liveSeekResync = opts.onSeekResync;
+    const st = usePlayerStore.getState();
+    st.setDuration(mediaDuration(el));
+    if (opts.time !== undefined && Math.abs(opts.time - st.time) > 1e-6) {
+      st.setTime(opts.time);
+    }
   },
   /** Stop fetching at a review's last frame. Include the next frame so a stop on a
    * section boundary can land, and release the limit when playback continues. */

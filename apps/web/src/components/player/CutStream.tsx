@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { firstIndex, planPlaybackSegments, timelineDuration, type Project, type Timeline } from "@scarlet/timeline";
+import { firstIndex, planPlaybackSegments, timelineDuration, type Project, type TimeRange, type Timeline } from "@scarlet/timeline";
 import { errorMessage } from "../../lib/client";
 import { openCutStream, playbackLoader } from "../../lib/cutStream";
+import { planLiveEditTransition, SECTION_ALIGN_EPS } from "../../lib/liveEditUpdate";
 import { aggregatePlaybackProgress, subscribePlaybackProgress } from "../../lib/playbackProgress";
 import { fetchFrame } from "../review/previewFrame";
 import { cutFrameUrl, interactiveFrameUrl } from "../review/thumbs";
@@ -11,8 +12,9 @@ import type { JoinClock } from "../../lib/joinClock";
 import { failureReason } from "../../lib/threads";
 import { useProjectStore } from "../../stores/project";
 import { usePlayerStore } from "../../stores/player";
-import { useCaughtUpStore } from "../../stores/shownCut";
+import { hasHeldBackUpdate, holdFrameForResync, registerLivePlayer, useCaughtUpStore } from "../../stores/shownCut";
 import { Icon } from "../ui/primitives";
+import { timelineHdr } from "./hdrPreview";
 import { decoderLeadIn, parkVideo } from "./parkVideo";
 import { FramedVideo } from "./FramedVideo";
 
@@ -44,6 +46,39 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
   const [error, setError] = useState<string>();
 
   const session = useRef<ReturnType<typeof openCutStream>>(undefined);
+  const [resyncEpoch, setResyncEpoch] = useState(0);
+  const liveRef = useRef<{
+    version: string;
+    timeline: Timeline;
+    ranges: TimeRange[];
+    dirtyBehind: boolean;
+    safeFrom: number;
+    formatKey: string;
+    settingsRevision?: number;
+  }>(undefined);
+  const latestRef = useRef({ project, timeline, version, plan });
+  latestRef.current = { project, timeline, version, plan };
+
+  // Keep the open MediaSource alive across seamless live updates; bump `sessionEpoch` for every
+  // non-seamless version change, format change, or explicit resync so the stream reopens cleanly.
+  const streamKey = `${project.id}:${formatKey}:${resyncEpoch}`;
+  const appliedRef = useRef({ streamKey, version, ranges, epoch: 0 });
+  const liveMatched = !!liveRef.current
+    && liveRef.current.version === version
+    && liveRef.current.formatKey === formatKey
+    && appliedRef.current.streamKey === streamKey;
+  if (
+    appliedRef.current.streamKey !== streamKey ||
+    (!liveMatched && (appliedRef.current.version !== version || appliedRef.current.ranges !== ranges))
+  ) {
+    appliedRef.current = { streamKey, version, ranges, epoch: appliedRef.current.epoch + 1 };
+    liveRef.current = undefined;
+  } else if (liveMatched) {
+    appliedRef.current.version = version;
+    appliedRef.current.ranges = ranges;
+  }
+  const sessionEpoch = appliedRef.current.epoch;
+
   useLayoutEffect(() => {
     setStatus("idle");
     setPrerollProgress(undefined);
@@ -55,27 +90,30 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
       if (el && player.element() === el) player.detach();
       session.current?.dispose();
       session.current = undefined;
+      liveRef.current = undefined;
     };
-  }, [project.id, ranges, version, formatKey]);
+  }, [sessionEpoch]);
 
   useLayoutEffect(() => {
     const el = video.current!;
     const failed = (reason: unknown) => {
       session.current = undefined;
+      liveRef.current = undefined;
       setStatus("idle");
       setPrerollProgress(undefined);
       setError(errorMessage(reason));
     };
     const prepare = (start: number) => {
-      if (plan.error || session.current) return;
+      const { project: curProj, version: curVer, plan: curPlan } = latestRef.current;
+      if (curPlan.error || session.current) return;
       setError(undefined);
       setStatus("waiting");
       try {
         el.playbackRate = usePlayerStore.getState().rate;
-        const load = playbackLoader(project.id, version, project.settings.fps);
+        const load = playbackLoader(curProj.id, curVer, curProj.settings.fps);
         const current = useProjectStore.getState().current;
-        if (current?.id === project.id && current.playbackWindows) load.windowFps = project.settings.fps;
-        session.current = openCutStream(el, ranges, start, load, failed, undefined,
+        if (current?.id === curProj.id && current.playbackWindows) load.windowFps = curProj.settings.fps;
+        session.current = openCutStream(el, curPlan.ranges, start, load, failed, undefined,
           () => parkedFrame.current, {
             end: () => player.reviewBufferEnd(el),
             resume: (from, boundary) => player.reviewResume(el, from, boundary),
@@ -86,7 +124,7 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
           session.current.seek(start);
         }
       } catch (reason) {
-        playbackLog("stream open-failed", { version, sections: ranges.length, error: String(reason) });
+        playbackLog("stream open-failed", { version: curVer, sections: curPlan.ranges.length, error: String(reason) });
         failed(reason);
       }
     };
@@ -105,9 +143,9 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
       }, outgoing ? player.element : undefined);
     }
     player.attach(el, {
-      duration: ranges.at(-1)?.end,
+      duration: latestRef.current.plan.ranges.at(-1)?.end,
       prepare() {
-        if (plan.error || session.current) return;
+        if (latestRef.current.plan.error || session.current) return;
         onStart();
         prepare(player.mediaTime(usePlayerStore.getState().time));
       },
@@ -142,8 +180,133 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
       if (player.element() === el) player.detach();
       if (!el.paused) el.pause();
     };
-  }, [project.id, ranges, plan.error, version, formatKey, onStart, draft, proposed, parkedAt]);
-  useLayoutEffect(() => player.setJoins(video.current, joins), [joins, project.id, ranges, version, formatKey, onStart, draft, parkedAt]);
+  }, [sessionEpoch, plan.error, onStart, draft, proposed, parkedAt]);
+  useLayoutEffect(() => player.setJoins(video.current, joins), [joins, sessionEpoch, onStart, draft, parkedAt]);
+
+  // Register this working-cut stream so non-interrupting edits update upcoming sections (and shift the clock for
+  // earlier cuts) in place without pausing or restarting playback.
+  useEffect(() => {
+    if (draft || proposed || parkedAt !== undefined) return;
+    const triggerResync = (captureFrame: boolean) => {
+      const live = liveRef.current;
+      if (captureFrame && live) {
+        holdFrameForResync(live.timeline, usePlayerStore.getState().time, false);
+      }
+      liveRef.current = undefined;
+      setResyncEpoch(n => n + 1);
+    };
+
+    const unregister = registerLivePlayer({
+      tryLiveUpdate(shown, next) {
+        const el = video.current;
+        const curSession = session.current;
+        const { project: curProj, plan: curPlan } = latestRef.current;
+        const curStore = useProjectStore.getState().current;
+        if (!el || !curSession || !curSession.update || !curSession.canLiveUpdate?.()) return false;
+        if (player.element() !== el || el.paused || el.ended) return false;
+        const nextProject = curStore?.project;
+        if (!nextProject || nextProject.id !== curProj.id) return false;
+        const nextFmt = `${nextProject.settings.width}x${nextProject.settings.height}@${nextProject.settings.fps}`;
+        if (nextFmt !== formatKey || nextProject.settings.sampleRate !== curProj.settings.sampleRate) return false;
+        if (liveRef.current?.settingsRevision !== undefined && curStore?.renderSettingsRevision !== liveRef.current.settingsRevision) {
+          return false;
+        }
+
+        const currentTimeline = liveRef.current?.timeline ?? shown;
+        const oldRanges = curSession.currentRanges?.() ?? liveRef.current?.ranges ?? curPlan.ranges;
+        const currentShift = curSession.clockShift?.() ?? 0;
+        const st = usePlayerStore.getState();
+        const playhead = curSession.sourceTime();
+        const effectiveRate = st.shuttleRate > 0 ? st.shuttleRate : st.rate;
+        const media = curStore?.media ?? [];
+        const hdrChanged = timelineHdr(media, currentTimeline) !== timelineHdr(media, next);
+
+        const livePlan = planLiveEditTransition({
+          oldTimeline: currentTimeline,
+          newTimeline: next,
+          settings: nextProject.settings,
+          playhead,
+          playbackRate: effectiveRate,
+          mode: "stream",
+          oldRanges,
+          currentBuffered: curSession.isCurrentReady?.() ?? (el.readyState >= 2),
+          hdrChanged,
+          currentClockShift: currentShift,
+        });
+        if (livePlan.kind !== "seamless") return false;
+
+        const nextLoad = playbackLoader(curProj.id, next.version, nextProject.settings.fps);
+        if (curStore?.id === curProj.id && curStore.playbackWindows) nextLoad.windowFps = nextProject.settings.fps;
+        curSession.update(livePlan.newRanges, nextLoad, {
+          delta: livePlan.delta,
+          changedAfter: livePlan.changedAfter,
+          currentNewIndex: livePlan.currentNewIndex,
+        });
+
+        const nextShift = curSession.clockShift?.() ?? 0;
+        const dirtyBehind = (liveRef.current?.dirtyBehind ?? false) || livePlan.dirtyBehind;
+        const curSegStart = livePlan.newRanges[livePlan.currentNewIndex]!.start;
+        const prevSafeFrom = liveRef.current ? liveRef.current.safeFrom + livePlan.delta : 0;
+        const safeFrom = livePlan.dirtyBehind ? Math.max(prevSafeFrom, curSegStart) : prevSafeFrom;
+
+        liveRef.current = {
+          version: next.version,
+          timeline: next,
+          ranges: livePlan.newRanges,
+          dirtyBehind,
+          safeFrom,
+          formatKey,
+          settingsRevision: curStore?.renderSettingsRevision,
+        };
+
+        const newDuration = livePlan.newRanges.at(-1)?.end ?? timelineDuration(next);
+        const newTime = Math.max(0, Math.min(newDuration, curSession.sourceTime()));
+        const needsResync = Math.abs(nextShift) > SECTION_ALIGN_EPS || dirtyBehind;
+
+        player.setLiveClock(el, {
+          duration: newDuration,
+          time: newTime,
+          onSeekResync: needsResync
+            ? (target, commitTime) => {
+              const activeLive = liveRef.current;
+              if (!activeLive) return false;
+              const activeShift = session.current?.clockShift?.() ?? 0;
+              const mustResync = Math.abs(activeShift) > SECTION_ALIGN_EPS
+                || (activeLive.dirtyBehind && target < activeLive.safeFrom - SECTION_ALIGN_EPS);
+              if (!mustResync) return false;
+              commitTime();
+              triggerResync(false);
+              return true;
+            }
+            : undefined,
+        });
+        return true;
+      },
+    });
+
+    // When playback stops after a live-shifted or dirty-behind edit, reopen cleanly on a zero-shift stream.
+    const unsubscribePause = usePlayerStore.subscribe((now, was) => {
+      if (now.playing || (!was.playing && !was.scrubGesture) || now.scrubGesture) return;
+      const live = liveRef.current;
+      if (!live) return;
+      const activeShift = session.current?.clockShift?.() ?? 0;
+      if (Math.abs(activeShift) <= SECTION_ALIGN_EPS && !live.dirtyBehind) return;
+      if (hasHeldBackUpdate()) return;
+      queueMicrotask(() => {
+        if (usePlayerStore.getState().playing || usePlayerStore.getState().scrubGesture || hasHeldBackUpdate()) return;
+        const currentLive = liveRef.current;
+        if (!currentLive) return;
+        const shiftNow = session.current?.clockShift?.() ?? 0;
+        if (Math.abs(shiftNow) <= SECTION_ALIGN_EPS && !currentLive.dirtyBehind) return;
+        triggerResync(true);
+      });
+    });
+
+    return () => {
+      unregister();
+      unsubscribePause();
+    };
+  }, [draft, proposed, parkedAt, formatKey]);
 
   // Recover automatically once Scarlet reconnects if the stream failed during an outage.
   useEffect(() => {

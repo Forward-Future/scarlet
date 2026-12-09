@@ -56,7 +56,7 @@ import { callRevisions, decidedPassCalls, isOpenPass, noRevisions, openPass, pas
 import { callNow, carriedCall, carryingVersions, revisedCall } from "../../lib/carriedCuts";
 import { canPreviewMedia } from "../../lib/upload";
 import { useFileDragActive, useFileDropTarget, useSameItems } from "../../lib/uiHooks";
-import { showingWorkingCut, takeUpLatest, useShownCut } from "../../stores/shownCut";
+import { setPlaybackScope, takeUpLatest, useShownCut, type PlaybackScope } from "../../stores/shownCut";
 import { consumeBranchRename, consumePendingBranchSeek, registerCutTimeReader } from "../../stores/versionPlaces";
 import { useAttachmentsStore } from "../../stores/attachments";
 import { useProjectStore } from "../../stores/project";
@@ -3211,10 +3211,15 @@ export function Workspace() {
     : callView ? callView.version : pinnedCallVersion ?? draftVersion;
   // The player is on the working cut's own clock: nothing open that plays another version or a clip.
   const onWorkingClock = !source && !draftVersion && (!appliedCut || (afterFallback && afterSource?.version === head)) && !listening;
+  const playbackScope: PlaybackScope = source ? "source"
+    : draftVersion ? "draft"
+    : !onWorkingClock ? "review"
+    : reviewingEdit || activeQuestionSpot ? "working-review"
+    : "working";
   useLayoutEffect(() => {
-    showingWorkingCut(onWorkingClock);
-    return () => showingWorkingCut(false);
-  }, [onWorkingClock]);
+    setPlaybackScope(playbackScope);
+    return () => setPlaybackScope("review");
+  }, [playbackScope]);
   // An applied cut or callView draws an earlier timeline so removed cut footage stays visible as bands and gaps.
   // Map displayed times back to the current working video's clock so the ruler, clock, and list rows always agree.
   const displayViewTimeline = !source ? (appliedCut && !afterFallback ? beforeTimeline : callView?.timeline) : undefined;
