@@ -23,6 +23,7 @@ const ended = (event: string, more = "") => expect.stringMatching(new RegExp(`^\
 const video: ExportFile = { name: NAME, format: "mp4", video: { kind: "export", quality: "delivery" } };
 /** Everything the desktop and the engine are asked while an export runs. */
 const answers = () => ({
+  checkpoint: vi.spyOn(api, "recordCheckpoint").mockResolvedValue(),
   keep: vi.spyOn(desktop, "keepVideoExport").mockResolvedValue(),
   discard: vi.spyOn(desktop, "discardVideoExport").mockResolvedValue(),
   save: vi.spyOn(desktop, "finishVideoExport").mockResolvedValue(DESTINATION.path),
@@ -65,6 +66,9 @@ it("saves a finished render to the place the editor picked and tells the engine 
   // The ticket was used up by the save: there is nothing left to discard, and nothing went wrong to log.
   expect(asked.discard).not.toHaveBeenCalled();
   expect(logged()).toEqual([ended("done")]);
+  expect(asked.checkpoint.mock.calls).toEqual([
+    [{ event: "export.started", route: "render" }], [{ event: "export.saved", route: "render" }],
+  ]);
   // The first video saved offers the star, once, and records the completion notice.
   expect(useUiStore.getState().exportNotice).toEqual({ path: DESTINATION.path, format: "mp4" });
   expect(useUiStore.getState().exportStarNotice).toBe("visible");
@@ -87,6 +91,7 @@ it("does nothing for a project with no edit yet, or when the editor closes the s
   expect(job()).toBeUndefined();
   expect(asked.request).not.toHaveBeenCalled();
   expect(logged()).toEqual([ended("dialog-cancelled")]);
+  expect(asked.checkpoint).toHaveBeenCalledExactlyOnceWith({ event: "export.destination_cancelled", route: "render" });
 });
 
 it("saves a timeline file straight from the engine, with no render", async () => {
@@ -94,6 +99,9 @@ it("saves a timeline file straight from the engine, with no render", async () =>
   await exportFile(project, { name: "cut.otio", format: "otio", video: { kind: "export", quality: "delivery" } });
   expect(asked.request).not.toHaveBeenCalled();
   expect(asked.save).toHaveBeenCalledExactlyOnceWith(12, api.otioUrl(PRJ, project.project.head!));
+  expect(asked.checkpoint.mock.calls).toEqual([
+    [{ event: "export.started", route: "otio" }], [{ event: "export.saved", route: "otio" }],
+  ]);
   expect(job()).toMatchObject({ phase: "done" });
   expect(useUiStore.getState().exportNotice).toEqual({ path: DESTINATION.path, format: "otio" });
   // Only a video export offers the star.
@@ -255,6 +263,7 @@ it("keeps a left-over export's place out of the log when its save fails", async 
   await resumeExports();
   await vi.waitFor(() => expect(asked.release).toHaveBeenCalledTimes(1));
   expect(logged()).toEqual(['[error] export phase=saving format=mp4 resumed=true error="Could not write …: disk full"']);
+  expect(asked.checkpoint).toHaveBeenCalledExactlyOnceWith({ event: "export.save_failed", route: "render" });
 });
 
 it("leaves the picked place for the next launch when the engine can't be told the export is settled", async () => {

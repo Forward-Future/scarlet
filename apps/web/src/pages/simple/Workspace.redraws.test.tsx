@@ -9,7 +9,7 @@ import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { buildThreads } from "../../lib/threads";
 import { api } from "../../lib/client";
 import { useProjectStore, type ProjectData } from "../../stores/project";
-import { useHostsStore } from "../../stores/hosts";
+import { AGENT_LABEL, onlineAgents, useHostsStore } from "../../stores/hosts";
 import { useUiStore } from "../../stores/ui";
 import { usePlayerStore } from "../../stores/player";
 import { SimpleWorkspace } from "../SimpleWorkspace";
@@ -225,6 +225,72 @@ describe("a redraw of the workspace that has nothing to do with the requests", (
     await act(async () => recover.click());
     expect(retryTask).toHaveBeenCalledTimes(2);
     expect(container.textContent).toContain("model is unavailable");
+  });
+
+  async function failEdit(error: string, resume = false) {
+    await open();
+    const retryTask = vi.fn().mockResolvedValue(undefined);
+    const [first, other] = onlineAgents(useHostsStore.getState().hosts);
+    const pinned = { agent: first!.id, model: first!.defaultModel };
+    const failed = Task.parse({ id: "blocked", projectId: PRJ, kind: "edit", ...pinned,
+      instruction: "Shorten the interview", state: "failed", error, resumeRootId: resume ? "earlier" : undefined,
+      createdBy: { type: "human", name: "Editor" }, createdAt: "2026-11-24T11:00:00.000Z" });
+    await act(async () => {
+      useHostsStore.setState({ refreshQuota: vi.fn().mockResolvedValue(undefined) });
+      useProjectStore.setState(s => ({ retryTask, current: s.current && {
+        ...s.current, project: { ...s.current.project, chatModel: pinned },
+        tasks: [...s.current.tasks, failed],
+      } }));
+    });
+    const run = container.querySelector<HTMLElement>(`.unit[data-run="${failed.resumeRootId ?? failed.id}"]`)!;
+    return { retryTask, run, pinned, other: other! };
+  }
+
+  it("keeps a regular retry for a connection failure", async () => {
+    const { run } = await failEdit("Connection lost");
+    expect(run.querySelector(".req-recover")?.textContent).toBe("Retry");
+    expect(run.querySelector('[aria-label="Retry with another model"]')).toBeNull();
+  });
+
+  it("offers a one-request model choice at a limit and waits for the editor to pick it", async () => {
+    const { retryTask, run, pinned, other } = await failEdit("You’ve hit your usage limit");
+    const before = useUiStore.getState().agent;
+    await act(async () => run.querySelector<HTMLButtonElement>('[aria-label="Retry with another model"]')!.click());
+    const rows = [...run.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    expect(rows.length).toBeGreaterThan(0);
+    // Exclude both the account that hit its limit and the signed-out provider.
+    expect(rows.every(row => row.getAttribute("aria-label")?.includes(AGENT_LABEL[other.id]!))).toBe(true);
+    expect(retryTask).not.toHaveBeenCalled();
+    const selected = rows[0]!;
+    const model = other.models.find(id => selected.textContent?.includes(id));
+    expect(model).toBeTruthy();
+    await act(async () => selected.click());
+    expect(retryTask).toHaveBeenCalledExactlyOnceWith("blocked", { agent: other.id, model });
+    expect(useProjectStore.getState().current?.project.chatModel).toEqual(pinned);
+    expect(useUiStore.getState().agent).toEqual(before);
+    expect(api.createTask).not.toHaveBeenCalled();
+  });
+
+  it("opens sign-in without sending the request again and keeps Resume for an interrupted attempt", async () => {
+    const { retryTask, run } = await failEdit("Please sign in again", true);
+    expect(run.querySelector('[aria-label="Resume with another model"]')).toBeTruthy();
+    const signIn = [...run.querySelectorAll("button")].find(button => button.textContent === "Sign in")!;
+    await act(async () => signIn.click());
+    expect(useUiStore.getState().agentSetupOpen).toBe(true);
+    expect(retryTask).not.toHaveBeenCalled();
+  });
+
+  it("offers model setup when the only other signed-in provider is also out of quota", async () => {
+    const { retryTask, run, other } = await failEdit("HTTP 429");
+    const quota = { fetchedAt: new Date().toISOString(), buckets: [{ id: "5h", label: "5-hour", remainingPercent: 0 }] };
+    await act(async () => useHostsStore.setState(s => ({ hosts: s.hosts.map(host => ({
+      ...host, agents: host.agents.map(agent => agent.id === other.id ? { ...agent, quota } : agent),
+    })) })));
+    expect(run.querySelector('[aria-label="Retry with another model"]')).toBeNull();
+    const manage = [...run.querySelectorAll("button")].find(button => button.textContent === "Manage models")!;
+    await act(async () => manage.click());
+    expect(useUiStore.getState().agentSetupOpen).toBe("models");
+    expect(retryTask).not.toHaveBeenCalled();
   });
 
   it("still draws every request again when what they show changes", async () => {

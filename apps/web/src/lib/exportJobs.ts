@@ -6,6 +6,7 @@ import { api, activeDevice, errorMessage } from "./client";
 import { appLog, withoutAddresses } from "./appLog";
 import { desktop } from "./desktop";
 import { renderCompletion } from "./renderCompletion";
+import { recordCheckpoint } from "./usageCheckpoints";
 import { useProjectStore, type ProjectData } from "../stores/project";
 import { useUiStore } from "../stores/ui";
 
@@ -84,6 +85,10 @@ export interface ExportFile {
   onHost?: boolean;
 }
 
+export function exportRoute(format: ExportFile["format"]) {
+  return format === "mp4" ? "render" : format === "folder" ? "handoff" : format;
+}
+
 /** What the app says of a save when the engine stopped answering or sending: not there, or cut off part-way. */
 const ENGINE_WENT = /^Not connected to the engine$|^The export stopped arriving from the engine\.$|^error (sending request|decoding response body)|request or response body error|could not deliver the file \(50[234]|Scarlet isn’t responding right now\.|That computer isn’t reachable right now\.|Couldn’t reach the device\.|Failed to fetch|Load failed|NetworkError/;
 
@@ -127,6 +132,7 @@ async function run(projectId: string, file: ExportFile, context: string, version
   if (prior && "cancel" in prior) { said("ignored"); return; }
   // The video's own export before this one: a file that isn't the video, or an export that stops, leaves it standing.
   const exported = videoExport(prior);
+  const route = exportRoute(file.format);
   let result: ExportResult | undefined;
   let ticket: number | null = resumed?.export?.ticket ?? null;
   let handoffStaging: string | undefined;
@@ -175,7 +181,11 @@ async function run(projectId: string, file: ExportFile, context: string, version
     if (!resumed) {
       // The native Save dialog asks for the file's name and its folder. The ticket is the app's permission to write it.
       const choice = onHost ? { ticket:0, path:file.name } : await desktop.chooseVideoExport(file.name);
-      if (!choice) { said("dialog-cancelled"); return; }
+      if (!choice) {
+        recordCheckpoint({ event: "export.destination_cancelled", route });
+        said("dialog-cancelled");
+        return;
+      }
       ticket = choice.ticket;
       path = choice.path;
       file = { ...file, name: path.split(/[\\/]/).pop() || file.name };
@@ -187,6 +197,7 @@ async function run(projectId: string, file: ExportFile, context: string, version
       }
     }
     if (ticket === null) throw new Error("Export destination expired");
+    if (!resumed) recordCheckpoint({ event: "export.started", route });
     // A new export is under way, so clear any earlier completion strip until this one finishes.
     useUiStore.getState().dismissExportNotice();
     if (file.format === "folder") {
@@ -298,7 +309,12 @@ async function run(projectId: string, file: ExportFile, context: string, version
     }
   } finally {
     if (handoffStaging) await deviceCall("/handoffs/"+handoffStaging,"DELETE").catch(()=>{});
-    if (result?.phase === "done") said("done");
+    if (result?.phase === "done") {
+      recordCheckpoint({ event: "export.saved", route });
+      said("done");
+    } else if (result?.phase === "failed" && job.phase === "saving") {
+      recordCheckpoint({ event: "export.save_failed", route });
+    }
     finish(result);
     if (result?.phase === "done") {
       useUiStore.getState().showExportNotice({ path: result.path, format: file.format, ...(result.device && {device:result.device}) });

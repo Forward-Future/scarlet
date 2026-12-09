@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import type { AgentAvailability } from "@scarlet/shared";
+import type { OnboardingStep } from "../../lib/onboarding";
 import { isConfiguredAgent, useHostsStore } from "../../stores/hosts";
 import { canSignIn, SignInWith, signInProvider, useLocalHost } from "../../components/shell/AgentSignIn";
 import { InlineError, Loading, Spinner } from "../../components/ui/primitives";
@@ -17,7 +18,9 @@ export function providerList(ids: string[]): string {
  * button per plan the editor may have; each installs what it needs and opens the browser. The editor can try the
  * sample project first, and the empty library brings this back. `adding` is the same screen for a second plan: the ones signed in say so.
  */
-export function FirstSignIn({ later, laterLabel, laterBusy = false, adding = false }: { later(): void; laterLabel: string; laterBusy?: boolean; adding?: boolean }) {
+export function FirstSignIn({ later, laterLabel, laterBusy = false, adding = false, progress }: {
+  later(): void; laterLabel: string; laterBusy?: boolean; adding?: boolean; progress?(step: OnboardingStep): void;
+}) {
   const host = useLocalHost();
   const agents = (host?.agents ?? []).filter(a => canSignIn(a.id))
     .sort((a, b) => SIGN_IN_ORDER.indexOf(a.id) - SIGN_IN_ORDER.indexOf(b.id)) as AgentAvailability[];
@@ -32,7 +35,7 @@ export function FirstSignIn({ later, laterLabel, laterBusy = false, adding = fal
       <div className="first-sign-in-list">
         {!host ? <Loading /> : agents.length ? agents.map(a => isConfiguredAgent(a)
           ? <p key={a.id} className="first-sign-in-done">✓ Signed in with {signInProvider(a.id)}</p>
-          : <SignInWith key={a.id} agent={a} />)
+          : <SignInWith key={a.id} agent={a} progress={progress} />)
           : <p className="text-muted text-[13px]">Looking for Claude Code, Codex and Gemini on this computer…</p>}
       </div>
       {/* While the sample is being made the button says so, as the empty library's does. */}

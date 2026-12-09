@@ -54,6 +54,22 @@ export function mediaDurationBucket(seconds: number): MediaDurationBucket {
 export const EXPORT_ROUTES = ["render", "handoff", "otio", "srt", "vtt", "youtube"] as const;
 export type ExportRoute = (typeof EXPORT_ROUTES)[number];
 
+/** The renderer can report only these actions and fixed choices. No project, filename, account or free text. */
+const fileRoute = z.enum(["render", "handoff", "otio", "srt", "vtt"]);
+export const UsageCheckpoint = z.union([
+  z.object({
+    event: z.literal("onboarding.progress"),
+    step: z.enum(["shown", "sample", "look_around", "sign_in_started", "install_started", "needs_node",
+      "install_failed", "sign_in_waiting", "sign_in_failed", "signed_in", "cancelled",
+      "video_tools_missing", "video_tools_install_started", "video_tools_installed", "video_tools_install_failed",
+      "sample_import_clicked", "sample_import_cancelled", "sample_import_failed"]),
+  }).strict(),
+  z.object({ event: z.enum(["edit.previewed", "export.opened"]) }).strict(),
+  z.object({ event: z.enum(["export.dismissed", "export.started"]), route: z.enum(EXPORT_ROUTES) }).strict(),
+  z.object({ event: z.enum(["export.destination_cancelled", "export.saved", "export.save_failed"]), route: fileRoute }).strict(),
+]);
+export type UsageCheckpoint = z.infer<typeof UsageCheckpoint>;
+
 /**
  * The requests counted as feature use: things an editor (or an agent on their behalf) chose to do. The names are
  * fixed, so no path, id or free text can reach analytics. Polling, host housekeeping and agent tooling are left out,

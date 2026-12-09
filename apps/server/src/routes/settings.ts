@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { UsageCheckpoint } from "@scarlet/shared";
 import { z } from "zod/v3";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
@@ -37,6 +38,12 @@ async function transcriptionIssue(ctx: Ctx): Promise<string> {
 
 export function settingsRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
+
+  r.post("/usage-checkpoints", async c => {
+    const { event, ...properties } = await jsonBody(c, UsageCheckpoint, 512);
+    ctx.telemetry.record(event, properties);
+    return c.body(null, 204);
+  });
 
   r.get("/settings", async (c) => {
     const raw = ctx.settings();

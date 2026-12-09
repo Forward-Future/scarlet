@@ -61,6 +61,8 @@ export interface ModelSelectorPickerProps {
   triggerAgent?: AgentId | null;
   /** Override trigger tooltip text. */
   triggerTitle?: string;
+  /** Open from a plain action, such as “Retry with…”, instead of showing a field with a saved value. */
+  actionClassName?: string;
   /** Use muted trigger text color. */
   muted?: boolean;
   /** Use warning trigger styling (defaults to `Boolean(missing)`). */
@@ -91,6 +93,7 @@ export function ModelSelectorPicker({
   triggerLabel,
   triggerAgent,
   triggerTitle,
+  actionClassName,
   muted,
   warn,
   disabled,
@@ -317,7 +320,7 @@ export function ModelSelectorPicker({
         disabled={disabled}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={triggerAriaLabel}
+        aria-label={actionClassName ? label : triggerAriaLabel}
         title={computedTitle}
         onClick={() => {
           if (!open) {
@@ -334,12 +337,12 @@ export function ModelSelectorPicker({
           }
           setOpen(!open);
         }}
-        className={`task-model-trigger${isMuted ? " is-muted" : ""}${isWarn ? " is-warn" : ""}`}
+        className={actionClassName ?? `task-model-trigger${isMuted ? " is-muted" : ""}${isWarn ? " is-warn" : ""}`}
       >
-        <span className="task-model-trigger-value">
+        {actionClassName ? shown : <span className="task-model-trigger-value">
           {shownAgent && <span className="task-model-trigger-icon"><ProviderIcon id={shownAgent} size={13} /></span>}
           <span className="min-w-0 flex-1 truncate text-left">{shown}</span>
-        </span>
+        </span>}
         {allowTuning && chosen && options.efforts.length > 0 && (
           <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted" data-task-model-effort>
             <EffortDial level={options.dialLevel} size={13} />
@@ -353,7 +356,7 @@ export function ModelSelectorPicker({
             <span>{options.speedSummary}</span>
           </span>
         )}
-        <span className={`task-model-trigger-chevron ${open ? "-rotate-90" : "rotate-90"}`}><Icon name="chevron" size={12} /></span>
+        {!actionClassName && <span className={`task-model-trigger-chevron ${open ? "-rotate-90" : "rotate-90"}`}><Icon name="chevron" size={12} /></span>}
       </button>
       {open && (
         <div

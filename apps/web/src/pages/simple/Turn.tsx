@@ -1,11 +1,12 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { Change, Note } from "@scarlet/timeline";
-import { closingCheckFailed, continuousBrollSections, editRevisionCount, editVersion, exportOfferRange, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, offersExport, requestTargetKey, requestText, threadEditList, type Learning, type Task, type ThreadEdit } from "@scarlet/shared";
+import { closingCheckFailed, continuousBrollSections, editRevisionCount, editVersion, exportOfferRange, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, offersExport, requestTargetKey, requestText, threadEditList, type Learning, type RunChoice, type Task, type ThreadEdit } from "@scarlet/shared";
 import { currentRunChoice, PROJECT_MODEL_UNAVAILABLE } from "../../components/agent/AgentChip";
+import { ModelRecovery } from "../../components/agent/ModelRecovery";
 import { MessageAttachments } from "../../components/agent/ComposerAttachments";
 import { ImagePreviewModal } from "../../components/ui/ImagePreviewModal";
-import { RequestMetrics, RunBundle, runEnded, Said } from "../../components/review/RunBundle";
+import { RequestMetrics, RunBundle, runEnded, Said, type RunRecovery } from "../../components/review/RunBundle";
 import { editGroups, useReviewed, useRevising, useThreadEdits } from "../../components/review/threadEditState";
 import { Icon } from "../../components/ui/primitives";
 import { TipButton } from "../../components/ui/TipButton";
@@ -152,9 +153,8 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   const editingPaused = useProjectStore(s => s.current?.id === projectId && s.current.project.editingPaused);
   const branches = useProjectStore(s => s.current?.id === projectId ? s.current.branches : undefined);
   const activeBranch = useProjectStore(s => (s.current?.id === projectId ? s.current.project.branch : undefined) ?? "main");
-  // Retry and Resume use the current model. Prior turns don't need to redraw when the model changes.
-  const retryTask = async (taskId: string) => {
-    const choice = currentRunChoice();
+  // Read the current choice on click unless the editor picked one for just this attempt.
+  const retryTask = async (taskId: string, choice: RunChoice | null = currentRunChoice()) => {
     const store = useProjectStore.getState();
     if (!choice && store.current?.project.chatModel) throw new Error(PROJECT_MODEL_UNAVAILABLE);
     return store.retryTask(taskId, choice ?? undefined);
@@ -486,7 +486,7 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
     let told = false;
     // A suggestion of this request's is waiting to be played: its heading says so.
     let proposing = false;
-    let recovery: { label: string; run(): void } | undefined;
+    let recovery: RunRecovery | undefined;
     // While Scarlet is on a request about one cut or edit, the request shows its work and not what Scarlet wrote about
     // it: that reads on the cut or edit once it lands, and the request then leaves. Scarlet's redo of the request's
     // suggestion is the exception: nothing lands to say why the request is at work again, so its one line stays.
@@ -613,7 +613,14 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
         // about another cut or edit were other work, and leave this one to pick up.
         const redone = [...allTasks, ...doneTranscriptions].some(t => t.state === "done" && Date.parse(t.createdAt ?? "") > Date.parse(task.createdAt ?? "") && requestText(t) === requestText(task)
           && requestTargetKey(t, threadChanges) === requestTargetKey(task, threadChanges));
-        if (action && !redone) recovery = { label: action.label === "Resume agent" ? "Resume" : "Retry", run: () => attempt(run.root, retryTask(action.taskId)) };
+        if (action && !redone) {
+          const label = action.label === "Resume agent" ? "Resume" : "Retry";
+          recovery = {
+            label, run: () => attempt(run.root, retryTask(action.taskId)),
+            alternative: action.access && <ModelRecovery task={task} reason={action.access} label={label}
+              onChoose={choice => attempt(run.root, retryTask(action.taskId, choice))} />,
+          };
+        }
       }
     });
     // The requests about one of this block's cuts or edits, each pointing back to its conversation.

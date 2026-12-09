@@ -1,4 +1,4 @@
-import { closingCheckFailed, createdMixOf, harnessOf, taskDialogueOperation, matchesEdit, noteThread, DialogueScanPage, offersExport, requestText, taskRecoveryAction, taskWasStopped, type Task, type TaskEvent, type Thread, type ThreadEdit } from "@scarlet/shared";
+import { closingCheckFailed, createdMixOf, harnessOf, isProjectEditTask, modelAccessFailure, taskDialogueOperation, matchesEdit, noteThread, DialogueScanPage, offersExport, requestText, taskRecoveryAction, taskWasStopped, type ModelAccessFailure, type Task, type TaskEvent, type Thread, type ThreadEdit } from "@scarlet/shared";
 import { clock, parseTimestamp } from "./format";
 import { cutSummary, dialogueReceipt, mergeRanges, rangesOverlap, reviewReasons, type TimeRange, type Author, type Change, type Note } from "@scarlet/timeline";
 import { appliedEditSummary, passReceipt } from "../components/review/cutReviewDetails";
@@ -7,7 +7,7 @@ import { runIsActive } from "./taskRun";
 
 export { buildThreads, reuseThreads, type Thread } from "@scarlet/shared";
 
-interface RetryAction { taskId: string; label: "Resume agent" | "Retry edit" }
+interface RetryAction { taskId: string; label: "Resume agent" | "Retry edit"; access?: ModelAccessFailure }
 interface ProgressEntry { kind: "progress"; taskId: string; at: string; text: string }
 
 export interface FirstCutDelivery {
@@ -197,7 +197,7 @@ export function failureReason(error: string | undefined): string | undefined {
 }
 
 /** What the chat says of a run that failed or was stopped. */
-function failureText(t: Task, hasEdit: boolean) {
+function failureText(t: Task, hasEdit: boolean, access?: ModelAccessFailure) {
   if (t.state === "cancelled") return "Edit stopped.";
   // The host stopped the run: its agent went silent ("stalled: … N minutes"), or it reached an optional
   // time cap ("timed out after N minutes", or a bare "timed out" from hosts that stopped every run at 45).
@@ -212,7 +212,12 @@ function failureText(t: Task, hasEdit: boolean) {
   }
   // The reason the host or the model gave is what the editor can act on before trying again. With none that reads, the
   // heading's "Couldn't finish" has said all there is.
-  return failureReason(t.error) ?? COULDNT_FINISH;
+  const reason = failureReason(t.error);
+  if (reason) return reason;
+  // A code or a tool log can still tell us what the editor needs without showing the raw output.
+  if (access === "agent_not_signed_in") return "Sign in again to use this model.";
+  if (access === "rate_limited") return "This model has reached its usage limit.";
+  return COULDNT_FINISH;
 }
 
 /** The run's agent, as the author of what it said. */
@@ -313,7 +318,8 @@ export function threadConversation(thread: Thread, notes: Note[], events: Record
         action: available ? { taskId: t.id, label: "Retry edit" } : undefined });
     }
     if (t.state === "failed" || t.state === "cancelled") {
-      const stopped = t.state === "cancelled";
+      const stopped = t.state === "cancelled" || taskWasStopped(t);
+      const access = !stopped && isProjectEditTask(t) ? modelAccessFailure(t.error) : undefined;
       const recovery = taskRecoveryAction(t, hasEdit);
       // A request can be picked up again while nothing else in its thread is under way, and it is the last thing asked
       // there. One about a single cut or edit isn't held to being the last: a pass's thread takes a request for every
@@ -324,8 +330,8 @@ export function threadConversation(thread: Thread, notes: Note[], events: Record
       const aboutOne = t.context.cutIndex !== undefined || t.context.editIndex !== undefined;
       const available = (aboutOne || t === thread.tasks.at(-1)) && !thread.active && !thread.question && !t.retryTaskId && recovery;
       out.push({ kind: "system", at: t.finishedAt ?? t.createdAt ?? "",
-        text: failureText(t, hasEdit), tone: stopped || taskWasStopped(t) ? "warn" : "bad",
-        action: available ? { taskId: t.id, label: recovery === "resume" && !t.connectionLost ? "Resume agent" : "Retry edit" } : undefined });
+        text: failureText(t, hasEdit, access), tone: stopped ? "warn" : "bad",
+        action: available ? { taskId: t.id, access, label: recovery === "resume" && !t.connectionLost ? "Resume agent" : "Retry edit" } : undefined });
     }
     for (let i = start; i < out.length; i++) out[i]!.taskId = t.id;
   }

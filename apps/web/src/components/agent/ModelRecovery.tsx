@@ -1,0 +1,52 @@
+import { useId } from "react";
+import type { ModelAccessFailure, RunChoice, Task } from "@scarlet/shared";
+import { useModelPreferences } from "../../stores/modelPicker";
+import { useUiStore } from "../../stores/ui";
+import { canSignIn } from "../shell/AgentSignIn";
+import { useAgentAvailability } from "./AgentChip";
+import { ModelSelectorPicker } from "./ModelSelectorPicker";
+import { normalizeSpeedTier, supportedOptions } from "./modelOptions";
+import { isQuotaStale, minRemainingPercent, summaryBuckets } from "./subscriptionQuota";
+
+/** A one-request choice. Keep the project model, draft and the original request's recovery path intact. */
+export function ModelRecovery({ task, reason, label, onChoose }: {
+  task: Task;
+  reason: ModelAccessFailure;
+  label: "Retry" | "Resume";
+  onChoose(choice: RunChoice): void;
+}) {
+  const id = useId();
+  const { agents, choices } = useAgentAvailability("project");
+  const credentials = reason === "agent_not_signed_in";
+  const signIn = credentials && canSignIn(task.agent);
+  const alternatives = choices.filter(({ agent, model }) => {
+    const quota = agents.find(a => a.id === agent)?.quota;
+    // Skip the failed account unless the provider reports a separate pool for the other model.
+    if (agent === task.agent) {
+      if (credentials || !task.model || !model) return false;
+      const failed = summaryBuckets(quota, { agentId: agent, model: task.model });
+      const other = summaryBuckets(quota, { agentId: agent, model });
+      if (!failed.length || !other.length || other.some(bucket => failed.includes(bucket))) return false;
+    }
+    return isQuotaStale(quota) || minRemainingPercent(quota, { agentId: agent, model }) !== 0;
+  });
+  return <>
+    {(credentials || !alternatives.length) && <button type="button" className="simple-link req-recover"
+      title={signIn ? "Manage sign-in for your model" : "Manage models and provider settings"}
+      onClick={() => useUiStore.getState().setAgentSetupOpen(signIn ? true : "models")}>
+      {signIn ? "Sign in" : "Manage models"}
+    </button>}
+    {alternatives.length > 0 && <ModelSelectorPicker id={id} label={`${label} with another model`} value=""
+      actionClassName="simple-link req-recover" triggerLabel={`${label} with…`} allowTuning={false}
+      triggerTitle={`${label} just this request with another model`} choices={alternatives}
+      agents={agents.filter(a => alternatives.some(m => m.agent === a.id))}
+      onChange={({ model }) => {
+        const choice = alternatives.find(m => m.key === model);
+        if (!choice) return;
+        const { tuningByModel } = useModelPreferences.getState();
+        const saved = tuningByModel[JSON.stringify([task.projectId, choice.key])] ?? tuningByModel[choice.key];
+        const tier = normalizeSpeedTier(choice.agent, choice.profiles, saved?.serviceTier);
+        onChoose({ agent: choice.agent, model: choice.model, ...supportedOptions(choice.profiles, saved?.effort, tier) });
+      }} />}
+  </>;
+}

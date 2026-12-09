@@ -3,7 +3,7 @@
  * browsers (uses global fetch). Used by the web UI, MCP server and agent host.
  */
 import type { FilesOnTheWay } from "./devices.js";
-import type { EditReviewRequest } from "./telemetry.js";
+import type { EditReviewRequest, UsageCheckpoint } from "./telemetry.js";
 import type { GenerateImageRequest, ImageGenerateResult, Listener, ListenResult, SubmittedImageMeta, WatchResult } from "./capabilities.js";
 import type { HandOffModel, HandOffResult } from "./taskModels.js";
 import type { z } from "zod/v3";
@@ -180,6 +180,9 @@ export class ScarletClient extends ClientTransport {
       if (isMissingRouteError(error, message => message.startsWith("no route for POST ") && message.endsWith("/thread-edits"))) return single();
       throw error;
     }
+  }
+  recordCheckpoint(body: UsageCheckpoint) {
+    return this.post<void>("/usage-checkpoints", body);
   }
   recordEditReview(projectId: string, body: EditReviewRequest) {
     return this.post<void>(`/projects/${projectId}/edit-reviews`, body);

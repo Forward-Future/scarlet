@@ -218,6 +218,44 @@ it("sends only the decision and a stable installation-specific code for each rev
   expect(disabled.requests).toEqual([]);
 });
 
+it("accepts only fixed usage checkpoints, respects opt-out and never relays extra properties", async () => {
+  const engine = boot({ key: "phc_test" });
+  const path = "/usage-checkpoints";
+  const checkpoints = [
+    { event: "onboarding.progress", step: "shown" },
+    { event: "onboarding.progress", step: "sign_in_failed" },
+    { event: "onboarding.progress", step: "video_tools_install_failed" },
+    { event: "onboarding.progress", step: "sample_import_cancelled" },
+    { event: "edit.previewed" },
+    { event: "export.opened" },
+    { event: "export.dismissed", route: "handoff" },
+    { event: "export.destination_cancelled", route: "vtt" },
+    { event: "export.started", route: "youtube" },
+    { event: "export.saved", route: "render" },
+    { event: "export.save_failed", route: "srt" },
+  ];
+  expect((await engine.api("POST", path, checkpoints[0], "wrong-token")).status).toBe(401);
+  for (const body of checkpoints) expect((await engine.api("POST", path, body)).status).toBe(204);
+  for (const body of [
+    { event: "private words" }, { event: "export.started" }, { event: "export.started", route: "private words" },
+    { event: "export.saved", route: "youtube" }, { event: "edit.previewed", time: 30 },
+    { event: "onboarding.progress", step: "signed_in", account: "private words" },
+    { event: "onboarding.progress", step: "private words" }, { event: "onboarding.progress", route: "render" },
+    { event: "export.opened", step: "shown" }, { event: "export.saved", route: "render", path: "private words" },
+  ]) expect((await engine.api("POST", path, body)).status).toBe(400);
+  await engine.app.ctx.telemetry.flush();
+  const [bootEvent, ...events] = engine.events();
+  const common = new Set(Object.keys(bootEvent!.properties).filter(k => k !== "projectCount"));
+  expect(events.map(({ event, properties }) => ({
+    event, ...Object.fromEntries(Object.entries(properties).filter(([key]) => !common.has(key))),
+  }))).toEqual(checkpoints);
+  expect(JSON.stringify(engine.requests)).not.toContain("private words");
+  await engine.api("PATCH", "/settings", { telemetryEnabled: false });
+  for (const body of checkpoints) expect((await engine.api("POST", path, body)).status).toBe(204);
+  await engine.close();
+  expect(engine.events()).toHaveLength(checkpoints.length + 1);
+});
+
 it("sends what is queued when the engine closes", async () => {
   const engine = boot({ key: "phc_test" });
   await engine.api("POST", "/projects", { name: "Secret film" });

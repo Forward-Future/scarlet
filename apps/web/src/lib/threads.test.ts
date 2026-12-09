@@ -294,7 +294,9 @@ it("says why a run failed when its host or model gave a reason that reads, and n
     .toBe("Couldn’t reach Gemini: check your internet connection, then try again.");
   expect(said("Not signed in to Gemini. Sign in to Gemini in Settings, then try again."))
     .toBe("Not signed in to Gemini. Sign in to Gemini in Settings, then try again.");
-  // A code alone, a command, a path or a tool's output says nothing to the editor: the heading's word stands alone.
+  expect(said("HTTP 429")).toBe("This model has reached its usage limit.");
+  expect(said('agent exited with code 1: {"status":401}')).toBe("Sign in again to use this model.");
+  // With no readable sentence or recognized access problem, the heading stands alone.
   for (const error of [undefined, "claude exited with code 1", "render failed", "gemini exited with code 2: at run (/opt/agy/dist/cli.js:41:9)",
     "codex exited with code 1: {\"type\":\"error\",\"status\":529}", "npm ERR! missing script"]) {
     expect(said(error)).toBe("Scarlet couldn’t finish this edit.");

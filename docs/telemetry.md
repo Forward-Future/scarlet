@@ -1,6 +1,6 @@
 # Telemetry
 
-Scarlet reports anonymous product usage so we can see which parts of the editor are used and where requests fail. The engine (`apps/server`) collects it. The interface reports explicit applied-edit decisions to the local engine. Only the engine sends events to PostHog.
+Scarlet reports anonymous product usage so we can see which parts of the editor are used and where requests fail. The engine (`apps/server`) collects it. The interface reports setup progress, playback of an edit, explicit edit decisions and export actions to the engine. Only the engine sends events to PostHog.
 
 Packaged releases send these events to the Scarlet project in PostHog US Cloud. Source builds report only when you supply a PostHog project token, and their events say `channel: dev`.
 
@@ -21,10 +21,18 @@ Some requests aren't usage reports and don't depend on the setting: checking Git
 | Event | When | Properties |
 | --- | --- | --- |
 | `server.boot.heartbeat` | The engine starts | `projectCount` |
+| `onboarding.progress` | A step in first-time setup or the move from the sample to the editor's own footage | `step` (listed below) |
 | `feature.used` | A listed request succeeds | `feature` |
 | `task.requested` | A request is queued | `kind`, `agent`, `fast` |
 | `task.finished` | A request is done, failed or cancelled | `kind`, `agent`, `state`, `changeCount`, `interrupted`, `durationMs` (omitted if a queued transcription ended before starting), `failureReason` (failed only; clean pauses, project deletes and quits are reported as `cancelled` with `interrupted: true`) |
 | `edit.reviewed` | An editor explicitly keeps or rejects an applied edit, or successfully submits a revision request about it | `decision` (keep, revise, undo), `editId` |
+| `edit.previewed` | The working cut plays continuously after a completed editing request with changes | None |
+| `export.opened` | Export opens without a file export or upload already in progress | None |
+| `export.dismissed` | The editor closes that sheet without submitting an export | `route` selected at close |
+| `export.destination_cancelled` | The editor cancels the system Save dialog | `route` |
+| `export.started` | A file destination is confirmed and the edit is still current, or a valid upload is submitted | `route` |
+| `export.saved` | The desktop app confirms the export file or folder was saved | `route` |
+| `export.save_failed` | The file or folder save phase ends in an error after retries | `route` |
 | `render.finished` | A video export (default or custom) is done, failed or cancelled | `kind`, `state`, `quality`, `failureReason` (failed only) |
 | `export.finished` | An export succeeds: a rendered video, a handoff folder, a timeline, captions or a YouTube upload | `route` (render, handoff, otio, srt, vtt, youtube), `firstExport` |
 | `youtube.upload_finished` | A YouTube upload is done, failed or cancelled | `state`, `visibility` (public, unlisted, private), `reusedRender`, `failureCode` (failed only: the engine's own code, such as `youtube_quota_exceeded`) |
@@ -70,6 +78,17 @@ Every event also carries its capture time, a random UUID for delivery deduplicat
 An explicit Keep is counted once when it marks that version as reviewed. Revise includes typed or spoken requests submitted about an applied edit. Undo means the editor rejected the edit (Reject edit, or X) and Scarlet put it back or accepted the request to. A revision or reject request can still fail or be cancelled later. Opening Revise, discarding a draft, leaving an edit alone, approving a proposed cut and automatic retries do not produce review decisions.
 
 The engine generates `editId` using HMAC-SHA-256 with the installation’s private random ID as its key and the original local edit reference as input. The same edit on another installation gets a different code. The dashboard uses the most recent reported choice per reviewed edit in the reporting period. Edits without a decision are outside that denominator.
+
+## Measuring setup and export drop-off
+
+Use distinct installations on `channel=release` and versions that report these events. Allow each installation the same follow-up time, such as 24 hours after its first observed startup with no projects. Count an installation once at each step, in timestamp order. This measures observed behavior across projects. An installation can reopen a sheet, try several destinations, or finish a different project. On linked computers, setup, preview and export actions follow the local library’s reporting preference. The engine doing the editing or rendering can report its own work under a different installation.
+
+- For setup, `onboarding.progress` reports only `shown`, `sample`, `look_around`, `sign_in_started`, `install_started`, `needs_node`, `install_failed`, `sign_in_waiting`, `sign_in_failed`, `signed_in`, `cancelled`, `video_tools_missing`, `video_tools_install_started`, `video_tools_installed`, `video_tools_install_failed`, `sample_import_clicked`, `sample_import_cancelled` or `sample_import_failed`. Check for `media.added` with `addedBy=editor` after the sample. The bundled sample footage bypasses import.
+- `shown` refers to the sign-in screen in an empty library. `sign_in_waiting` means the local sign-in process started. `signed_in` requires that same process to finish successfully, even if the editor has opened the sample in the meantime. An account already configured at startup skips these steps.
+- Start the editing cohort at `task.finished` with `kind` in `edit`, `note` or `revise`, `state=done` and `changeCount>0`. Compare the share that subsequently plays the working cut, requests a revision (`edit.reviewed` with `decision=revise`), or opens Export. These paths can overlap. A change can still be pending review.
+- Playback requires five seconds of continuous timeline progress, or 80% of a shorter cut if that comes first. A seek, pause or stall resets progress. Raw files, drafts and the sample's prebuilt request are excluded. Each workspace visit reports at most one preview per latest completed request. No playback positions or request IDs are sent.
+- After `export.opened`, look separately for dismissal, Save dialog cancellation and `export.started`. A person can cancel and retry. Closing the app can leave no dismissal event. A resumed job does not count as another start.
+- Use `export.finished` with `route=render` for successful video renders. This includes both default (`kind=full`) and custom (`kind=export`) video exports. Use `render.finished` for their failures and cancellations. A completed render may still fail to save. Compare `export.saved` and `export.save_failed` for desktop file delivery. Use `youtube.upload_finished` for upload outcomes. Count by route and avoid adding the same success across event types.
 
 ## What is never sent
 

@@ -1,6 +1,6 @@
 import { useDeviceList, useFileSends, useProjectMoves } from "../lib/linkedDevices";
 import { peerStatus } from "../lib/deviceScope";
-import { libraryKey, type LibraryProject } from "./projects/deviceProjects";
+import { libraryKey, projectComputers, type LibraryProject } from "./projects/deviceProjects";
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
 import { computerChoice } from "../components/ui/ComputerIcon";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
@@ -9,6 +9,7 @@ import { useNavigate } from "react-router-dom";
 import type { DeviceIdentity, FileSend, ProjectMove } from "@scarlet/shared";
 import { clientForDevice, errorMessage, IS_MOCK } from "../lib/client";
 import { isDesktop } from "../lib/desktop";
+import { recordOnboarding } from "../lib/onboarding";
 import { emptyFolderMessage, expandDroppedPaths } from "../lib/expandMediaPaths";
 import { plural, relTime } from "../lib/format";
 import { isEditableTarget } from "../lib/hotkeys";
@@ -28,8 +29,6 @@ import { NewProjectModal } from "./projects/NewProjectModal";
 import { FirstSignIn, providerList, SIGN_IN_ORDER } from "./projects/FirstSignIn";
 import { isConfiguredAgent, useHostsStore } from "../stores/hosts";
 import { useUiStore } from "../stores/ui";
-
-const noHomes: DeviceIdentity[] = [];
 
 // The header precedes the collection. Only the grid's two controls need a second
 // render once their header slots exist. Keep that update out of every project card.
@@ -203,7 +202,7 @@ export function ProjectsPage() {
   const {view:devices,peers,refresh:refreshDevices} = useDeviceList(true);
   const [filter,setFilter]=useState("all");
   // Only show multi-device controls and labels when at least one other device is set up.
-  const peerDevices = useMemo(() => (devices?.peers ?? []).filter(d => d.id !== devices?.device.id), [devices]);
+  const { peerDevices, homes, here, connecting } = useMemo(() => projectComputers(devices), [devices]);
   const hasMultipleDevices = peerDevices.length > 0;
   const activeFilter = hasMultipleDevices && (filter === "local" || peerDevices.some(d => d.id === filter)) ? filter : "all";
   const list = useMemo<LibraryProject[]>(()=>{
@@ -225,11 +224,6 @@ export function ProjectsPage() {
   const trashComputers = useMemo<DeviceIdentity[]>(() => hasMultipleDevices
     ? peerDevices.filter(p => peerStatus(p) === "online").map(({ id, name, kind }) => ({ id, name, kind })) : [],
   [hasMultipleDevices, peerDevices]);
-  const homes = useMemo(() => devices?.state === "on" && hasMultipleDevices
-    ? [devices.device, ...peerDevices.filter(p => peerStatus(p) === "online")] : noHomes,
-  [devices, hasMultipleDevices, peerDevices]);
-  const connectingComputers = hasMultipleDevices && homes.length <= 1
-    && ((devices?.state === "starting" && !devices.error) || peerDevices.some(p => peerStatus(p) === "reconnecting"));
   const {moves,reload:reloadMoves}=useProjectMoves(homes.map(d=>d.id),refresh);
   const sends = useFileSends(hasMultipleDevices, refresh);
   const status = useProjectStore((s) => s.listStatus);
@@ -310,6 +304,12 @@ export function ProjectsPage() {
   const hostsKnown = hostsStatus === "ready" || hostsStatus === "error";
   const adding = canSignInHere && signInAsked === "add";
   const signIn = hostsKnown && (adding || (needsSignIn && (signInAsked === "first" || (empty && !signInLater))));
+  const firstSignIn = signIn && empty && !adding;
+  const wasShown = useRef(false);
+  useEffect(() => {
+    if (firstSignIn && !wasShown.current) recordOnboarding("shown");
+    wasShown.current = firstSignIn;
+  }, [firstSignIn]);
   const canAddPlan = canSignInHere && signedIn.length > 0 && SIGN_IN_ORDER.some(id => !signedIn.includes(id));
   const askSignIn = (mode: "first" | "add") => {
     setCreateDialog(null);
@@ -399,10 +399,14 @@ export function ProjectsPage() {
                   ...peerDevices.map(d => computerChoice(d.id, d, { connected: peerStatus(d) === "online" })),
                 ]} />
             </div>}
-            <FfmpegSetupBanner />
+            <FfmpegSetupBanner onboarding={empty && !adding} />
             <InlineError>{dropError}</InlineError>
             {signIn ? (
-              <FirstSignIn adding={adding} later={firstLook ? () => void openSampleProject(true) : lookAround} laterBusy={creatingSample}
+              <FirstSignIn adding={adding} progress={firstSignIn ? recordOnboarding : undefined} later={() => {
+                if (firstSignIn) recordOnboarding(firstLook ? "sample" : "look_around");
+                if (firstLook) void openSampleProject(true);
+                else lookAround();
+              }} laterBusy={creatingSample}
                 laterLabel={adding ? "Done" : firstLook ? "Try a sample project" : empty ? "Look around first" : "Back to projects"} />
             ) : tab === "trash" ? (
               <TrashView
@@ -447,7 +451,7 @@ export function ProjectsPage() {
       <TrashUndoNote onRestored={refresh} />
 
       {createDialog && (
-        <NewProjectModal homes={homes} here={devices?.device} connecting={connectingComputers} initialFiles={createDialog.sources} initialError={createDialog.error} empty={empty} notice={notice} local={local} onClose={() => setCreateDialog(null)} />
+        <NewProjectModal homes={homes} here={here} connecting={connecting} initialFiles={createDialog.sources} initialError={createDialog.error} empty={empty} notice={notice} local={local} onClose={() => setCreateDialog(null)} />
       )}
     </div>
   );

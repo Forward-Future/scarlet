@@ -44,6 +44,7 @@ const sampleChapters: YouTubeChaptersResponse = {
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.spyOn(api, "recordCheckpoint").mockResolvedValue();
   const db = buildDb();
   const project = db.projects[0]!;
   current = {
@@ -144,6 +145,9 @@ describe("ExportSheet — Publish to YouTube", () => {
 
     // Submit Publish to YouTube
     await act(async () => publishButton()!.click());
+    expect(vi.mocked(api.recordCheckpoint).mock.calls).toEqual([
+      [{ event: "export.opened" }], [{ event: "export.started", route: "youtube" }],
+    ]);
     expect(publishSpy).toHaveBeenCalledWith(current.id, {
       version: current.project.head,
       expectedChannelId: "UC_1",

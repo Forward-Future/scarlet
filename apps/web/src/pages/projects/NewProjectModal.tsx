@@ -6,7 +6,8 @@ import { PreferenceSelect } from "../../components/ui/PreferenceSelect";
 import { computerChoice } from "../../components/ui/ComputerIcon";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { clientForDevice, errorMessage, IS_DESKTOP } from "../../lib/client";
+import { activeDevice, clientForDevice, errorMessage, IS_DESKTOP } from "../../lib/client";
+import { cachedComputer } from "../../lib/linkedDevices";
 import { desktop } from "../../lib/desktop";
 import { emptyFolderMessage, expandDroppedPaths } from "../../lib/expandMediaPaths";
 import { bestVideoFormat, matchFirstClip } from "../../lib/firstClipFormat";
@@ -193,7 +194,7 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
       if (empty) useUiStore.getState().offerFirstEditHint(project.id);
       if (files.length) void enqueueImports(project.id, files, matchFirstClip(project));
       // Open Media only when files are actually being imported; a blank project goes straight to the workspace.
-      navigate(projectAddress(project.id, undefined, files.length > 0 || queued.current));
+      navigate(projectAddress(project.id, activeDevice, files.length > 0 || queued.current));
     } catch (e) {
       setErr(errorMessage(e));
     } finally {
@@ -206,7 +207,7 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
       open
       width={remoteHome || browse ? 500 : 440}
       onClose={() => { if (!busy) onClose(); }}
-      title="New project"
+      title={activeDevice ? `New project on ${cachedComputer(activeDevice).name}` : "New project"}
       footer={
         <>
           <button className="btn-ghost" disabled={busy} onClick={onClose}>Cancel</button>

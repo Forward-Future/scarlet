@@ -115,6 +115,7 @@ export * from "./adjacentRepeats.js";
 export * from "./restarts.js";
 export * from "./joinFragments.js";
 export * from "./capabilities.js";
+export * from "./modelFailure.js";
 export * from "./modelStatus.js";
 export * from "./editKind.js";
 export * from "./brollSections.js";

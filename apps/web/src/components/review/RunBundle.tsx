@@ -52,6 +52,12 @@ export function Said({ text, lead, trail, className, fixed, full, children }: { 
   return trail ? <>{p}<div className="said-trail">{trail}</div></> : p;
 }
 
+export interface RunRecovery {
+  label: string;
+  run(): void;
+  alternative?: ReactNode;
+}
+
 /**
  * One request in the chat, under its heading. A long pass and a one-line revision use the same rows:
  *
@@ -64,7 +70,7 @@ export function Said({ text, lead, trail, className, fixed, full, children }: { 
  *   heading already says where it stands (`banded`) leaves a question to the heading's dot: the question itself sits on
  *   top of the message box.
  *   With no heading, the row opens the steps Scarlet took before it asked.
- * - When a run stops early: the row that says what it saved, with its one action.
+ * - When a run stops early: the row that says what it saved, with its recovery actions.
  * - `say`: Scarlet's words, when it has any for the editor.
  * - `result`: what the request made. A run with nothing listed gets one row of its own: what it amounts to.
  *   A finished request is its heading with its final metrics, and what it made.
@@ -107,7 +113,7 @@ interface RunBundleProps {
   onOpen?(): void;
   showing?: boolean;
   /** Pick a stopped or failed run up again. */
-  recovery?: { label: string; run(): void };
+  recovery?: RunRecovery;
   onStop?(): void;
   /** Edit actions for Scarlet's own request, which has no heading. */
   actions?: ReactNode;
@@ -465,7 +471,10 @@ function FinishedRun({ task, events, attempts, changes, showStages, onExpandHist
   const state = runEnded(task);
   const aside = usage?.totalTokens ? <Tokens usage={usage} /> : undefined;
   const rows = result?.(aside);
-  const action = !paused && recovery && <button type="button" className="simple-link req-recover" onClick={recovery.run}>{recovery.label}</button>;
+  const action = !paused && recovery && <>
+    <button type="button" className="simple-link req-recover" onClick={recovery.run}>{recovery.label}</button>
+    {recovery.alternative}
+  </>;
   // A run that couldn't finish can be reported from here, with what went wrong.
   const report = failed && <ReportLink className="simple-link req-recover" about={`Couldn’t finish${task.error ? `: ${task.error}` : ""}`} />;
   const controls = action || report ? <>{action}{report}</> : undefined;
@@ -497,11 +506,11 @@ function FinishedRun({ task, events, attempts, changes, showStages, onExpandHist
       {madeAbove ? null : opens ? <button ref={summaryBtn} type="button" className={madeClass} aria-current={showing || undefined}
           title={summary ? `${made}\nShow on the timeline` : "Show on the timeline"} onClick={e => { blurOnPointerClick(e); opens(); }}><span>{made}</span></button>
         : <span className={madeClass} title={summary}><span>{made}</span></span>}
-      {/* What a stopped run saved is one line, and its one action follows on it. */}
+      {/* The recovery actions follow what the run saved. */}
       {actsOnLine && controls}
       <span className="req-right">{aside}</span>
     </div>)}
-    {/* Under a heading that says "Stopped", the one action follows what the run left. */}
+    {/* Under a heading that says "Stopped", the actions follow what the run left. */}
     {state && banded && controls && !actsOnLine && <div className="req-row req-act">{controls}</div>}
   </div>;
 }

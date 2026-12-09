@@ -112,6 +112,21 @@ describe("starter skill suggestions in the workspace", () => {
     });
     await renderWorkspace({ editorRequests: 0, tasks: [sampleTask] });
     expect(container.querySelector(".composer-suggestions")).not.toBeNull();
+    expect(container.querySelector(".sample-project-start button")?.textContent).toContain("Edit my own footage");
+  });
+
+  it("recognizes an older sample by its saved request even after more work, never by the project name", async () => {
+    const task = buildDb().tasks.find(task => task.kind === "edit" && task.projectId === PRJ)!;
+    await renderWorkspace({ editorRequests: 3, tasks: [task] });
+    const current = useProjectStore.getState().current!;
+    await act(async () => useProjectStore.setState({
+      current: { ...current, project: { ...current.project, name: "Sample: Scott Kelly on bullying" } },
+    }));
+    expect(container.querySelector(".sample-project-start")).toBeNull();
+    await act(async () => useUiStore.getState().setEditorUsage(3, task.id));
+    expect(container.querySelector(".sample-project-start")).not.toBeNull();
+    await act(async () => useUiStore.getState().setEditorUsage(3, "another-project"));
+    expect(container.querySelector(".sample-project-start")).toBeNull();
   });
 
   it("hides suggested skills once the editor has already used Scarlet or sent a request in this project", async () => {

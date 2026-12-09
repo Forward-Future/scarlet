@@ -124,6 +124,40 @@ it("picks up a sign-in already under way when the row appears", async () => {
   expect(waiting()).toBe(true);
 });
 
+it("doesn't stay waiting when a sign-in ends before the desktop listener is ready", async () => {
+  let ready!: () => void;
+  vi.spyOn(desktop, "onAgentLogin").mockImplementation(cb => new Promise(resolve => {
+    ready = () => { report = cb; resolve(() => {}); };
+  }));
+  let latest: AgentLoginStatus | null = null;
+  vi.spyOn(desktop, "agentLoginStatus").mockImplementation(async () => latest);
+  vi.spyOn(desktop, "agentLoginStart").mockImplementation(async agent => {
+    latest = { agent, state: "failed", acceptsCode: false, message: "Please try signing in again." };
+    report(latest);
+    return { agent, state: "waiting", acceptsCode: false };
+  });
+  await show();
+  await act(async () => container.querySelector("button")!.click());
+  await act(async () => ready());
+  expect(waiting()).toBe(false);
+  expect(alert()).toBe("Please try signing in again.");
+});
+
+it("cancels a sign-in even when the desktop has not finished starting it", async () => {
+  let started!: (value: AgentLoginStatus) => void;
+  const start = vi.spyOn(desktop, "agentLoginStart").mockReturnValue(new Promise(resolve => { started = resolve; }));
+  const cancel = vi.spyOn(desktop, "agentLoginCancel").mockImplementation(async agent => {
+    report({ agent, state: "cancelled", acceptsCode: false });
+  });
+  await show();
+  await act(async () => container.querySelector("button")!.click());
+  await click("Cancel");
+  expect(cancel).not.toHaveBeenCalled();
+  await act(async () => started({ agent: start.mock.calls[0]![0], state: "waiting", acceptsCode: false }));
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(waiting()).toBe(false);
+});
+
 it("stops waiting when Cancel works, and when it doesn't: the row goes back to its button and says why", async () => {
   vi.spyOn(desktop, "agentLoginStart").mockResolvedValue({ agent: "claude", state: "waiting", acceptsCode: true });
   const cancel = vi.spyOn(desktop, "agentLoginCancel").mockImplementation(async agent => { report({ agent, state: "cancelled", acceptsCode: true }); });

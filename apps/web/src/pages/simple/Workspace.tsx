@@ -10,6 +10,7 @@ import { appliedReviewChange, makeTimeMap, planPlaybackSegments, timelineDuratio
 import { filterBranchReview, editRevisionCount, isAddRequest, isAsideTask, fullRenderContext, isProjectEditTask, isRejectRequest, mapSpotAcrossTimelines, matchesEdit, locatedSpot, requestText, taskSpotRange, threadEditList, type EditRef, type LearningDecision, type Task, type ThreadEdit } from "@scarlet/shared";
 import { useReviewed, useRevising } from "../../components/review/threadEditState";
 import { QueueInChat, useRewordingHold, type QueuedRequest } from "../../components/chat/QueueInChat";
+import { useEditPreviewCheckpoint } from "./useEditPreviewCheckpoint";
 import { editReplyTarget, recordEditReview, recordEditReviews } from "../../lib/editReviews";
 import { forgetCalls, recordUndo, undoLast, type CallStep } from "../../lib/undo";
 import { editKey, keepEdits, notYetKept } from "../../lib/keptEdits";
@@ -71,6 +72,7 @@ import { afterPlayerMount, aimedAtChange, approves, belongsTo, changeForEdit, fi
   type ChatActions, type HoveredReviewRow, type Listening, type LocatedReview, type OpenList, type OpenPass, type Panel, type PassList, type ReportReviewMarkers } from "./types";
 import { WorkspaceComposer } from "./WorkspaceComposer";
 import { SimpleHeader } from "./SimpleHeader";
+import { SampleProjectStart } from "./SampleProjectStart";
 import { AspectGlyph, versionDisplayName } from "../../components/shell/VersionSwitcher";
 import { TRANSCRIPT_RAIL_MIN, TranscriptRail } from "./TranscriptRail";
 import { NoteSavedNotice, NotesList, NotesModeHeader, notesByFile, type NoteNoticeState } from "./NotesMode";
@@ -3596,12 +3598,15 @@ export function Workspace() {
   const editorRequests = useUiStore(s => s.editorRequests);
   const editorUsageLoaded = useUiStore(s => s.editorUsageLoaded);
   const sampleThreadId = useUiStore(s => s.sampleThreadId);
+  useEditPreviewCheckpoint(requestTasks,
+    workspaceActive && onWorkingClock && head === current.project.head && timeline?.version === head ? head ?? undefined : undefined,
+    cutDuration ?? 0, sampleThreadId);
   const skillSuggestionsDismissed = useUiStore(s => s.skillSuggestionsDismissed);
   const projectListCount = useProjectStore(s => s.list.length);
   const projectListReady = useProjectStore(s => s.listStatus === "ready");
-  const hasRealProjectRequest = ordered.some(t =>
-    !(t.tasks.length > 0 && t.tasks.every(task => task.context.sample || (!!sampleThreadId && task.id === sampleThreadId))),
-  );
+  const isSampleTask = useCallback((task: Task) => task.context.sample || task.id === sampleThreadId, [sampleThreadId]);
+  const sampleProject = useMemo(() => current.tasks.some(isSampleTask), [current.tasks, isSampleTask]);
+  const hasRealProjectRequest = ordered.some(t => !(t.tasks.length > 0 && t.tasks.every(isSampleTask)));
   const newToScarlet = editorRequests !== null
     ? editorRequests < STARTER_REQUEST_LIMIT
     : editorUsageLoaded && projectListReady && projectListCount <= 1;
@@ -3866,6 +3871,8 @@ export function Workspace() {
             threadInput={conversation ? conversationQuestion ? "answer" : "reply" : replyThread ? activeAskedTask ? "answer" : "reply" : undefined} menuSays={menuSays} toLearn={toLearn}
             transcript={transcript} setTranscript={setTranscript} setPanel={setPanel} openLearnings={() => { setLearnFocus(undefined); setPanel("learnings"); }}
             exportReady={exportReady} />
+          {sampleProject && !notesMode && <SampleProjectStart key={current.id} notice={notice} local={local}
+            firstProject={projectListReady && projectListCount === 1} />}
           {panel === "learnings" && <LearningsPanel focus={learnFocus} onOpenDecision={openDecision} onClose={() => { setPanel(null); setLearnFocus(undefined); }} />}
           {panel === "transitions" && <TransitionsPanel onClose={() => setPanel(null)} />}
           {/* A pause of caching isn't said here: the editor chose it, and the menu's Resume caching row says it. */}

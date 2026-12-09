@@ -59,7 +59,7 @@ function SettingsLinkButton({ className, children, onBeforeNavigate }: { classNa
   return <RouterSettingsButton className={className} onBeforeNavigate={onBeforeNavigate}>{children}</RouterSettingsButton>;
 }
 
-export function useYouTubePublish(current: ProjectData, active: boolean, hasCut: boolean, duration: number) {
+export function useYouTubePublish(current: ProjectData, active: boolean, hasCut: boolean, duration: number, onSubmit: () => void) {
   const { project } = current;
   const context = fullRenderContext(project);
   const status = useYouTubeStore(s => s.status);
@@ -164,6 +164,7 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
       setSubmitError("Enter a video title.");
       return;
     }
+    onSubmit();
     setSubmitBusy(true);
     setSubmitError("");
     try {
