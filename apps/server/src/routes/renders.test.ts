@@ -353,6 +353,8 @@ it("renders a review window whole when its sections can't be assembled", async (
 
 it("queues every fragment of a preparation at once, and stops them all when its caller disconnects", async () => {
   const { ctx } = workspace;
+  // Both fragments must stay live until the simulated disconnect.
+  ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
   const encode = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, _file, opts) => {
     await new Promise<void>(resolve => opts.signal!.addEventListener("abort", () => resolve(), { once: true }));
   });

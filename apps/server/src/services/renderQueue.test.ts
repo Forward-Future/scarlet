@@ -11,7 +11,6 @@ import { accessToken } from "../auth.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
 import { editorFirst } from "./editorFirst.js";
 import * as machine from "./machine.js";
-import { renderConcurrency } from "./machine.js";
 import { previewIdentity, previewPictures } from "./previewPictures.js";
 import { computeRenderContentKey } from "./renderKeys.js";
 import * as renderKeys from "./renderKeys.js";
@@ -221,7 +220,12 @@ it("plays cold fragments and review windows independently of measurement, pins a
 
 it("starts the playhead's section beside a full set of guesses instead of killing one, when the computer sizes the queue", async () => {
   const { ctx } = workspace;
-  const slots = renderConcurrency(ctx.settings());
+  // This case needs spare memory for an urgent slot, independent of load on the test machine.
+  const limits = machine.effectiveRenderLimits(ctx.settings(), {
+    cores: 8, memory: 16 * 1024 ** 3, available: 8 * 1024 ** 3, compressorRatio: 0,
+  });
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue(limits);
+  const slots = limits.concurrency;
   const releases: Array<() => void> = [];
   const draw = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, range, _c, out, opts) => {
     if (range.start < 20) await new Promise<void>(resolve => {
@@ -636,6 +640,8 @@ it.each(["finish", "leave"] as const)("shares an in-flight fragment across revis
 
 it("promotes a parked HTTP read in place, scopes tickets to the project, and retires them on release", async () => {
   const { ctx, app } = workspace;
+  // Keep standby work alive until the request promotes it.
+  ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
   const other = ctx.repos.projects.insert(createProject("Other"));
   const ticket = crypto.randomUUID();
   const headers = { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" };
