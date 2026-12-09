@@ -166,19 +166,42 @@ it("updates Keep and PlaybackSpeed buttons and handlers live when switching to J
   expect(el.querySelector(".playback-speed-shortcut-label")?.textContent).toBe("] plays at");
 });
 
-it("says Shift + a step key is taken by that step, and records a macOS Option dead key", async () => {
+it("rebinds 1-frame step shortcuts without Shift, checks conflicts, and records a macOS Option dead key", async () => {
   await mount();
   const row = (id: string) => el.querySelector<HTMLElement>(`[data-shortcut-id="${id}"]`)!;
   const keyBtn = (id: string) => row(id).querySelector<HTMLButtonElement>(".shortcuts-key-btn")!;
 
-  // Shift + → is Forward's frame step: Keep recorded there would never fire, so it is a clash like any other.
+  // Shift + → belongs to Forward 1 frame by default; replacing it leaves Forward 1 second intact.
   await click(keyBtn("keep"));
   await pressKey("ArrowRight", { code: "ArrowRight", shiftKey: true });
-  expect(row("keep").querySelector('[role="alert"]')?.textContent).toContain("Forward 1 second");
+  expect(row("keep").querySelector('[role="alert"]')?.textContent).toContain("Forward 1 frame");
   expect(useShortcutsStore.getState().bindings.keep).toBe("K");
   const useHere = [...row("keep").querySelectorAll("button")].find(b => b.textContent?.startsWith("Use "))!;
   await click(useHere);
-  expect(useShortcutsStore.getState().bindings).toMatchObject({ keep: "Shift+ArrowRight", stepForward: null });
+  expect(useShortcutsStore.getState().bindings).toMatchObject({
+    keep: "Shift+ArrowRight",
+    stepFrameForward: null,
+    stepForward: "ArrowRight",
+  });
+
+  // Back 1 frame and Forward 1 frame can be bound to plain keys without Shift, and appear in the ? shortcuts modal.
+  await click(keyBtn("stepFrameBack"));
+  await pressKey(",", { code: "Comma" });
+  await click(keyBtn("stepFrameForward"));
+  await pressKey(".", { code: "Period" });
+  expect(useShortcutsStore.getState().bindings).toMatchObject({
+    stepFrameBack: ",",
+    stepFrameForward: ".",
+    stepBack: "ArrowLeft",
+    stepForward: "ArrowRight",
+  });
+
+  await act(async () => useUiStore.setState({ shortcutsOpen: true }));
+  const dialog = el.querySelector("dialog")!;
+  const modalRow = (what: string) => [...dialog.querySelectorAll("tr")].find(r => r.children[1]?.textContent === what);
+  expect([...modalRow("Back / forward 1 second")!.querySelectorAll("kbd")].map(k => k.textContent)).toEqual(["←", "→"]);
+  expect([...modalRow("Back / forward 1 frame")!.querySelectorAll("kbd")].map(k => k.textContent)).toEqual([",", "."]);
+  await act(async () => useUiStore.setState({ shortcutsOpen: false }));
 
   // ⌥E arrives as a dead key on macOS. The row takes it instead of staying on "Press keys…".
   await click(keyBtn("markFrame"));

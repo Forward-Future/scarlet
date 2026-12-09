@@ -628,6 +628,37 @@ it("steps between a request's edits with a modified next/previous edit shortcut"
   }
 });
 
+it("steps 1 frame in the workspace timeline with custom shortcuts without Shift", async () => {
+  useShortcutsStore.getState().setBinding("stepFrameBack", ",");
+  useShortcutsStore.getState().setBinding("stepFrameForward", ".");
+  try {
+    await show();
+    await act(async () => { usePlayerStore.setState({ time: 5 }); });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: ".", code: "Period", bubbles: true, cancelable: true }));
+    });
+    expect(usePlayerStore.getState().time).toBeCloseTo(151 / 30, 10);
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: ",", code: "Comma", bubbles: true, cancelable: true }));
+    });
+    expect(usePlayerStore.getState().time).toBeCloseTo(5, 10);
+
+    // Swapping ← / → to 1-frame steps moves 1 frame without Shift and 1 second with Shift.
+    useShortcutsStore.getState().resetAll();
+    useShortcutsStore.getState().swapBindings("stepFrameBack", "stepBack", "ArrowLeft");
+    useShortcutsStore.getState().swapBindings("stepFrameForward", "stepForward", "ArrowRight");
+    await skipKey("ArrowRight");
+    expect(usePlayerStore.getState().time).toBeCloseTo(151 / 30, 10);
+    await skipKey("ArrowLeft");
+    expect(usePlayerStore.getState().time).toBeCloseTo(5, 10);
+    await skipKey("ArrowRight", true);
+    expect(usePlayerStore.getState().time).toBeCloseTo(6, 10);
+  } finally {
+    localStorage.clear();
+    resetShortcutsStore();
+  }
+});
+
 it("keeps a reframe's card open, on the side it was on, when → or a press on the timeline leaves its passage", async () => {
   // A reframe only moves the picture inside its clip: its change is nothing but transforms, at 0:02–0:04.
   data = { ...data, changes: data.changes.map(c => c.id === "chg_approved_2" ? { ...c, timelineEdits: [{ label: "Camera full screen", range: { start: 2, end: 4 } }],

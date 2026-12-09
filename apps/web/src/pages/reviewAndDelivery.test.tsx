@@ -26,6 +26,7 @@ import { transcriptChunks } from "../components/transcript/useTranscriptWindow";
 import { mediaClipsFor } from "../lib/transcriptMap";
 import { CutPreview } from "./WatchPage";
 import { usePlayerStore } from "../stores/player";
+import { resetShortcutsStore, useShortcutsStore } from "../stores/shortcuts";
 import * as cutStream from "../lib/cutStream";
 import { desktop } from "../lib/desktop";
 import { ExportSheet, LOADING_LATEST_EDIT } from "../components/review/ExportVideo";
@@ -337,6 +338,39 @@ it("skips 1 second with an arrow and 1 frame with Shift, once per key repeat", a
     vi.advanceTimersByTime(500);
     expect(onSeek).toHaveBeenCalledTimes(2);
   } finally { vi.useRealTimers(); }
+});
+
+it("steps 1 frame on the focused timeline using custom shortcuts without Shift", async () => {
+  const onSeek = vi.fn();
+  try {
+    useShortcutsStore.getState().setBinding("stepFrameBack", ",");
+    useShortcutsStore.getState().setBinding("stepFrameForward", ".");
+    await show(<TimelineScrubber duration={60} playhead={20} fps={24} frameAt={() => undefined} onSeek={onSeek} />);
+    const slider = labeled("Position in the video");
+    const down = (key: string, init: KeyboardEventInit = {}) => act(() => {
+      slider.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
+    });
+    await down(".", { code: "Period" });
+    expect(onSeek).toHaveBeenLastCalledWith(481 / 24);
+    await down(",", { code: "Comma" });
+    expect(onSeek).toHaveBeenLastCalledWith(479 / 24);
+    await down("ArrowRight");
+    expect(onSeek).toHaveBeenLastCalledWith(21);
+
+    // Swapping 1-frame and 1-second onto the arrows makes plain ← / → step 1 frame without Shift.
+    useShortcutsStore.getState().resetAll();
+    useShortcutsStore.getState().swapBindings("stepFrameBack", "stepBack", "ArrowLeft");
+    useShortcutsStore.getState().swapBindings("stepFrameForward", "stepForward", "ArrowRight");
+    await down("ArrowRight");
+    expect(onSeek).toHaveBeenLastCalledWith(481 / 24);
+    await down("ArrowLeft");
+    expect(onSeek).toHaveBeenLastCalledWith(479 / 24);
+    await down("ArrowRight", { shiftKey: true });
+    expect(onSeek).toHaveBeenLastCalledWith(21);
+  } finally {
+    localStorage.clear();
+    resetShortcutsStore();
+  }
 });
 
 it("seeks on one full-video timeline with keyboard steps and endpoints", async () => {

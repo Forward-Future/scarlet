@@ -113,7 +113,7 @@ it("normalizes keyboard events including macOS Option+X and matches bindings acc
   expect(eventToBinding({ key: "Meta", code: "MetaLeft", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false })).toBeNull();
 
   expect(matchesBinding({ key: "≈", code: "KeyX", metaKey: false, ctrlKey: false, altKey: true, shiftKey: false }, "Alt+X")).toBe(true);
-  expect(matchesBinding({ key: "ArrowLeft", code: "ArrowLeft", metaKey: false, ctrlKey: false, altKey: false, shiftKey: true }, "ArrowLeft", { allowShift: true })).toBe(true);
+  expect(matchesBinding({ key: "ArrowLeft", code: "ArrowLeft", metaKey: false, ctrlKey: false, altKey: false, shiftKey: true }, "Shift+ArrowLeft")).toBe(true);
   expect(matchesBinding({ key: "ArrowLeft", code: "ArrowLeft", metaKey: false, ctrlKey: false, altKey: false, shiftKey: true }, "ArrowLeft")).toBe(false);
   expect(matchesShortcut({ key: "j", code: "KeyJ", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }, "chatBack")).toBe(true);
 
@@ -151,41 +151,64 @@ it("handles shortcuts bound to + with and without modifiers", () => {
   expect(matchesShortcutRelease({ key: "=", code: "Equal", altKey: false }, "voiceHold")).toBe(false);
 });
 
-it("treats Shift + a step key as taken by Back / Forward, which answer to it for a frame step", () => {
+it("allows rebinding 1-frame step keys without Shift independently of 1-second step keys", () => {
   const { bindings } = useShortcutsStore.getState();
+  expect(bindings).toMatchObject({
+    stepBack: "ArrowLeft",
+    stepForward: "ArrowRight",
+    stepFrameBack: "Shift+ArrowLeft",
+    stepFrameForward: "Shift+ArrowRight",
+  });
 
-  // WatchPage matches Back and Forward with Shift allowed, so Shift + → never reaches another action bound to it.
+  // Shift + ← / → belong to the 1-frame step actions by default, so another workspace action conflicts with them.
   const forward = validateBinding(bindings, "keep", "Shift+ArrowRight", true);
   expect(forward.ok).toBe(false);
-  expect(forward.conflictId).toBe("stepForward");
-  expect(forward.error).toBe("⇧ → is currently used by “Forward 1 second”.");
+  expect(forward.conflictId).toBe("stepFrameForward");
+  expect(forward.error).toBe("⇧ → is currently used by “Forward 1 frame”.");
   const back = validateBinding(bindings, "revise", "Shift+ArrowLeft", true);
   expect(back.ok).toBe(false);
-  expect(back.conflictId).toBe("stepBack");
+  expect(back.conflictId).toBe("stepFrameBack");
 
-  // It follows the step key the editor chose, with Shift written where a recorded shortcut has it.
-  useShortcutsStore.getState().setBinding("stepForward", "Alt+G");
-  const moved = useShortcutsStore.getState().bindings;
-  expect(validateBinding(moved, "keep", "Alt+Shift+G", true).conflictId).toBe("stepForward");
-  expect(validateBinding(moved, "keep", "Shift+ArrowRight", true).ok).toBe(true);
-
-  // The same clash from the other side: a step key whose Shift is already another action's.
-  expect(validateBinding(bindings, "stepForward", "L", true).conflictId).toBe("speedUp");
-  const shifted = { ...bindings, keep: "Shift+G" };
-  expect(validateBinding(shifted, "stepBack", "G", true).conflictId).toBe("keep");
-
-  // Shift with any other key, and a chat-box shortcut on Shift + an arrow, are still free.
-  expect(validateBinding(bindings, "keep", "Shift+K", true).ok).toBe(true);
-  expect(validateBinding(bindings, "chatBack", "Mod+Shift+ArrowLeft", true).ok).toBe(true);
-
-  // Keep took Shift + → ("Use ⇧ → here"), which left Forward unassigned. Forward reset to → would take Shift + → back
-  // and leave Keep on a key that never fires, so Keep goes back to its own key with it.
+  // Rebinding 1-frame step to keys without Shift (such as , / .) works without conflicting and frees Shift + ← / →.
   const store = useShortcutsStore.getState();
+  expect(validateBinding(bindings, "stepFrameBack", ",", true).ok).toBe(true);
+  expect(validateBinding(bindings, "stepFrameForward", ".", true).ok).toBe(true);
+  store.setBinding("stepFrameBack", ",");
+  store.setBinding("stepFrameForward", ".");
+  const custom = useShortcutsStore.getState().bindings;
+  expect(custom).toMatchObject({
+    stepBack: "ArrowLeft",
+    stepForward: "ArrowRight",
+    stepFrameBack: ",",
+    stepFrameForward: ".",
+  });
+  expect(validateBinding(custom, "keep", "Shift+ArrowRight", true).ok).toBe(true);
+  expect(matchesShortcut({ key: ",", code: "Comma", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false }, "stepFrameBack")).toBe(true);
+  expect(matchesShortcut({ key: ".", code: "Period", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false }, "stepFrameForward")).toBe(true);
+
+  // Swapping 1-frame and 1-second arrows lets ← / → step 1 frame without Shift, and resetOne restores the pair cleanly.
   store.resetAll();
-  store.replaceBinding("keep", "stepForward", "Shift+ArrowRight");
-  expect(useShortcutsStore.getState().bindings).toMatchObject({ keep: "Shift+ArrowRight", stepForward: null });
-  store.resetOne("stepForward");
-  expect(useShortcutsStore.getState().bindings).toMatchObject({ keep: "K", stepForward: "ArrowRight" });
+  store.swapBindings("stepFrameBack", "stepBack", "ArrowLeft");
+  store.swapBindings("stepFrameForward", "stepForward", "ArrowRight");
+  expect(useShortcutsStore.getState().bindings).toMatchObject({
+    stepFrameBack: "ArrowLeft",
+    stepFrameForward: "ArrowRight",
+    stepBack: "Shift+ArrowLeft",
+    stepForward: "Shift+ArrowRight",
+  });
+  store.resetOne("stepFrameBack");
+  expect(useShortcutsStore.getState().bindings).toMatchObject({ stepBack: "ArrowLeft", stepFrameBack: "Shift+ArrowLeft" });
+
+  // Replacing Forward 1 frame leaves Forward 1 second intact, and resetting Forward 1 frame restores Keep cleanly.
+  store.resetAll();
+  store.replaceBinding("keep", "stepFrameForward", "Shift+ArrowRight");
+  expect(useShortcutsStore.getState().bindings).toMatchObject({ keep: "Shift+ArrowRight", stepFrameForward: null, stepForward: "ArrowRight" });
+  store.resetOne("stepFrameForward");
+  expect(useShortcutsStore.getState().bindings).toMatchObject({ keep: "K", stepFrameForward: "Shift+ArrowRight", stepForward: "ArrowRight" });
+
+  // Upgrading a saved config that already put Keep on Shift+→ keeps the user's binding and leaves Forward 1 frame unassigned.
+  expect(restart({ preset: "default", overrides: { keep: "Shift+ArrowRight" }, customPresets: [] }).bindings)
+    .toMatchObject({ keep: "Shift+ArrowRight", stepFrameForward: null, stepForward: "ArrowRight" });
 });
 
 it("ends a hold when a modifier of its shortcut is let go before the key", () => {
