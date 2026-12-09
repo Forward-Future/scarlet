@@ -239,13 +239,14 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   // Two parts of a ramp can cover the same source span at different speeds along the way.
   // Both picture and sound use the speed curve on the clip's own clock.
   const rampStart = format.previousMix !== 4 && !freeze && rest.speedKeyframes?.some((k, _, keys) => k.speed !== keys[0]!.speed) ? fnum(p.local0) : undefined;
+  const sphericalStart = rest.sphericalCamera?.keyframes?.length ? fnum(p.local0) : undefined;
   const fadeStart = (duration: number) => {
     const start = Math.max(0, p.clipDur - duration);
     return duration > 0 && start <= p.local0 + p.vis + 1 / settings.fps ? fnum(start) : undefined;
   };
   return { ...input, placement, media: mediaFingerprint(asset, format),
     seek: fnum(freeze ? sourceIn : win!.start), sourceDuration: fnum(freeze ? p.vis : win!.duration),
-    videoStart: fnum(videoStart), audioStart: fnum(audioStart), rampStart, shift: fnum(p.pos - videoStart), delaySamples: format.pictureOnly ? undefined : Math.round(p.pos * settings.sampleRate),
+    videoStart: fnum(videoStart), audioStart: fnum(audioStart), rampStart, sphericalStart, shift: fnum(p.pos - videoStart), delaySamples: format.pictureOnly ? undefined : Math.round(p.pos * settings.sampleRate),
     pictureClock, videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, endSlack, trimTail, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
 }
 

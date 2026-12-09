@@ -86,6 +86,7 @@ import {
 import { CUDA_FRAMES_INPUT } from "./mediaInput.js";
 import { isPlatformDecoder, platformDecodeArgs, type PlatformDecoder } from "./platformDecode.js";
 import { cudaDecodes, hasIndexedAvc, hasIndexedClock, isQuickTimeAvc, verifiedQuickTimeIndex, isStillAsset, probeMedia, sampleAspectRatio, storedAsShown, type ProbeResult } from "./probe.js";
+import { sphericalLayerFilters } from "./spherical.js";
 import { applyJoinOverlays, applyLayerMotions, motionOffsets, motionsIn, planTransitions, type TransitionMotion } from "./transitions.js";
 
 /**
@@ -513,7 +514,61 @@ async function writeFilterGraph(
       ? localStart + (Math.round(p.pos * fps) / fps - p.pos)
       : localStart;
 
-    if (smooth && (still || freeze)) {
+    if (clip.sphericalCamera) {
+      // Reproject one picture per canvas tick, even when the same source
+      // frame spans several ticks. Compute its camera time from the original
+      // clip placement, so the first tick of a cached section has its pose.
+      const firstFrame = Math.max(0, Math.ceil((p.pos - FRAME_SLACK) * fps));
+      const endFrame = Math.ceil((p.pos + p.vis - FRAME_SLACK) * fps);
+      if (opts.singleFrame && !clock) {
+        chain.push("trim=end_frame=1", "settb=AVTB", "setpts=PTS-STARTPTS");
+      } else if (freeze) {
+        chain.push("trim=end_frame=1", "loop=loop=-1:size=1:start=0", "settb=AVTB",
+          `setpts=round((N/${fnum(fps)}+${fnum(p.pos)})/TB)`);
+      } else if (clock) {
+        chain.push(`settb=1/${fnum(clock.rate, 12)}`, `setpts=PTS+${clock.start}`);
+        // Two independent microsecond roundings can put an exact half-tick
+        // on different sides in different sections. Break that tie forward.
+        if ("origin" in clock) {
+          chain.push(`trim=start_pts=${clock.origin}:end_pts=${clock.end}`, "settb=AVTB",
+            `setpts=PTS+round((${fnum(p.pos - p.local0, 12)}-${clock.origin}/${fnum(clock.rate, 12)})/TB)+2`);
+        } else {
+          const trimStart = "minStart" in clock ? `start_pts=${clock.minStart}:` : "";
+          const clockOffset = (clock.clipOffset ?? clock.offset ?? clock.graphicOffset ?? 0) + (clock.segmentShift ?? 0);
+          chain.push(`trim=${trimStart}end_pts=${clock.end}`, "tpad=stop_mode=clone:stop=1", "settb=AVTB",
+            `setpts=round(PTS${div}+${fnum(clockOffset, 12)}/TB)+2`);
+        }
+      } else {
+        chain.push(trimByEnd ? `trim=end=${fnum(srcDur)}` : `trim=duration=${fnum(srcDur)}`, "setpts=PTS-STARTPTS");
+        if (reversed) chain.push("reverse", "setpts=PTS-STARTPTS");
+        chain.push("settb=AVTB");
+        if (ramped && rampSlices) chain.push(`setpts=round((${speedRampPtsExpr(rampSlices)}+${fnum(p.pos)})/TB)`);
+        else chain.push(`setpts=round(PTS${div}+${fnum(p.pos)}/TB)`);
+      }
+      if (!opts.singleFrame || clock) {
+        chain.push(`${onFrames}:start_time=${fnum(firstFrame / fps, 12)}`, `trim=end_pts=${endFrame}`);
+      }
+      const name = `camera${labelN++}`;
+      chain.push(...await sphericalLayerFilters(clip.sphericalCamera, W, H, name, path.join(tmp, `${name}.txt`),
+        fps, opts.singleFrame ? 0 : firstFrame, opts.singleFrame ? 0 : endFrame,
+        opts.singleFrame ? p.local0 : p.local0 - p.pos, opts.ffmpegPath));
+
+      // Put ordinary picture effects and transforms back on their clip-local clock.
+      chain.push("settb=AVTB");
+      if (opts.singleFrame) chain.push(`setpts=round(${fnum(localStart)}/TB)`);
+      else if (shift) chain.push(`setpts=PTS-round(${fnum(shift)}/TB)`);
+      chain.push(...toneMap, ...pictureFilters);
+      if (smooth) {
+        const stages = smoothTransformStages(tf, W, H, {
+          tenBit, fps, startTime: opts.singleFrame ? localStart : firstFrame / fps - shift,
+          source: { width: W, height: H, hasAlpha: source?.hasAlpha, sar: 1 }, frameAspect,
+          constantAlpha: opaque, singleFrame: opts.singleFrame, nextName: () => `tf${labelN++}`,
+        });
+        chain.push(...stages.prepare, ...stages.animate);
+      } else {
+        chain.push(...transformChain(tf, W, H, { tenBit, opaque, singleFrame: opts.singleFrame, name: () => `round${labelN++}` }, frameAspect));
+      }
+    } else if (smooth && (still || freeze)) {
       // Static image or freeze frame: prepare frame 0 once (toneMap, effects, crop, pre-scale, pad).
       // When neither transform nor mask animates, finish the static transform and mask on frame 0
       // before looping so perspective and mask run once instead of on every output frame.
@@ -655,11 +710,17 @@ async function writeFilterGraph(
     // Overlay shows a layer's last picture for one project frame, however long its source showed it, and of two
     // pictures that land on one frame it shows the first. Filled, the layer has one picture on every frame: each
     // held until the next, and the last to the end of its stream.
-    const onCanvasFrames = (filled || Boolean(clock)) && !smooth && !(ramped && !opts.singleFrame);
+    const onCanvasFrames = !clip.sphericalCamera && (filled || Boolean(clock)) && !smooth && !(ramped && !opts.singleFrame);
     // Convert the unshifted timestamps first so real gaps are preserved. The overlay
     // still owns the exact cut. When rounding down, it can need one last picture.
     const frameShift = onCanvasFrames && !clock ? wholeFrameShift(clip, media.get(clip.mediaId), p, fps) : undefined;
-    if (frameShift !== undefined) {
+    if (clip.sphericalCamera) {
+      if (opts.singleFrame) chain.push(`setpts=round(${fnum(p.pos)}/TB)`);
+      else {
+        if (shift) chain.push(`setpts=PTS+round(${fnum(shift)}/TB)`);
+        chain.push(`settb=1/${fnum(fps, 12)}`);
+      }
+    } else if (frameShift !== undefined) {
       chain.push(onFrames, `setpts=PTS+${frameShift}`);
       if (frameShift < (p.pos - FRAME_SLACK) * fps) chain.push("tpad=stop_mode=clone:stop=1");
     } else {
@@ -667,7 +728,7 @@ async function writeFilterGraph(
       else if (!clock && shift !== 0) chain.push(`setpts=PTS${offset(shift)}`);
       if (onCanvasFrames) chain.push(onFrames);
     }
-    if (clock) {
+    if (clock && !clip.sphericalCamera) {
       if ("shift" in clock && clock.shift !== undefined) chain.push(`setpts=PTS${signed(clock.shift)}`);
       chain.push("trim=start_pts=0");
     }
@@ -962,6 +1023,9 @@ async function writeFilterGraph(
       const ramped = !freeze && Boolean(clip.speedKeyframes?.length);
       const clipEffects = track.effects?.length ? [...clip.effects, ...track.effects] : clip.effects;
       const wantVideo = showVideo && asset.kind !== "audio" && holdsFrame(p, fps, still || freeze);
+      if (wantVideo && clip.sphericalCamera && asset.projection !== "equirectangular") {
+        throw new Error("A 360° camera needs equirectangular footage.");
+      }
       const speed = clip.speed ?? 1;
       const win = mediaSourceWindow(clip, p.local0, p.vis);
       const audioWindow = heard && heard !== p ? mediaSourceWindow(clip, heard.local0, heard.vis) : win;
@@ -1028,7 +1092,8 @@ async function writeFilterGraph(
           })
           : undefined;
         const heldStatic = Boolean(graphicHold);
-        const clock = opts.singleFrame || heldStatic || shared ? undefined : sectionPictureClock(clip, asset, visible, fps, track.effects);
+        const clock = (opts.singleFrame && !clip.sphericalCamera) || heldStatic || shared
+          ? undefined : sectionPictureClock(clip, asset, visible, fps, track.effects);
         const holdSeek = graphicHold
           ? Math.max(graphicHold.start + (graphicHold.start <= 1e-6 ? 0 : 0.5 / asset.fps!), Math.min(visWin.start, graphicHold.end - 1.5 / asset.fps!))
           : undefined;
@@ -1036,7 +1101,7 @@ async function writeFilterGraph(
         const pictureDuration = freeze || heldStatic ? Math.max(0.5, 4 / (asset.fps || fps))
           : clock ? (clock.end + 1 - clock.start) / clock.rate : visWin.duration;
         let proxy: { file: string; start: number } | undefined;
-        if (!hdrOutput && opts.pictureSource && !still && !(freeze && opts.singleFrame) && !reversed && !ramped) {
+        if (!clip.sphericalCamera && !hdrOutput && opts.pictureSource && !still && !(freeze && opts.singleFrame) && !reversed && !ramped) {
           const needed = proxyHeightForClip(clip, asset, W, H, track.effects);
           // A moving preview may stretch a copy a little; a still is read at the size it's shown.
           if (needed !== undefined) proxy = selected.has(clip) ? selected.get(clip)
@@ -1060,7 +1125,7 @@ async function writeFilterGraph(
         // The last test reads the file: these frames stay on the GPU, where a clip stored sideways is not turned.
         const cudaScale = !!accelerate && opts.decoder === "cuda" && !frameAspect && asset.hasAlpha === false &&
           !!asset.width && !!asset.height && asset.height > H && asset.width * H === asset.height * W &&
-          !clip.transform && !clip.mask && !clip.keyframes?.length && !clipEffects.length && !freeze && !heldStatic && !reversed && !ramped &&
+          !clip.sphericalCamera && !clip.transform && !clip.mask && !clip.keyframes?.length && !clipEffects.length && !freeze && !heldStatic && !reversed && !ramped &&
           (!clip.blendMode || clip.blendMode === "normal") && !hdr && !logConversion && await assetOnCuda(asset);
         const rowThreads = !proxy && !!opts.rowThreads && !still && codec === "hvc1" && (await verifiedProbe(asset))?.rowParallel === true;
         if (indexedPicture && !proxy && isQuickTimeAvc(asset)) {

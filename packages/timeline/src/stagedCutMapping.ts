@@ -62,7 +62,9 @@ function passageReader(timeline: Timeline) {
         const { id, label, ...shifted } = shiftClip(trimTail(trimHead(c, start), end), -start);
         // How a clip is framed, still or moving, isn't what it plays: a pass that punched in on footage a staged cut waits on left the
         // cut's footage where it was, and applying the editor's approval refused it as changed (2026-11-15).
-        const part = shifted.kind === "media" ? (({ transform: _t, keyframes: _k, opacity: _o, effects: _e, ...rest }) => rest)(shifted) : shifted;
+        const part = shifted.kind === "media"
+          ? (({ transform: _t, keyframes: _k, sphericalCamera: _s, opacity: _o, effects: _e, ...rest }) => rest)(shifted)
+          : shifted;
         if (part.kind !== "media" || c.kind !== "media") return part;
         // A split elsewhere can reset a distant fade. Only its active part belongs to the passage.
         for (const key of ["audioFadeIn", "videoFadeIn"] as const) if (start >= c.timelineIn + c[key] - EPS) part[key] = 0;

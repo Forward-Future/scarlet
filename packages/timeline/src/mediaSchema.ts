@@ -131,6 +131,8 @@ export const MediaAsset = z.object({
   height: z.number().int().positive().optional(),
   hasAudio: z.boolean().optional(),
   hasAlpha: z.boolean().optional(),
+  /** Stitched monoscopic 360° video identified by embedded projection metadata. */
+  projection: z.literal("equirectangular").optional(),
   /**
    * The colour a moving picture's file declares: an HDR transfer, which Scarlet previews tone-mapped
    * to SDR, a camera Log curve it names (converted to ordinary colour when Scarlet knows it), the camera's gamut when

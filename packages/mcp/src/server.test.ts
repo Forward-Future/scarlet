@@ -1195,9 +1195,12 @@ describe("timeline_propose", () => {
     expect(t).toContain("ops[0]");
     expect(t).toContain("ops[1] (splitClip).at");
     expect(t).toContain("Op types");
-    // Nothing is saved; only the reason is, in the task's events.
+    // Nothing is saved. The task records the refusal, with long help text capped.
     expect(mock.requests.some((q) => q.method === "POST" && !q.path.endsWith("/events"))).toBe(false);
-    expect(mock.state.events.at(-1)).toMatchObject({ type: "log", text: t, data: { kind: "tool_refused", tool: "scarlet.timeline_propose", error: true } });
+    expect(mock.state.events.at(-1)).toMatchObject({
+      type: "log", text: expect.stringContaining(t.split("\n\n")[0]!),
+      data: { kind: "tool_refused", tool: "scarlet.timeline_propose", error: true },
+    });
   });
 
   it("dry-runs ops locally and reports unknown clip ids", async () => {
@@ -2301,6 +2304,25 @@ describe("media_frame", () => {
     // A whole frame comes from the recording's preview copy when the engine has one that size.
     expect(q.query.get("preview")).toBe("1");
     expect(q.headers.authorization).toBe("Bearer tok");
+  });
+  it("asks for a perspective of the spherical source and labels the returned pose", async () => {
+    const source = mock.state.project.media[0]!;
+    source.projection = "equirectangular";
+    try {
+      const project = firstJson(await client.callTool({ name: "project_get", arguments: {} }) as CallToolResult);
+      expect(project.media[0].projection).toBe("equirectangular");
+      expect(project.media[1]).not.toHaveProperty("projection");
+    } finally { delete source.projection; }
+    const r = await client.callTool({ name: "media_frame", arguments: { mediaId: "m1", t: 1.5,
+      sphericalCamera: { yaw: 45, pitch: -12, fov: 75 } } }) as CallToolResult;
+    expect(r.isError).toBeFalsy();
+    expect(r.content).toEqual([
+      { type: "text", text: expect.stringContaining("Yaw 45°, pitch -12°, roll 0°, horizontal field of view 75°.") },
+      { type: "image", data: expect.any(String), mimeType: "image/jpeg" },
+    ]);
+    const q = mock.requests.find((x) => x.path === "/projects/prj_test/media/m1/frame")!;
+    expect(q.query.get("sphericalCamera")).toBe("45,-12,0,75");
+    expect(q.query.has("preview")).toBe(false);
   });
 });
 

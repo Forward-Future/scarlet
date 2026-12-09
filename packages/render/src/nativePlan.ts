@@ -254,6 +254,7 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
       if (asset.kind === "audio" || clip.opacity === 0) continue;
       const still = isStillAsset(asset), held = still || !!clip.freezeFrame;
       if (!holdsFrame(p, fps, held)) continue;
+      if (clip.sphericalCamera) return fallback("360° camera");
       if (clip.reverse || clip.speedKeyframes?.length) return fallback("reverse or speed ramp");
       if (clip.blendMode && clip.blendMode !== "normal") return fallback("blend mode");
       const effect = clip.effects.find(changesPicture) ?? track.effects?.find(changesPicture);

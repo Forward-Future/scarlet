@@ -36,6 +36,7 @@ export interface ProbeResult {
   hasAlpha?: boolean;
   /** A moving picture's declared colour (`MediaAsset.color`). The fallback adapter doesn't read it. */
   color?: MediaAsset["color"];
+  projection?: MediaAsset["projection"];
   kind: MediaKind;
   /** The container identified by the decoder, independent of the supplied filename. */
   formatName?: string;
