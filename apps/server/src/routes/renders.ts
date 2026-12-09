@@ -43,7 +43,7 @@ function plainSourceFrame(visible: Timeline["tracks"], range: TimeRange, project
   const track = visible[0], clip = track?.clips[0];
   if (visible.length !== 1 || track?.kind !== "video" || track.effects?.length || track.clips.length !== 1 ||
       clip?.kind !== "media" || clip.speed !== 1 || clip.reverse || clip.freezeFrame ||
-      clip.speedKeyframes?.length || clip.keyframes?.length || clip.effects.length || clip.transform || clip.mask ||
+      clip.speedKeyframes?.length || clip.keyframes?.length || clip.sphericalCamera || clip.effects.length || clip.transform || clip.mask ||
       clip.opacity !== 1 || (clip.blendMode && clip.blendMode !== "normal") || clip.videoFadeIn || clip.videoFadeOut ||
       clip.timelineIn > range.start || clipEnd(clip) < range.end) return;
   const source = aligned.get(clip.mediaId);

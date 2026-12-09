@@ -41,6 +41,7 @@ export interface ProbeResult {
   still?: MediaAsset["still"];
   /** One tile's size, for a still kept in tiles: what an import from before `still` saved as the photo's. */
   tileSize?: { width?: number; height?: number };
+  projection?: MediaAsset["projection"];
   kind: MediaKind;
   /** The container identified by the decoder, independent of the supplied filename. */
   formatName?: string;

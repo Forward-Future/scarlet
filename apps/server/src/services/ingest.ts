@@ -856,6 +856,7 @@ export async function ingestMedia(
       hasAlpha: probe.hasAlpha,
       color: probe.color,
       still: probe.still,
+      ...(kind === "video" && probe.projection && { projection: probe.projection }),
       provenance: opts.by,
       source: opts.source,
       uploadedBy: opts.uploadedBy,
@@ -1046,6 +1047,10 @@ export async function relinkMedia(
       }
       throw conflict("media_relinked", "The file’s location changed while Scarlet was checking it. Open Media to see its current location.");
     }
+    const projection = probe.projection ?? (hash && hash === current.hash ? current.projection : undefined);
+    if (current.projection && projection !== current.projection) {
+      throw badRequest("different_file", "That file has a different picture projection. Choose the original 360° file.");
+    }
     // A second Locate can also start after the first saved the path but before it finished reading the file.
     if (deferHash && current.status === "ingesting" && current.path === resolved && current.storage === "linked") {
       const owner = ctx.db.prepare("SELECT ingest_pid FROM media WHERE id = ?").get(mediaId) as { ingest_pid: number | null };
@@ -1081,6 +1086,7 @@ export async function relinkMedia(
       hasAlpha: probe.hasAlpha,
       color: probe.color,
       still: probe.still,
+      projection,
       audioTrack,
     };
     const saved = ctx.repos.projects.putMedia(projectId, updatedAsset, deferHash ? "ingesting" : "ready");

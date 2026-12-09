@@ -121,8 +121,11 @@ function assertLutsExist(ctx: Ctx, projectId: string, next: Timeline, base: Time
 
 function assertMediaExists(ctx: Ctx, timeline: Timeline, base: Timeline) {
   const clips = new Map<string, string>();
+  const sphericalClips = new Map<string, string>();
   for (const track of timeline.tracks) for (const clip of track.clips) {
-    if (clip.kind === "media" && !clips.has(clip.mediaId)) clips.set(clip.mediaId, clip.id);
+    if (clip.kind !== "media") continue;
+    if (!clips.has(clip.mediaId)) clips.set(clip.mediaId, clip.id);
+    if (clip.sphericalCamera) sphericalClips.set(clip.mediaId, clip.id);
   }
   if (!clips.size) return;
   const gone = ctx.db.prepare(`SELECT src.value AS id, m.removed_at AS removed FROM json_each(?) src
@@ -134,6 +137,10 @@ function assertMediaExists(ctx: Ctx, timeline: Timeline, base: Timeline) {
     const clipId = clips.get(missing.id)!;
     if (missing.removed) throw badRequest("media_removed", "This file was removed. Restore it in Media to use it again.", { clipId, mediaId: missing.id });
     throw badRequest("unknown_media", `clip ${clipId} references unknown media ${missing.id}`, { clipId, mediaId: missing.id });
+  }
+  for (const [mediaId, clipId] of sphericalClips) {
+    if (ctx.repos.projects.getMedia(mediaId)?.projection !== "equirectangular")
+      throw badRequest("unsupported_projection", `Clip ${clipId} needs a tagged equirectangular 360° video to use a spherical camera.`, { clipId, mediaId });
   }
 }
 
