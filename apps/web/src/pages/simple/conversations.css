@@ -35,6 +35,117 @@
   /* A revision keeps its existing picture as it moves into Working. */
   [data-workspace] .review-rail li[data-working] .review-poster img { transition: none; }
 }
+/* Subtle counter-rotating pearlescent swirl around active Working thumbnails. */
+[data-workspace] .review-poster-shimmer {
+  position: absolute; inset: 0; z-index: 2; border-radius: inherit; overflow: hidden; pointer-events: none;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 9%), inset 0 0 9px rgb(10 6 18 / 28%);
+}
+[data-workspace] .review-poster-shimmer-swirl,
+[data-workspace] .review-poster-shimmer-counter,
+[data-workspace] .review-poster-shimmer-rim {
+  position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none;
+}
+/* Primary velvety violet-lavender swirl flowing softly around the perimeter while leaving the center clear. */
+[data-workspace] .review-poster-shimmer-swirl {
+  -webkit-mask-image: radial-gradient(ellipse 72% 64% at 50% 50%, transparent 34%, rgb(0 0 0 / 38%) 62%, rgb(0 0 0 / 84%) 84%, #000 100%);
+  mask-image: radial-gradient(ellipse 72% 64% at 50% 50%, transparent 34%, rgb(0 0 0 / 38%) 62%, rgb(0 0 0 / 84%) 84%, #000 100%);
+  mix-blend-mode: screen;
+}
+[data-workspace] .review-poster-shimmer-swirl::before {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 92px; height: 92px; margin: -46px 0 0 -46px;
+  background: conic-gradient(
+    from 0deg,
+    rgb(116 69 184 / 4%) 0deg,
+    rgb(154 106 230 / 34%) 55deg,
+    rgb(232 218 255 / 42%) 95deg,
+    rgb(144 96 218 / 18%) 135deg,
+    rgb(116 69 184 / 4%) 180deg,
+    rgb(154 106 230 / 32%) 235deg,
+    rgb(232 218 255 / 38%) 275deg,
+    rgb(144 96 218 / 16%) 315deg,
+    rgb(116 69 184 / 4%) 360deg
+  );
+  will-change: transform;
+}
+/* Secondary counter-rotating pearlescent ribbon weaving softly through the outer halo. */
+[data-workspace] .review-poster-shimmer-counter {
+  -webkit-mask-image: radial-gradient(ellipse 78% 70% at 50% 50%, transparent 42%, rgb(0 0 0 / 52%) 76%, #000 100%);
+  mask-image: radial-gradient(ellipse 78% 70% at 50% 50%, transparent 42%, rgb(0 0 0 / 52%) 76%, #000 100%);
+  mix-blend-mode: screen;
+}
+[data-workspace] .review-poster-shimmer-counter::before {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 92px; height: 92px; margin: -46px 0 0 -46px;
+  background: conic-gradient(
+    from 40deg,
+    rgb(255 255 255 / 0%) 0deg,
+    rgb(240 232 255 / 34%) 38deg,
+    rgb(255 255 255 / 0%) 85deg,
+    rgb(198 170 246 / 28%) 155deg,
+    rgb(255 255 255 / 0%) 205deg,
+    rgb(240 232 255 / 32%) 278deg,
+    rgb(255 255 255 / 0%) 330deg,
+    rgb(255 255 255 / 0%) 360deg
+  );
+  will-change: transform;
+}
+/* Delicate 1px specular bevel tracing the rounded thumbnail edge in rhythm with the counter-swirl. */
+[data-workspace] .review-poster-shimmer-rim {
+  box-sizing: border-box; padding: 1px;
+  -webkit-mask-image: linear-gradient(#fff 0 0), linear-gradient(#fff 0 0);
+  -webkit-mask-clip: content-box, border-box;
+  -webkit-mask-origin: content-box, border-box;
+  -webkit-mask-composite: xor;
+  mask-image: linear-gradient(#fff 0 0), linear-gradient(#fff 0 0);
+  mask-clip: content-box, border-box;
+  mask-origin: content-box, border-box;
+  mask-composite: exclude;
+}
+[data-workspace] .review-poster-shimmer-rim::before {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 84px; height: 84px; margin: -42px 0 0 -42px;
+  background: conic-gradient(
+    from 0deg,
+    rgb(255 255 255 / 8%) 0deg,
+    rgb(218 196 255 / 58%) 90deg,
+    rgb(255 255 255 / 10%) 180deg,
+    rgb(218 196 255 / 54%) 270deg,
+    rgb(255 255 255 / 8%) 360deg
+  );
+  will-change: transform;
+}
+/* Natural phase staggering when multiple rows are actively working together. */
+[data-workspace] .review-rail .simple-edits > li:nth-child(5n + 1),
+[data-workspace] .review-sec-body > .conversation-row:nth-of-type(5n + 1) { --work-delay: -0.40s; }
+[data-workspace] .review-rail .simple-edits > li:nth-child(5n + 2),
+[data-workspace] .review-sec-body > .conversation-row:nth-of-type(5n + 2) { --work-delay: -1.55s; }
+[data-workspace] .review-rail .simple-edits > li:nth-child(5n + 3),
+[data-workspace] .review-sec-body > .conversation-row:nth-of-type(5n + 3) { --work-delay: -2.45s; }
+[data-workspace] .review-rail .simple-edits > li:nth-child(5n + 4),
+[data-workspace] .review-sec-body > .conversation-row:nth-of-type(5n + 4) { --work-delay: -0.95s; }
+[data-workspace] .review-rail .simple-edits > li:nth-child(5n + 5),
+[data-workspace] .review-sec-body > .conversation-row:nth-of-type(5n + 5) { --work-delay: -2.00s; }
+@media (prefers-reduced-motion: no-preference) {
+  [data-workspace] .review-poster-shimmer { animation: review-shimmer-in 200ms ease-out backwards; }
+  [data-workspace] .review-poster-shimmer-swirl::before {
+    animation: review-poster-shimmer-cw 3.2s linear var(--work-delay, -0.40s) infinite;
+  }
+  [data-workspace] .review-poster-shimmer-counter::before,
+  [data-workspace] .review-poster-shimmer-rim::before {
+    animation: review-poster-shimmer-ccw 3.2s linear var(--work-delay, -0.40s) infinite;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-workspace] .review-poster-shimmer { background: radial-gradient(88% 95% at 50% 50%, rgb(184 154 218 / 12%) 0%, rgb(116 69 184 / 7%) 58%, rgb(10 7 18 / 16%) 100%); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-accent-soft) 45%, rgb(255 255 255 / 16%)), inset 0 0 6px rgb(116 69 184 / 24%); animation: media-link-breathe 2.4s ease-in-out infinite !important; }
+  [data-workspace] :is(.review-poster-shimmer-swirl, .review-poster-shimmer-counter, .review-poster-shimmer-rim) { display: none; }
+}
+@keyframes review-shimmer-in { from { opacity: 0; } }
+@keyframes review-poster-shimmer-cw {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes review-poster-shimmer-ccw {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
+}
 /* Confirm a keep or reject inside the picture. Nothing is inserted into the title or time. */
 [data-workspace] :is(.review-poster-kept, .review-poster-rejected) {
   position: absolute; inset: 0; display: grid; place-items: center; background: rgb(0 0 0 / 58%);
@@ -103,8 +214,7 @@
 [data-workspace] .review-work-line {
   display: flex; align-items: center; gap: 5px; font-size: 12px; line-height: 18px; font-weight: 400; color: var(--color-muted);
 }
-[data-workspace] .review-work-line .review-poster-time { flex: none; margin: 0 4px 0 0; }
-[data-workspace] .review-work-line .review-work-spin { margin-right: 1px; }
+[data-workspace] .review-work-line .review-poster-time { flex: none; }
 [data-workspace] .review-work-step { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 [data-workspace] .conversation-label small.review-work-line { display: flex; font-family: inherit; }
 /* Reserve a separate column for the fading action so the title and arrow stay put. */
@@ -147,9 +257,6 @@
 [data-workspace] .review-rail .simple-pass-list > li > button.with-poster.is-decided .simple-pass-label { color: var(--color-fg); }
 [data-workspace] .review-rail .review-sec-body > .simple-edits > li.has-stop > .simple-row-stop {
   position: static; grid-column: -3 / -2; grid-row: 1; justify-self: end; align-self: center; margin-right: 0;
-}
-@media (prefers-reduced-motion: reduce) {
-  [data-workspace] .review-work-line .review-work-spin { animation: none !important; }
 }
 /* Give the message box its own surface below Working and Done, even when either list is open. */
 [data-workspace] .simple-thread:not([data-notes-mode]) > .composer-dock {

@@ -11,6 +11,7 @@ import { aboutOne, aimOf, requestRoots, threadRuns, type Run } from "../../lib/r
 import { originalReviewRef } from "../../lib/editReviews";
 import { requestTarget } from "../../lib/threads";
 import type { RailDisplayView, UnifiedRailRow } from "./railStore";
+import { PosterShimmer } from "./WorkSpin";
 import "./conversations.css";
 import "./conversationMotion.css";
 
@@ -353,16 +354,21 @@ export function WorkingStep({ task, thread, callTime }: {
 /** Only rows that genuinely require the editor to respond or recover wear the amber attention color. */
 const NEEDS_ATTENTION = new Set(["Needs your answer", "Interrupted", "Couldn’t finish"]);
 
-export function ConversationButton({ thread, status, subtitle, answer, answerTime, work, selected, open }: {
+export function ConversationButton({ thread, status, subtitle, answer, answerTime, work, working = false, selected, open }: {
   thread: Thread; status?: string; subtitle?: string; answer?: string; answerTime?: string;
   /** In Working: what Scarlet is on, under the title, as the edit rows there say it. */
   work?: ReactNode;
+  /** In Working while actively running: show the subtle swirl and shimmer over the poster. */
+  working?: boolean;
   selected?: string; open(id: string, button: HTMLButtonElement): void;
 }) {
   const expanded = selected === thread.id;
   return <button type="button" className="conversation-row"
     aria-expanded={expanded} aria-controls={expanded ? "conversation-panel" : undefined} onClick={event => open(thread.id, event.currentTarget)}>
-    <span className="review-poster"><Icon name="chat" size={19} /></span>
+    <span className={working ? "review-poster is-working" : "review-poster"} aria-hidden="true">
+      <Icon name="chat" size={19} />
+      {working && <PosterShimmer />}
+    </span>
     <span className="conversation-label">
       <span>{thread.title}</span>
       {work && <small className="review-work-line">{work}</small>}

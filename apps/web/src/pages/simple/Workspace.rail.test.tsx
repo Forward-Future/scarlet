@@ -655,7 +655,8 @@ describe("the workspace and its column of edits", () => {
       const working = '.review-sec-body[aria-label=Working] button.simple-edit';
       const step = () => container.querySelector(working + " .review-work-step")?.textContent;
       expect(step()).toBe("Working on your edit");
-      expect(container.querySelectorAll(working + " .review-work-spin")).toHaveLength(1);
+      expect(container.querySelectorAll(working + " .review-poster.is-working .review-poster-shimmer")).toHaveLength(1);
+      expect(container.querySelectorAll(working + " .review-work-spin")).toHaveLength(0);
       expect(edits().textContent).not.toContain("Stop all");
       await click(working);
       expect(edits().hidden).toBe(true);
@@ -809,9 +810,10 @@ describe("the workspace and its column of edits", () => {
     const row = (id: string) => container.querySelector<HTMLElement>(`.review-rail-foot li[data-run="${id}"]`)!;
     const step = () => row("active").querySelector(".review-work-step")?.textContent;
     expect(step()).toBe("Reading the transcript");
-    expect(row("active").querySelectorAll(".review-work-spin")).toHaveLength(1);
+    expect(row("active").querySelectorAll(".review-poster.is-working .review-poster-shimmer")).toHaveLength(1);
+    expect(row("active").querySelector(".review-work-spin")).toBeNull();
     expect(row("active").querySelector(".simple-stop")?.textContent).toBe("Stop");
-    expect(row("waiting").querySelector(".review-work-spin")).toBeNull();
+    expect(row("waiting").querySelector(".review-poster-shimmer")).toBeNull();
     expect(row("waiting").querySelector(".review-work-step")?.textContent).toBeTruthy();
     expect(row("waiting").querySelector(".simple-stop")?.textContent).toBe("Remove");
 
@@ -2332,8 +2334,9 @@ describe("the workspace and its column of edits", () => {
       const runningLi = workingItems().find(li => li.textContent?.includes("Safe captions"))!;
       const queuedLi = workingItems().find(li => li.textContent?.includes("Safe music bed"))!;
       expect([runningLi.dataset.working, runningLi.hasAttribute("data-paused")]).toEqual(["busy", false]);
-      expect(runningLi.querySelector(".review-work-spin")).not.toBeNull();
+      expect(runningLi.querySelector(".review-poster.is-working .review-poster-shimmer")).not.toBeNull();
       expect([queuedLi.dataset.working, queuedLi.hasAttribute("data-paused")]).toEqual(["pending", false]);
+      expect(queuedLi.querySelector(".review-poster-shimmer")).toBeNull();
       expect(queuedLi.querySelector(".review-work-step")?.textContent).toBe("Waiting for an agent");
 
       const queuedWord = async (task: Task) => {
@@ -2352,8 +2355,8 @@ describe("the workspace and its column of edits", () => {
       const pausedQueued = workingItems().find(li => li.textContent?.includes("Safe music bed"))!;
       const stillRunning = workingItems().find(li => li.textContent?.includes("Safe captions"))!;
       expect(pausedQueued.hasAttribute("data-paused")).toBe(true);
-      expect(pausedQueued.querySelector(".review-work-spin")).toBeNull();
-      expect(stillRunning.querySelector(".review-work-spin")).not.toBeNull();
+      expect(pausedQueued.querySelector(".review-poster-shimmer")).toBeNull();
+      expect(stillRunning.querySelector(".review-poster.is-working .review-poster-shimmer")).not.toBeNull();
 
       // 4) After LINGER_MS + LINGER_FADE_MS, the kept flagged row leaves Needs review and lands in Done.
       await act(async () => { vi.advanceTimersByTime(LINGER_MS + LINGER_FADE_MS); });
@@ -3365,7 +3368,7 @@ describe("the workspace and its column of edits", () => {
         li.querySelector(".review-poster-time")?.textContent,
         li.querySelector(".simple-pass-words")?.firstChild?.textContent,
         li.querySelector(".review-work-step")?.textContent,
-        !!li.querySelector(".review-work-spin"),
+        !!li.querySelector(".review-poster.is-working .review-poster-shimmer"),
         !!li.querySelector(".review-work-elapsed-time")?.textContent,
       ])).toEqual([
         [add0.id, "0:01", "Online payment checkout", "Looking through your edits", true, true],

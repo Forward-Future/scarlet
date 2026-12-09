@@ -431,10 +431,6 @@
 [data-workspace] .review-sec-body[aria-label="Working"] :is(.simple-edits, .simple-pass-list) > li[data-working="pending"] > button :is(.simple-edit-words, .simple-pass-words) {
   color: var(--color-muted);
 }
-[data-workspace] .review-work-spin {
-  display: inline-block; flex: none; width: 11px; height: 11px; border-radius: 50%; transform-origin: center;
-  border: 1.5px solid #4c4c4c; border-top-color: var(--color-fg); border-right-color: var(--color-fg);
-}
 [data-workspace] .review-work-elapsed {
   display: inline-flex; align-items: center; gap: 5px; flex: none;
   font-family: var(--font-time); font-variant-numeric: tabular-nums;
@@ -474,7 +470,6 @@
 /* When both Working and Done are open, cap Working's share so a long Done list can't shrink Working away and a long Working list can't crowd Done out. */
 [data-workspace] .review-rail-foot > .review-sec-body:not([hidden]):has(~ .review-sec-body:not([hidden])) { flex: 0 0 auto; max-height: max(0px, calc(27.5vh - 44px)); }
 @media (prefers-reduced-motion: no-preference) {
-  [data-workspace] .review-work-spin { animation: req-mark-turn 1s linear infinite; will-change: transform; }
   [data-workspace] .review-sec-count.is-bumped { animation: review-count-pulse 720ms cubic-bezier(.22, 1, .36, 1) both; }
   [data-workspace] .review-sec-count.is-bumped::before {
     content: attr(data-prev); position: absolute; inset: 0; display: flex; align-items: center; justify-content: flex-end; padding: 0 5px;
@@ -496,7 +491,6 @@
   [data-workspace] .review-sec svg,
   [data-workspace] .simple-row-stop,
   [data-workspace] .simple-stop { transition: none; }
-  [data-workspace] .review-work-spin { animation: media-link-breathe 2.4s ease-in-out infinite !important; }
   [data-workspace] .review-sec-body[aria-label="Working"] :is(.simple-pass-list > li > button, .simple-edit) { transition: none; }
 }
 
