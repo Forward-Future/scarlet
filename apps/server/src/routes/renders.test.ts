@@ -290,6 +290,26 @@ function cutPlayback(start: number, end: number, savedVersion = version) {
   });
 }
 
+it("logs slow or failed preview requests and skips quick successes", async () => {
+  const { ctx } = workspace;
+  const log = vi.spyOn(ctx, "log");
+  const requests = () => log.mock.calls.map(([line]) => line).filter(line => line.startsWith("[http]"));
+  vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, file) => { writeFileSync(file, "full"); });
+  ctx.renders.request({ projectId: project.id, version, kind: "full", quality: "preview", range: null });
+  await settle();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    expect((await prepare([0])).status).toBe(204);
+    expect((await cutPlayback(1, 3)).status).toBe(200);
+    expect(requests()).toEqual([]);
+    const read = ctx.repos.projects.header.bind(ctx.repos.projects);
+    vi.spyOn(ctx.repos.projects, "header").mockImplementationOnce(id => { vi.setSystemTime(Date.now() + 1000); return read(id); });
+    expect((await prepare([0])).status).toBe(204);
+    expect((await cutPlayback(1, 0)).status).toBe(400);
+    expect(requests()).toEqual([expect.stringContaining("prepare-playback → 204 in 1s"), expect.stringContaining("cut-playback-file → 400")]);
+  } finally { vi.useRealTimers(); }
+});
+
 it("opens a standalone review file on whole playback sections, reuses it on replay, and bounds background work", async () => {
   const { ctx } = workspace;
   const encode = vi.spyOn(ctx.render, "renderRange");
@@ -333,6 +353,8 @@ it("renders a review window whole when its sections can't be assembled", async (
 
 it("queues every fragment of a preparation at once, and stops them all when its caller disconnects", async () => {
   const { ctx } = workspace;
+  // Both fragments must stay live until the simulated disconnect.
+  ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
   const encode = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, _file, opts) => {
     await new Promise<void>(resolve => opts.signal!.addEventListener("abort", () => resolve(), { once: true }));
   });

@@ -346,6 +346,35 @@ it("logs how each render ended: done, cancelled, failed, or already on disk", ()
   ]);
 });
 
+it("samples saved previews, counts the others and still logs failures, new renders and exports", () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { said, publish, stop } = listening();
+  const render = (id: string, state = "done", kind = "playback", quality = "preview") =>
+    publish({ type: "render.updated", projectId: "prj_1", render: { id, projectId: "prj_1", version: "v3", kind, quality, state } });
+  render("first");
+  for (let n = 0; n < 100; n++) render(`hit_${n}`, "done", n % 2 ? "segment" : "playback");
+  render("hit_99");
+  render("broken", "failed");
+  render("new", "running");
+  render("new");
+  render("export", "done", "export", "delivery");
+  expect(said).toEqual([
+    "[render] first done from a saved file: playback preview of v3 in prj_1",
+    "[render] broken failed: playback preview of v3 in prj_1: no reason given",
+    "[render] new done after 0ms: playback preview of v3 in prj_1",
+    "[render] export done from a saved file: export delivery of v3 in prj_1",
+  ]);
+  vi.setSystemTime(Date.now() + 10_000);
+  render("next");
+  render("last");
+  stop();
+  expect(said.slice(4)).toEqual([
+    "[render] additional saved previews reused: 100",
+    "[render] next done from a saved file: playback preview of v3 in prj_1",
+    "[render] additional saved previews reused: 1",
+  ]);
+});
+
 it("records edit states and versions without logging editorial descriptions or rejection reasons", () => {
   const { said, publish } = listening();
   const change = { id: "chg_1", projectId: "prj_1", state: "ready", fromVersion: "v1", toVersion: "v2", description: "Tighten", ranges: [{ start: 1, end: 2 }, { start: 4, end: 5 }] };

@@ -257,6 +257,11 @@ describe("failures", () => {
     await expect(endless).rejects.toBeInstanceOf(AbortError);
   });
 
+  it.skipIf(process.platform === "win32")("preserves the signal when a helper exits without a status", async () => {
+    const stopped = runCapture(process.execPath, ["-e", "process.kill(process.pid, 'SIGTERM')"]);
+    await expect(stopped).rejects.toMatchObject({ name: "FfmpegError", code: null, killedBy: "SIGTERM", message: expect.stringContaining("SIGTERM") });
+  });
+
   it("stops a command whose output passes the limit", async () => {
     const flood = runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=black:s=64x64:r=10:d=1", "-f", "rawvideo", "-"], { maxStdout: 1000 });
     await expect(flood).rejects.toThrow(/stdout exceeded 1000 bytes/);

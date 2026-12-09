@@ -1957,7 +1957,7 @@ describe("render", () => {
         const before = spawnStats.ffmpeg;
         for (let i = 0; i < 4; i++) expect(await resolveVideoEncoder("videotoolbox", bin, { width: 640, height: 360 }, reason => reasons.push(reason))).toBe("libx264");
         expect(spawnStats.ffmpeg).toBe(before + 1);
-        expect(reasons).toEqual([`h264_videotoolbox could not encode a 640x360 frame (${bin} exited with code null:).`]);
+        expect(reasons).toEqual([`h264_videotoolbox could not encode a 640x360 frame (${bin} exited with SIGKILL:).`]);
       } finally { encoders.mockRestore(); }
     });
 

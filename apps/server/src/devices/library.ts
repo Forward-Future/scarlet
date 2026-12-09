@@ -10,7 +10,7 @@ import {
 } from "@scarlet/shared";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
-import { conflict, notFound } from "../errors.js";
+import { conflict, HttpError, notFound } from "../errors.js";
 import { assertDiskSpace } from "../services/diskSpace.js";
 import { deleteLut, isValidLutFilename, listLuts, MAX_LUT_BYTES, setLinkedLut } from "../services/luts.js";
 import { deleteSkill, findDuplicateSkill, mirrorSkill, outOfBoxSkill, unmirrorSkill } from "../services/skills.js";
@@ -87,6 +87,7 @@ export class SharedLibrary {
   private startTimer?: NodeJS.Timeout;
   private pokeTimer?: NodeJS.Timeout;
   private running?: Promise<void>;
+  private queued?: Promise<void>;
   /** A skill came in since names were last put right, or none were yet. */
   private unchecked = true;
   private applying = false;
@@ -387,8 +388,14 @@ export class SharedLibrary {
     this.initializedScan = true;
     return {saved,current,localErrors};
   }
-  sync() {
-    if (!this.running) this.running = this.pull().catch(err => {
+  sync(): Promise<void> {
+    // A request made after the current index was taken must wait for a fresh one.
+    // Share that follow-up between callers without running two pulls in parallel.
+    if (this.running) return this.queued ??= this.running.then(() => {
+      this.queued = undefined;
+      return this.sync();
+    });
+    this.running = this.pull().catch(err => {
       if (!this.ctx.shutdown.aborted) this.ctx.log("[devices] Library sync will retry: " + (err as Error).message);
     }).finally(() => { this.running = undefined; });
     return this.running;
@@ -397,52 +404,60 @@ export class SharedLibrary {
     if (!this.links.enabled()) return;
     for (const peer of this.links.peers().filter(p => p.online)) {
       if (this.ctx.shutdown.aborted) return;
-      const track = this.trackFor(peer.id);
-      let revisions:Revision[];
-      try {
-        revisions = z.array(Revision).max(MAX_REVISIONS).parse(await readReply(await this.links.request(peer.id,"/library/index",{signal:AbortSignal.timeout(7000)})));
-        track.fetchError = undefined;
-        track.verifiedAt = Date.now();
-        track.revisions = new Map(revisions.map(r => [itemKey(r.kind, r.id), r]));
-      } catch (e) {
-        track.fetchError = e instanceof Error ? e.message : "Couldn’t check shared library.";
-        this.publishIfChanged();
-        continue;
-      }
-      if (this.unchecked) this.restoreNames();
-      const {saved, localErrors} = this.scan();
-      const deleted = new Map(revisions.filter(r => r.deleted && r.kind === "skill").map(r => [r.id,r]));
-      const failedKinds = new Set<Kind>();
-      // Skills are deleted last: one that took another's place brings along what used it.
-      for (const r of [...revisions.filter(r => !deleted.has(r.id)),...deleted.values()]) {
-        if (r.time > Date.now() + MAX_FUTURE_SKEW_MS) continue;
-        if (localErrors[r.kind]) continue;
-        const k = itemKey(r.kind,r.id);
-        if (!newer(r,saved.get(k))) continue;
-        try {
-          await this.apply(peer.id,r,k,deleted);
-        } catch(e) {
-          failedKinds.add(r.kind);
-          track.errors[r.kind] = e instanceof Error ? e.message : "Couldn’t sync item.";
-          if (!this.ctx.shutdown.aborted) this.ctx.log("[devices] Couldn’t sync " + r.kind + ": " + (e as Error).message);
-        }
-      }
-      for (const kind of sharedLibraryKinds) {
-        if (!localErrors[kind] && !failedKinds.has(kind)) delete track.errors[kind];
-      }
-      const after = this.scan();
-      const localMap = new Map<string, Revision>();
-      for (const [k, r] of after.saved) if (r.deleted || after.current.has(k) || after.localErrors[r.kind]) localMap.set(k, r);
-      const now = Date.now();
-      for (const key of new Set([...localMap.keys(), ...track.revisions.keys()])) {
-        if (revisionsMatch(localMap.get(key), track.revisions.get(key))) {
-          track.aheadSince.delete(key);
-        } else if (!track.aheadSince.has(key)) {
-          track.aheadSince.set(key, now);
-        }
-      }
+      await this.pullPeer(peer.id, true);
     }
     this.publishIfChanged();
+  }
+  private async pullPeer(peerId: string, recheckMissing: boolean): Promise<void> {
+    const track = this.trackFor(peerId);
+    let revisions:Revision[];
+    try {
+      revisions = z.array(Revision).max(MAX_REVISIONS).parse(await readReply(await this.links.request(peerId,"/library/index",{signal:AbortSignal.timeout(7000)})));
+      track.fetchError = undefined;
+      track.verifiedAt = Date.now();
+      track.revisions = new Map(revisions.map(r => [itemKey(r.kind, r.id), r]));
+    } catch (e) {
+      track.fetchError = e instanceof Error ? e.message : "Couldn’t check shared library.";
+      this.publishIfChanged();
+      return;
+    }
+    if (this.unchecked) this.restoreNames();
+    const {saved, localErrors} = this.scan();
+    const deleted = new Map(revisions.filter(r => r.deleted && r.kind === "skill").map(r => [r.id,r]));
+    const failedKinds = new Set<Kind>();
+    // Skills are deleted last: one that took another's place brings along what used it.
+    for (const r of [...revisions.filter(r => !deleted.has(r.id)),...deleted.values()]) {
+      if (r.time > Date.now() + MAX_FUTURE_SKEW_MS) continue;
+      if (localErrors[r.kind]) continue;
+      const k = itemKey(r.kind,r.id);
+      if (!newer(r,saved.get(k))) continue;
+      try {
+        await this.apply(peerId,r,k,deleted);
+      } catch(e) {
+        // A peer can merge or delete an item after listing it. Check its new index
+        // once, preserving a real error if the peer still advertises a missing item.
+        if (recheckMissing && e instanceof HttpError && e.status === 404 && !this.ctx.shutdown.aborted) {
+          return this.pullPeer(peerId, false);
+        }
+        failedKinds.add(r.kind);
+        track.errors[r.kind] = e instanceof Error ? e.message : "Couldn’t sync item.";
+        if (!this.ctx.shutdown.aborted) this.ctx.log("[devices] Couldn’t sync " + r.kind + ": " + (e as Error).message);
+      }
+    }
+    for (const kind of sharedLibraryKinds) {
+      if (!localErrors[kind] && !failedKinds.has(kind)) delete track.errors[kind];
+    }
+    const after = this.scan();
+    const localMap = new Map<string, Revision>();
+    for (const [k, r] of after.saved) if (r.deleted || after.current.has(k) || after.localErrors[r.kind]) localMap.set(k, r);
+    const now = Date.now();
+    for (const key of new Set([...localMap.keys(), ...track.revisions.keys()])) {
+      if (revisionsMatch(localMap.get(key), track.revisions.get(key))) {
+        track.aheadSince.delete(key);
+      } else if (!track.aheadSince.has(key)) {
+        track.aheadSince.set(key, now);
+      }
+    }
   }
   private async assets(kind:Kind,item:Item) {
     if (kind === "style") return listFiles(this.ctx.paths.styleGuideDir(item.id));

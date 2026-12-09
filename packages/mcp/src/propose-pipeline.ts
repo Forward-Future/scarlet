@@ -241,8 +241,8 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
         if (state?.cannotLook) cannotLook.add(id);
         return state?.answered ?? 0;
       }));
-      if (!answers.some(Boolean)) break;
       found = showAreaFindings(before, laid, project.media, project.settings, id => known.get(id));
+      if (!answers.some(Boolean)) break;
     }
     const unchecked = found.noArea.filter(n => cannotLook.has(n.mediaId));
     const refusal = showAreaRefusal({ ...found, noArea: found.noArea.filter(n => !cannotLook.has(n.mediaId)) });

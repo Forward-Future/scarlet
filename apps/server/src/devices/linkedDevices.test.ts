@@ -839,6 +839,53 @@ it("moves project records and linked footage, retains a recoverable original, an
   expect(branches.ids).toBe(branches.n);
 },60000);
 
+it("checks again for edits requested while a previous library index is in flight", async () => {
+  const { studio, laptop } = await paired();
+  studio.links.library.stop();
+  laptop.links.library.stop();
+  const request = laptop.links.request.bind(laptop.links);
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  let snapshots = 0;
+  vi.spyOn(laptop.links, "request").mockImplementation(async (id, path, ...rest) => {
+    const response = await request(id, path, ...rest);
+    if (path === "/library/index" && ++snapshots === 1) await hold;
+    return response;
+  });
+  const first = laptop.links.library.sync();
+  try {
+    await vi.waitFor(() => expect(snapshots).toBe(1));
+    const { skill } = await studio.client.createSkill({ name: "late-change", content: "Keep pauses." });
+    const next = laptop.links.library.sync();
+    const also = laptop.links.library.sync();
+    release();
+    await Promise.all([first, next, also]);
+    expect(laptop.ctx.repos.skills.get(skill.id)?.content).toBe(skill.content);
+    expect(snapshots).toBe(2);
+  } finally { release(); await first; }
+});
+
+it.each([true, false])("rechecks a missing skill once and reports it only if still listed (removed: %s)", async removed => {
+  const { studio, laptop } = await paired();
+  studio.links.library.stop();
+  laptop.links.library.stop();
+  const { skill } = await studio.client.createSkill({ name: "moving-skill", content: "Keep pauses." });
+  const request = laptop.links.request.bind(laptop.links);
+  let snapshots = 0;
+  vi.spyOn(laptop.links, "request").mockImplementation(async (id, path, ...rest) => {
+    if (path === "/library/index") snapshots++;
+    if (path === "/library/skill/" + skill.id) {
+      if (!removed) return Response.json({ error: { code: "not_found", message: "Shared asset not found" } }, { status: 404 });
+      await studio.client.deleteSkill(skill.id);
+    }
+    return request(id, path, ...rest);
+  });
+  await laptop.links.library.sync();
+  expect(snapshots).toBe(2);
+  expect(laptop.logs.filter(line => line.includes("Couldn’t sync skill"))).toHaveLength(removed ? 0 : 1);
+  expect(laptop.ctx.repos.skills.get(skill.id)).toBeNull();
+});
+
 it("syncs a custom skill, a style with its files, saved LUTs and transitions, including offline deletes",async()=>{
   const {studio,laptop}=await paired();
   const {skill}=await studio.client.createSkill({name:"interview-tone",content:"Keep natural pauses."});

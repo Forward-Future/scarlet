@@ -72,7 +72,7 @@ const SLOW_REQUEST_MS = 30_000;
 /** A request this slow held the window back, even when it then succeeded. */
 const NOTABLE_REQUEST_MS = 1000;
 /** Writes too frequent to log one by one while they succeed quickly: a host's check-ins, and render requests, whose renders are logged as they finish. */
-const ROUTINE_WRITES = /\/hosts\/[^/]+\/(heartbeat|claim)$|\/renders$|\/renders\/[^/]+\/owners\/[^/]+$|\/tool-diagnostic$/;
+const ROUTINE_WRITES = /\/hosts\/[^/]+\/(heartbeat|claim)$|\/renders$|\/renders\/[^/]+\/owners\/[^/]+$|\/(?:tool-diagnostic|prepare-playback|cut-playback-file)$/;
 
 /**
  * Where a request failed validation: the first field and the kind of problem, with a count of the rest.
@@ -92,7 +92,7 @@ export function createApp(options: ServerOptions): ScarletApp {
   secureEarlierMoves(ctx.db);
   const projects = ctx.db.prepare(`SELECT id, head, media_paused FROM projects WHERE deleted_at IS NULL
     ORDER BY updated_at DESC LIMIT 2000`).all() as { id: string; head: string | null; media_paused: number }[];
-  logStateChanges(ctx, projects);
+  const stopLogging = logStateChanges(ctx, projects);
   migrateGlobalSkills(ctx);
   ctx.renders = new RenderQueue(ctx);
   wireChangeRenderCompletion(ctx);
@@ -232,7 +232,7 @@ export function createApp(options: ServerOptions): ScarletApp {
     stopGraphicCompaction();
     clearInterval(taskRecovery);
     clearInterval(peerChanges);
-    await close();
+    try { await close(); } finally { stopLogging(); }
   };
   migrateQuickActions(ctx);
   const seeded = options.skillsSeedDir ? seedSkills(ctx, options.skillsSeedDir) : seedSkillList(ctx, BUNDLED_SKILLS);

@@ -63,7 +63,8 @@ export async function withStreamInfoFallback<T>(args: string[], signal: AbortSig
   onFallback?: (error: unknown) => void): Promise<T> {
   try { return await run(args); }
   catch (error) {
-    if (signal?.aborted) throw error;
+    // A process killed mid-decode needs a different decoder, not another scan of the same packets.
+    if (signal?.aborted || (error instanceof FfmpegError && error.killedBy)) throw error;
     const retry = [...args];
     for (let i = retry.length - INDEXED_MP4_INPUT.length; i >= 0; i--) {
       if (INDEXED_MP4_INPUT.every((arg, n) => retry[i + n] === arg)) retry.splice(i, INDEXED_MP4_INPUT.length);
@@ -215,6 +216,7 @@ export class FfmpegError extends Error {
     public readonly stderr: string,
     /** False when the program never ran, so the failure says nothing about what it was asked to do. */
     public readonly started = true,
+    public readonly killedBy: NodeJS.Signals | null = null,
   ) {
     super(message);
     this.name = "FfmpegError";
@@ -372,7 +374,7 @@ interface ManagedHooks<T> {
   getStderr: () => string;
   /** Awaited after process close before resolving or rejecting (including aborts). */
   onSettled?: () => Promise<void>;
-  onClose: (code: number | null) => T | Promise<T>;
+  onClose: (code: number | null, killedBy: NodeJS.Signals | null) => T | Promise<T>;
   /** True when the caller killed the process itself (output over its limit), so a signal says nothing new. */
   stoppedByCaller?: () => boolean;
 }
@@ -419,7 +421,7 @@ function spawnManaged<T>(
         .then(() => hooks.onSettled?.())
         .then(() => {
           if (aborted) throw new AbortError();
-          return hooks.onClose(code);
+          return hooks.onClose(code, killedBy);
         })
         .then(resolve, reject);
     });
@@ -512,11 +514,11 @@ export function runCapture(bin: string, args: string[], opts: CaptureOptions = {
         catch (error) { stop(error as Error); }
       });
     },
-    onClose(code) {
+    onClose(code, killedBy) {
       if (failure) throw failure;
       if (partialLine) opts.onStderrLine?.(partialLine);
       if (code !== 0) {
-        throw new FfmpegError(outdatedMediaToolMessage(bin, err) ?? `${bin} exited with code ${code}:\n${stderrTail(err)}`, bin, args, code, err);
+        throw new FfmpegError(outdatedMediaToolMessage(bin, err) ?? `${bin} exited with ${killedBy ?? "code " + code}:\n${stderrTail(err)}`, bin, args, code, err, true, killedBy);
       }
       return { stdout: Buffer.concat(out), stderr: err, code: 0 };
     },
@@ -581,9 +583,9 @@ export function runFfmpeg(args: string[], opts: RunFfmpegOptions = {}): Promise<
         err = (err + chunk.toString("utf8")).slice(-65_536);
       });
     },
-    onClose(code) {
+    onClose(code, killedBy) {
       if (code !== 0) {
-        throw new FfmpegError(outdatedMediaToolMessage(bin, err) ?? `ffmpeg exited with code ${code}:\n${stderrTail(err)}`, bin, full, code, err);
+        throw new FfmpegError(outdatedMediaToolMessage(bin, err) ?? `ffmpeg exited with ${killedBy ?? "code " + code}:\n${stderrTail(err)}`, bin, full, code, err, true, killedBy);
       }
       return { stderr: err };
     },

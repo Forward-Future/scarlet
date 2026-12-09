@@ -1321,6 +1321,24 @@ describe("timeline_framing", () => {
       } finally { await c.close(); }
     });
 
+    it("uses an area saved by another request while the frame check was waiting", async () => {
+      const earlier = mock.state.extra!;
+      mock.state.extra = (req, res) => {
+        if (req.path.endsWith("/scr/show-area")) return reply(res, { mediaId: "scr", step: 5, done: true, areas: [], unset: [[0, 120]] });
+        if (req.path.endsWith("/scr/show-area/ask")) return reply(res, { mediaId: "scr", step: 5, done: true, areas: [window],
+          unset: [[60, 120]], asked: 1, answered: 0, waiting: 0 });
+        return earlier(req, res);
+      };
+      const c = await connect({ taskId: "task-concurrent-area" });
+      try {
+        await ok(c, "timeline_get");
+        await ok(c, "timeline_propose", { ops: [{ op: "updateClip", clipId: "s0", patch: { transform: { cropLeft: 0.1, cropTop: 0.1, cropRight: 0.2, cropBottom: 0.1 } } }],
+          intent: "requested", description: "Cropped the demo.", reason: "The window is the subject." });
+        expect(mock.requests.filter(r => r.path.endsWith("/scr/show-area/ask"))).toHaveLength(1);
+        expect(proposed()).toHaveLength(1);
+      } finally { await c.close(); }
+    });
+
     it("refuses a save that frames the recording past its area, and one that frames part of a picture with no area", async () => {
       const c = await connect();
       try {

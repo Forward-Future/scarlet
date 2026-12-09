@@ -2,7 +2,8 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import * as exec from "./exec.js";
 import { resolveFfmpeg, runCapture } from "./exec.js";
 import { extractFrame, percentGrid } from "./frame.js";
 
@@ -48,6 +49,50 @@ it("draws one area of a frame at the width asked for, with the grid over it", as
     const cropPng = await extractFrame(file, 0.5, { native: true, format: "png", area: [0.5, 0, 1, 1] });
     expect([cropPng.readUInt32BE(16), cropPng.readUInt32BE(20)]).toEqual([320, 360]);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("falls back once after a frame helper crashes, keeping the same time and index for the CPU", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-frame-"));
+  const capture = exec.runCapture;
+  const file = join(dir, "moving.mp4");
+  const spy = vi.spyOn(exec, "runCapture");
+  try {
+    await capture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=2",
+      "-c:v", "libx264", "-threads", "1", file]);
+    const opts = { native: true, format: "png", indexedMp4: true, fps: 24 } as const;
+    const expected = await extractFrame(file, 1.2, opts);
+    spy.mockClear().mockImplementation((bin, args, options) => {
+      if (args.includes("videotoolbox")) throw new exec.FfmpegError("SIGBUS", bin, args, null, "", true, "SIGBUS");
+      return capture(bin, args, options);
+    });
+    const reasons: string[] = [];
+    const png = await extractFrame(file, 1.2, { ...opts, decoder: "videotoolbox", onFallback: reason => reasons.push(reason) });
+    expect(png.equals(expected)).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(2);
+    const hardware = spy.mock.calls[0]![1], cpu = spy.mock.calls[1]![1];
+    expect(hardware).toContain("videotoolbox");
+    expect(hardware[hardware.indexOf("-filter_threads") + 1]).toBe("1");
+    expect(cpu).not.toContain("-hwaccel");
+    expect(cpu).not.toContain("-filter_threads");
+    expect(cpu).toContain("-nofind_stream_info");
+    expect(reasons).toEqual([expect.stringContaining("SIGBUS")]);
+  } finally {
+    spy.mockRestore();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("stops a cancelled frame read without trying another seek or decoder", async () => {
+  const stop = new AbortController();
+  const spy = vi.spyOn(exec, "runCapture").mockImplementation(async () => {
+    stop.abort();
+    throw new exec.AbortError();
+  });
+  try {
+    const frame = extractFrame("moving.mp4", 1.2, { decoder: "videotoolbox", signal: stop.signal, indexedMp4: true });
+    await expect(frame).rejects.toMatchObject({ name: "AbortError" });
+    expect(spy).toHaveBeenCalledTimes(1);
+  } finally { spy.mockRestore(); }
 });
 
 it("gives the frame on screen at a time inside a frame, at a frame's start and inside the last frame", async () => {

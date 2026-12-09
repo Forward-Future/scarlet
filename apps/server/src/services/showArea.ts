@@ -8,14 +8,15 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { resolveMediaFileAsync } from "@scarlet/render";
 import { AREA_HOLDS_AT, AREA_PICTURE_CHANGE, AREA_SIDES, SHOW_EDGE_HEIGHT, SHOW_EDGE_STEP, SHOW_EDGE_VERSION, SHOW_EDGE_WIDTH, assignAreas, edgeBits, edgeBytes, sideFits,
-  type AreaBox, type AreaSide, type HeldArea, type ShowArea } from "@scarlet/shared";
+  type AreaBox, type AreaSide, type HeldArea, type ShowArea, type TaskAttempt } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { badRequest, notFound } from "../errors.js";
 import { waitFor } from "../events.js";
 import { agentCapabilities, areaAt, wholePicture } from "@scarlet/shared";
 import { atomicWriteFile, errorMessage, rememberLast } from "../util.js";
 import { clip, humanDuration } from "../logText.js";
-import { FINISHED_TASK, createTask } from "./tasks.js";
+import { FINISHED_TASK, areaCheckSaved, createTask } from "./tasks.js";
+import { requireActiveAttempt } from "./taskAttempt.js";
 import { pictureChanges } from "./pictureCuts.js";
 import { withFrames, type VideoMedia } from "./pictureReading.js";
 
@@ -74,7 +75,7 @@ function edges(ctx: Ctx, media: VideoMedia): Promise<Edges> {
 }
 
 function saved(ctx: Ctx, mediaId: string): ShowArea[] {
-  return (ctx.db.prepare("SELECT json FROM show_areas WHERE media_id = ? ORDER BY at").all(mediaId) as Array<{ json: string }>).map(row => JSON.parse(row.json) as ShowArea);
+  return (ctx.db.prepare("SELECT json_remove(json, '$.checkedBy') AS json FROM show_areas WHERE media_id = ? ORDER BY at").all(mediaId) as Array<{ json: string }>).map(row => JSON.parse(row.json) as ShowArea);
 }
 
 /** A recording's areas and where each holds. The optional picture change scan may have a shorter wait than the edges. */
@@ -122,7 +123,7 @@ async function frameEdges(ctx: Ctx, media: VideoMedia, at: number): Promise<Uint
 export interface ShowAreaEdit { set?: Array<{ at: number; area: number[] }>; remove?: number[] }
 
 /** Add, replace (same second) or remove areas. Each new box records the edges it has no line under on its own frame. */
-export async function editShowAreas(ctx: Ctx, media: VideoMedia, edit: ShowAreaEdit): Promise<void> {
+export async function editShowAreas(ctx: Ctx, media: VideoMedia, edit: ShowAreaEdit, attempt?: TaskAttempt): Promise<void> {
   const duration = media.duration ?? 0;
   const rows: ShowArea[] = [];
   for (const { at, area } of edit.set ?? []) {
@@ -150,10 +151,13 @@ export async function editShowAreas(ctx: Ctx, media: VideoMedia, edit: ShowAreaE
     rows.push({ at: Math.round(at * 1000) / 1000, area: box, noLine });
   }
   ctx.db.transaction(() => {
+    // Reading the frame can outlive a cancelled check. Verify the attempt again at the write.
+    const task = requireActiveAttempt(ctx, attempt, media.projectId);
     for (const at of edit.remove ?? []) ctx.db.prepare("DELETE FROM show_areas WHERE media_id = ? AND abs(at - ?) < 0.0005").run(media.id, at);
     for (const row of rows) {
       ctx.db.prepare("DELETE FROM show_areas WHERE media_id = ? AND abs(at - ?) < 0.0005").run(media.id, row.at);
-      ctx.db.prepare("INSERT INTO show_areas (media_id, at, json, created_at) VALUES (?, ?, ?, ?)").run(media.id, row.at, JSON.stringify(row), new Date().toISOString());
+      const stored = task?.kind === "area_check" ? { ...row, checkedBy: task.id } : row;
+      ctx.db.prepare("INSERT INTO show_areas (media_id, at, json, created_at) VALUES (?, ?, ?, ?)").run(media.id, row.at, JSON.stringify(stored), new Date().toISOString());
     }
   })();
 }
@@ -194,6 +198,12 @@ export async function askAreas(ctx: Ctx, media: VideoMedia, opts: { seconds: num
   const NEAR = 150;
   const taken: number[] = live.map(task => task.context.areaCheck!.at);
   const open = () => watched.filter(task => !FINISHED_TASK.has(ctx.repos.tasks.get(task.id)?.state ?? "done"));
+  const result = () => {
+    const current = watched.map(task => ctx.repos.tasks.get(task.id));
+    const waiting = current.filter(task => task && !FINISHED_TASK.has(task.state)).length;
+    const answered = current.filter(task => task?.state === "done" && areaCheckSaved(ctx, task)).length;
+    return { asked, answered, waiting };
+  };
   // Woken as a look this engine runs changes state; read again every half second for looks another engine runs.
   const settle = async () => {
     while (open().length && Date.now() < deadline) {
@@ -223,11 +233,11 @@ export async function askAreas(ctx: Ctx, media: VideoMedia, opts: { seconds: num
     // The first crop can start the edge scan here. Give it the time left after the look,
     // keeping the shorter wait for picture changes that can still be read in the background.
     state = await showArea(ctx, media, { waitMs: Math.max(0, Math.min(deadline - Date.now(), 240_000)), changesWaitMs: 5000 });
-    if (!state.done) return { asked, answered: watched.length - open().length, waiting: open().length };
+    // An unanswered first look gives no basis for starting a batch of the same checks.
+    if (!state.done || !state.areas.length) return result();
   }
   start(opts.seconds, ASKS_AT_ONCE);
   if (asked) ctx.log(`[show-area] ${media.id}: asked about ${asked} frame${asked === 1 ? "" : "s"} for ${asker.id}`);
   await settle();
-  const waiting = open().length;
-  return { asked, answered: watched.length - waiting, waiting };
+  return result();
 }

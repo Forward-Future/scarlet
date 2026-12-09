@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { createProject } from "@scarlet/timeline";
 import type { Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
-import { localUser } from "../auth.js";
+import { accessToken, localUser } from "../auth.js";
 import { proposeChange, submitDialogueCuts } from "./changes.js";
 import { instructionCheckContext } from "./instructionCheck.js";
 import { taskPrompt } from "./taskPrompts.js";
@@ -57,7 +57,7 @@ function prepare(resume = false) {
   return next;
 }
 
-it("recovers a spoken direction before an interruption and leaves a real To do at the new join", () => {
+it("recovers a spoken direction before an interruption and leaves a real To do at the new join", async () => {
   const task = prepare(true);
   done(task, "Showed both demos");
   const [check] = checks();
@@ -65,7 +65,14 @@ it("recovers a spoken direction before an interruption and leaves a real To do a
   expect(instructionCheckContext(app.ctx, check!).cues).toMatchObject([{ at: 8, removed: "Put the demos here", before: "Here are two examples", after: "Now another topic" }]);
   expect(taskPrompt(app.ctx, check!).systemPrompt).toContain("Brief glimpses");
   const before = head();
-  done(check!, JSON.stringify([{ id: 1, status: "todo", todo }]));
+  // Finish through the same request as the desktop, which also saves the task's final state.
+  const response = await app.app.request(`/api/tasks/${check!.id}/complete`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken(app.ctx)}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ state: "done", summary: JSON.stringify([{ id: 1, status: "todo", todo }]) }),
+  });
+  expect(response.status).toBe(200);
+  expect(app.ctx.repos.tasks.get(check!.id)?.state).toBe("done");
   expect(head().markers).toMatchObject([{ kind: "todo", text: todo, time: 8, resolved: false }]);
   expect(head().tracks).toEqual(before.tracks);
   const saved = app.ctx.repos.tasks.get(task.id)!;

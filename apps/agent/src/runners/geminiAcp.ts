@@ -3,6 +3,7 @@
  * (`agy acp`). `gemini.ts` drives the session.
  */
 import { lstatSync, realpathSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import { basename, dirname, isAbsolute, join, parse as parsePath, resolve as resolvePath, sep } from "node:path";
 import {
   briefInput,
@@ -147,8 +148,17 @@ export function isScarletMcpPermission(params: unknown): boolean {
   const meta = asRecord(tc._meta);
   const named = (values: unknown[]) => values.filter((v): v is string => typeof v === "string" && !!v.trim());
   const servers = named([meta?.mcpServer, meta?.server, meta?.serverName, tc.mcpServer, tc.server, tc.serverName]);
-  if (servers.length) return servers.every((server) => server.trim().toLowerCase() === "scarlet");
+  if (servers.some(server => server.trim().toLowerCase() !== "scarlet")) return false;
   const names = named([tc.name, tc.toolName]);
+  // The dispatcher identifies its target in two copies of the input. Never trust its display title.
+  if (names.includes("call_mcp_tool")) {
+    const input = asRecord(tc.rawInput);
+    return tc.name === "call_mcp_tool" && names.every(name => name === tc.name) && tc.kind === "execute"
+      && tc.locations === undefined && input?.ServerName === "scarlet" && typeof input.ToolName === "string"
+      && SCARLET_TOOLS.has(input.ToolName) && !!asRecord(input.Arguments) && Object.keys(input).length === 3
+      && isDeepStrictEqual(tc.args, input);
+  }
+  if (servers.length) return true;
   if (names.length) return names.every(namesScarletTool);
   const kind = asString(tc.kind)?.trim().toLowerCase();
   return (!kind || kind === "other") && namesScarletTool(tc.title);
@@ -268,6 +278,7 @@ export function workspacePermission(params: unknown, writeRoots: string[], readR
   const real = (p: string) => slash(realPath(p) ?? p);
   const writable = writeRoots.filter((r) => r.trim()).map((r) => real(resolvePath(r)));
   const tc = asRecord(asRecord(params)?.toolCall);
+  if (tc?.name === "call_mcp_tool" || tc?.toolName === "call_mcp_tool") return false;
   const kind = asString(tc?.kind);
   const rawTool = (asString(tc?.name) ?? asString(tc?.toolName))?.trim().toLowerCase();
   const readsOnly = kind ? READ_KINDS.has(kind) : Boolean(rawTool && READ_TOOLS.has(rawTool));

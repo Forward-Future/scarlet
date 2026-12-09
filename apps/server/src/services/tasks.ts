@@ -425,6 +425,13 @@ function formatDialogueSummary(changes: Change[]): string {
   }).join(" ");
 }
 
+/** A check must have saved the requested frame itself, even when an older area already covers it. */
+export function areaCheckSaved(ctx: Ctx, task: Task): boolean {
+  const check = task.context.areaCheck;
+  return !!check && !!ctx.db.prepare("SELECT 1 FROM show_areas WHERE media_id = ? AND at = ? AND json_extract(json, '$.checkedBy') = ?")
+    .get(check.mediaId, check.at, task.id);
+}
+
 export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): Task {
   if (FINISHED_TASK.has(task.state)) {
     throw conflict("task_finished", `task is already ${task.state}`);
@@ -447,6 +454,9 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): T
     const resolved = resolveCutConflictOnDone(ctx, task);
     if ("done" in resolved) return resolved.done;
     body = resolved.fail;
+  }
+  if (task.kind === "area_check" && body.state === "done" && !areaCheckSaved(ctx, task)) {
+    body = { state: "failed", error: "The screen check ended without saving an area for the requested frame." };
   }
   if (task.kind === "skill_from_change" && body.state === "done" && !task.resultSkillId) {
     body = { state: "failed", error: "The requested skill was not saved. Request it again from the approved change." };

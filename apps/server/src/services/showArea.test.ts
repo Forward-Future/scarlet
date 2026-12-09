@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { resolveFfmpeg, runCapture } from "@scarlet/render";
-import { SHOW_EDGE_VERSION, type Task } from "@scarlet/shared";
+import { ATTEMPT_HEADER, SHOW_EDGE_VERSION, TASK_HEADER, type Task } from "@scarlet/shared";
 import { createProject } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
+import { accessToken } from "../auth.js";
 import { askAreas, editShowAreas, showArea } from "./showArea.js";
-import { createTask } from "./tasks.js";
+import { completeTask, createTask } from "./tasks.js";
 import type { VideoMedia } from "./pictureReading.js";
 import * as pictureReading from "./pictureReading.js";
 import * as pictureCuts from "./pictureCuts.js";
@@ -31,6 +32,19 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await workspace?.ctx.close(); if (directory) await rm(directory, { recursive: true, force: true }); });
 
+async function saveAnswer(media: VideoMedia, task: Task, area: number[]) {
+  const { ctx } = workspace;
+  const startedAt = new Date().toISOString();
+  const running = ctx.repos.tasks.put({ ...task, state: "running", startedAt });
+  const response = await workspace.app.request(`/api/projects/${projectId}/media/${media.id}/show-area?wait=0`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json", [TASK_HEADER]: task.id, [ATTEMPT_HEADER]: startedAt },
+    body: JSON.stringify({ set: [{ at: task.context.areaCheck!.at, area }] }),
+  });
+  expect(response.status).toBe(200);
+  expect(completeTask(ctx, running, { state: "done" }).state).toBe("done");
+}
+
 /** Answers each look as it starts, as its run would, and counts how many were open at once. */
 function answering(media: VideoMedia, area: (at: number) => number[]) {
   const { ctx } = workspace;
@@ -46,8 +60,7 @@ function answering(media: VideoMedia, area: (at: number) => number[]) {
         seen.add(task.id);
         const at = task.context.areaCheck!.at;
         looked.push(at);
-        await editShowAreas(ctx, media, { set: [{ at, area: area(at) }] });
-        ctx.repos.tasks.put({ ...ctx.repos.tasks.get(task.id)!, state: "done", finishedAt: new Date().toISOString() });
+        await saveAnswer(media, task, area(at));
       }
       await new Promise(done => setTimeout(done, 20));
     }
@@ -91,6 +104,7 @@ it("looks at one frame of a recording with no area before the rest, and stops on
     expect(answers.looked).toEqual([100]);
     const state = await showArea(ctx, camera, { waitMs: 5000 });
     expect(state.unset).toEqual([]);
+    expect(state.areas[0]).not.toHaveProperty("checkedBy");
     // The whole picture holds whatever the picture does, so its changes are never read for it.
     expect(existsSync(join(ctx.paths.waveforms(projectId), "camera.picture-cuts.json"))).toBe(false);
     // Asked again, a second look is taken; after two that agree, no more are.
@@ -99,6 +113,31 @@ it("looks at one frame of a recording with no area before the rest, and stops on
     expect(answers.looked).toEqual([100, 700]);
   } finally { await answers.stop(); }
 }, 60_000);
+
+it.each(["empty", "cancelled", "failed", "old area", "other writer", "wrong frame"])("does not count a check with no matching save (%s)", async reason => {
+  const { ctx } = workspace;
+  const media = { ...recordings.camera!, id: `check-${reason.replace(" ", "-")}` };
+  ctx.repos.projects.putMedia(projectId, media, "ready");
+  const existing = { set: [{ at: 10, area: [0, 0, 1, 1] }] };
+  if (reason === "old area") await editShowAreas(ctx, media, existing);
+  const taskId = asker().id;
+  const checks = () => ctx.repos.tasks.select("project_id = ? AND kind = 'area_check'", [projectId])
+    .filter(t => t.context.checksTaskId === taskId);
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    const result = askAreas(ctx, media, { seconds: reason === "old area" ? [10] : [10, 500], taskId, waitMs: 2000, again: reason === "old area" });
+    await vi.advanceTimersByTimeAsync(1);
+    const startedAt = new Date().toISOString();
+    const check = ctx.repos.tasks.put({ ...checks()[0]!, state: "running", startedAt });
+    if (reason === "other writer") await editShowAreas(ctx, media, existing);
+    if (reason === "wrong frame") await editShowAreas(ctx, media, { set: [{ ...existing.set[0]!, at: 30 }] }, { taskId: check.id, startedAt });
+    if (reason === "cancelled" || reason === "failed") ctx.repos.tasks.put({ ...check, state: reason });
+    else expect(completeTask(ctx, check, { state: "done" })).toMatchObject({ state: "failed", error: expect.stringContaining("without saving") });
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(await result).toEqual({ asked: 1, answered: 0, waiting: 0 });
+    expect(checks()).toHaveLength(1);
+  } finally { vi.useRealTimers(); }
+});
 
 it("goes on to the other stretches of a recording whose first look found a window", async () => {
   const { ctx } = workspace, screen = recordings.screen!;
@@ -137,8 +176,11 @@ it.each([[20_000, 2], [8_000, 1]])("uses the time left in a %i ms ask for the fi
     const result = askAreas(ctx, media, { seconds: [0, 700], taskId: asker().id, waitMs });
     await vi.advanceTimersByTimeAsync(4000);
     const first = queued()[0]!;
-    await editShowAreas(ctx, media, { set: [{ at: 0, area: [0.1, 0.1, 0.9, 0.9] }] });
-    ctx.repos.tasks.put({ ...first, state: "done", finishedAt: new Date().toISOString() });
+    // Save directly to control when the first edge scan begins.
+    const startedAt = new Date().toISOString();
+    const running = ctx.repos.tasks.put({ ...first, state: "running", startedAt });
+    await editShowAreas(ctx, media, { set: [{ at: 0, area: [0.1, 0.1, 0.9, 0.9] }] }, { taskId: first.id, startedAt });
+    completeTask(ctx, running, { state: "done" });
     await vi.advanceTimersByTimeAsync(500);
     await scanning.promise;
     await vi.advanceTimersByTimeAsync(6000);
