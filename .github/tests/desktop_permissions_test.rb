@@ -1,5 +1,8 @@
 require "minitest/autorun"
 require "yaml"
+require "fileutils"
+require "open3"
+require "tmpdir"
 
 class DesktopPermissionsTest < Minitest::Test
   MAIN_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
@@ -242,6 +245,45 @@ class DesktopPermissionsTest < Minitest::Test
       assert_equal "${{ inputs.#{expected} }}", target.fetch("sign")
     end
     assert_equal "${{ needs.version.outputs.signing }}", @jobs.fetch("publish").fetch("steps").last.dig("env", "RELEASE_SIGNING")
+  end
+
+  def test_mac_signing_checks_native_libraries_in_every_runtime_before_bundling
+    release = File.read(File.expand_path("../scripts/sign-macos-release.sh", __dir__))
+    assert_operator release.index("bash .github/scripts/sign-macos-libraries.sh"), :<, release.index("tauri bundle")
+    signer = File.expand_path("../scripts/sign-macos-libraries.sh", __dir__)
+    Dir.mktmpdir do |root|
+      files = ["speaker-runtime/lib.dylib", "speaker-runtime/binding.node",
+               "uhm-runtime/bin/native binding.node", "chrome-headless-shell/lib.dylib"]
+      files.each do |name|
+        path = File.join(root, name)
+        FileUtils.mkdir_p(File.dirname(path))
+        File.write(path, "")
+      end
+      File.write(File.join(root, "speaker-runtime/LICENSE"), "")
+      stub = File.join(root, "codesign")
+      File.write(stub, <<~'SH')
+        #!/bin/bash
+        case "$1" in
+          --force) echo "signed ${!#}" ;;
+          --verify) echo "verified ${!#}" ;;
+          -dvv) echo "${STAMP-Timestamp=ok}" >&2 ;;
+          *) exit 1 ;;
+        esac
+      SH
+      File.chmod(0755, stub)
+      env = {"PATH" => "#{root}:#{ENV.fetch('PATH')}", "APPLE_SIGNING_IDENTITY" => "test", "APPLE_TEAM_ID" => "test"}
+      run = -> { Open3.capture3(env, "/bin/bash", signer, root) }
+      out, err, status = run.call
+      assert status.success?, err
+      %w[signed verified].each do |action|
+        assert_equal files.sort.map { |name| "#{action} #{root}/#{name}" }, out.lines.map(&:chomp).grep(/^#{action} /).sort
+      end
+      refute Open3.capture3(env.merge("STAMP" => "Signed Time=local"), "/bin/bash", signer, root).last.success?
+      File.delete(File.join(root, files.last))
+      refute run.call.last.success?, "An empty runtime must stop signing"
+      Dir.rmdir(File.join(root, "chrome-headless-shell"))
+      refute run.call.last.success?, "A failed search must stop signing"
+    end
   end
 
   def test_mac_release_signs_the_browser_as_an_executable_before_bundling
