@@ -344,9 +344,9 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
           // moving to clip time and back in whole ticks can skip a frame and duplicate the last.
           layer.step = looped || single ? 0 : Math.max(0, Math.ceil((i - shift + .5) * clip.speed * rate / fps - 1e-7) - 1);
           if (layer.step >= available) continue;
-          // An MP4 can store rounded, uneven timestamps even at a constant rate.
-          // The reader and the lossless copy path check the actual sample at the cut.
-          if (!single && !held && asset.kind === "video") {
+          // Even at a constant rate, a camera or animated overlay can have
+          // rounded timestamps. Check the actual sample against the clip trim.
+          if (!single && !held) {
             layer.sourceIn = Math.max(0, clip.sourceIn - offset);
             layer.sourceOut = clip.sourceOut - offset;
           }
