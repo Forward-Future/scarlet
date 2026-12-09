@@ -117,10 +117,52 @@ describe("placeFrame", () => {
 });
 
 describe("framingOps", () => {
+  it("glides from the existing opening shot, following the requested easing across a split", () => {
+    const tl = emptyTimeline(createProject("Opening").id);
+    const start = Transform.parse({ scale: 1.08, x: 0.02 });
+    tl.tracks[0]!.clips.push(
+      makeMediaClip("camera", 2, 2.3, 0, { id: "a", transform: start }),
+      makeMediaClip("camera", 2.3, 8, 0.3, { id: "b", transform: start }),
+    );
+    const { ops, frames } = framingOps(tl, media, canvas, [
+      { at: 0, show: [0.35, 0.04, 0.65, 0.9], align: "left", over: 0.75, ease: [0.3, 0, 0.2, 1] },
+    ], { mediaId: "camera" });
+    expect(frames[0]).toMatchObject({ arrives: "move", settles: 0.75, clipId: "b" });
+    const made = applyOps(tl, ops);
+    expect(close(shownAt(made, 0)!, shownAt(tl, 0)!)).toBe(true);
+    expect(clip(made, "a").keyframes?.[0]?.ease).toEqual([0.3, 0, 0.2, 1]);
+    expect(close(shownAt(made, 0.2999)!, shownAt(made, 0.3)!)).toBe(true);
+    expect(shownAt(made, 0.3)![0]).toBeGreaterThan(shownAt(made, 0)![0]);
+    expect(shownAt(made, 0.3)![0]).toBeLessThan(shownAt(made, 0.75)![0]);
+    expect(close(shownAt(made, 0.75)!, frames[0]!.frame)).toBe(true);
+    expect(close(shownAt(made, 4)!, frames[0]!.frame)).toBe(true);
+  });
+
+  it("glides for an opening side alignment by default and respects an explicit cut", () => {
+    const tl = emptyTimeline(createProject("Camera beside a card").id);
+    tl.tracks[0]!.clips.push(makeMediaClip("camera", 0, 8, 0));
+    for (const align of ["left", "right"] as const) {
+      const move = { at: 0, show: [0.35, 0.04, 0.65, 0.9] as Box, align };
+      const place = (over?: number) => framingOps(tl, media, canvas, [{ ...move, over }], { mediaId: "camera" }).frames[0];
+      expect(place()).toMatchObject({ arrives: "move", settles: 0.75 });
+      expect(place(0)).toMatchObject({ arrives: "cut", settles: 0 });
+    }
+  });
+
+  it("keeps the opening pose when the same camera move is saved again", () => {
+    const tl = emptyTimeline(createProject("Revised opening").id);
+    tl.tracks[0]!.clips.push(makeMediaClip("camera", 0, 8, 0, { id: "intro" }));
+    const move = (t: Timeline) => applyOps(t, framingOps(t, media, canvas, [
+      { at: 0, show: [0.24, 0, 1, 0.76], over: 0.75 },
+    ], { mediaId: "camera" }).ops);
+    const once = move(tl);
+    expect(close(shownAt(move(once), 0)!, shownAt(once, 0)!, 0.0001)).toBe(true);
+  });
+
   it("holds one frame over a whole demo as a crop that fills the canvas", () => {
     const tl = demo([10, 20], 30);
     const pane: Box = [0.355, 0.096, 0.73, 0.9];
-    const { ops, frames, clips } = framingOps(tl, media, canvas, [{ at: 0, show: pane, over: 1 }], { mediaId: "screen" });
+    const { ops, frames, clips } = framingOps(tl, media, canvas, [{ at: 0, show: pane }], { mediaId: "screen" });
     expect(clips).toBe(3);
     const made = applyOps(tl, ops);
     for (const id of ["screen_0", "screen_1", "screen_2"]) {
@@ -142,7 +184,7 @@ describe("framingOps", () => {
   it("eases between frames across the cut that splits a demo into clips", () => {
     const tl = demo([10], 30);
     const wide: Box = [0.1, 0.1, 0.9, 0.9], tight: Box = [0.2, 0.2, 0.45, 0.45];
-    const { ops, frames } = framingOps(tl, media, canvas, [{ at: 0, show: wide, over: 1 }, { at: 9.5, show: tight, over: 1 }], { mediaId: "screen" });
+    const { ops, frames } = framingOps(tl, media, canvas, [{ at: 0, show: wide, over: 0 }, { at: 9.5, show: tight, over: 1 }], { mediaId: "screen" });
     const made = applyOps(tl, ops);
     expect(frames.map(f => f.arrives)).toEqual(["cut", "move"]);
     expect(frames[1]).toMatchObject({ settles: 10.5, holds: 19.5, clipId: "screen_1" });
@@ -621,6 +663,13 @@ describe("framingOps", () => {
       { at: 5, show: [0.24, 0, 1, 0.76], over: 0.75 },
     ], { mediaId: "camera", to: 12 });
     expect(onJump.frames[0]!.arrives).toBe("cut");
+
+    // A side alignment can make space on the new shot without borrowing the old shot's pose.
+    const side = framingOps(jumped, media, canvas, [
+      { at: 5, show: [0.35, 0.04, 0.65, 0.9], align: "left", over: 0.75 },
+    ], { mediaId: "camera", to: 12 });
+    expect(side.frames[0]).toMatchObject({ arrives: "move", settles: 5.75 });
+    expect(close(shownAt(applyOps(jumped, side.ops), 5)!, shownAt(jumped, 5)!)).toBe(true);
   });
 
   it("rejects invalid region bounds", () => {

@@ -24,8 +24,8 @@ export interface Framing {
   region?: Box;
   /** Where to place `show` horizontally inside the frame: left (opens the right half for floating visuals), center (default), or right (opens the left half). */
   align?: Alignment;
-  /** Seconds the move takes. Zero is a straight cut to the frame. */
-  over: number;
+  /** Seconds the move takes. At the opening, side alignment glides by default and other shots start settled. */
+  over?: number;
   /** How the move eases: the skill's feel for a zoom. easeInOut when absent. */
   ease?: MoveEase;
   /** The corner of the video the picture laid over the recording sits in from this framing on, at the size and margins it has. */
@@ -285,6 +285,12 @@ export function frameShown(clip: Pick<MediaClip, "transform" | "mask" | "keyfram
   return frameInRegionShown(clip, local, source, canvas)?.frame ?? null;
 }
 
+function moveDuration(f: Framing) {
+  if (f.over !== undefined) return f.over;
+  if (f.at !== 0) return 1;
+  return f.align === "left" || f.align === "right" ? 0.75 : 0;
+}
+
 const r6 = (n: number) => Math.round(n * 1e6) / 1e6;
 
 /** Snap interior mask edges onto whole canvas pixels so adjacent split-screen panels meet with zero anti-aliased seam gap. */
@@ -449,7 +455,8 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
   // Rounded timestamps (2-decimal seconds or frame timecodes) within this of a clip boundary snap onto it
   // instead of flashing 1 frame of the previous framing or splitting off a sub-frame sliver clip.
   const edgeSnap = Math.max(frameSec * 1.5, 0.05);
-  // A graphic or a picture with transparency is laid over the whole canvas and hides little of it: nothing to keep clear of.
+  // A transparent canvas is not a rectangular obstruction. Compare the rendered overlay's
+  // solid pixels and the underlying picture separately from the rectangular inset calculation.
   const seeThrough = new Set(media.filter(m => m.kind === "graphic" || m.hasAlpha).map(m => m.id));
   const allVideo = videoLayers(timeline);
   const ownEdges = [...new Set(allVideo.filter(l => mine(l, timeline)).flatMap(l => [l.clip.timelineIn, clipEnd(l.clip)]))];
@@ -498,8 +505,8 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
   });
   if (problems.length) throw new Error(`${problems.join("; ")}. Nothing was saved. timeline_at maps a time to the clips under it.`);
 
-  // The frame in place where the path begins, to move from: only footage that plays on from before it has one,
-  // including across a continuous split made by an earlier framing pass (where sourceOut meets sourceIn without a cut).
+  // Use the shot already in view. A continuous split keeps the outgoing pose, while
+  // a side shift on a new shot starts from that shot's own framing.
   const startsIn = playing(timeline, from)!;
   const startsInside = from > startsIn.clip.timelineIn + frameSec;
   const continuousPrev = !startsInside
@@ -514,11 +521,21 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
       return srcGap <= 0.05;
     })
     : undefined;
-  const before = startsInside
+  const sideShift = snapped[0]!.align === "left" || snapped[0]!.align === "right";
+  const fromFirstFrame = from === 0 || (sideShift && !startsInside && !continuousPrev);
+  const before = startsInside || fromFirstFrame
     ? frameInRegionShown(startsIn.clip, from - startsIn.clip.timelineIn, source, canvas)
     : continuousPrev
       ? frameInRegionShown(continuousPrev.clip, Math.max(0, clipEnd(continuousPrev.clip) - continuousPrev.clip.timelineIn - 1e-4), source, canvas)
       : null;
+  if (fromFirstFrame && before && moveDuration(snapped[0]!) > 0) {
+    // We read the opening pose back from the very frame we replace. Undo the overscan
+    // motionFor will add, within the source edges, so each revision doesn't zoom in again.
+    const [l, t, r, b] = before.frame;
+    const dx = r - l, dy = b - t;
+    const pad = Math.min((OVERSCAN - 1) / 2, l / dx, (1 - r) / dx, t / dy, (1 - b) / dy);
+    before.frame = [l - pad * dx, t - pad * dy, r + pad * dx, b + pad * dy];
+  }
 
   const baseTrack = Math.min(...allVideo.filter(l => mine(l, timeline)).map(l => l.track));
   const boxOf = (clip: MediaClip, local = 0) => {
@@ -565,7 +582,8 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
     const region = f.region ?? WHOLE;
     const isWhole = sameFrame(region, WHOLE);
     const previous = i ? { frame: frames[i - 1]!.frame, region: frames[i - 1]!.region ?? WHOLE } : before;
-    const over = previous ? Math.min(Math.max(0, f.over), Math.max(0, next - f.at)) : 0;
+    const duration = moveDuration(f);
+    const over = previous ? Math.min(Math.max(0, duration), Math.max(0, next - f.at)) : 0;
     const settles = f.at + over;
     const under = playing(made, Math.min(settles, to - 1e-3)) ?? playing(made, f.at)!;
     if (f.inset && f.inset !== corner) {

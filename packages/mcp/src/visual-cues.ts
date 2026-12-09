@@ -97,8 +97,7 @@ export function graphicChecks(words: TimelineWord[], start: number, duration: nu
 const visible = (tl: Timeline) => tl.tracks.filter(t => t.kind === "video" && !t.hidden)
   .map(t => t.clips.filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false && c.opacity > 0));
 
-function visibleInserts(tl: Timeline, assets: ReadonlyMap<string, MediaAsset>) {
-  const layers = visible(tl);
+function visibleInserts(tl: Timeline, assets: ReadonlyMap<string, MediaAsset>, layers: MediaClip[][]) {
   const first = layers.findIndex(layer => layer.length);
   if (first < 0) return [];
   const audibleIds = new Set(audibleMediaClips(tl).map(c => c.mediaId));
@@ -139,16 +138,40 @@ const sameClipContent = (a: MediaClip, b: MediaClip) =>
   && JSON.stringify(a.speedKeyframes ?? []) === JSON.stringify(b.speedKeyframes ?? [])
   && clipFramingKey(a) === clipFramingKey(b);
 
-/** Only inspect placed, reframed, or retimed inserts. An upstream ripple cut or sound-only change needs no new card review. */
+const isOverlay = (m: MediaAsset | undefined) => m?.kind === "image" || (m?.kind === "graphic" && !m.graphic?.fullFrame);
+
+/** Compare the framing underneath a card in the card's own clock. Splits and upstream cuts
+ * can change clip IDs and local keyframe times without changing the picture behind it. */
+function framingBelow(layers: MediaClip[][], card: MediaClip, assets: ReadonlyMap<string, MediaAsset>) {
+  const looks: { from: number; to: number; key: string }[] = [];
+  const end = clipEnd(card);
+  for (const layer of layers) {
+    if (layer.includes(card)) break;
+    for (const c of layer) {
+      if (c.timelineIn >= end || assets.get(c.mediaId)?.kind !== "video") continue;
+      const from = round3(Math.max(0, c.timelineIn - card.timelineIn));
+      const to = round3(Math.min(end, clipEnd(c)) - card.timelineIn);
+      if (to <= from) continue;
+      const key = clipFramingKey({ ...c, keyframes: c.keyframes?.map(k => ({ ...k, time: round3(k.time + c.timelineIn - card.timelineIn) })) });
+      const last = looks.at(-1);
+      if (last && last.to === from && last.key === key) last.to = to;
+      else looks.push({ from, to, key });
+    }
+  }
+  return JSON.stringify(looks);
+}
+
+/** A new framing behind an unchanged overlay also needs a fresh comparison. */
 export function changedInserts(before: Timeline | null, after: Timeline, media: MediaAsset[], fps = 30) {
   const assets = new Map(media.map(m => [m.id, m]));
-  const old = new Map(before && visible(before).flat().map(c => [c.id, c]));
-  const afterInserts = visibleInserts(after, assets);
+  const beforeLayers = before ? visible(before) : [], afterLayers = visible(after);
+  const old = new Map(beforeLayers.flat().map(c => [c.id, c]));
+  const afterInserts = visibleInserts(after, assets, afterLayers);
   let baseMap: TimeMap | undefined;
   let beforeBaseEnd = 0;
   const ensureBaseMap = () => {
     if (baseMap || !before) return baseMap;
-    const beforeInsertIds = new Set(visibleInserts(before, assets).map(i => i.clip.id));
+    const beforeInsertIds = new Set(visibleInserts(before, assets, beforeLayers).map(i => i.clip.id));
     const afterInsertIds = new Set(afterInserts.map(i => i.clip.id));
     const baseOnly = (tl: Timeline, skip: ReadonlySet<string>): Timeline => ({
       ...tl,
@@ -183,7 +206,8 @@ export function changedInserts(before: Timeline | null, after: Timeline, media: 
   };
   return afterInserts.flatMap(({ clip: c, asset: m }) => {
     const prev = old.get(c.id);
-    if (prev && sameClipContent(prev, c) && anchoredSame(prev, c)) return [];
+    if (prev && sameClipContent(prev, c) && anchoredSame(prev, c)
+      && (!isOverlay(m) || framingBelow(beforeLayers, prev, assets) === framingBelow(afterLayers, c, assets))) return [];
     return [{ clip: c.id, mediaId: c.mediaId, kind: m.kind, name: m.name, from: c.timelineIn, to: clipEnd(c) }];
   }).sort((a, b) => a.from - b.from);
 }
@@ -205,9 +229,10 @@ export async function insertCues(before: Timeline | null, saved: Timeline, media
     inserts: shown.map(s => {
       const at = (s.from + s.to) / 2;
       const other = parked.find(c => c.mediaId !== s.mediaId && c.timelineIn <= at && clipEnd(c) > at);
-      const overlay = s.kind === "image" || (s.kind === "graphic" && !media.find(m => m.id === s.mediaId)?.graphic?.fullFrame);
+      const overlay = isOverlay(media.find(m => m.id === s.mediaId));
       const { entry, exit } = overlay ? graphicEdgeMoves(saved, media, s.from, s.to, fps, s.clip) : {};
       return { clip: s.clip, kind: s.kind, name: s.name, from: round3(s.from), to: round3(s.to), ...cueWords(words, s),
+        ...(overlay && { overlay: true }),
         ...(entry && { cameraEntry: { from: round3(Math.max(0, entry.start)), to: round3(Math.min(end, entry.end)) } }),
         ...(exit && { cameraExit: { from: round3(Math.max(0, exit.start)), to: round3(Math.min(end, exit.end)) } }),
         ...(other && { hiddenRecording: { mediaId: other.mediaId, sourceTime: round3(timelineToSource(other, at)) } }) };

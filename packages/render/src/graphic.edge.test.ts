@@ -6,7 +6,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { capturePage, graphicCoverage, graphicOver, hasChrome, isPublicIp, readCaptureMeta, renderGraphic, renderGraphicStill, runCapture, startPublicWebProxy } from "./index.js";
-import { resolveFfmpeg } from "./exec.js";
+import { resolveFfmpeg, spawnStats } from "./exec.js";
 
 let dir: string;
 
@@ -41,16 +41,62 @@ describe("reading a graphic back", () => {
   it("finds no drawn part in a frame that is wholly transparent", async () => {
     const movie = await alphaMovie("clear.mov", "black@0.0");
     expect(await graphicCoverage(movie, [0, 0.5], { width: 64, height: 64 })).toEqual([{ time: 0, box: null }, { time: 0.5, box: null }]);
+    expect(await graphicCoverage(movie, [0], { width: 64, height: 64 }, { keepClear: [[10, 10, 90, 90]] }))
+      .toEqual([{ time: 0, box: null, coveredPercent: [0] }]);
   });
 
   it("finds the whole frame drawn in an opaque graphic, measured at no less than two pixels", async () => {
     const movie = await alphaMovie("solid.mov", "red");
-    expect(await graphicCoverage(movie, [0.2], { width: 4, height: 4 })).toEqual([{ time: 0.2, box: { left: 0, top: 0, right: 1, bottom: 1 }, opaqueShare: 1, alphaShare: 1 }]);
+    const full = { left: 0, top: 0, right: 1, bottom: 1 };
+    expect(await graphicCoverage(movie, [0.2], { width: 4, height: 4 })).toEqual([{ time: 0.2, box: full, opaqueBox: full, opaqueShare: 1, alphaShare: 1 }]);
+  });
+
+  it("measures opaque pixels in each area, excluding shadows and a hole, with one decode for a still", async () => {
+    const file = path.join(dir, "hollow.png");
+    // A square in the middle half, with the middle quarter punched out and a translucent shadow beyond it.
+    const rgba = Buffer.alloc(64 * 64 * 4);
+    for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
+      const inside = (margin: number) => x >= margin && x < 64 - margin && y >= margin && y < 64 - margin;
+      rgba[(y * 64 + x) * 4 + 3] = inside(24) ? 0 : inside(16) ? 220 : inside(8) ? 60 : 0;
+    }
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "64x64", "-i", "pipe:0", "-frames:v", "1", file], { stdin: rgba });
+    const keepClear = [
+      [25, 25, 75, 75], [37.5, 37.5, 62.5, 62.5], [0, 0, 25, 100], [25, 25, 37.5, 75],
+      [0, 0, 100, 100], [74, 25, 76, 75], [99, 99, 100, 100],
+    ];
+    const before = spawnStats.ffmpeg;
+    const samples = await graphicCoverage(file, [0, 1.5, 3], { width: 64, height: 64 }, { keepClear });
+    expect(spawnStats.ffmpeg - before).toBe(1);
+    expect(samples.map(s => s.time)).toEqual([0, 1.5, 3]);
+    for (const sample of samples) expect(sample).toMatchObject({
+      box: { left: 0.125, top: 0.125, right: 0.875, bottom: 0.875 },
+      opaqueBox: { left: 0.25, top: 0.25, right: 0.75, bottom: 0.75 },
+      coveredPercent: [75, 0, 0, 100, 18.75, 50, 0],
+    });
   });
 
   it("distinguishes translucent scrims from opaque full-frame graphics via opaqueShare", async () => {
     const movie = await alphaMovie("half.mov", "black@0.4");
     expect(await graphicCoverage(movie, [0.2], { width: 64, height: 64 })).toEqual([{ time: 0.2, box: { left: 0, top: 0, right: 1, bottom: 1 }, opaqueShare: 0, alphaShare: expect.closeTo(0.4, 2) }]);
+  });
+
+  it.each([
+    { width: 128, height: 64, box: { left: 0.25, top: 0, right: 0.75, bottom: 1 }, margin: [0, 0, 25, 100] },
+    { width: 64, height: 128, box: { left: 0, top: 0.25, right: 1, bottom: 0.75 }, margin: [0, 0, 100, 25] },
+  ])("centers and fits a square card in a $width × $height video for both checks and playback comparisons", async ({ width, height, box, margin }) => {
+    const movie = await alphaMovie(`square-${width}.mov`, "red");
+    const size = { width, height };
+    const keepClear = [margin, [25, 25, 75, 75], [0, 0, 100, 100]];
+    const [sample] = await graphicCoverage(movie, [0.5], size, { keepClear });
+    expect(sample).toMatchObject({ box, opaqueBox: box, coveredPercent: [0, 100, 50], opaqueShare: 0.5, alphaShare: 0.5 });
+    const background = path.join(dir, `background-${width}.jpg`);
+    const jpeg = path.join(dir, `composite-${width}.jpg`);
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", `color=c=blue:s=${width}x${height}`, "-frames:v", "1", background]);
+    await fs.writeFile(jpeg, await graphicOver(movie, 0.5, await fs.readFile(background), size));
+    expect((await pixel(jpeg, width / 2, height / 2))[0]).toBeGreaterThan(200);
+    for (const pos of [0.125, 0.875]) {
+      expect((await pixel(jpeg, width > height ? pos * width : width / 2, height > width ? pos * height : height / 2))[2]).toBeGreaterThan(200);
+    }
   });
 
   it("lays a graphic over the edit's own picture when there is one", async () => {

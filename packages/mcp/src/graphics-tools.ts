@@ -13,6 +13,8 @@ import {
   extractGraphicSlots,
   GraphicFieldValue,
   GraphicReplacement,
+  GraphicRenderRequest,
+  type GraphicRenderResponse,
   ImageAspectRatio,
   ImportStyleGuideMediaRequest,
   ImportStyleGuideSoundRequest,
@@ -246,8 +248,19 @@ export function registerGraphics(deps: GraphicsDeps) {
     return { fields, assets };
   }
 
-  const checkPictures = (checks: Array<{ time: number; jpeg?: string }>): ToolResult["content"] =>
-    checks.filter(c => c.jpeg).map(c => ({ type: "image" as const, mimeType: "image/jpeg", data: c.jpeg! }));
+  const checkPictures = (checks: GraphicRenderResponse["checks"]): ToolResult["content"] => {
+    const content: ToolResult["content"] = [];
+    if (!deps.caps.images) return content;
+    for (const c of checks) {
+      if (!c.jpeg) continue;
+      if (c.backgroundJpeg) {
+        content.push({ type: "text", text: `At +${c.time.toFixed(3)} s, same framing without and with the new graphic:` },
+          { type: "image", mimeType: "image/jpeg", data: c.backgroundJpeg });
+      }
+      content.push({ type: "image", mimeType: "image/jpeg", data: c.jpeg });
+    }
+    return content;
+  };
 
   tool(
     "graphic_render",
@@ -271,17 +284,18 @@ export function registerGraphics(deps: GraphicsDeps) {
       name: z.string().trim().min(1).max(200).optional().describe("How the media list names it"),
       checkAt: z.number().nonnegative().optional().describe("Timeline start of the whole graphic including its entrance, in seconds. For an entrance with a camera move, use the start of that move. Defaults to the playhead"),
       framing: FramingSpecSchema.optional().describe("Optional planned camera framing ({ mediaId, trackId?, framings, to? }, same shape as timeline_framing) applied ONLY in memory for this preview — never saved to the live timeline — so you can check the graphic over a shifted or zoomed camera before saving both together with timeline_propose"),
+      keepClear: GraphicRenderRequest.shape.keepClear.describe("Areas to check for overlap, each [left, top, right, bottom] as percentages of the final video after framing. Mark the speaker including shoulders, gestures and mic from the unobstructed picture. Each sample reports the percentage of each area covered by solid graphic pixels."),
       checkTimes: z.array(z.number().nonnegative()).max(6).optional().describe("Seconds into the graphic to check. Defaults include holds and camera moves at the edges."),
     },
     async (args) => {
-      const { jobId, styleGuideId, graphicId, fields, replacements, html, basedOn, duration, width, height, fps, name, checkAt, framing, checkTimes } = args;
+      const { jobId, styleGuideId, graphicId, fields, replacements, html, basedOn, duration, width, height, fps, name, checkAt, framing, checkTimes, keepClear } = args;
       const path = (args as { path?: string }).path;
       const extraAssets = (args as { assets?: string[] }).assets;
       const waitSeconds = deps.waitLeft ? deps.waitLeft(20, 200) : 200;
       let outcome;
       let previewCameraMotion: CameraMotionIssue[] = [];
       if (jobId) {
-        if (html !== undefined || path !== undefined || styleGuideId !== undefined || graphicId !== undefined || basedOn !== undefined || framing !== undefined) {
+        if (html !== undefined || path !== undefined || styleGuideId !== undefined || graphicId !== undefined || basedOn !== undefined || framing !== undefined || keepClear !== undefined) {
           return errorText("Pass jobId by itself to wait for a graphic render already in progress.");
         }
         outcome = await client.waitGraphicRender(deps.projectId, jobId, waitSeconds);
@@ -326,7 +340,7 @@ export function registerGraphics(deps: GraphicsDeps) {
         const fd = new FormData();
         fd.append("options", JSON.stringify({
           styleGuideId, graphicId, fields: pictures?.fields, replacements,
-          basedOn, duration, width, height, fps, name, checkTimes,
+          basedOn, duration, width, height, fps, name, checkTimes, keepClear,
           checkAt: checkAt ?? playhead ?? 0,
           ...(checkVersion && { checkVersion }),
           ...(checkOps?.length && { checkOps }),
@@ -350,7 +364,10 @@ export function registerGraphics(deps: GraphicsDeps) {
         });
       }
       const result = outcome;
-      const checks = result.checks.map(({ jpeg: _jpeg, ...c }) => c);
+      const checks = result.checks.map(({ jpeg: _jpeg, backgroundJpeg: _background, ...c }) => c);
+      const overlap = checks.flatMap(c => (c.coveredPercent ?? []).flatMap((percent, i) => percent > 0
+        ? [`At +${c.time} s, solid graphic pixels cover ${percent}% of keepClear area ${i + 1}.`] : []));
+      const problems = [...result.problems, ...overlap];
       const fadesOut = result.media?.graphic?.fadesOut === true;
       const { checkAt: from, checkVersion: version } = result;
       // Check the same cut as the pictures, even when another save finished during a long render.
@@ -370,8 +387,12 @@ export function registerGraphics(deps: GraphicsDeps) {
         }),
         ...(result.missingFonts.length && { missingFonts: result.missingFonts, ...(result.installedFonts && { installedFonts: result.installedFonts }),
           next: "Not added. A font the editor named: ask them whether they will add its file or which installed font to use. A font you chose: use an installed one." }),
-        ...(result.problems.length && { problems: result.problems }),
+        ...(problems.length && { problems }),
         ...(previewCameraMotion.length && { cameraMotion: previewCameraMotion.slice(0, 20), cameraMotionNext: CAMERA_MOTION_NEXT }),
+        ...(result.keepClear && { keepClear: result.keepClear }),
+        ...(!result.media?.graphic?.fullFrame && result.checks.some(c => c.backgroundJpeg || c.coveredPercent) && {
+          clearance: "For a graphic meant to sit beside the speaker, compare the pictures with and without it. Check the whole speaker, including shoulders, hands and mic. opaqueBox bounds solid pixels in frame fractions. coveredPercent measures actual overlap with each keepClear area in order. If anything is covered unintentionally, adjust framing or layout and check again through the move and hold.",
+        }),
         checks, ...(result.checkAt !== undefined && { checkAt: result.checkAt }), renderSeconds: round3(result.renderMs / 1000),
       };
       return { content: [{ type: "text", text: JSON.stringify(summary) }, ...checkPictures(result.checks)] };

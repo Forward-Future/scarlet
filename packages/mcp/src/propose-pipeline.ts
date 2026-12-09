@@ -496,11 +496,27 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
         // crop and other layers), which can differ from the graphic's standalone preview.
         const sample = insertFrames(cues.inserts);
         if (sample.length) {
-          const got = await client.timelinePictures(projectId, {
-            version: saved.version, times: sample.map(s => s.at), width: 640,
-          }, AbortSignal.timeout(30_000)).catch(withoutOnce("the saved insert pictures", undefined));
+          // The saved crop may differ from the preview. Hide only the sampled overlays in
+          // a private comparison on the same version, so a hidden arm or mic is visible.
+          const compare = sample.filter(({ cue, at }) => cue.overlay && at >= cue.from && at < cue.to);
+          const ops = [...new Set(compare.map(s => s.cue.clip))].map(clipId => ({
+            op: "updateClip", clipId, patch: { enabled: false },
+          }));
+          const [under, got] = await Promise.all([
+            ops.length ? client.timelinePictures(projectId, {
+              version: saved.version, times: compare.map(s => s.at), width: 640, ops,
+            }, AbortSignal.timeout(30_000)).catch(withoutOnce("the picture behind the saved graphics", undefined)) : undefined,
+            client.timelinePictures(projectId, {
+              version: saved.version, times: sample.map(s => s.at), width: 640,
+            }, AbortSignal.timeout(30_000)).catch(withoutOnce("the saved insert pictures", undefined)),
+          ]);
+          const clean = new Map(under?.pictures.map(p => [p.time, p.jpeg]));
           for (const [i, p] of got?.pictures.entries() ?? []) {
             const { cue } = sample[i]!;
+            const background = cue.overlay && clean.get(p.time);
+            if (background) pictures.push(
+              { type: "text", text: `At ${p.time.toFixed(3)} s without the sampled overlays. Compare with the saved frame next.` },
+              { type: "image", mimeType: "image/jpeg", data: background });
             const spoken = cue.during || cue.after
               ? ` · During “${cue.during ?? "—"}” · After “${cue.after ?? "—"}”`
               : " · No transcript words nearby";
@@ -509,7 +525,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
           }
         }
       }
-      return { cues, pictures };
+      return { cues, pictures, checkSpeaker: cues.inserts.some(c => c.overlay) };
     }
     const [{ bare, beneath, returns, motion }, briefNow, framedNow, insetNow, eyesNow, snapNow, edgesNow, inserts] = await together(
       async () => checked ? await readProject().then(({ project }) => ({
@@ -568,6 +584,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       ...(graphicReturnHolds.length && { graphicHoldsDuringReturn: graphicReturnHolds.slice(0, 20), graphicHoldsDuringReturnNext: GRAPHIC_HOLDS_DURING_RETURN_NEXT }),
       ...(briefNow?.unread.length && { recordingCutsUnread: briefNow.unread }),
       ...(inserts && { visualCues: inserts.cues, visualCuesNext: "Transcript around each insert on the saved cut. Compare the crop with the words during and just after it. A hiddenRecording gives the underlying source time for media_frame. A later cut can change these times." }),
+      ...(inserts?.checkSpeaker && { clearanceNext: "For visuals meant to sit beside the speaker, compare the shot with and without the overlay during the entrance, hold and exit. If it hides shoulders, hands, mic or face, make room with a smooth camera move timed to the entrance, even at 0:00, or change the layout. Verify the revision. If you cannot see the pictures, say what remains unchecked." }),
       ...(uneven.length && { pictureFromSound: uneven, pictureFromSoundNext: PICTURE_FROM_SOUND_NEXT }),
       ...(stepped.length && { outOfStep: stepped, outOfStepNext: OUT_OF_STEP_NEXT }),
       ...(oneEditNext && { oneEdit: { listed: body.timelineEdits!.length }, oneEditNext }),

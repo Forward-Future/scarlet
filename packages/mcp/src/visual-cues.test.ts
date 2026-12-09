@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { applyOps, emptyTimeline, makeMediaClip, makeTrack, type MediaAsset } from "@scarlet/timeline";
+import { applyOps, emptyTimeline, makeMediaClip, makeTrack, Transform, type MediaAsset } from "@scarlet/timeline";
 import { changedInserts, graphicChecks, insertCues, insertFrames, visualWords } from "./visual-cues.js";
 
 const media: MediaAsset[] = [
@@ -31,7 +31,7 @@ describe("checking pictures against the saved narration", () => {
   it("shows a reading continuing past a retimed graphic, and the parked recording's matching frame", async () => {
     const { tl, read } = scene();
     expect(await insertCues(null, tl, media, read)).toEqual({ version: "saved", inserts: [{
-      clip: "quote", kind: "graphic", name: "Plan", from: 1, to: 3, before: "Notice", during: "the delay", after: "of four days.",
+      clip: "quote", kind: "graphic", name: "Plan", overlay: true, from: 1, to: 3, before: "Notice", during: "the delay", after: "of four days.",
       hiddenRecording: { mediaId: "recording", sourceTime: 104 },
     }] });
     expect(read.mock.calls).toEqual([["camera", false]]);
@@ -113,6 +113,41 @@ describe("checking pictures against the saved narration", () => {
       version: "saved",
       inserts: [{ kind: "video", name: "Screen", from: 2, to: 5 }],
     });
+  });
+
+  it.each(["graphic", "image"] as const)("rechecks an unchanged %s when only its backing camera moves", async kind => {
+    const { tl, read } = scene();
+    const assets = media.map(m => m.id === "card" ? { ...m, kind } : m);
+    const camera = tl.tracks[0]!.clips[0]!;
+    const split = applyOps(tl, [{ op: "splitClip", clipId: camera.id, at: 1.5, newClipId: "right" }]);
+    expect(changedInserts(tl, split, assets)).toEqual([]);
+    const framed = applyOps(split, [{ op: "updateClip", clipId: "right", patch: { transform: Transform.parse({ x: -0.1, scale: 1.2 }) } }]);
+    expect(await insertCues(tl, framed, assets, read)).toMatchObject({ inserts: [{ clip: "quote", overlay: true }] });
+
+    const glide = applyOps(tl, [{ op: "updateClip", clipId: camera.id, patch: { keyframes: [
+      { time: 1, transform: { x: 0 }, ease: "easeInOut" }, { time: 1.75, transform: { x: -0.1 } },
+    ] } }]);
+    expect(await insertCues(tl, glide, assets, read)).toMatchObject({ inserts: [{ clip: "quote", cameraEntry: { from: 1, to: 1.75 } }] });
+    expect(changedInserts(glide, tl, assets)).toMatchObject([{ clip: "quote" }]);
+    const ripple = applyOps(glide, [{ op: "rippleDelete", start: 0.2, end: 0.6 }]);
+    expect(changedInserts(glide, ripple, assets)).toEqual([]);
+  });
+
+  it("ignores reframing above, outside or hidden behind a card, and under full-frame graphics", () => {
+    const { tl } = scene();
+    const above = makeTrack("video", "Upper");
+    above.clips = [makeMediaClip("camera", 0, 3, 0, { volume: 0 })];
+    tl.tracks.push(above);
+    const before = structuredClone(tl);
+    const shift = Transform.parse({ x: -0.1, scale: 1.2 });
+    above.clips[0]!.transform = shift;
+    tl.tracks[0]!.clips[1]!.transform = shift;
+    tl.tracks[2]!.clips[0]!.transform = shift;
+    expect(changedInserts(before, tl, media)).toEqual([]);
+    tl.tracks[0]!.clips[0]!.transform = shift;
+    const full = media.map(m => m.id === "card" ? { ...m, graphic: { source: "card.html", fullFrame: true } } : m);
+    expect(changedInserts(before, tl, full)).toEqual([]);
+    expect(changedInserts(before, tl, media)).toMatchObject([{ clip: "quote" }]);
   });
 
   it("ignores downstream inserts shifted in lockstep by an upstream ripple cut, but flags an insert touching the cut", () => {

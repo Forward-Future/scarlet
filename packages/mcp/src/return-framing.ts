@@ -361,4 +361,4 @@ export function newReturnFramings(
 
 export const RETURN_FRAMING_NEXT =
   `Each item in returnFraming has either the opening shot (\`opening: true\`) or a full-screen overlay (\`overlay\`) ending at \`from\` onto \`shows\`, which then changes framing (\`framingCut\` or smooth \`zoomMove\`) or hits a jump cut (\`jumpCut\`) \`seconds\` later at \`to\`. ` +
-  "To avoid a jarring shift right at the start of the video or right after returning from full-screen B-roll, land already in the target framing when the video opens or the overlay ends (including when opening or returning straight into a split-screen or side-shift instead of starting wide and cutting or zooming in right away), hold the framing steady through the next beat, or extend the overlay onto the cut — or leave it if the move is intentional.";
+  "Check whether the shift is intentional. Keep a smooth move that makes room as a graphic enters, including at 0:00. For an unwanted jump, land already in the target framing, hold the shot through the next beat, or extend the overlay onto the cut.";

@@ -245,6 +245,28 @@ describe("timeline_framing", () => {
   const proposed = () => sent("/projects/prj_test/changes").map(r => r.body as { ops: Array<{ op: string; clipId: string; patch: { transform: Record<string, number>; keyframes: unknown[] } }> });
   const framings = [{ at: 0, show: [25, 20, 70, 70], within: [20, 5, 90, 95] }, { at: 9.5, show: [30, 28, 52, 40] }];
 
+  it("previews and saves the same opening move when given a duration, and starts settled otherwise", async () => {
+    mock.state.timeline!.tracks = mock.state.timeline!.tracks.filter(t => t.id !== "v2");
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      const opening = { at: 0, show: [24, 0, 100, 76] };
+      const preview = async (over?: number) => {
+        const result = await ok(c, "timeline_framing", { mediaId: "scr", framings: [{ ...opening, over }], preview: true });
+        return JSON.parse(textOf(result).split("\n")[0]!).framings[0];
+      };
+      expect(await preview()).toMatchObject({ arrives: "cut", settles: 0 });
+      expect(await preview(0)).toMatchObject({ arrives: "cut", settles: 0 });
+      expect(await preview(0.75)).toMatchObject({ arrives: "move", settles: 0.75 });
+      expect(proposed()).toHaveLength(0);
+      const pictures = sent("/projects/prj_test/timeline-pictures").at(-1)!.body as { ops: unknown[] };
+      await ok(c, "timeline_framing", { mediaId: "scr", framings: [{ ...opening, over: 0.75 }], reason: "Move in as the video opens." });
+      const { ops } = proposed()[0]!;
+      expect(ops).toEqual(pictures.ops);
+      expect(ops[0]!.patch.keyframes).toMatchObject([{ time: 0 }, { time: 0.75 }]);
+    } finally { await c.close(); }
+  });
+
   it("fills the video around each area, moves between them across the cut, and reports each frame with its picture", async () => {
     const c = await connect();
     try {
@@ -684,6 +706,7 @@ describe("timeline_framing", () => {
         { from: 6, to: 6.4, seconds: 0.4, shows: ["cam", "s0"], before: ["gfx1"], after: ["gfx2"], throughFade: true },
       ]);
       expect(result.briefNext).toContain("a graphic or overlay fades out to show the picture beneath for that moment");
+      expect(result.clearanceNext).toBeUndefined();
       expect(result.metCut).toBeUndefined();
     } finally { await c.close(); }
   });
@@ -892,7 +915,13 @@ describe("timeline_framing", () => {
       expect(JSON.parse(textOf(res).split("\n")[0]!).visualCues).toMatchObject({
         version: "placed", inserts: [{ name: "Title", from: 0, to: 1, during: "Hello everyone", after: "welcome back." }],
       });
-      expect(sent("/projects/prj_test/timeline-pictures").at(-1)?.body).toMatchObject({ version: "placed", times: [.5] });
+      const shots = sent("/projects/prj_test/timeline-pictures").map(r => r.body);
+      expect(shots).toContainEqual({ version: "placed", times: [.5], width: 640,
+        ops: [{ op: "updateClip", clipId: "title", patch: { enabled: false } }] });
+      expect(shots).toContainEqual({ version: "placed", times: [.5], width: 640 });
+      expect(textOf(res)).toContain("shoulders");
+      expect(res.content.filter(p => p.type === "image")).toHaveLength(2);
+      expect(mock.state.timeline!.tracks.at(-1)!.clips[0]!.enabled).not.toBe(false);
       expect(res.content.at(-1)).toMatchObject({ type: "image", data: "/9j/4A==" });
 
       // Re-cropping the placed insert without changing its timing still returns updated visualCues and a composition picture.
