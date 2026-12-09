@@ -39,6 +39,29 @@ export function videoFormat({ kind, width, height, fps }: MediaAsset): Partial<P
   return { width, height, aspect: preset ? preset[0] as ProjectSettings["aspect"] : "custom", ...(fps && fps > 0 ? { fps } : {}) };
 }
 
+type Format = NonNullable<ReturnType<typeof videoFormat>>;
+
+/** Shapes a video is published in, best first. A shape that is none of them, such as a laptop screen's, comes last. */
+const SHAPES = ["16:9", "9:16", "1:1", "4:5"];
+const rank = (format: Format) => {
+  const at = SHAPES.indexOf(format.aspect!);
+  return at < 0 ? SHAPES.length : at;
+};
+
+/** Whether one video's format is better than another's: a better shape, or the same shape at a larger size. */
+export const betterVideoFormat = (current: Format, other: Format) =>
+  rank(other) < rank(current) || (rank(other) === rank(current) && other.width! * other.height! > current.width! * current.height!);
+
+/** The best project format among a batch of imported media, or undefined when none is a video with dimensions. */
+export function bestVideoFormat(media: readonly MediaAsset[]): Format | undefined {
+  let best: Format | undefined;
+  for (const item of media) {
+    const format = videoFormat(item);
+    if (format && (!best || betterVideoFormat(best, format))) best = format;
+  }
+  return best;
+}
+
 export function createProject(name: string, settings: Partial<ProjectSettings> = {}, chatModel?: Project["chatModel"]): Project {
   const aspect = settings.aspect ?? "16:9";
   const dims = ASPECT_PRESETS[aspect] ?? { width: 1920, height: 1080 };

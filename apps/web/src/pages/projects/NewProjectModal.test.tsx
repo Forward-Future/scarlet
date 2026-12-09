@@ -1,11 +1,14 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject, type MediaAsset } from "@scarlet/timeline";
 import type { LibraryMediaProject } from "@scarlet/shared";
 import * as client from "../../lib/client";
+import * as linkedDevices from "../../lib/linkedDevices";
+import * as imports from "../../components/media/UploadDropzone";
+import { useProjectStore } from "../../stores/project";
 import type { ScarletApi } from "../../lib/api";
 import { useModelPreferences } from "../../stores/modelPicker";
 import * as deviceProjects from "./deviceProjects";
@@ -322,4 +325,123 @@ it("shows folder videos from Scarlet and enabled folders, deduplicates against p
   } finally {
     Object.defineProperty(window, "location", { value: prevLocation, configurable: true });
   }
+});
+
+const computers = [
+  { id: "local", name: "Laptop" },
+  { id: "studio", name: "Mac Studio" },
+  { id: "mini", name: "Mac mini" },
+];
+const localButton = (label: string) => [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === label)!;
+const firstVideo = () => container.querySelector<HTMLInputElement>(".remote-video-row input")!;
+function LocalWorkspace() {
+  const { pathname, search } = useLocation();
+  return <p>{pathname}{search}</p>;
+}
+const showLocalProject = async (homes = computers, initialFiles: string[] = []) => {
+  await act(async () => root.render(<MemoryRouter><Routes>
+    <Route path="/" element={<NewProjectModal homes={homes} initialFiles={initialFiles} empty={false} notice="" onClose={vi.fn()} />} />
+    <Route path="/p/:id" element={<LocalWorkspace />} />
+  </Routes></MemoryRouter>));
+};
+const studioLibrary = {
+  canSendVideos: true,
+  projects: [{ id: "p1", name: "Shoot", files: [
+    { id: "med_take", name: "Interview.mov", kind: "video", storage: "library" },
+  ] }],
+};
+
+it("keeps the project here while mixing linked libraries, and retries only the batch still needed", async () => {
+  const project = createProject("Interview");
+  const make = vi.spyOn(useProjectStore.getState(), "createProject").mockResolvedValue(project);
+  const studio = mockPeerClient({ libraryMedia: vi.fn().mockResolvedValue(studioLibrary) });
+  const mini = mockPeerClient({ libraryMedia: vi.fn().mockResolvedValue({
+    canSendVideos: true, projects: [], folderVideos: [{ id: "fv_demo", name: "Demo.mp4", folderName: "Movies", size: 6000 }],
+  }) });
+  vi.spyOn(client, "clientForDevice").mockImplementation(id => id === "studio" ? studio : mini);
+  const receive = vi.spyOn(linkedDevices, "deviceCall").mockResolvedValueOnce({ ok: true })
+    .mockRejectedValueOnce(new Error("Reconnect Mac mini.")).mockResolvedValue({ ok: true });
+  await showLocalProject();
+  expect(studio.libraryMedia).not.toHaveBeenCalled();
+  await act(async () => localButton("From another computer").click());
+  await act(async () => firstVideo().click());
+  expect(container.querySelector<HTMLInputElement>("#np-name")!.value).toBe("Interview");
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Videos from"]')!.click());
+  const miniOption = [...container.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "Mac mini")!;
+  await act(async () => miniOption.click());
+  expect(firstVideo().checked).toBe(false);
+  await act(async () => firstVideo().click());
+  expect(container.querySelector("#np-home")?.textContent).toBe("This device");
+  expect(container.querySelector<HTMLInputElement>("#np-name")!.value).toBe("Interview");
+  await act(async () => localButton("From another computer").click());
+  expect(container.querySelector(".new-project-files")?.textContent).toContain("Interview.mov · Mac Studio");
+  expect(container.querySelector(".new-project-files")?.textContent).toContain("Demo.mp4 · Mac mini");
+  expect(receive).not.toHaveBeenCalled();
+  await act(async () => localButton("Create project").click());
+  expect(container.textContent).toContain("Your project was created. Reconnect Mac mini.");
+  expect(receive).toHaveBeenNthCalledWith(1, "/receive", "POST", {
+    source: "studio", projectId: project.id, videos: [{ source: "project", id: "med_take", importId: expect.any(String) }],
+  });
+  expect(receive).toHaveBeenNthCalledWith(2, "/receive", "POST", {
+    source: "mini", projectId: project.id, videos: [{ source: "folder", id: "fv_demo", importId: expect.any(String) }],
+  });
+  await act(async () => localButton("Continue").click());
+  expect(receive).toHaveBeenCalledTimes(3);
+  expect(receive.mock.calls[2]).toEqual(receive.mock.calls[1]);
+  expect(make).toHaveBeenCalledExactlyOnceWith({ name: "Interview" });
+  expect(studio.createProject).not.toHaveBeenCalled();
+  expect(mini.createProject).not.toHaveBeenCalled();
+  expect(container.textContent).toBe(`/p/${project.id}?panel=media`);
+});
+
+it("copies videos alongside chosen files and keeps a disconnected source’s selection removable", async () => {
+  const project = createProject("Local");
+  const make = vi.spyOn(useProjectStore.getState(), "createProject").mockResolvedValue(project);
+  const enqueue = vi.spyOn(imports, "enqueueImports").mockResolvedValue(undefined);
+  const receive = vi.spyOn(linkedDevices, "deviceCall").mockResolvedValue({ ok: true });
+  const studio = mockPeerClient({ libraryMedia: vi.fn().mockResolvedValue(studioLibrary) });
+  vi.spyOn(client, "clientForDevice").mockReturnValue(studio);
+  const files = ["/local/Local.mp4"];
+  const online = computers.slice(0, 2);
+  await showLocalProject(online, files);
+  await act(async () => localButton("From another computer").click());
+  await act(async () => firstVideo().click());
+  await showLocalProject([], files);
+  expect(localButton("Create project").disabled).toBe(true);
+  expect(container.textContent).toContain("Mac Studio is offline");
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Remove Interview.mov from Mac Studio"]')!.click());
+  expect(localButton("Create project").disabled).toBe(false);
+  await showLocalProject(online, files);
+  await act(async () => firstVideo().click());
+  await act(async () => localButton("Create project").click());
+  expect(make).toHaveBeenCalledExactlyOnceWith({ name: "Local" });
+  expect(receive).toHaveBeenCalledOnce();
+  expect(enqueue).toHaveBeenCalledWith(project.id, files, expect.anything());
+  expect(container.textContent).toBe(`/p/${project.id}?panel=media`);
+});
+
+it("explains an older source before creating a project and shows its videos after an update", async () => {
+  const studio = mockPeerClient({ libraryMedia: vi.fn().mockResolvedValueOnce({ projects: studioLibrary.projects })
+    .mockResolvedValue(studioLibrary) });
+  vi.spyOn(client, "clientForDevice").mockReturnValue(studio);
+  const make = vi.spyOn(useProjectStore.getState(), "createProject");
+  await showLocalProject(computers.slice(0, 2));
+  await act(async () => localButton("From another computer").click());
+  expect(container.textContent).toContain("Update Scarlet on Mac Studio to copy videos from it.");
+  expect(firstVideo()).toBeNull();
+  await act(async () => localButton("Try again").click());
+  expect(firstVideo()).toBeTruthy();
+  expect(make).not.toHaveBeenCalled();
+});
+
+it("never silently creates a local project if its chosen host stops responding", async () => {
+  localStorage.setItem("scarlet.newProjectDevice", "studio");
+  vi.spyOn(client, "clientForDevice").mockReturnValue(mockPeerClient());
+  await showLocalProject();
+  await showLocalProject([]);
+  expect(localButton("Create project").disabled).toBe(true);
+  expect(container.textContent).toContain("Mac Studio is offline");
+  await act(async () => container.querySelector<HTMLButtonElement>("#np-home")!.click());
+  await act(async () => container.querySelector<HTMLElement>('[role="option"]')!.click());
+  expect(localButton("Create project").disabled).toBe(false);
 });

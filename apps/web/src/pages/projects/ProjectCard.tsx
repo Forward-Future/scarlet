@@ -342,7 +342,7 @@ export const ProjectCard = memo(function ProjectCard({ p, lastEdited = relTime(p
           : <Link to={projectAddress(p.id,p.device?.id)} reloadDocument={!!p.device} className="project-link" aria-label={`Open ${p.name}`} data-log-label="Open project"
               aria-describedby={describedBy} onClick={onRowClick}>{contents}</Link>}
         {!!sends?.length && <div className="project-sends">
-          {sends.map(send => <SendProgress key={send.id} send={send} />)}
+          {sends.map(send => <SendProgress key={`${send.source ?? ""}/${send.id}`} send={send} />)}
         </div>}
         {!selecting && !unavailable && !moving && <ProjectActions project={p} homes={homes} here={here} refresh={refresh} onMove={onMove} />}
       </div>

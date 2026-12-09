@@ -201,6 +201,7 @@ export function openDb(path: string, log: (line: string) => void = () => {}): Db
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, peer TEXT NOT NULL,
     since TEXT NOT NULL, sent INTEGER NOT NULL, total INTEGER NOT NULL, imports TEXT NOT NULL
   ) WITHOUT ROWID;`);
+  ensureColumn(db, "files_on_the_way", "match_format", "ALTER TABLE files_on_the_way ADD COLUMN match_format INTEGER NOT NULL DEFAULT 0;");
   // YouTube publish jobs persisted across restarts so rendering and resumable uploads continue automatically (services/youtubePublish.ts).
   db.exec(`CREATE TABLE IF NOT EXISTS youtube_uploads (
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,

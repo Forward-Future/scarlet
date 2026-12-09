@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DeviceIdentity, FolderVideoItem, LibraryMediaProject } from "@scarlet/shared";
 import type { MediaAsset, Project } from "@scarlet/timeline";
 import type { ScarletApi } from "../../lib/api";
@@ -178,8 +178,7 @@ function RemoteVideoThumb({ client, video }: { client: ScarletApi; video: Remote
 }
 
 /**
- * Videos in Scarlet's video folders and projects on another linked computer. Reused inline in New project
- * when "Work from" points at another computer, and inside RemoteLibraryModal from Media inside a remote project.
+ * Videos in a linked computer’s shared folders and projects, for New project and Media.
  */
 export function RemoteLibraryVideos({
   device,
@@ -190,6 +189,8 @@ export function RemoteLibraryVideos({
   disabled = false,
   excludeProjectId,
   existingHashes,
+  copyToThisDevice = false,
+  devicePicker,
   variant = "inline",
 }: {
   device: Pick<DeviceIdentity, "id" | "name" | "kind">;
@@ -200,6 +201,8 @@ export function RemoteLibraryVideos({
   disabled?: boolean;
   excludeProjectId?: string;
   existingHashes?: ReadonlySet<string>;
+  copyToThisDevice?: boolean;
+  devicePicker?: ReactNode;
   variant?: "inline" | "modal";
 }) {
   const [data, setData] = useState<{ projects: LibraryMediaProject[]; folderVideos: FolderVideoItem[] } | null>(null);
@@ -217,10 +220,17 @@ export function RemoteLibraryVideos({
     setData(null);
     setError(null);
     client.libraryMedia()
-      .then(res => { if (live) setData({ projects: res.projects, folderVideos: res.folderVideos ?? [] }); })
+      .then(res => {
+        if (!live) return;
+        if (copyToThisDevice && !res.canSendVideos) {
+          setError(`Update Scarlet on ${device.name} to copy videos from it.`);
+          return;
+        }
+        setData({ projects: res.projects, folderVideos: res.folderVideos ?? [] });
+      })
       .catch(err => { if (live) setError(remoteLibraryError(err, device.name)); });
     return () => { live = false; };
-  }, [client, device.id, device.name, reload]);
+  }, [client, device.id, device.name, reload, copyToThisDevice]);
 
   const videos = useMemo(
     () => (data ? collectRemoteVideos(data.projects, { folderVideos: data.folderVideos, excludeProjectId, existingHashes }) : []),
@@ -239,14 +249,14 @@ export function RemoteLibraryVideos({
     <div className={`remote-library-picker is-${variant}`}>
       <div className="remote-library-head">
         <div className="remote-library-title">
-          {variant === "inline" ? (
+          {devicePicker ?? (variant === "inline" ? (
             <>
               <ComputerIcon device={device} size={13} />
               <span>Videos on {device.name}</span>
             </>
           ) : (
             <span>{loading ? `Looking on ${device.name}…` : plural(selectableCount, "video") + " available"}</span>
-          )}
+          ))}
         </div>
         <div className="remote-library-actions">
           {selected.length > 0 && (
@@ -280,6 +290,7 @@ export function RemoteLibraryVideos({
             value={query}
             disabled={disabled}
             onChange={e => setQuery(e.target.value)}
+            onKeyDown={e => { if (e.key === "Enter") e.preventDefault(); }}
             placeholder="Filter videos…"
             aria-label={`Filter videos on ${device.name}`}
           />

@@ -18,6 +18,7 @@ import { ProjectMoves } from "./moves.js";
 import { FileArrivals } from "./arrivals.js";
 import { IncomingSends } from "./incomingSends.js";
 import { FileSends } from "./sends.js";
+import { VideoRequest, VideoRequests } from "./videoRequests.js";
 import { receiveMediaReuse } from "./mediaReuse.js";
 import { DeviceHandoffs } from "./handoff.js";
 import { saveOnDevice } from "./export.js";
@@ -147,6 +148,7 @@ export class DeviceLinks {
   private kind?: Promise<ComputerKind | undefined>;
   readonly moves: ProjectMoves;
   readonly sends: FileSends;
+  readonly videoRequests: VideoRequests;
   readonly incomingSends: IncomingSends;
   readonly arrivals: FileArrivals;
   readonly library: SharedLibrary;
@@ -200,6 +202,7 @@ export class DeviceLinks {
     void this.handoffs.cleanup().catch(() => {});
     this.moves = new ProjectMoves(this);
     this.sends = new FileSends(this);
+    this.videoRequests = new VideoRequests(this);
     this.incomingSends = new IncomingSends(this);
     this.arrivals = new FileArrivals(this);
     this.library = new SharedLibrary(this);
@@ -526,6 +529,7 @@ export class DeviceLinks {
       this.ctx.db.prepare("UPDATE device_link SET signed_in=0, id=?").run(nextId);
       // Signing out clears previously linked computers so signing back in on one device doesn't resurface them.
       this.ctx.db.prepare("DELETE FROM device_peers WHERE removed=0").run();
+      this.videoRequests.clear();
     })();
     this.deviceId = nextId;
     await this.incomingSends.dropAll().catch(() => {});
@@ -1030,6 +1034,24 @@ export class DeviceLinks {
       return Response.json(this.moves.cancel(DeviceId.parse(url.pathname.split("/").pop()), peerId));
     }
     if (url.pathname.startsWith("/move/")) return this.moves.receive(peerId, url.pathname, req);
+    // The authenticated requester is always the destination. Never accept a third computer or a file path.
+    if (url.pathname === "/videos/send" && req.method === "POST") {
+      const { projectId, videos } = VideoRequest.parse(await readBoundedJson(req, 2 * 1024 * 1024));
+      try {
+        return Response.json(await this.sends.sendRequested(peerId, projectId, videos, req.signal), { status: 202 });
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 404) throw notFound("Video on the other computer");
+        throw new HttpError(400, "unreadable_video", "One of the selected videos can’t be read. Refresh the list and try again.");
+      }
+    }
+    if (url.pathname === "/videos/sends" && req.method === "GET") return Response.json({ sends: this.sends.list(peerId) });
+    if (url.pathname.startsWith("/videos/sends/") && (req.method === "PUT" || req.method === "DELETE")) {
+      const id = z.string().uuid().parse(url.pathname.slice("/videos/sends/".length));
+      if (!this.sends.requestedBy(id, peerId)) throw notFound("Transfer");
+      if (req.method === "DELETE") this.sends.cancel(id);
+      else this.sends.pause(id, z.object({ paused: z.boolean() }).parse(await smallJson(req)).paused);
+      return Response.json({ ok: true });
+    }
     if (url.pathname.startsWith("/send/")) return this.incomingSends.receive(peerId, url, req);
     // Files this computer is sending there, and files that one is sending here.
     if (url.pathname === "/files-on-the-way" && req.method === "GET") return Response.json({ sends: this.sends.goingTo(peerId) });

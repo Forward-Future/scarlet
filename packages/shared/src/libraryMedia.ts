@@ -54,6 +54,8 @@ export interface FolderVideoItem {
 }
 
 export interface LibraryMediaResponse {
+  /** Earlier versions can list their videos but cannot copy them into a project on the requesting computer. */
+  canSendVideos?: boolean;
   projects: LibraryMediaProject[];
   /** Videos discovered in Scarlet's default video folder and any additional enabled folders. */
   folderVideos?: FolderVideoItem[];

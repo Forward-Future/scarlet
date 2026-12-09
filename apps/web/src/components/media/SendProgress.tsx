@@ -30,10 +30,11 @@ export function effectivePhase(send: FileSend): FileSendPhase | undefined {
   return "sending";
 }
 
-export function itemMeta(item: FileSendItem, phase: FileSendPhase | undefined, computer: string): string {
+export function itemMeta(item: FileSendItem, phase: FileSendPhase | undefined, computer: string, receiving = false): string {
+  const destination = receiving ? "this device" : computer;
   switch (item.state) {
     case "done":
-      if (item.reused) return item.size ? `Already on ${computer} · ${fmtBytes(item.size)}` : `Already on ${computer}`;
+      if (item.reused) return item.size ? `Already on ${destination} · ${fmtBytes(item.size)}` : `Already on ${destination}`;
       return item.size ? `Added · ${fmtBytes(item.size)}` : "Added";
     case "queued":
       return item.size ? `Queued · ${fmtBytes(item.size)}` : "Queued";
@@ -44,13 +45,13 @@ export function itemMeta(item: FileSendItem, phase: FileSendPhase | undefined, c
       if (item.size && item.sent > 0) return `Waiting · ${fmtBytes(item.sent)} of ${fmtBytes(item.size)}`;
       return item.size ? `Waiting · ${fmtBytes(item.size)}` : "Waiting";
     case "finishing":
-      return `Saving on ${computer}…`;
+      return `Saving on ${destination}…`;
     case "downloading":
-      return `Downloading on ${computer}…`;
+      return `Downloading on ${destination}…`;
     case "failed":
       return "Failed";
     case "sending":
-      if (phase === "checking") return item.size ? `Checking on ${computer}… · ${fmtBytes(item.size)}` : `Checking on ${computer}…`;
+      if (phase === "checking") return item.size ? `Checking on ${destination}… · ${fmtBytes(item.size)}` : `Checking on ${destination}…`;
       if (phase === "connecting") {
         if (item.size && item.sent > 0) return `Connecting… · ${fmtBytes(item.sent)} of ${fmtBytes(item.size)}`;
         return item.size ? `Connecting… · ${fmtBytes(item.size)}` : "Connecting…";
@@ -59,7 +60,7 @@ export function itemMeta(item: FileSendItem, phase: FileSendPhase | undefined, c
         return item.size ? `Waiting on network… · ${fmtBytes(item.sent)} of ${fmtBytes(item.size)}` : "Waiting on network…";
       }
       if (item.size > 0) return `${pct(Math.min(item.sent / item.size, 0.99))} · ${fmtBytes(item.sent)} of ${fmtBytes(item.size)}`;
-      return "Sending…";
+      return receiving ? "Receiving…" : "Sending…";
   }
 }
 
@@ -80,11 +81,12 @@ function itemGlyph(item: FileSendItem, phase: FileSendPhase | undefined) {
 /** The line under a send's bar, what the connection is, and how full the bar is (undefined while it can't say). */
 export function sendStatus(send: FileSend, computer: string) {
   const { state, sent, total, rate } = send;
+  const destination = send.source ? "this device" : computer;
   const phase = effectivePhase(send);
   const amount = total ? [pct(Math.min(sent / total, 0.99)), `${fmtBytes(sent)} of ${fmtBytes(total)}`] : [];
   const speed = state === "sending" && phase === "sending" && rate ? fmtRate(rate) : "";
   const eta = speed && rate && total > sent ? remainingTimeLabel((total - sent) / rate) : "";
-  const reusedNote = send.reusedFiles ? `${plural(send.reusedFiles, "file")} already there` : "";
+  const reusedNote = send.reusedFiles ? `${plural(send.reusedFiles, "file")} already ${send.source ? "here" : "there"}` : "";
   const route = state === "sending" ? routeInfo(send.route, send.relay) : null;
 
   let parts: string[];
@@ -95,15 +97,15 @@ export function sendStatus(send: FileSend, computer: string) {
   } else if (state === "failed") {
     parts = [...amount, reusedNote];
   } else if (phase === "checking") {
-    parts = [`Checking on ${computer}…`, ...amount, reusedNote];
+    parts = [`Checking on ${destination}…`, ...amount, reusedNote];
   } else if (phase === "connecting") {
     parts = [`Connecting to ${computer}…`, ...amount, reusedNote];
   } else if (phase === "downloading") {
-    parts = [`Downloading on ${computer}…`, ...amount, reusedNote];
+    parts = [`Downloading on ${destination}…`, ...amount, reusedNote];
   } else if (phase === "finishing") {
     parts = sent >= total
-      ? [`Saving on ${computer}…`, total ? fmtBytes(total) : "", reusedNote]
-      : [`Saving ${send.name} on ${computer}…`, ...amount, reusedNote];
+      ? [`Saving on ${destination}…`, total ? fmtBytes(total) : "", reusedNote]
+      : [`Saving ${send.name} on ${destination}…`, ...amount, reusedNote];
   } else if (phase === "stalled") {
     parts = ["Waiting on network…", ...amount, reusedNote];
   } else {
@@ -122,23 +124,26 @@ export function sendStatus(send: FileSend, computer: string) {
   return { statusParts, route, barValue, phase };
 }
 
-/** Files on their way to a project on another computer: how far they are, with Pause and Cancel. */
+/** Progress and controls for files travelling between linked computers. */
 export function SendProgress({ send, detailed = false }: { send: FileSend; detailed?: boolean }) {
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState(false);
   const { state } = send;
-  const computer = cachedComputer(send.destination).name;
+  const computer = cachedComputer(send.source ?? send.destination).name;
   const change = (method: "PUT" | "DELETE", body?: unknown) => {
     setError("");
-    void changeFileSend(method, send.id, body).catch(e => setError(errorMessage(e)));
+    void changeFileSend(method, send.id, body, send.source).catch(e => setError(errorMessage(e)));
   };
 
   const { statusParts, route, barValue, phase } = sendStatus(send, computer);
+  const verb = send.source ? "Receiving" : "Sending";
+  const direction = send.source ? `from ${computer}` : `to ${computer}`;
+  const file = send.files === 1 ? send.name : `file ${send.file} of ${send.files}`;
   const heading = state === "failed"
-    ? (send.files === 1 ? `Couldn’t send ${send.name}` : "Some files weren’t sent")
-    : detailed
-      ? (send.files === 1 ? `Sending ${send.name} to ${computer}` : `Sending file ${send.file} of ${send.files} to ${computer}`)
-      : (send.files === 1 ? `Sending ${send.name}` : `Sending file ${send.file} of ${send.files} · ${send.name}`);
+    ? send.files === 1
+      ? `Couldn’t ${send.source ? "receive" : "send"} ${send.name}`
+      : `Some files weren’t ${send.source ? "received" : "sent"}`
+    : detailed ? `${verb} ${file} ${direction}` : `${verb} ${file}${send.files > 1 ? " · " + send.name : ""}`;
 
   const items = detailed && send.items && send.items.length > 1 ? send.items : undefined;
   const collapsible = !!items && items.length > COLLAPSE_LIMIT;
@@ -158,7 +163,7 @@ export function SendProgress({ send, detailed = false }: { send: FileSend; detai
         : <button type="button" className="btn-quiet" onClick={() => change("PUT", { paused: state !== "paused" })}>{state === "paused" ? "Resume" : "Pause"}</button>}
       <button type="button" className="btn-quiet" onClick={() => change("DELETE")}>{state === "failed" ? "Dismiss" : "Cancel"}</button>
     </div>
-    <ActivityProgress label={`Sending files to ${computer}`} value={barValue}>
+    <ActivityProgress label={`${verb} files ${direction}`} value={barValue}>
       <DotList items={[
         ...statusParts.map((part, i) => (
           i === 0 && part.length > 28
@@ -177,7 +182,7 @@ export function SendProgress({ send, detailed = false }: { send: FileSend; detai
               <li key={`${idx}-${item.name}`} className={`file-send-item is-${item.state}${active ? " is-current" : ""}`}>
                 {itemGlyph(item, phase)}
                 <span className="file-send-item-name" title={item.name}>{item.name}</span>
-                <span className="file-send-item-meta" title={item.error}>{itemMeta(item, phase, computer)}</span>
+                <span className="file-send-item-meta" title={item.error}>{itemMeta(item, phase, computer, !!send.source)}</span>
               </li>
             );
           })}

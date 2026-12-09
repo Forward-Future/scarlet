@@ -171,9 +171,11 @@ export interface FileSendItem {
   error?: string;
 }
 
-/** Files on their way from this computer into a project on another one. It is gone from the list once they are all in. */
+/** A transfer between linked computers. It leaves the list once all its files have arrived. */
 export interface FileSend {
   id: string;
+  /** Set when this computer requested videos from another computer for a project here. */
+  source?: string;
   projectId: string;
   destination: string;
   /** Waiting: the other computer can't be reached, and it carries on by itself once it can. */

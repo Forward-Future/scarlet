@@ -14,6 +14,7 @@ import { hashFileSlice, RESUME_CHECK_BYTES } from "./incomingSends.js";
 import { type DeviceLinks, jsonRequest } from "./links.js";
 import { tryReuseRemoteMedia } from "./mediaReuse.js";
 import { DeviceId, readReply } from "./transport.js";
+import { requestedVideo, type RequestedVideo } from "./videoRequests.js";
 
 const RETRY_MS = 5_000;
 const STALL_MS = 8_000;
@@ -23,7 +24,7 @@ const TARGET_CHUNK_MS = 1_500;
 const STREAM_SLICE_BYTES = 64 * 1024;
 const PAUSE_REASON = Symbol("paused");
 const isLink = (source: string) => /^https?:\/\//i.test(source);
-const itemName = (source: string) => isLink(source) ? source : basename(source);
+const itemName = ({ source, name }: Item) => name ?? (isLink(source) ? source : basename(source));
 
 async function regularFile(file: string) {
   if (!isAbsolute(file)) throw badRequest("file_path", "Choose a file on this device.");
@@ -68,6 +69,9 @@ export async function fileUpload(file: string, { name = basename(file), signal, 
 
 interface Item {
   source: string;
+  /** Only for videos requested by the destination. A managed file's disk name isn't the editor's filename. */
+  video?: RequestedVideo;
+  name?: string;
   importId: string;
   size: number;
   /** Modification time captured when the send began, so changes across pauses or restarts are caught. */
@@ -129,19 +133,23 @@ export class FileSends {
   }
   private get db() { return this.links.ctx.db; }
 
-  list(): FileSend[] {
+  requestedBy(id: string, peer: string) {
+    const job = this.jobs.get(id);
+    return job?.destination === peer && !!job.items[0]?.video;
+  }
+
+  list(requestedBy?: string): FileSend[] {
     const now = Date.now();
-    return [...this.jobs.values()].map(job => {
+    return [...this.jobs.values()].filter(job => !requestedBy || this.requestedBy(job.id, requestedBy)).map(job => {
       const { id, projectId, destination, items } = job;
       const item = items[job.at] ?? items.at(-1)!;
-      const failed = items.filter(i => i.error);
       const state = job.paused ? "paused" : !job.running ? "failed" : job.waiting ? "waiting" : "sending";
       const stalled = state === "sending" && job.phase === "sending" && job.current < item.size &&
         job.lastChunkAt > 0 && now - job.lastChunkAt >= STALL_MS;
       const phase: FileSendPhase | undefined = state === "sending" ? (stalled ? "stalled" : job.phase) : undefined;
       const routeInfo = this.links.peerRoute(destination);
       const fileItems: FileSendItem[] = items.map((entry, idx) => {
-        const name = itemName(entry.source);
+        const name = itemName(entry);
         const sent = entry.done ? entry.size : idx === job.at ? job.current : (entry.sent ?? 0);
         const itemState: FileSendItem["state"] =
           entry.done ? "done"
@@ -159,16 +167,19 @@ export class FileSends {
           sent,
           state: itemState,
           ...(entry.reused && { reused: true }),
-          ...(entry.error && { error: entry.error }),
+          // A local filesystem or decoder error can include paths. Only send a safe description back over the link.
+          ...(entry.error && { error: !requestedBy ? entry.error : entry.errorCode === "insufficient_space"
+            ? "Free up space on this computer and try again." : "Couldn't copy this video. Check the original and try again." }),
         };
       });
       const reused = items.filter(i => i.done && i.reused);
+      const failed = fileItems.filter(i => i.error);
       const reusedFiles = reused.length;
       const reusedBytes = reused.reduce((sum, i) => sum + i.size, 0);
       return {
         id, projectId, destination, state,
         ...(phase && { phase }),
-        name: itemName(item.source),
+        name: itemName(item),
         file: Math.min(job.at + 1, items.length),
         files: items.length,
         sent: items.reduce((sum, i, idx) => sum + (i.done ? i.size : idx === job.at ? job.current : (i.sent ?? 0)), 0),
@@ -178,7 +189,7 @@ export class FileSends {
         items: fileItems,
         ...(reusedFiles > 0 && { reusedFiles, reusedBytes }),
         ...(job.retries > 0 && { retries: job.retries }),
-        ...(failed.length && { error: failed.map(i => `${itemName(i.source)}: ${i.error}`).join(" · ") }),
+        ...(failed.length && { error: failed.map(i => `${i.name}: ${i.error}`).join(" · ") }),
       };
     });
   }
@@ -199,11 +210,33 @@ export class FileSends {
       const info = await regularFile(source);
       return { source, importId: randomUUID(), size: info.size, mtimeMs: info.mtimeMs, sent: 0 };
     }));
+    await this.queue(destination, projectId, items);
+    return { sends: this.list() };
+  }
+
+  async sendRequested(peer: string, projectId: string, videos: RequestedVideo[], signal: AbortSignal) {
+    const items: Item[] = [];
+    // A large library selection must not open thousands of file handles or start concurrent folder rescans.
+    for (const video of videos) {
+      signal.throwIfAborted();
+      const { path, name } = await requestedVideo(this.links.ctx, video, signal);
+      const info = await regularFile(path);
+      items.push({ source: path, video, name, importId: video.importId, size: info.size, mtimeMs: info.mtimeMs, sent: 0 });
+    }
+    // A reply can get lost after queuing. Do not open a second writer for the same import on a retry.
+    const rows = this.db.prepare(`SELECT json_extract(i.value,'$.importId') AS id FROM linked_sends s, json_each(s.job,'$.items') i
+      WHERE json_extract(s.job,'$.destination')=? AND json_extract(s.job,'$.projectId')=?`).all(peer, projectId) as { id: string }[];
+    const queued = new Set(rows.map(r => r.id));
+    const pending = items.filter(item => !queued.has(item.importId));
+    if (pending.length) await this.queue(peer, projectId, pending);
+    return { sends: this.list(peer).filter(send => send.projectId === projectId) };
+  }
+
+  private async queue(destination: string, projectId: string, items: Item[]) {
     const saved: Saved = { id: randomUUID(), projectId, destination, paused: false, items };
     this.db.prepare("INSERT INTO linked_sends(id,job,worker) VALUES(?,?,?)").run(saved.id, JSON.stringify(saved), process.pid);
     // Told before the project opens there, so a request sent at once waits for them.
     this.adopt(saved, await this.announce(saved));
-    return { sends: this.list() };
   }
 
   /** What is still on its way to a project on `peer`, which asks: any engine's here, one that starts again included. */
@@ -221,7 +254,7 @@ export class FileSends {
   }
 
   private async announce({ id, projectId, destination, items }: Saved): Promise<boolean> {
-    const body: Announced = { id, projectId, total: items.reduce((sum, i) => sum + i.size, 0), imports: items.map(i => i.importId) };
+    const body: Announced = { id, projectId, ...(items[0]?.video && { matchFormat: true }), total: items.reduce((sum, i) => sum + i.size, 0), imports: items.map(i => i.importId) };
     try {
       const reply = await this.links.request(destination, "/files-on-the-way", { ...jsonRequest(body), signal: AbortSignal.timeout(5_000) }, { skipOfflineMark: true });
       await reply.body?.cancel();
@@ -440,6 +473,11 @@ export class FileSends {
     const attempt = new AbortController();
     job.attempt = attempt;
     const signal = AbortSignal.any([job.controller.signal, attempt.signal]);
+    if (item.video) {
+      // A permission or library entry may have changed while the send was paused or waiting for its peer.
+      const current = await requestedVideo(this.links.ctx, item.video, signal).catch(() => undefined);
+      if (current?.path !== item.source) throw badRequest("video_unavailable", "This video is no longer shared.");
+    }
     const link = isLink(item.source);
     const initial = link ? undefined : await regularFile(item.source);
     if (initial) {
@@ -466,6 +504,7 @@ export class FileSends {
 
       if (!job.reuseUnsupported && !(item.sent && item.sent > 0)) {
         const reuse = await tryReuseRemoteMedia(this.links, job.destination, job.projectId, item.source, {
+          name: item.name,
           importId: item.importId,
           signal,
           onChecking: () => { job.phase = "checking"; },
@@ -475,7 +514,7 @@ export class FileSends {
         if (reuse.reused) {
           item.reused = true;
           job.waiting = false;
-          this.links.ctx.log(`[devices] send: reused "${itemName(item.source)}" (${item.size} bytes) already on destination`);
+          this.links.ctx.log(`[devices] send: reused "${itemName(item)}" (${item.size} bytes) already on destination`);
           return "done";
         }
         if (reuse.unsupported) job.reuseUnsupported = true;
@@ -500,6 +539,7 @@ export class FileSends {
       job.phase = "connecting";
 
       const init = await fileUpload(item.source, {
+        name: item.name,
         signal,
         onChunk: async (bytes, totalSize) => {
           // Measured again for each try, so the progress is of the file as it is now.
@@ -569,7 +609,7 @@ export class FileSends {
         {
           ...jsonRequest({
             projectId: job.projectId,
-            name: basename(item.source),
+            name: itemName(item),
             size: item.size,
             headHash: item.headHash,
           }),
@@ -601,7 +641,7 @@ export class FileSends {
             {
               ...jsonRequest({
                 projectId: job.projectId,
-                name: basename(item.source),
+                name: itemName(item),
                 size: item.size,
                 headHash: item.headHash,
                 reset: true,
