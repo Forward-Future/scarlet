@@ -54,6 +54,8 @@ function candidate(ctx: Ctx, id: string) {
   if (ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='linked_sends'").get() &&
       ctx.db.prepare("SELECT 1 FROM linked_sends s, json_each(s.job,'$.items') i WHERE json_extract(i.value,'$.source')=?")
         .get(path)) return;
+  if (ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='linked_handoff_graphics'").get() &&
+      ctx.db.prepare("SELECT 1 FROM linked_handoff_graphics WHERE media_id=? AND until_ms>=?").get(id, Date.now())) return;
   return { project, id, path, info, hash: m.hash };
 }
 
@@ -184,10 +186,15 @@ export function scheduleGraphicCompaction(ctx: Ctx) {
   const unsupportedVolumes = new Set<number>();
   let timer: NodeJS.Timeout;
   const run = () => {
+    // Don't scan the catalog during playback, or make a short editing session wait a full cycle afterward.
+    if (editorFirst.editorActive()) {
+      timer = setTimeout(run, 60_000).unref();
+      return;
+    }
     void ctx.track(compactStoredGraphics(ctx, inspected, unsupportedVolumes).then(count => {
       if (count) ctx.log(`[storage] compacted ${count} graphics`);
     }).catch(() => ctx.log("[storage] graphic cleanup will retry when idle")).finally(() => {
-      if (!ctx.shutdown.aborted) timer = setTimeout(run, 15 * 60_000).unref();
+      if (!ctx.shutdown.aborted) timer = setTimeout(run, editorFirst.editorActive() ? 60_000 : 15 * 60_000).unref();
     }));
   };
   timer = setTimeout(run, 60_000).unref();

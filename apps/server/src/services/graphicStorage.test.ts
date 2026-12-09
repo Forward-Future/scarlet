@@ -7,7 +7,10 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createProject, emptyTimeline, makeMediaClip } from "@scarlet/timeline";
 import { resolveFfmpeg } from "@scarlet/render";
 import { createApp, type ScarletApp } from "../app.js";
-import { compactStoredGraphics, prepareGraphicMovie } from "./graphicStorage.js";
+import { Db } from "../db.js";
+import { DeviceHandoffs } from "../devices/handoff.js";
+import { editorFirst } from "./editorFirst.js";
+import { compactStoredGraphics, prepareGraphicMovie, scheduleGraphicCompaction } from "./graphicStorage.js";
 import { storeVersion } from "./timeline.js";
 import * as disk from "./diskSpace.js";
 
@@ -170,4 +173,75 @@ it("finishes an interrupted swap and keeps the backup if the installed file was 
   writeFileSync(path, "incomplete");
   await compactStoredGraphics(ctx);
   expect(hash(readFileSync(backup))).toBe(staged.hash);
+});
+
+it("retries after playback interrupts cleanup, then returns to the regular interval", async () => {
+  const { ctx } = app;
+  ctx.repos.projects.update(project, { archived: true });
+  const active = vi.spyOn(editorFirst, "editorActive").mockReturnValue(true);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const stop = scheduleGraphicCompaction(ctx);
+  const advance = async (ms: number) => {
+    await vi.advanceTimersByTimeAsync(ms);
+    await Promise.allSettled([...ctx.pending]);
+  };
+  try {
+    await advance(60_000);
+    expect(disk.freeDiskBytes).not.toHaveBeenCalled();
+    active.mockReturnValue(false);
+    vi.mocked(disk.freeDiskBytes).mockImplementationOnce(async () => {
+      active.mockReturnValue(true);
+      return 100 * 1024 ** 3;
+    });
+    await advance(60_000);
+    expect(disk.freeDiskBytes).toHaveBeenCalledTimes(1);
+    expect(readFileSync(path)).toEqual(movie);
+    active.mockReturnValue(false);
+    await advance(60_000);
+    expect(statSync(path).size).toBeLessThan(movie.length / 2);
+    const second = "med_later";
+    writeFileSync(join(ctx.paths.media(project), second + ".mov"), movie);
+    ctx.repos.projects.putMedia(project, { ...ctx.repos.projects.getMedia(id)!, id: second, path: second + ".mov", hash: hash(movie) }, "ready");
+    await advance(14 * 60_000);
+    expect(disk.freeDiskBytes).toHaveBeenCalledTimes(2);
+    await advance(60_000);
+    expect(disk.freeDiskBytes).toHaveBeenCalledTimes(3);
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
+});
+
+it("protects the advertised bytes of a linked hand-off from another engine until its last offer expires", async () => {
+  const { ctx } = app;
+  const db = new Db(ctx.paths.db);
+  const handoffs = new DeviceHandoffs({ ...ctx, db });
+  const day = 86_400_000;
+  const start = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const offer = async (size: number) => {
+    const response = await handoffs.offer("peer", { files: [{ path: "Media/Title.mov", source: path, size }], mediaBytes: size });
+    return await response.json() as { files: { source: string; size: number }[]; mediaBytes: number };
+  };
+  try {
+    // A hand-off starting after conversion begins must still stop the final swap.
+    vi.mocked(disk.freeDiskBytes).mockImplementationOnce(async () => {
+      await offer(movie.length);
+      return 100 * 1024 ** 3;
+    });
+    expect(await compactStoredGraphics(ctx)).toBe(0);
+    clock.mockReturnValue(start + day / 2);
+    const next = await offer(movie.length);
+    clock.mockReturnValue(start + day + 1);
+    expect(await compactStoredGraphics(ctx)).toBe(0);
+    const download = handoffs.read("peer", next.files[0]!.source);
+    expect(download.headers.get("content-length")).toBe(String(movie.length));
+    expect(Buffer.from(await download.arrayBuffer())).toEqual(movie);
+    clock.mockReturnValue(start + 2 * day);
+    expect(await compactStoredGraphics(ctx)).toBe(1);
+    // A graphic compacted between building the file list and making the offer advertises its new size.
+    const size = statSync(path).size;
+    expect(size).toBeLessThan(movie.length);
+    expect(await offer(movie.length)).toMatchObject({ files: [{ size }], mediaBytes: size });
+  } finally { db.close(); }
 });
