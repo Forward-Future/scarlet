@@ -89,6 +89,7 @@ function buildRows(
     ...pair("prevEdit", "nextEdit", "Previous / next edit or call", "Edit or call card"),
     ...pair("stepBack", "stepForward", "Back / forward 1 second (1 frame with Shift)", "Preview"),
     ...speedRow(),
+    ...single("chatSend", "Send message", "Chat box"),
     ...single("chatBack", "Rewind while typing", "Chat box"),
     ...single("chatPause", "Play / pause while typing", "Chat box"),
     ...single("chatForward", "Play forward while typing", "Chat box"),

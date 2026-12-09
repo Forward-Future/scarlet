@@ -5,6 +5,7 @@ import type { MessageTimestamp } from "../../lib/messageTimestamps";
 import { errorMessage } from "../../lib/client";
 import { isComposing } from "../../lib/hotkeys";
 import { lutMention, useLutsStore } from "../../stores/luts";
+import { matchesBinding, useShortcutsStore } from "../../stores/shortcuts";
 import { skillCommands, useSkillsStore, type SkillCommand } from "../../stores/skills";
 import { styleGuideCommands, useStyleGuidesStore } from "../../stores/styleGuides";
 import { Icon } from "../ui/primitives";
@@ -34,6 +35,7 @@ interface Props {
  * follows the sign filters the list, ↑ ↓ light a row, Enter or Tab puts its name in the box and Esc puts the list away.
  */
 export function SkillCommandInput({ inputRef, value, skills, id, placeholder, timestamps, onTimestamp, onChange, onSubmit, plain, openListTick, disabled, ariaLabel }: Props) {
+  const sendKey = useShortcutsStore(s => s.bindings.chatSend);
   const list = useTokenList(inputRef, value, onChange);
   const { caret, index } = list;
   const [, setSearch] = useSearchParams();
@@ -162,23 +164,27 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
           if (isComposing(e)) return;
           if (open && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
             if (list.navigate(e, matchCount)) return;
-            if (e.key === "Enter" || (e.key === "Tab" && (activeSkill || activeLut || activeStyle || createSelected))) {
+            // Enter still completes a suggestion. A complete or unmatched command follows the normal send shortcut.
+            const exact = e.key === "Enter" && activeName === query && caret === token?.end;
+            if ((e.key === "Enter" || e.key === "Tab") && !exact && (createSelected || activeSkill || activeLut || activeStyle)) {
               e.preventDefault();
-              if (createSelected) {
-                if (!e.repeat) createAction();
-              } else if (e.key === "Enter" && activeName === query && caret === token?.end) onSubmit();
+              if (e.repeat) return;
+              if (createSelected) createAction();
               else if (activeSkill) chooseSkill(activeSkill);
               else if (activeLut) chooseLut(activeLut);
               else if (activeStyle) chooseStyle(activeStyle);
-              else if (mode === "skill" && status === "error") void load();
-              else if (mode === "style" && styleStatus === "error") void loadStyleGuides();
-              // A command no row matches still sends: the send says when no skill has that name, and one of Scarlet's
-              // built-in commands runs with or without a skill that guides it.
-              else if (e.key === "Enter" && caret === token?.end && !e.repeat) onSubmit();
               return;
             }
+            if (e.key === "Enter" && !exact) {
+              const retry = mode === "skill" ? status === "error" && load : styleStatus === "error" && loadStyleGuides;
+              if (retry || caret !== token?.end) {
+                e.preventDefault();
+                if (retry && !e.repeat) void retry();
+                return;
+              }
+            }
           }
-          if (e.key === "Enter" && !e.shiftKey) {
+          if (e.key === "Enter" && !e.shiftKey && (sendKey === "Enter" || matchesBinding(e, sendKey))) {
             e.preventDefault();
             // Held down, Enter is one press: its repeats don't send whatever the box shows next.
             if (!e.repeat) onSubmit();
