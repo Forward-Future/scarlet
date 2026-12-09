@@ -179,11 +179,11 @@ it("plays the timeline on screen as itself while the edit's new timeline hasn't 
   expect(video()?.hasAttribute("src")).toBe(false);
   await act(async () => player.play());
   expect(stream).toHaveBeenCalledTimes(1);
-  expect(loader).toHaveBeenCalledWith(PRJ, shown.version);
+  expect(loader).toHaveBeenCalledWith(PRJ, shown.version, project.settings.fps);
   // Once the new timeline is read, the stream that was playing plays the new version.
   await act(async () => open({ project: { ...project, head: "v_new" }, timeline: { ...shown, version: "v_new" }, renders: [saved], fullRenderKeys: keys }));
   await act(async () => player.play());
-  expect(loader).toHaveBeenLastCalledWith(PRJ, "v_new");
+  expect(loader).toHaveBeenLastCalledWith(PRJ, "v_new", project.settings.fps);
   // A player opened then plays the new version's saved file.
   await act(async () => root.unmount());
   root = createRoot(container);
