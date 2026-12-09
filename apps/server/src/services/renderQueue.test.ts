@@ -1710,8 +1710,14 @@ it.each(["playback", "full", "export"] as const)("rebuilds %s after an overlay-e
   expect(kind === "playback" ? draw : encode).toHaveBeenCalledTimes(2);
 });
 
-it("rebuilds a queued export that used the old speed ramp timing", async () => {
+it.each([
+  { before: "native", now: "native" }, { before: "native", now: "FFmpeg" }, { before: "FFmpeg", now: "native" },
+])("rebuilds a queued export that used the old speed ramp timing ($before to $now)", async ({ before, now }) => {
   const { ctx } = workspace;
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  ctx.repos.settings.update({ render: { hwaccel: "auto" } });
+  const renderer = (name: string) => vi.stubEnv("SCARLET_NATIVE_FRAMES", name === "native" ? process.execPath : "off");
+  renderer(now);
   ctx.repos.projects.putMedia(project.id, { id: "camera", kind: "video", name: "Camera", path: "camera.mp4",
     duration: 30, fps: project.settings.fps, hasAudio: true }, "ready");
   const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 3 }]);
@@ -1725,7 +1731,11 @@ it("rebuilds a queued export that used the old speed ramp timing", async () => {
   await settle();
   const current = ctx.repos.renders.get(job.id)!;
   const saved = ctx.repos.projects.get(project.id)!;
+  renderer(before);
   const previous = computeRenderContentKey(ctx, new Map(), saved, input, current, undefined, false, undefined, "before-ramp-audio");
+  renderer(now);
+  const priorOnCurrentRenderer = computeRenderContentKey(ctx, new Map(), saved, input, current, undefined, false, undefined, "before-ramp-audio");
+  expect(previous === priorOnCurrentRenderer).toBe(before === now);
   expect(previous).toBeTruthy();
   expect(previous).not.toBe(current.previewContentKey);
   const old = { ...current, previewContentKey: previous };

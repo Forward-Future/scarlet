@@ -478,14 +478,19 @@ fn resolve_library_target(current: &Path, picked: &Path, home: &Path) -> Result<
     })
 }
 
+// The desktop engine publishes a fresh session and rebuilds the linked-file list from SQLite before
+// reporting ready. Like SQLite's shared memory, these root files belong only to the running engine.
+// Never transfer old credentials or compare a regenerated file to the previous session's copy.
+const REBUILT_ON_OPEN: [&str; 3] = ["scarlet.db-shm", "desktop-session.json", "linked-media.json"];
+
 /// Visit each entry a library move will copy. Both the space check and the copy use this list.
 fn visit_library(root: &Path, relative: &Path, visit: &mut impl FnMut(&Path, &fs::Metadata) -> io::Result<()>) -> io::Result<()> {
     for entry in fs::read_dir(root.join(relative))? {
         let entry = entry?;
         let name = entry.file_name();
-        if relative.as_os_str().is_empty() && name == "scarlet.db-shm" { continue; }
         let meta = fs::symlink_metadata(entry.path())?;
         if linked(&meta) || !(meta.is_file() || meta.is_dir()) { continue; }
+        if meta.is_file() && relative.as_os_str().is_empty() && REBUILT_ON_OPEN.iter().any(|n| name == *n) { continue; }
         let path = relative.join(name);
         visit(&path, &meta)?;
         if meta.is_dir() { visit_library(root, &path, visit)?; }
@@ -553,21 +558,28 @@ impl LibraryCopy {
     }
 }
 
-/// Create each entry exclusively. On failure, undo only this copy's work, including empty directories it created.
-fn copy_library_dir(src: &Path, dst: &Path) -> io::Result<LibraryCopy> {
+// Check even the old session files before removing them. A change can mean another engine opened the source.
+fn original_root(src: &Path) -> io::Result<Vec<(PathBuf, fs::Metadata)>> {
     let root = fs::symlink_metadata(src)?;
     if !root.is_dir() || linked(&root) {
         return Err(io::Error::other("The original library folder is unavailable."));
     }
     let mut originals = vec![(src.to_owned(), root)];
-    // SQLite rebuilds this file on open. Remove the old one only if it was already here and stayed unchanged.
-    let shm = src.join("scarlet.db-shm");
-    match fs::symlink_metadata(&shm) {
-        Ok(meta) if meta.is_file() && !linked(&meta) => originals.push((shm, meta)),
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
+    for name in REBUILT_ON_OPEN {
+        let file = src.join(name);
+        match fs::symlink_metadata(&file) {
+            Ok(meta) if meta.is_file() && !linked(&meta) => originals.push((file, meta)),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
     }
+    Ok(originals)
+}
+
+/// Create each entry exclusively. On failure, undo only this copy's work, including empty directories it created.
+fn copy_library_dir(src: &Path, dst: &Path) -> io::Result<LibraryCopy> {
+    let originals = original_root(src)?;
     let mut copied = LibraryCopy { originals, destinations: Vec::new() };
     let mut files = Vec::new();
     let mut dirs = Vec::new();
@@ -663,18 +675,7 @@ fn same_contents(from: &Path, before: &fs::Metadata, to: &Path) -> io::Result<bo
 
 /// A different complete file may have changed on either drive. Keep both and stay on the original library.
 fn copy_library_dir_resuming(src: &Path, dst: &Path) -> io::Result<LibraryCopy> {
-    let root = fs::symlink_metadata(src)?;
-    if !root.is_dir() || linked(&root) {
-        return Err(io::Error::other("The original library folder is unavailable."));
-    }
-    let mut originals = vec![(src.to_owned(), root)];
-    let shm = src.join("scarlet.db-shm");
-    match fs::symlink_metadata(&shm) {
-        Ok(meta) if meta.is_file() && !linked(&meta) => originals.push((shm, meta)),
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
+    let originals = original_root(src)?;
     let mut copied = LibraryCopy { originals, destinations: Vec::new() };
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
@@ -728,11 +729,7 @@ fn copy_library_dir_resuming(src: &Path, dst: &Path) -> io::Result<LibraryCopy> 
 fn verified_originals(src: &Path, dst: &Path) -> io::Result<LibraryCopy> {
     if !plain_dir(src)? { return Ok(LibraryCopy { originals: Vec::new(), destinations: Vec::new() }); }
     let mut destinations = Vec::new();
-    let mut originals = vec![(src.to_owned(), fs::symlink_metadata(src)?)];
-    let shm = src.join("scarlet.db-shm");
-    if let Ok(meta) = fs::symlink_metadata(&shm) {
-        if meta.is_file() && !linked(&meta) { originals.push((shm, meta)); }
-    }
+    let mut originals = original_root(src)?;
     visit_library(src, Path::new(""), &mut |path, meta| {
         let from = src.join(path);
         let to = dst.join(path);
@@ -1285,6 +1282,66 @@ mod tests {
         copy.remove_source().unwrap();
         assert!(!current.exists());
         assert_eq!(fs::read(moved.join("projects/p1/media/clip.mp4")).unwrap(), b"footage");
+    }
+
+    #[test]
+    fn move_finishes_after_the_engine_regenerates_its_session_and_linked_media_list() {
+        for phase in ["move", "copying", "cleaning_source"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let src = tmp.path().join("current");
+            let dst = tmp.path().join("moved");
+            write_synced(&src.join("scarlet.db"), SQLITE_HEADER);
+            write_synced(&src.join("access-token"), b"workspace token");
+            write_synced(&src.join("desktop-session.json"), b"previous session");
+            write_synced(&src.join("linked-media.json"), b"previous paths");
+            let attachment = "projects/p/attachments/a/desktop-session.json";
+            write_synced(&src.join(attachment), b"attached file");
+            let copy = if phase == "move" {
+                let copy = copy_library_dir(&src, &dst).unwrap();
+                assert!(!dst.join("desktop-session.json").exists());
+                assert!(!dst.join("linked-media.json").exists());
+                copy
+            } else {
+                // An interrupted move from an older build can already have different session files.
+                write_synced(&dst.join("desktop-session.json"), b"interrupted session");
+                if phase == "copying" {
+                    copy_library_dir_resuming(&src, &dst).unwrap()
+                } else {
+                    write_synced(&dst.join("scarlet.db"), SQLITE_HEADER);
+                    write_synced(&dst.join("access-token"), b"workspace token");
+                    write_synced(&dst.join(attachment), b"attached file");
+                    verified_originals(&src, &dst).unwrap()
+                }
+            };
+            write_synced(&dst.join("desktop-session.json"), b"new session");
+            write_synced(&dst.join("linked-media.json"), b"refreshed paths");
+            copy.verify_source().unwrap();
+            copy.remove_source().unwrap();
+            assert!(!src.exists(), "{phase} left a duplicate library");
+            assert_eq!(fs::read(dst.join(attachment)).unwrap(), b"attached file");
+            assert_eq!(fs::read(dst.join("access-token")).unwrap(), b"workspace token");
+        }
+    }
+
+    #[test]
+    fn move_still_checks_nested_files_with_runtime_names_and_the_original_session() {
+        for changed_source in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let src = tmp.path().join("current");
+            let dst = tmp.path().join("moved");
+            let attachment = "projects/p/attachments/a/linked-media.json";
+            write_synced(&src.join(attachment), b"attached file");
+            write_synced(&src.join("desktop-session.json"), b"old session");
+            let copy = copy_library_dir(&src, &dst).unwrap();
+            if changed_source {
+                write_synced(&src.join("desktop-session.json"), b"another engine");
+                assert!(copy.verify_source().is_err());
+            } else {
+                fs::remove_file(dst.join(attachment)).unwrap();
+                assert!(copy.remove_source().is_err());
+            }
+            assert_eq!(fs::read(src.join(attachment)).unwrap(), b"attached file");
+        }
     }
 
     #[test]
