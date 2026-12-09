@@ -99,16 +99,29 @@ if ($Scenario -ne 'install') {
 
 winget.exe settings --enable LocalManifestFiles --disable-interactivity
 if ($LASTEXITCODE -ne 0) { throw "Could not enable local manifests ($LASTEXITCODE)." }
-$options = @('--manifest', $Manifest, '--silent', '--disable-interactivity', '--accept-package-agreements', '--accept-source-agreements')
+# Bound unattended runs and report where an installer stopped, instead of waiting for the job timeout.
+function Invoke-WinGetInstaller([string[]] $Arguments) {
+    $process = Start-Process winget.exe -NoNewWindow -PassThru -ArgumentList $Arguments
+    if (!$process.WaitForExit(120000)) {
+        Get-Process -Name '*scarlet*','winget','smartscreen','consent','msiexec','AppInstaller' -ErrorAction SilentlyContinue |
+            Select-Object ProcessName, Id, MainWindowTitle | Format-Table | Out-Host
+        $logs = "$env:LOCALAPPDATA\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir"
+        Get-ChildItem "$logs\WinGet-*.log" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1 | ForEach-Object { Get-Content $_.FullName -Tail 16 | Out-Host }
+        throw "WinGet did not complete the $Scenario test in two minutes."
+    }
+    return $process.ExitCode
+}
+$options = @('--manifest', ('"' + $Manifest + '"'), '--silent', '--disable-interactivity', '--accept-package-agreements', '--accept-source-agreements')
 if ($Scenario -eq 'install') {
-    winget.exe install @options --dependency-source winget --scope user
+    $result = Invoke-WinGetInstaller (@('install') + $options + @('--dependency-source', 'winget', '--scope', 'user'))
 } else {
-    winget.exe upgrade @options
+    $result = Invoke-WinGetInstaller (@('upgrade') + $options)
     # A local manifest has no catalog history linking the old and new MSI product codes.
-    if ($machine -and $LASTEXITCODE -eq 0x8A150014) {
+    if ($machine -and $result -eq 0x8A150014) {
         Write-Host '::warning::WinGet could not correlate the old MSI locally. Testing the in-place MSI upgrade only.'
-        winget.exe install @options --dependency-source winget --scope machine
+        $result = Invoke-WinGetInstaller (@('install') + $options + @('--dependency-source', 'winget', '--scope', 'machine'))
     }
 }
-if ($LASTEXITCODE -ne 0) { throw "WinGet $Scenario failed ($LASTEXITCODE)." }
+if ($result -ne 0) { throw "WinGet $Scenario failed ($result)." }
 Assert-ScarletInstall $Version
