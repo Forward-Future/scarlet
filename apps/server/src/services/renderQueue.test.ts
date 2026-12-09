@@ -1873,3 +1873,107 @@ it("aborts draining caches and throttles background work when memory pressure ri
   await settle();
   expect(ctx.repos.renders.get(spec.id)?.state).toBe("cancelled");
 });
+
+/**
+ * A whole-video render as the renderer runs it: as many encoders as the queue gives it, each asking the queue before
+ * its next batch and telling it when that batch has ended. `encoding` holds a finish for every batch under way, and
+ * `started` counts the batches each render (by its output file) has begun.
+ */
+function wholeVideoRenders(ctx: ScarletApp["ctx"], batches = 6) {
+  const encoding = new Set<() => void>();
+  const started = new Map<string, number>();
+  vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, file, opts) => {
+    let left = batches;
+    const encoder = async () => {
+      while (left > 0 && !opts.signal!.aborted && !opts.stopBeforeBatch?.aborted) {
+        left--;
+        const done = await opts.beforePictureBatch?.(opts.signal!);
+        try {
+          if (opts.signal!.aborted || opts.stopBeforeBatch?.aborted) return;
+          started.set(file, (started.get(file) ?? 0) + 1);
+          await new Promise<void>(resolve => {
+            const finish = () => { encoding.delete(finish); resolve(); };
+            encoding.add(finish);
+            opts.signal!.addEventListener("abort", finish, { once: true });
+          });
+        } finally {
+          done?.();
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: opts.concurrency ?? 1 }, encoder));
+    opts.stopBeforeBatch?.throwIfAborted();
+    if (!opts.signal!.aborted) writeFileSync(file, "movie");
+  });
+  const finishOne = () => { [...encoding][0]!(); };
+  const finishAll = async () => {
+    while (ctx.pending.size) {
+      for (const finish of [...encoding]) finish();
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+  };
+  return { encoding, started, finishOne, finishAll };
+}
+const turns = async (count = 5) => { for (let i = 0; i < count; i++) await new Promise<void>(resolve => setImmediate(resolve)); };
+
+it("lets an export start its next batch before a guess takes the encoder that came free", async () => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
+  const { encoding, finishOne, finishAll } = wholeVideoRenders(ctx);
+  const draw = vi.spyOn(ctx.render, "renderPlaybackSegment");
+  const exported = ctx.renders.request({ projectId: project.id, version, kind: "export", quality: "delivery", range: null });
+  await vi.waitFor(() => expect(encoding.size).toBe(2));
+  const guess = ctx.renders.request({ projectId: project.id, version, kind: "playback", quality: "preview", range: { start: 4, end: 8 }, speculative: true }, "guess");
+  for (let batch = 0; batch < 4; batch++) {
+    finishOne();
+    await turns();
+    // The editor is waiting on the export: it keeps both encoders for as long as it has batches to start.
+    expect(encoding.size).toBe(2);
+    expect(draw).not.toHaveBeenCalled();
+  }
+  await finishAll();
+  expect(ctx.repos.renders.get(exported.id)?.state).toBe("done");
+  expect(ctx.repos.renders.get(guess.id)?.state).toBe("done");
+  expect(lines.some(line => line.includes("preempted"))).toBe(false);
+});
+
+it("stops a preview that was also being saved at the batches it has under way once nobody wants it", async () => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
+  const { encoding, started, finishOne, finishAll } = wholeVideoRenders(ctx, 12);
+  const cache = { projectId: project.id, version, kind: "full", quality: "preview", range: null } as const;
+  // Asked for as a file to keep, then watched too; the keeper lets go, and then the viewer does.
+  const keeper = crypto.randomUUID();
+  const first = ctx.renders.request(cache, keeper, { ticket: 3, name: "Interview.mp4" });
+  await vi.waitFor(() => expect(encoding.size).toBe(2));
+  expect(ctx.renders.request(cache, "player").id).toBe(first.id);
+  ctx.renders.release(first.id, keeper);
+  ctx.renders.release(first.id, "player");
+  expect(ctx.repos.renders.get(first.id)?.state).toBe("cancelled");
+  expect(lines.some(line => line.includes("winding down"))).toBe(true);
+  for (let batch = 0; batch < 4; batch++) {
+    if (encoding.size) finishOne();
+    await turns();
+  }
+  // The two batches under way finished into the section cache, and it started no more.
+  expect([...started.values()]).toEqual([2]);
+  expect(encoding.size).toBe(0);
+  await finishAll();
+});
+
+it("gives a whole-video render started while memory was short its encoders back once memory recovers", async () => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 4, concurrencyChosen: true } });
+  let limits = { concurrency: 2, burst: 0, lowMemory: true };
+  vi.spyOn(machine, "effectiveRenderLimits").mockImplementation(() => limits);
+  const { encoding, finishAll } = wholeVideoRenders(ctx, 12);
+  const exported = ctx.renders.request({ projectId: project.id, version, kind: "export", quality: "delivery", range: null });
+  await vi.waitFor(() => expect(encoding.size).toBe(2));
+  await turns();
+  expect(encoding.size).toBe(2);
+  limits = { concurrency: 4, burst: 2, lowMemory: false };
+  ctx.renders.onMemoryChange();
+  await vi.waitFor(() => expect(encoding.size).toBe(4));
+  await finishAll();
+  expect(ctx.repos.renders.get(exported.id)?.state).toBe("done");
+});
