@@ -26,6 +26,7 @@ export * from "./inspection.js";
 export * from "./soundPicture.js";
 export * from "./lipSync.js";
 export * from "./graphic.js";
+export { compactGraphicMovie } from "./compactGraphic.js";
 export * from "./pngMeta.js";
 export * from "./chromeCaptions.js";
 export { isAllowedPublicRequestUrl, isForbiddenHostname, isPublicIp, resolvePublicHost, startPublicWebProxy, type PublicWebProxy } from "./publicWebProxy.js";
