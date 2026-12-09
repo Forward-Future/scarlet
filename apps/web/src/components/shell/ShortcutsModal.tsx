@@ -40,6 +40,26 @@ function buildRows(
     if (!tA.length && !tB.length) return [];
     return [{ key: `${a}-${b}`, tokens: [...tA, ...tB], what, where }];
   };
+  const stepPair = (a: ShortcutActionId, b: ShortcutActionId, pairWhat: string, aWhat: string, bWhat: string): ModalRow[] => {
+    const tA = bindingTokens(bindings[a], mac);
+    const tB = bindingTokens(bindings[b], mac);
+    if (tA.length === 1 && tB.length === 1) return [{ key: `${a}-${b}`, tokens: [...tA, ...tB], what: pairWhat, where: "Preview" }];
+    return [...single(a, aWhat, "Preview"), ...single(b, bWhat, "Preview")];
+  };
+  const stepRows = (): ModalRow[] => {
+    if (
+      bindings.stepBack === "ArrowLeft"
+      && bindings.stepForward === "ArrowRight"
+      && bindings.stepFrameBack === "Shift+ArrowLeft"
+      && bindings.stepFrameForward === "Shift+ArrowRight"
+    ) {
+      return pair("stepBack", "stepForward", "Back / forward 1 second (1 frame with Shift)", "Preview");
+    }
+    return [
+      ...stepPair("stepBack", "stepForward", "Back / forward 1 second", "Back 1 second", "Forward 1 second"),
+      ...stepPair("stepFrameBack", "stepFrameForward", "Back / forward 1 frame", "Back 1 frame", "Forward 1 frame"),
+    ];
+  };
   const speedRow = (): ModalRow[] => {
     const up = bindings.speedUp;
     const down = bindings.speedDown;
@@ -87,7 +107,7 @@ function buildRows(
     ...single("shuttleStop", "Stop / pause shuttle", "Preview"),
     ...single("shuttleForward", "Play forward (shuttle)", "Preview"),
     ...pair("prevEdit", "nextEdit", "Previous / next edit or call", "Edit or call card"),
-    ...pair("stepBack", "stepForward", "Back / forward 1 second (1 frame with Shift)", "Preview"),
+    ...stepRows(),
     ...speedRow(),
     ...single("chatSend", "Send message", "Chat box"),
     ...single("chatBack", "Rewind while typing", "Chat box"),

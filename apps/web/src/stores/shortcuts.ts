@@ -20,6 +20,8 @@ export type ShortcutActionId =
   | "shuttleForward"
   | "stepBack"
   | "stepForward"
+  | "stepFrameBack"
+  | "stepFrameForward"
   | "speedUp"
   | "speedDown"
   | "chatSend"
@@ -80,8 +82,10 @@ export const SHORTCUT_ACTIONS: ShortcutAction[] = [
   { id: "shuttleBack", group: "playback", what: "Rewind (shuttle)", detail: "Tap for −1×, −2×, −4×", where: "Preview", scope: "workspace" },
   { id: "shuttleStop", group: "playback", what: "Stop / pause shuttle", detail: "Stops playback and resets to 1×", where: "Preview", scope: "workspace" },
   { id: "shuttleForward", group: "playback", what: "Play forward (shuttle)", detail: "Tap for 1×, 2×, 4×", where: "Preview", scope: "workspace" },
-  { id: "stepBack", group: "playback", what: "Back 1 second", detail: "1 frame with Shift", where: "Preview", scope: "workspace" },
-  { id: "stepForward", group: "playback", what: "Forward 1 second", detail: "1 frame with Shift", where: "Preview", scope: "workspace" },
+  { id: "stepBack", group: "playback", what: "Back 1 second", where: "Preview", scope: "workspace" },
+  { id: "stepForward", group: "playback", what: "Forward 1 second", where: "Preview", scope: "workspace" },
+  { id: "stepFrameBack", group: "playback", what: "Back 1 frame", where: "Preview", scope: "workspace" },
+  { id: "stepFrameForward", group: "playback", what: "Forward 1 frame", where: "Preview", scope: "workspace" },
   { id: "speedUp", group: "playback", what: "Faster playback", detail: "From pause, plays at 1×; then fast speed, +0.5× each press up to 3×", where: "Preview", scope: "workspace" },
   { id: "speedDown", group: "playback", what: "Slower playback", detail: "3× down to 0.5×", where: "Preview", scope: "workspace" },
 
@@ -164,6 +168,8 @@ export const SHORTCUT_PRESETS: Record<ShortcutPresetId, {
       shuttleForward: null,
       stepBack: "ArrowLeft",
       stepForward: "ArrowRight",
+      stepFrameBack: "Shift+ArrowLeft",
+      stepFrameForward: "Shift+ArrowRight",
       speedUp: "L",
       speedDown: "Shift+L",
       chatSend: "Enter",
@@ -200,6 +206,8 @@ export const SHORTCUT_PRESETS: Record<ShortcutPresetId, {
       shuttleForward: "L",
       stepBack: "ArrowLeft",
       stepForward: "ArrowRight",
+      stepFrameBack: "Shift+ArrowLeft",
+      stepFrameForward: "Shift+ArrowRight",
       speedUp: "]",
       speedDown: "[",
       chatSend: "Enter",
@@ -316,7 +324,7 @@ function layBindings(base: BindingMap, chosen: Partial<BindingMap>): BindingMap 
   for (const action of SHORTCUT_ACTIONS) {
     const own = out[action.id];
     if (action.id in chosen || !own) continue;
-    if (SHORTCUT_ACTIONS.some(other => other.id in chosen && actionsConflict(action, other) && sameKeys(action.id, own, other.id, out[other.id]))) out[action.id] = null;
+    if (SHORTCUT_ACTIONS.some(other => other.id in chosen && actionsConflict(action, other) && out[other.id] === own)) out[action.id] = null;
   }
   return out;
 }
@@ -485,16 +493,10 @@ export function eventToBinding(e: KeyEventLike): string | null {
   return [...mods, main].join("+");
 }
 
-export interface MatchOptions {
-  /** Allow Shift to be held even when the binding doesn't include Shift (e.g. ← / → + Shift for 1-frame step). */
-  allowShift?: boolean;
-}
-
 /** True when `e` matches the canonical `binding`. */
 export function matchesBinding(
   e: KeyEventLike,
   binding: string | null | undefined,
-  options?: MatchOptions,
 ): boolean {
   if (!binding) return false;
   const { mods, main } = parseBinding(binding);
@@ -505,8 +507,7 @@ export function matchesBinding(
   const hasMod = e.metaKey || e.ctrlKey;
   if (hasMod !== wantMod) return false;
   if (e.altKey !== wantAlt) return false;
-  if (!options?.allowShift && !SHIFT_IMPLICIT_SYMBOLS.has(main) && e.shiftKey !== wantShift) return false;
-  if (options?.allowShift && wantShift && !e.shiftKey) return false;
+  if (!SHIFT_IMPLICIT_SYMBOLS.has(main) && e.shiftKey !== wantShift) return false;
 
   const actual = eventMainKey(e);
   return actual === main;
@@ -516,9 +517,8 @@ export function matchesBinding(
 export function matchesShortcut(
   e: KeyEventLike,
   actionId: ShortcutActionId,
-  options?: MatchOptions,
 ): boolean {
-  return matchesBinding(e, useShortcutsStore.getState().bindings[actionId], options);
+  return matchesBinding(e, useShortcutsStore.getState().bindings[actionId]);
 }
 
 /**
@@ -537,24 +537,6 @@ export function matchesShortcutRelease(
   if (e.key === "Alt") return mods.includes("Alt");
   if (e.key === "Shift") return mods.includes("Shift") || SHIFT_IMPLICIT_SYMBOLS.has(main);
   return eventMainKey(e) === main;
-}
-
-/** `binding` with Shift held as well, as `eventToBinding` writes it. A symbol that is typed with Shift already has it. */
-function withShift(binding: string): string {
-  const { mods, main } = parseBinding(binding);
-  if (mods.includes("Shift") || SHIFT_IMPLICIT_SYMBOLS.has(main)) return binding;
-  return [...mods, "Shift", main].join("+");
-}
-
-const isStep = (id: ShortcutActionId) => id === "stepBack" || id === "stepForward";
-
-/**
- * Whether `binding` on `id` and `other` on `otherId` answer to the same keys. Back and Forward also answer with Shift
- * held (1 frame), so Shift + their key is theirs too: another action bound there would never fire.
- */
-function sameKeys(id: ShortcutActionId, binding: string, otherId: ShortcutActionId, other: string | null): boolean {
-  if (!other) return false;
-  return other === binding || (isStep(otherId) && withShift(other) === binding) || (isStep(id) && other === withShift(binding));
 }
 
 /** True when a workspace shortcut is currently assigned to `binding`. */
@@ -618,7 +600,7 @@ export function validateBinding(
   }
   const conflict = SHORTCUT_ACTIONS.find(other =>
     actionsConflict(action, other) &&
-    sameKeys(actionId, binding, other.id, bindings[other.id]),
+    bindings[other.id] === binding,
   );
   if (conflict) {
     return {
@@ -734,14 +716,14 @@ export const useShortcutsStore = create<ShortcutsState>((set, get) => {
       if (restored) {
         const action = ACTION_BY_ID[id];
         const conflict = SHORTCUT_ACTIONS.find(other =>
-          actionsConflict(action, other) && sameKeys(id, restored, other.id, bindings[other.id]),
+          actionsConflict(action, other) && bindings[other.id] === restored,
         );
         if (conflict) {
           // If resetting undoes a swap back to the other action's default, restore it cleanly. Otherwise it goes back to
           // its own default when no other action has that key, and is unbound when one does, so no duplicate exists.
           const own = saved[conflict.id];
-          const ownFree = !!own && !sameKeys(conflict.id, own, id, restored) && !SHORTCUT_ACTIONS.some(other =>
-            other.id !== id && actionsConflict(conflict, other) && sameKeys(conflict.id, own, other.id, bindings[other.id]));
+          const ownFree = !!own && own !== restored && !SHORTCUT_ACTIONS.some(other =>
+            other.id !== id && actionsConflict(conflict, other) && bindings[other.id] === own);
           next[conflict.id] = bindings[id] === own || ownFree ? own : null;
         }
       }

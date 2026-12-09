@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, type ComponentProps, type Ref, type RefObject } from "react";
 import type { TimeRange } from "@scarlet/timeline";
-import { arrowSeekTime, playbackArrowTime } from "../../lib/hotkeys";
+import { arrowSeekTime, isComposing, matchStepShortcut, playbackArrowTime } from "../../lib/hotkeys";
 import { displayClockParts, formatDisplayTime, type TimelineDisplayClock } from "../../lib/timelineDisplayClock";
 import { usePlayerStore } from "../../stores/player";
 import { timelinePosition, type Playhead } from "./useTimelineZoom";
@@ -118,16 +118,18 @@ export function TimelineSlider({ playhead, start, end, from, span, width, zoomSp
 
   return <div {...props} ref={setRef} role="slider" aria-valuemin={start} aria-valuemax={end}
     onKeyDown={e => {
-      // With ⌘, Ctrl or Alt held the key isn't the timeline's, as it isn't the page's.
-      if (end <= start || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.defaultPrevented || end <= start || isComposing(e)) return;
       const at = position();
-      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      const step = matchStepShortcut(e);
+      if (step) {
         e.preventDefault();
         e.stopPropagation();
-        selectPosition(typeof playhead === "function" ? playhead(playbackArrowTime(usePlayerStore.getState().time, e.key, e.shiftKey, fps))
-          : playhead === undefined ? playbackArrowTime(at, e.key, e.shiftKey, fps) : arrowSeekTime(at, e.key, e.shiftKey, fps));
+        selectPosition(typeof playhead === "function" ? playhead(playbackArrowTime(usePlayerStore.getState().time, step.dir, step.frame, fps))
+          : playhead === undefined ? playbackArrowTime(at, step.dir, step.frame, fps) : arrowSeekTime(at, step.dir, step.frame, fps));
         return;
       }
+      // With ⌘, Ctrl or Alt held the key isn't the timeline's, as it isn't the page's.
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       const target = { Home: start, End: end, PageDown: at + span, PageUp: at - span }[e.key];
       if (target === undefined) return;
       e.preventDefault();

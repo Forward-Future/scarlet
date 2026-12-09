@@ -4,7 +4,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useShallow } from "zustand/react/shallow";
 import type { ThreadEdit } from "@scarlet/shared";
 import { isPlayableMedia, timelineDuration, type Change, type MediaAsset, type TimeRange, type Timeline } from "@scarlet/timeline";
-import { playbackArrowTime, blurOnPointerClick, handleCutArrow, isComposing, isInEditableElement, useHotkeys } from "../lib/hotkeys";
+import { playbackArrowTime, blurOnPointerClick, handleCutArrow, isComposing, isInEditableElement, matchStepShortcut, useHotkeys } from "../lib/hotkeys";
 import { matchesShortcut } from "../stores/shortcuts";
 import { canPlayOriginal, isPreparingMedia } from "../lib/upload";
 import { useImportCount } from "../components/media/UploadDropzone";
@@ -658,13 +658,6 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
       // From pause it plays at 1×. A Before clip playing over the monitor only takes the speed.
       if (playingBefore) toggleFastPlaybackRate();
       else playOrSpeedUp();
-    } else if (matchesShortcut(e, "stepBack", { allowShift: true }) || matchesShortcut(e, "stepForward", { allowShift: true })) {
-      e.preventDefault();
-      if (!playable || duration <= 0) return;
-      const dir = matchesShortcut(e, "stepBack", { allowShift: true }) ? "ArrowLeft" : "ArrowRight";
-      const target = Math.max(0, Math.min(lastFrame, playbackArrowTime(usePlayerStore.getState().time, dir, e.shiftKey, fps)));
-      seekFull(target);
-      selectTime(target);
     } else if (matchesShortcut(e, "markFrame") && simple.onPick) {
       e.preventDefault();
       if (!e.repeat) markFrame();
@@ -675,6 +668,15 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
       player.pause(true);
       if (playable && duration > 0) selectTime(usePlayerStore.getState().time, "n");
       useUiStore.getState().focusComposer();
+    } else {
+      const step = matchStepShortcut(e);
+      if (step && !isComposing(e)) {
+        e.preventDefault();
+        if (!playable || duration <= 0) return;
+        const target = Math.max(0, Math.min(lastFrame, playbackArrowTime(usePlayerStore.getState().time, step.dir, step.frame, fps)));
+        seekFull(target);
+        selectTime(target);
+      }
     }
   });
   // Playhead shortcuts usable while typing in the chat box (⌘J / ⌘K / ⌘L by default, Ctrl on Windows/Linux).

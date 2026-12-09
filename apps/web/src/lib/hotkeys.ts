@@ -2,7 +2,7 @@ import { useEffect, useRef, type RefObject } from "react";
 import { keyboardFocused } from "./focusRing";
 import { player } from "./player";
 import { usePlayerStore } from "../stores/player";
-import { matchesBinding, matchesShortcut, SHORTCUT_ACTIONS, useShortcutsStore } from "../stores/shortcuts";
+import { matchesBinding, matchesShortcut, SHORTCUT_ACTIONS, useShortcutsStore, type KeyEventLike } from "../stores/shortcuts";
 import { markedRangeOf, useUiStore } from "../stores/ui";
 
 export function isEditableTarget(t: EventTarget | null): boolean {
@@ -119,10 +119,24 @@ export function ignorePageShortcut(e: KeyboardEvent, owner?: Element | null): bo
 
 type SeekArrow = "ArrowLeft" | "ArrowRight";
 
-/** ← and → skip 1 second, and 1 frame with Shift. Holding either repeats at the keyboard's own rate. */
-export function arrowSeekTime(time: number, key: SeekArrow, shift: boolean, fps = 30): number {
+export interface StepMatch {
+  dir: SeekArrow;
+  frame: boolean;
+}
+
+/** Match the configured 1-second or 1-frame step shortcut (← / → and Shift+← / Shift+→ by default). */
+export function matchStepShortcut(e: KeyEventLike): StepMatch | null {
+  if (matchesShortcut(e, "stepFrameBack")) return { dir: "ArrowLeft", frame: true };
+  if (matchesShortcut(e, "stepFrameForward")) return { dir: "ArrowRight", frame: true };
+  if (matchesShortcut(e, "stepBack")) return { dir: "ArrowLeft", frame: false };
+  if (matchesShortcut(e, "stepForward")) return { dir: "ArrowRight", frame: false };
+  return null;
+}
+
+/** Skip 1 second, or 1 frame when `frame` is true. Holding either repeats at the keyboard's own rate. */
+export function arrowSeekTime(time: number, key: SeekArrow, frame: boolean, fps = 30): number {
   const dir = key === "ArrowLeft" ? -1 : 1;
-  if (shift) {
+  if (frame) {
     const rate = fps > 0 && Number.isFinite(fps) ? fps : 30;
     const slack = Math.min(0.1, 1e-3 * rate);
     return (Math.floor(time * rate + slack) + dir) / rate;
@@ -131,8 +145,8 @@ export function arrowSeekTime(time: number, key: SeekArrow, shift: boolean, fps 
 }
 
 /** Step in the time of the video being watched, then place the playhead on the ruler that includes cut footage. */
-export function playbackArrowTime(time: number, key: SeekArrow, shift: boolean, fps: number) {
-  return player.viewTime(Math.max(0, arrowSeekTime(player.mediaTime(time), key, shift, fps)));
+export function playbackArrowTime(time: number, key: SeekArrow, frame: boolean, fps: number) {
+  return player.viewTime(Math.max(0, arrowSeekTime(player.mediaTime(time), key, frame, fps)));
 }
 
 export type KeyHandler = (e: KeyboardEvent) => void;

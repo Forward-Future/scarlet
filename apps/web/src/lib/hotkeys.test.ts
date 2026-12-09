@@ -2,13 +2,15 @@
 import { act, createElement, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import { arrowSeekTime, focusRingTakesEscape, handleCutArrow, ignorePageShortcut, isComposing, isEditableTarget, mediaPlaying, playbackArrowTime, useComparisonShortcut, useHotkeys } from "./hotkeys";
+import { arrowSeekTime, focusRingTakesEscape, handleCutArrow, ignorePageShortcut, isComposing, isEditableTarget, matchStepShortcut, mediaPlaying, playbackArrowTime, useComparisonShortcut, useHotkeys } from "./hotkeys";
 import { joinClock } from "./joinClock";
 import { player } from "./player";
 import { usePlayerStore } from "../stores/player";
+import { resetShortcutsStore, useShortcutsStore } from "../stores/shortcuts";
 
 afterEach(() => {
   usePlayerStore.getState().setPlaying(false);
+  resetShortcutsStore();
   document.body.innerHTML = "";
 });
 
@@ -116,6 +118,40 @@ it("skips one second with an arrow and one frame with Shift, without drifting", 
   // The caller clamps: a skip back from the start is before it.
   expect(arrowSeekTime(0.5, "ArrowLeft", false)).toBe(-0.5);
   expect(arrowSeekTime(0, "ArrowLeft", true, 30)).toBe(-1 / 30);
+});
+
+it("matches configured 1-second and 1-frame step shortcuts including keys without Shift", () => {
+  const key = (init: Partial<KeyboardEventInit> & { key: string }) => ({
+    key: init.key,
+    code: init.code ?? "",
+    metaKey: !!init.metaKey,
+    ctrlKey: !!init.ctrlKey,
+    altKey: !!init.altKey,
+    shiftKey: !!init.shiftKey,
+  });
+
+  // Defaults: ← / → move 1 second and Shift+← / Shift+→ move 1 frame.
+  expect(matchStepShortcut(key({ key: "ArrowLeft" }))).toEqual({ dir: "ArrowLeft", frame: false });
+  expect(matchStepShortcut(key({ key: "ArrowRight" }))).toEqual({ dir: "ArrowRight", frame: false });
+  expect(matchStepShortcut(key({ key: "ArrowLeft", shiftKey: true }))).toEqual({ dir: "ArrowLeft", frame: true });
+  expect(matchStepShortcut(key({ key: "ArrowRight", shiftKey: true }))).toEqual({ dir: "ArrowRight", frame: true });
+  expect(matchStepShortcut(key({ key: "," }))).toBeNull();
+
+  // Rebound to non-Shift keys (, and .): moves 1 frame without holding Shift.
+  useShortcutsStore.getState().setBinding("stepFrameBack", ",");
+  useShortcutsStore.getState().setBinding("stepFrameForward", ".");
+  expect(matchStepShortcut(key({ key: ",", code: "Comma" }))).toEqual({ dir: "ArrowLeft", frame: true });
+  expect(matchStepShortcut(key({ key: ".", code: "Period" }))).toEqual({ dir: "ArrowRight", frame: true });
+  expect(matchStepShortcut(key({ key: "ArrowLeft", shiftKey: true }))).toBeNull();
+
+  // Swapped arrows: plain ← / → move 1 frame without Shift, Shift+← / Shift+→ move 1 second.
+  useShortcutsStore.getState().resetAll();
+  useShortcutsStore.getState().swapBindings("stepFrameBack", "stepBack", "ArrowLeft");
+  useShortcutsStore.getState().swapBindings("stepFrameForward", "stepForward", "ArrowRight");
+  expect(matchStepShortcut(key({ key: "ArrowLeft" }))).toEqual({ dir: "ArrowLeft", frame: true });
+  expect(matchStepShortcut(key({ key: "ArrowRight" }))).toEqual({ dir: "ArrowRight", frame: true });
+  expect(matchStepShortcut(key({ key: "ArrowLeft", shiftKey: true }))).toEqual({ dir: "ArrowLeft", frame: false });
+  expect(matchStepShortcut(key({ key: "ArrowRight", shiftKey: true }))).toEqual({ dir: "ArrowRight", frame: false });
 });
 
 it("clamps a step back before media start onto the opening join instead of inside a cut opening", () => {
