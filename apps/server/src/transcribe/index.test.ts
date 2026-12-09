@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Ctx } from "../context.js";
 import * as ffmpeg from "../render/ffmpeg.js";
 import { crisperWorker } from "./crisperWorker.js";
+import { dictationSpeed, SLOW_MS } from "./dictationSpeed.js";
 import { effectiveProviderName, getDictationProvider, getTranscriptionProvider, importTranscriptionPolicy, spokenText } from "./index.js";
 
 it("reads what was said in a short recording, without whisper's labels for silence and sounds", () => {
@@ -144,13 +145,24 @@ describe("choosing a transcription provider", () => {
     const dictate = (ctx: Ctx, dictation = true) => getTranscriptionProvider(ctx)!.transcribe({ path: spoken, tmpDir: dir, dictation });
 
     onMachine("win32", "x64");
+    // Every reading here is quick, however busy the machine running the tests is; slow ones are said outright below.
+    vi.spyOn(performance, "now").mockReturnValue(0);
     const pc = engine({ provider: "whispercpp" }, { whisperCli: "C:/app/whisper-cli.exe" });
     const here = { small: false, large: true };
     const fetched = models(pc.ctx, here);
-    // The footage's model is here and the smaller one isn't: this dictation is read as before, and the smaller one is fetched for the next.
+    // The footage's model is here: it reads dictations too while it keeps up, and the smaller one isn't fetched.
     await dictate(pc.ctx);
     expect(runs.at(-1)).toMatchObject({ binary: "C:/app/whisper-cli.exe", model: "large.bin" });
-    expect(fetched).toEqual(["small", "large"]);
+    expect(fetched).toEqual(["large"]);
+    await dictate(pc.ctx);
+    expect(runs.at(-1)!.model).toBe("large.bin");
+    // Two slow readings in a row on this computer: this dictation is read as before, and the smaller one is fetched for the next.
+    const speed = dictationSpeed(join(dir, "dictation-speed.json"));
+    speed.noteLarge(SLOW_MS + 1);
+    speed.noteLarge(SLOW_MS + 1);
+    await dictate(pc.ctx);
+    expect(runs.at(-1)!.model).toBe("large.bin");
+    expect(fetched).toEqual(["large", "large", "small", "large"]);
     await dictate(pc.ctx);
     expect(runs.at(-1)!.model).toBe("small.bin");
     // Footage keeps its model.

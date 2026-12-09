@@ -8,7 +8,7 @@ import { ProjectLayout } from "../components/shell/ProjectLayout";
 import { resetShortcutsStore, useShortcutsStore } from "../stores/shortcuts";
 import { useUiStore } from "../stores/ui";
 import { flushAppLog, startAppLog, stopAppLog } from "./appLog";
-import { encodeWav16k, useRecorder } from "./recorder";
+import { encodeWav16k, releaseWarmMic, setMicWarmMs, useRecorder } from "./recorder";
 
 let root: Root | undefined;
 let grant: (stream: MediaStream) => void;
@@ -39,6 +39,8 @@ function key(type: "keydown" | "keyup") {
 }
 
 beforeEach(async () => {
+  // Each recording opens the microphone afresh here; the tests of a warm microphone turn it on themselves.
+  setMicWarmMs(0);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("MediaRecorder", TestRecorder);
   vi.clearAllMocks();
@@ -54,6 +56,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   if (root) await act(async () => root!.unmount());
+  releaseWarmMic();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -226,12 +229,12 @@ it("logs each recording's start and why it stopped: sent, too short, thrown away
   stopAppLog();
   // The microphone's level meter is optional, and this window may have none to read.
   expect(lines.filter(line => line.startsWith("[voice]") && !line.includes("meter-failed"))).toEqual([
-    "[voice] start",
+    "[voice] start warm=false",
     "[voice] start-ignored reason=busy",
     "[voice] stop reason=send seconds=2 bytes=5",
-    "[voice] start",
+    "[voice] start warm=false",
     "[voice] stop reason=too-short seconds=0.2 bytes=5",
-    "[voice] start",
+    "[voice] start warm=false",
     "[voice] stop reason=discard seconds=5.8 bytes=5",
   ]);
   await act(async () => host.unmount());
@@ -547,5 +550,117 @@ it("shows Starting microphone… and Transcribing… bars with Cancel actions an
     document.removeEventListener("keydown", lateEsc);
     await act(async () => host.unmount());
     el.remove();
+  }
+});
+
+/** A microphone whose level meter and PCM tap the test drives: `level` is what it hears, `feed` sends PCM to the tap. */
+function audioThatHears(initial = 0) {
+  const state = { level: initial, processors: [] as { onaudioprocess: ((e: { inputBuffer: { getChannelData(): Float32Array } }) => void) | null }[] };
+  const close = vi.fn(async () => {});
+  class TestAudio {
+    sampleRate = 16_000;
+    destination = {};
+    resume = async () => {};
+    close = close;
+    createAnalyser() { return { fftSize: 0, getFloatTimeDomainData: (out: Float32Array) => out.fill(state.level) }; }
+    createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+    createScriptProcessor() { const p = { onaudioprocess: null, connect() {}, disconnect() {} }; state.processors.push(p); return p; }
+    createGain() { return { gain: { value: 1 }, connect() {}, disconnect() {} }; }
+  }
+  vi.stubGlobal("AudioContext", TestAudio);
+  const feed = (samples: Float32Array) => state.processors.at(-1)!.onaudioprocess?.({ inputBuffer: { getChannelData: () => samples } });
+  return { state, close, feed };
+}
+
+it("keeps the microphone open a minute after a recording, so the next starts at once with the half second before its press", async () => {
+  vi.useFakeTimers();
+  setMicWarmMs(60_000);
+  const getUserMedia = vi.fn(() => new Promise<MediaStream>((resolve) => { grant = resolve; }));
+  Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia } });
+  const audio = audioThatHears(0.2);
+  const lines: string[] = [];
+  startAppLog(batch => lines.push(...batch.map(line => line.replace(/^(\[\w+\]) \S+ \S+ /, "$1 "))));
+  let nowMs = 1000;
+  vi.spyOn(performance, "now").mockImplementation(() => nowMs);
+  try {
+    const { host } = await recording();
+    expect(getUserMedia).toHaveBeenCalledOnce();
+    nowMs = 3000;
+    await act(async () => recorder.stop());
+    expect(heard).toHaveBeenCalledOnce();
+    // Still open: nothing stopped, nothing closed.
+    expect(stopTrack).not.toHaveBeenCalled();
+    expect(audio.close).not.toHaveBeenCalled();
+    // While it waits, the last half second is kept, and the next recording starts with it, without asking again.
+    audio.feed(new Float32Array(16_000).fill(0.1));
+    audio.feed(new Float32Array(4_000).fill(0.3));
+    await act(async () => { void recorder.start(); });
+    expect(getUserMedia).toHaveBeenCalledOnce();
+    expect(recorder.state).toBe("recording");
+    audio.feed(new Float32Array(16_000).fill(0.5));
+    nowMs = 5000;
+    await act(async () => recorder.stop());
+    const wav = heard.mock.calls[1]![0].blob as Blob;
+    // 0.5 s kept from before the press (the last 0.25 s of 0.1 and the 0.25 s of 0.3) and the second said after it.
+    expect(wav.size).toBe(44 + (8_000 + 16_000) * 2);
+    flushAppLog();
+    expect(lines.filter(line => line.startsWith("[voice] start"))).toEqual(["[voice] start warm=false", "[voice] start warm=true"]);
+    // A minute later it closes by itself.
+    await act(async () => { vi.advanceTimersByTime(60_000); });
+    expect(stopTrack).toHaveBeenCalledOnce();
+    expect(audio.close).toHaveBeenCalledOnce();
+    await act(async () => host.unmount());
+  } finally {
+    stopAppLog();
+    vi.useRealTimers();
+  }
+});
+
+it.each(["window blur", "hidden window"])("lets go of a warm microphone at once on a %s", async (how) => {
+  setMicWarmMs(60_000);
+  audioThatHears(0.2);
+  const now = vi.spyOn(performance, "now").mockReturnValue(1000);
+  const { host } = await recording();
+  now.mockReturnValue(3000);
+  await act(async () => recorder.stop());
+  expect(stopTrack).not.toHaveBeenCalled();
+  if (how === "window blur") window.dispatchEvent(new Event("blur"));
+  else {
+    vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+  }
+  expect(stopTrack).toHaveBeenCalledOnce();
+  await act(async () => host.unmount());
+});
+
+it("says the microphone is starting until its first real sound, and shows listening after a moment anyway", async () => {
+  vi.useFakeTimers();
+  const audio = audioThatHears(0);
+  try {
+    const host = createRoot(document.createElement("div"));
+    await act(async () => host.render(<Recorder />));
+    await act(async () => { void recorder.start(); });
+    await act(async () => { grant(stream); });
+    // Open, recording, but only zeros so far (a Bluetooth microphone switching over): not yet listening.
+    expect(startRecording).toHaveBeenCalledOnce();
+    expect(recorder.state).toBe("requesting");
+    audio.state.level = 0.05;
+    await act(async () => { vi.advanceTimersByTime(40); });
+    expect(recorder.state).toBe("recording");
+    await act(async () => recorder.stop(true));
+
+    // A microphone that sends nothing still shows listening after a second and a half.
+    audio.state.level = 0;
+    await act(async () => { void recorder.start(); });
+    await act(async () => { grant(stream); });
+    expect(recorder.state).toBe("requesting");
+    await act(async () => { vi.advanceTimersByTime(1_000); });
+    expect(recorder.state).toBe("requesting");
+    await act(async () => { vi.advanceTimersByTime(600); });
+    expect(recorder.state).toBe("recording");
+    await act(async () => recorder.stop(true));
+    await act(async () => host.unmount());
+  } finally {
+    vi.useRealTimers();
   }
 });

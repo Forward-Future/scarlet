@@ -89,9 +89,187 @@ function pickMime(): string {
 }
 
 /**
+ * How long the microphone stays open after a recording, so the next one starts at once. Opening it takes a moment, and
+ * with Bluetooth headphones a second or two of silence besides, and an editor who starts talking as they press lost
+ * their first words: most often the timestamp the request was about (2026-12-08). It closes sooner when Scarlet's
+ * window loses focus or is hidden.
+ */
+const WARM_MS = 60_000;
+let warmMs = WARM_MS;
+/** The sound just before a press, kept while the microphone is warm and put at the start of the next recording. */
+const PREROLL_SECONDS = 0.5;
+/** The longest the recording waits for the microphone's first sound before it shows as listening anyway. */
+const READY_TIMEOUT_MS = 1_500;
+const READY_POLL_MS = 40;
+
+/** An open microphone: its stream, the level meter, and the PCM tap that feeds a recording or, while warm, the pre-roll. */
+interface Mic {
+  stream: MediaStream;
+  wantsWav: boolean;
+  audio?: AudioContext;
+  analyser?: AnalyserNode;
+  samples?: Float32Array<ArrayBuffer>;
+  /** Whether mono PCM is tapped for a direct 16 kHz WAV. */
+  pcm: boolean;
+  rate: number;
+  /** Where the tap's samples go while a recording runs. While warm they go to `ring`. */
+  tap: ((chunk: Float32Array) => void) | null;
+  ring: Float32Array[];
+  ringSamples: number;
+  /** Real sound has come in: a microphone switching over (Bluetooth) sends only zeros at first. */
+  heard: boolean;
+  disconnect(): void;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+/** The microphone kept open between recordings, with nobody recording from it. */
+let warm: Mic | null = null;
+let watching = false;
+
+/** How long a microphone stays open after a recording. 0 closes it as each recording ends (tests). */
+export function setMicWarmMs(ms: number) {
+  warmMs = ms;
+  if (!ms) releaseWarmMic();
+}
+
+/** Close the microphone kept open between recordings, if there is one. */
+export function releaseWarmMic() {
+  if (warm) closeMic(warm);
+}
+
+const tracksLive = (stream: MediaStream) => {
+  const tracks = stream.getTracks();
+  return tracks.length > 0 && tracks.every(track => (track as { readyState?: string }).readyState !== "ended");
+};
+
+function closeMic(mic: Mic) {
+  if (warm === mic) warm = null;
+  if (mic.timer !== undefined) clearTimeout(mic.timer);
+  mic.timer = undefined;
+  mic.tap = null;
+  mic.ring = [];
+  mic.ringSamples = 0;
+  mic.disconnect();
+  void mic.audio?.close().catch(() => {});
+  mic.stream.getTracks().forEach((t) => t.stop());
+}
+
+/** A window that loses focus, hides or goes away lets go of a warm microphone at once. */
+function watchWarmMic() {
+  if (watching || typeof window === "undefined") return;
+  watching = true;
+  const drop = () => { if (warm) closeMic(warm); };
+  window.addEventListener("blur", drop);
+  window.addEventListener("pagehide", drop);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) drop(); });
+}
+
+/** A recording is over: keep its microphone warm for the next one, or close it. */
+function parkMic(mic: Mic) {
+  mic.tap = null;
+  mic.ring = [];
+  mic.ringSamples = 0;
+  const focused = typeof document.hasFocus !== "function" || document.hasFocus();
+  if (!warmMs || !tracksLive(mic.stream) || document.hidden || !focused) return closeMic(mic);
+  if (warm && warm !== mic) closeMic(warm);
+  warm = mic;
+  watchWarmMic();
+  mic.timer = setTimeout(() => closeMic(mic), warmMs);
+}
+
+/** The warm microphone, taken for a recording, and the sound from just before the press. */
+function takeWarmMic(wantsWav: boolean): { mic: Mic; preroll: Float32Array[] } | undefined {
+  const mic = warm;
+  if (!mic) return undefined;
+  if (mic.wantsWav !== wantsWav || !tracksLive(mic.stream)) {
+    closeMic(mic);
+    return undefined;
+  }
+  warm = null;
+  if (mic.timer !== undefined) clearTimeout(mic.timer);
+  mic.timer = undefined;
+  const preroll = mic.ring;
+  mic.ring = [];
+  mic.ringSamples = 0;
+  return { mic, preroll };
+}
+
+function keepPreroll(mic: Mic, chunk: Float32Array) {
+  mic.ring.push(chunk);
+  mic.ringSamples += chunk.length;
+  const keep = Math.round(PREROLL_SECONDS * mic.rate);
+  while (mic.ringSamples > keep) {
+    const extra = mic.ringSamples - keep, first = mic.ring[0]!;
+    if (first.length <= extra) mic.ring.shift();
+    else mic.ring[0] = first.subarray(extra);
+    mic.ringSamples -= Math.min(first.length, extra);
+  }
+}
+
+/** Hook the meter, and the PCM tap when wanted, to a newly opened stream. Without Web Audio the recording goes on with neither. */
+function openMic(stream: MediaStream, wantsWav: boolean): Mic {
+  const mic: Mic = { stream, wantsWav, pcm: false, rate: 0, tap: null, ring: [], ringSamples: 0, heard: false, disconnect: () => {} };
+  try {
+    const audio = new AudioContext();
+    const analyser = audio.createAnalyser();
+    analyser.fftSize = 1024;
+    const source = audio.createMediaStreamSource(stream);
+    source.connect(analyser);
+    mic.audio = audio;
+    mic.analyser = analyser;
+    mic.samples = new Float32Array(analyser.fftSize);
+    let disconnectPcm: (() => void) | undefined;
+    if (wantsWav && typeof audio.createScriptProcessor === "function" && typeof audio.createGain === "function" && audio.sampleRate > 0) {
+      mic.pcm = true;
+      mic.rate = audio.sampleRate;
+      const processor = audio.createScriptProcessor(4096, 1, 1);
+      const silence = audio.createGain();
+      silence.gain.value = 0;
+      processor.onaudioprocess = (event) => {
+        const channel = event.inputBuffer.getChannelData(0);
+        if (!channel.length) return;
+        const chunk = new Float32Array(channel);
+        if (!mic.heard && chunk.some(v => v !== 0)) mic.heard = true;
+        if (mic.tap) mic.tap(chunk);
+        else keepPreroll(mic, chunk);
+      };
+      source.connect(processor);
+      processor.connect(silence);
+      silence.connect(audio.destination);
+      disconnectPcm = () => {
+        processor.onaudioprocess = null;
+        try { source.disconnect(processor); } catch { /* already disconnected */ }
+        try { processor.disconnect(); } catch { /* already disconnected */ }
+        try { silence.disconnect(); } catch { /* already disconnected */ }
+      };
+    }
+    mic.disconnect = () => { disconnectPcm?.(); };
+    void audio.resume().catch(() => {});
+  } catch (err) {
+    // No meter: the recording goes on, and the ring stays still.
+    appLog("voice", "meter-failed", { name: errorName(err) }, { level: "warn" });
+  }
+  return mic;
+}
+
+/** Whether the microphone has sent real sound yet, from the PCM tap or the level meter. */
+function micHeard(mic: Mic) {
+  if (mic.heard) return true;
+  if (!mic.analyser || !mic.samples) return false;
+  mic.analyser.getFloatTimeDomainData(mic.samples);
+  for (let i = 0; i < mic.samples.length; i++) if (mic.samples[i] !== 0) return (mic.heard = true);
+  return false;
+}
+
+/**
  * Microphone capture. Captures 16 kHz mono WAV directly when running locally (skipping FFmpeg
  * conversion on the engine) and always runs MediaRecorder (webm/opus or mp4/aac) as a fallback
  * for remote hosts, long recordings, or environments without Web Audio capture.
+ *
+ * The microphone stays open a minute after each recording (`WARM_MS`), so the next starts at once and keeps the half
+ * second before its press. "recording", the state that shows the red button, waits for the microphone's first real
+ * sound: until then the button says the microphone is starting, so the editor knows when to speak. What comes in
+ * meanwhile is kept.
  */
 export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { preferWav?: boolean }) {
   const [state, setState] = useState<RecorderState>(() =>
@@ -100,19 +278,13 @@ export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { pref
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const rec = useRef<MediaRecorder | null>(null);
-  const stream = useRef<MediaStream | null>(null);
+  const mic = useRef<Mic | null>(null);
   const chunks = useRef<Blob[]>([]);
   const startedAt = useRef(0);
   const timer = useRef<number | null>(null);
+  const readyTimer = useRef<number | null>(null);
   const cancelled = useRef(false);
   const pending = useRef<symbol | null>(null);
-  // Reads the microphone's level while recording, for the button's ring and bars. Optionally taps mono PCM for direct 16 kHz WAV.
-  const meter = useRef<{
-    audio: AudioContext;
-    analyser: AnalyserNode;
-    samples: Float32Array<ArrayBuffer>;
-    disconnectPcm?: () => void;
-  } | null>(null);
   const pcm = useRef<{ chunks: Float32Array[]; samples: number; rate: number; overflow: boolean }>({ chunks: [], samples: 0, rate: 0, overflow: false });
   const preferWavRef = useRef(opts?.preferWav ?? true);
   preferWavRef.current = opts?.preferWav ?? true;
@@ -122,19 +294,19 @@ export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { pref
   const cleanup = useCallback(() => {
     if (timer.current !== null) window.clearInterval(timer.current);
     timer.current = null;
-    stream.current?.getTracks().forEach((t) => t.stop());
-    stream.current = null;
+    if (readyTimer.current !== null) window.clearInterval(readyTimer.current);
+    readyTimer.current = null;
+    const open = mic.current;
+    mic.current = null;
     rec.current = null;
-    meter.current?.disconnectPcm?.();
-    void meter.current?.audio.close().catch(() => {});
-    meter.current = null;
+    if (open) parkMic(open);
     pcm.current = { chunks: [], samples: 0, rate: 0, overflow: false };
   }, []);
 
   /** The voice's level this moment, from 0 to 1. Without a meter, as when audio can't be read here, 0. */
   const readLevel = useCallback(() => {
-    const m = meter.current;
-    if (!m) return 0;
+    const m = mic.current;
+    if (!m?.analyser || !m.samples) return 0;
     m.analyser.getFloatTimeDomainData(m.samples);
     return voiceLevel(m.samples);
   }, []);
@@ -163,76 +335,58 @@ export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { pref
     const request = Symbol();
     pending.current = request;
     const deliver = onResultRef.current;
+    const pressedAt = performance.now();
     setError(null);
     setState("requesting");
     try {
-      let s: MediaStream;
-      try {
-        s = await navigator.mediaDevices.getUserMedia({
-          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        });
-      } catch (constraintErr) {
-        const errName = constraintErr instanceof DOMException ? constraintErr.name : "";
-        if (errName === "OverconstrainedError" || errName === "TypeError") {
-          s = await navigator.mediaDevices.getUserMedia({ audio: true });
-        } else {
-          throw constraintErr;
+      const reused = takeWarmMic(preferWavRef.current);
+      let open: Mic;
+      if (reused) {
+        open = reused.mic;
+      } else {
+        let s: MediaStream;
+        try {
+          s = await navigator.mediaDevices.getUserMedia({
+            audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          });
+        } catch (constraintErr) {
+          const errName = constraintErr instanceof DOMException ? constraintErr.name : "";
+          if (errName === "OverconstrainedError" || errName === "TypeError") {
+            s = await navigator.mediaDevices.getUserMedia({ audio: true });
+          } else {
+            throw constraintErr;
+          }
         }
-      }
-      if (pending.current !== request || (stillHeld && !stillHeld())) {
-        s.getTracks().forEach((track) => track.stop());
-        // Let go of, or stopped, while the microphone was still being opened: nothing was recorded.
-        appLog("voice", "stop", { reason: "before-start" });
-        if (pending.current === request) {
-          pending.current = null;
-          setState("idle");
+        if (pending.current !== request || (stillHeld && !stillHeld())) {
+          s.getTracks().forEach((track) => track.stop());
+          // Let go of, or stopped, while the microphone was still being opened: nothing was recorded.
+          appLog("voice", "stop", { reason: "before-start" });
+          if (pending.current === request) {
+            pending.current = null;
+            setState("idle");
+          }
+          return;
         }
-        return;
+        open = openMic(s, preferWavRef.current);
       }
-      stream.current = s;
-      pcm.current = { chunks: [], samples: 0, rate: 0, overflow: false };
-      try {
-        const audio = new AudioContext();
-        const analyser = audio.createAnalyser();
-        analyser.fftSize = 1024;
-        const source = audio.createMediaStreamSource(s);
-        source.connect(analyser);
-        let disconnectPcm: (() => void) | undefined;
-        if (preferWavRef.current && typeof audio.createScriptProcessor === "function" && typeof audio.createGain === "function" && audio.sampleRate > 0) {
-          const capture = pcm.current;
-          capture.rate = audio.sampleRate;
-          const maxSamples = Math.round(MAX_PCM_SECONDS * audio.sampleRate);
-          const processor = audio.createScriptProcessor(4096, 1, 1);
-          const silence = audio.createGain();
-          silence.gain.value = 0;
-          processor.onaudioprocess = (event) => {
-            if (capture.overflow) return;
-            const channel = event.inputBuffer.getChannelData(0);
-            if (!channel.length) return;
-            if (capture.samples + channel.length > maxSamples) {
-              capture.overflow = true;
-              capture.chunks.length = 0;
-              return;
-            }
-            capture.chunks.push(new Float32Array(channel));
-            capture.samples += channel.length;
-          };
-          source.connect(processor);
-          processor.connect(silence);
-          silence.connect(audio.destination);
-          disconnectPcm = () => {
-            processor.onaudioprocess = null;
-            try { source.disconnect(processor); } catch { /* already disconnected */ }
-            try { processor.disconnect(); } catch { /* already disconnected */ }
-            try { silence.disconnect(); } catch { /* already disconnected */ }
-          };
-        }
-        meter.current = { audio, analyser, samples: new Float32Array(analyser.fftSize), disconnectPcm };
-        void audio.resume().catch(() => {});
-      } catch (err) {
-        // No meter: the recording goes on, and the ring stays still.
-        appLog("voice", "meter-failed", { name: errorName(err) }, { level: "warn" });
+      mic.current = open;
+      const preroll = reused?.preroll ?? [];
+      const capture = { chunks: [...preroll], samples: preroll.reduce((n, c) => n + c.length, 0), rate: open.rate, overflow: false };
+      pcm.current = capture;
+      if (open.pcm) {
+        const maxSamples = Math.round(MAX_PCM_SECONDS * open.rate);
+        open.tap = (chunk) => {
+          if (capture.overflow) return;
+          if (capture.samples + chunk.length > maxSamples) {
+            capture.overflow = true;
+            capture.chunks.length = 0;
+            return;
+          }
+          capture.chunks.push(chunk);
+          capture.samples += chunk.length;
+        };
       }
+      const s = open.stream;
       const mimeType = pickMime();
       let r: MediaRecorder;
       try {
@@ -274,17 +428,32 @@ export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { pref
       startedAt.current = performance.now();
       r.start(1000);
       pending.current = null;
-      setState("recording");
-      appLog("voice", "start");
-      let lastSecond = 0;
-      timer.current = window.setInterval(() => {
-        const sec = (performance.now() - startedAt.current) / 1000;
-        const whole = Math.floor(sec);
-        if (whole !== lastSecond) {
-          lastSecond = whole;
-          setElapsed(sec);
-        }
-      }, 200);
+      appLog("voice", "start", { warm: !!reused });
+      // Listening shows once real sound comes in, or after READY_TIMEOUT_MS whatever the microphone sends.
+      const live = () => {
+        if (readyTimer.current !== null) window.clearInterval(readyTimer.current);
+        readyTimer.current = null;
+        if (rec.current !== r) return;
+        setState("recording");
+        const ms = performance.now() - pressedAt;
+        if (ms >= READY_POLL_MS) appLog("voice", "ready", { ms: Math.round(ms), heard: open.heard });
+        let lastSecond = 0;
+        timer.current = window.setInterval(() => {
+          const sec = (performance.now() - startedAt.current) / 1000;
+          const whole = Math.floor(sec);
+          if (whole !== lastSecond) {
+            lastSecond = whole;
+            setElapsed(sec);
+          }
+        }, 200);
+      };
+      if (!open.analyser || micHeard(open)) live();
+      else {
+        const waitFrom = performance.now();
+        readyTimer.current = window.setInterval(() => {
+          if (micHeard(open) || performance.now() - waitFrom >= READY_TIMEOUT_MS) live();
+        }, READY_POLL_MS);
+      }
     } catch (err) {
       if (pending.current !== request) return;
       pending.current = null;

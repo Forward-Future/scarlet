@@ -7,6 +7,7 @@ import { clip } from "../logText.js";
 import { readWavDataLayout } from "../util.js";
 import type { TranscribeInput, TranscribeResult, TranscriptionProvider } from "./index.js";
 import { SEAM_CONTEXT, savedWindows } from "./seams.js";
+import { dictationPrompt } from "./dictationHints.js";
 
 const CHUNK_SECONDS = 600; // 10 minutes of 16k mono wav ≈ 19 MB, with the 16 s either side under the 25 MB API limit
 /** Maximum size for uploading a dictation directly without probing or chunking (safely under OpenAI's 25 MB limit). */
@@ -170,6 +171,7 @@ export class OpenAIProvider implements TranscriptionProvider {
     }
     if (language) fd.append("language", language);
     if (dialogueWindow?.prompt) fd.append("prompt", dialogueWindow.prompt);
+    else if (dictationOnly) fd.append("prompt", dictationPrompt(language));
     beforeUpload?.();
     const res = await fetch(`${this.opts.baseUrl ?? "https://api.openai.com/v1"}/audio/transcriptions`, {
       method: "POST",

@@ -1,9 +1,10 @@
 import type { LocalTranscriptionModel, ServerSettings } from "@scarlet/shared";
 import type { TranscriptSegment } from "@scarlet/timeline";
 import type { HeardAudio } from "@scarlet/render";
-import { win32 } from "node:path";
+import { join, win32 } from "node:path";
 import type { Ctx } from "../context.js";
 import { FfmpegError } from "../render/ffmpeg.js";
+import { dictationSpeed } from "./dictationSpeed.js";
 import { bundledWhisperModel } from "./localModel.js";
 import { OpenAIProvider } from "./openai.js";
 import { hasCrisperWhisper, localRuntimeIssue, resolveLocalRuntime, type LocalRuntime } from "./localRuntime.js";
@@ -74,6 +75,9 @@ export function effectiveProviderName(provider: ProviderName, override?: string)
   return provider === "none" ? "none" : (override as ProviderName | undefined) ?? provider;
 }
 
+/** How well the large model keeps up with dictation on this computer's CPU, kept in the library folder. */
+const dictationSpeedOf = (ctx: Ctx) => dictationSpeed(join(ctx.paths.root, "dictation-speed.json"), message => ctx.log(message));
+
 /**
  * The dictation model's file once it is on this computer. Until then a dictation is read with the model the footage
  * is, as before, and the smaller one is fetched meanwhile for the next: nobody waits on a download to be heard. With
@@ -82,7 +86,10 @@ export function effectiveProviderName(provider: ProviderName, override?: string)
 async function dictationModelOnDisk(ctx: Ctx, signal: AbortSignal, background: AbortSignal): Promise<string | undefined> {
   const ready = async (model: Ctx["whisperModel"]) => (await model.status()).state === "ready";
   try {
-    if (await ready(ctx.dictationModel) || !await ready(ctx.whisperModel)) return await ctx.dictationModel.get(signal);
+    const largeReady = await ready(ctx.whisperModel);
+    // The large model hears short numbers better: it reads dictations while it keeps up on this computer (dictationSpeed.ts).
+    if (largeReady && !dictationSpeedOf(ctx).largeTooSlow) return;
+    if (await ready(ctx.dictationModel) || !largeReady) return await ctx.dictationModel.get(signal);
   } catch (error) {
     signal.throwIfAborted();
     ctx.log(`[transcribe] dictation: the smaller model isn't here, so the larger one reads it: ${error instanceof Error ? error.message : String(error)}`);
@@ -134,7 +141,7 @@ export function getTranscriptionProvider(ctx: Ctx, override?: string, snapshot =
         if (runtime.model) return runtime.model;
         if (runtime.adapterOwnsModel) return undefined;
         try {
-          if (quick && !useGpu) return (await readyModel(ctx.dictationModel)) ?? (await readyModel(ctx.whisperModel));
+          if (quick && !useGpu && dictationSpeedOf(ctx).largeTooSlow) return (await readyModel(ctx.dictationModel)) ?? (await readyModel(ctx.whisperModel));
           return await readyModel(ctx.whisperModel);
         } catch {
           return undefined;
@@ -144,6 +151,7 @@ export function getTranscriptionProvider(ctx: Ctx, override?: string, snapshot =
         binary: runtime.binary, model, crisperScript: runtime.script,
         skipSilentRecordings: localModel === "whispercpp" || localModel === "crisperwhisper",
         dictationModel: quick ? signal => dictationModelOnDisk(ctx, signal ?? background, background) : undefined,
+        onLargeDictation: quick ? ms => dictationSpeedOf(ctx).noteLarge(ms) : undefined,
         warmModel,
         beforeRun: runtime.script ? () => {
           // The audio lane or decoding may have taken minutes since this run captured its model identity.

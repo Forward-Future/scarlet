@@ -82,6 +82,11 @@ export function spliceDraft(draft: string, at: number, text: string, replaces?: 
  * leaves focus where it is (a range handle stepped by ← or → keeps the keys).
  */
 export const draftInserter: { insert?: (text: string, replaces?: string, stay?: boolean) => void } = {};
+/**
+ * The player on the page, which can pick the moment on screen for the message as N does (its time goes in the words).
+ * Says whether it picked one.
+ */
+export const momentPicker: { pick?: () => boolean } = {};
 export function insertInDraft(text: string, replaces?: string, stay?: boolean) {
   if (draftInserter.insert) return draftInserter.insert(text, replaces, stay);
   const box = useUiStore.getState();

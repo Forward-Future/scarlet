@@ -1,3 +1,4 @@
+import { dictationPrompt } from "./dictationHints.js";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -265,7 +266,7 @@ describe("OpenAI transcription", () => {
       const gpt4o = new OpenAIProvider({ apiKey: "key-for-tests", model: "gpt-4o-transcribe" });
       const gptRes = await gpt4o.transcribe({ path: file, tmpDir: dir, dictation: true });
       expect(gptRes.segments.map(s => s.text)).toEqual(["Add a zoom here."]);
-      expect(uploads[1]!.fields).toEqual({ model: ["gpt-4o-transcribe"], response_format: ["json"] });
+      expect(uploads[1]!.fields).toEqual({ model: ["gpt-4o-transcribe"], response_format: ["json"], prompt: [dictationPrompt()] });
     });
   });
 });

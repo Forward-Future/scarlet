@@ -21,7 +21,7 @@ import { useHostsStore } from "../../stores/hosts";
 import { usePlayerStore } from "../../stores/player";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useSkillsStore } from "../../stores/skills";
-import { useUiStore, type AgentContext } from "../../stores/ui";
+import { editTargetAt, insertInDraft, momentPicker, useUiStore, type AgentContext } from "../../stores/ui";
 import { currentRunChoice, NO_AGENT_REASON } from "./AgentChip";
 import * as mic from "./MicButton";
 import { Composer, NEW_EDIT_HINT } from "./Composer";
@@ -1488,6 +1488,55 @@ it("dictates for the whole video with no moment picked, including after an aband
   expect(useProjectStore.getState().createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({
     instruction: "Fix the levels throughout", context: { branch: "main", version: project.head },
   }));
+});
+
+it("starts a dictation said with nothing in the box at the moment on screen, unless it names a time of its own", async () => {
+  let micProps!: ComponentProps<typeof mic.MicButton>;
+  vi.spyOn(mic, "MicButton").mockImplementation(props => { micProps = props; return <></>; });
+  const said = vi.spyOn(api, "speechToText").mockResolvedValue({ text: "Cut this pause." });
+  // The player picks the moment as N does: its time goes in the words, and the message is aimed there.
+  const pick = vi.fn(() => {
+    useUiStore.getState().setAgentContext({ ...editTargetAt(usePlayerStore.getState().time, project.head ?? undefined), fromMessage: true });
+    insertInDraft("5:00");
+    return true;
+  });
+  momentPicker.pick = pick;
+  const recording = { blob: new Blob(["voice"]), seconds: 1, mimeType: "audio/mp4" };
+  const box = () => container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!.value;
+  try {
+    await show({ messageClock: { duration: 600, version: project.head ?? undefined, seek: vi.fn() } });
+    // At the very start of the video nothing has been picked: the message stays about the whole video.
+    await act(async () => usePlayerStore.getState().setTime(0));
+    await act(async () => { micProps.onStart?.(); micProps.onResult(recording); });
+    expect(pick).not.toHaveBeenCalled();
+    expect(box()).toBe("Cut this pause.");
+    await type("");
+    await act(async () => useUiStore.getState().setAgentContext(null));
+
+    await act(async () => usePlayerStore.getState().setTime(300));
+    await act(async () => { micProps.onStart?.(); });
+    expect(pick).toHaveBeenCalledOnce();
+    expect(box().trim()).toBe("5:00");
+    await act(async () => { micProps.onResult(recording); });
+    expect(box()).toBe("At 5:00, cut this pause.");
+    expect(useUiStore.getState().agentContext).toMatchObject({ time: 300, fromMessage: true });
+    await type("");
+    await act(async () => useUiStore.getState().setAgentContext(null));
+
+    // Said with a time of its own, that time is the one meant.
+    said.mockResolvedValue({ text: "At 2:10, cut the cough." });
+    await act(async () => { micProps.onStart?.(); });
+    await act(async () => { micProps.onResult(recording); });
+    expect(box()).toBe("At 2:10, cut the cough.");
+    expect(useUiStore.getState().agentContext).toMatchObject({ time: 130, fromMessage: true });
+
+    // Words already in the box: nothing is picked for them.
+    pick.mockClear();
+    await act(async () => { micProps.onStart?.(); });
+    expect(pick).not.toHaveBeenCalled();
+  } finally {
+    momentPicker.pick = undefined;
+  }
 });
 
 it("says it is still connecting, not to sign in, when Enter is pressed while Scarlet is still finding its models", async () => {
