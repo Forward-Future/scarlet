@@ -1,6 +1,7 @@
 import {
   driftOp,
   rippleDrift,
+  ScarletApiError,
   type AgentCapabilities,
   type ProposeChangeRequest,
   type ScarletClient,
@@ -404,10 +405,19 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     const req: ProposeChangeRequest = {
       ...body,
       fromVersion: before && before.version !== "draft" ? before.version : undefined,
+      framingReads: made && body.ops ? session.framingReads(made, body.ops) : undefined,
       author,
       ...(taskId ? { taskId } : {}),
     };
-    const { change, timeline, diffDescription, duration, onWholeFrames: placed, notApplied } = await client.proposeChangeSummary(projectId, req);
+    const asked = session.nextBaseAsk();
+    const { change, timeline, diffDescription, duration, onWholeFrames: placed, notApplied } = await client.proposeChangeSummary(projectId, req).catch(error => {
+      if (error instanceof ScarletApiError && error.code === "stale_framing") moveBase(undefined, asked);
+      throw error;
+    });
+    // A follow-up can refine our own move. Leave observations of other shots alone.
+    if (change.state === "approved" && !notApplied) {
+      for (const read of req.framingReads ?? []) session.sawPictures(change.toVersion, read.times, asked);
+    }
     if (placed?.length) onWholeFrames.push(...placed);
     // The video moved on, with this edit or under it: the next read is of the video as it is now.
     if (change.state === "approved" || notApplied) moveBase(undefined);

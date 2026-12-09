@@ -6,6 +6,7 @@ import {
   QUIET_PHRASE_DROP_DB,
   ScarletApiError,
   type ProjectDetail,
+  type ProposeChangeRequest,
   type ScarletClient,
   type Task,
   type TaskEvent,
@@ -13,10 +14,13 @@ import {
 } from "@scarlet/shared";
 import {
   clipDuration,
+  clipEnd,
+  intervalCandidates,
   sourceToTimeline as clipSourceToTimeline,
   timelineToSource,
   type TimeRange,
   type Timeline,
+  type TimelineOp,
   type Transcript,
   type TranscriptWord,
 } from "@scarlet/timeline";
@@ -98,6 +102,33 @@ export function createMediaSession(deps: MediaSessionDeps) {
    */
   let baseAsked = 0, baseHeld = 0;
   const nextBaseAsk = () => ++baseAsked;
+  // A pass can inspect many shots together, then frame them one by one. A save elsewhere moves
+  // the editing base but says nothing about which version of each picture the pass saw.
+  const pictures = new Map<number, { version: string; asked: number }>();
+  function sawPictures(version: string, times: number[], asked: number) {
+    for (const time of times) {
+      if ((pictures.get(time)?.asked ?? -1) <= asked) pictures.set(time, { version, asked });
+    }
+  }
+
+  function framingReads(made: Timeline, ops: TimelineOp[]): ProposeChangeRequest["framingReads"] {
+    if (!pictures.size) return;
+    const framed = new Set(ops.flatMap(op => op.op === "updateClip" &&
+      ("transform" in op.patch || "keyframes" in op.patch || "mask" in op.patch) ? [op.clipId] : []));
+    if (!framed.size) return;
+    // Use the resulting clips: a framing can split the camera at both edges before moving it.
+    const clips = made.tracks.flatMap(t => t.kind === "video" && !t.hidden ? t.clips.filter(c => c.enabled && framed.has(c.id)) : []);
+    const at = intervalCandidates(clips, c => c.timelineIn, clipEnd);
+    const byVersion = new Map<string, number[]>();
+    for (const [time, { version }] of pictures) {
+      if (!at(time).some(c => time < clipEnd(c))) continue;
+      const times = byVersion.get(version) ?? [];
+      times.push(time);
+      byVersion.set(version, times);
+    }
+    if (byVersion.size) return Array.from(byVersion, ([version, times]) => ({ version, times }));
+  }
+
   function moveBase(timeline: Timeline | null | undefined, asked = ++baseAsked) {
     if (asked < baseHeld) return;
     baseHeld = asked;
@@ -730,6 +761,8 @@ export function createMediaSession(deps: MediaSessionDeps) {
     get localRange() { return localRange; },
     set localRange(value) { localRange = value; },
     nextBaseAsk,
+    sawPictures,
+    framingReads,
     moveBase,
     getTimeline,
     peekTimeline,

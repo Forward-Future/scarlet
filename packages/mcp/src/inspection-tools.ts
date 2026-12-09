@@ -283,21 +283,31 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   }
 
   const reviewPassages = new Set<string>();
+  // A sheet can arrive pages later. Replaying its cursor mustn't replace a more recent look.
+  const sheetOrder = new WeakMap<PictureRequest, number>();
   async function pinPictures(requests: PictureRequest[]) {
-    if (!requests.some(r => !r.mediaId && (!r.version || r.version === "head"))) return requests;
-    const { project } = await getHeader();
-    if (!project.head) throw new Error("The timeline has no footage yet.");
-    return requests.map(r => !r.mediaId && (!r.version || r.version === "head") ? { ...r, version: project.head! } : r);
+    const asked = nextBaseAsk();
+    const needsHead = (r: PictureRequest) => !r.mediaId && (!r.version || r.version === "head");
+    if (requests.some(needsHead)) {
+      const { project } = await getHeader();
+      if (!project.head) throw new Error("The timeline has no footage yet.");
+      requests = requests.map(r => needsHead(r) ? { ...r, version: project.head! } : r);
+    }
+    for (const r of requests) sheetOrder.set(r, asked);
+    return requests;
   }
   async function preparePictures(request: PictureRequest, signal?: AbortSignal): Promise<PreparedPictures> {
     let windows: InspectionWindow[] = [];
     const result = await inspect(() => client.contactSheet(projectId, request, signal), ready => { windows = ready; }, signal);
     return { request, result, windows };
   }
-  async function deliverPictures({ result, windows }: PreparedPictures) {
+  async function deliverPictures({ request, result, windows }: PreparedPictures) {
     for (const w of windows) {
       if (!w.jpeg || !w.timestamps.length) continue;
-      if (w.clock === "timeline" && caps.images) readPassage(w.id, w.range);
+      if (w.clock === "timeline" && caps.images) {
+        readPassage(w.id, w.range);
+        session.sawPictures(w.id, w.timestamps, sheetOrder.get(request)!);
+      }
       const key = JSON.stringify([w.clock, w.id, w.range]);
       if (taskId && scanScopes.size && !reviewPassages.has(key)) {
         reviewPassages.add(key);
@@ -773,10 +783,12 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       width: z.number().int().min(320).max(1280).optional().describe("Width in pixels, default 1280"),
     },
     async ({ version, ops, times, width }) => {
+      const asked = nextBaseAsk();
       const pinned = version && version !== "head" ? version : (await getHeader()).project.head;
       if (!pinned) throw new Error("The timeline has no footage yet.");
       const preview = canPreviewOps && Array.isArray(ops) && ops.length > 0;
       const { pictures } = await client.timelinePictures(projectId, { version: pinned, times, width: width ?? 1280, ...(preview && { ops }) });
+      if (!preview) session.sawPictures(pinned, pictures.map(p => p.time), asked);
       if (!preview && task?.kind === "instruction_check") await postEvent({ type: "log", text: "",
         data: { kind: "instruction_evidence", version: pinned, times: pictures.map(p => p.time) } });
       const label = preview ? `Unsaved preview based on version ${pinned}` : `The edit (version ${pinned})`;

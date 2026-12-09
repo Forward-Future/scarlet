@@ -700,6 +700,75 @@ it("auditions only a short audio range from the selected project before any edit
   await expect(client.sourceAudio(projectId, { ...request, to: 9 })).rejects.toMatchObject({ status: 400 });
 });
 
+it("requires another look before framing a shot whose overlay changed sides", async () => {
+  const { ctx } = workspace;
+  const { id } = ctx.repos.projects.insert(createProject("Framing", { width: 320, height: 180, fps: 25 }));
+  ctx.paths.ensureProject(id);
+  const file = join(ctx.paths.media(id), "camera.mp4");
+  await copyFile(join(ctx.paths.media(projectId), "sample.mp4"), file);
+  await writeFile(join(ctx.paths.media(id), "card.jpg"), await extractFrame(file, .4, { width: 320 }));
+  ctx.repos.projects.putMedia(id, { id: "camera", name: "Camera", path: "camera.mp4", kind: "video",
+    width: 320, height: 180, fps: 25, duration: 4, hasAudio: true }, "ready");
+  ctx.repos.projects.putMedia(id, { id: "card", name: "Card", path: "card.jpg", kind: "graphic",
+    width: 320, height: 180, duration: 2, hasAudio: false }, "ready");
+  const position = (x: number) => ({ x, y: 0, scale: .4, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 });
+  const timeline = emptyTimeline(id);
+  timeline.tracks[0]!.clips = [makeMediaClip("camera", 0, 4, 0, { id: "shot" })];
+  timeline.tracks.push({ kind: "video", id: "cards", name: "Cards", hidden: false, muted: false,
+    clips: [makeMediaClip("card", 0, 2, 1, { id: "overlay", volume: 0, transform: position(.25) })] });
+  const version = storeVersion(ctx, id, timeline, { parent: null }).version;
+  ctx.repos.projects.initializeHead(id, null, version);
+  const queued = createTask(ctx, { projectId: id, kind: "edit", agent: ctx.settings().defaultAgent,
+    instruction: "Frame the presenter beside the card.", createdBy: { type: "human", name: "Editor" } });
+  const task = ctx.repos.tasks.put({ ...queued, state: "claimed", startedAt: new Date().toISOString() });
+  const editor = new Client({ name: "test", version: "1" });
+  const [engineSide, editorSide] = InMemoryTransport.createLinkedPair();
+  const server = createScarletMcpServer(client, { projectId: id, task, taskId: task.id, author: { type: "agent", name: "Editor" }, fetch: fetchFromWorkspace });
+  await server.connect(engineSide);
+  await editor.connect(editorSide);
+  const call = async (name: string, args: Record<string, unknown>) => await editor.callTool({ name, arguments: args }) as CallToolResult;
+  const text = (result: CallToolResult) => result.content.find(block => block.type === "text")?.text ?? "";
+  async function checked(name: string, args: Record<string, unknown>) {
+    const result = await call(name, args);
+    expect(result.isError, text(result)).toBeFalsy();
+    return result;
+  }
+  const framing = (left: number) => ({ mediaId: "camera", trackId: "v1", intent: "requested", to: 3,
+    framings: [{ at: 1, show: [left, 12.5, left + 75, 87.5], over: 0 }], reason: "Leave room beside the presenter for the card." });
+  const look = { times: [1.6], width: 320 };
+  try {
+    await checked("media_frame", { mediaId: "camera", t: 1.6, width: 320 });
+    await checked("screen_area", { mediaId: "camera", set: [{ at: 1.6, area: [0, 0, 100, 100] }] });
+    expect((await checked("timeline_frame", { ...look, version })).content.some(block => block.type === "image")).toBe(true);
+    const moved = proposeChange(ctx, localUser(ctx), id, { autoApprove: true, description: "Move the card to the left",
+      ops: [{ op: "updateClip", clipId: "overlay", patch: { transform: position(-.25) } }] }).change;
+    expect(moved.state).toBe("approved");
+    // Reading the current timeline elsewhere tells us nothing about the picture we inspected.
+    await checked("timeline_at", { time: 3.5 });
+    const stale = await call("timeline_framing", framing(25));
+    expect(stale.isError, text(stale)).toBe(true);
+    expect(text(stale)).toContain("timeline_frame");
+    expect(text(stale)).toContain("1.6");
+    // Retrying against the latest version without looking at the new layout is still unsafe.
+    const retry = await call("timeline_framing", { ...framing(25), fromVersion: moved.toVersion });
+    expect(retry.isError).toBe(true);
+    expect(text(retry)).toContain("stale_framing");
+    expect(ctx.repos.projects.header(id)!.head).toBe(moved.toVersion);
+
+    await checked("timeline_frame", look);
+    // A level adjustment on the very same shot leaves that picture valid.
+    const quieter = proposeChange(ctx, localUser(ctx), id, { autoApprove: true, description: "Lower the recording level",
+      ops: [{ op: "updateClip", clipId: "shot", patch: { volume: .8 } }] }).change;
+    expect(quieter.state).toBe("approved");
+    const saved = JSON.parse(text(await checked("timeline_framing", framing(0))));
+    expect(saved.state).toBe("approved");
+    expect(ctx.repos.projects.header(id)!.head).toBe(saved.toVersion);
+    const { timeline: framed } = await client.timeline(id, saved.toVersion);
+    expect(framed.tracks[0]!.clips.find(c => c.timelineIn === 1)).toMatchObject({ volume: .8, transform: { cropLeft: 0, cropRight: .25 } });
+    expect(framed.tracks.find(t => t.id === "cards")!.clips[0]).toMatchObject({ id: "overlay", transform: { x: -.25 } });
+  } finally { await editor.close(); }
+}, 20000);
+
 it("selects a four-frame menu that opens and disappears between normal screen thumbnails", async () => {
   const file = join(workspace.ctx.paths.media(projectId), "menu.mp4");
   await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i",

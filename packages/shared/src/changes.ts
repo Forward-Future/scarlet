@@ -48,6 +48,8 @@ export const ProposeChangeRequest = z.object({
   /** Synchronized ripple removals in the coordinates of the base version. */
   range: TimeRange.optional(),
   fromVersion: Id.optional(),
+  /** Saved pictures used to plan a reframe, even when another save has advanced fromVersion. */
+  framingReads: z.array(z.object({ version: Id, times: z.array(Seconds) })).optional(),
   ops: z.array(TimelineOp).optional(),
   timeline: WritableTimeline.optional(),
   description: z.string().min(1),
