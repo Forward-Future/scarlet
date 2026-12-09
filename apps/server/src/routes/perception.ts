@@ -172,8 +172,9 @@ export function perceptionRoutes(ctx: Ctx) {
       throw badRequest("bad_request", "Send set: [{ at, area }] and/or remove: [at].");
     }
     // A run sets areas only while it is the run at work: a look stopped with the request that asked for it says nothing.
-    requireActiveAttempt(ctx, requestAttempt(c.req.raw), media.projectId);
-    await editShowAreas(ctx, media, body);
+    const attempt = requestAttempt(c.req.raw);
+    requireActiveAttempt(ctx, attempt, media.projectId);
+    await editShowAreas(ctx, media, body, attempt);
     return c.json(await showArea(ctx, media, { waitMs: areaWait(c) }));
   });
 

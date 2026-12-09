@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { DeviceProjects, FileSend, LinkedDevicesView } from "@scarlet/shared";
+import type { DeviceProjects, FileSend, LinkedDevicesView, ProjectMove } from "@scarlet/shared";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -11,6 +11,8 @@ const fetchState = vi.hoisted(() => ({
   devices: [] as DeviceProjects[],
   sends: [] as FileSend[],
   calls: [] as string[],
+  failures: new Set<string>(),
+  moves: new Map<string, ProjectMove[]>(),
 }));
 
 vi.mock("./client", () => ({
@@ -21,6 +23,10 @@ vi.mock("./client", () => ({
   loggedFetch: vi.fn(async (url: string, init?: RequestInit) => {
     const path = new URL(url).pathname + new URL(url).search;
     fetchState.calls.push(`${init?.method ?? "GET"} ${path}`);
+    if (fetchState.failures.has(path)) throw new TypeError("Load failed");
+    if (path.startsWith("/api/devices/moves/")) {
+      return Response.json({ moves: fetchState.moves.get(path) ?? [] });
+    }
     if (path === "/api/devices") {
       return new Response(JSON.stringify(fetchState.view), { status: 200, headers: { "content-type": "application/json" } });
     }
@@ -41,7 +47,7 @@ vi.mock("./client", () => ({
   }),
 }));
 
-const { cachedComputer, changeFileSend, clearDeviceCache, rememberLocalComputer, setTailnetPeerApproval, useDeviceList, useFileSends, useLocalComputer } = await import("./linkedDevices");
+const { cachedComputer, changeFileSend, clearDeviceCache, rememberLocalComputer, setTailnetPeerApproval, useDeviceList, useFileSends, useLocalComputer, useProjectMoves } = await import("./linkedDevices");
 
 const here = { id: "11111111-1111-4111-8111-111111111111", name: "MacBook Pro" };
 const studio = { id: "22222222-2222-4222-8222-222222222222", name: "Mac Studio" };
@@ -54,6 +60,9 @@ beforeEach(() => {
   clearDeviceCache();
   sessionStorage.clear();
   fetchState.calls = [];
+  fetchState.failures.clear();
+  fetchState.moves.clear();
+  fetchState.devices = [];
   fetchState.sends = [];
   el = document.createElement("div");
   document.body.append(el);
@@ -65,6 +74,7 @@ afterEach(async () => {
   el.remove();
   clearDeviceCache();
   sessionStorage.clear();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -329,4 +339,103 @@ it("loads local computer identity via /devices/self and keeps its laptop kind af
     rememberLocalComputer({ id: here.id, name: "Travel MacBook", kind: "laptop" });
   });
   expect(el.querySelector("div")?.getAttribute("data-name")).toBe("Travel MacBook");
+});
+
+const advance = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+const reads = (path: string) => fetchState.calls.filter(c => c === "GET " + path).length;
+
+it("backs off repeated device, catalog, send and move failures, then refreshes once on reconnect", async () => {
+  vi.useFakeTimers();
+  const paths = ["/api/devices", "/api/devices/projects?cached=1", "/api/devices/sends", "/api/devices/moves/" + here.id];
+  paths.forEach(path => fetchState.failures.add(path));
+  fetchState.view = { state: "off", device: here, peers: [] };
+  function Probe() {
+    const { view, error } = useDeviceList(true);
+    useFileSends();
+    useProjectMoves([here.id], () => {});
+    return <span>{error || view?.state}</span>;
+  }
+
+  await act(async () => root.render(<Probe />));
+  expect(el.textContent).toBe("Load failed");
+  for (let i = 0; i < 6; i++) {
+    await advance(10_000);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("scarlet:device-change", { detail: "devices.updated" }));
+    });
+  }
+  // Catalog reads at 0, 10, 30s. Idle transfers at 0, 5, 15, 35s.
+  expect(paths.map(reads)).toEqual([3, 3, 4, 4]);
+  await advance(120_000);
+  expect(paths.map(reads)).toEqual([5, 5, 6, 6]);
+
+  fetchState.failures.clear();
+  await act(async () => {
+    window.dispatchEvent(new Event("scarlet:reconnected"));
+    window.dispatchEvent(new Event("scarlet:device-change"));
+  });
+  expect(paths.map(reads)).toEqual([6, 6, 7, 7]);
+  expect(el.textContent).toBe("off");
+  await advance(10_000);
+  expect(paths.map(reads)).toEqual([7, 7, 9, 9]);
+  await act(async () => {
+    for (let i = 0; i < 3; i++) {
+      window.dispatchEvent(new CustomEvent("scarlet:device-change", { detail: "devices.updated" }));
+    }
+  });
+  expect(paths.map(reads)).toEqual([8, 8, 10, 10]);
+  await act(async () => root.render(null));
+  await advance(60_000);
+  expect(paths.map(reads)).toEqual([8, 8, 10, 10]);
+});
+
+it("keeps checking healthy devices during a catalog failure and honors manual refresh", async () => {
+  vi.useFakeTimers();
+  const catalog = "/api/devices/projects?cached=1";
+  fetchState.failures.add(catalog);
+  fetchState.view = { state: "on", device: here, peers: [{ ...studio, online: true }] };
+  let refresh!: () => void;
+  function Probe() {
+    const devices = useDeviceList(true);
+    refresh = devices.refresh;
+    return <span>{devices.peers.length}</span>;
+  }
+
+  await act(async () => root.render(<Probe />));
+  await advance(20_000);
+  expect(reads("/api/devices")).toBe(3);
+  expect(reads(catalog)).toBe(2);
+  fetchState.failures.clear();
+  fetchState.devices = [{ ...studio, online: true, projects: [] }];
+  await act(async () => refresh());
+  expect(el.textContent).toBe("1");
+  expect(reads(catalog)).toBe(3);
+});
+
+it("keeps live transfers fast while one source fails and preserves its last known move", async () => {
+  vi.useFakeTimers();
+  const local = "/api/devices/moves/" + here.id, remote = "/api/devices/moves/" + studio.id;
+  const move: ProjectMove = { id: "m1", projectId: PRJ, destination: studio.id, state: "copying", copied: 1, total: 10 };
+  fetchState.moves.set(local, [move]);
+  fetchState.moves.set(remote, [{ ...move, id: "m2", destination: here.id }]);
+  fetchState.sends = [{ id: "send_1", projectId: PRJ, destination: studio.id, state: "sending", phase: "connecting",
+    name: "a.mov", file: 1, files: 1, sent: 0, total: 1024, items: [] }];
+  function Probe() {
+    useFileSends();
+    const { moves } = useProjectMoves([here.id, studio.id], () => {});
+    return <span>{moves.map(m => m.copied).join(",")}</span>;
+  }
+  await act(async () => root.render(<Probe />));
+  fetchState.failures.add(remote);
+  fetchState.moves.set(local, [{ ...move, copied: 4 }]);
+  await advance(6000);
+  expect(el.textContent).toBe("4,1");
+  expect(reads(local)).toBe(11);
+  expect(reads("/api/devices/sends")).toBe(11);
+  expect(reads(remote)).toBe(5);
+  fetchState.failures.clear();
+  fetchState.moves.set(remote, []);
+  await act(async () => { window.dispatchEvent(new Event("scarlet:reconnected")); });
+  expect(el.textContent).toBe("4");
+  expect(reads(remote)).toBe(6);
 });

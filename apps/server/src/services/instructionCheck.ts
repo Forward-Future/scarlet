@@ -138,7 +138,7 @@ function finish(ctx: Ctx, check: Task) {
   if (incomplete) ctx.log(`[instructions] incomplete check for ${task.id}`);
   if (!markers.length) return incomplete ? retry() : undefined;
   const user = (task.createdBy.id && ctx.repos.users.get(task.createdBy.id)) || ctx.repos.users.primary() || { id: "editor", name: task.createdBy.name };
-  ctx.db.transaction(() => {
+  ctx.db.savepoint(() => {
     const current = resolveBranchHeader(ctx, task.projectId, check.context.branch, check.context.branchId);
     if (current.head !== project.head) return retry();
     // Fold only the reviewer's To dos into the original request. The check has no project write tools.
@@ -146,7 +146,7 @@ function finish(ctx: Ctx, check: Task) {
       description: "Marked unfinished spoken instructions", author: { type: "agent", name: check.agent, id: check.agent, model: check.model },
       ops: markers.map(marker => ({ op: "addMarker", marker })), skipRender: true }, undefined, undefined, { fold: true });
     if (incomplete) retry();
-  }, "immediate")();
+  });
 }
 
 /** The review is separate from the cutting run. A failure must never roll back the editor's work. */

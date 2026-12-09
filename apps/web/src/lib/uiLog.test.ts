@@ -359,6 +359,20 @@ it("logs playback sections like reads: not when they load, and not when a seek d
   expect(lines.filter(line => line.startsWith("[api]"))).toEqual([]);
 });
 
+it.each(["prepare-playback", "cut-playback-file"])("only logs slow or failed %s requests", async route => {
+  const url = `http://127.0.0.1:5000/api/projects/prj_1/versions/v1/${route}?wait=1`;
+  const fetcher = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}"));
+  await loggedFetch(url, { method: "POST" });
+  expect(written().filter(line => line.startsWith("[api]"))).toEqual([]);
+  fetcher.mockImplementationOnce(async () => { vi.advanceTimersByTime(1000); return new Response("{}"); });
+  await loggedFetch(url, { method: "POST" });
+  fetcher.mockResolvedValueOnce(new Response("{}", { status: 500 }));
+  await loggedFetch(url, { method: "POST" });
+  expect(written().filter(line => line.startsWith("[api]"))).toEqual([
+    expect.stringContaining("slow method=POST"), expect.stringContaining("failed method=POST"),
+  ]);
+});
+
 it("traces a broken success response body after its headers arrived", async () => {
   const response = new Response("");
   const broken = new TypeError("Connection lost while reading the body");

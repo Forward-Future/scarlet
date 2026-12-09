@@ -480,6 +480,25 @@ describe("gemini ACP parser", () => {
     expect([namesPath("// a comment\ncode", true), namesPath("/w/a.txt", false), namesPath("~/x", false), namesPath("a/../b", false)]).toEqual([false, true, true, true]);
   });
 
+  it("checks the dispatched Scarlet tool against its actual target", () => {
+    const input = { ServerName: "scarlet", ToolName: "media_frame", Arguments: { t: 12 } };
+    const call = { name: "call_mcp_tool", kind: "execute", rawInput: input, args: { ...input } };
+    expect(isScarletMcpPermission({ toolCall: call })).toBe(true);
+    expect(workspacePermission({ toolCall: call }, ["/w"])).toBe(true);
+    for (const change of [{ ServerName: "other" }, { ToolName: "read_file" }, { ToolName: "media_frame/extra" },
+      { Arguments: [] }, { server: "other" }]) {
+      const target = { ...input, ...change };
+      const params = { toolCall: { ...call, rawInput: target, args: target } };
+      expect(isScarletMcpPermission(params)).toBe(false);
+      expect(workspacePermission(params, ["/w"])).toBe(false);
+    }
+    for (const change of [{ name: "run_command" }, { toolName: "read_file" }, { kind: "read" },
+      { _meta: { mcpServer: "other" } }, { locations: [{ path: "/outside" }] }, { rawInput: undefined },
+      { args: { ...input, ServerName: "other" } }, { name: undefined, title: "call_mcp_tool" }]) {
+      expect(isScarletMcpPermission({ toolCall: { ...call, ...change } })).toBe(false);
+    }
+  });
+
   it("enforces Scarlet MCP-only permissions and builds the agy acp command", () => {
     // A request's agent may use agy's own tools inside its folders; a path outside them, or one in the home, is refused.
     const roots = ["/w"];

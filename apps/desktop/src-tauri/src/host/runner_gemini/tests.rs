@@ -126,6 +126,35 @@ fn maps_plan_updates_and_tool_failures() {
 }
 
 #[test]
+fn checks_dispatched_scarlet_mcp_permissions() {
+    let input = json!({ "ServerName": "scarlet", "ToolName": "media_frame", "Arguments": { "t": 12 } });
+    let params = json!({ "toolCall": { "name": "call_mcp_tool", "kind": "execute", "rawInput": input, "args": input } });
+    let roots = ["/w".to_string()];
+    assert!(is_scarlet_mcp_permission(&params));
+    assert!(workspace_permission(&params, &roots, &[]));
+    for (key, value) in [
+        ("ServerName", json!("other")), ("ToolName", json!("read_file")), ("ToolName", json!("media_frame/extra")),
+        ("Arguments", json!([])), ("server", json!("other")),
+    ] {
+        let mut changed = params.clone();
+        for field in ["rawInput", "args"] {
+            changed["toolCall"][field][key] = value.clone();
+        }
+        assert!(!is_scarlet_mcp_permission(&changed));
+        assert!(!workspace_permission(&changed, &roots, &[]));
+    }
+    for (key, value) in [
+        ("name", json!("run_command")), ("toolName", json!("read_file")), ("kind", json!("read")),
+        ("_meta", json!({ "mcpServer": "other" })), ("locations", json!([{ "path": "/outside" }])),
+        ("rawInput", json!(null)), ("args", json!({ "ServerName": "other" })), ("name", json!(null)),
+    ] {
+        let mut changed = params.clone();
+        changed["toolCall"][key] = value;
+        assert!(!is_scarlet_mcp_permission(&changed));
+    }
+}
+
+#[test]
 fn allows_only_scarlet_mcp_permissions() {
     assert!(is_scarlet_mcp_permission(&json!({ "toolCall": { "name": "mcp__scarlet__timeline_get" } })));
     assert!(is_scarlet_mcp_permission(&json!({ "toolCall": { "name": "scarlet:task_question" } })));

@@ -57,8 +57,14 @@ function logEvent(ev: WsEvent) {
       about[name] = typeof state === "string" ? `${id}:${state}` : id;
     }
   }
-  // Each step of a run has its own id, which would make every line a new one: a run's steps fold by the run.
-  appLog("realtime", ev.type, about, { key: ev.type === "task.event" ? `task.event/${ev.taskId}` : `${ev.type}/${JSON.stringify(about)}` });
+  // Count consecutive successes together, keeping the most recent id. Every event still reaches the stores.
+  let key: string;
+  if (ev.type === "task.event") key = `task.event/${ev.taskId}`;
+  else if (ev.type === "render.updated" && ev.render.state === "done" && ev.render.quality === "preview" &&
+      (ev.render.kind === "playback" || ev.render.kind === "segment")) {
+    key = `preview/${ev.projectId}/${ev.render.version}/${ev.render.kind}`;
+  } else key = `${ev.type}/${JSON.stringify(about)}`;
+  appLog("realtime", ev.type, about, { key });
 }
 
 export function dispatchWsEvent(ev: WsEvent) {
@@ -96,7 +102,7 @@ export function dispatchWsEvent(ev: WsEvent) {
       useYouTubeStore.getState().applyUpload(ev.upload);
       return;
     case "devices.updated":
-      window.dispatchEvent(new Event("scarlet:device-change"));
+      window.dispatchEvent(new CustomEvent("scarlet:device-change", { detail: ev.type }));
       return;
     case "notification":
       // The window shows no list of notifications.

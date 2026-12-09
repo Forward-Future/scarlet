@@ -141,6 +141,37 @@ function isReconnecting(view: LinkedDevicesView | null, peers: DeviceProjects[])
   return false;
 }
 
+// Keep the first retry prompt, then back off until the next successful read.
+function pollDelay(interval: number, failures: number) {
+  return Math.min(60_000, interval * 2 ** Math.max(0, failures - 1));
+}
+
+// The shell also sends device-change during a reconnect. Refresh just once for both notifications.
+function onDeviceRefresh(refresh: (automatic: boolean) => void) {
+  let pending: "automatic" | "manual" | undefined;
+  const wake = (event: Event) => {
+    // Heartbeats can continue even when requests keep failing. A manual refresh always takes priority.
+    const automatic = event instanceof CustomEvent && event.detail === "devices.updated";
+    if (pending) {
+      if (!automatic) pending = "manual";
+      return;
+    }
+    pending = automatic ? "automatic" : "manual";
+    queueMicrotask(() => {
+      const reason = pending;
+      pending = undefined;
+      if (reason) refresh(reason === "automatic");
+    });
+  };
+  window.addEventListener("scarlet:device-change", wake);
+  window.addEventListener("scarlet:reconnected", wake);
+  return () => {
+    pending = undefined;
+    window.removeEventListener("scarlet:device-change", wake);
+    window.removeEventListener("scarlet:reconnected", wake);
+  };
+}
+
 // A page and its open panels follow the same computers. Share the timer and request
 // until the last reader leaves. Only catalog readers also ask for projects.
 type ReportError = (message: string) => void;
@@ -151,8 +182,10 @@ function pollDevices(catalog: boolean) {
   let timer: number | undefined;
   let busy = false, queued = false;
   let error = "";
+  let failures = 0, catalogFailures = 0, retryCatalogAt = 0;
+  let unsubscribe: (() => void) | undefined;
 
-  async function load() {
+  async function load(force = true) {
     if (!readers.size) return;
     if (busy) { queued = true; return; }
     busy = true;
@@ -164,17 +197,27 @@ function pollDevices(catalog: boolean) {
         view.peers.forEach(rememberDevice);
         return view;
       });
+      // A failed catalog alone should not slow down healthy device status checks.
+      const readCatalog = catalog && (force || Date.now() >= retryCatalogAt);
       const [view, projects] = await Promise.all([
         viewReq,
-        catalog ? deviceCall<{ devices: DeviceProjects[] }>("/projects?cached=1").catch(() => null) : null,
+        readCatalog ? deviceCall<{ devices: DeviceProjects[] }>("/projects?cached=1").catch(() => null) : null,
       ]);
       // A reconnect or device-change supersedes this snapshot and asks for a fresh one.
       if (!readers.size || queued) return;
       const peers = Array.isArray(projects?.devices) ? projects.devices : undefined;
       writeCache({ view, peers });
+      if (readCatalog) {
+        catalogFailures = peers ? 0 : catalogFailures + 1;
+        retryCatalogAt = catalogFailures ? Date.now() + pollDelay(10_000, catalogFailures) : 0;
+      }
+      failures = 0;
       error = "";
     } catch (e) {
-      if (!queued) error = errorMessage(e);
+      if (!queued) {
+        failures++;
+        error = errorMessage(e);
+      }
     } finally {
       busy = false;
       if (error !== previousError) for (const report of readers) report(error);
@@ -182,7 +225,7 @@ function pollDevices(catalog: boolean) {
         const { view, peers } = readCache();
         const fast = isReconnecting(view, catalog ? peers : []);
         if (queued) { queued = false; void load(); }
-        else timer = window.setTimeout(load, fast ? 1500 : catalog ? 10000 : 5000);
+        else timer = window.setTimeout(() => void load(false), pollDelay(fast ? 1500 : catalog ? 10000 : 5000, failures));
       }
     }
   }
@@ -193,14 +236,16 @@ function pollDevices(catalog: boolean) {
       readers.add(report);
       report(error);
       if (readers.size === 1) {
-        window.addEventListener("scarlet:device-change", load);
+        unsubscribe = onDeviceRefresh(automatic => {
+          if (!automatic || (!failures && !busy)) void load(!automatic);
+        });
         void load();
       }
       return () => {
         readers.delete(report);
         if (readers.size) return;
         window.clearTimeout(timer);
-        window.removeEventListener("scarlet:device-change", load);
+        unsubscribe?.();
         polls.delete(catalog);
       };
     },
@@ -259,22 +304,24 @@ export function useFileSends(on = true, arrived?: () => void) {
       setSends(prev => prev.length ? [] : prev);
       return;
     }
-    let live = true, timer = 0, seq = 0, current: FileSend[] = [];
+    let live = true, timer = 0, seq = 0, failures = 0, current: FileSend[] = [];
     const apply = (next: FileSend[]) => {
+      failures = 0;
       setSends(next);
       if (current.some(prev => !next.some(s => s.id === prev.id && s.source === prev.source))) told.current?.();
       current = next;
     };
     const schedule = () => {
       clearTimeout(timer);
-      timer = window.setTimeout(() => void read(), current.length ? 600 : 5000);
+      timer = window.setTimeout(() => void read(), pollDelay(current.length ? 600 : 5000, failures));
     };
     const read = async () => {
       clearTimeout(timer);
       const req = ++seq;
-      const next = await deviceCall<{ sends: FileSend[] }>("/sends").then(r => r.sends, () => undefined);
+      const next = await deviceCall<{ sends: FileSend[] }>("/sends").then(r => r?.sends, () => undefined);
       if (!live || req !== seq) return;
-      if (next) apply(next);
+      if (Array.isArray(next)) apply(next);
+      else failures++;
       schedule();
     };
     const onChange = (event: Event) => {
@@ -290,16 +337,15 @@ export function useFileSends(on = true, arrived?: () => void) {
       }
     };
     void read();
-    const wake = () => void read();
+    const unsubscribe = onDeviceRefresh(automatic => {
+      if (!automatic || !failures) void read();
+    });
     window.addEventListener("scarlet:file-sends", onChange);
-    window.addEventListener("scarlet:reconnected", wake);
-    window.addEventListener("scarlet:device-change", wake);
     return () => {
       live = false;
       clearTimeout(timer);
       window.removeEventListener("scarlet:file-sends", onChange);
-      window.removeEventListener("scarlet:reconnected", wake);
-      window.removeEventListener("scarlet:device-change", wake);
+      unsubscribe();
     };
   }, [on]);
   return sends;
@@ -321,33 +367,37 @@ export function useProjectMoves(sources: string[], completed:()=>void) {
   const sourcesKey=sources.join(",");
   useEffect(()=>{
     if(!devicesAvailable || !sourcesKey) return;
-    let live=true, timer=0;
+    let live = true;
+    const list = sourcesKey.split(",");
     const bySource = new Map<string, (ProjectMove & {source:string})[]>();
-    const read=async()=>{
-      clearTimeout(timer);
-      const list = sourcesKey.split(",");
-      await Promise.all(list.map(async source=>{
-        try {
-          const rows = (await deviceCall<{moves:ProjectMove[]}>("/moves/"+source)).moves.map(m=>({...m,source}));
-          bySource.set(source, rows);
-        } catch {
-          // Preserve last known moves for this source across transient disconnects.
+    // One unreachable computer must not slow progress on another, or retry on its faster timer.
+    const checks = list.map(source => {
+      let timer = 0, seq = 0, failures = 0;
+      const read = async (automatic = false) => {
+        if (automatic && failures) return;
+        clearTimeout(timer);
+        const req = ++seq;
+        const next = await deviceCall<{ moves: ProjectMove[] }>("/moves/" + source).then(r => r?.moves, () => undefined);
+        if (!live || req !== seq) return;
+        if (Array.isArray(next)) {
+          failures = 0;
+          bySource.set(source, next.map(m => ({ ...m, source })));
+          setMoves(list.flatMap(id => bySource.get(id) ?? []));
+        } else {
+          // Preserve the last known moves across transient disconnects.
+          failures++;
         }
-      }));
-      if (!live) return;
-      const next = list.flatMap(source => bySource.get(source) ?? []);
-      setMoves(next);
-      timer=window.setTimeout(read,next.some(m=>m.state==="copying"||m.state==="finishing")?600:5000);
-    };
-    const wake = () => void read();
-    void read();
-    window.addEventListener("scarlet:reconnected", wake);
-    window.addEventListener("scarlet:device-change", wake);
-    return ()=>{
-      live=false;
-      clearTimeout(timer);
-      window.removeEventListener("scarlet:reconnected", wake);
-      window.removeEventListener("scarlet:device-change", wake);
+        const active = bySource.get(source)?.some(m => m.state === "copying" || m.state === "finishing");
+        timer = window.setTimeout(read, pollDelay(active ? 600 : 5000, failures));
+      };
+      void read();
+      return { read, stop: () => clearTimeout(timer) };
+    });
+    const unsubscribe = onDeviceRefresh(automatic => checks.forEach(check => void check.read(automatic)));
+    return () => {
+      live = false;
+      checks.forEach(check => check.stop());
+      unsubscribe();
     };
   },[sourcesKey,refresh]);
   const done=moves.filter(m=>m.state==="done").map(m=>m.id).join(",");

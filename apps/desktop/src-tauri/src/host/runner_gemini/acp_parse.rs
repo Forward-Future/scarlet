@@ -170,10 +170,25 @@ pub fn is_scarlet_mcp_permission(params: &Value) -> bool {
     .filter_map(Value::as_str)
     .filter(|s| !s.trim().is_empty())
     .collect();
-    if !servers.is_empty() {
-        return servers.into_iter().all(|server| server.trim().eq_ignore_ascii_case("scarlet"));
+    if servers.iter().any(|server| !server.trim().eq_ignore_ascii_case("scarlet")) {
+        return false;
     }
     let names: Vec<&str> = ["name", "toolName"].iter().filter_map(|key| tc.get(*key).and_then(Value::as_str)).filter(|n| !n.trim().is_empty()).collect();
+    // The dispatcher identifies its target in two copies of the input. Never trust its display title.
+    if names.contains(&"call_mcp_tool") {
+        let Some(input) = tc.get("rawInput").and_then(Value::as_object) else { return false };
+        return tc.get("name").and_then(Value::as_str) == Some("call_mcp_tool")
+            && names.iter().all(|name| *name == "call_mcp_tool")
+            && tc.get("kind").and_then(Value::as_str) == Some("execute")
+            && !tc.contains_key("locations")
+            && input.get("ServerName").and_then(Value::as_str) == Some("scarlet")
+            && input.get("ToolName").and_then(Value::as_str).is_some_and(|name| SCARLET_TOOLS.contains(&name))
+            && input.get("Arguments").is_some_and(Value::is_object) && input.len() == 3
+            && tc.get("args") == tc.get("rawInput");
+    }
+    if !servers.is_empty() {
+        return true;
+    }
     if !names.is_empty() {
         return names.into_iter().all(names_scarlet_tool);
     }
@@ -351,6 +366,9 @@ pub fn workspace_permission(params: &Value, write_roots: &[String], read_roots: 
     };
     let writable = real(write_roots);
     let tc = params.get("toolCall");
+    if ["name", "toolName"].iter().any(|key| tc.and_then(|call| call.get(*key)).and_then(Value::as_str) == Some("call_mcp_tool")) {
+        return false;
+    }
     let kind = tc.and_then(|tc| non_empty_str(tc.get("kind")));
     let tool = tc.and_then(|tc| non_empty_str(tc.get("name")).or_else(|| non_empty_str(tc.get("toolName")))).map(|name| name.trim().to_lowercase());
     let reads_only = match kind {

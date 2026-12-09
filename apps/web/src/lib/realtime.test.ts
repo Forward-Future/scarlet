@@ -107,6 +107,23 @@ it("writes a run's stream of steps as one line with a count, and none of what a 
   ]);
 });
 
+it("groups only consecutive preview successes in the log and delivers every update", () => {
+  const log = logged();
+  const apply = vi.spyOn(useProjectStore.getState(), "applyEvent").mockImplementation(() => {});
+  const preview = { ...buildDb().renders[0]!, projectId: PRJ, kind: "segment", quality: "preview", state: "done" } as const;
+  for (const id of ["first", "second", "third"]) {
+    dispatchWsEvent({ type: "render.updated", projectId: PRJ, render: { ...preview, id } });
+  }
+  dispatchWsEvent({ type: "render.updated", projectId: PRJ, render: { ...preview, id: "broken", state: "failed" } });
+  dispatchWsEvent({ type: "render.updated", projectId: PRJ, render: { ...preview, id: "fourth" } });
+  expect(apply).toHaveBeenCalledTimes(5);
+  expect(log.written()).toEqual([
+    `[realtime] render.updated project=${PRJ} render=third:done x3`,
+    `[realtime] render.updated project=${PRJ} render=broken:failed`,
+    `[realtime] render.updated project=${PRJ} render=fourth:done`,
+  ]);
+});
+
 it("logs the connection coming up, dropping and coming back, with how many tries it took", () => {
   const log = logged();
   stop = startRealtime();
@@ -449,4 +466,12 @@ it("dispatches scarlet:reconnected when reconnectRealtime() succeeds after earli
   reconnectRealtime();
   latest().open();
   expect(reconnected).toHaveBeenCalledTimes(1);
+});
+
+it("distinguishes automatic device updates from a manual refresh", () => {
+  const refresh = vi.fn();
+  window.addEventListener("scarlet:device-change", refresh);
+  onTestFinished(() => window.removeEventListener("scarlet:device-change", refresh));
+  dispatchWsEvent({ type: "devices.updated" });
+  expect(refresh).toHaveBeenCalledWith(expect.objectContaining({ detail: "devices.updated" }));
 });

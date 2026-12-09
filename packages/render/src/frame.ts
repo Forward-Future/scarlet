@@ -4,7 +4,7 @@
 import { FILMSTRIP_SEEK_BATCH, sparseFilmstrip, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { nativeFrameBinary, renderNativeFrames, UnsupportedPicture } from "./nativeFrames.js";
 import { buildFilterGraph, type GraphOptions } from "./graph.js";
-import { FFMPEG_BASE_ARGS, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, even, failureReason, ffSeconds, requireDrawtext, resolveFfmpeg, runCapture, withStreamInfoFallback } from "./exec.js";
+import { FFMPEG_BASE_ARGS, FfmpegError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, even, failureReason, ffSeconds, requireDrawtext, resolveFfmpeg, runCapture, withStreamInfoFallback } from "./exec.js";
 import { seekInput } from "./matroskaSeek.js";
 import { CUDA_FRAMES_INPUT } from "./mediaInput.js";
 import { isImagePath, withDecoderFallback } from "./probe.js";
@@ -127,9 +127,13 @@ async function frameFrom(file: string, tSeconds: number, opts: FrameOptions): Pr
     if (opts.grid) pictureFilters.push(...percentGrid(area, width, height));
   }
   const picture = pictureFilters.join(",");
+  const apple = opts.decoder === "videotoolbox" && !still;
   const input = [
     ...FFMPEG_BASE_ARGS,
-    ...(gpu ? CUDA_FRAMES_INPUT : opts.decoder === "videotoolbox" && !still ? ["-hwaccel", "videotoolbox"] : []),
+    ...(gpu ? CUDA_FRAMES_INPUT : apple ? ["-hwaccel", "videotoolbox"] : []),
+    // FFmpeg crashed converting 135-line bands of a 4K frame from NV12 to RGB. For PNG output,
+    // keep that conversion on one thread while still decoding in hardware.
+    ...(apple && format === "png" ? ["-filter_threads", "1"] : []),
     ...(opts.indexedMp4 && !still ? INDEXED_MP4_INPUT : []),
   ];
   /**
@@ -169,7 +173,11 @@ async function frameFrom(file: string, tSeconds: number, opts: FrameOptions): Pr
     if (still) return decode(inputArgs);
     for (const lookback of lookbacks) {
       try { return await decode(inputArgs, lookback); }
-      catch { opts.signal?.throwIfAborted(); } // Nothing up to the time: no frame has started yet, or past the end.
+      catch (error) {
+        opts.signal?.throwIfAborted();
+        // Another seek can find a missing frame. A crashed decoder must fall back immediately.
+        if (error instanceof FfmpegError && error.killedBy) throw error;
+      }
     }
     return decode(inputArgs);
   }, error => opts.onFallback?.(indexFallback(error)));

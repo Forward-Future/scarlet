@@ -33,6 +33,13 @@ export function logStateChanges(ctx: Ctx, projects: readonly { id: string; head:
   }
   const span = (range: { start: number; end: number } | null | undefined) => range ? ` ${range.start.toFixed(2)}–${range.end.toFixed(2)} s` : "";
 
+  // A single seek can reuse hundreds of files. Sample one and count the rest across the engine.
+  let nextSample = 0, morePreviews = 0;
+  const summarizePreviews = () => {
+    if (morePreviews) ctx.log(`[render] additional saved previews reused: ${morePreviews}`);
+    morePreviews = 0;
+  };
+
   const onEvent = (event: WsEvent) => {
     try {
       switch (event.type) {
@@ -59,6 +66,13 @@ export function logStateChanges(ctx: Ctx, projects: readonly { id: string; head:
           const r = event.render;
           const moved = changed(r.id, r.state);
           if (!moved) return;
+          if (moved.from === undefined && r.state === "done" && !started.has(r.id) &&
+              r.quality === "preview" && (r.kind === "playback" || r.kind === "segment")) {
+            const now = Date.now();
+            if (now < nextSample) { morePreviews++; return; }
+            summarizePreviews();
+            nextSample = now + 10_000;
+          }
           const what = `${r.kind}${r.quality ? ` ${r.quality}` : ""}${span(r.range)} of ${r.version} in ${r.projectId}`;
           if (r.state === "queued" || r.state === "running") {
             if (!started.has(r.id)) remember(started, r.id, Date.now());
@@ -95,5 +109,5 @@ export function logStateChanges(ctx: Ctx, projects: readonly { id: string; head:
     }
   };
   ctx.bus.on("ws", onEvent);
-  return () => { ctx.bus.off("ws", onEvent); };
+  return () => { ctx.bus.off("ws", onEvent); summarizePreviews(); };
 }
