@@ -50,6 +50,18 @@ Then follow [Run from source](../README.md#run-from-source). Scarlet uses Ubuntu
 
 Download the `.deb` from the [latest release](https://github.com/Forward-Future/scarlet/releases/latest). From the download directory, run `sudo apt install ./Scarlet-*-Ubuntu-24.04-amd64.deb`, then open **Scarlet** from the applications menu. For a development build, download and unzip the `scarlet-desktop-x86_64-unknown-linux-gnu` artifact from a successful [Desktop run](https://github.com/Forward-Future/scarlet/actions/workflows/desktop.yml).
 
+### Arch Linux (x86-64 and aarch64)
+
+Arch and Arch-based systems such as Omarchy build Scarlet from source with the PKGBUILD in `apps/desktop/src-tauri/linux/arch`. It runs the same scripts as the Ubuntu package and installs that package's files, so pacman installs, updates and removes Scarlet. The app's own updater installs only `.deb` packages and stays off on systems without apt.
+
+```sh
+sudo pacman -S --needed base-devel git nodejs-lts-jod pnpm rustup cmake
+rustup default stable
+cd apps/desktop/src-tauri/linux/arch && makepkg -si
+```
+
+The same package builds on aarch64, including Apple silicon under Asahi Linux. Whisper's CPU build there targets ARMv8.2 with dot product and half-precision math. Chrome for Testing has no aarch64 Linux build, so on aarch64 the package depends on `chromium` and motion graphics render in it.
+
 ## Transcription
 
 Bundled Whisper large-v3-turbo is the default local model. If you choose CrisperWhisper, bundled Whisper handles local speech until that installation is ready. You can also choose another local model in **Settings → General**. [Transcription model setup and adapter interface](transcription-models.md)

@@ -1,0 +1,57 @@
+# Scarlet for Arch Linux and Arch-based systems such as Omarchy, on x86-64 and aarch64 (including Asahi).
+# Builds the desktop app from source with the same scripts as the Ubuntu package, then installs that package's files.
+# pacman updates it: the app's own updater only installs .debs and stays off here (release_updates.rs).
+#
+# From a checkout: cd apps/desktop/src-tauri/linux/arch && makepkg -si
+# _source picks another fork or branch, e.g. _source='git+file:///path/to/scarlet#branch=my-branch' makepkg -si
+
+pkgname=scarlet-desktop-git
+pkgver=0
+pkgrel=1
+pkgdesc='Open-source AI video editor: agents edit the cut list, Scarlet renders, you review'
+arch=('x86_64' 'aarch64')
+url='https://github.com/Forward-Future/scarlet'
+license=('MIT')
+depends=(
+  'webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator' 'ffmpeg'
+  'gst-plugins-base' 'gst-plugins-good' 'gst-plugins-bad' 'gst-libav'
+  'bubblewrap' 'socat' 'nss' 'nspr' 'alsa-lib' 'at-spi2-core' 'libdrm' 'mesa'
+  'libxcomposite' 'libxdamage' 'libxrandr' 'libxkbcommon' 'ttf-liberation'
+)
+# Chrome for Testing has no aarch64 Linux build, so motion graphics render in the system's Chromium there.
+depends_aarch64=('chromium')
+makedepends=('git' 'nodejs>=22' 'pnpm' 'cargo' 'cmake' 'patchelf')
+provides=('scarlet-desktop')
+conflicts=('scarlet-desktop')
+options=('!lto' '!debug' '!strip')
+source=("scarlet::${_source:-git+https://github.com/Forward-Future/scarlet.git}")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd scarlet
+  printf '%s.r%s.g%s' "$(node -p 'require("./package.json").version')" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+build() {
+  cd scarlet
+  local target="$CARCH-unknown-linux-gnu"
+  # makepkg's CFLAGS would retune the bundled whisper.cpp; its build pins its own instruction set.
+  unset CFLAGS CXXFLAGS LDFLAGS RUSTFLAGS
+  export SCARLET_TELEMETRY_ENABLED=false
+  pnpm install --frozen-lockfile
+  pnpm -r build
+  pnpm --filter @scarlet/server build:sea -- --out "$PWD/apps/desktop/src-tauri/binaries/scarlet-engine-$target"
+  pnpm --filter @scarlet/desktop exec tauri build --target "$target" --bundles deb
+}
+
+package() {
+  cd scarlet
+  local deb
+  deb=$(find apps/desktop/src-tauri/target -path '*/release/bundle/deb/*.deb' -print -quit)
+  [[ -n $deb ]] || { echo "no .deb was built" >&2; return 1; }
+  bsdtar -xOf "$deb" 'data.tar*' | bsdtar -xf - -C "$pkgdir"
+  # The profile only lets the bundled browser's sandbox start under Ubuntu's AppArmor rules.
+  rm -rf "$pkgdir/etc/apparmor.d"
+  rmdir --ignore-fail-on-non-empty "$pkgdir/etc" 2>/dev/null || true
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

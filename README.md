@@ -168,7 +168,7 @@ Scarlet also ships with an example end-to-end talking-head workflow (`/matt-talk
 
 ## Run from source
 
-Scarlet is in active early development and builds on **macOS 13+** (Apple Silicon or Intel), **Windows x64**, and **Ubuntu 24.04 x86-64**.
+Scarlet is in active early development and builds on **macOS 13+** (Apple Silicon or Intel), **Windows x64**, **Ubuntu 24.04 x86-64**, and **Arch Linux** on x86-64 or aarch64 ([Arch build](docs/development.md#arch-linux-x86-64-and-aarch64)).
 
 **Prerequisites:** Git, Node.js 22 or 24, pnpm 12.16.1, Rust, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). On Ubuntu, install the [desktop build and playback dependencies](docs/development.md#ubuntu-2404-x86-64) first.
 

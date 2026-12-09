@@ -43,6 +43,10 @@ const LINUX_TARGET: &str = "linux-x86_64-deb";
 #[cfg(target_arch = "aarch64")]
 const LINUX_TARGET: &str = "linux-aarch64-deb";
 
+/// The .deb installs with apt-get (install-update.sh). Elsewhere, such as Arch, the system's own package manager
+/// installed this copy and updates it.
+const LINUX_APT: &str = "/usr/bin/apt-get";
+
 /// Where the Ubuntu package puts the app. A copy anywhere else wasn't installed from it and can't be updated with it.
 const LINUX_INSTALLED_EXE: &str = "/usr/bin/scarlet-desktop";
 
@@ -63,6 +67,10 @@ pub fn configured(app: &AppHandle) -> bool {
 /// Why this copy can't replace itself, when it can't. A Mac app opened from its disk image or from Downloads before it
 /// was moved runs from a read-only copy that macOS made, and an update would go nowhere.
 pub fn cannot_update_in_place(exe: &Path) -> Option<&'static str> {
+    cannot_update_with(exe, Path::new(LINUX_APT).exists())
+}
+
+fn cannot_update_with(exe: &Path, has_apt: bool) -> Option<&'static str> {
     let path = exe.to_string_lossy();
     if cfg!(target_os = "macos") && path.contains("/AppTranslocation/") {
         return Some("it runs from a copy macOS made because it wasn't moved to Applications");
@@ -73,6 +81,9 @@ pub fn cannot_update_in_place(exe: &Path) -> Option<&'static str> {
     }
     if cfg!(target_os = "linux") && exe != Path::new(LINUX_INSTALLED_EXE) {
         return Some("it wasn't installed from Scarlet's Ubuntu package");
+    }
+    if cfg!(target_os = "linux") && !has_apt {
+        return Some("your system's package manager installed it, so it updates from there");
     }
     None
 }
@@ -583,9 +594,16 @@ mod tests {
 
     #[test]
     fn only_the_copy_the_ubuntu_package_installed_updates_itself() {
-        assert!(cannot_update_in_place(Path::new("/usr/bin/scarlet-desktop")).is_none());
+        assert!(cannot_update_with(Path::new("/usr/bin/scarlet-desktop"), true).is_none());
         let unpacked = Path::new("/home/me/Downloads/scarlet/usr/bin/scarlet-desktop");
-        assert_eq!(cannot_update_in_place(unpacked).is_some(), cfg!(target_os = "linux"));
+        assert_eq!(cannot_update_with(unpacked, true).is_some(), cfg!(target_os = "linux"));
+    }
+
+    #[test]
+    fn a_linux_copy_without_apt_leaves_updates_to_its_package_manager() {
+        // Arch and other distributions install Scarlet with their own package manager, which can't take a .deb.
+        let installed = Path::new("/usr/bin/scarlet-desktop");
+        assert_eq!(cannot_update_with(installed, false).is_some(), cfg!(target_os = "linux"));
     }
 
     #[test]
