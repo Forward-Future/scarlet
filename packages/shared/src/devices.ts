@@ -80,6 +80,14 @@ export interface LibrarySyncView {
   peers: PeerLibrarySync[];
 }
 
+/** A tagged or differently owned node, identified by Tailscale before Scarlet exchanges any data. */
+export interface TailnetPeer {
+  id: string;
+  name: string;
+  approved: boolean;
+  online: boolean;
+}
+
 export interface LinkedDevicesView {
   /**
    * unavailable: this build can't link computers. off: not signed in. signingIn: waiting for the editor to finish
@@ -95,6 +103,9 @@ export interface LinkedDevicesView {
   error?: string;
   device: DeviceIdentity;
   peers: LinkedComputer[];
+  /** Shown only in local Connections. These IDs are stable node IDs, not Scarlet library IDs. */
+  tailnetPeers?: TailnetPeer[];
+  tailnetNodeId?: string;
   /** Live sync status for shared library items (styles, skills, custom transitions, and LUTs). */
   librarySync?: LibrarySyncView;
 }

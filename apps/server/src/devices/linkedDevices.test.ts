@@ -14,7 +14,7 @@ import { afterEach, expect, it, onTestFailed, vi } from "vitest";
 import { createApp } from "../app.js";
 import type { Ctx } from "../context.js";
 import { ensureGraphics } from "../db.js";
-import { accessToken } from "../auth.js";
+import { accessToken, editorToken } from "../auth.js";
 import { attachWebSocket } from "../ws.js";
 import { AppUpdates } from "./appUpdates.js";
 import { DeviceLinks, jsonRequest } from "./links.js";
@@ -41,12 +41,14 @@ afterEach(async()=>{vi.restoreAllMocks(); for(const f of clean.splice(0).reverse
 class Account {
   computers=new Map<string,Computer>();
   approve=false;
+  tailnetEnabled=false;
   factory(user:string):NetFactory { return options=>new Computer(this,user,options); }
   byIp(ip:string) { return [...this.computers.values()].find(c=>c.ip===ip); }
 }
 class Computer implements LinkNet {
   static count=0;
   node:string; ip:string; signedIn=false; asked=false; online=true; stopped=false; route?: "local" | "direct" | "relay"; relay?: string;
+  approvedNodes = new Set<string>();
   private proxies=new Map<string,Promise<number>>();
   private servers:Server[]=[];
   constructor(private account:Account, readonly user:string, readonly options:NetOptions) {
@@ -57,15 +59,26 @@ class Computer implements LinkNet {
   async status():Promise<NetStatus> {
     if (this.stopped) throw new Error("stopped");
     if (!this.signedIn) return {state:"NeedsLogin",peers:[],...(this.asked&&{authURL:"https://login.example/a/"+this.node})};
-    const peers=[...this.account.computers.values()].filter(c=>c!==this&&c.user===this.user&&c.signedIn&&c.options.hostname.startsWith("scarlet-"))
-      .map(c=>({id:c.node,name:c.options.hostname,ips:[c.ip],online:c.online&&!c.stopped,...(c.route&&{route:c.route}),...(c.relay&&{relay:c.relay})}));
-    return {state:"Running",account:this.user+"@example.com",self:{id:this.node,name:this.options.hostname,ips:[this.ip],online:true},peers};
+    const peers=[...this.account.computers.values()].filter(c=>c!==this&&(c.user===this.user||this.account.tailnetEnabled)&&c.signedIn&&c.options.hostname.startsWith("scarlet-"))
+      .map(c=>({id:c.node,name:c.options.hostname,ips:[c.ip],online:c.online&&!c.stopped,
+        approved:c.user===this.user||this.approvedNodes.has(c.node),requiresApproval:c.user!==this.user,...(c.route&&{route:c.route}),...(c.relay&&{relay:c.relay})}));
+    for (const id of this.approvedNodes) {
+      if (!peers.some(p => p.id === id)) peers.push({ id, name: "Offline computer", ips: [], online: false, approved: true, requiresApproval: true });
+    }
+    return {state:"Running",tailnetEnabled:this.account.tailnetEnabled,account:this.user+"@example.com",self:{id:this.node,name:this.options.hostname,ips:[this.ip],online:true},peers};
   }
   async login() { this.asked=true; if (this.account.approve) this.signedIn=true; return this.status(); }
   async logout() { this.signedIn=false; this.asked=false; return this.status(); }
-  async dial(ip:string) {
+  async setApproval(node: string, approved: boolean) {
+    if (approved) this.approvedNodes.add(node);
+    else this.approvedNodes.delete(node);
+    return this.status();
+  }
+  async dial(ip:string, _signal?: AbortSignal, node?: string) {
     const target=this.account.byIp(ip);
-    if (!target||target.user!==this.user||!target.signedIn||!target.online||target.stopped||!this.signedIn) throw new Error("unreachable");
+    if (target && target.user !== this.user && (!this.account.tailnetEnabled || target.node !== node ||
+        !this.approvedNodes.has(target.node) || !target.approvedNodes.has(this.node))) throw new Error("not approved");
+    if (!target||!target.signedIn||!target.online||target.stopped||!this.signedIn) throw new Error("unreachable");
     const port=await target.proxy(this.node);
     const socket=connect(port,"127.0.0.1");
     await once(socket,"connect");
@@ -129,6 +142,129 @@ async function paired() {
   await linked(studio.links,laptop.links);
   return {studio,laptop,account};
 }
+
+async function discovered() {
+  const account = new Account();
+  account.approve = account.tailnetEnabled = true;
+  const local = await machine("Studio", account);
+  const other = await machine("Laptop", account, "other");
+  await local.links.signIn();
+  await other.links.signIn();
+  const [here, there] = [...account.computers.values()] as [Computer, Computer];
+  const editor = editorToken(local.ctx);
+  const view = async (token = editor) => (await fetch(local.baseUrl + "/api/devices", {
+    headers: { authorization: "Bearer " + token },
+  })).json();
+  const change = (approved: boolean, token = editor, headers = {}) => fetch(local.baseUrl + "/api/devices/tailnet-peers", {
+    method: "PUT", headers: { authorization: "Bearer " + token, "content-type": "application/json", ...headers },
+    body: JSON.stringify({ id: there.node, approved }),
+  });
+  const fromOther = (path: string, body?: unknown) => fetch("http://" + here.options.forward + path, {
+    headers: { "x-scarlet-net": here.options.token, "x-scarlet-computer": there.node, "content-type": "application/json" },
+    ...(body !== undefined && { method: "POST", body: JSON.stringify(body) }),
+  });
+  return { local, other, here, there, change, view, fromOther, account };
+}
+
+it("keeps unapproved tailnet discoveries local to Connections and lets only the editor grant access", async () => {
+  const { local, other, here, there, change, view, fromOther } = await discovered();
+  const dial = vi.spyOn(here, "dial");
+  const expected = { id: there.node, name: "scarlet-laptop", online: true, approved: false };
+  expect(await view()).toMatchObject({ peers: [], tailnetNodeId: here.node, tailnetPeers: [expected] });
+  const workspace = await view(local.token);
+  expect(workspace).not.toHaveProperty("tailnetPeers");
+  expect(workspace).not.toHaveProperty("tailnetNodeId");
+  expect((await change(true, local.token)).status).toBe(403);
+  expect((await change(true, undefined, { "x-scarlet-peer": "1" })).status).toBe(403);
+  expect((await fromOther("/hello", await other.links.identity())).status).toBe(403);
+  expect((await fromOther("/api/projects")).status).toBe(403);
+  expect(await local.links.catalogs()).toEqual([]);
+  expect(dial).not.toHaveBeenCalled();
+
+  // A grant on just this computer is revocable even though no Scarlet identity was exchanged.
+  expect(await (await change(true)).json()).toMatchObject({ peers: [], tailnetPeers: [{ ...expected, approved: true }] });
+  expect(dial).toHaveBeenCalledWith(there.ip, expect.anything(), there.node);
+  expect(await other.links.catalogs()).toEqual([]);
+  there.signedIn = false;
+  expect(await view()).toMatchObject({ peers: [], tailnetPeers: [{ id: there.node, online: false, approved: true }] });
+  expect(await (await change(false)).json()).toMatchObject({ peers: [], tailnetPeers: [] });
+  expect(here.approvedNodes.size).toBe(0);
+});
+
+it("revokes a live tailnet peer, closes its sessions and rejects stale catalog and status responses", async () => {
+  const { local, other, here, there, change, view, fromOther, account } = await discovered();
+  const own = await machine("Backup", account);
+  await own.links.signIn();
+  await linked(own.links, local.links);
+  await other.links.refresh();
+  await other.links.setApproval(here.node, true);
+  expect((await change(true)).ok).toBe(true);
+  await linked(local.links, other.links);
+  const { project } = await other.client.createProject({ name: "Private" });
+  const catalog = () => local.links.catalogs({ allowStale: true });
+  await vi.waitFor(async () => {
+    const group = (await local.links.catalogs()).find(p => p.id === other.links.id);
+    expect(group?.projects).toMatchObject([{ id: project.id }]);
+  });
+  expect((await other.links.request(local.links.id, "/api/devices/tailnet-peers", {
+    method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: there.node, approved: false }),
+  })).status).toBe(403);
+  expect((await fetch(local.baseUrl + "/api/devices/peers/" + other.links.id, {
+    method: "DELETE", headers: { authorization: "Bearer " + local.token },
+  })).status).toBe(403);
+  expect(here.approvedNodes.has(there.node)).toBe(true);
+  const outgoing = new WebSocket(local.remote(other.links).wsUrl());
+  const incoming = new WebSocket(other.remote(local.links).wsUrl());
+  await Promise.all([once(outgoing, "open"), once(incoming, "open")]);
+
+  const oldStatus = await here.status();
+  let resume!: (status: NetStatus) => void;
+  vi.spyOn(here, "status").mockImplementationOnce(() => new Promise<NetStatus>(resolve => { resume = resolve; }));
+  const poll = local.links.refresh();
+  await vi.waitFor(() => expect(resume).toBeDefined());
+  const oldRequest = local.links.request.bind(local.links);
+  let finish!: (response: Response) => void;
+  const pendingRequest = vi.spyOn(local.links, "request").mockImplementation((id, path, ...args) => id === other.links.id && path === "/api/projects"
+    ? new Promise<Response>(resolve => { finish = resolve; }) : oldRequest(id, path, ...args));
+  const loading = local.links.catalogs();
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  expect(await (await change(false)).json()).toMatchObject({ peers: [{ id: own.links.id }], tailnetPeers: [{ approved: false }] });
+  resume(oldStatus);
+  await poll;
+  pendingRequest.mockRestore();
+  finish(Response.json(await other.client.projects()));
+  expect((await loading).map(p => p.id)).toEqual([own.links.id]);
+  await vi.waitFor(() => expect([outgoing.readyState, incoming.readyState]).toEqual([WebSocket.CLOSED, WebSocket.CLOSED]));
+  expect((await catalog()).map(p => p.id)).toEqual([own.links.id]);
+  expect(local.ctx.db.prepare("SELECT projects FROM device_peers WHERE node=?").get(there.node)).toEqual({ projects: null });
+  await expect(local.links.request(other.links.id, "/api/projects")).rejects.toMatchObject({ status: 404 });
+  expect((await fromOther("/api/projects")).status).toBe(403);
+  expect((await fromOther("/hello", await other.links.identity())).status).toBe(403);
+  expect(await view()).toMatchObject({ peers: [{ id: own.links.id }] });
+});
+
+it("supports reapproval by stable node ID and purges an offline peer when its grant is lost", async () => {
+  const { local, other, here, there, change, view, fromOther } = await discovered();
+  await other.links.refresh();
+  await other.links.setApproval(here.node, true);
+  await view();
+  expect((await change(true)).ok).toBe(true);
+  await linked(local.links, other.links);
+  there.signedIn = false;
+  expect(await view()).toMatchObject({ peers: [{ online: false }], tailnetPeers: [{ id: there.node, approved: true, online: false }] });
+  expect(await (await change(false)).json()).toMatchObject({ peers: [], tailnetPeers: [] });
+  there.signedIn = true;
+  expect(await view()).toMatchObject({ peers: [], tailnetPeers: [{ id: there.node, approved: false }] });
+  expect((await change(true)).ok).toBe(true);
+  await linked(local.links, other.links);
+
+  // A missing approval from a restarted helper cannot expose saved projects or keep existing sessions alive.
+  const status = await here.status();
+  vi.spyOn(here, "status").mockResolvedValue({ ...status, peers: status.peers.map(p => ({ ...p, approved: undefined })) });
+  expect(await view()).toMatchObject({ peers: [], tailnetPeers: [{ approved: false }] });
+  expect(await local.links.catalogs({ allowStale: true })).toEqual([]);
+  expect((await fromOther("/api/projects")).status).toBe(403);
+});
 
 it("keeps linked footage paths here while sharing the project, edits and original bytes", async () => {
   const { studio, laptop } = await paired();

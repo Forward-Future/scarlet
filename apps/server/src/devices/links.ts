@@ -25,6 +25,9 @@ import { saveOnDevice } from "./export.js";
 import { SharedLibrary } from "./library.js";
 import { AppUpdates, RestartAsk } from "./appUpdates.js";
 
+// Keep the old Scarlet ID reserved after revocation. A fresh greeting from the same approved
+// node can restore this link, unlike a computer permanently removed from the account.
+const REVOKED = 2;
 const STARTUP_GRACE_MS = 15_000;
 const KEEPALIVE_IDLE_MS = 15_000;
 const DIRECT_ONLINE_TTL_MS = 35_000;
@@ -58,7 +61,7 @@ export function linkedDevices(ctx: Ctx) {
   return instances.get(ctx);
 }
 
-type PeerRow = { id: string; node: string; name: string; kind: ComputerKind | null; removed: number; projects: string | null; seen: number };
+type PeerRow = { id: string; node: string; name: string; kind: ComputerKind | null; removed: number; requires_approval: number; projects: string | null; seen: number };
 function peerIdentity({ id, name, kind }: PeerRow): DeviceIdentity {
   return { id, name, ...(kind && { kind }) };
 }
@@ -161,6 +164,7 @@ export class DeviceLinks {
   private server?: Server;
   private opening?: Promise<void>;
   private refreshing?: Promise<NetStatus>;
+  private changingApproval = false;
   private timer?: NodeJS.Timeout;
   private fastStartupTimer?: NodeJS.Timeout;
   private startedAt = 0;
@@ -186,6 +190,7 @@ export class DeviceLinks {
     // Stay awake: on by default, so a computer that locks or sits idle stays reachable from the editor's others.
     const linkColumns = db.prepare("PRAGMA table_info(device_link)").all() as Array<{ name: string }>;
     if (!linkColumns.some(c => c.name === "stay_awake")) db.exec("ALTER TABLE device_link ADD COLUMN stay_awake INTEGER NOT NULL DEFAULT 1");
+    ensureColumn(db, "device_peers", "requires_approval", "ALTER TABLE device_peers ADD COLUMN requires_approval INTEGER NOT NULL DEFAULT 0");
     ensureColumn(db, "device_peers", "kind", "ALTER TABLE device_peers ADD COLUMN kind TEXT");
     ensureColumn(db, "device_peers", "installed_version", "ALTER TABLE device_peers ADD COLUMN installed_version TEXT");
     ensureColumn(db, "device_peers", "update_request", "ALTER TABLE device_peers ADD COLUMN update_request TEXT");
@@ -230,11 +235,53 @@ export class DeviceLinks {
    */
   keepAwake() { return !!this.factory && this.signedIn() && this.stayAwake() && this.rows().length > 0; }
 
-  private rows(): PeerRow[] {
+  private rememberedRows(): PeerRow[] {
     return this.ctx.db.prepare("SELECT * FROM device_peers WHERE removed=0 ORDER BY name").all() as PeerRow[];
+  }
+  private rows() {
+    // Wait for the helper to confirm the grant for this local identity before showing a saved catalog.
+    return this.rememberedRows().filter(row => !row.requires_approval || this.allowed(row.node));
   }
   private row(id: string) { return this.ctx.db.prepare("SELECT * FROM device_peers WHERE id=?").get(id) as PeerRow | undefined; }
   private rowByNode(node: string) { return this.ctx.db.prepare("SELECT * FROM device_peers WHERE node=?").get(node) as PeerRow | undefined; }
+
+  private allowed(node: string): boolean {
+    if (this.last.state !== "Running") return false;
+    const peer = this.last.peers.find(p => p.id === node);
+    // A same-account helper can still verify a direct connection during a control-plane blip.
+    if (!peer) return !this.last.tailnetEnabled && !this.rowByNode(node)?.requires_approval;
+    if (this.last.tailnetEnabled) return peer.approved === true && peer.requiresApproval !== undefined;
+    return !peer.requiresApproval && peer.approved !== false;
+  }
+
+  private discoveries() {
+    return this.last.peers.filter(p => p.requiresApproval).map(({ id, name, approved, online }) =>
+      ({ id, name, approved: approved === true, online }))
+      .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  }
+
+  private installStatus(next: NetStatus, revoked?: string) {
+    this.last = next;
+    if (revoked) this.forget(revoked, REVOKED);
+    if (next.state !== "Running") return;
+    // Reconcile saved grants on startup, after an account switch, and if the helper restarts.
+    // A lost grant is different from an approved computer that is temporarily offline.
+    const byNode = new Map(next.peers.map(p => [p.id, p]));
+    for (const row of this.rememberedRows()) {
+      const peer = byNode.get(row.node);
+      if ((row.requires_approval || peer?.requiresApproval) && !this.allowed(row.node)) {
+        this.forget(row.node, REVOKED);
+        continue;
+      }
+      if (peer && peer.requiresApproval !== undefined && !!row.requires_approval !== peer.requiresApproval) {
+        this.ctx.db.prepare("UPDATE device_peers SET requires_approval=? WHERE node=?").run(peer.requiresApproval ? 1 : 0, row.node);
+      }
+      if (peer?.requiresApproval && !peer.ips.length) {
+        this.health.delete(row.node);
+        this.dropPeerConnections(row.node);
+      }
+    }
+  }
 
   async identity(): Promise<DeviceIdentity> {
     const kind = (await (this.kind ??= detectComputerKind())) ?? computerKindFromName(this.name);
@@ -303,7 +350,7 @@ export class DeviceLinks {
   /** Notify local desktop windows over WebSocket whenever linked-computer reachability or catalogs change. */
   private notifyChanged(force = false) {
     if (this.ctx.shutdown.aborted) return;
-    const sig = this.last.state + "|" + this.lastError + "|" + this.rows().map(r => {
+    const sig = this.last.state + "|" + this.lastError + "|" + JSON.stringify(this.discoveries()) + "|" + this.rows().map(r => {
       const h = this.health.get(r.node);
       return `${r.id}:${r.kind ?? ""}:${this.peerStatus(r)}:${h?.catalogFetchedAt ?? 0}:${r.projects?.length ?? -1}`;
     }).join(",");
@@ -332,6 +379,7 @@ export class DeviceLinks {
     if (h?.reconnecting) return "reconnecting";
     if (this.unreachable.has(row.node)) return "offline";
     const netPeer = this.last.peers.find(p => p.id === row.node);
+    if (netPeer?.requiresApproval && !netPeer.ips.length) return "offline";
     if (netPeer?.online) return "online";
     // Tailscale's control plane can transiently lag even when a direct LAN/WireGuard probe just succeeded.
     if (h && h.lastConfirmedAt > 0 && Date.now() - h.lastConfirmedAt < DIRECT_ONLINE_TTL_MS && h.ips.length > 0) {
@@ -401,12 +449,33 @@ export class DeviceLinks {
         }
       }
     }
-    if (st.state === "Running") return { state: "on", account: st.account, stayAwake: this.stayAwake(), device, peers, ...(librarySync && { librarySync }) };
+    if (st.state === "Running") return { state: "on", account: st.account, stayAwake: this.stayAwake(), device, peers,
+      ...(st.tailnetEnabled && { tailnetNodeId: st.self?.id, tailnetPeers: this.discoveries() }), ...(librarySync && { librarySync }) };
     // While this computer's own link is down or asks to sign in again, the others it knows stay listed.
     if (st.state === "NeedsLogin" || st.state === "NeedsMachineAuth") {
       return { state: "signingIn", ...(st.authURL && { authURL: st.authURL }), device, peers, ...(librarySync && { librarySync }), ...(this.lastError && { error: this.lastError }) };
     }
     return { state: "starting", device, peers, ...(librarySync && { librarySync }), ...(this.lastError && { error: this.lastError }) };
+  }
+
+  /** Only the local editor may call this. The helper validates the stable ID against its live network map. */
+  async setApproval(node: string, approved: boolean) {
+    const net = this.net;
+    if (!net || !this.enabled() || !this.last.tailnetEnabled) throw forbidden("Computer approval is unavailable.");
+    if (!this.last.peers.some(p => p.id === node && p.requiresApproval)) throw notFound("Computer");
+    if (this.changingApproval) throw conflict("approval_pending", "Computer access is already changing.");
+    this.changingApproval = true;
+    try {
+      const status = await net.setApproval(node, approved);
+      if (this.net !== net || !this.signedIn()) throw forbidden();
+      // A poll started before this change must never restore an obsolete grant.
+      this.refreshing = undefined;
+      this.installStatus(status, approved ? undefined : node);
+      this.notifyChanged();
+      return await this.view();
+    } finally {
+      this.changingApproval = false;
+    }
   }
 
   /**
@@ -434,7 +503,7 @@ export class DeviceLinks {
       await this.start();
       await this.refresh();
       if (this.last.state === "NeedsLogin" || this.last.state === "NeedsMachineAuth") {
-        try { this.last = await this.net!.login(); this.lastError = ""; }
+        try { this.installStatus(await this.net!.login()); this.lastError = ""; }
         catch (e) { this.lastError = (e as Error).message; }
       }
       if (this.last.state === "Running") {
@@ -497,6 +566,7 @@ export class DeviceLinks {
     this.fastStartupTimer = undefined;
     this.net?.stop();
     this.net = undefined;
+    this.refreshing = undefined;
     this.last = { state: "NoState", peers: [] };
     for (const agent of this.agents.values()) agent.destroy();
     this.agents.clear();
@@ -516,7 +586,7 @@ export class DeviceLinks {
     if (!this.factory) throw new HttpError(503, "devices_unavailable", "This build of Scarlet can’t link computers.");
     this.ctx.db.prepare("UPDATE device_link SET signed_in=1").run();
     await this.start();
-    try { this.last = await this.net!.login(); this.lastError = ""; }
+    try { this.installStatus(await this.net!.login()); this.lastError = ""; }
     catch (e) { this.lastError = (e as Error).message; throw e; }
     this.notifyChanged();
     return this.view();
@@ -539,17 +609,23 @@ export class DeviceLinks {
   }
 
   /** Forget a computer (one sold or lost). It comes back only once it signs in again, as a new computer. */
-  async remove(id: string) {
+  async remove(id: string, editor = false) {
     const row = this.row(id);
-    if (!row) throw notFound("Linked computer");
+    if (!row || row.removed) throw notFound("Linked computer");
+    if (row.requires_approval) {
+      if (!editor) throw forbidden("Only the local editor can change computer access.");
+      return this.setApproval(row.node, false);
+    }
     try { await (await this.request(id, "/unlink", { method: "POST", signal: AbortSignal.timeout(4000) })).body?.cancel(); }
     catch { /* An offline computer is refused from now on. */ }
     this.forget(row.node);
     return this.view();
   }
-  private forget(node: string) {
+  private forget(node: string, removed = 1) {
     const peer = this.rowByNode(node);
-    this.ctx.db.prepare("UPDATE device_peers SET removed=1, update_request=NULL, installed_version=NULL WHERE node=?").run(node);
+    this.ctx.db.prepare("UPDATE device_peers SET removed=?, projects=NULL, update_request=NULL, installed_version=NULL WHERE node=? AND removed=0").run(removed, node);
+    if (peer) this.polling.delete(peer.id);
+    this.greeting.delete(node);
     this.health.delete(node);
     this.unreachable.delete(node);
     this.dropPeerConnections(node);
@@ -569,6 +645,7 @@ export class DeviceLinks {
 
   private async runRefresh(): Promise<NetStatus> {
     if (!this.net) return this.last;
+    const previous = this.last;
     const prevOnline = new Map(this.last.peers.map(p => [p.id, p.online]));
     const wasRunning = this.last.state === "Running";
     let next: NetStatus;
@@ -577,6 +654,7 @@ export class DeviceLinks {
       this.netStatusFailures = 0;
       this.lastError = "";
     } catch (e) {
+      if (this.last !== previous) return this.last;
       // Retry once quickly if our link was healthy a moment ago, so a single status hiccup never flashes offline.
       if (wasRunning && this.netStatusFailures === 0 && !this.ctx.shutdown.aborted) {
         await new Promise(resolve => setTimeout(resolve, 200));
@@ -589,13 +667,14 @@ export class DeviceLinks {
             return this.last;
           }
         } catch (retryErr) {
-          return this.handleStatusFailure(retryErr);
+          return this.last !== previous ? this.last : this.handleStatusFailure(retryErr);
         }
       } else {
         return this.handleStatusFailure(e);
       }
     }
-    this.last = next;
+    if (this.last !== previous) return this.last;
+    this.installStatus(next);
     if (this.last.state !== "Running") {
       this.ensureFastStartupPolling();
       this.notifyChanged();
@@ -613,10 +692,12 @@ export class DeviceLinks {
     const netPeersByNode = new Map<string, NetPeer>();
     const verifications: Promise<unknown>[] = [];
     for (const peer of this.last.peers) {
+      if (!this.allowed(peer.id)) continue;
       netPeersByNode.set(peer.id, peer);
       if (peer.ips.length) this.healthFor(peer.id).ips = peer.ips;
       if (!peer.online) continue;
       const row = this.rowByNode(peer.id);
+      if (row?.removed === REVOKED) { void this.greet(peer); continue; }
       if (row?.removed) continue;
       const h = this.healthFor(peer.id);
       // Refresh the saved type once per session. A newer Scarlet may recognize a more specific enclosure.
@@ -699,30 +780,36 @@ export class DeviceLinks {
         this.sockets.delete(socket);
         socket.destroy();
       }
-    })().catch(e => this.ctx.log(`[devices] hello ${peer.name}: ${(e as Error).message}`)).finally(() => this.greeting.delete(peer.id));
+    })().catch(e => this.ctx.log(`[devices] hello ${peer.name}: ${(e as Error).message}`)).finally(() => {
+      if (this.greeting.get(peer.id) === job) this.greeting.delete(peer.id);
+    });
     this.greeting.set(peer.id, job);
     return job;
   }
 
   private remember(hello: Hello, node: string) {
+    if (!this.allowed(node)) throw forbidden();
+    const requiresApproval = this.last.peers.find(p => p.id === node)?.requiresApproval;
     if (hello.id === this.id) throw conflict("same_library", "Both computers use the same Scarlet library.");
     const db = this.ctx.db;
     db.transaction(() => {
       // A computer removed here stays out until it signs in again, which gives it a new place in the account.
-      if (this.rowByNode(node)?.removed) throw forbidden();
+      if (this.rowByNode(node)?.removed === 1) throw forbidden();
       // Never let a different Tailscale node claim an existing or previously removed peer's device ID.
       const existingById = this.row(hello.id);
-      if (existingById && (existingById.node !== node || existingById.removed)) throw forbidden();
+      if (existingById && (existingById.node !== node || existingById.removed === 1)) throw forbidden();
       db.prepare("DELETE FROM device_peers WHERE node=? AND id<>?").run(node, hello.id);
-      db.prepare(`INSERT INTO device_peers(id,node,name,kind,seen) VALUES(?,?,?,?,?)
+      db.prepare(`INSERT INTO device_peers(id,node,name,kind,seen,requires_approval) VALUES(?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=coalesce(excluded.kind,device_peers.kind),
-          seen=excluded.seen WHERE node=excluded.node AND removed=0`).run(hello.id, node, hello.name, hello.kind ?? null, Date.now());
+          seen=excluded.seen, requires_approval=excluded.requires_approval, removed=0 WHERE node=excluded.node`)
+        .run(hello.id, node, hello.name, hello.kind ?? null, Date.now(), requiresApproval ? 1 : 0);
     })();
     this.healthFor(node).receivedIdentity = true;
   }
 
   private resolveIps(node: string): string[] {
     const netPeer = this.last.peers.find(p => p.id === node);
+    if (netPeer?.requiresApproval && !netPeer.ips.length) return [];
     if (netPeer?.ips.length) {
       this.healthFor(node).ips = netPeer.ips;
       return netPeer.ips;
@@ -732,16 +819,18 @@ export class DeviceLinks {
 
   private async dialDirect(node: string, ips: string[], signal?: AbortSignal, options?: { skipOfflineMark?: boolean }) {
     if (!this.net) throw conflict("devices_off", "Sign in to reach your other computers.");
+    if (!this.allowed(node)) throw forbidden();
     const ip = ips.find(a => !a.includes(":")) ?? ips[0];
     if (!ip) throw new HttpError(503, "device_offline", "That computer isn’t reachable right now.");
     let socket: Duplex;
-    try { socket = await this.net.dial(ip, signal); }
+    try { socket = await this.net.dial(ip, signal, node); }
     catch (e) {
       if (!isClientAbort(signal) && !options?.skipOfflineMark) {
         this.noteConfirmedOffline(node);
       }
       throw new HttpError(503, "device_offline", "That computer isn’t reachable right now.");
     }
+    if (!this.allowed(node)) { socket.destroy(); throw forbidden(); }
     const tcp = socket as Socket;
     tcp.setKeepAlive?.(true, 15_000);
     tcp.setNoDelay?.(true);
@@ -751,6 +840,7 @@ export class DeviceLinks {
   }
 
   private agentFor(node: string): PeerAgent {
+    if (!this.allowed(node)) throw forbidden();
     let agent = this.agents.get(node);
     if (!agent) {
       agent = new PeerAgent(async () => {
@@ -899,7 +989,10 @@ export class DeviceLinks {
     if (this.last.state === "NoState" && !this.lastError && this.net && this.signedIn()) {
       await this.refresh();
     }
-    return Promise.all(this.rows().map(row => this.catalogForRow(row, options)));
+    const results = await Promise.all(this.rows().map(row => this.catalogForRow(row, options)));
+    // A slow reply from one computer can outlive the removal of another.
+    const visible = new Set(this.rows().map(row => row.id));
+    return results.filter(result => visible.has(result.id));
   }
 
   private async catalogForRow(row: PeerRow, options?: { allowStale?: boolean }): Promise<DeviceProjects> {
@@ -921,7 +1014,9 @@ export class DeviceLinks {
   private fetchCatalog(row: PeerRow): Promise<DeviceProjects> {
     const existing = this.polling.get(row.id);
     if (existing) return existing;
-    const job = this.doFetchCatalog(row).finally(() => this.polling.delete(row.id));
+    const job = this.doFetchCatalog(row).finally(() => {
+      if (this.polling.get(row.id) === job) this.polling.delete(row.id);
+    });
     this.polling.set(row.id, job);
     return job;
   }
@@ -938,7 +1033,7 @@ export class DeviceLinks {
       const projects = z.array(ProjectSummary).parse(reply.projects);
       const serialized = JSON.stringify(projects);
       const changed = serialized !== (this.row(row.id)?.projects ?? null);
-      this.ctx.db.prepare("UPDATE device_peers SET projects=? WHERE id=?").run(serialized, row.id);
+      this.ctx.db.prepare("UPDATE device_peers SET projects=? WHERE id=? AND node=? AND removed=0").run(serialized, row.id, row.node);
       this.healthFor(row.node).catalogFetchedAt = Date.now();
       if (changed) this.notifyChanged(true);
       return { ...peerIdentity(row), projects, online: true, status: "online" };
@@ -966,7 +1061,7 @@ export class DeviceLinks {
       try {
         const incoming = env.incoming as IncomingMessage;
         const node = caller(incoming);
-        if (!node) throw forbidden();
+        if (!node || !this.allowed(node)) throw forbidden();
         if (!this.sockets.has(incoming.socket)) {
           this.sockets.set(incoming.socket, node);
           incoming.socket.once("close", () => this.sockets.delete(incoming.socket));
@@ -980,7 +1075,7 @@ export class DeviceLinks {
       try {
         const node = caller(req);
         const row = node ? this.rowByNode(node) : undefined;
-        if (!row || row.removed || !this.signedIn() || req.url !== "/ws") { socket.destroy(); return; }
+        if (!row || row.removed || !this.signedIn() || !this.allowed(row.node) || req.url !== "/ws") { socket.destroy(); return; }
         this.noteAlive(node!);
         this.sockets.set(socket, node!);
         socket.once("close", () => this.sockets.delete(socket));
@@ -1010,7 +1105,7 @@ export class DeviceLinks {
     if (!row || row.removed) throw forbidden();
     const peerId = row.id;
     if (url.pathname === "/unlink" && req.method === "POST") {
-      this.ctx.db.prepare("UPDATE device_peers SET removed=1, update_request=NULL, installed_version=NULL WHERE node=?").run(node);
+      this.ctx.db.prepare("UPDATE device_peers SET removed=1, projects=NULL, update_request=NULL, installed_version=NULL WHERE node=?").run(node);
       this.health.delete(node);
       this.unreachable.delete(node);
       void this.incomingSends.dropForPeer(peerId).catch(() => {});

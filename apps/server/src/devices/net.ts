@@ -11,26 +11,28 @@ import { z } from "zod/v3";
 import { HttpError } from "../errors.js";
 import { LINK_PORT } from "./transport.js";
 
-/** Another computer running Scarlet in the editor's Tailscale account, as scarlet-net reports it. */
+/** A computer discovered by Tailscale, as scarlet-net reports it. */
 export const NetPeer = z.object({ id: z.string().min(1), name: z.string(), ips: z.array(z.string()), online: z.boolean(),
+  approved: z.boolean().optional(), requiresApproval: z.boolean().optional(),
   lastSeen: z.string().optional(), os: z.string().optional(),
   route: z.enum(["local", "direct", "relay"]).optional().catch(undefined), relay: z.string().optional() });
 export type NetPeer = z.infer<typeof NetPeer>;
 export const NetStatus = z.object({ state: z.string(), authURL: z.string().optional(), account: z.string().optional(),
-  self: NetPeer.optional(), peers: z.array(NetPeer) });
+  tailnetEnabled: z.boolean().optional(), self: NetPeer.optional(), peers: z.array(NetPeer) });
 export type NetStatus = z.infer<typeof NetStatus>;
 
 /**
  * The editor's private network between their computers. The real one is scarlet-net (apps/desktop/net): Tailscale's
- * tsnet, signed in to the editor's own account. A connection that reaches the engine's link server from it starts with
- * `SCARLET-NET <token> <computer>`, and only computers signed in to the same account get that far.
+ * tsnet. The helper authenticates every caller and tags requests with its verified stable node ID. Other owners
+ * and tagged nodes need explicit local approval, even when discovery is enabled.
  */
 export interface LinkNet {
   status(): Promise<NetStatus>;
   login(): Promise<NetStatus>;
   logout(): Promise<NetStatus>;
-  /** A connection to the link server of the Scarlet at this address in the account. */
-  dial(ip: string, signal?: AbortSignal): Promise<Duplex>;
+  setApproval(node: string, approved: boolean): Promise<NetStatus>;
+  /** The helper checks that the address still belongs to the intended computer. */
+  dial(ip: string, signal: AbortSignal | undefined, node: string): Promise<Duplex>;
   stop(): void;
 }
 export interface NetOptions { dir: string; hostname: string; token: string; forward: string; log: (line: string) => void }
@@ -130,18 +132,27 @@ export class TailnetNet implements LinkNet {
       signal: AbortSignal.timeout(30_000) });
     const body = await response.json().catch(() => null) as { error?: { message?: string } } | null;
     if (!response.ok) throw new HttpError(502, "tailscale", body?.error?.message ?? "Tailscale didn't answer.");
-    return NetStatus.parse(body);
+    const status = NetStatus.parse(body);
+    // Older helpers could discover the entire tailnet without providing per-computer grants.
+    if (process.env.SCARLET_NET_ALLOW_TAILNET_PEERS === "1" && status.state === "Running" && !status.tailnetEnabled) {
+      throw new HttpError(503, "devices_unavailable", "Update the linking helper to approve computers individually.");
+    }
+    return status;
   }
   status() { return this.call("GET", "/status"); }
   login() { return this.call("POST", "/login"); }
   logout() { return this.call("POST", "/logout"); }
 
-  async dial(ip: string, signal?: AbortSignal): Promise<Duplex> {
+  setApproval(node: string, approved: boolean) {
+    return this.call("POST", (approved ? "/approve" : "/revoke") + "?id=" + encodeURIComponent(node));
+  }
+
+  async dial(ip: string, signal: AbortSignal | undefined, node: string): Promise<Duplex> {
     const port = await this.port();
     const target = (ip.includes(":") ? `[${ip}]` : ip) + ":" + LINK_PORT;
     return await new Promise<Duplex>((resolve, reject) => {
       const req = request({ host: "127.0.0.1", port, method: "CONNECT", path: target, signal,
-        headers: { authorization: "Bearer " + this.options.token, host: target } });
+        headers: { authorization: "Bearer " + this.options.token, host: target, "X-Scarlet-Node": node } });
       req.once("connect", (res, socket, head) => {
         if (res.statusCode !== 200) { socket.destroy(); reject(new HttpError(503, "device_offline", "That computer isn’t reachable right now.")); return; }
         if (head.length) socket.unshift(head);
