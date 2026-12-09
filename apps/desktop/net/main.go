@@ -8,14 +8,14 @@
 //	SCARLET_NET_TOKEN        the secret the engine and this helper share; every loopback call carries it
 //	SCARLET_NET_FORWARD      the engine's link server, where calls from the editor's other computers go
 //	SCARLET_NET_CONTROL_URL          a coordination server other than Tailscale's (tests only)
-//	SCARLET_NET_ALLOW_TAILNET_PEERS  set to "1" to allow Scarlet peers in the same tailnet regardless of owner (e.g. tagged nodes)
+//	SCARLET_NET_ALLOW_TAILNET_PEERS  set to "1" to discover additional Scarlet computers for individual approval
 //
 // It prints {"port":N} once its loopback API listens, and exits when its standard input closes.
 //
 // By default, only computers signed in to the same Tailscale account reach the engine: every incoming request is
 // checked with WhoIs, and reaches the engine with X-Scarlet-Computer (which computer) and X-Scarlet-Net (the shared
 // token). When SCARLET_NET_ALLOW_TAILNET_PEERS=1 is set at startup, non-shared Scarlet peers in the local tailnet
-// that Tailscale grants permit may also connect.
+// can connect once both computers approve each other and Tailscale grants permit it.
 package main
 
 import (
@@ -81,6 +81,7 @@ type localClient interface {
 var _ localClient = (*local.Client)(nil)
 
 type whoEntry struct {
+	conn      *peerConn
 	stableID  string
 	keyExpiry time.Time
 	checkedAt time.Time
@@ -92,19 +93,25 @@ type Node struct {
 	lc  localClient
 	ln  net.Listener
 
-	mu           sync.RWMutex
-	allowedIPs   map[string]struct{}
-	allowedUntil time.Time
-	whoCache     map[string]whoEntry
+	mu             sync.RWMutex
+	changes        sync.Mutex
+	approved       approvals
+	accessRevision uint64
+	connections    map[*peerConn]string
+	allowedIPs     map[string]struct{}
+	allowedUntil   time.Time
+	whoCache       map[string]whoEntry
 }
 
 type Peer struct {
-	ID       string     `json:"id"`
-	Name     string     `json:"name"`
-	IPs      []string   `json:"ips"`
-	Online   bool       `json:"online"`
-	LastSeen *time.Time `json:"lastSeen,omitempty"`
-	OS       string     `json:"os,omitempty"`
+	ID               string     `json:"id"`
+	Approved         bool       `json:"approved"`
+	RequiresApproval bool       `json:"requiresApproval"`
+	Name             string     `json:"name"`
+	IPs              []string   `json:"ips"`
+	Online           bool       `json:"online"`
+	LastSeen         *time.Time `json:"lastSeen,omitempty"`
+	OS               string     `json:"os,omitempty"`
 	// Active connection path to this peer, when traffic has established one: "local", "direct", or "relay".
 	Route string `json:"route,omitempty"`
 	// DERP relay region code (e.g. "sfo") when Route is "relay" via Tailscale's relay servers.
@@ -136,11 +143,12 @@ func peerRoute(p *ipnstate.PeerStatus) (string, string) {
 }
 
 type Status struct {
-	State   string `json:"state"`
-	AuthURL string `json:"authURL,omitempty"`
-	Account string `json:"account,omitempty"`
-	Self    *Peer  `json:"self,omitempty"`
-	Peers   []Peer `json:"peers"`
+	TailnetEnabled bool   `json:"tailnetEnabled,omitempty"`
+	State          string `json:"state"`
+	AuthURL        string `json:"authURL,omitempty"`
+	Account        string `json:"account,omitempty"`
+	Self           *Peer  `json:"self,omitempty"`
+	Peers          []Peer `json:"peers"`
 }
 
 // validateControlURL restricts custom coordination server overrides (used only by tests) to loopback addresses,
@@ -185,24 +193,32 @@ func Start(cfg Config) (*Node, error) {
 		return nil, err
 	}
 	n := &Node{
-		cfg:        cfg,
-		srv:        srv,
-		lc:         lc,
-		ln:         ln,
-		allowedIPs: map[string]struct{}{},
-		whoCache:   map[string]whoEntry{},
+		cfg:         cfg,
+		srv:         srv,
+		lc:          lc,
+		ln:          ln,
+		allowedIPs:  map[string]struct{}{},
+		connections: make(map[*peerConn]string),
+		whoCache:    map[string]whoEntry{},
+	}
+	if cfg.AllowTailnetPeers {
+		if err := n.loadApprovals(); err != nil {
+			srv.Close()
+			return nil, errors.New("could not read approved computers")
+		}
 	}
 	go n.serve()
 	return n, nil
 }
 
-func (n *Node) Close() error { return n.srv.Close() }
+func (n *Node) Close() error {
+	n.clearCaches()
+	return n.srv.Close()
+}
 
 func (n *Node) clearCaches() {
 	n.mu.Lock()
-	n.allowedIPs = map[string]struct{}{}
-	n.allowedUntil = time.Time{}
-	n.whoCache = map[string]whoEntry{}
+	n.disconnectLocked("")
 	n.mu.Unlock()
 }
 
@@ -265,6 +281,7 @@ type peerCheck struct {
 	hostName   string
 	dnsName    string
 	userID     tailcfg.UserID
+	tagged     bool
 	sharerID   tailcfg.UserID
 	shareeNode bool
 	expired    bool
@@ -297,7 +314,7 @@ func (n *Node) allowPeer(self *ipnstate.Status, peer peerCheck, now time.Time) b
 		}
 		return isLocalTailnetName(peer.dnsName, tailnetSuffix(self))
 	}
-	return peer.userID == self.Self.UserID
+	return sameOwner(self.Self, peer.userID, peer.tagged)
 }
 
 func (n *Node) allowStatusPeer(st *ipnstate.Status, p *ipnstate.PeerStatus, now time.Time) bool {
@@ -313,6 +330,7 @@ func (n *Node) allowStatusPeer(st *ipnstate.Status, p *ipnstate.PeerStatus, now 
 		hostName:   p.HostName,
 		dnsName:    p.DNSName,
 		userID:     p.UserID,
+		tagged:     p.IsTagged(),
 		sharerID:   p.AltSharerUserID,
 		shareeNode: p.ShareeNode,
 		expired:    p.Expired,
@@ -325,7 +343,7 @@ func (n *Node) Status(ctx context.Context) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	out := Status{State: st.BackendState, AuthURL: st.AuthURL, Peers: []Peer{}}
+	out := Status{TailnetEnabled: n.cfg.AllowTailnetPeers, State: st.BackendState, AuthURL: st.AuthURL, Peers: []Peer{}}
 	if !n.localReady(st) {
 		n.clearCaches()
 		return out, nil
@@ -346,7 +364,13 @@ func (n *Node) Status(ctx context.Context) (Status, error) {
 		return p
 	}
 	self := view(st.Self.ID, st.Self.HostName, st.Self.OS, st.Self.TailscaleIPs, true, nil)
+	self.Approved = true
 	out.Self = &self
+	n.mu.RLock()
+	saved := n.approved
+	n.mu.RUnlock()
+	// Each update replaces the saved map rather than mutating it.
+	seenIDs := make(map[string]bool)
 	now := time.Now()
 	for _, p := range st.Peer {
 		if !n.allowStatusPeer(st, p, now) {
@@ -354,10 +378,21 @@ func (n *Node) Status(ctx context.Context) (Status, error) {
 		}
 		seen := p.LastSeen
 		peer := view(p.ID, p.HostName, p.OS, p.TailscaleIPs, p.Online, &seen)
+		peer.RequiresApproval = !sameOwner(st.Self, p.UserID, p.IsTagged())
+		peer.Approved = !peer.RequiresApproval || saved.allows(st, peer.ID)
+		seenIDs[peer.ID] = true
 		peer.Route, peer.Relay = peerRoute(p)
 		out.Peers = append(out.Peers, peer)
 	}
-	n.cacheAllowedPeers(out.Peers)
+	if !n.cfg.AllowTailnetPeers {
+		n.cacheAllowedPeers(out.Peers)
+	} else if saved.belongsTo(st) {
+		for id, name := range saved.Peers {
+			if !seenIDs[id] {
+				out.Peers = append(out.Peers, Peer{ID: id, Name: name, IPs: []string{}, RequiresApproval: true, Approved: true})
+			}
+		}
+	}
 	return out, nil
 }
 
@@ -387,7 +422,15 @@ func (n *Node) Login(ctx context.Context) (Status, error) {
 }
 
 func (n *Node) Logout(ctx context.Context) (Status, error) {
-	n.clearCaches()
+	n.changes.Lock()
+	defer n.changes.Unlock()
+	n.mu.Lock()
+	n.approved = approvals{}
+	n.disconnectLocked("")
+	n.mu.Unlock()
+	if err := os.Remove(n.approvalPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return Status{}, errors.New("could not clear approved computers")
+	}
 	if err := n.lc.Logout(ctx); err != nil {
 		return Status{}, err
 	}
@@ -405,41 +448,49 @@ func enableKeepAlive(conn net.Conn) {
 	}
 }
 
-// Dial reaches another Scarlet in the same account. Anything else in the account, or outside it, is refused.
+// Dial uses only a current, approved peer address when cross-owner discovery is enabled.
 func (n *Node) Dial(ctx context.Context, addr string) (net.Conn, error) {
+	return n.dialPeer(ctx, addr, "")
+}
+
+func (n *Node) dialPeer(ctx context.Context, addr, expectedID string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil || port != fmt.Sprint(LinkPort) {
 		return nil, errors.New("not a Scarlet address")
 	}
-	if !n.isCachedAllowedIP(host) {
+	revision := n.revision()
+	id := ""
+	if n.cfg.AllowTailnetPeers || !n.isCachedAllowedIP(host) {
 		st, err := n.Status(ctx)
 		if err != nil {
 			return nil, err
 		}
-		allowed := false
 		for _, p := range st.Peers {
-			for _, ip := range p.IPs {
-				if ip == host {
-					allowed = true
-					break
+			if slices.Contains(p.IPs, host) {
+				if id != "" || !p.Approved || (expectedID != "" && p.ID != expectedID) {
+					return nil, errors.New("computer is not approved at this address")
 				}
-			}
-			if allowed {
-				break
+				id = p.ID
 			}
 		}
-		if !allowed {
-			if n.cfg.AllowTailnetPeers {
-				return nil, errors.New("not one of this tailnet's computers running Scarlet")
-			}
-			return nil, errors.New("not one of this account's computers running Scarlet")
+		if id == "" {
+			return nil, errors.New("not an approved Scarlet computer")
 		}
 	}
 	conn, err := n.srv.Dial(ctx, "tcp", addr)
-	if err == nil {
-		enableKeepAlive(conn)
+	if err != nil {
+		return nil, err
 	}
-	return conn, err
+	enableKeepAlive(conn)
+	if !n.cfg.AllowTailnetPeers {
+		return conn, nil
+	}
+	tracked := &peerConn{Conn: conn, n: n}
+	if !tracked.track(id, revision) {
+		conn.Close()
+		return nil, errors.New("computer access changed")
+	}
+	return tracked, nil
 }
 
 // Tailscale's address lookup requires a user profile, which a tagged node with user ID zero lacks.
@@ -481,9 +532,14 @@ func (n *Node) taggedCaller(ctx context.Context, remoteAddr string) (*apitype.Wh
 func (n *Node) authorizeRemote(ctx context.Context, remoteAddr string) (string, bool) {
 	now := time.Now()
 	n.mu.RLock()
+	revision := n.accessRevision
 	cached, ok := n.whoCache[remoteAddr]
 	n.mu.RUnlock()
-	if ok && now.Sub(cached.checkedAt) < 15*time.Second && (cached.keyExpiry.IsZero() || cached.keyExpiry.After(now)) {
+	// An IP and port can be reused by a new connection. An approval must never cross sockets.
+	conn, _ := ctx.Value(connKey{}).(*peerConn)
+	cacheMatches := !n.cfg.AllowTailnetPeers || (conn != nil && cached.conn == conn)
+	if ok && cacheMatches && now.Sub(cached.checkedAt) < 15*time.Second &&
+		(cached.keyExpiry.IsZero() || cached.keyExpiry.After(now)) {
 		return cached.stableID, true
 	}
 
@@ -501,6 +557,7 @@ func (n *Node) authorizeRemote(ctx context.Context, remoteAddr string) (string, 
 			hostName:   who.Node.Hostinfo.Hostname(),
 			dnsName:    who.Node.Name,
 			userID:     who.Node.User,
+			tagged:     who.Node.IsTagged(),
 			sharerID:   who.Node.Sharer,
 			shareeNode: who.Node.Hostinfo.ShareeNode(),
 			expired:    who.Node.Expired,
@@ -514,10 +571,15 @@ func (n *Node) authorizeRemote(ctx context.Context, remoteAddr string) (string, 
 
 	stableID := string(who.Node.StableID)
 	n.mu.Lock()
+	if revision != n.accessRevision || (!sameOwner(self.Self, who.Node.User, who.Node.IsTagged()) &&
+		!n.approved.allows(self, stableID)) {
+		n.mu.Unlock()
+		return "", false
+	}
 	if len(n.whoCache) >= 256 {
 		n.whoCache = map[string]whoEntry{}
 	}
-	n.whoCache[remoteAddr] = whoEntry{stableID: stableID, keyExpiry: who.Node.KeyExpiry, checkedAt: now}
+	n.whoCache[remoteAddr] = whoEntry{conn: conn, stableID: stableID, keyExpiry: who.Node.KeyExpiry, checkedAt: now}
 	n.mu.Unlock()
 	return stableID, true
 }
@@ -526,8 +588,10 @@ func (n *Node) linkHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Del("X-Scarlet-Net")
 		r.Header.Del("X-Scarlet-Computer")
+		revision := n.revision()
 		stableID, ok := n.authorizeRemote(r.Context(), r.RemoteAddr)
-		if !ok {
+		conn, _ := r.Context().Value(connKey{}).(*peerConn)
+		if !ok || (conn != nil && !conn.track(stableID, revision)) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
@@ -555,6 +619,15 @@ func (n *Node) serve() {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       5 * time.Minute,
 		Handler:           n.linkHandler(proxy),
+	}
+	if n.cfg.AllowTailnetPeers {
+		srv.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
+			tracked := conn.(*peerConn)
+			ctx, tracked.cancel = context.WithCancel(ctx)
+			return context.WithValue(ctx, connKey{}, tracked)
+		}
+		srv.Serve(peerListener{n.ln, n})
+		return
 	}
 	srv.Serve(n.ln)
 }
@@ -598,7 +671,13 @@ func (n *Node) Handler() http.Handler {
 		switch {
 		case r.Method == http.MethodConnect:
 			ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-			peer, err := n.Dial(ctx, r.Host)
+			expectedID := r.Header.Get("X-Scarlet-Node")
+			if n.cfg.AllowTailnetPeers && expectedID == "" {
+				cancel()
+				http.Error(w, "missing computer identity", http.StatusForbidden)
+				return
+			}
+			peer, err := n.dialPeer(ctx, r.Host, expectedID)
 			cancel()
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadGateway)
@@ -624,6 +703,8 @@ func (n *Node) Handler() http.Handler {
 			pipe(local, peer)
 		case r.Method == http.MethodGet && r.URL.Path == "/status":
 			reply(n.Status(r.Context()))
+		case r.Method == http.MethodPost && (r.URL.Path == "/approve" || r.URL.Path == "/revoke"):
+			reply(n.setApproval(r.Context(), r.URL.Query().Get("id"), r.URL.Path == "/approve"))
 		case r.Method == http.MethodPost && r.URL.Path == "/login":
 			reply(n.Login(r.Context()))
 		case r.Method == http.MethodPost && r.URL.Path == "/logout":

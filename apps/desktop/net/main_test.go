@@ -275,6 +275,7 @@ func TestOtherAccountRefused(t *testing.T) {
 	}
 	// Opted-in caller discovers the default receiver, dials it, and is still refused by the default receiver.
 	stOpted = running(t, optedInCaller, 2)
+	changeAccess(t, optedInCaller, "approve", stA.Self.ID)
 	var studioIP string
 	for _, p := range stOpted.Peers {
 		if p.ID == stA.Self.ID && len(p.IPs) > 0 {
@@ -370,6 +371,8 @@ func TestOptInTaggedTailnetPeers(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	changeAccess(t, a, "approve", stB.Self.ID)
+	changeAccess(t, b, "approve", stA.Self.ID)
 	// Exercise both directions. In particular the zero-owner node must be able to initiate a call.
 	for _, tc := range []struct {
 		from, to *Node
@@ -415,6 +418,8 @@ func TestOptInDeniedGrantRefused(t *testing.T) {
 		return p != nil && p.IsTagged() && p.UserID == 0
 	})
 
+	changeAccess(t, a, "approve", stB.Self.ID)
+	changeAccess(t, b, "approve", stA.Self.ID)
 	// Replace studio's packet filter with a grant that does not permit LinkPort from laptop.
 	denyRules := []tailcfg.FilterRule{{
 		SrcIPs: []string{"100.127.255.254/32"},
@@ -698,14 +703,16 @@ func TestTaggedCallerRequiresVerifiedIdentity(t *testing.T) {
 			}
 			lc := &fakeLocalClient{
 				status: &ipnstate.Status{
-					BackendState: "Running", MagicDNSSuffix: "example.ts.net", Self: &ipnstate.PeerStatus{UserID: 42},
+					BackendState: "Running", MagicDNSSuffix: "example.ts.net", Self: &ipnstate.PeerStatus{ID: "SELF1", UserID: 42},
 					Peer: map[key.NodePublic]*ipnstate.PeerStatus{pub: p},
 				},
 				whoErr: local.ErrPeerNotFound, byKey: &apitype.WhoIsResponse{Node: node},
 			}
 			check := func(optIn, want bool) {
 				t.Helper()
-				id, ok := newTestNode(optIn, lc).authorizeRemote(context.Background(), "100.64.0.2:1234")
+				n := newTestNode(optIn, lc)
+				n.approved = approvals{Self: "SELF1", Tailnet: "example.ts.net", Peers: map[string]string{"TAGGED": "scarlet-studio"}}
+				id, ok := n.authorizeRemote(context.Background(), "100.64.0.2:1234")
 				if ok != want || (ok && id != "TAGGED") {
 					t.Fatalf("authorized %q, %v, want allowed=%v", id, ok, want)
 				}
@@ -789,6 +796,13 @@ func TestPeerPolicyAndFailedWhoIs(t *testing.T) {
 		if gotOpt.Self == nil || len(gotOpt.Peers) != 1 || gotOpt.Peers[0].ID != "PEER1" {
 			t.Fatalf("opt-in mode did not accept zero local owner: %+v", gotOpt)
 		}
+		if gotOpt.Peers[0].Approved || !gotOpt.Peers[0].RequiresApproval {
+			t.Fatal("zero-owner nodes should need explicit approval")
+		}
+		if _, ok := optNode.authorizeRemote(ctx, "100.64.0.2:1000"); ok {
+			t.Fatal("accepted a zero-owner caller without approval")
+		}
+		optNode.approved = approvals{Self: "SELF1", Tailnet: "tail-scale.ts.net", Peers: map[string]string{"PEER1": "scarlet-laptop"}}
 		if id, ok := optNode.authorizeRemote(ctx, "100.64.0.2:1000"); !ok || id != "PEER1" {
 			t.Fatalf("opt-in authorizeRemote = (%q, %v), want (PEER1, true)", id, ok)
 		}
