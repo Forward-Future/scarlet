@@ -71,15 +71,20 @@ export function rememberLocalComputer(device: DeviceIdentity | undefined) {
   storeLocalDevice(device, true);
 }
 
-function writeCache({ view, peers }: { view: LinkedDevicesView; peers?: DeviceProjects[] }) {
+function writeCache({ view, peers }: { view?: LinkedDevicesView; peers?: DeviceProjects[] }) {
   const prev = readCache();
-  const localChanged = storeLocalDevice(view.device, false);
+  const nextView = view ?? prev.view;
+  const localChanged = view ? storeLocalDevice(view.device, false) : false;
   // A revoked computer must leave Projects immediately, even if the catalog is stale or unavailable.
-  const linked = new Set(view.peers.map(peer => peer.id));
   const catalog = peers ?? prev.peers;
-  const visible = catalog.filter(group => linked.has(group.id));
+  const visible = nextView
+    ? (() => {
+        const linked = new Set(nextView.peers.map(peer => peer.id));
+        return catalog.filter(group => linked.has(group.id));
+      })()
+    : catalog;
   const next: CachedDevices = {
-    view: unchanged(prev.view, view),
+    view: unchanged(prev.view, nextView ?? undefined),
     peers: unchanged(prev.peers, visible.length === catalog.length ? catalog : visible),
     at: Date.now(),
   };
@@ -180,54 +185,104 @@ const polls = new Map<boolean, ReturnType<typeof pollDevices>>();
 function pollDevices(catalog: boolean) {
   const readers = new Set<ReportError>();
   let timer: number | undefined;
-  let busy = false, queued = false;
+  let viewBusy = false, viewQueued = false, viewQueuedForce = false;
+  let catalogBusy = false, catalogQueued = false, catalogQueuedForce = false;
   let error = "";
   let failures = 0, catalogFailures = 0, retryCatalogAt = 0;
   let unsubscribe: (() => void) | undefined;
 
-  async function load(force = true) {
+  function schedule() {
+    if (!readers.size || viewBusy) return;
+    window.clearTimeout(timer);
+    const { view, peers } = readCache();
+    const fast = isReconnecting(view, catalog ? peers : []);
+    timer = window.setTimeout(() => void load(false), pollDelay(fast ? 1500 : catalog ? 10000 : 5000, failures));
+  }
+
+  async function loadView() {
     if (!readers.size) return;
-    if (busy) { queued = true; return; }
-    busy = true;
+    if (viewBusy) { viewQueued = true; return; }
+    viewBusy = true;
     const previousError = error;
     window.clearTimeout(timer);
     try {
-      const viewReq = deviceCall<LinkedDevicesView>("").then(view => {
-        storeLocalDevice(view.device, true);
-        view.peers.forEach(rememberDevice);
-        return view;
-      });
-      // A failed catalog alone should not slow down healthy device status checks.
-      const readCatalog = catalog && (force || Date.now() >= retryCatalogAt);
-      const [view, projects] = await Promise.all([
-        viewReq,
-        readCatalog ? deviceCall<{ devices: DeviceProjects[] }>("/projects?cached=1").catch(() => null) : null,
-      ]);
+      const view = await deviceCall<LinkedDevicesView>("");
+      view.peers.forEach(rememberDevice);
       // A reconnect or device-change supersedes this snapshot and asks for a fresh one.
-      if (!readers.size || queued) return;
-      const peers = Array.isArray(projects?.devices) ? projects.devices : undefined;
-      writeCache({ view, peers });
-      if (readCatalog) {
-        catalogFailures = peers ? 0 : catalogFailures + 1;
-        retryCatalogAt = catalogFailures ? Date.now() + pollDelay(10_000, catalogFailures) : 0;
+      if (!readers.size || viewQueued) {
+        storeLocalDevice(view.device, true);
+        return;
       }
+      writeCache({ view });
       failures = 0;
       error = "";
     } catch (e) {
-      if (!queued) {
+      if (!viewQueued) {
         failures++;
         error = errorMessage(e);
       }
     } finally {
-      busy = false;
+      viewBusy = false;
       if (error !== previousError) for (const report of readers) report(error);
       if (readers.size) {
-        const { view, peers } = readCache();
-        const fast = isReconnecting(view, catalog ? peers : []);
-        if (queued) { queued = false; void load(); }
-        else timer = window.setTimeout(() => void load(false), pollDelay(fast ? 1500 : catalog ? 10000 : 5000, failures));
+        if (viewQueued) {
+          const force = viewQueuedForce;
+          viewQueued = false;
+          viewQueuedForce = false;
+          catalogQueued = false;
+          catalogQueuedForce = false;
+          void load(force);
+        } else {
+          schedule();
+        }
       }
     }
+  }
+
+  async function loadCatalog(force: boolean) {
+    if (!catalog || !readers.size) return;
+    // A failed catalog alone should not slow down healthy device status checks.
+    if (!force && Date.now() < retryCatalogAt) return;
+    if (catalogBusy) {
+      catalogQueued = true;
+      if (force) catalogQueuedForce = true;
+      return;
+    }
+    catalogBusy = true;
+    try {
+      const projects = await deviceCall<{ devices: DeviceProjects[] }>("/projects?cached=1").catch(() => null);
+      if (!readers.size || catalogQueued) return;
+      const peers = Array.isArray(projects?.devices) ? projects.devices : undefined;
+      if (peers) writeCache({ peers });
+      catalogFailures = peers ? 0 : catalogFailures + 1;
+      retryCatalogAt = catalogFailures ? Date.now() + pollDelay(10_000, catalogFailures) : 0;
+    } finally {
+      catalogBusy = false;
+      if (readers.size && catalogQueued) {
+        const queuedForce = catalogQueuedForce;
+        catalogQueued = false;
+        catalogQueuedForce = false;
+        void loadCatalog(queuedForce);
+      } else if (readers.size) {
+        schedule();
+      }
+    }
+  }
+
+  function load(force = true) {
+    if (!readers.size) return;
+    // Let a slow catalog fetch keep running without blocking fresh `/devices` updates on device-change.
+    if (viewBusy) {
+      viewQueued = true;
+      if (force) viewQueuedForce = true;
+      if (catalog) {
+        catalogQueued = true;
+        if (force) catalogQueuedForce = true;
+      }
+      return;
+    }
+    void loadView();
+    if (catalog) void loadCatalog(force);
   }
 
   return {
@@ -237,7 +292,7 @@ function pollDevices(catalog: boolean) {
       report(error);
       if (readers.size === 1) {
         unsubscribe = onDeviceRefresh(automatic => {
-          if (!automatic || (!failures && !busy)) void load(!automatic);
+          if (!automatic || (!failures && !viewBusy)) void load(!automatic);
         });
         void load();
       }

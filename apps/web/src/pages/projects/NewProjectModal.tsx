@@ -4,7 +4,7 @@ import { projectAddress } from "../../lib/deviceScope";
 import { addDeviceFiles } from "./deviceProjects";
 import { PreferenceSelect } from "../../components/ui/PreferenceSelect";
 import { computerChoice } from "../../components/ui/ComputerIcon";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { clientForDevice, errorMessage, IS_DESKTOP } from "../../lib/client";
 import { desktop } from "../../lib/desktop";
@@ -25,17 +25,21 @@ const nameStem = (fileName: string) => fileName.replace(/\.[^.]+$/, "") || "Unti
 const nameFrom = (sources: ImportSource[], remote: readonly LinkedVideo[] = []) =>
   sources.length ? nameStem(filename(sources[0]!)) : remote.length ? nameStem(remote[0]!.name) : "";
 
-export function NewProjectModal({ initialFiles, initialError, empty, notice, local, onClose, homes = [] }: {
+export function NewProjectModal({ initialFiles, initialError, empty, notice, local, onClose, homes = [], here, connecting = false }: {
   homes?: DeviceIdentity[];
+  here?: DeviceIdentity;
+  connecting?: boolean;
   initialFiles: ImportSource[]; initialError?: string; empty: boolean; notice: string; local?: boolean; onClose(): void;
 }) {
   const peers = homes.slice(1);
+  const localDevice = homes[0] ?? here;
   const [remoteHome, setRemoteHome] = useState(() => {
     try {
       const saved = localStorage.getItem("scarlet.newProjectDevice");
       return peers.find(d => d.id === saved);
     } catch { return undefined; }
   });
+  const settledSavedHome = useRef(peers.length > 0);
   const [browse, setBrowse] = useState(false);
   const [localProject, setLocalProject] = useState<Project>();
   const queued = useRef(false);
@@ -78,11 +82,24 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
     syncGivenName(filesRef.current, next);
   };
 
+  // When linked computers finish connecting after the dialog is already open, restore the last-used computer once.
+  useEffect(() => {
+    if (settledSavedHome.current || !peers.length) return;
+    settledSavedHome.current = true;
+    if (busyRef.current || localProject || browse || remoteFilesRef.current.length) return;
+    try {
+      const saved = localStorage.getItem("scarlet.newProjectDevice");
+      const match = peers.find(d => d.id === saved);
+      if (match) setRemoteHome(match);
+    } catch { /* Storage is optional. */ }
+  }, [peers, localProject, browse]);
+
   const unavailable = remoteHome && !remoteDevice
     ? `${remoteHome.name} is offline. Reconnect it or work from this device.`
     : unavailableVideoSource(peers, remoteFiles);
 
   const chooseHome = (id: string) => {
+    settledSavedHome.current = true;
     setRemoteHome(peers.find(d => d.id === id));
     setBrowse(false);
     setErr(null);
@@ -133,6 +150,7 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
   const deferredRemoteFormat = useRef(false);
   const create = async () => {
     if (busy || unavailable) return;
+    settledSavedHome.current = true;
     setBusy(true);
     setErr(null);
     try {
@@ -203,10 +221,11 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
           <Field label="Project name" htmlFor="np-name">
             <input id="np-name" className="field" value={name} disabled={busy || !!localProject} onChange={e => setName(e.target.value)} placeholder="Untitled project" />
           </Field>
-          {(peers.length > 0 || remoteHome) && <Field label="Work from" htmlFor="np-home">
-            <PreferenceSelect id="np-home" value={remoteHome?.id ?? homes[0]?.id ?? ""} disabled={busy || !!localProject}
+          {(peers.length > 0 || remoteHome || connecting) && <Field label="Work from" htmlFor="np-home"
+            hint={connecting && !peers.length && !remoteHome ? "Connecting to your other computers…" : undefined}>
+            <PreferenceSelect id="np-home" value={remoteHome?.id ?? localDevice?.id ?? ""} disabled={busy || !!localProject || (!peers.length && !remoteHome)}
               valueLabel={remoteHome && !remoteDevice ? remoteHome.name : undefined}
-              options={[computerChoice(homes[0]?.id ?? "", homes[0] ?? { name: "This device" }, { label: "This device" }),
+              options={[computerChoice(localDevice?.id ?? "", localDevice ?? { name: "This device" }, { label: "This device" }),
                 ...peers.map(d => computerChoice(d.id, d, { connected: true }))]} onChange={chooseHome} />
           </Field>}
           <fieldset>

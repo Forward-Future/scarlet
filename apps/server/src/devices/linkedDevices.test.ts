@@ -2765,3 +2765,69 @@ it("resets on tail mismatch, preserves completed staging if complete is interrup
   await vi.waitFor(async () => expect(await call("GET")).toEqual([]), { timeout: 25_000 });
   expect((await studio.client.media(project.id)).media.find(m => m.name === "legacy.png")?.hash).toBe(dataC.hash);
 }, 60_000);
+
+it("returns linked devices immediately without waiting on slow hardware enclosure detection, then persists and broadcasts the detected kind", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "scarlet-kind-probe-"));
+  const { ctx } = createApp({ dataDir, log: () => {}, env: {} });
+  clean.push(() => ctx.close());
+
+  let finishProbe!: (kind: ComputerKind | undefined) => void;
+  const detectKind = vi.fn(() => new Promise<ComputerKind | undefined>(resolve => { finishProbe = resolve; }));
+  const updates: string[] = [];
+  ctx.bus.on("ws", ev => { if (ev.type === "devices.updated") updates.push(ev.type); });
+
+  const links = new DeviceLinks(ctx, 1, { name: "DESKTOP-WIN", net: null, detectKind });
+  // Neither view() nor identity() waits for a slow OS probe (e.g., Windows PowerShell CIM).
+  const initial = await links.view();
+  expect(initial.state).toBe("unavailable");
+  expect(initial.device.name).toBe("DESKTOP-WIN");
+  expect(initial.device.kind).toBeUndefined();
+  expect(detectKind).toHaveBeenCalledTimes(1);
+
+  // Once the background probe finishes, it saves the kind and notifies open windows.
+  finishProbe("desktop");
+  await vi.waitFor(() => expect(updates).toEqual(["devices.updated"]));
+  expect((await links.identity()).kind).toBe("desktop");
+  expect(ctx.db.prepare("SELECT kind FROM device_link").get()).toEqual({ kind: "desktop" });
+
+  // A later restart immediately knows the saved kind even before its fresh background probe completes.
+  const secondProbe = vi.fn(() => new Promise<ComputerKind | undefined>(() => {}));
+  const restarted = new DeviceLinks(ctx, 1, { name: "DESKTOP-WIN", net: null, detectKind: secondProbe });
+  expect((await restarted.identity()).kind).toBe("desktop");
+});
+
+it("returns starting with remembered peers without hanging GET /api/devices when scarlet-net startup is slow", async () => {
+  const account = new Account();
+  account.approve = true;
+  const studio = await machine("Mac Studio", account);
+  const win = await machine("Windows PC", account);
+  await Promise.all([studio.links.signIn(), win.links.signIn()]);
+  await vi.waitFor(async () => expect((await win.links.view()).peers.some(p => p.online)).toBe(true));
+
+  // Simulate a slow cold startup of scarlet-net on the next status check.
+  const winNet = (win.links as unknown as { net: { status: () => Promise<NetStatus> } }).net;
+  const realStatus = winNet.status.bind(winNet);
+  let releaseNet!: () => void;
+  const pendingStatus = new Promise<NetStatus>(resolve => {
+    releaseNet = () => { void realStatus().then(resolve); };
+  });
+  winNet.status = () => pendingStatus;
+  (win.links as unknown as { last: NetStatus }).last = { state: "NoState", peers: [] };
+  (win.links as unknown as { startedAt: number }).startedAt = Date.now();
+
+  const updates: string[] = [];
+  win.ctx.bus.on("ws", ev => { if (ev.type === "devices.updated") updates.push(ev.type); });
+
+  // Bounded view (as used by GET /api/devices) returns right away with the remembered peer marked reconnecting.
+  const slowView = await win.links.view({ maxWaitMs: 30 });
+  expect(slowView.state).toBe("starting");
+  expect(slowView.peers).toMatchObject([{ name: "Mac Studio", online: false, status: "reconnecting" }]);
+
+  // Once scarlet-net finishes starting, devices.updated fires and the peer is online.
+  winNet.status = realStatus;
+  releaseNet();
+  await vi.waitFor(() => expect(updates.length).toBeGreaterThan(0));
+  const ready = await win.links.view({ maxWaitMs: 300 });
+  expect(ready.state).toBe("on");
+  expect(ready.peers).toMatchObject([{ name: "Mac Studio", online: true, status: "online" }]);
+});

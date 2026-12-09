@@ -445,3 +445,53 @@ it("never silently creates a local project if its chosen host stops responding",
   await act(async () => container.querySelector<HTMLElement>('[role="option"]')!.click());
   expect(localButton("Create project").disabled).toBe(false);
 });
+
+it("shows Work from while linked computers are connecting and restores the remembered computer once they arrive", async () => {
+  localStorage.setItem("scarlet.newProjectDevice", "studio");
+  vi.spyOn(client, "clientForDevice").mockReturnValue(mockPeerClient());
+  const renderModal = async (homes: typeof computers, connecting: boolean) => {
+    await act(async () => root.render(<MemoryRouter><Routes>
+      <Route path="/" element={<NewProjectModal homes={homes} here={computers[0]} connecting={connecting} initialFiles={[]} empty={false} notice="" onClose={vi.fn()} />} />
+      <Route path="/p/:id" element={<LocalWorkspace />} />
+    </Routes></MemoryRouter>));
+  };
+
+  // Opened right after launch before linked computers finish connecting.
+  await renderModal([], true);
+  const picker = () => container.querySelector<HTMLButtonElement>("#np-home")!;
+  expect(picker()).toBeTruthy();
+  expect(picker().disabled).toBe(true);
+  expect(picker().textContent).toBe("This device");
+  expect(container.textContent).toContain("Connecting to your other computers…");
+  expect(localButton("Create project").disabled).toBe(false);
+
+  // Once linked computers finish connecting, Work from unlocks and restores the saved computer.
+  await renderModal(computers, false);
+  expect(picker().disabled).toBe(false);
+  expect(picker().textContent).toBe("Mac Studio");
+  expect(container.textContent).not.toContain("Connecting to your other computers…");
+});
+
+it("does not switch Work from after the editor already started creating a local project while computers were connecting", async () => {
+  localStorage.setItem("scarlet.newProjectDevice", "studio");
+  vi.spyOn(client, "clientForDevice").mockReturnValue(mockPeerClient());
+  let resolveCreate!: (project: ReturnType<typeof createProject>) => void;
+  vi.spyOn(useProjectStore.getState(), "createProject").mockImplementation(
+    () => new Promise(resolve => { resolveCreate = resolve; }),
+  );
+  const renderModal = async (homes: typeof computers, connecting: boolean) => {
+    await act(async () => root.render(<MemoryRouter><Routes>
+      <Route path="/" element={<NewProjectModal homes={homes} here={computers[0]} connecting={connecting} initialFiles={[]} empty={false} notice="" onClose={vi.fn()} />} />
+      <Route path="/p/:id" element={<LocalWorkspace />} />
+    </Routes></MemoryRouter>));
+  };
+
+  await renderModal([], true);
+  await act(async () => localButton("Create project").click());
+  await renderModal(computers, false);
+  expect(container.querySelector<HTMLButtonElement>("#np-home")!.textContent).toBe("This device");
+
+  const project = createProject("Quick Local");
+  await act(async () => { resolveCreate(project); });
+  expect(container.textContent).toBe(`/p/${project.id}`);
+});

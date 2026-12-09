@@ -82,6 +82,9 @@ it("tells its owner each time the list is put away from the field, whether or no
   expect(onClose).toHaveBeenCalledTimes(3);
   // Another choice: the change first, then the list is away.
   await act(async () => field.click());
+  const listDown = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+  await act(async () => { document.querySelector('[role="listbox"]')!.dispatchEvent(listDown); });
+  expect(listDown.defaultPrevented).toBe(true);
   await act(async () => choices()[1]!.click());
   expect(onChange).toHaveBeenCalledWith(2);
   expect(onClose).toHaveBeenCalledTimes(4);

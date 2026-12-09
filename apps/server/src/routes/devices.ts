@@ -28,7 +28,8 @@ export function deviceRoutes(ctx:Ctx) {
     const { tailnetNodeId, tailnetPeers, ...linked } = data;
     return c.json(linked);
   };
-  r.get("/", async c => view(c, await devices(ctx).view()));
+  // Bound the live Tailscale status wait so slow helper startup (such as Windows cold boot) still reports remembered peers immediately.
+  r.get("/", async c => view(c, await devices(ctx).view({ maxWaitMs: 300 })));
   r.put("/tailnet-peers", async c => {
     if (!c.var.editor) throw forbidden("Only the local editor can change computer access.");
     const { id, approved } = await jsonBody(c, z.object({ id: z.string().min(1).max(256), approved: z.boolean() }));

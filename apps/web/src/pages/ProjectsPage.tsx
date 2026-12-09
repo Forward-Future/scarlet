@@ -228,6 +228,8 @@ export function ProjectsPage() {
   const homes = useMemo(() => devices?.state === "on" && hasMultipleDevices
     ? [devices.device, ...peerDevices.filter(p => peerStatus(p) === "online")] : noHomes,
   [devices, hasMultipleDevices, peerDevices]);
+  const connectingComputers = hasMultipleDevices && homes.length <= 1
+    && ((devices?.state === "starting" && !devices.error) || peerDevices.some(p => peerStatus(p) === "reconnecting"));
   const {moves,reload:reloadMoves}=useProjectMoves(homes.map(d=>d.id),refresh);
   const sends = useFileSends(hasMultipleDevices, refresh);
   const status = useProjectStore((s) => s.listStatus);
@@ -445,7 +447,7 @@ export function ProjectsPage() {
       <TrashUndoNote onRestored={refresh} />
 
       {createDialog && (
-        <NewProjectModal homes={homes} initialFiles={createDialog.sources} initialError={createDialog.error} empty={empty} notice={notice} local={local} onClose={() => setCreateDialog(null)} />
+        <NewProjectModal homes={homes} here={devices?.device} connecting={connectingComputers} initialFiles={createDialog.sources} initialError={createDialog.error} empty={empty} notice={notice} local={local} onClose={() => setCreateDialog(null)} />
       )}
     </div>
   );
