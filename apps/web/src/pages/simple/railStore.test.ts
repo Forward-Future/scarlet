@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ThreadEdit } from "@scarlet/shared";
+import { REVISED_CHECK, type ThreadEdit } from "@scarlet/shared";
 import { LINGER_FADE_MS, LINGER_MS } from "../../lib/reviewTabs";
-import { ARRIVE_MS, RailStore, type RailRow } from "./railStore";
+import { ARRIVE_MS, mergeReviewChecks, RailStore, type RailRow } from "./railStore";
 
 function makeEdit(changeId: string, spot: number, label: string, start: number, end: number, extra: Partial<Omit<ThreadEdit, "at">> = {}): Omit<ThreadEdit, "at"> {
   return { changeId, spot, label, range: { start, end }, previous: [], ...extra };
@@ -589,6 +589,129 @@ describe("RailStore", () => {
         ["Zoomed camera inset closer", "zoom", "Zoom", 2],
         ["Screen layout", "overlay", "Overlay", 1],
       ]);
+    });
+
+    it("collapses cross-thread active rows for the exact same edit and prefers the substantive flag as lead", () => {
+      const store = new RailStore();
+      const flagAt = "2026-12-08T23:07:57.907Z";
+      const flagEdit = makeEdit("chg_gfx", 0, "Show what engineers do now", 509, 526.5, {
+        kind: "graphic",
+        previous: [{ changeId: "chg_v1", spot: 0 }],
+        elsewhere: true,
+        check: "Speaker stays shifted left behind the dark fade and text.",
+        recheck: flagAt,
+      });
+      const ownEdit = makeEdit("chg_gfx", 0, "Show what engineers do now", 509, 526.5, {
+        kind: "graphic",
+        previous: [{ changeId: "chg_v1", spot: 0 }],
+        check: REVISED_CHECK,
+      });
+      const openFlag = vi.fn();
+      const openOwn = vi.fn();
+      // Even when the owning revised row is older than the flagging row, the substantive flag leads.
+      store.report("t_owner", {
+        you: 1, optional: 0, working: 0, done: 0, threadOrder: 0,
+        rows: [makeRow({
+          key: "chg_gfx/0", threadId: "t_owner", threadOrder: 0, at: 509, label: "Show what engineers do now",
+          place: "you", editKind: "graphic", value: "Graphic", version: 2, revised: true, editRef: ownEdit,
+          members: [{ threadId: "t_owner", edit: ownEdit }], open: openOwn,
+        })],
+      });
+      store.report("t_flag", {
+        you: 1, optional: 0, working: 0, done: 0, threadOrder: 1,
+        rows: [makeRow({
+          key: "chg_gfx/0", threadId: "t_flag", threadOrder: 1, at: 509, label: "Show what engineers do now",
+          place: "you", editKind: "graphic", value: "Graphic", version: 2, revised: false, editRef: flagEdit,
+          members: [{ threadId: "t_flag", edit: flagEdit }], open: openFlag,
+        })],
+      });
+
+      const view = store.view();
+      expect(view.need).toBe(1);
+      expect(view.sections.you).toHaveLength(1);
+      const row = view.sections.you[0]!;
+      expect(row.threadId).toBe("t_flag");
+      expect(row.version).toBe(2);
+      expect(row.revised).toBe(false);
+      expect(row.members).toHaveLength(2);
+      expect(view.findForEdit("t_owner", ownEdit)).toBe(row);
+      expect(view.findForEdit("t_flag", flagEdit)).toBe(row);
+      row.open!();
+      expect(openFlag).toHaveBeenCalledTimes(1);
+      expect(openOwn).not.toHaveBeenCalled();
+
+      // Revising the edit from its owning thread moves the merged row cleanly to Working (out of Needs review).
+      store.report("t_owner", {
+        you: 0, optional: 0, working: 1, done: 0, threadOrder: 0,
+        rows: [makeRow({
+          key: "chg_gfx/0", threadId: "t_owner", threadOrder: 0, at: 509, label: "Show what engineers do now",
+          place: "working", editKind: "graphic", value: "Graphic", version: 2, word: "Revising…",
+          workingTaskIds: ["tsk_rev"], editRef: ownEdit, members: [{ threadId: "t_owner", edit: ownEdit }],
+        })],
+      });
+      const workingView = store.view();
+      expect(workingView.need).toBe(0);
+      expect(workingView.sections.you).toHaveLength(0);
+      expect(workingView.sections.working).toHaveLength(1);
+      expect(workingView.sections.working[0]!.workingTaskIds).toEqual(["tsk_rev"]);
+    });
+
+    it("collapses cross-thread flagged copies of a non-combinable cut and keeps a single flagged B-roll edit from becoming a multi-shot section", () => {
+      const store = new RailStore();
+      const cutEdit = makeEdit("chg_cut", 0, "Trimmed pause", 20, 20, { kind: "cut", check: "Check the splice." });
+      const cutFlag = makeEdit("chg_cut", 0, "Trimmed pause", 20, 20, { kind: "cut", elsewhere: true, check: "Clipped consonant.", recheck: "2026-12-08T23:00:00Z" });
+      const brollEdit = makeEdit("chg_br", 0, "Server rack shot", 40, 44, { kind: "broll", check: REVISED_CHECK });
+      const brollFlag = makeEdit("chg_br", 0, "Server rack shot", 40, 44, { kind: "broll", elsewhere: true, check: "Cut ends on a flash frame.", recheck: "2026-12-08T23:01:00Z" });
+      store.report("t1", {
+        you: 2, optional: 0, working: 0, done: 0, threadOrder: 0,
+        rows: [
+          makeRow({ key: "chg_cut/0", threadId: "t1", threadOrder: 0, at: 20, label: "Trimmed pause", place: "you", editKind: "cut", combinable: false, editRef: cutEdit, members: [{ threadId: "t1", edit: cutEdit }] }),
+          makeRow({ key: "chg_br/0", threadId: "t1", threadOrder: 0, at: 40, label: "Server rack shot", place: "you", editKind: "broll", value: "B-roll", revised: true, stretch: { start: 40, end: 44 }, brollSectionId: "broll:40000:44000", editRef: brollEdit, members: [{ threadId: "t1", edit: brollEdit }] }),
+        ],
+      });
+      store.report("t2", {
+        you: 2, optional: 0, working: 0, done: 0, threadOrder: 1,
+        rows: [
+          makeRow({ key: "chg_cut/0", threadId: "t2", threadOrder: 1, at: 20, label: "Trimmed pause", place: "you", editKind: "cut", combinable: false, editRef: cutFlag, members: [{ threadId: "t2", edit: cutFlag }] }),
+          makeRow({ key: "chg_br/0", threadId: "t2", threadOrder: 1, at: 40, label: "Server rack shot", place: "you", editKind: "broll", value: "B-roll", stretch: { start: 40, end: 44 }, brollSectionId: "broll:40000:44000", editRef: brollFlag, members: [{ threadId: "t2", edit: brollFlag }] }),
+        ],
+      });
+      const view = store.view();
+      expect(view.need).toBe(2);
+      expect(view.sections.you.map(r => [r.label, r.members.length, !!r.continuousBroll])).toEqual([
+        ["Trimmed pause", 2, false],
+        ["Server rack shot", 2, false],
+      ]);
+    });
+
+    it("merges unkept substantive checks from all threads surfacing the same edit", () => {
+      const store = new RailStore();
+      const ownEdit: ThreadEdit = {
+        ...makeEdit("chg_gfx", 0, "Show steps", 50, 60, { kind: "graphic", check: "Verify the three bullet labels." }),
+      };
+      const flagEdit: ThreadEdit = {
+        ...makeEdit("chg_gfx", 0, "Show steps", 50, 60, {
+          kind: "graphic",
+          elsewhere: true,
+          check: "Speaker stays shifted left behind the fade.",
+          reviewRange: { start: 51, end: 59 },
+        }),
+      };
+      store.report("t1", {
+        you: 1, optional: 0, working: 0, done: 0, threadOrder: 0,
+        rows: [makeRow({ key: "chg_gfx/0", threadId: "t1", threadOrder: 0, at: 50, label: "Show steps", place: "you", editKind: "graphic", editRef: ownEdit, members: [{ threadId: "t1", edit: ownEdit }] })],
+      });
+      store.report("t2", {
+        you: 1, optional: 0, working: 0, done: 0, threadOrder: 1,
+        rows: [makeRow({ key: "chg_gfx/0", threadId: "t2", threadOrder: 1, at: 50, label: "Show steps", place: "you", editKind: "graphic", editRef: flagEdit, members: [{ threadId: "t2", edit: flagEdit }] })],
+      });
+      const unified = store.view().sections.you[0]!;
+      const merged = mergeReviewChecks(ownEdit, unified);
+      expect(merged.checks?.map(c => c.check)).toEqual([
+        "Verify the three bullet labels.",
+        "Speaker stays shifted left behind the fade.",
+      ]);
+      expect(merged.reviewRange).toEqual({ start: 51, end: 59 });
     });
   });
 });

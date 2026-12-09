@@ -1,4 +1,4 @@
-import { BROLL_CONTIGUOUS_GAP, matchesEdit, stretchesContiguous, type EditKind, type EditRef, type ThreadEdit } from "@scarlet/shared";
+import { BROLL_CONTIGUOUS_GAP, matchesEdit, REVISED_CHECK, stretchesContiguous, type EditKind, type EditRef, type ThreadEdit } from "@scarlet/shared";
 import { type TimeRange } from "@scarlet/timeline";
 import { createContext, useContext } from "react";
 import { editRowTitle } from "../../lib/editKind";
@@ -239,6 +239,19 @@ function stretchOverlap(a?: TimeRange, b?: TimeRange): number {
 
 const isActiveRow = (row: RailRow) => row.needs || row.asks || row.pending || row.hasNeedNest;
 
+/** Whether two rows from different threads point at the exact same underlying applied edit. */
+function rowsShareSameEdit(a: RailRow, b: RailRow): boolean {
+  if (a.isCall || b.isCall || a.rejected || b.rejected || a.skipped || b.skipped || a.moment || b.moment) return false;
+  if (!a.members.length || !b.members.length) return false;
+  return a.members.some(am => b.members.some(bm =>
+    matchesEdit(am.edit as ThreadEdit, bm.edit) || matchesEdit(bm.edit as ThreadEdit, am.edit),
+  ));
+}
+
+function hasDistinctEdits(rows: readonly RailRow[]): boolean {
+  return rows.length >= 2 && rows.some((r, i) => i > 0 && !rowsShareSameEdit(r, rows[0]!));
+}
+
 function isContinuousBrollRow(row: RailRow): boolean {
   return !!row.combinable && !row.rejected && !row.skipped && !row.isCall && !row.isMarker
     && row.editKind === "broll" && row.brollSectionId !== null;
@@ -249,7 +262,7 @@ function isPureBrollGroup(rows: readonly RailRow[]): boolean {
 }
 
 function isContinuousBrollGroup(rows: readonly RailRow[]): boolean {
-  return isPureBrollGroup(rows) && (rows.some(r => r.continuousBroll) || rows.length >= 2);
+  return isPureBrollGroup(rows) && (rows.some(r => r.continuousBroll) || hasDistinctEdits(rows));
 }
 
 /** Whether two B-roll rows belong to the same continuous B-roll section (no gap back to the main picture). */
@@ -281,12 +294,17 @@ function brollSectionTipDetail(group: readonly RailRow[]): string | undefined {
   return `${labels[0]}\n${labels[1]}\nand ${labels.length - 2} more`;
 }
 
-function pickContinuousBrollLead<T extends RailRow & { sourceOrder: number }>(group: readonly T[]): T {
+function pickContinuousBrollLead<T extends RailRow & { sourceOrder: number }>(
+  group: readonly T[],
+  effectiveNeeds: (r: T) => boolean,
+  hasSpecificNeed: (r: T) => boolean,
+): T {
   const asks = group.filter(r => r.asks);
-  const needs = group.filter(r => r.needs);
+  const specific = group.filter(hasSpecificNeed);
+  const needs = group.filter(effectiveNeeds);
   const pending = group.filter(r => r.pending);
   const needNest = group.filter(r => r.hasNeedNest);
-  const pool = asks.length ? asks : needs.length ? needs : pending.length ? pending : needNest.length ? needNest : group;
+  const pool = asks.length ? asks : specific.length ? specific : needs.length ? needs : pending.length ? pending : needNest.length ? needNest : group;
   return [...pool].sort((a, b) => a.at - b.at || b.threadOrder - a.threadOrder || a.sourceOrder - b.sourceOrder)[0]!;
 }
 
@@ -347,24 +365,32 @@ function synthesizeRow(group: readonly (RailRow & { sourceOrder: number })[]): U
     : undefined;
   const distinctBrollSpans = stretches.length > 1 && stretches.some(s => !sameStretch(s, stretches[0]!));
   const distinctOverlayClips = new Set(group.flatMap(r => r.overlayClipIds ?? [])).size > 1;
-  // Only pure B-roll groups form a continuous B-roll section; a non-B-roll edit (e.g. a camera-inset reframe) must never
-  // inherit a "B-roll" badge from earlier B-roll rows.
+  // Only pure B-roll groups with multiple distinct edits form a continuous B-roll section; a non-B-roll edit (e.g. a
+  // camera-inset reframe) must never inherit a "B-roll" badge, and a single B-roll edit flagged across threads stays a single edit.
   const continuousBroll = isPureBrollGroup(group)
     && (group.some(r => r.continuousBroll)
-      || (group.length >= 2 && (distinctBrollSpans || distinctOverlayClips || group.some(r => !!r.brollSectionId))));
+      || (hasDistinctEdits(group) && (distinctBrollSpans || distinctOverlayClips || group.some(r => !!r.brollSectionId))));
+  // When one thread is actively revising an edit, another thread's unkept flag on that exact same edit moves with it to Working.
+  const isSupersededNeed = (r: RailRow) => r.needs && !r.asks && !r.pending
+    && group.some(other => other !== r && other.pending && !other.asks && rowsShareSameEdit(r, other));
+  const effectiveNeeds = (r: RailRow) => r.needs && !isSupersededNeed(r);
+  const hasSpecificNeed = (r: RailRow) => effectiveNeeds(r) && !r.revised;
+  const isSettledOptional = (r: RailRow) => r.place === "optional"
+    && group.some(other => other !== r && other.decided && rowsShareSameEdit(r, other));
   const lead = continuousBroll
-    ? pickContinuousBrollLead(group)
+    ? pickContinuousBrollLead(group, effectiveNeeds, hasSpecificNeed)
     : group.find(r => r.asks)
-      ?? group.find(r => r.needs)
+      ?? [...group].reverse().find(hasSpecificNeed)
+      ?? [...group].reverse().find(effectiveNeeds)
       ?? group.find(r => r.pending)
       ?? group.find(r => r.hasNeedNest)
       ?? group.at(-1)!;
-  const place: RowPlace = group.some(r => r.needs || r.asks || r.hasNeedNest) ? "you"
+  const place: RowPlace = group.some(r => effectiveNeeds(r) || r.asks || r.hasNeedNest) ? "you"
     : group.some(r => r.pending) ? "working"
-    : group.every(r => r.decided || r.rejected) ? "done"
+    : group.every(r => r.decided || r.rejected || isSettledOptional(r)) ? "done"
     : "optional";
   const section = placeToSection(place);
-  const decided = place === "done" && group.every(r => r.decided);
+  const decided = place === "done" && group.some(r => r.decided) && group.every(r => r.decided || isSettledOptional(r));
   const decision = decided ? (group.every(r => r.isMarker) ? "Done" : "Kept") : undefined;
   const askingRow = group.find(r => r.asks);
   const pendingRow = group.find(r => r.pending);
@@ -438,16 +464,16 @@ function synthesizeRow(group: readonly (RailRow & { sourceOrder: number })[]): U
     ...(workingRunId && { workingRunId }),
     ...(isCardAction && { isCardAction: true }),
     decision,
-    needs: group.some(r => r.needs),
+    needs: group.some(effectiveNeeds),
     asks: group.some(r => r.asks),
     isAskingCurrent: group.some(r => r.isAskingCurrent),
     pending: group.some(r => r.pending),
     busy: group.some(r => r.busy),
-    revised: !group.some(r => r.pending) && group.some(r => r.revised),
+    revised: !group.some(r => r.pending) && !group.some(hasSpecificNeed) && group.some(r => r.revised),
     decided,
     rejected: false,
     skipped: false,
-    countsAsNeed: group.some(r => r.countsAsNeed),
+    countsAsNeed: group.some(r => r.countsAsNeed && !isSupersededNeed(r)),
     hasNeedNest: group.some(r => r.hasNeedNest),
     on: group.some(r => r.on),
     version: Math.max(...group.map(r => r.version)),
@@ -472,6 +498,47 @@ export function doneInTimelineOrder(sections: RailView["sections"]) {
   return sections.low.length ? [...sections.done, ...sections.low].sort(byVideoTime) : sections.done;
 }
 
+/**
+ * Combine unkept substantive review checks when multiple threads surface the same edit (for example, its owning thread
+ * waiting on a revision and another request that flagged a problem on that exact edit).
+ */
+export function mergeReviewChecks(edit: ThreadEdit, railRow?: Pick<UnifiedRailRow, "rows">): ThreadEdit {
+  if (!railRow || railRow.rows.length <= 1) return edit;
+  type Cue = NonNullable<ThreadEdit["checks"]>[number];
+  const extract = (item: Pick<ThreadEdit, "check" | "checks" | "reviewRange" | "reviewSays">): Cue[] => {
+    if (item.checks?.length) return item.checks.filter(c => c.check && c.check !== REVISED_CHECK);
+    if (item.check && item.check !== REVISED_CHECK) {
+      return [{ check: item.check, ...(item.reviewRange && { reviewRange: item.reviewRange }), ...(item.reviewSays && { reviewSays: item.reviewSays }) }];
+    }
+    return [];
+  };
+  const merged = extract(edit);
+  const seen = new Set(merged.map(c => c.check.trim()));
+  let added = false;
+  for (const row of railRow.rows) {
+    if (!row.needs || row.revised) continue;
+    for (const member of row.members) {
+      if (!matchesEdit(edit, member.edit) && !matchesEdit(member.edit as ThreadEdit, edit)) continue;
+      for (const cue of extract(member.edit)) {
+        const key = cue.check.trim();
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        merged.push(cue);
+        added = true;
+      }
+    }
+  }
+  if (!added) return edit;
+  const latest = merged.at(-1)!;
+  return {
+    ...edit,
+    check: latest.check,
+    checks: merged,
+    ...(latest.reviewRange && { reviewRange: latest.reviewRange }),
+    ...(latest.reviewSays && { reviewSays: latest.reviewSays }),
+  };
+}
+
 const sameRows = (a: readonly UnifiedRailRow[], b: readonly UnifiedRailRow[]) => a.length === b.length && a.every((row, i) => row === b[i]);
 
 /** Combine structured thread reports into unified rows. */
@@ -487,6 +554,21 @@ function synthesizeUnifiedRows(infos: ReadonlyMap<string, RailInfo>): UnifiedRai
 
   const groups: { rows: (RailRow & { sourceOrder: number })[] }[] = [];
   for (const row of allRows) {
+    // Cross-thread copies of the exact same applied edit (such as its owning request plus another request that flagged
+    // it) always collapse into one row, even when both still need review or the edit is non-combinable.
+    let sameEditMatch: { rows: (RailRow & { sourceOrder: number })[] } | undefined;
+    for (let i = groups.length - 1; i >= 0; i--) {
+      const candidate = groups[i]!;
+      if (candidate.rows.some(r => r.threadId === row.threadId)) continue;
+      if (candidate.rows.some(prev => rowsShareSameEdit(prev, row))) {
+        sameEditMatch = candidate;
+        break;
+      }
+    }
+    if (sameEditMatch) {
+      sameEditMatch.rows.push(row);
+      continue;
+    }
     if (!row.combinable) {
       groups.push({ rows: [row] });
       continue;
@@ -684,7 +766,7 @@ function rowSignature(row: RailRow): string {
     row.spent ?? null, row.tipText ?? null, row.tipMeta ?? null, row.tipDetail ?? null, row.ariaLabel ?? null,
     row.logControl, row.logLabel, !!row.open, !!row.showInChat, !!row.safeEdit,
     row.callIndex ?? null, row.conversationCut ?? null,
-    row.members.map(m => [m.threadId, editKey(m.edit)]),
+    row.members.map(m => [m.threadId, editKey(m.edit), m.edit.check ?? null, m.edit.checks?.length ?? 0]),
     row.nests.map(n => [n.key, !!n.needs, n.version ?? ""]),
     row.moment ? [
       row.moment.key, row.moment.more, row.moment.unfolded,

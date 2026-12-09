@@ -4457,4 +4457,116 @@ describe("the workspace and its column of edits", () => {
     const revisingImg = container.querySelector<HTMLImageElement>(".composer-aim-rowcopy .review-poster img")!;
     expect(revisingImg.getAttribute("src")).toBe(doneImgs[0]!.getAttribute("src"));
   });
+
+  it("shows one Needs review row and one Revising chip when a second request flags an edit that is already waiting for review, and keeps both together", async () => {
+    const { data } = setupReview();
+    const baseTask = data.tasks.find(t => t.state === "done")!;
+    const baseChange = data.changes.find(c => c.id === "chg_approved_2")!;
+    const flagAt = "2026-12-08T23:07:57.907Z";
+    const flagCheck = "Speaker stays shifted left behind the dark fade and text.";
+    const framingTask = {
+      ...baseTask,
+      id: "tsk_framing",
+      instruction: "Move me over beside graphics",
+      summary: null,
+      reply: undefined,
+      createdAt: "2026-12-08T19:30:00.000Z",
+      finishedAt: "2026-12-08T23:08:00.000Z",
+      context: { branch: "main", threadId: "tsk_framing", message: "Move me over beside graphics" },
+      changeIds: [],
+    };
+    const graphicTask = {
+      ...baseTask,
+      id: "tsk_graphic",
+      instruction: "Replace the article card",
+      createdAt: "2026-12-08T20:34:00.000Z",
+      finishedAt: "2026-12-08T22:58:00.000Z",
+      context: { branch: "main", threadId: "tsk_graphic", message: "Replace the article card" },
+      changeIds: ["chg_eng_v1", "chg_eng_v2"],
+    };
+    const v1Change = {
+      ...baseChange,
+      id: "chg_eng_v1",
+      taskId: graphicTask.id,
+      threadId: graphicTask.id,
+      description: "Added article card",
+      createdAt: "2026-12-08T20:47:00.000Z",
+      updatedAt: "2026-12-08T20:47:00.000Z",
+      timelineEdits: [{ label: "Show article study", range: { start: 2, end: 8 }, kind: "graphic" as const, check: "Verify study fits." }],
+    };
+    const v2Change = {
+      ...baseChange,
+      id: "chg_eng_v2",
+      taskId: graphicTask.id,
+      threadId: graphicTask.id,
+      description: "Replaced article card with graphic of what engineers do now",
+      createdAt: "2026-12-08T22:57:00.000Z",
+      updatedAt: flagAt,
+      timelineEdits: [{
+        label: "Show what engineers do now",
+        range: { start: 2, end: 8 },
+        kind: "graphic" as const,
+        reason: "Lists the three things engineers do now instead of writing code.",
+        replaces: { changeId: "chg_eng_v1", spot: 0 },
+      }],
+      flags: [{ spot: 0, check: flagCheck, taskId: framingTask.id, at: flagAt }],
+    };
+    const keepSpy = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+    vi.mocked(api.threadEdits).mockImplementation(async (_project, threadId) => {
+      if (threadId === graphicTask.id) {
+        return {
+          version: data.project.head!,
+          edits: [{
+            changeId: "chg_eng_v2", spot: 0, label: "Show what engineers do now",
+            range: { start: 2, end: 8 }, kind: "graphic",
+            reason: "Lists the three things engineers do now instead of writing code.",
+            previous: [{ changeId: "chg_eng_v1", spot: 0 }], check: REVISED_CHECK,
+          }],
+        };
+      }
+      if (threadId === framingTask.id) {
+        return {
+          version: data.project.head!,
+          edits: [{
+            changeId: "chg_eng_v2", spot: 0, label: "Show what engineers do now",
+            range: { start: 2, end: 8 }, kind: "graphic",
+            reason: "Lists the three things engineers do now instead of writing code.",
+            previous: [{ changeId: "chg_eng_v1", spot: 0 }],
+            elsewhere: true, check: flagCheck, recheck: flagAt,
+          }],
+        };
+      }
+      return { version: data.project.head!, edits: [] };
+    });
+
+    useProjectStore.setState({
+      current: { ...data, changes: [v1Change, v2Change], tasks: [framingTask, graphicTask], notes: [] },
+    });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+
+    // Needs review collapses both threads' copies of chg_eng_v2/0 into one v2 row.
+    const needRows = [...container.querySelectorAll<HTMLButtonElement>('.review-rail-list ol[aria-label="Edits that need you"] button.simple-edit')];
+    expect(needRows).toHaveLength(1);
+    expect(needRows[0]!.textContent).toContain("Show what engineers do now");
+    expect(needRows[0]!.textContent).toContain("v2");
+    expect(container.querySelector("#simple-review-rail > h2 .review-sec-num")?.textContent).toBe("1");
+
+    // Selecting it renders exactly one Revising chip and shows the substantive flag warning on the card.
+    await act(async () => needRows[0]!.click());
+    await act(async () => {});
+    expect(container.querySelectorAll(".composer-aim-rowcopy")).toHaveLength(1);
+    expect(container.querySelector(".edit-card")?.textContent).toContain(flagCheck);
+
+    // Keeping the merged row settles both threads together so Needs review drops to 0.
+    const keepBtn = [...container.querySelectorAll<HTMLButtonElement>(".edit-card button")]
+      .find(b => b.textContent?.trim() === "Keep")!;
+    await act(async () => keepBtn.click());
+    await act(async () => {});
+    expect(keepSpy.mock.calls.map(call => [call[1].threadId, call[1].edits[0]?.recheck]).sort((a, b) => String(a[0]).localeCompare(String(b[0])))).toEqual([
+      [framingTask.id, flagAt],
+      [graphicTask.id, undefined],
+    ]);
+    expect(container.querySelector("#simple-review-rail > h2 .review-sec-num")?.textContent).toBe("0");
+  });
 });
