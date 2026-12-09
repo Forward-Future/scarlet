@@ -24,6 +24,7 @@ Run commands from the repository root. `pnpm desktop:dev` opens your local proje
 | --- | --- |
 | `pnpm build` | Compiles the workspace packages, engine and embedded renderer. The first build downloads and checks the pinned Go toolchain for task file access. Set `SCARLET_GO` to use an installed copy. |
 | `pnpm typecheck` | Checks TypeScript across the workspace |
+| `pnpm lint` | Runs the linter’s correctness rules over the TypeScript and JavaScript (`.oxlintrc.json` lists the rules still off and how to turn one on) |
 | `pnpm test` | Runs workspace tests with Vitest |
 | `pnpm desktop:test` | Runs the desktop app’s Rust tests |
 

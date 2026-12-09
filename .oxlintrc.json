@@ -1,0 +1,23 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  // Every rule in the linter's "correctness" set is an error, except the ones below.
+  "categories": { "correctness": "error" },
+  "rules": {
+    // Off because code on main breaks them today (the count beside each, 2026-12-08). To turn one on, fix what it
+    // finds and delete its line: nothing else in this file needs to change.
+    "unicorn/no-useless-spread": "off", // 125
+    "no-unused-vars": "off", // 76
+    "unicorn/no-new-array": "off", // 30
+    "no-useless-escape": "off", // 14
+    "no-control-regex": "off", // 12
+    "unicorn/prefer-string-starts-ends-with": "off", // 11
+    "unicorn/no-useless-fallback-in-spread": "off", // 8
+    "no-unsafe-optional-chaining": "off", // 7
+    "typescript/no-this-alias": "off", // 6
+    "no-unused-expressions": "off", // 4
+    "oxc/erasing-op": "off", // 2
+    "unicorn/no-useless-length-check": "off", // 2
+    "no-loss-of-precision": "off", // 2
+    "typescript/triple-slash-reference": "off" // 2
+  }
+}
