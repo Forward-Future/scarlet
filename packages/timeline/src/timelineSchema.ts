@@ -4,6 +4,7 @@ import { timelinePlanningIssue } from "./time.js";
 import { Id, RenderColor, Seconds } from "./schemaBase.js";
 import { AudioTrackSelection } from "./mediaSchema.js";
 import { KeyframeEase } from "./easing.js";
+import { SphericalCamera } from "./sphericalCamera.js";
 
 // ---------------------------------------------------------------------------
 // Clips
@@ -196,6 +197,7 @@ export const MediaClip = ClipBase.extend({
   transform: Transform.optional(),
   mask: ClipMask.optional(),
   keyframes: z.array(TransformKeyframe).optional(),
+  sphericalCamera: SphericalCamera.optional(),
   opacity: z.number().min(0).max(1).default(1),
   /** Compositing blend mode against lower video layers. Omitted or "normal" uses standard alpha overlay. */
   blendMode: BlendMode.optional(),

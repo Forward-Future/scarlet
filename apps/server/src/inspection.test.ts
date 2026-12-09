@@ -60,6 +60,56 @@ it("exports a selected range at a chosen output height through the engine", asyn
   expect(output.duration).toBeCloseTo(1, 1);
 }, 20000);
 
+it("inspects different directions and saves a spherical camera move through the editing tools", async () => {
+  const { ctx } = workspace;
+  const { id } = ctx.repos.projects.insert(createProject("Panorama", { width: 320, height: 180, fps: 25 }));
+  ctx.paths.ensureProject(id);
+  const root = ctx.paths.media(id);
+  await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=red:s=320x160:r=25:d=1",
+    "-vf", "drawbox=x=160:y=0:w=160:h=160:color=blue:t=fill", "-c:v", "libx264", "-threads", "1", join(root, "panorama.mp4")]);
+  ctx.repos.projects.putMedia(id, { id: "sphere", kind: "video", name: "Panorama", path: "panorama.mp4",
+    hasAudio: false, duration: 1, fps: 25, width: 320, height: 160, projection: "equirectangular" }, "ready");
+  const draft = emptyTimeline(id);
+  draft.tracks[0]!.clips = [makeMediaClip("sphere", 0, 1, 0, { id: "panorama" })];
+  const { version } = storeVersion(ctx, id, draft, { parent: null });
+  ctx.repos.projects.initializeHead(id, null, version);
+  const editor = new Client({ name: "test", version: "1" });
+  const [engineSide, editorSide] = InMemoryTransport.createLinkedPair();
+  const server = createScarletMcpServer(client, { projectId: id, author: { type: "human", name: "Editor" }, fetch: fetchFromWorkspace });
+  await server.connect(engineSide);
+  await editor.connect(editorSide);
+  const call = (name: string, args: Record<string, unknown>) => editor.callTool({ name, arguments: args }) as Promise<CallToolResult>;
+  const pose = (yaw: number) => ({ yaw, pitch: 0, roll: 0, fov: 60 });
+  const color = async (result: CallToolResult, index = 0) => {
+    expect(result.isError, result.content.find(block => block.type === "text")?.text).toBeFalsy();
+    const image = result.content.filter(block => block.type === "image")[index]!;
+    const { stdout: pixels } = await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "image2pipe", "-c:v", "mjpeg", "-i", "pipe:0",
+      "-vf", "crop=2:2:(iw-2)/2:(ih-2)/2", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"], { stdin: Buffer.from(image.data, "base64") });
+    return Array.from(pixels.subarray(0, 3));
+  };
+  const isRed = ([red, green, blue]: number[]) => red! > 180 && green! < 50 && blue! < 50;
+  const isBlue = ([red, green, blue]: number[]) => blue! > 180 && red! < 50 && green! < 50;
+  const memory = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+  try {
+    expect(isRed(await color(await call("media_frame", { mediaId: "sphere", t: 0.2, width: 320, sphericalCamera: pose(-90) })))).toBe(true);
+    expect(isBlue(await color(await call("media_frame", { mediaId: "sphere", t: 0.2, width: 320, sphericalCamera: pose(90) })))).toBe(true);
+    const sphericalCamera = { ...pose(-90), keyframes: [{ ...pose(-90), time: 0, ease: "linear" }, { ...pose(75), time: 0.8, ease: "linear" }] };
+    const saved = await call("timeline_propose", { fromVersion: version, intent: "requested", autoApprove: true,
+      description: "Panned across the panorama", reason: "The request called for the view to turn.",
+      ops: [{ op: "updateClip", clipId: "panorama", patch: { sphericalCamera } }] });
+    const answer = saved.content.find(block => block.type === "text")!.text;
+    expect(saved.isError, answer).toBeFalsy();
+    const { toVersion } = JSON.parse(answer);
+    expect(ctx.repos.versions.get(id, toVersion)!.timeline.tracks[0]!.clips[0]).toMatchObject({ sphericalCamera });
+    const frames = await call("timeline_frame", { version: toVersion, times: [0.12, 0.72], width: 320 });
+    expect(isRed(await color(frames))).toBe(true);
+    expect(isBlue(await color(frames, 1))).toBe(true);
+  } finally {
+    memory.mockRestore();
+    await editor.close();
+  }
+});
+
 it("keeps the synchronized presenter in the bottom right of the full dialogue draft and proposed cut", async () => {
   const { ctx } = workspace;
   const { id } = ctx.repos.projects.insert(createProject("First cut", { width: 160, height: 96, fps: 25, audioChannels: 1 }));
