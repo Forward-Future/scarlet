@@ -83,7 +83,7 @@ pub fn steps_report(steps: &[StepTokens]) -> Option<StepsReport> {
 
 /// A run's steps, peak context and cache misses, as a task event (`usage_steps`, no text, so the editor sees nothing)
 /// and a line of the host's log (`reportSteps` in apps/agent/src/runners/usageSteps.ts).
-pub fn report_steps(label: &str, report: &StepsReport, on_event: &EventSink) {
+pub fn report_steps(_label: &str, report: &StepsReport, on_event: &EventSink) {
     let mut data = serde_json::to_value(report).unwrap_or_else(|_| json!({}));
     if let Some(map) = data.as_object_mut() {
         map.insert("kind".into(), json!("usage_steps"));
@@ -91,7 +91,7 @@ pub fn report_steps(label: &str, report: &StepsReport, on_event: &EventSink) {
     (on_event)(RunnerEvent::with("log", "", data));
     let misses = report.misses.len();
     log::info!(
-        "{label}: {} step{}, peak context {} tokens, {} cache miss{}{}",
+        "[host] usage: {} step{}, peak context {} tokens, {} cache miss{}{}",
         report.steps,
         if report.steps == 1 { "" } else { "s" },
         report.peak_context,

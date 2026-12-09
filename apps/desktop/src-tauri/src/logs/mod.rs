@@ -6,7 +6,7 @@
 //! it saves them as a bundle in Downloads instead.
 
 mod sanitize;
-pub(crate) use sanitize::safe_error_code;
+pub(crate) use sanitize::{job_diagnostic, safe_error_code};
 pub mod send;
 mod zip;
 

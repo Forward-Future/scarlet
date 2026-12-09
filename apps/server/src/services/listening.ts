@@ -191,7 +191,7 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
       context: { checksTaskId: asker.id, ...mixOf(asker), listenCheck: { ...(ask.mediaId && { mediaId: ask.mediaId }), ...(ask.version && { version: ask.version }), ...(ask.learnSessionId && { learnSessionId: ask.learnSessionId }), ...(ask.learnVideoId && { learnVideoId: ask.learnVideoId }), from: ask.from, to: ask.to, ...(ask.voice && { voice: ask.voice }), question: ask.question.trim() } },
       createdBy: asker.createdBy,
     });
-    ctx.log(`[listen] ${asker.id}: ${listener.agent}${listener.model ? `/${listener.model}` : ""} hears ${ask.learnVideoId ?? ask.mediaId ?? ask.version} ${ask.from}–${ask.to} s as ${check.id}`);
+    ctx.log(`[listen] ${asker.id} requested audio from ${ask.learnVideoId ?? ask.mediaId ?? ask.version} ${ask.from}–${ask.to} s as ${check.id}`);
   }
   const by: Listener = named(onlineAgents(ctx), { agent: check.agent, ...(check.model && { model: check.model }) })!;
   const deadline = Date.now() + waitMs;
@@ -343,7 +343,7 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
       context: { checksTaskId: asker.id, ...mixOf(asker), watchCheck: { ...(ask.mediaId && { mediaId: ask.mediaId }), ...(ask.version && { version: ask.version }), ...(ask.learnSessionId && { learnSessionId: ask.learnSessionId }), ...(ask.learnVideoId && { learnVideoId: ask.learnVideoId }), from: ask.from, to: ask.to, ...(slow > 1 && { slow }), question: ask.question.trim() } },
       createdBy: asker.createdBy,
     });
-    ctx.log(`[watch] ${asker.id}: ${watcher.agent}${watcher.model ? `/${watcher.model}` : ""} watches ${ask.mediaId ?? ask.version} ${ask.from}–${ask.to} s as ${check.id}`);
+    ctx.log(`[watch] ${asker.id} requested pictures from ${ask.mediaId ?? ask.version} ${ask.from}–${ask.to} s as ${check.id}`);
   }
   const by: Listener = named(onlineAgents(ctx), { agent: check.agent, ...(check.model && { model: check.model }) })!;
   const deadline = Date.now() + waitMs;

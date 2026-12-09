@@ -309,7 +309,7 @@ export function ModelSelectorPicker({
   const hasMiddle = scoped.length > 0 || Boolean(emptyText);
 
   return (
-    <div ref={ref} className="relative min-w-0">
+    <div ref={ref} className="relative min-w-0" data-log-private>
       <button
         id={id}
         type="button"

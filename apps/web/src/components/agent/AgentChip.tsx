@@ -447,7 +447,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   );
 
   return (
-    <div ref={ref} className="relative min-w-0 max-w-full">
+    <div ref={ref} className="relative min-w-0 max-w-full" data-log-private>
       <button
         type="button"
         ref={trigger}

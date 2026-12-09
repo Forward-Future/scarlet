@@ -49,6 +49,10 @@ fn without_home(text: &str, home: Option<&std::path::Path>) -> String {
 /// Private values are quoted by the renderer. Tokenize whole fields so a field-looking word inside
 /// a label or error message can never be exported as operational metadata.
 fn write_fields(out: &mut String, fields: &str) {
+    write_selected(out, fields, support_field);
+}
+
+fn write_selected(out: &mut String, fields: &str, select: impl Fn(&str, &str) -> Option<String>) {
     let mut start = 0;
     let (mut quoted, mut escaped, mut depth) = (false, false, 0usize);
     for (i, byte) in fields.bytes().chain(*b" ").enumerate() {
@@ -63,7 +67,7 @@ fn write_fields(out: &mut String, fields: &str) {
                 b']' | b'}' => depth = depth.saturating_sub(1),
                 b' ' if depth == 0 => {
                     if let Some((key, value)) = fields[start..i].split_once('=') {
-                        if let Some(value) = support_field(key, value) {
+                        if let Some(value) = select(key, value) {
                             let _ = write!(out, " {key}={value}");
                         }
                     }
@@ -72,6 +76,63 @@ fn write_fields(out: &mut String, fields: &str) {
                 _ => {}
             }
         }
+    }
+}
+
+/// Apply the same rule before writing a diagnostic and when exporting an older log. Select fields
+/// by event, including when an older engine or window supplied a quoted, user-defined choice.
+pub(crate) fn job_diagnostic(line: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow::{Borrowed, Owned};
+    let body = line.strip_prefix("[engine] ").or_else(|| line.strip_prefix("[ui] ")).unwrap_or(line);
+    let Some((tag, detail)) = body.split_once(' ') else { return Borrowed(line) };
+    if !matches!(tag, "[action]" | "[request]" | "[task]" | "[host]" | "[hand-off]" | "[listen]" | "[watch]" | "[image]" | "[batch-summary]") {
+        return Borrowed(line);
+    }
+    let prefix = &line[..line.len() - detail.len()];
+    let window = matches!(tag, "[action]" | "[request]");
+    let mut words = detail.splitn(if window { 4 } else { 2 }, ' ');
+    let Some(event) = words.nth(if window { 2 } else { 0 }) else { return Borrowed(line) };
+    let fields = words.next().unwrap_or("");
+    match (tag, event) {
+        ("[action]", "model" | "selection-changed") => {
+            let header = line[..line.len() - fields.len()].trim_end();
+            Owned(format!("{}selection-changed", header.trim_end_matches(event)))
+        }
+        ("[request]", "created" | "created-failed" | "retried" | "retried-failed" | "answered" | "answered-failed") |
+        ("[task]", "usage" | "compacted" | "created" | "state") |
+        ("[host]", "task-failed" | "task-started" | "task-ended" | "auth-invalidated") => {
+            let mut out = line[..line.len() - fields.len()].trim_end().to_string();
+            write_selected(&mut out, fields, |key, value| match key {
+                "task" | "id" | "project" | "thread" | "change" | "host" | "kind" | "state" | "from" | "to" | "retryOf" |
+                "chars" | "files" | "at" | "voice" | "status" | "name" | "code" | "exitCode" | "media" | "trigger" |
+                "input" | "output" | "cacheRead" | "cacheWrite" | "reasoning" | "tokensBefore" | "tokensAfter" => support_field(key, value),
+                _ => None,
+            });
+            Owned(out)
+        }
+        ("[task]", id) if id.starts_with("tsk_") => {
+            if let Some((head, _)) = fields.split_once(" for ") {
+                if head.split_once(": ").is_some_and(|(state, _)| log_state(state)) {
+                    return Owned(format!("{prefix}{id} {head}"));
+                }
+            }
+            if fields.starts_with("switched ") && fields.contains(" → ") {
+                return Owned(format!("{prefix}{id} switched"));
+            }
+            Borrowed(line)
+        }
+        ("[hand-off]" | "[listen]" | "[watch]" | "[image]", id) if id.starts_with("tsk_") && id.ends_with(':') => {
+            let task = id.trim_end_matches(':');
+            match fields.rsplit_once(" as ") {
+                Some((_, child)) if entity_id(child) => Owned(format!("{prefix}{task} started {child}")),
+                _ => Owned(format!("{prefix}{task} started")),
+            }
+        }
+        ("[batch-summary]", "direct") => {
+            let summary = known_sentence(detail).unwrap_or_else(|| " summary-failed".to_string());
+            Owned(format!("{prefix}{}", summary.trim()))
+        }
+        _ => Borrowed(line),
     }
 }
 
@@ -148,6 +209,9 @@ fn support_field(key: &str, value: &str) -> Option<String> {
                 || (matches!(key, "to" | "from") && log_state(value))
         }
         "request" | "import" => request_id(value),
+        "trigger" => matches!(value, "auto" | "manual"),
+        "media" if numeric(value) => true,
+        "input" | "output" | "cacheRead" | "cacheWrite" | "reasoning" | "tokensBefore" | "tokensAfter" => numeric(value),
         "task" | "project" | "media" | "render" | "change" | "host" | "blocker" | "thread" | "question" | "note" | "retryOf" =>
             entity_id(value) || matches!(value, "unknown" | "none"),
         "id" | "el" => entity_id(value) || (value.len() <= 9 && matches!(value.as_bytes().first(), Some(b'v' | b's')) && value[1..].bytes().all(|c| c.is_ascii_digit())),
@@ -335,7 +399,7 @@ fn known_sentence(detail: &str) -> Option<String> {
         (r"^took out (\d+) lines? Whisper wrote where nobody spoke\b".to_string(), " silence-lines count=$1"),
         (format!(r"^drew (\d+x\d+) at ([\d.]+) fps: (\d+) frames? in {TOOK}, (\d+) drawn on (\d+) pages?"), " drew size=$1 fps=$2 frames=$3 took=$4 drawn=$5 pages=$6"),
         (format!(r"^chrome-headless-shell was slow to start: {TOOK}"), " browser-slow-start took=$1"),
-        (r"^direct ([a-z]{2,16}) failed: [a-z]{2,16} (\d{3})\b".to_string(), " summary-failed provider=$1 status=$2"),
+        (r"^direct [a-z]{2,16} failed: [a-z]{2,16} (\d{3})\b".to_string(), " summary-failed status=$1"),
         (format!(r"^Library schema (\d+) created: (\d+) migrations? in {TOOK}"), " schema-created version=$1 migrations=$2 took=$3"),
     ].map(|(pattern, fields)| (Regex::new(&pattern).expect("valid sentence pattern"), fields)).into());
     let (rule, fields) = RULES.iter().find(|(rule, _)| rule.is_match(detail))?;
@@ -398,7 +462,8 @@ pub(super) fn support_log(text: &str) -> String {
     for line in text.lines() {
         let Some(record) = record_pattern.captures(line) else {
             if let Some(copy) = copy_pattern.captures(line) {
-                let body = &copy[5];
+                let cleaned = job_diagnostic(&copy[5]);
+                let body = cleaned.as_ref();
                 let ui = ui_pattern.captures(body);
                 if ui.is_none() && body.starts_with('[') { continue; }
                 let _ = write!(out, "[{}][{}][INFO] [copy] id={} pid={} ", &copy[1], &copy[2], &copy[3], &copy[4]);
@@ -420,7 +485,8 @@ pub(super) fn support_log(text: &str) -> String {
             }
             continue;
         };
-        let message = &record[3];
+        let cleaned = job_diagnostic(&record[3]);
+        let message = cleaned.as_ref();
         let _ = write!(out, "{}[{}] ", &record[1], &record[2]);
         if let Some(ui) = message.strip_prefix("[ui] ").and_then(|rest| ui_pattern.captures(rest)) {
             write_ui_event(&mut out, &ui);
@@ -550,6 +616,56 @@ mod tests {
     use super::*;
 
     const RECORD: &str = "[2026-11-05][02:03:04][scarlet_desktop_lib::engine][INFO]";
+
+    #[test]
+    fn job_diagnostics_keep_operational_fields_at_both_log_boundaries() {
+        let request = r#"[request] 00:00:00.000 +1ms created kind=edit provider=custom choice="hidden chars=77" chars=6 task=none"#;
+        let clean = "[request] 00:00:00.000 +1ms created kind=edit chars=6 task=none";
+        assert_eq!(job_diagnostic(request), clean);
+        let copy = format!("2026-01-01T00:00:00.000Z id={} pid=1 {request}", crate::copies::REGULAR_IDENTIFIER);
+        let live = format!("{RECORD} [ui] {request}");
+        let bundle = support_log(&format!("{copy}\n{live}\n{RECORD} [host] task-failed task=none provider=custom code=ENOENT exitCode=1"));
+        assert_eq!(bundle.matches(clean).count(), 2);
+        assert!(bundle.contains("[host] task-failed task=none code=ENOENT exitCode=1"));
+        assert!(!bundle.contains("custom") && !bundle.contains("hidden"));
+        assert_eq!(job_diagnostic("[task] usage task=none selection=hidden input=12 output=4"), "[task] usage task=none input=12 output=4");
+        assert_eq!(job_diagnostic("[task] compacted task=none agent=hidden tokensAfter=56"), "[task] compacted task=none tokensAfter=56");
+        assert_eq!(job_diagnostic("[render] progress frames=5"), "[render] progress frames=5");
+        for event in ["retried", "retried-failed", "answered", "answered-failed"] {
+            let line = format!("[request] 00:00:00.000 +1ms {event} retryOf=none agent=hidden choice=hidden media=2");
+            let safe = format!("[request] 00:00:00.000 +1ms {event} retryOf=none media=2");
+            assert_eq!(job_diagnostic(&line), safe);
+            assert!(support_log(&format!("{RECORD} [ui] {line}")).contains(&safe));
+        }
+        let action = "[action] 00:00:00.000 +1ms model agent=hidden choice=hidden tier=hidden";
+        let safe = "[action] 00:00:00.000 +1ms selection-changed";
+        assert_eq!(job_diagnostic(action), safe);
+        assert!(support_log(&format!("{RECORD} [ui] {action}")).trim_end().ends_with(safe));
+        let compacted = "[task] compacted task=none trigger=auto tokensBefore=30 tokensAfter=9";
+        assert_eq!(job_diagnostic(compacted), compacted);
+        assert!(support_log(&format!("{RECORD} [engine] {compacted}")).contains(compacted));
+    }
+
+    #[test]
+    fn legacy_job_sentences_do_not_reveal_selections() {
+        let id = format!("tsk_{}", "x".repeat(12));
+        for current in ["[listen] ", "[watch] ", "[image] ", "[hand-off] "] {
+            let line = format!("{current}{id} started {id}");
+            assert_eq!(job_diagnostic(&line), line);
+        }
+        for (tag, rest, safe) in [
+            ("task", " queued: edit for hidden in project", " queued: edit"),
+            ("task", " switched hidden → hidden on answer", " switched"),
+            ("hand-off", ": hidden to hidden", " started"),
+            ("watch", ": hidden watches a clip", " started"),
+            ("listen", ": hidden hears a clip", " started"),
+            ("image", ": hidden generates a picture", " started"),
+        ] {
+            let line = format!("[{tag}] {id}{rest}");
+            assert_eq!(job_diagnostic(&line), format!("[{tag}] {id}{safe}"));
+            assert!(!support_log(&format!("{RECORD} [engine] {line}")).contains("hidden"));
+        }
+    }
 
     #[test]
     fn redacts_the_engine_token_and_token_shaped_strings() {
@@ -714,7 +830,7 @@ mod tests {
             "[transcribe] silence-lines count=2",
             "[transcribe] words-put-back count=2 seconds=828",
             "[graphics] drew size=1920x1186 fps=23.976 frames=43 took=4s drawn=43 pages=4",
-            "[batch-summary] summary-failed provider=gemini status=404",
+            "[batch-summary] summary-failed status=404",
             "[transcribe] med_123456789abc done",
             "[youtube]",
         ]);
@@ -824,7 +940,7 @@ mod tests {
             "[desktop] engine-exit pid=42 stage=startup outcome=early_exit exitCode=1 reason=ERR_DLOPEN_FAILED",
             "task tsk_123456789abc: post event failed: private details (json_too_large 413)",
             "task tsk_abcdefghijkl: codex exited with code 27: private prompt",
-            "[host] task-failed task=tsk_123456789abc provider=codex code=fs-sandbox-failed exitCode=1",
+            "[host] task-failed task=none provider=custom code=fs-sandbox-failed exitCode=1",
             r#"[ui] [error] 02:03:04.532 +3ms console.warn detail="TypeError: private filename""#,
             "[host] codex-mxc-unavailable task=tsk_123456789abc fallback=no_shell_unelevated",
         ].map(|line| format!("{RECORD} {line}\n")).concat();
@@ -843,7 +959,7 @@ mod tests {
             "[desktop] engine-exit pid=42 stage=startup outcome=early_exit exitCode=1 reason=ERR_DLOPEN_FAILED",
             "[host] tsk_123456789abc code=json_too_large",
             "[host] tsk_abcdefghijkl code=exit_27",
-            "[host] task-failed task=tsk_123456789abc provider=codex code=fs-sandbox-failed exitCode=1",
+            "[host] task-failed task=none code=fs-sandbox-failed exitCode=1",
             "console.warn code=TypeError",
             "[host] codex-mxc-unavailable task=tsk_123456789abc fallback=no_shell_unelevated",
         ] {

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { archivedMixName, filterBranchReview, fullRenderContext, type ActivityEntry, type Learning, type ProjectDetail, type TaskEvent } from "@scarlet/shared";
 import { lastStep, recordUndo, useUndoStore } from "../lib/undo";
 import { api } from "../lib/client";
+import { flushAppLog, startAppLog, stopAppLog } from "../lib/appLog";
 import { leaveProject, startRealtime } from "../lib/realtime";
 import { buildDb, PRJ } from "../lib/mock/fixtures";
 import { useModelPreferences } from "./modelPicker";
@@ -528,6 +529,32 @@ it("removes a finished head render the engine invalidated and keeps concurrent n
   initial.applyEvent({ type: "render.updated", projectId: PRJ, render: newer });
   await lookup;
   expect(useProjectStore.getState().current?.renders.map(r => r.id)).toEqual(["past", "new-render"]);
+});
+
+it("keeps private choices on requests and out of the shared log", async () => {
+  const task = buildDb().tasks[0]!;
+  const choice = { agent: task.agent, model: crypto.randomUUID() };
+  const send = vi.spyOn(api, "createTask").mockResolvedValue({ task });
+  vi.spyOn(api, "retryTask").mockResolvedValue({ task });
+  vi.spyOn(api, "answerTask").mockResolvedValue({ task });
+  const lines: string[] = [];
+  startAppLog(batch => { lines.push(...batch); });
+  try {
+    await initial.createTask(PRJ, { ...choice, kind: "edit", instruction: "Edit" });
+    await initial.retryTask(task.id, choice);
+    await initial.answerTask(task.id, "Yes", undefined, choice);
+    flushAppLog();
+    expect(send).toHaveBeenCalledWith(PRJ, expect.objectContaining(choice));
+    const requests = lines.filter(line => line.startsWith("[request]"));
+    expect(requests).toHaveLength(3);
+    for (const line of requests) {
+      expect(line).toContain(`task=${task.id}`);
+      expect(line).not.toContain(choice.model);
+      expect(line).not.toContain("agent=");
+    }
+  } finally {
+    stopAppLog();
+  }
 });
 
 it("keeps a first-cut task in its initiating project and preserves newer worker events", async () => {

@@ -193,7 +193,7 @@ export async function handOff(ctx: Ctx, askerId: string, ask: HandOffAsk, waitMs
         context,
         createdBy: asker.createdBy, wordsRead: true,
       });
-      ctx.log(`[hand-off] ${asker.id}: ${type.name} to ${by.agent}${by.model ? `/${by.model}` : ""}${tuning.effort ? ` (${tuning.effort})` : ""}${tuning.serviceTier ? ` [${tuning.serviceTier}]` : ""} as ${run.id}`);
+      ctx.log(`[hand-off] ${asker.id} started ${run.id}`);
     }
   }
   const by = named(ctx, {

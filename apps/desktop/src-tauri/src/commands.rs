@@ -284,6 +284,8 @@ pub enum UiLogMessage {
 #[tauri::command]
 pub fn desktop_log(level: Option<String>, message: UiLogMessage) {
     let write = |message: &str| {
+        let cleaned = crate::logs::job_diagnostic(message);
+        let message = cleaned.as_ref();
         match level.as_deref() {
             Some("error") => log::error!("[ui] {message}"),
             Some("warn") => log::warn!("[ui] {message}"),

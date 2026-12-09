@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -330,6 +331,27 @@ async function claudeRunFiles(cwd: string, home: string): Promise<string> {
 
 // Windows starts PowerShell for each private directory. A resumed task can require five calls across two preparations.
 describe("AgentHost", { timeout: 30_000 }, () => {
+  it("keeps a run’s choices and error text on the request and out of the host log", async () => {
+    const srv = await startServer();
+    const lines: string[] = [];
+    const selection = randomUUID();
+    const detail = randomUUID();
+    const { host } = makeHost(srv, async opts => {
+      expect(opts.model).toBe(selection);
+      opts.onEvent({ type: "log", text: selection, data: { kind: "init" } });
+      opts.onEvent({ type: "log", text: detail, data: { kind: "connection" } });
+      opts.log?.(`runner refused ${selection}`);
+      opts.log?.(`process exited; stderr: ${detail}`);
+      throw new Error(detail);
+    }, undefined, { log: line => lines.push(line) });
+    await host.runTask({ ...task, model: selection }, new AbortController().signal);
+    expect(srv.completes).toContainEqual(expect.objectContaining({ state: "failed", error: detail }));
+    expect(lines).toContain(`task ${task.id} (${task.kind})`);
+    expect(lines).toContain("process exited");
+    expect(lines.join("\n")).not.toContain(selection);
+    expect(lines.join("\n")).not.toContain(detail);
+  });
+
   it("registers, claims, runs, streams events and completes", async ({ signal }) => {
     const srv = await startServer();
     const seen: RunAgentOptions[] = [];

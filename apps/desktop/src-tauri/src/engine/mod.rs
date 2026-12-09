@@ -667,7 +667,7 @@ fn log_stderr(stderr: ChildStderr, pid: u32, startup_reason: Arc<std::sync::Mute
                             *guard = Some(code);
                         }
                     }
-                    log::log!(engine_line_level(&l, true), "[engine] {l}");
+                    log::log!(engine_line_level(&l, true), "[engine] {}", crate::logs::job_diagnostic(&l));
                 }
                 Ok(None) => break,
                 Err(error) => {
@@ -704,7 +704,7 @@ fn read_stdout(stdout: ChildStdout, pid: u32, ready_tx: tokio::sync::oneshot::Se
                 }
                 continue;
             }
-            log::log!(engine_line_level(&l, false), "[engine] {l}");
+            log::log!(engine_line_level(&l, false), "[engine] {}", crate::logs::job_diagnostic(&l));
         }
     })
 }

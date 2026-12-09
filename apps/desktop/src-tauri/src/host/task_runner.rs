@@ -320,13 +320,7 @@ impl HostRuntime {
     /// Returns `true` when the attempt failed because the requested model is unavailable, so the host can refresh
     /// the agent's model catalog in the background.
     pub(super) async fn run_task_attempt(&self, task: Task, cancel: CancellationToken, run: Option<Arc<RunningTask>>, on_quota: Option<runner::QuotaSink>) -> bool {
-        log::info!(
-            "task {} ({}, {}{})",
-            task.id,
-            task.kind,
-            task.agent,
-            task.model.as_ref().map(|m| format!("/{m}")).unwrap_or_default()
-        );
+        log::info!("[host] task-started task={} kind={}", task.id, task.kind);
         if cancel.is_cancelled() {
             self.complete_attempt(&task, "cancelled", None, Some("host shutting down".into()), run.as_ref()).await;
             return false;
@@ -384,12 +378,12 @@ impl HostRuntime {
             task: Some(task.id.clone()),
         };
         let mut result = run_agent(options(prepared)).await;
-        log::info!("task {}: {} ended (exit code {:?})", task.id, task.agent, result.exit_code);
+        log_exit(&task.id, result.exit_code);
         // One report per claim replaces the last, so a failed resume's tokens go with the fresh run's.
         let mut usage = result.usage.clone();
         if result.resume_failed && !cancel.is_cancelled() {
             // The CLI no longer has the session. Start over with the answers in the prompt.
-            log::info!("task {}: could not resume the CLI session ({}); starting a fresh run", task.id, result.error.as_deref().unwrap_or("unknown"));
+            log::info!("[host] task-restarted task={} reason=resume_failed", task.id);
             match self.prepare_for_run(&task, true, run.as_ref()).await {
                 Ok(p) => {
                     if p.cwd != active_dir && !self.newer_attempt_in_dir(&task, run.as_ref(), &active_dir) {
@@ -401,7 +395,7 @@ impl HostRuntime {
                     }
                     live.set_base(usage.clone());
                     result = run_agent(options(p)).await;
-                    log::info!("task {}: {} ended (exit code {:?})", task.id, task.agent, result.exit_code);
+                    log_exit(&task.id, result.exit_code);
                 }
                 Err(e) => {
                     drop(sink);
@@ -439,7 +433,7 @@ impl HostRuntime {
             Outcome::Failed { error, summary, stopped } => {
                 let code = crate::logs::safe_error_code(&error).unwrap_or_else(|| "unknown".into());
                 let exit = result.exit_code.map(|n| format!(" exitCode={n}")).unwrap_or_default();
-                log::warn!("[host] task-failed task={} provider={} code={code}{exit}", task.id, task.agent);
+                log::warn!("[host] task-failed task={} code={code}{exit}", task.id);
                 let model_unavailable = is_model_unavailable_error(&error);
                 let auth_failed = is_auth_error(&error);
                 let error = plain_auth_error(&task.agent, &error).unwrap_or(error);
@@ -508,7 +502,8 @@ impl HostRuntime {
                 match api.task_prompt_without_shell(&task_id, &work_dir, fresh, timeout).await {
                     Ok(prompt) => Some((prompt.system_prompt, prompt.instruction)),
                     Err(e) => {
-                        log::warn!("[host] prompt-without-shell task={task_id} outcome=unavailable reason={:?}", e.to_string());
+                        let code = crate::logs::safe_error_code(&e.to_string()).unwrap_or_else(|| "unknown".into());
+                        log::warn!("[host] prompt-without-shell task={task_id} outcome=unavailable code={code}");
                         None
                     }
                 }
@@ -536,13 +531,18 @@ impl HostRuntime {
         };
         if changed {
             self.last_quota_at.lock().unwrap().remove(agent_id);
-            log::warn!("[host] auth-invalidated provider={agent_id}");
+            log::warn!("[host] auth-invalidated");
             if !self.cancel.is_cancelled() {
                 self.heartbeat().await;
                 self.emit_status();
             }
         }
     }
+}
+
+fn log_exit(task: &str, exit_code: Option<i32>) {
+    let exit = exit_code.map(|n| format!(" exitCode={n}")).unwrap_or_default();
+    log::info!("[host] task-ended task={task}{exit}");
 }
 
 pub(super) fn log_completion(task_id: &str, request: &CompleteTaskRequest, ack: Option<&api::CompletionAck>, elapsed_ms: u128) {
@@ -561,10 +561,9 @@ pub(super) fn log_completion(task_id: &str, request: &CompleteTaskRequest, ack: 
     let level = if outcome == "undelivered" || state == Some("failed") { log::Level::Warn } else { log::Level::Info };
     let attempt = request.if_started_at.as_deref().unwrap_or("unknown");
     let changes = ack.map_or(0, |ack| ack.change_ids.len());
-    // A failed run's reason stays in the local log: the engine may never have received it.
     let reason = if request.state == "failed" {
-        let text = request.error.as_deref().unwrap_or("no reason given");
-        format!(" reason={:?}", text.chars().take(300).collect::<String>())
+        request.error.as_deref().and_then(crate::logs::safe_error_code)
+            .map(|code| format!(" code={code}")).unwrap_or_default()
     } else { String::new() };
     log::log!(level, "[host] completion task={task_id} attempt={attempt} requested={} state={} outcome={outcome} elapsedMs={elapsed_ms} changes={changes}{reason}",
         request.state, state.unwrap_or("unknown"));

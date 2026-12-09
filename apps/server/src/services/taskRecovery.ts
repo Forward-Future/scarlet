@@ -294,7 +294,7 @@ export function resumeProjectEditing(ctx: Ctx, projectId: string, choice: RunCho
           // The prior attempt's CLI session belonged to the old model and won't be resumed.
           const prior = ctx.repos.tasks.select("project_id = ? AND json_extract(json, '$.retryTaskId') = ?", [projectId, task.id])[0];
           if (prior?.sessionCarriesOn) saveTask(ctx, { ...prior, sessionCarriesOn: undefined });
-          ctx.log(`[task] ${task.id} switched ${task.agent}/${task.model ?? "default"} → ${updated.agent}/${updated.model ?? "default"} on resume`);
+          ctx.log(`[task] ${task.id} changed selection on resume`);
         }
         return updated;
       });

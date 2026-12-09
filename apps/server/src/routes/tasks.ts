@@ -44,7 +44,7 @@ function compactionLine(task: Task, data: Record<string, unknown>) {
   const figure = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? ` ${Math.round(v)}` : undefined;
   const trigger = typeof data.trigger === "string" && /^[a-z_-]{1,20}$/.test(data.trigger) ? ` trigger=${data.trigger}` : "";
   const before = figure(data.preTokens), after = figure(data.postTokens);
-  return `[task] compacted task=${task.id} agent=${task.agent}${trigger}${before ? ` tokensBefore=${before.trim()}` : ""}${after ? ` tokensAfter=${after.trim()}` : ""}`;
+  return `[task] compacted task=${task.id}${trigger}${before ? ` tokensBefore=${before.trim()}` : ""}${after ? ` tokensAfter=${after.trim()}` : ""}`;
 }
 
 function usageGroupBy(value: string | undefined, fallback: UsageGroupBy): UsageGroupBy {
@@ -350,7 +350,7 @@ export function taskRoutes(ctx: Ctx) {
         ...(body.pictureMarks && { pictureMarks: body.pictureMarks }),
       };
       const { task: updated } = appendTaskEvent(ctx, prepared, { type: "answer", text: answerText, ...(Object.keys(data).length && { data }) });
-      if (switched) ctx.log(`[task] ${task.id} switched ${task.agent}/${task.model ?? "default"} → ${updated.agent}/${updated.model ?? "default"} on answer`);
+      if (switched) ctx.log(`[task] ${task.id} changed selection on answer`);
       logActivity(ctx, { projectId: task.projectId, actor: actorFor(c.var.user), type: "question.answered", summary: `${c.var.user.name} answered ${agentName(updated.agent)}: ${quote(answerText, 120)}`, data: { taskId: task.id, threadId: task.context.threadId, question: task.question } });
       return updated;
     }, "immediate")();
@@ -422,7 +422,7 @@ export function taskRoutes(ctx: Ctx) {
     ctx.repos.usage.record(task, usage, startedAt);
     // A run reports its totals as it goes. Each report is logged, so the log shows how its context grew between the
     // tool results around it: a pass that read 53.7 million cached tokens left one total and no way to say on what (2026-11-16).
-    ctx.log(`[task] usage task=${task.id} model=${usage.model ?? "unknown"} input=${usage.inputTokens} cacheRead=${usage.cacheReadTokens} ` +
+    ctx.log(`[task] usage task=${task.id} input=${usage.inputTokens} cacheRead=${usage.cacheReadTokens} ` +
       `cacheWrite=${usage.cacheWriteTokens} output=${usage.outputTokens} reasoning=${usage.reasoningTokens}`);
     ctx.bus.publish({ type: "task.usage", projectId: task.projectId, taskId: task.id, usage: ctx.repos.usage.taskTotals(task.id) });
     // A hand-off's tokens count on the request that handed it the work, which is the one the chat shows.

@@ -638,7 +638,7 @@ export class AgentHost {
     const slots = isSideCheck(task) ? this.checking : this.busy;
     slots.set(agent, (slots.get(agent) ?? 0) + 1);
     const promise = this.runTask(task, controller.signal)
-      .catch((err) => this.log(`task ${task.id} crashed: ${errMsg(err)}`))
+      .catch(() => this.log(`task ${task.id} crashed`))
       .finally(() => {
         if (this.running.get(task.id)?.controller === controller) this.running.delete(task.id);
         this.subscribeRunningProjects();
@@ -704,10 +704,19 @@ export class AgentHost {
   }
 
   async runTask(task: Task, signal: AbortSignal): Promise<void> {
-    this.log(`task ${task.id} (${task.kind}, ${task.agent}${task.model ? `/${task.model}` : ""})`);
+    this.log(`task ${task.id} (${task.kind})`);
+    // A runner may echo its selection in an error or append raw stderr to an otherwise useful process status.
+    const available = this.agents.find(a => a.id === task.agent);
+    const choices = [task.model, this.config.models?.[task.agent], available?.model, task.effort, task.serviceTier]
+      .flatMap(value => value ? [value.toLowerCase()] : []);
+    const runLog = (line: string) => {
+      const summary = line.split("; stderr:", 1)[0]!;
+      const lower = summary.toLowerCase();
+      if (!choices.some(choice => lower.includes(choice))) this.log(summary);
+    };
     const started = performance.now();
     const identity = `task=${task.id} attempt=${task.startedAt ?? "unknown"}`;
-    const events = createEventForwarder(this.client, task, signal, this.log, this.opts.eventFlushMs ?? 30_000);
+    const events = createEventForwarder(this.client, task, signal, runLog, this.opts.eventFlushMs ?? 30_000);
     let cwd: string | undefined;
     const setActiveCwd = (next: string) => {
       cwd = next;
@@ -753,7 +762,7 @@ export class AgentHost {
     // 0 turns the stall limit off, as it does in the desktop's own host (desktop.json). Anything else that isn't a positive number is the default.
     const stallMinutes = this.config.stallMinutes === 0 ? 0 : positive(this.config.stallMinutes) ?? DEFAULT_STALL_MS / 60_000;
     const stallMs = this.opts.stallMs ?? stallMinutes * 60_000;
-    const liveUsage = createLiveUsageReporter(this.client, task, signal, this.log);
+    const liveUsage = createLiveUsageReporter(this.client, task, signal, runLog);
     let questionSeen: string | undefined;
     let observedSessionId: string | undefined;
     // What the run reported, counted for the line that says how it ended. Never its words.
@@ -785,7 +794,7 @@ export class AgentHost {
       onUsage: snapshot => liveUsage.update(snapshot, priorUsage),
       onQuota: quota => this.applyLiveQuota(task.agent, quota),
       onCodexFallback: reason => this.log(`[host] codex-fallback ${identity} reason=${reason}`),
-      log: this.log,
+      log: runLog,
       task: task.id,
       onEvent: (ev: RunnerEvent) => {
         this.opts.onRunnerEvent?.(task, ev);
@@ -807,10 +816,10 @@ export class AgentHost {
       p.cwd, p.workspace, runnerEnv(task.agent, this.agents, this.env), (env, workspace) => launch(p, priorUsage, env, workspace),
     ).catch((err): RunAgentResult => {
       runnerThrew = true;
-      this.log(`task ${task.id}: the ${task.agent} runner failed: ${clip(errMsg(err))}`);
+      this.log(`task ${task.id}: runner failed`);
       return { ok: false, summary: "", error: errMsg(err) };
     });
-    const ended = (r: RunAgentResult, since: number) => this.log(`task ${task.id}: ${task.agent} ended (exit code ${r.exitCode ?? "none"}) after ${humanDuration(performance.now() - since)}; `
+    const ended = (r: RunAgentResult, since: number) => this.log(`task ${task.id}: runner ended (exit code ${r.exitCode ?? "none"}) after ${humanDuration(performance.now() - since)}; `
       + `${seen.tool} tool call${seen.tool === 1 ? "" : "s"}, ${seen.error} error${seen.error === 1 ? "" : "s"}${r.usage ? `, ${r.usage.inputTokens + r.usage.outputTokens} tokens` : ""}`);
 
     const runStarted = performance.now();
@@ -820,7 +829,7 @@ export class AgentHost {
     let usage = result.usage;
     if (result.resumeFailed && !signal.aborted) {
       // The CLI no longer has the session. Start over with the answers in the prompt.
-      this.log(`task ${task.id}: could not resume the CLI session (${result.error ?? "unknown"}); starting a fresh run`);
+      this.log(`task ${task.id}: could not resume the CLI session, starting a fresh run`);
       try {
         const failedCwd = cwd;
         const fresh = await this.prepare(task, true, signal);
@@ -862,7 +871,6 @@ export class AgentHost {
       if (!delivered && !signal.aborted) {
         const error = `Could not deliver the editor question: ${errMsg(deliveryError)}`;
         this.log(`[host] question ${identity} outcome=undelivered`);
-        this.log(`task ${task.id}: ${error}`);
         return complete("failed", undefined, error, false, sessionId);
       }
       return; // On shutdown, the engine recovers any claim still without a durable question.
@@ -968,24 +976,20 @@ export class AgentHost {
       this.scheduleUndeliveredFlush();
     }
     const outcome = !landed ? "undelivered" : superseded ? "superseded" : !savedState ? "unconfirmed" : savedState === state ? "accepted" : "changed";
-    // A failed run's reason stays in the local log: the engine may never have received it.
-    const reason = state === "failed" ? ` reason=${JSON.stringify((error ?? "no reason given").slice(0, 300))}` : "";
+    // The engine receives the full error. Only its category belongs in the local log.
+    const reason = state !== "failed" ? "" : stopped ? " reason=timeout" : isAuthError(error) ? " reason=authentication" : "";
     this.log(`[host] completion ${identity} requested=${state} state=${savedState ?? "unknown"} outcome=${outcome} elapsedMs=${Math.round(performance.now() - started)} changes=${changes}${reason}`);
     return { landed, carriesOn, warmUntil };
   }
 
-  /**
-   * Note what a run reported in the host's log: its session start (Scarlet's own words, with the CLI's model and
-   * session id), the first reconnect of the run, and counts of its tool calls and errors. Never what the model said.
-   */
+  /** Keep the session milestones and event counts without copying runner text into the host log. */
   private noteEvent(task: Task, ev: RunnerEvent, seen: { tool: number; error: number }, firstReconnect: () => boolean): void {
     try {
       if (ev.type === "tool") seen.tool++;
       else if (ev.type === "error") seen.error++;
       const kind = ev.data?.kind;
-      if (kind === "init") this.log(`task ${task.id}: ${clip(ev.text, 200)}`);
-      // Codex's own words for a reconnect ("Reconnecting... 2/5"): one line a run.
-      else if (kind === "connection" && firstReconnect()) this.log(`task ${task.id}: ${task.agent} is reconnecting: ${clip(ev.text)}`);
+      if (kind === "init") this.log(`task ${task.id}: session started`);
+      else if (kind === "connection" && firstReconnect()) this.log(`task ${task.id}: reconnecting`);
     } catch {
       /* a log line never stops a run */
     }
