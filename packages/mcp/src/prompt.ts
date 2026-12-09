@@ -268,6 +268,8 @@ export interface PromptContext {
   listenCheck?: { mediaId?: string; version?: string; learnSessionId?: string; learnVideoId?: string; from: number; to: number; voice?: "me" | "other voices"; question: string };
   /** What a listen_check task watches instead, for a request whose model can't watch video. Its prompt is about one stretch. */
   watchCheck?: { mediaId?: string; version?: string; learnSessionId?: string; learnVideoId?: string; from: number; to: number; slow?: number; question: string };
+  /** What an image_generate helper generates for a request. Such a task edits no video. */
+  imageGenerate?: NonNullable<Task["context"]["imageGenerate"]>;
   /** The editor's setting for which of a pass's cuts they are asked to check. Omitted = balanced. */
   checkIn?: CheckIn;
   /** The editor's own words, from Settings, on how Scarlet writes to them. Omitted or empty = nothing added. */
@@ -304,6 +306,8 @@ export interface PromptContext {
   unavailableTaskModels?: Array<{ name: string; description?: string; model: string; reason: string }>;
   /** Whether a listening helper model (`listen`) is available for this run when its own model cannot hear directly. */
   hasListener?: boolean;
+  /** Whether the image-generation helper (`image_generate`) is available for this run. */
+  hasImageGenerator?: boolean;
   /** What a hand_off task does for the request that handed it the work: the editor's kind of work, and what they asked. */
   handOff?: { name: string; description?: string; request: string;
     /** Graphics the brief names by id that none of the request's styles has. */
@@ -833,6 +837,37 @@ function buildWatchCheckParts(check: NonNullable<PromptContext["watchCheck"]>, p
   return { systemPrompt, contextMessage };
 }
 
+function buildImageGenerateParts(job: NonNullable<PromptContext["imageGenerate"]>, prefix: string): PromptParts {
+  const hasRefs = Boolean(job.references?.length);
+  const systemPrompt = [
+    "# You are generating or editing one image for Scarlet, a video editor",
+    "Another run editing a video needs one custom image asset and delegated image creation to your harness's built-in `image-generator` subagent.",
+    "Follow these steps without running any shell commands:",
+    ...(hasRefs
+      ? [`1. Call \`${prefix}image_prepare_references\` first so Scarlet saves the reference image(s) into your folder and gives you their exact local paths.`]
+      : []),
+    `${hasRefs ? "2" : "1"}. Invoke your built-in \`image-generator\` subagent (\`invoke_subagent\` with \`TypeName: "image-generator"\`) with a clear, faithful brief that matches the requested subject, style, framing${job.aspectRatio ? `, ${job.aspectRatio} aspect ratio` : ""}${job.transparent ? ", and a genuine transparent RGBA PNG background (no solid fill, no checkerboard pattern)" : ""}${hasRefs ? ", referencing the exact local reference file paths returned above" : ""}.`,
+    `${hasRefs ? "3" : "2"}. As soon as \`image-generator\` replies with the saved image path, call \`${prefix}image_submit\` with that exact \`path\` (and an optional concise \`note\`). Do not copy, move, or re-encode the file with shell commands — \`${prefix}image_submit\` reads it directly.`,
+    `${hasRefs ? "4" : "3"}. Stop right after \`${prefix}image_submit\` succeeds and give a one-line confirmation. If \`image-generator\` cannot produce the image, explain plainly why without calling \`${prefix}image_submit\`.`,
+  ].join("\n\n");
+
+  const specs: string[] = [];
+  if (job.aspectRatio) specs.push(`- Aspect ratio: ${job.aspectRatio}`);
+  if (job.transparent) specs.push("- Background: clean transparent RGBA PNG (no solid backdrop or checkerboard)");
+  if (hasRefs) {
+    specs.push(
+      `- Reference images (${job.references!.length}): fetch their local paths with \`${prefix}image_prepare_references\` before calling \`image-generator\`.`,
+      ...job.references!.map((r, i) => `  ${i + 1}. ${r.filename}${r.note ? ` — ${r.note}` : ""}`),
+    );
+  }
+  const contextMessage = [
+    `Generate the requested image:\n\n> ${job.prompt.trim().replace(/\n+/g, "\n> ")}`,
+    ...(specs.length ? [specs.join("\n")] : []),
+    `Use \`image-generator\` and submit the resulting path with \`${prefix}image_submit\`.`,
+  ].join("\n\n");
+  return { systemPrompt, contextMessage };
+}
+
 function buildLearnParts(ctx: PromptContext, learn: NonNullable<PromptContext["learnSession"]>): PromptParts {
   const { session, earlier, watcher, listener } = learn;
   const caps = ctx.capabilities ?? agentCapabilities(ctx.task?.agent, undefined, ctx.task?.model);
@@ -1053,6 +1088,7 @@ export function buildPromptParts(ctx: PromptContext): PromptParts {
   if (ctx.areaCheck) return buildAreaCheckParts(ctx.areaCheck, ctx.capabilities?.toolPrefix ?? "");
   if (ctx.watchCheck) return buildWatchCheckParts(ctx.watchCheck, ctx.capabilities?.toolPrefix ?? "");
   if (ctx.listenCheck) return buildListenCheckParts(ctx.listenCheck, ctx.capabilities ?? agentCapabilities(ctx.task?.agent, undefined, ctx.task?.model));
+  if (ctx.imageGenerate) return buildImageGenerateParts(ctx.imageGenerate, ctx.capabilities?.toolPrefix ?? "");
 
   // ---- Static / library-stable prefix (systemPrompt) ----
   const systemParts: string[] = [ctx.handOff ? HAND_OFF_INTRO : ctx.progressStages ? editingIntro(STAGED_PROGRESS) : SCARLET_INTRO];
@@ -1068,9 +1104,15 @@ export function buildPromptParts(ctx: PromptContext): PromptParts {
   if (ctx.workDir && caps.files && caps.shell) {
     // A request launched with its harness's own tools. What to use them for is the model's call; that B-roll and graphics
     // are the editor's to ask for is the editor's standing word (2026-11-21), said here once.
-    systemParts.push(`Beside Scarlet's tools you have your harness's own: a shell, sandboxed to this task's folder, with ffmpeg and ffprobe on its PATH where this machine has them, file tools${caps.web ? ", and web search" : ""}. Use them for what Scarlet's tools don't give: a file built for the edit, something looked up. \`media_frame\` with \`path\` saves a full-resolution lossless still from any project recording straight to your task folder (or pass \`{ mediaId, t, area }\` directly in \`graphic_render\` fields), \`web_capture\` takes a crisp 8K picture of a public web page (use it freely whenever a fresh capture or narrower layout looks cleaner than a screen recording), \`web_video\` reads a video on the web and saves a part of it, \`graphic_render\` draws a saved style template or a page you write, and \`asset_add\` brings a finished file into the project, with \`source\` for anything taken from the web. The project's footage and the video are read through Scarlet's tools: the shell can't reach them. B-roll and graphics are made when the editor asked for them, in their words or in a skill of theirs, never on your own initiative.`);
+    const imageGenNote = ctx.hasImageGenerator
+      ? " `image_generate` creates or edits custom illustrations, transparent floating props (`transparent: true`), conceptual B-roll, or reference-based frame edits and saves them to your task folder — use it only where real footage or a clean drawn graphic doesn't fit (never to fabricate tweets, articles, quotes, charts, or product screenshots, and never as decorative filler), match the active style, and flag edits using generated visuals for Needs review unless the editor explicitly asked for that image."
+      : "";
+    systemParts.push(`Beside Scarlet's tools you have your harness's own: a shell, sandboxed to this task's folder, with ffmpeg and ffprobe on its PATH where this machine has them, file tools${caps.web ? ", and web search" : ""}. Use them for what Scarlet's tools don't give: a file built for the edit, something looked up. \`media_frame\` with \`path\` saves a full-resolution lossless still from any project recording straight to your task folder (or pass \`{ mediaId, t, area }\` directly in \`graphic_render\` fields), \`web_capture\` takes a crisp 8K picture of a public web page (use it freely whenever a fresh capture or narrower layout looks cleaner than a screen recording), \`web_video\` reads a video on the web and saves a part of it, \`graphic_render\` draws a saved style template or a page you write,${imageGenNote} and \`asset_add\` brings a finished file into the project, with \`source\` for anything taken from the web. The project's footage and the video are read through Scarlet's tools: the shell can't reach them. B-roll and graphics are made when the editor asked for them, in their words or in a skill of theirs, never on your own initiative.`);
   } else if (ctx.workDir && caps.files) {
-    systemParts.push("`asset_add` imports a graphic, animation or music bed you made in your task artifact directory, with how you made it.");
+    const imageGenNote = ctx.hasImageGenerator
+      ? " `image_generate` creates or edits custom illustrations, transparent props, or concept visuals in your task folder (never for real-world evidence or filler; flag generated visuals for Needs review unless explicitly asked)."
+      : "";
+    systemParts.push(`\`asset_add\` imports a graphic, animation or music bed you made in your task artifact directory, with how you made it.${imageGenNote}`);
   }
 
   if (ctx.handOff) systemParts.push(HAND_OFF_RULES);

@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { buildPromptParts, type EarlierRequest } from "@scarlet/mcp/prompt";
-import { agentCapabilities, cutText, harnessResumes, wellFormed, isAsideTask, isHandOff, isLearnFromVideo, isLayerCheck, isLearningCheck, isListenCheck, isProjectEditTask, isRejectRequest, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, taskRunKind, workspaceCapabilities, type Skill, type Task, type TaskPrompt } from "@scarlet/shared";
+import { agentCapabilities, cutText, harnessResumes, wellFormed, isAsideTask, isHandOff, isImageGenerate, isLearnFromVideo, isLayerCheck, isLearningCheck, isListenCheck, isProjectEditTask, isRejectRequest, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, taskRunKind, workspaceCapabilities, type Skill, type Task, type TaskPrompt } from "@scarlet/shared";
 import type { Change, Project } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now as nowIso } from "../db.js";
@@ -15,6 +15,7 @@ import { layerCheckContext } from "./layerCheck.js";
 import { learningCheckContext } from "./learnings.js";
 import { learnEdits } from "./learn.js";
 import { listenerFor, watcherFor } from "./listening.js";
+import { imageGeneratorFor } from "./imageGeneration.js";
 import { taskSkillContext } from "./skills.js";
 import { listTransitionPacks } from "./transitions.js";
 import { listLuts } from "./luts.js";
@@ -167,8 +168,9 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
   const capabilities = agentCapabilities(task.agent, (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS, task.model);
   const plans = task.kind !== "skill_from_change" && !isAsideTask(task) && !taskRunKind(task)
     && capabilities.plan;
-  // The final review hears and watches the edit through files it opens, as a listen does.
-  const listens = isListenCheck(task) || isLearnFromVideo(task) || task.kind === "watch_review_check";
+  // The final review hears and watches the edit through files it opens, as a listen does; an image-generation helper
+  // also reads prepared reference files and generated images in its own workspace/brain directories.
+  const listens = isListenCheck(task) || isImageGenerate(task) || isLearnFromVideo(task) || task.kind === "watch_review_check";
   const told = { ...task, instruction };
   const { skills, styleSkills } = aside ? { skills: [], styleSkills: [] } : taskSkillContext(ctx, task);
   const workspace = aside || (!isProjectEditTask(task) && !handOff) ? undefined : (() => {
@@ -206,6 +208,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     areaCheck: task.kind === "area_check" ? task.context.areaCheck : undefined,
     listenCheck: isListenCheck(task) ? task.context.listenCheck : undefined,
     watchCheck: isListenCheck(task) ? task.context.watchCheck : undefined,
+    imageGenerate: isImageGenerate(task) ? task.context.imageGenerate : undefined,
     checkIn: ctx.settings().checkIn,
     // A run that edits no video writes nothing the editor reads as Scarlet talking to them.
     talkingToYou: aside ? undefined : ctx.settings().talkingToYou,
@@ -229,6 +232,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
       request: owner.context.asked ?? requestText(owner), ...unknownGraphics(ctx, task, styleSkills) } }
       : { taskModels: offeredTaskModels, ...(unavailableTaskModels?.length && { unavailableTaskModels }) }),
     hasListener: !aside && Boolean(listenerFor(ctx, task)),
+    hasImageGenerator: !aside && Boolean(imageGeneratorFor(ctx, task)),
   };
   const { systemPrompt: builtSystemPrompt, contextMessage, includesInstruction } = buildPromptParts(promptInput);
   const cleanSystemPrompt = wellFormed(builtSystemPrompt);

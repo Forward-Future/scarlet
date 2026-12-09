@@ -8,6 +8,7 @@ import { changedDuringLoad } from "./changedDuringLoad";
 export type ComputerModelSettings = {
   listening?: string;
   watching?: string;
+  imageGeneration?: string;
   taskModels?: TaskModelType[];
 };
 
@@ -25,7 +26,7 @@ interface HostsState {
   refreshModels(): Promise<void>;
   refreshQuota(opts?: { force?: boolean }): Promise<void>;
   apply(host: AgentHost): void;
-  applyModelSettings(settings: Pick<ServerSettings, "listening" | "watching" | "taskModels"> | ComputerModelSettings): void;
+  applyModelSettings(settings: Pick<ServerSettings, "listening" | "watching" | "imageGeneration" | "taskModels"> | ComputerModelSettings): void;
 }
 
 /** Hosts the socket reported while a read of the list was on its way: they are newer than that read. */
@@ -78,6 +79,7 @@ export const useHostsStore = create<HostsState>((set, get) => {
           modelSettings: {
             listening: r.settings.listening,
             watching: r.settings.watching,
+            imageGeneration: r.settings.imageGeneration,
             taskModels: r.settings.taskModels,
           },
         });
@@ -203,6 +205,7 @@ export const useHostsStore = create<HostsState>((set, get) => {
       modelSettings: {
         listening: settings.listening,
         watching: settings.watching,
+        imageGeneration: settings.imageGeneration,
         taskModels: settings.taskModels,
       },
     });

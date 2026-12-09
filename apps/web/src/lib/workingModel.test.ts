@@ -24,6 +24,13 @@ describe("workingModel", () => {
     expect(workingModel(request, [request], [hearing("running")], hosts)).toBe("Hearing · GPT-6 Astra Audio");
     expect(workingModel(request, [request], [vision("running")], hosts)).toBe("Vision · Gemini 4 Neon");
   });
+  it("names Image generation while an image_generate helper task is running", () => {
+    const imgHosts = [{ online: true, agents: [{ id: "gemini", modelLabels: { "helper-a": "Helper A" } }] }] as unknown as Parameters<typeof workingModel>[3];
+    const imageGen = { kind: "image_generate", agent: "gemini", model: "helper-a", state: "running",
+      context: { checksTaskId: "t1", imageGenerate: { jobId: "img_1", prompt: "Icon" } } } as unknown as Task;
+    expect(workingModel(request, [request], [imageGen], imgHosts)).toBe("Image generation · Helper A");
+    expect(handedOffModel(request, [imageGen], imgHosts)).toBeUndefined();
+  });
   it("names the request's own model otherwise, and nothing while it isn't at work", () => {
     expect(workingModel(request, [request], [handOff("done"), hearing("done")], hosts)).toBe("Claude Opus 4.5");
     expect(workingModel({ id: "t1", state: "queued" }, [request], [handOff("running")], hosts)).toBeUndefined();

@@ -1,13 +1,16 @@
 import { stat } from "node:fs/promises";
 import { heardAudio, resolveMediaFileAsync } from "@scarlet/render";
 import { Hono, type Context } from "hono";
+import { z } from "zod/v3";
 import type { MediaAsset } from "@scarlet/timeline";
-import { SOURCE_AUDIO_MOST } from "@scarlet/shared";
+import { ImageAspectRatio, SOURCE_AUDIO_MOST } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
+import { serveOriginal } from "../files.js";
 import { measuredLoudness } from "../render/loudness.js";
 import { faces } from "../services/faces.js";
+import { generateImageFor, MAX_REFERENCE_IMAGES, readGeneratedImage, readGeneratedImageReference, submitGeneratedImage } from "../services/imageGeneration.js";
 import { lipSync } from "../services/lipSync.js";
 import { MOUTH_MAX_STRETCHES, MOUTH_MAX_STRETCH_SECONDS, MOUTH_MAX_TOTAL_SECONDS, mouthActivity } from "../services/mouthActivity.js";
 import { musicBeats } from "../services/musicBeats.js";
@@ -18,7 +21,7 @@ import { listenFor, watchFor } from "../services/listening.js";
 import { handOff } from "../services/taskModels.js";
 import { askAreas, editShowAreas, showArea, type ShowAreaEdit } from "../services/showArea.js";
 import { requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js";
-import { optionalNumberParam, requireMedia } from "./util.js";
+import { jsonBody, optionalNumberParam, requireMedia, requireProjectHeader } from "./util.js";
 
 function requireSourceRange(from: number | undefined, to: number | undefined) {
   if ((from !== undefined && from < 0) || (from !== undefined && to !== undefined && to <= from)) {
@@ -241,6 +244,78 @@ export function perceptionRoutes(ctx: Ctx) {
     const signal = AbortSignal.any([c.req.raw.signal, ctx.shutdown]);
     return c.json(await handOff(ctx, taskId, { type: typeof type === "string" ? type : undefined, brief: typeof brief === "string" ? brief : undefined,
       handoffId: typeof handoffId === "string" ? handoffId : undefined }, wait, signal));
+  });
+
+  const ReferenceSchema = z.union([
+    z.object({
+      data: z.string().min(1),
+      filename: z.string().max(255).optional(),
+      mimeType: z.string().max(100).optional(),
+      note: z.string().max(400).optional(),
+    }),
+    z.object({
+      mediaId: z.string().min(1),
+      t: z.number().min(0).optional(),
+      area: z.tuple([z.number().min(0).max(100), z.number().min(0).max(100), z.number().min(0).max(100), z.number().min(0).max(100)])
+        .refine(a => a[2] - a[0] >= 1 && a[3] - a[1] >= 1, "area must cover at least 1% in each direction")
+        .optional(),
+      note: z.string().max(400).optional(),
+    }),
+    z.object({
+      attachmentId: z.string().min(1),
+      note: z.string().max(400).optional(),
+    }),
+  ]);
+  const GenerateImageBody = z.object({
+    taskId: z.string().min(1),
+    jobId: z.string().min(1).optional(),
+    prompt: z.string().max(4000).optional(),
+    aspectRatio: ImageAspectRatio.optional(),
+    transparent: z.boolean().optional(),
+    references: z.array(ReferenceSchema).max(MAX_REFERENCE_IMAGES).optional(),
+    again: z.boolean().optional(),
+  });
+  const SubmitImageBody = z.object({
+    taskId: z.string().min(1),
+    data: z.string().min(1),
+    note: z.string().max(600).optional(),
+  });
+
+  // Generate or edit an image via the configured image-generation helper, waiting up to `wait` seconds (default 90).
+  r.post("/projects/:projectId/generate-image", async c => {
+    const project = requireProjectHeader(ctx, c.req.param("projectId"));
+    const body = await jsonBody(c, GenerateImageBody, 112 * 1024 * 1024);
+    requireActiveAttempt(ctx, requestAttempt(c.req.raw), project.id, body.taskId);
+    const wait = Math.max(0, Math.min(240, optionalNumberParam(c.req.query("wait"), "wait") ?? 90)) * 1000;
+    const signal = AbortSignal.any([c.req.raw.signal, ctx.shutdown]);
+    return c.json(await generateImageFor(ctx, body.taskId, body, wait, body.again === true, signal));
+  });
+
+  r.get("/projects/:projectId/generated-images/:jobId", async c => {
+    const project = requireProjectHeader(ctx, c.req.param("projectId"));
+    const found = await readGeneratedImage(ctx, project.id, c.req.param("jobId"));
+    return serveOriginal(c.req.raw, found.path, {
+      contentType: found.mimeType,
+      cacheControl: "private, no-cache",
+    });
+  });
+
+  r.get("/projects/:projectId/generated-images/:jobId/references/:refId", async c => {
+    const project = requireProjectHeader(ctx, c.req.param("projectId"));
+    const found = await readGeneratedImageReference(ctx, project.id, c.req.param("jobId"), c.req.param("refId"));
+    return serveOriginal(c.req.raw, found.path, {
+      contentType: found.mimeType,
+      cacheControl: "private, no-cache",
+    });
+  });
+
+  r.post("/projects/:projectId/generated-images/:jobId/result", async c => {
+    const project = requireProjectHeader(ctx, c.req.param("projectId"));
+    const body = await jsonBody(c, SubmitImageBody, 48 * 1024 * 1024);
+    requireActiveAttempt(ctx, requestAttempt(c.req.raw), project.id, body.taskId);
+    const bytes = Buffer.from(body.data, "base64");
+    const meta = await submitGeneratedImage(ctx, project.id, c.req.param("jobId"), body.taskId, bytes, body.note);
+    return c.json(meta, 201);
   });
 
   return r;

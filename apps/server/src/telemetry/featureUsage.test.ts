@@ -124,7 +124,7 @@ const NOT_FEATURES = new Set([
   "POST /projects/:x/contact-sheet", "POST /projects/:x/timeline-pictures", "POST /projects/:x/timeline-edges", "POST /projects/:x/picture-activity",
   "POST /projects/:x/review-cut", "POST /projects/:x/sound-picture", "POST /projects/:x/source-audio",
   "POST /projects/:x/edit-audio", "POST /projects/:x/watch-clip", "POST /projects/:x/watch",
-  "POST /projects/:x/listen", "POST /projects/:x/documents/read", "POST /projects/:x/edit-flags",
+  "POST /projects/:x/listen", "POST /projects/:x/generate-image", "POST /projects/:x/generated-images/:x/result", "POST /projects/:x/documents/read", "POST /projects/:x/edit-flags",
   "POST /projects/:x/edits/action",
   "POST /projects/:x/dialogue-acoustic-words", "POST /projects/:x/dialogue-checkpoints",
   "POST /projects/:x/dialogue-detections", "POST /projects/:x/dialogue-scan", "POST /projects/:x/dialogue-verbatim",

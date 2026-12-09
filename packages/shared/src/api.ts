@@ -593,6 +593,11 @@ export const ServerSettings = z.object({
    */
   watching: z.string().regex(/^(auto|off|[a-z]+:[^\s]+)$/).default("auto"),
   /**
+   * Which helper generates or edits images through its harness's built-in image generator: "auto", "off", or
+   * one entry as "agent:model" (`chooseImageGenerator`). Shown as Image generation in Settings → Models.
+   */
+  imageGeneration: z.string().regex(/^(auto|off|[a-z]+:[^\s]+)$/).default("auto"),
+  /**
    * Kinds of work the editor gives to a model of their choosing, each with what counts as it (Settings → Models → Task
    * models). The model running a request hands such work to that model with `hand_off`. "same" leaves it with the chat's.
    */

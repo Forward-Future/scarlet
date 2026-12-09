@@ -140,7 +140,7 @@ function reconcileTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, 
   let carriesOn = false;
   // A learning check cut short isn't run again: its request has moved on, and the next message is read anyway.
   const resumableHandOff = saved.kind === "hand_off" && handOffParentActive(ctx, saved);
-  if (again && saved.state === "failed" && saved.interrupted && (resumableHandOff || (saved.kind !== "transcribe" && saved.kind !== "learning_check" && saved.kind !== "area_check" && saved.kind !== "listen_check" && saved.kind !== "instruction_check" && saved.kind !== "watch_review_check" && saved.kind !== "layer_check" && saved.kind !== "batch_summary" && saved.kind !== "hand_off"))) {
+  if (again && saved.state === "failed" && saved.interrupted && (resumableHandOff || (saved.kind !== "transcribe" && saved.kind !== "learning_check" && saved.kind !== "area_check" && saved.kind !== "listen_check" && saved.kind !== "image_generate" && saved.kind !== "instruction_check" && saved.kind !== "watch_review_check" && saved.kind !== "layer_check" && saved.kind !== "batch_summary" && saved.kind !== "hand_off"))) {
     try {
       // All of the next attempt or none of it: one left half made would run beside a run that still offers Resume.
       ctx.db.savepoint(() => resumeTask(ctx, saved, {}));

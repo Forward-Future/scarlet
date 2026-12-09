@@ -3,7 +3,8 @@
  * guide and the files the editor attached. Scarlet draws the page (packages/render/src/graphic.ts); these tools carry
  * the page and its files there and report what the drawing measured.
  */
-import { basename, dirname, join } from "node:path";
+import { lstat, readdir, readFile, realpath } from "node:fs/promises";
+import { basename, dirname, extname, isAbsolute, join, relative, sep } from "node:path";
 import { z } from "zod/v3";
 import {
   BUILT_IN_STYLE_SOUNDS,
@@ -12,16 +13,21 @@ import {
   extractGraphicSlots,
   GraphicFieldValue,
   GraphicReplacement,
+  ImageAspectRatio,
   ImportStyleGuideMediaRequest,
   ImportStyleGuideSoundRequest,
   isGraphicRenderPending,
+  modelDisplayName,
   styleGuideEditTarget,
   TaskStyleGuideDraft,
   type AgentCapabilities,
   type AgentId,
+  type GenerateImageReferenceInput,
+  type Listener,
   type ScarletClient,
   type StyleGuideRecord,
   type Task,
+  type TaskEvent,
 } from "@scarlet/shared";
 import { applyOps, type Author } from "@scarlet/timeline";
 import type { MediaSession } from "./media-session.js";
@@ -57,6 +63,11 @@ interface GraphicsDeps {
   author: Author;
   caps: Pick<AgentCapabilities, "files" | "images" | "shell">;
   waitLeft?(margin: number, most?: number): number;
+  /** The helper configured for image generation when online and enabled. */
+  imageGenerator?: Listener;
+  /** Ephemeral harness directory (`SCARLET_GEMINI_DIR`) for reading generated images saved in the run's own brain folder. */
+  geminiDir?: string;
+  postEvent?(ev: Omit<TaskEvent, "taskId">): Promise<{ posted: boolean; error?: string }>;
   /** A file in the task artifact directory. */
   readArtifact(path: string): Promise<Buffer<ArrayBuffer>>;
   /** Write a file there, and say where it went. */
@@ -66,6 +77,89 @@ interface GraphicsDeps {
   /** Saved show-area bounds for in-memory `framing` previews. */
   recordingAreas?(mediaId: string, waitSeconds?: number): Promise<RecordingAreas | undefined>;
   errors?: Pick<SessionErrorHelpers, "withoutOnce" | "unavailableOnce">;
+}
+
+const MAX_INLINE_GENERATED_IMAGE_BYTES = 4 * 1024 * 1024;
+const MAX_SUBMIT_IMAGE_BYTES = 32 * 1024 * 1024;
+
+function extForImageMime(mimeType: string): string {
+  if (mimeType === "image/jpeg") return ".jpg";
+  if (mimeType === "image/webp") return ".webp";
+  return ".png";
+}
+
+function imageSlug(prompt: string | undefined): string {
+  const slug = (prompt ?? "image")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 36);
+  return slug || "image";
+}
+
+/** Read a generated image file strictly inside `<geminiDir>/{antigravity-cli,antigravity-acp}/brain` (no symlink or hard-link escapes). */
+async function readBrainImage(geminiDir: string, requestedPath: string): Promise<Buffer | undefined> {
+  const brainRoots: string[] = [];
+  for (const subdir of ["antigravity-cli", "antigravity-acp"]) {
+    try {
+      brainRoots.push(await realpath(join(geminiDir, subdir, "brain")));
+    } catch {
+      // Directory may not exist yet for this harness variant.
+    }
+  }
+  if (!brainRoots.length) return undefined;
+  const insideBrain = (candidate: string) => brainRoots.some((root) => candidate.startsWith(`${root}${sep}`));
+  const readCheckedFile = async (filePath: string): Promise<Buffer | undefined> => {
+    let real: string;
+    try {
+      real = await realpath(filePath);
+    } catch {
+      return undefined;
+    }
+    if (!insideBrain(real)) return undefined;
+    const info = await lstat(real).catch(() => null);
+    if (!info?.isFile() || info.nlink !== 1 || info.size <= 0 || info.size > MAX_SUBMIT_IMAGE_BYTES) return undefined;
+    return readFile(real);
+  };
+
+  const trimmed = requestedPath.trim();
+  if (!trimmed) return undefined;
+  if (isAbsolute(trimmed)) {
+    return readCheckedFile(trimmed);
+  }
+  for (const brainRoot of brainRoots) {
+    const direct = await readCheckedFile(join(brainRoot, trimmed));
+    if (direct) return direct;
+  }
+
+  // Match a bare filename or relative suffix inside the run's brain session subfolders (newest first).
+  const targetName = basename(trimmed);
+  const candidates: Array<{ path: string; mtimeMs: number }> = [];
+  for (const brainRoot of brainRoots) {
+    const walk = async (dir: string, depth: number) => {
+      if (depth > 3) return;
+      const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          await walk(full, depth + 1);
+        } else if (entry.isFile() && (entry.name === targetName || relative(brainRoot, full) === trimmed)) {
+          const st = await lstat(full).catch(() => null);
+          if (st?.isFile() && st.nlink === 1 && st.size > 0 && st.size <= MAX_SUBMIT_IMAGE_BYTES) {
+            candidates.push({ path: full, mtimeMs: st.mtimeMs });
+          }
+        }
+      }
+    };
+    await walk(brainRoot, 0);
+  }
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  for (const c of candidates) {
+    const bytes = await readCheckedFile(c.path);
+    if (bytes) return bytes;
+  }
+  return undefined;
 }
 
 /**
@@ -387,6 +481,172 @@ export function registerGraphics(deps: GraphicsDeps) {
         source: { url: video.url, ...(poster && { capture: poster }), clip: { start: part.from, end: part.to } } });
     },
   );
+
+  const ImageReferenceArg = z.object({
+    path: z.string().trim().min(1).optional().describe("Image file inside the task artifact directory (e.g. a previous generation or saved frame)"),
+    mediaId: z.string().trim().min(1).optional().describe("Project video or image mediaId to pull a source reference frame from"),
+    t: z.number().min(0).optional().describe("Source second in that recording (when using mediaId on a video)"),
+    area: percentBox.optional().describe("Optional crop [left, top, right, bottom] in percent of the source picture (when using mediaId)"),
+    attachmentId: z.string().trim().min(1).optional().describe("Image attachment id dropped or pasted in chat"),
+    note: z.string().max(400).optional().describe("Optional note explaining how to use this reference"),
+  });
+
+  if (deps.caps.files && deps.taskId && deps.imageGenerator && deps.task?.kind !== "image_generate") tool(
+    "image_generate",
+    "Generate or edit a custom image through the configured image-generation helper and save it in your task artifact directory. " +
+      "Use for custom editorial illustrations, transparent floating props (`transparent: true` requests a clean RGBA PNG cutout for motion graphics or overlays), conceptual/analogy B-roll when no real footage exists, or editing/extending a reference frame from project footage (`references`). " +
+      "Never use it to fabricate real-world evidence (tweets, articles, quotes, charts, or product screens — use `web_capture` or drawn motion graphics for those), and don't add decorative filler over clean camera. " +
+      "Returns the saved file path (ready for `graphic_render` or `asset_add`), verified pixel dimensions, whether the file actually has alpha transparency (`hasAlpha`), and an inline preview when supported.",
+    {
+      prompt: z.string().trim().min(1).max(4000).optional().describe("Detailed visual brief: subject, style/mood, colors, composition, lighting (required unless polling an existing jobId)"),
+      aspectRatio: ImageAspectRatio.optional().describe("Target aspect ratio (e.g. '16:9' for full-screen B-roll, '9:16' for vertical shorts, '1:1' for props/icons)"),
+      transparent: z.boolean().optional().describe("Request a clean transparent background (RGBA PNG cutout) for floating props or motion-graphic layers"),
+      references: z.array(ImageReferenceArg).max(4).optional().describe("Up to 4 reference images to edit, match, or combine; each entry sets one of path, mediaId, or attachmentId"),
+      path: z.string().trim().min(1).max(4096).optional().describe("Destination relative path in your task artifact directory (defaults to images/<slug>-<id>.png)"),
+      jobId: z.string().trim().min(1).optional().describe("Collect an image-generation job that is still running"),
+      again: z.boolean().optional().describe("Generate a fresh variation even if the exact same prompt and references already ran in this request"),
+    },
+    async ({ prompt, aspectRatio, transparent, references, path, jobId, again }) => {
+      if (!jobId && !prompt?.trim()) return errorText("Provide a prompt describing the image, or pass jobId to collect a job still running.");
+      const preparedRefs: GenerateImageReferenceInput[] = [];
+      for (const ref of references ?? []) {
+        const sources = Number(Boolean(ref.path)) + Number(Boolean(ref.mediaId)) + Number(Boolean(ref.attachmentId));
+        if (sources !== 1) return errorText("Each reference entry must set exactly one of path, mediaId, or attachmentId.");
+        if (ref.path) {
+          const raw = await deps.readArtifact(ref.path);
+          if (raw.byteLength > 20 * 1024 * 1024) return errorText(`Reference image "${ref.path}" exceeds the 20 MB limit.`);
+          preparedRefs.push({
+            data: raw.toString("base64"),
+            filename: basename(ref.path),
+            ...(ref.note && { note: ref.note }),
+          });
+        } else if (ref.mediaId) {
+          preparedRefs.push({
+            mediaId: ref.mediaId,
+            ...(ref.t !== undefined && { t: ref.t }),
+            ...(ref.area && { area: [ref.area[0]!, ref.area[1]!, ref.area[2]!, ref.area[3]!] as const }),
+            ...(ref.note && { note: ref.note }),
+          });
+        } else {
+          preparedRefs.push({
+            attachmentId: ref.attachmentId!,
+            ...(ref.note && { note: ref.note }),
+          });
+        }
+      }
+      const helperName = modelDisplayName(deps.imageGenerator!);
+      if (!jobId) {
+        await deps.postEvent?.({
+          type: "log",
+          text: `Generating an image with ${helperName}.`,
+          data: { kind: "editor_progress", activity: "Generating image" },
+        });
+      }
+      const waitSeconds = deps.waitLeft ? deps.waitLeft(10, 240) : 90;
+      const result = await client.generateImage(
+        deps.projectId,
+        {
+          taskId: deps.taskId!,
+          ...(jobId && { jobId }),
+          ...(prompt && { prompt }),
+          ...(aspectRatio && { aspectRatio }),
+          ...(transparent !== undefined && { transparent }),
+          ...(preparedRefs.length && { references: preparedRefs }),
+          ...(again && { again }),
+        },
+        waitSeconds,
+      );
+      if (result.state === "unavailable") {
+        return { content: [{ type: "text" as const, text: result.reason }], isError: true };
+      }
+      if (result.state === "failed") {
+        return { content: [{ type: "text" as const, text: `Image generation failed (${modelDisplayName(result.by)}): ${result.error}` }], isError: true };
+      }
+      if (result.state === "generating") {
+        return json({
+          state: "generating",
+          jobId: result.jobId,
+          by: modelDisplayName(result.by),
+          next: `Still generating the image with ${modelDisplayName(result.by)}. Carry on with other work, then call image_generate with { jobId: ${JSON.stringify(result.jobId)} }${path ? ` and path: ${JSON.stringify(path)}` : ""} to collect the finished file.`,
+        });
+      }
+      const rawBytes = await client.generatedImageBytes(deps.projectId, result.jobId);
+      const buf = Buffer.from(rawBytes);
+      const ext = extForImageMime(result.mimeType);
+      const dest = path ?? join("images", `${imageSlug(prompt)}-${result.jobId}${ext}`);
+      const saved = await deps.writeArtifact(dest, buf);
+      const summary = {
+        path: saved,
+        jobId: result.jobId,
+        mimeType: result.mimeType,
+        width: result.width,
+        height: result.height,
+        hasAlpha: result.hasAlpha,
+        bytes: result.bytes,
+        by: modelDisplayName(result.by),
+        ...(result.note && { note: result.note }),
+        ...(transparent && !result.hasAlpha && {
+          alphaWarning: "The generated image has no transparent pixels even though transparent: true was requested. Regenerate with again: true or remove the background cleanly before floating it over footage.",
+        }),
+        next: "Inspect the generated image. Use its path in graphic_render or import it with asset_add (setting provenance so later edits know how it was made), and flag edits containing generated imagery for Needs review with check unless the editor explicitly asked for this exact image.",
+      };
+      const content: ToolResult["content"] = [{ type: "text", text: JSON.stringify(summary) }];
+      if (deps.caps.images && buf.byteLength <= MAX_INLINE_GENERATED_IMAGE_BYTES) {
+        content.push({ type: "image", mimeType: result.mimeType, data: buf.toString("base64") });
+      }
+      return { content };
+    },
+  );
+
+  // -- internal tools for the image_generate helper task --------------------
+
+  if (deps.task?.kind === "image_generate" && deps.task.context.imageGenerate) {
+    const job = deps.task.context.imageGenerate;
+    const helperTaskId = deps.task.id;
+
+    tool(
+      "image_prepare_references",
+      "Download the prepared reference image(s) for this image-generation job into your task folder and return their exact local paths and notes.",
+      {},
+      async () => {
+        const refs = job.references ?? [];
+        if (!refs.length) return json({ references: [] });
+        const downloaded: Array<{ id: string; path: string; note?: string }> = [];
+        for (const ref of refs) {
+          const bytes = await client.generatedImageReferenceBytes(deps.projectId, job.jobId, ref.id);
+          const localPath = await deps.writeArtifact(join("refs", ref.filename), Buffer.from(bytes));
+          downloaded.push({ id: ref.id, path: localPath, ...(ref.note && { note: ref.note }) });
+        }
+        return json({ references: downloaded });
+      },
+    );
+
+    tool(
+      "image_submit",
+      "Submit the finished generated image file back to Scarlet. Pass the exact path returned by the built-in image generator (or a file in your task artifact folder). Do not copy or move the file with shell commands.",
+      {
+        path: z.string().trim().min(1).max(4096).describe("Exact file path of the generated image (from the image generator or inside your task folder)"),
+        note: z.string().max(600).optional().describe("Optional concise note on the generated image"),
+      },
+      async ({ path, note }) => {
+        let bytes: Buffer | undefined;
+        try {
+          bytes = await deps.readArtifact(path);
+        } catch {
+          if (deps.geminiDir) bytes = await readBrainImage(deps.geminiDir, path);
+        }
+        if (!bytes) {
+          return errorText("Could not read that image path. Pass the exact file path returned by the image generator or a file inside your task folder.");
+        }
+        const meta = await client.submitGeneratedImage(deps.projectId, job.jobId, {
+          taskId: helperTaskId,
+          data: bytes.toString("base64"),
+          ...(note && { note }),
+        });
+        return json({ ok: true, ...meta });
+      },
+    );
+  }
 
   tool(
     "style_guide_save",

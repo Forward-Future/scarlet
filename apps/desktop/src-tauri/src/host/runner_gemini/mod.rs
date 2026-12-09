@@ -724,6 +724,18 @@ async fn run_gemini_attempt(opts: &RunOptions, bin: &str, gemini_dir: Option<&Pa
     let (input, lines) = mpsc::unbounded_channel();
     let has_api_key = has_api_key("gemini", &opts.env);
 
+    let mut mcp = opts.mcp.clone();
+    if let Some(dir) = gemini_dir {
+        mcp.env.insert("SCARLET_GEMINI_DIR".into(), dir.to_string_lossy().into_owned());
+    }
+    let read_roots = opts.workspace.as_ref().map(|ws| {
+        let mut dirs: Vec<String> = ws.read_dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect();
+        if let Some(dir) = gemini_dir {
+            dirs.push(dir.join("antigravity-cli").join("brain").to_string_lossy().into_owned());
+        }
+        dirs
+    });
+
     let session = AcpSession {
         input: Some(input),
         request_id: 1,
@@ -737,7 +749,7 @@ async fn run_gemini_attempt(opts: &RunOptions, bin: &str, gemini_dir: Option<&Pa
         gemini_dir: gemini_dir.map(Path::to_path_buf),
         copied_sign_in,
         startup_gate: Some(startup_gate),
-        mcp_server: acp_mcp_server(&opts.mcp),
+        mcp_server: acp_mcp_server(&mcp),
         model_override: opts.model.clone(),
         effort_override: opts.effort.clone(),
         resume_session: opts.resume_session.clone(),
@@ -745,7 +757,7 @@ async fn run_gemini_attempt(opts: &RunOptions, bin: &str, gemini_dir: Option<&Pa
         system_prompt: opts.system_prompt.clone(),
         refused_tool: opts.refused_tool.clone(),
         refused: Vec::new(),
-        read_roots: opts.workspace.as_ref().map(|ws| ws.read_dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect()),
+        read_roots,
         carry_ons: 0,
         config_options: Vec::new(),
         has_legacy_models: false,

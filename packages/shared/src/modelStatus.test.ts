@@ -158,4 +158,66 @@ describe("inspectSelectedModels", () => {
     expect(report.activeHelperIssues).toEqual([]);
     expect(blockingSelectedModelIssues(report)).toEqual([]);
   });
+
+  it("checks imageGeneration without blocking ordinary edit submission", () => {
+    const signedOutReport = inspectSelectedModels({
+      hosts: [
+        studioHost({
+          agents: [
+            { id: "claude", installed: true, loggedIn: true, model: "editor-a", models: ["editor-a"] },
+            { id: "gemini", installed: true, loggedIn: false, models: [] },
+          ],
+        }),
+      ],
+      main: { agent: "claude", model: "editor-a" },
+      settings: { watching: "off", listening: "off", imageGeneration: "auto", taskModels: [] },
+      computerName: "Mac Studio",
+    });
+    expect(signedOutReport.autoHelperWarnings).toContainEqual(expect.objectContaining({
+      role: "imageGeneration",
+      agent: "gemini",
+      reason: "signed_out",
+      explicit: false,
+    }));
+    expect(signedOutReport.activeHelperIssues).toEqual([]);
+    expect(blockingSelectedModelIssues(signedOutReport)).toEqual([]);
+
+    const explicitReport = inspectSelectedModels({
+      hosts: [
+        studioHost({
+          agents: [
+            { id: "claude", installed: true, loggedIn: true, model: "editor-a", models: ["editor-a"] },
+            { id: "gemini", installed: true, loggedIn: false, models: [] },
+          ],
+        }),
+      ],
+      main: { agent: "claude", model: "editor-a" },
+      settings: { watching: "off", listening: "off", imageGeneration: "gemini:helper-a", taskModels: [] },
+      computerName: "Mac Studio",
+    });
+    expect(explicitReport.explicitHelperIssues).toContainEqual(expect.objectContaining({
+      role: "imageGeneration",
+      agent: "gemini",
+      model: "helper-a",
+      reason: "signed_out",
+      explicit: true,
+    }));
+    expect(blockingSelectedModelIssues(explicitReport)).toEqual([]);
+
+    const offReport = inspectSelectedModels({
+      hosts: [
+        studioHost({
+          agents: [
+            { id: "claude", installed: true, loggedIn: true, model: "editor-a", models: ["editor-a"] },
+            { id: "gemini", installed: true, loggedIn: false, models: [] },
+          ],
+        }),
+      ],
+      main: { agent: "claude", model: "editor-a" },
+      settings: { watching: "off", listening: "off", imageGeneration: "off", taskModels: [] },
+      computerName: "Mac Studio",
+    });
+    expect(offReport.autoHelperWarnings).toEqual([]);
+    expect(offReport.explicitHelperIssues).toEqual([]);
+  });
 });

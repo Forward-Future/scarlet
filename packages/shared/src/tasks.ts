@@ -5,6 +5,10 @@ import { AgentEffort, AgentId, AgentOptionId } from "./agents.js";
 import { WATCH_SLOWEST } from "./inspection.js";
 import { SkillSlug } from "./skills.js";
 
+/** Supported aspect ratios for generated images. */
+export const ImageAspectRatio = z.enum(["16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3"]);
+export type ImageAspectRatio = z.infer<typeof ImageAspectRatio>;
+
 /** A stretch of the timeline the editor marked on its ruler, in seconds on `version`, or of `mediaId`'s own footage. */
 export const MarkedRange = z.object({ version: Id.optional(), mediaId: Id.optional(), start: Seconds, end: Seconds });
 export type MarkedRange = z.infer<typeof MarkedRange>;
@@ -57,6 +61,7 @@ export const TaskKind = z.enum([
   "learning_check", // read one request for a standing rule to offer; started with the request, beside it
   "area_check", // look at one frame of a recording and say what of it viewers may see; started when a save needs it
   "listen_check", // hear one passage of a recording and say what it heard, for a request whose model can't hear; started by its `listen` call
+  "image_generate", // generate or edit an image through the harness's built-in image generator for a request; started by its `image_generate` call
   "instruction_check", // verify spoken editing directions against the finished playback
   "watch_review_check", // verify issues spotted during edit watch-throughs were either fixed on head or surfaced in Needs review
   "layer_check", // say which parts of the video a request changes, so requests that change different ones run at once
@@ -195,6 +200,19 @@ export const Task = z.object({
       listenCheck: z.object({ mediaId: Id.optional(), version: Id.optional(), learnSessionId: Id.optional(), learnVideoId: Id.optional(), from: Seconds, to: Seconds, voice: z.enum(["me", "other voices"]).optional(), question: z.string().min(1).max(2000) }).optional(),
       /** What a listen_check watches instead, for a request whose model can't watch video: a recording's stretch, the edit's (`version`), or a Learn reference video. */
       watchCheck: z.object({ mediaId: Id.optional(), version: Id.optional(), learnSessionId: Id.optional(), learnVideoId: Id.optional(), from: Seconds, to: Seconds, slow: z.number().int().min(1).max(WATCH_SLOWEST).optional(), question: z.string().min(1).max(2000) }).optional(),
+      /** What an image_generate helper produces for the request in `checksTaskId`. */
+      imageGenerate: z.object({
+        jobId: Id,
+        prompt: z.string().min(1).max(4000),
+        aspectRatio: ImageAspectRatio.optional(),
+        transparent: z.boolean().optional(),
+        requestHash: z.string().min(1).max(128).optional(),
+        references: z.array(z.object({
+          id: Id,
+          filename: z.string().min(1).max(255),
+          note: z.string().max(400).optional(),
+        })).max(4).optional(),
+      }).optional(),
       /**
        * The kind of work a hand_off task does for the request in `checksTaskId`, as the editor named it in Task models,
        * and what the model running that request asked of it.
@@ -509,6 +527,11 @@ export function isListenCheck(task: Pick<Task, "kind">): boolean {
   return task.kind === "listen_check";
 }
 
+/** A run that generates or edits an image for a request through the configured image-generation harness. */
+export function isImageGenerate(task: Pick<Task, "kind">): boolean {
+  return task.kind === "image_generate";
+}
+
 /** A retired kind of run, which made one piece of B-roll beside a request. One saved earlier stays out of the conversation. */
 export function isBrollMake(task: Pick<Task, "kind">): boolean {
   return task.kind === "broll_make";
@@ -535,26 +558,26 @@ export function isBatchSummary(task: Pick<Task, "kind">): boolean {
 
 /**
  * A run that stays out of the project's conversation and queue: one that edits no video (a skill edit, a learning
- * check, an area check, a listen check or a layer check), or a hand-off, whose edits are the request's that handed it the work.
+ * check, an area check, a listen check, an image generation helper, or a layer check), or a hand-off, whose edits are the request's that handed it the work.
  */
 export function isAsideTask(task: Pick<Task, "kind">): boolean {
-  return isSkillEdit(task) || isStyleGuideEdit(task) || isLearnFromVideo(task) || isLearningCheck(task) || isAreaCheck(task) || isListenCheck(task) || isLayerCheck(task) || task.kind === "instruction_check" || task.kind === "watch_review_check" || isBatchSummary(task) || isBrollMake(task) || isHandOff(task);
+  return isSkillEdit(task) || isStyleGuideEdit(task) || isLearnFromVideo(task) || isLearningCheck(task) || isAreaCheck(task) || isListenCheck(task) || isImageGenerate(task) || isLayerCheck(task) || task.kind === "instruction_check" || task.kind === "watch_review_check" || isBatchSummary(task) || isBrollMake(task) || isHandOff(task);
 }
 
 /**
  * A run beside a request that the request waits on, and that saves nothing to the video of its own: a learning check,
- * an area check, a listen check, a layer check, or a hand-off, whose edits join the request. A host runs these in slots of their own,
+ * an area check, a listen check, an image generation helper, a layer check, or a hand-off, whose edits join the request. A host runs these in slots of their own,
  * so they never wait behind the requests they serve. A running edit waits on its area checks and its hand-offs, and
  * sharing its slots left it holding one while its checks queued for the rest (20 checks on 2 slots took 12 minutes,
  * 2026-11-20). A skill edit runs in them too: it edits no video and stays out of the queue, and in a request's slot a
  * rule the editor approved waited behind their edits before it began (90 s on 2026-12-03).
  */
 export function isSideCheck(task: Pick<Task, "kind">): boolean {
-  return isLearningCheck(task) || isAreaCheck(task) || isListenCheck(task) || isLayerCheck(task) || task.kind === "instruction_check" || task.kind === "watch_review_check" || isHandOff(task) || isSkillEdit(task);
+  return isLearningCheck(task) || isAreaCheck(task) || isListenCheck(task) || isImageGenerate(task) || isLayerCheck(task) || task.kind === "instruction_check" || task.kind === "watch_review_check" || isHandOff(task) || isSkillEdit(task);
 }
 
 /** The kinds `isSideCheck` names, for the engine's claim query. */
-export const SIDE_CHECK_KINDS = ["learning_check", "area_check", "listen_check", "instruction_check", "watch_review_check", "layer_check", "hand_off", "skill_edit"] as const satisfies readonly TaskKind[];
+export const SIDE_CHECK_KINDS = ["learning_check", "area_check", "listen_check", "image_generate", "instruction_check", "watch_review_check", "layer_check", "hand_off", "skill_edit"] as const satisfies readonly TaskKind[];
 
 /**
  * Side checks a host runs at once per runtime, beside its `maxParallel` requests: twice as many, up to 12. Each looks at

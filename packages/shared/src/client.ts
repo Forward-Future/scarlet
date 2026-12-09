@@ -4,7 +4,7 @@
  */
 import type { FilesOnTheWay } from "./devices.js";
 import type { EditReviewRequest } from "./telemetry.js";
-import type { Listener, ListenResult, WatchResult } from "./capabilities.js";
+import type { GenerateImageRequest, ImageGenerateResult, Listener, ListenResult, SubmittedImageMeta, WatchResult } from "./capabilities.js";
 import type { HandOffModel, HandOffResult } from "./taskModels.js";
 import type { z } from "zod/v3";
 import { apiPathId, appendFields, ClientTransport, isMissingRouteError, ScarletApiError, withQuery } from "./clientTransport.js";
@@ -260,6 +260,31 @@ export class ScarletClient extends ClientTransport {
   /** Hand one kind of work to the model the editor chose for it in Task models, and wait up to `wait` seconds for it. */
   handOff(projectId: string, request: { taskId: string; type?: string; brief?: string; handoffId?: string }, wait: number) {
     return this.post<HandOffResult>(`/projects/${encodeURIComponent(projectId)}/hand-off?wait=${Math.max(0, Math.round(wait))}`, request);
+  }
+  /** Generate or edit an image through the configured image-generation helper, waiting up to `wait` seconds. */
+  generateImage(projectId: string, request: GenerateImageRequest, wait: number) {
+    return this.post<ImageGenerateResult>(`/projects/${encodeURIComponent(projectId)}/generate-image?wait=${Math.max(0, Math.round(wait))}`, request);
+  }
+  /** Download the finished generated image bytes for a completed image-generation job. */
+  generatedImageBytes(projectId: string, jobId: string) {
+    return this.request<Uint8Array>("GET", `/projects/${encodeURIComponent(projectId)}/generated-images/${encodeURIComponent(jobId)}`, undefined, {}, bytes => new Uint8Array(bytes));
+  }
+  /** Download a prepared reference image for an image-generation helper run. */
+  generatedImageReferenceBytes(projectId: string, jobId: string, refId: string) {
+    return this.request<Uint8Array>(
+      "GET",
+      `/projects/${encodeURIComponent(projectId)}/generated-images/${encodeURIComponent(jobId)}/references/${encodeURIComponent(refId)}`,
+      undefined,
+      {},
+      bytes => new Uint8Array(bytes),
+    );
+  }
+  /** Upload a finished generated image from the image-generation helper back to the engine. */
+  submitGeneratedImage(projectId: string, jobId: string, body: { taskId: string; data: string; note?: string }) {
+    return this.post<SubmittedImageMeta>(
+      `/projects/${encodeURIComponent(projectId)}/generated-images/${encodeURIComponent(jobId)}/result`,
+      body,
+    );
   }
   reviewCut(projectId: string, request: z.input<typeof InspectionReviewRequest>) {
     return this.post<InspectionResult>(`/projects/${encodeURIComponent(projectId)}/review-cut`, request);
@@ -650,7 +675,7 @@ export class ScarletClient extends ClientTransport {
     return this.get<{ tasks: Task[]; conversation?: Record<string, TaskEvent[]>; handOffs?: Task[] }>(withQuery(`/projects/${projectId}/tasks`, { state: state || undefined, events }));
   }
   task(taskId: string, events: "all" | "conversation" | "none" = "all") {
-    return this.withResource("tasks", taskId, path => this.get<{ task: Task; events: TaskEvent[]; checksTaskAttempts?: true; listener?: Listener; watcher?: Listener;
+    return this.withResource("tasks", taskId, path => this.get<{ task: Task; events: TaskEvent[]; checksTaskAttempts?: true; listener?: Listener; watcher?: Listener; imageGenerator?: Listener;
       taskModels?: Array<{ id: string; name: string; description?: string; by: HandOffModel }> }>(path + (events === "all" ? "" : "?events=" + events)));
   }
   waitForTranscription(taskId: string) {

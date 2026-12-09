@@ -1577,3 +1577,80 @@ done
     let user_token = home.join(".gemini/antigravity-cli/antigravity-oauth-token");
     assert_eq!(std::fs::read_to_string(&user_token).unwrap(), mid_run_json);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn passes_scarlet_gemini_dir_to_mcp_and_allows_read_only_brain_access() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let task = dir.path().join("task");
+    let recorded = dir.path().join("recorded.jsonl");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&task).unwrap();
+
+    let script = dir.path().join("fake-agy-brain");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+gemini_dir=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--gemini-dir" ]; then
+    gemini_dir="$2"
+    shift 2
+  else
+    shift
+  fi
+done
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"agentCapabilities":{{"_meta":{{"antigravity":{{"systemPrompt":{{"append":true}}}}}}}}}}}}'
+      ;;
+    *'"method":"session/new"'*)
+      printf '%s\n' "$line" >> '{recorded}'
+      echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s-brain","configOptions":[]}}}}'
+      ;;
+    *'"method":"session/prompt"'*)
+      if [ "$seen_prompt" != "1" ]; then
+        seen_prompt=1
+        mkdir -p "$gemini_dir/antigravity-cli/brain/s-brain"
+        printf 'ok' > "$gemini_dir/antigravity-cli/brain/s-brain/generated.png"
+        echo "{{\"jsonrpc\":\"2.0\",\"id\":91,\"method\":\"session/request_permission\",\"params\":{{\"toolCall\":{{\"toolCallId\":\"t1\",\"kind\":\"read\",\"title\":\"Read image\",\"locations\":[{{\"path\":\"$gemini_dir/antigravity-cli/brain/s-brain/generated.png\"}}]}},\"options\":[{{\"optionId\":\"allow_once\",\"kind\":\"allow_once\"}},{{\"optionId\":\"reject_once\",\"kind\":\"reject_once\"}}]}}}}"
+        IFS= read -r perm1
+        printf 'READ=%s\n' "$perm1" >> '{recorded}'
+        echo "{{\"jsonrpc\":\"2.0\",\"id\":92,\"method\":\"session/request_permission\",\"params\":{{\"toolCall\":{{\"toolCallId\":\"t2\",\"kind\":\"edit\",\"title\":\"Write brain\",\"locations\":[{{\"path\":\"$gemini_dir/antigravity-cli/brain/s-brain/out.png\"}}]}},\"options\":[{{\"optionId\":\"allow_once\",\"kind\":\"allow_once\"}},{{\"optionId\":\"reject_once\",\"kind\":\"reject_once\"}}]}}}}"
+        IFS= read -r perm2
+        printf 'WRITE=%s\n' "$perm2" >> '{recorded}'
+      fi
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"end_turn\"}}}}"
+      ;;
+  esac
+done
+"#,
+            recorded = recorded.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let (mut opts, _) = crate::host::runner::testing::options("gemini", &task, Some(script.to_string_lossy().into_owned()));
+    opts.workspace = Some(crate::host::types::Workspace { bin_dir: None, read_dirs: Vec::new() });
+    opts.env.insert("HOME".into(), home.to_string_lossy().into_owned());
+    opts.env.insert("USERPROFILE".into(), home.to_string_lossy().into_owned());
+    let res = run_gemini(opts).await;
+    assert!(res.ok, "unexpected error: {:?}", res.error);
+
+    let log = std::fs::read_to_string(&recorded).unwrap();
+    let mut lines = log.lines();
+    let session_new: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    let expected_gdir = gemini_dir(&task).to_string_lossy().into_owned();
+    let env_entries = session_new["params"]["mcpServers"][0]["env"].as_array().unwrap();
+    assert!(env_entries.iter().any(|e| e["name"] == "SCARLET_GEMINI_DIR" && e["value"] == expected_gdir));
+    let rest: Vec<&str> = lines.collect();
+    assert!(rest.iter().any(|l| l.starts_with("READ=") && l.contains("\"optionId\":\"allow_once\"")));
+    assert!(rest.iter().any(|l| l.starts_with("WRITE=") && l.contains("\"optionId\":\"reject_once\"")));
+}

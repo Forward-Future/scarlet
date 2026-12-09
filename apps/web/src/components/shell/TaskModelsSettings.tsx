@@ -24,6 +24,7 @@ export function TaskModelsSettings({ onSignIn }: { onSignIn?: () => void } = {})
   const prefs = useModelPreferences();
   const listening = useServerSetting("listening");
   const watching = useServerSetting("watching");
+  const imageGeneration = useServerSetting("imageGeneration");
   const { value, error, choose } = useServerSetting("taskModels");
   const [focusId, setFocusId] = useState<string>();
   // Delete asks first, as every press that deletes does.
@@ -57,13 +58,13 @@ export function TaskModelsSettings({ onSignIn }: { onSignIn?: () => void } = {})
     <section className="card task-models-card" aria-labelledby="task-models-heading">
       <div className="task-models-head">
         <h2 id="task-models-heading">Task models</h2>
-        <p>Choose which models hear audio, watch video, or take over specific kinds of edits.</p>
+        <p>Choose which models hear audio, watch video, generate images, or take over specific kinds of edits.</p>
       </div>
 
       <div className="task-models-group">
-        <h3 className="eyebrow task-models-group-head">Audio &amp; video</h3>
-        <ul className="task-models-list" aria-label="Audio and video models">
-          <MediaModelRows listening={listening} watching={watching} onSignIn={onSignIn} />
+        <h3 className="eyebrow task-models-group-head">Audio, video &amp; images</h3>
+        <ul className="task-models-list" aria-label="Audio, video and image models">
+          <MediaModelRows listening={listening} watching={watching} imageGeneration={imageGeneration} onSignIn={onSignIn} />
         </ul>
       </div>
 

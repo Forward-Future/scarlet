@@ -5,6 +5,8 @@ describe("the editing tools inventory", () => {
   it("lists every tool once, and leaves the authoring-only tools to the tasks that may use them", () => {
     const all = EDITING_TOOL_GROUPS.flatMap(g => [...g.tools]);
     const authoringOnly = new Set([
+      "image_prepare_references",
+      "image_submit",
       "skill_save_from_change",
       "skill_save_edit",
       "style_guide_update",

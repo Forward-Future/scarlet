@@ -14,8 +14,8 @@ export const EDITING_TOOL_GROUPS = [
     tools: ["edits_list", "edit_manage", "change_get", "change_list", "edit_flag", "notes_list", "note_manage", "note_reply", "note_resolve", "render_request", "render_status", "export_manage"] },
   { title: "Requests and skills", description: "Inspect and manage tasks, queue, workspace status, project settings, media, learnings, skills, styles and preferences, report progress, ask editorial questions and hand work off to task models.",
     tools: ["scarlet_status", "tasks_list", "task_manage", "project_update", "media_manage", "learning_manage", "skill_manage", "style_guide_manage", "settings_update", "task_log", "task_question", "hand_off", "skills_list", "learning_suggest", "skill_save_from_change", "skill_save_edit", "learn_session_get", "learn_video_frame", "learn_video_clip", "learn_video_audio", "learn_watch", "learn_listen", "learn_save_draft", "learn_preview_render"] },
-  { title: "Motion graphics", description: "Draw graphics from web pages, capture pages and take clips of videos from the web, and read the files and styles the editor gave.",
-    tools: ["graphic_render", "graphic_get", "web_capture", "web_video", "style_guide_save", "style_guide_get", "style_guide_sound_import", "style_guide_media_import", "style_guide_update", "style_guide_preview_render", "style_guide_preview_get", "style_guide_preview_backdrop", "attachment_read"] },
+  { title: "Motion graphics", description: "Draw graphics from web pages, capture pages and take clips of videos from the web, generate or edit images, and read the files and styles the editor gave.",
+    tools: ["graphic_render", "graphic_get", "web_capture", "web_video", "image_generate", "image_prepare_references", "image_submit", "style_guide_save", "style_guide_get", "style_guide_sound_import", "style_guide_media_import", "style_guide_update", "style_guide_preview_render", "style_guide_preview_get", "style_guide_preview_backdrop", "attachment_read"] },
   { title: "Frame inspection", description: "Examine a source frame or several moments from an edit together.",
     tools: ["media_frame", "timeline_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "screen_area"] },
   { title: "Edit comparison", description: "Listen to source audio and watch video, or have a model that hears or watches do it for one that can't, and compare both sides of a suggested edit.",
@@ -28,6 +28,8 @@ export const EDITING_TOOL_GROUPS = [
 
 export type ScarletToolName = typeof EDITING_TOOL_GROUPS[number]["tools"][number];
 const AUTHORING_ONLY_TOOLS = new Set<ScarletToolName>([
+  "image_prepare_references",
+  "image_submit",
   "skill_save_from_change",
   "skill_save_edit",
   "style_guide_update",

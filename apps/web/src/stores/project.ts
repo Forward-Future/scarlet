@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { relocateBranchHistory, fullRenderContext, isAsideTask, isHandOff, isListenCheck, isProjectEditTask, ScarletApiError } from "@scarlet/shared";
+import { relocateBranchHistory, fullRenderContext, isAsideTask, isHandOff, isImageGenerate, isListenCheck, isProjectEditTask, ScarletApiError } from "@scarlet/shared";
 import type {
   ApproveResponse,
   CreateNoteRequest,
@@ -659,8 +659,8 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           patch(cur.id, (d) => ({ renders: upsert(d.renders, ev.render) }));
           break;
         case "task.updated":
-          // A hand-off or hearing/vision check isn't part of the conversation either, but its row in Working says which model it runs on.
-          if (isHandOff(ev.task) || isListenCheck(ev.task)) { const handOff = ev.task; patch(cur.id, (d) => ({ handOffs: upsert(d.handOffs ?? [], handOff) })); break; }
+          // A hand-off or hearing/vision/image helper isn't part of the conversation either, but its row in Working says which helper runs it.
+          if (isHandOff(ev.task) || isListenCheck(ev.task) || isImageGenerate(ev.task)) { const handOff = ev.task; patch(cur.id, (d) => ({ handOffs: upsert(d.handOffs ?? [], handOff) })); break; }
           // A skill edit or a learning check runs from a project without being part of its conversation.
           if (isAsideTask(ev.task)) break;
           patch(cur.id, (d) => ({ tasks: upsert(d.tasks, ev.task) }));
@@ -1052,7 +1052,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         if (epoch !== projectLoad) return;
         patch(cur.id, d => {
           if (d.taskEventScopes?.[taskId] === "all" && scope === "conversation") return {};
-          const helper = isHandOff(task) || isListenCheck(task);
+          const helper = isHandOff(task) || isListenCheck(task) || isImageGenerate(task);
           return {
             ...(!helper && d.tasks.find(t => t.id === taskId) === initialTask && JSON.stringify(initialTask) !== JSON.stringify(task)
               ? { tasks: upsert(d.tasks, task) } : {}),

@@ -116,6 +116,8 @@ const AREA_CHECK_TOOLS: ReadonlySet<string> = new Set(["media_frame", "screen_ar
  */
 const LISTEN_CHECK_TOOLS: ReadonlySet<string> = new Set(["source_audio"]);
 const WATCH_CHECK_TOOLS: ReadonlySet<string> = new Set(["watch_video"]);
+/** An image-generation helper downloads prepared references (when any) and submits the generated image file. */
+const IMAGE_GENERATE_TOOLS: ReadonlySet<string> = new Set(["image_prepare_references", "image_submit"]);
 /**
  * A harness with tool search (Claude Code's `ToolSearch`) lists tools by name and loads a definition when the model
  * looks it up; these are sent whole from the start of a request, as small tools nearly every request reads. A side
@@ -124,9 +126,9 @@ const WATCH_CHECK_TOOLS: ReadonlySet<string> = new Set(["watch_video"]);
  * tools briefly (Gemini's) gets the same tools whole, and the rest through `tool_call` (`brief-tools.ts`).
  */
 export const ALWAYS_LOADED_TOOLS: ReadonlySet<string> = new Set(["project_get", "timeline_get", "task_log", "task_question"]);
-const FEW_TOOL_TASKS: ReadonlySet<string> = new Set(["area_check", "listen_check", "instruction_check", "watch_review_check", "layer_check", "learning_check", "skill_edit", "style_guide_edit", "learn_from_video", "skill_from_change"]);
+const FEW_TOOL_TASKS: ReadonlySet<string> = new Set(["area_check", "listen_check", "image_generate", "instruction_check", "watch_review_check", "layer_check", "learning_check", "skill_edit", "style_guide_edit", "learn_from_video", "skill_from_change"]);
 /** Tools a request that only tightens local pauses refuses: it saves classified pauses with dialogue_apply_cuts. */
-const NOT_FOR_LOCAL_PAUSES: ReadonlySet<string> = new Set(["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "asset_add", "lut_create", "style_guide_sound_import", "style_guide_media_import", "dialogue_check_repeats", "edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "note_manage", "learning_manage", "skill_manage", "style_guide_manage", "settings_update", "export_manage"]);
+const NOT_FOR_LOCAL_PAUSES: ReadonlySet<string> = new Set(["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "asset_add", "image_generate", "lut_create", "style_guide_sound_import", "style_guide_media_import", "dialogue_check_repeats", "edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "note_manage", "learning_manage", "skill_manage", "style_guide_manage", "settings_update", "export_manage"]);
 const PASS_WIDE_TOOLS: ReadonlySet<string> = new Set(["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_transition", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "dialogue_apply_cuts", "dialogue_review_save", "edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "export_manage"]);
 
 /** Workspace controls a hand-off doesn't get: it does one piece of a request's work and reads the workspace only. */
@@ -170,6 +172,10 @@ export interface ScarletMcpContext {
   listener?: Listener;
   /** The model that watches video for this request when its own can't, from the engine's answer about the task. With one, the request has `watch`. */
   watcher?: Listener;
+  /** The helper configured for image generation, from the engine's answer about the task. With one, the request has `image_generate`. */
+  imageGenerator?: Listener;
+  /** Ephemeral harness directory (`SCARLET_GEMINI_DIR`) for reading generated images saved in the run's own brain folder. */
+  geminiDir?: string;
   /**
    * The kinds of work the editor gave other models in Task models, signed in now, from the engine's answer about the
    * task. With any, the request has `hand_off`.
@@ -233,7 +239,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
   const harness = ctx.capabilities ?? agentCapabilities(ctx.agent, undefined, ctx.author?.model);
   // A listen has its harness's file tools too, since Gemini hears a passage only by opening its file (`taskPrompt`). A
   // hand-off edits the video for its request, with the tools a request has.
-  const caps = ctx.task && (isProjectEditTask(ctx.task) || ctx.task.kind === "listen_check" || ctx.task.kind === "watch_review_check" || ctx.task.kind === "hand_off" || ctx.task.kind === "learn_from_video") ? workspaceCapabilities(harness) : harness;
+  const caps = ctx.task && (isProjectEditTask(ctx.task) || ctx.task.kind === "listen_check" || ctx.task.kind === "image_generate" || ctx.task.kind === "watch_review_check" || ctx.task.kind === "hand_off" || ctx.task.kind === "learn_from_video") ? workspaceCapabilities(harness) : harness;
 
   const authoring = ctx.task?.kind === "skill_from_change" ? ctx.task.context : undefined;
   const server = new McpServer(
@@ -260,6 +266,8 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
         ? "Scarlet exposes the tools for looking at one frame of a recording and saving its area; an empty MCP resource list is normal."
         : ctx.task?.kind === "listen_check"
         ? `Scarlet exposes the tool for ${ctx.task.context.watchCheck ? "watching one stretch of video" : "playing one passage of a recording"}; an empty MCP resource list is normal.`
+        : ctx.task?.kind === "image_generate"
+        ? "Scarlet exposes the tools for fetching prepared reference images and submitting the generated image; an empty MCP resource list is normal."
         : allowProjectSwitch
         ? "Scarlet exposes its projects, their context and editing operations as tools; an empty MCP resource list is normal."
         : "Scarlet exposes a project's context and editing operations as tools; an empty MCP resource list is normal.",
@@ -290,6 +298,9 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     if (name === "source_audio" && !listening(caps, true)) return false;
     if (name === "playback_confirm" && (!ctx.taskId || !(listening(caps, true) || watching(caps, true)))) return false;
     if (name === "watch_video" && !watching(caps, true)) return false;
+    if (ctx.task?.kind === "image_generate") return IMAGE_GENERATE_TOOLS.has(name);
+    if (IMAGE_GENERATE_TOOLS.has(name)) return false;
+    if (name === "image_generate" && (!caps.files || !ctx.taskId || !ctx.imageGenerator)) return false;
     // Only a harness with file tools can put anything in the artifact directory for asset_add to import.
     if (name === "asset_add" && !caps.files) return false;
     if (authoring && !SKILL_FROM_CHANGE_TOOLS.has(name)) return false;
@@ -563,6 +574,9 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
 
     registerGraphics({
       tool, client, projectId, session, taskId: ctx.taskId, agent: ctx.agent, task: ctx.task, author: ctx.author, caps, waitLeft,
+      imageGenerator: ctx.imageGenerator,
+      geminiDir: ctx.geminiDir,
+      postEvent,
       readArtifact: async path => readArtifact(await artifactDir(), path),
       writeArtifact: async (path, data) => writeArtifact(await artifactDir(), path, data),
       sourceFrameBytes: inspection.sourceFrameBytes,

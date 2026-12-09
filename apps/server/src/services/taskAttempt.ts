@@ -41,6 +41,9 @@ export function requireProjectEditAttempt(ctx: Ctx, attempt: TaskAttempt | undef
   if (task?.kind === "listen_check") {
     throw forbidden("This task hears a passage for another request and cannot change the project.");
   }
+  if (task?.kind === "image_generate") {
+    throw forbidden("This task generates an image for another request and cannot change the project.");
+  }
   return task;
 }
 

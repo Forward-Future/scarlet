@@ -721,6 +721,7 @@ export function buildDb(chatLayouts = false): MockDb {
     talkingToYou: "",
     listening: "auto",
     watching: "auto",
+    imageGeneration: "auto",
     taskModels: DEFAULT_TASK_MODELS,
     alphaFeatures: DEFAULT_ALPHA_FEATURES,
   };

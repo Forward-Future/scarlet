@@ -121,7 +121,7 @@ pub const SCARLET_TOOLS: &[&str] = &[
     "scarlet_status", "tasks_list", "task_manage", "project_update", "media_manage", "learning_manage", "skill_manage",
     "style_guide_manage", "settings_update",
     "task_log", "task_question", "hand_off", "skills_list", "learning_suggest", "skill_save_from_change", "skill_save_edit",
-    "web_capture", "web_video", "graphic_render", "graphic_get", "style_guide_get", "style_guide_save", "style_guide_update", "style_guide_sound_import", "style_guide_media_import", "style_guide_preview_render", "style_guide_preview_get", "style_guide_preview_backdrop", "attachment_read",
+    "web_capture", "web_video", "image_generate", "image_prepare_references", "image_submit", "graphic_render", "graphic_get", "style_guide_get", "style_guide_save", "style_guide_update", "style_guide_sound_import", "style_guide_media_import", "style_guide_preview_render", "style_guide_preview_get", "style_guide_preview_backdrop", "attachment_read",
     "learn_session_get", "learn_video_frame", "learn_video_clip", "learn_video_audio", "learn_watch", "learn_listen", "learn_save_draft", "learn_preview_render",
     "media_frame", "timeline_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "screen_area",
     "change_review_cut", "source_audio", "listen", "watch_video", "watch", "playback_confirm",
