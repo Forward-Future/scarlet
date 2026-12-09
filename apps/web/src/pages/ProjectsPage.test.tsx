@@ -636,11 +636,11 @@ it("says what waits on the editor in the chat's words, with no heading over that
   const root = createRoot(container);
   try {
     await act(async () => root.render(<MemoryRouter><ProjectsPage /></MemoryRouter>));
-    // The engine counts as the project's chat does, so the row reads as the chat's "N need you".
-    expect([...container.querySelectorAll(".project-review")].map(el => el.textContent)).toEqual(["5 need you", "1 needs you", "Nothing needs you"]);
+    // The engine counts as the project's chat does, so the row counts what waits in Needs review.
+    expect([...container.querySelectorAll(".project-review")].map(el => el.textContent)).toEqual(["5 to review", "1 to review", "Nothing to review"]);
     expect(container.querySelectorAll(".review-badge")).toHaveLength(2);
     expect([...container.querySelectorAll(".project-columns span")].map(el => el.textContent)).toEqual(["Project", "", "Format", "Size", "Last edited"]);
-    expect(container.textContent).not.toContain("to review");
+    expect(container.textContent).not.toMatch(/needs? you/);
   } finally {
     await act(() => root.unmount());
     container.remove();
