@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildThreads, Task, type ThreadEdit } from "@scarlet/shared";
+import { AimHostContext } from "../../components/review/AimRow";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import type { ConversationList } from "./Conversations";
@@ -123,13 +124,14 @@ it("only stops or removes the chosen Working row and keeps timestamps and handed
     li.querySelector(".review-poster-time")?.textContent,
     li.querySelector(".simple-pass-words")?.firstChild?.textContent,
     li.querySelector(".review-work-step")?.textContent,
-    !!li.querySelector(".review-work-spin"),
+    !!li.querySelector(".review-poster.is-working .review-poster-shimmer"),
     li.querySelector(".simple-stop")?.textContent,
   ])).toEqual([
     ["task_0", "1:20", "Online payment checkout", "Adding…", true, "Stop"],
     ["task_1", "5:43", "A plain message and its scrambled text", "Opus 5.5", true, "Stop"],
     ["task_2", "11:01", "Public key exchange diagram", "Up next", false, "Remove"],
   ]);
+  expect(container.querySelector(".review-work-spin")).toBeNull();
 
   await act(async () => rows[0]!.querySelector<HTMLButtonElement>(".simple-stop")!.click());
   expect(onStopWorking).toHaveBeenLastCalledWith(["task_0"], false);
@@ -182,7 +184,9 @@ it("keeps Working timestamps and status visible and gives Stop and Remove their 
 
     expect(busyTime.textContent).toBe("1:20");
     expect(busyStep.textContent).toBe("Adding…");
-    expect(busyRow.querySelector(".review-work-spin")).not.toBeNull();
+    expect(busyRow.querySelector(".review-work-line")?.textContent).toBe("1:20·Adding…");
+    expect(busyRow.querySelector(".review-poster.is-working .review-poster-shimmer")).not.toBeNull();
+    expect(busyRow.querySelector(".review-work-spin")).toBeNull();
     // Guard against `:is(:has(...), [data-working="busy"])` out-ranking `.review-sec-body[aria-label="Working"]` in real browsers.
     expect(workspaceCss).not.toMatch(/>\s*li:is\([^;\n]*\[data-working="busy"\]\)[^;\n]*>\s*button\s*>\s*:is\([^;\n]*\.simple-pass-check/);
     expect(workspaceCss).not.toMatch(/>\s*li:is\([^;\n]*\[data-working="busy"\][^;\n]*\)\s*>\s*button\s+:is\(\.simple-pass-time,\s*\.edit-row-time\)/);
@@ -203,12 +207,13 @@ it("keeps Working timestamps and status visible and gives Stop and Remove their 
   }
 });
 
-it("always renders a spinning indicator on busy Working rows, survives reduced-motion and nested subunits, and stops hidden ::after animations", async () => {
+it("always renders a thumbnail swirl and shimmer on busy Working rows, survives reduced-motion and nested subunits, and stops hidden ::after animations", async () => {
   const { readFileSync } = await import("node:fs");
+  const conversationsCss = readFileSync(`${import.meta.dirname}/conversations.css`, "utf8");
   const simpleCss = readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8");
   const workspaceCss = readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8");
   const styleEl = document.createElement("style");
-  styleEl.textContent = `${simpleCss}\n${workspaceCss}`;
+  styleEl.textContent = `${conversationsCss}\n${simpleCss}\n${workspaceCss}`;
   document.head.appendChild(styleEl);
 
   const store = new RailStore();
@@ -245,10 +250,13 @@ it("always renders a spinning indicator on busy Working rows, survives reduced-m
 
     const rows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
     expect(rows).toHaveLength(3);
-    // Every busy Working row renders .review-work-spin even without a statusWord or value.
-    expect(rows.map(li => !!li.querySelector(".review-work-spin"))).toEqual([true, true, true]);
+    // Every busy Working row renders the swirl and shimmer overlay on its thumbnail even without a statusWord or value.
+    expect(rows.map(li => !!li.querySelector(".review-poster.is-working .review-poster-shimmer"))).toEqual([true, true, true]);
+    expect(rows.every(li => li.querySelector(".review-work-spin") === null)).toBe(true);
     expect(rows[0]!.querySelector(".review-work-step")?.textContent).toBe("Working…");
-    expect(rows[1]!.querySelector(".review-work-spin")).not.toBeNull();
+    expect(rows[1]!.querySelector(".review-poster-shimmer .review-poster-shimmer-swirl")).not.toBeNull();
+    expect(rows[1]!.querySelector(".review-poster-shimmer .review-poster-shimmer-counter")).not.toBeNull();
+    expect(rows[1]!.querySelector(".review-poster-shimmer .review-poster-shimmer-rim")).not.toBeNull();
 
     // Nested subunit does not stretch the title across column 3 or expose a duplicate subunit-msg Stop overlay.
     const nestedRow = rows[2]!;
@@ -257,13 +265,15 @@ it("always renders a spinning indicator on busy Working rows, survives reduced-m
     expect(getComputedStyle(nestedLabel).gridColumn).not.toBe("2 / -1");
     expect(getComputedStyle(nestedSubMsg).display).toBe("none");
 
-    // Spinner keyframes define explicit start/end angles, .review-work-spin is blockified with reduced-motion !important,
-    // and no legacy ::after spinner animation exists on time slots.
+    // Swirl keyframes animate GPU transform, reduced motion keeps a breathing glow with !important while
+    // hiding moving layers, and no legacy ::after spinner animation exists on time slots.
     expect(simpleCss).toMatch(/@keyframes req-mark-turn\s*\{\s*from\s*\{\s*transform:\s*rotate\(0deg\);\s*\}\s*to\s*\{\s*transform:\s*rotate\(360deg\);\s*\}\s*\}/);
-    expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-work-spin\s*\{[^}]*display:\s*inline-block;/);
+    expect(conversationsCss).toMatch(/@keyframes review-poster-shimmer-cw\s*\{/);
+    expect(conversationsCss).toMatch(/@keyframes review-poster-shimmer-ccw\s*\{/);
     expect(workspaceCss).not.toMatch(/:is\(\.simple-pass-time,\s*\.edit-row-time\)::after/);
-    const reducedBlocks = [...workspaceCss.matchAll(/@media \(prefers-reduced-motion: reduce\) \{((?:[^{}]|\{[^{}]*\})*)\}/g)].map(m => m[1]!).join("\n");
-    expect(reducedBlocks).toMatch(/\[data-workspace\]\s+\.review-work-spin\s*\{\s*animation:\s*media-link-breathe 2\.4s ease-in-out infinite !important;\s*\}/);
+    const reducedBlocks = [...conversationsCss.matchAll(/@media \(prefers-reduced-motion: reduce\) \{((?:[^{}]|\{[^{}]*\})*)\}/g)].map(m => m[1]!).join("\n");
+    expect(reducedBlocks).toMatch(/\[data-workspace\]\s+\.review-poster-shimmer\s*\{[^}]*animation:\s*media-link-breathe 2\.4s ease-in-out infinite !important;\s*\}/);
+    expect(reducedBlocks).toMatch(/\.review-poster-shimmer-rim\)\s*\{\s*display:\s*none;\s*\}/);
   } finally {
     store.dispose();
     styleEl.remove();
@@ -643,10 +653,19 @@ it("shows live elapsed time on working edits, sums resumed attempts, freezes whe
     expect(convElapsed("Alternate: open on the hook")).toBe("1h 50m");
     expect(convElapsed("Render lower-third")).toBe("39s");
 
-    // Elapsed time sits in the status line directly after the spinner and before the live step, leaving Stop in its own column.
+    // Elapsed time sits in the status line directly before the live step (shimmer lives on the thumbnail),
+    // leaving Stop in its own column; timed rows separate timestamp, elapsed, and step with middle dots.
     const activeLi = container.querySelector<HTMLLIElement>(`li[data-run="${prevAttempt.id}"]`)!;
     const workLineChildren = [...activeLi.querySelector(".review-work-line")!.children].map(el => el.className);
-    expect(workLineChildren).toEqual(["review-work-spin", "review-work-elapsed", "review-work-step"]);
+    expect(workLineChildren).toEqual(["review-work-elapsed", "review-work-step"]);
+    expect(activeLi.querySelector(".review-poster.is-working .review-poster-shimmer")).not.toBeNull();
+    expect(container.querySelector(`li[data-run="${pausedTask.id}"] .review-poster-shimmer`)).toBeNull();
+    expect(container.querySelector(`li[data-run="${queuedTask.id}"] .review-poster-shimmer`)).toBeNull();
+    expect([...container.querySelectorAll(`li[data-run="${queuedTask.id}"] .review-work-line > *`)].map(el => el.className))
+      .toEqual(["review-poster-time", "review-work-dot", "review-work-elapsed", "review-work-step"]);
+    const convRow = [...container.querySelectorAll<HTMLButtonElement>(".conversation-row")]
+      .find(b => b.querySelector(".conversation-label > span")?.textContent === "Trim the outro")!;
+    expect(convRow.querySelector(".review-poster.is-working .review-poster-shimmer")).not.toBeNull();
     expect(getComputedStyle(activeLi.querySelector(".simple-row-stop")!).gridColumn).toBe("-3 / -2");
 
     // Cards in the combined Edits and conversations layout show no hover tooltip; inner controls (Stop) keep theirs.
@@ -816,6 +835,78 @@ it("renders a guessed thumbnail for whole-video and raw-file Working rows while 
     ));
     expect(container.querySelector('.review-sec-body[aria-label="Working"] .review-poster img')).toBeNull();
   } finally {
+    store.dispose();
+  }
+});
+
+it("shimmers active rows in Needs review and Working on their poster while keeping the composer aim copy and queued conversations calm", async () => {
+  const store = new RailStore();
+  const aimHost = document.createElement("div");
+  document.body.append(aimHost);
+  try {
+    const baseTask = buildDb().tasks[0]!;
+    const queuedTask = Task.parse({
+      ...baseTask,
+      id: "t_conv_queued", projectId: PRJ, kind: "edit",
+      instruction: "Check pacing later", createdBy: { type: "human", name: "Editor" },
+      state: "queued", changeIds: [], createdAt: "2026-12-08T10:00:00.000Z", startedAt: undefined, finishedAt: undefined,
+    });
+    const busyTask = Task.parse({
+      ...baseTask,
+      id: "t_conv_busy", projectId: PRJ, kind: "edit",
+      instruction: "Review audio levels", createdBy: { type: "human", name: "Editor" },
+      state: "running", changeIds: [], createdAt: "2026-12-08T10:01:00.000Z", startedAt: "2026-12-08T10:01:02.000Z", finishedAt: undefined,
+    });
+    const queuedThread = { ...buildThreads({ changes: [], tasks: [queuedTask], notes: [] })[0]!, id: "th_conv_q", active: queuedTask, status: "working" as const };
+    const busyThread = { ...buildThreads({ changes: [], tasks: [busyTask], notes: [] })[0]!, id: "th_conv_b", active: busyTask, status: "working" as const };
+
+    const conversations: ConversationList = {
+      rows: [
+        { thread: busyThread, section: "working" },
+        { thread: queuedThread, section: "working" },
+      ],
+      open: vi.fn(), close: vi.fn(), thumbnail: () => "/frame", threadForRow: () => undefined,
+    };
+
+    // Active work on a row still displayed in Needs review shimmers over its poster (no inline title spinner)
+    // while the composer's AimRow copy stays calm and still.
+    store.report("t1", {
+      you: 1, optional: 0, working: 0, done: 0, threadOrder: 0, listLoaded: true,
+      rows: [graphic(0, 15, "Lower third", { place: "you", needs: true, countsAsNeed: true, pending: true, busy: true, on: true })],
+    });
+    await act(async () => root.render(
+      <AimHostContext.Provider value={aimHost}>
+        <ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false }} onOpen={vi.fn()} conversations={conversations} />
+      </AimHostContext.Provider>,
+    ));
+    const needRow = container.querySelector(".review-rail-list ol > li")!;
+    expect(needRow.querySelector(".review-poster.is-working .review-poster-shimmer")).not.toBeNull();
+    expect(needRow.querySelector(".simple-pass-spin")).toBeNull();
+    expect(aimHost.querySelector(".composer-aim-rowcopy .review-poster")).not.toBeNull();
+    expect(aimHost.querySelector(".composer-aim-rowcopy .review-poster-shimmer")).toBeNull();
+
+    // Moving into Working preserves the shimmer on the row's poster while AimRow remains calm.
+    await act(async () => {
+      store.report("t1", {
+        you: 0, optional: 0, working: 1, done: 0, threadOrder: 0, listLoaded: true,
+        rows: [graphic(0, 15, "Lower third", {
+          place: "working", pending: true, busy: true, on: true, word: "Revising…", workingStatus: "Revising…",
+        })],
+      });
+    });
+    const workingRow = container.querySelector('.review-sec-body[aria-label="Working"] ol > li')!;
+    expect(workingRow.querySelector(".review-poster.is-working .review-poster-shimmer")).not.toBeNull();
+    expect(workingRow.querySelector(".review-work-spin")).toBeNull();
+    expect(aimHost.querySelector(".composer-aim-rowcopy .review-poster")).not.toBeNull();
+    expect(aimHost.querySelector(".composer-aim-rowcopy .review-poster-shimmer")).toBeNull();
+
+    // Busy working conversations shimmer over their chat poster; queued ones stay calm.
+    const convButtons = [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Working"] > .conversation-row')];
+    expect(convButtons).toHaveLength(2);
+    expect(convButtons[0]!.querySelector(".review-poster.is-working .review-poster-shimmer")).not.toBeNull();
+    expect(convButtons[1]!.querySelector(".review-poster-shimmer")).toBeNull();
+  } finally {
+    aimHost.remove();
     store.dispose();
   }
 });

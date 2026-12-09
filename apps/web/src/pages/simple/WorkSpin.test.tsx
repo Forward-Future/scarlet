@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { WorkSpin } from "./WorkSpin";
+import { PosterShimmer, WorkSpin } from "./WorkSpin";
 
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
@@ -36,25 +36,25 @@ afterEach(async () => {
 
 const resize = async () => act(async () => { for (const o of [...observers]) o.cb([], o as never); });
 
-it("draws a Working row's ring afresh when it comes back into view, so it never stays frozen", async () => {
-  await act(async () => root.render(<div id="list"><WorkSpin className="review-work-spin" /></div>));
+it("draws a moment row's ring afresh when it comes back into view, so it never stays frozen", async () => {
+  await act(async () => root.render(<div id="list"><WorkSpin className="simple-pass-spin" /></div>));
   const list = container.querySelector<HTMLElement>("#list")!;
-  const first = list.querySelector(".review-work-spin")!;
+  const first = list.querySelector(".simple-pass-spin")!;
   expect(first.getAttribute("aria-hidden")).toBe("true");
 
   // A resize while it stays in view keeps the same ring turning.
   await resize();
-  expect(list.querySelector(".review-work-spin")).toBe(first);
+  expect(list.querySelector(".simple-pass-spin")).toBe(first);
 
   // Folded away (or the column steps aside for Notes mode), then shown again: a new ring starts turning.
   list.hidden = true;
   await resize();
-  expect(list.querySelector(".review-work-spin")).toBe(first);
+  expect(list.querySelector(".simple-pass-spin")).toBe(first);
   list.hidden = false;
   await resize();
-  const second = list.querySelector(".review-work-spin")!;
+  const second = list.querySelector(".simple-pass-spin")!;
   expect(second).not.toBe(first);
-  expect(list.querySelectorAll(".review-work-spin")).toHaveLength(1);
+  expect(list.querySelectorAll(".simple-pass-spin")).toHaveLength(1);
   expect(observers).toHaveLength(1);
   expect(observers[0]!.el).toBe(second);
 
@@ -63,5 +63,38 @@ it("draws a Working row's ring afresh when it comes back into view, so it never 
   await resize();
   list.hidden = false;
   await resize();
-  expect(list.querySelector(".review-work-spin")).not.toBe(second);
+  expect(list.querySelector(".simple-pass-spin")).not.toBe(second);
+});
+
+it("draws a Working thumbnail shimmer afresh when it comes back into view, so its animation never stays frozen", async () => {
+  await act(async () => root.render(<div id="list"><PosterShimmer /></div>));
+  const list = container.querySelector<HTMLElement>("#list")!;
+  const first = list.querySelector(".review-poster-shimmer")!;
+  expect(first.getAttribute("aria-hidden")).toBe("true");
+  expect(first.querySelector(".review-poster-shimmer-swirl")).not.toBeNull();
+  expect(first.querySelector(".review-poster-shimmer-counter")).not.toBeNull();
+  expect(first.querySelector(".review-poster-shimmer-rim")).not.toBeNull();
+
+  // Resizing while visible keeps the same shimmer running smoothly.
+  await resize();
+  expect(list.querySelector(".review-poster-shimmer")).toBe(first);
+
+  // Folding Working or switching into Notes mode, then returning: remounts cleanly so WKWebView resumes animating.
+  list.hidden = true;
+  await resize();
+  expect(list.querySelector(".review-poster-shimmer")).toBe(first);
+  list.hidden = false;
+  await resize();
+  const second = list.querySelector(".review-poster-shimmer")!;
+  expect(second).not.toBe(first);
+  expect(list.querySelectorAll(".review-poster-shimmer")).toHaveLength(1);
+  expect(observers).toHaveLength(1);
+  expect(observers[0]!.el).toBe(second);
+
+  // And again on subsequent hide/show cycles.
+  list.hidden = true;
+  await resize();
+  list.hidden = false;
+  await resize();
+  expect(list.querySelector(".review-poster-shimmer")).not.toBe(second);
 });

@@ -14,7 +14,7 @@ import { doneInTimelineOrder, type RailSection, type RailStore, type UnifiedRail
 import { letGo, type HoveredReviewRow, type Nest } from "./types";
 import { WorkingElapsed } from "./WorkingElapsed";
 import { latestVisualMediaId } from "./workingThumbnail";
-import { WorkSpin } from "./WorkSpin";
+import { PosterShimmer, WorkSpin } from "./WorkSpin";
 
 /**
  * The unified Edits and conversations list beside the video: every section (Needs review, Working, Done)
@@ -54,13 +54,17 @@ function InterruptedConversation({ projectId, notice, label, opened, asks, open 
 
 type PosterOutcome = "kept" | "rejected";
 
-function ReviewPoster({ src, chat, outcome }: { src?: string; chat?: boolean; outcome?: PosterOutcome }) {
+function ReviewPoster({ src, chat, outcome, working }: {
+  src?: string; chat?: boolean; outcome?: PosterOutcome; working?: boolean;
+}) {
   const [failed, setFailed] = useState<string>();
-  return <span className="review-poster" aria-hidden="true">
+  const showWorking = !!working && !outcome;
+  return <span className={showWorking ? "review-poster is-working" : "review-poster"} aria-hidden="true">
     <Icon name={chat ? "chat" : "film"} size={19} />
     {src && failed !== src && <img src={src} loading="lazy" alt=""
       onLoad={e => { e.currentTarget.dataset.loaded = ""; }}
       onError={() => setFailed(src)} />}
+    {showWorking && <PosterShimmer />}
     {outcome && <span className={outcome === "kept" ? "review-poster-kept" : "review-poster-rejected"}>
       <Icon name={outcome === "kept" ? "check" : "x"} size={22} />
     </span>}
@@ -72,14 +76,14 @@ function hasThumbnailContext(task?: Task): boolean {
   return !!(c && (c.mediaId || c.markedRange?.mediaId || c.mediaIds?.length || c.attachments?.length || c.clipIds?.length));
 }
 
-function WorkingRowPoster({ task, activeTaskId, chat, outcome, resolve }: {
-  task?: Task; activeTaskId?: string; chat?: boolean; outcome?: PosterOutcome;
+function WorkingRowPoster({ task, activeTaskId, chat, outcome, working, resolve }: {
+  task?: Task; activeTaskId?: string; chat?: boolean; outcome?: PosterOutcome; working?: boolean;
   resolve(task?: Task, inspectedMediaId?: string): string | undefined;
 }) {
   const inspectedMediaId = useProjectStore(s =>
     activeTaskId && s.current ? latestVisualMediaId(s.current.taskEvents[activeTaskId], s.current.media) : undefined,
   );
-  return <ReviewPoster src={resolve(task, inspectedMediaId)} chat={chat} outcome={outcome} />;
+  return <ReviewPoster src={resolve(task, inspectedMediaId)} chat={chat} outcome={outcome} working={working} />;
 }
 
 export function ReviewRail({ conversations, projectId, store, open, onOpen, selected, spotlightRows, quietWorking = false, onStopWorking, onHover, hidden = false }: {
@@ -125,7 +129,6 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
       const active = section === "working" ? r.thread.active : undefined;
       const busy = section === "working" && (!active || isWorkingTask(active.state));
       const work = section === "working" ? <>
-        {busy && <WorkSpin className="review-work-spin" />}
         <WorkingElapsed taskIds={active ? [active.id] : undefined} tasks={r.thread.tasks}
           change={active ? undefined : r.thread.latest} since={active ? undefined : (r.thread.updatedAt || r.thread.createdAt)}
           paused={paused} active={open.working && !hidden} trailingDot />
@@ -134,7 +137,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
           : busy ? "Working…" : paused ? "Paused" : "Queued"}</span>
       </> : undefined;
       return <ConversationButton key={r.thread.id} thread={r.thread} status={r.status} subtitle={r.subtitle} answer={section === "you" ? r.answer : undefined} answerTime={r.answerTime}
-        work={work} selected={conversations.selectedRow ? undefined : conversations.selected} open={openConversation} />;
+        work={work} working={busy} selected={conversations.selectedRow ? undefined : conversations.selected} open={openConversation} />;
     });
   const reviewQuestions = conversationRows("you"), doneQuestions = conversationRows("done");
   const workingConversations = conversationRows("working");
@@ -263,12 +266,13 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
           ? thread?.tasks.find(t => t.id === row.workingRunId)
           : undefined;
         const posterTask = hasThumbnailContext(matchedTask) ? matchedTask : rootTask ?? matchedTask;
-        const poster = (expanded || row.on) && row.placeLabel && conversations.workingThumbnail
+        const posterWorking = inlineWork ? row.busy : spinning;
+        const makePoster = (activePoster: boolean) => (expanded || row.on) && row.placeLabel && conversations.workingThumbnail
           ? <WorkingRowPoster task={posterTask} activeTaskId={activeTask ? activeTask.id : undefined}
-              chat={request && request.tasks.length > 1} outcome={posterOutcome}
+              chat={request && request.tasks.length > 1} outcome={posterOutcome} working={activePoster}
               resolve={conversations.workingThumbnail} />
           : <ReviewPoster src={(expanded || row.on) && !row.placeLabel ? conversations.thumbnail(row.displayAt) : undefined}
-              chat={request && request.tasks.length > 1} outcome={posterOutcome} />;
+              chat={request && request.tasks.length > 1} outcome={posterOutcome} working={activePoster} />;
         const itemClass = [leaving && "is-leaving", arriving && "is-arriving", canStopRow && "has-stop"].filter(Boolean).join(" ") || undefined;
         const spotlight = !spotlightRows ? undefined : spotlightRows.has(row.key) ? "match" : "dim";
         return <li key={row.key} className={itemClass}
@@ -294,13 +298,14 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
             })}
             onPointerEnter={() => onHover?.(row.mark, row.hover)}
             onPointerLeave={() => onHover?.()}>
-            {poster}
+            {makePoster(posterWorking)}
             <span className="simple-pass-label">
-              {spinning && key !== "working" && <WorkSpin className="simple-pass-spin" />}
               <span className="simple-pass-words simple-edit-words">{request ? editConversation(request).title : row.label}
                 {inlineWork ? <small className="review-work-line">
-                  {!request && <span className="review-poster-time">{rowTime}</span>}
-                  {row.busy && <WorkSpin className="review-work-spin" />}
+                  {!request && <>
+                    <span className="review-poster-time">{rowTime}</span>
+                    <span className="review-work-dot" aria-hidden="true">·</span>
+                  </>}
                   <WorkingElapsed taskIds={row.workingTaskIds} runId={row.workingRunId} tasks={thread?.tasks}
                     change={!row.workingTaskIds?.length ? thread?.latest : undefined} since={row.workingSince}
                     paused={paused} active={expanded && !hidden} trailingDot />
@@ -342,7 +347,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
                 if (ids?.length) onStopWorking!(ids, !row.busy);
               })}>{row.busy ? "Stop" : "Remove"}</button>
           </span>}
-          <AimRow on={row.on}>{poster}{lead}<AimWords text={row.label} />{row.version > 0 && <EditVersion n={row.version} />}</AimRow>
+          <AimRow on={row.on}>{row.on ? makePoster(false) : null}{lead}<AimWords text={row.label} />{row.version > 0 && <EditVersion n={row.version} />}</AimRow>
           {row.nests.map(nest => nest.node)}
           {moment?.unfolded && <ol className="simple-pass-list is-moment" aria-label="Edits in this moment">
             {moment.subRows.map(m => (
