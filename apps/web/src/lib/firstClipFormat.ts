@@ -1,4 +1,4 @@
-import { hasInitialTimeline, ProjectSettings, videoFormat, type MediaAsset, type Project } from "@scarlet/timeline";
+import { betterVideoFormat, hasInitialTimeline, ProjectSettings, videoFormat, type MediaAsset, type Project } from "@scarlet/timeline";
 import { useProjectStore } from "../stores/project";
 import { engineUnavailable, errorMessage } from "./client";
 import { clearSetsFormat, pendingImports } from "./pendingImports";
@@ -6,27 +6,7 @@ import { clearSetsFormat, pendingImports } from "./pendingImports";
 type Snapshot = Pick<Project, "id" | "settings" | "head">;
 
 type Format = NonNullable<ReturnType<typeof videoFormat>>;
-
-/** Shapes a video is published in, best first. A shape that is none of them, such as a laptop screen's, comes last. */
-const SHAPES = ["16:9", "9:16", "1:1", "4:5"];
-const rank = (format: Format) => {
-  const at = SHAPES.indexOf(format.aspect!);
-  return at < 0 ? SHAPES.length : at;
-};
-
-/** Whether one video's format is better than another's: a better shape, or the same shape at a larger size. */
-const better = (current: Format, other: Format) =>
-  rank(other) < rank(current) || (rank(other) === rank(current) && other.width! * other.height! > current.width! * current.height!);
-
-/** The best project format among a batch of imported media, or undefined when none is a video with dimensions. */
-export function bestVideoFormat(media: readonly MediaAsset[]): Format | undefined {
-  let best: Format | undefined;
-  for (const item of media) {
-    const format = videoFormat(item);
-    if (format && (!best || better(best, format))) best = format;
-  }
-  return best;
-}
+export { bestVideoFormat } from "@scarlet/timeline";
 
 /** A new project's format, chosen from every video of its first files once they are all in. */
 export interface FormatMatch {
@@ -40,7 +20,7 @@ function matcher(project: Snapshot, quiet: boolean): FormatMatch {
   let best: Format | undefined;
   const add = (media: MediaAsset) => {
     const format = videoFormat(media);
-    if (format && (!best || better(best, format))) best = format;
+    if (format && (!best || betterVideoFormat(best, format))) best = format;
   };
   return {
     add,

@@ -55,4 +55,5 @@ it("orders video send thumbnails ahead of stills, skips audio and links, and han
     "/devices/sends/s1/items/1/frame?w=480",
   ]);
   expect(sendPosterUrls(undefined)).toEqual([]);
+  expect(sendPosterUrls([{ ...sends[0]!, source: "studio" }])).toEqual([]);
 });

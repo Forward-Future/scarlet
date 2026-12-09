@@ -6,6 +6,7 @@ import { expect, it, vi } from "vitest";
 import type { SourceCacheStatus, Task } from "@scarlet/shared";
 import { createProject, type MediaAsset } from "@scarlet/timeline";
 import * as client from "../lib/client";
+import * as linkedDevices from "../lib/linkedDevices";
 import { desktop } from "../lib/desktop";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { listenForFileDrops } from "../lib/dropTargets";
@@ -935,6 +936,63 @@ it("spans a lone raw clip full width and places Preparing N files beside Pause i
     expect(head.textContent).toContain("Raw files1");
     expect(head.textContent).toContain("Preparing 1 file");
     expect(head.querySelector('button[title="Pause media processing"]')?.textContent).toBe("Pause");
+  });
+});
+
+it.each(["empty", "populated"])("adds a video from an online computer when the local project is %s", async library => {
+  const here = { id: "here", name: "Laptop" };
+  const studio = { id: "studio", name: "Mac Studio", online: true };
+  vi.spyOn(linkedDevices, "useDeviceList").mockReturnValue({
+    view: { state: "on", device: here, peers: [
+      { ...here, online: true }, { id: "other", name: "Offline", online: true, status: "reconnecting" }, studio,
+    ] },
+    peers: [], refresh: vi.fn(), error: "",
+  });
+  const receive = vi.spyOn(linkedDevices, "deviceCall").mockResolvedValue({ ok: true });
+  const peer = vi.spyOn(client, "clientForDevice").mockReturnValue(api);
+  vi.spyOn(api, "libraryMedia").mockResolvedValue({
+    canSendVideos: true,
+    projects: [{ id: "prj_studio", name: "Studio Raw", files: [
+      { id: "med_pick", name: "B-cam.mov", kind: "video", duration: 95, storage: "library", hash: "hash-b" },
+      { id: "med_other", name: "A-cam.mov", kind: "video", duration: 12, storage: "library", hash: "hash-a" },
+    ] }],
+  });
+  const media = library === "empty" ? [] : [fixtureVideo({ hash: "hash-a" })];
+  await showMedia({ media }, async container => {
+    const buttons = () => [...container.querySelectorAll("button")];
+    const open = buttons().find(button => button.textContent?.trim() === "From another computer…")!;
+    expect(!!open.closest(".media-empty")).toBe(library === "empty");
+    await act(async () => open.click());
+    expect(peer).toHaveBeenCalledWith(studio.id);
+    expect(container.querySelector("dialog[open]")?.textContent).toContain("Videos on Mac Studio");
+    expect(container.textContent.includes("Already in project")).toBe(library !== "empty");
+    expect(container.querySelector('[aria-label="Videos from"]')).toBeNull();
+    await act(async () => container.querySelector<HTMLInputElement>(".remote-video-row input")!.click());
+    await act(async () => buttons().find(button => button.textContent?.trim() === "Add 1 video")!.click());
+    expect(receive).toHaveBeenCalledWith("/receive", "POST", {
+      source: studio.id, projectId: PRJ, videos: [{ id: "med_pick", source: "project", importId: expect.any(String) }],
+    });
+    expect(container.querySelector("dialog[open]")).toBeNull();
+  });
+});
+
+it("shows only transfers into the current local project and hides the empty state while receiving", async () => {
+  const job = { id: "in", projectId: PRJ, destination: "here", state: "sending" as const, name: "studio.mov", file: 1, files: 1, sent: 1, total: 10 };
+  vi.spyOn(linkedDevices, "useDeviceList").mockReturnValue({
+    view: { state: "on", device: { id: "here", name: "Laptop" }, peers: [{ id: "studio", name: "Mac Studio", online: true }] },
+    peers: [], refresh: vi.fn(), error: "",
+  });
+  vi.spyOn(linkedDevices, "cachedComputer").mockReturnValue({ name: "Mac Studio" });
+  const sends = vi.spyOn(linkedDevices, "useFileSends").mockReturnValue([
+    { ...job, source: "studio" },
+    { ...job, id: "out", destination: "studio", name: "outbound.mov" },
+    { ...job, id: "elsewhere", source: "studio", name: "elsewhere.mov", projectId: "prj_other" },
+  ]);
+  await showMedia({ media: [] }, async container => {
+    expect(sends).toHaveBeenCalledWith(true);
+    expect(container.querySelectorAll(".file-send")).toHaveLength(1);
+    expect(container.textContent).toContain("Receiving studio.mov from Mac Studio");
+    expect(container.textContent).not.toContain("No media yet");
   });
 });
 

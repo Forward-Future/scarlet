@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { SourceCacheStatus } from "@scarlet/shared";
 import type { AudioStreamInfo, AudioTrackSelection, MediaAsset } from "@scarlet/timeline";
@@ -15,8 +15,10 @@ import { ImportTranscriptionNotice, RetranscribeCorner, TranscriptLine, useImpor
 import { UploadList, type useUploader } from "../components/media/UploadDropzone";
 import { ImportProgress, preparationStep } from "../components/media/ImportProgress";
 import { RemoteLibraryModal } from "../components/media/RemoteLibraryVideos";
+import { LinkedVideosModal } from "../components/media/LinkedVideos";
 import { SendProgress } from "../components/media/SendProgress";
-import { cachedComputer, useFileSends } from "../lib/linkedDevices";
+import { cachedComputer, useDeviceList, useFileSends } from "../lib/linkedDevices";
+import { peerStatus } from "../lib/deviceScope";
 import { MediaStatusLine } from "../components/media/MediaStatusLine";
 import { cacheLabel, cachePercent, useSourceCaches } from "../components/media/sourceCaches";
 import { useMediaProcessing } from "../components/media/useMediaProcessing";
@@ -175,8 +177,13 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
   // A file being copied in holds the picker until it is in. A link can download for minutes, and more files can wait behind it.
   const adding = picking || (!!localImport && !isLink(localImport.path));
   const remoteComputer = activeDevice ? { id: activeDevice, ...cachedComputer(activeDevice) } : undefined;
-  // On another computer’s project, the files this one is still sending to it.
-  const sends = useFileSends(!!activeDevice).filter(s => s.projectId === current?.id && s.destination === activeDevice);
+  const { view: devices } = useDeviceList();
+  const onlinePeers = useMemo(() => devices?.state === "on"
+    ? devices.peers.filter(peer => peer.id !== devices.device.id && peerStatus(peer) === "online")
+    : [], [devices]);
+  // A project can share its ID with a copy on another computer. Match its home as well.
+  const sends = useFileSends(!!activeDevice || !!devices?.peers.length)
+    .filter(s => s.projectId === current?.id && (s.source ? !activeDevice : s.destination === activeDevice));
   const caches = useSourceCaches();
   const [cacheError, setCacheError] = useState("");
   const [relinkingId, setRelinkingId] = useState<string | null>(null);
@@ -242,7 +249,10 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
     </div>
   ) : null;
 
-  const showHeaderAdd = media.length > 0 || Boolean(remoteComputer && (localImport || sends.length > 0));
+  const canBrowse = !!remoteComputer || onlinePeers.length > 0;
+  const browseLabel = remoteComputer ? `From ${remoteComputer.name}` : "From another computer…";
+  const browseIcon = remoteComputer ? <ComputerIcon device={remoteComputer} size={12} /> : <Icon name="desktop-pc" size={12} />;
+  const showHeaderAdd = media.length > 0 || Boolean(canBrowse && (localImport || sends.length > 0));
   const headerControls = (showHeaderAdd || (clips.length === 0 && processing.available)) ? (
     <>
       {clips.length === 0 && processing.available && (
@@ -251,10 +261,10 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
           <Icon name={processing.icon} size={12} />{processing.label}
         </button>
       )}
-      {showHeaderAdd && remoteComputer && (
+      {showHeaderAdd && canBrowse && (
         <button type="button" className="btn-ghost media-header-add media-header-remote" disabled={adding}
-          title={`Add videos already on ${remoteComputer.name}`} onClick={() => setRemotePickerOpen(true)}>
-          <ComputerIcon device={remoteComputer} size={12} /><span>From {remoteComputer.name}</span>
+          title={remoteComputer ? `Add videos already on ${remoteComputer.name}` : "Add videos from another computer"} onClick={() => setRemotePickerOpen(true)}>
+          {browseIcon}<span>{browseLabel}</span>
         </button>
       )}
       {media.length > 0 && <button type="button" className="btn-ghost media-header-add" aria-describedby="media-file-types" disabled={adding} onClick={addFiles}>
@@ -443,18 +453,18 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
           <ImportProgress localImport={localImport} />
         </div>
       )}
-      {sends.map(send => <div key={send.id} className="card mb-3 px-3 py-2.5"><SendProgress send={send} detailed /></div>)}
+      {sends.map(send => <div key={`${send.source ?? ""}/${send.id}`} className="card mb-3 px-3 py-2.5"><SendProgress send={send} detailed /></div>)}
       <InlineError>{processing.error || pickerError || cacheError || relinkError}</InlineError>
       <UploadList items={items} onDismiss={dismiss} />
       {media.length === 0 ? (
         !localImport && !sends.length && <div className="media-empty"><EmptyState icon="upload" title="No media yet" body={`Drop files here (${MEDIA_FORMATS}), or add footage later.`} action={
-          remoteComputer ? (
+          canBrowse ? (
             <div className="flex flex-wrap items-center justify-center gap-2">
               <button type="button" className="btn-primary" aria-describedby="media-file-types" disabled={adding} onClick={addFiles}>
                 <Icon name="upload" /> Choose files
               </button>
               <button type="button" className="btn-ghost" disabled={adding} onClick={() => setRemotePickerOpen(true)}>
-                <ComputerIcon device={remoteComputer} size={14} /> From {remoteComputer.name}
+                {browseIcon} {browseLabel}
               </button>
             </div>
           ) : (
@@ -492,6 +502,9 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
           existingMedia={media}
           onClose={() => setRemotePickerOpen(false)}
         />
+      )}
+      {remotePickerOpen && !activeDevice && (
+        <LinkedVideosModal devices={onlinePeers} projectId={current.id} existingMedia={media} onClose={() => setRemotePickerOpen(false)} />
       )}
       {/* The project's copy is deleted with it, so it asks first, as every press that deletes does. The dialog says why the engine wouldn't. */}
       {removal && <ConfirmDialog open danger onClose={() => setRemoval(null)} title={`Remove “${removal.name}”?`} confirmLabel="Remove"

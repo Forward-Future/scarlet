@@ -27,7 +27,7 @@ export function storageRoutes(ctx: Ctx) {
       libraryMedia(ctx),
       listFolderVideos(ctx, { signal: c.req.raw.signal }),
     ]);
-    return c.json({ projects, folderVideos });
+    return c.json({ projects, folderVideos, canSendVideos: true });
   });
   // Thumbnail frame for a video in Scarlet's default video folder or an enabled shared folder.
   r.get("/storage/folder-videos/:videoId/frame", async c => {

@@ -18,7 +18,7 @@ import { actorFor, logActivity, quote } from "./activity.js";
 import { audioLane } from "./audioWork.js";
 import { hearsSameTrack, remakeTrackPreview } from "./audioTrackChange.js";
 import { editorFirst } from "./editorFirst.js";
-import { chosenAt } from "./filesOnTheWay.js";
+import { awaitingVideoFormat, chosenAt } from "./filesOnTheWay.js";
 import { downloadImport } from "./importUrl.js";
 import { checkLibraryVideo } from "./libraryMedia.js";
 import { syncLinkedMediaAllowlist } from "./mediaPath.js";
@@ -567,6 +567,7 @@ export async function ingestMedia(
       const format = !opts.deferFormat && videoFormat(asset);
       // Reading a new timeline can initialize its empty head before the first video has finished importing.
       const match = format && !ctx.repos.projects.formatSet(project.id) && hasInitialTimeline(current) &&
+        !awaitingVideoFormat(ctx, project.id) &&
         JSON.stringify(current.settings) === JSON.stringify(ProjectSettings.parse({}));
       const media = ctx.repos.projects.putMedia(project.id, asset, "ingesting");
       recordMediaAdded(ctx, asset);

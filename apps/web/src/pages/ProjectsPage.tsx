@@ -84,7 +84,7 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
   const sendsByProject = useMemo(() => {
     const groups = new Map<string, FileSend[]>();
     for (const send of sends) {
-      const key = send.destination + "/" + send.projectId;
+      const key = (send.source ? "local" : send.destination) + "/" + send.projectId;
       const group = groups.get(key);
       if (group) group.push(send);
       else groups.set(key, [send]);
@@ -184,7 +184,7 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
           const key = libraryKey(p);
           return <ProjectCard key={key} p={p} here={here} homes={homes} refresh={refresh}
             move={moves.find(m => m.projectId === p.id && m.source === (p.device?.id ?? here?.id))}
-            onMove={reloadMoves} sends={p.device ? sendsByProject.get(key) : undefined}
+            onMove={reloadMoves} sends={sendsByProject.get(key)}
             notice={notice} selected={selected.has(key)} selecting={count > 0 || busy}
             onSelect={select} lastEdited={relTime(p.updatedAt)} />;
         })}

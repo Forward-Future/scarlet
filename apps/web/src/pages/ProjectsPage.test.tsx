@@ -1081,6 +1081,42 @@ it("hides the devices dropdown and per-project device labels unless multiple dev
   }
 });
 
+it("keeps incoming files on the local project row when a linked computer has the same project ID", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const previous = useProjectStore.getState();
+  const db = buildDb();
+  const project = { ...db.summaries[PRJ]!, name: "Local cut", poster: null };
+  const here = { id: "here", name: "Laptop" };
+  const studio = { id: "studio", name: "Mac Studio", online: true };
+  vi.spyOn(linkedDevices, "useDeviceList").mockReturnValue({
+    view: { state: "on", device: here, peers: [studio] },
+    peers: [{ ...studio, projects: [{ ...project, name: "Studio cut" }] }], refresh: vi.fn(), error: "",
+  });
+  const job = { projectId: PRJ, state: "sending" as const, file: 1, files: 1, sent: 20, total: 50 };
+  vi.spyOn(linkedDevices, "useFileSends").mockReturnValue([
+    { ...job, id: "in", source: studio.id, destination: here.id, name: "studio.mov" },
+    { ...job, id: "out", destination: studio.id, name: "laptop.mov" },
+  ]);
+  vi.spyOn(linkedDevices, "useProjectMoves").mockReturnValue({ moves: [], reload: vi.fn() });
+  vi.spyOn(api, "projects").mockResolvedValue({ projects: [project] });
+  vi.spyOn(api, "trash").mockResolvedValue({ projects: [] });
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings });
+  useProjectStore.setState({ list: [project], listStatus: "ready", current: null });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<MemoryRouter><ProjectsPage /></MemoryRouter>));
+    const progress = (name: string) => container.querySelector(`[aria-label="Open ${name}"]`)?.closest(".project-entry")?.querySelector(".file-send-head > span");
+    expect(progress("Local cut")?.textContent).toBe("Receiving studio.mov");
+    expect(progress("Studio cut")?.textContent).toBe("Sending laptop.mov");
+  } finally {
+    await act(() => root.unmount());
+    useProjectStore.setState(previous, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("reads the Trash again as soon as a project on another computer goes to it, while the library still lists it", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const previous = useProjectStore.getState();

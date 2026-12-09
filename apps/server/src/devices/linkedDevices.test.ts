@@ -7,7 +7,7 @@ import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serve } from "@hono/node-server";
-import { ScarletClient, type ComputerKind, type FileSend } from "@scarlet/shared";
+import { ScarletClient, TASK_HEADER, type ComputerKind, type FileSend } from "@scarlet/shared";
 import { createProject, timelineFromKeepRanges } from "@scarlet/timeline";
 import { WebSocket } from "ws";
 import { afterEach, expect, it, onTestFailed, vi } from "vitest";
@@ -17,7 +17,7 @@ import { ensureGraphics } from "../db.js";
 import { accessToken } from "../auth.js";
 import { attachWebSocket } from "../ws.js";
 import { AppUpdates } from "./appUpdates.js";
-import { DeviceLinks } from "./links.js";
+import { DeviceLinks, jsonRequest } from "./links.js";
 import { chassisKind, macBatteryIsBuiltIn } from "./computerKind.js";
 import { Hello, readReply } from "./transport.js";
 import type { LinkNet, NetFactory, NetOptions, NetStatus } from "./net.js";
@@ -251,6 +251,163 @@ it("lists videos on a linked computer without leaking paths and adds them to a n
   expect(media.id).not.toBe("med_clip");
   expect(media.storage).toBeUndefined();
   expect((await remote.media(targetProject.id)).media.map(m => m.id)).toEqual([media.id]);
+});
+
+function deviceRequest(local: { baseUrl: string; token: string }, path: string, method = "GET", body?: unknown) {
+  return fetch(local.baseUrl + "/api/devices" + path, {
+    method,
+    headers: { authorization: "Bearer " + local.token, "content-type": "application/json" },
+    ...(body !== undefined && { body: JSON.stringify(body) }),
+  });
+}
+
+it("receives selected project and folder videos on this computer with their original names and bytes, once per import", async () => {
+  const { laptop, studio } = await paired();
+  const { ffmpeg } = await import("../render/ffmpeg.js");
+  const { project: shoot } = await studio.client.createProject({ name: "Shoot" });
+  const { project } = await laptop.client.createProject({ name: "Recut" });
+  studio.ctx.paths.ensureProject(shoot.id);
+  const folder = join(studio.root, "Shared recordings");
+  await mkdir(folder, { recursive: true });
+  await studio.client.updateSettings({ remoteVideoFolders: [folder] });
+  const camera = join(studio.ctx.paths.media(shoot.id), "med_camera.mp4");
+  const screen = join(folder, "Screen.mp4");
+  await ffmpeg(["-f", "lavfi", "-i", "color=blue:size=180x320:d=1", "-c:v", "libx264", "-y", camera]);
+  await ffmpeg(["-f", "lavfi", "-i", "color=red:size=320x180:d=1", "-c:v", "libx264", "-y", screen]);
+  studio.ctx.repos.projects.putMedia(shoot.id, {
+    id: "med_camera", name: "Interview A-cam.mp4", path: "med_camera.mp4", kind: "video",
+  }, "ready");
+
+  const listing = await laptop.remote(studio.links).libraryMedia();
+  expect(listing.canSendVideos).toBe(true);
+  const videos = [
+    { source: "project", id: listing.projects[0]!.files[0]!.id, importId: crypto.randomUUID() },
+    { source: "folder", id: listing.folderVideos![0]!.id, importId: crypto.randomUUID() },
+  ];
+  const request = () => deviceRequest(laptop, "/receive", "POST", { source: studio.links.id, projectId: project.id, videos });
+  const started = await request();
+  expect([started.status, await started.json()]).toEqual([202, { ok: true }]);
+  await vi.waitFor(() => expect(studio.links.sends.list()).toEqual([]), { timeout: 20_000 });
+  // The landscape video wins over the portrait recording that got here first.
+  await vi.waitFor(() => expect(laptop.ctx.repos.projects.header(project.id)?.settings).toMatchObject({
+    width: 320, height: 180, aspect: "16:9",
+  }), { timeout: 6_000 });
+  for (const [index, path] of [camera, screen].entries()) {
+    const clip = laptop.ctx.repos.projects.importedMedia(project.id, videos[index]!.importId);
+    const original = await readFile(path);
+    expect(clip).toMatchObject({
+      name: index === 0 ? "Interview A-cam.mp4" : "Screen.mp4", kind: "video",
+      hash: createHash("sha256").update(original).digest("hex"),
+    });
+    const local = await fetch(laptop.client.mediaFileUrl(clip!.id));
+    expect(Buffer.from(await local.arrayBuffer())).toEqual(original);
+  }
+
+  // A lost response may cause New project to repeat the request after both videos have already arrived.
+  expect((await request()).status).toBe(202);
+  await vi.waitFor(() => expect(studio.links.sends.list()).toEqual([]), { timeout: 10_000 });
+  expect((await laptop.client.media(project.id)).media).toHaveLength(2);
+  expect((await studio.client.media(shoot.id)).media.map(m => m.id)).toEqual(["med_camera"]);
+
+  // Turning off a shared folder revokes even a selection made while the folder was still enabled.
+  await studio.client.updateSettings({ remoteVideoFolders: [] });
+  const revoked = await deviceRequest(laptop, "/receive", "POST", {
+    source: studio.links.id, projectId: project.id, videos: [{ ...videos[1], importId: crypto.randomUUID() }],
+  });
+  expect(revoked.status).toBe(404);
+  expect(studio.links.sends.list()).toEqual([]);
+});
+
+it("keeps incoming video progress and controls scoped to the computer that requested the videos", async () => {
+  const { laptop, studio, account } = await paired();
+  const other = await machine("Office", account);
+  await other.links.signIn();
+  await linked(other.links, studio.links);
+  const { project } = await laptop.client.createProject({ name: "Recut" });
+  const { project: shoot } = await studio.client.createProject({ name: "Shoot" });
+  const path = join(studio.root, "original.mp4");
+  await writeFile(path, "footage");
+  studio.ctx.repos.projects.putMedia(shoot.id, {
+    id: "med_original", name: "Recording.mp4", path, kind: "video", storage: "linked",
+  }, "ready");
+  // Keep the transfer pending deterministically, even on a fast loopback connection.
+  const receive = laptop.links.incomingSends.receive.bind(laptop.links.incomingSends);
+  vi.spyOn(laptop.links.incomingSends, "receive").mockImplementation((peer, url, req) =>
+    url.pathname.endsWith("/open") ? Promise.resolve(new Response(null, { status: 503 })) : receive(peer, url, req));
+  const body = {
+    source: studio.links.id, projectId: project.id,
+    videos: [{ source: "project", id: "med_original", importId: crypto.randomUUID() }],
+  };
+  const progress = async () => (await (await deviceRequest(laptop, "/sends")).json() as { sends: FileSend[] }).sends;
+  expect((await deviceRequest(laptop, "/receive", "POST", body)).status).toBe(202);
+  expect((await deviceRequest(laptop, "/receive", "POST", body)).status).toBe(202);
+  const sends = await progress();
+  expect(sends).toMatchObject([{
+    source: studio.links.id, destination: laptop.links.id, projectId: project.id, name: "Recording.mp4", files: 1,
+  }]);
+  expect(JSON.stringify(sends)).not.toContain(studio.root);
+  const id = sends[0]!.id;
+  expect(await (await other.links.request(studio.links.id, "/videos/sends")).json()).toEqual({ sends: [] });
+  expect((await other.links.request(studio.links.id, "/videos/sends/" + id, { method: "DELETE" })).status).toBe(404);
+  const control = "/receive/" + studio.links.id + "/" + id;
+  expect((await deviceRequest(laptop, control, "PUT", { paused: true })).status).toBe(200);
+  expect(await progress()).toMatchObject([{ id, state: "paused" }]);
+  expect((await deviceRequest(laptop, control, "PUT", { paused: false })).status).toBe(200);
+  expect((await progress())[0]?.state).not.toBe("paused");
+  expect((await deviceRequest(laptop, control, "DELETE")).status).toBe(200);
+  expect(await progress()).toEqual([]);
+  expect(studio.links.sends.list()).toEqual([]);
+  expect((await laptop.client.media(project.id)).media).toEqual([]);
+});
+
+it("explains how to update a linked computer that can list videos but cannot send them", async () => {
+  const { laptop, studio } = await paired();
+  const { project } = await laptop.client.createProject({ name: "Recut" });
+  const request = laptop.links.request.bind(laptop.links);
+  vi.spyOn(laptop.links, "request").mockImplementation((id, path, ...args) => path === "/videos/send"
+    ? Promise.resolve(new Response(null, { status: 403 }))
+    : request(id, path, ...args));
+  const response = await deviceRequest(laptop, "/receive", "POST", {
+    source: studio.links.id, projectId: project.id,
+    videos: [{ source: "project", id: "med_camera", importId: crypto.randomUUID() }],
+  });
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ error: { code: "update_required", message: expect.stringContaining("Update Scarlet") } });
+  expect(await (await deviceRequest(laptop, "/sends")).json()).toEqual({ sends: [] });
+});
+
+it("rejects remote paths, third-party destinations and videos no longer available to the linked picker", async () => {
+  const { laptop, studio } = await paired();
+  const { project } = await laptop.client.createProject({ name: "Local" });
+  const { project: shoot } = await studio.client.createProject({ name: "Shoot" });
+  const path = join(studio.root, "private.mp4");
+  await writeFile(path, "private");
+  for (const id of ["audio", "generated", "failed", "camera"]) {
+    studio.ctx.repos.projects.putMedia(shoot.id, {
+      id, name: "Recording.mp4", path, kind: id === "audio" ? "audio" : "video", storage: "linked",
+      ...(id === "generated" && { provenance: { by: "scarlet" as const } }),
+    }, id === "failed" ? "failed" : "ready");
+  }
+  const video = { id: "camera", source: "project", importId: crypto.randomUUID() };
+  const ask = (body: unknown) => laptop.links.request(studio.links.id, "/videos/send", jsonRequest(body));
+  const body = { projectId: project.id, videos: [video] };
+  expect((await ask({ ...body, destination: crypto.randomUUID() })).status).toBe(400);
+  expect((await ask({ ...body, videos: [{ ...video, path }] })).status).toBe(400);
+  expect((await studio.links.request(laptop.links.id, "/api/devices/receive", jsonRequest({ ...body, source: studio.links.id }))).status).toBe(403);
+  const taskRequest = await fetch(laptop.baseUrl + "/api/devices/receive", {
+    method: "POST", headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json", [TASK_HEADER]: "tsk_edit" },
+    body: JSON.stringify({ ...body, source: studio.links.id }),
+  });
+  expect(taskRequest.status).toBe(403);
+  expect((await deviceRequest(laptop, "/receive", "POST", { ...body, projectId: "missing", source: studio.links.id })).status).toBe(404);
+  for (const id of ["audio", "generated", "failed", "missing"]) {
+    const rejected = await ask({ ...body, videos: [video, { ...video, id, importId: crypto.randomUUID() }] });
+    expect(rejected.status).toBe(404);
+    expect(await rejected.text()).not.toContain(studio.root);
+  }
+  await studio.client.deleteProject(shoot.id);
+  expect((await ask(body)).status).toBe(404);
+  expect(studio.links.sends.list()).toEqual([]);
 });
 
 it("saves transferred videos into the peer's default video folder and lets another computer pick and import them after the original project is deleted", async () => {

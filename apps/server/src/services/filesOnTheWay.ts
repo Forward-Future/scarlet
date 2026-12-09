@@ -12,3 +12,8 @@ export function chosenAt(ctx: Ctx, projectId: string, importId: string | undefin
   return (ctx.db.prepare(`SELECT since FROM files_on_the_way WHERE project_id = ?
     AND EXISTS (SELECT 1 FROM json_each(imports) WHERE value = ?)`).get(projectId, importId) as { since: string } | undefined)?.since;
 }
+
+/** A linked selection can arrive from several computers. Match it once the last transfer finishes or is cancelled. */
+export function awaitingVideoFormat(ctx: Ctx, projectId: string) {
+  return !!ctx.db.prepare("SELECT 1 FROM files_on_the_way WHERE project_id = ? AND match_format = 1 LIMIT 1").get(projectId);
+}

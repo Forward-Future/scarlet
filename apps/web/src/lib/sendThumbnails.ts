@@ -30,6 +30,8 @@ export function sendPosterUrls(sends: FileSend[] | undefined, w = 480): string[]
   const videos: string[] = [];
   const images: string[] = [];
   for (const send of sends) {
+    // Only outbound files have a local thumbnail before they arrive in the project.
+    if (send.source) continue;
     if (send.items?.length) {
       send.items.forEach((item, index) => {
         if (!sendItemCanPreview(item.name)) return;

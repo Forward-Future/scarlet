@@ -235,7 +235,7 @@ export function useLocalComputer(): Pick<DeviceIdentity, "name" | "kind"> {
   }, []);
   return device;
 }
-/** Files this computer is sending to projects on the others. `arrived` is called when some are in, or were cancelled. */
+/** Files in transit to or from this computer. `arrived` is called when a transfer ends or is cancelled. */
 export function useFileSends(on = true, arrived?: () => void) {
   const [sends, setSends] = useState<FileSend[]>([]);
   const told = useRef(arrived);
@@ -245,15 +245,15 @@ export function useFileSends(on = true, arrived?: () => void) {
       setSends(prev => prev.length ? [] : prev);
       return;
     }
-    let live = true, timer = 0, seq = 0, ids: string[] = [];
+    let live = true, timer = 0, seq = 0, current: FileSend[] = [];
     const apply = (next: FileSend[]) => {
       setSends(next);
-      if (ids.some(id => !next.some(s => s.id === id))) told.current?.();
-      ids = next.map(s => s.id);
+      if (current.some(prev => !next.some(s => s.id === prev.id && s.source === prev.source))) told.current?.();
+      current = next;
     };
     const schedule = () => {
       clearTimeout(timer);
-      timer = window.setTimeout(() => void read(), ids.length ? 600 : 5000);
+      timer = window.setTimeout(() => void read(), current.length ? 600 : 5000);
     };
     const read = async () => {
       clearTimeout(timer);
@@ -268,7 +268,8 @@ export function useFileSends(on = true, arrived?: () => void) {
       if (detail) {
         // Supersede any older poll in flight so it cannot overwrite the fresher list returned by POST/PUT/DELETE.
         ++seq;
-        apply(detail);
+        // Send mutations can return just outbound jobs. Keep the incoming jobs from the latest poll.
+        apply(detail.some(send => send.source) ? detail : [...detail, ...current.filter(send => send.source)]);
         schedule();
       } else {
         void read();
@@ -290,10 +291,11 @@ export function useFileSends(on = true, arrived?: () => void) {
   return sends;
 }
 /** Start, pause, carry on with or cancel a send. Every place that shows them looks again at once. */
-export async function changeFileSend(method: "POST" | "PUT" | "DELETE", id = "", body?: unknown) {
+export async function changeFileSend(method: "POST" | "PUT" | "DELETE", id = "", body?: unknown, source?: string) {
   let sends: FileSend[] | undefined;
   try {
-    const reply = await deviceCall<{ sends?: FileSend[] }>("/sends" + (id && "/" + id), method, body);
+    const path = source ? `/receive/${encodeURIComponent(source)}/${encodeURIComponent(id)}` : "/sends" + (id && "/" + encodeURIComponent(id));
+    const reply = await deviceCall<{ sends?: FileSend[] }>(path, method, body);
     if (Array.isArray(reply?.sends)) sends = reply.sends;
   } finally {
     window.dispatchEvent(new CustomEvent("scarlet:file-sends", { detail: sends }));

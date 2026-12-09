@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const changeFileSend = vi.hoisted(() => vi.fn(async () => {}));
-vi.mock("../../lib/linkedDevices", () => ({ changeFileSend, cachedComputer: () => ({ name: "Mac Studio" }) }));
+vi.mock("../../lib/linkedDevices", () => ({ changeFileSend, cachedComputer: (id: string) => ({ name: id === "here" ? "MacBook" : "Mac Studio" }) }));
 const { SendProgress } = await import("./SendProgress");
 
 const send: FileSend = {
@@ -35,14 +35,14 @@ it("shows filename, speed, ETA, connection path, and controls in compact view", 
   expect(el.querySelector(".file-send-list")).toBeNull();
 
   await press("Pause");
-  expect(changeFileSend).toHaveBeenLastCalledWith("PUT", "s1", { paused: true });
+  expect(changeFileSend).toHaveBeenLastCalledWith("PUT", "s1", { paused: true }, undefined);
   await press("Cancel");
-  expect(changeFileSend).toHaveBeenLastCalledWith("DELETE", "s1", undefined);
+  expect(changeFileSend).toHaveBeenLastCalledWith("DELETE", "s1", undefined, undefined);
 
   await show({ state: "paused", phase: undefined, rate: undefined });
   expect(el.querySelector('[role="status"]')!.textContent).toBe("Paused · 25% · 1.00 GB of 4.00 GB");
   await press("Resume");
-  expect(changeFileSend).toHaveBeenLastCalledWith("PUT", "s1", { paused: false });
+  expect(changeFileSend).toHaveBeenLastCalledWith("PUT", "s1", { paused: false }, undefined);
 
   await show({ state: "waiting", phase: undefined, rate: undefined, retries: 2 });
   expect(el.querySelector('[role="status"]')!.textContent).toBe("Waiting for Mac Studio · retrying… · 25% · 1.00 GB of 4.00 GB");
@@ -51,7 +51,32 @@ it("shows filename, speed, ETA, connection path, and controls in compact view", 
   expect(el.querySelector(".file-send-head > span")!.textContent).toBe("Some files weren’t sent");
   expect(el.querySelector('[role="alert"]')!.textContent).toBe("a.mp4: No space left");
   await press("Retry");
-  expect(changeFileSend).toHaveBeenLastCalledWith("PUT", "s1", { paused: false });
+  expect(changeFileSend).toHaveBeenLastCalledWith("PUT", "s1", { paused: false }, undefined);
+});
+
+it("names the source when receiving, saves here, and controls the job on its source computer", async () => {
+  const incoming = { source: "studio", destination: "here" };
+  await show(incoming);
+  expect(el.querySelector(".file-send-head > span")!.textContent).toBe("Receiving file 1 of 2 · a.mp4");
+  expect(el.querySelector("progress")!.getAttribute("aria-label")).toBe("Receiving files from Mac Studio");
+  await press("Pause");
+  expect(changeFileSend).toHaveBeenLastCalledWith("PUT", "s1", { paused: true }, "studio");
+  await show({ ...incoming, state: "paused" }, true);
+  expect(el.querySelector(".file-send-head > span")!.textContent).toBe("Receiving file 1 of 2 from Mac Studio");
+  await press("Resume");
+  expect(changeFileSend).toHaveBeenLastCalledWith("PUT", "s1", { paused: false }, "studio");
+  await press("Cancel");
+  expect(changeFileSend).toHaveBeenLastCalledWith("DELETE", "s1", undefined, "studio");
+
+  await show({ ...incoming, state: "waiting" }, true);
+  expect(el.textContent).toContain("Waiting for Mac Studio");
+  await show({ ...incoming, phase: "finishing", items: [{ ...send.items![0]!, state: "finishing" }, send.items![1]!] }, true);
+  expect(el.textContent).toContain("Saving a.mp4 on this device");
+  expect(el.querySelector(".file-send-item-meta")!.textContent).toBe("Saving on this device…");
+  await show({ ...incoming, state: "failed" }, true);
+  expect(el.textContent).toContain("Some files weren’t received");
+  await press("Retry");
+  expect(changeFileSend).toHaveBeenLastCalledWith("PUT", "s1", { paused: false }, "studio");
 });
 
 it("shows destination, per-file progress, phases, and relay details in detailed view", async () => {

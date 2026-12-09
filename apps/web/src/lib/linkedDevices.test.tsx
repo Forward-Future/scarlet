@@ -31,7 +31,11 @@ vi.mock("./client", () => ({
       return new Response(JSON.stringify({ devices: fetchState.devices }), { status: 200, headers: { "content-type": "application/json" } });
     }
     if (path === "/api/devices/sends" || path.startsWith("/api/devices/sends/")) {
-      return new Response(JSON.stringify({ sends: fetchState.sends }), { status: init?.method === "POST" ? 202 : 200, headers: { "content-type": "application/json" } });
+      const sends = init?.method === "GET" ? fetchState.sends : fetchState.sends.filter(send => !send.source);
+      return new Response(JSON.stringify({ sends }), { status: init?.method === "POST" ? 202 : 200, headers: { "content-type": "application/json" } });
+    }
+    if (path.startsWith("/api/devices/receive/")) {
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
     }
     return new Response("{}", { status: 404 });
   }),
@@ -237,6 +241,37 @@ it("applies sends returned by changeFileSend immediately and ignores older in-fl
   // Turning the hook off clears stale sends.
   await act(async () => root.render(<Probe on={false} />));
   expect(el.querySelector("div")?.getAttribute("data-ids")).toBe("");
+});
+
+it("preserves incoming transfers on outbound updates and polls again after controlling the source", async () => {
+  const incoming: FileSend = {
+    id: "send_1", projectId: PRJ, source: studio.id, destination: here.id, state: "sending",
+    name: "a.mov", file: 1, files: 1, sent: 0, total: 1024,
+  };
+  const arrived = vi.fn();
+  function Probe() {
+    return <div>{useFileSends(true, arrived).map(s => s.name + " " + s.state).join(", ")}</div>;
+  }
+  fetchState.sends = [incoming];
+  await act(async () => root.render(<Probe />));
+  expect(el.textContent).toBe("a.mov sending");
+  const outgoing = { ...incoming, source: undefined, destination: studio.id, name: "b.mov" };
+  fetchState.sends = [outgoing, incoming];
+  await act(async () => changeFileSend("POST", "", { destination: studio.id, projectId: PRJ, sources: ["/clips/b.mov"] }));
+  expect(el.textContent).toBe("b.mov sending, a.mov sending");
+  expect(arrived).not.toHaveBeenCalled();
+  await act(async () => { window.dispatchEvent(new CustomEvent("scarlet:file-sends", { detail: fetchState.sends })); });
+  expect(el.textContent).toBe("b.mov sending, a.mov sending");
+
+  fetchState.sends = [outgoing, { ...incoming, state: "paused" }];
+  await act(async () => changeFileSend("PUT", incoming.id, { paused: true }, studio.id));
+  expect(fetchState.calls.slice(-2)).toEqual([`PUT /api/devices/receive/${studio.id}/send_1`, "GET /api/devices/sends"]);
+  expect(el.textContent).toBe("b.mov sending, a.mov paused");
+  fetchState.sends = [outgoing];
+  await act(async () => changeFileSend("DELETE", incoming.id, undefined, studio.id));
+  expect(fetchState.calls.slice(-2)).toEqual([`DELETE /api/devices/receive/${studio.id}/send_1`, "GET /api/devices/sends"]);
+  expect(el.textContent).toBe("b.mov sending");
+  expect(arrived).toHaveBeenCalledTimes(1);
 });
 
 it("loads local computer identity via /devices/self and keeps its laptop kind after the 5-minute peer cache expires", async () => {

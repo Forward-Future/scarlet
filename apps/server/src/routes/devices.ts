@@ -11,8 +11,11 @@ import { tryReuseRemoteMedia } from "../devices/mediaReuse.js";
 import { fileUpload } from "../devices/sends.js";
 import { DeviceId } from "../devices/transport.js";
 import { Id } from "../devices/files.js";
-import { badRequest, HttpError, notFound } from "../errors.js";
+import { fromLinkedComputer } from "../devices/origin.js";
+import { ReceiveVideos } from "../devices/videoRequests.js";
+import { badRequest, forbidden, HttpError, notFound } from "../errors.js";
 import { AnalysisCache } from "../services/analysisCache.js";
+import { requestAttempt } from "../services/taskAttempt.js";
 import { jsonBody, optionalNumberParam } from "./util.js";
 
 export function deviceRoutes(ctx:Ctx) {
@@ -72,8 +75,30 @@ export function deviceRoutes(ctx:Ctx) {
     const links=devices(ctx), source=c.req.param("source");
     return source===links.id ? c.json({moves:links.moves.list()}) : links.request(DeviceId.parse(source),"/move/status");
   });
-  // Files chosen on this computer for a project on another one: sent from here, with a pause and a cancel.
-  r.get("/sends", c => c.json({ sends: devices(ctx).sends.list() }));
+  // Incoming requests are owned by this desktop. Peer workspace routes never have access to its other links.
+  r.use("/receive/*", async (c, next) => {
+    if (fromLinkedComputer() || requestAttempt(c.req.raw)) throw forbidden("Only the editor can request videos from another computer.");
+    await next();
+  });
+  r.post("/receive", async c => {
+    await devices(ctx).videoRequests.start(await jsonBody(c, ReceiveVideos), c.req.raw.signal);
+    return c.json({ ok: true }, 202);
+  });
+  r.put("/receive/:source/:id", async c => {
+    const { paused } = await jsonBody(c, z.object({ paused: z.boolean() }));
+    await devices(ctx).videoRequests.change(DeviceId.parse(c.req.param("source")), z.string().uuid().parse(c.req.param("id")), c.req.raw.signal, paused);
+    return c.json({ ok: true });
+  });
+  r.delete("/receive/:source/:id", async c => {
+    await devices(ctx).videoRequests.change(DeviceId.parse(c.req.param("source")), z.string().uuid().parse(c.req.param("id")), c.req.raw.signal);
+    return c.json({ ok: true });
+  });
+  // Poll transfers in both directions. Local outbound actions don't wait on another computer to reply.
+  r.get("/sends", async c => {
+    const links = devices(ctx);
+    const incoming = await links.videoRequests.list();
+    return c.json({ sends: [...links.sends.list(), ...incoming] });
+  });
   r.post("/sends", async c => {
     const { destination, projectId, sources } = await jsonBody(c, z.object({ destination: DeviceId, projectId: Id, sources: z.array(z.string().min(1)).min(1).max(10_000) }));
     return c.json(await devices(ctx).sends.start(destination, projectId, sources), 202);

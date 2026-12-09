@@ -13,6 +13,7 @@ import { holdProjectEditing, resumeProjectEditing, resumeProjectTranscriptions }
 import { Hono } from "hono";
 import { z } from "zod/v3";
 import { EditActionRequest, EditReviewRequest, RunChoice, threadTimeline, type KeptCallRanges, type ThreadEdit, threadRevision, ThreadDisposition, CreateProjectRequest, UpdateProjectRequest, WorkspaceEditSection, type ProjectDetail } from "@scarlet/shared";
+import { awaitingVideoFormat } from "../services/filesOnTheWay.js";
 import { createProject, hasInitialTimeline, type Timeline } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
 import { PEER_HEADER, peerMediaValue } from "../devices/origin.js";
@@ -232,7 +233,7 @@ export function projectRoutes(ctx: Ctx) {
       const previous = requireProjectHeader(ctx, c.req.param("id"));
       if (expectedFormat) {
         const sameHead = previous.head === expectedFormat.head || (expectedFormat.head === null && hasInitialTimeline(previous));
-        if (ctx.repos.projects.formatSet(previous.id, true) || !sameHead || JSON.stringify(previous.settings) !== JSON.stringify(expectedFormat.settings))
+        if (ctx.repos.projects.formatSet(previous.id, true) || awaitingVideoFormat(ctx, previous.id) || !sameHead || JSON.stringify(previous.settings) !== JSON.stringify(expectedFormat.settings))
           return requireProject(ctx, previous.id);
       }
       const updated = ctx.repos.projects.update(previous.id, body);
