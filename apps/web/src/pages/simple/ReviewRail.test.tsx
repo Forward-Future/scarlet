@@ -653,19 +653,21 @@ it("shows live elapsed time on working edits, sums resumed attempts, freezes whe
     expect(convElapsed("Alternate: open on the hook")).toBe("1h 50m");
     expect(convElapsed("Render lower-third")).toBe("39s");
 
-    // Elapsed time sits in the status line directly before the live step (shimmer lives on the thumbnail),
+    // Elapsed time sits in the status line directly before the live step (active steps shimmer beside the poster),
     // leaving Stop in its own column; timed rows separate timestamp, elapsed, and step with middle dots.
     const activeLi = container.querySelector<HTMLLIElement>(`li[data-run="${prevAttempt.id}"]`)!;
     const workLineChildren = [...activeLi.querySelector(".review-work-line")!.children].map(el => el.className);
-    expect(workLineChildren).toEqual(["review-work-elapsed", "review-work-step"]);
+    expect(workLineChildren).toEqual(["review-work-elapsed", "review-work-step working-text"]);
     expect(activeLi.querySelector(".review-poster.is-working .review-poster-shimmer")).not.toBeNull();
     expect(container.querySelector(`li[data-run="${pausedTask.id}"] .review-poster-shimmer`)).toBeNull();
     expect(container.querySelector(`li[data-run="${queuedTask.id}"] .review-poster-shimmer`)).toBeNull();
+    expect(container.querySelector(`li[data-run="${pausedTask.id}"] .review-work-step.working-text`)).toBeNull();
     expect([...container.querySelectorAll(`li[data-run="${queuedTask.id}"] .review-work-line > *`)].map(el => el.className))
       .toEqual(["review-poster-time", "review-work-dot", "review-work-elapsed", "review-work-step"]);
     const convRow = [...container.querySelectorAll<HTMLButtonElement>(".conversation-row")]
       .find(b => b.querySelector(".conversation-label > span")?.textContent === "Trim the outro")!;
     expect(convRow.querySelector(".review-poster.is-working .review-poster-shimmer")).not.toBeNull();
+    expect(convRow.querySelector(".review-work-step.working-text")).not.toBeNull();
     expect(getComputedStyle(activeLi.querySelector(".simple-row-stop")!).gridColumn).toBe("-3 / -2");
 
     // Cards in the combined Edits and conversations layout show no hover tooltip; inner controls (Stop) keep theirs.
@@ -900,13 +902,98 @@ it("shimmers active rows in Needs review and Working on their poster while keepi
     expect(aimHost.querySelector(".composer-aim-rowcopy .review-poster")).not.toBeNull();
     expect(aimHost.querySelector(".composer-aim-rowcopy .review-poster-shimmer")).toBeNull();
 
-    // Busy working conversations shimmer over their chat poster; queued ones stay calm.
+    // Busy working conversations shimmer over their chat poster and live status; queued ones stay calm.
     const convButtons = [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Working"] > .conversation-row')];
     expect(convButtons).toHaveLength(2);
     expect(convButtons[0]!.querySelector(".review-poster.is-working .review-poster-shimmer")).not.toBeNull();
+    expect(convButtons[0]!.querySelector(".review-work-step.working-text")).not.toBeNull();
     expect(convButtons[1]!.querySelector(".review-poster-shimmer")).toBeNull();
+    expect(convButtons[1]!.querySelector(".review-work-step.working-text")).toBeNull();
+    expect(workingRow.querySelector(".review-work-step.working-text")?.textContent).toBe("Revising…");
   } finally {
     aimHost.remove();
+    store.dispose();
+  }
+});
+
+it("shimmers Thinking and other live Working step summaries while keeping queued, paused, and elapsed text still", async () => {
+  const { readFileSync } = await import("node:fs");
+  const workspaceCss = readFileSync(`${import.meta.dirname}/../../workspace.css`, "utf8");
+  const conversationsCss = readFileSync(`${import.meta.dirname}/conversations.css`, "utf8");
+
+  const current = useProjectStore.getState().current!;
+  const db = buildDb();
+  const baseTask = db.tasks[0]!;
+  const thinkingTask: Task = { ...baseTask, id: "tsk_thinking", instruction: "/talk-through", state: "running", summary: null, startedAt: "2026-12-09T09:00:00.000Z" };
+  const summaryTask: Task = { ...baseTask, id: "tsk_summary", instruction: "Tighten the intro", state: "running", summary: null, startedAt: "2026-12-09T09:05:00.000Z" };
+  const queuedTask: Task = { ...baseTask, id: "tsk_queued_step", instruction: "Add chapter titles", state: "queued", summary: null };
+  const threads = buildThreads({ changes: [], tasks: [thinkingTask, summaryTask, queuedTask], notes: [] });
+  const thinkingThread = threads.find(t => t.tasks.some(x => x.id === thinkingTask.id))!;
+  const summaryThread = threads.find(t => t.tasks.some(x => x.id === summaryTask.id))!;
+  const queuedThread = threads.find(t => t.tasks.some(x => x.id === queuedTask.id))!;
+
+  useProjectStore.setState({
+    current: {
+      ...current,
+      tasks: [thinkingTask, summaryTask, queuedTask],
+      taskEvents: {
+        [thinkingTask.id]: [{ type: "log", text: "", data: { kind: "reasoning" } }],
+        [summaryTask.id]: [{ type: "tool", text: "scarlet.timeline_transcript", data: { tool: "scarlet.timeline_transcript", input: {} } }],
+      },
+      handOffs: [],
+    },
+  });
+
+  const store = new RailStore();
+  try {
+    store.report("t1", {
+      you: 1, optional: 0, working: 3, done: 0, threadOrder: 0, listLoaded: true,
+      rows: [
+        graphic(0, 15, "Lingering revision", {
+          place: "you", needs: true, countsAsNeed: true, pending: true, busy: true, word: "Revising…",
+        }),
+        graphic(1, 0, "/talk-through", {
+          place: "working", placeLabel: "All", pending: true, busy: true, open: undefined,
+          workingTaskIds: [thinkingTask.id], workingRunId: thinkingTask.id,
+        }),
+        graphic(2, 80, "Tighten the intro", {
+          place: "working", pending: true, busy: true,
+          workingTaskIds: [summaryTask.id], workingRunId: summaryTask.id,
+        }),
+        graphic(3, 140, "Add chapter titles", {
+          place: "working", pending: true, busy: false, word: "Queued", workingStatus: "Queued",
+          workingTaskIds: [queuedTask.id], workingRunId: queuedTask.id,
+        }),
+      ],
+    });
+    const byRun = new Map([
+      [thinkingTask.id, thinkingThread],
+      [summaryTask.id, summaryThread],
+      [queuedTask.id, queuedThread],
+    ]);
+    await act(async () => root.render(
+      <div data-workspace="">
+        <ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false }} onOpen={vi.fn()} onStopWorking={vi.fn()}
+          conversations={emptyConversations({ threadForRow: row => row.workingRunId ? byRun.get(row.workingRunId) : undefined })} />
+      </div>,
+    ));
+
+    const thinkingLi = container.querySelector<HTMLLIElement>(`li[data-run="${thinkingTask.id}"]`)!;
+    const summaryLi = container.querySelector<HTMLLIElement>(`li[data-run="${summaryTask.id}"]`)!;
+    const queuedLi = container.querySelector<HTMLLIElement>(`li[data-run="${queuedTask.id}"]`)!;
+    const lingeringLi = container.querySelector<HTMLLIElement>(".review-rail-list ol > li")!;
+
+    expect(thinkingLi.querySelector(".review-work-step.working-text")?.textContent).toBe("Thinking");
+    expect(thinkingLi.querySelector(".review-work-elapsed.working-text")).toBeNull();
+    expect(summaryLi.querySelector(".review-work-step.working-text")?.textContent).toBe("Reading the video’s words");
+    expect(queuedLi.querySelector(".review-work-step")?.textContent).toBe("Queued");
+    expect(queuedLi.querySelector(".review-work-step.working-text")).toBeNull();
+    expect(lingeringLi.querySelector(".review-poster-status.working-text")?.textContent).toBe("Revising…");
+
+    // Shimmer stays behind prefers-reduced-motion: no-preference and preserves ellipsis visibility in WebKit.
+    expect(workspaceCss).toMatch(/@media \(prefers-reduced-motion: no-preference\) and \(forced-colors: none\)\s*\{\s*\.working-text\s*\{[^}]*animation:\s*working-text-sweep/);
+    expect(conversationsCss).toMatch(/\[data-workspace\]\s+\.review-work-step\.working-text\s*\{\s*color:\s*var\(--color-muted\);\s*\}/);
+  } finally {
     store.dispose();
   }
 });

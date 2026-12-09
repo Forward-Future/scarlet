@@ -960,7 +960,7 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
    listed under a question's line has the same mark: a filled tick once done, a turning ring while under way. */
 .req-now { align-items: flex-start; gap: 9px; padding: 4px 0; font-size: 13px; line-height: 1.45; }
 .req-now > .req-mark { margin-top: 2px; }
-.req-now-text { flex: 1; min-width: 0; color: var(--color-fg); overflow-wrap: anywhere;
+.req-now-text { flex: 0 1 auto; min-width: 0; color: var(--color-fg); overflow-wrap: anywhere;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .req-now > .req-right { align-self: center; }
 .req-mark { flex: none; display: grid; place-items: center; width: 15px; height: 15px; border-radius: 50%; border: 1.5px solid #4c4c4c; }

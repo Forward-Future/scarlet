@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { WorkingText } from "../../components/ui/WorkingText";
 import { PosterShimmer, WorkSpin } from "./WorkSpin";
 
 let container: HTMLDivElement;
@@ -97,4 +98,37 @@ it("draws a Working thumbnail shimmer afresh when it comes back into view, so it
   list.hidden = false;
   await resize();
   expect(list.querySelector(".review-poster-shimmer")).not.toBe(second);
+});
+
+it("draws shimmering WorkingText afresh when it returns to view and leaves inactive text unshimmered", async () => {
+  await act(async () => root.render(
+    <div id="list">
+      <WorkingText active className="review-work-step">Thinking</WorkingText>
+      <WorkingText active={false} className="review-work-step">Queued</WorkingText>
+    </div>,
+  ));
+  const list = container.querySelector<HTMLElement>("#list")!;
+  const [firstActive, inactive] = [...list.querySelectorAll<HTMLElement>(".review-work-step")];
+  expect(firstActive!.className).toBe("review-work-step working-text");
+  expect(firstActive!.textContent).toBe("Thinking");
+  expect(inactive!.className).toBe("review-work-step");
+  expect(inactive!.textContent).toBe("Queued");
+  // Only the active shimmering text observes visibility changes.
+  expect(observers).toHaveLength(1);
+  expect(observers[0]!.el).toBe(firstActive);
+
+  // Resizing while visible keeps the same node animating.
+  await resize();
+  expect(list.querySelector(".review-work-step.working-text")).toBe(firstActive);
+
+  // Hiding and showing the section remounts the shimmering text so WebKit resumes sweeping.
+  list.hidden = true;
+  await resize();
+  list.hidden = false;
+  await resize();
+  const secondActive = list.querySelector(".review-work-step.working-text")!;
+  expect(secondActive).not.toBe(firstActive);
+  expect(secondActive.textContent).toBe("Thinking");
+  expect(observers).toHaveLength(1);
+  expect(observers[0]!.el).toBe(secondActive);
 });

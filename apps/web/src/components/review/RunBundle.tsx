@@ -16,6 +16,7 @@ import { useClippedExpand } from "../../lib/uiHooks";
 import { taskModelName } from "../shell/TaskModelsSettings";
 import { Linked } from "../ui/Linked";
 import { Icon } from "../ui/primitives";
+import { WorkingText } from "../ui/WorkingText";
 import { ReportLink } from "../shell/ReportLink";
 import { RequestMetrics, Tokens } from "./RequestMetrics";
 
@@ -257,7 +258,7 @@ function WorkingRun(props: RunBundleProps) {
       </div>}
       <div className="req-row req-now">
         <StepMark state="working" />
-        <span role="status" title={words} className="req-now-text working-text">{words}</span>
+        <WorkingText role="status" title={words} className="req-now-text">{words}</WorkingText>
         {controls}
       </div>
     </>}
@@ -354,13 +355,13 @@ function ProgressStages({ progress, words, controls, history = false }: {
               {showControls && controls}
             </div>
             {showResult && (active
-              ? <p className="stage-result" title={item.stageResult}>{item.stageResult}</p>
+              ? <WorkingText as="p" active={!stageLive} className="stage-result" title={item.stageResult}>{item.stageResult}</WorkingText>
               : <span className="completed-result" title={item.stageResult}>{item.stageResult}</span>)}
             {active && <MilestoneList milestones={item.milestones} liveText={stageLive} />}
             {!active && stageOpen && <MilestoneList milestones={item.milestones} showAll />}
             {active && stageLive && <div className={`stage-live${hasVisibleMilestones ? " has-milestones" : ""}`}>
               {hasVisibleMilestones && <span className="stage-live-dot" aria-hidden />}
-              <div role="status" title={stageLive} className="req-now-text working-text">{stageLive}</div>
+              <WorkingText as="div" role="status" title={stageLive} className="req-now-text">{stageLive}</WorkingText>
             </div>}
           </div>
         </li>;
@@ -369,7 +370,7 @@ function ProgressStages({ progress, words, controls, history = false }: {
         <span className="stage-mark"><StepMark state="working" /></span>
         <div className="stage-body">
           <div className="stage-heading">
-            <span role="status" title={words} className="req-now-text working-text is-inline">{words}</span>
+            <WorkingText role="status" title={words} className="req-now-text is-inline">{words}</WorkingText>
             {controls}
           </div>
         </div>

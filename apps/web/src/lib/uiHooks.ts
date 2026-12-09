@@ -247,3 +247,28 @@ export function useSameItems<T>(list: T[]): T[] {
   if (!sameItems(held.current, list)) held.current = list;
   return held.current;
 }
+
+/**
+ * Remounts an animated status element whenever it comes back into view: the macOS window's web view can leave a CSS
+ * animation frozen once something hid it (a folded Working list, a closed conversation, or the edits column stepping
+ * aside in Notes mode) and showed it again, while one first drawn in view keeps animating.
+ */
+export function useVisibilityRemount<T extends HTMLElement = HTMLElement>(active = true) {
+  const [take, setTake] = useState(0);
+  const ref = useRef<T>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!active || !el || typeof ResizeObserver === "undefined") return;
+    // Hidden by anything around it, it has no box; it gets one back when shown again.
+    const inView = () => el.getClientRects().length > 0;
+    let shown = inView();
+    const watch = new ResizeObserver(() => {
+      const now = inView();
+      if (now && !shown) setTake(t => t + 1);
+      shown = now;
+    });
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [active, take]);
+  return { take, ref };
+}
