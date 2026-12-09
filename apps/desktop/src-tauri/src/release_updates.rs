@@ -38,7 +38,10 @@ fn waits(failed: &Option<(String, u32, Instant)>, version: &str, now: Instant) -
 
 /// The release manifest's entry for this copy. The Ubuntu app is always installed from the release's .deb, so it asks
 /// for that by name rather than leaving the updater to guess the kind of package from the binary.
+#[cfg(not(target_arch = "aarch64"))]
 const LINUX_TARGET: &str = "linux-x86_64-deb";
+#[cfg(target_arch = "aarch64")]
+const LINUX_TARGET: &str = "linux-aarch64-deb";
 
 /// Where the Ubuntu package puts the app. A copy anywhere else wasn't installed from it and can't be updated with it.
 const LINUX_INSTALLED_EXE: &str = "/usr/bin/scarlet-desktop";

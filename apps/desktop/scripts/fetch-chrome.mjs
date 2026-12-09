@@ -20,6 +20,8 @@ export const BUILDS = {
   "x86_64-pc-windows-msvc": { platform: "win64", sha256: "8d16d67cab7cd6a45a90af8cb56446c02afad7e5d6f2e3741f026054607b7de8" },
   "x86_64-unknown-linux-gnu": { platform: "linux64", sha256: "a471489f6d63a8bf235009d2a74f4465e9adff3c79eb8620602775a284b999af" },
 };
+/** Chrome for Testing has no build for these targets. Their packages use the system's Chrome or Chromium instead. */
+export const SYSTEM_CHROME_TARGETS = ["aarch64-unknown-linux-gnu"];
 export const chromeExecutable = target => target.includes("windows") ? "chrome-headless-shell.exe" : "chrome-headless-shell";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -45,6 +47,10 @@ async function main() {
   const args = process.argv.slice(2);
   const target = option(args, "--target") ?? process.env.TAURI_ENV_TARGET_TRIPLE ?? hostTriple();
   const build = BUILDS[target];
+  if (!build && SYSTEM_CHROME_TARGETS.includes(target)) {
+    console.log(`[chrome] Chrome for Testing has no ${target} build; Scarlet will use the installed Chrome or Chromium`);
+    return;
+  }
   if (!build) throw new Error(`[chrome] unsupported target ${target}`);
   if (args.includes("--verify-only")) {
     if (!installedChrome(target)) throw new Error(`Run pnpm desktop:chrome for ${target} before packaging`);

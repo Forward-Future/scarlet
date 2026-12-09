@@ -23,4 +23,5 @@ apps/desktop/src-tauri/gen/
 apps/desktop/src-tauri/licenses/runtime/
 apps/desktop/src-tauri/binaries/*
 !apps/desktop/src-tauri/binaries/.gitkeep
+apps/desktop/src-tauri/linux/bin/
 __pycache__/

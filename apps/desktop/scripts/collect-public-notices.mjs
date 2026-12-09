@@ -4,7 +4,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, write
 import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CHROME_VERSION } from "./fetch-chrome.mjs";
+import { CHROME_VERSION, SYSTEM_CHROME_TARGETS } from "./fetch-chrome.mjs";
 import { fetchWithRetry } from "./targets.mjs";
 
 const root = resolve(import.meta.dirname, "../../..");
@@ -162,7 +162,7 @@ async function main() {
   const [flag, explicitTarget] = process.argv.slice(2);
   const target = flag === "--target" ? explicitTarget : process.env.TAURI_ENV_TARGET_TRIPLE
     ?? execFileSync("rustc", ["-vV"], { encoding: "utf8" }).match(/^host: (\S+)/m)?.[1];
-  if ((flag && flag !== "--target") || !["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"].includes(target)) {
+  if ((flag && flag !== "--target") || !["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"].includes(target)) {
     throw new Error("Pass --target followed by a supported desktop target triple");
   }
   const dest = join(bundled, "runtime");
@@ -187,10 +187,13 @@ async function main() {
   if (!existsSync(net)) throw new Error("Run node scripts/build-net.mjs to include the linking helper and its notices.");
   cpSync(net, join(dest, "scarlet-net.txt"));
   // Chrome for Testing's headless shell carries its own credits for Chromium and every library it links.
+  // Targets without a Chrome for Testing build ship no browser, so they have no notice for one.
   const chrome = join(tauri, "binaries/chrome-headless-shell/LICENSE.headless_shell");
-  if (!existsSync(chrome)) throw new Error("Run pnpm desktop:chrome to include the headless browser and its notices.");
-  writeFileSync(join(dest, "chrome-headless-shell.txt"), `Chrome for Testing headless shell ${CHROME_VERSION}\n` +
-    `https://googlechromelabs.github.io/chrome-for-testing/\n\n${read(chrome)}\n`);
+  if (!SYSTEM_CHROME_TARGETS.includes(target)) {
+    if (!existsSync(chrome)) throw new Error("Run pnpm desktop:chrome to include the headless browser and its notices.");
+    writeFileSync(join(dest, "chrome-headless-shell.txt"), `Chrome for Testing headless shell ${CHROME_VERSION}\n` +
+      `https://googlechromelabs.github.io/chrome-for-testing/\n\n${read(chrome)}\n`);
+  }
   if (target.endsWith("windows-msvc")) cpSync(join(import.meta.dirname, "windows-runtime-notices"), dest, { recursive: true });
   console.log(`Wrote notices for Node ${process.version}, ${js.length} JavaScript/native packages and ${crates.length} ${target} crates.`);
 }

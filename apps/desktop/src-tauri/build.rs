@@ -47,6 +47,40 @@ fn build_frames(manifest: &Path, target: &str) {
     }
 }
 
+/// The Linux bundle copies its programs as resources (tauri.linux.conf.json), and Tauri merges configs per OS, not per
+/// CPU. So the config names arch-neutral paths in linux/bin, linked here to this target's builds. Tauri follows the links
+/// when it copies resources.
+#[cfg(unix)]
+fn stage_linux_sidecars(manifest: &Path, target: &str) {
+    let staged = manifest.join("linux/bin");
+    std::fs::create_dir_all(staged.join("whisper-cpu")).expect("create the staged Linux programs folder");
+    // Leave a correct link alone: `tauri dev` watches this folder, and rewriting it would rebuild the app forever.
+    let link = |from: String, to: PathBuf| {
+        if std::fs::read_link(&to).is_ok_and(|current| current == Path::new(&from)) {
+            return;
+        }
+        let _ = std::fs::remove_file(&to);
+        std::os::unix::fs::symlink(from, to).expect("link a staged Linux program");
+    };
+    for name in ["scarlet-engine", "whisper-cli", "scarlet-net"] {
+        link(format!("../../binaries/{name}-{target}"), staged.join(name));
+    }
+    // Only the x86-64 package carries a second, AVX2 whisper-cli; on other CPUs the folder holds a note.
+    let (avx2, note) = (staged.join("whisper-cpu/whisper-cli"), staged.join("whisper-cpu/README.txt"));
+    if target == "x86_64-unknown-linux-gnu" {
+        let _ = std::fs::remove_file(note);
+        link("../../../binaries/whisper-cpu/whisper-cli".into(), avx2);
+    } else if !note.exists() {
+        let _ = std::fs::remove_file(avx2);
+        std::fs::write(note, "Only the x86-64 package has an AVX2 whisper-cli.\n").expect("write the staged Whisper note");
+    }
+}
+
+#[cfg(not(unix))]
+fn stage_linux_sidecars(_: &Path, target: &str) {
+    panic!("build the {target} package on Linux");
+}
+
 fn main() {
     let target = std::env::var("TARGET").unwrap_or_default();
     println!("cargo:rustc-env=SCARLET_BUILD_TARGET={target}");
@@ -97,6 +131,9 @@ fn main() {
             println!("cargo:warning=sidecar {} not found; writing an empty placeholder (README.md, Desktop app: `pnpm desktop:ffmpeg` and `build:sea`)", sidecar.display());
             let _ = std::fs::write(&sidecar, b"");
         }
+    }
+    if target.contains("-linux-") {
+        stage_linux_sidecars(&manifest, &target);
     }
     println!("cargo:rerun-if-env-changed=SCARLET_RELEASE_CHANNEL");
     println!("cargo:rerun-if-changed=binaries");
