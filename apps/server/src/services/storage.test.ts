@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
+import { editorFirst } from "./editorFirst.js";
 import { clearClaimedCache, clearSegments, pruneCaches, segmentFiles, storageProjects } from "./storage.js";
 
 let workspace: ScarletApp;
@@ -212,4 +213,118 @@ it("evicts least-recently-used idle project caches when disk space is critically
   expect(existsSync(oldSeg)).toBe(false);
   expect(existsSync(oldProxy)).toBe(false);
   expect(existsSync(activeProxy)).toBe(true);
+});
+
+const HOUR = 3600_000;
+
+function agedFile(dir: string, name: string, hours: number, bytes = 10) {
+  const path = join(dir, name);
+  writeFileSync(path, Buffer.alloc(bytes, 1));
+  const used = new Date(Date.now() - hours * HOUR);
+  utimesSync(path, used, used);
+  return path;
+}
+
+it("trims old playback files toward 80% only after the whole library exceeds its budget", async () => {
+  const { ctx } = workspace;
+  const oldId = ctx.repos.projects.insert(createProject("Previous project")).id;
+  ctx.paths.ensureProject(oldId);
+  ctx.db.prepare("UPDATE projects SET updated_at = '2025-01-01T00:00:00.000Z' WHERE id = ?").run(oldId);
+  const old = agedFile(ctx.paths.segments(oldId), "c".repeat(64) + ".mp4", 3);
+  const older = agedFile(ctx.paths.segments(oldId), "d".repeat(64) + ".mp4", 6, 11);
+  const latest = agedFile(ctx.paths.segments(oldId), "a".repeat(64) + ".mp4", 2, 19);
+  const reusable = agedFile(ctx.paths.proxies(oldId), "med_old.mp4", 48, 20);
+  const other = agedFile(ctx.paths.segments(id), "b".repeat(64) + ".mp4", 20, 40);
+  const opts = { freeBytes: 100 * 1024 ** 3, playbackBudgetBytes: 100 };
+  expect(await pruneCaches(ctx, opts)).toEqual({ removed: 0, reclaimedBytes: 0 });
+  const extra = agedFile(ctx.paths.segments(id), "f".repeat(64) + ".mp4", 0, 1);
+  // A byte over budget: the least recently edited project gives up its oldest sections first.
+  expect(await pruneCaches(ctx, opts)).toEqual({ removed: 2, reclaimedBytes: 21 });
+  for (const file of [old, older]) expect(existsSync(file)).toBe(false);
+  for (const file of [latest, reusable, other, extra]) expect(existsSync(file)).toBe(true);
+});
+
+it("includes completed playback renders but leaves the current preview, exports, uploads and recent files alone", async () => {
+  const { ctx } = workspace;
+  ctx.db.prepare("UPDATE projects SET head = 'v2' WHERE id = ?").run(id);
+  const render = (name: string, kind: string, extra: Record<string, unknown> = {}, path = name + ".mp4") => {
+    ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)").run(name, id, name, "v2", kind, "done",
+      JSON.stringify({ id: name, path, quality: "preview", ...extra }), new Date().toISOString());
+    return agedFile(ctx.paths.renders(id), path, 2);
+  };
+  const preview = render("rnd_play", "playback");
+  const keep = [
+    render("rnd_head", "full"), render("rnd_export", "export"),
+    render("rnd_owner", "segment", { export: { owner: "saving" } }),
+    render("rnd_upload", "segment", { youtubeUploadId: "upload" }),
+    render("rnd_shared", "segment"), render("rnd_saved", "export", {}, "rnd_shared.mp4"),
+    agedFile(ctx.paths.segments(id), "a".repeat(64) + ".mp4", 0.5),
+    agedFile(ctx.paths.proxies(id), "med_new.mp4", 20),
+    agedFile(ctx.paths.proxies(id), "med_incomplete.part.mp4", 2),
+    agedFile(ctx.paths.media(id), "camera.mp4", 72),
+  ];
+  const recentlyRead = agedFile(ctx.paths.segments(id), "b".repeat(64) + ".mp4", 4);
+  utimesSync(recentlyRead, new Date(), new Date(Date.now() - 4 * HOUR));
+  keep.push(recentlyRead);
+  const proxy = agedFile(ctx.paths.proxies(id), "med_old.mp4", 25);
+  expect(await pruneCaches(ctx, { playbackBudgetBytes: 1, freeBytes: 100 * 1024 ** 3 }))
+    .toEqual({ removed: 2, reclaimedBytes: 20 });
+  expect(existsSync(preview)).toBe(false);
+  expect(existsSync(proxy)).toBe(false);
+  for (const file of keep) expect(existsSync(file)).toBe(true);
+});
+
+it("defers budget cleanup during playback, active work and offline media, then retries", async () => {
+  const { ctx } = workspace;
+  const segment = agedFile(ctx.paths.segments(id), "a".repeat(64) + ".mp4", 4);
+  const opts = { playbackBudgetBytes: 1, freeBytes: 100 * 1024 ** 3 };
+  const playing = vi.spyOn(editorFirst, "editorActive").mockReturnValue(true);
+  try {
+    await pruneCaches(ctx, opts);
+    expect(existsSync(segment)).toBe(true);
+  } finally { playing.mockRestore(); }
+  await pruneCaches(ctx, { ...opts, activeProjectId: id });
+  expect(existsSync(segment)).toBe(true);
+  const busy = vi.spyOn(ctx, "projectWorkPending").mockReturnValue(true);
+  try {
+    await pruneCaches(ctx, opts);
+    expect(existsSync(segment)).toBe(true);
+  } finally { busy.mockRestore(); }
+  const source = join(root, "drive", "camera.mov");
+  ctx.repos.projects.putMedia(id, { id: "cam", name: "Camera", kind: "video", storage: "linked", path: source }, "ready");
+  await pruneCaches(ctx, opts);
+  expect(existsSync(segment)).toBe(true);
+  mkdirSync(join(root, "drive"));
+  writeFileSync(source, "original");
+  await pruneCaches(ctx, opts);
+  expect(existsSync(segment)).toBe(false);
+  expect(readFileSync(source, "utf8")).toBe("original");
+});
+
+it("stops between batches when a project starts work and resumes only for the remaining excess", async () => {
+  const { ctx } = workspace;
+  for (let i = 0; i < 100; i++) agedFile(ctx.paths.segments(id), i.toString(16).padStart(64, "0") + ".mp4", 3);
+  const opts = { playbackBudgetBytes: 100, freeBytes: 100 * 1024 ** 3 };
+  const pending = vi.spyOn(ctx, "projectWorkPending").mockImplementation(() => readdirSync(ctx.paths.segments(id)).length < 100);
+  try {
+    const first = await pruneCaches(ctx, opts);
+    expect(first.removed).toBeGreaterThan(0);
+    expect(first.removed).toBeLessThan(92);
+  } finally { pending.mockRestore(); }
+  await pruneCaches(ctx, opts);
+  expect(readdirSync(ctx.paths.segments(id))).toHaveLength(8);
+});
+
+it("counts a hard-linked playback copy once when measuring and trimming the budget", async () => {
+  const { ctx } = workspace;
+  const segment = agedFile(ctx.paths.segments(id), "a".repeat(64) + ".mp4", 3, 20);
+  const copy = join(ctx.paths.renders(id), "rnd_copy.mp4");
+  linkSync(segment, copy);
+  ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)").run("rnd_copy", id, "key", "v1", "playback", "done",
+    JSON.stringify({ path: "rnd_copy.mp4", quality: "preview" }), new Date().toISOString());
+  const opts = { playbackBudgetBytes: 20, freeBytes: 100 * 1024 ** 3 };
+  expect(await pruneCaches(ctx, opts)).toEqual({ removed: 0, reclaimedBytes: 0 });
+  expect(await pruneCaches(ctx, { ...opts, playbackBudgetBytes: 19 })).toEqual({ removed: 2, reclaimedBytes: 20 });
+  expect(existsSync(segment)).toBe(false);
+  expect(existsSync(copy)).toBe(false);
 });
