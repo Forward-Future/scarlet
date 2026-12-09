@@ -6,6 +6,7 @@ import { recordRevisionReceipt, useRevisionReceipt } from "../../lib/revisionNot
 import { AimRow, AimWords } from "../../components/review/AimRow";
 import { EditVersion } from "../../components/review/ThreadEdits";
 import { Icon } from "../../components/ui/primitives";
+import { WorkingText } from "../../components/ui/WorkingText";
 import { clock as clockLabel } from "../../lib/format";
 import { isWorkingTask } from "../../lib/taskRun";
 import { useArrivingRows, useLeavingRows } from "./lowRiskFold";
@@ -132,9 +133,9 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
         <WorkingElapsed taskIds={active ? [active.id] : undefined} tasks={r.thread.tasks}
           change={active ? undefined : r.thread.latest} since={active ? undefined : (r.thread.updatedAt || r.thread.createdAt)}
           paused={paused} active={open.working && !hidden} trailingDot />
-        <span className="review-work-step">{active && busy
+        <WorkingText active={busy} className="review-work-step">{active && busy
           ? <WorkingStep task={active} thread={r.thread} callTime={conversations.callTime} />
-          : busy ? "Working…" : paused ? "Paused" : "Queued"}</span>
+          : busy ? "Working…" : paused ? "Paused" : "Queued"}</WorkingText>
       </> : undefined;
       return <ConversationButton key={r.thread.id} thread={r.thread} status={r.status} subtitle={r.subtitle} answer={section === "you" ? r.answer : undefined} answerTime={r.answerTime}
         work={work} working={busy} selected={conversations.selectedRow ? undefined : conversations.selected} open={openConversation} />;
@@ -309,12 +310,12 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
                   <WorkingElapsed taskIds={row.workingTaskIds} runId={row.workingRunId} tasks={thread?.tasks}
                     change={!row.workingTaskIds?.length ? thread?.latest : undefined} since={row.workingSince}
                     paused={paused} active={expanded && !hidden} trailingDot />
-                  <span className="review-work-step">{activeTask && thread
+                  <WorkingText active={row.busy && !row.asks} className="review-work-step">{activeTask && thread
                     ? <WorkingStep task={activeTask} thread={thread} callTime={conversations.callTime} />
-                    : row.decision ?? statusWord ?? (row.busy ? "Working…" : paused ? "Paused" : "Queued")}</span>
+                    : row.decision ?? statusWord ?? (row.busy ? "Working…" : paused ? "Paused" : "Queued")}</WorkingText>
                 </small> : <small className="review-poster-meta">
                   <span className={needTime ? "review-poster-time is-need" : "review-poster-time"}>{rowTime}</span>
-                  {detail && detail !== "Edit" && <> · {detail}</>}
+                  {detail && detail !== "Edit" && <> · {workingState === "busy" ? <WorkingText className="review-poster-status">{detail}</WorkingText> : detail}</>}
                 </small>}
               </span>
               {row.version > 0 && <EditVersion n={row.version} hover={row.spent} />}
@@ -362,8 +363,8 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
                   <span className="simple-pass-words simple-edit-words">{m.label}</span>
                   {m.version > 0 && <EditVersion n={m.version} hover={m.spent} />}
                 </span>
-                {m.value && !m.word && <span className={m.busy ? "simple-pass-value working-text" : "simple-pass-value"} title={m.spent}>{m.value}</span>}
-                {m.word && <span className={`simple-pass-check${m.revised || m.asks ? "" : " is-kept"}${m.busy ? " working-text" : ""}`} title={m.spent}>{m.word}</span>}
+                {m.value && !m.word && <WorkingText active={m.busy} className="simple-pass-value" title={m.spent}>{m.value}</WorkingText>}
+                {m.word && <WorkingText active={m.busy} className={`simple-pass-check${m.revised || m.asks ? "" : " is-kept"}`} title={m.spent}>{m.word}</WorkingText>}
               </button>
               {m.nests?.map(nest => nest.node)}
             </li>

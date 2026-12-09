@@ -946,3 +946,29 @@ it("stays stable when a matching hand-off has no loaded events yet", () => {
   expect(view.host.querySelector("[aria-current=step] [role=status]")?.textContent).toBe("Working on motion graphics");
   view.unmount();
 });
+
+it("shimmers an active stage summary when it stands in for the live step and sizes req-now-text to its words", async () => {
+  const { readFileSync } = await import("node:fs");
+  const simpleCss = readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8");
+  expect(simpleCss).toMatch(/\.req-now-text\s*\{\s*flex:\s*0 1 auto;/);
+
+  const running: Task = { ...task, state: "running", summary: null, finishedAt: undefined };
+  // When the latest note matches the stage summary, stageLive is suppressed and the summary itself shimmers.
+  const sameAsSummary: TaskEvent[] = [
+    { type: "log", text: "Checking pauses in the intro.", data: { kind: "editor_progress", stage: "Dialogue", stageResult: "Checking pauses in the intro." } },
+  ];
+  const view = render(<RunBundle task={running} events={sameAsSummary} changes={[]} showStages onStop={() => {}} />);
+  expect(view.host.querySelector("[aria-current=step] .stage-live")).toBeNull();
+  expect(view.host.querySelector("[aria-current=step] .stage-result.working-text")?.textContent).toBe("Checking pauses in the intro.");
+
+  // Once a distinct live step arrives underneath, the live step shimmers and the stage summary stays still.
+  const withLiveStep: TaskEvent[] = [
+    ...sameAsSummary,
+    { type: "log", text: "", data: { kind: "reasoning" } },
+  ];
+  view.rerender(<RunBundle task={running} events={withLiveStep} changes={[]} showStages onStop={() => {}} />);
+  expect(view.host.querySelector("[aria-current=step] .stage-result.working-text")).toBeNull();
+  expect(view.host.querySelector("[aria-current=step] .stage-result")?.textContent).toBe("Checking pauses in the intro.");
+  expect(view.host.querySelector("[aria-current=step] .req-now-text.working-text")?.textContent).toBe("Thinking");
+  view.unmount();
+});
