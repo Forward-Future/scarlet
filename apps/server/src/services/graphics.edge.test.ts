@@ -596,7 +596,8 @@ describe("drawing a graphic", () => {
       drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) =>
         times.map(time => ({ time, box: { left: 0.219, top: 0, right: 0.781, bottom: 1 }, opaqueShare: 0.5625, alphaShare: 0.5625 })));
       const square = await draw({ options: { duration: 3, width: 1080, height: 1080, name: "Square card" } });
-      expect(square.media?.graphic).not.toHaveProperty("fullFrame");
+      expect(square.media).toHaveProperty("graphic.source");
+      expect(square.media).not.toHaveProperty("graphic.fullFrame");
     } finally {
       workspace.ctx.render.hashFile = origHash;
       workspace.ctx.render.probeMedia = origProbe;
