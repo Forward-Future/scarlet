@@ -86,6 +86,7 @@ interface RenderJob {
   key: string;
   playback: boolean;
   previewSegment: boolean;
+  fullPreview: boolean;
   /** A background preview interrupted by playback rests briefly before trying again. */
   restartDelay?: number;
   rest?: { timer?: AbortController };
@@ -101,12 +102,15 @@ interface Worker {
   /** A whole-video cache let go of: it starts no more batches, and the ones encoding finish into the section cache. */
   drain?: AbortController;
   draining?: boolean;
+  /** Number of in-flight picture batches inside a multi-worker `full` or `export` render. */
+  activeBatches: number;
 }
 
 function jobFor(render: Render): RenderJob {
   return { id: render.id, projectId: render.projectId, key: render.previewContentKey ?? render.key,
     playback: render.kind === "playback",
-    previewSegment: render.quality === "preview" && render.kind === "segment" };
+    previewSegment: render.quality === "preview" && render.kind === "segment",
+    fullPreview: isFullPreview(render) };
 }
 
 function isFullPreview(render: Pick<Render, "kind" | "quality">): boolean {
@@ -596,6 +600,15 @@ export class RenderQueue {
     if (!worker?.drain || worker.assembling || worker.finishing || worker.draining || worker.controller.signal.aborted) return false;
     const render = this.ctx.repos.renders.get(id);
     if (!render || !isFullPreview(render) || render.export || render.youtubeUploadId || render.state !== "running") return false;
+    // Under memory pressure, cancel immediately instead of keeping abandoned encoders resident.
+    if (effectiveRenderLimits(this.ctx.settings()).lowMemory) return false;
+    // Never stack multiple abandoned caches winding down at the same time.
+    for (const [otherId, other] of this.running) {
+      if (other !== worker && other.draining && !other.controller.signal.aborted) {
+        this.ctx.log(`[render] preempted render=${logId(otherId)} blocker=${logId(id)} reason=superseded`);
+        other.controller.abort();
+      }
+    }
     worker.draining = true;
     worker.release?.();
     worker.release = undefined;
@@ -742,24 +755,81 @@ export class RenderQueue {
     editorFirst.check();
   }
 
-  // A full preview can start several encoders inside one queue slot. Let each finish
-  // its batch, then make room for the picture being watched before it starts another.
-  // A promotion to an explicit export or cancellation must also release the wait.
-  private beforeCacheBatch(job: RenderJob, signal: AbortSignal) {
-    // Only wait on a running reader. A queued reader may itself be waiting for this slot.
-    const paused = () => this.priority(job) === Priority.FullCache && !signal.aborted &&
-      [...this.running.values()].some(w => w.priority === Priority.Playback && !w.finishing && !w.controller.signal.aborted);
-    if (!paused()) return;
-    return new Promise<void>(resolve => {
+  // A full preview or export can run several parallel picture batches inside one queue entry.
+  // Share the RenderQueue concurrency budget across all running jobs and batches, pause background
+  // cache batches while playback is waiting or memory is low, and release each slot as its batch ends.
+  private acquirePictureBatch(worker: Worker, isPreview: boolean, signal: AbortSignal): (() => void) | Promise<() => void> {
+    const canStart = () => {
+      if (signal.aborted || worker.draining || worker.controller.signal.aborted) return true;
+      const isBackgroundCache = isPreview && this.priority(worker.job) === Priority.FullCache;
+      const limits = effectiveRenderLimits(this.ctx.settings());
+      if (isBackgroundCache) {
+        if (limits.lowMemory) return false;
+        // Only wait on a running reader. A queued reader may itself be waiting for this slot.
+        const hasRunningPlayback = [...this.running.values()].some(
+          w => !w.draining && w.priority === Priority.Playback && !w.finishing && !w.controller.signal.aborted,
+        );
+        if (hasRunningPlayback) return false;
+      }
+      // The worker's first active batch uses the base queue slot it already holds.
+      if (worker.activeBatches === 0) return true;
+      const { total } = this.occupancy();
+      if (total >= limits.concurrency) return false;
+      if (isBackgroundCache) {
+        if (worker.activeBatches >= Math.min(limits.concurrency, 4)) return false;
+        if (this.queue.some(job => !this.activeKeys.has(job.key) && this.priority(job) < Priority.FullCache)) return false;
+      }
+      return true;
+    };
+    const claim = () => {
+      if (signal.aborted || worker.draining || worker.controller.signal.aborted) return () => {};
+      worker.activeBatches++;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        if (worker.activeBatches > 0) worker.activeBatches--;
+        this.pump();
+      };
+    };
+    if (canStart()) return claim();
+    return new Promise<() => void>(resolve => {
       const resume = () => {
-        if (paused()) return;
+        if (!canStart()) return;
         this.pausedBatches.delete(resume);
         signal.removeEventListener("abort", resume);
-        resolve();
+        resolve(claim());
       };
       this.pausedBatches.add(resume);
       signal.addEventListener("abort", resume, { once: true });
     });
+  }
+
+  /** Re-evaluate running and queued work when host available memory changes. */
+  onMemoryChange() {
+    if (this.ctx.shutdown.aborted) return;
+    const { concurrency, lowMemory } = effectiveRenderLimits(this.ctx.settings());
+    if (lowMemory) {
+      for (const [id, worker] of this.running) {
+        if (worker.controller.signal.aborted) continue;
+        if (worker.draining) {
+          this.ctx.log(`[render] preempted render=${logId(id)} reason=low_memory`);
+          worker.controller.abort();
+          continue;
+        }
+        if (concurrency <= 1) {
+          const rank = worker.job.playback ? worker.priority : this.priority(worker.job);
+          if (rank === Priority.FullCache && !worker.assembling) {
+            this.ctx.log(`[render] preempted render=${logId(id)} reason=low_memory`);
+            worker.controller.abort(yieldCacheWorker);
+          } else if (rank === Priority.Preparation || rank === Priority.Standby) {
+            this.ctx.log(`[render] preempted render=${logId(id)} reason=low_memory`);
+            this.cancel(id);
+          }
+        }
+      }
+    }
+    this.pump();
   }
 
   private preparingOnly(id: string): boolean {
@@ -772,10 +842,17 @@ export class RenderQueue {
   private yieldFor(priority: Priority, blocker: string) {
     // Passive neighbors can fill idle slots but must never restart an active cache.
     if (priority >= Priority.Next) return;
+    // An abandoned cache winding down gives up its slots first whenever live work needs room.
+    for (const [id, worker] of this.running) {
+      if (!worker.draining || worker.controller.signal.aborted) continue;
+      this.ctx.log(`[render] preempted render=${logId(id)} blocker=${logId(blocker)} reason=higher_priority`);
+      worker.controller.abort();
+      return;
+    }
     let victim: string | undefined;
     let lowest: Priority = priority;
     for (const [id, { controller, job, priority: active, finishing, assembling, draining }] of this.running) {
-      if (draining) continue; // Winding down on its own: never a victim, nor a slot on its way.
+      if (draining) continue;
       if (finishing || controller.signal.aborted) return; // A slot is already on its way.
       if (assembling) continue;
       const rank = job.playback ? active : this.priority(job);
@@ -799,13 +876,18 @@ export class RenderQueue {
     return this.running.size;
   }
 
-  /** How many slots the running jobs take, and how many of them the editor is waiting on. A cache winding down takes none. */
+  /** Number of encoder slots currently held by one worker (its base slot plus extra parallel picture batches). */
+  private workerSlots(worker: Worker): number {
+    return Math.max(1, worker.activeBatches);
+  }
+
+  /** How many encoder slots the running jobs take (including caches winding down), and how many of them the editor is waiting on. */
   private occupancy() {
     let total = 0, urgent = 0;
     for (const worker of this.running.values()) {
-      if (worker.draining) continue;
-      total++;
-      if ((worker.job.playback ? worker.priority : this.priority(worker.job)) <= Priority.Ahead) urgent++;
+      const slots = this.workerSlots(worker);
+      total += slots;
+      if (!worker.draining && (worker.job.playback ? worker.priority : this.priority(worker.job)) <= Priority.Ahead) urgent += slots;
     }
     return { total, urgent };
   }
@@ -818,14 +900,15 @@ export class RenderQueue {
     // Work the editor is waiting on starts beside background work, up to a memory-bounded burst, instead of killing it:
     // the background work's processes yield to it anyway (`editorFirst`), and a killed one starts over. A number of
     // jobs someone chose is kept to exactly.
-    const { concurrency, burst } = effectiveRenderLimits(settings);
+    const { concurrency, burst, lowMemory } = effectiveRenderLimits(settings);
     while (this.queue.length) {
+      const hasFullPreview = [...this.running.values()].some(w => w.job.fullPreview);
       // An equivalent job can reuse its predecessor's finished file. Let unrelated work run meanwhile.
       let index = -1, priority = Priority.FullCache;
       for (const [i, job] of this.queue.entries()) {
         if (this.activeKeys.has(job.key)) continue;
         const rank = this.priority(job);
-        if (rank === Priority.FullCache && (job.rest?.timer || this.waitingForPicture)) continue;
+        if (rank === Priority.FullCache && (job.rest?.timer || this.waitingForPicture || hasFullPreview || lowMemory)) continue;
         if (index >= 0 && rank >= priority) continue;
         index = i;
         priority = rank;
@@ -859,7 +942,7 @@ export class RenderQueue {
       delete job.rest;
       this.activeKeys.add(key);
       const ac = new AbortController();
-      const worker: Worker = { job, controller: ac, priority, drain: new AbortController(),
+      const worker: Worker = { job, controller: ac, priority, drain: new AbortController(), activeBatches: 0,
         release: priority === Priority.Playback || priority === Priority.Ahead ? editorFirst.hold() : undefined };
       this.running.set(id, worker);
       // Recheck ownership while encoding: a preparation can become the section being watched.
@@ -1012,13 +1095,16 @@ export class RenderQueue {
           exportHeight: render.height, exportRange: render.range ?? undefined, omitCaptions: render.exportOptions?.omitCaptions,
           best: render.exportOptions?.bestQuality,
         } : {};
+        const worker = this.running.get(id);
+        const fullPreview = isFullPreview(render);
+        const limits = effectiveRenderLimits(this.ctx.settings());
+        const fullConcurrency = fullPreview && !render.export ? Math.min(limits.concurrency, 4) : limits.concurrency;
         encoding = await this.ctx.render.renderFullCached(project, timeline, this.ctx.paths.segments(project.id), output, {
-          ...opts, ...custom, concurrency: effectiveRenderLimits(this.ctx.settings()).concurrency,
+          ...opts, ...custom, concurrency: fullConcurrency,
           shortPreviewRuns: this.priority(job) === Priority.FullCache && !!job.restartDelay,
-          beforePictureBatch: isFullPreview(render) ? signal => this.beforeCacheBatch(job, signal) : undefined,
-          stopBeforeBatch: isFullPreview(render) && !render.export ? this.running.get(id)?.drain?.signal : undefined,
-          onAssembling: isFullPreview(render) ? () => {
-            const worker = this.running.get(id);
+          beforePictureBatch: worker ? signal => this.acquirePictureBatch(worker, fullPreview, signal) : undefined,
+          stopBeforeBatch: fullPreview && !render.export ? worker?.drain?.signal : undefined,
+          onAssembling: fullPreview ? () => {
             if (worker) worker.assembling = true;
           } : undefined,
           onCachedRanges: render.kind === "full" && render.quality === "preview" ? publishProgress : undefined,

@@ -10,6 +10,7 @@ import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
 import { editorFirst } from "./editorFirst.js";
+import * as machine from "./machine.js";
 import { renderConcurrency } from "./machine.js";
 import { computeRenderContentKey } from "./renderKeys.js";
 import * as renderKeys from "./renderKeys.js";
@@ -1741,4 +1742,134 @@ it.each([
     ? { state: "done", key: current.key, previewContentKey: current.previewContentKey }
     : { state: "failed", error: expect.stringMatching(/source changed|couldn’t be verified/) });
   expect(kind === "playback" ? draw : encode).toHaveBeenCalledTimes(state === "same" ? 2 : 1);
+});
+
+it("does not stack new full-video caches while an abandoned one is winding down", async () => {
+  const { ctx } = workspace;
+  const v2 = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 25 }]), { parent: version }).version;
+  const v3 = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 20 }]), { parent: v2 }).version;
+  let finishFirst!: () => void;
+  const startedVersions: string[] = [];
+  vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, timeline, _c, file, opts) => {
+    startedVersions.push(timeline.version);
+    if (timeline.version === version) {
+      await new Promise<void>(resolve => { finishFirst = resolve; });
+      opts.stopBeforeBatch?.throwIfAborted();
+    }
+    writeFileSync(file, "preview");
+  });
+  const first = ctx.renders.request({ projectId: project.id, version, kind: "full", quality: "preview", range: null }, "v1");
+  await vi.waitFor(() => expect(startedVersions).toEqual([version]));
+  ctx.renders.release(first.id, "v1");
+  expect(ctx.repos.renders.get(first.id)?.state).toBe("cancelled");
+
+  // Rapid subsequent versions stay queued while the first cache winds down; releasing v2 drops it without ever running.
+  const second = ctx.renders.request({ projectId: project.id, version: v2, kind: "full", quality: "preview", range: null }, "v2");
+  const third = ctx.renders.request({ projectId: project.id, version: v3, kind: "full", quality: "preview", range: null }, "v3");
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(startedVersions).toEqual([version]);
+  ctx.renders.release(second.id, "v2");
+  expect(ctx.repos.renders.get(second.id)?.state).toBe("cancelled");
+
+  finishFirst();
+  await settle();
+  expect(startedVersions).toEqual([version, v3]);
+  expect(ctx.repos.renders.get(third.id)?.state).toBe("done");
+});
+
+it("shares the concurrency budget between multi-worker full caches and other renders, and preempts draining caches first", async () => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
+  const batchResolvers: Array<() => void> = [];
+  let fullSignal: AbortSignal | undefined;
+  let activeFullBatches = 0;
+  let peakTotalEncoders = 0;
+  let activePlayback = 0;
+  vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, file, opts) => {
+    fullSignal = opts.signal;
+    await Promise.all([0, 1].map(async () => {
+      const release = await opts.beforePictureBatch!(opts.signal!);
+      try {
+        opts.signal!.throwIfAborted();
+        opts.stopBeforeBatch?.throwIfAborted();
+        activeFullBatches++;
+        peakTotalEncoders = Math.max(peakTotalEncoders, activeFullBatches + activePlayback);
+        await new Promise<void>(resolve => {
+          batchResolvers.push(resolve);
+          opts.signal!.addEventListener("abort", () => resolve(), { once: true });
+        });
+      } finally {
+        if (activeFullBatches > 0) activeFullBatches--;
+        release?.();
+      }
+    }));
+    opts.stopBeforeBatch?.throwIfAborted();
+    writeFileSync(file, "preview");
+  });
+  vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, file) => {
+    activePlayback++;
+    peakTotalEncoders = Math.max(peakTotalEncoders, activeFullBatches + activePlayback);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    activePlayback--;
+    writeFileSync(file, "fragment");
+  });
+
+  const full = ctx.renders.request({ projectId: project.id, version, kind: "full", quality: "preview", range: null }, "cache");
+  await vi.waitFor(() => expect(batchResolvers).toHaveLength(2));
+
+  // A standby playback segment cannot exceed the shared 2-slot budget while the full cache holds both slots.
+  const standby = ctx.renders.request({ projectId: project.id, version, kind: "playback", quality: "preview", range: { start: 0, end: 4 }, playbackPriority: "standby" }, "standby");
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(ctx.repos.renders.get(standby.id)?.state).toBe("queued");
+
+  // Releasing the full cache puts it into draining (still occupying its 2 slots); urgent playback aborts the draining cache to reclaim room.
+  ctx.renders.release(full.id, "cache");
+  expect(fullSignal!.aborted).toBe(false);
+  const play = ctx.renders.request({ projectId: project.id, version, kind: "playback", quality: "preview", range: { start: 8, end: 12 } }, "viewer");
+  await vi.waitFor(() => expect(fullSignal!.aborted).toBe(true));
+  await settle();
+  expect(ctx.repos.renders.get(play.id)?.state).toBe("done");
+  expect(ctx.repos.renders.get(standby.id)?.state).toBe("done");
+  expect(peakTotalEncoders).toBeLessThanOrEqual(2);
+});
+
+it("aborts draining caches and throttles background work when memory pressure rises", async () => {
+  const { ctx } = workspace;
+  let limits = { concurrency: 4, burst: 2, lowMemory: false };
+  vi.spyOn(machine, "effectiveRenderLimits").mockImplementation(() => limits);
+  let fullSignal: AbortSignal | undefined;
+  let finishFull!: () => void;
+  vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, file, opts) => {
+    fullSignal = opts.signal;
+    await new Promise<void>(resolve => {
+      finishFull = resolve;
+      opts.signal!.addEventListener("abort", () => resolve(), { once: true });
+    });
+    opts.stopBeforeBatch?.throwIfAborted();
+    if (!opts.signal!.aborted) writeFileSync(file, "preview");
+  });
+  let specSignal: AbortSignal | undefined;
+  vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, file, opts) => {
+    specSignal = opts.signal;
+    await new Promise<void>(resolve => opts.signal!.addEventListener("abort", () => resolve(), { once: true }));
+    if (!opts.signal!.aborted) writeFileSync(file, "fragment");
+  });
+
+  const full = ctx.renders.request({ projectId: project.id, version, kind: "full", quality: "preview", range: null }, "cache");
+  await vi.waitFor(() => expect(fullSignal).toBeDefined());
+  ctx.renders.release(full.id, "cache");
+  expect(fullSignal!.aborted).toBe(false);
+
+  const spec = ctx.renders.request({ projectId: project.id, version, kind: "playback", quality: "preview", range: { start: 0, end: 4 }, speculative: true }, "guess");
+  await vi.waitFor(() => expect(specSignal).toBeDefined());
+
+  // Low memory immediately aborts draining caches; critical memory also cancels speculative preparation.
+  limits = { concurrency: 1, burst: 0, lowMemory: true };
+  ctx.renders.onMemoryChange();
+  expect(fullSignal!.aborted).toBe(true);
+  expect(specSignal!.aborted).toBe(true);
+  expect(lines.some(line => line.includes("reason=low_memory"))).toBe(true);
+  finishFull();
+  await settle();
+  expect(ctx.repos.renders.get(spec.id)?.state).toBe("cancelled");
 });

@@ -119,8 +119,8 @@ export async function assembleSegments(files: string[], output: string, opts: As
 export interface CachedRenderOptions extends RenderOptions {
   /** Publish the first sections sooner when resuming a preemptible preview. */
   shortPreviewRuns?: boolean;
-  /** Let interactive work go first between batches, before acquiring any shared segment. */
-  beforePictureBatch?(signal: AbortSignal): void | Promise<void>;
+  /** Let interactive work go first between batches, before acquiring any shared segment. May return a release callback run when the batch finishes. */
+  beforePictureBatch?(signal: AbortSignal): void | (() => void) | Promise<void | (() => void)>;
   /**
    * Once aborted, start no more batches but let the ones encoding finish, so the sections they publish stay in the cache
    * for the next version; then the render rejects with this signal's reason. A cache let go of mid-way (each Keep,
@@ -528,7 +528,9 @@ export async function renderFullCached(
     hasVisibleCaptions(parts[i]!, seg.range, project.settings.fps, project.settings.sampleRate))) {
     await requireDrawtext("draw the video’s captions", opts.ffmpegPath);
   }
-  const concurrency = Math.max(1, opts.concurrency ?? 1);
+  // Software x264 is already multi-threaded and buffers much more memory per process than hardware encoders.
+  const requestedConcurrency = Math.max(1, opts.concurrency ?? 1);
+  const concurrency = encoder === "libx264" ? Math.min(requestedConcurrency, 2) : requestedConcurrency;
   const probes = opts.probes ?? new Map();
   // Never replace reusable encoded sections. A whole, untouched picture with a cold cache can instead be remuxed losslessly.
   if (!opts.videoEncoder.hdr && quality === "delivery" && todo.length === segments.length && !opts.exportRange && !opts.extraArgs?.length && !opts.splits?.length &&
@@ -554,9 +556,12 @@ export async function renderFullCached(
     : undefined;
   // Previews are short sections of long-GOP sources. Decoding each from its keyframe
   // in its own process costs more than the encode, so adjacent sections share one.
+  // When multiple workers run in parallel, keep each multi-part pass to 4 outputs so
+  // concurrent hardware encoder sessions and per-process frame buffers stay bounded.
   // After an interruption, publish two sections per worker before returning to larger, more
   // efficient batches. A second interruption then loses less work without slowing the whole job.
-  const runs = planRuns(todo, parts, exporting ? 1 : RUN_PARTS, opts.shortPreviewRuns ? concurrency : 0);
+  const maxRunParts = exporting ? 1 : concurrency > 1 ? Math.min(4, RUN_PARTS) : RUN_PARTS;
+  const runs = planRuns(todo, parts, maxRunParts, opts.shortPreviewRuns ? concurrency : 0);
   const complete = (seg: SegmentInfo, i: number, messages: string[]) => {
     if (opts.onCachedRanges) {
       published = mergeRanges([...published, seg.range]);
@@ -571,16 +576,21 @@ export async function renderFullCached(
       const run = runs[index]!;
       const partOpts = { ...opts, transitions, signal: workerSignal, probes, quality, pictureOnly: true };
       if (run.length > 1) {
-        await opts.beforePictureBatch?.(workerSignal);
-        workerSignal.throwIfAborted();
-        stop?.throwIfAborted();
-        for (const [, i] of run) eta?.markStarted(i);
-        const messages = await writeRun(project, transitions.timeline, run.map(([seg]) => seg), partOpts).catch((error: unknown) => {
-          // A driver can refuse several encoder sessions in one process. Encode the parts one at a time.
-          if (workerSignal.aborted || !(error instanceof FfmpegError)) throw error;
-          warn(`${run.length} sections could not be encoded in one pass (${failureReason(error)}); encoded them one at a time.`);
-          return undefined;
-        });
+        const release = await opts.beforePictureBatch?.(workerSignal);
+        let messages: string[] | undefined;
+        try {
+          workerSignal.throwIfAborted();
+          stop?.throwIfAborted();
+          for (const [, i] of run) eta?.markStarted(i);
+          messages = await writeRun(project, transitions.timeline, run.map(([seg]) => seg), partOpts).catch((error: unknown) => {
+            // A driver can refuse several encoder sessions in one process. Encode the parts one at a time.
+            if (workerSignal.aborted || !(error instanceof FfmpegError)) throw error;
+            warn(`${run.length} sections could not be encoded in one pass (${failureReason(error)}); encoded them one at a time.`);
+            return undefined;
+          });
+        } finally {
+          release?.();
+        }
         if (messages) {
           if (eta) opts.onRemainingSeconds?.(eta.completeBatch(run.map(([, i]) => i)));
           for (const [seg, i] of run) {
@@ -590,17 +600,22 @@ export async function renderFullCached(
         }
       }
       for (const [seg, i] of run) {
-        await opts.beforePictureBatch?.(workerSignal);
-        workerSignal.throwIfAborted();
-        stop?.throwIfAborted();
-        eta?.markStarted(i);
-        const messages = await fillSegment(project, parts[i]!, seg, {
-          ...partOpts,
-          onProgress: fraction => {
-            if (eta) opts.onRemainingSeconds?.(eta.update(i, fraction));
-            report(i, fraction);
-          },
-        });
+        const release = await opts.beforePictureBatch?.(workerSignal);
+        let messages: string[];
+        try {
+          workerSignal.throwIfAborted();
+          stop?.throwIfAborted();
+          eta?.markStarted(i);
+          messages = await fillSegment(project, parts[i]!, seg, {
+            ...partOpts,
+            onProgress: fraction => {
+              if (eta) opts.onRemainingSeconds?.(eta.update(i, fraction));
+              report(i, fraction);
+            },
+          });
+        } finally {
+          release?.();
+        }
         if (eta) opts.onRemainingSeconds?.(seg.cached ? eta.markCachedMidRun(i) : eta.complete(i, true));
         complete(seg, i, messages);
       }
@@ -608,16 +623,26 @@ export async function renderFullCached(
     opts.onRemainingSeconds?.(undefined);
   };
   // One continuous AAC encode keeps priming and frame padding out of interior joins.
-  const sound = await renderWithSound(opts.signal, encodePictures, signal =>
-    renderProgramAudio(project, timeline, cacheDir, {
-      ...opts,
-      onMixWarning: warn,
-      exportRange: opts.exportRange ? { start: ranges[0]!.start, end: ranges.at(-1)!.end } : undefined,
-      probes,
-      quality,
-      concurrency: 1,
-      signal,
-    }));
+  // When winding down (`stopBeforeBatch`), abort the whole-program audio mix immediately:
+  // only in-flight video sections are kept in the cache, and the final MP4 will not be assembled.
+  const sound = await renderWithSound(opts.signal, encodePictures, async signal => {
+    const mixSignal = opts.stopBeforeBatch ? AbortSignal.any([signal, opts.stopBeforeBatch]) : signal;
+    try {
+      return await renderProgramAudio(project, timeline, cacheDir, {
+        ...opts,
+        onMixWarning: warn,
+        exportRange: opts.exportRange ? { start: ranges[0]!.start, end: ranges.at(-1)!.end } : undefined,
+        probes,
+        quality,
+        concurrency: 1,
+        signal: mixSignal,
+      });
+    } catch (error) {
+      if (opts.stopBeforeBatch?.aborted && !signal.aborted) return "";
+      throw error;
+    }
+  });
+  opts.stopBeforeBatch?.throwIfAborted();
 
   opts.onAssembling?.();
   await withStagedFile(output, "assembly.mp4", async assembled => {

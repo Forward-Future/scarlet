@@ -84,26 +84,64 @@ export function renderConcurrency(settings: Pick<ServerSettings, "render">, auto
   return Math.max(1, settings.render.concurrencyChosen ? settings.render.concurrency : auto);
 }
 
+export interface VmStatMemory {
+  /** Immediately usable memory without compressing or swapping dirty app pages, in bytes. */
+  available: number;
+  /** Bytes currently occupied by the macOS memory compressor, when reported. */
+  compressorBytes?: number;
+}
+
 /**
- * Parse macOS `vm_stat` into immediately usable memory in bytes (free + inactive + speculative + purgeable pages),
- * matching Linux `MemAvailable` and Windows `os.freemem()` (`ullAvailPhys`) by counting reclaimable file cache.
+ * Parse macOS `vm_stat` into immediately usable memory and compressor occupancy.
+ *
+ * On macOS `Pages active + Pages inactive + Pages speculative === File-backed pages + Anonymous pages`, so
+ * `Pages inactive` includes dirty anonymous app memory that cannot be reclaimed without compressing or swapping.
+ * Count only free + clean file-backed + purgeable pages, capped by `totalBytes - (wired + compressor + non-purgeable anonymous)`
+ * when host memory is known.
  */
-export function parseVmStat(text: string): number | undefined {
+export function parseVmStatSnapshot(text: string, totalBytes?: number): VmStatMemory | undefined {
   const pageMatch = /page size of (\d+) bytes/i.exec(text);
   const pageSize = pageMatch ? Number(pageMatch[1]) : 0;
   if (!Number.isFinite(pageSize) || pageSize <= 0) return undefined;
-  let pages = 0, found = 0;
-  for (const label of ["Pages free", "Pages inactive", "Pages speculative", "Pages purgeable"]) {
+  const read = (label: string) => {
     const m = new RegExp(`^${label}:\\s+(\\d+)\\.?`, "m").exec(text);
-    if (m) { pages += Number(m[1]); found++; }
+    return m ? Number(m[1]) : undefined;
+  };
+  const free = read("Pages free");
+  const speculative = read("Pages speculative");
+  const purgeable = read("Pages purgeable");
+  const fileBacked = read("File-backed pages");
+  const anonymous = read("Anonymous pages");
+  const wired = read("Pages wired down");
+  const compressor = read("Pages occupied by compressor");
+  if (free === undefined && speculative === undefined && purgeable === undefined && fileBacked === undefined && anonymous === undefined) {
+    return undefined;
   }
-  return found > 0 ? pages * pageSize : undefined;
+  const compressorBytes = compressor !== undefined ? compressor * pageSize : undefined;
+  // Modern macOS `vm_stat` reports `File-backed pages` (which already includes speculative file cache) and `Anonymous pages`.
+  if (fileBacked !== undefined || anonymous !== undefined || wired !== undefined || compressor !== undefined) {
+    const reclaimable = ((free ?? 0) + (fileBacked ?? 0) + (purgeable ?? 0)) * pageSize;
+    if (totalBytes !== undefined && (anonymous !== undefined || wired !== undefined || compressor !== undefined)) {
+      const nonReclaimable = ((wired ?? 0) + (compressor ?? 0) + Math.max(0, (anonymous ?? 0) - (purgeable ?? 0))) * pageSize;
+      const byTotal = Math.max(0, totalBytes - nonReclaimable);
+      return { available: fileBacked !== undefined ? Math.min(reclaimable, byTotal) : byTotal, compressorBytes };
+    }
+    if (fileBacked !== undefined) return { available: reclaimable, compressorBytes };
+  }
+  // Minimal synthetic output without file-backed/anonymous breakdown: never count `Pages inactive`, which may be dirty anonymous memory.
+  return { available: ((free ?? 0) + (speculative ?? 0) + (purgeable ?? 0)) * pageSize, compressorBytes };
+}
+
+/**
+ * Parse macOS `vm_stat` into immediately usable memory in bytes without counting dirty inactive app memory.
+ */
+export function parseVmStat(text: string, totalBytes?: number): number | undefined {
+  return parseVmStatSnapshot(text, totalBytes)?.available;
 }
 
 /**
  * Memory immediately usable without heavy swapping: `/proc/meminfo` `MemAvailable` on Linux, cached `vm_stat`
- * reclaimable + free pages on macOS (when `watchMachine` is running; `os.freemem()` alone omits inactive cache),
- * and `os.freemem()` on Windows.
+ * free + clean file-backed + purgeable pages on macOS (when `watchMachine` is running), and `os.freemem()` on Windows.
  */
 export function availableMemory(system: string = platform(), fallback: () => number = freemem): number | undefined {
   if (system === "linux") {
@@ -124,24 +162,28 @@ export interface RenderLimits {
 
 /**
  * Memory-safe render queue limits: honors an explicit user choice (`concurrencyChosen`) verbatim; otherwise caps
- * total concurrent + urgent-burst renders so multi-job renders do not overrun RAM (while still allowing 1 urgent
- * burst slot on >=6 GB hosts so playhead seeks need not kill running work), and backs off extra parallelism when
- * live available memory is low.
+ * total concurrent + urgent-burst renders so multi-job renders do not overrun RAM (while still allowing urgent
+ * burst slots on >=6 GB hosts so playhead seeks need not kill running work), and backs off parallelism as live
+ * available memory tightens or the macOS compressor fills up.
  */
 export function effectiveRenderLimits(
   settings: Pick<ServerSettings, "render">,
-  host: { cores?: number; memory?: number; available?: number; system?: string } = {},
+  host: { cores?: number; memory?: number; available?: number; compressorRatio?: number; system?: string } = {},
 ): RenderLimits {
   const system = host.system ?? platform();
   const memory = host.memory ?? totalmem();
   const base = renderConcurrency(settings, autoRenderConcurrency(host.cores, memory));
   if (settings.render.concurrencyChosen) return { concurrency: base, burst: 0, lowMemory: false };
   const available = host.available !== undefined ? host.available : availableMemory(system);
-  const floor = (memory >= 8 * GB ? 2 : 1) * GB;
-  const lowMemory = available !== undefined && available < floor;
-  const concurrency = lowMemory ? Math.min(base, 2) : base;
+  const compressorRatio = host.compressorRatio !== undefined ? host.compressorRatio : (system === "darwin" ? recent?.compressorRatio : undefined);
+  // Scale the headroom floor with host RAM (2 GB on 8-20 GB hosts, up to 8 GB on 96 GB workstations).
+  const floor = memory >= 8 * GB ? Math.min(8 * GB, Math.max(2 * GB, Math.round(memory * 0.1))) : 1 * GB;
+  const criticalFloor = Math.max(Math.round(0.5 * GB), Math.min(4 * GB, Math.round(floor * 0.35)));
+  const criticalMemory = (available !== undefined && available < criticalFloor) || (compressorRatio !== undefined && compressorRatio >= 0.45);
+  const lowMemory = criticalMemory || (available !== undefined && available < floor) || (compressorRatio !== undefined && compressorRatio >= 0.35);
+  const concurrency = criticalMemory ? 1 : lowMemory ? Math.min(base, 2) : base;
   const memoryCap = Math.max(concurrency, Math.floor(memory / (3 * GB)), memory >= 6 * GB ? concurrency + 1 : concurrency);
-  const wantedBurst = Math.max(1, Math.ceil(concurrency / 2));
+  const wantedBurst = Math.min(2, Math.max(1, Math.ceil(concurrency / 2)));
   const burst = lowMemory ? 0 : Math.max(0, Math.min(wantedBurst, memoryCap - concurrency));
   return { concurrency, burst, lowMemory };
 }
@@ -172,32 +214,43 @@ export function loadText(busy: number | undefined, free = freemem()): string {
 }
 
 const RECENT_MS = 5_000;
-let recent: { ticks: CpuTicks; busy?: number; available?: number } | undefined;
+const DARWIN_MEM_MS = 2_000;
+let recent: { ticks: CpuTicks; busy?: number; available?: number; compressorRatio?: number } | undefined;
 
 /**
  * Keep a reading of the last few seconds, so a line about something that just ended slowly can say how busy the
  * computer was meanwhile without each request reading the cores itself. On macOS, also samples `vm_stat` in the
- * background so `availableMemory()` counts reclaimable inactive pages without blocking the event loop.
+ * background so `availableMemory()` and compressor pressure stay current without blocking the event loop.
  */
-export function watchMachine(shutdown: AbortSignal) {
+export function watchMachine(shutdown: AbortSignal, onMemorySample?: () => void) {
   recent = { ticks: cpuTicks() };
   let sampling = false;
+  const hostMemory = totalmem();
   const sampleDarwinMem = () => {
     if (platform() !== "darwin" || sampling || shutdown.aborted) return;
     sampling = true;
     void exec("/usr/bin/vm_stat", []).then(out => {
-      const bytes = parseVmStat(out);
-      if (bytes !== undefined && recent) recent.available = bytes;
+      const snap = parseVmStatSnapshot(out, hostMemory);
+      if (snap !== undefined && recent) {
+        recent.available = snap.available;
+        recent.compressorRatio = snap.compressorBytes !== undefined && hostMemory > 0 ? snap.compressorBytes / hostMemory : undefined;
+        onMemorySample?.();
+      }
     }, () => {}).finally(() => { sampling = false; });
   };
   sampleDarwinMem();
   const timer = setInterval(() => {
     const ticks = cpuTicks();
-    recent = { ticks, busy: cpuBusy(recent!.ticks, ticks), available: recent?.available };
-    sampleDarwinMem();
+    recent = { ticks, busy: cpuBusy(recent!.ticks, ticks), available: recent?.available, compressorRatio: recent?.compressorRatio };
+    if (platform() !== "darwin") onMemorySample?.();
   }, RECENT_MS);
   timer.unref();
-  shutdown.addEventListener("abort", () => clearInterval(timer), { once: true });
+  const memTimer = platform() === "darwin" ? setInterval(sampleDarwinMem, DARWIN_MEM_MS) : undefined;
+  memTimer?.unref();
+  shutdown.addEventListener("abort", () => {
+    clearInterval(timer);
+    if (memTimer) clearInterval(memTimer);
+  }, { once: true });
 }
 
 /** The computer over the last few seconds: `cpu_busy=97 free_gb=1.2`. Without the watch, just its available memory. */

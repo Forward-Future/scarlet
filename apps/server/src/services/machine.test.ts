@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { tmpdir } from "node:os";
 import { ServerSettings } from "@scarlet/shared";
-import { autoRenderConcurrency, cpuBusy, effectiveRenderLimits, graphicsChips, graphicsLoad, loadText, logMachine, machineLine, mediaToolsLine, parseHwaccels, parseVmStat, renderConcurrency, settingsLine } from "./machine.js";
+import { autoRenderConcurrency, cpuBusy, effectiveRenderLimits, graphicsChips, graphicsLoad, loadText, logMachine, machineLine, mediaToolsLine, parseHwaccels, parseVmStat, parseVmStatSnapshot, renderConcurrency, settingsLine } from "./machine.js";
 
 it("says what computer the engine runs on in fields the log export lets through", () => {
   expect(machineLine()).toMatch(/^os=[a-z0-9]+ os_release=[A-Za-z0-9._+-]+ arch=[a-z0-9_]+ cpu_model="[A-Za-z0-9 ()@.,+\/_#:-]+" cores=\d+ memory_gb=\d+\.\d$/);
@@ -42,10 +42,33 @@ it("runs as many render jobs as the computer has room for, unless someone chose 
   expect(effectiveRenderLimits(saved, { cores: 8, memory: 8 * GB, available: 4 * GB, system: "win32" })).toEqual({ concurrency: 2, burst: 1, lowMemory: false });
   expect(effectiveRenderLimits(saved, { cores: 16, memory: 16 * GB, available: 8 * GB, system: "win32" })).toEqual({ concurrency: 4, burst: 1, lowMemory: false });
   expect(effectiveRenderLimits(saved, { cores: 18, memory: 36 * GB, available: 12 * GB, system: "darwin" })).toEqual({ concurrency: 4, burst: 2, lowMemory: false });
+  expect(effectiveRenderLimits(saved, { cores: 32, memory: 96 * GB, available: 48 * GB, system: "darwin" })).toEqual({ concurrency: 8, burst: 2, lowMemory: false });
+  expect(effectiveRenderLimits(saved, { cores: 32, memory: 96 * GB, available: 6 * GB, system: "darwin" })).toEqual({ concurrency: 2, burst: 0, lowMemory: true });
+  expect(effectiveRenderLimits(saved, { cores: 32, memory: 96 * GB, available: 2 * GB, system: "darwin" })).toEqual({ concurrency: 1, burst: 0, lowMemory: true });
+  expect(effectiveRenderLimits(saved, { cores: 32, memory: 96 * GB, available: 24 * GB, compressorRatio: 0.4, system: "darwin" })).toEqual({ concurrency: 2, burst: 0, lowMemory: true });
+  expect(effectiveRenderLimits(saved, { cores: 32, memory: 96 * GB, available: 24 * GB, compressorRatio: 0.48, system: "darwin" })).toEqual({ concurrency: 1, burst: 0, lowMemory: true });
   expect(effectiveRenderLimits(saved, { cores: 18, memory: 36 * GB, available: 1.5 * GB, system: "darwin" })).toEqual({ concurrency: 2, burst: 0, lowMemory: true });
   expect(effectiveRenderLimits(saved, { cores: 16, memory: 32 * GB, available: 1.2 * GB, system: "linux" })).toEqual({ concurrency: 2, burst: 0, lowMemory: true });
   expect(effectiveRenderLimits({ render: { ...saved.render, concurrency: 6, concurrencyChosen: true } }, { cores: 18, memory: 36 * GB, available: 0.2 * GB, system: "darwin" })).toEqual({ concurrency: 6, burst: 0, lowMemory: false });
-  expect(parseVmStat("Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 100.\nPages active: 500.\nPages inactive: 200.\nPages speculative: 50.\nPages purgeable: 25.\n")).toBe(375 * 16384);
+  // Modern macOS vm_stat: dirty anonymous pages in `Pages inactive` must not be counted as free memory.
+  const saturatedMac = [
+    "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+    "Pages free: 32768.",
+    "Pages active: 1500000.",
+    "Pages inactive: 1000000.",
+    "Pages speculative: 4096.",
+    "Pages wired down: 524288.",
+    "Pages purgeable: 8192.",
+    "File-backed pages: 32768.",
+    "Anonymous pages: 2471328.",
+    "Pages occupied by compressor: 3211264.",
+  ].join("\n");
+  const snap = parseVmStatSnapshot(saturatedMac, 96 * GB);
+  expect(snap?.available).toBe((32768 + 32768 + 8192) * 16384);
+  expect(snap?.compressorBytes).toBe(3211264 * 16384);
+  expect(parseVmStat(saturatedMac, 96 * GB)).toBe((32768 + 32768 + 8192) * 16384);
+  // Minimal vm_stat without File-backed/Anonymous excludes `Pages inactive`.
+  expect(parseVmStat("Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 100.\nPages active: 500.\nPages inactive: 200.\nPages speculative: 50.\nPages purgeable: 25.\n")).toBe(175 * 16384);
   expect(parseVmStat("unrecognized")).toBeUndefined();
 });
 

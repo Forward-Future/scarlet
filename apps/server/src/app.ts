@@ -292,7 +292,7 @@ export function createApp(options: ServerOptions): ScarletApp {
   // asked for, whether it worked, and the engine's reason when it didn't. Quick reads and routine writes don't.
   const repeats = new Map<string, { at: number; more: number }>();
   const inFlight = watchEventLoop(ctx);
-  watchMachine(ctx.shutdown);
+  watchMachine(ctx.shutdown, () => ctx.renders.onMemoryChange());
   api.use("*", async (c, next) => {
     const started = Date.now();
     const request = requestLogId(c.req.raw);
