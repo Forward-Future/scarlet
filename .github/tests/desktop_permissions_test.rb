@@ -238,6 +238,23 @@ class DesktopPermissionsTest < Minitest::Test
     assert_equal "${{ needs.version.outputs.signing }}", @jobs.fetch("publish").fetch("steps").last.dig("env", "RELEASE_SIGNING")
   end
 
+  def test_mac_release_signs_the_browser_as_an_executable_before_bundling
+    steps = @build.fetch("steps")
+    chain = steps.find { |step| step["name"] == "Check the Apple signing chain" }
+    sign = steps.find { |step| step["name"] == "Sign and notarize the Mac release" }
+    assert_equal sign.fetch("if"), chain.fetch("if")
+    assert_operator steps.index(chain), :<, steps.index(sign)
+    refute_includes chain.to_s, "secrets."
+    assert_operator chain.fetch("run").index("shasum -a 256 -c -"), :<, chain.fetch("run").index("security add-certificates")
+    script = File.read(File.expand_path("../scripts/sign-macos-release.sh", __dir__))
+    assert_includes script, 'chrome="$work/chrome-headless-shell"'
+    assert_operator script.index('cp -p "$source_chrome" "$chrome"'), :<, script.index('codesign --verify --strict --verbose=2 "$chrome"')
+    assert_operator script.index('cp -p "$chrome" "$source_chrome"'), :<, script.index("tauri bundle")
+    browser = "Contents/Resources/scarlet-browser/chrome-headless-shell"
+    assert_includes script, browser
+    assert_includes steps.find { |step| step["name"] == "Render a page in the packaged headless browser" }.fetch("run"), browser
+  end
+
   def test_early_access_is_an_explicit_read_only_dispatch
     trigger = @entry["on"] || @entry.fetch(true)
     input = trigger.fetch("workflow_dispatch").fetch("inputs").fetch("early_access_version")

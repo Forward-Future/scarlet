@@ -1,5 +1,5 @@
 // Fetch the checksum-pinned Chrome for Testing headless shell that renders motion graphics.
-// Every desktop package ships it as the chrome-headless-shell resource folder, so graphics render the same everywhere.
+// Every desktop package ships the same browser. The Mac package uses scarlet-browser/ to avoid a legacy bundle name.
 // The engine finds it through SCARLET_CHROME, which the desktop shell sets.
 //
 // Usage: node scripts/fetch-chrome.mjs [--target <rust triple>] [--force | --verify-only]
@@ -24,7 +24,7 @@ export const chromeExecutable = target => target.includes("windows") ? "chrome-h
 
 const here = dirname(fileURLToPath(import.meta.url));
 const binDir = resolve(here, "../src-tauri/binaries");
-// tauri.conf.json bundles this folder as the chrome-headless-shell resource on every platform.
+// Keep the download and cache path identical on all platforms.
 const dest = join(binDir, "chrome-headless-shell");
 const receiptFile = join(binDir, ".pinned-chrome.json");
 
