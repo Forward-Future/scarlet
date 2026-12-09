@@ -6887,7 +6887,7 @@ const flaggedPart = () => {
 };
 const needYou = () => waitingCount();
 
-it("opens the request's flagged edit after its last call, where need you still counts it", async () => {
+it("opens the request's flagged edit after its last call, where need you still counts it", async ({ onTestFinished }) => {
   const { save } = runningPass();
   flaggedPart();
   await show();
@@ -6895,6 +6895,9 @@ it("opens the request's flagged edit after its last call, where need you still c
   // Three calls and one flagged edit wait. "4 need you" opens the first of them, a call.
   expect(needYou()).toBe("4 need you");
   await reviewCalls();
+  // Check all four decisions before the first row's brief stay ends, even when rendering each press is slow.
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
   await press("k");
   await press("k");
   expect([call().querySelector(".edit-card-count")?.textContent, needYou()]).toEqual(["Cut 0:11", "2 need you"]);
