@@ -144,7 +144,8 @@ export function PreferenceSelect<const T extends string | number>({ id, label, o
       </span>
       <span className={open ? "-rotate-90" : "rotate-90"}><Icon name="chevron" size={12} /></span>
     </button>
-    {open && createPortal(<ul ref={panel} role="listbox" id={list} aria-labelledby={triggerId} data-shortcut-overlay className="preference-options">
+    {open && createPortal(<ul ref={panel} role="listbox" id={list} aria-labelledby={triggerId} data-shortcut-overlay className="preference-options"
+      onMouseDown={e => e.preventDefault()}>
       {options.map((option, i) => <Fragment key={option.value}>
         {option.divider && i > 0 && <li role="presentation" className="preference-divider" onMouseDown={e => e.preventDefault()} />}
         {option.group && option.group !== options[i - 1]?.group && <li role="presentation" className="preference-group" onMouseDown={e => e.preventDefault()}>{option.group}</li>}

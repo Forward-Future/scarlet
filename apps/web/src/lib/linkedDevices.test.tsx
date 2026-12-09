@@ -439,3 +439,51 @@ it("keeps live transfers fast while one source fails and preserves its last know
   expect(el.textContent).toBe("4");
   expect(reads(remote)).toBe(6);
 });
+
+it("publishes linked computers from /devices immediately and processes device-change while a slow remote catalog read is still pending", async () => {
+  const { loggedFetch } = await import("./client");
+  const project = { ...buildDb().summaries[PRJ]!, poster: null };
+  fetchState.view = { state: "starting", account: "you@example.com", device: here, peers: [{ ...studio, online: false, status: "reconnecting" }] };
+  fetchState.devices = [{ ...studio, online: true, status: "online", projects: [project] }];
+
+  let releaseCatalog!: () => void;
+  let catalogCalls = 0;
+  const origImpl = vi.mocked(loggedFetch).getMockImplementation()!;
+  vi.mocked(loggedFetch).mockImplementation((url, init) => {
+    if (String(url).includes("/projects?cached=1")) {
+      catalogCalls += 1;
+      if (catalogCalls === 1) {
+        return new Promise<Response>(resolve => {
+          releaseCatalog = () => resolve(new Response(JSON.stringify({ devices: [] }), {
+            status: 200, headers: { "content-type": "application/json" },
+          }));
+        });
+      }
+    }
+    return origImpl(url, init);
+  });
+
+  function Probe() {
+    const { view, peers } = useDeviceList(true);
+    return <div data-state={view?.state ?? ""} data-online={view?.peers.filter(p => p.online).length ?? 0} data-projects={peers[0]?.projects.length ?? 0} />;
+  }
+
+  try {
+    await act(async () => root.render(<Probe />));
+    // Initial starting view appears right away while the remote project list is still loading.
+    await vi.waitFor(() => expect(el.querySelector("div")?.getAttribute("data-state")).toBe("starting"));
+    expect(el.querySelector("div")?.getAttribute("data-online")).toBe("0");
+
+    // While the first slow catalog read is still blocked, a peer comes online and triggers an automatic devices.updated event.
+    fetchState.view = { state: "on", account: "you@example.com", device: here, peers: [{ ...studio, online: true, status: "online" }] };
+    await act(async () => { window.dispatchEvent(new CustomEvent("scarlet:device-change", { detail: "devices.updated" })); });
+    await vi.waitFor(() => expect(el.querySelector("div")?.getAttribute("data-online")).toBe("1"));
+    expect(el.querySelector("div")?.getAttribute("data-projects")).toBe("0");
+
+    // When the slow initial catalog finishes, the queued follow-up catalog runs and loads projects.
+    await act(async () => { releaseCatalog(); });
+    await vi.waitFor(() => expect(el.querySelector("div")?.getAttribute("data-projects")).toBe("1"));
+  } finally {
+    vi.mocked(loggedFetch).mockImplementation(origImpl);
+  }
+});

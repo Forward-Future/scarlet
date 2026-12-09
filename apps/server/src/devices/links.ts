@@ -4,7 +4,7 @@ import type { AddressInfo, Socket } from "node:net";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { getRequestListener } from "@hono/node-server";
-import { computerKindFromName, ProjectSummary, type ComputerKind, type DeviceIdentity, type FileSendRoute, type HandoffResponse, type DeviceProjects, type LibrarySyncView, type LinkedComputer, type LinkedDevicesView, type PeerConnectionStatus } from "@scarlet/shared";
+import { computerKindFromName, computerKinds, ProjectSummary, type ComputerKind, type DeviceIdentity, type FileSendRoute, type HandoffResponse, type DeviceProjects, type LibrarySyncView, type LinkedComputer, type LinkedDevicesView, type PeerConnectionStatus } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { accessToken, resolveToken } from "../auth.js";
 import type { Ctx } from "../context.js";
@@ -135,6 +135,8 @@ export interface LinkOptions {
   /** This computer's name as the editor's other computers show it. */
   name?: string;
   kind?: ComputerKind;
+  /** Hardware enclosure probe override for tests. Defaults to `detectComputerKind`. */
+  detectKind?: () => Promise<ComputerKind | undefined>;
   /** The network between the editor's computers; null when this build has none. Defaults to the bundled scarlet-net. */
   net?: NetFactory | null;
 }
@@ -148,7 +150,9 @@ export class DeviceLinks {
   private deviceId: string;
   get id(): string { return this.deviceId; }
   readonly name: string;
-  private kind?: Promise<ComputerKind | undefined>;
+  private detectedKind?: ComputerKind;
+  private kindProbed = false;
+  private readonly detectKind: () => Promise<ComputerKind | undefined>;
   readonly moves: ProjectMoves;
   readonly sends: FileSends;
   readonly videoRequests: VideoRequests;
@@ -190,14 +194,18 @@ export class DeviceLinks {
     // Stay awake: on by default, so a computer that locks or sits idle stays reachable from the editor's others.
     const linkColumns = db.prepare("PRAGMA table_info(device_link)").all() as Array<{ name: string }>;
     if (!linkColumns.some(c => c.name === "stay_awake")) db.exec("ALTER TABLE device_link ADD COLUMN stay_awake INTEGER NOT NULL DEFAULT 1");
+    ensureColumn(db, "device_link", "kind", "ALTER TABLE device_link ADD COLUMN kind TEXT");
     ensureColumn(db, "device_peers", "requires_approval", "ALTER TABLE device_peers ADD COLUMN requires_approval INTEGER NOT NULL DEFAULT 0");
     ensureColumn(db, "device_peers", "kind", "ALTER TABLE device_peers ADD COLUMN kind TEXT");
     ensureColumn(db, "device_peers", "installed_version", "ALTER TABLE device_peers ADD COLUMN installed_version TEXT");
     ensureColumn(db, "device_peers", "update_request", "ALTER TABLE device_peers ADD COLUMN update_request TEXT");
     db.prepare("INSERT OR IGNORE INTO device_link(singleton,id) VALUES(1,?)").run(randomUUID());
-    this.deviceId = (db.prepare("SELECT id FROM device_link").get() as { id: string }).id;
+    const saved = db.prepare("SELECT id, kind FROM device_link").get() as { id: string; kind: string | null };
+    this.deviceId = saved.id;
     this.name = options.name ?? computerName();
-    if (options.kind) this.kind = Promise.resolve(options.kind);
+    this.detectedKind = options.kind ?? computerKinds.find(k => k === saved.kind);
+    this.detectKind = options.detectKind ?? detectComputerKind;
+    if (options.kind) this.kindProbed = true;
     if (options.net !== undefined) this.factory = options.net ?? undefined;
     else {
       const binary = netBinary();
@@ -283,8 +291,22 @@ export class DeviceLinks {
     }
   }
 
+  /** Probe enclosure kind once in the background so slow OS queries (such as Windows PowerShell CIM) never stall linking. */
+  private probeKind() {
+    if (this.kindProbed || this.ctx.shutdown.aborted) return;
+    this.kindProbed = true;
+    void this.detectKind().then(found => {
+      if (!found || this.ctx.shutdown.aborted) return;
+      const changed = this.detectedKind !== found;
+      this.detectedKind = found;
+      try { this.ctx.db.prepare("UPDATE device_link SET kind=?").run(found); } catch { /* Closed during shutdown. */ }
+      if (changed) this.notifyChanged();
+    }).catch(() => {});
+  }
+
   async identity(): Promise<DeviceIdentity> {
-    const kind = (await (this.kind ??= detectComputerKind())) ?? computerKindFromName(this.name);
+    this.probeKind();
+    const kind = this.detectedKind ?? computerKindFromName(this.name);
     return { id: this.id, name: this.name, ...(kind && { kind }) };
   }
 
@@ -350,7 +372,7 @@ export class DeviceLinks {
   /** Notify local desktop windows over WebSocket whenever linked-computer reachability or catalogs change. */
   private notifyChanged(force = false) {
     if (this.ctx.shutdown.aborted) return;
-    const sig = this.last.state + "|" + this.lastError + "|" + JSON.stringify(this.discoveries()) + "|" + this.rows().map(r => {
+    const sig = this.last.state + "|" + this.lastError + "|" + (this.detectedKind ?? "") + "|" + JSON.stringify(this.discoveries()) + "|" + this.rows().map(r => {
       const h = this.health.get(r.node);
       return `${r.id}:${r.kind ?? ""}:${this.peerStatus(r)}:${h?.catalogFetchedAt ?? 0}:${r.projects?.length ?? -1}`;
     }).join(",");
@@ -431,12 +453,25 @@ export class DeviceLinks {
     });
   }
 
-  async view(): Promise<LinkedDevicesView> {
+  async view(options?: { maxWaitMs?: number }): Promise<LinkedDevicesView> {
     const device = await this.identity();
     if (!this.factory) return { state: "unavailable", device, peers: [] };
     if (!this.signedIn()) return { state: "off", device, peers: [] };
     if (this.opening) await this.opening.catch(() => {});
-    await this.refresh();
+    const refresh = this.refresh();
+    if (options?.maxWaitMs !== undefined) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        refresh.catch(() => {}),
+        new Promise<void>(resolve => {
+          timer = setTimeout(resolve, options.maxWaitMs);
+          timer.unref?.();
+        }),
+      ]);
+      clearTimeout(timer);
+    } else {
+      await refresh;
+    }
     const st = this.last;
     const peers = this.computers();
     let librarySync: LibrarySyncView | undefined;
@@ -553,6 +588,7 @@ export class DeviceLinks {
       this.timer.unref();
       this.ensureFastStartupPolling();
       this.library.start();
+      this.probeKind();
       // Start scarlet-net immediately in the background so connections are warm before the Projects page opens.
       void this.refresh();
     })().finally(() => { this.opening = undefined; });
