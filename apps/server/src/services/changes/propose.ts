@@ -46,6 +46,7 @@ import { alternativeAlreadyChosen, approveChange, rejectChange } from "./lifecyc
 import { fillTodo } from "./todoFill.js";
 import { scheduleSpotCheck, spotWindows } from "./spotChecks.js";
 import { assertStagedCallsStand, requireUnscopedEdit } from "./stagedCutLineage.js";
+import { checkFramingReads } from "./framingReads.js";
 
 export interface ProposeResult {
   duration: number;
@@ -319,6 +320,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
   const project = ensureBranchHead(ctx, projectId, sourceTask?.context.branch);
   const fromVersion = body.fromVersion ?? project.head;
   const base = resolveTimeline(ctx, project, fromVersion);
+  if (body.framingReads?.length) checkFramingReads(ctx, project, base, body.framingReads);
   if (!fold && !cutReasons) body = fillTodo(ctx, sourceTask, body, base);
   let next: Timeline;
 

@@ -333,6 +333,41 @@ describe("timeline_framing", () => {
     } finally { await c.close(); }
   });
 
+  it("keeps each shot's last saved picture through unrelated saves, sheet retries and unsaved previews", async () => {
+    const c = await connect();
+    const prior = mock.state.extra!;
+    let save = 0;
+    mock.state.extra = (req, res) => {
+      if (req.path.endsWith("/contact-sheet")) return reply(res, { state: "ready", windows: [
+        { clock: "timeline", id: "survey", range: { start: 0, end: 20 }, timestamps: [2, 5, 10, 14], columns: 2, jpeg: "eA==" },
+      ] });
+      if (req.method === "POST" && req.path.endsWith("/changes")) {
+        const toVersion = `edit${++save}`;
+        return reply(res, { change: { id: toVersion, state: "approved", fromVersion: "cut", toVersion, ranges: [] } });
+      }
+      return prior(req, res);
+    };
+    const frame = (clipId: string) => ok(c, "timeline_propose", {
+      description: "Frame the chart", reason: "Keep the labels clear.",
+      ops: [{ op: "updateClip", clipId, patch: { transform: { scale: 1.1 } } }],
+    });
+    try {
+      const sheet = await ok(c, "frame_contact_sheet_batch", { windows: [{ version: "survey", from: 0, to: 20 }] });
+      const batchId = JSON.parse((sheet.content[0] as { text: string }).text).batchId;
+      await ok(c, "timeline_frame", { version: "closer", times: [5] });
+      await ok(c, "frame_contact_sheet_batch", { batchId, cursor: 0 });
+      await ok(c, "timeline_frame", { version: "draft-base", times: [2, 5], ops: [{ op: "removeClip", clipId: "cam" }] });
+      await frame("s1");
+      await frame("s0");
+      await frame("s0");
+      expect(proposed()).toMatchObject([
+        { framingReads: [{ version: "survey", times: [10, 14] }] },
+        { framingReads: [{ version: "survey", times: [2] }, { version: "closer", times: [5] }] },
+        { framingReads: [{ version: "edit2", times: [2, 5] }] },
+      ]);
+    } finally { await c.close(); }
+  });
+
   it("frames into a split-screen canvas region and reports the region in percent", async () => {
     const c = await connect();
     try {
