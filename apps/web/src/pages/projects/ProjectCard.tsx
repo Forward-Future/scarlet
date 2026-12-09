@@ -17,8 +17,9 @@ import { Dropzone, UploadList, useImportCount, useUploader } from "../../compone
 import { Dropdown, MenuItem } from "../../components/shell/WorkspaceNavigation";
 import { ReconnectButton } from "../../components/shell/ReconnectButton";
 import { trashChanged } from "../../components/shell/TrashView";
+import { announceTrashed } from "../../components/shell/TrashUndo";
 import { ComputerIcon, ConnectedDot } from "../../components/ui/ComputerIcon";
-import { ConfirmDialog, Field, Icon, InlineError, Modal } from "../../components/ui/primitives";
+import { Field, Icon, InlineError, Modal } from "../../components/ui/primitives";
 
 /**
  * Under a project's name: how long its video runs, then how many files it has. Its frame is there only when it isn't
@@ -134,7 +135,7 @@ interface DeviceActions {
 function ProjectActions({ project, homes, here, refresh, onMove }: DeviceActions & { project: LibraryProject }) {
   const update = useProjectStore(s => s.updateProject);
   const remove = useProjectStore(s => s.deleteProject);
-  const [dialog, setDialog] = useState<"rename" | "trash" | null>(null);
+  const [dialog, setDialog] = useState<"rename" | null>(null);
   const [name, setName] = useState(project.name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -153,6 +154,23 @@ function ProjectActions({ project, homes, here, refresh, onMove }: DeviceActions
       if (project.device) { await clientForDevice(project.device.id).updateProject(project.id,patch); refresh?.(); }
       else await update(patch, project.id);
       setDialog(null);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // No question first: the note that follows offers Undo, and the Trash keeps it for 30 days.
+  async function moveToTrash() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      if (project.device) { await clientForDevice(project.device.id).deleteProject(project.id); refresh?.(); }
+      else await remove(project.id);
+      announceTrashed([{ id: project.id, name: project.name, ...(project.device && { device: project.device }) }]);
+      trashChanged();
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -197,7 +215,7 @@ function ProjectActions({ project, homes, here, refresh, onMove }: DeviceActions
             </div>
           </>}
           <div role="separator" className="project-menu-sep" />
-          <MenuItem className="project-menu-item" danger onClick={() => { close(); setError(""); setDialog("trash"); }}>
+          <MenuItem className="project-menu-item" danger disabled={busy} onClick={() => { close(); void moveToTrash(); }}>
             <Icon name="trash" />Move to Trash
           </MenuItem>
         </>}
@@ -217,13 +235,6 @@ function ProjectActions({ project, homes, here, refresh, onMove }: DeviceActions
         </div>
       </form>
     </Modal>}
-    {dialog === "trash" && <ConfirmDialog open onClose={() => setDialog(null)} danger
-      title={`Move “${project.name}” to Trash?`} confirmLabel="Move to Trash"
-      body="You can restore it from Trash for 30 days."
-      onConfirm={async () => {
-        if (project.device) { await clientForDevice(project.device.id).deleteProject(project.id); refresh?.(); } else await remove(project.id);
-        trashChanged();
-      }} />}
   </>;
 }
 

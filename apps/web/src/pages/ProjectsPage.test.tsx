@@ -369,24 +369,42 @@ it("manages a project from either library layout", async () => {
     await actions(); await tap(textButton("Rename"));
     expect(container.querySelector<HTMLInputElement>('dialog input')?.value).toBe("Interview");
     await tap(textButton("Cancel"));
-    await actions(); await tap(textButton("Move to Trash"));
-    expect(remove).not.toHaveBeenCalled();
-    // One sentence for the Trash's promise, here and for several projects.
-    expect(container.querySelector("dialog[open]")?.textContent).toContain("You can restore it from Trash for 30 days.");
+    // The Trash is in the heading before anything is in it, dim, so the heading doesn't change when something is.
+    const trashButton = () => container.querySelector<HTMLButtonElement>(".library-heading .library-trash-button");
+    expect(trashButton()?.getAttribute("aria-label")).toBe("Trash");
+    expect(trashButton()?.classList.contains("is-empty")).toBe(true);
+    expect(container.querySelector(".library-filter")).toBeNull();
+    // No question first: it goes at once, and the note at the foot offers to take it back.
+    const restore = vi.spyOn(api, "restoreProject").mockResolvedValue({ project: summary } as never);
     trash.mockResolvedValue({ projects: [{ id: PRJ, name: summary.name, deletedAt: new Date().toISOString(), purgeAt: new Date().toISOString() }] });
-    await tap(textButton("Move to Trash"));
+    await actions(); await tap(textButton("Move to Trash"));
+    expect(container.querySelector("dialog[open]")).toBeNull();
     expect(remove).toHaveBeenCalledWith(PRJ);
     expect(container.querySelector(".project-link")).toBeNull();
-    const trashTab = (n: number) => container.querySelector<HTMLButtonElement>(`.library-filter button[aria-label="Trash (${n})"]`);
-    expect(trashTab(1)).toBeTruthy();
-    expect(trashTab(1)?.querySelector(".library-tab-count")?.textContent).toBe("1");
-    expect(trashTab(1)?.querySelector("svg")).toBeNull();
+    const note = () => container.querySelector(".trash-undo-note");
+    expect(note()?.textContent).toContain("“Interview” moved to Trash");
+    await tap(textButton("Undo"));
+    expect(restore).toHaveBeenCalledWith(PRJ);
+    expect(note()).toBeNull();
+    // ⌘Z takes it back too, while the note is there.
+    await actions(); await tap(textButton("Move to Trash"));
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, cancelable: true })); });
+    expect(restore).toHaveBeenCalledTimes(2);
+    await actions(); await tap(textButton("Move to Trash"));
+    await tap(container.querySelector('.trash-undo-note [aria-label="Dismiss"]'));
+    expect(note()).toBeNull();
+    expect(remove).toHaveBeenCalledTimes(3);
+    await act(async () => { await vi.waitFor(() => expect(trashButton()?.getAttribute("aria-label")).toBe("Trash (1)")); });
+    expect(trashButton()?.classList.contains("is-empty")).toBe(false);
+    expect(trashButton()?.querySelector(".library-trash-badge")?.textContent).toBe("1");
     const deletedAt = (await api.trash()).projects[0]!.deletedAt;
     const clean = vi.spyOn(api, "cleanStorage").mockResolvedValue({ projects: 1 });
     const measure = vi.spyOn(desktop, "measureProjectStorage").mockResolvedValue({ [PRJ]: { bytes: 3 * 1024 ** 3, files: 4, estimated: false } });
-    await tap(trashTab(1));
-    expect(trashTab(1)?.getAttribute("aria-pressed")).toBe("true");
+    await tap(trashButton());
+    expect(trashButton()?.getAttribute("aria-pressed")).toBe("true");
     expect(container.querySelector(".library-trash")).toBeTruthy();
+    // The title says where the editor is; "Projects" before it is the way back.
+    expect(container.querySelector(".library-heading h1")?.textContent).toBe("ProjectsTrash");
     await tap(textButton("Empty Trash"));
     expect(measure).toHaveBeenCalledWith([{ id: PRJ, deletedAt, segments: [] }]);
     const confirmDialog = document.querySelector("dialog[open]")?.textContent ?? "";
@@ -401,7 +419,8 @@ it("manages a project from either library layout", async () => {
     trash.mockResolvedValue({ projects: [] });
     await tap(textButton("Delete permanently"));
     expect(clean).toHaveBeenCalledWith({ kind: "trash", projects: [{ id: PRJ, deletedAt }] });
-    expect(trashTab(1)).toBeFalsy();
+    // Nothing left anywhere: the empty library's welcome has no Trash to offer.
+    expect(trashButton()).toBeNull();
     expect(container.querySelector(".library-trash")).toBeNull();
   } finally {
     await act(() => root.unmount());
@@ -514,25 +533,21 @@ it("selects visible projects across layouts and retries only failed bulk actions
     expect(selected()).toEqual([]);
     await click(check("Select C"));
     await click(check("Select A"), { shiftKey: true });
-    // Bulk Delete stays neutral monochrome like Archive, distinct from the Trash view tab; its dialog confirms moving to Trash.
+    // Bulk Move to Trash stays neutral monochrome like Archive. It asks nothing first: the note after it offers Undo.
     expect(button("Archive", bar()!).className).toBe("btn-ghost");
-    expect(button("Delete", bar()!).className).toBe("btn-ghost");
-    await click(button("Delete"));
-    expect(container.querySelector("dialog")?.textContent).toContain("Move 3 projects to Trash?");
-    expect(container.querySelector("dialog")?.textContent).toContain("You can restore them from Trash for 30 days.");
-    await shortcut("a", { metaKey: true });
-    await click(button("Cancel"));
-    expect(remove).not.toHaveBeenCalled();
+    expect(button("Move to Trash", bar()!).className).toBe("btn-ghost");
     expect(selected()).toHaveLength(3);
 
     remove.mockRejectedValueOnce(new Error("Project is busy"));
-    await click(button("Delete"));
-    await click(button("Move to Trash", container.querySelector("dialog")!));
+    await click(button("Move to Trash", bar()!));
+    expect(container.querySelector("dialog")).toBeNull();
     expect(remove.mock.calls.flat()).toEqual(["A", "B", "C"]);
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("A: Project is busy");
+    // Only what went is offered back.
+    expect(container.querySelector(".trash-undo-note")?.textContent).toContain("2 projects moved to Trash");
     expect(selected()).toEqual(["project-select-A"]);
-    await click(button("Delete"));
-    await click(button("Move to Trash", container.querySelector("dialog")!));
+    await click(button("Move to Trash", bar()!));
+    expect(container.querySelector(".trash-undo-note")?.textContent).toContain("“A” moved to Trash");
     expect(remove.mock.calls.flat()).toEqual(["A", "B", "C", "A"]);
     expect(library.map(p => p.id)).toEqual(["D", "E"]);
     await click(row("D"));
@@ -1093,6 +1108,10 @@ it("reads the Trash again as soon as a project on another computer goes to it, w
       trashed.push({ id, name: studioProjects.find(p => p.id === id)!.name, deletedAt: new Date().toISOString(), purgeAt: new Date().toISOString() });
       return {};
     }),
+    restoreProject: vi.fn(async (id: string) => {
+      trashed.splice(trashed.findIndex(p => p.id === id), 1);
+      return {};
+    }),
   };
   vi.spyOn(client, "clientForDevice").mockImplementation(id => (id === studio.id ? studioApi : api) as never);
   useProjectStore.setState({ list: [localProject], listStatus: "ready", current: null });
@@ -1106,20 +1125,22 @@ it("reads the Trash again as soon as a project on another computer goes to it, w
   });
   try {
     await act(async () => root.render(<MemoryRouter><ProjectsPage /></MemoryRouter>));
-    const trashTab = (n: number) => container.querySelector<HTMLButtonElement>(`.library-filter button[aria-label="Trash (${n})"]`);
+    const trashTab = (n: number) => container.querySelector<HTMLButtonElement>(`.library-trash-button[aria-label="Trash (${n})"]`);
     expect(trashTab(1)).toBeNull();
     // From the project's own menu.
     await tap(container.querySelector('[aria-label="Actions for Studio cut"]'));
     await tap(button("Move to Trash"));
-    await tap(button("Move to Trash", container.querySelector("dialog[open]")!));
     expect(studioApi.deleteProject).toHaveBeenCalledWith("prj_studio_0");
     await vi.waitFor(() => expect(trashTab(1)).toBeTruthy());
+    // Undo puts it back on the computer it lives on.
+    await tap(button("Undo", container.querySelector(".trash-undo-note")!));
+    expect(studioApi.restoreProject).toHaveBeenCalledWith("prj_studio_0");
+    await vi.waitFor(() => expect(container.querySelector('.library-trash-button[aria-label="Trash"]')).toBeTruthy());
     // And from a selection.
     await tap(container.querySelector('input[aria-label="Select B-roll pass"]'));
-    await tap(button("Delete", container.querySelector(".library-selection-bar")!));
-    await tap(button("Move to Trash", container.querySelector("dialog[open]")!));
+    await tap(button("Move to Trash", container.querySelector(".library-selection-bar")!));
     expect(studioApi.deleteProject).toHaveBeenCalledWith("prj_studio_1");
-    await vi.waitFor(() => expect(trashTab(2)).toBeTruthy());
+    await vi.waitFor(() => expect(trashTab(1)).toBeTruthy());
   } finally {
     await act(() => root.unmount());
     container.remove();

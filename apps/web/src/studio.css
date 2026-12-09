@@ -69,26 +69,89 @@
 .view-switch button:not([aria-pressed="true"]):hover { background: var(--color-hi-dim); }
 .view-switch button[aria-pressed="true"] { color: var(--color-fg); background: var(--color-raised); }
 .view-switch.library-filter button { display: inline-flex; align-items: center; gap: 5px; width: auto; padding-inline: 9px; font-size: 12px; }
-.library-tab-count {
+/* The Trash: one icon that is always in the heading, dim while empty, with a small count when not. */
+.library-trash-button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  color: var(--color-muted);
+  transition: color .12s ease, background .12s ease;
+}
+.library-trash-button.is-empty { color: #5e5e5e; }
+.library-trash-button:hover { color: var(--color-fg); background: var(--color-hi-dim); }
+.library-trash-button[aria-pressed="true"] { color: var(--color-fg); background: var(--color-raised); }
+.library-trash-badge {
+  position: absolute;
+  top: -6px;
+  right: -6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   min-width: 16px;
   height: 16px;
-  padding: 0 5px;
+  padding: 0 4px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--color-fg) 10%, transparent);
-  color: var(--color-muted);
-  font-size: 11px;
-  font-weight: 500;
+  border: 2px solid var(--color-bg);
+  box-sizing: content-box;
+  background: #3a3a3a;
+  color: var(--color-fg);
+  font-size: 10px;
+  font-weight: 600;
   line-height: 1;
   font-family: var(--font-time, inherit);
   font-variant-numeric: tabular-nums;
 }
-.view-switch button[aria-pressed="true"] .library-tab-count {
-  background: color-mix(in srgb, var(--color-fg) 14%, transparent);
-  color: var(--color-fg);
+/* In the Trash the title reads "Projects › Trash"; "Projects" is the way back. */
+.library-crumbs { display: inline-flex; align-items: center; gap: 6px; }
+.library-crumb { font: inherit; letter-spacing: inherit; color: var(--color-dim); transition: color .12s ease; }
+.library-crumb:hover, .library-crumb:focus-visible { color: var(--color-fg); }
+.library-crumb-sep { display: inline-flex; color: #5e5e5e; }
+/* After a move to the Trash: what went, and Undo. Menu surface, at the foot of the library. */
+.trash-undo-note {
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  z-index: 60;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(560px, calc(100vw - 32px));
+  padding: 6px 6px 6px 14px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-panel);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 45%);
+  font-size: 13px;
+  color: var(--color-muted);
 }
+.trash-undo-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trash-undo-name { color: var(--color-fg); }
+.trash-undo-action {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 52px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 6px;
+  background: var(--color-raised);
+  color: var(--color-fg);
+  font-weight: 600;
+  transition: background .12s ease;
+}
+.trash-undo-action:hover:not(:disabled) { background: #333; }
+.trash-undo-close { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 6px; color: var(--color-dim); }
+.trash-undo-close:hover { color: var(--color-fg); background: var(--color-hi-dim); }
+@media (prefers-reduced-motion: no-preference) {
+  .trash-undo-note { animation: trash-undo-rise .18s ease-out; }
+}
+@keyframes trash-undo-rise { from { opacity: 0; transform: translate(-50%, 8px); } }
 .library-trash { display: flex; flex-direction: column; }
 .library-trash-bar {
   display: flex;

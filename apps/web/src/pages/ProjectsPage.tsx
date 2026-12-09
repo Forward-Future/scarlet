@@ -20,8 +20,9 @@ import { Dropzone, type ImportSource } from "../components/media/UploadDropzone"
 import { useImportTranscription } from "../components/media/TranscriptionAction";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { TrashView, trashChanged, useTrash } from "../components/shell/TrashView";
+import { announceTrashed, TrashUndoNote, type TrashedNow } from "../components/shell/TrashUndo";
 import { FfmpegSetupBanner, useFfmpegMissing } from "../components/shell/FfmpegSetup";
-import { ConfirmDialog, EmptyState, ErrorState, Icon, InlineError, Loading, Spinner } from "../components/ui/primitives";
+import { EmptyState, ErrorState, Icon, InlineError, Loading, Spinner } from "../components/ui/primitives";
 import { ProjectCard } from "./projects/ProjectCard";
 import { NewProjectModal } from "./projects/NewProjectModal";
 import { FirstSignIn, providerList, SIGN_IN_ORDER } from "./projects/FirstSignIn";
@@ -49,17 +50,13 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
   const anchor = useRef<string | null>(null);
   const [batchSize, setBatchSize] = useState(0);
   const busy = batchSize > 0;
-  const [trashOpen, setTrashOpen] = useState(false);
   const [error, setError] = useState("");
   const targets = useMemo(() => projects.filter(p => selected.has(libraryKey(p))), [projects, selected]);
   const count = targets.length;
 
   useEffect(() => {
     if (selected.size !== count) setSelected(new Set(targets.map(libraryKey)));
-    if (!count) {
-      anchor.current = null;
-      setTrashOpen(false);
-    }
+    if (!count) anchor.current = null;
   }, [count, projects.length, selected, targets]);
 
   // Shift selection follows the order on screen. Keep the handler stable when a
@@ -124,6 +121,7 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
     setError("");
     const failed = new Set<string>();
     const errors: string[] = [];
+    const trashed: TrashedNow[] = [];
     for (const project of targets) {
       try {
         if (project.device) {
@@ -132,6 +130,7 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
           else await client.updateProject(project.id,{archived:!archived});
         } else if (action === "trash") await remove(project.id);
         else await update({ archived: !archived }, project.id);
+        if (action === "trash") trashed.push({ id: project.id, name: project.name, ...(project.device && { device: project.device }) });
       } catch (e) {
         failed.add(libraryKey(project));
         errors.push(`${project.name}: ${errorMessage(e)}`);
@@ -141,7 +140,10 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
     setError(errors.join(" · "));
     setBatchSize(0);
     refresh();
-    if (action === "trash") trashChanged();
+    if (action === "trash") {
+      announceTrashed(trashed);
+      trashChanged();
+    }
   }
 
   // The box that selects every project shown. The list has it in its heading row, in line with each row's own box. The
@@ -157,7 +159,7 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
   const selection = count > 0 && <div className="library-selection-bar">
     <span aria-hidden>{count} selected</span>
     <button type="button" className="btn-ghost" disabled={busy} onClick={() => void apply("archive")}>{archived ? "Unarchive" : "Archive"}</button>
-    <button type="button" className="btn-ghost" disabled={busy} onClick={() => setTrashOpen(true)}><Icon name="trash" size={14} /> Delete</button>
+    <button type="button" className="btn-ghost" disabled={busy} onClick={() => void apply("trash")}><Icon name="trash" size={14} /> Move to Trash</button>
     <button type="button" className="btn-quiet" disabled={busy} onClick={() => selectVisible(false)}>Clear selection</button>
     {busy && <Spinner />}
   </div>;
@@ -188,10 +190,6 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
         })}
       </div>
     </fieldset>
-    {trashOpen && count > 0 && <ConfirmDialog open danger onClose={() => { if (!busy) setTrashOpen(false); }}
-      title={`Move ${plural(batchSize || count, "project")} to Trash?`} confirmLabel="Move to Trash"
-      body={(batchSize || count) === 1 ? "You can restore it from Trash for 30 days." : "You can restore them from Trash for 30 days."}
-      onConfirm={() => apply("trash")} />}
   </>;
 }
 
@@ -346,6 +344,7 @@ export function ProjectsPage() {
   };
   // Signing in offers the sample in place of looking around, once FFmpeg is there to play it.
   const firstLook = !adding && empty && !ffmpegMissing;
+  const showTrashButton = !signIn && (!empty || hasTrash);
 
   const newProject = <button type="button" className="btn-primary" onClick={() => begin([])}>
     <Icon name="plus" size={15} /> New project
@@ -362,22 +361,31 @@ export function ProjectsPage() {
         <div className="flex-1 min-h-0 overflow-y-auto">
           <main className={empty || signIn ? "library-page library-welcome" : "library-page"}>
             <header className="library-heading" data-tauri-drag-region="deep">
-              <h1>{signIn ? "Scarlet" : "Projects"}</h1>
+              {/* In the Trash the title says where the editor is, and "Projects" before it is the way back. */}
+              <h1>{signIn ? "Scarlet" : tab === "trash" ? <span className="library-crumbs">
+                <button type="button" className="library-crumb" onClick={() => setTab("active")}>Projects</button>
+                <span className="library-crumb-sep" aria-hidden="true"><Icon name="chevron" size={14} /></span>
+                Trash
+              </span> : "Projects"}</h1>
               <span ref={selectionSlot} className="contents" />
               <div className="flex-1" />
-              {!signIn && (hasArchived || hasTrash) && <div className="view-switch library-filter" role="group" aria-label="Project status">
+              {!signIn && hasArchived && tab !== "trash" && <div className="view-switch library-filter" role="group" aria-label="Project status">
                 <button type="button" aria-pressed={tab === "active"} onClick={() => setTab("active")}>Active</button>
-                {hasArchived && <button type="button" aria-pressed={tab === "archived"} onClick={() => setTab("archived")}>Archived</button>}
-                {hasTrash && <button type="button" aria-pressed={tab === "trash"} aria-label={trash.items.length ? `Trash (${trash.items.length})` : "Trash"} onClick={() => setTab("trash")}>
-                  Trash
-                  {trash.items.length > 0 && <span className="library-tab-count" aria-hidden="true">{trash.items.length}</span>}
-                </button>}
+                <button type="button" aria-pressed={tab === "archived"} onClick={() => setTab("archived")}>Archived</button>
               </div>}
               <span ref={selectAllSlot} className="contents" />
               {list.length > 0 && tab !== "trash" && <div className="view-switch" role="group" aria-label="Project layout">
                 <button aria-label="List view" aria-pressed={view === "list"} title="List view" onClick={() => chooseView("list")}><Icon name="diff" size={15} /></button>
                 <button aria-label="Grid view" aria-pressed={view === "grid"} title="Grid view" onClick={() => chooseView("grid")}><Icon name="library" size={14} /></button>
               </div>}
+              {/* Always in the same place, so nothing in the heading moves when a project goes to the Trash. Dim while it's empty. */}
+              {showTrashButton && <button type="button" className={`library-trash-button${trash.items.length ? "" : " is-empty"}`}
+                aria-pressed={tab === "trash"} aria-label={trash.items.length ? `Trash (${trash.items.length})` : "Trash"}
+                title={trash.items.length ? `Trash · ${plural(trash.items.length, "project")}` : "Trash is empty"}
+                onClick={() => setTab(tab === "trash" ? "active" : "trash")}>
+                <Icon name="trash" size={15} />
+                {trash.items.length > 0 && <span className="library-trash-badge" aria-hidden="true">{trash.items.length > 99 ? "99+" : trash.items.length}</span>}
+              </button>}
               {!signIn && !empty && newProject}
               <WindowActions />
             </header>
@@ -434,6 +442,7 @@ export function ProjectsPage() {
           </main>
         </div>
       </Dropzone>
+      <TrashUndoNote onRestored={refresh} />
 
       {createDialog && (
         <NewProjectModal homes={homes} initialFiles={createDialog.sources} initialError={createDialog.error} empty={empty} notice={notice} local={local} onClose={() => setCreateDialog(null)} />
