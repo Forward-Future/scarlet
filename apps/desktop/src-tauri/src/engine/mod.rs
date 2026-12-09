@@ -410,6 +410,7 @@ impl EngineManager {
     /// The engine's environment: the user's, with the media tools, browser, data folder and dev seeds it runs with.
     fn launch_env(&self, launch: &EngineLaunch) -> HashMap<String, String> {
         let mut env = engine_env(&self.paths.home);
+        launch::set_frames_env(&mut env, std::path::Path::new(env!("OUT_DIR")), env!("SCARLET_BUILD_TARGET"), launch.kind == "dev");
         // Node's 4 default threads serve every file read, stat and streamed range, so a playing video
         // and a cache scan queue behind each other. Respect a value the user set.
         env.entry("UV_THREADPOOL_SIZE".into()).or_insert_with(|| "16".into());

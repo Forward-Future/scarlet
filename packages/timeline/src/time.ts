@@ -310,6 +310,27 @@ export function planPlaybackSegments(project: Pick<Project, "settings">, timelin
 }
 
 /**
+ * A cold seek near a seam can begin with the tail on one side and a second on the other.
+ * Keep very short sections intact. Quantize tail sizes to limit the number of cache variants
+ * as a pointer moves. The original endpoints still define picture placement and sound.
+ */
+export function playbackWindowCut(section: TimeRange, fps: number, remaining?: number): number | undefined {
+  if (!(fps >= 12 && Number.isFinite(fps)) || section.end - section.start < 2.25) return;
+  const first = Math.round(section.start * fps), last = Math.round(section.end * fps);
+  if (remaining === undefined) return (first + Math.round(fps)) / fps;
+  if (!(remaining > 0 && remaining <= 1)) return;
+  const quarters = Math.min(5, Math.ceil(remaining * 4) + 1);
+  return (last - Math.round(fps * quarters / 4)) / fps;
+}
+
+/** Accept only one of the two complete sides of a player cut within this section. */
+export function isPlaybackWindow(section: TimeRange, child: TimeRange, fps: number): boolean {
+  const split = child.start === section.start ? child.end : child.end === section.end ? child.start : undefined;
+  return split !== undefined && split > section.start && split < section.end &&
+    [undefined, .25, .5, .75, 1].some(remaining => split === playbackWindowCut(section, fps, remaining));
+}
+
+/**
  * `range` widened to the whole playback sections it touches, with the sections' own endpoints, so a file of it can be
  * assembled from the cached sections the full preview and the cut player share. Undefined outside the plan.
  */

@@ -240,7 +240,7 @@ export async function withDecoderFallback<D extends "cuda" | "videotoolbox", T>(
 
 // Import, proxy chunks and render inspection often probe the same MP4. Keep
 // bounded JSON strings so every caller still gets independent mutable metadata.
-const probeCache = new Map<string, { stamp: string; json: string; measured?: number }>();
+const probeCache = new Map<string, { stamp: string; json: string; measured?: number; plainStill?: boolean }>();
 const pendingProbes = new Map<string, { stamp: string; result: Promise<ProbeResult>; stop: AbortController; readers: number }>();
 
 /**
@@ -298,6 +298,24 @@ function cachedHeaders(key: string, stamp: string | undefined): FfprobeOutput | 
 /** An export already checked this file on disk. Use the same headers import read if its bytes and ffprobe still match. */
 export function cachedMediaHeaders(file: string, info: BigIntStats): FfprobeOutput | undefined {
   return cachedHeaders(probeCacheKey(resolveFfprobe(), file), probeFileStamp(info));
+}
+
+/** EXIF orientation is attached to a decoded photo, absent from stream headers.
+ * Both native still readers draw stored pixels. Cache the check with those headers. */
+export async function plainStill(file: string, signal?: AbortSignal): Promise<boolean> {
+  const bin = resolveFfprobe();
+  const stamp = probeFileStamp(await stat(file, { bigint: true }));
+  const entry = probeCache.get(probeCacheKey(bin, file));
+  signal?.throwIfAborted();
+  if (stamp && entry?.stamp === stamp && entry.plainStill !== undefined) return entry.plainStill;
+  const { stdout } = await runCapture(bin, ["-v", "error", "-of", "json", "-select_streams", "v:0",
+    "-read_intervals", "%+#1", "-show_frames", "-show_entries", "frame=width:frame_side_data=side_data_type,rotation",
+    ...LOCAL_MEDIA_INPUT, file], { signal });
+  const frame = JSON.parse(stdout.toString()).frames?.[0] as { width?: number; side_data_list?: FfprobeStream["side_data_list"] } | undefined;
+  const plain = !!frame?.width && !frame.side_data_list?.some(d => d.rotation !== undefined ||
+    /display.?matrix|icc profile|exif/i.test(d.side_data_type ?? ""));
+  if (stamp && entry?.stamp === stamp) entry.plainStill = plain;
+  return plain;
 }
 
 /** A recording without a duration header was already timed on import. Only reuse that
@@ -483,9 +501,36 @@ export function hexDump(dump: string | undefined): Uint8Array | undefined {
  * False when the record carries no PPS, or one can't be read: the decoder then keeps its frame threads.
  */
 export function hevcRowParallel(record: Uint8Array | undefined): boolean {
+  let found = false;
+  const valid = visitHevcUnits(record, (type, nal) => {
+    if (type !== 34) return true;
+    found = true;
+    return ppsRowParallel(nal);
+  });
+  return valid && found;
+}
+
+/** An HEVC alpha channel can be an auxiliary layer. Its opaque base alone still probes
+ * as yuv420p. Require a single-layer VPS and no nonzero layer ID before using NV12. */
+export function singleLayerHevc(record: Uint8Array | undefined): boolean {
+  let vps = false;
+  const valid = visitHevcUnits(record, (type, nal) => {
+    // H.265 7.3.1.2: nuh_layer_id spans the low bit of byte 0 and five high bits of byte 1.
+    if (nal.length < 2 || (nal[0]! >> 1) !== type || (nal[0]! & 1) || (nal[1]! >> 3)) return false;
+    if (type === 32) {
+      // vps_max_layers_minus1 is six bits after the four-bit VPS id and two base-layer flags.
+      if (nal.length < 4 || (nal[2]! & 3) || (nal[3]! >> 4)) return false;
+      vps = true;
+    }
+    return true;
+  });
+  return valid && vps;
+}
+
+function visitHevcUnits(record: Uint8Array | undefined, accept: (type: number, nal: Uint8Array) => boolean): boolean {
   // configurationVersion 1: an Annex B configuration (start codes, as in MPEG-TS) is not this record.
   if (!record || record.length < 23 || record[0] !== 1) return false;
-  let at = 22, found = 0;
+  let at = 22;
   const arrays = record[at++]!;
   for (let a = 0; a < arrays; a++) {
     if (at + 3 > record.length) return false;
@@ -496,14 +541,11 @@ export function hevcRowParallel(record: Uint8Array | undefined): boolean {
       const length = (record[at]! << 8) | record[at + 1]!;
       at += 2;
       if (at + length > record.length) return false;
-      if (type === 34) {
-        if (!ppsRowParallel(record.subarray(at, at + length))) return false;
-        found++;
-      }
+      if (!accept(type, record.subarray(at, at + length))) return false;
       at += length;
     }
   }
-  return found > 0;
+  return true;
 }
 
 /** Reads a PPS NAL unit (H.265 7.3.2.3.1) as far as `tiles_enabled_flag` and `entropy_coding_sync_enabled_flag`. */

@@ -45,9 +45,9 @@ import { activeProjectUpload } from "./youtubePublish.js";
 
 type SourceWindow = { ranges: readonly TimeRange[]; settings?: Project["settings"]; checkFullPreview?: boolean };
 
-function sourceWindow(input: Pick<RenderInput, "kind" | "range" | "projectSettings">): SourceWindow | undefined {
+function sourceWindow(input: Pick<RenderInput, "kind" | "range" | "playbackSection" | "projectSettings">): SourceWindow | undefined {
   return (input.kind === "playback" || input.kind === "segment") && input.range
-    ? { ranges: [input.range], settings: input.projectSettings } : undefined;
+    ? { ranges: [input.playbackSection ?? input.range], settings: input.projectSettings } : undefined;
 }
 
 const yieldCacheWorker = Symbol("yield cache worker");
@@ -127,6 +127,7 @@ export class RenderQueue {
   private readonly activeKeys = new Set<string>();
   private readonly running = new Map<string, Worker>();
   private readonly owners = new Map<string, Map<string, Priority>>();
+  private readonly playbackReaders = new Map<string, (chunk: Buffer) => void>();
   private waitingForPicture = false;
   private readonly pausedBatches = new Set<() => void>();
   private readonly versions = new Map<string, RenderVersion>();
@@ -168,7 +169,7 @@ export class RenderQueue {
     const previousKey = render.previewContentKey;
     // A corrected placement or overlay window retires the old pictures, but an interrupted export can
     // still finish if the same inputs reproduce its original fingerprint.
-    const priorRevision = (rev: "before-frame-placement" | "before-overlay-end") => computeRenderContentKey(
+    const priorRevision = (rev: "before-frame-placement" | "before-overlay-end" | "before-native-pictures" | "other-renderer") => computeRenderContentKey(
       this.ctx, this.versions, project, { ...render, quality: render.quality ?? "preview" }, render,
       previousKey?.startsWith("local-v1-") ? "local" : undefined, false, this.sources, rev);
     // Mix 6 used the same source fingerprint, including the optional proxy clock.
@@ -177,7 +178,8 @@ export class RenderQueue {
     // kinds without a source key still have none on both sides.
     if (render.key.endsWith("-mix6")) {
       if (previousKey === currentKey?.replace(ASSEMBLY_REVISION, "-mix6") ||
-          (previousKey && (previousKey === priorRevision("before-overlay-end")?.replace(ASSEMBLY_REVISION, "-mix6") ||
+          (previousKey && (previousKey === priorRevision("before-native-pictures")?.replace(ASSEMBLY_REVISION, "-mix6") ||
+            previousKey === priorRevision("before-overlay-end")?.replace(ASSEMBLY_REVISION, "-mix6") ||
             previousKey === priorRevision("before-frame-placement")?.replace(ASSEMBLY_REVISION, "-mix6")))) return;
       throw conflict("render_source_changed", "This render’s original sources couldn’t be verified. Request a new render.");
     }
@@ -189,7 +191,11 @@ export class RenderQueue {
       // Older range jobs predate source stamps. Build their bytes against the current inputs.
       if (currentKey && render.quality === "preview" && (render.kind === "playback" || render.kind === "segment") &&
           !previousKey.startsWith("range-v2-")) return;
+      // A different app build can gain or lose its native helper mid-export. Check the same
+      // sources and picture clock, then rekey the queued work before looking up completed files.
       if (sameQueuedSource(previousKey, currentKey) ||
+          sameQueuedSource(previousKey, priorRevision("other-renderer")) ||
+          sameQueuedSource(previousKey, priorRevision("before-native-pictures")) ||
           sameQueuedSource(previousKey, priorRevision("before-overlay-end")) ||
           sameQueuedSource(previousKey, priorRevision("before-frame-placement")) ||
           sameQueuedSource(previousKey, this.contentKeyOf(render, project, true))) return;
@@ -289,6 +295,17 @@ export class RenderQueue {
     return await this.levels.temporary(project, timeline, stream) || undefined;
   }
 
+  /** Called in the enqueue transaction before its after-commit pump. Never
+   * attach mid-file or forward the prefix from a replacement worker. */
+  listenForPlayback(render: Render, accept: (chunk: Buffer) => void) {
+    if (render.kind !== "playback" || render.state !== "queued" || render.queuePid !== process.pid ||
+        this.playbackReaders.has(render.id)) return;
+    this.playbackReaders.set(render.id, accept);
+    return () => {
+      if (this.playbackReaders.get(render.id) === accept) this.playbackReaders.delete(render.id);
+    };
+  }
+
   playbackReady(render: Render) {
     if (render.temporaryLevels && render.projectSettings) this.levels.playable(render.projectId, render.version, render.projectSettings);
   }
@@ -301,7 +318,7 @@ export class RenderQueue {
     return spanningSections(renderVersionSections(this.version({ id: project.id, head: null }, version), project), range) ?? range;
   }
 
-  private projectFor(input: Pick<RenderInput, "projectId" | "kind" | "range" | "version" | "projectSettings">) {
+  private projectFor(input: Pick<RenderInput, "projectId" | "kind" | "range" | "playbackSection" | "version" | "projectSettings">) {
     const withSettings = (project: Project | null): Project | null =>
       project && input.projectSettings ? { ...project, settings: input.projectSettings } : project;
     if ((input.kind !== "playback" && input.kind !== "segment") || !input.range) return withSettings(this.ctx.repos.projects.get(input.projectId));
@@ -310,7 +327,7 @@ export class RenderQueue {
     const effective = input.projectSettings ? { ...header, settings: input.projectSettings } : header;
     const entry = this.version(effective, input.version);
     if (entry.hasTransitions) return withSettings(this.ctx.repos.projects.get(input.projectId));
-    const { sourceIds } = windowRenderVersion(entry, playbackCoverage(input.range, effective.settings.fps), effective.settings);
+    const { sourceIds } = windowRenderVersion(entry, playbackCoverage(input.playbackSection ?? input.range, effective.settings.fps), effective.settings);
     return { ...effective, media: this.ctx.repos.projects.assets(effective.id, sourceIds) };
   }
 
@@ -517,6 +534,7 @@ export class RenderQueue {
       projectSettings: project.settings,
       hwaccel,
       range: input.range,
+      ...(input.playbackSection && { playbackSection: input.playbackSection }),
       key,
       previewContentKey,
       ...(input.temporaryLevels && { temporaryLevels: true }),
@@ -1033,7 +1051,7 @@ export class RenderQueue {
       }
       const entry = this.version(project, render.version);
       const scope = (render.kind === "playback" || render.kind === "segment") && render.range
-        ? windowRenderVersion(entry, playbackCoverage(render.range, project.settings.fps), project.settings, project) : entry;
+        ? windowRenderVersion(entry, playbackCoverage(render.playbackSection ?? render.range, project.settings.fps), project.settings, project) : entry;
       // A cut review still plans its section boundaries on the original timeline.
       const timeline = render.kind === "playback" ? scope.timeline : entry.timeline;
       read = scope.sourceIds;
@@ -1101,6 +1119,7 @@ export class RenderQueue {
         const fullConcurrency = fullPreview && !render.export ? Math.min(limits.concurrency, 4) : limits.concurrency;
         encoding = await this.ctx.render.renderFullCached(project, timeline, this.ctx.paths.segments(project.id), output, {
           ...opts, ...custom, concurrency: fullConcurrency,
+          automaticConcurrency: !this.ctx.settings().render.concurrencyChosen,
           shortPreviewRuns: this.priority(job) === Priority.FullCache && !!job.restartDelay,
           beforePictureBatch: worker ? signal => this.acquirePictureBatch(worker, fullPreview, signal) : undefined,
           stopBeforeBatch: fullPreview && !render.export ? worker?.drain?.signal : undefined,
@@ -1114,8 +1133,12 @@ export class RenderQueue {
         });
       } else if (render.kind === "playback" && render.range) {
         const pictures = previewPictures(opts.mediaRoot);
+        const onPlaybackChunk = this.playbackReaders.get(id);
+        this.playbackReaders.delete(id);
         const result = await this.ctx.render.renderPlaybackSegment(project, timeline, render.range, this.ctx.paths.segments(project.id), output, {
           ...opts,
+          ...(render.playbackSection && { playbackSection: render.playbackSection }),
+          ...(onPlaybackChunk && { onPlaybackChunk }),
           pictureSource: async (asset, from, to, height, stretched) => {
             const copy = await pictures(asset, from, to, height, stretched);
             // A stretched ask follows one that already missed and asked for a copy.

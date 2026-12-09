@@ -1,3 +1,4 @@
+import { nativePictureKey } from "@scarlet/render";
 import { conflict, notFound } from "../errors.js";
 import { nameCutRowsByWords } from "../services/cutRowWords.js";
 import { reviewOnLatest } from "../services/reviewOnLatest.js";
@@ -133,7 +134,10 @@ export function projectRoutes(ctx: Ctx) {
       const project = { ...snapshot.project, media: await annotateMissingMedia(ctx, id, snapshot.project.media) };
       // This fast path sends the saved timeline directly and bypasses the normal JSON responder.
       const shown = JSON.stringify(project, c.req.header(PEER_HEADER) === "1" ? peerMediaValue : undefined);
-      return c.body(`{"project":${shown},"timeline":${snapshot.timeline}}`, 200, { "Content-Type": "application/json" });
+      // The first drag can land before any playback response arrives. An older or
+      // software-only engine keeps the original section protocol.
+      const windows = process.platform === "darwin" && nativePictureKey("", { hwaccel: ctx.settings().render.hwaccel });
+      return c.body(`{"project":${shown},"timeline":${snapshot.timeline}${windows ? ',"playbackWindows":true' : ""}}`, 200, { "Content-Type": "application/json" });
     }
     const project = resolveBranchProject(ctx, id, branch);
     const annotated = { ...project, media: await annotateMissingMedia(ctx, id, project.media) };

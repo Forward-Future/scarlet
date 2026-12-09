@@ -45,6 +45,8 @@ for (const [target, dmgArch, arch, name, earlyAccess] of [
       app="$6/${product}.app/Contents"
       mkdir -p "$app/MacOS" "$app/Resources/licenses/runtime"
       cp "$7" "$app/Info.plist"
+      cp "$7" "$app/MacOS/scarlet-frames"
+      chmod 755 "$app/MacOS/scarlet-frames"
       for notice in scarlet.txt uhm.txt uhm-model-license.txt; do cp "$7" "$app/Resources/licenses/$notice"; done
       cp "$7" "$app/Resources/licenses/runtime/rust-standard-library.html"
       for name in node javascript rust whisper-audio-dependencies sherpa-dependencies rnnoise-models speaker-onnxruntime-1.28.2-third-party chrome-headless-shell; do
@@ -70,6 +72,8 @@ for (const [target, dmgArch, arch, name, earlyAccess] of [
     tool("plutil", 'if [ "$2" = CFBundleIdentifier ]; then echo com.example.wrong; else cat "$6"; fi');
     assert.throws(verify, /wrong bundle identifier/);
     tool("plutil", `if [ "$2" = CFBundleIdentifier ]; then echo "${id}"; else cat "$6"; fi`);
+    tool("lipo", `case "$2" in *scarlet-frames) echo wrong-renderer;; *) echo ${arch};; esac`);
+    assert.throws(verify, /wrong-renderer frame renderer/);
     tool("lipo", `case "$2" in *chrome-headless-shell) echo wrong-browser;; *) echo ${arch};; esac`);
     assert.throws(verify, /wrong-browser headless browser/);
     tool("lipo", `echo ${arch}`);
@@ -117,6 +121,8 @@ test("checks Windows app and both installer resources before staging either inst
   assert.throws(verify, /missing node.txt/);
   tool("7z", `for file in ${payload.replace(" chrome-headless-shell/chrome-headless-shell.exe", "")}; do echo "Path = $file"; done`);
   assert.throws(verify, /missing chrome-headless-shell.exe/);
+  tool("7z", `for file in ${payload} bin/Scarlet-Frames.exe; do echo "Path = $file"; done`);
+  assert.throws(verify, /unexpectedly bundles scarlet-frames.exe/);
   tool("7z", 'printf "Path = scarlet-desktop.exe\\nPath = ffmpeg.exe\\n"');
   assert.throws(verify, /unexpectedly bundles ffmpeg.exe/);
   tool("powershell.exe", `case "$SCARLET_VERIFY_FILE" in
@@ -126,6 +132,21 @@ test("checks Windows app and both installer resources before staging either inst
   assert.throws(verify, /wrong Early Access MSI upgrade code/);
   tool("powershell.exe", `echo '{"product":"Scarlet","version":"0.1.4"}'`);
   assert.throws(verify, /reports product Scarlet, expected Scarlet Early Access/);
+});
+
+test("the Mac renderer stays out of Windows and Linux bundles, including local updates", () => {
+  const config = name => JSON.parse(readFileSync(new URL("../src-tauri/tauri." + name, import.meta.url))).bundle;
+  const shared = config("conf.json"), local = config("local-media.conf.json");
+  const mac = config("macos.conf.json"), windows = config("windows.conf.json");
+  assert.deepEqual(mac.externalBin, [...shared.externalBin, "binaries/scarlet-frames"]);
+  assert.equal(local.macOS.files["MacOS/scarlet-frames"], "binaries/scarlet-frames");
+  for (const sidecars of [windows.externalBin ?? shared.externalBin, local.externalBin]) {
+    assert(sidecars.includes("binaries/scarlet-engine"));
+    assert(!sidecars.includes("binaries/scarlet-frames"));
+  }
+  const linux = config("linux.conf.json");
+  assert.deepEqual(linux.externalBin, []);
+  assert(!Object.values(linux.resources).includes("scarlet-frames"));
 });
 
 test("the Early Access overlay preserves the published product, per-user installer lineage and resources", () => {

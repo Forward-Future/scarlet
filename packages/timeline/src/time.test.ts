@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   clampRange, clipDuration, clock, clipEnd, clipRange, clipsAt, emptyTimeline, frameAlignedRemoval, filmstripBatches, FILMSTRIP_SEEK_BATCH, makeMediaClip, planSegments,
   rangesOverlap, mergeRanges, snapToFrame, sourceClockAnchors, sourceToTimeline, carriesAudio, sparseFilmstrip, timelineDuration, timelineToSource, trackDuration, withHandles,
-  MAX_TIMELINE_SECONDS, planPlaybackSegments, spanningSections, WritableTimeline, type ColorClip, type Timeline,
+  MAX_TIMELINE_SECONDS, isPlaybackWindow, playbackWindowCut, planPlaybackSegments, spanningSections, WritableTimeline, type ColorClip, type Timeline,
 } from "./index.js";
 
 const settings = { settings: { fps: 30 } } as Parameters<typeof planSegments>[0];
@@ -189,4 +189,24 @@ it("widens a range to the whole playback sections it touches, on their own endpo
   expect(spanningSections(sections, { start: 0, end: 14 })).toEqual({ start: 0, end: 14 });
   expect(spanningSections(sections, { start: 13, end: 15 })).toBeUndefined();
   expect(spanningSections([], { start: 0, end: 1 })).toBeUndefined();
+});
+
+it.each([24, 25, 30000 / 1001, 29.970062998295692, 60])("keeps both halves on the original picture and audio clock at %s fps", fps => {
+  const parent = { start: 2021 / fps, end: (2021 + Math.round(4 * fps)) / fps };
+  const frame = (s: number) => Math.round(s * fps);
+  const sample = (s: number) => Math.round(s * 48000);
+  for (const remaining of [undefined, .001, .25, .251, .5, .501, .75, .751, 1]) {
+    const cut = playbackWindowCut(parent, fps, remaining)!;
+    expect(frame(cut) / fps).toBe(cut);
+    if (remaining) expect(parent.end - remaining - cut).toBeGreaterThan(.18);
+    for (const child of [{ start: parent.start, end: cut }, { start: cut, end: parent.end }]) {
+      expect(isPlaybackWindow(parent, child, fps)).toBe(true);
+      expect(frame(child.end)).toBeGreaterThan(frame(child.start));
+    }
+    expect(sample(cut) - sample(parent.start) + (sample(parent.end) - sample(cut))).toBe(sample(parent.end) - sample(parent.start));
+    expect(isPlaybackWindow(parent, { start: cut + 1e-9, end: parent.end }, fps)).toBe(false);
+  }
+  expect(playbackWindowCut(parent, fps, 1.001)).toBeUndefined();
+  expect(playbackWindowCut({ start: 0, end: 1 }, fps)).toBeUndefined();
+  expect(isPlaybackWindow(parent, parent, fps)).toBe(false);
 });

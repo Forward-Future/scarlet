@@ -208,6 +208,7 @@ export const scarletRenderAdapter: RenderAdapter = {
       onProgress: opts.onProgress,
       signal: opts.signal,
       concurrency: opts.concurrency,
+      automaticConcurrency: opts.automaticConcurrency,
     });
     if (captionFallback) opts.onCaptionFallback?.();
     for (const warning of warnings) opts.onWarning?.(warning);

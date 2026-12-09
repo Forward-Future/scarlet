@@ -492,7 +492,11 @@ async function writeFilterGraph(
     // take after it on the track, which starts past that frame's time, isn't drawn on it either: the frame showed what
     // was under them. The overlay's window still takes off a frame the take only touches (`FRAME_SLACK`).
     const onFrames = `fps=${fnum(fps)}:eof_action=pass`;
+    // Undo the exact whole ticks added to enter clip time. Subtracting the
+    // fractional offset from each PTS instead truncates 0 and 1 to the same
+    // output tick, skipping the second picture and advancing the entire shot.
     const offset = (seconds: number) => (still || freeze) ? `${seconds < 0 ? "-" : "+"}round(${fnum(Math.abs(seconds))}/TB)`
+      : framed && !p.pos && seconds < 0 ? `-floor(${fnum(-seconds)}/TB+0.001)`
       : `${signed(seconds, "/TB")}${framed && seconds !== 0 ? "+0.001" : ""}`;
     const shift = p.pos - localStart;
     // A still's output clock rounds `p.pos` to the nearest frame tick; carry that same fractional offset into

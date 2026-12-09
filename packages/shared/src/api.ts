@@ -429,6 +429,8 @@ export const Render = z.object({
   projectSettings: ProjectSettings.optional(),
   hwaccel: HardwareEncoder.optional(),
   range: TimeRange.nullable().default(null),
+  /** A shorter playback file uses its complete section's picture and sound clocks. */
+  playbackSection: TimeRange.optional(),
   /** Content key: hash of (version content, range, settings). Equal keys share a file. */
   key: z.string(),
   /** Immutable inputs to a shareable render. The request key above remains version-specific. */

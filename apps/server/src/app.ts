@@ -337,7 +337,7 @@ export function createApp(options: ServerOptions): ScarletApp {
     cors({
       origin: (origin) => (DEV_ORIGIN.test(origin) ? origin : null),
       allowHeaders: ["Authorization", "Content-Type", "Range", REQUEST_ID_HEADER],
-      exposeHeaders: ["Content-Range", "Accept-Ranges", "Content-Length", "Content-Disposition", "X-Scarlet-Next-Start", REQUEST_ID_HEADER],
+      exposeHeaders: ["Content-Range", "Accept-Ranges", "Content-Length", "Content-Disposition", "X-Scarlet-Next-Start", "X-Scarlet-Progressive", "X-Scarlet-Playback-Windows", REQUEST_ID_HEADER],
       allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
       credentials: true,
     }),

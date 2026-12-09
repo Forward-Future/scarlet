@@ -43,6 +43,7 @@ function verifyWindowsPayload(names, description) {
   requireExternalMediaTools(names, description);
   // MSI returns short|long file names; NSIS returns paths.
   const files = new Set(names.map(name => name.split(/[\\/|]/).pop().toLowerCase()));
+  if (files.has("scarlet-frames.exe")) throw new Error(`${description} unexpectedly bundles scarlet-frames.exe`);
   for (const required of [...runtimeNotices, ...chromeFiles, "scarlet.txt", "uhm.txt", "uhm-model-license.txt", "ThirdPartyNotices.txt", "LICENSE-CODE.txt", "LICENSE-LLVM.txt", "nsis-3.13.txt"]) {
     if (!files.has(required.toLowerCase())) throw new Error(`${description} is missing ${required}`);
   }
@@ -68,6 +69,11 @@ function verifyDmg(dmg, productName, identifier, expected, arch, updateArchive) 
     if (stamp("CFBundleIdentifier") !== identifier) throw new Error(`${dmg} has the wrong bundle identifier, expected ${identifier}`);
     const slices = output("lipo", ["-archs", join(contents, "MacOS", "scarlet-desktop")]).split(/\s+/);
     if (!slices.includes(arch)) throw new Error(`${dmg} contains ${slices.join(" ")}, expected ${arch}`);
+    const frames = join(contents, "MacOS", "scarlet-frames");
+    requireFile(frames);
+    if (!(statSync(frames).mode & 0o111)) throw new Error(`${dmg} has a frame renderer that isn't executable`);
+    const frameSlices = output("lipo", ["-archs", frames]).split(/\s+/);
+    if (!frameSlices.includes(arch)) throw new Error(`${dmg} has a ${frameSlices.join(" ")} frame renderer, expected ${arch}`);
     const chrome = join(contents, "Resources", "chrome-headless-shell");
     for (const name of chromeFiles.slice(1)) requireFile(join(chrome, name));
     const browser = join(chrome, "chrome-headless-shell");

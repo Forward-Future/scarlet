@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import * as exec from "./exec.js";
 import { resolveFfmpeg, runCapture, spawnStats } from "./exec.js";
-import { hevcRowParallel, hexDump, probeMedia, probeToAssetFields } from "./probe.js";
+import { hevcRowParallel, hexDump, probeMedia, probeToAssetFields, singleLayerHevc } from "./probe.js";
 
 it("reads the length of a recording whose container leaves it out, once for as long as the file is the same", async () => {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-probe-"));
@@ -130,4 +130,17 @@ it("tells an HEVC configuration whose pictures decode across their rows from one
   const dump = "\n00000000: 0101 6000 0000 b000 0000 0000 b7f0 00fc  ..`.............\n00000010: fdf8                                     ..\n";
   expect([...hexDump(dump)!]).toEqual([1, 1, 0x60, 0, 0, 0, 0xb0, 0, 0, 0, 0, 0, 0xb7, 0xf0, 0, 0xfc, 0xfd, 0xf8]);
   expect(hexDump(undefined)).toBeUndefined();
+});
+
+it("does not treat the 4:2:0 base of layered HEVC as the whole picture", () => {
+  const vps = [0x40, 1, 0x0c, 0x01];
+  const sps = [0x42, 1, 1, 1];
+  const record = (...units: number[][]) => Uint8Array.from([1, ...new Array(21).fill(0), units.length,
+    ...units.flatMap(nal => [0x80 | (nal[0]! >> 1), 0, 1, 0, nal.length, ...nal])]);
+  expect(singleLayerHevc(record(vps, sps))).toBe(true);
+  expect(singleLayerHevc(record([0x40, 1, 0x0c, 0x11], sps))).toBe(false); // VPS permits an auxiliary layer.
+  expect(singleLayerHevc(record(vps, [0x42, 9, 1, 1]))).toBe(false); // Second layer's SPS.
+  expect(singleLayerHevc(record(sps))).toBe(false);
+  expect(singleLayerHevc(record(vps).subarray(0, -1))).toBe(false);
+  expect(singleLayerHevc(undefined)).toBe(false);
 });
