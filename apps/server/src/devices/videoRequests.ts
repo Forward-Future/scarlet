@@ -119,7 +119,9 @@ export class VideoRequests {
         return [];
       });
     }));
-    return lists.flat();
+    // A computer can be revoked while its transfer status or another computer's reply is pending.
+    const visible = new Set(this.links.peers().map(peer => peer.id));
+    return lists.flat().filter(send => visible.has(send.source));
   }
 
   async change(source: string, id: string, caller: AbortSignal, paused?: boolean) {

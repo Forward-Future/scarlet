@@ -454,6 +454,41 @@ it("receives selected project and folder videos on this computer with their orig
   expect(studio.links.sends.list()).toEqual([]);
 });
 
+it("drops a pending video transfer from an in-flight progress check when approval is revoked", async () => {
+  const { local, other, here, change, fromOther } = await discovered();
+  await local.links.refresh();
+  await other.links.refresh();
+  await other.links.setApproval(here.node, true);
+  expect((await change(true)).ok).toBe(true);
+  await linked(local.links, other.links);
+  const { project } = await local.client.createProject({ name: "Recut" });
+  const { project: shoot } = await other.client.createProject({ name: "Shoot" });
+  const path = join(other.root, "original.mp4");
+  await writeFile(path, "footage");
+  other.ctx.repos.projects.putMedia(shoot.id, {
+    id: "med_pending", name: "Pending.mp4", path, kind: "video", storage: "linked",
+  }, "ready");
+  // Hold the transfer at its first request until the editor revokes access.
+  const receive = vi.spyOn(local.links.incomingSends, "receive").mockImplementation(async () => new Response(null, { status: 503 }));
+  const body = { source: other.links.id, projectId: project.id,
+    videos: [{ source: "project", id: "med_pending", importId: crypto.randomUUID() }] };
+  expect((await deviceRequest(local, "/receive", "POST", body)).status).toBe(202);
+  await vi.waitFor(() => expect(receive).toHaveBeenCalled());
+  expect(await local.links.videoRequests.list()).toMatchObject([{ source: other.links.id, name: "Pending.mp4" }]);
+  const request = local.links.request.bind(local.links);
+  let fail!: () => void;
+  vi.spyOn(local.links, "request").mockImplementation((id, path, ...args) => path === "/videos/sends"
+    ? new Promise<Response>((_, reject) => { fail = () => reject(new Error("Disconnected")); }) : request(id, path, ...args));
+  const progress = deviceRequest(local, "/sends");
+  await vi.waitFor(() => expect(fail).toBeDefined());
+  expect((await change(false)).ok).toBe(true);
+  fail();
+  expect(await (await progress).json()).toEqual({ sends: [] });
+  expect((await deviceRequest(local, "/receive", "POST", body)).status).toBe(404);
+  expect((await fromOther("/videos/sends")).status).toBe(403);
+  expect((await local.client.media(project.id)).media).toEqual([]);
+});
+
 it("keeps incoming video progress and controls scoped to the computer that requested the videos", async () => {
   const { laptop, studio, account } = await paired();
   const other = await machine("Office", account);
