@@ -572,3 +572,13 @@ it("leaves Enter and Esc to an input method that is composing in the search", as
   await key({ key: "Escape" });
   expect(field.value).toBe("");
 });
+
+it("wraps to the previous match on the first Shift+Enter after typing", async () => {
+  await mount();
+  await search("word4");
+  const field = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+  expect(container.querySelector(".transcript-search-count")?.textContent).toBe("1 of 11");
+  await act(async () => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true })));
+  expect(container.querySelector(".transcript-search-count")?.textContent).toBe("11 of 11");
+  expect(usePlayerStore.getState().time).toBe(49);
+});

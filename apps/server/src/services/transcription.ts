@@ -141,6 +141,18 @@ function startWithProvider(ctx: Ctx, projectId: string, asset: MediaAsset, provi
   return runClaimedTranscription(ctx, projectId, asset, claim);
 }
 
+/** Claim the new track before the old track's cancellation reaches waiting edits. Start work only after commit. */
+export function replaceTrackTranscription(ctx: Ctx, projectId: string, asset: MediaAsset): boolean {
+  const provider = asset.hasAudio === false ? null : getTranscriptionProvider(ctx);
+  if (!provider) return false;
+  const claim = claimTranscription(ctx, projectId, asset, provider, provider.name);
+  ctx.db.afterCommit(() => {
+    const { done } = runClaimedTranscription(ctx, projectId, asset, claim);
+    ctx.track(done.catch(() => null), projectId);
+  });
+  return true;
+}
+
 /** Called with the write lock held. Keep an explicitly selected provider for an interrupted job. */
 function claimTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, provider: TranscriptionProvider | null, name: string, chosen?: string,
   whilePaused: "interrupt" | "refuse" = "interrupt", resume?: TranscriptionResume | "missing") {

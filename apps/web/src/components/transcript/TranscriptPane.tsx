@@ -345,7 +345,7 @@ export function TranscriptPane({ source, draft, displayClock, onAsk }: { draft?:
             onKeyDown={e => {
               // While an input method composes, Enter and Esc are its own.
               if (isComposing(e)) return;
-              if (e.key === "Enter") { e.preventDefault(); goToHit(e.shiftKey ? -1 : 1); }
+              if (e.key === "Enter") { e.preventDefault(); goToHit(e.shiftKey ? -1 : 1, e.shiftKey); }
               else if (e.key === "Escape" && query) { e.preventDefault(); e.stopPropagation(); setQuery(""); }
               // With nothing to clear, Esc isn't the field's to keep. The field lets go and hands the page an Esc as one
               // pressed outside it, so one Esc closes the Transcript, as its × says, after an edit's card that is open.

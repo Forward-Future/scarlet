@@ -158,6 +158,17 @@ describe("a save that lands after the footage moved", () => {
     expect(merge([{ op: "splitClip", clipId: "a", at: 12, newClipId: "a2" }], edits.look)).toBeNull();
   });
 
+  it("keeps captions on their clock after many splits alongside a reversed shot", () => {
+    const base = video();
+    base.tracks[0]!.clips[1] = { ...makeMediaClip("cam", 40, 70, 30, { reverse: true }), id: "b" };
+    const splits: TimelineOp[] = Array.from({ length: 29 }, (_, i) =>
+      ({ op: "splitClip", clipId: "a", at: 29 - i, newClipId: "part" + i }));
+    const merged = merge(splits, edits.captions, base);
+    expect(clips(merged, "v1")).toHaveLength(31);
+    expect(starts(clips(merged, "captions"))).toEqual(lines("cap").map(c => c.timelineIn));
+    expect(clips(merged, "v1")?.at(-1)).toMatchObject({ id: "b", reverse: true });
+  });
+
   it("merges bundled framing + graphics on adjacent clips that touch at a cut boundary", () => {
     const base = applyOps(video(), [track("visuals", "video", [])]);
     const first: TimelineOp[] = [

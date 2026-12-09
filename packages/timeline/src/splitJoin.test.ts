@@ -256,3 +256,65 @@ describe("split edit sound keeps its levels and stream", () => {
     close(kept.timelineIn + kept.volumeKeyframes![0]!.time, 5);
   });
 });
+
+describe("changing or rejecting one split join", () => {
+  it("leaves a later mix change for the editor to resolve instead of deleting the adjusted audio", () => {
+    const before = conversation();
+    const { ops } = splitJoinOps(before, media, FPS, [{ at: 4, shift: -0.24 }, { at: 8, shift: 0.5 }]);
+    const after = applyOps(before, ops);
+    const reaction = sounds(after).find(c => c.timelineIn === 8.5)!;
+    const reject = (later: Timeline) => putBackSplit(later, before, after, ops, { start: 8, end: 8.5 });
+    for (const patch of [{ volume: 0.15 }, { audioTrack: 1 }, { effects: [{ type: "denoise", enabled: true, params: {} }] }]) {
+      const later = applyOps(after, [{ op: "updateClip", clipId: reaction.id, patch }]);
+      expect(reject(later)).toBeUndefined();
+    }
+    expect(reject(applyOps(after, [{ op: "updateTrack", trackId: "v1_dialogue", patch: { muted: true } }]))).toBeUndefined();
+  });
+
+  it("keeps the next J cut even within half a second of the rejected join", () => {
+    const before = conversation();
+    clip(before, "answer").sourceOut = 10.4;
+    clip(before, "react").timelineIn = 4.4;
+    const { ops } = splitJoinOps(before, media, FPS, [{ at: 4, shift: -0.1 }, { at: 4.4, shift: -0.1 }]);
+    const after = applyOps(before, ops);
+    const back = putBackSplit(after, before, after, ops, { start: 3.9, end: 4 })!;
+    const [answer, react] = sounds(back);
+    close(answer!.timelineIn, 4);
+    close(clipEnd(answer!), 4.3);
+    close(react!.timelineIn, 4.3);
+    expect(react!.splitEdit).toEqual({ leads: 0.1 });
+  });
+
+  it("keeps level and speed keys on their original moments after moving an already detached join", () => {
+    const before = conversation();
+    const answer = clip(before, "answer");
+    answer.volumeKeyframes = [{ time: 1, db: -36, ease: "linear" }];
+    answer.speedKeyframes = [{ time: 0, speed: 0.5, ease: "linear" }, { time: 4, speed: 1.5, ease: "linear" }];
+    const split = applyOps(before, splitJoinOps(before, media, FPS, [{ at: 4, shift: -0.25 }]).ops);
+    const { ops } = splitJoinOps(split, media, FPS, [{ at: 4, shift: -0.5 }]);
+    const revised = applyOps(split, ops);
+    const guest = sounds(revised)[1]!;
+    close(guest.timelineIn + guest.volumeKeyframes![0]!.time, 5);
+    close(guest.timelineIn + guest.speedKeyframes![0]!.time, 4);
+    close(clipEnd(guest), 8);
+    expect(putBackSplit(revised, split, revised, ops, { start: 3.5, end: 4 })?.tracks).toEqual(split.tracks);
+  });
+
+  it("moves the correct source edges on reversed shots and restores both sides", () => {
+    const before = conversation();
+    clip(before, "ask").reverse = clip(before, "answer").reverse = true;
+    const { ops } = splitJoinOps(before, media, FPS, [{ at: 4, shift: -0.25 }]);
+    const split = applyOps(before, ops);
+    const [host, guest] = sounds(split);
+    close(clipEnd(host!), 3.75);
+    expect(host).toMatchObject({ sourceIn: 2.25, sourceOut: 6 });
+    expect(guest).toMatchObject({ sourceIn: 10, sourceOut: 14.25, timelineIn: 3.75 });
+    close(clipEnd(guest!), 8);
+    expect(putBackSplit(split, before, split, ops, { start: 3.75, end: 4 })?.tracks).toEqual(before.tracks);
+    const revised = applyOps(split, splitJoinOps(split, media, FPS, [{ at: 4, shift: 0.5 }]).ops);
+    expect(sounds(revised)[0]).toMatchObject({ sourceIn: 1.5, sourceOut: 6 });
+    expect(sounds(revised)[1]).toMatchObject({ sourceIn: 10, sourceOut: 13.5, timelineIn: 4.5 });
+    expect(() => splitJoinOps(before, media, FPS, [{ at: 4, shift: 2.1 }])).toThrow(/before its start/);
+    expect(() => splitJoinOps(before, media.map(m => ({ ...m, duration: 14 })), FPS, [{ at: 4, shift: -0.25 }])).toThrow(/beyond its end/);
+  });
+});

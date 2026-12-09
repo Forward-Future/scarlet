@@ -67,6 +67,19 @@ export function resolveBranchSettings(base: ProjectSettings, patch?: Partial<Pro
   return ProjectSettings.parse({ ...base, ...patch, ...inferred });
 }
 
+/** Change one mix's format without making a background mix the editor's active one. Caller holds the write lock. */
+export function saveBranchSettings(ctx: Ctx, projectId: string, name: string, base: ProjectSettings, patch: Partial<ProjectSettings>, active: boolean) {
+  const settings = resolveBranchSettings(base, patch);
+  const json = JSON.stringify(settings);
+  ctx.db.prepare("UPDATE cut_branches SET settings = ? WHERE project_id = ? AND name = ?").run(json, projectId, name);
+  if (active) {
+    ctx.db.prepare("UPDATE projects SET settings = ?, format_set = 1, updated_at = ? WHERE id = ?").run(json, now(), projectId);
+  } else {
+    ctx.db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run(now(), projectId);
+  }
+  return settings;
+}
+
 export function listBranches(ctx: Ctx, projectId: string, opts: { duration?: boolean; status?: boolean } = {}): ListedBranch[] {
   const project = ctx.repos.projects.header(projectId);
   if (!project) throw notFound("project");

@@ -373,6 +373,9 @@ function playbackSegmentKey(entry: RenderVersion, scope: RenderVersion | RenderW
   return rememberLast(keys, signature, segmentKey(project, timeline, range, drawn, undefined, legacy), 16);
 }
 
+export type PreviousRenderRevision = PreviousMix | "before-frame-placement" | "before-overlay-end" | "before-native-pictures"
+  | "other-renderer" | "before-ramp-audio" | "before-ramp-audio-other-renderer";
+
 export function computeRenderContentKey(
   ctx: Ctx,
   versions: Map<string, RenderVersion>,
@@ -382,7 +385,7 @@ export function computeRenderContentKey(
   mode?: "local" | "export",
   legacyTransitions = false,
   sources?: SourceStats,
-  previousRevision?: PreviousMix | "before-frame-placement" | "before-overlay-end" | "before-native-pictures" | "other-renderer",
+  previousRevision?: PreviousRenderRevision,
 ): string | undefined {
   if (input.kind === "export") {
     const source = computeRenderContentKey(ctx, versions, project, { ...input, kind: "full", range: null },
@@ -398,11 +401,13 @@ export function computeRenderContentKey(
   const settings = ctx.settings().render;
   const hwaccel = output?.hwaccel ?? settings.hwaccel;
   const encoder = hwaccel + (input.hdrPreview ? "-hdr" : "");
-  const otherRenderer = previousRevision === "other-renderer";
+  // Jobs from just before the audio fix can have either picture renderer, even after a build change.
+  const otherRenderer = previousRevision === "other-renderer" || previousRevision === "before-ramp-audio-other-renderer";
+  const beforeNative = previousRevision !== undefined && !otherRenderer && previousRevision !== "before-ramp-audio";
   const best = input.exportOptions?.bestQuality;
   if (otherRenderer && (input.audioOnly || hwaccel === "none" || input.hdrPreview || best)) return undefined;
   const format = { quality: input.quality, height: output?.height ?? renderOutputHeight(ctx, project.settings, input),
-    encoder: input.audioOnly || (previousRevision !== undefined && !otherRenderer) ? encoder
+    encoder: input.audioOnly || beforeNative ? encoder
       : nativePictureKey(encoder, { hwaccel, hdrPreview: input.hdrPreview, best }, otherRenderer ? "other-renderer" : undefined) };
   const window = full ? entry : windowRenderVersion(entry, range, project.settings, legacyTransitions ? undefined : project, previousMix === 4);
   // Only during recovery, verify the original, wider set of stamps before upgrading the queued job.
@@ -417,6 +422,7 @@ export function computeRenderContentKey(
     previousOverlayEnd: previousRevision === "before-overlay-end",
     previousPictureClock: previousRevision === "before-native-pictures",
     assembled: full,
+    previousRampAudio: (previousRevision !== undefined && previousRevision !== "other-renderer") || legacyTransitions,
     ...(captions && { captionRenderer: captions.renderer }),
   };
   const root = ctx.paths.media(project.id);

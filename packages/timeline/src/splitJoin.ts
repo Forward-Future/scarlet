@@ -1,9 +1,10 @@
-import { detachedAudioClip, makeTrack } from "./builders.js";
+import { detachedAudioClip, makeTrack, retimeAudioKeys } from "./builders.js";
 import { applyOps, type ProposedOp, type TimelineOp } from "./ops.js";
 import type { TimeRange } from "./schemaBase.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import type { MediaClip, Timeline, Track } from "./timelineSchema.js";
 import { clipEnd, sourceAt, uniqueId } from "./time.js";
+import { sameJson } from "./ids.js";
 import { plays, type Placed } from "./audible.js";
 
 /**
@@ -88,13 +89,28 @@ function pictureJoin(timeline: Timeline, target: SplitJoinTarget, fps: number): 
   const before = track.clips.find(c => c !== clip && c.enabled && Math.abs(clipEnd(c) - clip.timelineIn) <= MEET);
   if (before?.kind !== "media") throw new Error(`Nothing on ${track.id} cuts to ${clip.id} at ${clock(clip.timelineIn)}: a split edit needs two shots that meet.`);
   if (target.leftClipId && before.id !== target.leftClipId) throw new Error(`${target.leftClipId} doesn't cut to ${clip.id}: ${before.id} does, at ${clock(clip.timelineIn)}.`);
-  if (before.mediaId === clip.mediaId && before.speed === clip.speed && Math.abs(before.sourceOut - clip.sourceIn) < MEET)
+  if (before.mediaId === clip.mediaId && before.speed === clip.speed && !!before.reverse === !!clip.reverse &&
+      Math.abs(sourceAt(before, clip.timelineIn) - sourceAt(clip, clip.timelineIn)) < MEET)
     throw new Error(`The footage runs on at ${clock(clip.timelineIn)}: there is no cut there to split.`);
   return { left: { clip: before, track }, right };
 }
 
-/** Where a clip's source clock sits against the timeline: two clips with the same are in sync. */
-const syncOf = (clip: MediaClip) => clip.sourceIn - clip.timelineIn * clip.speed;
+/** Compare playback at the same instant, including sound detached before a reversed shot or a speed ramp. */
+function inSync(a: MediaClip, b: MediaClip) {
+  if (a.mediaId !== b.mediaId || a.speed !== b.speed || !!a.reverse !== !!b.reverse || a.freezeFrame || b.freezeFrame) return false;
+  const at = Math.max(a.timelineIn, b.timelineIn);
+  if (Math.abs(sourceAt(a, at) - sourceAt(b, at)) > MEET * a.speed) return false;
+  const keys = a.speedKeyframes ?? [], other = b.speedKeyframes ?? [];
+  return keys.length === other.length && keys.every((k, i) => {
+    const o = other[i]!;
+    return k.ease === o.ease && k.speed === o.speed && Math.abs(a.timelineIn + k.time - b.timelineIn - o.time) <= MEET;
+  });
+}
+
+/** The leading edge of reversed sound is its upper source bound. */
+function soundEdge(clip: MediaClip, side: "left" | "right") {
+  return (side === "left") !== !!clip.reverse ? "sourceOut" : "sourceIn";
+}
 
 /**
  * The sound that plays with a picture clip next to its join: the clip itself while it plays its own sound, or a clip of
@@ -103,13 +119,12 @@ const syncOf = (clip: MediaClip) => clip.sourceIn - clip.timelineIn * clip.speed
 function soundOf(timeline: Timeline, picture: Placed, side: "left" | "right", at: number): Placed | undefined {
   if (plays(picture.track, picture.clip)) return picture;
   const { clip } = picture;
-  const sync = syncOf(clip);
   const edge = (c: MediaClip) => side === "left" ? clipEnd(c) : c.timelineIn;
   let best: Placed | undefined;
   for (const track of timeline.tracks) {
     if (track.kind !== "audio") continue;
     for (const c of track.clips) {
-      if (c.kind !== "media" || c.mediaId !== clip.mediaId || c.speed !== clip.speed || !plays(track, c) || Math.abs(syncOf(c) - sync) > MEET * c.speed) continue;
+      if (c.kind !== "media" || !plays(track, c) || !inSync(c, clip)) continue;
       // Its sound has to play beside this side's picture, up to the join.
       if (side === "left" ? !(c.timelineIn < at - EPS && clipEnd(c) > clip.timelineIn + EPS) : !(clipEnd(c) > at + EPS && c.timelineIn < clipEnd(clip) - EPS)) continue;
       if (!best || Math.abs(edge(c) - at) < Math.abs(edge(best.clip) - at)) best = { clip: c, track };
@@ -150,7 +165,12 @@ export function splitJoinOps(timeline: Timeline, media: readonly Pick<MediaAsset
     // What each sound becomes: the left one ends at the new moment, the right one starts there.
     const lOut = sourceAt(soundL.clip, cut), rIn = sourceAt(soundR.clip, cut);
     const durL = assets.get(soundL.clip.mediaId)?.duration;
-    if (lOut > soundL.clip.sourceOut + EPS && (durL === undefined || lOut > durL + EPS))
+    const durR = assets.get(soundR.clip.mediaId)?.duration;
+    if (soundL.clip.reverse && lOut < -EPS)
+      throw new Error(`${soundL.clip.mediaId} has no recording before its start for the reversed sound to carry on past the cut at ${clock(at)}.`);
+    if (soundR.clip.reverse && rIn > soundR.clip.sourceOut + EPS && (durR === undefined || rIn > durR + EPS))
+      throw new Error(`${soundR.clip.mediaId} has no recording beyond its end for the reversed sound to lead the cut at ${clock(at)}.`);
+    if (!soundL.clip.reverse && lOut > soundL.clip.sourceOut + EPS && (durL === undefined || lOut > durL + EPS))
       throw new Error(`${soundL.clip.mediaId} was recorded only to ${durL === undefined ? "a length not known yet" : `${durL.toFixed(3)} s`}: its sound can carry on at most ${durL === undefined ? 0 : Math.max(0, (durL - soundL.clip.sourceOut) / soundL.clip.speed + was).toFixed(3)} s past the cut at ${clock(at)}.`);
     if (rIn < -EPS || cut < -EPS)
       throw new Error(`${soundR.clip.mediaId} has no recording before its start: its sound can lead the cut at ${clock(at)} by at most ${Math.max(0, Math.min(soundR.clip.sourceIn / soundR.clip.speed - was, at)).toFixed(3)} s.`);
@@ -192,7 +212,10 @@ export function splitJoinOps(timeline: Timeline, media: readonly Pick<MediaAsset
     };
     /** Move one side's sound edge to the new moment; returns where that sound now is. */
     const moveSound = (sound: Placed, side: "left" | "right") => {
-      const edge = side === "left" ? { sourceOut: lOut } : { timelineIn: cut, sourceIn: rIn };
+      const edge = {
+        [soundEdge(sound.clip, side)]: Math.max(0, side === "left" ? lOut : rIn),
+        ...(side === "right" && { timelineIn: cut }),
+      };
       const span = side === "left" ? { start: sound.clip.timelineIn, end: cut } : { start: cut, end: clipEnd(sound.clip) };
       const splitEdit = record(side === "left" ? leftRecord : rightRecord);
       if (sound.track.kind === "audio") {
@@ -200,7 +223,8 @@ export function splitJoinOps(timeline: Timeline, media: readonly Pick<MediaAsset
         take(sound.track.id, span);
         const keyframes = side === "right" && sound.clip.keyframes?.length
           ? { keyframes: sound.clip.keyframes.map(k => ({ ...k, time: k.time - (cut - sound.clip.timelineIn) })) } : {};
-        step.push({ op: "updateClip", clipId: sound.clip.id, patch: { ...edge, ...keyframes, splitEdit } });
+        step.push({ op: "updateClip", clipId: sound.clip.id, patch: { ...edge, ...keyframes,
+          ...(side === "right" && retimeAudioKeys(sound.clip, cut)), splitEdit } });
         return { clipId: sound.clip.id, mediaId: sound.clip.mediaId, trackId: sound.track.id };
       }
       // A picture that plays its own sound hands a copy of it to a dialogue track and goes silent.
@@ -267,7 +291,7 @@ export function splitEditWords(split: MediaClip["splitEdit"], fps?: number): str
   return words;
 }
 
-const TIMING = new Set(["sourceIn", "sourceOut", "timelineIn", "keyframes"]);
+const TIMING = new Set(["sourceIn", "sourceOut", "timelineIn", "keyframes", "speedKeyframes", "volumeKeyframes"]);
 const SPLIT_KEYS = new Set([...TIMING, "volume", "splitEdit"]);
 const sameTiming = (a: MediaClip, b: MediaClip) => Math.abs(a.timelineIn - b.timelineIn) < EPS && Math.abs(a.sourceIn - b.sourceIn) < EPS && Math.abs(a.sourceOut - b.sourceOut) < EPS;
 
@@ -304,8 +328,14 @@ export function putBackSplit(head: Timeline, before: Timeline, after: Timeline, 
   const was = placed(before), made = placed(after);
   const tl = structuredClone(head);
   const now = placed(tl);
-  const slack = 0.5;
-  const inRange = (t: number) => t >= range.start - slack && t <= range.end + slack;
+  // The saved range spans the original picture cut and its new sound cut. Only tolerate clock rounding here:
+  // a nearby cut can be a different edit on the very same clip.
+  const inRange = (t: number) => t >= range.start - MEET && t <= range.end + MEET;
+  const unchanged = (id: string) => {
+    const saved = made.get(id), current = now.get(id);
+    if (!saved || !current || !sameJson(saved.clip, current.clip)) return false;
+    return sameJson({ ...saved.track, clips: undefined }, { ...current.track, clips: undefined });
+  };
   let undone = 0;
   // A copy the change added and then moved again (a shot split at both ends) is one sound, read as added.
   for (const id of [...added.keys(), ...[...updated].filter(u => !added.has(u))]) {
@@ -313,24 +343,27 @@ export function putBackSplit(head: Timeline, before: Timeline, after: Timeline, 
     if (after?.kind !== "media" || current?.clip.kind !== "media") return;
     // The sound before the split: the clip itself, or the picture it was copied from, in sync and of the same recording.
     const origin = !added.has(id) ? was.get(id)?.clip : [...muted].map(m => was.get(m)?.clip)
-      .find((c): c is MediaClip => c?.kind === "media" && c.mediaId === after.mediaId && c.speed === after.speed &&
-        Math.abs(syncOf(c) - syncOf(after)) < MEET * c.speed && c.timelineIn < clipEnd(after) && clipEnd(c) > after.timelineIn);
+      .find((c): c is MediaClip => c?.kind === "media" && inSync(c, after) && c.timelineIn < clipEnd(after) && clipEnd(c) > after.timelineIn);
     if (origin?.kind !== "media") return;
     const moved = { in: Math.abs(after.timelineIn - origin.timelineIn) > EPS, out: Math.abs(clipEnd(after) - clipEnd(origin)) > EPS };
     const back = { in: moved.in && inRange(after.timelineIn), out: moved.out && inRange(clipEnd(after)) };
     if (!back.in && !back.out) continue;
     // A later edit changed this sound since: what it did isn't the split's to take back.
-    if (!sameTiming(current.clip, after)) return;
+    if (!unchanged(id)) return;
     const clip = current.clip as MediaClip;
     const record = { ...clip.splitEdit };
     if (back.in) {
-      Object.assign(clip, { timelineIn: origin.timelineIn, sourceIn: origin.sourceIn });
+      const edge = soundEdge(origin, "right");
+      clip.timelineIn = origin.timelineIn;
+      clip[edge] = origin[edge];
+      if (origin.speedKeyframes) clip.speedKeyframes = structuredClone(origin.speedKeyframes); else delete clip.speedKeyframes;
       if (origin.keyframes) clip.keyframes = structuredClone(origin.keyframes); else delete clip.keyframes;
       if (origin.volumeKeyframes) clip.volumeKeyframes = structuredClone(origin.volumeKeyframes); else delete clip.volumeKeyframes;
       if (origin.splitEdit?.leads !== undefined && !added.has(id)) record.leads = origin.splitEdit.leads; else delete record.leads;
     }
     if (back.out) {
-      clip.sourceOut = origin.sourceOut;
+      const edge = soundEdge(origin, "left");
+      clip[edge] = origin[edge];
       if (origin.splitEdit?.trails !== undefined && !added.has(id)) record.trails = origin.splitEdit.trails; else delete record.trails;
     }
     if (Object.keys(record).length) clip.splitEdit = record; else delete clip.splitEdit;
@@ -338,7 +371,7 @@ export function putBackSplit(head: Timeline, before: Timeline, after: Timeline, 
     // A copy back at both of its picture's ends is the picture's own sound again: it goes, and the picture plays it.
     if (added.has(id) && sameTiming(clip, origin)) {
       const picture = now.get(origin.id);
-      if (picture?.clip.kind !== "media" || picture.clip.volume !== 0 || !sameTiming(picture.clip, origin)) return;
+      if (picture?.clip.kind !== "media" || picture.clip.volume !== 0 || !unchanged(origin.id) || !sameTiming(picture.clip, origin)) return;
       picture.clip.volume = origin.volume;
       current.track.clips = current.track.clips.filter(c => c.id !== id);
     }

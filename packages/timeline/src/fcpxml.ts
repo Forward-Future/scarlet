@@ -5,6 +5,7 @@
  * drift against the sound.
  */
 import { exactRate, isDropFrameRate, sourceStartQ, type ExactRate, type HandoffSource } from "./handoff.js";
+import { firstIndexBy } from "./intervals.js";
 import { trackLayers } from "./otio.js";
 import { add, div, fraction, frames, mul, q, seconds, secondsQ, snapQ, sub, type Q } from "./rational.js";
 import type { CaptionClip, Clip, ColorClip, Marker, MediaClip, Timeline, TransformKeyframe, Transition } from "./timelineSchema.js";
@@ -215,17 +216,17 @@ export function toFcpxml(project: Project, timeline: Timeline, sources: Map<stri
 
   /** The storyline item a connected clip at this frame hangs on, and where that frame is on the item's own clock. */
   function anchor(frame: number): { item: SpineItem; offset: Q } {
-    const item = spine.find(s => frame >= s.from && frame < s.to) ?? spine[spine.length - 1]!;
+    // Gaps are explicit, so the first item ending after the frame owns it.
+    const item = spine[firstIndexBy(spine, s => s.to > frame)] ?? spine[spine.length - 1]!;
     return { item, offset: add(item.localStart, frames(frame - item.from, rate)) };
   }
-  const anchored: Array<{ item: SpineItem; node: Node }> = [];
   const connect = (layer: Layer, lane: number) => {
     for (const clip of layer.clips) {
       const from = frameOf(clip.timelineIn), to = frameOf(clipEnd(clip));
       if (to <= from) continue;
       const { item, offset } = anchor(from);
       const built = clipNode(clip, layer, lane, offset, from, to);
-      if (built) anchored.push({ item, node: built.node });
+      if (built) item.node.add(built.node);
     }
   };
   videoLayers.forEach((layer, i) => connect(layer, i + 1));
@@ -233,17 +234,12 @@ export function toFcpxml(project: Project, timeline: Timeline, sources: Map<stri
   captionLayers.forEach((layer, i) => connect(layer, videoLayers.length + i + 1));
 
   // Markers sit on the storyline item at their time, on its clock.
-  const markers: Array<{ item: SpineItem; node: Node }> = [];
+  // Append them after all connected clips, in the order the DTD requires.
   for (const marker of timeline.markers) {
     const from = Math.min(frameOf(marker.time), totalFrames - 1);
     const length = Math.max(1, marker.end !== undefined ? frameOf(marker.end) - from : 1);
     const { item, offset } = anchor(from);
-    markers.push({ item, node: markerNode(marker, offset, frames(length, rate)) });
-  }
-  // Connected clips come before markers inside each storyline item, as the DTD orders them.
-  for (const item of spine) {
-    for (const a of anchored) if (a.item === item) item.node.add(a.node);
-    for (const m of markers) if (m.item === item) item.node.add(m.node);
+    item.node.add(markerNode(marker, offset, frames(length, rate)));
   }
 
   /** A clip as an `asset-clip` (a still as a `video`, a caption as a `caption`), placed at `offset` on its parent's clock. */

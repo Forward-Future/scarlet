@@ -2613,3 +2613,43 @@ it("shows a model status notice, blocks silent send when explicit Vision is sign
     useHostsStore.setState(oldHosts, true);
   }
 });
+
+it("keeps later attachments for the next message while Send waits for an upload", async () => {
+  let finish!: (result: Awaited<ReturnType<typeof api.uploadAttachment>>) => void;
+  vi.spyOn(api, "uploadAttachment")
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce({ attachment: { id: "att_second", name: "second.png", size: 10 } })
+    .mockRejectedValueOnce(new Error("Failed to add third.png"));
+  await show();
+  const drop = (...paths: string[]) => act(async () => { dropTargets.get(container.querySelector(".composer-dock")!)!.drop(paths); });
+  await drop("/clips/first.png");
+  await type("Use my first photo");
+  await submit();
+  expect(useProjectStore.getState().createTask).not.toHaveBeenCalled();
+  await drop("/clips/second.png", "/clips/third.png");
+  await act(async () => { finish({ attachment: { id: "att_first", name: "first.png", size: 10 } }); });
+  const sent = vi.mocked(useProjectStore.getState().createTask).mock.calls[0]![1].context!.attachments!;
+  expect(sent.map(file => file.name)).toEqual(["first.png"]);
+  expect(useAttachmentsStore.getState().byProject[PRJ]).toMatchObject([
+    { name: "second.png", state: "ready" }, { name: "third.png", state: "failed" },
+  ]);
+});
+
+it("releases a pasted image when discarded before or after its upload finishes", async () => {
+  const create = vi.spyOn(URL, "createObjectURL").mockReturnValueOnce("blob:first").mockReturnValueOnce("blob:second");
+  const release = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  const uploaded = { attachment: { id: "att_photo", name: "photo.png", size: 10 } };
+  let finish!: (result: typeof uploaded) => void;
+  vi.spyOn(api, "uploadAttachment").mockResolvedValueOnce(uploaded)
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const add = () => act(async () => useAttachmentsStore.getState().add(PRJ, [new File(["png"], "photo.png", { type: "image/png" })]));
+  const remove = () => act(async () => container.querySelector<HTMLButtonElement>(".composer-file-remove")!.click());
+  await show();
+  await add();
+  await remove();
+  await add();
+  await remove();
+  await act(async () => { finish(uploaded); });
+  expect(create).toHaveBeenCalledTimes(2);
+  expect(release.mock.calls).toEqual([["blob:first"], ["blob:second"]]);
+});

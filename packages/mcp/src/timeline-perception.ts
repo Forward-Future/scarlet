@@ -3,10 +3,10 @@
  * sounds. Everything here is measured and deterministic, so a model that cannot hear audio can
  * still verify its own edit. Scarlet reports; the model decides.
  */
-import { clipDuration, formatTimecode, type MediaClip, type Project, type TimeRange, type Timeline, type TranscriptWord } from "@scarlet/timeline";
+import { clipDuration, formatTimecode, mediaSourceToTimeline, type MediaClip, type Project, type TimeRange, type Timeline, type TranscriptWord } from "@scarlet/timeline";
 import type { PictureEntrance } from "./picture-entrance.js";
 import { normalizeTranscriptToken } from "@scarlet/shared";
-import { captionSourceClips, dbfs, isTag, wordsByMidpoint } from "./analysis.js";
+import { captionSourceClips, dbfs, isTag, placedSourceRange, wordsByMidpoint } from "./analysis.js";
 import { quietBuckets, quietPeak, quietRms } from "./gap-sound.js";
 
 // ---------------------------------------------------------------------------
@@ -39,7 +39,7 @@ export function timelineJoins(tl: Timeline, project?: AudioInventory): TimelineJ
   for (const track of tl.tracks) {
     if (track.kind === "caption" || track.muted) continue;
     const clips = track.clips.filter((c): c is MediaClip =>
-      c.kind === "media" && c.enabled && c.volume > 0 && audible.get(c.mediaId) !== false)
+      c.kind === "media" && c.enabled && !c.freezeFrame && c.volume > 0 && audible.get(c.mediaId) !== false)
       .sort((a, b) => a.timelineIn - b.timelineIn);
     for (let i = 1; i < clips.length; i++) {
       const a = clips[i - 1]!, b = clips[i]!;
@@ -84,8 +84,9 @@ export function sourceToTimeline(tl: Timeline, mediaId: string, t: number): Plac
   const out: Placement[] = [];
   for (const track of tl.tracks) for (const clip of track.clips) {
     if (clip.kind !== "media" || clip.mediaId !== mediaId || t < clip.sourceIn - eps || t > clip.sourceOut + eps) continue;
-    out.push({ trackId: track.id, clipId: clip.id, time: round(clip.timelineIn + (t - clip.sourceIn) / (clip.speed ?? 1)),
-      audible: track.kind !== "caption" && !track.muted && clip.enabled && clip.volume > 0 });
+    if (clip.freezeFrame && Math.abs(t - clip.sourceIn) > eps) continue;
+    out.push({ trackId: track.id, clipId: clip.id, time: round(mediaSourceToTimeline(clip, t)),
+      audible: track.kind !== "caption" && !track.muted && clip.enabled && !clip.freezeFrame && clip.volume > 0 });
   }
   return out.sort((a, b) => a.time - b.time);
 }
@@ -96,15 +97,15 @@ interface RangePlacement extends TimeRange { source: TimeRange; trackIds: string
 export function sourceRangeToTimeline(tl: Timeline, mediaId: string, from: number, to: number) {
   const byRange = new Map<string, RangePlacement>();
   for (const track of tl.tracks) for (const clip of track.clips) {
-    if (clip.kind !== "media" || clip.mediaId !== mediaId) continue;
+    if (clip.kind !== "media" || clip.mediaId !== mediaId || clip.freezeFrame) continue;
     const s = Math.max(from, clip.sourceIn), e = Math.min(to, clip.sourceOut);
     if (e <= s + eps) continue;
-    const speed = clip.speed ?? 1;
-    const range = { start: round(clip.timelineIn + (s - clip.sourceIn) / speed), end: round(clip.timelineIn + (e - clip.sourceIn) / speed) };
+    const range = { ...placedSourceRange(clip, s, e), source: { start: round(s), end: round(e) } };
+    // Different source fragments can play together when one track is reversed.
     const key = JSON.stringify(range);
     const hit = byRange.get(key);
     if (hit) hit.trackIds.push(track.id);
-    else byRange.set(key, { ...range, source: { start: round(s), end: round(e) }, trackIds: [track.id] });
+    else byRange.set(key, { ...range, trackIds: [track.id] });
   }
   const placed = [...byRange.values()].sort((a, b) => a.start - b.start);
   const covered = placed.map(p => p.source).sort((a, b) => a.start - b.start);
@@ -134,16 +135,14 @@ export function timelineWords(tl: Timeline, transcripts: Map<string, TranscriptW
   for (const clip of clips) {
     if (range && (round(clip.timelineIn) > range.end || round(clip.timelineIn + clipDuration(clip)) < range.start)) continue;
     const words = transcripts.get(clip.mediaId)!;
-    const speed = clip.speed ?? 1;
     let inClip = indexes.get(clip.mediaId);
     if (!inClip) indexes.set(clip.mediaId, inClip = wordsByMidpoint(words));
     // A word belongs to the clip that keeps its midpoint, the same rule captions use.
     for (const index of inClip(clip.sourceIn, clip.sourceOut)) {
       const w = words[index]!;
-      const start = round(clip.timelineIn + Math.max(0, w.start - clip.sourceIn) / speed);
-      const end = round(clip.timelineIn + Math.min(clip.sourceOut - clip.sourceIn, w.end - clip.sourceIn) / speed);
+      const { start, end } = placedSourceRange(clip, w.start, w.end);
       if (range && (end < range.start || start > range.end)) continue;
-      out.push({ mediaId: clip.mediaId, index, text: w.text.trim(), start, end: Math.max(start, end), ...(w.speaker && { speaker: w.speaker }) });
+      out.push({ mediaId: clip.mediaId, index, text: w.text.trim(), start, end, ...(w.speaker && { speaker: w.speaker }) });
     }
   }
   out.sort((a, b) => a.start - b.start);

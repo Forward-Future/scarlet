@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createProject, timelineFromKeepRanges, type Change, type Project } from "@scarlet/timeline";
 import { ATTEMPT_HEADER, queueWait, TASK_HEADER, type Task, type EditActionResponse, type WorkspaceStateResponse } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
@@ -10,6 +10,7 @@ import { createVersionBranch } from "./branches.js";
 import { proposeChange, saveCutAssessments } from "./changes.js";
 import { createTask, saveTask } from "./tasks.js";
 import { taskPrompt } from "./taskPrompts.js";
+import { computeWorkspaceStateSummary } from "./workspaceState.js";
 import { storeVersion } from "./timeline.js";
 
 let dir: string;
@@ -135,7 +136,64 @@ async function hostClaims() {
 }
 
 describe("workspace state and edit control", () => {
-  it("classifies Needs review, Safe edits, Working, and Done across edits, calls, suggestions, questions, and mixes", async () => {
+  it("reuses placed edits across requests while counting current revisions and new cuts", () => {
+    const { ctx } = workspace;
+    const first = cut(2);
+    cut(8);
+    const summary = () => computeWorkspaceStateSummary(ctx, project.id);
+    expect(summary().counts.done).toBe(2);
+    const reads = vi.spyOn(ctx.repos.versions, "get");
+    const queued = editTask("Change the ending");
+    reads.mockClear();
+    expect(summary()).toMatchObject({ counts: { done: 2 }, tasks: { queued: 1 } });
+    expect(reads.mock.calls.map(([, version]) => version)).toEqual([ctx.repos.projects.header(project.id)!.head]);
+    saveTask(ctx, { ...queued, state: "done" });
+    const revision = editTask("Change this cut", { branch: "main", threadId: first.threadId, changeId: first.changeId, editIndex: 0 });
+    expect(summary().counts).toMatchObject({ done: 1, working: 1 });
+    saveTask(ctx, { ...revision, state: "cancelled" });
+    expect(summary().counts).toMatchObject({ done: 2, working: 0 });
+    cut(12);
+    expect(summary().counts.done).toBe(3);
+  });
+
+  it("keeps a background request's format and timeline notes with its mix across switches", async () => {
+    const { ctx } = workspace;
+    const prefix = `/projects/${project.id}`;
+    const { branch } = createVersionBranch(ctx, editorUser(), project.id, { name: "Short" });
+    const claim = await hostClaims();
+    const task = await claim(editTask("Make it vertical", { branch: branch.name, branchId: branch.branchId }));
+    const headers = { [TASK_HEADER]: task!.id, [ATTEMPT_HEADER]: task!.startedAt! };
+    const read = await api("GET", prefix + "?view=project", undefined, headers);
+    expect(read.json).toMatchObject({ project: { branch: "Short" } });
+    const patch = await api("PATCH", prefix, { name: "New name", settings: { aspect: "9:16" } }, headers);
+    expect(patch.json).toMatchObject({ project: { name: "New name", branch: "Short", settings: { width: 1080, height: 1920 } } });
+    expect(ctx.repos.projects.header(project.id)).toMatchObject({ name: "New name", branch: "main", settings: project.settings });
+    const rename = await api("PATCH", prefix, { name: "Finished" }, headers);
+    expect(rename.json).toMatchObject({ project: { name: "Finished", branch: "Short", settings: { aspect: "9:16" } } });
+    const note = await api("POST", prefix + "/notes", { text: "Fix the title", time: 3 }, headers);
+    expect(note.json).toMatchObject({ note: { branch: "Short", branchId: branch.branchId, version: branch.head } });
+    const source = await api("POST", prefix + "/notes", { text: "Great take", mediaId: "m_cam", time: 2 }, headers);
+    expect(source.json).toMatchObject({ note: { mediaId: "m_cam" } });
+    expect(source.json).not.toHaveProperty("note.branch");
+    for (const name of ["Short", "main"]) {
+      const current = ctx.repos.projects.header(project.id)!;
+      const switched = await api("POST", prefix + "/branches", { name, expectedHead: current.head, expectedBranch: current.branch });
+      expect(switched.json).toMatchObject({ project: { branch: name, settings: { aspect: name === "Short" ? "9:16" : "16:9" } } });
+    }
+  });
+
+  it("holds a mix while its edit waits for transcripts and releases it after Don't wait", async () => {
+    const { ctx } = workspace;
+    createVersionBranch(ctx, editorUser(), project.id, { name: "Short" });
+    const task = editTask("Cut the interview", { branch: "Short" });
+    saveTask(ctx, { ...task, state: "done", needsTranscripts: ["m_cam"], continueWhenReady: true });
+    const remove = () => api("DELETE", `/projects/${project.id}/branches/Short`);
+    expect(await remove()).toMatchObject({ status: 409, json: { error: { code: "branch_busy" } } });
+    expect((await api("POST", `/tasks/${task.id}/continue-when-ready`, { on: false })).status).toBe(200);
+    expect((await remove()).status).toBe(200);
+  });
+
+  it("classifies Needs review, Working, and Done across edits, calls, suggestions, questions, and mixes", async () => {
     const { ctx } = workspace;
     const user = editorUser();
 
@@ -252,7 +310,7 @@ describe("workspace state and edit control", () => {
     expect(res.json.summary.mixes.map(m => m.name).sort()).toEqual(["Vertical Short", "main"]);
     const shortMix = res.json.summary.mixes.find(m => m.name === "Vertical Short")!;
     expect(shortMix.settings.aspect).toBe("9:16");
-    expect(shortMix.counts.safeEdits).toBe(1);
+    expect(shortMix.counts.done).toBe(1);
 
     const items = res.json.edits!.items;
     expect(items.some(i => i.section === "needs_review" && i.label.includes("Cut pause") && i.status === "flagged")).toBe(true);
@@ -308,9 +366,15 @@ describe("workspace state and edit control", () => {
     });
     saveTask(ctx, { ...ctx.repos.tasks.get(t1.id)!, state: "done" });
 
-    // Initially: 1 flagged (needs_review), 1 safe (safe_edits)
+    // The unflagged cut is already applied, so it appears in Done.
     const before = await api<WorkspaceStateResponse>("GET", `/projects/${project.id}/workspace-state`);
-    expect(before.json.summary.counts).toMatchObject({ needsReview: 1, safeEdits: 1, working: 0, done: 0 });
+    expect(before.json.summary.counts).toMatchObject({ needsReview: 1, safeEdits: 1, working: 0, done: 1 });
+    const done = await api<WorkspaceStateResponse>("GET", `/projects/${project.id}/workspace-state?section=done`);
+    expect(done.json.edits!.items).toMatchObject([{ section: "done", status: "applied", spot: 1 }]);
+    const legacy = await api<WorkspaceStateResponse>("GET", `/projects/${project.id}/workspace-state?section=safe_edits`);
+    expect(legacy.json.edits!.items).toEqual(done.json.edits!.items);
+    const summary = () => computeWorkspaceStateSummary(workspace.ctx, project.id);
+    expect(summary().counts).toEqual(before.json.summary.counts);
     const flagged = before.json.edits!.items.find(i => i.section === "needs_review")!;
 
     // Keep all safe edits
@@ -323,6 +387,10 @@ describe("workspace state and edit control", () => {
 
     const afterSafe = await api<WorkspaceStateResponse>("GET", `/projects/${project.id}/workspace-state`);
     expect(afterSafe.json.summary.counts).toMatchObject({ needsReview: 1, safeEdits: 0, done: 1 });
+    expect(summary().counts).toEqual(afterSafe.json.summary.counts);
+    const noSafe = await api<WorkspaceStateResponse>("GET", `/projects/${project.id}/workspace-state?section=safe_edits`);
+    expect(noSafe.json.edits!.items).toEqual([]);
+    expect(afterSafe.json.edits!.items.find(i => i.spot === 1)).toMatchObject({ section: "done", status: "applied" });
 
     // Keep flagged edit explicitly
     const keepFlagged = await api<EditActionResponse>("POST", `/projects/${project.id}/edits/action`, {
@@ -334,6 +402,7 @@ describe("workspace state and edit control", () => {
 
     const afterKeepAll = await api<WorkspaceStateResponse>("GET", `/projects/${project.id}/workspace-state`);
     expect(afterKeepAll.json.summary.counts).toMatchObject({ needsReview: 0, safeEdits: 0, done: 2 });
+    expect(summary().counts).toEqual(afterKeepAll.json.summary.counts);
 
     // Unkeep flagged edit -> moves back to needs_review!
     const unkeep = await api<EditActionResponse>("POST", `/projects/${project.id}/edits/action`, {

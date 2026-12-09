@@ -10,7 +10,7 @@ import { audioEffectDelay, effectKind, hasPixelSizedEffect, hasRevisedSound, res
 import { captionRendererKind, hasVisibleCaptions } from "./chromeCaptions.js";
 import { resolveFontFile, resolveWebFontFile, type CaptionFontWeight, type FontOptions } from "./fonts.js";
 import { mergeCaptionStyle, NEEDS_WIDE_FONT } from "./graphCaptions.js";
-import { clipSoundContext, delayedMixClock, samplePlacement, sectionSoundKey, sourceSampleOverride } from "./masterSound.js";
+import { clipSoundContext, delayedMixClock, samplePlacement, sectionSoundKey, sourceSampleOverride, usesRampAudio } from "./masterSound.js";
 import { TONE_MAP_REVISION } from "./hdr.js";
 import { clipLogConversion, LOG_CONVERSION_REVISION } from "./logConversion.js";
 import { fnum } from "./exec.js";
@@ -46,6 +46,8 @@ export interface SegmentKeyOptions {
   previousPictureClock?: boolean;
   /** A whole program is split into picture sections after this fingerprint is taken. */
   assembled?: boolean;
+  /** Verify interrupted jobs from before ramp audio was aligned by sample. */
+  previousRampAudio?: boolean;
   /** Keep proxy-eligible previews separate from renders which require original pictures. */
   allowProxy?: boolean;
   /** Caption renderer used for caption tracks in this segment. */
@@ -176,6 +178,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
     local: rest.audioFadeIn || rest.audioFadeOut || rest.volumeKeyframes?.length || rest.speedKeyframes?.length ? fnum(audio.local0) : undefined,
     duration: rest.audioFadeOut ? fnum(audio.clipDur) : undefined,
   } : undefined;
+  const rampAudio = (heard && !format.previousMix && !format.previousRampAudio && usesRampAudio(rest)) || undefined;
   const revisedSound = (heard && hasRevisedSound(mergedEffects)) || undefined;
   // A track's blur, grain or sharpening was drawn on a preview's small copy of the footage, several times too strong.
   // Previews that may read a copy are set apart from the ones cached then; the footage itself is read for them now.
@@ -222,7 +225,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   const fromLog = conversion && { ...conversion, revision: LOG_CONVERSION_REVISION };
   if (!asset?.hash || mergedEffects.some(effect => effect.enabled && effect.type === "lut")) {
     // Pending/legacy sources and external LUTs retain the old placement-sensitive identity.
-    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), pictureClock, frameFill, lastFrame, endSlack, lateTail, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
+    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), pictureClock, frameFill, lastFrame, endSlack, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
   }
   const { sourceIn, sourceOut: _out, ...input } = rest;
   const audioStart = rest.audioFadeIn || rest.audioFadeOut || rest.volumeKeyframes?.length ? p.local0 : 0;
@@ -236,7 +239,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   return { ...input, placement, media: mediaFingerprint(asset, format),
     seek: fnum(freeze ? sourceIn : win!.start), sourceDuration: fnum(freeze ? p.vis : win!.duration),
     videoStart: fnum(videoStart), audioStart: fnum(audioStart), rampStart, shift: fnum(p.pos - videoStart), delaySamples: format.pictureOnly ? undefined : Math.round(p.pos * settings.sampleRate),
-    pictureClock, videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, endSlack, lateTail, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
+    pictureClock, videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, endSlack, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
 }
 
 /** Fingerprint the rendered window independently of its absolute timeline position. */
@@ -254,7 +257,8 @@ export function segmentKey(
   const key = plannedSegmentKey(project, transitions.timeline, range, format, media, transitions, legacyTransitions);
   // What the section plays: with effects on the whole mix, its sound also depends on the sound before it, and a
   // loudness on the whole video's (`renderSectionSound`). The encoded section itself is keyed without it.
-  const sound = format.pictureOnly ? undefined : sectionSoundKey(project, timeline, range, media, format.previousMix);
+  const sound = format.pictureOnly ? undefined : sectionSoundKey(project, timeline, range, media,
+    format.previousMix ?? (format.previousRampAudio ? "before-ramp-audio" : undefined));
   return sound ? sha256(stableStringify([key, sound])) : key;
 }
 

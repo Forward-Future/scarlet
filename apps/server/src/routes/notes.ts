@@ -61,7 +61,7 @@ export function noteRoutes(ctx: Ctx) {
 
   r.post("/projects/:id/notes", async (c) => {
     const body = await jsonBody(c, CreateNoteRequest);
-    const result = await createNote(ctx, c.var.user, c.req.param("id"), body);
+    const result = await createNote(ctx, c.var.user, c.req.param("id"), body, requestAttempt(c.req.raw));
     return c.json(result, 201);
   });
 

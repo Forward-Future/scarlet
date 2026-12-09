@@ -267,9 +267,9 @@ pub fn run() {
                 linux::enable_voice_input(&window)?;
             }
             let (paths, mut loaded_config) = resolve_paths(&handle)?;
-            if !is_demo(&handle) {
-                storage::resume_pending_library_move(&paths, &mut loaded_config);
-            }
+            let recovered = if is_demo(&handle) { None } else {
+                storage::resume_pending_library_move(&paths, &mut loaded_config)
+            };
             if let Ok(root) = handle.path().app_data_dir() {
                 handle.state::<commands::ExportDestinations>().load(root.join("export-destinations.json"));
             }
@@ -313,6 +313,7 @@ pub fn run() {
                 log::info!("demo: the engine is not started (the demo runs on in-memory fixtures)");
             } else {
                 engine.start_solo();
+                if let Some(cleanup) = recovered { cleanup.when_open(paths, engine); }
             }
             Ok(())
         })

@@ -1,6 +1,6 @@
 /**
  * Full workspace visibility and control tools for Scarlet:
- * edits (Needs review / Safe edits / Working / Done), mixes, version history,
+ * edits (Needs review / Working / Done), mixes, version history,
  * tasks & queue, project settings, media, notes, learnings, skills, exports/YouTube,
  * and app/workspace status.
  */
@@ -103,13 +103,13 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
   const currentTaskId = taskId ?? task?.id;
   const currentBranch = task?.context.branch;
 
-  // -- Edits (Needs review / Safe edits / Working / Done) -------------------
+  // -- Edits (Needs review / Working / Done) -------------------
 
   tool(
     "edits_list",
-    "List edits in Needs review, Safe edits, Working, and Done. Covers flagged edits, to-do markers, open dialogue-pass calls, pending suggestions/alternatives, questions waiting on the editor, unflagged safe edits, active/queued edit work, and kept/decided/rejected edits. Returns each item's section, itemType, branch, threadId, changeId, spot or cutIndex, callNumber, label, kind, timeline range/at, check/reason/summary, status, and counts. Pass branch to inspect another mix or \"all\" for every mix.",
+    "List edits in Needs review, Working, and Done. Covers flagged edits, to-do markers, open dialogue-pass calls, pending suggestions/alternatives, questions waiting on the editor, active/queued edit work, and applied, kept or rejected edits in Done. Returns each item's section, itemType, branch, threadId, changeId, spot or cutIndex, callNumber, label, kind, timeline range/at, check/reason/summary, status, and counts. Pass branch to inspect another mix or \"all\" for every mix.",
     {
-      section: z.enum(["needs_review", "safe_edits", "working", "done"]).optional().describe("Filter to one section; omit for all sections"),
+      section: z.enum(["needs_review", "working", "done", "safe_edits"]).optional().describe("Filter to one section. Done includes applied and kept edits. The legacy safe_edits filter returns unkept, unflagged edits in Done."),
       branch: z.string().trim().min(1).max(80).optional().describe("Mix name to inspect, or \"all\" for every mix; defaults to the current mix"),
       query: z.string().trim().min(1).max(200).optional().describe("Filter items matching text in label, reason, check, summary, thread title, or id"),
       from: z.number().min(0).optional().describe("Filter items at or after this timeline second"),
@@ -180,7 +180,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
         spot: z.number().int().nonnegative(),
         threadId: z.string().min(1).optional(),
       })).min(1).max(500).optional().describe("Target edits for keep, unkeep, or reject_edit (from edits_list)"),
-      allSafe: z.boolean().optional().describe("For action keep: keep every unkept edit in Safe edits (optionally scoped by threadId)"),
+      allSafe: z.boolean().optional().describe("For action keep: keep unflagged applied edits in Done (optionally scoped by threadId)"),
       threadId: z.string().min(1).optional().describe("Optional threadId scope for keep allSafe, adjust_cut, or adjust_edit"),
       changeId: z.string().min(1).optional().describe("Change id for adjust_cut, adjust_edit, approve_change, reject_change, unapprove_change, reopen_change, or decide_calls"),
       spot: z.number().int().nonnegative().optional().describe("Zero-based edit spot for adjust_cut or adjust_edit"),
@@ -300,7 +300,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
 
   tool(
     "mix_list",
-    "List all mixes in the project with duration, format, and edit counts. Includes empty mixes, each mix's head version id (pass to timeline_get/timeline_transcript to read any mix), whether it is the current mix or active in the window, active taskState, and per-mix Needs review / Safe edits / Working / Done / queued counts.",
+    "List all mixes in the project with duration, format, and edit counts. Includes empty mixes, each mix's head version id (pass to timeline_get/timeline_transcript to read any mix), whether it is the current mix or active in the window, active taskState, and per-mix Needs review / Working / Done / queued counts.",
     {},
     async () => {
       try {
@@ -601,7 +601,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
           const { task: created } = await client.createTask(projectId, {
             kind: "edit",
             agent,
-            ...(args.model ? { model: args.model } : task?.model ? { model: task.model } : {}),
+            ...(args.model ? { model: args.model } : agent === task?.agent && task.model ? { model: task.model } : {}),
             instruction: args.text,
             context: {
               ...(targetBranch && { branch: targetBranch }),

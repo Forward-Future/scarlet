@@ -7,7 +7,7 @@ import { expandDroppedPaths } from "../../lib/expandMediaPaths";
 import { canResumeFirstClip, matchAddedClip, resumeFirstClip, type FormatMatch } from "../../lib/firstClipFormat";
 import { fileBaseName } from "../../lib/format";
 import { changeFileSend } from "../../lib/linkedDevices";
-import { addPendingImports, isLink, markImportStarted, pendingImports, projectsWithPendingImports, removePendingImport, retryInterruptedImport, type PendingImport } from "../../lib/pendingImports";
+import { addPendingImports, isLink, markImportStarted, pendingImports, projectsWithPendingImports, removePendingImport, removePendingImports, retryInterruptedImport, type PendingImport } from "../../lib/pendingImports";
 import { importLocalFile, uploadMedia } from "../../lib/upload";
 import { useProjectStore } from "../../stores/project";
 
@@ -100,10 +100,10 @@ async function sendRemotePaths(projectId: string, destination: string, paths: st
   update(projectId, state => ({ pending: state.pending + unique.length }));
   try {
     await changeFileSend("POST", "", { destination, projectId, sources: unique });
-    for (const source of unique) removePendingImport(projectId, source);
+    removePendingImports(projectId, unique);
   } catch (error) {
     if (!engineUnavailable(error)) {
-      for (const source of unique) removePendingImport(projectId, source);
+      removePendingImports(projectId, unique);
       reportErrors(projectId, [{ name: unique.length === 1 ? filename(unique[0]!) : `${unique.length} files`, error: errorMessage(error) }]);
     }
   } finally {
@@ -127,7 +127,7 @@ export function enqueueImports(projectId: string, sources: ImportSource[], match
     if (!browserFiles.length) return remoteJob ?? Promise.resolve();
     sources = browserFiles;
   }
-  const arrived: string[] = [], retrying: string[] = [];
+  const arrived = new Set<string>(), retrying: string[] = [];
   sources = sources.filter(source => {
     if (typeof source !== "string") return true;
     const key = queueKey(projectId, source);
@@ -180,7 +180,7 @@ export function enqueueImports(projectId: string, sources: ImportSource[], match
         }
         useProjectStore.getState().upsertMedia(projectId, media);
         matchFormat?.add(media);
-        if (matchFormat && typeof source === "string") arrived.push(source);
+        if (matchFormat && typeof source === "string") arrived.add(source);
         if (typeof source !== "string") {
           patch({ state: "done", progress: 1 });
           window.setTimeout(() => dismiss(projectId, id), 6000);
@@ -228,7 +228,7 @@ export function enqueueImports(projectId: string, sources: ImportSource[], match
         if (typeof source === "string") {
           if (keepPending) retrying.push(source);
           // A first file that arrived stays saved until the format is set, so a quit before then still sets it.
-          else if (!arrived.includes(source)) removePendingImport(projectId, source);
+          else if (!arrived.has(source)) removePendingImport(projectId, source);
           queued.delete(queueKey(projectId, source));
         }
         update(projectId, state => {
@@ -252,9 +252,7 @@ export function enqueueImports(projectId: string, sources: ImportSource[], match
         update(projectId, state => ({ items: [...state.items, { id: seq++, name: "Project format", progress: 0, state: "error", error: errorMessage(error) }] }));
       }
     } finally {
-      if (!keepArrived) {
-        for (const source of arrived) removePendingImport(projectId, source);
-      }
+      if (!keepArrived) removePendingImports(projectId, arrived, { keepUnsettledFormat: true });
     }
   }).finally(() => {
     if (queues.get(projectId) === job) queues.delete(projectId);
@@ -293,7 +291,7 @@ export function resumeImports(projectId: string, media: readonly MediaAsset[]) {
   };
   const matchFormat = waiting.some(i => i.setsFormat) ? resumeFirstClip(projectId) : undefined;
   const jobs: Promise<void>[] = [];
-  const first: string[] = [], later: string[] = [], arrivedFirst: string[] = [];
+  const first: string[] = [], later: string[] = [], arrivedFirst: string[] = [], completed: string[] = [];
   let legacy = 0;
   for (const entry of waiting) {
     const asset = added(entry);
@@ -307,19 +305,18 @@ export function resumeImports(projectId: string, media: readonly MediaAsset[]) {
       queued.add(queueKey(projectId, entry.source));
       arrivedFirst.push(entry.source);
     } else {
-      removePendingImport(projectId, entry.source);
+      completed.push(entry.source);
     }
   }
+  removePendingImports(projectId, completed);
   // Only a project's first files set its format. They were chosen before anything added later, so the saved order holds.
   if (waiting.length) appLog("import", "resume", { project: projectId, count: waiting.length, first: first.length,
     replay: first.length + later.length, matched: waiting.length - first.length - later.length, legacy });
   // With every first file already in, the format is set now; otherwise once the rest arrive.
   const firstJob = first.length || !matchFormat ? enqueueImports(projectId, first, matchFormat) : matchFormat.settle();
   jobs.push(firstJob.finally(() => {
-    for (const source of arrivedFirst) {
-      removePendingImport(projectId, source);
-      queued.delete(queueKey(projectId, source));
-    }
+    removePendingImports(projectId, arrivedFirst, { keepUnsettledFormat: true });
+    for (const source of arrivedFirst) queued.delete(queueKey(projectId, source));
   }), enqueueImports(projectId, later));
   return Promise.all(jobs).then(() => undefined);
 }

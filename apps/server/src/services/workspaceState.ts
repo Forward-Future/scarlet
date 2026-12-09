@@ -1,8 +1,9 @@
 /**
  * Authoritative workspace state & edit-management service for Scarlet.
- * Computes Needs review, Safe edits, Working, Done, mixes, tasks/queue, and project status
+ * Computes Needs review, Working, Done, mixes, tasks/queue, and project status
  * using the exact same rules as the Scarlet desktop workspace UI.
  */
+import { createHash } from "node:crypto";
 import {
   buildThreads,
   callNumbers,
@@ -86,7 +87,6 @@ function emptyCounts(): WorkspaceEditCounts {
 
 function addCounts(into: WorkspaceEditCounts, section: WorkspaceEditSection) {
   if (section === "needs_review") into.needsReview++;
-  else if (section === "safe_edits") into.safeEdits++;
   else if (section === "working") into.working++;
   else into.done++;
 }
@@ -98,6 +98,7 @@ interface BranchContext {
   scoped: { changes: Change[]; tasks: Task[]; notes: Note[] };
   threads: Thread[];
   items: WorkspaceEditItem[];
+  unkeptSafe: Set<WorkspaceEditItem>;
   counts: WorkspaceEditCounts;
   editMap: Map<string, { thread: Thread; edit: ThreadEdit; branch: string }>;
 }
@@ -133,32 +134,73 @@ function loadProjectSnapshot(ctx: Ctx, projectId: string): ProjectSnapshot {
   return { project, branches, allTasks, allChanges, allNotes, media, links, readVersion };
 }
 
+// Placing old edits against the current cut can decode hundreds of timelines. Keep only the
+// resulting rows for summaries. Questions, queue state and decisions are counted live below.
+const summaryRows = new WeakMap<Ctx, Map<string, Map<string, ThreadEdit[]>>>();
+
+function summaryProjection(ctx: Ctx, snap: ProjectSnapshot, head: Timeline, fps: number, changes: Change[], threads: Thread[]) {
+  const digest = createHash("sha256");
+  digest.update(JSON.stringify([snap.project.id, head.version, fps, snap.links, snap.media]));
+  for (const change of changes) digest.update(JSON.stringify(change));
+  // The projection reads task membership and whether a request undoes an edit. A new
+  // request with no edits of its own should not invalidate every earlier projection.
+  for (const thread of threads) {
+    if (!thread.changes.length && !thread.flagged?.length) continue;
+    digest.update(JSON.stringify([thread.id, thread.changes.map(c => c.id), thread.flagged?.map(c => c.id),
+      thread.tasks.map(t => [t.id, isRejectRequest(t)])]));
+  }
+  const key = digest.digest("hex");
+  let cache = summaryRows.get(ctx);
+  if (!cache) summaryRows.set(ctx, cache = new Map());
+  const known = cache.get(key);
+  if (known) {
+    cache.delete(key);
+    cache.set(key, known);
+    return known;
+  }
+  const rows = new Map<string, ThreadEdit[]>();
+  for (const thread of threads) {
+    if (thread.flagged?.length || thread.changes.some(c => c.state === "approved")) {
+      rows.set(thread.id, threadTimeline(thread, head, snap.links, snap.readVersion, fps, snap.media, changes));
+    }
+  }
+  // Keep at most eight small projections. The temporary decoded histories die with this request.
+  if (JSON.stringify([...rows]).length <= 1_000_000) ctx.db.afterCommit(() => {
+    cache.set(key, rows);
+    if (cache.size > 8) cache.delete(cache.keys().next().value!);
+  });
+  return rows;
+}
+
 function analyzeBranch(
   ctx: Ctx,
   snap: ProjectSnapshot,
   branchInfo: ReturnType<typeof listBranches>[number],
-  opts: { resolveLabels: boolean },
+  opts: { resolveLabels: boolean; countsOnly?: boolean },
 ): BranchContext {
   const { project, allTasks, allChanges, allNotes, media, links, readVersion } = snap;
   const scoped = filterBranchReview({ changes: allChanges, tasks: allTasks, notes: allNotes }, branchInfo.name);
   const threads = buildThreads(scoped);
   const headTl = branchInfo.head ? readVersion(branchInfo.head) : undefined;
   const fps = branchInfo.settings?.fps ?? project.settings.fps;
-  const nextQueuedId = queueOrder(scoped.tasks, scoped.changes)[0]?.id;
+  const projectedRows = opts.countsOnly && headTl && scoped.changes.length
+    ? summaryProjection(ctx, snap, headTl, fps, scoped.changes, threads)
+    : undefined;
+  const nextQueuedId = opts.countsOnly ? undefined : queueOrder(scoped.tasks, scoped.changes)[0]?.id;
   const changesById = new Map(scoped.changes.map(c => [c.id, c]));
   const counts = emptyCounts();
   const items: WorkspaceEditItem[] = [];
   const editMap = new Map<string, { thread: Thread; edit: ThreadEdit; branch: string }>();
 
-  // Order threads newest first for Safe edits ordering; items carry threadOrder for sorting.
-  const threadRecency = new Map<string, number>();
-  threads.forEach((t, i) => {
-    threadRecency.set(t.id, Date.parse(t.updatedAt || t.createdAt || "") || i);
-  });
-
-  const emit = (item: WorkspaceEditItem) => {
+  // Older clients can still filter or keep the unreviewed subset of Done.
+  const unkeptSafe = new Set<WorkspaceEditItem>();
+  const emit = (item: WorkspaceEditItem, eligible = false) => {
+    if (eligible) {
+      unkeptSafe.add(item);
+      counts.safeEdits++;
+    }
     addCounts(counts, item.section);
-    items.push(item);
+    if (!opts.countsOnly) items.push(item);
   };
 
   for (const thread of threads) {
@@ -283,7 +325,7 @@ function analyzeBranch(
     if (hasApplied) {
       let edits: ThreadEdit[];
       if (headTl) {
-        const projected = threadTimeline(thread, headTl, links, readVersion, fps, media, scoped.changes);
+        const projected = projectedRows?.get(thread.id) ?? threadTimeline(thread, headTl, links, readVersion, fps, media, scoped.changes);
         edits = opts.resolveLabels
           ? reviewOnLatest(ctx, project.id, headTl, fps, nameCutRowsByWords(ctx, project.id, projected, readVersion), readVersion)
           : projected;
@@ -307,7 +349,7 @@ function analyzeBranch(
       );
 
       for (const edit of edits) {
-        editMap.set(`${thread.id}:${edit.changeId}:${edit.spot}`, { thread, edit, branch: branchInfo.name });
+        if (!opts.countsOnly) editMap.set(`${thread.id}:${edit.changeId}:${edit.spot}`, { thread, edit, branch: branchInfo.name });
 
         const key = editReviewKey(edit);
         const keptDirectly = keptKeys.has(key);
@@ -348,14 +390,16 @@ function analyzeBranch(
         } else if (edit.check && !isKept) {
           section = "needs_review";
           status = edit.marker ? "todo" : "flagged";
-        } else if (isKept) {
-          section = "done";
-          status = "kept";
         } else {
-          section = "safe_edits";
-          status = "safe";
+          section = "done";
+          status = isKept && (edit.check || edit.marker || decidedChanges.has(edit.changeId)) ? "kept" : "applied";
         }
 
+        if (opts.countsOnly) {
+          addCounts(counts, section);
+          if (status === "applied" && !isKept) counts.safeEdits++;
+          continue;
+        }
         const rev = editVersion(edit);
         const originChange = changesById.get(edit.changeId);
         const handedOff = originChange?.handedOff
@@ -394,7 +438,7 @@ function analyzeBranch(
           ...(canUnkeep && { canUnkeep: true }),
           createdAt: originChange?.createdAt ?? thread.createdAt,
           updatedAt: originChange?.updatedAt ?? thread.updatedAt,
-        });
+        }, status === "applied" && !isKept);
       }
     }
 
@@ -420,7 +464,7 @@ function analyzeBranch(
   }
 
   // Sort items matching the Scarlet Edits column order:
-  // needs_review: timeline order; safe_edits: newest request first then timeline order;
+  // needs_review and done: timeline order;
   // working: running/revising first, then up_next, then queued, then timeline order; done: timeline order.
   const sectionOrder: Record<WorkspaceEditSection, number> = {
     needs_review: 0,
@@ -432,10 +476,7 @@ function analyzeBranch(
   items.sort((a, b) => {
     const sd = sectionOrder[a.section] - sectionOrder[b.section];
     if (sd !== 0) return sd;
-    if (a.section === "safe_edits") {
-      const td = (threadRecency.get(b.threadId) ?? 0) - (threadRecency.get(a.threadId) ?? 0);
-      if (td !== 0) return td;
-    } else if (a.section === "working") {
+    if (a.section === "working") {
       const wd = workingRank(a.status) - workingRank(b.status);
       if (wd !== 0) return wd;
     }
@@ -445,7 +486,7 @@ function analyzeBranch(
     return (a.callNumber ?? Infinity) - (b.callNumber ?? Infinity);
   });
 
-  return { name: branchInfo.name, head: branchInfo.head, fps, scoped, threads, items, counts, editMap };
+  return { name: branchInfo.name, head: branchInfo.head, fps, scoped, threads, items, unkeptSafe, counts, editMap };
 }
 
 function buildTaskItems(
@@ -638,7 +679,7 @@ export function computeWorkspaceStateSummary(
   const currentBranch = callerBranch ?? snap.project.branch ?? "main";
   const analyses = new Map<string, BranchContext>();
   for (const b of snap.branches) {
-    analyses.set(b.name, analyzeBranch(ctx, snap, b, { resolveLabels: false }));
+    analyses.set(b.name, analyzeBranch(ctx, snap, b, { resolveLabels: false, countsOnly: true }));
   }
   return buildSummary(ctx, snap, analyses, currentBranch);
 }
@@ -663,7 +704,7 @@ export function computeWorkspaceState(
   const analyses = new Map<string, BranchContext>();
   for (const b of snap.branches) {
     const resolveLabels = needEditLabels && (allMixes || b.name === requestedBranch);
-    analyses.set(b.name, analyzeBranch(ctx, snap, b, { resolveLabels }));
+    analyses.set(b.name, analyzeBranch(ctx, snap, b, { resolveLabels, countsOnly: !resolveLabels }));
   }
 
   const summary = buildSummary(ctx, snap, analyses, currentBranch, opts.missingMediaIds);
@@ -679,10 +720,10 @@ export function computeWorkspaceState(
       combinedCounts.safeEdits += a.counts.safeEdits;
       combinedCounts.working += a.counts.working;
       combinedCounts.done += a.counts.done;
-      allItems.push(...a.items);
+      allItems.push(...(opts.section === "safe_edits" ? a.items.filter(item => a.unkeptSafe.has(item)) : a.items));
     }
 
-    if (opts.section) {
+    if (opts.section && opts.section !== "safe_edits") {
       allItems = allItems.filter(item => item.section === opts.section);
     }
     if (opts.query?.trim()) {
@@ -841,8 +882,8 @@ function applyEditAction(ctx: Ctx, user: User, projectId: string, body: EditActi
       const byThread = new Map<string, Array<{ changeId: string; spot: number; recheck?: string; label?: string; check?: string; range?: { start: number; end: number } }>>();
       if (body.allSafe) {
         const analysis = analyzeBranch(ctx, snap, branchInfo, { resolveLabels: false });
-        for (const item of analysis.items) {
-          if (item.section !== "safe_edits" || !item.changeId || item.spot === undefined) continue;
+        for (const item of analysis.unkeptSafe) {
+          if (!item.changeId || item.spot === undefined) continue;
           if (body.threadId && item.threadId !== body.threadId) continue;
           const target = item.reviewRef ?? { changeId: item.changeId, spot: item.spot };
           const list = byThread.get(item.threadId) ?? [];

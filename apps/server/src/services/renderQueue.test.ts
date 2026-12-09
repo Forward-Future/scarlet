@@ -1710,6 +1710,43 @@ it.each(["playback", "full", "export"] as const)("rebuilds %s after an overlay-e
   expect(kind === "playback" ? draw : encode).toHaveBeenCalledTimes(2);
 });
 
+it.each([
+  { before: "native", now: "native" }, { before: "native", now: "FFmpeg" }, { before: "FFmpeg", now: "native" },
+])("rebuilds a queued export that used the old speed ramp timing ($before to $now)", async ({ before, now }) => {
+  const { ctx } = workspace;
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  ctx.repos.settings.update({ render: { hwaccel: "auto" } });
+  const renderer = (name: string) => vi.stubEnv("SCARLET_NATIVE_FRAMES", name === "native" ? process.execPath : "off");
+  renderer(now);
+  ctx.repos.projects.putMedia(project.id, { id: "camera", kind: "video", name: "Camera", path: "camera.mp4",
+    duration: 30, fps: project.settings.fps, hasAudio: true }, "ready");
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 3 }]);
+  timeline.tracks[0]!.clips = [makeMediaClip("camera", 0, 3, 0, {
+    speedKeyframes: [{ time: 0, speed: 1, ease: "linear" }, { time: 2, speed: 2, ease: "linear" }],
+  })];
+  const savedVersion = storeVersion(ctx, project.id, timeline, { parent: version }).version;
+  const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _cache, file) => { writeFileSync(file, "movie"); });
+  const input = { ...section(), version: savedVersion, kind: "export" as const, quality: "delivery" as const, range: null };
+  const job = ctx.renders.request(input);
+  await settle();
+  const current = ctx.repos.renders.get(job.id)!;
+  const saved = ctx.repos.projects.get(project.id)!;
+  renderer(before);
+  const previous = computeRenderContentKey(ctx, new Map(), saved, input, current, undefined, false, undefined, "before-ramp-audio");
+  renderer(now);
+  const priorOnCurrentRenderer = computeRenderContentKey(ctx, new Map(), saved, input, current, undefined, false, undefined, "before-ramp-audio");
+  expect(previous === priorOnCurrentRenderer).toBe(before === now);
+  expect(previous).toBeTruthy();
+  expect(previous).not.toBe(current.previewContentKey);
+  const old = { ...current, previewContentKey: previous };
+  expect(ctx.renders.isCurrent(old, saved)).toBe(false);
+  ctx.repos.renders.put({ ...old, state: "queued", queuePid: undefined });
+  ctx.renders.recover();
+  await settle();
+  expect(ctx.repos.renders.get(job.id)).toMatchObject({ state: "done", previewContentKey: current.previewContentKey });
+  expect(encode).toHaveBeenCalledTimes(2);
+});
+
 it("reconstructs the actual previous engine fingerprint for a partial preview with sound outside the picture", () => {
   // Recorded on ad9065879. Fix the project id and use missing files so the stamps are independent of the machine.
   const { ctx } = workspace;

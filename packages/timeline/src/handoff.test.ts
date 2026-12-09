@@ -61,6 +61,23 @@ describe("FCPXML", () => {
     for (const [, n, d] of xml.matchAll(/="(\d+)\/(\d+)s"/g)) expect((Number(n) * 30000 / Number(d)) % 1001).toBe(0);
   });
 
+  it("anchors a caption before markers on the first frame of a gap and the following shot", () => {
+    const project = project30();
+    const tl = emptyTimeline(project.id);
+    tl.tracks[0]!.clips = [makeMediaClip("cam", 0, 1, 0), makeMediaClip("cam", 7, 8, 2)];
+    const captions = makeTrack("caption", "Captions", "cap");
+    for (const [time, text] of [[1, "gap"], [2, "shot"]] as const) {
+      captions.clips.push({ id: text, kind: "caption", enabled: true, timelineIn: time, timelineOut: time + 0.5, text });
+      tl.markers.push({ id: text + "-mark", time, kind: "chapter", text: text + " marker", resolved: false });
+    }
+    tl.tracks.push(captions);
+    const xml = toFcpxml(project, tl, new Map([["cam", source()]]));
+    const gap = xml.slice(xml.indexOf("<gap "), xml.indexOf("</gap>"));
+    expect(gap).toMatch(/<text>gap<\/text>[\s\S]*value="gap marker"/);
+    expect(gap).not.toContain("shot marker");
+    expect(xml.slice(xml.indexOf("</gap>"))).toMatch(/<asset-clip [\s\S]*<text>shot<\/text>[\s\S]*value="shot marker"/);
+  });
+
   it("starts each clip at the footage's own timecode", () => {
     const project = project30();
     const tl = timelineFromKeepRanges(project.id, "cam", [{ start: 2, end: 4 }]);

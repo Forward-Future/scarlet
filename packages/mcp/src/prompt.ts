@@ -230,7 +230,7 @@ export interface PromptContext {
   earlier?: EarlierRequest[];
   /** Count of other versions in this project, so a multi-version project hints that `project_get` lists them without adding their details to every prompt. */
   otherVersions?: { current: string; count: number; editing?: number };
-  /** Compact workspace status summary (Needs review / Safe edits / Working / Done, mixes, tasks, pauses, pending learnings, exports, media processing). */
+  /** Compact workspace status summary (Needs review / Working / Done, mixes, tasks, pauses, pending learnings, exports, media processing). */
   workspace?: WorkspaceStateSummary;
   skills: Skill[];
   /** Imported custom video transition packs saved for every project. */
@@ -616,7 +616,7 @@ The editor sets the brief. You decide what context to inspect, which tools to us
 - A recording of the editor's screen can carry their own plan for this video, such as an outline with notes on what to show where; \`screen_text\` with \`standing\` reads the text it keeps on screen. What it asks of the edit is the editor's direction, as their notes are.
 - \`timeline_transcript\`, \`timeline_join_audit\` and \`timeline_diff\` show what a version plays, measure how each join sounds and compare versions, so you can check an edit from measurements.
 - \`notes_list\`, \`change_list\`, and \`change_get\` give feedback, change states and affected versions. \`change_review_cut\` compares a saved edit.
-- \`edits_list\` lists edits across Needs review, Safe edits, Working, and Done (for this mix or across all mixes). \`mix_list\` lists all mixes and their states, \`version_history\` reads saved versions, \`tasks_list\` reads running/queued/failed tasks and wait reasons, and \`scarlet_status\` reads renders, YouTube, pending learnings, activity, usage, settings, hosts, LUTs, transition packs, storage, media caches, and other projects.
+- \`edits_list\` lists edits across Needs review, Working, and Done (for this mix or across all mixes). \`mix_list\` lists all mixes and their states, \`version_history\` reads saved versions, \`tasks_list\` reads running/queued/failed tasks and wait reasons, and \`scarlet_status\` reads renders, YouTube, pending learnings, activity, usage, settings, hosts, LUTs, transition packs, storage, media caches, and other projects.
 
 ## Editing and communicating
 
@@ -1380,10 +1380,10 @@ function formatMixDuration(seconds: number): string {
 export function formatWorkspaceStatus(ws: WorkspaceStateSummary): string {
   const lines: string[] = [];
   const { counts, tasks, mediaProcessing } = ws;
-  const totalEdits = counts.needsReview + counts.safeEdits + counts.working + counts.done;
+  const totalEdits = counts.needsReview + counts.working + counts.done;
   if (totalEdits > 0) {
     lines.push(
-      `Edits on "${ws.currentBranch}": ${counts.needsReview} in Needs review · ${counts.safeEdits} Safe edits · ${counts.working} Working · ${counts.done} Done (\`edits_list\` lists them; \`edit_manage\` acts on them).`,
+      `Edits on "${ws.currentBranch}": ${counts.needsReview} in Needs review · ${counts.working} Working · ${counts.done} Done (\`edits_list\` lists them; \`edit_manage\` acts on them).`,
     );
   }
   const otherMixes = ws.mixes.filter(m => m.name !== ws.currentBranch);

@@ -9,7 +9,7 @@ import type { Ctx } from "../context.js";
 import { requestAttempt, requireProjectEditAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
 import { now } from "../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
-import { branchForAttempt, createVersionBranch, ensureBranchHead, listBranches, moveBranchHistory, publishBranches, resolveBranchHeader, resolveBranchSettings } from "../services/branches.js";
+import { branchForAttempt, createVersionBranch, ensureBranchHead, listBranches, moveBranchHistory, publishBranches, resolveBranchHeader, resolveBranchSettings, saveBranchSettings } from "../services/branches.js";
 import { ensureProjectHead, resolveTimeline } from "../services/timeline.js";
 import { jsonBody, optionalNumberParam, requireProject, requireProjectHeader } from "./util.js";
 import { actorFor, logActivity } from "../services/activity.js";
@@ -154,6 +154,8 @@ export function timelineRoutes(ctx: Ctx) {
       .get(projectId, branchName, branchName));
     const request = (state: string) => `t.state = '${state}' AND json_extract(t.json, '$.kind') IN ${PROJECT_EDIT_KINDS}`;
     if (waits(request("queued"))) return "This mix has a request waiting its turn. Take it out of the queue first.";
+    if (waits(`${request("done")} AND json_extract(t.json, '$.continueWhenReady') = 1 AND json_extract(t.json, '$.retryTaskId') IS NULL`))
+      return "This mix has an edit waiting for transcripts. Stop waiting before deleting it.";
     if (waits(request("waiting_for_user"))) return "Scarlet is waiting on your answer for this mix. Answer or stop that edit first.";
     if (ctx.db.prepare(`SELECT 1 FROM changes WHERE project_id = ? AND state = 'ready'
       AND json_extract(json, '$.taskId') IS NULL AND coalesce(json_extract(json, '$.branch'), 'main') = ? LIMIT 1`).get(projectId, branchName))
@@ -194,15 +196,7 @@ export function timelineRoutes(ctx: Ctx) {
       let nextSettings: ProjectSettings | undefined;
       if (body.settings) {
         const savedSettings = existing.settings ? ProjectSettings.parse(JSON.parse(existing.settings)) : project.settings;
-        nextSettings = resolveBranchSettings(savedSettings, body.settings);
-        ctx.db.prepare("UPDATE cut_branches SET settings = ? WHERE project_id = ? AND name = ?")
-          .run(JSON.stringify(nextSettings), project.id, targetName);
-        if (project.branch === oldName) {
-          ctx.db.prepare("UPDATE projects SET settings = ?, format_set = 1, updated_at = ? WHERE id = ?")
-            .run(JSON.stringify(nextSettings), now(), project.id);
-        } else {
-          ctx.db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run(now(), project.id);
-        }
+        nextSettings = saveBranchSettings(ctx, project.id, targetName, savedSettings, body.settings, project.branch === oldName);
       }
       if (!renaming && !body.settings) return { project: ctx.repos.projects.get(project.id)! };
       const updated = ctx.repos.projects.get(project.id)!;

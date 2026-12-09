@@ -631,8 +631,15 @@ export function Workspace() {
   const fileNotes = useMemo(() => notesByFile(current.notes), [current.notes]);
   // The tag's × sends the message being written as an edit instead, until it is sent or another file is picked.
   const [noteAsEdit, setNoteAsEdit] = useState<boolean | Note>(false);
-  useEffect(() => { setNoteAsEdit(false); setNoteSaved(undefined); }, [current.id, activeBranch, chosenSource?.id]);
   const [noteSaved, setNoteSaved] = useState<NoteNoticeState>();
+  // Saving a note can finish after another file has opened, even after leaving and returning to this file.
+  const noteSession = useMemo(() => ({ open: false }), [current.id, activeBranch, chosenSource?.id, notesMode]);
+  useLayoutEffect(() => {
+    noteSession.open = true;
+    setNoteAsEdit(false);
+    setNoteSaved(undefined);
+    return () => { noteSession.open = false; };
+  }, [noteSession]);
 
   // Reply and Answer aim the box at one request. Sending clears it. Scarlet's own work in that request doesn't:
   // a run that resumes or asks a question while the editor types leaves their message aimed where it was.
@@ -2186,7 +2193,7 @@ export function Workspace() {
   latestActions.current = actions;
   // A call's Keep or Reject edit is taken back on the pass as it waits now: the call waits on the editor again, or is
   // decided as it was before, and opens on its card. A pass that has gone in holds every cut of it, so ⌘Z says why instead.
-  const takeBackCall = (step: CallStep) => {
+  const takeBackCall = async (step: CallStep) => {
     // With no pass waiting, none of its calls can be taken back: it says so once, and the next ⌘Z goes on past them.
     if (!pass) forgetCalls(current.id);
     if (!pass || deciding === pass.id) throw new Error("its pass has been applied since.");
@@ -2195,8 +2202,9 @@ export function Workspace() {
     if (!call) throw new Error("that cut isn’t in the pass any more.");
     const { [call.index]: _decided, ...rest } = choicesOf(pass);
     // With a call waiting again, the pass is no longer set to go in when Scarlet finishes: its last call sets that.
-    void saveChoices(pass, step.was ? { ...rest, [call.index]: step.was } : rest, step.was ? undefined : false);
+    const saving = persistChoices(pass, step.was ? { ...rest, [call.index]: step.was } : rest, passRunning, step.was ? undefined : false, "undo");
     listenCall(pass, call);
+    await saving;
   };
   const undoKeys = useRef({ undo: async () => {} });
   undoKeys.current.undo = async () => {
@@ -3648,7 +3656,8 @@ export function Workspace() {
     }, onSent: () => { setQuestionSpot(undefined); setNoteAsEdit(false); sentOnAim(); },
     fromNote: notesMode && typeof noteAsEdit === "object" ? noteAsEdit : undefined,
     notes: takingNotes && chosenSource ? { mediaId: chosenSource.id, name: chosenSource.name,
-      onEditInstead: () => setNoteAsEdit(true), onSaved: (note: Note, text: string) => setNoteSaved({ note, text }) } : undefined,
+      onEditInstead: () => setNoteAsEdit(true),
+      onSaved: (note: Note, text: string) => { if (noteSession.open) setNoteSaved({ note, text }); } } : undefined,
     // The box carries a tag naming the cut or edit it revises, or the point a new edit is about. Taking the tag off
     // makes the message a new edit about the whole video.
     messageClock, pausedAt: replyTo && !notesMode ? pausedAt : undefined, targetTime,
