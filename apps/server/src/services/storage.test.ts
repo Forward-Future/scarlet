@@ -6,7 +6,7 @@ import { seekableGraphicsSupported } from "@scarlet/render";
 import { createProject } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { editorFirst } from "./editorFirst.js";
-import { claimProjectCache, clearClaimedCache, clearSegments, missingSource, pruneCaches, segmentFiles, storageProjects } from "./storage.js";
+import { claimProjectCache, clearClaimedCache, clearSegments, missingSource, projectBusy, pruneCaches, segmentFiles, storageProjects } from "./storage.js";
 
 let workspace: ScarletApp;
 let root: string;
@@ -384,4 +384,114 @@ it("counts a hard-linked playback copy once when measuring and trimming the budg
   expect(await pruneCaches(ctx, { ...opts, playbackBudgetBytes: 19 })).toEqual({ removed: 2, reclaimedBytes: 20 });
   expect(existsSync(segment)).toBe(false);
   expect(existsSync(copy)).toBe(false);
+});
+
+it("checks only pending renders for busy projects and still works without the index", () => {
+  const { ctx } = workspace;
+  const queries = vi.spyOn(ctx.db, "indexed");
+  try {
+    expect(projectBusy(ctx, id)).toBe(false);
+    const query = queries.mock.calls.find(([sql]) => sql.includes("FROM renders"))![0];
+    const plan = ctx.db.prepare("EXPLAIN QUERY PLAN " + query).all(id, id) as { detail: string }[];
+    expect(plan.some(row => row.detail.includes("USING INDEX renders_pending"))).toBe(true);
+    ctx.db.exec("DROP INDEX renders_pending");
+    ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)")
+      .run("rnd_active", id, "key", "v1", "full", "queued", "{}", new Date().toISOString());
+    expect(projectBusy(ctx, id)).toBe(true);
+  } finally { queries.mockRestore(); }
+});
+
+it("skips timeline history when the edits already account for every graphic", async () => {
+  const { ctx } = workspace;
+  const ids = Array.from({ length: 100 }, (_, n) => "med_graphic" + n);
+  const insert = ctx.db.prepare("INSERT INTO media (id,project_id,status,json,created_at) VALUES (?,?,?,?,?)");
+  for (const key of ids) {
+    insert.run(key, id, "ready", JSON.stringify({ path: key + ".mov", graphic: { source: "graphics/gfx_1/index.html" } }), "2020-01-01");
+    writeFileSync(join(ctx.paths.media(id), key + ".mov"), "graphic");
+  }
+  ctx.db.prepare("INSERT INTO changes (id,project_id,state,json,created_at) VALUES (?,?,?,?,?)")
+    .run("ch_graphics", id, "approved", JSON.stringify({ mediaIds: ids }), "2020-01-01");
+  const queries = vi.spyOn(ctx.db, "prepare");
+  try {
+    expect(await pruneCaches(ctx, { freeBytes: 10 * 1024 ** 3 })).toEqual({ removed: 0, reclaimedBytes: 0 });
+    expect(queries.mock.calls.some(([sql]) => sql.includes("FROM timeline_versions"))).toBe(false);
+    expect(readdirSync(ctx.paths.media(id))).toHaveLength(ids.length);
+  } finally { queries.mockRestore(); }
+});
+
+it("rechecks owners and file age between cleanup batches and stops for new work", async () => {
+  const { ctx } = workspace;
+  const dir = ctx.paths.renders(id);
+  for (let n = 0; n < 140; n++) agedFile(dir, "rnd_" + n + ".mp4", 240);
+  let protectedName = "", refreshedName = "", claims = 0;
+  const pending = vi.spyOn(ctx, "projectWorkPending").mockImplementation(() => {
+    if (!ctx.db.inTransaction) return false;
+    if (++claims === 1) return false;
+    if (claims > 2) return true;
+    // Any files still here after the first batch may have changed while its deletions ran.
+    [protectedName, refreshedName] = readdirSync(dir) as [string, string];
+    ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)").run("rnd_owned", id, "key", "v1", "export", "done",
+      JSON.stringify({ path: protectedName, export: { owner: "saving" } }), new Date().toISOString());
+    writeFileSync(join(dir, refreshedName), "new");
+    return false;
+  });
+  const options = { freeBytes: 10 * 1024 ** 3, reason: "schedule" as const };
+  try {
+    const first = await pruneCaches(ctx, options);
+    expect(first.removed).toBeGreaterThan(0);
+    expect(first.removed).toBeLessThan(138);
+    expect(claims).toBe(3);
+    expect(existsSync(join(dir, protectedName))).toBe(true);
+    expect(readFileSync(join(dir, refreshedName), "utf8")).toBe("new");
+  } finally { pending.mockRestore(); }
+  await pruneCaches(ctx, options);
+  expect(readdirSync(dir).sort()).toEqual([protectedName, refreshedName].sort());
+});
+
+function draftHistory(count: number) {
+  const { ctx } = workspace;
+  const insert = ctx.db.prepare("INSERT INTO media (id,project_id,status,json,created_at) VALUES (?,?,?,?,?)");
+  for (let n = 0; n < count; n++) {
+    const key = "med_g" + n;
+    insert.run(key, id, "ready", JSON.stringify({ path: key + ".mov", graphic: { source: "graphics/gfx_1/index.html" } }), "2020-01-01");
+    writeFileSync(join(ctx.paths.media(id), key + ".mov"), "graphic");
+  }
+  const version = ctx.db.prepare("INSERT INTO timeline_versions (version,project_id,json,created_at) VALUES (?,?,?,?)");
+  for (let n = 0; n < 40; n++) {
+    const mediaId = [0, 16, 39].includes(n) ? "med_g" + n : "camera";
+    version.run(String(n).padStart(2, "0"), id, JSON.stringify({ mediaId }), "2020-01-01");
+  }
+}
+
+it("checks the saved versions in small pages once for all drafts, outside the write lock", async () => {
+  const { ctx } = workspace;
+  draftHistory(80);
+  const prepare = ctx.db.prepare.bind(ctx.db);
+  const reads: boolean[] = [];
+  const queries = vi.spyOn(ctx.db, "prepare").mockImplementation(sql => {
+    if (sql.includes("FROM timeline_versions")) reads.push(ctx.db.inTransaction);
+    return prepare(sql);
+  });
+  try {
+    const result = await pruneCaches(ctx, { freeBytes: 10 * 1024 ** 3 });
+    expect(result.removed).toBe(77);
+    expect(reads).toEqual([false, false, false]);
+    expect(readdirSync(ctx.paths.media(id)).sort()).toEqual(["med_g0.mov", "med_g16.mov", "med_g39.mov"]);
+  } finally { queries.mockRestore(); }
+});
+
+it("leaves drafts in place if another edit landed after checking history", async () => {
+  const { ctx } = workspace;
+  draftHistory(2);
+  const pending = vi.spyOn(ctx, "projectWorkPending").mockImplementation(() => {
+    if (ctx.db.inTransaction) {
+      ctx.db.prepare("INSERT INTO timeline_versions (version,project_id,json,created_at) VALUES (?,?,?,?)")
+        .run("late", id, JSON.stringify({ mediaId: "med_g1" }), "2020-01-01");
+    }
+    return false;
+  });
+  try {
+    expect((await pruneCaches(ctx, { freeBytes: 10 * 1024 ** 3 })).removed).toBe(0);
+    expect(readdirSync(ctx.paths.media(id)).sort()).toEqual(["med_g0.mov", "med_g1.mov"]);
+  } finally { pending.mockRestore(); }
 });

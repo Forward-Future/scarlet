@@ -71,8 +71,8 @@ const DEV_ORIGIN = /^(https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?|tauri:\
 const SLOW_REQUEST_MS = 30_000;
 /** A request this slow held the window back, even when it then succeeded. */
 const NOTABLE_REQUEST_MS = 1000;
-/** Writes too frequent to log one by one while they succeed quickly: a host's check-ins, and render requests, whose renders are logged as they finish. */
-const ROUTINE_WRITES = /\/hosts\/[^/]+\/(heartbeat|claim)$|\/renders$|\/renders\/[^/]+\/owners\/[^/]+$|\/(?:tool-diagnostic|prepare-playback|cut-playback-file)$/;
+/** Frequent check-ins and preview requests only need a line when slow or unsuccessful. */
+const ROUTINE_WRITES = /\/hosts\/[^/]+\/(heartbeat|claim)$|\/devices\/app-update$|\/renders$|\/renders\/[^/]+\/owners\/[^/]+$|\/(?:tool-diagnostic|prepare-playback|cut-playback-file)$/;
 
 /**
  * Where a request failed validation: the first field and the kind of problem, with a count of the rest.
@@ -312,7 +312,7 @@ export function createApp(options: ServerOptions): ScarletApp {
     const gone = c.req.raw.signal?.aborted ? "; the caller had already disconnected" : "";
     if (method === "OPTIONS") return;
     const failed = status >= 400, writes = method !== "GET" && method !== "HEAD";
-    if (!failed && ms < NOTABLE_REQUEST_MS && (!writes || ROUTINE_WRITES.test(path))) return;
+    if (!failed && ms - (c.get("claimWaitMs") ?? 0) < NOTABLE_REQUEST_MS && (!writes || ROUTINE_WRITES.test(path))) return;
     const slow = ms >= SLOW_REQUEST_MS && !waited;
     let code = "", reason = "";
     if (failed && c.res.headers.get("content-type")?.includes("json")) {

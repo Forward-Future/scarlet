@@ -175,6 +175,28 @@ it("finishes an interrupted swap and keeps the backup if the installed file was 
   expect(hash(readFileSync(backup))).toBe(staged.hash);
 });
 
+it("yields between missing movies without checking project work, and notices a restored movie", async () => {
+  const { ctx } = app;
+  const title = ctx.repos.projects.getMedia(id)!;
+  unlinkSync(path);
+  ctx.repos.projects.putMedia(project, { ...title, id: "med_other", path: "med_other.mov" }, "ready");
+  const active = vi.spyOn(editorFirst, "editorActive").mockReturnValue(false);
+  const pending = vi.spyOn(ctx, "projectWorkPending");
+  const getMedia = ctx.repos.projects.getMedia.bind(ctx.repos.projects);
+  const reads = vi.spyOn(ctx.repos.projects, "getMedia").mockImplementation(mediaId => {
+    setImmediate(() => active.mockReturnValue(true));
+    return getMedia(mediaId);
+  });
+  expect(await compactStoredGraphics(ctx)).toBe(0);
+  expect(reads).toHaveBeenCalledTimes(1);
+  expect(pending).not.toHaveBeenCalled();
+
+  reads.mockRestore();
+  active.mockReturnValue(false);
+  writeFileSync(path, movie);
+  expect(await compactStoredGraphics(ctx)).toBe(1);
+});
+
 it("retries after playback interrupts cleanup, then returns to the regular interval", async () => {
   const { ctx } = app;
   ctx.repos.projects.update(project, { archived: true });

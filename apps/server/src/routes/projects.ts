@@ -42,7 +42,7 @@ export function projectRoutes(ctx: Ctx) {
   });
 
   r.get("/projects", async (c) => {
-    const summaries = await withProjectSizes(ctx, await withActivity(ctx, ctx.repos.projects.summaries()), "library");
+    const summaries = await withProjectSizes(ctx, await withActivity(ctx, await ctx.repos.projects.librarySummaries()), "library");
     return c.json({ projects: await Promise.all(summaries.map(summary => withAvailablePoster(ctx, summary))) });
   });
 

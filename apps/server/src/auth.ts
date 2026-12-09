@@ -16,7 +16,7 @@ import { restrictWindowsAccess } from "./privateStorage.js";
  * machine or network can drive the server; the token is handed to the desktop
  * app through its engine startup handshake.
  */
-export type AppEnv = { Variables: { user: User; editor: boolean } };
+export type AppEnv = { Variables: { user: User; editor: boolean; claimWaitMs?: number } };
 
 // -- the local user ------------------------------------------------------------
 

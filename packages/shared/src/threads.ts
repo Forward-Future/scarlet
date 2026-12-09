@@ -13,8 +13,8 @@ import { cutSummary, isPublishedCall, newId, type Author, type Change, type Note
 import { editsVideo, openDialogueReview, PENDING_STATES, sameRun } from "./taskQueue.js";
 import { waitingCalls } from "./passCalls.js";
 import { brollSectionForEdit, continuousBrollSections, stretchesContiguous } from "./brollSections.js";
-import { matchesEdit, threadEditList, type EditRef, type ProjectFiles } from "./threadEdits.js";
-import { threadTimeline, type ReviewVersionLink } from "./threadTimeline.js";
+import { finishReview, matchesEdit, threadEditList, type EditRef, type ProjectFiles } from "./threadEdits.js";
+import { threadTimelineSteps, type ReviewVersionLink } from "./threadTimeline.js";
 
 export type ThreadStatus = "needs_you" | "working" | "done" | "closed";
 
@@ -419,11 +419,16 @@ function editReviewKey(ref: EditRef & { recheck?: string; reviewRef?: EditRef })
  * thread was filed since it last changed. Edits or calls currently sent back for revision wait on Scarlet instead,
  * until Scarlet stops to ask a question about them.
  */
-export function countReviewDecisions(
+export function countReviewDecisions(...args: Parameters<typeof reviewDecisionSteps>): number {
+  return finishReview(reviewDecisionSteps(...args));
+}
+
+/** Library reads can give control back between edits without changing which decisions count. */
+export function* reviewDecisionSteps(
   source: Source,
   completed?: Record<string, string>,
   options?: ReviewDecisionOptions,
-): number {
+): Generator<void, number> {
   const scoped = options?.branch !== undefined ? filterBranchReview(source, options.branch) : source;
   const checkApplied = mayHaveFlaggedEdits(scoped.changes);
   const flaggedOriginIds = checkApplied ? new Set(scoped.changes.filter(hasFlaggedSource).map(c => c.id)) : undefined;
@@ -453,7 +458,7 @@ export function countReviewDecisions(
     if (!threadChanges.some(c => flaggedOriginIds.has(c.id) || c.timelineEdits?.some(e => !!e.replaces))) continue;
 
     const edits = options?.head && options.links && options.readVersion
-      ? threadTimeline(thread, options.head, options.links, options.readVersion, options.fps ?? 30, options.media, scoped.changes)
+      ? yield* threadTimelineSteps(thread, options.head, options.links, options.readVersion, options.fps ?? 30, options.media, scoped.changes)
       : threadEditList(thread, options?.media, scoped.changes);
 
     const keptKeys = new Set<string>();

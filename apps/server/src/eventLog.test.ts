@@ -8,6 +8,7 @@ import { ScarletClient, type WsEvent } from "@scarlet/shared";
 import { accessToken } from "./auth.js";
 import { createApp, type ScarletApp } from "./app.js";
 import type { Ctx } from "./context.js";
+import * as events from "./events.js";
 import { logStateChanges } from "./eventLog.js";
 import { REQUEST_ID_HEADER } from "./logText.js";
 
@@ -205,6 +206,27 @@ it("counts repeats of a failing request into the next line it writes for it", as
   // A different answer to the same request is its own line.
   expect((await workspace.app.request("/api/projects/prj_gone")).status).toBe(401);
   expect(http().at(-1)).toMatch(/→ 401 in \d+ms: unauthorized: missing bearer token$/);
+});
+
+it("keeps an idle queue wait quiet but logs a slow or failed claim", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { host } = await api.registerHost({ name: "Idle desktop", platform: "test", agents: [] });
+  const path = `/hosts/${host.id}/claim?wait=25`;
+  const hold = (extra: number) => vi.spyOn(events, "waitFor").mockImplementationOnce(async (_bus, _event, ms) => {
+    vi.setSystemTime(Date.now() + ms + extra);
+    return false;
+  });
+  lines.length = 0;
+  for (let n = 0; n < 3; n++) {
+    hold(20);
+    expect(await api.post(path, {})).toEqual({ task: null });
+  }
+  expect(http()).toEqual([]);
+  hold(1500);
+  expect(await api.post(path, {})).toEqual({ task: null });
+  expect(http()).toEqual([expect.stringContaining(`POST /api/hosts/${host.id}/claim → 200 in 26s`)]);
+  expect((await request("POST", path, "{")).status).toBe(400);
+  expect(http().at(-1)).toContain("/claim → 400");
 });
 
 it("logs a request that held its caller for half a minute, and whether the caller had gone", async () => {

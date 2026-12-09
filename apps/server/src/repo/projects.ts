@@ -1,5 +1,5 @@
 import { aspectSize, ChatModel, MediaAsset, Project, ProjectSettings, StyleGuide, Timeline, timelineDuration, type Change, type Note } from "@scarlet/timeline";
-import { buildThreads, countReviewDecisions, filterBranchReview, mayHaveFlaggedEdits, type ProjectSummary, type ReviewDecisionOptions, type Task, type Thread } from "@scarlet/shared";
+import { buildThreads, filterBranchReview, mayHaveFlaggedEdits, reviewDecisionSteps, type ProjectSummary, type ReviewDecisionOptions, type Task, type Thread } from "@scarlet/shared";
 import { now, type Db } from "../db.js";
 import type { JsonStore } from "./store.js";
 import type { VersionsRepo } from "./versions.js";
@@ -36,8 +36,12 @@ interface MediaRow {
   created_at: string;
 }
 
+// Advance when the rules for counting what needs review change.
+const REVIEW_COUNT_FORMAT = 1;
+type ReviewCount = { revision: number; rowRevision?: number; count: number };
+
 export class ProjectsRepo {
-  private readonly reviewCounts = new Map<string, { revision: number; branch: string; head: string | null; count: number }>();
+  private libraryRead?: Promise<ProjectSummary[]>;
   private readonly builtThreads = new Map<string, { revision: number; threads: readonly Thread[] }>();
   constructor(private readonly db: Db, private readonly review: { changes: JsonStore<Change>; tasks: JsonStore<Task>; notes: JsonStore<Note>; versions?: VersionsRepo }) {}
 
@@ -72,17 +76,29 @@ export class ProjectsRepo {
     return this.db.inTransaction ? read() : this.db.transaction(read)();
   }
 
-  private reviewCount(project: Omit<Project, "media">, revision: number, hasPendingTask: boolean): number {
+  /** A cache miss must never wait for another writer or fail a read on a read-only library. */
+  private cacheResult(write: () => void): void {
+    this.db.afterCommit(() => {
+      const timeout = this.db.pragma("busy_timeout", { simple: true });
+      try {
+        this.db.pragma("busy_timeout = 0");
+        write();
+      } catch {
+        // The computed result is still valid for this read.
+      } finally {
+        this.db.pragma(`busy_timeout = ${timeout}`);
+      }
+    });
+  }
+
+  private *reviewCount(project: Omit<Project, "media">, hasPendingTask: boolean): Generator<void, number> {
     const { id: projectId, branch = "main", head } = project;
-    const cached = this.reviewCounts.get(projectId);
-    if (cached && cached.revision === revision && cached.branch === branch && cached.head === head) return cached.count;
-    const remember = (count: number) => {
-      this.db.afterCommit(() => this.reviewCounts.set(projectId, { revision, branch, head, count }));
-      return count;
-    };
     const changes = this.review.changes.select("project_id = ?", [projectId], "created_at DESC");
     // A finished project with no proposal or flagged edit needs none of its old requests or notes.
-    if (!hasPendingTask && !changes.some(c => c.state === "ready") && !mayHaveFlaggedEdits(changes)) return remember(0);
+    if (!hasPendingTask && !changes.some(c => c.state === "ready") && !mayHaveFlaggedEdits(changes)) {
+      yield;
+      return 0;
+    }
     const tasks = this.review.tasks.select("project_id = ? AND kind != 'transcribe'", [projectId], "created_at DESC");
     const notes = this.review.notes.select("project_id = ? AND json_extract(json, '$.changeId') IS NOT NULL", [projectId]);
     // A flag on another branch should not make the library load this branch's timeline.
@@ -113,7 +129,9 @@ export class ProjectsRepo {
         };
       }
     }
-    return remember(countReviewDecisions(scoped, project.completedThreads, options));
+    // Capture the mutable inputs together. Only immutable timeline versions are read between steps.
+    yield;
+    return yield* reviewDecisionSteps(scoped, project.completedThreads, options);
   }
 
   /** A head saved before versions kept their length has none stored: it is worked out from its timeline, once, and kept. */
@@ -121,7 +139,7 @@ export class ProjectsRepo {
     const version = this.db.prepare("SELECT json FROM timeline_versions WHERE project_id = ? AND version = ?").get(projectId, head) as { json: string } | undefined;
     if (!version) return undefined;
     const duration = timelineDuration(Timeline.parse(JSON.parse(version.json)));
-    this.db.prepare("UPDATE timeline_versions SET duration = ? WHERE project_id = ? AND version = ?").run(duration, projectId, head);
+    this.cacheResult(() => this.db.prepare("UPDATE timeline_versions SET duration = ? WHERE project_id = ? AND version = ?").run(duration, projectId, head));
     return duration;
   }
 
@@ -145,7 +163,6 @@ export class ProjectsRepo {
 
   /** Move to the trash (kept TRASH_DAYS, then purged). */
   softDelete(id: string) {
-    this.reviewCounts.delete(id);
     this.builtThreads.delete(id);
     this.db.prepare("UPDATE projects SET deleted_at = ? WHERE id = ?").run(now(), id);
   }
@@ -245,13 +262,50 @@ export class ProjectsRepo {
   }
 
   remove(id: string) {
-    this.reviewCounts.delete(id);
     this.builtThreads.delete(id);
     this.db.prepare("DELETE FROM projects WHERE id = ?").run(id);
   }
 
   summaries(id?: string): ProjectSummary[] {
-    const rows = this.db.indexed(`SELECT p.*, poster.id AS poster_id, json_extract(poster.json, '$.duration') AS poster_duration,
+    const steps = this.summarySteps(id);
+    let step = steps.next();
+    while (!step.done) step = steps.next();
+    return step.value;
+  }
+
+  /** Share a cold read between simultaneous library requests. No transaction spans a pause. */
+  librarySummaries(): Promise<ProjectSummary[]> {
+    return this.libraryRead ??= this.readLibrary().finally(() => { this.libraryRead = undefined; });
+  }
+
+  private async readLibrary(): Promise<ProjectSummary[]> {
+    // Keep only counts, even when the library cannot save them. After a pause, re-read the
+    // headers and resume any newly invalidated counts on the same budget as the first pass.
+    const counts = new Map<string, ReviewCount>();
+    for (let pass = 0; ; pass++) {
+      let deadline = 0;
+      const steps = this.summarySteps(undefined, counts);
+      let step = steps.next();
+      if (step.done) return step.value;
+      while (!step.done) {
+        if (performance.now() >= deadline) {
+          await new Promise<void>(resolve => setImmediate(resolve));
+          deadline = performance.now() + 12;
+        }
+        step = steps.next();
+      }
+      // A project being edited continuously cannot hold every library caller open. After
+      // one retry return that snapshot, omitting projects removed while it was being read.
+      if (pass === 1) {
+        const active = this.db.prepare("SELECT id FROM projects WHERE deleted_at IS NULL").all() as { id: string }[];
+        const visible = new Set(active.map(row => row.id));
+        return step.value.filter(project => visible.has(project.id));
+      }
+    }
+  }
+
+  private *summarySteps(id?: string, counts?: Map<string, ReviewCount>): Generator<void, ProjectSummary[]> {
+    const rows = this.db.indexed(`SELECT p.*, counts.pending, poster.id AS poster_id, json_extract(poster.json, '$.duration') AS poster_duration,
         (SELECT count(*) FROM media WHERE project_id = p.id) AS media_count,
         (SELECT duration FROM timeline_versions INDEXED BY timeline_versions_meta WHERE project_id = p.id AND version = p.head) AS head_duration,
         EXISTS(SELECT 1 FROM changes WHERE project_id = p.id AND state IN ('ready','approved')) AS has_changes,
@@ -259,27 +313,44 @@ export class ProjectsRepo {
           WHERE project_id = p.id AND kind != 'transcribe' AND state IN ('claimed','running','waiting_for_user','queued')) AS pending_task,
         (SELECT count(*) FROM notes WHERE project_id = p.id AND state IN ('open','in_progress')) AS open_notes
       FROM projects p
+      LEFT JOIN project_review_counts counts ON counts.project_id = p.id AND counts.review_revision = p.review_revision
+        AND counts.row_revision = p.row_revision AND counts.format = ${REVIEW_COUNT_FORMAT}
       LEFT JOIN media poster ON poster.rowid = (
         SELECT rowid FROM media WHERE project_id = p.id AND json_extract(json, '$.kind') = 'video' ORDER BY created_at, rowid LIMIT 1
       ) WHERE p.deleted_at IS NULL ${id === undefined ? "" : "AND p.id = ?"} ORDER BY p.updated_at DESC`,
       s => s.all(...(id === undefined ? [] : [id]))) as Array<ProjectRow & {
         poster_id: string | null; poster_duration: number | null; media_count: number; head_duration: number | null;
-        has_changes: number; pending_task: number; open_notes: number; review_revision: number;
+        has_changes: number; pending_task: number; open_notes: number; review_revision: number; pending: number | null;
       }>;
     // Nothing waits on the editor without a ready or approved change (for open calls, suggestions, flagged edits, or
     // to-do markers), a question, or a request still to run (a pass with one cut sent back keeps its other calls open
     // while that revision is). Only then is the project read.
     // The task states are listed as the tasks_thread_pending index lists them, so that lookup uses it.
-    return rows.map(row => {
+    const summaries: ProjectSummary[] = [];
+    for (const row of rows) {
       const header = projectHeader(row, false);
-      return {
-        ...header, mediaCount: row.media_count,
-        pendingChanges: row.has_changes || row.pending_task ? this.reviewCount(header, row.review_revision, !!row.pending_task) : 0,
+      const cached = counts?.get(row.id);
+      let pendingChanges = row.pending;
+      if (pendingChanges === null && cached?.revision === row.review_revision && cached.rowRevision === row.row_revision) {
+        pendingChanges = cached.count;
+      }
+      if (pendingChanges === null && (row.has_changes || row.pending_task)) {
+        const count = yield* this.reviewCount(header, !!row.pending_task);
+        counts?.set(row.id, { revision: row.review_revision, rowRevision: row.row_revision, count });
+        // Publish only if that very revision is still current, including across engines.
+        this.cacheResult(() => this.db.prepare(`INSERT OR REPLACE INTO project_review_counts (project_id, review_revision, row_revision, format, pending)
+          SELECT id, review_revision, row_revision, ?, ? FROM projects WHERE id = ? AND review_revision = ? AND row_revision = ?`)
+          .run(REVIEW_COUNT_FORMAT, count, row.id, row.review_revision, row.row_revision));
+        pendingChanges = count;
+      }
+      summaries.push({
+        ...header, mediaCount: row.media_count, pendingChanges: pendingChanges ?? 0,
         openNotes: row.open_notes,
         poster: row.poster_id ? { mediaId: row.poster_id, time: Math.min(2, (row.poster_duration ?? 4) / 2) } : null,
         duration: row.head_duration ?? (row.head ? this.headDuration(row.id, row.head) : undefined),
-      };
-    });
+      });
+    }
+    return summaries;
   }
 
   // -- media -----------------------------------------------------------------

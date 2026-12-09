@@ -1,6 +1,7 @@
-import { lstatSync, readdirSync, renameSync, statfsSync, statSync, type Stats } from "node:fs";
+import { lstatSync, readdirSync, renameSync, statfsSync, type Stats } from "node:fs";
 import { lstat, readdir, rm, statfs } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { setImmediate as yieldToEditor } from "node:timers/promises";
 import { packedGraphicPath, resolveMediaFileAsync, seekableGraphicsSupported } from "@scarlet/render";
 import type { StorageCacheScope, StorageDisk, StorageProject, StorageSelection, UnusedGraphicFile } from "@scarlet/shared";
 import type { MediaAsset } from "@scarlet/timeline";
@@ -43,11 +44,12 @@ function checkedSubdir(ctx: Ctx, id: string, sub: "segments" | "renders" | "prox
 
 /** Whether a project currently has a render queued or encoding, an active ingest, or an active source-cache worker. */
 function projectHasActiveMediaWork(ctx: Ctx, id: string): boolean {
-  if (ctx.db.prepare(`SELECT 1 WHERE
-    EXISTS (SELECT 1 FROM renders WHERE project_id=? AND state IN ('queued','running')) OR
+  // A library can have tens of thousands of finished previews and no work in progress.
+  if (ctx.db.indexed(`SELECT 1 WHERE
+    EXISTS (SELECT 1 FROM renders INDEXED BY renders_pending WHERE project_id=? AND state IN ('queued','running')) OR
     EXISTS (SELECT 1 FROM media m JOIN projects p ON p.id=m.project_id
       WHERE m.project_id=? AND m.status NOT IN ('ready','failed')
-      AND p.deleted_at IS NULL AND p.media_paused=0)`).get(id, id)) return true;
+      AND p.deleted_at IS NULL AND p.media_paused=0)`, stmt => stmt.get(id, id))) return true;
   const ingestWorkers = ctx.db.prepare(`SELECT DISTINCT ingest_pid FROM media
     WHERE project_id=? AND status NOT IN ('ready','failed') AND ingest_pid IS NOT NULL`).all(id) as { ingest_pid: number }[];
   if (ingestWorkers.some(({ ingest_pid }) => engineIsAlive(ctx, ingest_pid))) return true;
@@ -183,6 +185,15 @@ async function listEntries(dir: string | undefined, matchFile: (name: string) =>
  * User-imported media (which has no `graphic.source`) and linked files are never included.
  */
 export function unusedGraphics(ctx: Ctx, id: string, opts?: { olderThanMs?: number; nowMs?: number }): UnusedGraphicFile[] {
+  return graphicCandidates(ctx, id, opts, mediaId => timelineMentions(ctx, id, mediaId));
+}
+
+function timelineMentions(ctx: Ctx, id: string, mediaId: string) {
+  return !!ctx.db.prepare("SELECT 1 FROM timeline_versions WHERE project_id = ? AND json LIKE ? LIMIT 1").get(id, `%"${mediaId}"%`);
+}
+
+function graphicCandidates(ctx: Ctx, id: string, opts: { olderThanMs?: number; nowMs?: number } | undefined,
+  inTimeline: (mediaId: string) => boolean): UnusedGraphicFile[] {
   const mediaDir = checkedSubdir(ctx, id, "media");
   if (!mediaDir) return [];
   const graphicsDir = checkedSubdir(ctx, id, "graphics");
@@ -198,10 +209,18 @@ export function unusedGraphics(ctx: Ctx, id: string, opts?: { olderThanMs?: numb
   const nowMs = opts?.nowMs ?? Date.now();
   const cutoffMs = opts?.olderThanMs ? nowMs - opts.olderThanMs : undefined;
 
+  // One short edit record usually names a graphic that appears in thousands of saved timelines.
+  // Rule those out in one pass. The ordinary checks below still cover older or unusual IDs.
+  const mentioned = new Set<string>();
+  for (const { json } of ctx.db.prepare("SELECT json FROM changes WHERE project_id = ?").iterate(id) as Iterable<{ json: string }>) {
+    for (const match of json.matchAll(/"(med_[A-Za-z0-9_-]+)"/g)) mentioned.add(match[1]!);
+  }
+
+  const candidates = rows.filter(row => !mentioned.has(row.id));
+  if (!candidates.length) return [];
+
   const unfinishedTask = ctx.db.prepare(`SELECT 1 FROM tasks
     WHERE id = ? AND state IN ('queued', 'claimed', 'running', 'waiting_for_user')`);
-  const refVersion = ctx.db.prepare(`SELECT 1 FROM timeline_versions
-    WHERE project_id = ? AND json LIKE ? LIMIT 1`);
   const refChange = ctx.db.prepare(`SELECT 1 FROM changes
     WHERE project_id = ? AND json LIKE ? LIMIT 1`);
   const refNote = ctx.db.prepare(`SELECT 1 FROM notes
@@ -210,7 +229,7 @@ export function unusedGraphics(ctx: Ctx, id: string, opts?: { olderThanMs?: numb
     WHERE project_id = ? AND state IN ('queued', 'claimed', 'running', 'waiting_for_user') AND json LIKE ? LIMIT 1`);
 
   const out: UnusedGraphicFile[] = [];
-  for (const row of rows) {
+  for (const row of candidates) {
     if (cutoffMs !== undefined) {
       const createdMs = Date.parse(row.createdAt);
       if (Number.isNaN(createdMs) || createdMs > cutoffMs) continue;
@@ -219,7 +238,7 @@ export function unusedGraphics(ctx: Ctx, id: string, opts?: { olderThanMs?: numb
     if (!asset.path || !singleFileName.test(asset.path) || basename(asset.path) !== asset.path) continue;
     if (asset.provenance?.taskId && unfinishedTask.get(asset.provenance.taskId)) continue;
     const needle = `%"${row.id}"%`;
-    if (refVersion.get(id, needle) || refChange.get(id, needle) || refNote.get(id, needle) || refPendingTask.get(id, needle)) continue;
+    if (refChange.get(id, needle) || refNote.get(id, needle) || refPendingTask.get(id, needle) || inTimeline(row.id)) continue;
 
     const movie = join(mediaDir, asset.path);
     const original = lstatSync(movie, { throwIfNoEntry: false });
@@ -561,12 +580,8 @@ function keepCurrentPreview(ctx: Ctx, projectId: string, head: string | null, ke
   }
 }
 
-/** Finished unowned renders in `renders/` that are old enough (or superseded) to prune automatically. */
-function staleRenderNames(ctx: Ctx, projectId: string, head: string | null, nowMs: number): Set<string> {
+function renderRetention(ctx: Ctx, projectId: string, head: string | null) {
   const keep = protectedRenderNames(ctx, projectId);
-  const dir = checkedSubdir(ctx, projectId, "renders");
-  if (!dir) return new Set();
-
   keepCurrentPreview(ctx, projectId, head, keep);
 
   // Track which render filenames belong to completed exports (kept up to 7 days, or 1 day if superseded by a newer export).
@@ -588,16 +603,55 @@ function staleRenderNames(ctx: Ctx, projectId: string, head: string | null, nowM
     }
   }
 
-  const stale = new Set<string>();
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (!entry.isFile() || entry.isSymbolicLink()) continue;
-    if (!renderFileName.test(entry.name) || keep.has(entry.name)) continue;
-    const info = statSync(join(dir, entry.name), { throwIfNoEntry: false });
-    if (!info) continue;
-    const maxAge = exportRetention.get(entry.name) ?? (3 * DAY);
-    if (nowMs - info.mtimeMs >= maxAge) stale.add(entry.name);
+  return (name: string) => keep.has(name) ? Infinity : exportRetention.get(name) ?? 3 * DAY;
+}
+
+function databaseRevision(ctx: Ctx) {
+  return (ctx.db.prepare("SELECT total_changes() || ':' || data_version AS revision FROM pragma_data_version").get() as { revision: string }).revision;
+}
+
+/** Scan history once for all remaining drafts, releasing the read lock between small pages. */
+async function oldDrafts(ctx: Ctx, id: string, age: { olderThanMs: number; nowMs: number }) {
+  const revision = databaseRevision(ctx);
+  // Older, nonstandard IDs keep the original query. The common generated IDs share one scan.
+  const generated = /^med_[a-z0-9]+$/i;
+  const drafts = graphicCandidates(ctx, id, age, key => !generated.test(key) && timelineMentions(ctx, id, key));
+  if (!drafts.length) return;
+  const remaining = new Set(drafts.filter(d => generated.test(d.mediaId)).map(d => d.mediaId.toLowerCase()));
+  let cursor = "";
+  while (remaining.size) {
+    if (ctx.shutdown.aborted || databaseRevision(ctx) !== revision) return;
+    // The extra row is the first key of the next page. The composite primary key serves both bounds.
+    const page = ctx.db.prepare(`SELECT version, json FROM timeline_versions
+      WHERE project_id = ? AND version >= ? ORDER BY version LIMIT 17`).all(id, cursor) as { version: string; json: string }[];
+    const next = page.length === 17 ? page.pop() : undefined;
+    for (const { json } of page) {
+      // Match the existing SQL LIKE check, including its case folding and single-character underscore.
+      for (const match of json.matchAll(/"med.([a-z0-9]+)"/gisu)) remaining.delete("med_" + match[1]!.toLowerCase());
+      if (!remaining.size) break;
+    }
+    if (!next || !remaining.size) break;
+    cursor = next.version;
+    await yieldToEditor();
   }
-  return stale;
+  const ids = new Set(drafts.map(d => d.mediaId).filter(key => !generated.test(key) || remaining.has(key.toLowerCase())));
+  return ids.size ? { revision, ids } : undefined;
+}
+
+/** Discover old files off the engine thread. Never walk the directory inside a write transaction. */
+async function oldRenders(ctx: Ctx, id: string, nowMs: number) {
+  const dir = checkedSubdir(ctx, id, "renders");
+  const old: { name: string; mtimeMs: number }[] = [];
+  if (!dir) return old;
+  const names = await listEntries(dir, name => renderFileName.test(name));
+  for (let i = 0; i < names.length; i += CACHE_BATCH) {
+    if (ctx.shutdown.aborted) return [];
+    await Promise.all(names.slice(i, i + CACHE_BATCH).map(async name => {
+      const info = await lstatOf(join(dir, name));
+      if (info?.isFile() && nowMs - info.mtimeMs >= DAY) old.push({ name, mtimeMs: info.mtimeMs });
+    }));
+  }
+  return old;
 }
 
 const activePrunes = new WeakMap<Ctx, Promise<PruneResult>>();
@@ -704,7 +758,7 @@ async function trimPlaybackCache(ctx: Ctx, projects: { id: string }[], nowMs: nu
         if (!dir) return;
         if (folder === "renders") {
           // Re-read render ownership only after a change by this engine or another one on the same library.
-          const { revision } = ctx.db.prepare("SELECT total_changes() || ':' || data_version AS revision FROM pragma_data_version").get() as { revision: string };
+          const revision = databaseRevision(ctx);
           if (revision !== protectedRenders?.revision) {
             protectedRenders = { revision, names: protectedRenderNames(ctx, id, true) };
             keepCurrentPreview(ctx, id, project.head, protectedRenders.names);
@@ -770,38 +824,61 @@ export async function pruneCaches(ctx: Ctx, opts: PruneOptions = {}): Promise<Pr
     for (const p of projects) {
       const busy = p.id === opts.activeProjectId ? projectHasActiveMediaWork : projectBusy;
       if (busy(ctx, p.id)) continue;
-      const staleFiles = () => {
-        const project = liveProject.get(p.id) as { head: string | null } | undefined;
-        if (!project) return;
-        const renders = staleRenderNames(ctx, p.id, project.head, nowMs);
-        const drafts = unusedGraphics(ctx, p.id, { olderThanMs: HOUR, nowMs });
-        if (renders.size || drafts.length) return { renders, drafts };
-      };
-      let claimed: string[] = [];
       try {
-        // Only wake external drives if there is something to clear. A render or a draft can go back
-        // into use while the drive answers, so check the current edit again under the write lock.
-        if (!staleFiles() || !await sourcesAvailableForPruning(ctx, p.id)) continue;
-        claimed = ctx.db.transaction(() => {
-          if (busy(ctx, p.id)) return [];
-          const stale = staleFiles();
-          if (!stale) return [];
-          const out: string[] = [];
-          if (stale.renders.size) {
-            out.push(...claimFromDir(ctx, p.id, checkedSubdir(ctx, p.id, "renders"), "stale render", name => stale.renders.has(name)));
-          }
-          if (stale.drafts.length) {
-            out.push(...claimUnusedGraphics(ctx, p.id, stale.drafts));
-          }
-          return out;
-        }, "immediate")();
+        const old = await oldRenders(ctx, p.id, nowMs);
+        if (ctx.shutdown.aborted || busy(ctx, p.id)) continue;
+        const draftAge = { olderThanMs: HOUR, nowMs };
+        const drafts = await oldDrafts(ctx, p.id, draftAge);
+        let revision = databaseRevision(ctx);
+        const project = liveProject.get(p.id) as { head: string | null } | undefined;
+        if (!project) continue;
+        let retention = old.length ? renderRetention(ctx, p.id, project.head) : () => Infinity;
+        const stale = old.filter(file => nowMs - file.mtimeMs >= retention(file.name));
+        // Only wake external drives for a real candidate, then recheck both ownership and files under lock.
+        if ((!stale.length && !drafts) || !await sourcesAvailableForPruning(ctx, p.id)) continue;
+        for (let i = 0; i < Math.max(1, stale.length); i += CACHE_BATCH) {
+          if (ctx.shutdown.aborted || (i > 0 && !await sourcesAvailableForPruning(ctx, p.id))) break;
+          const claimed = ctx.db.transaction(() => {
+            const current = liveProject.get(p.id) as { head: string | null } | undefined;
+            if (!current || busy(ctx, p.id)) return;
+            const paths: string[] = [];
+            const dir = checkedSubdir(ctx, p.id, "renders");
+            if (dir && stale.length) {
+              // A new preview, owner or upload on either engine invalidates the earlier retention decisions.
+              const latest = databaseRevision(ctx);
+              if (revision !== latest || project.head !== current.head) {
+                retention = renderRetention(ctx, p.id, current.head);
+                revision = latest;
+              }
+              for (const { name, mtimeMs } of stale.slice(i, i + CACHE_BATCH)) {
+                const src = join(dir, name);
+                const dst = join(dir, CLAIMED + name);
+                try {
+                  const info = lstatSync(src, { throwIfNoEntry: false });
+                  if (!info?.isFile() || info.mtimeMs !== mtimeMs || nowMs - info.mtimeMs < retention(name)) continue;
+                  renameSync(src, dst);
+                  paths.push(dst);
+                } catch (error) {
+                  if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+                    ctx.log(`[storage] kept stale render ${name} of ${p.id}: ${(error as Error).message}`);
+                }
+              }
+            }
+            // Never trust a scan across a write by either engine. Recheck the surviving files and
+            // ownership under lock, and leave changed history for the next cleanup.
+            if (i === 0 && drafts && drafts.revision === databaseRevision(ctx)) {
+              const verified = graphicCandidates(ctx, p.id, draftAge, key => !drafts.ids.has(key));
+              if (verified.length) paths.push(...claimUnusedGraphics(ctx, p.id, verified));
+            }
+            return paths;
+          }, "immediate")();
+          if (!claimed) break;
+          const res = await clearClaimedCache(ctx, p.id, claimed);
+          removed += res.removed;
+          reclaimedBytes += res.bytes;
+        }
       } catch {
         continue;
-      }
-      if (claimed.length) {
-        const res = await clearClaimedCache(ctx, p.id, claimed);
-        removed += res.removed;
-        reclaimedBytes += res.bytes;
       }
     }
 
