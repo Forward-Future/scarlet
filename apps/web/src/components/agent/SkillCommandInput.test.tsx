@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildDb } from "../../lib/mock/fixtures";
+import { resetShortcutsStore, useShortcutsStore } from "../../stores/shortcuts";
 import { useLutsStore } from "../../stores/luts";
 import { useSkillsStore, type SkillCommand } from "../../stores/skills";
 import { SkillCommandInput } from "./SkillCommandInput";
@@ -34,6 +35,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  resetShortcutsStore();
   useSkillsStore.setState(skillsStore, true);
   vi.unstubAllGlobals();
 });
@@ -50,7 +52,11 @@ const type = (value: string) => act(async () => {
   field().setSelectionRange(value.length, value.length);
   field().dispatchEvent(new Event("input", { bubbles: true }));
 });
-const enter = () => act(async () => { field().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+async function enter(init: KeyboardEventInit = {}) {
+  const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init });
+  await act(async () => { field().dispatchEvent(event); });
+  return event.defaultPrevented;
+}
 const rows = () => Array.from(container.querySelectorAll('.composer-skill-list [role="option"]'), o => o.firstChild?.textContent);
 
 it("puts the skill whose name starts with what was typed over a favourite that only mentions it, so Enter picks the one typed", async () => {
@@ -94,4 +100,38 @@ it("lists the saved LUTs under the skills, and puts the one chosen in the messag
     expect(field().value).toBe('"Teal orange" LUT ');
     expect(onSubmit).not.toHaveBeenCalled();
   } finally { useLutsStore.setState({ luts: [], status: "idle" }); }
+});
+
+it.each([{ ctrlKey: true }, { metaKey: true }])("requires the chosen send shortcut and leaves newlines to the text box (%o)", async modifier => {
+  await show([]);
+  await type("Keep the intro.");
+  await act(() => useShortcutsStore.getState().setBinding("chatSend", "Mod+Enter"));
+  expect(await enter()).toBe(false);
+  expect(await enter({ shiftKey: true })).toBe(false);
+  expect(await enter({ altKey: true })).toBe(false);
+  expect(await enter({ ...modifier, isComposing: true })).toBe(false);
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(await enter(modifier)).toBe(true);
+  await enter({ ...modifier, repeat: true });
+  expect(onSubmit).toHaveBeenCalledTimes(1);
+
+  await act(() => useShortcutsStore.getState().resetOne("chatSend"));
+  expect(await enter()).toBe(true);
+  expect(onSubmit).toHaveBeenCalledTimes(2);
+});
+
+it("completes suggestions without sending exact or unmatched commands on plain Enter", async () => {
+  useShortcutsStore.getState().setBinding("chatSend", "Mod+Enter");
+  await show([dialogue]);
+  await act(() => field().focus());
+  await type("/dia");
+  expect(await enter()).toBe(true);
+  expect(field().value).toBe("/dialogue-pass ");
+  await type("/unmatched");
+  expect(await enter()).toBe(false);
+  await type("/dialogue-pass");
+  expect(await enter()).toBe(false);
+  expect(onSubmit).not.toHaveBeenCalled();
+  await enter({ ctrlKey: true });
+  expect(onSubmit).toHaveBeenCalledTimes(1);
 });

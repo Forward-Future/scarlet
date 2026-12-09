@@ -97,6 +97,10 @@ export function ShortcutsSettings() {
   const [deleting, setDeleting] = useState(false);
 
   const mac = isMacPlatform();
+  const sendOptions = [
+    { value: "Enter", label: "Enter", detail: "Shift+Enter starts a new line" },
+    { value: "Mod+Enter", label: formatBinding("Mod+Enter", mac), detail: "Enter starts a new line" },
+  ];
   const builtIn = isBuiltInPreset(preset);
   const base = presetBase(preset, customPresets);
   const keysCustomized = Object.keys(overrides).length > 0;
@@ -179,6 +183,7 @@ export function ShortcutsSettings() {
     actions: SHORTCUT_ACTIONS.filter(action => {
       if (action.group !== group.id) return false;
       if (!search) return true;
+      if (action.id === "chatSend" && sendOptions.some(o => o.label.toLowerCase().includes(search))) return true;
       const keyStr = formatBinding(bindings[action.id], mac).toLowerCase();
       return (
         action.what.toLowerCase().includes(search)
@@ -323,6 +328,7 @@ export function ShortcutsSettings() {
                 const movedByPreset = !isModified && preset === "jkl" && SHORTCUT_PRESETS.jkl.bindings[action.id] !== SHORTCUT_PRESETS.default.bindings[action.id];
                 const rowNotice = notice?.actionId === action.id ? notice : null;
                 const tokens = bindingTokens(binding, mac);
+                const detail = action.id === "chatSend" ? sendOptions.find(o => o.value === binding)?.detail : action.detail;
 
                 return (
                   <div key={action.id} className="shortcuts-row" data-shortcut-id={action.id}>
@@ -332,7 +338,7 @@ export function ShortcutsSettings() {
                           <span>{action.what}</span>
                           {isModified && <span className="shortcuts-mod-dot" title="Customized" aria-hidden />}
                         </span>
-                        {action.detail && <span className="shortcuts-row-detail"><span className="dot-sep" aria-hidden="true">· </span>{action.detail}</span>}
+                        {detail && <span className="shortcuts-row-detail"><span className="dot-sep" aria-hidden="true">· </span>{detail}</span>}
                         {movedByPreset && <span className="shortcuts-preset-tag">J/K/L</span>}
                       </div>
                       <span className="shortcuts-row-where">{action.where}</span>
@@ -364,7 +370,21 @@ export function ShortcutsSettings() {
                             Clear
                           </button>
                         )}
-                        <button
+                        {action.id === "chatSend" ? (
+                          <PreferenceSelect
+                            label="Send message with"
+                            className="shortcuts-select"
+                            compact
+                            value={binding ?? "Enter"}
+                            options={sendOptions}
+                            onChange={next => {
+                              setRecordingId(null);
+                              const check = validateBinding(bindings, action.id, next, mac);
+                              if (check.ok) setBinding(action.id, next);
+                              setNotice(check.ok ? null : { actionId: action.id, kind: "error", message: check.error! });
+                            }}
+                          />
+                        ) : <button
                           type="button"
                           className={`shortcuts-key-btn${isRecording ? " is-recording" : ""}`}
                           aria-label={isRecording ? `Press new shortcut for ${action.what}` : `Change shortcut for ${action.what}`}
@@ -387,7 +407,7 @@ export function ShortcutsSettings() {
                           ) : (
                             <span className="shortcuts-unbound">Unassigned</span>
                           )}
-                        </button>
+                        </button>}
                       </div>
                     </div>
 

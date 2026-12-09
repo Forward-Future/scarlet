@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SettingsPage } from "../../pages/SettingsPage";
 import { PlaybackSpeed } from "../../pages/watch/PlaybackSpeed";
 import { ReviewActions } from "../review/ReviewActions";
-import { resetShortcutsStore, useShortcutsStore } from "../../stores/shortcuts";
+import { resetShortcutsStore, restoreShortcuts, useShortcutsStore } from "../../stores/shortcuts";
 import { useUiStore } from "../../stores/ui";
 import { ShortcutsModal } from "./ShortcutsModal";
 
@@ -276,4 +276,42 @@ it("saves keys as a named preset, updates it, asks before switching drops change
   await click(button("Delete", el.querySelector("dialog")!)!);
   expect(trigger.textContent).toBe("Scarlet default");
   expect(useShortcutsStore.getState().customPresets).toEqual([]);
+});
+
+it.each([
+  { platform: "Windows", label: "Ctrl+Enter" },
+  { platform: "Macintosh", label: "⌘ Enter" },
+])("saves the send shortcut, shows it in help and resets it to Enter on $platform", async ({ platform, label }) => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(platform);
+  await mount();
+  await click([...el.querySelectorAll("button")].find(b => b.textContent === "While typing")!);
+  const picker = el.querySelector<HTMLButtonElement>('[aria-label="Send message with"]')!;
+  expect(picker.textContent).toBe("Enter");
+  await selectOption(picker, /Ctrl\+Enter|⌘ Enter/);
+  expect(el.querySelector('[data-shortcut-id="chatSend"]')?.textContent).toContain("Enter starts a new line");
+  const saved = JSON.parse(localStorage.getItem("scarlet.shortcuts.v1")!);
+  expect(saved.overrides.chatSend).toBe("Mod+Enter");
+  await act(() => useShortcutsStore.getState().resetAll());
+  expect(picker.textContent).toBe("Enter");
+  await act(() => restoreShortcuts(saved));
+  expect(picker.textContent).toBe(label);
+  await act(() => useUiStore.setState({ shortcutsOpen: true }));
+  const row = [...el.querySelectorAll("dialog tr")].find(r => r.textContent?.includes("Send message"));
+  expect(row?.firstElementChild?.textContent).toMatch(/(Ctrl|⌘)Enter/);
+});
+
+it("keeps the send and playback shortcuts from taking each other’s keys", async () => {
+  useShortcutsStore.getState().setBinding("chatBack", "Mod+Enter");
+  await mount();
+  const picker = el.querySelector<HTMLButtonElement>('[aria-label="Send message with"]')!;
+  await selectOption(picker, /Ctrl\+Enter|⌘ Enter/);
+  expect(el.querySelector('[role="alert"]')?.textContent).toContain("Rewind while typing");
+  expect(picker.textContent).toBe("Enter");
+  await click(el.querySelector<HTMLButtonElement>('[data-shortcut-id="chatBack"] .shortcuts-row-reset')!);
+  await selectOption(picker, /Ctrl\+Enter|⌘ Enter/);
+  await click(el.querySelector<HTMLButtonElement>('[data-shortcut-id="chatBack"] .shortcuts-key-btn')!);
+  await pressKey("Enter", { ctrlKey: true });
+  expect(el.querySelector('[role="alert"]')?.textContent).toContain("Send message");
+  expect(el.querySelector('[role="alert"]')?.textContent).not.toContain("Swap keys");
+  expect(useShortcutsStore.getState().bindings).toMatchObject({ chatBack: "Mod+J", chatSend: "Mod+Enter" });
 });

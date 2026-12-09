@@ -22,6 +22,7 @@ export type ShortcutActionId =
   | "stepForward"
   | "speedUp"
   | "speedDown"
+  | "chatSend"
   | "chatBack"
   | "chatPause"
   | "chatForward"
@@ -67,7 +68,7 @@ export interface FixedShortcut {
 
 export const SHORTCUT_GROUPS: { id: ShortcutGroup; label: string; detail?: string }[] = [
   { id: "playback", label: "Playback", detail: "Preview & shuttle" },
-  { id: "chat", label: "While typing in chat", detail: "Moves the playhead without leaving the message box" },
+  { id: "chat", label: "While typing in chat" },
   { id: "review", label: "Reviewing edits", detail: "Edit, call & to-do cards" },
   { id: "project", label: "Project & timeline" },
   { id: "marks", label: "Frame marking", detail: "Tools while marking a frame" },
@@ -85,6 +86,7 @@ export const SHORTCUT_ACTIONS: ShortcutAction[] = [
   { id: "speedDown", group: "playback", what: "Slower playback", detail: "3× down to 0.5×", where: "Preview", scope: "workspace" },
 
   // While typing in chat
+  { id: "chatSend", group: "chat", what: "Send message", where: "Chat box", scope: "chat" },
   { id: "chatBack", group: "chat", what: "Rewind while typing", where: "Chat box", scope: "chat", requiresModifier: true },
   { id: "chatPause", group: "chat", what: "Play / pause while typing", where: "Chat box", scope: "chat", requiresModifier: true },
   { id: "chatForward", group: "chat", what: "Play forward while typing", where: "Chat box", scope: "chat", requiresModifier: true },
@@ -164,6 +166,7 @@ export const SHORTCUT_PRESETS: Record<ShortcutPresetId, {
       stepForward: "ArrowRight",
       speedUp: "L",
       speedDown: "Shift+L",
+      chatSend: "Enter",
       chatBack: "Mod+J",
       chatPause: "Mod+K",
       chatForward: "Mod+L",
@@ -199,6 +202,7 @@ export const SHORTCUT_PRESETS: Record<ShortcutPresetId, {
       stepForward: "ArrowRight",
       speedUp: "]",
       speedDown: "[",
+      chatSend: "Enter",
       chatBack: "Mod+J",
       chatPause: "Mod+K",
       chatForward: "Mod+L",
@@ -254,6 +258,7 @@ function readBindings(saved: unknown): Partial<BindingMap> {
   if (!saved || typeof saved !== "object") return out;
   for (const { id } of SHORTCUT_ACTIONS) {
     const val = (saved as Record<string, unknown>)[id];
+    if (id === "chatSend" && val !== "Enter" && val !== "Mod+Enter") continue;
     if (val === null || (typeof val === "string" && val.length > 0)) out[id] = val;
   }
   return out;
@@ -598,6 +603,10 @@ export function validateBinding(
   mac = isMacPlatform(),
 ): BindingValidation {
   const action = ACTION_BY_ID[actionId];
+  if (actionId === "chatSend") {
+    if (binding === "Enter") return { ok: true };
+    if (binding !== "Mod+Enter") return { ok: false, error: "Choose a send shortcut from the list." };
+  }
   if (RESERVED_BINDINGS.has(binding)) {
     return { ok: false, error: `${formatBinding(binding, mac)} is a fixed system key and can’t be reassigned.` };
   }
@@ -614,7 +623,8 @@ export function validateBinding(
   if (conflict) {
     return {
       ok: false,
-      conflictId: conflict.id,
+      // Sending has two choices. A swap could put a playback key on Send or make Enter start playback.
+      conflictId: conflict.id === "chatSend" || actionId === "chatSend" ? undefined : conflict.id,
       error: `${formatBinding(binding, mac)} is currently used by “${conflict.what}”.`,
     };
   }
