@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)][ValidateSet('validate','install','user-upgrade','machine-upgrade')][string] $Scenario
 )
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     $env:RUNNER_OS -ne 'Windows' -or [Environment]::OSVersion.Version.Build -lt 26100) {
     throw 'Run this check on a disposable GitHub-hosted Windows Server 2025 runner.'
@@ -18,9 +19,22 @@ function Test-WinGetVersion {
     try { $client = winget.exe --version } catch { return $false }
     return $LASTEXITCODE -eq 0 -and $client -match '^v(\d+\.\d+\.\d+)' -and [version]$Matches[1] -ge [version]'1.28.0'
 }
+# Install Microsoft's current bundle directly. The inbox bundle on some hosted images cannot re-register.
 if (!(Test-WinGetVersion)) {
-    Install-Module Microsoft.WinGet.Client -Repository PSGallery -Scope CurrentUser -Force
-    Repair-WinGetPackageManager -Latest -AllUsers -Force
+    $release = 'https://github.com/microsoft/winget-cli/releases/download/v1.30.320'
+    function Get-WinGetAsset([string] $Name, [string] $Hash) {
+        $target = Join-Path $env:RUNNER_TEMP $Name
+        curl.exe -fsSL --retry 3 "$release/$Name" -o $target
+        if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $target).Hash -ne $Hash) { throw "Could not verify $Name." }
+        return $target
+    }
+    $deps = Get-WinGetAsset 'DesktopAppInstaller_Dependencies.zip' '30201a7a84d2204ec2f22729794f86f726cde5c6f33437d1e54a2bc113b500a0'
+    $bundle = Get-WinGetAsset 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle' 'b2e5161a4e767b18965712a709ddb1b9c01e277a315deb0e125637fa2e627a3c'
+    $folder = Join-Path $env:RUNNER_TEMP 'winget-dependencies'
+    Expand-Archive -LiteralPath $deps -DestinationPath $folder
+    $packages = (Get-ChildItem -Path "$folder\x64\*.appx").FullName
+    Add-AppxPackage -Path $bundle -DependencyPath $packages
+    $env:PATH = "$env:LOCALAPPDATA\Microsoft\WindowsApps;$env:PATH"
     if (!(Test-WinGetVersion)) { throw 'WinGet 1.28 or newer is required.' }
 }
 winget.exe validate --manifest $Manifest --disable-interactivity
@@ -68,7 +82,7 @@ if ($Scenario -ne 'install') {
     }
     $name = "Scarlet-$previous-Windows-x64$suffix"
     $file = Join-Path $env:RUNNER_TEMP $name
-    Invoke-WebRequest -Uri "https://github.com/Forward-Future/scarlet/releases/download/v$previous/$name" -OutFile $file
+    Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/Forward-Future/scarlet/releases/download/v$previous/$name" -OutFile $file
     if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $hash) { throw 'Previous installer hash mismatch.' }
     $process = if ($machine) {
         Start-Process msiexec.exe -ArgumentList "/i `"$file`" /qn /norestart" -WindowStyle Hidden -Wait -PassThru
@@ -83,13 +97,13 @@ winget.exe settings --enable LocalManifestFiles --disable-interactivity
 if ($LASTEXITCODE -ne 0) { throw "Could not enable local manifests ($LASTEXITCODE)." }
 $options = @('--manifest', $Manifest, '--silent', '--disable-interactivity', '--accept-package-agreements', '--accept-source-agreements')
 if ($Scenario -eq 'install') {
-    winget.exe install @options --scope user
+    winget.exe install @options --dependency-source winget --scope user
 } else {
     winget.exe upgrade @options
     # A local manifest has no catalog history linking the old and new MSI product codes.
     if ($machine -and $LASTEXITCODE -eq 0x8A150014) {
         Write-Host '::warning::WinGet could not correlate the old MSI locally. Testing the in-place MSI upgrade only.'
-        winget.exe install @options --scope machine
+        winget.exe install @options --dependency-source winget --scope machine
     }
 }
 if ($LASTEXITCODE -ne 0) { throw "WinGet $Scenario failed ($LASTEXITCODE)." }

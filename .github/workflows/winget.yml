@@ -65,6 +65,7 @@ jobs:
           name: winget-${{ needs.prepare.outputs.version }}
           path: package
       - name: Validate and test ${{ matrix.scenario }}
+        shell: powershell
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: ./.github/scripts/test-winget.ps1 -Manifest "$pwd/package" -Version $env:VERSION -Scenario ${{ matrix.scenario }}
