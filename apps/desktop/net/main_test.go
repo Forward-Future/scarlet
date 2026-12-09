@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"tailscale.com/client/local"
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/net/netns"
@@ -27,6 +28,7 @@ import (
 	"tailscale.com/tstest/integration/testcontrol"
 	"tailscale.com/types/key"
 	"tailscale.com/types/logger"
+	"tailscale.com/types/views"
 )
 
 var serve = flag.String("serve", "", "write a local coordination server's address to this file and keep it running (native checks)")
@@ -233,8 +235,19 @@ func TestOtherAccountRefused(t *testing.T) {
 	for _, id := range []string{stA.Self.ID, stB.Self.ID, stOpted.Self.ID} {
 		n := findControlNode(t, c, id)
 		n.Tags = []string{"tag:scarlet"}
+		if id == stOpted.Self.ID {
+			n.User = 0
+		}
 		c.UpdateNode(n)
 	}
+	waitForStatus(t, a, "sees tagged caller with no owner", func(st *ipnstate.Status) bool {
+		for _, p := range st.Peer {
+			if string(p.ID) == stOpted.Self.ID && p.IsTagged() && p.UserID == 0 {
+				return true
+			}
+		}
+		return false
+	})
 	waitForStatus(t, optedInCaller, "sees tagged studio peer", func(st *ipnstate.Status) bool {
 		for _, p := range st.Peer {
 			if string(p.ID) == stA.Self.ID && p.IsTagged() {
@@ -291,8 +304,9 @@ func TestOtherAccountRefused(t *testing.T) {
 func TestOptInTaggedTailnetPeers(t *testing.T) {
 	url, c := control(t, false, false)
 	forwardA, gotA := engine(t)
+	forwardB, gotB := engine(t)
 	a := nodeWithConfig(t, url, "scarlet-studio", forwardA, true)
-	b := nodeWithConfig(t, url, "scarlet-laptop", "127.0.0.1:1", true)
+	b := nodeWithConfig(t, url, "scarlet-laptop", forwardB, true)
 	nodeWithConfig(t, url, "phone", "127.0.0.1:1", true) // Non-Scarlet hostnames stay excluded.
 
 	stA := running(t, a, 1)
@@ -320,7 +334,7 @@ func TestOptInTaggedTailnetPeers(t *testing.T) {
 	})
 	waitForStatus(t, b, "sees tagged studio peer", func(st *ipnstate.Status) bool {
 		for _, p := range st.Peer {
-			if string(p.ID) == stA.Self.ID && p.IsTagged() {
+			if string(p.ID) == stA.Self.ID && p.UserID == 0 && p.IsTagged() {
 				return true
 			}
 		}
@@ -356,17 +370,27 @@ func TestOptInTaggedTailnetPeers(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	conn, err := b.Dial(ctx, net.JoinHostPort(stB.Peers[0].IPs[0], fmt.Sprint(LinkPort)))
-	if err != nil {
-		t.Fatalf("opted-in dial failed: %v", err)
-	}
-	defer conn.Close()
-	status, reply := call(t, conn, map[string]string{"X-Scarlet-Computer": "forged", "X-Scarlet-Net": "wrong"})
-	if status != http.StatusOK || reply != "pong" {
-		t.Fatalf("forwarded reply %d %q", status, reply)
-	}
-	if line := <-gotA; line != a.cfg.Token+" "+stB.Self.ID+"|ping" {
-		t.Fatalf("engine got %q", line)
+	// Exercise both directions. In particular the zero-owner node must be able to initiate a call.
+	for _, tc := range []struct {
+		from, to *Node
+		status   Status
+		got      chan string
+	}{
+		{b, a, stB, gotA},
+		{a, b, stA, gotB},
+	} {
+		conn, err := tc.from.Dial(ctx, net.JoinHostPort(tc.status.Peers[0].IPs[0], fmt.Sprint(LinkPort)))
+		if err != nil {
+			t.Fatalf("%s dial failed: %v", tc.from.cfg.Hostname, err)
+		}
+		status, reply := call(t, conn, map[string]string{"X-Scarlet-Computer": "forged", "X-Scarlet-Net": "wrong"})
+		conn.Close()
+		if status != http.StatusOK || reply != "pong" {
+			t.Fatalf("%s got %d %q", tc.from.cfg.Hostname, status, reply)
+		}
+		if line := <-tc.got; line != tc.to.cfg.Token+" "+tc.status.Self.ID+"|ping" {
+			t.Fatalf("engine got %q", line)
+		}
 	}
 }
 
@@ -384,7 +408,12 @@ func TestOptInDeniedGrantRefused(t *testing.T) {
 	c.UpdateNode(nodeA)
 	nodeB := findControlNode(t, c, stB.Self.ID)
 	nodeB.Tags = []string{"tag:scarlet"}
+	nodeB.User = 0
 	c.UpdateNode(nodeB)
+	waitForStatus(t, a, "sees zero-owner caller before grant is denied", func(st *ipnstate.Status) bool {
+		p := st.Peer[nodeB.Key]
+		return p != nil && p.IsTagged() && p.UserID == 0
+	})
 
 	// Replace studio's packet filter with a grant that does not permit LinkPort from laptop.
 	denyRules := []tailcfg.FilterRule{{
@@ -539,6 +568,8 @@ type fakeLocalClient struct {
 	withoutPeers *ipnstate.Status
 	who          *apitype.WhoIsResponse
 	whoErr       error
+	byKey        *apitype.WhoIsResponse
+	keyErr       error
 }
 
 func (f *fakeLocalClient) Status(context.Context) (*ipnstate.Status, error) {
@@ -556,6 +587,10 @@ func (f *fakeLocalClient) StartLoginInteractive(context.Context) error { return 
 func (f *fakeLocalClient) Logout(context.Context) error                { return nil }
 func (f *fakeLocalClient) WhoIs(context.Context, string) (*apitype.WhoIsResponse, error) {
 	return f.who, f.whoErr
+}
+
+func (f *fakeLocalClient) WhoIsNodeKey(context.Context, key.NodePublic) (*apitype.WhoIsResponse, error) {
+	return f.byKey, f.keyErr
 }
 
 func newTestNode(allowTailnetPeers bool, lc localClient) *Node {
@@ -620,6 +655,66 @@ func TestAllowTailnetPeersOptionParsing(t *testing.T) {
 		if id, ok := n.authorizeRemote(context.Background(), "100.64.0.2:12345"); ok || id != "" {
 			t.Errorf("%q: authorizeRemote allowed differently owned peer: %q %v", raw, id, ok)
 		}
+	}
+}
+
+func TestTaggedCallerRequiresVerifiedIdentity(t *testing.T) {
+	ip := netip.MustParseAddr("100.64.0.2")
+	pub := key.NewNode().Public()
+	tags := views.SliceOf([]string{"tag:scarlet"})
+	for _, tc := range []struct {
+		name   string
+		change func(*fakeLocalClient, *ipnstate.PeerStatus, *tailcfg.Node)
+	}{
+		{"address lookup unavailable", func(lc *fakeLocalClient, _ *ipnstate.PeerStatus, _ *tailcfg.Node) { lc.whoErr = errors.New("offline") }},
+		{"missing from network map", func(_ *fakeLocalClient, p *ipnstate.PeerStatus, _ *tailcfg.Node) { p.InNetworkMap = false }},
+		{"unmatched address", func(_ *fakeLocalClient, p *ipnstate.PeerStatus, _ *tailcfg.Node) { p.TailscaleIPs = nil }},
+		{"ambiguous address", func(lc *fakeLocalClient, p *ipnstate.PeerStatus, _ *tailcfg.Node) {
+			other := *p
+			other.PublicKey = key.NewNode().Public()
+			lc.status.Peer[other.PublicKey] = &other
+		}},
+		{"ordinary user", func(_ *fakeLocalClient, p *ipnstate.PeerStatus, _ *tailcfg.Node) { p.UserID = 10 }},
+		{"untagged peer", func(_ *fakeLocalClient, p *ipnstate.PeerStatus, _ *tailcfg.Node) { p.Tags = nil }},
+		{"shared peer", func(_ *fakeLocalClient, p *ipnstate.PeerStatus, _ *tailcfg.Node) { p.ShareeNode = true }},
+		{"key lookup failed", func(lc *fakeLocalClient, _ *ipnstate.PeerStatus, _ *tailcfg.Node) { lc.keyErr = local.ErrPeerNotFound }},
+		{"wrong key", func(_ *fakeLocalClient, _ *ipnstate.PeerStatus, n *tailcfg.Node) { n.Key = key.NewNode().Public() }},
+		{"different identity", func(_ *fakeLocalClient, _ *ipnstate.PeerStatus, n *tailcfg.Node) { n.StableID = "OTHER" }},
+		{"route only", func(_ *fakeLocalClient, _ *ipnstate.PeerStatus, n *tailcfg.Node) {
+			n.Addresses = []netip.Prefix{netip.PrefixFrom(ip, 24)}
+		}},
+		{"no longer tagged", func(_ *fakeLocalClient, _ *ipnstate.PeerStatus, n *tailcfg.Node) { n.Tags = nil }},
+		{"now shared", func(_ *fakeLocalClient, _ *ipnstate.PeerStatus, n *tailcfg.Node) { n.Sharer = 99 }},
+		{"now expired", func(_ *fakeLocalClient, _ *ipnstate.PeerStatus, n *tailcfg.Node) { n.Expired = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &ipnstate.PeerStatus{
+				ID: "TAGGED", HostName: "scarlet-studio", DNSName: "scarlet-studio.example.ts.net.",
+				PublicKey: pub, InNetworkMap: true, Tags: &tags, TailscaleIPs: []netip.Addr{ip},
+			}
+			node := &tailcfg.Node{
+				StableID: p.ID, Name: p.DNSName, Hostinfo: (&tailcfg.Hostinfo{Hostname: p.HostName}).View(),
+				Key: pub, Tags: tags.AsSlice(), Addresses: []netip.Prefix{netip.PrefixFrom(ip, 32)},
+			}
+			lc := &fakeLocalClient{
+				status: &ipnstate.Status{
+					BackendState: "Running", MagicDNSSuffix: "example.ts.net", Self: &ipnstate.PeerStatus{UserID: 42},
+					Peer: map[key.NodePublic]*ipnstate.PeerStatus{pub: p},
+				},
+				whoErr: local.ErrPeerNotFound, byKey: &apitype.WhoIsResponse{Node: node},
+			}
+			check := func(optIn, want bool) {
+				t.Helper()
+				id, ok := newTestNode(optIn, lc).authorizeRemote(context.Background(), "100.64.0.2:1234")
+				if ok != want || (ok && id != "TAGGED") {
+					t.Fatalf("authorized %q, %v, want allowed=%v", id, ok, want)
+				}
+			}
+			check(false, false)
+			check(true, true)
+			tc.change(lc, p, node)
+			check(true, false)
+		})
 	}
 }
 

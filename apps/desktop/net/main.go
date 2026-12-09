@@ -34,6 +34,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -44,8 +45,10 @@ import (
 	"tailscale.com/client/local"
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/net/tsaddr"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
+	"tailscale.com/types/key"
 	"tailscale.com/util/dnsname"
 )
 
@@ -72,6 +75,7 @@ type localClient interface {
 	StartLoginInteractive(context.Context) error
 	Logout(context.Context) error
 	WhoIs(context.Context, string) (*apitype.WhoIsResponse, error)
+	WhoIsNodeKey(context.Context, key.NodePublic) (*apitype.WhoIsResponse, error)
 }
 
 var _ localClient = (*local.Client)(nil)
@@ -102,9 +106,9 @@ type Peer struct {
 	LastSeen *time.Time `json:"lastSeen,omitempty"`
 	OS       string     `json:"os,omitempty"`
 	// Active connection path to this peer, when traffic has established one: "local", "direct", or "relay".
-	Route    string     `json:"route,omitempty"`
+	Route string `json:"route,omitempty"`
 	// DERP relay region code (e.g. "sfo") when Route is "relay" via Tailscale's relay servers.
-	Relay    string     `json:"relay,omitempty"`
+	Relay string `json:"relay,omitempty"`
 }
 
 // peerRoute classifies how traffic currently reaches a peer: direct on the local network ("local"),
@@ -296,6 +300,26 @@ func (n *Node) allowPeer(self *ipnstate.Status, peer peerCheck, now time.Time) b
 	return peer.userID == self.Self.UserID
 }
 
+func (n *Node) allowStatusPeer(st *ipnstate.Status, p *ipnstate.PeerStatus, now time.Time) bool {
+	if p == nil {
+		return false
+	}
+	var keyExpiry time.Time
+	if p.KeyExpiry != nil {
+		keyExpiry = *p.KeyExpiry
+	}
+	return n.allowPeer(st, peerCheck{
+		stableID:   p.ID,
+		hostName:   p.HostName,
+		dnsName:    p.DNSName,
+		userID:     p.UserID,
+		sharerID:   p.AltSharerUserID,
+		shareeNode: p.ShareeNode,
+		expired:    p.Expired,
+		keyExpiry:  keyExpiry,
+	}, now)
+}
+
 func (n *Node) Status(ctx context.Context) (Status, error) {
 	st, err := n.lc.Status(ctx)
 	if err != nil {
@@ -325,23 +349,7 @@ func (n *Node) Status(ctx context.Context) (Status, error) {
 	out.Self = &self
 	now := time.Now()
 	for _, p := range st.Peer {
-		if p == nil {
-			continue
-		}
-		var keyExpiry time.Time
-		if p.KeyExpiry != nil {
-			keyExpiry = *p.KeyExpiry
-		}
-		if !n.allowPeer(st, peerCheck{
-			stableID:   p.ID,
-			hostName:   p.HostName,
-			dnsName:    p.DNSName,
-			userID:     p.UserID,
-			sharerID:   p.AltSharerUserID,
-			shareeNode: p.ShareeNode,
-			expired:    p.Expired,
-			keyExpiry:  keyExpiry,
-		}, now) {
+		if !n.allowStatusPeer(st, p, now) {
 			continue
 		}
 		seen := p.LastSeen
@@ -434,6 +442,42 @@ func (n *Node) Dial(ctx context.Context, addr string) (net.Conn, error) {
 	return conn, err
 }
 
+// Tailscale's address lookup requires a user profile, which a tagged node with user ID zero lacks.
+// Match the tsnet socket's address to exactly one live network-map entry, then ask Tailscale to
+// verify that node by key. Never accept a subnet route, a stale discovery result or a claimed ID.
+func (n *Node) taggedCaller(ctx context.Context, remoteAddr string) (*apitype.WhoIsResponse, error) {
+	addr, err := netip.ParseAddrPort(remoteAddr)
+	if err != nil || !tsaddr.IsTailscaleIP(addr.Addr()) {
+		return nil, local.ErrPeerNotFound
+	}
+	ip := addr.Addr().Unmap()
+	st, err := n.lc.Status(ctx)
+	if err != nil || !n.localReady(st) {
+		return nil, local.ErrPeerNotFound
+	}
+	var peer *ipnstate.PeerStatus
+	for pub, p := range st.Peer {
+		if p == nil || !slices.Contains(p.TailscaleIPs, ip) {
+			continue
+		}
+		if peer != nil || pub.IsZero() || pub != p.PublicKey || !p.InNetworkMap ||
+			p.UserID != 0 || !p.IsTagged() || !n.allowStatusPeer(st, p, time.Now()) {
+			return nil, local.ErrPeerNotFound
+		}
+		peer = p
+	}
+	if peer == nil {
+		return nil, local.ErrPeerNotFound
+	}
+	who, err := n.lc.WhoIsNodeKey(ctx, peer.PublicKey)
+	if err != nil || who == nil || who.Node == nil || who.Node.Key != peer.PublicKey ||
+		who.Node.StableID != peer.ID || who.Node.User != 0 || !who.Node.IsTagged() ||
+		!slices.Contains(who.Node.Addresses, netip.PrefixFrom(ip, ip.BitLen())) {
+		return nil, local.ErrPeerNotFound
+	}
+	return who, nil
+}
+
 func (n *Node) authorizeRemote(ctx context.Context, remoteAddr string) (string, bool) {
 	now := time.Now()
 	n.mu.RLock()
@@ -445,8 +489,12 @@ func (n *Node) authorizeRemote(ctx context.Context, remoteAddr string) (string, 
 
 	whoCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	who, err := n.lc.WhoIs(whoCtx, remoteAddr)
+	if n.cfg.AllowTailnetPeers && errors.Is(err, local.ErrPeerNotFound) {
+		who, err = n.taggedCaller(whoCtx, remoteAddr)
+	}
 	self, serr := n.lc.StatusWithoutPeers(whoCtx)
 	cancel()
+	now = time.Now()
 	if err != nil || serr != nil || who == nil || who.Node == nil || !who.Node.Hostinfo.Valid() ||
 		!n.allowPeer(self, peerCheck{
 			stableID:   who.Node.StableID,
@@ -499,7 +547,9 @@ func (n *Node) serve() {
 			r.Out.Header.Set("X-Scarlet-Net", n.cfg.Token)
 			r.Out.Header.Set("X-Scarlet-Computer", r.In.Header.Get("X-Scarlet-Computer"))
 		},
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) { http.Error(w, "Scarlet isn't answering", http.StatusBadGateway) },
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			http.Error(w, "Scarlet isn't answering", http.StatusBadGateway)
+		},
 	}
 	srv := &http.Server{
 		ReadHeaderTimeout: 10 * time.Second,
