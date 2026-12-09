@@ -303,8 +303,8 @@ export const ProjectCard = memo(function ProjectCard({ p, lastEdited = relTime(p
       {p.reconnecting ? <span className="device-reconnecting" role="status"><i aria-hidden />Reconnecting…</span>
         : p.offline && p.device ? <ReconnectButton device={p.device.id} name={p.device.name} onReconnected={refresh} />
         : p.pendingChanges > 0
-        ? <span className="review-badge"><i aria-hidden />{p.pendingChanges} {p.pendingChanges === 1 ? "needs" : "need"} you</span>
-        : <span className="sr-only">Nothing needs you</span>}
+        ? <span className="review-badge"><i aria-hidden />{p.pendingChanges} to review</span>
+        : <span className="sr-only">Nothing to review</span>}
     </div>
     <div className="project-format" title={format.title}>{format.label}</div>
     <div className={`project-size${sizeInfo.empty ? " is-empty" : ""}`} id={`project-size-${p.id}`} title={sizeInfo.title}>

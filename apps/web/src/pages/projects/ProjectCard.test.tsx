@@ -104,7 +104,7 @@ it("keeps a project on an offline computer listed, dimmed, with Reconnect instea
   expect(el.querySelector(".device-offline")).not.toBeNull();
   // It can't be opened while its computer is away, and its review count gives way to Reconnect.
   expect(el.querySelector("a.project-link")).toBeNull();
-  expect(el.textContent).not.toContain("2 need you");
+  expect(el.textContent).not.toContain("2 to review");
   const reconnect = button("Reconnect")!;
   expect(reconnect.getAttribute("aria-label")).toBe("Reconnect to Mac Studio");
   state.reply = { state: "on", device: here, peers: [{ ...studio, online: false }] };
@@ -119,7 +119,7 @@ it("keeps a project on an offline computer listed, dimmed, with Reconnect instea
   await show(false);
   expect(button("Reconnect")).toBeUndefined();
   expect(el.querySelector("a.project-link")).not.toBeNull();
-  expect(el.textContent).toContain("2 need you");
+  expect(el.textContent).toContain("2 to review");
 });
 
 it("keeps the Offline notice and Reconnect status unclipped for long computer names", async () => {
@@ -166,7 +166,7 @@ it("shows Reconnecting… instead of Offline or Reconnect while connecting to an
   </MemoryRouter>));
   expect(el.textContent).not.toContain("Reconnecting…");
   expect(el.querySelector("a.project-link")).not.toBeNull();
-  expect(el.textContent).toContain("2 need you");
+  expect(el.textContent).toContain("2 to review");
 });
 
 it("shows a local thumbnail while transferring a project with no remote poster yet, falls back across items, and switches once the remote poster arrives", async () => {
