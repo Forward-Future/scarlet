@@ -18,6 +18,8 @@ import { accessToken, editorToken } from "../auth.js";
 import { attachWebSocket } from "../ws.js";
 import { AppUpdates } from "./appUpdates.js";
 import { DeviceLinks, jsonRequest } from "./links.js";
+import * as fingerprints from "./fileFingerprints.js";
+import { FileSends } from "./sends.js";
 import { chassisKind, macBatteryIsBuiltIn } from "./computerKind.js";
 import { Hello, readReply } from "./transport.js";
 import type { LinkNet, NetFactory, NetOptions, NetStatus } from "./net.js";
@@ -1809,6 +1811,35 @@ it("sends files to a project on another computer with progress, and pauses, resu
   }, { timeout: 5000 });
 }, 60_000);
 
+it("keeps a file change detected while paused until the editor chooses Retry", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Recording" });
+  const file = join(laptop.root, "recording.png");
+  const picture = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  await writeFile(file, Buffer.concat([picture, Buffer.alloc(1024)]));
+  const { sends } = laptop.links;
+  const inspect = fingerprints.inspectLocalFile;
+  // Pause after the sender has recorded the size but before it checks for a copy on the other computer.
+  vi.spyOn(fingerprints, "inspectLocalFile").mockImplementationOnce(async (...args) => {
+    sends.pause(sends.list()[0]!.id, true);
+    await truncate(file, picture.length);
+    return inspect(...args);
+  });
+  const { sends: [send] } = await sends.start(studio.links.id, project.id, [file]);
+  await vi.waitFor(() => expect(sends.list()[0]).toMatchObject({
+    state: "paused", items: [{ state: "failed", error: expect.stringMatching(/changed while it was being sent/) }],
+  }), { timeout: 5000 });
+  expect(sends.pause(send!.id, false).sends[0]).toMatchObject({ state: "failed" });
+  expect((await studio.client.media(project.id)).media).toEqual([]);
+  // Recovery must leave the same warning in place, too.
+  laptop.ctx.db.prepare("UPDATE linked_sends SET worker=NULL WHERE id=?").run(send!.id);
+  const recovered = new FileSends(laptop.links);
+  expect(recovered.list()).toMatchObject([{ state: "failed", id: send!.id }]);
+  recovered.pause(send!.id, false);
+  await vi.waitFor(() => expect(recovered.list()).toEqual([]), { timeout: 20_000 });
+  expect((await studio.client.media(project.id)).media.map(m => m.name)).toEqual(["recording.png"]);
+}, 30_000);
+
 it("stops sending a file that changes on its way and says why, then sends it again on Retry", async () => {
   const { studio, laptop } = await paired();
   const call = async (method: string, path = "", body?: unknown) => {
@@ -1819,12 +1850,20 @@ it("stops sending a file that changes on its way and says why, then sends it aga
   const { project } = await studio.client.createProject({ name: "Recording" });
   const file = join(laptop.root, "a.png");
   const picture = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
-  await writeFile(file, Buffer.concat([picture, Buffer.alloc(40e6)]));
+  // Mutate the file after the receiver has committed its first chunk, before the sender can read the next.
+  const receive = studio.links.incomingSends.receive.bind(studio.links.incomingSends);
+  let change: (() => Promise<void>) | undefined = () => appendFile(file, Buffer.alloc(1e6, 1));
+  vi.spyOn(studio.links.incomingSends, "receive").mockImplementation(async (peer, url, req) => {
+    const response = await receive(peer, url, req);
+    if (change && response.ok && url.pathname.endsWith("/chunk") && url.searchParams.get("offset") === "0") {
+      const mutate = change;
+      change = undefined;
+      await mutate();
+    }
+    return response;
+  });
+  await writeFile(file, Buffer.concat([picture, Buffer.alloc(4e6)]));
   const [send] = await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: [file] });
-  await call("PUT", "/" + send!.id, { paused: true });
-  // Still being written while it goes: it grows before the rest has left.
-  await appendFile(file, Buffer.alloc(1e6, 1));
-  await call("PUT", "/" + send!.id, { paused: false });
   const failed = { state: "failed", items: [{ name: "a.png", state: "failed", error: expect.stringMatching(/changed while it was being sent/) }] };
   await vi.waitFor(async () => expect((await call("GET"))[0]).toMatchObject(failed), { timeout: 20_000 });
   // It isn't sent again and again in the background.
@@ -1840,11 +1879,9 @@ it("stops sending a file that changes on its way and says why, then sends it aga
 
   // One cut short on its way says so too, rather than waiting on the other computer for bytes that never come.
   const short = join(laptop.root, "b.png");
-  await writeFile(short, Buffer.concat([picture, Buffer.alloc(40e6)]));
-  const [again] = await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: [short] });
-  await call("PUT", "/" + again!.id, { paused: true });
-  await truncate(short, 20e6);
-  await call("PUT", "/" + again!.id, { paused: false });
+  await writeFile(short, Buffer.concat([picture, Buffer.alloc(4e6)]));
+  change = () => truncate(short, 2e6);
+  await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: [short] });
   await vi.waitFor(async () => expect((await call("GET"))[0]).toMatchObject({ ...failed, items: [{ ...failed.items[0], name: "b.png" }] }), { timeout: 20_000 });
   expect((await call("GET"))[0]?.retries).toBeUndefined();
 }, 60_000);

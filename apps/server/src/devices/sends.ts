@@ -266,6 +266,7 @@ export class FileSends {
   pause(id: string, paused: boolean) {
     const job = this.jobs.get(id);
     if (!job) throw notFound("Transfer");
+    const wasPaused = job.paused;
     job.paused = paused;
     job.rate = undefined;
     const now = Date.now();
@@ -281,7 +282,8 @@ export class FileSends {
     if (!paused) {
       job.retries = 0;
       job.bell.emit("resume");
-      if (!job.running) void this.run(job);
+      // Resume can reveal a failure that occurred while paused. Only Retry may accept the changed file.
+      if (!job.running && !wasPaused) void this.run(job, true);
     }
     return { sends: this.list() };
   }
@@ -385,12 +387,12 @@ export class FileSends {
     while (job.paused) await once(job.bell, "resume", { signal });
   }
 
-  private async run(job: Job) {
+  private async run(job: Job, retry = false) {
     const { signal } = job.controller;
     job.running = true;
     let clearedError = false;
     for (const item of job.items) {
-      if (!item.error) continue;
+      if (!item.error || (!retry && item.errorCode === "file_changed")) continue;
       clearedError = true;
       // Preserve staged bytes when retrying after freeing disk space; reset fresh after file changes or read errors.
       const keepProgress = item.errorCode === "insufficient_space";
@@ -508,7 +510,7 @@ export class FileSends {
           importId: item.importId,
           signal,
           onChecking: () => { job.phase = "checking"; },
-          onSize: s => { item.size = s; },
+          onSize: size => { if (size !== item.size) throw fileChanged(); },
           beforeChunk: () => this.resumed(job, signal),
         });
         if (reuse.reused) {
