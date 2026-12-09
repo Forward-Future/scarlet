@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, rename, rm, stat, utimes } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { restoreGraphicFile } from "@scarlet/render";
 import type { PlaybackCacheStatus, SourceCacheStatus } from "@scarlet/shared";
 import { isPlayableMedia, previewPixelHeight, SOURCE_PREVIEW_SECONDS } from "@scarlet/timeline";
 import { engineIsAlive, type Ctx } from "../context.js";
@@ -129,6 +130,7 @@ class SourcePreviews {
       try {
         await mkdir(ctx.paths.proxies(media.projectId), { recursive: true });
         signal.throwIfAborted();
+        if (identity.missingMovie) await restoreGraphicFile(ctx.paths.media(media.projectId), media, signal);
         await ctx.render.makeProxy(identity.file, temp, {
           height, audioTrack: media.audioTrack, hwaccel: ctx.settings().render.hwaccel, signal,
           ...(checkpointDir ? { checkpointDir } : {}),

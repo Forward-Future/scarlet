@@ -12,6 +12,7 @@ import { resolveFontFile, resolveWebFontFile, type CaptionFontWeight, type FontO
 import { mergeCaptionStyle, NEEDS_WIDE_FONT } from "./graphCaptions.js";
 import { clipSoundContext, delayedMixClock, samplePlacement, sectionSoundKey, sourceSampleOverride, usesRampAudio } from "./masterSound.js";
 import { TONE_MAP_REVISION } from "./hdr.js";
+import { renderSourceHash } from "./graphicKey.js";
 import { clipLogConversion, LOG_CONVERSION_REVISION } from "./logConversion.js";
 import { fnum } from "./exec.js";
 import { FRAME_CLOCKED, clipPlacement, endsJustPastFrame, endsWithinFrameSlack, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, previewCopyHeight, proxyHeightForClip, usesExtendedMotion, videoClockStart, wholeFrameShift } from "./graphTransform.js";
@@ -93,9 +94,10 @@ export function usesRevisedProxyClock(project: Project, timeline: Timeline, rang
 function mediaFingerprint(asset: MediaAsset | undefined, format: SegmentKeyOptions) {
   if (!asset) return null;
   // Prefer the content hash; fall back to the path (then edits in place go unnoticed).
+  const hash = renderSourceHash(asset);
   return {
-    hash: asset.hash ?? null,
-    path: asset.hash ? undefined : asset.path,
+    hash: hash ?? null,
+    path: hash ? undefined : asset.path,
     kind: asset.kind,
     hasAudio: format.pictureOnly ? undefined : asset.hasAudio,
     ...(format.pictureOnly || asset.audioTrack === undefined ? {} : { audioTrack: asset.audioTrack }),
@@ -223,7 +225,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   // Absent for every other clip, so their keys stay as they were.
   const conversion = track.kind === "video" && !track.hidden && !!asset && isMovingAsset(asset) ? clipLogConversion(asset.color, mergedEffects) : undefined;
   const fromLog = conversion && { ...conversion, revision: LOG_CONVERSION_REVISION };
-  if (!asset?.hash || mergedEffects.some(effect => effect.enabled && effect.type === "lut")) {
+  if (!renderSourceHash(asset) || mergedEffects.some(effect => effect.enabled && effect.type === "lut")) {
     // Pending/legacy sources and external LUTs retain the old placement-sensitive identity.
     return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), pictureClock, frameFill, lastFrame, endSlack, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
   }

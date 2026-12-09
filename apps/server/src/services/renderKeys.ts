@@ -8,6 +8,7 @@ import {
   captionFonts,
   captionRendererKind,
   DELIVERY_AUDIO_REVISION,
+  graphicFileStamp,
   hasScopedLoudness,
   hasVisibleCaptions,
   isAudibleClip,
@@ -432,10 +433,12 @@ export function computeRenderContentKey(
   const files = assets.map(asset => {
     // Unavailable inputs are recorded.
     const path = mediaFilePath(root, asset);
-    const file = sources?.has(path) ? sources.get(path) : statNow(path);
+    const stats = sources?.has(path) ? sources.get(path) : statNow(path);
+    const graphic = asset.kind === "graphic" ? graphicFileStamp(path, asset, stats) : undefined;
+    const file = graphic ?? stats;
     const stamp = asset.fingerprintStamp;
-    if (!asset.hash || !file?.isFile() || (stamp && !sameStamp(file, stamp))) local = true;
-    return [asset.id, asset.hash ?? null, asset.path, file?.size, file?.mtimeMs, file?.ctimeMs];
+    if (graphic?.localArchiveKey || !asset.hash || !file?.isFile() || (stamp && !sameStamp(file, stamp))) local = true;
+    return [asset.id, asset.hash ?? null, asset.path, graphic?.localArchiveKey ?? file?.size, file?.mtimeMs, file?.ctimeMs];
   });
   const pictureInputs = assets.map(a => [a.width, a.height, a.fps, a.hasAlpha, a.previewClock, a.originalPlaybackType]);
   const originals = { ...project, media: assets.map(asset => ({ ...asset, hash: asset.id })) };

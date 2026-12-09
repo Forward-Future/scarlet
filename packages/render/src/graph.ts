@@ -40,6 +40,8 @@ import { moviePcm, planAudioSeek } from "./audioSeek.js";
 import { audioMixStreamsFilter, resolveAudioTrack, type ResolvedAudioTrack } from "./audioTrack.js";
 import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffmpegMajor, fnum, logReason, logRender, requireDrawtext, threadedAvcPreview } from "./exec.js";
 import { seekInput } from "./matroskaSeek.js";
+import { packedGraphicPath, restoreGraphicFile } from "./graphicRestore.js";
+import { checkedGraphicFile } from "./graphicKey.js";
 import { audioEffectDelay, effectFilters, effectKind, hasAlphaVaryingEffect, hasSdrGrade, logConversionFilters, staticOnStill } from "./effects.js";
 import { convertTransfer, transferTag } from "./hdrConversion.js";
 import { canZscale, toneMapChain, type HdrTransfer } from "./hdr.js";
@@ -374,10 +376,14 @@ async function writeFilterGraph(
   const mediaPath = (asset: MediaAsset) =>
     path.isAbsolute(asset.path) ? asset.path : path.join(opts.mediaRoot, asset.path);
 
+  // A successful probe already opened the original. With saved metadata, even a complete
+  // export can bypass that probe, so check those graphics once when they are actually read.
+  const checkedGraphics = new Set<string>();
   const probeAsset = async (asset: MediaAsset) => {
     const cached = probes.get(asset.id);
     if (cached) return cached;
     const result = await probeMedia(mediaPath(asset), { ffprobePath: opts.ffprobePath, signal: opts.signal, imported: asset });
+    if (asset.kind === "graphic") checkedGraphics.add(asset.id);
     probes.set(asset.id, result);
     return result;
   };
@@ -1075,6 +1081,13 @@ async function writeFilterGraph(
         const readDur = opts.singleFrame && (reversed || ramped)
           ? Math.max(0.2, 4 / (asset.fps || fps))
           : pictureDuration;
+        if (!proxy && asset.kind === "graphic" && checkedGraphicFile(asset) !== file &&
+            !checkedGraphics.has(asset.id) && packedGraphicPath(opts.mediaRoot, asset)) {
+          await fs.access(file).catch(async (error: NodeJS.ErrnoException) => {
+            if (error.code === "ENOENT") await restoreGraphicFile(opts.mediaRoot, asset, opts.signal);
+          });
+          checkedGraphics.add(asset.id);
+        }
         const idx = held ? addInput(["-t", fnum(p.vis)], file)
           : shared ? await open(file, shared.start / fps, (shared.end - shared.start) / fps)
           : await open(proxy?.file ?? file, Math.max(0, pictureSeek - (proxy?.start ?? 0)), readDur);

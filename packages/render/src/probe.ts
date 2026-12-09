@@ -8,6 +8,7 @@ import path from "node:path";
 import type { AudioStreamInfo, MediaAsset, MediaKind } from "@scarlet/timeline";
 import { LOCAL_MEDIA_INPUT, failureReason, logElapsed, logReason, logRender, resolveFfprobe, runCapture, runFfmpeg } from "./exec.js";
 import { pictureColorOf, type PictureColor } from "./hdr.js";
+import { restoreGraphicFile } from "./graphicRestore.js";
 import { cameraColor } from "./cameraMeta.js";
 import { cudaDecodes, cudaFailedOn, formatFields } from "./cudaDecode.js";
 export { cudaDecodes, forgetCudaFormats } from "./cudaDecode.js";
@@ -329,11 +330,19 @@ function importedDuration(info: BigIntStats, asset?: Pick<MediaAsset, "duration"
 
 export async function probeMedia(
   file: string,
-  opts: { ffprobePath?: string; signal?: AbortSignal; imported?: Pick<MediaAsset, "duration" | "fingerprintStamp"> } = {},
+  opts: { ffprobePath?: string; signal?: AbortSignal; imported?: Partial<MediaAsset> } = {},
 ): Promise<ProbeResult> {
   const bin = resolveFfprobe(opts.ffprobePath);
   const key = probeCacheKey(bin, file);
-  const info = await stat(file, { bigint: true }).catch(() => undefined);
+  const info = await stat(file, { bigint: true }).catch(async (error: NodeJS.ErrnoException) => {
+    // HDR inspection and preview validation can open the original before a render graph exists.
+    const asset = opts.imported;
+    if (error.code === "ENOENT" && asset?.kind === "graphic" && asset.path === path.basename(file) &&
+        await restoreGraphicFile(path.dirname(file), { ...asset, path: asset.path }, opts.signal)) {
+      return stat(file, { bigint: true });
+    }
+    return undefined;
+  });
   opts.signal?.throwIfAborted();
   const stamp = probeFileStamp(info);
   if (!stamp) return readProbe(file, bin, key, stamp, opts.signal);

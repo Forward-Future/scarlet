@@ -1,7 +1,8 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Task } from "@scarlet/shared";
+import { packSeekableGraphic, seekableGraphicsSupported } from "@scarlet/render";
 import { createProject } from "@scarlet/timeline";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createApp, type ScarletApp } from "../app.js";
@@ -9,6 +10,8 @@ import { accessToken } from "../auth.js";
 import { continueReadyRuns, continueWhenReady, retryTask } from "../services/taskRecovery.js";
 import { transcribeMedia } from "../services/transcription.js";
 import { OpenAIProvider } from "../transcribe/openai.js";
+import { findLocalMatches } from "./existingMedia.js";
+import { quickFingerprint } from "./fileFingerprints.js";
 import { askedFrom } from "./origin.js";
 import { installRows, snapshot, type Manifest } from "./projectSnapshot.js";
 
@@ -38,6 +41,37 @@ afterEach(async () => {
   await Promise.all([source.ctx.close(), receiver.ctx.close()]);
   vi.restoreAllMocks();
   await rm(dir, { recursive: true, force: true });
+});
+
+it.skipIf(!seekableGraphicsSupported())("keeps graphics packed during reuse searches and sends original movies to older peers", async () => {
+  const { ctx } = source;
+  const { projectId } = task;
+  const movie = join(ctx.paths.media(projectId), "med_title.mov");
+  const bytes = Buffer.alloc(16_384, 42);
+  await writeFile(movie, bytes);
+  const { size, quickHash } = await quickFingerprint(movie);
+  const packed = await packSeekableGraphic(movie, movie + ".zst");
+  expect(packed).toBeDefined();
+  await rm(movie);
+  ctx.repos.projects.putMedia(projectId, {
+    id: "med_title", name: "Title", kind: "graphic", path: "med_title.mov", hash: packed!.hash,
+    provenance: { by: "agent" }, graphic: { source: "graphics/gfx_title/index.html" },
+  }, "ready");
+
+  expect(await findLocalMatches(ctx, [{ size, quickHash, sha256: packed!.hash }])).toEqual([{ status: "missing" }]);
+  await expect(readFile(movie)).rejects.toMatchObject({ code: "ENOENT" });
+  const { manifest, files } = await snapshot(ctx, projectId);
+  expect(manifest.files.filter(f => f.name.startsWith("media/"))).toEqual([{ name: "media/med_title.mov", size }]);
+  expect(files.find(f => f.isMedia)?.file).toBe(movie);
+  expect(await readFile(movie)).toEqual(bytes);
+  install(manifest);
+  expect(receiver.ctx.repos.projects.getMedia("med_title")).toMatchObject({ path: "med_title.mov", hash: packed!.hash });
+
+  // An interrupted restore may leave both files. The transfer still needs only the playable one.
+  await packSeekableGraphic(movie, movie + ".zst");
+  const retry = await snapshot(ctx, projectId);
+  expect(retry.files.map(f => f.name)).not.toContain("media/med_title.mov.zst");
+  expect(retry.manifest.files).toEqual(manifest.files);
 });
 
 async function recording() {

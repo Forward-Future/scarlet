@@ -1,12 +1,12 @@
 import { sourceEnergyReader, transcriptSourceReader } from "../services/sourceEnergy.js";
 import { createHash, randomUUID } from "node:crypto";
 import { createWriteStream, existsSync } from "node:fs";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { MultipartParseError, parseMultipartRequest } from "@remix-run/multipart-parser/future";
-import { embedMediaMeta, fileInDirectoryAsync, indexedFrameInput, heardAudio, heardAudioKey, isStillAsset, LOG_CONVERSION_REVISION, logConversionFromParams, logConversionOf, lookLutText, lutProblem, resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
+import { embedMediaMeta, openSeekableGraphic, packedGraphicPath, fileInDirectoryAsync, graphicFileStamp, indexedFrameInput, heardAudio, heardAudioKey, isStillAsset, LOG_CONVERSION_REVISION, logConversionFromParams, logConversionOf, lookLutText, lutProblem, resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
 import { Hono } from "hono";
 import { z } from "zod/v3";
 import { AudioTrackSelection, DialogueVoiceRoles, isPlayableMedia, MediaKind, Provenance, WebSource } from "@scarlet/timeline";
@@ -18,7 +18,8 @@ import { now } from "../db.js";
 import { requestAttempt, requireProjectEditAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.js";
 import { clip, logId, throttledLog } from "../logText.js";
-import { serveFile, serveOriginal } from "../files.js";
+import { serveFile, serveOriginal, servePackedGraphic } from "../files.js";
+import { checkedProjectDir } from "../services/storage.js";
 import { parseFmp4Start, serveFmp4Stream } from "../fmp4Stream.js";
 import { getTranscriptionProvider, importTranscriptionPolicy } from "../transcribe/index.js";
 import { AnalysisCache } from "../services/analysisCache.js";
@@ -598,7 +599,27 @@ export function mediaRoutes(ctx: Ctx) {
     return serveFmp4Stream(req, file, { start: parseFmp4Start(start), audioCodec: "aac", signal: ctx.shutdown, log: ctx.log });
   };
 
-  const serveOriginalMedia = (req: Request, file: string, media: { kind: string; videoCodec?: string; audioCodec?: string }, start: string | undefined, fmp4: string | undefined) => {
+  const serveOriginalMedia = async (req: Request, media: ReturnType<typeof requireMedia> & { videoCodec?: string; audioCodec?: string }, start?: string, fmp4?: string) => {
+    const root = ctx.paths.media(media.projectId);
+    const archive = media.kind === "graphic" && packedGraphicPath(root, media);
+    // The general media resolver materializes a movie for native consumers. HTTP can seek the archive directly.
+    let file = archive ? await fileInDirectoryAsync(root, media.path) : await resolveMediaFileAsync(root, media);
+    if (!file && archive) {
+      checkedProjectDir(ctx, media.projectId);
+      if (!(await lstat(root).catch(() => null))?.isDirectory()) throw notFound("source file");
+      if ((await lstat(archive).catch(() => null))?.isFile()) {
+        if (fmp4 === "1") return new Response(null, { status: 415 });
+        try {
+          const graphic = await openSeekableGraphic(archive, { signal: req.signal });
+          return servePackedGraphic(req, graphic);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+      }
+      // A concurrent export can publish the original and retire the archive between these two opens.
+      file = await fileInDirectoryAsync(root, media.path);
+    }
+    if (!file) throw notFound("source file");
     if (fmp4 !== "1") return serveOriginal(req, file);
     if (media.kind !== "video") return new Response(null, { status: 415 });
     return serveFmp4Stream(req, file, {
@@ -613,9 +634,7 @@ export function mediaRoutes(ctx: Ctx) {
 
   r.get("/media/:mediaId/file", async (c) => {
     const media = requireMedia(ctx, c.req.param("mediaId"));
-    const file = await resolveMediaFileAsync(ctx.paths.media(media.projectId), media);
-    if (!file) throw notFound("source file");
-    return serveOriginalMedia(c.req.raw, file, media, c.req.query("start"), c.req.query("fmp4"));
+    return serveOriginalMedia(c.req.raw, media, c.req.query("start"), c.req.query("fmp4"));
   });
 
   // The page a picture from the web was taken from, as captured, for the card of the edit that uses it.
@@ -651,9 +670,7 @@ export function mediaRoutes(ctx: Ctx) {
         throw error;
       }
     }
-    const file = await resolveMediaFileAsync(ctx.paths.media(media.projectId), media);
-    if (!file) throw notFound("source file");
-    return serveOriginalMedia(c.req.raw, file, media, c.req.query("start"), c.req.query("fmp4"));
+    return serveOriginalMedia(c.req.raw, media, c.req.query("start"), c.req.query("fmp4"));
   });
 
   r.on(["GET", "POST"], "/media/:mediaId/playback-cache", async c => {
@@ -792,8 +809,9 @@ export function mediaRoutes(ctx: Ctx) {
     const format = c.req.query("format") === "png" ? "png" as const : "jpeg" as const;
     const file = await resolveMediaFileAsync(ctx.paths.media(media.projectId), media);
     // A recording moved or deleted outside Scarlet is asked for with every scrub.
-    const source = file ? await stat(file).catch(() => null) : null;
-    if (!file || !source) throw notFound("source file");
+    const info = file ? await stat(file).catch(() => undefined) : undefined;
+    if (!file || !info) throw notFound("source file");
+    const source = media.kind === "graphic" ? graphicFileStamp(file, media, info) ?? info : info;
     const preview = c.req.query("preview") === "1" && !native && format === "jpeg";
     // An agent's closer look: one area of the picture, in percent of it, and lines at round percents to name an area by.
     const asked = c.req.query("area")?.split(",").map(Number);

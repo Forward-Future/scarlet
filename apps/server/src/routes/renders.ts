@@ -1,7 +1,7 @@
 import { join, resolve } from "node:path";
 import { stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
-import { TRANSITION_RENDER_REVISION, effectKind, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, lutFileStamps, mediaFilePath, nativePictureKey, parseRate, probeMedia, renderTimelineFrame, timelinePreviewDecoder, type CaptionFonts } from "@scarlet/render";
+import { TRANSITION_RENDER_REVISION, effectKind, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, graphicFileStamp, lutFileStamps, mediaFilePath, nativePictureKey, parseRate, probeMedia, renderTimelineFrame, timelinePreviewDecoder, type CaptionFonts } from "@scarlet/render";
 import { clipEnd, intervalCandidates, isPlaybackWindow, previewPixelHeight, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planPlaybackSegments, planSegments, planTransitions, snapToFrame, timelineDuration, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { Hono } from "hono";
 import { z } from "zod/v3";
@@ -49,6 +49,7 @@ function plainSourceFrame(visible: Timeline["tracks"], range: TimeRange, fps: nu
 /** Index the visible layers once. Only files used at this frame can change its picture. */
 function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map<string, string>) {
   const { fps } = project.settings;
+  const graphics = new Map(project.media.filter(asset => asset.kind === "graphic").map(asset => [paths.get(asset.id)!, asset]));
   const aligned = new Set(project.media.filter(asset => asset.kind === "video" && asset.hasAlpha === false && asset.fps === fps &&
     asset.previewClock?.videoStart === 0 && asset.previewClock.startPts === 0 && parseRate(asset.previewClock.frameRate) === fps).map(asset => asset.id));
   const tracks = timeline.tracks.filter(track => !track.hidden && (track.kind === "video" || track.kind === "caption"))
@@ -74,7 +75,11 @@ function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map
     const luts = lutFileStamps(frame, ctx.paths.media(project.id), ctx.paths.lutRoots);
     const captions = captionInputs(ctx, project, frame, range, fontsNow());
     const stats = await statSourceFiles(files);
-    const stamps = Array.from(stats, ([file, s]) => s ? [file, s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs] : [file, null]);
+    const stamps = Array.from(stats, ([file, info]) => {
+      const asset = graphics.get(file);
+      const s = asset ? graphicFileStamp(file, asset, info) : info;
+      return s ? [file, s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs] : [file, null];
+    });
     const layers = visible.map(({ kind, captionStyle, effects, clips }) => ({
       kind, captionStyle, effects: effects?.filter(e => effectKind(e.type) !== "audio"),
       clips: clips.map(clip => {

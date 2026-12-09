@@ -9,6 +9,7 @@ import { holdTranscriptions } from "../services/transcription.js";
 import { recoverSourcePreviews } from "../services/sourcePreviews.js";
 import { withActivity } from "../services/projectActivity.js";
 import { withProjectSizes } from "../services/projectSize.js";
+import { prepareWorkspaceGraphics } from "../services/graphicArchive.js";
 import { holdProjectEditing, resumeProjectEditing, resumeProjectTranscriptions } from "../services/taskRecovery.js";
 import { Hono } from "hono";
 import { z } from "zod/v3";
@@ -132,6 +133,7 @@ export function projectRoutes(ctx: Ctx) {
         if (timeline === null) throw notFound(`version ${project.head}`);
         return { project, timeline };
       })();
+      prepareWorkspaceGraphics(ctx, id, snapshot.project.media, snapshot.timeline);
       const project = { ...snapshot.project, media: await annotateMissingMedia(ctx, id, snapshot.project.media) };
       // This fast path sends the saved timeline directly and bypasses the normal JSON responder.
       const shown = JSON.stringify(project, c.req.header(PEER_HEADER) === "1" ? peerMediaValue : undefined);

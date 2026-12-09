@@ -1,10 +1,10 @@
-import { mkdtemp, mkdir, rm, stat, utimes } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, stat, unlink, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { hashFile, renderFullCached, renderPlaybackSegment, runCapture } from "@scarlet/render";
+import { hashFile, packSeekableGraphic, rememberGraphicStamp, renderFullCached, renderPlaybackSegment, runCapture, seekableGraphicsSupported, segmentKey } from "@scarlet/render";
 import { createProject, makeMediaClip, sha256, timelineFromKeepRanges, type MediaClip } from "@scarlet/timeline";
-import { scarletRenderAdapter } from "./scarletRender.js";
+import { cacheInputs, scarletRenderAdapter } from "./scarletRender.js";
 
 // Use the real renderer unless a test is inspecting the adapter's handoff.
 vi.mock("@scarlet/render", async original => {
@@ -34,6 +34,43 @@ it("rechecks the inputs of a range export and keeps the other sources' metadata 
     expect(media[0]!.hash).not.toBe("unverified");
     expect(media[1]).toEqual(project.media[1]);
     expect(media[2]!.hash).not.toBe("unverified");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it.skipIf(!seekableGraphicsSupported())("exports identical pictures from an unstamped packed graphic without changing its local segment key", async () => {
+  const root = await mkdtemp(join(tmpdir(), "scarlet-graphic-export-"));
+  try {
+    const mediaRoot = join(root, "media");
+    await mkdir(mediaRoot);
+    const file = join(mediaRoot, "med_title.mov");
+    await runCapture("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=c=red@0.5:s=160x96:r=24,format=yuva444p10le",
+      "-frames:v", "24", "-c:v", "prores_ks", "-profile:v", "4444", "-threads:v", "1", file]);
+    const hash = await hashFile(file);
+    const project = createProject("Title", { width: 160, height: 96, fps: 24 });
+    project.media.push({ id: "med_title", kind: "graphic", path: "med_title.mov", name: "Title", hash, duration: 1, width: 160,
+      height: 96, fps: 24, hasAlpha: true, hasAudio: false, graphic: { source: "graphics/gfx_title/index.html" }, provenance: { by: "agent" } });
+    const range = { start: 0, end: 1 };
+    const timeline = timelineFromKeepRanges(project.id, "med_title", [range]);
+    const key = async () => segmentKey(await cacheInputs(project, mediaRoot, new Set(["med_title"])), timeline, range, "delivery");
+    const render = async (name: string) => {
+      const output = join(root, name + ".mp4");
+      // Separate segment directories force both exports to actually read the source.
+      await scarletRenderAdapter.renderFullCached(project, timeline, join(root, name), output,
+        { mediaRoot, quality: "delivery", hwaccel: "none", concurrency: 1 });
+      return (await runCapture("ffmpeg", ["-v", "error", "-i", output, "-map", "0:v", "-f", "framemd5", "-"])).stdout;
+    };
+    const before = await render("before"), originalKey = await key();
+    expect(originalKey).not.toBe(segmentKey(project, timeline, range, "delivery"));
+    expect(await packSeekableGraphic(file, file + ".zst", { sourceHash: hash })).toBeDefined();
+    rememberGraphicStamp(file, hash, await stat(file), await stat(file + ".zst"), true);
+    await unlink(file);
+    expect(await key()).toBe(originalKey);
+    await expect(stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await render("after")).equals(before)).toBe(true);
+    expect(await hashFile(file)).toBe(hash);
+    expect(await key()).toBe(originalKey);
+    await utimes(file, new Date(), new Date(Date.now() - 5000));
+    expect(await key()).not.toBe(originalKey);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

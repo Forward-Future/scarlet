@@ -41,11 +41,17 @@ export async function cacheInputs(project: Project, root: string, used: Readonly
   const media = await Promise.all(project.media.map(async asset => {
     if (!used.has(asset.id)) return asset;
     const file = R.mediaFilePath(root, asset);
-    const info = await stat(file).catch(() => undefined);
+    const stats = await stat(file).catch(() => undefined);
+    const graphic = asset.kind === "graphic" && R.packedGraphicPath(root, asset);
+    const identity = graphic ? R.graphicFileStamp(file, asset, stats) : undefined;
+    const info = identity ?? stats;
     const recorded = asset.fingerprintStamp;
-    if (info && asset.hash && recorded?.size === info.size && recorded.mtimeMs === info.mtimeMs && recorded.ctimeMs === info.ctimeMs) return asset;
-    const local = sha256(JSON.stringify(["file-stamp", file, asset.hash, info?.size, info?.ctimeMs, info?.mtimeMs]));
-    return { ...asset, hash: local };
+    const verified = !identity?.localArchiveKey && info && asset.hash && recorded?.size === info.size &&
+      recorded.mtimeMs === info.mtimeMs && recorded.ctimeMs === info.ctimeMs;
+    const local = verified ? undefined : sha256(identity?.localArchiveKey ??
+      JSON.stringify(["file-stamp", file, asset.hash, info?.size, info?.ctimeMs, info?.mtimeMs]));
+    if (graphic) return R.graphicRenderInput(asset, stats?.isFile() ? file : undefined, local);
+    return verified ? asset : { ...asset, hash: local };
   }));
   return { ...project, media };
 }

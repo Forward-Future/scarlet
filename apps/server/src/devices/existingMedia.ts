@@ -1,6 +1,6 @@
 import { realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
-import { resolveMediaFileAsync, type MediaPathRef } from "@scarlet/render";
+import { fileInDirectoryAsync, resolveMediaFileAsync, type MediaPathRef } from "@scarlet/render";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
 import { allowedVideoFolderRoots, hasFolderMetaTable, resolveHomeDir, type AllowedVideoFolderRoot } from "../services/videoFolders.js";
@@ -224,7 +224,9 @@ export async function findLocalMatches(
     const isLinked = asset.storage === "linked";
     // Fast skip for library-owned files whose recorded fingerprint size doesn't match any query.
     if (!isLinked && asset.fingerprintStamp && !wantedSizes.has(asset.fingerprintStamp.size)) continue;
-    const resolved = await resolveMediaFileAsync(ctx.paths.media(row.project_id), asset).catch(() => null);
+    // A reuse probe scans the entire library. Only offer files already available as ordinary bytes.
+    const mediaDir = ctx.paths.media(row.project_id);
+    const resolved = await (isLinked ? resolveMediaFileAsync(mediaDir, asset) : fileInDirectoryAsync(mediaDir, asset.path)).catch(() => null);
     if (!resolved) continue;
     if (isLinked && knownLinkedDirs.size < MAX_LINKED_DIRS) {
       knownLinkedDirs.add(dirname(resolved));

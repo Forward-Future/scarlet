@@ -16,6 +16,7 @@ import {
   graphicOver,
   readCaptureMeta,
   readMediaMeta,
+  resolveMediaFileAsync,
   renderGraphic,
   renderPdfDocument,
   renderTimelineFrame,
@@ -1075,13 +1076,13 @@ function executePreparedGraphic(
           m => m.kind === "graphic" && m.status !== "ingesting" && m.status !== "failed" && m.graphic?.renderHash === renderHash,
         );
         if (existing?.graphic?.source) {
-          const existingArtifact = resolve(ctx.paths.media(project.id), existing.path);
+          const existingArtifact = await resolveMediaFileAsync(ctx.paths.media(project.id), existing);
           const existingPage = resolve(ctx.paths.project(project.id), existing.graphic.source);
           const [artStat, pageStat] = await Promise.all([
-            stat(existingArtifact).catch(() => null),
+            existingArtifact && stat(existingArtifact).catch(() => null),
             stat(existingPage).catch(() => null),
           ]);
-          if (artStat?.isFile() && pageStat?.isFile()) {
+          if (existingArtifact && artStat && artStat.isFile() && pageStat?.isFile()) {
             const { checkAt, checkVersion, checks, timingNotices } = await collectGraphicChecks(ctx, project, existingArtifact, o, { width, height, fps, duration }, input.taskId, signal);
             ctx.log(`[graphics] graphic-reused task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} media=${logId(existing.id)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}`);
             return {

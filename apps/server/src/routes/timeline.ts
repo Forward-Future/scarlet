@@ -2,7 +2,7 @@ import { z } from "zod/v3";
 import { startDecisionCheck } from "../services/learnings.js";
 import { adjustAppliedCut, adjustAppliedEdit, checkoutVersion, recordHistoryEdit, rejectEdits } from "../services/cutHistory.js";
 import { Hono } from "hono";
-import { CaptionExportError, hasInitialTimeline, captionExportHttpStatus, captionExportRange, clipById, describeDiff, diffTimelines, handoffFileNames, ProjectSettings, timelineDuration, toCaptions, toOtio } from "@scarlet/timeline";
+import { CaptionExportError, hasInitialTimeline, captionExportHttpStatus, captionExportRange, clipById, describeDiff, diffTimelines, handoffFileNames, ProjectSettings, timelineDuration, toCaptions, toOtio, usedMedia } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
 import { PEER_HEADER, peerFileName } from "../devices/origin.js";
 import type { Ctx } from "../context.js";
@@ -16,6 +16,7 @@ import { actorFor, logActivity } from "../services/activity.js";
 import { applyChoicesWhenDone } from "../services/changes.js";
 import { PROJECT_EDIT_KINDS } from "../services/tasks.js";
 import { buildHandoff } from "../services/handoff.js";
+import { keepGraphicsReady, warmProjectGraphics } from "../services/graphicArchive.js";
 import { recordExportFinished } from "../telemetry/events.js";
 
 export function timelineRoutes(ctx: Ctx) {
@@ -322,13 +323,14 @@ export function timelineRoutes(ctx: Ctx) {
     c.json(checkoutVersion(ctx, c.var.user, c.req.param("id"), c.req.param("v"))),
   );
 
-  r.get("/projects/:id/versions/:v/export.otio", (c) => {
+  r.get("/projects/:id/versions/:v/export.otio", async (c) => {
     requireProjectEditAttempt(ctx, requestAttempt(c.req.raw), c.req.param("id"));
     const project = requireProject(ctx, c.req.param("id"));
     const timeline = resolveTimeline(ctx, project, c.req.param("v"));
     // On another computer the host's file URLs are private and cannot locate footage. Use
     // relative filenames there, keeping absolute references for exports on the host.
     const names = c.req.header(PEER_HEADER) === "1" && handoffFileNames(project.media.map(m => peerFileName(m.path)));
+    if (!names) await warmProjectGraphics(ctx, project.id, usedMedia(project, timeline));
     const otio = names
       ? toOtio({ ...project, media: project.media.map((m, i) => ({ ...m, path: names[i]! })) }, timeline)
       : toOtio(project, timeline, { mediaRoot: ctx.paths.media(project.id) });
@@ -390,6 +392,7 @@ export function timelineRoutes(ctx: Ctx) {
     const body = await jsonBody(c, z.object({ folder: z.string().min(1).max(4096) }));
     const project = requireProject(ctx, c.req.param("id"));
     const timeline = resolveTimeline(ctx, project, c.req.param("v"));
+    keepGraphicsReady(ctx, project.id);
     const result = await buildHandoff(ctx, project, timeline, body.folder, c.req.raw.signal);
     recordExportFinished(ctx, "handoff");
     logActivity(ctx, {
