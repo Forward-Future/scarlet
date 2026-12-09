@@ -262,12 +262,19 @@ export function createContext(options: ServerOptions): Omit<Ctx, "renders"> {
     log(`[whisper] Using development runtime: ${whisperCli}`);
   }
   const checkpointer = options.backgroundCheckpoints ? startWalCheckpointer(db, paths.db, log) : undefined;
-  const projectControllers = new Map<string, AbortController>();
-  const mediaControllers = new Map<string, AbortController>();
-  function workerSignal(controllers: Map<string, AbortController>, id: string) {
-    let controller = controllers.get(id);
-    if (!controller) controllers.set(id, controller = new AbortController());
-    return AbortSignal.any([shutdown.signal, controller.signal]);
+  // Keep the combined signal alive as long as its controller. On Node 22,
+  // collecting an intermediate AbortSignal.any can detach later listeners
+  // when a queued worker combines the page signal again after an await.
+  type WorkerScope = { controller: AbortController; signal: AbortSignal };
+  const projectWorkScopes = new Map<string, WorkerScope>();
+  const mediaWorkScopes = new Map<string, WorkerScope>();
+  function workerSignal(scopes: Map<string, WorkerScope>, id: string) {
+    const existing = scopes.get(id);
+    if (existing) return existing.signal;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([shutdown.signal, controller.signal]);
+    scopes.set(id, { controller, signal });
+    return signal;
   }
   const ctx: Omit<Ctx, "renders"> = {
     db,
@@ -297,20 +304,20 @@ export function createContext(options: ServerOptions): Omit<Ctx, "renders"> {
     shutdown: shutdown.signal,
     projectSignal(id) {
       if (!repos.projects.header(id)) return AbortSignal.abort(new Error("Project is in Trash."));
-      return workerSignal(projectControllers, id);
+      return workerSignal(projectWorkScopes, id);
     },
     mediaSignal(id) {
       const project = repos.projects.header(id);
       if (!project || project.mediaPaused) return AbortSignal.abort(new Error("Project media processing stopped."));
-      return workerSignal(mediaControllers, id);
+      return workerSignal(mediaWorkScopes, id);
     },
     stopMedia(id, deleted) {
       if (deleted) {
-        projectControllers.get(id)?.abort();
-        projectControllers.delete(id);
+        projectWorkScopes.get(id)?.controller.abort();
+        projectWorkScopes.delete(id);
       }
-      mediaControllers.get(id)?.abort();
-      mediaControllers.delete(id);
+      mediaWorkScopes.get(id)?.controller.abort();
+      mediaWorkScopes.delete(id);
     },
     transcriptions: new Map(),
     waveforms: new Map(),
