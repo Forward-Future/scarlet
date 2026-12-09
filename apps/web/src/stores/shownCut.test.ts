@@ -4,11 +4,25 @@ import { buildDb, PRJ } from "../lib/mock/fixtures";
 import { usePlayerStore } from "./player";
 import { useProjectStore, type ProjectData } from "./project";
 import { applyOps } from "@scarlet/timeline";
-import { SETTLE_MS, showingWorkingCut, takeUpLatest, useCaughtUpStore, useShownCutStore } from "./shownCut";
+import {
+  SETTLE_MS,
+  hasHeldBackUpdate,
+  registerLivePlayer,
+  setLiveFileWaiting,
+  setPlaybackScope,
+  showingWorkingCut,
+  takeUpLatest,
+  useCaughtUpStore,
+  useShownCutStore,
+} from "./shownCut";
 
 const initialProject = useProjectStore.getState();
 const initialPlayer = usePlayerStore.getState();
+let unregisterLive: (() => void) | undefined;
 afterEach(() => {
+  unregisterLive?.();
+  unregisterLive = undefined;
+  setLiveFileWaiting(false);
   showingWorkingCut(false);
   useCaughtUpStore.setState({ caughtUp: undefined, waiting: false });
   useProjectStore.setState(initialProject, true);
@@ -180,4 +194,81 @@ it("holds background saves during an active timeline drag/scrub and catches up w
   expect(useCaughtUpStore.getState().waiting).toBe(false);
   expect(useCaughtUpStore.getState().caughtUp).toMatchObject({ fromTime: 15, noticeAt: expect.any(Number) });
   expect(useCaughtUpStore.getState().caughtUp!.time).toBeCloseTo(13, 3);
+});
+
+it.each(["source", "draft"] as const)("applies working-cut saves immediately without waiting when playing in %s scope", scope => {
+  open();
+  setPlaybackScope(scope);
+  usePlayerStore.getState().setPlaying(true);
+  save("v2");
+  expect(useShownCutStore.getState()).toMatchObject({ head: "v2", timeline: { version: "v2" } });
+  expect(useCaughtUpStore.getState().waiting).toBeFalsy();
+  expect(useCaughtUpStore.getState().caughtUp).toBeUndefined();
+});
+
+it("applies seamless live saves without flashing the pause reminder during the head-before-timeline gap", () => {
+  const { project, timeline } = open();
+  setPlaybackScope("working");
+  const tryLiveUpdate = vi.fn(() => true);
+  unregisterLive = registerLivePlayer({ tryLiveUpdate });
+  usePlayerStore.getState().setPlaying(true);
+
+  // Head notification arrives before its timeline finishes fetching: stay silent (no pill flash).
+  const cur = useProjectStore.getState().current!;
+  useProjectStore.setState({ current: { ...cur, project: { ...project, head: "v2" } } });
+  expect(useShownCutStore.getState().head).toBe(project.head);
+  expect(useCaughtUpStore.getState().waiting).toBeFalsy();
+  expect(hasHeldBackUpdate()).toBe(true);
+  expect(tryLiveUpdate).not.toHaveBeenCalled();
+
+  // Timeline arrives and live player accepts it seamlessly: applied immediately with no pause pill.
+  const v2 = { ...timeline, version: "v2" };
+  useProjectStore.setState({ current: { ...useProjectStore.getState().current!, timeline: v2 } });
+  expect(tryLiveUpdate).toHaveBeenCalledWith(timeline, v2);
+  expect(useShownCutStore.getState()).toMatchObject({ head: "v2", timeline: v2 });
+  expect(useCaughtUpStore.getState().waiting).toBeFalsy();
+  expect(hasHeldBackUpdate()).toBe(false);
+});
+
+it("holds back and shows the pause reminder only when the live player reports an interruption", () => {
+  vi.useFakeTimers();
+  const { project, timeline } = open();
+  setPlaybackScope("working");
+  let allow = false;
+  const tryLiveUpdate = vi.fn(() => allow);
+  unregisterLive = registerLivePlayer({ tryLiveUpdate });
+  usePlayerStore.getState().setPlaying(true);
+
+  save("v2");
+  expect(tryLiveUpdate).toHaveBeenCalledTimes(1);
+  expect(useShownCutStore.getState().head).toBe(project.head);
+  expect(useCaughtUpStore.getState().waiting).toBe(true);
+  expect(hasHeldBackUpdate()).toBe(true);
+
+  // Pausing catches up cleanly.
+  usePlayerStore.getState().setPlaying(false);
+  vi.advanceTimersByTime(SETTLE_MS);
+  expect(useShownCutStore.getState().head).toBe("v2");
+  expect(useCaughtUpStore.getState().waiting).toBe(false);
+
+  // During reverse shuttle, hold back without asking the forward live player to absorb it.
+  allow = true;
+  tryLiveUpdate.mockClear();
+  usePlayerStore.setState({ playing: true, shuttleRate: -2 });
+  save("v3");
+  expect(tryLiveUpdate).not.toHaveBeenCalled();
+  expect(useShownCutStore.getState().head).toBe("v2");
+  expect(useCaughtUpStore.getState().waiting).toBe(true);
+});
+
+it("keeps live-file waiting reminder independent of held-back sync updates", () => {
+  open();
+  setLiveFileWaiting(true);
+  expect(useCaughtUpStore.getState().waiting).toBe(true);
+  // An unrelated project store update with the same head must not wipe out the live-file reminder.
+  const cur = useProjectStore.getState().current!;
+  useProjectStore.setState({ current: { ...cur } });
+  expect(useCaughtUpStore.getState().waiting).toBe(true);
+  setLiveFileWaiting(false);
+  expect(useCaughtUpStore.getState().waiting).toBe(false);
 });

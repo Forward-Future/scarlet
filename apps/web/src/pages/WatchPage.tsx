@@ -9,6 +9,7 @@ import { matchesShortcut } from "../stores/shortcuts";
 import { canPlayOriginal, isPreparingMedia } from "../lib/upload";
 import { useImportCount } from "../components/media/UploadDropzone";
 import { pauseForScrub, player, type ScrubRelease } from "../lib/player";
+import { LIVE_AHEAD_GUARD_SECONDS, planLiveEditTransition } from "../lib/liveEditUpdate";
 import { playbackLog } from "../lib/playbackLog";
 import type { JoinClock } from "../lib/joinClock";
 import type { ExpandedCut } from "../lib/expandedCut";
@@ -16,7 +17,7 @@ import type { TimelineDisplayClock } from "../lib/timelineDisplayClock";
 import { api, IS_MOCK } from "../lib/client";
 import { usePlayerStore } from "../stores/player";
 import { selectRender, useProjectStore } from "../stores/project";
-import { useCaughtUpStore, useShownCut } from "../stores/shownCut";
+import { hasHeldBackUpdate, holdFrameForResync, registerLivePlayer, setLiveFileWaiting, useCaughtUpStore, useShownCut } from "../stores/shownCut";
 import { CaughtUpOnMonitor, clearMonitorNotice, notifyMonitor } from "../components/player/CaughtUp";
 import { UndoNotice } from "./simple/ReviewCards";
 import { PictureMarks, PictureMarkTools, toggleMarking } from "../components/player/PictureMarks";
@@ -29,7 +30,7 @@ import { MonitorPlayback, PlayerTime } from "../components/player/MonitorPlaybac
 import { MonitorLoadOverlay } from "../components/player/MonitorLoadOverlay";
 import { usePictureWait } from "../components/player/usePictureWait";
 import { useCutAudio } from "../components/player/useCutAudio";
-import { PreviewRange, useMonitorCache } from "../components/player/hdrPreview";
+import { PreviewRange, timelineHdr, useMonitorCache } from "../components/player/hdrPreview";
 import { CutStream } from "../components/player/CutStream";
 import { Player } from "../components/player/Player";
 import { cutFrameUrl, interactiveFrameUrl, scrubFrameUrl } from "../components/review/thumbs";
@@ -236,16 +237,49 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   useLayoutEffect(() => {
     if (cut && displayedTimeline) lastLanes.current = { projectId: current.id, branch: shownCut.branch, timeline: displayedTimeline, strip: previewStrip };
   }, [cut, displayedTimeline, previewStrip, current.id, shownCut.branch]);
+  const settings = current.project.settings;
+  const formatKey = `${settings.width}x${settings.height}@${settings.fps}`;
+  const branchKey = shownCut.branch ?? "main";
+  interface LockedLiveFile {
+    projectId: string;
+    branch: string;
+    formatKey: string;
+    settingsRevision?: number;
+    url: string;
+    hdr: boolean;
+    baseTimeline: Timeline;
+    latestTimeline: Timeline;
+    clockShift: number;
+    validUntil: number;
+    warned: boolean;
+  }
+  const [lockedFile, setLockedFile] = useState<LockedLiveFile>();
+  const lockedFileRef = useRef<LockedLiveFile>(undefined);
+  const rawLockedFile = lockedFile ?? lockedFileRef.current;
+  const activeLockedFile = rawLockedFile
+    && cut && !draftVersion && !source && !joined && !simple.cutPlayback
+    && rawLockedFile.projectId === current.id
+    && rawLockedFile.branch === branchKey
+    && rawLockedFile.formatKey === formatKey
+    ? rawLockedFile : undefined;
   const readyUrl = joined ? joined.file ?? (IS_MOCK ? api.renderFileUrl(joined.version) : undefined)
     : hdrUrl ?? standardUrl ?? (draftVersion ? draftFile : undefined) ?? (IS_MOCK && draftVersion && draft ? api.renderFileUrl(draftVersion) : undefined);
   const selection = joined ? `joined:${joined.version}` : JSON.stringify([source?.id ?? cacheVersion, hdr?.enabled, comparisonPreview]);
-  const displayed = useRef<{ selection?: string; url?: string }>(undefined);
-  // A cache completing in the background must not replace a running decoder mid-sentence.
+  const displayed = useRef<{ selection?: string; url?: string; cut?: boolean; branch?: string; hdrEnabled?: boolean; comparisonPreview?: boolean }>(undefined);
+  // A cache completing in the background must not replace a running decoder mid-sentence,
+  // including across seamless live edits that keep the active CutStream or locked preview file rolling.
   const previous = displayed.current;
-  const fullVideoUrl = playing && previous && previous.selection === selection && (cacheSource || !previous.url)
-    ? previous.url : readyUrl;
-  const showingHdr = !!hdrUrl && fullVideoUrl === hdrUrl;
-  useLayoutEffect(() => { displayed.current = { selection, url: fullVideoUrl }; }, [selection, fullVideoUrl]);
+  const keepLiveStream = cut && !draftVersion && !source && !joined && !simple.cutPlayback && playing
+    && !!previous?.cut && !previous.url && previous.branch === branchKey
+    && previous.hdrEnabled === hdr?.enabled && !previous.comparisonPreview && !comparisonPreview;
+  const fullVideoUrl = activeLockedFile ? activeLockedFile.url
+    : keepLiveStream ? undefined
+    : playing && previous && previous.selection === selection && (cacheSource || !previous.url)
+      ? previous.url : readyUrl;
+  const showingHdr = activeLockedFile ? activeLockedFile.hdr : (!!hdrUrl && fullVideoUrl === hdrUrl);
+  useLayoutEffect(() => {
+    displayed.current = { selection, url: fullVideoUrl, cut: cut && !draftVersion && !source && !joined && !simple.cutPlayback, branch: branchKey, hdrEnabled: hdr?.enabled, comparisonPreview };
+  }, [selection, fullVideoUrl, cut, draftVersion, source, joined, simple.cutPlayback, branchKey, hdr?.enabled, comparisonPreview]);
   // Which player is on screen and why. A change here swaps the video element, which is a flicker if it happens mid-listen.
   const shownBy = openingJoin ? "join-opening" : fullVideoUrl ? "file" : joined ? "joined-stream" : draftVersion ? draft ? "version-stream" : "version-opening" : "player";
   const cacheState = cache?.state, joinedCacheState = joined?.cache;
@@ -253,7 +287,6 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     playbackLog("monitor", { shows: shownBy, selection, file: fullVideoUrl?.split("?")[0]?.split("/").slice(-2).join("/"), version: draftVersion, joined: joined?.version,
       cache: cacheState, joinedCache: joinedCacheState, heldFile: fullVideoUrl !== readyUrl || undefined, playing: usePlayerStore.getState().playing, at: usePlayerStore.getState().time });
   }, [shownBy, selection, fullVideoUrl, readyUrl, draftVersion, joined?.version, cacheState, joinedCacheState]);
-  const settings = current.project.settings;
   const [decodedSource, setDecodedSource] = useState<{ id: string; aspect: number }>();
   const sourceAspect = source?.width && source.height ? source.width / source.height
     : decodedSource && decodedSource.id === source?.id ? decodedSource.aspect : undefined;
@@ -751,7 +784,156 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   const showProjectInfo = !expanded && !simple.hasTopHeader && !!current.project.name;
   const topDrag = !expanded && !simple.hasTopHeader;
   const mockCanvasAspect = IS_MOCK && !source ? settings.width / settings.height : undefined;
-  const formatKey = `${settings.width}x${settings.height}@${settings.fps}`;
+
+  const eligibleForLiveFile = cut && !paired && !draftVersion && !source && !!fullVideoUrl
+    && !playingBefore && !framing && !selectedEdit && !simple.questionPassage && !change;
+  const liveFileStateRef = useRef({
+    projectId: current.id,
+    branchKey,
+    formatKey,
+    settings,
+    settingsRevision: current.renderSettingsRevision,
+    fullVideoUrl,
+    readyUrl,
+    showingHdr,
+  });
+  liveFileStateRef.current = {
+    projectId: current.id,
+    branchKey,
+    formatKey,
+    settings,
+    settingsRevision: current.renderSettingsRevision,
+    fullVideoUrl,
+    readyUrl,
+    showingHdr,
+  };
+
+  const unlockLockedFile = useCallback((captureFrame: boolean) => {
+    const activeLock = lockedFileRef.current;
+    if (!activeLock) return;
+    lockedFileRef.current = undefined;
+    setLiveFileWaiting(false);
+    const sameFile = liveFileStateRef.current.readyUrl === activeLock.url && Math.abs(activeLock.clockShift) <= 1e-3;
+    if (sameFile) {
+      player.setLiveClock(player.element(), { shift: 0, onSeekResync: undefined });
+    } else if (captureFrame && !hasHeldBackUpdate()) {
+      holdFrameForResync(activeLock.latestTimeline, usePlayerStore.getState().time, activeLock.warned);
+    }
+    setLockedFile(undefined);
+  }, []);
+
+  // Register live-update support when watching the working cut through a pre-built CachedVideo file.
+  useEffect(() => {
+    if (!eligibleForLiveFile) {
+      if (lockedFileRef.current) unlockLockedFile(false);
+      return;
+    }
+    return registerLivePlayer({
+      tryLiveUpdate(shown, next) {
+        const el = player.element();
+        const curStore = useProjectStore.getState().current;
+        const state = liveFileStateRef.current;
+        if (!el || !state.fullVideoUrl || el.paused || el.ended || el.readyState < 1) return false;
+        const nextProject = curStore?.project;
+        if (!nextProject || nextProject.id !== state.projectId) return false;
+        const nextFmt = `${nextProject.settings.width}x${nextProject.settings.height}@${nextProject.settings.fps}`;
+        if (nextFmt !== state.formatKey || nextProject.settings.sampleRate !== state.settings.sampleRate) return false;
+        if (lockedFileRef.current && curStore?.renderSettingsRevision !== lockedFileRef.current.settingsRevision) return false;
+
+        const baseTimeline = lockedFileRef.current?.baseTimeline ?? shown;
+        const basePlayhead = el.currentTime;
+        const st = usePlayerStore.getState();
+        const effectiveRate = st.shuttleRate > 0 ? st.shuttleRate : st.rate;
+        const hdrChanged = timelineHdr(curStore?.media ?? [], baseTimeline) !== timelineHdr(curStore?.media ?? [], next);
+
+        const plan = planLiveEditTransition({
+          oldTimeline: baseTimeline,
+          newTimeline: next,
+          settings: nextProject.settings,
+          playhead: basePlayhead,
+          playbackRate: effectiveRate,
+          mode: "file",
+          hdrChanged,
+          currentClockShift: 0,
+        });
+        if (plan.kind !== "seamless") return false;
+
+        const nextLock: LockedLiveFile = {
+          projectId: state.projectId,
+          branch: state.branchKey,
+          formatKey: state.formatKey,
+          settingsRevision: lockedFileRef.current?.settingsRevision ?? curStore?.renderSettingsRevision,
+          url: lockedFileRef.current?.url ?? state.fullVideoUrl,
+          hdr: lockedFileRef.current?.hdr ?? state.showingHdr,
+          baseTimeline,
+          latestTimeline: next,
+          clockShift: plan.delta,
+          validUntil: plan.validUntil,
+          warned: false,
+        };
+        lockedFileRef.current = nextLock;
+        setLiveFileWaiting(false);
+        setLockedFile(nextLock);
+
+        const newDuration = timelineDuration(next);
+        const newTime = Math.max(0, Math.min(newDuration, basePlayhead + plan.delta));
+        player.setLiveClock(el, {
+          shift: plan.delta,
+          duration: newDuration,
+          time: newTime,
+          onSeekResync: (_target, commitTime) => {
+            if (!lockedFileRef.current) return false;
+            commitTime();
+            unlockLockedFile(false);
+            return true;
+          },
+        });
+        return true;
+      },
+    });
+  }, [eligibleForLiveFile, unlockLockedFile]);
+
+  // Monitor a locked CachedVideo file: resync cleanly on pause, warn as playback nears an upcoming
+  // changed boundary, and hand over cleanly right before crossing into diverged footage.
+  useEffect(() => {
+    if (!activeLockedFile) return;
+    if (!usePlayerStore.getState().playing && !usePlayerStore.getState().scrubGesture && lockedFileRef.current) {
+      unlockLockedFile(true);
+      return;
+    }
+    const unsubscribe = usePlayerStore.subscribe((now, was) => {
+      const lock = lockedFileRef.current;
+      if (!lock) return;
+      if (!now.playing && !now.scrubGesture && (was.playing || was.scrubGesture)) {
+        queueMicrotask(() => {
+          if (!usePlayerStore.getState().playing && !usePlayerStore.getState().scrubGesture && lockedFileRef.current) {
+            unlockLockedFile(true);
+          }
+        });
+        return;
+      }
+      if (now.playing && lock.validUntil < Infinity) {
+        const speed = Math.max(1, now.shuttleRate > 0 ? now.shuttleRate : now.rate);
+        const aheadGuard = LIVE_AHEAD_GUARD_SECONDS * speed;
+        if (now.time >= lock.validUntil - 0.1) {
+          unlockLockedFile(false);
+        } else if (now.time >= lock.validUntil - aheadGuard && !lock.warned) {
+          lock.warned = true;
+          setLiveFileWaiting(true);
+        }
+      }
+    });
+    return () => {
+      unsubscribe();
+      setLiveFileWaiting(false);
+    };
+  }, [activeLockedFile, unlockLockedFile]);
+
+  // Clear any live file lock when leaving the project/branch/format.
+  useEffect(() => () => {
+    lockedFileRef.current = undefined;
+    setLiveFileWaiting(false);
+  }, [current.id, branchKey, formatKey]);
 
   return (
     <section ref={stage} className="cut-preview" aria-label={view} data-expanded={expanded || undefined}
@@ -807,7 +989,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
           </div> : draftVersion && draft ? <div className="absolute inset-0">
             <CutStream key={`${draftVersion}:${formatKey}`} project={current.project} timeline={draft} version={draftVersion} proposed onStart={noop} />
           </div> : !source && !cut && !change && (pendingImports > 0 || preparing) ? <ImportPreview projectId={current.id} preparing={preparing} onMedia={onMedia} />
-            : <Player key={source ? `source-${source.id}` : `${head ?? "cut"}:${formatKey}`} source={source} autoPlaySource={autoPlaySource} cut={cut} hidden={false}
+            : <Player key={source ? `source-${source.id}` : `${current.id}:${formatKey}`} source={source} autoPlaySource={autoPlaySource} cut={cut} hidden={false}
             active={active} rejectedOriginal={rejectedOriginal} onRejectOriginal={rejectOriginal} onMedia={onMedia} />)}
           {!showingHdr && atSelectedFrame && selectedTime !== undefined && selectedFrameUrl &&
             <SelectedCutFrame key={JSON.stringify([fullVideoUrl, selectedFrameUrl])} time={selectedTime} url={selectedFrameUrl} fps={fps} />}

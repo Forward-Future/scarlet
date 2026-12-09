@@ -50,9 +50,18 @@ export const Player = memo(function Player({ source, autoPlaySource, cut, hidden
   const [startedOnOriginal] = useState(() => !!source && !isPlayableMedia(source) && canPlayOriginal(source));
   const original = startedOnOriginal && source?.id !== rejectedOriginal;
   const resume = useRef(false);
-  const [streaming, setStreaming] = useState(false);
+  const [streamingOn, setStreamingOn] = useState<string>();
   const [playingCutFile, setPlayingCutFile] = useState<string>();
-  const startStreaming = useCallback(() => setStreaming(true), []);
+  const branchPrefix = `${current?.id ?? ""}:${shownCut.branch ?? "main"}:`;
+  const streamToken = `${branchPrefix}${head ?? ""}`;
+  const streamTokenRef = useRef(streamToken);
+  streamTokenRef.current = streamToken;
+  const startStreaming = useCallback(() => setStreamingOn(streamTokenRef.current), []);
+  // Keep using the active stream across seamless live updates while playing; clear on paused version changes.
+  const streaming = !!streamingOn && (streamingOn === streamToken || (usePlayerStore.getState().playing && streamingOn.startsWith(branchPrefix)));
+  useEffect(() => {
+    if (!usePlayerStore.getState().playing) setStreamingOn(cur => cur === streamToken ? cur : undefined);
+  }, [streamToken]);
   // A recording with several audio tracks plays its preview of the chosen one, never the raw original.
   const chosenTrack = !!source && playsChosenTrack(source);
   const src = source

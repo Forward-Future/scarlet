@@ -8,8 +8,10 @@ import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { joinClock } from "../../lib/joinClock";
 import { reportPlaybackRenderProgress, resetPlaybackProgress } from "../../lib/playbackProgress";
 import { player } from "../../lib/player";
+import { applyOps, emptyTimeline, makeMediaClip, type Timeline } from "@scarlet/timeline";
 import { usePlayerStore } from "../../stores/player";
-import { useCaughtUpStore } from "../../stores/shownCut";
+import { useProjectStore, type ProjectData } from "../../stores/project";
+import { setPlaybackScope, useCaughtUpStore, useShownCutStore } from "../../stores/shownCut";
 import { CutStream } from "./CutStream";
 
 const db = buildDb();
@@ -358,3 +360,171 @@ it("publishes live playback render progress on data-wait-fraction and auto-prepa
     resetPlaybackProgress();
   }
 });
+
+describeLiveEditIntegration();
+
+function describeLiveEditIntegration() {
+  const initialProject = useProjectStore.getState();
+
+  function longTimeline(version = "v1", duration = 60): Timeline {
+    const tl = emptyTimeline(project.id);
+    tl.version = version;
+    const videoTrack = tl.tracks.find(t => t.kind === "video")!;
+    videoTrack.clips.push(makeMediaClip("med_1", 0, duration, 0, { id: "clip_main", volume: 1 }));
+    return tl;
+  }
+
+  function addCaption(tl: Timeline, start: number, end: number, version: string): Timeline {
+    const next = structuredClone(tl);
+    next.version = version;
+    next.tracks.push({
+      id: `cap_track_${version}`,
+      kind: "caption",
+      name: "Captions",
+      muted: false,
+      hidden: false,
+      clips: [{ id: `cap_${version}`, kind: "caption", timelineIn: start, timelineOut: end, text: "Later", enabled: true }],
+    });
+    return next;
+  }
+
+  function mountLive(tl: Timeline) {
+    const curProject = { ...project, head: tl.version };
+    const current = { id: curProject.id, project: curProject, timeline: tl, media: curProject.media, changes: [], notes: [], tasks: [], renders: [], taskEvents: {} } as unknown as ProjectData;
+    function LiveHost() {
+      const shown = useShownCutStore();
+      return <CutStream project={curProject} timeline={shown.timeline ?? tl} version={shown.head ?? tl.version} onStart={onStart} />;
+    }
+    return act(async () => {
+      useProjectStore.setState({ current });
+      setPlaybackScope("working");
+      root.render(<LiveHost />);
+    });
+  }
+
+  async function cleanupLive() {
+    await act(async () => {
+      root.render(null);
+      setPlaybackScope("review");
+      useCaughtUpStore.setState({ caughtUp: undefined, waiting: false });
+      useProjectStore.setState(initialProject, true);
+    });
+  }
+
+  function saveTimeline(next: Timeline) {
+    const cur = useProjectStore.getState().current!;
+    useProjectStore.setState({ current: { ...cur, project: { ...cur.project, head: next.version }, timeline: next } });
+  }
+
+  function mockLiveSession() {
+    let shift = 0;
+    const update = vi.fn((_ranges, _load, opts: { delta: number }) => { shift += opts.delta; });
+    const dispose = vi.fn();
+    const open = vi.spyOn(cutStream, "openCutStream").mockImplementation((el, _ranges, start) => {
+      el.currentTime = start;
+      return {
+        bufferThrough: vi.fn(async () => {}),
+        seek: vi.fn(),
+        finishSeek: vi.fn(),
+        dispose,
+        sourceTime: () => el.currentTime + shift,
+        update,
+        clockShift: () => shift,
+        isCurrentReady: () => true,
+        canLiveUpdate: () => true,
+      };
+    });
+    return { open, update, dispose };
+  }
+
+  it("updates an open CutStream in place for an edit safely ahead without pausing or restarting", async () => {
+    try {
+      const { open, update, dispose } = mockLiveSession();
+      const v1 = longTimeline("v1", 60);
+      usePlayerStore.setState({ time: 10, rate: 1, playing: false });
+      await mountLive(v1);
+      await act(async () => player.play());
+      const el = video();
+      vi.spyOn(el, "paused", "get").mockReturnValue(false);
+      vi.spyOn(el, "readyState", "get").mockReturnValue(4);
+      await act(async () => { usePlayerStore.setState({ playing: true }); });
+      expect(open).toHaveBeenCalledTimes(1);
+
+      const v2 = addCaption(v1, 35, 40, "v2");
+      await act(async () => saveTimeline(v2));
+
+      expect(useShownCutStore.getState().head).toBe("v2");
+      expect(useCaughtUpStore.getState().waiting).toBeFalsy();
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(dispose).not.toHaveBeenCalled();
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(video()).toBe(el);
+    } finally {
+      await cleanupLive();
+    }
+  });
+
+  it("absorbs an earlier cut with a live clock shift and resyncs cleanly on pause or seek", async () => {
+    try {
+      const { update, dispose } = mockLiveSession();
+      const v1 = longTimeline("v1", 60);
+      usePlayerStore.setState({ time: 21.5, rate: 1, playing: false });
+      await mountLive(v1);
+      await act(async () => player.play());
+      const el = video();
+      const pausedSpy = vi.spyOn(el, "paused", "get").mockReturnValue(false);
+      vi.spyOn(el, "readyState", "get").mockReturnValue(4);
+      await act(async () => { usePlayerStore.setState({ playing: true }); });
+
+      // Cut 3 seconds before the playhead while playing at 21.5s -> shifts live to 18.5s without restarting.
+      const v2 = { ...applyOps(v1, [{ op: "rippleDelete", start: 4, end: 7 }]), version: "v2" };
+      await act(async () => saveTimeline(v2));
+
+      expect(useShownCutStore.getState().head).toBe("v2");
+      expect(useCaughtUpStore.getState().waiting).toBeFalsy();
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(dispose).not.toHaveBeenCalled();
+      expect(el.currentTime).toBe(21.5);
+      expect(usePlayerStore.getState().time).toBeCloseTo(18.5, 3);
+      expect(usePlayerStore.getState().duration).toBeCloseTo(57, 3);
+
+      // Pausing cleanly disposes the shifted stream and prepares a zero-shift stream without flashing a notice.
+      pausedSpy.mockReturnValue(true);
+      await act(async () => {
+        usePlayerStore.setState({ playing: false });
+        await Promise.resolve();
+      });
+      expect(dispose).toHaveBeenCalledTimes(1);
+      expect(useCaughtUpStore.getState().caughtUp?.noticeAt).toBeUndefined();
+      expect(usePlayerStore.getState().time).toBeCloseTo(18.5, 3);
+    } finally {
+      await cleanupLive();
+    }
+  });
+
+  it("holds back and asks to pause when an edit touches what is currently playing", async () => {
+    try {
+      const { open, update, dispose } = mockLiveSession();
+      const v1 = longTimeline("v1", 60);
+      usePlayerStore.setState({ time: 10, rate: 1, playing: false });
+      await mountLive(v1);
+      await act(async () => player.play());
+      const el = video();
+      vi.spyOn(el, "paused", "get").mockReturnValue(false);
+      vi.spyOn(el, "readyState", "get").mockReturnValue(4);
+      await act(async () => { usePlayerStore.setState({ playing: true }); });
+
+      // Caption right over the playhead at 10s would interrupt playback -> hold back!
+      const v2 = addCaption(v1, 9, 13, "v2");
+      await act(async () => saveTimeline(v2));
+
+      expect(useShownCutStore.getState().head).toBe("v1");
+      expect(useCaughtUpStore.getState().waiting).toBe(true);
+      expect(update).not.toHaveBeenCalled();
+      expect(dispose).not.toHaveBeenCalled();
+      expect(open).toHaveBeenCalledTimes(1);
+    } finally {
+      await cleanupLive();
+    }
+  });
+}

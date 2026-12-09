@@ -1,0 +1,297 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { applyOps, emptyTimeline, makeMediaClip, type MediaAsset, type Timeline } from "@scarlet/timeline";
+import { buildDb, PRJ } from "../lib/mock/fixtures";
+import { player } from "../lib/player";
+import { usePlayerStore } from "../stores/player";
+import { useProjectStore, type ProjectData } from "../stores/project";
+import { setLiveFileWaiting, setPlaybackScope, useCaughtUpStore, useShownCutStore } from "../stores/shownCut";
+import { CutPreview } from "./WatchPage";
+
+const initialProject = useProjectStore.getState();
+const initialPlayer = usePlayerStore.getState();
+let root: Root;
+let container: HTMLDivElement;
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (this: HTMLMediaElement) {
+    Object.defineProperty(this, "paused", { configurable: true, value: false });
+    this.dispatchEvent(new Event("play"));
+    return Promise.resolve();
+  });
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(function (this: HTMLMediaElement) {
+    Object.defineProperty(this, "paused", { configurable: true, value: true });
+    this.dispatchEvent(new Event("pause"));
+  });
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  setLiveFileWaiting(false);
+  setPlaybackScope("review");
+  useCaughtUpStore.setState({ caughtUp: undefined, waiting: false });
+  useProjectStore.setState(initialProject, true);
+  usePlayerStore.setState(initialPlayer, true);
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function makeLongTimeline(projectId: string, version: string, duration = 60): Timeline {
+  const tl = emptyTimeline(projectId);
+  tl.version = version;
+  const videoTrack = tl.tracks.find(t => t.kind === "video")!;
+  videoTrack.clips.push(makeMediaClip("med_1", 0, duration, 0, { id: "clip_main", volume: 1 }));
+  return tl;
+}
+
+function addCaption(tl: Timeline, start: number, end: number, version: string): Timeline {
+  const next = structuredClone(tl);
+  next.version = version;
+  next.tracks.push({
+    id: `cap_${version}`,
+    kind: "caption",
+    name: "Captions",
+    muted: false,
+    hidden: false,
+    clips: [{ id: `c_${version}`, kind: "caption", timelineIn: start, timelineOut: end, text: "Update", enabled: true }],
+  });
+  return next;
+}
+
+function setupProject(version = "v1", duration = 60) {
+  const db = buildDb();
+  const baseProject = db.projects.find(p => p.id === PRJ)!;
+  const project = { ...baseProject, head: version };
+  const timeline = makeLongTimeline(project.id, version, duration);
+  const current = {
+    id: project.id,
+    project,
+    timeline,
+    media: project.media,
+    changes: [],
+    notes: [],
+    tasks: [],
+    renders: [],
+    taskEvents: {},
+  } as unknown as ProjectData;
+  useProjectStore.setState({ current });
+  return { project, timeline };
+}
+
+function saveTimeline(next: Timeline) {
+  const cur = useProjectStore.getState().current!;
+  useProjectStore.setState({ current: { ...cur, project: { ...cur.project, head: next.version }, timeline: next } });
+}
+
+function renderPreview(opts: { cacheUrl?: string; source?: MediaAsset } = {}) {
+  const workingCache = {
+    cache: opts.cacheUrl ? { state: "ready" as const, url: opts.cacheUrl, renderId: "rnd_1" } : { state: "uncached" as const },
+    startCache: () => {},
+  };
+  return act(async () => root.render(
+    <MemoryRouter>
+      <CutPreview
+        workingCache={workingCache}
+        onRetryDraft={() => {}}
+        source={opts.source}
+        hasCut
+        autoPlaySource={false}
+        spot={0}
+        active
+        onMedia={() => {}}
+        simple={{ marks: [] }}
+      />
+    </MemoryRouter>,
+  ));
+}
+
+function videoEl() {
+  return container.querySelector<HTMLVideoElement>(".watch-monitor video")!;
+}
+
+function noticeText() {
+  return container.querySelector(".caught-up-notice")?.textContent ?? null;
+}
+
+function statusPillText() {
+  return container.querySelector(".monitor-status-notice")?.textContent ?? null;
+}
+
+it("keeps a CachedVideo rolling smoothly across an earlier cut, shifts the clock, and resyncs on pause", async () => {
+  const { timeline: v1 } = setupProject("v1", 60);
+  setPlaybackScope("working");
+  usePlayerStore.setState({ time: 22 });
+  await renderPreview({ cacheUrl: "http://127.0.0.1/renders/v1/file" });
+
+  const el = videoEl();
+  Object.defineProperty(el, "readyState", { configurable: true, value: 4 });
+  Object.defineProperty(el, "duration", { configurable: true, value: 60 });
+  await act(async () => {
+    el.dispatchEvent(new Event("loadedmetadata"));
+    player.play();
+  });
+  expect(usePlayerStore.getState().playing).toBe(true);
+  expect(el.paused).toBe(false);
+  expect(el.currentTime).toBe(22);
+
+  // Cut 3 seconds before the playhead while watching v1's cached file.
+  const v2 = { ...applyOps(v1, [{ op: "rippleDelete", start: 4, end: 7 }]), version: "v2" };
+  await act(async () => saveTimeline(v2));
+
+  // Shown cut updates immediately, the same <video> keeps playing uninterrupted, no pause pill appears,
+  // and the displayed clock + duration shift by -3 seconds.
+  expect(useShownCutStore.getState().head).toBe("v2");
+  expect(videoEl()).toBe(el);
+  expect(el.paused).toBe(false);
+  expect(el.currentTime).toBe(22);
+  expect(noticeText()).toBeNull();
+  expect(usePlayerStore.getState().time).toBeCloseTo(19, 3);
+  expect(usePlayerStore.getState().duration).toBeCloseTo(57, 3);
+
+  // As the underlying file keeps advancing, reported timeline time stays shifted by -3s.
+  await act(async () => {
+    el.currentTime = 24.5;
+    el.dispatchEvent(new Event("timeupdate"));
+  });
+  expect(usePlayerStore.getState().time).toBeCloseTo(21.5, 3);
+
+  // Re-render as v2's new cache arrives: the locked v1 file stays on screen while playing, then switches cleanly on pause.
+  await renderPreview({ cacheUrl: "http://127.0.0.1/renders/v2/file" });
+  expect(videoEl()).toBe(el);
+  expect(el.getAttribute("src")).toBe("http://127.0.0.1/renders/v1/file");
+
+  await act(async () => {
+    player.pause();
+    await Promise.resolve();
+  });
+  expect(videoEl().getAttribute("src")).toBe("http://127.0.0.1/renders/v2/file");
+  expect(usePlayerStore.getState().time).toBeCloseTo(21.5, 3);
+  expect(statusPillText()).toBeNull();
+});
+
+it("keeps a CachedVideo rolling silently for an edit safely ahead, and only asks to pause right before reaching it", async () => {
+  const { timeline: v1 } = setupProject("v1", 60);
+  setPlaybackScope("working");
+  usePlayerStore.setState({ time: 10 });
+  await renderPreview({ cacheUrl: "http://127.0.0.1/renders/v1/file" });
+
+  const el = videoEl();
+  Object.defineProperty(el, "readyState", { configurable: true, value: 4 });
+  Object.defineProperty(el, "duration", { configurable: true, value: 60 });
+  await act(async () => {
+    el.dispatchEvent(new Event("loadedmetadata"));
+    player.play();
+  });
+
+  // Add a caption at 30..35s while watching at 10s -> applies silently with zero pause pill.
+  const v2 = addCaption(v1, 30, 35, "v2");
+  await act(async () => saveTimeline(v2));
+  expect(useShownCutStore.getState().head).toBe("v2");
+  expect(videoEl()).toBe(el);
+  expect(noticeText()).toBeNull();
+
+  // Still well before 30s -> still quiet.
+  await act(async () => {
+    el.currentTime = 25;
+    el.dispatchEvent(new Event("timeupdate"));
+  });
+  expect(noticeText()).toBeNull();
+
+  // Approaching within 2s of 30s -> NOW show "New edits ready · pause to see them".
+  await act(async () => {
+    el.currentTime = 28.5;
+    el.dispatchEvent(new Event("timeupdate"));
+  });
+  expect(noticeText()).toBe("New edits ready · pause to see them");
+
+  // Pausing while warned unlocks cleanly and shows the "Timeline updated" confirmation.
+  await renderPreview({ cacheUrl: "http://127.0.0.1/renders/v2/file" });
+  await act(async () => {
+    player.pause();
+    await Promise.resolve();
+  });
+  expect(noticeText()).toBeNull();
+  expect(videoEl().getAttribute("src")).toBe("http://127.0.0.1/renders/v2/file");
+  expect(statusPillText()).toBe("Timeline updated · new edits applied");
+});
+
+it("holds back immediately on a CachedVideo when an edit touches the moment currently playing", async () => {
+  const { timeline: v1 } = setupProject("v1", 60);
+  setPlaybackScope("working");
+  usePlayerStore.setState({ time: 10 });
+  await renderPreview({ cacheUrl: "http://127.0.0.1/renders/v1/file" });
+
+  const el = videoEl();
+  Object.defineProperty(el, "readyState", { configurable: true, value: 4 });
+  Object.defineProperty(el, "duration", { configurable: true, value: 60 });
+  await act(async () => {
+    el.dispatchEvent(new Event("loadedmetadata"));
+    player.play();
+  });
+
+  // Caption right at 9..13s overlaps what is currently playing at 10s -> hold back!
+  const v2 = addCaption(v1, 9, 13, "v2");
+  await act(async () => saveTimeline(v2));
+  expect(useShownCutStore.getState().head).toBe("v1");
+  expect(videoEl()).toBe(el);
+  expect(noticeText()).toBe("New edits ready · pause to see them");
+});
+
+it("applies working-cut saves immediately without interruption while watching a raw clip in Notes mode", async () => {
+  const { project, timeline: v1 } = setupProject("v1", 60);
+  const rawSource = project.media.find(m => m.kind === "video")!;
+  setPlaybackScope("source");
+  await renderPreview({ source: rawSource });
+
+  const el = videoEl();
+  Object.defineProperty(el, "readyState", { configurable: true, value: 4 });
+  Object.defineProperty(el, "duration", { configurable: true, value: 60 });
+  el.currentTime = 10;
+  await act(async () => {
+    el.dispatchEvent(new Event("loadedmetadata"));
+    player.play();
+  });
+
+  // Even a cut right at 9..13s on the working timeline never interrupts Notes mode on the raw source clip.
+  const v2 = { ...applyOps(v1, [{ op: "rippleDelete", start: 9, end: 13 }]), version: "v2" };
+  await act(async () => saveTimeline(v2));
+  expect(useShownCutStore.getState().head).toBe("v2");
+  expect(videoEl()).toBe(el);
+  expect(el.paused).toBe(false);
+  expect(useCaughtUpStore.getState().waiting).toBeFalsy();
+  expect(noticeText()).toBeNull();
+});
+
+it("unlocks a locked CachedVideo cleanly when seeking away from the live-shifted position", async () => {
+  const { timeline: v1 } = setupProject("v1", 60);
+  setPlaybackScope("working");
+  usePlayerStore.setState({ time: 22 });
+  await renderPreview({ cacheUrl: "http://127.0.0.1/renders/v1/file" });
+
+  const el = videoEl();
+  Object.defineProperty(el, "readyState", { configurable: true, value: 4 });
+  Object.defineProperty(el, "duration", { configurable: true, value: 60 });
+  await act(async () => {
+    el.dispatchEvent(new Event("loadedmetadata"));
+    player.play();
+  });
+
+  const v2 = { ...applyOps(v1, [{ op: "rippleDelete", start: 4, end: 7 }]), version: "v2" };
+  await act(async () => saveTimeline(v2));
+  expect(usePlayerStore.getState().time).toBeCloseTo(19, 3);
+  await renderPreview({ cacheUrl: "http://127.0.0.1/renders/v2/file" });
+  expect(videoEl().getAttribute("src")).toBe("http://127.0.0.1/renders/v1/file");
+
+  // Seeking directly to 5s unlocks the v1 file without seeking it and hands over cleanly to v2 at 5s.
+  await act(async () => { player.seek(5, true); });
+  expect(usePlayerStore.getState().time).toBe(5);
+  expect(videoEl().getAttribute("src")).toBe("http://127.0.0.1/renders/v2/file");
+});

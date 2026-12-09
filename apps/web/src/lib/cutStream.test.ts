@@ -28,6 +28,7 @@ function mediaFixture() {
     static isTypeSupported = () => true;
     addSourceBuffer = () => buffer;
     readyState = "open";
+    duration = 0;
     endOfStream = vi.fn(() => { this.readyState = "ended"; });
     constructor() { super(); media = this; }
   }
@@ -1247,4 +1248,114 @@ it.each([1.790, 2.257])("lets a cold seek land before starting speculative work 
     await vi.advanceTimersByTimeAsync(0);
     expect(requests).toEqual([4, 8]);
   } finally { session.dispose(); }
+});
+
+it("updates future edited sections in place without disturbing the currently playing buffer", async () => {
+  const fixture = mediaFixture();
+  const { video, offsets, remove } = fixture;
+  const ranges = Array.from({ length: 12 }, (_, i) => ({ start: i * 4, end: (i + 1) * 4 }));
+  const loadV1 = vi.fn(async () => new ArrayBuffer(1));
+  const stream = openCutStream(video, ranges, 8.5, loadV1, vi.fn());
+  try {
+    fixture.media.dispatchEvent(new Event("sourceopen"));
+    await vi.advanceTimersByTimeAsync(0);
+    // Initial playhead at 8.5 buffered sections 2..6 ([8..28]).
+    expect(offsets).toEqual([8, 12, 16, 20, 24]);
+    expect(stream.canLiveUpdate?.()).toBe(true);
+    expect(stream.isCurrentReady?.()).toBe(true);
+    offsets.length = 0;
+
+    // A graphic lands at [20, 24] (section 5): keep [8, 12], [12, 16], [16, 20] intact, sweep from 20 onward,
+    // fetch section 5 from v2, and re-append unchanged section 6 from RAM without re-fetching it.
+    const loadV2 = vi.fn(async (_r: { start: number; end: number }) => new ArrayBuffer(2));
+    stream.update!(ranges, loadV2, { delta: 0, changedAfter: [{ start: 20, end: 24 }], currentNewIndex: 2 });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(remove).toHaveBeenCalledWith(expect.closeTo(20.001, 3), expect.any(Number));
+    expect(loadV2.mock.calls.map(([r]) => r.start)).toEqual([20]);
+    expect(offsets).toEqual([20, 24]);
+    expect(video.currentTime).toBe(8.5);
+    expect(stream.sourceTime()).toBe(8.5);
+  } finally { stream.dispose(); }
+});
+
+it("absorbs earlier cuts via a live clock shift without seeking or evicting unchanged buffered sections", async () => {
+  const fixture = mediaFixture();
+  const { video, offsets, remove } = fixture;
+  const rangesV1 = Array.from({ length: 15 }, (_, i) => ({ start: i * 4, end: (i + 1) * 4 })); // 0..60
+  const loadV1 = vi.fn(async () => new ArrayBuffer(1));
+  const stream = openCutStream(video, rangesV1, 21.5, loadV1, vi.fn());
+  try {
+    fixture.media.dispatchEvent(new Event("sourceopen"));
+    await vi.advanceTimersByTimeAsync(0);
+    // Buffered media [20, 24], [24, 28], [28, 32], [32, 36], [36, 40].
+    expect(offsets).toEqual([20, 24, 28, 32, 36]);
+    offsets.length = 0;
+
+    // Earlier cut removed 3s at [4, 7] -> delta = -3. Later sections shift -3s on timeline (17..57)
+    // while occupying the exact same media timestamps (20..60).
+    const rangesV2 = [
+      { start: 0, end: 4 }, { start: 4, end: 5 }, { start: 5, end: 9 }, { start: 9, end: 13 }, { start: 13, end: 17 },
+      ...Array.from({ length: 10 }, (_, i) => ({ start: 17 + i * 4, end: 21 + i * 4 })),
+    ];
+    const loadV2 = vi.fn(async (_r: { start: number; end: number }) => new ArrayBuffer(2));
+    stream.update!(rangesV2, loadV2, { delta: -3, changedAfter: [{ start: 4, end: 4 }], currentNewIndex: 5 });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Decoder clock never moved, no buffer eviction occurred, timeline clock shifted cleanly by -3s.
+    expect(video.currentTime).toBe(21.5);
+    expect(stream.clockShift?.()).toBe(-3);
+    expect(stream.sourceTime()).toBeCloseTo(18.5, 4);
+    expect(remove).not.toHaveBeenCalled();
+    expect(loadV2).not.toHaveBeenCalled();
+
+    // Advance playback into the next section (media 25.0 = timeline 22.0): fetches v2 section [37, 41]
+    // and appends it seamlessly at media timestamp 37 - (-3) = 40.
+    video.currentTime = 25;
+    video.dispatchEvent(new Event("timeupdate"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stream.sourceTime()).toBeCloseTo(22, 4);
+    expect(loadV2.mock.calls.map(([r]) => [r.start, r.end])).toEqual([[37, 41]]);
+    expect(offsets).toEqual([40]);
+  } finally { stream.dispose(); }
+});
+
+it("handles cumulative earlier cuts and duration changes safely across an in-flight append", async () => {
+  const fixture = mediaFixture();
+  const { video, offsets, remove } = fixture;
+  const rangesV1 = Array.from({ length: 12 }, (_, i) => ({ start: i * 4, end: (i + 1) * 4 })); // 0..48
+  const loadV1 = vi.fn(async () => new ArrayBuffer(1));
+  const stream = openCutStream(video, rangesV1, 21, loadV1, vi.fn());
+  try {
+    fixture.media.dispatchEvent(new Event("sourceopen"));
+    await vi.advanceTimersByTimeAsync(0);
+    offsets.length = 0;
+
+    // Cut 2s before playhead (delta = -2) AND trim 4s off the end (new duration = 42, media duration = 44 < 48).
+    const rangesV2 = [
+      { start: 0, end: 4 }, { start: 4, end: 6 }, { start: 6, end: 10 }, { start: 10, end: 14 }, { start: 14, end: 18 },
+      ...Array.from({ length: 6 }, (_, i) => ({ start: 18 + i * 4, end: 22 + i * 4 })),
+    ]; // 0..42
+    const loadV2 = vi.fn(async () => new ArrayBuffer(2));
+    stream.update!(rangesV2, loadV2, { delta: -2, changedAfter: [{ start: 4, end: 4 }, { start: 42, end: 42 }], currentNewIndex: 5 });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(stream.clockShift?.()).toBe(-2);
+    expect(stream.sourceTime()).toBeCloseTo(19, 4);
+    expect(remove).toHaveBeenCalled();
+    expect(fixture.media.duration).toBeCloseTo(44, 3);
+
+    // A second earlier cut removes another 2s (cumulative clockShift = -4) and extends the end by +4s.
+    const rangesV3 = [
+      { start: 0, end: 4 }, { start: 4, end: 8 }, { start: 8, end: 12 }, { start: 12, end: 16 },
+      ...Array.from({ length: 7 }, (_, i) => ({ start: 16 + i * 4, end: 20 + i * 4 })),
+    ]; // 0..44 -> media duration 44 - (-4) = 48
+    const loadV3 = vi.fn(async () => new ArrayBuffer(3));
+    stream.update!(rangesV3, loadV3, { delta: -2, changedAfter: [{ start: 4, end: 4 }, { start: 40, end: 44 }], currentNewIndex: 4 });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(stream.clockShift?.()).toBe(-4);
+    expect(stream.sourceTime()).toBeCloseTo(17, 4);
+    expect(fixture.media.duration).toBeCloseTo(48, 3);
+  } finally { stream.dispose(); }
 });

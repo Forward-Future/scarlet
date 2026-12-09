@@ -1152,3 +1152,31 @@ it("keeps the forward shuttle's speed when a raw file's prepared section ends an
   expect(usePlayerStore.getState().shuttleRate).toBe(0);
   expect(usePlayerStore.getState().playing).toBe(false);
 });
+
+it("applies a live clock shift and duration without seeking the decoder, and invokes seek resync cleanly", () => {
+  player.play();
+  reach(22);
+  expect(usePlayerStore.getState().time).toBe(22);
+  const resync = vi.fn((_t: number, commit: () => void) => { commit(); return true; });
+  player.setLiveClock(video, { shift: -3, duration: 117, time: 19, onSeekResync: resync });
+  expect(video.currentTime).toBe(22);
+  expect(usePlayerStore.getState().time).toBe(19);
+  expect(usePlayerStore.getState().duration).toBe(117);
+  // Continuing playback maps media clock through liveShift.
+  reach(25);
+  expect(usePlayerStore.getState().time).toBe(22);
+  // Seeking delegates to onSeekResync without writing the shifted target onto the outgoing video element.
+  player.seek(5, true);
+  expect(resync).toHaveBeenCalledWith(5, expect.any(Function));
+  expect(usePlayerStore.getState().time).toBe(5);
+  expect(video.currentTime).toBe(25);
+  // Detaching clears liveShift and liveDuration for the next element.
+  player.detach();
+  const next = replace();
+  Object.defineProperty(next, "duration", { value: 117, configurable: true });
+  next.dispatchEvent(new Event("loadedmetadata"));
+  next.currentTime = 5;
+  next.dispatchEvent(new Event("timeupdate"));
+  expect(usePlayerStore.getState().time).toBe(5);
+  next.remove();
+});
