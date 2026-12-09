@@ -1,6 +1,7 @@
+import { BRIEF_PICTURE_SECONDS, briefPictures, type RecordingCut } from "@scarlet/mcp/brief-pictures";
 import { stripFrontmatter, type WatchReviewCheckContext } from "@scarlet/mcp/prompt";
-import { CLEAR_HEARD_MOST, editFlagGroup, FLAG_CHECK_MOST, FlagEditRequest, inspectSelectedModels, isProjectEditTask, namedTimelineEdits, requestText, threadTimeline, type AgentId, type ClosingLeftover, type Task } from "@scarlet/shared";
-import { clipEnd, makeTimeMap, mergeRanges, newId, subtractRanges, timelineDuration, type Marker, type Timeline } from "@scarlet/timeline";
+import { CLEAR_HEARD_MOST, CLOSING_LEFTOVERS_MOST, editFlagGroup, FLAG_CHECK_MOST, FlagEditRequest, inspectSelectedModels, isProjectEditTask, namedTimelineEdits, requestText, threadTimeline, type AgentId, type ClosingLeftover, type Task } from "@scarlet/shared";
+import { clipEnd, makeTimeMap, mergeRanges, newId, subtractRanges, timelineDuration, type Marker, type MediaClip, type Project, type Timeline } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
 import { HttpError } from "../errors.js";
@@ -10,6 +11,7 @@ import { persistProposal } from "./changes/propose.js";
 import { helperAnswer, reviewerFor, watcherFor } from "./listening.js";
 import { computerNameForModelStatus, hostsWithOnline, recordHelperUnavailable } from "./modelValidation.js";
 import { HEARD_AROUND, versionJoins } from "./joinsHeard.js";
+import { cachedPictureCuts, warmTimelinePictureCuts } from "./pictureCuts.js";
 import { taskSkillContext } from "./skills.js";
 import { resolvePromptStyleGuides } from "./styleGuides.js";
 import { requestAnswers, runAttemptIds, runAttempts, runRoot } from "./runAttempts.js";
@@ -132,6 +134,133 @@ function closingLeftOn(ctx: Ctx, task: Task, head: Timeline, fps: number): Closi
   });
 }
 
+/** Picture or repeat ids the editing run explicitly kept with a reason during its closing checks. */
+function keptClosingIds(ctx: Ctx, task: Task): Set<string> {
+  const attempts = runAttempts(task.projectId, runRoot(task));
+  const ids = ctx.repos.tasks.select(attempts.where, attempts.params).map(t => t.id);
+  if (!ids.length) return new Set();
+  const rows = ctx.db.prepare(`SELECT json_extract(json,'$.data') AS data FROM task_events
+    WHERE task_id IN (SELECT value FROM json_each(?)) AND json_extract(json,'$.data.kind') = 'repeat_kept'`).all(JSON.stringify(ids)) as { data: string }[];
+  const kept = new Set<string>();
+  for (const row of rows) {
+    const data = JSON.parse(row.data);
+    if (Array.isArray(data.ids)) for (const id of data.ids) if (typeof id === "string") kept.add(id);
+  }
+  return kept;
+}
+
+/** Shots on screen for less than this between two others are checked by every final review: about nine frames. */
+const QUICK_SWITCH_SECONDS = 0.3;
+
+/**
+ * Brief pictures / quick scene switches measured directly on `head` within `scope`, including any recording scene
+ * cuts already cached on disk. Catches 1–2 frame flashes, brief camera glimpses, fade dips, and quick scene switches
+ * on every finished edit request even when `dialogue_check_repeats` never ran.
+ */
+function briefPictureLeftovers(
+  ctx: Ctx,
+  task: Task,
+  project: Project,
+  head: Timeline,
+  scope: ReadonlyArray<{ start: number; end: number }>,
+  existingLeft: readonly ClosingLeftover[],
+): ClosingLeftover[] {
+  if (!scope.length) return [];
+  const usedVideo = new Set(head.tracks.flatMap(t => t.kind === "video" && !t.hidden
+    ? t.clips.flatMap(c => c.kind === "media" && c.enabled !== false ? [c.mediaId] : []) : []));
+  const cutsMap = new Map<string, readonly RecordingCut[]>();
+  for (const asset of project.media) {
+    if (asset.kind !== "video" || !usedVideo.has(asset.id)) continue;
+    const cached = cachedPictureCuts(ctx, { ...asset, projectId: project.id });
+    if (cached?.length) cutsMap.set(asset.id, cached);
+  }
+  const found = briefPictures(head, project.media, project.settings, BRIEF_PICTURE_SECONDS, cutsMap.size ? cutsMap : undefined);
+  if (!found.length) return [];
+  const kept = keptClosingIds(ctx, task);
+  const clips = new Map(head.tracks.flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media").map(c => [c.id, c] as const)));
+  const usedIds = new Set(existingLeft.map(l => l.id));
+  const uniqueId = (base: string) => {
+    if (!usedIds.has(base)) { usedIds.add(base); return base; }
+    for (let n = 2; ; n++) {
+      const id = `${base}:${n}`;
+      if (!usedIds.has(id)) { usedIds.add(id); return id; }
+    }
+  };
+  const out: ClosingLeftover[] = [];
+  for (const b of found) {
+    // Only a switch too quick to read is a defect whatever the style: a deliberate fast montage holds each shot longer.
+    if (b.seconds >= QUICK_SWITCH_SECONDS) continue;
+    if (!scope.some(r => b.from <= r.end && b.to >= r.start)) continue;
+    const clip = clips.get(b.shows[0] ?? "");
+    const at = (b.from + b.to) / 2;
+    const key = clip && at >= clip.timelineIn && at <= clipEnd(clip)
+      ? `${clip.mediaId}@${(clip.sourceIn + (at - clip.timelineIn) * (clip.speed ?? 1)).toFixed(1)}`
+      : `${b.from.toFixed(1)}`;
+    const baseId = `picture-brief:${key}`;
+    if (kept.has(baseId)) continue;
+    if (existingLeft.some(l => l.kind === "picture" && l.start <= b.to + 0.05 && l.end >= b.from - 0.05)) continue;
+    const what = b.recordingCuts?.length
+      ? `A scene flashes for ${b.seconds.toFixed(2)} s at a cut inside the clip`
+      : b.throughFade
+        ? (b.seconds <= 0.001 ? "A fade dips briefly through the shot beneath" : `A fade briefly reveals the shot beneath for ${b.seconds.toFixed(2)} s`)
+        : `A shot shows for only ${b.seconds.toFixed(2)} s before switching`;
+    out.push({ id: uniqueId(baseId), kind: "picture", start: seconds(b.from), end: seconds(b.to), what });
+  }
+  return out;
+}
+
+/** Combine closing-check leftovers with quick-scene switches measured directly on `head` in `scope`. */
+function combinedClosingLeft(
+  ctx: Ctx,
+  task: Task,
+  project: Project,
+  head: Timeline,
+  scope: ReadonlyArray<{ start: number; end: number }>,
+  filterExistingToScope: boolean,
+): ClosingLeftover[] {
+  const inScope = (t: number) => scope.some(r => r.start <= t && t <= r.end);
+  const fromAudit = closingLeftOn(ctx, task, head, project.settings.fps);
+  const auditItems = filterExistingToScope ? fromAudit.filter(l => inScope(l.start) || inScope(l.end)) : fromAudit;
+  const briefItems = briefPictureLeftovers(ctx, task, project, head, scope, fromAudit);
+  if (!briefItems.length) return auditItems;
+  return [...auditItems, ...briefItems]
+    .sort((a, b) => a.start - b.start)
+    .slice(0, CLOSING_LEFTOVERS_MOST);
+}
+
+/** Compute the timeline stretches on `head` that `task`'s final review covers. */
+function reviewScopeOn(ctx: Ctx, task: Task, project: Project, head: Timeline): Array<{ start: number; end: number }> {
+  const branch = project.branch ?? "main";
+  const allThreads = ctx.repos.projects.threads(task.projectId);
+  const branchOf = (thread: (typeof allThreads)[number]) =>
+    thread.tasks.find(t => t.kind !== "transcribe")?.context.branch ?? "main";
+  const threads = allThreads.filter(t => branchOf(t) === branch);
+  const projectChanges = threads.flatMap(t => t.changes);
+  const scope = threads.filter(t => t.changes.some(c => c.state === "approved"));
+  const links = scope.length ? ctx.repos.versions.links(task.projectId) : [];
+  const read = (version: string) => ctx.repos.versions.get(task.projectId, version)?.timeline;
+  const made = new Set(runChanges(ctx, task).map(c => c.id));
+  const duration = timelineDuration(head);
+  const touched = mergeRanges(scope
+    .flatMap(thread => threadTimeline({ ...thread, flagged: undefined }, head, links, read, project.settings.fps, project.media, projectChanges)
+      .filter(e => !e.elsewhere && made.has(e.changeId)))
+    .map(e => ({ start: Math.max(0, e.range.start - SCOPE_AROUND), end: Math.min(duration, e.range.end + SCOPE_AROUND) })));
+  const covered = touched.reduce((sum, r) => sum + r.end - r.start, 0);
+  return covered > duration * WHOLE_WHEN ? [{ start: 0, end: seconds(duration) }] : touched.map(r => ({ start: seconds(r.start), end: seconds(r.end) }));
+}
+
+/** Pre-warm cached picture-cut readings for a final review task before building its prompt. */
+export async function warmWatchReviewChecks(ctx: Ctx, check: Task, waitMs = 4000): Promise<void> {
+  if (check.kind !== "watch_review_check" || !check.context.finalReview || !check.context.version) return;
+  try {
+    const task = request(ctx, check);
+    const project = resolveBranchProject(ctx, task.projectId, check.context.branch ?? task.context.branch);
+    const head = resolveTimeline(ctx, project, check.context.version);
+    const scope = reviewScopeOn(ctx, task, project, head);
+    await warmTimelinePictureCuts(ctx, project, head, { waitMs, scope });
+  } catch { /* Non-fatal: final review still proceeds with any cached cuts. */ }
+}
+
 /** Whether the request already has its final review, run or under way. */
 function reviewed(ctx: Ctx, task: Task) {
   return ctx.repos.tasks.select(
@@ -184,6 +313,12 @@ function start(ctx: Ctx, task: Task, watchCheckIds: string[], again = false) {
     },
     createdBy: { type: "scarlet", name: "Scarlet" },
   });
+  try {
+    const full = resolveBranchProject(ctx, task.projectId, project.branch);
+    const tl = resolveTimeline(ctx, full, project.head);
+    const scope = reviewScopeOn(ctx, task, full, tl);
+    void warmTimelinePictureCuts(ctx, full, tl, { waitMs: 0, scope }).catch(() => {});
+  } catch { /* Non-fatal background warm-up. */ }
 }
 
 /** A pass that waited on the editor's calls went in: its request's final review starts now. */
@@ -304,6 +439,23 @@ export function watchReviewCheckContext(ctx: Ctx, check: Task): WatchReviewCheck
     return [{ start: seconds(start), end: seconds(end), name: media.name.replace(/\.(mov|mp4|webm|png)$/i, ""),
       ...(media.graphic?.graphicId && { fromStyle: media.graphic.graphicId }) }];
   })).sort((a, b) => a.start - b.start) : [];
+  // Each video B-roll / overlay insert in scope so the review can inspect its exact entry and exit frames for 1–2 frame scene flashes.
+  const visibleVideoTracks = head.tracks.filter(t => t.kind === "video" && !t.hidden);
+  const baseCameraIds = new Set(
+    (visibleVideoTracks[0]?.clips ?? [])
+      .filter(c => c.kind === "media" && c.enabled !== false && !mediaById.get(c.mediaId)?.source?.url)
+      .map(c => c.kind === "media" ? c.mediaId : ""),
+  );
+  const broll = final ? visibleVideoTracks.flatMap((t, idx) => t.clips.flatMap(c => {
+    if (c.kind !== "media" || c.enabled === false) return [];
+    const media = mediaById.get(c.mediaId);
+    if (media?.kind !== "video") return [];
+    if (idx === 0 && !media.source?.url) return [];
+    if (baseCameraIds.has(c.mediaId)) return [];
+    const start = c.timelineIn, end = clipEnd(c);
+    if (!reviewed.some(r => r.start < end && start < r.end)) return [];
+    return [{ start: seconds(start), end: seconds(end), name: media.name.replace(/\.(mov|mp4|webm|mkv)$/i, "") }];
+  })).sort((a, b) => a.start - b.start) : [];
   const offStyle = final ? askedOffStyle(ctx, task, new Set(styles.flatMap(g => g.graphics.map(gr => gr.id)))) : [];
   return {
     asked: requestText(root),
@@ -318,7 +470,7 @@ export function watchReviewCheckContext(ctx: Ctx, check: Task): WatchReviewCheck
         scope: reviewed,
         joins: [...new Set(versionJoins(head).filter(j => inScope(j.at)).map(j => seconds(j.at)))].sort((a, b) => a - b),
         madeByRequest: [...new Set(appliedEdits.filter(e => made.has(e.changeId)).map(e => e.changeId))],
-        closingCheckLeft: closingLeftOn(ctx, task, head, project.settings.fps).filter(l => inScope(l.start) || inScope(l.end)),
+        closingCheckLeft: combinedClosingLeft(ctx, task, project, head, reviewed, true),
         skills: skills.map(skill => ({ name: skill.name, text: stripFrontmatter(skill.content).trim() })),
         styles: styles.map(g => ({
           name: g.name,
@@ -329,6 +481,7 @@ export function watchReviewCheckContext(ctx: Ctx, check: Task): WatchReviewCheck
         editorNotes: ctx.repos.notes.select("project_id = ? AND state = 'open' AND json_extract(json, '$.mediaId') IS NOT NULL", [task.projectId])
           .map(n => ({ mediaId: n.mediaId!, time: seconds(n.time), text: n.text })),
         graphics,
+        ...(broll.length && { broll }),
         ...(offStyle.length && { askedOffStyle: offStyle }),
         // Every recording the editor added, played or not: a screen recording the edit only took captures from can
         // still carry the editor's outline.
@@ -463,7 +616,12 @@ function finish(ctx: Ctx, check: Task) {
   const retry = () => {
     if (!check.context.recheckingWatchReview) start(ctx, task, check.context.watchCheckIds ?? [], true);
   };
-  const leftNow = () => final ? closingLeftOn(ctx, task, resolveTimeline(ctx, project, project.head!), project.settings.fps) : [];
+  const leftNow = () => {
+    if (!final) return [];
+    const full = resolveBranchProject(ctx, task.projectId, project.branch);
+    const tl = resolveTimeline(ctx, full, project.head!);
+    return combinedClosingLeft(ctx, task, full, tl, reviewScopeOn(ctx, task, full, tl), false);
+  };
   if (project.head !== check.context.version) {
     if (check.context.recheckingWatchReview) flagLeftovers(ctx, task, branch, leftNow());
     return retry();
@@ -517,8 +675,11 @@ export function checkWatchReviews(ctx: Ctx, task: Task) {
       if (task.context.finalReview) {
         const project = resolveBranchProject(ctx, req.projectId, task.context.branch ?? req.context.branch);
         if (project.head === task.context.version) reportPlayback(ctx, req, task, []);
-        if (project.head) flagLeftovers(ctx, req, { branch: task.context.branch, branchId: task.context.branchId },
-          closingLeftOn(ctx, req, resolveTimeline(ctx, project, project.head), project.settings.fps));
+        if (project.head) {
+          const tl = resolveTimeline(ctx, project, project.head);
+          flagLeftovers(ctx, req, { branch: task.context.branch, branchId: task.context.branchId },
+            combinedClosingLeft(ctx, req, project, tl, reviewScopeOn(ctx, req, project, tl), false));
+        }
       }
       return;
     }
@@ -530,8 +691,11 @@ export function checkWatchReviews(ctx: Ctx, task: Task) {
       // A pass still waiting on the editor's calls is reviewed once it goes in; one no review will read is flagged now.
       if (!started && !reviewed(ctx, task) && !runChanges(ctx, task).some(c => c.state === "ready")) {
         const project = resolveBranchProject(ctx, task.projectId, task.context.branch);
-        if (project.head) flagLeftovers(ctx, task, { branch: task.context.branch, branchId: task.context.branchId },
-          closingLeftOn(ctx, task, resolveTimeline(ctx, project, project.head), project.settings.fps));
+        if (project.head) {
+          const tl = resolveTimeline(ctx, project, project.head);
+          flagLeftovers(ctx, task, { branch: task.context.branch, branchId: task.context.branchId },
+            combinedClosingLeft(ctx, task, project, tl, reviewScopeOn(ctx, task, project, tl), false));
+        }
       }
     } else if (task.kind === "watch_review_check") {
       finish(ctx, task);

@@ -84,7 +84,7 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
       job = (async () => {
         const [{ project }, tl] = await Promise.all([getProject(), peekTimeline(version)]);
         const [framed, cuts] = await Promise.all([framedOn(null, tl, smallTextUnder),
-          getPerception().cutsOn(tl, project, { wait: 0 }).catch(without("where the recordings cut", undefined))]);
+          getPerception().cutsOn(tl, project, { wait: 10 }).catch(without("where the recordings cut", undefined))]);
         const brief = briefPictures(tl, project.media, project.settings, BRIEF_PICTURE_SECONDS, cuts?.cuts);
         const returns = returnFramings(tl, project.media, project.settings, { windowSeconds: returnFramingUnder, existingBrief: brief });
         const motions = cameraMotions(tl, project.media, project.settings);

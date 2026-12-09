@@ -207,6 +207,8 @@ interface MediaPicture {
   heldStatic?: boolean;
   /** One picture on every project frame (`fillsFrames`). */
   filled: boolean;
+  /** Clamp unclocked mid-clip seeks by `trim=end` rather than `trim=duration` so a late seek never reads past `sourceOut`. */
+  trimByEnd?: boolean;
   /** Read from a file whose clock ticks once a frame (`FRAME_CLOCKED`). */
   countsFrames: boolean;
   toneMap: string[];
@@ -463,7 +465,7 @@ async function writeFilterGraph(
     stack = out;
   };
 
-  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { copyOpaque, still, cudaScale, sharedStart, clock, held, heldStatic, filled, countsFrames, toneMap, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
+  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { copyOpaque, still, cudaScale, sharedStart, clock, held, heldStatic, filled, trimByEnd, countsFrames, toneMap, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
     const speed = clip.speed ?? 1;
     const tenBit = !!hdrOutput && !!sourceHdr;
     const freeze = Boolean(clip.freezeFrame) || Boolean(heldStatic);
@@ -542,7 +544,7 @@ async function writeFilterGraph(
       if (opts.singleFrame && (reversed || ramped)) {
         chain.push("trim=end_frame=1", "setpts=PTS-STARTPTS");
       } else {
-        chain.push(sharedStart === undefined ? `trim=duration=${fnum(srcDur)}`
+        chain.push(sharedStart === undefined ? (trimByEnd ? `trim=end=${fnum(srcDur)}` : `trim=duration=${fnum(srcDur)}`)
           : `trim=start=${fnum(sharedStart)}:end=${fnum(sharedStart + p.vis)}`);
         if (reversed) chain.push("setpts=PTS-STARTPTS", "reverse", "setpts=PTS-STARTPTS");
         if (ramped && rampSlices) chain.push(`setpts='(${speedRampPtsExpr(rampSlices)})/TB'`);
@@ -597,20 +599,24 @@ async function writeFilterGraph(
           chain.push(`setpts=(PTS-STARTPTS)${div}`);
         }
         if (localStart > 0) chain.push(`setpts=PTS${offset(localStart)}`);
-      } else if (clock?.graphicOffset !== undefined) {
+      } else if (clock && ("graphicOffset" in clock || "offset" in clock || "clipOffset" in clock)) {
         // Bound the source before extending its final frame: a trim must never pull in the
-        // next picture. One extra tick supplies the fps filter's lookahead at EOF, including
-        // at slow speeds. The overlay window still owns the exact end, and alpha is preserved.
+        // next picture (or a picture before `sourceIn`). One extra tick supplies the fps
+        // filter's lookahead at EOF, including at slow speeds. The overlay window still owns
+        // the exact end, and alpha is preserved.
+        const trimSpec = "minStart" in clock ? `start_pts=${clock.minStart}:end_pts=${clock.end}` : `end_pts=${clock.end}`;
+        const ptsOffset = "graphicOffset" in clock ? clock.graphicOffset : "offset" in clock ? clock.offset : clock.clipOffset;
         clipTime.push(`settb=1/${fnum(clock.rate, 12)}`, `setpts=PTS+${clock.start}`,
-          `trim=end_pts=${clock.end}`, "tpad=stop_mode=clone:stop=1", "settb=AVTB",
-          `setpts=PTS${div}${signed(clock.graphicOffset, "/TB")}`);
+          `trim=${trimSpec}`, "tpad=stop_mode=clone:stop=1", "settb=AVTB",
+          `setpts=PTS${div}${ptsOffset ? signed(ptsOffset, "/TB") : ""}`);
       } else if (clock) {
         // Recover the source tick from each timestamp, including millisecond-rounded recordings
         // and their finer-clocked preview copies. Never count decoded frames across a gap.
         clipTime.push(`settb=1/${fnum(clock.rate, 12)}`, `setpts=PTS${signed(clock.start - clock.origin)}`,
           `trim=start_pts=0:end_pts=${clock.end - clock.origin}`);
       } else {
-        clipTime.push(sharedStart === undefined ? `trim=duration=${fnum(still ? p.vis : p.vis * speed)}`
+        const trimDur = fnum(still ? p.vis : p.vis * speed);
+        clipTime.push(sharedStart === undefined ? (trimByEnd ? `trim=end=${trimDur}` : `trim=duration=${trimDur}`)
           : `trim=start=${fnum(sharedStart)}:end=${fnum(sharedStart + p.vis)}`);
         clipTime.push(`setpts=(PTS-STARTPTS)${div}${localStart > 0 ? offset(localStart) : ""}`);
       }
@@ -637,7 +643,7 @@ async function writeFilterGraph(
     // Overlay shows a layer's last picture for one project frame, however long its source showed it, and of two
     // pictures that land on one frame it shows the first. Filled, the layer has one picture on every frame: each
     // held until the next, and the last to the end of its stream.
-    const onCanvasFrames = filled && !smooth && !(ramped && !opts.singleFrame);
+    const onCanvasFrames = (filled || Boolean(clock)) && !smooth && !(ramped && !opts.singleFrame);
     // Convert the unshifted timestamps first so real gaps are preserved. The overlay
     // still owns the exact cut. When rounding down, it can need one last picture.
     const frameShift = onCanvasFrames && !clock ? wholeFrameShift(clip, media.get(clip.mediaId), p, fps) : undefined;
@@ -645,11 +651,12 @@ async function writeFilterGraph(
       chain.push(onFrames, `setpts=PTS+${frameShift}`);
       if (frameShift < (p.pos - FRAME_SLACK) * fps) chain.push("tpad=stop_mode=clone:stop=1");
     } else {
-      if (!clock && shift !== 0) chain.push(`setpts=PTS${offset(shift)}`);
+      if (clock && "segmentShift" in clock && clock.segmentShift) chain.push(`setpts=PTS${signed(clock.segmentShift, "/TB")}`);
+      else if (!clock && shift !== 0) chain.push(`setpts=PTS${offset(shift)}`);
       if (onCanvasFrames) chain.push(onFrames);
     }
     if (clock) {
-      if (clock.shift !== undefined) chain.push(`setpts=PTS${signed(clock.shift)}`);
+      if ("shift" in clock && clock.shift !== undefined) chain.push(`setpts=PTS${signed(clock.shift)}`);
       chain.push("trim=start_pts=0");
     }
     const check = onCanvasFrames ? coverChecks.get(clip) : undefined;
@@ -976,7 +983,7 @@ async function writeFilterGraph(
           })
           : undefined;
         const heldStatic = Boolean(graphicHold);
-        const clock = opts.singleFrame || heldStatic ? undefined : sectionPictureClock(clip, asset, visible, fps, track.effects);
+        const clock = opts.singleFrame || heldStatic || shared ? undefined : sectionPictureClock(clip, asset, visible, fps, track.effects);
         const holdSeek = graphicHold
           ? Math.max(graphicHold.start + (graphicHold.start <= 1e-6 ? 0 : 0.5 / asset.fps!), Math.min(visWin.start, graphicHold.end - 1.5 / asset.fps!))
           : undefined;
@@ -1055,6 +1062,9 @@ async function writeFilterGraph(
           heldStatic,
           // A single frame already seeks to the picture shown at its time.
           filled: !opts.singleFrame && fillsFrames(clip, asset, fps),
+          trimByEnd: !opts.singleFrame && !still && !freeze && !heldStatic && !reversed && !ramped && !shared && !clock &&
+            firstPicture === 0 && pictureSeek > 0 && pictureDuration > (asset.fps ? 1.5 / asset.fps : 0.08) &&
+            Math.abs(pictureSeek * (asset.fps || fps) - Math.round(pictureSeek * (asset.fps || fps))) > 1e-4,
           // A preview copy is an MP4, on a fine clock whatever its original's.
           countsFrames: !proxy && FRAME_CLOCKED.test(file),
           // A preview copy of an HDR file is SDR already. One of a Log file is as shot, as the file is.

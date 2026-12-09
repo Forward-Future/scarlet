@@ -15,6 +15,7 @@ import { resolveBranchHeader } from "../services/branches.js";
 import { now } from "../db.js";
 import { isEditReply } from "../services/editConversation.js";
 import { followUpInstruction, taskPrompt } from "../services/taskPrompts.js";
+import { warmWatchReviewChecks } from "../services/watchReviewCheck.js";
 import { readPassRepeats } from "../services/passRepeats.js";
 import { callSentBack, prepareNextDecision } from "../services/changes.js";
 import { jsonBody, requireProjectHeader, requireScoped } from "./util.js";
@@ -214,12 +215,14 @@ export function taskRoutes(ctx: Ctx) {
   // Called by agent hosts before each run. workDir is the task artifact directory on the host; timeLimit is the run's
   // limit in minutes; shell=0 is for a run its host relaunched without its harness's shell (Codex where Windows has no
   // MXC sandbox), whose prompt mustn't say it has one.
-  r.on("GET", ["/tasks/:taskId/prompt", "/projects/:projectId/tasks/:taskId/prompt"], (c) => {
+  r.on("GET", ["/tasks/:taskId/prompt", "/projects/:projectId/tasks/:taskId/prompt"], async (c) => {
     const { workDir, fresh, timeLimit, shell } = z.object({ workDir: z.string().max(4096).regex(/^[^\r\n]*$/).optional(), fresh: z.enum(["1", "true"]).optional(),
       timeLimit: z.coerce.number().int().positive().max(24 * 60).optional(), shell: z.enum(["0", "false"]).optional() })
       .parse({ workDir: c.req.query("workDir") || undefined, fresh: c.req.query("fresh") || undefined, timeLimit: c.req.query("timeLimit") || undefined,
         shell: c.req.query("shell") || undefined });
-    return c.json(taskPrompt(ctx, requireTask(c.req.param("taskId"), c.req.param("projectId")), { workDir, fresh: !!fresh, timeLimitMinutes: timeLimit, ...(shell && { shell: false }) }));
+    const task = requireTask(c.req.param("taskId"), c.req.param("projectId"));
+    if (task.kind === "watch_review_check") await warmWatchReviewChecks(ctx, task);
+    return c.json(taskPrompt(ctx, task, { workDir, fresh: !!fresh, timeLimitMinutes: timeLimit, ...(shell && { shell: false }) }));
   });
 
   // `withdrawn`: the editor took the request back with ⌘Z, and nothing is learned from its words. Stop this edit sends

@@ -249,3 +249,90 @@ it("preserves a graphic's transparent tail and never shows the next frame beyond
   expect(tail[0]).toBeGreaterThan(150);
   expect(tail[frame]).toBe(whole[74 * frame]);
 });
+
+it("never leaks the next scene frame past sourceOut on off-grid 23.976fps B-roll across section boundaries", async () => {
+  const rate = 24000 / 1001;
+  const project = createProject("BrollCut", { width, height, fps: 29.970035857375514 });
+  const asset = {
+    id: "broll", name: "Broll", kind: "video" as const, path: "broll-23976.mp4", hash: "broll",
+    width, height, fps: rate, duration: 14.014, hasAlpha: false, hasAudio: false,
+    previewClock: { frameRate: "24000/1001", startPts: 0, videoStart: 0 },
+  };
+  project.media.push(asset);
+  const timeline = emptyTimeline(project.id);
+  // Scene A = luma 180 for frames 0..320 (0..13.347s), Scene B = luma 60 from frame 321 (13.388375s) onward.
+  await ff(
+    "-f", "lavfi", "-i", `nullsrc=s=${width}x${height}:r=24000/1001:d=14.014,geq=lum='if(lt(N,321),180,60)':cb=128:cr=128`,
+    "-c:v", "libx264", "-qp", "0", "-bf", "0", path.join(dir, asset.path),
+  );
+  // Placed at a fractional frame (like an agent B-roll insert after earlier cuts), trimmed right before frame 321.
+  const timelineIn = 889.0314;
+  const sourceOut = 13.388;
+  const clip = makeMediaClip(asset.id, 0, sourceOut, timelineIn);
+  timeline.tracks[0]!.clips = [clip];
+  const projFps = project.settings.fps;
+  // Section starting mid-clip at frame 27000 (~900.8998s), spanning the clip exit at 902.4194s.
+  const startFrame = 27000, endFrame = 27055;
+  const renderSection = async (withClock: boolean, patch?: Partial<typeof clip>) => {
+    if (!withClock) delete (asset as Partial<typeof asset>).previewClock;
+    else asset.previewClock = { frameRate: "24000/1001", startPts: 0, videoStart: 0 };
+    Object.assign(clip, { speed: 1, videoFadeOut: 0, transform: undefined, ...patch });
+    const graph = await buildFilterGraph(project, timeline, { start: startFrame / projFps, end: endFrame / projFps }, {
+      mediaRoot: dir, width, height, pictureOnly: true,
+    });
+    try {
+      const pixels = await ff(...graph.args, "-fps_mode", "passthrough", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-");
+      expect(pixels.length).toBe((endFrame - startFrame) * width * height * 1.5);
+      return Array.from({ length: endFrame - startFrame }, (_, i) => pixels[i * width * height * 1.5]!);
+    } finally { await graph.cleanup(); }
+  };
+  // 1. Plain off-grid video with verified previewClock: every active frame must be Scene A (~180), then black canvas (~16); NEVER Scene B (~60).
+  const lumas = await renderSection(true);
+  expect(lumas.slice(0, 46).every(l => l > 150)).toBe(true);
+  expect(lumas.slice(46).every(l => l < 30)).toBe(true);
+  // 2. Cropped & slightly retimed B-roll with verified previewClock: still never leaks Scene B.
+  const cropped = await renderSection(true, { transform: { x: 0, y: 0, scale: 1.06, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0.05 } });
+  expect(cropped.slice(0, 46).every(l => l > 150)).toBe(true);
+  expect(cropped.slice(46).every(l => l < 30)).toBe(true);
+  // 3. Fallback without previewClock: trim=end still prevents reading frame 321 past sourceOut.
+  const unclocked = await renderSection(false);
+  expect(unclocked.slice(0, 46).every(l => l > 150)).toBe(true);
+  expect(unclocked.slice(46).every(l => l < 30)).toBe(true);
+  // 4. Segment cache key changes from legacy placement for off-grid video now using sectionPictureClock.
+  asset.previewClock = { frameRate: "24000/1001", startPts: 0, videoStart: 0 };
+  Object.assign(clip, { speed: 1, videoFadeOut: 0, transform: undefined });
+  const key = (previousMix?: 5) => segmentKey(project, timeline, { start: startFrame / projFps, end: endFrame / projFps },
+    { quality: "preview", pictureOnly: true, previousMix });
+  expect(key()).not.toBe(key(5));
+});
+
+it("never leaks the frame before sourceIn when a clip starts right on a scene cut", async () => {
+  const rate = 24000 / 1001;
+  const project = createProject("BrollStart", { width, height, fps: 29.970035857375514 });
+  const asset = {
+    id: "broll-in", name: "BrollIn", kind: "video" as const, path: "broll-start.mp4", hash: "broll-in",
+    width, height, fps: rate, duration: 4, hasAlpha: false, hasAudio: false,
+    previewClock: { frameRate: "24000/1001", startPts: 0, videoStart: 0 },
+  };
+  project.media.push(asset);
+  const timeline = emptyTimeline(project.id);
+  // Scene A = luma 60 for frames 0..47, Scene B = luma 180 from frame 48 (2.002s) onward.
+  await ff(
+    "-f", "lavfi", "-i", `nullsrc=s=${width}x${height}:r=24000/1001:d=4,geq=lum='if(lt(N,48),60,180)':cb=128:cr=128`,
+    "-c:v", "libx264", "-qp", "0", "-bf", "0", path.join(dir, asset.path),
+  );
+  const clip = makeMediaClip(asset.id, 48 / rate, 3.5, 10.001);
+  timeline.tracks[0]!.clips = [clip];
+  const projFps = project.settings.fps;
+  const startFrame = 295, endFrame = 315;
+  const graph = await buildFilterGraph(project, timeline, { start: startFrame / projFps, end: endFrame / projFps }, {
+    mediaRoot: dir, width, height, pictureOnly: true,
+  });
+  try {
+    const pixels = await ff(...graph.args, "-fps_mode", "passthrough", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-");
+    const lumas = Array.from({ length: endFrame - startFrame }, (_, i) => pixels[i * width * height * 1.5]!);
+    // Every visible frame is either black canvas (< 30) before clip start or Scene B (> 150); NEVER Scene A (~60).
+    expect(lumas.every(l => l < 30 || l > 150)).toBe(true);
+    expect(lumas.some(l => l > 150)).toBe(true);
+  } finally { await graph.cleanup(); }
+});
