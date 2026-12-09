@@ -431,6 +431,12 @@ export function countReviewDecisions(
     ? continuousBrollSections(options.head, options.media)
     : undefined;
   const countedBrollSections = new Set<string>();
+  const countedEdits = new Set<string>();
+  const allPendingEditRefs = scoped.tasks.flatMap(t =>
+    editsVideo(t) && PENDING_STATES.has(t.state) && t.context.changeId && t.context.editIndex !== undefined
+      ? [{ changeId: t.context.changeId, spot: t.context.editIndex }]
+      : [],
+  );
   let count = 0;
 
   for (const thread of buildThreads(scoped)) {
@@ -460,17 +466,15 @@ export function countReviewDecisions(
     const decidedChanges = new Set(
       thread.changes.filter(c => c.state === "approved" && (c.appliedReview || c.approvedSpots)).map(c => c.id),
     );
-    const pendingEditRefs = thread.tasks.flatMap(t =>
-      PENDING_STATES.has(t.state) && t.context.changeId && t.context.editIndex !== undefined
-        ? [{ changeId: t.context.changeId, spot: t.context.editIndex }]
-        : [],
-    );
     const countedBrollSpans: TimeRange[] = [];
 
     for (const edit of edits) {
       if (edit.rejected || !edit.check) continue;
       if (keptKeys.has(editReviewKey(edit)) || (!edit.recheck && !edit.reviewRef && decidedChanges.has(edit.changeId))) continue;
-      if (pendingEditRefs.some(ref => matchesEdit(edit, ref))) continue;
+      if (allPendingEditRefs.some(ref => matchesEdit(edit, ref))) continue;
+      const editId = `${edit.changeId}/${edit.spot}`;
+      if (countedEdits.has(editId)) continue;
+      countedEdits.add(editId);
       if (!edit.decision && !edit.beforeCut && !edit.marker && edit.kind === "broll") {
         const section = brollSections ? brollSectionForEdit(brollSections, edit.range) : undefined;
         if (section) {

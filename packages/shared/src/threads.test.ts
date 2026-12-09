@@ -348,6 +348,20 @@ describe("buildThreads", () => {
     const bothBranches = { notes: [], tasks: [run, shortRun], changes: [flaggedEdit, flaggedCut, todoMarkers, openCall, shortSafe] };
     expect(countReviewDecisions(bothBranches, undefined, { branch: "main" })).toBe(5);
     expect(countReviewDecisions(bothBranches, undefined, { branch: "short 1" })).toBe(0);
+
+    // An unkept edit owned by one thread and also flagged by another thread counts once, and drops to 0 while being revised.
+    const otherRun = task("other_run", { state: "done", context: { threadId: "other_request", branch: "main" }, createdAt: at(1) });
+    const crossFlagged = {
+      ...flaggedEdit,
+      flags: [{ spot: 0, check: "Speaker stays shifted left.", taskId: otherRun.id, at: at(4) }],
+    };
+    expect(countReviewDecisions({ notes: [], tasks: [run, otherRun], changes: [crossFlagged] })).toBe(1);
+    const revisingCrossFlagged = task("rev_cross", {
+      kind: "revise", state: "running",
+      context: { threadId: "request", branch: "main", changeId: flaggedEdit.id, editIndex: 0 },
+      createdAt: at(5),
+    });
+    expect(countReviewDecisions({ notes: [], tasks: [run, otherRun, revisingCrossFlagged], changes: [crossFlagged] })).toBe(0);
   });
 });
 

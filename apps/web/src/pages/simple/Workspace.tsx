@@ -80,7 +80,7 @@ import { AppliedEditCard, CallCard, RejectedEditCard, SuggestionCard, UndoError 
 import { useRevisionMotion } from "./useRevisionMotion";
 import { ReviewRail } from "./ReviewRail";
 import { guessWorkingThumbnail } from "./workingThumbnail";
-import { doneInTimelineOrder, RailStore, ReviewRailContext, type RailRow, type RailSection, type UnifiedRailRow } from "./railStore";
+import { doneInTimelineOrder, mergeReviewChecks, RailStore, ReviewRailContext, type RailRow, type RailSection, type UnifiedRailRow } from "./railStore";
 import { useHandedOffModel } from "../../lib/workingModel";
 import { showRequestInChat, TimelineWorking } from "../../components/review/TimelineWorking";
 import { Turn, useTurnHistory } from "./Turn";
@@ -1298,9 +1298,6 @@ export function Workspace() {
   const shownEdit = actions.showing;
   const reviewed = useReviewed(current.id, focusThread);
   const revisingEdit = useRevising(focusThread);
-  const reviewRange = shownEdit?.check && !reviewed(shownEdit) && !revisingEdit(shownEdit)
-    ? shownEdit.checks?.[threadTimeline.checkIndex ?? -1]?.reviewRange ?? shownEdit.reviewRange ?? shownEdit.checks?.findLast(c => c.reviewRange)?.reviewRange
-    : undefined;
   const shownAt = shownEdit && (shownEdit.at ?? shownEdit.range.start);
   // The applied edit on screen, so Revise is about it and not a proposal still waiting.
   // An edit another request made is open here when this request flagged it (`Thread.flagged`).
@@ -1319,6 +1316,17 @@ export function Workspace() {
   const openRailRow = (reviewingEdit && focusThread ? railView.findForEdit(focusThread.id, reviewingEdit) : undefined)
     ?? (openCall && passThread ? railView.findForCall(passThread.id, openCall.index) : undefined)
     ?? (reviewingEdit || openCall ? railView.findOpen() : undefined);
+  const cardEdit = useMemo(
+    () => (reviewingEdit ? mergeReviewChecks(reviewingEdit, openRailRow) : undefined),
+    [reviewingEdit, openRailRow],
+  );
+  const reviewCheckEdit = cardEdit ?? shownEdit;
+  const reviewCheckWaiting = cardEdit && cardEdit !== reviewingEdit
+    ? !!openRailRow?.needs && !openRailRow.pending
+    : !!shownEdit && !reviewed(shownEdit) && !revisingEdit(shownEdit);
+  const reviewRange = reviewCheckEdit?.check && reviewCheckWaiting
+    ? reviewCheckEdit.checks?.[threadTimeline.checkIndex ?? -1]?.reviewRange ?? reviewCheckEdit.reviewRange ?? reviewCheckEdit.checks?.findLast(c => c.reviewRange)?.reviewRange
+    : undefined;
   const openItemRootKey = reviewingEdit ? `edit:${editKey(reviewingEdit.previous[0] ?? reviewingEdit)}`
     : openCall && listening ? `call:${listening.key}`
     : undefined;
@@ -1694,6 +1702,7 @@ export function Workspace() {
   // Every request's unresolved Needs review flags stay on the timeline. Their chat lists already load positions on the
   // current working cut. Use those positions only, so old versions cannot put a dot at the wrong time.
   const showOtherFlags = !suggestion && !listening && !source;
+  const workingEditKeys = new Set(railView.sections.working.flatMap(r => r.members.map(m => editKey(m.edit))));
   const drawnChecks = new Set([...numberedDots, ...passDots].filter(dot => dot.state === "check").map(dot => dot.edit));
   const otherFlags = showOtherFlags ? [...ordered].reverse().flatMap(thread => {
     const review = backgroundReview.get(thread.id);
@@ -1701,7 +1710,7 @@ export function Workspace() {
     return review.markers.flatMap(({ edit, state }) => {
       if (state !== "check") return [];
       const key = editKey(edit);
-      if (drawnChecks.has(key)) return [];
+      if (drawnChecks.has(key) || workingEditKeys.has(key)) return [];
       drawnChecks.add(key);
       const at = edit.reviewRange?.start ?? edit.at ?? edit.range.start;
       const rawDot: TimelineDot = { ...editDot(thread, edit, `${shortTitle(thread.title)} · ${clockLabel(at)}`, at),
@@ -1925,8 +1934,10 @@ export function Workspace() {
   const upcomingCall = onCall ? (nextAfterCallDecision && "call" in nextAfterCallDecision ? nextAfterCallDecision.call : undefined) : nextCallAfterKeep;
   const upcomingEdit = onCall ? (nextAfterCallDecision && "edit" in nextAfterCallDecision ? nextAfterCallDecision.edit : undefined) : nextEditAfterKeep;
   const editRevision = reviewingEdit ? revisingEdit(reviewingEdit) : undefined;
-  const editRevisionTask = editRevision ? tasks.find(t => t.id === editRevision.id) : undefined;
-  const editSentBack = !!editRevision;
+  const openWorkingTaskId = !editRevision && openRailRow?.pending ? openRailRow.workingTaskIds?.[0] : undefined;
+  const editRevisionTask = editRevision ? tasks.find(t => t.id === editRevision.id)
+    : openWorkingTaskId ? tasks.find(t => t.id === openWorkingTaskId) : undefined;
+  const editSentBack = !!editRevision || !!openWorkingTaskId;
   // A revision that stopped to ask the editor something keeps its edit's card up, with the question on it. The edit is
   // still in the video as it was, so it plays and compares as before; only its decisions wait for the answer.
   const editAsks = editRevisionTask?.state === "waiting_for_user" && editRevisionTask.question ? editRevisionTask : undefined;
@@ -2419,7 +2430,7 @@ export function Workspace() {
   const editAlreadyKept = !editAppliedInDone && !!reviewingEdit && !!focusThread && (!openMoment || reviewed(reviewingEdit))
     && openEditRow?.section === "done";
   const editCard = reviewingEdit && !reviewingEdit.rejected && shownChange && focusThread && (!editSentBack || !!editAsks)
-    ? <AppliedEditCard projectId={current.id} focusThread={focusThread} reviewingEdit={reviewingEdit}
+    ? <AppliedEditCard projectId={current.id} focusThread={focusThread} reviewingEdit={cardEdit ?? reviewingEdit}
         editDid={editDid} selectedMoment={threadTimeline.selectedMoment} skippedInCard={skippedInCard} showCutResult={showCutResult}
         shownMarker={shownMarker} reviewRange={reviewRange} onPlayCheck={threadTimeline.playCheck} visiting={visiting}
         beforeCut={beforeCut} cutBeforeTimeline={cutBefore.timeline} cutBeforeError={cutBefore.error} onRetryCutBefore={cutBefore.retry}
