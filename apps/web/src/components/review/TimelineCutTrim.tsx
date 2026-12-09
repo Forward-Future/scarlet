@@ -18,7 +18,7 @@ export const CUT_PRECISE_DOWN_PX = 12;
 const MEET_PX = 8;
 
 export interface CutEdgeReadout {
-  /** Plain-language summary of what this move changes (e.g. “Put back “really””, “Take out “felt””, “Put back whole cut”). */
+  /** Plain-language summary of what this move changes (e.g. “Put back “really””, “Cut “felt””, “Put back whole cut”). */
   text: string;
   /** Semantic tone for the readout text. */
   tone: "put-back" | "take-out" | "neutral";
@@ -43,7 +43,7 @@ export interface CutAdjustOptions {
   stops?: { start?: CutStop; end?: CutStop };
   /** Visual tone matching the open band: coral for an applied cut, amber for a waiting call, light for a timed edit. */
   tone?: "cut" | "call" | "edit";
-  /** Prefix for the live band duration pill while dragging ("Took out", "Takes out", or the edit kind like "Text" / "Zoom"). */
+  /** Prefix for the live band duration pill while dragging ("Cut", or the edit kind like "Text" / "Zoom"). */
   bandPrefix?: string;
   /** Live band label when both edges are pulled together to zero (default "Put back"). */
   removeLabel?: string;
