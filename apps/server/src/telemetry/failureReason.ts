@@ -1,4 +1,4 @@
-import type { FailureReason, Render, Task } from "@scarlet/shared";
+import { MODEL_RATE_LIMIT, modelAccessFailure, type FailureReason, type Render, type Task } from "@scarlet/shared";
 
 /**
  * Why a request or an export failed, read here off the words the host, the agent's CLI or the engine left on it. Only
@@ -13,11 +13,6 @@ type Rule = readonly [FailureReason, RegExp];
 const HOST_STOPPED: Rule = ["timeout", /^(?:timed out|stalled)\b/i];
 const OUT_OF_DISK: Rule = ["out_of_disk",
   /ENOSPC|no space left|disk (?:is )?full|not enough (?:free )?(?:disk )?space|enough free disk space|insufficient (?:disk |storage )?space/i];
-
-const RATE_LIMITED: Rule = ["rate_limited", new RegExp([
-  /rate[ _-]?limit|usage limit|limit reached|hit your (?:usage )?limit|(?:5|five)-hour limit|weekly limit/,
-  /quota|resource[ _-]?exhausted|\b429\b|too many requests|out of (?:credits|usage)|credit balance|exceeded your/,
-].map(re => re.source).join("|"), "i")];
 
 const FILE_ACCESS: Rule = ["file_access", /\b(?:EBUSY|EPERM|EACCES):[^\n]*?\b(?:rename|unlink|mkdir|open|link)\b/i];
 
@@ -41,17 +36,10 @@ const TRANSCRIPTION: readonly Rule[] = [
     /invalid data found|moov atom not found|error opening input|could(?:n['’]t| not) (?:open|read|decode)/,
     /unsupported (?:codec|format)|no audio|ENOENT|no such file|EACCES|permission denied/,
   ].map(re => re.source).join("|"), "i")],
-  RATE_LIMITED,
+  ["rate_limited", MODEL_RATE_LIMIT],
 ];
 
 const AGENT: readonly Rule[] = [
-  ["agent_not_signed_in", new RegExp([
-    /not logged in|not signed in|please (?:run \/login|log ?in|sign in)|run (?:\w+ )?login\b|\/login\b|log ?in again|sign in again/,
-    /invalid (?:api[ _-]?key|x-api-key|bearer|authentication)|authentication(?:_error| required| failed| error)/,
-    /unauthenticated|not authenticated|unauthori[sz]ed|\b401\b/,
-    /token (?:has )?(?:expired|been revoked|is invalid)|credentials? (?:are |is )?(?:missing|invalid|expired)/,
-  ].map(re => re.source).join("|"), "i")],
-  RATE_LIMITED,
   ["model_unavailable", new RegExp([
     /model.{0,100}?(?:not (?:found|supported|available)|does ?n[o’']t exist|may not exist|isn['’]t (?:supported|available)|unavailable|not have access)/,
     /(?:unknown|invalid|unsupported) model|no such model|model_not_found/,
@@ -102,7 +90,7 @@ export function taskFailureReason(task: Pick<Task, "kind" | "error" | "interrupt
   // The host or the engine stopped the run: a quit, a pause, or a worker that went missing while Scarlet stayed open.
   if (task.interrupted) return task.lostWorker ? "crashed" : "interrupted";
   if (task.kind === "transcribe") return match([...TRANSCRIPTION, ...LAST], error) ?? (/interrupted/i.test(error) ? "interrupted" : "other");
-  return match([...AGENT, ...LAST], error) ?? (/interrupted/i.test(error) ? "interrupted" : "other");
+  return modelAccessFailure(error) ?? match([...AGENT, ...LAST], error) ?? (/interrupted/i.test(error) ? "interrupted" : "other");
 }
 
 const RENDER: readonly Rule[] = [

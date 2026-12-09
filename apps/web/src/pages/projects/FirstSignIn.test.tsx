@@ -5,7 +5,9 @@ import { MemoryRouter, Route, Routes, useParams } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentAvailability, AgentHost } from "@scarlet/shared";
 import { api } from "../../lib/client";
-import { desktop, type HostStatus } from "../../lib/desktop";
+import { desktop, type AgentLoginStatus, type HostStatus } from "../../lib/desktop";
+import * as usage from "../../lib/usageCheckpoints";
+import { SIGN_IN_ORDER } from "./FirstSignIn";
 import { buildDb } from "../../lib/mock/fixtures";
 import { useHostsStore } from "../../stores/hosts";
 import { useProjectStore } from "../../stores/project";
@@ -30,6 +32,7 @@ beforeEach(() => {
   vi.spyOn(desktop, "onHostStatus").mockResolvedValue(() => {});
   vi.spyOn(desktop, "onAgentLogin").mockResolvedValue(() => {});
   vi.spyOn(desktop, "agentLoginStatus").mockResolvedValue(null);
+  vi.spyOn(usage, "recordCheckpoint").mockResolvedValue(undefined);
   useProjectStore.setState({ list: [], listStatus: "ready" });
   useHostsStore.setState({ hosts: [], status: "ready", load: async () => {} });
   container = document.createElement("div");
@@ -53,6 +56,36 @@ const show = () => act(async () => root.render(<MemoryRouter><Routes>
   <Route path="/" element={<ProjectsPage />} /><Route path="/p/:id" element={<Opened />} />
 </Routes></MemoryRouter>));
 const button = (text: string) => [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === text);
+const steps = () => vi.mocked(usage.recordCheckpoint).mock.calls.map(([event]) => event);
+
+it.each(["done", "failed", "cancelled"] as const)("tracks only the original sign-in through %s even after leaving the screen", async state => {
+  const id = SIGN_IN_ORDER[0]!;
+  vi.spyOn(desktop, "hostStatus").mockResolvedValue(localHost([agent(id, { installed: false })]));
+  vi.spyOn(desktop, "agentInstall").mockResolvedValue("installed");
+  const waiting: AgentLoginStatus = { agent: id, state: "waiting", acceptsCode: true };
+  vi.spyOn(desktop, "agentLoginStart").mockResolvedValue(waiting);
+  const listeners = new Set<(s: AgentLoginStatus) => void>();
+  vi.mocked(desktop.onAgentLogin).mockImplementation(async f => {
+    listeners.add(f);
+    return () => { listeners.delete(f); };
+  });
+  await show();
+  await act(async () => container.querySelector<HTMLButtonElement>(".first-sign-in-choice button")!.click());
+  await act(async () => root.render(null));
+  expect(listeners.size).toBe(1);
+  await act(async () => {
+    for (const listener of listeners) {
+      listener({ ...waiting, agent: SIGN_IN_ORDER[1]!, state: "done" });
+      listener(waiting);
+      listener({ ...waiting, state, message: "private details" });
+      listener({ ...waiting, state });
+    }
+  });
+  expect(listeners.size).toBe(0);
+  expect(steps()).toEqual(["shown", "sign_in_started", "install_started", "sign_in_waiting",
+    state === "done" ? "signed_in" : state === "failed" ? "sign_in_failed" : "cancelled"]
+    .map(step => ({ event: "onboarding.progress", step })));
+});
 
 it("opens on signing in while no model is ready, and lets the editor try a sample project first", async () => {
   vi.spyOn(desktop, "hostStatus").mockResolvedValue(localHost([agent("gemini", { installed: false }), agent("claude"), agent("codex", { installed: false })]));
@@ -76,6 +109,7 @@ it("opens on signing in while no model is ready, and lets the editor try a sampl
   await act(async () => button("Sign in")!.click());
   expect(container.querySelector(".first-sign-in")).not.toBeNull();
   expect(localStorage.getItem("scarlet.signInLater")).toBeNull();
+  expect(steps()).toEqual(["shown", "sample", "shown"].map(step => ({ event: "onboarding.progress", step })));
 });
 
 it("installs what a plan needs and signs in with one press, and says when Node.js is missing", async () => {
@@ -92,6 +126,7 @@ it("installs what a plan needs and signs in with one press, and says when Node.j
   expect(install).toHaveBeenLastCalledWith("codex");
   expect(login).toHaveBeenCalledTimes(1);
   expect(container.textContent).toContain("Codex needs Node.js.");
+  expect(steps().at(-1)).toEqual({ event: "onboarding.progress", step: "needs_node" });
 });
 
 it("opens on the library once a model is ready, and says who is signed in", async () => {
@@ -121,6 +156,7 @@ it("adds another plan from the line that says who is signed in, and offers none 
   const all = ["claude", "codex", "gemini"].map(id => agent(id, { loggedIn: true, auth: "subscription" }));
   await act(async () => useHostsStore.setState({ hosts: [{ id: "h", agents: all } as unknown as AgentHost] }));
   expect(container.querySelector(".first-signed-in")?.textContent).toBe("✓ Signed in with Claude, ChatGPT and Google");
+  expect(steps()).toEqual([]);
 });
 
 it("keeps Add another plan open while it reads the models again", async () => {
@@ -164,4 +200,7 @@ it("opens the sample project from signing in, and offers to look around until FF
   await show();
   await vi.waitFor(() => expect(button("Look around first")).toBeTruthy());
   expect(button("Try a sample project")).toBeUndefined();
+  expect(steps()).toContainEqual({ event: "onboarding.progress", step: "video_tools_missing" });
+  await act(async () => button("Look around first")!.click());
+  expect(steps().at(-1)).toEqual({ event: "onboarding.progress", step: "look_around" });
 });

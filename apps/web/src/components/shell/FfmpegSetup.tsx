@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
+import { recordOnboarding } from "../../lib/onboarding";
 import { create } from "zustand";
 import { desktop, isDesktop, type FfmpegStatus } from "../../lib/desktop";
 import { errorMessage, IS_MOCK } from "../../lib/client";
@@ -16,23 +17,34 @@ export function useFfmpegMissing(): boolean {
   return isDesktop() && !IS_MOCK && !!status && !status.installed;
 }
 
-function useFfmpegSetup() {
+let statusRevision = 0;
+
+function useFfmpegSetup(onboarding = false) {
   const active = isDesktop() && !IS_MOCK;
   const { status, installing, error } = useFfmpeg();
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || useFfmpeg.getState().installing) return;
+    const check = ++statusRevision;
     void desktop.ffmpegStatus()
-      .then(status => useFfmpeg.setState({ status }))
+      .then(status => {
+        if (check === statusRevision) useFfmpeg.setState({ status });
+      })
       .catch(() => undefined);
   }, [active]);
 
   const install = async () => {
     if (useFfmpeg.getState().installing) return;
+    // An earlier check must not replace the install result with a stale "missing".
+    statusRevision++;
     useFfmpeg.setState({ installing: true, error: "" });
+    if (onboarding) recordOnboarding("video_tools_install_started");
     try {
-      useFfmpeg.setState({ status: await desktop.ffmpegInstall() });
+      const next = await desktop.ffmpegInstall();
+      useFfmpeg.setState({ status: next });
+      if (onboarding) recordOnboarding(next.installed ? "video_tools_installed" : "video_tools_install_failed");
     } catch (e) {
+      if (onboarding) recordOnboarding("video_tools_install_failed");
       useFfmpeg.setState({ error: errorMessage(e) });
     } finally {
       useFfmpeg.setState({ installing: false });
@@ -46,8 +58,15 @@ function useFfmpegSetup() {
  * Shown on the Projects screen only when FFmpeg is missing on desktop.
  * Disappears automatically once FFmpeg is installed.
  */
-export function FfmpegSetupBanner() {
-  const { active, status, installing, error, install } = useFfmpegSetup();
+export function FfmpegSetupBanner({ onboarding = false }: { onboarding?: boolean }) {
+  const { active, status, installing, error, install } = useFfmpegSetup(onboarding);
+  const reportedMissing = useRef(false);
+  useEffect(() => {
+    if (onboarding && active && status && !status.installed && !reportedMissing.current) {
+      reportedMissing.current = true;
+      recordOnboarding("video_tools_missing");
+    }
+  }, [onboarding, active, status]);
   if (!active || !status || status.installed) return null;
 
   return (

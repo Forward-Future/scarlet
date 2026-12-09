@@ -147,6 +147,7 @@ export class MockClient implements ScarletApi {
     return thread;
   }
 
+  async recordCheckpoint(): Promise<void> { /* The demo has no analytics engine. */ }
   async recordEditReview(): Promise<void> { /* The demo has no analytics engine. */ }
   /** The demo has no runs to tell: this window remembers its Keeps. */
   async keepEdits(): Promise<void> {}

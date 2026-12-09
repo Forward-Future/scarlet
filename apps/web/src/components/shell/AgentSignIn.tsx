@@ -4,7 +4,8 @@
  * flow, opens the browser, and refreshes the agent list when it's done.
  * In a plain browser the row explains the terminal command instead.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { OnboardingStep } from "../../lib/onboarding";
 import type { AgentAvailability } from "@scarlet/shared";
 import { desktop, isDesktop, type AgentLoginStatus, type HostStatus } from "../../lib/desktop";
 import { errorMessage, IS_MOCK } from "../../lib/client";
@@ -42,25 +43,56 @@ function capitalize(s: string) {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
+// The first screen can close (including when opening the sample) before the desktop process
+// reports its result. Follow only this login, even if a different account signs in meanwhile.
+const watching = new Map<string, () => void>();
+function followFirstLogin(agent: string, progress: (step: OnboardingStep) => void) {
+  progress("sign_in_waiting");
+  const stop = followDesktop<AgentLoginStatus>(
+    on => desktop.onAgentLogin(s => { if (s.agent === agent) on(s); }),
+    () => desktop.agentLoginStatus(agent),
+    s => {
+      if (s.state === "waiting") return;
+      progress(s.state === "done" ? "signed_in" : s.state === "failed" ? "sign_in_failed" : "cancelled");
+      dispose();
+    },
+  );
+  // The desktop process times out after ten minutes. Also release the listener if its last report was lost.
+  const timer = setTimeout(dispose, 11 * 60_000);
+  function dispose() {
+    clearTimeout(timer);
+    stop();
+    watching.delete(agent);
+  }
+  watching.set(agent, dispose);
+}
+
 /** Track (and drive) the desktop sign-in flow for one agent. */
-function useAgentLogin(agent: SignInAgent) {
+function useAgentLogin(agent: SignInAgent, progress?: (step: OnboardingStep) => void) {
   const [status, setStatus] = useState<AgentLoginStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const attempt = useRef<Promise<AgentLoginStatus> | null>(null);
 
   useEffect(() => {
     setError(null);
     if (!isDesktop()) return;
     return followDesktop<AgentLoginStatus>(
       on => desktop.onAgentLogin(s => {
-        if (s.agent !== agent) return;
-        on(s);
-        if (s.state === "done") void useHostsStore.getState().load();
+        if (s.agent === agent) on(s);
       }),
       async () => {
+        // A quick failure can arrive before the desktop subscription finishes. Only recover
+        // a terminal result for a sign-in started here, never one left over from another visit.
+        const started = attempt.current;
+        if (started) await started;
         const latest = await desktop.agentLoginStatus(agent);
-        return latest?.state === "waiting" ? latest : null;
+        return latest?.state === "waiting" || (started && attempt.current === started) ? latest : null;
       },
-      setStatus,
+      s => {
+        setStatus(s);
+        if (s.state !== "waiting") attempt.current = null;
+        if (s.state === "done") void useHostsStore.getState().load();
+      },
     );
   }, [agent]);
 
@@ -72,14 +104,25 @@ function useAgentLogin(agent: SignInAgent) {
       setError(null);
       try {
         setStatus({ agent, state: "waiting", acceptsCode: agent === "claude" || agent === "gemini" });
-        await desktop.agentLoginStart(agent);
+        watching.get(agent)?.();
+        attempt.current = desktop.agentLoginStart(agent);
+        await attempt.current;
+        if (progress) followFirstLogin(agent, progress);
       } catch (e) {
+        attempt.current = null;
+        progress?.("sign_in_failed");
         setStatus(null);
         setError(errorMessage(e));
       }
     },
     async cancel() {
       try {
+        // The row is already visible while the desktop is still creating the session.
+        const started = attempt.current;
+        if (started) {
+          await started;
+          if (attempt.current !== started) return;
+        }
         await desktop.agentLoginCancel(agent);
       } catch (e) {
         // The app couldn't be told to stop, so it reports nothing either. The row goes back to its button and says
@@ -288,9 +331,9 @@ export function AgentSignIn({ agent, compact = false }: { agent: AgentAvailabili
  * signs in, so a new editor doesn't meet an Install step first. Claude Code and Codex install with npm, so a computer
  * without Node.js says how to get it.
  */
-export function SignInWith({ agent }: { agent: AgentAvailability }) {
+export function SignInWith({ agent, progress }: { agent: AgentAvailability; progress?: (step: OnboardingStep) => void }) {
   const id = agent.id as SignInAgent;
-  const login = useAgentLogin(id);
+  const login = useAgentLogin(id, progress);
   const [installing, setInstalling] = useState(false);
   const [needsNode, setNeedsNode] = useState(false);
   const [error, setError] = useState("");
@@ -298,11 +341,17 @@ export function SignInWith({ agent }: { agent: AgentAvailability }) {
   const press = async () => {
     setError("");
     setNeedsNode(false);
+    progress?.("sign_in_started");
     if (!agent.installed) {
       setInstalling(true);
+      progress?.("install_started");
       try {
-        if (await desktop.agentInstall(id) === "needsNode") return setNeedsNode(true);
+        if (await desktop.agentInstall(id) === "needsNode") {
+          progress?.("needs_node");
+          return setNeedsNode(true);
+        }
       } catch (e) {
+        progress?.("install_failed");
         return setError(errorMessage(e));
       } finally {
         setInstalling(false);

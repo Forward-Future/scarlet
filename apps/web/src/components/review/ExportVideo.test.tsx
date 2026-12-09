@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { fullRenderContext } from "@scarlet/shared";
@@ -30,6 +30,7 @@ beforeEach(() => {
   data = { id: PRJ, project, timeline: db.timelines[project.head!]!, media: project.media, changes: [], notes: [], tasks: [], renders: [], taskEvents: {} };
   useProjectStore.setState({ current: data, status: "ready" });
   useExports.setState({ jobs: {} });
+  vi.spyOn(api, "recordCheckpoint").mockResolvedValue();
   forgetOnScreenErrors();
 });
 
@@ -41,6 +42,29 @@ afterEach(async () => {
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("records one open and one explicit dismissal, even with repeated renders and tab changes", async () => {
+  const close = vi.fn();
+  const draw = () => act(async () => root.render(<StrictMode><ExportSheet hasCut onClose={close} /></StrictMode>));
+  await draw();
+  await draw();
+  await act(async () => button("Timeline")!.click());
+  await act(async () => button("Cancel")!.click());
+  expect(close).toHaveBeenCalledOnce();
+  expect(vi.mocked(api.recordCheckpoint).mock.calls).toEqual([
+    [{ event: "export.opened" }], [{ event: "export.dismissed", route: "handoff" }],
+  ]);
+});
+
+it("keeps cancelling the system dialog separate from dismissing the sheet", async () => {
+  vi.spyOn(desktop, "chooseVideoExport").mockResolvedValue(null);
+  await act(async () => root.render(<ExportSheet hasCut onClose={() => {}} />));
+  await act(async () => container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+  await act(async () => button("Cancel")!.click());
+  expect(vi.mocked(api.recordCheckpoint).mock.calls).toEqual([
+    [{ event: "export.opened" }], [{ event: "export.destination_cancelled", route: "render" }],
+  ]);
 });
 
 it("reports a failed export without the file's name, its folder or the engine's address, and still shows the editor the whole reason", async () => {
@@ -91,6 +115,7 @@ it("shows rounded remaining render time beside the percentage and drops it when 
   // Warmup (no estimate yet): percentage only.
   await act(async () => useExports.setState({ jobs: { [PRJ]: baseJob } }));
   await act(async () => root.render(<ExportSheet hasCut onClose={() => {}} />));
+  expect(api.recordCheckpoint).not.toHaveBeenCalled();
   expect(container.querySelector('[role="status"]')?.textContent).toBe("Exporting · 39%");
 
   // Once the estimator reports remainingSeconds, show rounded time beside the percent.

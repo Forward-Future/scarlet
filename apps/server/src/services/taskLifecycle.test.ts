@@ -618,6 +618,27 @@ it("does not give a waiting host another edit on a sign-in that failed during th
 /** The host's report that a run ended. */
 const end = (task: Task, body: object) => api<{ task: Task }>("POST", `/tasks/${task.id}/complete`, { ifStartedAt: task.startedAt, ...body });
 
+it("resumes a limited request once on the chosen provider and carries its saved work forward", async () => {
+  const task = await request("Tighten this section", undefined, { time: 12, end: 24 });
+  const at = new Date().toISOString();
+  app.ctx.repos.changes.put({
+    id: "chg_opening", projectId: project.id, taskId: task.id, threadId: task.id,
+    fromVersion: "ver_a", toVersion: "ver_b", description: "Trimmed opening",
+    author: { type: "agent", name: "Assistant" }, noteIds: [], timelineEdits: [], ranges: [], state: "ready", renders: [],
+    createdAt: at, updatedAt: at,
+  } as unknown as Change);
+  const failed = (await end(task, { state: "failed", error: "Usage limit reached" })).body.task;
+  expect(failed.retryTaskId).toBeUndefined();
+  const other = app.ctx.repos.hosts.get(hostId)!.agents.find(a => a.id !== task.agent)!;
+  const retry = async () => (await api<{ task: Task }>("POST", `/tasks/${task.id}/retry`, { agent: other.id })).body.task;
+  const resumed = await retry();
+  expect(resumed).toMatchObject({ state: "queued", agent: other.id, resumeRootId: task.id,
+    context: { threadId: task.id, time: 12, end: 24, message: task.instruction } });
+  expect(resumed.instruction).toContain("Saved change chg_opening [ready]");
+  expect((await retry()).id).toBe(resumed.id);
+  expect(get(task.id).retryTaskId).toBe(resumed.id);
+});
+
 it("tries a request again by itself when its connection drops, then leaves it to the editor's Retry", async () => {
   const notice = "There was a network issue connecting to the server, please try again.";
   let task = await request("Show the price dropping", "gemini");

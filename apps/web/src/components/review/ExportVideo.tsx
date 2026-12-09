@@ -6,7 +6,8 @@ import { fullRenderContext, type RenderRequest } from "@scarlet/shared";
 import { captionExportHasCues, captionTracks, handoffLosses, NO_CAPTION_TRACK, NO_CAPTIONS_IN_RANGE, snapToFrame, timelineDuration, usedMedia, type TimeRange } from "@scarlet/timeline";
 import { errorMessage, IS_MOCK } from "../../lib/client";
 import { desktop } from "../../lib/desktop";
-import { exportCounting, exportFailureSeen, exportFile, PICTURE_DONE, useExports, type ExportFile, type ExportJob } from "../../lib/exportJobs";
+import { recordCheckpoint } from "../../lib/usageCheckpoints";
+import { exportCounting, exportFailureSeen, exportFile, exportRoute, PICTURE_DONE, useExports, type ExportFile, type ExportJob } from "../../lib/exportJobs";
 import { clock, fileBaseName, fmtBytes, lengthLabel, pct, playbackClock, remainingTimeLabel } from "../../lib/format";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
@@ -100,7 +101,7 @@ export function ExportSheet({ hasCut, initialRange, onClose }: { hasCut: boolean
   return current && <ExportForm key={current.id} current={current} hasCut={hasCut} initialRange={initialRange} onClose={onClose} />;
 }
 
-function ExportForm({ current, hasCut, initialRange, onClose }: { current: ProjectData; hasCut: boolean; initialRange?: TimeRange; onClose(): void }) {
+function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { current: ProjectData; hasCut: boolean; initialRange?: TimeRange; onClose(): void }) {
   const connected = useUiStore(s => s.wsStatus === "open");
   const localDevice = useLocalComputer();
   const { project } = current;
@@ -118,8 +119,8 @@ function ExportForm({ current, hasCut, initialRange, onClose }: { current: Proje
   // Close the sheet as soon as an export finishes while it is open. Re-opening Export later, or cancelling a new save
   // dialog that restores the previous done result, keeps the sheet open so its last exported file remains reachable.
   const seenDone = useRef(exported);
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
+  const closeRef = useRef(closeSheet);
+  closeRef.current = closeSheet;
   useEffect(() => {
     if (exported && exported !== seenDone.current) {
       seenDone.current = exported;
@@ -136,13 +137,32 @@ function ExportForm({ current, hasCut, initialRange, onClose }: { current: Proje
     return "video";
   });
   const isYouTube = tab === "youtube";
-  const youtubeCtrl = useYouTubePublish(current, isYouTube, hasCut, duration);
+  // Reopening to check an active job is not another decision to export. Explicit dismissal is distinct
+  // from closing after a successful save, continuing in the background, or cancelling the native chooser.
+  const visit = useRef<"progress" | "new" | "open" | "submitted" | "dismissed">(
+    busy || isYouTubeUploadActive(activeYouTubeUpload?.phase) ? "progress" : "new");
+  useEffect(() => {
+    if (visit.current !== "new") return;
+    visit.current = "open";
+    recordCheckpoint({ event: "export.opened" });
+  }, []);
+  const youtubeCtrl = useYouTubePublish(current, isYouTube, hasCut, duration, () => {
+    visit.current = "submitted";
+    recordCheckpoint({ event: "export.started", route: "youtube" });
+  });
 
   const [captionFormat, setCaptionFormat] = useState<CaptionFormat>(
     previous?.format === "srt" || previous?.format === "vtt" ? previous.format : "srt",
   );
   const format: ExportFile["format"] = tab === "timeline" ? "folder" : tab === "captions" ? captionFormat : "mp4";
   const captions = tab === "captions";
+  const onClose = () => {
+    if (visit.current === "open" && !busy && !youtubeCtrl.uploading) {
+      visit.current = "dismissed";
+      recordCheckpoint({ event: "export.dismissed", route: isYouTube ? "youtube" : exportRoute(format) });
+    }
+    closeSheet();
+  };
 
   const captionTrackChoices = useMemo(() => (current.timeline?.tracks ?? []).filter(t => t.kind === "caption" && !t.hidden), [current.timeline]);
   const [trackId, setTrackId] = useState(() => previous?.trackId && captionTrackChoices.some(t => t.id === previous.trackId) ? previous.trackId : captionTrackChoices[0]?.id ?? "");
@@ -241,6 +261,7 @@ function ExportForm({ current, hasCut, initialRange, onClose }: { current: Proje
 
   const submit = () => {
     if (busy || invalid) return;
+    visit.current = "submitted";
     const video: ExportFile["video"] = { kind: custom ? "export" : "full", quality: quality === "best" ? "delivery" : quality };
     if (range) video.range = range;
     if (chosenHeight || quality === "best") {

@@ -94,6 +94,7 @@ it("shows an install started on the Projects page as still installing in Setting
     // The editor goes to Settings while it downloads.
     await act(async () => bannerRoot.unmount());
     await act(async () => cardRoot.render(<FfmpegSetupCard />));
+    expect(desktop.ffmpegStatus).toHaveBeenCalledTimes(1);
     const button = card.querySelector<HTMLButtonElement>("button")!;
     expect(button.textContent).toContain("Installing FFmpeg…");
     expect(button.disabled).toBe(true);
@@ -105,6 +106,31 @@ it("shows an install started on the Projects page as still installing in Setting
     await act(() => cardRoot.unmount());
     banner.remove();
     card.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("ignores a check started before installation that finishes after the tools are ready", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.spyOn(desktopModule, "isDesktop").mockReturnValue(true);
+  let stale!: (status: typeof MISSING) => void;
+  const check = vi.spyOn(desktop, "ffmpegStatus").mockResolvedValueOnce(MISSING)
+    .mockReturnValueOnce(new Promise(resolve => { stale = resolve; }));
+  vi.spyOn(desktop, "ffmpegInstall").mockResolvedValue(INSTALLED);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<><FfmpegSetupBanner /></>));
+    await act(async () => root.render(<><FfmpegSetupBanner /><FfmpegSetupCard /></>));
+    expect(check).toHaveBeenCalledTimes(2);
+    await act(async () => container.querySelector<HTMLButtonElement>("button")!.click());
+    await act(async () => stale(MISSING));
+    expect(container.textContent).toContain("✓ Installed");
+    expect(container.querySelector("button")).toBeNull();
+  } finally {
+    await act(() => root.unmount());
+    container.remove();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }
