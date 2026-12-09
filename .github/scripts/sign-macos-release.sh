@@ -27,11 +27,8 @@ security set-key-partition-list -S apple-tool:,apple: -s -k "$keypass" "$keychai
 security list-keychains -d user -s "$keychain" "${previous[@]}"
 unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
 
-# Tauri signs its declared sidecars. ONNX add-ons and dynamic libraries are
-# resources, so they also need our Developer ID for Apple notarization.
-while IFS= read -r -d '' binary; do
-  codesign --force --timestamp --options runtime --sign "$APPLE_SIGNING_IDENTITY" "$binary"
-done < <(find apps/desktop/src-tauri/binaries/{speaker-runtime,uhm-runtime,chrome-headless-shell} -type f \( -name '*.dylib' -o -name '*.node' \) -print0)
+bash .github/scripts/sign-macos-libraries.sh apps/desktop/src-tauri/binaries
+
 # The headless browser renders motion graphics. It runs its own renderer processes, which compile JavaScript.
 # With a same-named parent and a resources/ directory, codesign treats this executable as
 # a legacy bundle and rejects its data files. Sign it alone, then package it in scarlet-browser/.
