@@ -1,4 +1,5 @@
-import { createReadStream, statSync, type ReadStream } from "node:fs";
+import { createReadStream, statSync } from "node:fs";
+import type { SeekableGraphic } from "@scarlet/render";
 import { extname } from "node:path";
 import { Readable } from "node:stream";
 import { HttpError } from "./errors.js";
@@ -11,7 +12,7 @@ export function startFileLog(req: Request, log: (line: string) => void, route: (
   fileLogs.set(req, { log, route });
 }
 
-function logFileTransfer(req: Request, stream: ReadStream, status: number, start: number, end: number, renderId?: string) {
+function logFileTransfer(req: Request, stream: Readable, status: number, start: number, end: number, count: () => number, renderId?: string) {
   const context = fileLogs.get(req);
   if (!context) return;
   const started = performance.now();
@@ -24,7 +25,7 @@ function logFileTransfer(req: Request, stream: ReadStream, status: number, start
   });
   stream.once("close", () => {
     const elapsedMs = Math.round(performance.now() - started);
-    const readBytes = stream.bytesRead;
+    const readBytes = count();
     const outcome = failure ? "failed" : !stream.readableEnded ? "cancelled" : readBytes !== expected ? "truncated" : "finished";
     // A fast successful range or abandoned scrub is routine. Always keep faults and explicit downloads.
     if (!download && elapsedMs < 1000 && (outcome === "finished" || outcome === "cancelled")) return;
@@ -98,9 +99,13 @@ export function serveOriginal(req: Request, path: string, opts: { contentType?: 
     contentType: passive ? type : "application/octet-stream",
     cacheControl: opts.cacheControl,
   });
+  return secureOriginal(response, passive, opts.downloadName);
+}
+
+function secureOriginal(response: Response, passive: boolean, name?: string) {
   response.headers.set("Content-Security-Policy", "sandbox; default-src 'none'");
   response.headers.set("X-Content-Type-Options", "nosniff");
-  if (!passive) response.headers.set("Content-Disposition", attachment(opts.downloadName));
+  if (!passive) response.headers.set("Content-Disposition", attachment(name));
   return response;
 }
 
@@ -128,10 +133,29 @@ export function serveFile(req: Request, path: string, opts: ServeOptions = {}): 
   } catch {
     throw new HttpError(404, "not_found", "file not found");
   }
+  const selection = fileRange(req, size, opts.contentType ?? contentTypeFor(path), opts.cacheControl);
+  if (selection instanceof Response) return selection;
+  const { start, end, range } = selection;
+  // Native Save consumes the entire file. Use larger reads for that transfer
+  // while keeping range requests and abandoned playback seeks inexpensive.
+  const wholeDownload = !range && size >= 1024 * 1024 && req.headers.get("x-scarlet-download") === "1";
+  const stream = createReadStream(path, { start, end, highWaterMark: wholeDownload ? 1024 * 1024 : undefined });
+  return streamResponse(req, stream, selection, () => stream.bytesRead, opts.renderId);
+}
+
+interface FileRange {
+  status: number;
+  headers: Headers;
+  start: number;
+  end: number;
+  range: string | null;
+}
+
+function fileRange(req: Request, size: number, type: string, cacheControl?: string): Response | FileRange {
   const headers = new Headers({
-    "Content-Type": opts.contentType ?? contentTypeFor(path),
+    "Content-Type": type,
     "Accept-Ranges": "bytes",
-    "Cache-Control": opts.cacheControl ?? "private, max-age=0",
+    "Cache-Control": cacheControl ?? "private, max-age=0",
   });
 
   const range = req.headers.get("range");
@@ -161,11 +185,36 @@ export function serveFile(req: Request, path: string, opts: ServeOptions = {}): 
   headers.set("Content-Length", String(end - start + 1));
   if (req.method === "HEAD") return new Response(null, { status, headers });
   if (size === 0) return new Response(new Uint8Array(0), { status, headers });
-  // Native Save consumes the entire file. Use larger reads for that transfer
-  // while keeping range requests and abandoned playback seeks inexpensive.
-  const wholeDownload = !range && size >= 1024 * 1024 && req.headers.get("x-scarlet-download") === "1";
-  const stream = createReadStream(path, { start, end, highWaterMark: wholeDownload ? 1024 * 1024 : undefined });
-  logFileTransfer(req, stream, status, start, end, opts.renderId);
+  return { status, headers, start, end, range };
+}
+
+function streamResponse(req: Request, stream: Readable, { status, headers, start, end }: FileRange, count: () => number, renderId?: string) {
+  logFileTransfer(req, stream, status, start, end, count, renderId);
   const body = Readable.toWeb(stream, { strategy: new ByteLengthQueuingStrategy({ highWaterMark: stream.readableHighWaterMark }) });
   return new Response(body as ReadableStream, { status, headers });
+}
+
+/** Byte ranges always address the original movie. The archive stays packed even on a full download. */
+export async function servePackedGraphic(req: Request, graphic: SeekableGraphic): Promise<Response> {
+  let streaming = false;
+  try {
+    const selection = fileRange(req, graphic.size, "video/quicktime");
+    if (selection instanceof Response) return secureOriginal(selection, true);
+    const { start, end } = selection;
+    let bytes = 0;
+    async function* chunks() {
+      for await (const chunk of graphic.stream(start, end + 1, req.signal)) {
+        bytes += chunk.length;
+        yield chunk;
+      }
+    }
+    const stream = Readable.from(chunks(), { objectMode: false, signal: req.signal });
+    // Also runs when a request is cancelled before the iterator's first pull.
+    stream.once("close", () => { void graphic.close().catch(() => {}); });
+    const response = streamResponse(req, stream, selection, () => bytes);
+    streaming = true;
+    return secureOriginal(response, true);
+  } finally {
+    if (!streaming) await graphic.close();
+  }
 }

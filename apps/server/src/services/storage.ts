@@ -1,8 +1,9 @@
 import { lstatSync, readdirSync, renameSync, statfsSync, statSync, type Stats } from "node:fs";
 import { lstat, readdir, rm, statfs } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { resolveMediaFileAsync } from "@scarlet/render";
+import { packedGraphicPath, resolveMediaFileAsync, seekableGraphicsSupported } from "@scarlet/render";
 import type { StorageCacheScope, StorageDisk, StorageProject, StorageSelection, UnusedGraphicFile } from "@scarlet/shared";
+import type { MediaAsset } from "@scarlet/timeline";
 import { engineIsAlive, type Ctx } from "../context.js";
 import { conflict } from "../errors.js";
 import { editorFirst } from "./editorFirst.js";
@@ -97,12 +98,16 @@ export function libraryDiskSync(ctx: Ctx): StorageDisk | undefined {
   }
 }
 
+// File ownership is determined by the database row, even if an older record disagrees about its id.
+const storageAsset = (row: { id: string; json: string }): MediaAsset => ({ ...JSON.parse(row.json), id: row.id });
+
 /**
  * Whether any of a project's recordings can't be found. Asked off the engine's thread: a linked recording may be on a
  * drive that takes seconds to wake, or a network share that has gone away.
  */
 export async function missingSource(ctx: Ctx, id: string): Promise<boolean> {
-  const media = ctx.db.prepare("SELECT json_extract(json,'$.path') AS path, json_extract(json,'$.storage') AS storage FROM media WHERE project_id=?").all(id) as Array<{ path: string; storage: string | null }>;
+  const rows = ctx.db.prepare("SELECT id, json FROM media WHERE project_id=?").all(id) as { id: string; json: string }[];
+  const media = rows.map(storageAsset);
   const dir = ctx.paths.media(id);
   const hasLibrary = media.some(asset => asset.storage !== "linked");
   if (hasLibrary && !(await lstatOf(dir))?.isDirectory()) return true;
@@ -116,7 +121,11 @@ export async function missingSource(ctx: Ctx, id: string): Promise<boolean> {
     }
     if (basename(asset.path) !== asset.path) return true;
     const file = await lstatOf(join(dir, asset.path));
-    return !file?.isFile() || file.size === 0;
+    if (file) return !file.isFile() || file.size === 0;
+    // Inspect a cold graphic in place. Listing storage or trimming previews must never unpack it.
+    const archive = packedGraphicPath(dir, asset);
+    const packed = archive && seekableGraphicsSupported() && await lstatOf(archive);
+    return !packed || !packed.isFile() || packed.size === 0;
   }));
   return missing.includes(true);
 }
@@ -177,18 +186,13 @@ export function unusedGraphics(ctx: Ctx, id: string, opts?: { olderThanMs?: numb
   const mediaDir = checkedSubdir(ctx, id, "media");
   if (!mediaDir) return [];
   const graphicsDir = checkedSubdir(ctx, id, "graphics");
-  const rows = ctx.db.prepare(`SELECT m.id,
-      json_extract(m.json, '$.path') AS path,
-      json_extract(m.json, '$.storage') AS storage,
-      json_extract(m.json, '$.graphic.source') AS graphicSource,
-      json_extract(m.json, '$.provenance.taskId') AS taskId,
-      m.created_at AS createdAt
+  const rows = ctx.db.prepare(`SELECT m.id, m.json, m.created_at AS createdAt
     FROM media m
     WHERE m.project_id = ?
       AND m.status = 'ready'
       AND json_extract(m.json, '$.graphic.source') IS NOT NULL
       AND COALESCE(json_extract(m.json, '$.storage'), 'library') != 'linked'`).all(id) as
-    Array<{ id: string; path: string | null; storage: string | null; graphicSource: string | null; taskId: string | null; createdAt: string }>;
+    Array<{ id: string; json: string; createdAt: string }>;
   if (!rows.length) return [];
 
   const nowMs = opts?.nowMs ?? Date.now();
@@ -207,24 +211,36 @@ export function unusedGraphics(ctx: Ctx, id: string, opts?: { olderThanMs?: numb
 
   const out: UnusedGraphicFile[] = [];
   for (const row of rows) {
-    if (!row.path || !singleFileName.test(row.path) || basename(row.path) !== row.path) continue;
     if (cutoffMs !== undefined) {
       const createdMs = Date.parse(row.createdAt);
       if (Number.isNaN(createdMs) || createdMs > cutoffMs) continue;
     }
-    if (row.taskId && unfinishedTask.get(row.taskId)) continue;
+    const asset = storageAsset(row);
+    if (!asset.path || !singleFileName.test(asset.path) || basename(asset.path) !== asset.path) continue;
+    if (asset.provenance?.taskId && unfinishedTask.get(asset.provenance.taskId)) continue;
     const needle = `%"${row.id}"%`;
     if (refVersion.get(id, needle) || refChange.get(id, needle) || refNote.get(id, needle) || refPendingTask.get(id, needle)) continue;
 
-    const mediaPath = join(mediaDir, row.path);
-    const mediaInfo = lstatSync(mediaPath, { throwIfNoEntry: false });
-    if (!mediaInfo?.isFile()) continue;
+    const movie = join(mediaDir, asset.path);
+    const original = lstatSync(movie, { throwIfNoEntry: false });
+    const archive = packedGraphicPath(mediaDir, asset);
+    const packed = archive ? lstatSync(archive, { throwIfNoEntry: false }) : undefined;
+    // Only claim a single, unambiguous regular file. A restore may be publishing the movie right now.
+    if (original && packed) continue;
+    let mediaFile = asset.path;
+    if (!original) {
+      if (!archive || !packed?.isFile() || !packed.size) continue;
+      mediaFile = basename(archive);
+      if (ctx.db.prepare(`SELECT 1 FROM media WHERE id<>? AND
+          ((project_id=? AND json_extract(json, '$.path')=? COLLATE NOCASE) OR json_extract(json, '$.path')=? COLLATE NOCASE)`)
+          .get(row.id, id, mediaFile, archive)) continue;
+    } else if (!original.isFile()) continue;
 
-    const match = row.graphicSource ? graphicSourcePath.exec(row.graphicSource) : null;
+    const match = asset.graphic?.source ? graphicSourcePath.exec(asset.graphic.source) : null;
     const graphicDir = match && graphicsDir && lstatSync(join(graphicsDir, match[1]!), { throwIfNoEntry: false })?.isDirectory()
       ? match[1]
       : undefined;
-    out.push({ mediaId: row.id, mediaFile: row.path, ...(graphicDir && { graphicDir }) });
+    out.push({ mediaId: row.id, mediaFile, ...(graphicDir && { graphicDir }) });
   }
   return out;
 }

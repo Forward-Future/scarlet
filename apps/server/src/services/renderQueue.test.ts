@@ -1,10 +1,10 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi, onTestFinished } from "vitest";
-import { DELIVERY_AUDIO_REVISION, FfmpegError, MissingFilterError, missingTextFilterMessage, runCapture, segmentKey } from "@scarlet/render";
+import { DELIVERY_AUDIO_REVISION, FfmpegError, MissingFilterError, missingTextFilterMessage, packSeekableGraphic, rememberGraphicStamp, restoreGraphicFile, runCapture, seekableGraphicsSupported, segmentKey } from "@scarlet/render";
 import { createProject, makeMediaClip, planTransitions, sha256, stableStringify, timelineFromKeepRanges, type Effect, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
@@ -12,6 +12,7 @@ import { scarletRenderAdapter } from "../render/scarletRender.js";
 import { editorFirst } from "./editorFirst.js";
 import * as machine from "./machine.js";
 import { renderConcurrency } from "./machine.js";
+import { previewIdentity, previewPictures } from "./previewPictures.js";
 import { computeRenderContentKey } from "./renderKeys.js";
 import * as renderKeys from "./renderKeys.js";
 import { isLibraryDiskCritical, relieveDiskSpaceIfLow } from "./storage.js";
@@ -924,6 +925,85 @@ it("reads the whole normalized track without pulling in distant clips from other
   expect(key(v)).toBe(key(base({ laterVolume: 0.5 })));
   expect(key(v)).not.toBe(key(base({ laterVolume: 0 })));
 });
+
+it.skipIf(!seekableGraphicsSupported())("keeps playback, exports and preview copies valid through a verified graphic round trip", async () => {
+  const { ctx } = workspace;
+  ctx.paths.ensureProject(project.id);
+  const root = ctx.paths.media(project.id), file = join(root, "med_title.mov");
+  writeFileSync(file, "a repeated title".repeat(1024));
+  const original = statSync(file);
+  const { size, mtimeMs, ctimeMs } = original;
+  const packed = (await packSeekableGraphic(file, file + ".zst"))!;
+  const asset = { id: "med_title", kind: "graphic" as const, path: "med_title.mov", name: "Title", hash: packed.hash,
+    width: 160, height: 96, duration: 2, fps: 24, hasAlpha: true, hasAudio: false,
+    fingerprintStamp: { size, mtimeMs, ctimeMs }, previewClock: { frameRate: "24/1", startPts: 0, videoStart: 0 },
+    graphic: { source: "graphics/gfx_title/index.html" }, provenance: { by: "agent" as const } };
+  ctx.repos.projects.putMedia(project.id, asset, "ready");
+  const timeline = timelineFromKeepRanges(project.id, asset.id, [{ start: 0, end: 2 }]);
+  const { version } = storeVersion(ctx, project.id, timeline, { parent: null });
+  const saved = ctx.repos.projects.get(project.id)!;
+  const keys = () => (["full", "export", "playback"] as const).map(kind => computeRenderContentKey(ctx, new Map(), saved, {
+    projectId: project.id, version, kind, quality: kind === "export" ? "delivery" : "preview",
+    range: kind === "playback" ? { start: 0, end: 1 } : null,
+  }));
+  const before = keys();
+  for (const key of before) expect(key).toBeTruthy();
+  const identity = await previewIdentity(root, asset);
+  expect(identity.shared).toBeTruthy();
+  const proxy = join(ctx.paths.proxies(project.id), "cached-" + identity.shared + ".mov");
+  writeFileSync(proxy, "preview");
+  const picture = () => previewPictures(root)(asset, 0, 1, 96);
+  expect((await picture())?.file).toBe(proxy);
+  rememberGraphicStamp(file, packed.hash, original, statSync(file + ".zst"), true);
+  unlinkSync(file);
+  expect(keys()).toEqual(before);
+  expect((await picture())?.file).toBe(proxy);
+  expect(existsSync(file)).toBe(false);
+  expect(await restoreGraphicFile(root, asset)).toBe(file);
+  expect(keys()).toEqual(before);
+  expect((await picture())?.file).toBe(proxy);
+  await identity.check();
+  writeFileSync(file, "different bytes");
+  for (const [i, key] of keys().entries()) expect(key).not.toBe(before[i]);
+  expect(await picture()).toBeUndefined();
+  await expect(identity.check()).rejects.toThrow("Source changed");
+});
+
+it.skipIf(!seekableGraphicsSupported()).each(["missing", "damaged"])(
+  "finishes the first render with a %s graphic identity and keeps its stamp local", async cache => {
+    const { ctx } = workspace;
+    ctx.paths.ensureProject(project.id);
+    ctx.repos.settings.update({ render: { hwaccel: "none" } });
+    ctx.repos.projects.update(project.id, { settings: { ...project.settings, width: 160, height: 96, fps: 24 } });
+    const root = ctx.paths.media(project.id), file = join(root, "med_title.mov");
+    await runCapture("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=c=red@0.5:s=160x96:r=24,format=yuva444p10le",
+      "-frames:v", "24", "-c:v", "prores_ks", "-profile:v", "4444", "-threads:v", "1", file]);
+    const original = readFileSync(file);
+    const { hash } = (await packSeekableGraphic(file, file + ".zst"))!;
+    unlinkSync(file);
+    if (cache === "damaged") writeFileSync(join(ctx.paths.proxies(project.id), "med_title.mov.identity"), "{");
+    // Even an accidental exact match to the archive metadata cannot verify the original movie.
+    const { size, mtimeMs, ctimeMs } = statSync(file + ".zst");
+    const asset = { id: "med_title", kind: "graphic" as const, path: "med_title.mov", name: "Title", hash,
+      width: 160, height: 96, duration: 1, fps: 24, hasAlpha: true, hasAudio: false,
+      fingerprintStamp: cache === "missing" ? { size, mtimeMs, ctimeMs } : undefined,
+      graphic: { source: "graphics/gfx_title/index.html" }, provenance: { by: "agent" as const } };
+    ctx.repos.projects.putMedia(project.id, asset, "ready");
+    const timeline = timelineFromKeepRanges(project.id, asset.id, [{ start: 0, end: 1 }]);
+    const { version } = storeVersion(ctx, project.id, timeline, { parent: null });
+    const before = await previewIdentity(root, asset);
+    expect(before.shared).toBeUndefined();
+    const input = { projectId: project.id, version, kind: "full" as const, quality: "delivery" as const, range: null };
+    const render = ctx.renders.request(input);
+    expect(render.previewContentKey).toMatch(/^local-v1-/);
+    await settle();
+    expect(ctx.repos.renders.get(render.id)).toMatchObject({ state: "done" });
+    expect(readFileSync(file).equals(original)).toBe(true);
+    await before.check();
+    expect((await previewIdentity(root, asset)).shared).toBeUndefined();
+    expect(ctx.renders.request(input).id).toBe(render.id);
+  },
+);
 
 it("refreshes playback, previews and exports after a track’s color look is replaced", () => {
   const { ctx } = workspace;

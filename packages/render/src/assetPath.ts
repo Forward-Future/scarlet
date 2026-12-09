@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { restoreGraphicFile } from "./graphicRestore.js";
 
 function containsFile(root: string, file: string): boolean {
   const relative = path.relative(root, file);
@@ -23,14 +24,21 @@ export function fileInDirectory(directory: string, name: string): string | undef
 /**
  * Resolve request-time paths asynchronously so a busy media drive does not hold up other engine requests.
  */
-export async function fileInDirectoryAsync(directory: string, name: string): Promise<string | undefined> {
+export function fileInDirectoryAsync(directory: string, name: string): Promise<string | undefined> {
+  return resolveInDirectory(directory, name);
+}
+
+async function resolveInDirectory(directory: string, name: string, asset?: MediaPathRef, signal?: AbortSignal): Promise<string | undefined> {
   const root = path.resolve(directory);
   const file = path.resolve(root, name);
   if (!containsFile(root, file)) return undefined;
   try {
     const [target, realRoot] = await Promise.all([fs.promises.realpath(file), fs.promises.realpath(root)]);
     return containsFile(realRoot, target) && (await fs.promises.stat(target)).isFile() ? target : undefined;
-  } catch {
+  } catch (error) {
+    // Recheck confinement after publication, just as for an already present original.
+    if (asset && (error as NodeJS.ErrnoException).code === "ENOENT" && name.endsWith(".mov") &&
+        await restoreGraphicFile(directory, asset, signal)) return fileInDirectoryAsync(directory, name);
     return undefined;
   }
 }
@@ -74,7 +82,7 @@ export function resolveMediaFile(mediaRoot: string, asset: MediaPathRef): string
  * Resolve and verify an existing media file asynchronously.
  * Library assets are strictly confined inside `mediaRoot`; linked assets must be an absolute path to a real file.
  */
-export async function resolveMediaFileAsync(mediaRoot: string, asset: MediaPathRef): Promise<string | undefined> {
+export async function resolveMediaFileAsync(mediaRoot: string, asset: MediaPathRef, signal?: AbortSignal): Promise<string | undefined> {
   if (asset.storage === "linked") {
     if (!asset.path || asset.path.includes("\0") || !path.isAbsolute(asset.path)) return undefined;
     try {
@@ -84,5 +92,5 @@ export async function resolveMediaFileAsync(mediaRoot: string, asset: MediaPathR
       return undefined;
     }
   }
-  return fileInDirectoryAsync(mediaRoot, asset.path);
+  return resolveInDirectory(mediaRoot, asset.path, asset, signal);
 }

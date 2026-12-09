@@ -7,6 +7,7 @@ import { clipEnd, mediaSourceWindow, snapToFrame, stableStringify, timelineDurat
 import type { Clip, Effect, MediaAsset, MediaClip, Project, Timeline, TimeRange, Track } from "@scarlet/timeline";
 import { audioEffectDelay, audioEffectReach, effectKind, hasRevisedSound } from "./effects.js";
 import { fnum } from "./exec.js";
+import { renderSourceHash } from "./graphicKey.js";
 import { clipPlacement, type Placement } from "./graphTransform.js";
 import type { PreviousMix } from "./segmentKey.js";
 import { isImagePath } from "./probe.js";
@@ -136,7 +137,7 @@ export function soundInputs(project: Project, timeline: Timeline, range: TimeRan
     const win = mediaSourceWindow(clip, p.local0, p.vis);
     const mergedEffects = track.effects?.length ? [...clip.effects, ...track.effects] : clip.effects;
     return [{
-      source: asset?.hash ?? asset?.path ?? clip.mediaId, kind: asset?.kind, hasAudio: asset?.hasAudio,
+      source: renderSourceHash(asset) ?? asset?.path ?? clip.mediaId, kind: asset?.kind, hasAudio: asset?.hasAudio,
       ...((clip.audioTrack ?? asset?.audioTrack) !== undefined ? { audioTrack: clip.audioTrack ?? asset?.audioTrack } : {}),
       graphicStill: asset?.kind === "graphic" ? isImagePath(asset.path) : undefined,
       videoStart: asset?.previewClock?.videoStart, volume: clip.volume, speed: clip.speed,

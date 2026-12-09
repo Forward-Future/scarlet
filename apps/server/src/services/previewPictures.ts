@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { heardAudio, heardAudioKey, mediaFilePath, probeMedia, proxyCheckpoint, TONE_MAP_REVISION } from "@scarlet/render";
+import { graphicFileStamp, heardAudio, heardAudioKey, mediaFilePath, probeMedia, proxyCheckpoint, TONE_MAP_REVISION } from "@scarlet/render";
 import {
   previewPixelHeight,
   sha256,
@@ -8,14 +8,17 @@ import {
   type MediaAsset,
 } from "@scarlet/timeline";
 
-async function sourceStamp(file: string) {
-  const info = await stat(file).catch(() => undefined);
-  return info ? JSON.stringify([info.size, info.mtimeMs, info.ctimeMs]) : "";
+async function sourceStamp(file: string, asset: MediaAsset) {
+  const stats = await stat(file).catch(() => undefined);
+  const graphic = asset.kind === "graphic" ? graphicFileStamp(file, asset, stats) : undefined;
+  const info = graphic ?? stats;
+  const stamp = graphic?.localArchiveKey ?? (info ? JSON.stringify([info.size, info.mtimeMs, info.ctimeMs]) : "");
+  return { stamp, missingMovie: !stats && asset.kind === "graphic" };
 }
 
 /** Early imports stay local to this exact file. Only a verified source may publish under its hash. */
 export async function previewIdentity(mediaRoot: string, asset: MediaAsset) {
-  const file = mediaFilePath(mediaRoot, asset), stamp = await sourceStamp(file);
+  const file = mediaFilePath(mediaRoot, asset), { stamp, missingMovie } = await sourceStamp(file, asset);
   const recorded = asset.fingerprintStamp;
   const verified = recorded && stamp === JSON.stringify([recorded.size, recorded.mtimeMs, recorded.ctimeMs]);
   const local = sha256(JSON.stringify([asset.id, asset.path, stamp]));
@@ -28,9 +31,9 @@ export async function previewIdentity(mediaRoot: string, asset: MediaAsset) {
   const heard = heardAudioKey(heardAudio(asset));
   const clock = (asset.kind === "video" && (asset.duration ?? 0) > 30 && !asset.previewClock ? "proxy-clock-v3:" : "proxy-clock-v2:") +
     (asset.color?.hdr ? `sdr-v${TONE_MAP_REVISION}:` : "") + (heard === null ? "" : `audio-${heard}:`);
-  return { file, local: sha256(clock + local), shared: shared && sha256(clock + shared),
+  return { file, missingMovie, local: sha256(clock + local), shared: shared && sha256(clock + shared),
     legacyKeys: asset.color?.hdr || heard !== null ? [] : shared ? [shared, local] : [local], present: !!stamp, async check() {
-    if (await sourceStamp(file) !== stamp) throw new Error("Source changed while preparing its preview.");
+    if ((await sourceStamp(file, asset)).stamp !== stamp) throw new Error("Source changed while preparing its preview.");
   } };
 }
 

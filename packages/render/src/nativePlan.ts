@@ -179,7 +179,7 @@ async function picture(asset: MediaAsset, clip: MediaClip, opts: NativePlanOptio
       if (proxy && (proxy.start > from + 1e-6 || (clip.freezeFrame && proxy.start !== 0))) proxy = undefined;
     }
   }
-  const file = proxy?.file ?? await resolveMediaFileAsync(opts.mediaRoot, asset);
+  const file = proxy?.file ?? await resolveMediaFileAsync(opts.mediaRoot, asset, opts.signal);
   if (!file || !(still ? /\.(png|jpe?g|bmp)$/i : /\.(mov|mp4|m4v)$/i).test(file)) return;
   const source = await probeMedia(file, { signal: opts.signal, imported: proxy ? undefined : asset })
     .catch(() => { opts.signal?.throwIfAborted(); return undefined; });

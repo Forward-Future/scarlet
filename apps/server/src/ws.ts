@@ -6,6 +6,7 @@ import { bearerToken, isEditorSession, resolveToken } from "./auth.js";
 import type { Ctx } from "./context.js";
 import { PEER_HEADER, peerMediaValue } from "./devices/origin.js";
 import { throttledLog } from "./logText.js";
+import { keepGraphicsReady } from "./services/graphicArchive.js";
 
 interface Client {
   ws: WebSocket;
@@ -79,6 +80,7 @@ export function attachWebSocket(server: Server, ctx: Ctx, otherUpgrade?: (req: I
             const found = !!ctx.repos.projects.header(m.projectId);
             ctx.log(`[ws] a client ${found ? "follows" : "asked to follow an unknown project,"} ${m.projectId}`);
             if (found) {
+              keepGraphicsReady(ctx, m.projectId);
               client.projects.add(m.projectId);
               ws.send(JSON.stringify({ type: "media.speakerProgress", projectId: m.projectId, active: ctx.speakers.progressFor(m.projectId) } satisfies WsEvent));
             } else ws.send(JSON.stringify({ type: "error", message: `no project ${m.projectId}` }));
@@ -137,6 +139,7 @@ export function attachWebSocket(server: Server, ctx: Ctx, otherUpgrade?: (req: I
         if (clients.delete(client)) ctx.log(`[ws] a client stopped answering and was dropped (${clients.size} open)`);
         continue;
       }
+      for (const project of client.projects) keepGraphicsReady(ctx, project);
       client.alive = false;
       client.ws.ping();
     }

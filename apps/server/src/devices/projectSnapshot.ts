@@ -1,12 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
-import { resolveMediaFileAsync } from "@scarlet/render";
+import { packedGraphicPath, resolveMediaFileAsync } from "@scarlet/render";
 import { z } from "zod/v3";
 import { newId } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { ensureColumn, type Db } from "../db.js";
 import { conflict, notFound } from "../errors.js";
+import { warmProjectGraphics } from "../services/graphicArchive.js";
 import { checkedProjectDir, projectBusy } from "../services/storage.js";
 import { verifiedAssetHash } from "./fileFingerprints.js";
 import { digest, FileEntry, Id, listFiles, relativeFile, type LocalFile } from "./files.js";
@@ -57,10 +58,14 @@ export type SnapshotFile = LocalFile & {
 export async function snapshot(ctx: Ctx, project: string) {
   Id.parse(project);
   const rows = ctx.db.transaction(() => projectRows(ctx, project))();
-  const files: SnapshotFile[] = (await listFiles(checkedProjectDir(ctx, project), new Set(["proxies","segments","renders","waveforms"])))
+  // Every revision travels, including graphics used only in old edits. Older peers need ordinary movie files.
+  const root = checkedProjectDir(ctx, project);
+  await warmProjectGraphics(ctx, project);
+  const files: SnapshotFile[] = (await listFiles(root, new Set(["proxies","segments","renders","waveforms"])))
     .map(f => ({ ...f, ...(f.name.startsWith("media/") && { isMedia: true }) }));
   const byName = new Map(files.map(f => [f.name, f]));
   const external: Record<string,string> = {};
+  const archives = new Set<string>();
   for (const row of rows.media!) {
     const asset = JSON.parse(String(row.json));
     const source = await resolveMediaFileAsync(ctx.paths.media(project), asset);
@@ -68,12 +73,14 @@ export async function snapshot(ctx: Ctx, project: string) {
     const info = await stat(source);
     const knownHash = verifiedAssetHash(asset, info);
     if (asset.storage !== "linked") {
+      // A crash or a failed unlink can leave a second copy beside the restored movie.
+      const archive = packedGraphicPath(ctx.paths.media(project), asset);
+      if (archive) archives.add("media/" + basename(archive));
       const existing = byName.get("media/" + relativeFile(asset.path));
-      if (existing) {
-        existing.isMedia = true;
-        existing.mediaName = basename(asset.name || source);
-        if (knownHash) existing.knownHash = knownHash;
-      }
+      if (!existing) throw new Error("A file changed while preparing the move. Try again.");
+      existing.isMedia = true;
+      existing.mediaName = basename(asset.name || source);
+      if (knownHash) existing.knownHash = knownHash;
       continue;
     }
     const name = Id.parse(asset.id) + extname(basename(source));
@@ -90,9 +97,10 @@ export async function snapshot(ctx: Ctx, project: string) {
       ...(knownHash && { knownHash }),
     });
   }
+  const transfer = files.filter(f => !archives.has(f.name) || f.mediaName !== undefined);
   const manifest: Manifest = { version:1, project, sourceRoot:ctx.paths.root, rows,
-    files: files.map(({name,size}) => ({name,size})), external };
-  return { manifest, files, revision:digest(JSON.stringify(rows)) };
+    files: transfer.map(({name,size}) => ({name,size})), external };
+  return { manifest, files: transfer, revision:digest(JSON.stringify(rows)) };
 }
 
 // The receiver needs stable names to rebase file references. Give it placeholders, never

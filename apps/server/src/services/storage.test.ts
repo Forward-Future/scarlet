@@ -2,10 +2,11 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { seekableGraphicsSupported } from "@scarlet/render";
 import { createProject } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { editorFirst } from "./editorFirst.js";
-import { clearClaimedCache, clearSegments, pruneCaches, segmentFiles, storageProjects } from "./storage.js";
+import { claimProjectCache, clearClaimedCache, clearSegments, missingSource, pruneCaches, segmentFiles, storageProjects } from "./storage.js";
 
 let workspace: ScarletApp;
 let root: string;
@@ -19,6 +20,39 @@ beforeEach(() => {
 afterEach(async () => {
   await workspace.ctx.close();
   rmSync(root, { recursive: true, force: true });
+});
+
+it("counts packed graphics without restoring them and clears only unreferenced drafts", async () => {
+  const { ctx } = workspace;
+  const media = ctx.paths.media(id);
+  for (const key of ["draft", "used", "both"]) {
+    ctx.repos.projects.putMedia(id, {
+      id: "med_" + key, name: key, kind: "graphic", path: `med_${key}.mov`, hash: "a".repeat(64),
+      provenance: { by: "agent" }, graphic: { source: `graphics/gfx_${key}/index.html` },
+    }, "ready");
+    writeFileSync(join(media, `med_${key}.mov.zst`), "packed");
+  }
+  writeFileSync(join(media, "med_both.mov"), "restored");
+  ctx.db.prepare("INSERT INTO timeline_versions (version,project_id,json,created_at) VALUES (?,?,?,?)")
+    .run("v_old", id, JSON.stringify({ tracks: [{ clips: [{ mediaId: "med_used" }] }] }), "now");
+  writeFileSync(join(ctx.paths.renders(id), "rnd_old.mp4"), "preview");
+  const [listed] = await storageProjects(ctx);
+  expect(listed?.missingSource).toBe(!seekableGraphicsSupported());
+  expect(listed?.unusedGraphics).toEqual([{ mediaId: "med_draft", mediaFile: "med_draft.mov.zst" }]);
+  ctx.repos.projects.putMedia(id, { id: "med_other", name: "Other", kind: "video", path: "med_draft.mov.zst" }, "ready");
+  expect((await storageProjects(ctx))[0]?.unusedGraphics).toEqual([]);
+  ctx.repos.projects.removeMedia("med_other");
+  const paths = ctx.db.transaction(() => claimProjectCache(ctx, id, ["unusedGraphics"]), "immediate")();
+  expect(await clearClaimedCache(ctx, id, paths)).toEqual({ removed: 1, bytes: 6 });
+  expect(ctx.repos.projects.getMedia("med_draft")).toBeNull();
+  expect(readdirSync(media).sort()).toEqual(["med_both.mov", "med_both.mov.zst", "med_used.mov.zst"]);
+
+  writeFileSync(join(media, "med_used.mov.zst"), "");
+  expect(await missingSource(ctx, id)).toBe(true);
+  writeFileSync(join(media, "med_used.mov.zst"), "packed");
+  ctx.repos.projects.putMedia(id, { id: "med_camera", name: "Camera", kind: "video", path: "med_camera.mov" }, "ready");
+  writeFileSync(join(media, "med_camera.mov.zst"), "unrelated");
+  expect(await missingSource(ctx, id)).toBe(true);
 });
 
 it("keeps storage results in name order across batches of active and trashed projects", async () => {
