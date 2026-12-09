@@ -70,9 +70,11 @@ fn stage_linux_sidecars(manifest: &Path, target: &str) {
     if target == "x86_64-unknown-linux-gnu" {
         let _ = std::fs::remove_file(note);
         link("../../../binaries/whisper-cpu/whisper-cli".into(), avx2);
-    } else if !note.exists() {
+    } else {
         let _ = std::fs::remove_file(avx2);
-        std::fs::write(note, "Only the x86-64 package has an AVX2 whisper-cli.\n").expect("write the staged Whisper note");
+        if !note.exists() {
+            std::fs::write(note, "Only the x86-64 package has an AVX2 whisper-cli.\n").expect("write the staged Whisper note");
+        }
     }
 }
 

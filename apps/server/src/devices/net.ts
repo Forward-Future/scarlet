@@ -37,7 +37,7 @@ export interface NetOptions { dir: string; hostname: string; token: string; forw
 export type NetFactory = (options: NetOptions) => LinkNet;
 
 const TRIPLES: Record<string, string> = { "darwin-arm64": "aarch64-apple-darwin", "darwin-x64": "x86_64-apple-darwin",
-  "linux-x64": "x86_64-unknown-linux-gnu", "win32-x64": "x86_64-pc-windows-msvc" };
+  "linux-x64": "x86_64-unknown-linux-gnu", "linux-arm64": "aarch64-unknown-linux-gnu", "win32-x64": "x86_64-pc-windows-msvc" };
 
 /** The bundled helper: beside the engine in the app, or where build-net.mjs leaves it in a checkout. */
 export function netBinary(env: NodeJS.ProcessEnv = process.env): string | undefined {

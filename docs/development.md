@@ -86,7 +86,7 @@ pnpm --filter @scarlet/server build:sea -- --out ../desktop/src-tauri/binaries/s
 pnpm desktop:build
 ```
 
-On an Intel Mac, use the filename `scarlet-engine-x86_64-apple-darwin`. On Windows x64, use `scarlet-engine-x86_64-pc-windows-msvc.exe`. On Ubuntu x86-64, use `scarlet-engine-x86_64-unknown-linux-gnu`. The same `pnpm desktop:build` command produces a Debian package. Local installers are written under `apps/desktop/src-tauri/target/release/bundle/` with the default Cargo target directory.
+On an Intel Mac, use the filename `scarlet-engine-x86_64-apple-darwin`. On Windows x64, use `scarlet-engine-x86_64-pc-windows-msvc.exe`. On Linux, use `scarlet-engine-x86_64-unknown-linux-gnu` or `scarlet-engine-aarch64-unknown-linux-gnu`. The same `pnpm desktop:build` command produces a Debian package. Local installers are written under `apps/desktop/src-tauri/target/release/bundle/` with the default Cargo target directory.
 
 The installer includes the engine and `whisper-cli`. The Ubuntu package installs FFmpeg and FFprobe as dependencies. On macOS and Windows, install those tools separately before importing media. After installing the regular Mac app in Applications, run `bash /Applications/Scarlet.app/Contents/Resources/Install-Scarlet-FFmpeg-macOS.sh` to install both tools with checksum verification. On Windows, run `winget install --id Gyan.FFmpeg.Essentials --exact`. Restart Scarlet after installation. Source development and the local main updaters can use their own pinned copies. On Windows, install the Vulkan SDK to include GPU transcription. `VULKAN_SDK` points to the SDK and `node apps/desktop/scripts/build-speaker-gpu.mjs` builds the optional DirectML speaker runtime. Local builds can fall back to the CPU runtimes.
 

@@ -41,15 +41,16 @@ build() {
   pnpm install --frozen-lockfile
   pnpm -r build
   pnpm --filter @scarlet/server build:sea -- --out "$PWD/apps/desktop/src-tauri/binaries/scarlet-engine-$target"
+  # A build tree that makepkg reuses can still hold an older version's package.
+  rm -rf "apps/desktop/src-tauri/target/$target/release/bundle/deb"
   pnpm --filter @scarlet/desktop exec tauri build --target "$target" --bundles deb
 }
 
 package() {
   cd scarlet
-  local deb
-  deb=$(find apps/desktop/src-tauri/target -path '*/release/bundle/deb/*.deb' -print -quit)
-  [[ -n $deb ]] || { echo "no .deb was built" >&2; return 1; }
-  bsdtar -xOf "$deb" 'data.tar*' | bsdtar -xf - -C "$pkgdir"
+  local debs=(apps/desktop/src-tauri/target/"$CARCH"-unknown-linux-gnu/release/bundle/deb/*.deb)
+  [[ ${#debs[@]} -eq 1 && -f ${debs[0]} ]] || { echo "expected one built .deb, found: ${debs[*]}" >&2; return 1; }
+  bsdtar -xOf "${debs[0]}" 'data.tar*' | bsdtar -xf - -C "$pkgdir"
   # The profile only lets the bundled browser's sandbox start under Ubuntu's AppArmor rules.
   rm -rf "$pkgdir/etc/apparmor.d"
   rmdir --ignore-fail-on-non-empty "$pkgdir/etc" 2>/dev/null || true
