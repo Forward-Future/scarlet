@@ -374,6 +374,87 @@ export function chooseWatcher(agents: ReadonlyArray<SignedInAgent>, setting: str
   return models.find(l => listenerKey(l) === setting);
 }
 
+/** Whether a signed-in agent's harness provides built-in image generation. */
+export function harnessGeneratesImages(agent: string | undefined): boolean {
+  return agent === "gemini";
+}
+
+/** One reference picture handed to `generateImage` from the project or the caller's folder. */
+export type GenerateImageReferenceInput =
+  | { data: string; filename?: string; mimeType?: string; note?: string }
+  | { mediaId: string; t?: number; area?: readonly [number, number, number, number]; note?: string }
+  | { attachmentId: string; note?: string };
+
+/** Request body for `POST /projects/:id/generate-image`. */
+export interface GenerateImageRequest {
+  taskId: string;
+  jobId?: string;
+  prompt?: string;
+  aspectRatio?: "16:9" | "9:16" | "1:1" | "4:3" | "3:4" | "3:2" | "2:3";
+  transparent?: boolean;
+  references?: GenerateImageReferenceInput[];
+  again?: boolean;
+}
+
+/** Metadata returned when a helper submits a generated image (`POST /projects/:id/generated-images/:jobId/result`). */
+export interface SubmittedImageMeta {
+  jobId: string;
+  mimeType: string;
+  width: number;
+  height: number;
+  hasAlpha: boolean;
+  bytes: number;
+  note?: string;
+}
+
+/** What a request received from the image-generation helper (`POST /projects/:id/generate-image`). */
+export type ImageGenerateResult =
+  | {
+      state: "generated";
+      jobId: string;
+      mimeType: string;
+      width: number;
+      height: number;
+      hasAlpha: boolean;
+      bytes: number;
+      note?: string;
+      by: Listener;
+    }
+  | { state: "generating"; jobId: string; by: Listener }
+  | { state: "failed"; error: string; by: Listener }
+  | { state: "unavailable"; reason: string };
+
+/** Every signed-in entry whose harness supports built-in image generation, for the editor to pick from. */
+export function imageGenerationModels(agents: ReadonlyArray<SignedInAgent>): Listener[] {
+  const usable = agents.filter(a => a.installed && a.loggedIn !== false && harnessGeneratesImages(a.id));
+  const seen = new Set<string>();
+  const out: Listener[] = [];
+  for (const a of usable) {
+    const listed = [a.model, ...(a.models ?? [])].filter((m): m is string => !!m);
+    for (const model of listed) {
+      if (seen.has(`${a.id}:${model}`)) continue;
+      seen.add(`${a.id}:${model}`);
+      out.push({ agent: a.id, model });
+    }
+    if (!listed.length && !seen.has(`${a.id}:`)) {
+      seen.add(`${a.id}:`);
+      out.push({ agent: a.id });
+    }
+  }
+  return out;
+}
+
+/**
+ * The helper chosen for image generation under the editor's Image generation setting (`imageGeneration`).
+ * A picked entry that isn't signed in now isn't silently swapped for another, and Settings says so.
+ */
+export function chooseImageGenerator(agents: ReadonlyArray<SignedInAgent>, setting: string = "auto"): Listener | undefined {
+  if (setting === "off") return undefined;
+  const models = imageGenerationModels(agents);
+  if (setting === "auto") return models[0];
+  return models.find(l => listenerKey(l) === setting);
+}
+
 export function agentCapabilities(agent: string | undefined, override?: Partial<AgentCapabilities> | string, model?: string): AgentCapabilities {
   const known = (agent && Object.hasOwn(KNOWN, agent) && KNOWN[agent]) || UNKNOWN;
   let base = modelHearsAudio(agent, model) ? { ...known, audio: true } : known;

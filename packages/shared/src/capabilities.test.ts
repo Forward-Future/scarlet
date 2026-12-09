@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { agentCapabilities, canHear, harnessResumes, modelAbilities, modelSeesImages, chooseListener, chooseWatcher, hearingModels, listenerAmong, modelHearsAudioFiles, modelWatchesVideoFiles, toolWait, watchingModels, workspaceCapabilities } from "./capabilities.js";
+import { agentCapabilities, canHear, harnessGeneratesImages, harnessResumes, modelAbilities, modelSeesImages, chooseImageGenerator, chooseListener, chooseWatcher, hearingModels, imageGenerationModels, listenerAmong, modelHearsAudioFiles, modelWatchesVideoFiles, toolWait, watchingModels, workspaceCapabilities } from "./capabilities.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -194,5 +194,40 @@ describe("Ollama, LM Studio, OpenRouter and a custom endpoint", () => {
     for (const model of ["qwen3-coder", "gpt-oss-120b", "deepseek-chat", "llama-3.3-70b", "glm-4.6", undefined]) {
       expect(agentCapabilities("custom", undefined, model).images, String(model)).toBe(false);
     }
+  });
+});
+
+describe("image generation helper selection", () => {
+  it("enables image generation only on the Gemini harness", () => {
+    expect(harnessGeneratesImages("gemini")).toBe(true);
+    for (const agent of ["claude", "codex", "openrouter", "ollama", "lmstudio", "custom", undefined, ""]) {
+      expect(harnessGeneratesImages(agent), String(agent)).toBe(false);
+    }
+  });
+
+  it("lists only signed-in Gemini entries and respects auto, off, and explicit choices", () => {
+    const hosts = [
+      { id: "claude", installed: true, loggedIn: true, models: ["editor-a"] },
+      { id: "codex", installed: true, loggedIn: true, models: ["editor-b"] },
+      { id: "gemini", installed: true, loggedIn: true, model: "helper-a", models: ["helper-a", "helper-b"] },
+    ];
+    expect(imageGenerationModels(hosts)).toEqual([
+      { agent: "gemini", model: "helper-a" },
+      { agent: "gemini", model: "helper-b" },
+    ]);
+    expect(chooseImageGenerator(hosts, "auto")).toEqual({ agent: "gemini", model: "helper-a" });
+    expect(chooseImageGenerator([{ id: "gemini", installed: true, loggedIn: true }], "auto")).toEqual({ agent: "gemini" });
+    expect(chooseImageGenerator(hosts, "off")).toBeUndefined();
+    expect(chooseImageGenerator(hosts, "gemini:helper-b")).toEqual({ agent: "gemini", model: "helper-b" });
+    expect(chooseImageGenerator(hosts, "gemini:missing-helper")).toBeUndefined();
+    expect(chooseImageGenerator(hosts, "claude:editor-a")).toBeUndefined();
+
+    const signedOut = [
+      { id: "claude", installed: true, loggedIn: true, models: ["editor-a"] },
+      { id: "gemini", installed: true, loggedIn: false, models: ["helper-a"] },
+    ];
+    expect(imageGenerationModels(signedOut)).toEqual([]);
+    expect(chooseImageGenerator(signedOut, "auto")).toBeUndefined();
+    expect(chooseImageGenerator(signedOut, "gemini:helper-a")).toBeUndefined();
   });
 });

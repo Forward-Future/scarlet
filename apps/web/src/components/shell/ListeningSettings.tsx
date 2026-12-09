@@ -1,4 +1,4 @@
-import { chooseListener, chooseWatcher, hearingModels, listenerKey, watchingModels, type AgentId, type Listener } from "@scarlet/shared";
+import { chooseImageGenerator, chooseListener, chooseWatcher, hearingModels, imageGenerationModels, listenerKey, watchingModels, type AgentId, type Listener } from "@scarlet/shared";
 import { AGENT_LABEL, onlineAgents, useHostsStore } from "../../stores/hosts";
 import { modelChoices, type ModelChoice } from "../../stores/modelPicker";
 import { ModelSelectorPicker, type ModelPickerSpecialOption } from "../agent/ModelSelectorPicker";
@@ -7,12 +7,13 @@ import { ManageSignIn } from "./ModelSettings";
 import { useServerSetting } from "./useServerSetting";
 
 interface HelperSpec {
-  setting: "listening" | "watching";
+  setting: "listening" | "watching" | "imageGeneration";
   headingId: string;
   selectId: string;
   icon: IconName;
   title: string;
   selectLabel: string;
+  allowOff?: boolean;
   listModels: typeof hearingModels;
   chooseModel: typeof chooseListener;
   offLine: string;
@@ -54,7 +55,24 @@ const VISION_SPEC: HelperSpec = {
   noneLine: "No model here watches video. Sign in to Gemini so Scarlet can watch how the edit plays.",
 };
 
-type HelperState = ReturnType<typeof useServerSetting<"listening" | "watching">>;
+const IMAGE_GENERATION_SPEC: HelperSpec = {
+  setting: "imageGeneration",
+  headingId: "image-generation-heading",
+  selectId: "image-generation-model",
+  icon: "image",
+  title: "Image generation",
+  selectLabel: "Image generation helper",
+  allowOff: true,
+  listModels: imageGenerationModels,
+  chooseModel: chooseImageGenerator,
+  offLine: "Off: Scarlet only uses your footage, web captures, and drawn motion graphics.",
+  missingLine: name => `${name} isn’t signed in, so image generation isn’t available for now. Sign in again or choose another option.`,
+  activeLine: name => `${name} generates custom illustrations, transparent props, and concept visuals when an edit calls for one.`,
+  loadingLine: "Looking for image-generation helpers…",
+  noneLine: "No image-generation helper is available. Sign in to Gemini so Scarlet can generate illustrations and props.",
+};
+
+type HelperState = ReturnType<typeof useServerSetting<"listening" | "watching" | "imageGeneration">>;
 
 function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: HelperState; onSignIn?: () => void }) {
   const { hosts, customOpenaiModels, customClaudeModels, customGeminiModels, status } = useHostsStore();
@@ -99,6 +117,7 @@ function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: He
   const pickerValue = value === "auto" || value === "off" ? value : value.replace(/:default$/, ":");
   const leadingOptions: readonly ModelPickerSpecialOption[] = [
     { value: "auto", label: "Automatic", description: autoChosen ? nameOf(autoChosen) : "Best available" },
+    ...(spec.allowOff ? [{ value: "off", label: "Off", description: "Don’t generate images" }] : []),
   ];
   const triggerLabel = value === "auto"
     ? (chosen ? nameOf(chosen) : status === "loading" ? "…" : "None")
@@ -143,7 +162,7 @@ function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: He
           muted={value === "off" || (!missing && !chosen)}
           warn={missing}
           onChange={({ model }) => {
-            if (model === "auto") return void choose(model);
+            if (model === "auto" || (spec.allowOff && model === "off")) return void choose(model);
             const choice = choices.find(c => c.key === model);
             if (choice) void choose(listenerKey({ agent: choice.agent, ...(choice.model ? { model: choice.model } : {}) }));
           }}
@@ -155,18 +174,20 @@ function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: He
 }
 
 /**
- * Hearing and Vision rows inside Settings → Models › Task models: which models hear audio and watch video
- * for models that can't. Saved for every project (`settings.listening`, `settings.watching`).
+ * Hearing, Vision, and Image generation rows inside Settings → Models › Task models.
+ * Saved for every project (`settings.listening`, `settings.watching`, `settings.imageGeneration`).
  */
-export function MediaModelRows({ listening, watching, onSignIn }: {
+export function MediaModelRows({ listening, watching, imageGeneration, onSignIn }: {
   listening: HelperState;
   watching: HelperState;
+  imageGeneration?: HelperState;
   onSignIn?: () => void;
 }) {
   return (
     <>
       <HelperModelRow spec={HEARING_SPEC} state={listening} onSignIn={onSignIn} />
       <HelperModelRow spec={VISION_SPEC} state={watching} onSignIn={onSignIn} />
+      {imageGeneration && <HelperModelRow spec={IMAGE_GENERATION_SPEC} state={imageGeneration} onSignIn={onSignIn} />}
     </>
   );
 }

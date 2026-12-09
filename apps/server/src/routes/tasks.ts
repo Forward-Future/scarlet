@@ -22,6 +22,7 @@ import { jsonBody, requireProjectHeader, requireScoped } from "./util.js";
 import { actorFor, agentName, logActivity, quote } from "../services/activity.js";
 import { continueWhenReady, finishRun, interruptTask, retryTask } from "../services/taskRecovery.js";
 import { listenerFor, watcherFor } from "../services/listening.js";
+import { imageGeneratorFor } from "../services/imageGeneration.js";
 import { assertSelectedModelsAvailable } from "../services/modelValidation.js";
 import { handOffTypes } from "../services/taskModels.js";
 import { requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js";
@@ -77,6 +78,7 @@ export function taskRoutes(ctx: Ctx) {
     if (body.kind === "learning_check") throw badRequest("not_a_request", "Scarlet starts this check itself, with each request.");
     if (body.kind === "area_check") throw badRequest("not_a_request", "Scarlet starts this check itself, when a save needs it.");
     if (body.kind === "listen_check") throw badRequest("not_a_request", "Scarlet starts this itself, when a request asks to hear a passage.");
+    if (body.kind === "image_generate") throw badRequest("not_a_request", "Scarlet starts this itself, when a request generates an image.");
     if (body.kind === "instruction_check") throw badRequest("not_a_request", "Scarlet checks spoken instructions after editing.");
     if (body.kind === "watch_review_check") throw badRequest("not_a_request", "Scarlet checks watch-through findings after editing.");
     if (body.kind === "layer_check") throw badRequest("not_a_request", "Scarlet starts this check itself, when requests could run at once.");
@@ -172,13 +174,13 @@ export function taskRoutes(ctx: Ctx) {
     const state = c.req.query("state");
     // A skill edit and a learning check only borrow the project to run in. Neither is part of its conversation, and a
     // hand-off's edits are the request's that handed it the work.
-    const tasks = ctx.repos.tasks.select("project_id = ? AND kind NOT IN ('skill_edit', 'style_guide_edit', 'learn_from_video', 'learning_check', 'area_check', 'listen_check', 'instruction_check', 'watch_review_check', 'layer_check', 'batch_summary', 'hand_off', 'broll_make')" + (state ? " AND state = ?" : ""),
+    const tasks = ctx.repos.tasks.select("project_id = ? AND kind NOT IN ('skill_edit', 'style_guide_edit', 'learn_from_video', 'learning_check', 'area_check', 'listen_check', 'image_generate', 'instruction_check', 'watch_review_check', 'layer_check', 'batch_summary', 'hand_off', 'broll_make')" + (state ? " AND state = ?" : ""),
       state ? [project.id, TaskState.parse(state)] : [project.id], "created_at DESC");
     // Keep hand-offs with the project so active models show live steps and finished hand-offs stay in progress history.
-    // Brief listen checks are only needed while running.
+    // Brief helper checks (listen/watch/image generation) are only needed while running.
     const handOffs = state ? undefined
       : ctx.repos.tasks.select(`project_id = ? AND (kind = 'hand_off' OR
-        (kind = 'listen_check' AND state IN ('queued', 'claimed', 'running', 'waiting_for_user')))`, [project.id], "created_at");
+        (kind IN ('listen_check', 'image_generate') AND state IN ('queued', 'claimed', 'running', 'waiting_for_user')))`, [project.id], "created_at");
     const conversation = c.req.query("events") === "conversation"
       ? ctx.repos.taskEvents.conversations([
           ...tasks.filter(t => t.kind !== "transcribe").map(t => t.id),
@@ -207,9 +209,11 @@ export function taskRoutes(ctx: Ctx) {
     const listener = listenerFor(ctx, task);
     // And one whose model can't watch video, which model watches for it (its `watch` tool).
     const watcher = watcherFor(ctx, task);
+    // And which helper generates or edits images for it (its `image_generate` tool).
+    const imageGenerator = imageGeneratorFor(ctx, task);
     // A request is told the kinds of work the editor gave other models, signed in now (its `hand_off` tool).
     const taskModels = handOffTypes(ctx, task).map(({ id, name, description, by }) => ({ id, name, description, by }));
-    return c.json({ task, checksTaskAttempts: true, events, ...(listener && { listener }), ...(watcher && { watcher }), ...(taskModels.length && { taskModels }) });
+    return c.json({ task, checksTaskAttempts: true, events, ...(listener && { listener }), ...(watcher && { watcher }), ...(imageGenerator && { imageGenerator }), ...(taskModels.length && { taskModels }) });
   });
 
   // Called by agent hosts before each run. workDir is the task artifact directory on the host; timeLimit is the run's

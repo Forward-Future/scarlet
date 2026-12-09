@@ -119,6 +119,8 @@ export async function main(argv = process.argv.slice(2), transport?: Transport):
       capabilities,
       ...(assignment?.listener && { listener: assignment.listener }),
       ...(assignment?.watcher && { watcher: assignment.watcher }),
+      ...(assignment?.imageGenerator && { imageGenerator: assignment.imageGenerator }),
+      ...(process.env.SCARLET_GEMINI_DIR && { geminiDir: process.env.SCARLET_GEMINI_DIR }),
       ...(assignment?.taskModels?.length && { taskModels: assignment.taskModels }),
       workDir: opts.workDir,
       author,

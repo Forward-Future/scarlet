@@ -151,7 +151,8 @@ export class ClientTransport {
     const res = await this.fetchImpl(this.url(path), { ...init, method, headers, body: payload,
       ...((t || callerAuthorization) && { redirect: "error" }) });
     if (res.status === 204) return undefined as T;
-    if (readBinary && res.ok && res.headers.get("Content-Type") === "application/octet-stream") {
+    const contentType = (res.headers.get("Content-Type") ?? "").toLowerCase();
+    if (readBinary && res.ok && (contentType === "application/octet-stream" || contentType.startsWith("image/"))) {
       return readBinary(await res.arrayBuffer());
     }
     const text = await this.readResponse(res);

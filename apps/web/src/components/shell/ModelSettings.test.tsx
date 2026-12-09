@@ -380,6 +380,64 @@ it("lets the editor pick Hearing and Vision models inside Task models, or turn e
   }
 });
 
+it("lets the editor configure Image generation (Automatic, Off, or a signed-in helper)", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const oldHosts = useHostsStore.getState();
+  const host = buildDb().hosts[0]!;
+  let saved = { ...buildDb().settings, imageGeneration: "auto" };
+  vi.spyOn(api, "settings").mockImplementation(async () => ({ settings: saved }));
+  const update = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: (saved = { ...saved, ...patch }) }));
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const status = (id: string) => container.querySelector(`li[aria-labelledby="${id}"] .task-model-helper-status`)!.textContent;
+  const shown = (id: string) => container.querySelector(`#${id}`)!.textContent;
+  const show = async (agents: typeof host.agents) => {
+    useHostsStore.setState({ hosts: [{ ...host, online: true, agents }], status: "ready" });
+    await act(async () => root.render(<MemoryRouter><TaskModelsSettings key={`img-${Math.random()}`} /></MemoryRouter>));
+    await act(async () => {});
+  };
+  const claude = { id: "claude" as const, installed: true };
+  const gemini = {
+    id: "gemini" as const,
+    installed: true,
+    loggedIn: true,
+    model: "helper-a",
+    models: ["helper-a", "helper-b"],
+    modelLabels: { "helper-a": "Helper A", "helper-b": "Helper B" },
+  };
+  try {
+    await show([claude]);
+    expect(shown("image-generation-model")).toBe("None");
+    expect(status("image-generation-heading")).toContain("Sign in to Gemini so Scarlet can generate illustrations and props");
+
+    await show([claude, gemini]);
+    expect(shown("image-generation-model")).toBe("Helper A");
+    expect(status("image-generation-heading")).toContain("generates custom illustrations");
+
+    await act(async () => container.querySelector<HTMLButtonElement>("#image-generation-model")!.click());
+    const dialog = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Model selector"]')!;
+    expect(dialog).not.toBeNull();
+    const options = [...dialog.querySelectorAll<HTMLElement>('[aria-label="Models"] [role="radio"]')].map(o => o.getAttribute("aria-label") ?? o.textContent);
+    expect(options).toEqual(["AutomaticHelper A", "OffDon’t generate images", "Gemini · Helper A", "Gemini · Helper B"]);
+
+    await act(async () => dialog.querySelector<HTMLElement>('[role="radio"][aria-label="Gemini · Helper B"]')!.click());
+    expect(update).toHaveBeenLastCalledWith({ imageGeneration: "gemini:helper-b" });
+    expect(status("image-generation-heading")).toContain("Helper B generates custom illustrations");
+
+    await act(async () => container.querySelector<HTMLButtonElement>("#image-generation-model")!.click());
+    const offDialog = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Model selector"]')!;
+    const offOption = [...offDialog.querySelectorAll<HTMLElement>('[aria-label="Models"] [role="radio"]')].find(o => o.textContent?.startsWith("Off"))!;
+    await act(async () => offOption.click());
+    expect(update).toHaveBeenLastCalledWith({ imageGeneration: "off" });
+    expect(status("image-generation-heading")).toContain("Off: Scarlet only uses your footage, web captures, and drawn motion graphics.");
+    expect(container.querySelector("#image-generation-model")?.className).toContain("is-muted");
+  } finally {
+    act(() => root.unmount());
+    useHostsStore.setState(oldHosts, true);
+    vi.restoreAllMocks();
+  }
+});
+
 it("keeps disconnected providers visible in Model selector and lets you sign in or sign in again", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};

@@ -1621,6 +1621,77 @@ done
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it.runIf(process.platform !== "win32")("passes SCARLET_GEMINI_DIR to the MCP server and allows read-only access to the run's brain folder", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-gemini-brain-"));
+    const home = join(dir, "home");
+    const task = join(dir, "task");
+    const recorded = join(dir, "recorded.jsonl");
+    await mkdir(home, { recursive: true });
+    await mkdir(task, { recursive: true });
+    try {
+      const script = join(dir, "fake-agy-brain");
+      await writeFile(script, `#!/bin/sh
+gemini_dir=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--gemini-dir" ]; then
+    gemini_dir="$2"
+    shift 2
+  else
+    shift
+  fi
+done
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}}}'
+      ;;
+    *'"method":"session/new"'*)
+      printf '%s\n' "$line" >> '${recorded}'
+      echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-brain","configOptions":[]}}'
+      ;;
+    *'"method":"session/prompt"'*)
+      if [ "$seen_prompt" != "1" ]; then
+        seen_prompt=1
+        mkdir -p "$gemini_dir/antigravity-cli/brain/s-brain"
+        printf 'ok' > "$gemini_dir/antigravity-cli/brain/s-brain/generated.png"
+        echo "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":91,\\"method\\":\\"session/request_permission\\",\\"params\\":{\\"toolCall\\":{\\"toolCallId\\":\\"t1\\",\\"kind\\":\\"read\\",\\"title\\":\\"Read image\\",\\"locations\\":[{\\"path\\":\\"$gemini_dir/antigravity-cli/brain/s-brain/generated.png\\"}]},\\"options\\":[{\\"optionId\\":\\"allow_once\\",\\"kind\\":\\"allow_once\\"},{\\"optionId\\":\\"reject_once\\",\\"kind\\":\\"reject_once\\"}]}}"
+        IFS= read -r perm1
+        printf 'READ=%s\n' "$perm1" >> '${recorded}'
+        echo "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":92,\\"method\\":\\"session/request_permission\\",\\"params\\":{\\"toolCall\\":{\\"toolCallId\\":\\"t2\\",\\"kind\\":\\"edit\\",\\"title\\":\\"Write brain\\",\\"locations\\":[{\\"path\\":\\"$gemini_dir/antigravity-cli/brain/s-brain/out.png\\"}]},\\"options\\":[{\\"optionId\\":\\"allow_once\\",\\"kind\\":\\"allow_once\\"},{\\"optionId\\":\\"reject_once\\",\\"kind\\":\\"reject_once\\"}]}}"
+        IFS= read -r perm2
+        printf 'WRITE=%s\n' "$perm2" >> '${recorded}'
+      fi
+      echo "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":$id,\\"result\\":{\\"stopReason\\":\\"end_turn\\"}}"
+      ;;
+  esac
+done
+`);
+      await chmod(script, 0o755);
+      const res = await runGemini({
+        agent: "gemini",
+        systemPrompt: "SYS",
+        instruction: "generate",
+        cwd: task,
+        mcp,
+        bin: script,
+        workspace: { readDirs: [] },
+        refusedTool: "Continue without it.",
+        env: { ...process.env, HOME: home, USERPROFILE: home },
+        onEvent: () => {},
+      });
+      expect(res.ok, res.error).toBe(true);
+      const lines = (await readFile(recorded, "utf8")).trim().split("\n");
+      const sessionNew = JSON.parse(lines[0]!) as { params: { mcpServers: Array<{ env: Array<{ name: string; value: string }> }> } };
+      const geminiDirEnv = sessionNew.params.mcpServers[0]?.env.find(e => e.name === "SCARLET_GEMINI_DIR")?.value;
+      expect(geminiDirEnv).toBe(`${task}.gemini`);
+      expect(lines.find(l => l.startsWith("READ="))).toContain('"optionId":"allow_once"');
+      expect(lines.find(l => l.startsWith("WRITE="))).toContain('"optionId":"reject_once"');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("Gemini steps", () => {

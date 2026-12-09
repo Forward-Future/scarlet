@@ -5,6 +5,7 @@ import {
   isAsideTask,
   isBatchSummary,
   isHandOff,
+  isImageGenerate,
   isLayerCheck,
   isLearningCheck,
   isProjectEditTask,
@@ -546,7 +547,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): T
       }
     }
     if (ASSISTANT_UNAVAILABLE_REASONS.has(reason)) {
-      const queuedListens = ctx.repos.tasks.select("kind = 'listen_check' AND state = 'queued' AND agent = ?", [saved.agent]);
+      const queuedListens = ctx.repos.tasks.select("kind IN ('listen_check', 'image_generate') AND state = 'queued' AND agent = ?", [saved.agent]);
       for (const check of queuedListens) {
         if (reason === "model_unavailable" && saved.model && check.model && check.model !== saved.model) continue;
         cancelTask(ctx, check);
@@ -566,7 +567,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): T
   const handOff = isHandOff(saved);
   const did = handOff ? `${saved.context.handOff?.name ?? "a hand-off"}: ${quote(saved.instruction)}` : quote(asked);
   // A learning check, layer check or batch summary is Scarlet's own reading. None needs an entry in the activity log.
-  if (saved.kind !== "instruction_check" && saved.kind !== "watch_review_check" && !isLearningCheck(saved) && !isLayerCheck(saved) && !isBatchSummary(saved)) logActivity(ctx, {
+  if (saved.kind !== "instruction_check" && saved.kind !== "watch_review_check" && !isLearningCheck(saved) && !isLayerCheck(saved) && !isBatchSummary(saved) && !isImageGenerate(saved)) logActivity(ctx, {
     projectId: isSkillEdit(saved) || isStyleGuideEdit(saved) ? null : saved.projectId,
     actor: { type: "agent", id: saved.agent, name: saved.agent, model: saved.model },
     type: `${handOff ? "hand_off" : "request"}.${body.state}`,
@@ -618,7 +619,7 @@ function finishHandOffParent(ctx: Ctx, task: Task) {
 }
 
 /** The side checks of one kind a request started that haven't finished. */
-function openChecks(ctx: Ctx, task: Task, kind: "learning_check" | "area_check" | "listen_check" | "layer_check" | "hand_off"): Task[] {
+function openChecks(ctx: Ctx, task: Task, kind: "learning_check" | "area_check" | "listen_check" | "image_generate" | "layer_check" | "hand_off"): Task[] {
   // A hand-off's saves ask for looks at frames as a request's do, and learn_from_video can spawn listen/watch checks.
   if (!editsDialogue(task.kind) && !isHandOff(task) && task.kind !== "learn_from_video") return [];
   return ctx.repos.tasks.select("project_id = ? AND kind = ? AND json_extract(json, '$.context.checksTaskId') = ?", [task.projectId, kind, task.id])
@@ -626,27 +627,28 @@ function openChecks(ctx: Ctx, task: Task, kind: "learning_check" | "area_check" 
 }
 
 /**
- * A request that has ended leaves no look at a frame waiting to start, and no listen or hand-off at all: none would serve it, and a look left waiting
+ * A request that has ended leaves no look at a frame waiting to start, and no listen, image generation or hand-off at all: none would serve it, and a look left waiting
  * would hold back the next request's asks about the same recording. One already looking finishes, since what it finds
  * is kept for the recording.
  */
 export function dropWaitingLooks(ctx: Ctx, task: Task): void {
   for (const check of openChecks(ctx, task, "area_check")) if (check.state === "queued") cancelTask(ctx, check);
-  // What a listen hears is told only to the run that asked, so one under way stops as well. A hand-off works for the
+  // What a listen hears or image_generate produces serves only the run that asked, so one under way stops as well. A hand-off works for the
   // run that handed it the work, which is over.
   for (const check of openChecks(ctx, task, "listen_check")) cancelTask(ctx, check);
+  for (const check of openChecks(ctx, task, "image_generate")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "hand_off")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "layer_check")) cancelTask(ctx, check);
 }
 
 /**
- * A look, a listen or a hand-off still waiting to start for a run that is over, or gone, never starts: it is claimed
+ * A look, a listen, an image generation or a hand-off still waiting to start for a run that is over, or gone, never starts: it is claimed
  * only while that run is at work. Left waiting, a look holds back every later ask about its recording until the ask
  * gives up (a hand-off's looks were left so until 2026-11-24). Run as the engine starts.
  */
 export function dropOrphanedChecks(ctx: Ctx): void {
   const orphans = ctx.db.prepare(`SELECT q.id FROM tasks q LEFT JOIN tasks asker ON asker.id = json_extract(q.json, '$.context.checksTaskId')
-    WHERE q.state = 'queued' AND q.kind IN ('area_check', 'listen_check', 'hand_off')
+    WHERE q.state = 'queued' AND q.kind IN ('area_check', 'listen_check', 'image_generate', 'hand_off')
     AND (asker.id IS NULL OR asker.state IN ('done', 'failed', 'cancelled'))`).all() as Array<{ id: string }>;
   for (const { id } of orphans) {
     const check = ctx.repos.tasks.get(id);
@@ -676,6 +678,7 @@ export function cancelTask(ctx: Ctx, task: Task, opts: { withdrawn?: boolean } =
   // put back in line by a pause, where the attempt that resumes it asks again.
   for (const check of openChecks(ctx, task, "area_check")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "listen_check")) cancelTask(ctx, check);
+  for (const check of openChecks(ctx, task, "image_generate")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "hand_off")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "layer_check")) cancelTask(ctx, check);
   ctx.bus.taskQueued({ taskId: saved.id, projectId: saved.projectId });

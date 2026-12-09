@@ -218,9 +218,16 @@ async function runGeminiAttempt(
     stopSession();
   };
 
+  const mcpSpec = ownDir
+    ? { ...opts.mcp, env: { ...opts.mcp.env, SCARLET_GEMINI_DIR: ownDir } }
+    : opts.mcp;
+  const workspaceReadDirs = opts.workspace
+    ? [...opts.workspace.readDirs, ...(ownDir ? [join(ownDir, "antigravity-cli", "brain")] : [])]
+    : undefined;
+
   const sendOpenSession = () => {
     step = "session_open";
-    const mcpServers = [acpMcpServer(opts.mcp)];
+    const mcpServers = [acpMcpServer(mcpSpec)];
     const _meta = systemPromptMeta(opts.systemPrompt);
     if (opts.resumeSession) {
       sendRequest("session/resume", { sessionId: opts.resumeSession, cwd: opts.cwd, mcpServers, _meta });
@@ -290,7 +297,7 @@ async function runGeminiAttempt(
       // Every request is answered: agy waits on it, and a check that threw would hang the run until the stall limit.
       let allow = false;
       try {
-        allow = opts.workspace ? workspacePermission(msg.params, [opts.cwd], opts.workspace.readDirs) : isScarletMcpPermission(msg.params);
+        allow = workspaceReadDirs ? workspacePermission(msg.params, [opts.cwd], workspaceReadDirs) : isScarletMcpPermission(msg.params);
       } catch (err) {
         runLog(`permission check failed, so the tool was refused: ${clip(errMsg(err))}`);
         opts.onEvent({ type: "log", text: `Scarlet couldn't check a tool's permission, so it was refused: ${err instanceof Error ? err.message : String(err)}` });

@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import {
   AGENT_LABEL,
+  chooseImageGenerator,
   chooseListener,
   chooseWatcher,
   formatSelectedModelName,
@@ -91,12 +92,16 @@ export function RemoteProvidersView({
     return out;
   };
 
-  const helperRow = (role: "vision" | "hearing", title: string, icon: "film" | "audio", setting?: string) => {
+  const helperRow = (role: "vision" | "hearing" | "imageGeneration", title: string, icon: "film" | "audio" | "image", setting?: string) => {
     const val = setting ?? "auto";
     if (val === "off") {
       return { key: role, icon, title, value: "Off", warn: false };
     }
-    const chosen = role === "vision" ? chooseWatcher(onlineAgents, val) : chooseListener(onlineAgents, val);
+    const chosen = role === "vision"
+      ? chooseWatcher(onlineAgents, val)
+      : role === "hearing"
+      ? chooseListener(onlineAgents, val)
+      : chooseImageGenerator(onlineAgents, val);
     if (chosen) {
       const label = formatSelectedModelName(chosen.agent, chosen.model, hosts);
       return { key: role, icon, title, value: val === "auto" ? `Automatic · ${label}` : label, warn: false };
@@ -136,6 +141,7 @@ export function RemoteProvidersView({
     ? [
         helperRow("vision", "Vision", "film", modelSettings.watching),
         helperRow("hearing", "Hearing", "audio", modelSettings.listening),
+        helperRow("imageGeneration", "Image generation", "image", modelSettings.imageGeneration),
         ...taskRows,
       ]
     : [];

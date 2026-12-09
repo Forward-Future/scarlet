@@ -1,5 +1,5 @@
 import { AGENT_LABEL, isExtraProvider, modelIdLabel, type AgentAvailability, type AgentHost, type AgentId } from "./agents.js";
-import { chooseListener, chooseWatcher, modelAbilities, modelHearsAudioFiles, modelWatchesVideoFiles } from "./capabilities.js";
+import { chooseImageGenerator, chooseListener, chooseWatcher, harnessGeneratesImages, modelAbilities, modelHearsAudioFiles, modelWatchesVideoFiles } from "./capabilities.js";
 import { taskModelChoice, type TaskModelType } from "./taskModels.js";
 
 /** Primary CLI subscription providers shown in a stable order on every computer. */
@@ -21,7 +21,7 @@ export interface ComputerProviderStatus {
   version?: string;
 }
 
-export type SelectedModelRole = "main" | "vision" | "hearing" | "task";
+export type SelectedModelRole = "main" | "vision" | "hearing" | "imageGeneration" | "task";
 
 export type ModelUnavailableReason =
   | "signed_out"
@@ -319,7 +319,7 @@ function buildRoleMessage(
 export function inspectSelectedModels(params: {
   hosts: readonly AgentHost[];
   main?: { agent: AgentId; model?: string } | null;
-  settings?: { listening?: string; watching?: string; taskModels?: readonly TaskModelType[] } | null;
+  settings?: { listening?: string; watching?: string; imageGeneration?: string; taskModels?: readonly TaskModelType[] } | null;
   computerName?: string;
 }): SelectedModelsReport {
   const { hosts, main, settings, computerName } = params;
@@ -360,14 +360,18 @@ export function inspectSelectedModels(params: {
   const activeHelperIssues: SelectedModelIssue[] = [];
 
   const checkMediaHelper = (
-    role: "vision" | "hearing",
-    roleLabel: "Vision" | "Hearing",
+    role: "vision" | "hearing" | "imageGeneration",
+    roleLabel: "Vision" | "Hearing" | "Image generation",
     setting: string | undefined,
     neededByMain: boolean,
   ) => {
     const val = setting ?? "auto";
     if (val === "off") return;
-    const chosen = role === "vision" ? chooseWatcher(onlineAgents, val) : chooseListener(onlineAgents, val);
+    const chosen = role === "vision"
+      ? chooseWatcher(onlineAgents, val)
+      : role === "hearing"
+      ? chooseListener(onlineAgents, val)
+      : chooseImageGenerator(onlineAgents, val);
     if (chosen) return;
 
     const parsed = parseModelSetting(val);
@@ -391,9 +395,13 @@ export function inspectSelectedModels(params: {
       return;
     }
 
-    // Automatic mode ("auto"): flag as a warning when a capable provider (e.g. Gemini) is signed out on this computer.
+    // Automatic mode ("auto"): flag as a warning when a capable provider is signed out on this computer.
     const signedOutCapable = summary.signedOutProviders.find((p) =>
-      role === "vision" ? modelWatchesVideoFiles(p.id, undefined) : modelHearsAudioFiles(p.id, undefined),
+      role === "vision"
+        ? modelWatchesVideoFiles(p.id, undefined)
+        : role === "hearing"
+        ? modelHearsAudioFiles(p.id, undefined)
+        : harnessGeneratesImages(p.id),
     );
     if (signedOutCapable) {
       const reason: ModelUnavailableReason = signedOutCapable.status === "invalid_key" ? "invalid_key" : "signed_out";
@@ -415,6 +423,9 @@ export function inspectSelectedModels(params: {
   if (settings) {
     checkMediaHelper("vision", "Vision", settings.watching, mainNeedsVision);
     checkMediaHelper("hearing", "Hearing", settings.listening, mainNeedsHearing);
+    if (settings.imageGeneration !== undefined) {
+      checkMediaHelper("imageGeneration", "Image generation", settings.imageGeneration, false);
+    }
 
     for (const type of settings.taskModels ?? []) {
       const choice = taskModelChoice(type);

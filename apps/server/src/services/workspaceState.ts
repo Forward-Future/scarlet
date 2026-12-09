@@ -13,6 +13,7 @@ import {
   IN_PROGRESS_STATES,
   isAddRequest,
   isHandOff,
+  isImageGenerate,
   isListenCheck,
   isProjectEditTask,
   isRejectRequest,
@@ -535,7 +536,7 @@ function buildSummary(
   const { project, branches, allTasks, allNotes, media } = snap;
   const activeBranchInUi = project.branch ?? "main";
   const editTasks = allTasks.filter(isProjectEditTask);
-  const handOffTasks = allTasks.filter(t => (isHandOff(t) || isListenCheck(t)) && PENDING_STATES.has(t.state));
+  const handOffTasks = allTasks.filter(t => (isHandOff(t) || isListenCheck(t) || isImageGenerate(t)) && PENDING_STATES.has(t.state));
   const transcribingTasks = allTasks.filter(t => t.kind === "transcribe" && PENDING_STATES.has(t.state));
 
   const mixes: WorkspaceMixSummary[] = branches.map(b => {
@@ -730,7 +731,7 @@ export function computeWorkspaceState(
   let handOffsOut: WorkspaceTaskItem[] | undefined;
   if (!opts.summaryOnly && (include.has("tasks") || include.has("handOffs"))) {
     const visibleMainTasks = snap.allTasks.filter(
-      t => !["skill_edit", "style_guide_edit", "learn_from_video", "learning_check", "area_check", "listen_check", "instruction_check", "watch_review_check", "layer_check", "batch_summary", "hand_off", "broll_make"].includes(t.kind),
+      t => !["skill_edit", "style_guide_edit", "learn_from_video", "learning_check", "area_check", "listen_check", "image_generate", "instruction_check", "watch_review_check", "layer_check", "batch_summary", "hand_off", "broll_make"].includes(t.kind),
     );
     const branchFilteredTasks = allMixes
       ? visibleMainTasks
@@ -744,7 +745,7 @@ export function computeWorkspaceState(
       tasksOut = built.reverse();
     }
     if (include.has("handOffs")) {
-      const sideHelpers = snap.allTasks.filter(t => isHandOff(t) || isListenCheck(t));
+      const sideHelpers = snap.allTasks.filter(t => isHandOff(t) || isListenCheck(t) || isImageGenerate(t));
       const filteredHelpers = allMixes
         ? sideHelpers
         : sideHelpers.filter(t => (t.context.branch ?? "main") === requestedBranch);

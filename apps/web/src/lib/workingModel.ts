@@ -22,6 +22,8 @@ export function workingModel(
   if (handedTo) {
     const role = handedTo.kind === "listen_check"
       ? handedTo.context.watchCheck ? "Vision" : "Hearing"
+      : handedTo.kind === "image_generate"
+      ? "Image generation"
       : handedTo.context.handOff?.name ?? "Handed off";
     return `${role} · ${taskModelName(hosts, handedTo)}`;
   }

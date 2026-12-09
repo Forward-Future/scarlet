@@ -21,7 +21,7 @@ export function useServerSetting<K extends keyof ServerSettings>(key: K) {
     void computerApi().settings().then(r => {
       if (!current) return;
       setValue(r.settings[key]);
-      if (key === "listening" || key === "watching" || key === "taskModels") {
+      if (key === "listening" || key === "watching" || key === "imageGeneration" || key === "taskModels") {
         useHostsStore.getState().applyModelSettings(r.settings);
       }
     }).catch(e => { if (current) setError(errorMessage(e)); });
@@ -41,7 +41,7 @@ export function useServerSetting<K extends keyof ServerSettings>(key: K) {
       update[key] = next;
       const savedSettings = (await computerApi().updateSettings(update)).settings;
       const saved = savedSettings[key];
-      if (key === "listening" || key === "watching" || key === "taskModels") {
+      if (key === "listening" || key === "watching" || key === "imageGeneration" || key === "taskModels") {
         useHostsStore.getState().applyModelSettings(savedSettings);
       }
       if (turn === latest.current) setValue(saved);
