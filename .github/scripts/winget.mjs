@@ -72,6 +72,9 @@ Installers:
 - Architecture: x64
   InstallerType: nullsoft
   Scope: user
+  InstallerSwitches:
+    SilentWithProgress: /P
+    Upgrade: /UPDATE
   InstallerUrl: ${setup.url}
   InstallerSha256: ${setup.sha256}
   ProductCode: Scarlet

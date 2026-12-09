@@ -74,6 +74,7 @@ test("one package matches per-user Setup and machine-wide MSI installs, with FFm
   assert.match(installer, /PackageIdentifier: Gyan\.FFmpeg\.Essentials/);
   const [setup, msi] = installer.split("- Architecture: x64").slice(1);
   assert.match(setup, /InstallerType: nullsoft\s+Scope: user/);
+  assert.ok(setup.includes("Upgrade: /UPDATE") && setup.includes("SilentWithProgress: /P"));
   assert.match(setup, /ProductCode: Scarlet/);
   assert.match(msi, /InstallerType: wix\s+Scope: machine/);
   assert.ok(msi.includes(properties.upgradeCode) && msi.includes(properties.productCode));

@@ -34,9 +34,13 @@ if (!(Test-WinGetVersion)) {
     Expand-Archive -LiteralPath $deps -DestinationPath $folder
     $packages = (Get-ChildItem -Path "$folder\x64\*.appx").FullName
     Add-AppxPackage -Path $bundle -DependencyPath $packages
-    $env:PATH = "$env:LOCALAPPDATA\Microsoft\WindowsApps;$env:PATH"
-    if (!(Test-WinGetVersion)) { throw 'WinGet 1.28 or newer is required.' }
+    # The app execution alias can lag behind registration. Prefer the installed executable.
+    $location = (Get-AppxPackage -Name Microsoft.DesktopAppInstaller).InstallLocation
+    $env:PATH = "$location;$env:LOCALAPPDATA\Microsoft\WindowsApps;$env:PATH"
+    for ($attempt = 0; $attempt -lt 15 -and !(Test-WinGetVersion); $attempt++) { Start-Sleep -Seconds 2 }
+    if (!(Test-WinGetVersion)) { throw "WinGet 1.28 or newer is required. App Installer path: $location" }
 }
+winget.exe --version
 winget.exe validate --manifest $Manifest --disable-interactivity
 if ($LASTEXITCODE -ne 0) { throw "WinGet validation failed ($LASTEXITCODE)." }
 if ($Scenario -eq 'validate') { return }
