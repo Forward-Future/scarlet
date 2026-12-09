@@ -1,0 +1,39 @@
+name: Pull request rules
+
+# The rules of AGENTS.md a tool can decide (.github/scripts/pr-rules.mjs): no AI model named or credited in the branch
+# name, the commit messages, the title or the description, and the changelog changed only by adding a file.
+# It is a workflow of its own so that editing the title or description runs it again without restarting the builds.
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-rules-${{ github.event.number }}
+  cancel-in-progress: true
+
+jobs:
+  rules:
+    name: Pull request rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          # Every commit of the pull request, and the point it left main at.
+          fetch-depth: 0
+      - name: Test the check
+        run: node --test .github/scripts/pr-rules.test.mjs
+      - name: Check the pull request
+        # The pull request's own words reach the script by environment, never as part of a command.
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node .github/scripts/pr-rules.mjs
