@@ -212,7 +212,7 @@ fn support_field(key: &str, value: &str) -> Option<String> {
             value.len() <= 120 && value.bytes().all(|c| c.is_ascii_digit() || b"[].,-".contains(&c)),
         "frames" => numeric(value) || value.split_once('/').is_some_and(|(a, b)| numeric(a) && numeric(b)),
         "clean" | "paused" | "seeking" | "muted" | "playing" | "flagged" | "repeat" | "hidden" | "first" | "have" | "legacy" | "resumed" |
-        "voice" | "queuedOnly" | "still" =>
+        "voice" | "queuedOnly" | "still" | "warm" | "heard" =>
             matches!(value, "true" | "false") || numeric(value),
         "elapsedMs" | "wait_ms" | "elapsed_ms" | "evidenceMisses" | "ms" | "unlogged" | "count" | "status" | "exitCode" | "signal" | "pid" |
         "changes" | "left" | "cut" | "call" | "edit" | "of" | "at" | "across" | "ahead" | "blocked" | "remaining" | "attempts" |

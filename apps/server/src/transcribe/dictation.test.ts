@@ -128,6 +128,10 @@ it("reads a dictation as the one thing the editor waits on, and logs how long ea
     /^\[transcribe\] dictation outcome=read provider=whispercpp seconds=1\.5 chars=15 ms=\d+ decode_ms=310 whisper_ms=1870 whisper_build=GPU check_ms=\d+ (cpu_busy=\d+ )?free_gb=\d+\.\d background=\d+$/)]);
   expect(lines.join("\n")).not.toContain("Trim");
 
+  // A time said in words comes back as a clock the message box reads as a time.
+  lines.length = 0;
+  expect(await readDictation(ctx, whisper(undefined, "At five twelve, cut the pause."), { audioPath: spoken, wavPath: spoken })).toBe("At 5:12, cut the pause.");
+
   // A provider that times nothing itself, and a recording with no words.
   lines.length = 0;
   expect(await readDictation(ctx, whisper(undefined, ""), { audioPath: spoken, wavPath: spoken })).toBe("");

@@ -24,7 +24,7 @@ import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
 import { commandSkillIds, enabledSkills, useSkillsStore, type SkillCommand } from "../../stores/skills";
 import { commandStyleGuideIds } from "../../stores/styleGuides";
-import { draftInserter, editTargetAt, markedRangeOf, pointOf, spliceDraft, useUiStore, withMarkedRange, type AgentContext } from "../../stores/ui";
+import { draftInserter, editTargetAt, markedRangeOf, momentPicker, pointOf, spliceDraft, useUiStore, withMarkedRange, type AgentContext } from "../../stores/ui";
 import { Icon, Spinner, InlineError } from "../ui/primitives";
 import { AgentChip, CONNECTING_REASON, runChoiceDiffers, useAgentAvailability, useModelsConnecting } from "./AgentChip";
 import { SkillCommandInput } from "./SkillCommandInput";
@@ -187,6 +187,8 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
   const unavailableReason = useModelsConnecting(availability) ? CONNECTING_REASON : specificUnavailableReason;
   const [busy, setBusy] = useState(false);
   const voiceAnchor = useRef<AgentContext | null | undefined>(undefined);
+  // The time put in the box as a dictation began, for the moment on screen: what was said goes after it.
+  const spokenAt = useRef<string | undefined>(undefined);
   // Dictated words that just landed in the box: the cursor goes after them once the box shows them.
   const caretToEnd = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -543,11 +545,21 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
       return;
     }
     const anchor = voiceAnchor.current === undefined ? displayAnchor : voiceAnchor.current;
+    // A dictation begun with nothing in the box starts at the moment on screen (`spokenAt`). Said with a time of its
+    // own, that time is the one meant and the moment's comes out; said without one, it reads "At 2:05, cut this".
+    const spoken = spokenAt.current;
+    spokenAt.current = undefined;
+    let said = text;
+    if (spoken && useUiStore.getState().agentDraft.trim() === spoken) {
+      setDraft("");
+      if (messageTimestamps(text, Infinity).length) setContext(null);
+      else said = `At ${spoken}, ${/^(?:I\b|[A-Z]{2})/.test(text) ? text : lowerFirst(text)}`;
+    }
     // What was said goes at the end of what is being written, aimed where the message would have gone,
     // with the cursor after it. Enter sends the words; nothing goes on its own.
-    requestLog("dictated", { chars: text.length, aim: aimKind(anchor), project: project.id, thread: thread?.id });
+    requestLog("dictated", { chars: said.length, aim: aimKind(anchor), project: project.id, thread: thread?.id, ...(spoken && { at: "moment" }) });
     caretToEnd.current = true;
-    if (!dictate(owner, text, anchor ?? (replying ? "whole" : null))) caretToEnd.current = false;
+    if (!dictate(owner, said, anchor ?? (replying ? "whole" : null))) caretToEnd.current = false;
   }, setError);
   // A spoken message is in the box from the moment the microphone is asked for until it lands in the draft or is dropped. The page
   // keeps the box aimed where it was meanwhile, as it does for typed words: aiming it elsewhere builds the box again,
@@ -948,6 +960,16 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
             speech.clearRetry();
             rangeTakenOff.current = undefined;
             voiceReword.current = rewording ? rewordSession : undefined;
+            spokenAt.current = undefined;
+            // Said with nothing in the box and nothing picked, a message is about the moment on screen: its time goes in
+            // the words first, as N puts it, so the editor needn't say it (2026-12-08: the spoken time was the part
+            // dictation most often missed). Not at the very start of the video, where nothing has been picked yet.
+            const box = useUiStore.getState();
+            if (!rewording && !noteMode && !replying && !box.agentContext && !displayAnchor && !box.agentDraft.trim() && inputClock
+              && usePlayerStore.getState().time >= 0.5 && momentPicker.pick?.()) {
+              const put = useUiStore.getState().agentDraft.trim();
+              if (put) spokenAt.current = put;
+            }
             if (!voiceReword.current) voiceAnchor.current = captureTarget();
             // Pause active playback so speaker audio doesn't bleed into the mic, and pre-warm local Whisper while speaking.
             if (usePlayerStore.getState().playing) player.pause();

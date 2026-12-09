@@ -14,6 +14,7 @@ import { extractWav } from "../render/ffmpeg.js";
 import { isPcmMonoWav } from "../util.js";
 import { SAMPLE_RATE } from "./ctcAlign.js";
 import { spokenText, type TranscriptionProvider } from "./index.js";
+import { isPromptEcho, spokenTimesToClocks } from "./dictationHints.js";
 import { editorFirst } from "../services/editorFirst.js";
 import { cpuBusy, cpuTicks, graphicsLoad, loadText } from "../services/machine.js";
 import { UNHEARD_DBFS, wavLevels, withoutUnheardSegments } from "./transcriptHoles.js";
@@ -63,6 +64,8 @@ export function isSilenceHallucination(text: string): boolean {
     .trim();
   if (!normalized) return true;
   if (SILENCE_HALLUCINATIONS.has(normalized)) return true;
+  // Whisper can write back the example it was prompted with (dictationHints.ts) when nobody spoke.
+  if (isPromptEcho(text)) return true;
   return /^(?:subtitles|captions|translated|transcribed) by\b/.test(normalized);
 }
 
@@ -366,9 +369,11 @@ export async function readDictation(ctx: { paths: { tmp: string }; log(message: 
       levels: activeLevels ?? levels,
       log: message => ctx.log(message),
     });
-    outcome = text ? "read" : "empty";
-    chars = text.length;
-    return text;
+    // Times said as words or loose digits ("at five twelve", "at 512") are written as clocks the box reads as times.
+    const clocked = spokenTimesToClocks(text);
+    outcome = clocked ? "read" : "empty";
+    chars = clocked.length;
+    return clocked;
   } finally {
     release();
     if (trimmedWav) await rm(trimmedWav, { force: true }).catch(() => {});

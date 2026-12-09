@@ -22,7 +22,7 @@ import { UndoNotice } from "./simple/ReviewCards";
 import { PictureMarks, PictureMarkTools, toggleMarking } from "../components/player/PictureMarks";
 import { VersionSwitcher } from "../components/shell/VersionSwitcher";
 import { ProjectInfoPill } from "../components/shell/ProjectInfoPill";
-import { editTargetAt, markedRangeOf, useUiStore, type AgentContext, type MarkedRange } from "../stores/ui";
+import { editTargetAt, markedRangeOf, momentPicker, useUiStore, type AgentContext, type MarkedRange } from "../stores/ui";
 import { Icon } from "../components/ui/primitives";
 import { CachedVideo } from "../components/player/CachedVideo";
 import { MonitorPlayback, PlayerTime } from "../components/player/MonitorPlayback";
@@ -421,6 +421,16 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     const point = editTargetAt(at, draftVersion ?? shownCut.timeline?.version ?? shownCut.head ?? undefined, displayedTimeline, source?.id);
     simple.onPick?.(point, how);
   };
+  // A dictation begun with nothing in the message box picks the moment on screen, as N does (`momentPicker`).
+  const selectTimeRef = useRef(selectTime);
+  selectTimeRef.current = selectTime;
+  const canPick = active && playable && duration > 0 && !!simple.onPick;
+  useEffect(() => {
+    if (!canPick) return;
+    const pick = () => { selectTimeRef.current(usePlayerStore.getState().time, "n"); return true; };
+    momentPicker.pick = pick;
+    return () => { if (momentPicker.pick === pick) momentPicker.pick = undefined; };
+  }, [canPick]);
 
   // The stretch marked for the message in the box, drawn while the timeline is the one it was marked on.
   const markedRange = useUiStore(s => markedRangeOf(s.agentContext));

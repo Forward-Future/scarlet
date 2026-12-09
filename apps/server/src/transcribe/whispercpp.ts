@@ -10,6 +10,7 @@ import { isPcmMonoWav, readWavDataLayout } from "../util.js";
 import { SAMPLE_RATE } from "./ctcAlign.js";
 import { clip } from "../logText.js";
 import { crisperWorker } from "./crisperWorker.js";
+import { dictationPrompt } from "./dictationHints.js";
 import { whisperWorker } from "./whisperWorker.js";
 import { SEAM_CONTEXT, savedWindows } from "./seams.js";
 import type { TranscribeInput, TranscribeResult, TranscriptionProvider } from "./index.js";
@@ -144,6 +145,8 @@ export class WhisperCppProvider implements TranscriptionProvider {
     serve?: boolean;
     /** The smaller model that reads a dictation on the CPU build, once it is on this computer. */
     dictationModel?: (signal?: AbortSignal) => Promise<string | undefined>;
+    /** Told how long Whisper took on a dictation the large model read on the CPU (dictationSpeed.ts). */
+    onLargeDictation?: (ms: number) => void;
     /** Returns the already-verified on-disk model path for pre-warming a dictation helper, without downloading. */
     warmModel?: (useGpu: boolean) => Promise<string | undefined>;
     log?: (message: string) => void;
@@ -168,6 +171,8 @@ export class WhisperCppProvider implements TranscriptionProvider {
       return this.transcribeWav(input.path, input.tmpDir, input.signal, input.language, input.dialogueWindow.prompt);
     }
     const started = performance.now();
+    // A dictation is read with an example of how its times are written (dictationHints.ts).
+    const prompt = input.dictation ? dictationPrompt(input.language || this.opts.language) : undefined;
     // Skip FFmpeg completely when the caller already provided a 16 kHz mono 16-bit PCM WAV (e.g. local dictation).
     if (!input.audio && !input.checkpoint && await isPcmMonoWav(input.path, SAMPLE_RATE)) {
       let wav = input.path;
@@ -176,7 +181,7 @@ export class WhisperCppProvider implements TranscriptionProvider {
         wav = input.keepWavAt;
       }
       const decoded = performance.now();
-      const { result, build } = await this.recognize(wav, input.tmpDir, input.signal, input.language, undefined, input.onProgress, input.dictation);
+      const { result, build } = await this.recognize(wav, input.tmpDir, input.signal, input.language, prompt, input.onProgress, input.dictation);
       return { ...result, timing: { decodeMs: decoded - started, recognizeMs: performance.now() - decoded, ...(build && { build }) } };
     }
     const wav = input.keepWavAt ?? join(input.tmpDir, newId("wcpp") + ".wav");
@@ -187,7 +192,7 @@ export class WhisperCppProvider implements TranscriptionProvider {
       });
       if (input.checkpoint) return await this.transcribeChunks(wav, input, input.checkpoint);
       const decoded = performance.now();
-      const { result, build } = await this.recognize(wav, input.tmpDir, input.signal, input.language, undefined, input.onProgress, input.dictation);
+      const { result, build } = await this.recognize(wav, input.tmpDir, input.signal, input.language, prompt, input.onProgress, input.dictation);
       return { ...result, timing: { decodeMs: decoded - started, recognizeMs: performance.now() - decoded, ...(build && { build }) } };
     } finally { if (!input.keepWavAt) await rm(wav, { force: true }); }
   }
@@ -256,11 +261,19 @@ export class WhisperCppProvider implements TranscriptionProvider {
       return { result: { language: selected, segments: [] } };
     }
     const gpu = this.opts.gpuBinary;
-    // The editor's own words, where no GPU build reads them: the smaller model, which the CPU reads in a quarter of
-    // the time. The larger one isn't fetched for it.
+    // The editor's own words, where no GPU build reads them: the large model while it keeps up on this computer, and
+    // otherwise the smaller one, which the CPU reads in a quarter of the time. The larger one isn't fetched for it.
     if (dictation && !(gpu && !failedGpu.has(gpu))) {
       const quick = await this.opts.dictationModel?.(signal);
       if (quick) return { result: await this.runWhisper(this.opts.binary, quick, wav, tmpDir, signal, language, prompt, onProgress), ...(gpu && { build: "CPU" as const }) };
+      // The large model, while it keeps up here: how long it took decides whether it reads the next one.
+      if (this.opts.onLargeDictation) {
+        const model = typeof this.opts.model === "function" ? await this.opts.model(signal) : this.opts.model;
+        const started = performance.now();
+        const result = await this.runWhisper(this.opts.binary, model, wav, tmpDir, signal, language, prompt, onProgress);
+        this.opts.onLargeDictation(performance.now() - started);
+        return { result, ...(gpu && { build: "CPU" as const }) };
+      }
     }
     // Fetch the model before either build runs. A download that fails is nothing the GPU did: it is thrown as it is,
     // and no build runs.
