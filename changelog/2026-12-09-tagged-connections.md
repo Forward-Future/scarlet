@@ -1,3 +1,3 @@
 ## December 9, 2026
 
-- You can now opt in to connecting Scarlet computers on the same Tailscale network even when they use tags or belong to different accounts.
+- You can opt in to finding tagged computers and computers with other owners on your Tailscale network. Approve each computer in Connections and revoke its access there at any time.
