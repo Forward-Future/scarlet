@@ -558,8 +558,19 @@ export function editFlagGroup(change: Change, spot: number, belongs: (taskId: st
   return { flags: flags.slice(previous + 1), kept: !!latest && kept.has(latest.at), includesNamed: previous < 0 && !kept.has(undefined) };
 }
 
+/** Synchronous callers use the same steps as readers that pause between large edits. */
+export function finishReview<T>(steps: Generator<void, T>): T {
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
 /** Project the conversation's changes into distinct edit identities before translating their times. */
-export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread, "tasks" | "flagged">>, visible: (version: string) => boolean, read?: (version: string) => Timeline | undefined, fps = 30, media?: ProjectFiles, projectChanges?: readonly Change[]) {
+export function savedEdits(...args: Parameters<typeof savedEditSteps>): SavedEdit[] {
+  return finishReview(savedEditSteps(...args));
+}
+
+export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<Thread, "tasks" | "flagged">>, visible: (version: string) => boolean, read?: (version: string) => Timeline | undefined, fps = 30, media?: ProjectFiles, projectChanges?: readonly Change[]) {
   const edits: SavedEdit[] = [];
   // The doubts this request's runs raised about an edit already in the video (`Change.flags`).
   const runs = new Set(thread.tasks?.map(t => t.id));
@@ -611,6 +622,7 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
   // request then makes of it takes its place. So does one its own request or any other made since (`replaces`): the
   // list shows the edit as it is now, never a version that has left the video.
   for (const change of thread.flagged ?? []) {
+    yield;
     for (const edit of savedEdits({ changes: [change] }, visible, read, fps, media, projectChanges)) {
       const replaces = change.timelineEdits?.[edit.spot]?.replaces;
       const prior = replaces ? edits.findIndex(e => matchesEdit(e, replaces)) : -1;
@@ -629,6 +641,7 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
   for (const change of thread.changes) {
     const appliedVersion = change.appliedVersion ?? change.toVersion;
     if (change.state !== "approved" || !visible(appliedVersion)) continue;
+    yield;
     const applied = appliedReviewChange(change);
     const dialogue = !change.approvedSpots && !change.appliedReview ? dialogueEdits(change) : undefined;
     const rawNamed = namedEdits(change, () => dialogue);

@@ -220,6 +220,21 @@ export function openDb(path: string, log: (line: string) => void = () => {}): Db
   // Each import keeps the changes the editor can still undo, independently of the original file.
   db.exec("CREATE TABLE IF NOT EXISTS kit_imports (id TEXT PRIMARY KEY, json TEXT NOT NULL);");
   ensureProjectRowRevision(db);
+  // Keep the library's review count across launches. Changes, tasks and notes already advance
+  // review_revision. Media classification and the saved timelines can also affect which edits survive.
+  db.exec(`CREATE TABLE IF NOT EXISTS project_review_counts (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    review_revision INTEGER NOT NULL, row_revision INTEGER NOT NULL, format INTEGER NOT NULL, pending INTEGER NOT NULL
+  ) WITHOUT ROWID;`);
+  for (const table of ["media", "timeline_versions"]) for (const action of ["INSERT", "UPDATE", "DELETE"]) {
+    const rows = action === "UPDATE" ? "OLD.project_id, NEW.project_id" : action === "INSERT" ? "NEW.project_id" : "OLD.project_id";
+    const fields = table === "media" ? "id, project_id, json" : "project_id, version, parent, json, change_id, created_at, description";
+    // Only the fields used by visualKind matter. Import progress is saved every second.
+    const when = table === "media" && action === "UPDATE" ? `WHEN OLD.id IS NOT NEW.id OR OLD.project_id IS NOT NEW.project_id
+      OR json_extract(OLD.json, '$.kind', '$.name', '$.source') IS NOT json_extract(NEW.json, '$.kind', '$.name', '$.source')` : "";
+    db.exec(`CREATE TRIGGER IF NOT EXISTS review_revision_${table}_${action} AFTER ${action === "UPDATE" ? "UPDATE OF " + fields : action} ON ${table}
+      ${when} BEGIN UPDATE projects SET review_revision = review_revision + 1 WHERE id IN (${rows}); END;`);
+  }
   ensureBranchSettings(db);
   retireDefaultCuttingTask(db);
   ensureColumn(db, "projects", "chat_model", "ALTER TABLE projects ADD COLUMN chat_model TEXT;");

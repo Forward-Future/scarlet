@@ -86,10 +86,15 @@ export function hostRoutes(ctx: Ctx) {
     // A host that hung up can't receive a claim. Its task would sit claimed until recovery failed it.
     const signal = AbortSignal.any([c.req.raw.signal, ctx.shutdown]);
     let task = claimTask(ctx, fresh, body.taskId, body.agents, desktopPid, body.checkAgents);
-    while (!task && !body.taskId && Date.now() < deadline) {
-      const remaining = deadline - Date.now();
-      const fired = await waitFor(ctx.bus, "task.queued", Math.min(remaining, 25_000), undefined, signal);
-      if (!fired || signal.aborted) break;
+    while (!task && !body.taskId) {
+      const started = Date.now();
+      const timeout = Math.min(deadline - started, 25_000);
+      if (timeout <= 0) break;
+      const fired = await waitFor(ctx.bus, "task.queued", timeout, undefined, signal);
+      // Discount only the intentional wait. A late wake-up or slow database read still deserves a log.
+      if (signal.aborted) break;
+      c.set("claimWaitMs", (c.var.claimWaitMs ?? 0) + Math.min(timeout, Date.now() - started));
+      if (!fired) break;
       // An in-flight edit may have invalidated a sign-in while this claim was waiting.
       task = claimTask(ctx, requireHost(host.id), undefined, body.agents, desktopPid, body.checkAgents);
     }

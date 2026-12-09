@@ -2,7 +2,7 @@ import { clipEnd, clipRange, findClip, firstIndex, firstIndexBy, historyLineage,
 import { framedPassage } from "./editKind.js";
 import { groupReviewEdits } from "./reviewGroups.js";
 import type { Thread } from "./threads.js";
-import { filterSupersededEdits, matchesEdit, NAMED_SLACK, savedEdits, type ProjectFiles, type SavedEdit, type ThreadEdit } from "./threadEdits.js";
+import { filterSupersededEdits, finishReview, matchesEdit, NAMED_SLACK, savedEditSteps, type ProjectFiles, type SavedEdit, type ThreadEdit } from "./threadEdits.js";
 
 /** How far apart, in seconds on the working cut, two named edits can sit and still be the same place. */
 const SAME_PLACE = 1;
@@ -95,8 +95,12 @@ function playsAll(before: Timeline, span: TimeRange, head: Timeline, between: Ti
 export type KeptCallRanges = Record<string, TimeRange | null>;
 
 /** Return playable ranges on the working cut, never mixing clocks from different versions or branches. */
-export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVersionLink[],
-  readVersion: (version: string) => Timeline | undefined, fps: number, media?: ProjectFiles, projectChanges?: readonly Change[], keptCalls?: KeptCallRanges): ThreadEdit[] {
+export function threadTimeline(...args: Parameters<typeof threadTimelineSteps>): ThreadEdit[] {
+  return finishReview(threadTimelineSteps(...args));
+}
+
+export function* threadTimelineSteps(thread: Thread, head: Timeline, links: ReviewVersionLink[],
+  readVersion: (version: string) => Timeline | undefined, fps: number, media?: ProjectFiles, projectChanges?: readonly Change[], keptCalls?: KeptCallRanges): Generator<void, ThreadEdit[]> {
   const { lineage, undone } = historyLineage(links, head.version);
   const duration = timelineDuration(head);
   if (!duration) return [];
@@ -116,7 +120,7 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
     return (Date.parse(other.createdAt ?? "") || 0) > (Date.parse(origin.createdAt ?? "") || 0);
   };
   const edits = filterSupersededEdits(
-    savedEdits(thread, visible, read, fps, media, projectChanges),
+    yield* savedEditSteps(thread, visible, read, fps, media, projectChanges),
     thread,
     visible,
     projectChanges,
@@ -464,6 +468,7 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
   /** Places of a save Scarlet named no edit for where the video plays as it did (`quiet`): they finished other edits. */
   const quietly = new Set<ThreadEdit>();
   for (const { version, named, still, resaved, putBack, markerSays: _markerSays, markerIds: _markerIds, framing, placedClips: descendants, placedSpan, savedChecks, quiet, ...edit } of edits) {
+    yield;
     let placedClips = descendants;
     const map = mapFrom(version);
     if (!map) continue;

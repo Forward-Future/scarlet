@@ -145,23 +145,30 @@ async function recover(ctx: Ctx) {
   }
 }
 
-/** Visit the whole media catalog, including graphics that only occur in earlier versions. One file at a time. */
-export async function compactStoredGraphics(ctx: Ctx, inspected = new Map<string, string>(), unsupportedVolumes = new Set<number>()) {
-  await recover(ctx);
+/** Only the catalog snapshot is shared across turns. Recheck each file and its project before changing it. */
+async function* storedGraphics(ctx: Ctx, inspected: Map<string, string>, order: "ASC" | "DESC") {
+  if (ctx.shutdown.aborted || editorFirst.editorActive()) return;
   const rows = ctx.db.prepare(`SELECT m.id, m.project_id, json_extract(m.json, '$.hash') AS hash FROM media m JOIN projects p ON p.id=m.project_id
     WHERE p.deleted_at IS NULL AND p.media_paused=0 AND m.status='ready'
       AND json_extract(m.json, '$.graphic.source') IS NOT NULL AND json_extract(m.json, '$.path') LIKE '%.mov'
-    ORDER BY p.updated_at DESC, m.created_at`).all() as { id: string; project_id: string; hash: string | null }[];
-  let changed = 0;
-  let visited = 0;
+    ORDER BY p.updated_at ${order}, m.created_at`).all() as { id: string; project_id: string; hash: string | null }[];
   for (const row of rows) {
-    if (++visited % 32 === 0) await yieldToEditor();
-    if (ctx.shutdown.aborted || editorFirst.editorActive()) break;
     if (row.hash && inspected.get(row.id) === row.hash) continue;
+    // Already packed movies have no file left to read asynchronously. Even that pass must yield to playback.
+    await yieldToEditor();
+    if (ctx.shutdown.aborted || editorFirst.editorActive()) return;
+    yield row;
+  }
+}
+
+/** Visit the whole media catalog, including graphics that only occur in earlier versions. One file at a time. */
+export async function compactStoredGraphics(ctx: Ctx, inspected = new Map<string, string>(), unsupportedVolumes = new Set<number>()) {
+  await recover(ctx);
+  let changed = 0;
+  for await (const row of storedGraphics(ctx, inspected, "DESC")) {
     try {
-      if (!idle(ctx, row.project_id)) continue;
       const asset = candidate(ctx, row.id);
-      if (!asset || asset.info.nlink !== 1 || unsupportedVolumes.has(asset.info.dev)) continue;
+      if (!asset || asset.info.nlink !== 1 || unsupportedVolumes.has(asset.info.dev) || !idle(ctx, asset.project)) continue;
       const work = join(ctx.paths.tmp, "graphic-" + randomUUID());
       const signal = ctx.mediaSignal(asset.project);
       await mkdir(work, { mode: 0o700 });
@@ -216,22 +223,15 @@ function encoding(ctx: Ctx) {
 /** No waiting on a project open, playback or export. Stop between blocks and recheck inside the publication lock. */
 export async function archiveStoredGraphics(ctx: Ctx, skipped = new Map<string, string>(), unsupportedVolumes = new Set<number>()) {
   if (!seekableGraphicsSupported() || ctx.shutdown.aborted || editorFirst.editorActive() || encoding(ctx)) return 0;
-  const rows = ctx.db.prepare(`SELECT m.id, m.project_id FROM media m JOIN projects p ON p.id=m.project_id
-    WHERE p.deleted_at IS NULL AND p.media_paused=0 AND m.status='ready'
-      AND json_extract(m.json,'$.graphic.source') IS NOT NULL AND json_extract(m.json,'$.path') LIKE '%.mov'
-    ORDER BY p.updated_at, m.created_at`).all() as { id: string; project_id: string }[];
   let changed = 0;
   const cold = new Map<string, boolean>();
-  let visited = 0;
-  for (const { id, project_id: project } of rows) {
-    if (++visited % 32 === 0) await yieldToEditor();
-    if (ctx.shutdown.aborted || editorFirst.editorActive()) break;
+  for await (const { id, project_id: project } of storedGraphics(ctx, skipped, "ASC")) {
     if (!cold.has(project)) cold.set(project, idle(ctx, project) && graphicsAreCold(ctx, project));
     if (!cold.get(project)) continue;
     let volume: number | undefined;
     try {
       const asset = candidate(ctx, id);
-      if (!asset || asset.info.nlink !== 1 || asset.info.size < 1024 * 1024 || skipped.get(id) === asset.hash) continue;
+      if (!asset || asset.info.nlink !== 1 || asset.info.size < 1024 * 1024) continue;
       volume = asset.info.dev;
       if (unsupportedVolumes.has(volume)) continue;
       if (encoding(ctx)) break;

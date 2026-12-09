@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Task } from "@scarlet/shared";
 import { applyOps, Change, createProject, timelineFromKeepRanges, type TimelineOp } from "@scarlet/timeline";
@@ -223,6 +226,15 @@ it("reads a shared version once when counting consecutive requests in the librar
   const read = vi.spyOn(repos.versions, "get");
   expect(repos.projects.summaries(id)[0]!.pendingChanges).toBe(3);
   expect(read.mock.calls.filter(([, v]) => v === "v1")).toHaveLength(1);
+
+  // An empty in-memory cache still needs no timelines. A missing head changes which edits count.
+  const fresh = createRepos(db);
+  const reread = vi.spyOn(fresh.versions, "get");
+  expect(fresh.projects.summaries(id)[0]!.pendingChanges).toBe(3);
+  expect(reread).not.toHaveBeenCalled();
+  db.exec("DELETE FROM timeline_versions WHERE version = 'v3'");
+  fresh.projects.summaries(id);
+  expect(reread).toHaveBeenCalledWith(id, "v3");
 });
 
 it("counts unkept flagged edits and to-do markers on approved changes, updates when kept/unkept, and scopes by active branch", () => {
@@ -275,4 +287,101 @@ it("counts unkept flagged edits and to-do markers on approved changes, updates w
   expect(read).not.toHaveBeenCalled();
   db.prepare("UPDATE projects SET branch = 'main', head = 'ver_1' WHERE id = ?").run(project.id);
   expect(count()).toBe(2);
+});
+
+function addSuggestion(library: Repos) {
+  const { id } = library.projects.insert(createProject("Interview"));
+  return library.changes.put(Change.parse({
+    id: "suggestion", projectId: id, threadId: "intro", intent: "suggestion", description: "Trim the intro",
+    fromVersion: "v0", toVersion: "v1", state: "ready", createdAt: new Date(0).toISOString(),
+    author: { type: "human", name: "Editor" },
+  }));
+}
+
+it("shares a cold library read and rechecks work changed or deleted while it yielded", async () => {
+  const suggestion = addSuggestion(repos);
+  const read = vi.spyOn(repos.changes, "select");
+  const sync = vi.spyOn(repos.projects, "summaries");
+  const first = repos.projects.librarySummaries();
+  expect(repos.projects.librarySummaries()).toBe(first);
+  expect(read).toHaveBeenCalledTimes(1);
+  repos.changes.put({ ...suggestion, state: "approved" });
+  expect((await first)[0]!.pendingChanges).toBe(0);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(sync).not.toHaveBeenCalled();
+
+  repos.changes.put(suggestion);
+  const next = repos.projects.librarySummaries();
+  repos.projects.remove(suggestion.projectId);
+  expect(await next).toEqual([]);
+  expect(db.prepare("SELECT * FROM project_review_counts").all()).toEqual([]);
+});
+
+it("lists projects when counts cannot be saved and respects changes made by another engine", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "scarlet-library-"));
+  const path = join(directory, "library.db");
+  const writer = openDb(path);
+  const reader = openDb(path);
+  try {
+    const editing = createRepos(writer);
+    const library = createRepos(reader);
+    const suggestion = addSuggestion(editing);
+    const count = async () => (await library.projects.librarySummaries())[0]!.pendingChanges;
+    writer.exec("BEGIN IMMEDIATE");
+    try {
+      expect(await count()).toBe(1);
+      expect(reader.pragma("busy_timeout", { simple: true })).toBe(5000);
+    } finally {
+      writer.exec("ROLLBACK");
+    }
+    reader.pragma("query_only = ON");
+    expect(await count()).toBe(1);
+    expect(reader.prepare("SELECT * FROM project_review_counts").all()).toEqual([]);
+    reader.pragma("query_only = OFF");
+    expect(await count()).toBe(1);
+
+    const read = vi.spyOn(editing.changes, "select");
+    expect(editing.projects.summaries()[0]!.pendingChanges).toBe(1);
+    expect(read).not.toHaveBeenCalled();
+    editing.changes.put({ ...suggestion, state: "approved" });
+    expect(await count()).toBe(0);
+    expect(() => writer.transaction(() => {
+      editing.changes.put(suggestion);
+      expect(editing.projects.summaries()[0]!.pendingChanges).toBe(1);
+      throw Error("rollback");
+    })()).toThrow("rollback");
+    expect(await count()).toBe(0);
+  } finally {
+    reader.close();
+    writer.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("keeps a saved count through media progress but not a new visual classification", async () => {
+  const { projectId } = addSuggestion(repos);
+  const asset = { id: "photo", name: "Photo", path: "frame.png", kind: "image" as const };
+  repos.projects.putMedia(projectId, asset, "ingesting");
+  const read = vi.spyOn(repos.changes, "select");
+  await repos.projects.librarySummaries();
+  repos.projects.putMedia(projectId, { ...asset, preparation: { stage: "preview", fraction: 0.5 } }, "ingesting");
+  await repos.projects.librarySummaries();
+  expect(read).toHaveBeenCalledTimes(1);
+  repos.projects.putMedia(projectId, { ...asset, name: "Screenshot" }, "ready");
+  await repos.projects.librarySummaries();
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("finishes a library read during continuous edits without caching a superseded count", async () => {
+  const { projectId } = addSuggestion(repos);
+  const select = repos.changes.select.bind(repos.changes);
+  const read = vi.spyOn(repos.changes, "select").mockImplementation((...args) => {
+    if (read.mock.calls.length > 2) throw Error("unbounded recount");
+    const changes = select(...args);
+    db.prepare("UPDATE projects SET review_revision = review_revision + 1 WHERE id = ?").run(projectId);
+    return changes;
+  });
+  expect((await repos.projects.librarySummaries())[0]!.pendingChanges).toBe(1);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(db.prepare("SELECT * FROM project_review_counts").all()).toEqual([]);
 });

@@ -87,6 +87,18 @@ describe.skipIf(!seekableGraphicsSupported())("library graphic storage", () => {
     expect(meta()).toEqual(before);
   });
 
+  it("skips a previously checked movie before inspecting its project again, until its hash changes", async () => {
+    const { ctx } = app;
+    age();
+    const skipped = new Map([[id, hash]]);
+    const pending = vi.spyOn(ctx, "projectWorkPending");
+    expect(await archiveStoredGraphics(ctx, skipped)).toBe(0);
+    expect(pending).not.toHaveBeenCalled();
+    skipped.set(id, "previous hash");
+    expect(await archiveStoredGraphics(ctx, skipped)).toBe(1);
+    expect(existsSync(archive)).toBe(true);
+  });
+
   it("keeps recent, paused, playing, shared, modified and low-space files in place", async () => {
     const { ctx } = app;
     expect(await archiveStoredGraphics(ctx)).toBe(0);

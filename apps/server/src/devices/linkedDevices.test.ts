@@ -145,6 +145,55 @@ async function paired() {
   return {studio,laptop,account};
 }
 
+it("keeps quick desktop update check-ins quiet and logs delays and failures", async () => {
+  const local = await machine("Desktop", new Account());
+  const report = (payload: object) => fetch(local.baseUrl + "/api/devices/app-update", {
+    method: "PUT", headers: { Authorization: "Bearer " + local.token, "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const logged = () => local.logs.filter(line => line.includes("[http] PUT /api/devices/app-update"));
+  const state = { version: "current", release: true };
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    for (let n = 0; n < 6; n++) {
+      expect((await report(state)).ok).toBe(true);
+      vi.setSystemTime(Date.now() + 5000);
+    }
+    expect(logged()).toEqual([]);
+    const send = local.links.updates.report.bind(local.links.updates);
+    vi.spyOn(local.links.updates, "report").mockImplementationOnce(body => {
+      vi.setSystemTime(Date.now() + 1500);
+      return send(body);
+    });
+    expect((await report(state)).ok).toBe(true);
+    expect(logged()).toEqual([expect.stringContaining("→ 200 in 1s")]);
+    expect((await report({})).status).toBe(400);
+    expect(logged().at(-1)).toContain("→ 400");
+  } finally { vi.useRealTimers(); }
+});
+
+it("refreshes an unchanged catalog quietly but announces a renamed project", async () => {
+  const { laptop, studio } = await paired();
+  // Periodic library sync has its own notifications. Exercise just the catalog here.
+  laptop.links.library.stop();
+  studio.links.library.stop();
+  const { project } = await studio.client.createProject({ name: "First" });
+  await laptop.links.catalogs();
+  await laptop.links.refresh();
+  const changed = vi.fn();
+  laptop.ctx.bus.on("ws", event => { if (event.type === "devices.updated") changed(); });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(Date.now() + 1000);
+    await laptop.links.catalogs();
+    await laptop.links.refresh();
+    expect(changed).not.toHaveBeenCalled();
+    await studio.client.updateProject(project.id, { name: "Other" });
+    await laptop.links.catalogs();
+    expect(changed).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
+});
+
 async function discovered() {
   const account = new Account();
   account.approve = account.tailnetEnabled = true;

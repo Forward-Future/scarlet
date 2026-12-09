@@ -372,10 +372,9 @@ export class DeviceLinks {
   /** Notify local desktop windows over WebSocket whenever linked-computer reachability or catalogs change. */
   private notifyChanged(force = false) {
     if (this.ctx.shutdown.aborted) return;
-    const sig = this.last.state + "|" + this.lastError + "|" + (this.detectedKind ?? "") + "|" + JSON.stringify(this.discoveries()) + "|" + this.rows().map(r => {
-      const h = this.health.get(r.node);
-      return `${r.id}:${r.kind ?? ""}:${this.peerStatus(r)}:${h?.catalogFetchedAt ?? 0}:${r.projects?.length ?? -1}`;
-    }).join(",");
+    // The fetch time only controls freshness. A real catalog change is announced by doFetchCatalog.
+    const sig = this.last.state + "|" + this.lastError + "|" + (this.detectedKind ?? "") + "|" + JSON.stringify(this.discoveries()) + "|" +
+      JSON.stringify(this.rows().map(r => [r.id, r.name, r.kind, this.peerStatus(r)]));
     if (!force && sig === this.lastPublishedState) return;
     this.lastPublishedState = sig;
     this.ctx.bus.publish({ type: "devices.updated" });
@@ -1069,7 +1068,7 @@ export class DeviceLinks {
       const projects = z.array(ProjectSummary).parse(reply.projects);
       const serialized = JSON.stringify(projects);
       const changed = serialized !== (this.row(row.id)?.projects ?? null);
-      this.ctx.db.prepare("UPDATE device_peers SET projects=? WHERE id=? AND node=? AND removed=0").run(serialized, row.id, row.node);
+      if (changed) this.ctx.db.prepare("UPDATE device_peers SET projects=? WHERE id=? AND node=? AND removed=0").run(serialized, row.id, row.node);
       this.healthFor(row.node).catalogFetchedAt = Date.now();
       if (changed) this.notifyChanged(true);
       return { ...peerIdentity(row), projects, online: true, status: "online" };
