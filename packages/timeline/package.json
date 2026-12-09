@@ -12,7 +12,9 @@
       "import": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "dev": "tsc -p tsconfig.json --watch",
@@ -25,6 +27,7 @@
     "zod": "4.6.6"
   },
   "devDependencies": {
-    "@types/color-name": "^2.0.0"
+    "@types/color-name": "^2.0.0",
+    "fast-check": "4.10.2"
   }
 }
