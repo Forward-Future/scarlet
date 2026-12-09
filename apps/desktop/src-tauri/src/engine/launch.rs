@@ -167,9 +167,11 @@ fn select_engine(home: &Path, development: bool, sidecar: Option<&Path>, overrid
 /// `pnpm desktop:chrome` fetched. Before that fetch the folder holds only a note.
 pub(super) fn bundled_chrome(resources: Option<&Path>, development: bool) -> Option<PathBuf> {
     let exe = if cfg!(windows) { "chrome-headless-shell.exe" } else { "chrome-headless-shell" };
-    let checkout = development.then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries"));
-    checkout.into_iter().chain(resources.map(Path::to_path_buf))
-        .map(|dir| dir.join("chrome-headless-shell").join(exe))
+    // macOS signing treats a folder named after its executable as a separate bundle.
+    let packaged = if cfg!(target_os = "macos") { "scarlet-browser" } else { "chrome-headless-shell" };
+    let checkout = development.then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries").join("chrome-headless-shell"));
+    checkout.into_iter().chain(resources.map(|dir| dir.join(packaged)))
+        .map(|dir| dir.join(exe))
         .find(|path| path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0))
 }
 
@@ -480,7 +482,7 @@ mod tests {
     fn the_engine_renders_graphics_with_the_bundled_browser_unless_the_editor_chose_one() {
         let dir = tempfile::tempdir().unwrap();
         let exe = if cfg!(windows) { "chrome-headless-shell.exe" } else { "chrome-headless-shell" };
-        let folder = dir.path().join("chrome-headless-shell");
+        let folder = dir.path().join(if cfg!(target_os = "macos") { "scarlet-browser" } else { "chrome-headless-shell" });
         std::fs::create_dir(&folder).unwrap();
         // An unfetched folder holds only the build script's note.
         std::fs::write(folder.join("README.txt"), "fetch me").unwrap();

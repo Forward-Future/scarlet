@@ -52,7 +52,7 @@ for (const [target, dmgArch, arch, name, earlyAccess] of [
       for name in node javascript rust whisper-audio-dependencies sherpa-dependencies rnnoise-models speaker-onnxruntime-1.28.2-third-party chrome-headless-shell; do
         cp "$7" "$app/Resources/licenses/runtime/$name.txt"
       done
-      chrome="$app/Resources/chrome-headless-shell"
+      chrome="$app/Resources/scarlet-browser"
       mkdir -p "$chrome"
       for name in LICENSE.headless_shell icudtl.dat chrome-headless-shell; do cp "$7" "$chrome/$name"; done
       if [ ! -f "\${CHROME_MODE:-}" ]; then chmod 755 "$chrome/chrome-headless-shell"; fi
@@ -88,7 +88,7 @@ for (const [target, dmgArch, arch, name, earlyAccess] of [
     assert.throws(verify, /headless browser that isn't executable/);
     rmSync(process.env.CHROME_MODE);
     writeFileSync(process.env.CHROME_MISSING, "");
-    assert.throws(verify, /ENOENT.*chrome-headless-shell\/chrome-headless-shell'/);
+    assert.throws(verify, /ENOENT.*scarlet-browser\/chrome-headless-shell'/);
   });
 }
 
@@ -134,8 +134,18 @@ test("checks Windows app and both installer resources before staging either inst
   assert.throws(verify, /reports product Scarlet, expected Scarlet Early Access/);
 });
 
+const config = name => JSON.parse(readFileSync(new URL("../src-tauri/tauri." + name, import.meta.url))).bundle;
+
+test("only the Mac package puts the browser in a folder distinct from its executable for signing", () => {
+  const source = "binaries/chrome-headless-shell/";
+  const shared = config("conf.json").resources;
+  const destination = platform => config(platform + ".conf.json").resources[source] ?? shared[source];
+  assert.equal(destination("macos"), "scarlet-browser/");
+  assert.equal(destination("linux"), "chrome-headless-shell/");
+  assert.equal(destination("windows"), "chrome-headless-shell/");
+});
+
 test("the Mac renderer stays out of Windows and Linux bundles, including local updates", () => {
-  const config = name => JSON.parse(readFileSync(new URL("../src-tauri/tauri." + name, import.meta.url))).bundle;
   const shared = config("conf.json"), local = config("local-media.conf.json");
   const mac = config("macos.conf.json"), windows = config("windows.conf.json");
   assert.deepEqual(mac.externalBin, [...shared.externalBin, "binaries/scarlet-frames"]);

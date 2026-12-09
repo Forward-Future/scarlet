@@ -74,7 +74,7 @@ function verifyDmg(dmg, productName, identifier, expected, arch, updateArchive) 
     if (!(statSync(frames).mode & 0o111)) throw new Error(`${dmg} has a frame renderer that isn't executable`);
     const frameSlices = output("lipo", ["-archs", frames]).split(/\s+/);
     if (!frameSlices.includes(arch)) throw new Error(`${dmg} has a ${frameSlices.join(" ")} frame renderer, expected ${arch}`);
-    const chrome = join(contents, "Resources", "chrome-headless-shell");
+    const chrome = join(contents, "Resources", "scarlet-browser");
     for (const name of chromeFiles.slice(1)) requireFile(join(chrome, name));
     const browser = join(chrome, "chrome-headless-shell");
     requireFile(browser);

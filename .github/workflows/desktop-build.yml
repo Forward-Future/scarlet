@@ -6,9 +6,12 @@ on:
       release:
         required: true
         type: boolean
-      platform_signing:
+      macos_signing:
+        required: true
         type: boolean
-        default: true
+      windows_signing:
+        required: true
+        type: boolean
       early_access:
         type: boolean
         default: false
@@ -28,23 +31,27 @@ jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    # Apple's first notarization can take several hours.
+    timeout-minutes: ${{ inputs.release && matrix.sign && startsWith(matrix.os, 'macos-') && 360 || 90 }}
     if: ${{ !inputs.release || (!inputs.early_access && github.event_name == 'push' && github.ref == 'refs/heads/main') }}
-    environment: ${{ inputs.release && inputs.platform_signing && 'release' || 'desktop-build' }}
+    environment: ${{ inputs.release && matrix.sign && 'release' || 'desktop-build' }}
     strategy: &desktop-targets
       fail-fast: false
       matrix:
         include:
           - name: Windows x64
             os: windows-latest
+            sign: ${{ inputs.windows_signing }}
             triple: x86_64-pc-windows-msvc
             arch: x64
           - name: macOS Apple Silicon
             os: macos-15
+            sign: ${{ inputs.macos_signing }}
             triple: aarch64-apple-darwin
             arch: arm64
           - name: macOS Intel
             os: macos-15-intel
+            sign: ${{ inputs.macos_signing }}
             triple: x86_64-apple-darwin
             arch: x86_64
     env:
@@ -134,7 +141,7 @@ jobs:
           path: |
             apps/desktop/src-tauri/binaries/chrome-headless-shell
             apps/desktop/src-tauri/binaries/.pinned-chrome.json
-          key: pinned-chrome-${{ matrix.triple }}-signing-${{ inputs.release && inputs.platform_signing }}-${{ hashFiles('apps/desktop/scripts/fetch-chrome.mjs') }}
+          key: pinned-chrome-${{ matrix.triple }}-signing-${{ inputs.release && matrix.sign }}-${{ hashFiles('apps/desktop/scripts/fetch-chrome.mjs') }}
 
       - name: Fetch the headless browser for motion graphics
         run: node apps/desktop/scripts/fetch-chrome.mjs --target ${{ matrix.triple }}
@@ -244,7 +251,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$RUNNER_OS" = macOS ]; then
-            chrome="$BUNDLE/macos/$DESKTOP_PRODUCT.app/Contents/Resources/chrome-headless-shell/chrome-headless-shell"
+            chrome="$BUNDLE/macos/$DESKTOP_PRODUCT.app/Contents/Resources/scarlet-browser/chrome-headless-shell"
           else
             chrome="apps/desktop/src-tauri/target/${{ matrix.triple }}/release/chrome-headless-shell/chrome-headless-shell.exe"
           fi
@@ -272,8 +279,22 @@ jobs:
           ./.github/scripts/use-windows-test-owner.ps1
           node apps/desktop/scripts/smoke-engine.mjs "apps/desktop/src-tauri/target/${{ matrix.triple }}/release" "$env:RUNNER_TEMP/scarlet-media-tools"
 
+      # A clean runner may have the Apple root but lack the public Developer ID G2 intermediate.
+      - name: Check the Apple signing chain
+        if: inputs.release && matrix.sign && runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256=f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a
+          if ! security find-certificate -a -c 'Developer ID Certification Authority' -Z | grep -Fi "SHA-256 hash: $sha256" >/dev/null; then
+            cert="$RUNNER_TEMP/DeveloperIDG2CA.cer"
+            curl --fail --silent --show-error --retry 3 -o "$cert" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+            printf '%s  %s\n' "$sha256" "$cert" | shasum -a 256 -c -
+            security add-certificates -k "$HOME/Library/Keychains/login.keychain-db" "$cert"
+          fi
+
       - name: Sign and notarize the Mac release
-        if: inputs.release && inputs.platform_signing && runner.os == 'macOS'
+        if: inputs.release && matrix.sign && runner.os == 'macOS'
         shell: bash
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -285,7 +306,7 @@ jobs:
         run: bash .github/scripts/sign-macos-release.sh "${{ matrix.triple }}"
 
       - name: Sign the Windows application and installers
-        if: inputs.release && inputs.platform_signing && runner.os == 'Windows'
+        if: inputs.release && matrix.sign && runner.os == 'Windows'
         shell: pwsh
         env:
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}

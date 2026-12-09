@@ -17,10 +17,14 @@ function retryDelayMs(attempt, baseDelayMs, retryAfterHeader) {
   return Math.min(baseDelayMs * 2 ** (attempt - 1), 30_000);
 }
 
-function releaseNotes(repository, sha, updaterSignedOnly) {
+function releaseNotes(repository, sha, signing) {
   const notes = ["Download the DMG for your Mac’s chip (Apple Silicon or Intel), the Setup EXE or MSI for Windows x64, or the DEB for Ubuntu 24.04 x86-64."];
-  if (updaterSignedOnly) {
+  if (signing === "updater-signed") {
     notes.push("The macOS apps are ad hoc signed and have not been notarized by Apple. Both Windows installers are unsigned. Your operating system may display a publisher warning when you open the download.");
+  } else if (signing === "macos-signed") {
+    notes.push("The macOS apps are signed with Developer ID and notarized by Apple. Both Windows installers are unsigned. Windows may display a publisher warning when you open either installer.");
+  } else if (signing !== "true") {
+    throw new Error("Expected RELEASE_SIGNING to be updater-signed, macos-signed or true");
   }
   notes.push(
     "If you’re using stable Scarlet 0.1.20 or earlier, quit Scarlet and install the download for your computer over your existing copy once. Your stable project library stays in place.",
@@ -185,7 +189,7 @@ export async function publishDesktopRelease({
   repository,
   sha,
   token,
-  updaterSignedOnly = false,
+  signing,
   fetchImpl = fetch,
   maxAttempts = 4,
   retryDelayMs: baseDelayMs = 1500,
@@ -199,7 +203,7 @@ export async function publishDesktopRelease({
   const files = await localInstallers(version, directory);
   const request = github(repository, token, fetchImpl);
   const tag = `v${version}`;
-  const notes = releaseNotes(repository, sha, updaterSignedOnly);
+  const notes = releaseNotes(repository, sha, signing);
   const name = `Scarlet ${version}`;
   // Re-running the full idempotent state check recovers cleanly from transient GitHub 5xx/429/network errors,
   // including deleting empty "starter" placeholders left behind by an interrupted upload.
@@ -221,7 +225,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     if (process.argv.length !== 4) throw new Error("Usage: publish-desktop-release.mjs <version> <installer-directory>");
     console.log(await publishDesktopRelease({ version, directory, repository: process.env.GITHUB_REPOSITORY,
       sha: process.env.GITHUB_SHA, token: process.env.GH_TOKEN,
-      updaterSignedOnly: process.env.UPDATER_SIGNED_ONLY === "true" }));
+      signing: process.env.RELEASE_SIGNING }));
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

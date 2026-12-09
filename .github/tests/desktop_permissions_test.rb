@@ -3,7 +3,7 @@ require "yaml"
 
 class DesktopPermissionsTest < Minitest::Test
   MAIN_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-  STABLE_RELEASE = "#{MAIN_PUSH} && (needs.version.outputs.signing == 'true' || needs.version.outputs.signing == 'updater-signed')"
+  STABLE_RELEASE = "#{MAIN_PUSH} && (needs.version.outputs.signing == 'true' || needs.version.outputs.signing == 'updater-signed' || needs.version.outputs.signing == 'macos-signed')"
 
   def setup
     workflows = File.expand_path("../workflows", __dir__)
@@ -165,10 +165,10 @@ class DesktopPermissionsTest < Minitest::Test
   end
 
   def test_stable_builds_serialize_in_one_slot_and_share_one_publish_queue
-    cancel_condition = "github.event_name == 'push' && github.run_attempt == '1' && vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed'"
+    cancel_condition = "github.event_name == 'push' && github.run_attempt == '1' && vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed' && vars.SCARLET_STABLE_RELEASES != 'macos-signed'"
     group = @entry.dig("concurrency", "group")
     assert_includes group, "(github.event_name != 'push' || github.run_attempt != '1') && github.run_id"
-    assert_includes group, "(vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed') && github.ref"
+    assert_includes group, "(vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed' && vars.SCARLET_STABLE_RELEASES != 'macos-signed') && github.ref"
     assert_includes group, "'stable'"
     assert_equal "${{ #{cancel_condition} }}", @entry.fetch("concurrency").fetch("cancel-in-progress")
     assert_equal({"group" => "publish-desktop-stable", "queue" => "max"}, @jobs.dig("publish", "concurrency"))
@@ -197,10 +197,11 @@ class DesktopPermissionsTest < Minitest::Test
     assert_equal ["Build the engine sidecar (Node SEA)"], build_youtube_steps.map { |step| step.fetch("name") }
     assert_equal "${{ #{STABLE_RELEASE} }}", @jobs.dig("build", "with", "release")
     assert_equal "${{ !inputs.release || (!inputs.early_access && #{MAIN_PUSH}) }}", @build.fetch("if")
-    assert_equal "${{ inputs.release && inputs.platform_signing && 'release' || 'desktop-build' }}", @build.fetch("environment")
+    assert_equal "${{ inputs.release && matrix.sign && 'release' || 'desktop-build' }}", @build.fetch("environment")
     secret_steps = @build.fetch("steps").select { |step| step.to_s.include?("secrets.APPLE_") }
-    assert_equal ["inputs.release && inputs.platform_signing && runner.os == 'macOS'"], secret_steps.map { |step| step.fetch("if") }
-    assert_equal "${{ needs.version.outputs.signing == 'true' }}", @jobs.dig("build", "with", "platform_signing")
+    assert_equal ["inputs.release && matrix.sign && runner.os == 'macOS'"], secret_steps.map { |step| step.fetch("if") }
+    windows_steps = @build.fetch("steps").select { |step| step.to_s.include?("secrets.AZURE_") }
+    assert_equal ["inputs.release && matrix.sign && runner.os == 'Windows'"], windows_steps.map { |step| step.fetch("if") }
     refute_includes @build.to_s, "secrets.TAURI_SIGNING_PRIVATE_KEY"
     publish = @jobs.fetch("publish")
     assert_equal "release", publish.fetch("environment")
@@ -221,6 +222,37 @@ class DesktopPermissionsTest < Minitest::Test
     windows = @build.fetch("steps").find { |step| step["name"] == "Sign the Windows application and installers" }.fetch("run")
     assert_match(/@\{ build = @\{ beforeBundleCommand = '' \}; bundle = @\{ windows = /, windows)
     assert_includes windows.lines.grep(/tauri bundle/).first, '--config "$config"'
+  end
+
+  def test_mac_signing_can_publish_without_granting_windows_the_release_environment
+    resolve = @jobs.fetch("version").fetch("steps").last
+    assert_includes resolve.fetch("run"), 'true|updater-signed|macos-signed) echo "signing=$SIGNING"'
+    assert_equal "${{ needs.version.outputs.signing == 'true' || needs.version.outputs.signing == 'macos-signed' }}",
+      @jobs.dig("build", "with", "macos_signing")
+    assert_equal "${{ needs.version.outputs.signing == 'true' }}", @jobs.dig("build", "with", "windows_signing")
+    targets = @build.dig("strategy", "matrix", "include")
+    targets.each do |target|
+      expected = target.fetch("triple").end_with?("-apple-darwin") ? "macos_signing" : "windows_signing"
+      assert_equal "${{ inputs.#{expected} }}", target.fetch("sign")
+    end
+    assert_equal "${{ needs.version.outputs.signing }}", @jobs.fetch("publish").fetch("steps").last.dig("env", "RELEASE_SIGNING")
+  end
+
+  def test_mac_release_signs_the_browser_as_an_executable_before_bundling
+    steps = @build.fetch("steps")
+    chain = steps.find { |step| step["name"] == "Check the Apple signing chain" }
+    sign = steps.find { |step| step["name"] == "Sign and notarize the Mac release" }
+    assert_equal sign.fetch("if"), chain.fetch("if")
+    assert_operator steps.index(chain), :<, steps.index(sign)
+    refute_includes chain.to_s, "secrets."
+    assert_operator chain.fetch("run").index("shasum -a 256 -c -"), :<, chain.fetch("run").index("security add-certificates")
+    script = File.read(File.expand_path("../scripts/sign-macos-release.sh", __dir__))
+    assert_includes script, 'chrome="$work/chrome-headless-shell"'
+    assert_operator script.index('cp -p "$source_chrome" "$chrome"'), :<, script.index('codesign --verify --strict --verbose=2 "$chrome"')
+    assert_operator script.index('cp -p "$chrome" "$source_chrome"'), :<, script.index("tauri bundle")
+    browser = "Contents/Resources/scarlet-browser/chrome-headless-shell"
+    assert_includes script, browser
+    assert_includes steps.find { |step| step["name"] == "Render a page in the packaged headless browser" }.fetch("run"), browser
   end
 
   def test_early_access_is_an_explicit_read_only_dispatch
