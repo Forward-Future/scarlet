@@ -10,7 +10,7 @@ import { PreferenceSelect } from "../ui/PreferenceSelect";
 import { ConfirmDialog, DotList, Drawer, Field, InlineError, Spinner } from "../ui/primitives";
 import { SyncStatus } from "../ui/SyncStatus";
 import { versionDisplayName } from "./VersionSwitcher";
-import { announceTrashed } from "./TrashUndo";
+import { announceProjectTrashed } from "./TrashUndo";
 
 const ASPECTS: Array<{ value: Exclude<ProjectSettings["aspect"], "custom">; label: string }> = [
   { value: "16:9", label: "16:9 landscape" },
@@ -233,7 +233,7 @@ function OpenProjectSettings({ project, onDeleted }: { project: Project; onDelet
         onConfirm={async () => {
           await deleteProject(project.id);
           // Back at the library, the note there offers Undo.
-          announceTrashed([{ id: project.id, name: project.name }]);
+          announceProjectTrashed(project.id, project.name, activeDevice);
           setOpen(false);
           onDeleted();
         }}
