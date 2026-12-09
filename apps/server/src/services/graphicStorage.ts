@@ -100,6 +100,13 @@ function install(ctx: Ctx, asset: Candidate, movie: { path: string; hash: string
   } catch (error) {
     if (replaced) renameSync(backup, asset.path);
     else if (linked) unlinkSync(backup);
+    // Don't repeat a full conversion every idle pass if this drive cannot install it.
+    // A busy file or a failed database commit can still succeed next time.
+    const { syscall, code } = error as NodeJS.ErrnoException;
+    if (!replaced && (syscall === "link" || syscall === "rename")) {
+      if (code === "ENOTSUP" || code === "EOPNOTSUPP" || code === "ENOSYS" || code === "EXDEV") return "unsupported";
+      if (code === "EACCES" || code === "EPERM" || code === "EROFS") return "protected";
+    }
     throw error;
   }
   if (linked) unlinkSync(backup);
@@ -134,7 +141,7 @@ async function recover(ctx: Ctx) {
 }
 
 /** Visit the whole media catalog, including graphics that only occur in earlier versions. One file at a time. */
-export async function compactStoredGraphics(ctx: Ctx, inspected = new Map<string, string>()) {
+export async function compactStoredGraphics(ctx: Ctx, inspected = new Map<string, string>(), unsupportedVolumes = new Set<number>()) {
   await recover(ctx);
   const rows = ctx.db.prepare(`SELECT m.id, m.project_id, json_extract(m.json, '$.hash') AS hash FROM media m JOIN projects p ON p.id=m.project_id
     WHERE p.deleted_at IS NULL AND p.media_paused=0 AND m.status='ready'
@@ -147,14 +154,18 @@ export async function compactStoredGraphics(ctx: Ctx, inspected = new Map<string
     try {
       if (!idle(ctx, row.project_id)) continue;
       const asset = candidate(ctx, row.id);
-      if (!asset || asset.info.nlink !== 1) continue;
+      if (!asset || asset.info.nlink !== 1 || unsupportedVolumes.has(asset.info.dev)) continue;
       const work = join(ctx.paths.tmp, "graphic-" + randomUUID());
       const signal = ctx.mediaSignal(asset.project);
       await mkdir(work, { mode: 0o700 });
       try {
         const movie = await prepareGraphicMovie(asset.path, work, signal, asset.hash);
         if (movie === null) inspected.set(asset.id, asset.hash);
-        if (movie && !signal.aborted && install(ctx, asset, movie)) {
+        if (!movie || signal.aborted) continue;
+        const installed = install(ctx, asset, movie);
+        if (installed === "unsupported") unsupportedVolumes.add(asset.info.dev);
+        else if (installed === "protected") inspected.set(asset.id, asset.hash);
+        else if (installed) {
           inspected.set(asset.id, movie.hash);
           changed++;
         }
@@ -170,9 +181,10 @@ export async function compactStoredGraphics(ctx: Ctx, inspected = new Map<string
 
 export function scheduleGraphicCompaction(ctx: Ctx) {
   const inspected = new Map<string, string>();
+  const unsupportedVolumes = new Set<number>();
   let timer: NodeJS.Timeout;
   const run = () => {
-    void ctx.track(compactStoredGraphics(ctx, inspected).then(count => {
+    void ctx.track(compactStoredGraphics(ctx, inspected, unsupportedVolumes).then(count => {
       if (count) ctx.log(`[storage] compacted ${count} graphics`);
     }).catch(() => ctx.log("[storage] graphic cleanup will retry when idle")).finally(() => {
       if (!ctx.shutdown.aborted) timer = setTimeout(run, 15 * 60_000).unref();
