@@ -64,6 +64,8 @@ test("one package matches per-user Setup and machine-wide MSI installs, with FFm
   assert.deepEqual(names.sort(), ["ForwardFuture.Scarlet.installer.yaml", "ForwardFuture.Scarlet.locale.en-US.yaml", "ForwardFuture.Scarlet.yaml"]);
   for (const name of names) {
     const text = await readFile(join(dir, name), "utf8");
+    const type = text.match(/^ManifestType: (.+)$/m)[1];
+    assert.ok(text.startsWith(`# yaml-language-server: $schema=https://aka.ms/winget-manifest.${type}.1.28.0.schema.json`));
     assert.match(text, /^PackageIdentifier: ForwardFuture\.Scarlet$/m);
     assert.ok(text.includes("PackageVersion: " + version + "\n"));
     assert.doesNotMatch(text, /Early Access|releases\/latest|undefined/);

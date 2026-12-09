@@ -41,7 +41,7 @@ export function manifests({ version, setup, msi }, properties) {
       properties.upgradeCode?.toUpperCase() !== upgradeCode || publisher !== "Forward Future" || allUsers !== "1") {
     throw new Error("Unexpected stable Windows Installer identity or scope");
   }
-  const manifest = (type, body) => `# yaml-language-server: $schema=https://aka.ms/winget-manifest.${type.toLowerCase()}.${schema}.schema.json
+  const manifest = (type, body) => `# yaml-language-server: $schema=https://aka.ms/winget-manifest.${type}.${schema}.schema.json
 
 PackageIdentifier: ${id}
 PackageVersion: ${version}
