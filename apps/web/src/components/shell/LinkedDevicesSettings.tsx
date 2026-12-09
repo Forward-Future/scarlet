@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import { formatComputerProvidersLine, summarizeComputerProviders, type AgentHost, type LinkedComputer } from "@scarlet/shared";
+import { formatComputerProvidersLine, summarizeComputerProviders, type AgentHost, type LinkedComputer, type TailnetPeer } from "@scarlet/shared";
 import { peerStatus } from "../../lib/deviceScope";
 import { clientForDevice, errorMessage } from "../../lib/client";
 import { desktop, isDesktop } from "../../lib/desktop";
 import { plural, relTime } from "../../lib/format";
-import { deviceCall, devicesAvailable, useDeviceList } from "../../lib/linkedDevices";
+import { deviceCall, devicesAvailable, setTailnetPeerApproval, useDeviceList } from "../../lib/linkedDevices";
 import { ConfirmDialog, InlineError, Toggle } from "../ui/primitives";
 import { ComputerIcon } from "../ui/ComputerIcon";
 import { SyncStatus } from "../ui/SyncStatus";
@@ -24,6 +24,28 @@ function computerLine(peer: LinkedComputer) {
   if (status === "reconnecting") return "Reconnecting…";
   if (status === "offline") return "Offline" + (peer.lastSeen ? ` · last seen ${relTime(peer.lastSeen)}` : "");
   return "Connected" + (peer.projects !== undefined ? ` · ${plural(peer.projects, "project")}` : "");
+}
+
+function TailnetAccessRow({ peer, busy }: { peer: TailnetPeer; busy: boolean }) {
+  const [confirming, setConfirming] = useState(false);
+  const action = peer.approved ? "Revoke access" : "Approve";
+  return <div className="linked-setting-row">
+    <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+      <strong className="block"><ComputerIcon device={peer} size={16} /><bdi>{peer.name}</bdi></strong>
+      <small>{peer.approved ? "Approved" : "Not approved"}{!peer.online && " · Offline"} · Tailscale ID <bdi>{peer.id}</bdi></small>
+    </div>
+    <button type="button" className="btn-quiet text-[12px] py-1 px-2 -mr-2" disabled={busy}
+      aria-label={`${action} ${peer.name} (${peer.id})`} onClick={() => setConfirming(true)}>{action}</button>
+    {confirming && <ConfirmDialog open danger={peer.approved} onClose={() => setConfirming(false)}
+      title={peer.approved ? "Revoke access?" : "Approve this computer?"} confirmLabel={action}
+      body={<>
+        <p className="text-fg mb-2"><bdi>{peer.name}</bdi> · Tailscale ID <bdi>{peer.id}</bdi></p>
+        {peer.approved
+          ? "This ends the connection. Neither computer will be able to open the other’s projects."
+          : "Check that this ID matches the one under This computer in Settings › Connections on the other computer. Once connected, it can open and edit your projects and sync your library."}
+      </>}
+      onConfirm={() => setTailnetPeerApproval(peer.id, !peer.approved)} />}
+  </div>;
 }
 
 /**
@@ -79,6 +101,7 @@ export function LinkedDevicesSettings() {
     await deviceCall("/stay-awake", "PUT", { on });
     if (isDesktop()) await desktop.stayAwakeRefresh();
   });
+  const tailnetPeers = view.state === "on" ? view.tailnetPeers : undefined;
   const quiet = "btn-quiet text-[12px] py-1 px-2";
   const dot = view.state === "on" ? "bg-ok" : waiting ? "bg-fg pulse" : "bg-dim";
   const status = view.state === "on"
@@ -94,7 +117,9 @@ export function LinkedDevicesSettings() {
       <div className="transcription-heading">
         <span className="transcription-glyph"><ComputersMark /></span>
         <div><h2 id="linked-heading">Your other computers</h2>
-          <p>Open and edit your projects from any of your computers, at home or away. Sign in with the same Tailscale account on each one.</p></div>
+          <p>Open and edit your projects from any of your computers, at home or away. {tailnetPeers
+            ? "Computers signed in with the same Tailscale account connect automatically."
+            : "Sign in with the same Tailscale account on each one."}</p></div>
       </div>
       {(view.state === "off" || waiting) && <div className="flex items-center gap-2 shrink-0">
         {view.state === "off" && <button type="button" className="btn-primary" disabled={busy} onClick={() => void signIn()}>Sign in</button>}
@@ -105,7 +130,10 @@ export function LinkedDevicesSettings() {
       <div className="linked-setting-row">
         <div className="flex items-center gap-3 min-w-0">
           <span className={`size-2 rounded-full shrink-0 ${view.state === "on" ? "bg-ok" : "bg-dim"}`} aria-hidden />
-          <span className="min-w-0"><strong className="block [overflow-wrap:anywhere]"><ComputerIcon device={view.device} size={16} />{view.device.name}</strong><small>{view.state === "on" ? "Connected" : "Not connected"} · This computer</small></span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">
+            <strong className="block"><ComputerIcon device={view.device} size={16} />{view.device.name}</strong>
+            <small>{view.state === "on" ? "Connected" : "Not connected"} · This computer{view.state === "on" && view.tailnetNodeId && <> · Tailscale ID <bdi>{view.tailnetNodeId}</bdi></>}</small>
+          </span>
         </div>
       </div>
       {view.peers.map(peer => {
@@ -138,7 +166,17 @@ export function LinkedDevicesSettings() {
           </div>
         </div>;
       })}
-      {view.state === "on" && !view.peers.length && <p className="linked-hint">Now sign in on your other computers with the same Tailscale account. They’ll show up here by themselves.</p>}
+      {!!tailnetPeers?.length && <section aria-labelledby="tailnet-heading">
+        <div className="linked-setting-row">
+          <div>
+            <h3 id="tailnet-heading" className="font-medium">Other computers on your Tailscale network</h3>
+            <small>To connect, approve each computer in the other’s Connections settings.</small>
+          </div>
+        </div>
+        {/* A change of identity or approval closes any pending confirmation. */}
+        {tailnetPeers.map(peer => <TailnetAccessRow key={`${peer.id}:${peer.approved}`} peer={peer} busy={busy} />)}
+      </section>}
+      {view.state === "on" && !view.peers.length && !tailnetPeers?.length && <p className="linked-hint">Now sign in on your other computers with the same Tailscale account. They’ll show up here by themselves.</p>}
       {view.state === "on" && view.peers.length > 0 && <div className="linked-setting-row linked-sync-row">
         <div className="min-w-0 flex-1">
           <strong>Synced automatically</strong>

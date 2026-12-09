@@ -4,18 +4,21 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const setApproval = vi.hoisted(() => vi.fn<(id: string, approved: boolean) => Promise<void>>());
+const readHosts = vi.hoisted(() => vi.fn());
 const state = vi.hoisted(() => ({ view: null as LinkedDevicesView | null, reconnected: null as LinkedDevicesView | null, calls: [] as string[], bodies: [] as unknown[], refresh: vi.fn(), opened: [] as string[], awakeAsked: 0, peerHosts: {} as Record<string, unknown[]> }));
 vi.mock("../../lib/client", async () => {
   const actual = await vi.importActual<typeof import("../../lib/client")>("../../lib/client");
   return {
     ...actual,
     clientForDevice: (id: string) => ({
-      hosts: async () => ({ hosts: state.peerHosts[id] ?? [] }),
+      hosts: async () => { readHosts(id); return { hosts: state.peerHosts[id] ?? [] }; },
     }),
   };
 });
 vi.mock("../../lib/linkedDevices", () => ({
   devicesAvailable: true,
+  setTailnetPeerApproval: setApproval,
   useDeviceList: () => ({ view: state.view, peers: [], refresh: state.refresh, error: "" }),
   deviceCall: vi.fn(async (path: string, method = "GET", body?: unknown) => {
     state.calls.push(method + " " + path);
@@ -37,6 +40,7 @@ const text = () => el.textContent?.replace(/\s+/g, " ") ?? "";
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  setApproval.mockReset().mockResolvedValue(undefined); readHosts.mockClear();
   state.calls = []; state.bodies = []; state.opened = []; state.reconnected = null; state.refresh.mockClear(); state.awakeAsked = 0; state.peerHosts = {};
   el = document.createElement("div");
   document.body.append(el);
@@ -87,6 +91,59 @@ describe("LinkedDevicesSettings", () => {
     await show({ state: "on", device, peers: [] });
     expect(text()).toContain("Signed in to Tailscale");
     expect(text()).not.toContain("Signed in to Tailscale as");
+  });
+
+  it("keeps approval out of the usual sign-in and confirms the exact Tailscale ID, even for identical names", async () => {
+    const first = { id: "nFirst", name: "Edit bay", approved: false, online: true };
+    const second = { ...first, id: "nSecond" };
+    const active = { state: "on" as const, device, peers: [] };
+    await show(active);
+    expect(text()).not.toContain("Tailscale ID");
+    expect(button("Approve")).toBeUndefined();
+    const optedIn = { ...active, tailnetNodeId: "nLocal", tailnetPeers: [first, second] };
+    await show(optedIn);
+    expect(text()).toContain("This computer · Tailscale ID nLocal");
+    expect(text()).toContain("Not approved · Tailscale ID nSecond");
+    expect(button("Remove")).toBeUndefined();
+    expect(readHosts).not.toHaveBeenCalled();
+    const open = () => act(async () => el.querySelector<HTMLButtonElement>('[aria-label="Approve Edit bay (nSecond)"]')!.click());
+    await open();
+    const dialog = () => document.querySelector("dialog");
+    expect(dialog()?.textContent).toContain("Tailscale ID nSecond");
+    expect(dialog()?.textContent).not.toContain("nFirst");
+    expect(dialog()?.textContent).toContain("open and edit your projects");
+    expect(setApproval).not.toHaveBeenCalled();
+    // A replacement with the same name cannot inherit the first computer’s confirmation.
+    await show({ ...optedIn, tailnetPeers: [first] });
+    expect(dialog()).toBeNull();
+    await show(optedIn);
+    await open();
+    await act(async () => dialog()!.querySelector<HTMLButtonElement>(".btn-primary")!.click());
+    expect(setApproval).toHaveBeenCalledExactlyOnceWith(second.id, true);
+    expect(dialog()).toBeNull();
+    await show({ ...optedIn, state: "starting" });
+    expect(button("Approve")).toBeUndefined();
+    expect(text()).not.toContain("Tailscale ID");
+  });
+
+  it("can revoke an offline computer, keeping a failed decision visible for retry", async () => {
+    const peer = { id: "nOffline", name: "Edit bay", approved: true, online: false };
+    await show({ state: "on", device, peers: [], tailnetPeers: [peer] });
+    expect(text()).toContain("Approved · Offline · Tailscale ID nOffline");
+    const open = () => act(async () => button("Revoke access")!.click());
+    await open();
+    await act(async () => document.querySelector<HTMLButtonElement>("dialog .btn-ghost")!.click());
+    expect(setApproval).not.toHaveBeenCalled();
+    await open();
+    setApproval.mockRejectedValueOnce(new Error("Couldn’t revoke access."));
+    const confirm = () => act(async () => document.querySelector<HTMLButtonElement>("dialog .btn-danger")!.click());
+    await confirm();
+    expect(document.querySelector("dialog")?.textContent).toContain("Couldn’t revoke access.");
+    expect(setApproval).toHaveBeenCalledExactlyOnceWith(peer.id, false);
+    await confirm();
+    expect(setApproval).toHaveBeenCalledTimes(2);
+    expect(document.querySelector("dialog")).toBeNull();
+    expect(readHosts).not.toHaveBeenCalled();
   });
 
   it("shows the hardware beside renamed computers and a fallback for older peers", async () => {

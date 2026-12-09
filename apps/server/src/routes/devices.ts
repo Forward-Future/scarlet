@@ -1,7 +1,7 @@
 import { stat } from "node:fs/promises";
 import { indexedFrameInput, logConversionOf } from "@scarlet/render";
-import type { HandoffResponse } from "@scarlet/shared";
-import { Hono } from "hono";
+import type { HandoffResponse, LinkedDevicesView } from "@scarlet/shared";
+import { Hono, type Context } from "hono";
 import { z } from "zod/v3";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
@@ -22,14 +22,25 @@ export function deviceRoutes(ctx:Ctx) {
   const r = new Hono<AppEnv>();
   const progress = new Map<string,number>();
   const sendThumbs = new AnalysisCache<Buffer>(buf => buf.length, 16 * 1024 * 1024, 3);
-  r.get("/", async c => c.json(await devices(ctx).view()));
+  // Only the native editor receives the discovery list, including computers with no link yet.
+  const view = (c: Context<AppEnv>, data: LinkedDevicesView) => {
+    if (c.var.editor) return c.json(data);
+    const { tailnetNodeId, tailnetPeers, ...linked } = data;
+    return c.json(linked);
+  };
+  r.get("/", async c => view(c, await devices(ctx).view()));
+  r.put("/tailnet-peers", async c => {
+    if (!c.var.editor) throw forbidden("Only the local editor can change computer access.");
+    const { id, approved } = await jsonBody(c, z.object({ id: z.string().min(1).max(256), approved: z.boolean() }));
+    return view(c, await devices(ctx).setApproval(id, approved));
+  });
   // Lightweight local identity (name and hardware kind) without waiting on Tailscale startup or peer probes.
   r.get("/self", async c => c.json(await devices(ctx).identity()));
   // Signing in opens Tailscale's page in the browser; the same account on each computer links them.
-  r.post("/sign-in", async c => c.json(await devices(ctx).signIn()));
-  r.post("/sign-out", async c => c.json(await devices(ctx).signOut()));
+  r.post("/sign-in", async c => view(c, await devices(ctx).signIn()));
+  r.post("/sign-out", async c => view(c, await devices(ctx).signOut()));
   // Stay awake while linked (Settings): the editor's choice, and what the desktop app polls to hold off idle sleep.
-  r.put("/stay-awake", async c => c.json(await devices(ctx).setStayAwake((await jsonBody(c, z.object({ on: z.boolean() }))).on)));
+  r.put("/stay-awake", async c => view(c, await devices(ctx).setStayAwake((await jsonBody(c, z.object({ on: z.boolean() }))).on)));
   r.get("/keep-awake", c => c.json({ awake: devices(ctx).keepAwake() }));
   // This computer's desktop app says how its own update stands, and hears of a restart another computer asked for.
   r.put("/app-update", async c => c.json(devices(ctx).updates.report(await jsonBody(c, AppUpdateReport))));
@@ -51,11 +62,11 @@ export function deviceRoutes(ctx:Ctx) {
     }));
     return c.json(await devices(ctx).updates.restart(ids ?? offers?.map(offer => offer.id), offers));
   });
-  r.delete("/peers/:id", async c => c.json(await devices(ctx).remove(DeviceId.parse(c.req.param("id")))));
+  r.delete("/peers/:id", async c => view(c, await devices(ctx).remove(DeviceId.parse(c.req.param("id")), c.var.editor)));
   // Reconnect on an offline computer (or one of its projects): try it now. With no id, every computer this one knows.
   r.post("/reconnect", async c => {
     const { id } = await jsonBody(c, z.object({ id: DeviceId.optional() }));
-    return c.json(await devices(ctx).reconnect(id));
+    return view(c, await devices(ctx).reconnect(id));
   });
   r.get("/projects", async c => c.json({devices:await devices(ctx).catalogs({ allowStale: c.req.query("cached") === "1" })}));
   r.get("/progress/:id", c => c.json({fraction:progress.get(c.req.param("id")) ?? 0}));

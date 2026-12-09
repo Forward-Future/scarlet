@@ -71,6 +71,7 @@ it.each([
   ["POST", "/projects/p1/renders"],
   ["POST", "/projects/p1/renders/priority"],
   ["POST", "/hosts/register"],
+  ["PUT", "/devices/tailnet-peers"],
   ["POST", "/devices/receive"],
   ["PUT", "/devices/receive/computer1/transfer1"],
   ["DELETE", "/devices/receive/computer1/transfer1"],
@@ -144,7 +145,7 @@ const NOT_FEATURES = new Set([
   "POST /tasks/:x/events", "POST /projects/:x/tasks/:x/events", "POST /tasks/:x/usage", "POST /projects/:x/tasks/:x/usage",
   // Your other computers (routes/devices.ts): signing in and out, reconnecting, staying awake for them, the link's own
   // plumbing, and moves and file transfers in either direction.
-  "POST /sign-in", "POST /sign-out", "POST /reconnect", "PUT /stay-awake", "DELETE /peers/:x", "POST /exports/:x", "DELETE /handoffs/:x", "POST /moves", "DELETE /moves/:x/:x",
+  "POST /sign-in", "POST /sign-out", "POST /reconnect", "PUT /stay-awake", "PUT /tailnet-peers", "DELETE /peers/:x", "POST /exports/:x", "DELETE /handoffs/:x", "POST /moves", "DELETE /moves/:x/:x",
   "POST /sends", "PUT /sends/:x", "DELETE /sends/:x",
   "POST /receive", "PUT /receive/:x/:x", "DELETE /receive/:x/:x",
   "PUT /projects/:x/media/chunks/:x", "DELETE /projects/:x/media/chunks/:x",

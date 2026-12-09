@@ -71,12 +71,16 @@ export function rememberLocalComputer(device: DeviceIdentity | undefined) {
   storeLocalDevice(device, true);
 }
 
-function writeCache(patch: { view?: LinkedDevicesView | null; peers?: DeviceProjects[] }) {
+function writeCache({ view, peers }: { view: LinkedDevicesView; peers?: DeviceProjects[] }) {
   const prev = readCache();
-  const localChanged = storeLocalDevice(patch.view?.device, false);
+  const localChanged = storeLocalDevice(view.device, false);
+  // A revoked computer must leave Projects immediately, even if the catalog is stale or unavailable.
+  const linked = new Set(view.peers.map(peer => peer.id));
+  const catalog = peers ?? prev.peers;
+  const visible = catalog.filter(group => linked.has(group.id));
   const next: CachedDevices = {
-    view: unchanged(prev.view, patch.view),
-    peers: unchanged(prev.peers, patch.peers),
+    view: unchanged(prev.view, view),
+    peers: unchanged(prev.peers, visible.length === catalog.length ? catalog : visible),
     at: Date.now(),
   };
   memoryCache = next;
@@ -119,6 +123,16 @@ export async function reconnectDevice(id?: string) {
   finally { window.dispatchEvent(new Event("scarlet:device-change")); }
 }
 
+/** Decisions belong to this computer, even when Settings is open over a remote project. */
+export async function setTailnetPeerApproval(id: string, approved: boolean) {
+  try {
+    const view = await deviceCall<LinkedDevicesView>("/tailnet-peers", "PUT", { id, approved });
+    writeCache({ view });
+  } finally {
+    window.dispatchEvent(new Event("scarlet:device-change"));
+  }
+}
+
 function isReconnecting(view: LinkedDevicesView | null, peers: DeviceProjects[]): boolean {
   if (view?.state === "starting" || view?.state === "signingIn") return true;
   if (view?.librarySync?.syncing) return true;
@@ -157,7 +171,7 @@ function pollDevices(catalog: boolean) {
       // A reconnect or device-change supersedes this snapshot and asks for a fresh one.
       if (!readers.size || queued) return;
       const peers = Array.isArray(projects?.devices) ? projects.devices : undefined;
-      writeCache({ view, peers: view.peers.length ? peers : [] });
+      writeCache({ view, peers });
       error = "";
     } catch (e) {
       if (!queued) error = errorMessage(e);
