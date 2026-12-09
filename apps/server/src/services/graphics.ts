@@ -51,6 +51,7 @@ import { safeFileName } from "./fileName.js";
 import { previewPictures } from "./previewPictures.js";
 import { cachedScreenTextAt, type ScreenTextSpan } from "./screenText.js";
 import { relieveDiskSpaceIfLow } from "./storage.js";
+import { prepareGraphicMovie } from "./graphicStorage.js";
 import { resolveTimeline } from "./timeline.js";
 
 /** An attachment is a file dropped or pasted into chat: an image, sound, clip, font, or document. */
@@ -1199,8 +1200,9 @@ function executePreparedGraphic(
       const name = o.name ?? fromStyle?.graphic.name ?? "Graphic";
       const ext = `.${format}`;
       const mediaName = name.replace(/\.(?:mov|mp4|png)$/i, "") + ext;
-      const hash = await ctx.render.hashFile(artifact, undefined, signal);
-      const media = await ingestMedia(ctx, project, { type: "upload", path: artifact, hash }, {
+      const movie = format === "mov" ? await prepareGraphicMovie(artifact, work, signal) : undefined;
+      const hash = movie?.hash ?? await ctx.render.hashFile(artifact, undefined, signal);
+      const media = await ingestMedia(ctx, project, { type: "upload", path: movie?.path ?? artifact, hash }, {
         name: mediaName, kind: "graphic", checkAttempt,
         transcription: { provider: undefined, revision: 0, signal },
         by: { by: "agent", name: o.provenance?.name ?? user?.name, model: o.provenance?.model, prompt: o.provenance?.prompt, taskId: input.taskId, createdAt: now() },
