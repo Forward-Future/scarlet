@@ -45,7 +45,7 @@ winget.exe validate --manifest $Manifest --disable-interactivity
 if ($LASTEXITCODE -ne 0) { throw "WinGet validation failed ($LASTEXITCODE)." }
 if ($Scenario -eq 'validate') { return }
 
-$machine = $Scenario -eq 'machine-upgrade'
+$machine = $Scenario -ne 'user-upgrade'
 $scope = if ($machine) { 'machine' } else { 'user' }
 $uninstall = 'Microsoft\Windows\CurrentVersion\Uninstall'
 function Get-ScarletEntries {
@@ -99,29 +99,29 @@ if ($Scenario -ne 'install') {
 
 winget.exe settings --enable LocalManifestFiles --disable-interactivity
 if ($LASTEXITCODE -ne 0) { throw "Could not enable local manifests ($LASTEXITCODE)." }
-# Bound unattended runs and report where an installer stopped, instead of waiting for the job timeout.
-function Invoke-WinGetInstaller([string[]] $Arguments) {
-    $process = Start-Process winget.exe -NoNewWindow -PassThru -ArgumentList $Arguments
-    if (!$process.WaitForExit(120000)) {
-        Get-Process -Name '*scarlet*','winget','smartscreen','consent','msiexec','AppInstaller' -ErrorAction SilentlyContinue |
-            Select-Object ProcessName, Id, MainWindowTitle | Format-Table | Out-Host
-        $logs = "$env:LOCALAPPDATA\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir"
-        Get-ChildItem "$logs\WinGet-*.log" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending |
-            Select-Object -First 1 | ForEach-Object { Get-Content $_.FullName -Tail 16 | Out-Host }
-        throw "WinGet did not complete the $Scenario test in two minutes."
+# For a local manifest the unsigned Setup may wait for a desktop prompt. Have WinGet select and verify
+# its download, then test the official release independently and compare the two files before installation.
+if ($Scenario -eq 'user-upgrade') {
+    $folder = Join-Path $env:RUNNER_TEMP 'selected'
+    winget.exe download --manifest $Manifest --scope user --download-directory $folder --skip-dependencies --accept-package-agreements --accept-source-agreements --disable-interactivity
+    if ($LASTEXITCODE -ne 0) { throw "WinGet download failed ($LASTEXITCODE)." }
+    $selected = @(Get-ChildItem -LiteralPath $folder -Recurse -Filter '*.exe')
+    if ($selected.Count -ne 1) { throw 'Expected exactly one Setup executable.' }
+    $name = "Scarlet-$Version-Windows-x64-Setup.exe"
+    $setup = Join-Path $env:RUNNER_TEMP $name
+    curl.exe -fsSL --retry 3 "https://github.com/Forward-Future/scarlet/releases/download/v$Version/$name" -o $setup
+    if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $setup).Hash -ne (Get-FileHash -LiteralPath $selected[0].FullName).Hash) {
+        throw 'The WinGet download differs from the published Setup executable.'
     }
-    return $process.ExitCode
+    $process = Start-Process -FilePath $setup -ArgumentList '/S /UPDATE' -WindowStyle Hidden -Wait -PassThru
+    if ($process.ExitCode -ne 0) { throw "Setup exited with $($process.ExitCode)." }
+    Assert-ScarletInstall $Version
+    # WinGet only returns UPDATE_NOT_APPLICABLE after finding exactly one installed package.
+    winget.exe upgrade --manifest $Manifest --silent --disable-interactivity --accept-package-agreements --accept-source-agreements
+    if ($LASTEXITCODE -ne 0x8A15002B) { throw "WinGet did not recognize the current version ($LASTEXITCODE)." }
+    exit 0
 }
-$options = @('--manifest', ('"' + $Manifest + '"'), '--silent', '--disable-interactivity', '--accept-package-agreements', '--accept-source-agreements')
-if ($Scenario -eq 'install') {
-    $result = Invoke-WinGetInstaller (@('install') + $options + @('--dependency-source', 'winget', '--scope', 'user'))
-} else {
-    $result = Invoke-WinGetInstaller (@('upgrade') + $options)
-    # A local manifest has no catalog history linking the old and new MSI product codes.
-    if ($machine -and $result -eq 0x8A150014) {
-        Write-Host '::warning::WinGet could not correlate the old MSI locally. Testing the in-place MSI upgrade only.'
-        $result = Invoke-WinGetInstaller (@('install') + $options + @('--dependency-source', 'winget', '--scope', 'machine'))
-    }
-}
-if ($result -ne 0) { throw "WinGet $Scenario failed ($result)." }
+
+winget.exe install --manifest $Manifest --scope machine --silent --disable-interactivity --accept-package-agreements --accept-source-agreements --dependency-source winget
+if ($LASTEXITCODE -ne 0) { throw "WinGet $Scenario failed ($LASTEXITCODE)." }
 Assert-ScarletInstall $Version
