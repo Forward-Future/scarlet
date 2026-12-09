@@ -100,6 +100,16 @@ The repository Actions variable `SCARLET_STABLE_RELEASES` controls what a succes
 
 For the `true` setting, configure the `APPLE_CERTIFICATE` (base64-encoded Developer ID Application P12), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` (app-specific) and `APPLE_TEAM_ID` secrets. For Windows, provision an Azure Artifact Signing public-trust profile, grant its app registration the Certificate Profile Signer role, and set the `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET` secrets. Set `WINDOWS_SIGNING_ENDPOINT`, `WINDOWS_SIGNING_ACCOUNT` and `WINDOWS_SIGNING_PROFILE` as environment variables. A manual Desktop run on a branch checks packaging. [Desktop workflow](../.github/workflows/desktop.yml)
 
+### WinGet
+
+The [WinGet workflow](../.github/workflows/winget.yml) prepares `ForwardFuture.Scarlet` from the latest public stable release. It verifies both Windows x64 downloads, reads the MSI identity and declares `Gyan.FFmpeg.Essentials` as a dependency. Setup installs for the current user. The MSI installs for the machine. Early Access has a separate identity and stays outside this package.
+
+Run **Actions → WinGet → Run workflow** to prepare a release without submitting it. Windows tests use WinGet to install the MSI on a clean machine and over an older copy. Local manifests can leave Setup waiting for a desktop prompt. The per-user test compares the WinGet download with the published Setup file, runs the same silent upgrade directly and checks that WinGet recognizes the result. Once listed, verify that WinGet discovers and upgrades both existing installations through the public catalog. After the Windows tests pass, download the `winget-<version>` artifact. For the [first submission](https://github.com/microsoft/winget-pkgs/blob/master/doc/FirstContribution.md), put the three files under `manifests/f/ForwardFuture/Scarlet/<version>/` in a fork of `microsoft/winget-pkgs`. Submit just that directory. Check that no one else has an open submission first.
+
+After Microsoft accepts the package, set the release environment secret `WINGET_CREATE_GITHUB_TOKEN` to a [WinGetCreate publishing token](https://github.com/microsoft/winget-create/blob/main/doc/token.md) for a dedicated account and set the repository variable `SCARLET_WINGET` to `true`. The daily check submits the newest stable version only if the catalog has an older release and there is no outstanding submission. Review failed or rejected updates in the community repository. Disable the variable to pause submissions. The desktop release and in-app updater run independently.
+
+Once the package is listed, close Scarlet and run `winget install --id ForwardFuture.Scarlet --exact --source winget`. For an existing GitHub installation, check `winget list --id ForwardFuture.Scarlet --exact` before using `winget upgrade --all`. If the installed copy is missing from the list, check the installed version and scope before installing another copy.
+
 ### Follow `main` on macOS
 
 To have `/Applications/Scarlet.app` follow `main`, run `/usr/bin/python3 apps/desktop/scripts/update-macos.py enable` from a checkout with Git access and the build tools on `PATH`. While you’re logged in, the helper checks GitHub every five minutes, builds in its own checkout, verifies the signature and runs the engine smoke test.

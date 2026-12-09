@@ -104,17 +104,19 @@ const msiProperties = `
   $files = $db.OpenView('SELECT \`FileName\` FROM \`File\`')
   $files.Execute()
   $names = while ($row = $files.Fetch()) { $row.StringData(1) }
-  @{ product = $properties.ProductName; version = $properties.ProductVersion; upgradeCode = $properties.UpgradeCode; names = @($names) } | ConvertTo-Json -Compress
+  @{ product = $properties.ProductName; version = $properties.ProductVersion; upgradeCode = $properties.UpgradeCode;
+    productCode = $properties.ProductCode; publisher = $properties.Manufacturer; allUsers = $properties.ALLUSERS; names = @($names) } | ConvertTo-Json -Compress
 `;
 
-function verifyWindowsProduct(file, expected, productName, msi = false) {
+export function verifyWindowsProduct(file, expected, productName, msi = false) {
   requireFile(file);
   const command = msi ? msiProperties : `
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($env:SCARLET_VERIFY_FILE)
     @{ product = $info.ProductName; version = $info.ProductVersion } | ConvertTo-Json -Compress`;
   const result = output("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command],
     { ...process.env, SCARLET_VERIFY_FILE: file });
-  const { version, product, names, upgradeCode } = JSON.parse(result);
+  const properties = JSON.parse(result);
+  const { version, product, names, upgradeCode } = properties;
   checkVersion(file, version, expected, !msi);
   if (product !== productName) throw new Error(`${file} reports product ${product}, expected ${productName}`);
   if (msi) {
@@ -124,6 +126,7 @@ function verifyWindowsProduct(file, expected, productName, msi = false) {
     }
     verifyWindowsPayload(names, file);
   }
+  return properties;
 }
 
 export function verifyDesktopPackage(target, expected, destination, root = tauriDir, earlyAccess = false, withUpdater = false) {
