@@ -41,7 +41,7 @@ vi.mock("./client", () => ({
   }),
 }));
 
-const { cachedComputer, changeFileSend, clearDeviceCache, rememberLocalComputer, useDeviceList, useFileSends, useLocalComputer } = await import("./linkedDevices");
+const { cachedComputer, changeFileSend, clearDeviceCache, rememberLocalComputer, setTailnetPeerApproval, useDeviceList, useFileSends, useLocalComputer } = await import("./linkedDevices");
 
 const here = { id: "11111111-1111-4111-8111-111111111111", name: "MacBook Pro" };
 const studio = { id: "22222222-2222-4222-8222-222222222222", name: "Mac Studio" };
@@ -108,6 +108,39 @@ it("persists linked device state across remounts and updates immediately on scar
   fetchState.devices = [{ ...studio, online: false, status: "reconnecting", projects: [project] }];
   await act(async () => { window.dispatchEvent(new Event("scarlet:device-change")); });
   await vi.waitFor(() => expect(el.querySelector("div")?.getAttribute("data-peer")).toBe("reconnecting"));
+});
+
+it("revokes by Tailscale ID locally and drops only the revoked computer’s projects, even on a stale catalog read", async () => {
+  const { loggedFetch } = await import("./client");
+  const kept = { id: "other", name: "Other", online: true };
+  const project = buildDb().summaries[PRJ]!;
+  const peer = { id: "nStudio", name: "Studio", approved: true, online: true };
+  fetchState.view = { state: "on", device: here, peers: [{ ...studio, online: true }, kept], tailnetPeers: [peer] };
+  fetchState.devices = [{ ...studio, online: true, projects: [project] }, { ...kept, projects: [] }];
+  function Probe() {
+    const { peers } = useDeviceList(true);
+    return <span>{peers.map(p => p.name).join(",")}</span>;
+  }
+  await act(async () => root.render(<Probe />));
+  expect(el.textContent).toBe("Mac Studio,Other");
+
+  fetchState.view = { ...fetchState.view, peers: [kept], tailnetPeers: [{ ...peer, approved: false }] };
+  vi.mocked(loggedFetch).mockResolvedValueOnce(new Response(JSON.stringify(fetchState.view)));
+  // Hold the automatic refresh to check the result of the decision itself first.
+  let release!: () => void;
+  vi.mocked(loggedFetch).mockImplementationOnce(() => new Promise<Response>(resolve => {
+    release = () => resolve(new Response(JSON.stringify(fetchState.view)));
+  }));
+  await act(async () => setTailnetPeerApproval(peer.id, false));
+  expect(loggedFetch).toHaveBeenCalledWith("http://127.0.0.1:4000/api/devices/tailnet-peers", expect.objectContaining({
+    method: "PUT", headers: expect.objectContaining({ authorization: "Bearer tok" }),
+    body: JSON.stringify({ id: peer.id, approved: false }),
+  }));
+  expect(el.textContent).toBe("Other");
+  expect(sessionStorage.getItem("scarlet.devices.cache.v1")).not.toContain(project.id);
+  await act(async () => release());
+  expect(el.textContent).toBe("Other");
+  expect(sessionStorage.getItem("scarlet.devices.cache.v1")).not.toContain(project.id);
 });
 
 it("shares a device check across open panels, ignores unchanged replies, and stops after the last reader", async () => {
