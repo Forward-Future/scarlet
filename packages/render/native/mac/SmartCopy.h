@@ -236,6 +236,9 @@ static void select(Run &run, NSArray *frames, size_t start, size_t end) {
             check(std::isfinite(pts) && pts > previous &&
                   CMTimeCompare(cursor.presentationTimeStamp, cursor.decodeTimeStamp) == 0);
             NSDictionary *current = [frames[i] firstObject];
+            // Keep the legal prefix. The compositor can hold the final picture
+            // when the next packet already belongs to the following scene.
+            if (current[@"sourceOut"] && pts >= [current[@"sourceOut"] doubleValue]) break;
             check(fabs(pts - anchor - [current[@"step"] integerValue] / rate) <= .25 / rate + .001);
             previous = pts;
             auto sync = cursor.currentSampleSyncInfo;

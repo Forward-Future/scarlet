@@ -285,7 +285,8 @@ it("never leaks the next scene frame past sourceOut on off-grid 23.976fps B-roll
     const frames = plan!.frames.flatMap(group => group.map(layer => layer.seek
       ? Math.ceil(layer.time * rate - 1e-7) + layer.step! : Math.round(layer.time * rate)));
     expect(frames).toHaveLength(46);
-    expect(Math.max(...frames)).toBe(320);
+    if (withClock) expect(Math.max(...frames)).toBe(320);
+    else expect(plan!.frames[45]![0]!.sourceOut).toBe(sourceOut);
     const graph = await buildFilterGraph(project, timeline, { start: startFrame / projFps, end: endFrame / projFps }, {
       mediaRoot: dir, width, height, pictureOnly: true,
     });

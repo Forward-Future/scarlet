@@ -112,6 +112,32 @@ static void exercise(NSString *path, double origin) {
     compare(3);
     assert(fast->startTime < .03);
 
+    // An irregularly rounded PTS can be legal even if the nominal sample
+    // rate puts it outside the trim. Compare both sides of the actual tick.
+    for (BOOL indexed : { NO, YES }) {
+        SeekProbe *bounded = create();
+        NSMutableDictionary *trim = [layer(52) mutableCopy];
+        const double at = origin + round(53 * 1001. / 30.) / 1000.;
+        trim[@"sourceOut"] = @(at + .000001);
+        assert([picture(bounded, trim, indexed) isEqual:picture(normal, layer(52), NO)]);
+        trim[@"sourceOut"] = @(at);
+        assert([picture(bounded, trim, indexed) isEqual:picture(normal, layer(51), NO)]);
+        assert([picture(bounded, layer(52), indexed) isEqual:picture(normal, layer(52), NO)]);
+        // Only a fraction of sample 52 remains when the section begins.
+        trim[@"time"] = @(at - .006);
+        trim[@"step"] = @0;
+        trim[@"sourceIn"] = @(at - .1);
+        trim[@"sourceOut"] = @(at - .002);
+        assert([picture(bounded, trim, indexed) isEqual:picture(normal, layer(51), NO)]);
+        trim[@"sourceIn"] = @(at - .008);
+        @try {
+            picture(bounded, trim, indexed);
+            assert(false);
+        } @catch (NSException *error) {
+            assert([error.name isEqual:@"FrameError"]);
+        }
+    }
+
     SeekProbe *badOffset = create();
     NSMutableDictionary *ambiguous = [layer(52) mutableCopy];
     ambiguous[@"sourceStart"] = @(.05);

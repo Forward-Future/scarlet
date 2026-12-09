@@ -153,6 +153,16 @@ describe("native picture clock", () => {
     expect(ids.slice(19)).toEqual(await reference(19 / 24, 13));
   });
 
+  it("passes the exact trim to the reader when a section opens on less than one source frame", async () => {
+    // A seek 30.14 frames into the source lands at 31, beyond the cut at 30.4.
+    const clip = makeMediaClip("camera", 0, 30.4 / fps, .86 / fps);
+    const { project, plan } = fixture(clip);
+    delete project.media[0]!.previewClock;
+    const tail = await plan({ start: 31 / fps, count: 3 });
+    expect(tail?.frames[0]?.[0]).toMatchObject({ seek: true, step: 0, sourceIn: 0, sourceOut: 30.4 / fps });
+    expect(tail?.frames.slice(1)).toEqual([[], []]);
+  });
+
   it("holds a frame at a fractional trim and keeps a proxy chunk on its source clock", async () => {
     const held = makeMediaClip("camera", .754, 2, 0, { freezeFrame: true });
     const { plan, reference } = fixture(held);

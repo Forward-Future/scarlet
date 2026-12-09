@@ -21,6 +21,9 @@ export interface NativeLayer {
   step?: number;
   /** A leading gap some platform decoders remove from movie timestamps. */
   sourceStart?: number;
+  /** The source interval in the selected file. Check actual sample timestamps at the cut. */
+  sourceIn?: number;
+  sourceOut?: number;
   /** Destination pixels, then source texture coordinates. Both origins are top left. */
   x: number; y: number; w: number; h: number;
   sx: number; sy: number; sw: number; sh: number;
@@ -299,11 +302,6 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
       const firstSample = still ? 0 : Math.max(0, Math.ceil((seek - origin - tick / 2 - 1e-7) * source.fps));
       const available = asset.kind === "graphic" && !still && !clock && source.videoFrameCount
         ? source.videoFrameCount - firstSample : Infinity;
-      // Without a measured clock, a fractional seek can advance the anchor
-      // by a picture. Never advance from there into the next scene.
-      const lastStep = !single && !clock && !held && asset.kind === "video"
-        ? Math.ceil((clip.sourceOut - offset - origin) * source.fps - 1e-7) - 1 - firstSample : Infinity;
-      if (lastStep < 0) return fallback("empty source trim");
       // Animated clips resample before placement. A regular, retimed clip
       // resamples after placement, so its fractional phase matters. Cameras
       // measured just off the project rate use the graph’s one-time rounding.
@@ -346,7 +344,12 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
           // moving to clip time and back in whole ticks can skip a frame and duplicate the last.
           layer.step = looped || single ? 0 : Math.max(0, Math.ceil((i - shift + .5) * clip.speed * rate / fps - 1e-7) - 1);
           if (layer.step >= available) continue;
-          layer.step = Math.min(layer.step, lastStep);
+          // An MP4 can store rounded, uneven timestamps even at a constant rate.
+          // The reader and the lossless copy path check the actual sample at the cut.
+          if (!single && !held && asset.kind === "video") {
+            layer.sourceIn = Math.max(0, clip.sourceIn - offset);
+            layer.sourceOut = clip.sourceOut - offset;
+          }
           if (layer.step > 4096) return fallback("source step limit");
         }
         if (frames[i]!.length >= 64) return fallback("layer limit");

@@ -141,17 +141,20 @@ static CVPixelBufferRef newSurface(size_t width, size_t height) {
     reader.timeRange = CMTimeRangeMake(CMTimeMakeWithSeconds(fmax(0., start), 1000000), kCMTimePositiveInfinity);
     require([reader startReading], reader.error.localizedDescription ?: @"Cannot start media reader");
 }
-- (CVPixelBufferRef)pixelsAt:(double)seconds seek:(BOOL)seek step:(NSInteger)step {
+- (CVPixelBufferRef)pixelsAt:(double)seconds seek:(BOOL)seek step:(NSInteger)step
+                    sourceIn:(double)begin sourceOut:(double)end {
     if (image) return image;
     const double half = 0.5 / rate;
     require(step >= 0 && step <= 4096, @"Invalid sample step");
     const double threshold = seek ? CMTimeGetSeconds(CMTimeMakeWithSeconds(seconds, track.naturalTimeScale)) : seconds - half;
-    bool continuing = seek && anchored && anchor == seconds && index <= step;
+    bool continuing = seek && anchored && anchor == seconds && index <= step && lastPTS < end;
     // Read one extra sample before a random target. A time-range start can
     // truncate a sample's presentation time, so never use it as a seek match.
     if (!continuing) {
-        if (!sample || lastPTS > threshold + 1e-7 || seconds > lastPTS + 8. / rate)
-            [self seek:seconds - 1.25 / rate];
+        if (!sample || !output || lastPTS >= end || lastPTS > threshold + 1e-7 || seconds > lastPTS + 8. / rate) {
+            // A short tail can need the picture immediately before the seek.
+            [self seek:seconds - (end - seconds < 1.5 / rate ? 2.25 : 1.25) / rate];
+        }
         index = -1;
         anchor = seconds;
         anchored = seek;
@@ -159,6 +162,21 @@ static CVPixelBufferRef newSurface(size_t width, size_t height) {
     }
     while (index < step) {
         CMSampleBufferRef next = [output copyNextSampleBuffer];
+        // A seek can land just across a trim even when the requested picture
+        // starts inside it. Hold the final legal picture, including at EOF.
+        // Discard the cursor after consuming lookahead so the next clip can
+        // still read the first excluded sample.
+        if (std::isfinite(end) && (next ? CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(next)) >= end
+                                        : reader.status == AVAssetReaderStatusCompleted)) {
+            if (next) CFRelease(next);
+            anchored = NO;
+            output = nil;
+            require(sample && lastPTS >= begin && lastPTS < end && end - lastPTS <= 1.5 / rate + .001,
+                    @"No picture inside source trim");
+            CVPixelBufferRef held = CMSampleBufferGetImageBuffer(sample);
+            require(held, @"No decoded picture");
+            return held;
+        }
         require(next, reader.error.localizedDescription ?: [NSString stringWithFormat:@"No picture at %.8f step %ld (last %.8f, index %ld, end %.8f)", seconds, (long)step, lastPTS, (long)index, CMTimeGetSeconds(asset.duration)]);
         if (sample) CFRelease(sample);
         sample = next;
@@ -179,17 +197,20 @@ static CVPixelBufferRef newSurface(size_t width, size_t height) {
     const double seconds = [layer[@"time"] doubleValue];
     const BOOL seek = [layer[@"seek"] boolValue];
     const NSInteger step = [layer[@"step"] integerValue];
+    const double begin = [layer[@"sourceIn"] doubleValue];
+    const double end = layer[@"sourceOut"] ? [layer[@"sourceOut"] doubleValue] : INFINITY;
+    require(begin >= 0 && begin < end, @"Invalid source trim");
     require(std::isfinite(seconds) && seconds >= 0, @"Invalid frame time");
     const bool continuing = anchored && anchor == seconds && index <= step;
     if (enabled && seek && !image && !alpha && step >= 8 && step <= 4096 &&
         (!continuing || step - index >= 8) && asset.providesPreciseDurationAndTiming && track.formatDescriptions.count == 1) {
         SamplePosition position;
-        if (position.locate(track, layer) && CMTIME_IS_NUMERIC(position.cursor.decodeTimeStamp) &&
+        if (position.locate(track, layer) && position.time() < end && CMTIME_IS_NUMERIC(position.cursor.decodeTimeStamp) &&
             !CMTimeCompare(position.cursor.presentationTimeStamp, position.cursor.decodeTimeStamp) &&
             fabs(position.time() - position.anchor - step / rate) <= .25 / rate + .001) {
             const double target = position.time();
             @try {
-                CVPixelBufferRef pixels = [self pixelsAt:target seek:YES step:0];
+                CVPixelBufferRef pixels = [self pixelsAt:target seek:YES step:0 sourceIn:begin sourceOut:end];
                 if (fabs(lastPTS - target) <= 1e-7) {
                     // Keep the original phase for following steps and later requests.
                     anchor = seconds;
@@ -205,7 +226,7 @@ static CVPixelBufferRef newSurface(size_t width, size_t height) {
             if (sample) { CFRelease(sample); sample = nullptr; }
         }
     }
-    return [self pixelsAt:seconds seek:seek step:step];
+    return [self pixelsAt:seconds seek:seek step:step sourceIn:begin sourceOut:end];
 }
 @end
 
