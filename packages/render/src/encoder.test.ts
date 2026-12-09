@@ -49,3 +49,24 @@ it("limits crash retries to FFmpeg runs that used the hardware encoder", () => {
   expect(hardwareEncoderFailure(crash("copy", 3221225477), "h264_nvenc")).toBe(false);
   expect(hardwareEncoderFailure(crash("h264_nvenc", 1), "h264_nvenc")).toBe(false);
 });
+
+it.skipIf(process.platform === "win32")("retries busy hardware sessions at concurrency 1 and caps libx264 fallback concurrency to 2", async () => {
+  const attempts: Array<{ encoder: string; concurrency?: number }> = [];
+  const res = await withRenderEncoder({ width: 640, height: 360, fps: 30 }, { hwaccel: "auto", ffmpegPath: ffmpeg, quality: "preview", concurrency: 8 }, async attempt => {
+    attempts.push({ encoder: attempt.videoEncoder.name, concurrency: attempt.concurrency });
+    if (attempts.length === 1) {
+      throw new FfmpegError("ffmpeg failed", ffmpeg, ["-c:v", "h264_nvenc"], 1, "[h264_nvenc @ 0x1] Cannot create compression session: -12902");
+    }
+    if (attempts.length === 2) {
+      throw new FfmpegError("ffmpeg failed", ffmpeg, ["-c:v", "h264_nvenc"], 1, "[h264_nvenc @ 0x1] OpenEncodeSessionEx failed: unsupported device (2)");
+    }
+    return { warnings: [] as string[] };
+  });
+  expect(attempts).toEqual([
+    { encoder: "h264_nvenc", concurrency: 8 },
+    { encoder: "h264_nvenc", concurrency: 1 },
+    { encoder: "libx264", concurrency: 2 },
+  ]);
+  expect(res.warnings.join("\n")).toContain("retried the preview one section at a time");
+  expect(res.warnings.join("\n")).toContain("retried with libx264");
+});

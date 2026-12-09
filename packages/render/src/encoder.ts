@@ -33,7 +33,7 @@ const encoderProbe = new Map<string, Promise<VideoEncoder | undefined>>();
 
 function busyEncoder(error: unknown): boolean {
   if (!(error instanceof FfmpegError)) return false;
-  return /out of memory|device (?:is )?busy|too many (?:concurrent )?sessions|MFX_WRN_DEVICE_BUSY|-12915\b/i.test(error.stderr) ||
+  return /out of memory|device (?:is )?busy|too many (?:concurrent )?sessions|MFX_WRN_DEVICE_BUSY|kVTVideoEncoderMalfunctionErr|cannot create compression session|error creating compression session|-129(?:02|05|11|12|15)\b/i.test(error.stderr) ||
     (error.stderr.includes("-12908") && /hardware encoder may be busy/i.test(error.stderr));
 }
 
@@ -187,7 +187,8 @@ export async function withRenderEncoder<O extends RenderEncoderOptions, R extend
         const previous = encoding.name;
         failed.add(previous);
         encoding = await select();
-        concurrency = opts.concurrency;
+        // Software x264 is already multi-threaded and holds much larger frame buffers per process.
+        concurrency = encoding.name === "libx264" ? Math.min(opts.concurrency ?? 1, 2) : opts.concurrency;
         warn(`${previous} could not encode this ${exporting ? "export" : "preview"} (${failureReason(error)}); retried with ${encoding.name}.`);
       }
     }

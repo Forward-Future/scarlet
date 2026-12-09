@@ -3,6 +3,7 @@
  * ffmpeg with progress, and hand back a faststart mp4.
  */
 import fs from "node:fs/promises";
+import { availableParallelism } from "node:os";
 import path from "node:path";
 import { previewPixelHeight, snapToFrame } from "@scarlet/timeline";
 import type { MediaAsset, Project, ProjectSettings, Timeline, TimeRange } from "@scarlet/timeline";
@@ -242,10 +243,16 @@ export async function renderRange(
     captionRenderer: opts.captionRenderer,
   });
 
+  // Multi-output software runs open one libx264 encoder per split in the same process; bound per-output
+  // threads so 4-8 parallel encoders do not each spin up a full host-sized thread pool and frame lookahead buffer.
+  const splitSoftwareThreads = encoder === "libx264" && (opts.splits?.length ?? 0) > 1
+    ? ["-threads", String(Math.max(1, Math.min(opts.splits!.length > 4 ? 2 : 4, Math.floor(availableParallelism() / opts.splits!.length))))]
+    : [];
   const outputOptions = (pixelFormat: string) => [
     "-map_chapters", "-1",
     "-c:v", encoder,
     ...encodingArgs,
+    ...splitSoftwareThreads,
     // Bound the amount of video a random seek must decode in an editor preview.
     ...(quality === "preview" ? ["-g", String(Math.max(1, Math.round(settings.fps / 2)))] : []),
     "-pix_fmt", pixelFormat,
