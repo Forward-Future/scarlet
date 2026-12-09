@@ -1,10 +1,11 @@
-import { lstatSync, readdirSync, renameSync, statfsSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, renameSync, statfsSync, statSync, type Stats } from "node:fs";
 import { lstat, readdir, rm, statfs } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { resolveMediaFileAsync } from "@scarlet/render";
 import type { StorageCacheScope, StorageDisk, StorageProject, StorageSelection, UnusedGraphicFile } from "@scarlet/shared";
 import { engineIsAlive, type Ctx } from "../context.js";
 import { conflict } from "../errors.js";
+import { editorFirst } from "./editorFirst.js";
 import { sweepLeftovers } from "./leftovers.js";
 import { invalidateProjectSize } from "./projectSize.js";
 import { activeProjectUpload } from "./youtubePublish.js";
@@ -12,6 +13,9 @@ import { activeProjectUpload } from "./youtubePublish.js";
 const GB = 1024 ** 3;
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
+// Keep room for a new editing session between scheduled passes.
+const PLAYBACK_BUDGET = 20 * GB;
+const CACHE_BATCH = 64;
 
 /** Free disk space below which Settings warns the editor that the library drive is running low. */
 export const LOW_DISK_BYTES = 10 * GB;
@@ -133,11 +137,12 @@ const singleFileName = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const graphicSourcePath = /^graphics\/(gfx_[A-Za-z0-9]+)\/index\.html$/;
 
 /** Render output filenames still needed to finish a render, a save, or an upload. */
-function protectedRenderNames(ctx: Ctx, id: string): Set<string> {
+function protectedRenderNames(ctx: Ctx, id: string, keepExports = false): Set<string> {
   const uploading = activeProjectUpload(ctx, id)?.renderId ?? null;
   const rows = ctx.db.prepare(`SELECT id, key, json_extract(json, '$.path') AS path
     FROM renders
-    WHERE project_id = ? AND (state IN ('queued', 'running') OR json_extract(json, '$.export.owner') IS NOT NULL OR json_extract(json, '$.youtubeUploadId') IS NOT NULL OR id = ?)`).all(id, uploading) as
+    WHERE project_id = ? AND (state IN ('queued', 'running') OR json_extract(json, '$.export.owner') IS NOT NULL OR json_extract(json, '$.youtubeUploadId') IS NOT NULL OR id = ?
+      OR (? AND (kind = 'export' OR json_extract(json, '$.quality') = 'delivery')))`).all(id, uploading, keepExports) as
     Array<{ id: string; key: string; path: string | null }>;
   const keep = new Set<string>();
   for (const row of rows) {
@@ -505,6 +510,8 @@ export async function measureTrashedProjectSize(
 
 export interface PruneOptions {
   nowMs?: number;
+  /** Soft limit across the library's playback copies, sections and previews. */
+  playbackBudgetBytes?: number;
   /** Target free bytes before stopping low-disk eviction. Defaults to `CRITICAL_DISK_BYTES` (4 GiB). */
   minFreeBytes?: number;
   /** Override current free bytes (for deterministic tests). */
@@ -519,12 +526,7 @@ export interface PruneResult {
   reclaimedBytes: number;
 }
 
-/** Finished unowned renders in `renders/` that are old enough (or superseded) to prune automatically. */
-function staleRenderNames(ctx: Ctx, projectId: string, head: string | null, nowMs: number): Set<string> {
-  const keep = protectedRenderNames(ctx, projectId);
-  const dir = checkedSubdir(ctx, projectId, "renders");
-  if (!dir) return new Set();
-
+function keepCurrentPreview(ctx: Ctx, projectId: string, head: string | null, keep: Set<string>) {
   // Keep the latest completed full preview of the project's current head so reopening the project stays instant.
   if (head) {
     const latestHead = ctx.db.prepare(`SELECT id, key, json_extract(json, '$.path') AS path
@@ -538,6 +540,15 @@ function staleRenderNames(ctx: Ctx, projectId: string, head: string | null, nowM
       if (latestHead.path) keep.add(basename(latestHead.path));
     }
   }
+}
+
+/** Finished unowned renders in `renders/` that are old enough (or superseded) to prune automatically. */
+function staleRenderNames(ctx: Ctx, projectId: string, head: string | null, nowMs: number): Set<string> {
+  const keep = protectedRenderNames(ctx, projectId);
+  const dir = checkedSubdir(ctx, projectId, "renders");
+  if (!dir) return new Set();
+
+  keepCurrentPreview(ctx, projectId, head, keep);
 
   // Track which render filenames belong to completed exports (kept up to 7 days, or 1 day if superseded by a newer export).
   const exportRows = ctx.db.prepare(`SELECT id, key, json_extract(json, '$.path') AS path,
@@ -580,6 +591,129 @@ async function sourcesAvailableForPruning(ctx: Ctx, id: string): Promise<boolean
     ctx.log(`[storage] kept the cache of ${id}: couldn't check the originals: ${(error as Error).message}`);
     return false;
   }
+}
+
+type PlaybackFolder = "segments" | "renders" | "proxies";
+type PlaybackFile = { name: string; used: number; bytes: number };
+
+function pauseBudgetScan(ctx: Ctx) {
+  return ctx.shutdown.aborted || editorFirst.editorActive();
+}
+
+/** A playback render can be a hard link to a section. Only the last link releases its bytes. */
+function playbackBytes(info: Stats, links: Map<string, number>) {
+  if (info.nlink === 1 || !info.ino) return info.size;
+  const key = info.dev + ":" + info.ino;
+  const remaining = (links.get(key) ?? info.nlink) - 1;
+  links.set(key, remaining);
+  return remaining === 0 ? info.size : 0;
+}
+
+/** Read recognized finished files only. Keep the working set to one folder, with bounded async disk reads. */
+async function playbackFiles(ctx: Ctx, id: string, folder: PlaybackFolder, nowMs: number, measure?: Map<string, number>) {
+  const dir = checkedSubdir(ctx, id, folder);
+  if (!dir) return;
+  const pattern = folder === "segments" ? segmentName : folder === "renders" ? renderFileName : proxyFileName;
+  const names = await listEntries(dir, name => pattern.test(name));
+  if (!names.length) return;
+  let previews: Set<string> | undefined;
+  if (folder === "renders") {
+    // A finished export can share an earlier preview's bytes. Exclude it even after the save has finished.
+    const keep = protectedRenderNames(ctx, id, true);
+    const rows = ctx.db.prepare(`SELECT DISTINCT json_extract(json, '$.path') AS path FROM renders
+      WHERE project_id = ? AND state = 'done' AND kind IN ('full', 'segment', 'playback')
+        AND json_extract(json, '$.quality') = 'preview'`).all(id) as { path: string | null }[];
+    previews = new Set(rows.flatMap(row => row.path && !keep.has(row.path) ? [row.path] : []));
+  }
+  const cutoff = nowMs - (folder === "proxies" ? DAY : HOUR);
+  const cold: PlaybackFile[] = [];
+  let bytes = 0;
+  for (let i = 0; i < names.length; i += CACHE_BATCH) {
+    if (pauseBudgetScan(ctx)) return;
+    await Promise.all(names.slice(i, i + CACHE_BATCH).map(async name => {
+      if (previews && !previews.has(name)) return;
+      const info = await lstatOf(join(dir, name));
+      if (!info?.isFile() || !info.size) return;
+      if (measure) bytes += playbackBytes(info, measure);
+      const used = Math.max(info.atimeMs, info.mtimeMs);
+      if (used <= cutoff && (!measure || !cold.length)) cold.push({ name, used, bytes: info.size });
+    }));
+  }
+  return { bytes, cold };
+}
+
+/** Old projects first, and source playback copies last: those take the longest to rebuild. */
+async function trimPlaybackCache(ctx: Ctx, projects: { id: string }[], nowMs: number, limit: number, activeId?: string) {
+  const result = { removed: 0, reclaimedBytes: 0 };
+  const candidates: { id: string; folder: PlaybackFolder }[] = [];
+  let total = 0;
+  for (const { id } of projects) {
+    const links = new Map<string, number>();
+    for (const folder of ["segments", "renders", "proxies"] as const) {
+      if (pauseBudgetScan(ctx)) return result;
+      const files = await playbackFiles(ctx, id, folder, nowMs, links).catch(() => undefined);
+      if (!files) continue;
+      total += files.bytes;
+      if (files.cold.length && id !== activeId) candidates.push({ id, folder });
+    }
+  }
+  if (total <= limit) return result;
+  const target = Math.floor(limit * 0.8);
+  const live = ctx.db.prepare("SELECT head FROM projects WHERE id = ? AND deleted_at IS NULL");
+  candidates.sort((a, b) => Number(a.folder === "proxies") - Number(b.folder === "proxies"));
+  for (const { id, folder } of candidates) {
+    if (total <= target || pauseBudgetScan(ctx)) break;
+    if (projectBusy(ctx, id) || activeProjectUpload(ctx, id)) continue;
+    const files = await playbackFiles(ctx, id, folder, nowMs).catch(() => undefined);
+    if (!files?.cold.length || !await sourcesAvailableForPruning(ctx, id)) continue;
+    files.cold.sort((a, b) => a.used - b.used || a.name.localeCompare(b.name));
+    let protectedRenders: { revision: string; names: Set<string> } | undefined;
+    for (let i = 0; i < files.cold.length && total > target; i += CACHE_BATCH) {
+      if (pauseBudgetScan(ctx)) return result;
+      // Recheck ownership and age under the same write lock that starts renders. Never walk a folder under it.
+      const claimed = ctx.db.transaction(() => {
+        const project = live.get(id) as { head: string | null } | undefined;
+        if (!project || projectBusy(ctx, id) || activeProjectUpload(ctx, id)) return;
+        const dir = checkedSubdir(ctx, id, folder);
+        if (!dir) return;
+        if (folder === "renders") {
+          // Re-read render ownership only after a change by this engine or another one on the same library.
+          const { revision } = ctx.db.prepare("SELECT total_changes() || ':' || data_version AS revision FROM pragma_data_version").get() as { revision: string };
+          if (revision !== protectedRenders?.revision) {
+            protectedRenders = { revision, names: protectedRenderNames(ctx, id, true) };
+            keepCurrentPreview(ctx, id, project.head, protectedRenders.names);
+          }
+        }
+        const links = new Map<string, number>();
+        let needed = total - target;
+        let shared = 0;
+        const paths: string[] = [];
+        for (const file of files.cold.slice(i, i + CACHE_BATCH)) {
+          if (needed <= 0) break;
+          if (protectedRenders?.names.has(file.name)) continue;
+          const src = join(dir, file.name);
+          const dst = join(dir, CLAIMED + file.name);
+          try {
+            const info = lstatSync(src);
+            if (!info.isFile() || info.size !== file.bytes || Math.max(info.atimeMs, info.mtimeMs) > file.used) continue;
+            renameSync(src, dst);
+            paths.push(dst);
+            const released = playbackBytes(info, links);
+            needed -= released;
+            shared += info.size - released;
+          } catch { /* Open on Windows, gone, or changed since the scan. */ }
+        }
+        return { paths, shared };
+      }, "immediate")();
+      if (!claimed) break;
+      const cleared = await clearClaimedCache(ctx, id, claimed.paths);
+      const freed = Math.max(0, cleared.bytes - claimed.shared);
+      total -= freed;
+      result.removed += cleared.removed;
+      result.reclaimedBytes += freed;
+    }
+  }
+  return result;
 }
 
 /**
@@ -642,6 +776,13 @@ export async function pruneCaches(ctx: Ctx, opts: PruneOptions = {}): Promise<Pr
         removed += res.removed;
         reclaimedBytes += res.bytes;
       }
+    }
+
+    // Keep the full library scan out of preflight checks on the path to a render or export.
+    if (opts.reason !== "low_disk" && !pauseBudgetScan(ctx)) {
+      const trimmed = await trimPlaybackCache(ctx, projects, nowMs, opts.playbackBudgetBytes ?? PLAYBACK_BUDGET, opts.activeProjectId);
+      removed += trimmed.removed;
+      reclaimedBytes += trimmed.reclaimedBytes;
     }
 
     // Phase 2: Low-disk LRU relief across idle projects (segments + renders + unused graphics, then proxies if still low).
