@@ -2325,40 +2325,84 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
 export interface GraphicCoverage {
   time: number;
   box: { left: number; top: number; right: number; bottom: number } | null;
+  /** Bounds of just the opaque pixels (alpha >= 220), as fractions of the frame. Absent when none are opaque. */
+  opaqueBox?: NonNullable<GraphicCoverage["box"]>;
+  /** Percent of each requested keepClear area covered by opaque pixels, in request order. */
+  coveredPercent?: number[];
   /** Fraction (0..1) of the frame whose pixels are effectively opaque (alpha >= 220), present when drawn. */
   opaqueShare?: number;
   /** Mean alpha across the frame (0..1), present when drawn; catches fade-outs on semi-transparent overlays too. */
   alphaShare?: number;
 }
 
-/** The box each sampled moment of a graphic covers, measured from its alpha at a quarter of its size. */
-export async function graphicCoverage(file: string, times: number[], size: { width: number; height: number }, opts: { ffmpegPath?: string; signal?: AbortSignal } = {}): Promise<GraphicCoverage[]> {
+/** Measure alpha on a quarter-size video canvas. Like an untransformed timeline clip, the
+ * graphic fits inside the canvas and is centered. The margins have zero alpha. */
+export async function graphicCoverage(file: string, times: number[], size: { width: number; height: number }, opts: {
+  ffmpegPath?: string; signal?: AbortSignal;
+  /** [left, top, right, bottom] in percent of the video. */
+  keepClear?: readonly (readonly number[])[];
+} = {}): Promise<GraphicCoverage[]> {
   const w = Math.max(2, Math.round(size.width / 4)), h = Math.max(2, Math.round(size.height / 4));
   const round = (n: number) => Math.round(n * 1000) / 1000;
+  const bounds = (left: number, top: number, right: number, bottom: number) =>
+    ({ left: round(left / w), top: round(top / h), right: round((right + 1) / w), bottom: round((bottom + 1) / h) });
+  const px = (percent: number, size: number) => Math.min(100, Math.max(0, percent)) * size / 100;
   const still = isImagePath(file);
   const measure = async (time?: number) => {
     const { stdout } = await runCapture(resolveFfmpeg(opts.ffmpegPath), [
       ...FFMPEG_BASE_ARGS, ...(time !== undefined ? ["-ss", fnum(time)] : []), "-i", file, "-frames:v", "1",
-      "-vf", `format=rgba,alphaextract,scale=${w}:${h}:flags=area,format=gray`, "-f", "rawvideo", "pipe:1",
+      "-vf", `format=rgba,alphaextract,scale=${w}:${h}:flags=area:force_original_aspect_ratio=decrease,format=gray,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=black`, "-f", "rawvideo", "pipe:1",
     ], { signal: opts.signal });
+    const areas = opts.keepClear?.map(b => ({
+      left: px(b[0]!, w), top: px(b[1]!, h), right: px(b[2]!, w), bottom: px(b[3]!, h), covered: 0,
+    })) ?? [];
+    // A running count along one scanline lets every area reuse the same alpha pass.
+    // Weight partial pixels at the edges so a narrow strip still measures accurately.
+    const row = areas.length ? new Uint32Array(w + 1) : undefined;
+    const countTo = (x: number) => {
+      const i = Math.floor(x);
+      return row![i]! + (x > i ? (x - i) * (row![i + 1]! - row![i]!) : 0);
+    };
     let left = w, right = -1, top = h, bottom = -1, opaque = 0, alphaSum = 0;
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const a = stdout[y * w + x] ?? 0;
-      if (a <= 2) continue;
-      alphaSum += a;
-      if (a >= 220) opaque++;
-      if (x < left) left = x;
-      if (x > right) right = x;
-      if (y < top) top = y;
-      if (y > bottom) bottom = y;
+    let solidLeft = w, solidRight = -1, solidTop = h, solidBottom = -1;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const a = stdout[y * w + x] ?? 0;
+        if (row) row[x] = opaque;
+        if (a <= 2) continue;
+        alphaSum += a;
+        if (a >= 220) {
+          opaque++;
+          if (x < solidLeft) solidLeft = x;
+          if (x > solidRight) solidRight = x;
+          if (y < solidTop) solidTop = y;
+          solidBottom = y;
+        }
+        if (x < left) left = x;
+        if (x > right) right = x;
+        if (y < top) top = y;
+        bottom = y;
+      }
+      if (row) {
+        row[w] = opaque;
+        for (const area of areas) {
+          const height = Math.min(y + 1, area.bottom) - Math.max(y, area.top);
+          if (height > 0) area.covered += height * (countTo(area.right) - countTo(area.left));
+        }
+      }
     }
-    return right < 0
-      ? { box: null }
-      : {
-          box: { left: round(left / w), top: round(top / h), right: round((right + 1) / w), bottom: round((bottom + 1) / h) },
-          opaqueShare: round(opaque / (w * h)),
-          alphaShare: Math.round((alphaSum / (255 * w * h)) * 10000) / 10000,
-        };
+    return {
+      box: right < 0 ? null : bounds(left, top, right, bottom),
+      ...(opaque > 0 && { opaqueBox: bounds(solidLeft, solidTop, solidRight, solidBottom) }),
+      ...(areas.length && { coveredPercent: areas.map(a => {
+        const area = (a.right - a.left) * (a.bottom - a.top);
+        return area > 0 ? round(100 * a.covered / area) : 0;
+      }) }),
+      ...(right >= 0 && {
+        opaqueShare: round(opaque / (w * h)),
+        alphaShare: Math.round((alphaSum / (255 * w * h)) * 10000) / 10000,
+      }),
+    };
   };
   if (still) {
     const once = await measure();
@@ -2378,10 +2422,11 @@ export async function graphicOver(movie: string, time: number, background: Buffe
   const base = background ? ["-f", "image2pipe", "-c:v", "mjpeg", "-i", "pipe:0"] : ["-f", "lavfi", "-i", `color=c=0x5a5a5a:s=${w}x${h}:d=1`];
   const graphicInput = still ? ["-i", movie] : ["-ss", fnum(time), "-i", movie];
   // Video graphics are BT.709 limited-range; still PNG graphics are full-range RGB straight from Chrome.
-  const graphicScale = still ? `[1:v]scale=${w}:${h},format=rgba[g]` : `[1:v]scale=${w}:${h}:in_color_matrix=bt709:in_range=tv,format=rgba[g]`;
+  const color = still ? "" : ":in_color_matrix=bt709:in_range=tv";
+  const graphicScale = `[1:v]scale=${w}:${h}:force_original_aspect_ratio=decrease:force_divisible_by=2${color},format=rgba[g]`;
   const { stdout } = await runCapture(resolveFfmpeg(opts.ffmpegPath), [
     ...FFMPEG_BASE_ARGS, ...base, ...graphicInput,
-    "-filter_complex", `[0:v]scale=${w}:${h},format=rgba[b];${graphicScale};[b][g]overlay=format=auto,format=yuvj420p`,
+    "-filter_complex", `[0:v]scale=${w}:${h},format=rgba[b];${graphicScale};[b][g]overlay=x=(W-w)/2:y=(H-h)/2:format=auto,format=yuvj420p`,
     "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "3", "-f", "image2pipe", "pipe:1",
   ], { stdin: background ?? undefined, signal: opts.signal, maxStdout: 8 * 1024 * 1024 });
   if (!stdout.length) throw new Error(`No frame of the graphic at ${time}s`);

@@ -305,6 +305,21 @@ describe("the skills Scarlet comes with", () => {
     }
   });
 
+  it("keeps side cards clear of the whole speaker and allows a smooth entrance even at the opening", () => {
+    seedSkillList(app.ctx, BUNDLED_SKILLS);
+    const library = app.ctx.repos.skills.select().map(skill => ({ ...skill, enabled: true }));
+    for (const name of ["matt-talking-head", "b-roll", "motion-graphics"]) {
+      const skill = library.find(s => s.name === name)!;
+      const guides = assistantSkills(library, [skill.id], true);
+      const instructions = guides.map(guide => guide.content).join("\n");
+      expect(skill.content, name).toMatch(/visible card.*upper body.*shoulders.*hands.*mic/i);
+      expect(skill.content, name).toContain("`keepClear`");
+      expect(skill.content, name).toMatch(/timeline_frame.*(?:gesture|hold).*exit/i);
+      expect(skill.content, name).toMatch(/smoothly.*(?:enters|comes in).*0:00/i);
+      expect(instructions, name).not.toMatch(/only if needed to clear my face|already framed in (its column|that layout)|already in the target framing from frame 0/i);
+    }
+  });
+
   it("installs starter full-video skills enabled by default and chains their guides in pass order", () => {
     seedSkillList(app.ctx, BUNDLED_SKILLS);
     const library = app.ctx.repos.skills.select();

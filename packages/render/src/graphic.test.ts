@@ -395,7 +395,8 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     const opaqueProbe = await probeMedia(opaqueRes.output);
     expect(opaqueProbe).toMatchObject({ hasAlpha: false, width: 320, height: 180, fps: 10 });
     const opaqueCov = await graphicCoverage(opaqueRes.output, [0.5], { width: 320, height: 180 });
-    expect(opaqueCov[0]).toEqual({ time: 0.5, box: { left: 0, top: 0, right: 1, bottom: 1 }, opaqueShare: 1, alphaShare: 1 });
+    const full = { left: 0, top: 0, right: 1, bottom: 1 };
+    expect(opaqueCov[0]).toEqual({ time: 0.5, box: full, opaqueBox: full, opaqueShare: 1, alphaShare: 1 });
 
     // A full-viewport opaque child backdrop inside transparent html/body (as in saved editorial full-screen templates)
     // also qualifies for MP4, while a partial side-rail panel keeps alpha MOV.

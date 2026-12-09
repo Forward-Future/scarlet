@@ -545,6 +545,7 @@ it("seeds the @newsroom-cards built-in style with its six dynamic tweet and arti
     await act(async () => btn.click());
     expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({
       name: "newsroom-cards",
+      instructions: expect.stringMatching(/visible card.*shoulders.*hands.*mic/i),
       transitions: [expect.objectContaining({ type: "push", isDefault: true })],
       sounds: expect.arrayContaining([
         expect.objectContaining({ source: "builtin", builtInId: "paper-flip" }),

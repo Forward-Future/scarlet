@@ -26,6 +26,9 @@ export type GraphicReplacement = z.infer<typeof GraphicReplacement>;
  * and any `asset` file fields are files it links to by relative path (the part's filename).
  */
 export const GraphicRenderRequest = z.object({
+  /** Rectangles in the final picture, in percent after camera framing. */
+  keepClear: z.array(z.array(z.number().min(0).max(100)).length(4)
+    .refine(b => b[0]! < b[2]! && b[1]! < b[3]!, "Use [left, top, right, bottom] with positive width and height")).min(1).max(8).optional(),
   /** The graphic this one revises: its files come along. */
   basedOn: Id.optional(),
   /** Library style guide id (or @slug) owning `graphicId`, to instantiate a saved HTML graphic without resending its HTML. */
@@ -90,11 +93,18 @@ export function graphicEdgeMoves(timeline: Timeline, media: readonly MediaAsset[
   return { entry, exit };
 }
 
+const GraphicBox = z.object({ left: z.number(), top: z.number(), right: z.number(), bottom: z.number() });
 const GraphicCheck = z.object({
   /** Seconds into the graphic. */
   time: z.number(),
   /** The part of the frame the graphic covers at that moment, as fractions of the frame; null when nothing shows. */
-  box: z.object({ left: z.number(), top: z.number(), right: z.number(), bottom: z.number() }).nullable(),
+  box: GraphicBox.nullable(),
+  /** Bounds of solid pixels only, excluding transparent margins, fades and soft shadows. */
+  opaqueBox: GraphicBox.optional(),
+  /** Percent obscured by solid pixels in each requested rectangle, in order. */
+  coveredPercent: z.array(z.number()).optional(),
+  /** Same moment and camera framing without the new overlay, for comparison. */
+  backgroundJpeg: z.string().optional(),
   /** The graphic over the picture at that moment, base64 JPEG, when pictures were asked for. */
   jpeg: z.string().optional(),
 });
@@ -109,6 +119,7 @@ export const GraphicRenderResponse = z.object({
   installedFonts: z.array(z.string()).optional(),
   problems: z.array(z.string()),
   checks: z.array(GraphicCheck),
+  keepClear: GraphicRenderRequest.shape.keepClear,
   /** Timeline seconds the checks were laid over, when there was a picture there. */
   checkAt: z.number().optional(),
   /** The saved edit behind the check pictures, even if the edit moved on while drawing. */

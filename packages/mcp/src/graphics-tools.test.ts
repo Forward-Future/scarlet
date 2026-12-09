@@ -105,6 +105,37 @@ describe("relativeLinks", () => {
 });
 
 describe("graphic_render", () => {
+  it("compares the planned shot with the card and measures the areas that must stay visible", async () => {
+    const keepClear = [[23, 14, 48, 85], [48, 50, 64, 67]];
+    const opaqueBox = { left: 0.58, top: 0.08, right: 0.98, bottom: 0.92 };
+    routes["POST /projects/prj_1/graphics"] = () => renderResult({ checkAt: 0, keepClear, checks: [
+      { time: 1, box: { left: 0, top: 0, right: 1, bottom: 1 }, opaqueBox, coveredPercent: [0, 37.5], backgroundJpeg: "YmFzZQ==", jpeg: "Y2FyZA==" },
+    ] });
+    const c = await connect();
+    const result = await call(c, "graphic_render", { html: "<p>Post</p>", duration: 3, checkAt: 0, keepClear });
+    const options = JSON.parse(String((sentTo("POST /projects/prj_1/graphics")[0]!.init!.body as FormData).get("options")));
+    expect(options.keepClear).toEqual(keepClear);
+    expect(firstJson(result)).toMatchObject({ keepClear, checks: [{ time: 1, opaqueBox, coveredPercent: [0, 37.5] }] });
+    expect(firstJson(result).clearance).toContain("shoulders");
+    expect(firstJson(result).problems).toEqual(["At +1 s, solid graphic pixels cover 37.5% of keepClear area 2."]);
+    expect(texts(result).join(" ")).not.toMatch(/YmFzZQ==|Y2FyZA==/);
+    expect(images(result)).toEqual(["YmFzZQ==", "Y2FyZA=="]);
+    expect((await call(c, "graphic_render", { html: "<p>Post</p>", keepClear: [[50, 0, 20, 80]] })).isError).toBe(true);
+    expect(sentTo("POST /projects/prj_1/graphics")).toHaveLength(1);
+  });
+
+  it("leaves an intentional full-screen graphic out of speaker framing advice", async () => {
+    const box = { left: 0, top: 0, right: 1, bottom: 1 };
+    routes["POST /projects/prj_1/graphics"] = () => renderResult({
+      media: { id: "med_gfx", name: "Cutaway", kind: "graphic", graphic: { fullFrame: true } },
+      checks: [{ time: 1, box, opaqueBox: box, jpeg: "Y2FyZA==" }],
+    });
+    const c = await connect();
+    const result = await call(c, "graphic_render", { html: "<p>Cutaway</p>", duration: 3 });
+    expect(result.isError).toBeFalsy();
+    expect(firstJson(result).clearance).toBeUndefined();
+  });
+
   it("reads the same cut the preview was drawn over and includes words after the card leaves", async () => {
     const tl = emptyTimeline("prj_1");
     tl.version = "preview";

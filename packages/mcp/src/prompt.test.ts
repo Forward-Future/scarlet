@@ -572,6 +572,7 @@ describe("saying each thing once", () => {
     // A clear counts once the review heard it close up, and says every word it heard.
     expect(prompt).toContain("at most 20 s around it");
     expect(prompt).toContain("Look at each graphic in `graphics`");
+    expect(prompt).toContain("shoulders, hands or microphone");
     expect(prompt).toContain("each graphic whose layout the style doesn't have or rules out, or that plays broken");
     expect(prompt).toContain("words or claims the speaker hasn't said there");
     expect(prompt).toContain("or a graphic the skills or style rule out (including repeated identical cards or filler visuals on beats they say stay on clean camera)");

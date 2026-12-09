@@ -846,23 +846,30 @@ const NO_MOTION = "Every rendered frame was identical. Check the saved design's 
  * (such as planned camera framing) strictly in memory without saving to the project.
  */
 function resolveCheckTimeline(ctx: Ctx, project: Project, o: GraphicRenderRequest) {
-  if (o.checkOps?.length) {
-    const checked = TimelineOp.array().safeParse(o.checkOps);
-    if (!checked.success) {
-      throw badRequest("bad_check_ops", checked.error.issues.slice(0, 5).map(i => `checkOps[${i.path.join(".")}]: ${i.message}`).join("; "));
-    }
-    if (!project.head || o.checkAt === undefined) return { base: null, preview: null };
-    const base = resolveTimeline(ctx, project, o.checkVersion ?? "head");
-    try {
-      return { base, preview: applyOps(base, checked.data) };
-    } catch (error) {
-      if (error instanceof OpError) throw badRequest("bad_check_ops", error.message);
-      throw badRequest("bad_check_ops", errorMessage(error));
-    }
+  const checked = TimelineOp.array().safeParse(o.checkOps ?? []);
+  if (!checked.success) {
+    throw badRequest("bad_check_ops", checked.error.issues.slice(0, 5).map(i => `checkOps[${i.path.join(".")}]: ${i.message}`).join("; "));
   }
-  if (!project.head || o.checkAt === undefined) return { base: null, preview: null };
+  const at = o.checkAt;
+  if (!project.head || at === undefined) return { base: null, preview: null };
   const base = resolveTimeline(ctx, project, o.checkVersion ?? "head");
-  return { base, preview: base };
+  try {
+    let preview = checked.data.length ? applyOps(base, checked.data) : base;
+    // A revision at the same cue replaces the old graphic in the preview. Keep other
+    // uses of the design and all unrelated layers in place, even if they overlap it.
+    if (o.basedOn) {
+      const matches = preview.tracks.filter(t => t.kind === "video" && !t.hidden).flatMap(t => t.clips)
+        .filter(c => c.kind === "media" && c.enabled !== false && c.mediaId === o.basedOn &&
+          Math.abs(c.timelineIn - at) <= 0.5 / project.settings.fps);
+      if (matches.length === 1) {
+        preview = applyOps(preview, [{ op: "updateClip", clipId: matches[0]!.id, patch: { enabled: false } }]);
+      }
+    }
+    return { base, preview };
+  } catch (error) {
+    if (error instanceof OpError) throw badRequest("bad_check_ops", error.message);
+    throw badRequest("bad_check_ops", errorMessage(error));
+  }
 }
 
 /** Measure coverage and optional preview check pictures over the edit for a rendered graphic artifact. */
@@ -871,7 +878,7 @@ async function collectGraphicChecks(
   project: Project,
   artifact: string,
   o: GraphicRenderRequest,
-  dims: { width: number; height: number; fps: number; duration: number },
+  dims: { fps: number; duration: number },
   taskId: string | undefined,
   signal: AbortSignal,
 ) {
@@ -885,14 +892,17 @@ async function collectGraphicChecks(
     : [];
   const checkTimes = (o.checkTimes?.length ? o.checkTimes : defaultCheckTimes(dims.duration, dims.fps, extra))
     .map(t => Math.min(t, Math.max(0, dims.duration - 1 / dims.fps)));
-  const coverage = await graphicCoverage(artifact, checkTimes, { width: dims.width, height: dims.height }, { signal });
-  let pictures: Array<Buffer | undefined> = [];
+  const { width, height } = project.settings;
+  const coverage = await graphicCoverage(artifact, checkTimes, { width, height }, { signal, keepClear: o.keepClear });
+  let pictures: Array<{ jpeg?: string; backgroundJpeg?: string } | undefined> = [];
   if (o.pictures) {
-    const size = { width: 960, height: Math.round(960 * dims.height / dims.width) };
+    // Match renderTimelineFrame's longest side so the same camera area is visible in both pictures.
+    const scale = Math.min(1, 960 / Math.max(width, height));
+    const size = { width: width * scale, height: height * scale };
     // The check goes on without the picture; the log says why it came back without one.
     const checkPictureFailed = (stage: "background" | "overlay", at: number, error: unknown) =>
       ctx.log(`[graphics] check-picture-failed stage=${stage} task=${taskId ? logId(taskId) : "none"} project=${logId(project.id)} at=${at.toFixed(2)} ${errorMessage(error).slice(0, 200)}`);
-    pictures = await Promise.all(checkTimes.map(async t => {
+    pictures = await Promise.all(checkTimes.map(async (t, i) => {
       let background: Buffer | null = null;
       if (timeline && checkAt !== undefined) {
         const at = checkAt + t;
@@ -909,13 +919,20 @@ async function collectGraphicChecks(
             return null;
           });
       }
-      return graphicOver(artifact, t, background, size, { signal }).catch((error: unknown) => {
+      const composite = await graphicOver(artifact, t, background, size, { signal }).catch((error: unknown) => {
         if (!signal.aborted) checkPictureFailed("overlay", t, error);
         return undefined;
       });
+      if (!composite) return undefined;
+      // Reuse the very frame we just composited, including the planned camera move.
+      const sample = coverage[i];
+      const compare = sample?.box && sample.opaqueShare !== 1;
+      return { jpeg: composite.toString("base64"), ...(compare && background && { backgroundJpeg: background.toString("base64") }) };
     }));
   }
-  const checks = coverage.map(({ time, box }, i) => ({ time, box, ...(pictures[i] && { jpeg: pictures[i]!.toString("base64") }) }));
+  const checks = coverage.map(({ time, box, opaqueBox, coveredPercent }, i) => ({
+    time, box, ...(opaqueBox && { opaqueBox }), ...(coveredPercent && { coveredPercent }), ...pictures[i],
+  }));
   return { checkTimes, coverage, checkAt, checkVersion, checks, timingNotices };
 }
 
@@ -1083,7 +1100,7 @@ function executePreparedGraphic(
             stat(existingPage).catch(() => null),
           ]);
           if (existingArtifact && artStat && artStat.isFile() && pageStat?.isFile()) {
-            const { checkAt, checkVersion, checks, timingNotices } = await collectGraphicChecks(ctx, project, existingArtifact, o, { width, height, fps, duration }, input.taskId, signal);
+            const { checkAt, checkVersion, checks, timingNotices } = await collectGraphicChecks(ctx, project, existingArtifact, o, { fps, duration }, input.taskId, signal);
             ctx.log(`[graphics] graphic-reused task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} media=${logId(existing.id)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}`);
             return {
               missingFonts: [],
@@ -1092,7 +1109,7 @@ function executePreparedGraphic(
                 ...(existing.graphic.identicalFrames ? [NO_MOTION] : []),
                 ...(existing.graphic.readabilityWarnings ?? []),
               ],
-              checks,
+              checks, ...(o.keepClear && { keepClear: o.keepClear }),
               ...(checkAt !== undefined && { checkAt, checkVersion }),
               width, height, fps, duration,
               renderMs: 0,
@@ -1139,8 +1156,8 @@ function executePreparedGraphic(
       if (identicalFrames) notices.push(NO_MOTION);
       const artifact = drawn.output;
       const format = drawn.format ?? "mov";
-      const { checkTimes, coverage, checkAt, checkVersion, checks, timingNotices } = await collectGraphicChecks(ctx, project, artifact, o, { width, height, fps, duration }, input.taskId, signal);
-      const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: [...notices, ...timingNotices, ...drawn.problems], checks, ...(checkAt !== undefined && { checkAt, checkVersion }),
+      const { checkTimes, coverage, checkAt, checkVersion, checks, timingNotices } = await collectGraphicChecks(ctx, project, artifact, o, { fps, duration }, input.taskId, signal);
+      const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: [...notices, ...timingNotices, ...drawn.problems], checks, ...(o.keepClear && { keepClear: o.keepClear }), ...(checkAt !== undefined && { checkAt, checkVersion }),
         width, height, fps, duration, renderMs: drawn.elapsedMs };
       const drawnLine = `task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} ${duration}s ${width}x${height}${scale !== 1 ? ` drawn-at=${Math.round(width * scale)}x${Math.round(height * scale)}` : ""}@${fps} format=${format} drawn in ${humanDuration(drawn.elapsedMs)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}${drawn.problems.length ? ` problems=${drawn.problems.length}` : ""}`;
       if (drawn.missingFonts.length) {
@@ -1150,11 +1167,12 @@ function executePreparedGraphic(
 
       // Measure whether the rendered graphic opaquely covers the full frame once settled, and whether its ends fade out.
       const lastFrame = Math.max(0, duration - 1 / fps);
-      let fullFrame = format === "mp4" || coverage.some(c => (c.opaqueShare ?? 0) >= 0.85);
+      // Even a completely opaque asset can leave the camera visible beside it when fitted.
+      let fullFrame = coverage.some(c => (c.opaqueShare ?? 0) >= 0.85);
       const sampled = [...coverage];
       const findSample = (t: number) => sampled.find(c => Math.abs(c.time - t) <= 1e-3);
       if (!fullFrame && format === "mov" && o.checkTimes?.length && !checkTimes.some(t => t >= duration * 0.2 && t <= duration * 0.8)) {
-        const mid = await graphicCoverage(artifact, [Math.min(duration / 2, lastFrame)], { width, height }, { signal }).catch(() => []);
+        const mid = await graphicCoverage(artifact, [Math.min(duration / 2, lastFrame)], project.settings, { signal }).catch(() => []);
         sampled.push(...mid);
         fullFrame = mid.some(c => (c.opaqueShare ?? 0) >= 0.85);
       }
@@ -1170,7 +1188,7 @@ function executePreparedGraphic(
           : [...(beforeEnd !== undefined ? [beforeEnd] : []), lastFrame];
         const missingEnds = needed.filter((t, i, arr) => !findSample(t) && arr.findIndex(x => Math.abs(x - t) <= 1e-3) === i);
         if (missingEnds.length) {
-          const ends = await graphicCoverage(artifact, missingEnds, { width, height }, { signal }).catch(() => []);
+          const ends = await graphicCoverage(artifact, missingEnds, project.settings, { signal }).catch(() => []);
           sampled.push(...ends);
         }
         const atEnd = findSample(lastFrame);

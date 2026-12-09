@@ -306,12 +306,14 @@ describe("drawing a graphic", () => {
     expect(heldOnly.checks).toHaveLength(3);
   });
 
-  it("checks the moments asked for, never past the last frame, at the size asked for", async () => {
+  it("checks a portrait graphic on the video canvas and stops at the last frame", async () => {
     missingFont();
     drawing.renderGraphic.mockResolvedValue({ output: "", frames: 1, missingFonts: [{ family: "Brand Sans", sample: "T" }], installedFonts: [], problems: ["404 logo.png"], elapsedMs: 3 });
-    const result = await draw({ options: { duration: 2, fps: 25, width: 1080, height: 1920, checkTimes: [0, 1, 5] } });
+    drawing.graphicOver.mockResolvedValue(Buffer.from("fitted"));
+    const result = await draw({ options: { duration: 2, fps: 25, width: 1080, height: 1920, checkTimes: [0, 1, 5], pictures: true } });
     expect(drawing.graphicCoverage.mock.calls[0]![1]).toEqual([0, 1, 1.96]);
-    expect(drawing.graphicCoverage.mock.calls[0]![2]).toEqual({ width: 1080, height: 1920 });
+    expect(drawing.graphicCoverage.mock.calls[0]![2]).toEqual({ width: project.settings.width, height: project.settings.height });
+    expect(drawing.graphicOver.mock.calls[0]![3]).toEqual({ width: 960, height: 540 });
     expect(result).toMatchObject({ problems: ["404 logo.png"], width: 1080, height: 1920, fps: 25 });
     expect(result).not.toHaveProperty("installedFonts");
   });
@@ -327,7 +329,12 @@ describe("drawing a graphic", () => {
       return Buffer.from("frame");
     });
     drawing.graphicOver.mockResolvedValue(Buffer.from("over"));
-    const result = await draw({ options: { duration: 2, checkTimes: [0.5], checkAt: 10, pictures: true } });
+    const keepClear = [[25, 5, 55, 95]];
+    const opaqueBox = { left: 0.15, top: 0.75, right: 0.55, bottom: 0.85 };
+    drawing.graphicCoverage.mockResolvedValueOnce([{ time: 0.5, box: opaqueBox, opaqueBox, coveredPercent: [11] }]);
+    const result = await draw({ options: { duration: 2, checkTimes: [0.5], checkAt: 10, pictures: true, keepClear } });
+    expect(drawing.graphicCoverage.mock.calls[0]![3]).toMatchObject({ keepClear });
+    expect(result).toMatchObject({ keepClear, checks: [{ opaqueBox, coveredPercent: [11], backgroundJpeg: Buffer.from("frame").toString("base64") }] });
     expect(result).toMatchObject({ checkAt: 10, checkVersion: v.version, checks: [{ time: 0.5, jpeg: Buffer.from("over").toString("base64") }] });
     expect(drawing.renderTimelineFrame).toHaveBeenCalledTimes(2);
     expect(drawing.renderTimelineFrame.mock.calls[0]![2]).toEqual({ start: 10.5, end: 10.5 + 1 / 30 });
@@ -340,6 +347,31 @@ describe("drawing a graphic", () => {
     expect(noPictures).toMatchObject({ checkAt: 10, checkVersion: v.version, checks: [{ time: 0.5 }] });
     expect(drawing.renderTimelineFrame).not.toHaveBeenCalled();
     expect(drawing.graphicOver).not.toHaveBeenCalled();
+  });
+
+  it("previews a revision over the camera without stacking it on the graphic it replaces", async () => {
+    missingFont();
+    const { ctx } = workspace;
+    const folder = join(ctx.paths.graphics(project.id), "gfx_old");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "index.html"), "<p>Post</p>");
+    ctx.repos.projects.putMedia(project.id, { id: "gfx", name: "Post", path: "post.mov", kind: "graphic", duration: 5, graphic: { source: "graphics/gfx_old/index.html" } }, "ready");
+    ctx.repos.projects.putMedia(project.id, { id: "camera", name: "Camera", path: "cam.mov", kind: "video", duration: 20 }, "ready");
+    const tl = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 20 }]);
+    const card = timelineFromKeepRanges(project.id, "gfx", [{ start: 0, end: 5 }]).tracks[0]!;
+    card.id = "cards";
+    card.clips[0]!.id = "first";
+    card.clips.push({ ...card.clips[0]!, id: "again", timelineIn: 10 });
+    tl.tracks.push(card);
+    const v = storeVersion(ctx, project.id, tl, { parent: null });
+    ctx.repos.projects.update(project.id, { head: v.version });
+    drawing.renderTimelineFrame.mockResolvedValue(Buffer.from("camera"));
+    drawing.graphicOver.mockResolvedValue(Buffer.from("revised"));
+    await draw({ options: { basedOn: "gfx", checkAt: 0, checkTimes: [1], pictures: true } });
+    const rendered = drawing.renderTimelineFrame.mock.calls[0]![1];
+    expect(rendered.tracks.at(-1).clips[0].enabled).toBe(false);
+    expect(rendered.tracks.at(-1).clips[1].enabled).not.toBe(false);
+    expect(ctx.repos.versions.get(project.id, v.version)!.timeline.tracks.at(-1)!.clips[0]!.enabled).not.toBe(false);
   });
 
   it("applies checkOps strictly in memory for preview backgrounds without modifying project head, and fails fast on invalid checkOps", async () => {
@@ -561,6 +593,10 @@ describe("drawing a graphic", () => {
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
         fullFrame: true,
       });
+      drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) =>
+        times.map(time => ({ time, box: { left: 0.219, top: 0, right: 0.781, bottom: 1 }, opaqueShare: 0.5625, alphaShare: 0.5625 })));
+      const square = await draw({ options: { duration: 3, width: 1080, height: 1080, name: "Square card" } });
+      expect(square.media?.graphic).not.toHaveProperty("fullFrame");
     } finally {
       workspace.ctx.render.hashFile = origHash;
       workspace.ctx.render.probeMedia = origProbe;
