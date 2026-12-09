@@ -24,7 +24,19 @@ const args = process.argv.slice(2);
 appendFileSync(process.env.CALLS, JSON.stringify(args) + "\\n");
 const after = name => args[args.indexOf(name) + 1];
 const url = args.at(-1);
-if (args.includes("-J")) {
+if (args.includes("--flat-playlist") && args.includes("-J")) {
+  if (url.includes("failsearch")) { console.error("ERROR: search temporarily unavailable"); process.exit(1); }
+  console.log(JSON.stringify({
+    _type: "playlist",
+    entries: [
+      { id: "LiveStream1", url: "https://www.youtube.com/watch?v=LiveStream1", title: "Live match stream", channel: "Live", live_status: "is_live", duration: 0 },
+      { id: "JNrXgpSEEIE", url: "https://www.youtube.com/watch?v=JNrXgpSEEIE", title: "Move 37 match footage", channel: "Archive", duration: 152, view_count: 279110, upload_date: "20240115",
+        thumbnails: [{ url: "https://i.ytimg.com/vi/JNrXgpSEEIE/hq720.jpg", width: 360, height: 202 }, { url: "https://i.ytimg.com/vi/JNrXgpSEEIE/max.jpg", width: 1280, height: 720 }] },
+      { id: "AbCdEfGhIjK", title: "Bare id result", uploader: "Math Channel", duration: 420, thumbnails: [{ url: "https://i.ytimg.com/vi/AbCdEfGhIjK/hqdefault.jpg", width: 480, height: 270 }] },
+      { id: "PrivateHost", url: "http://127.0.0.1:4317/local", title: "Should be skipped", duration: 30 },
+    ],
+  }));
+} else if (args.includes("-J")) {
   if (url.includes("gone")) { console.error("ERROR: [youtube] gone: Video unavailable. This video is private"); process.exit(1); }
   if (url.includes("pyi-full")) { console.error("[PYI-22852:ERROR] Failed to extract entry: Cryptodome\\\\Cipher\\\\_raw_aes.pyd"); process.exit(1); }
   if (url.includes("enospc")) { console.error("ERROR: unable to write data: [Errno 28] No space left on device"); process.exit(1); }
@@ -53,13 +65,21 @@ const api = (method: string, path: string, body?: unknown) =>
 const calls = () => existsSync(join(directory, "calls.jsonl"))
   ? readFileSync(join(directory, "calls.jsonl"), "utf8").trim().split("\n").map((line: string) => JSON.parse(line) as string[]) : [];
 
+const TINY_THUMB_JPEG = Buffer.from([
+  0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08,
+  0x00, 0x05, 0x00, 0x04, 0x01, 0x01, 0x11, 0x00,
+  0xff, 0xd9,
+]);
+
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "scarlet-web-video-test-"));
   const standIn = join(directory, "yt-dlp-stand-in");
   writeFileSync(standIn, STAND_IN);
   chmodSync(standIn, 0o755);
   workspace = createApp({ dataDir: join(directory, "data"), skillsSeedDir: join(directory, "empty-seed"),
-    env: process.env.SCARLET_TEST_WEB_VIDEO ? {} : { YT_DLP_PATH: standIn, CALLS: join(directory, "calls.jsonl"), FFMPEG: resolveFfmpeg() }, log: () => {} });
+    env: process.env.SCARLET_TEST_WEB_VIDEO ? {} : { YT_DLP_PATH: standIn, CALLS: join(directory, "calls.jsonl"), FFMPEG: resolveFfmpeg() },
+    webSearch: process.env.SCARLET_TEST_WEB_VIDEO ? undefined : { fetchPublic: async (url) => ({ url, status: 200, contentType: "image/jpeg", body: TINY_THUMB_JPEG }) },
+    log: () => {} });
   project = workspace.ctx.repos.projects.insert(createProject("B-roll", { width: 320, height: 180, fps: 10, aspect: "custom" }));
 });
 afterEach(async () => {
@@ -217,6 +237,47 @@ describe("videos from the web", () => {
         else process.env[key] = value;
       }
     }
+  });
+
+  it.skipIf(process.platform === "win32" || !!process.env.SCARLET_TEST_WEB_VIDEO)("searches public videos with flat-playlist, filters live/private entries, and returns preview thumbnails", async () => {
+    const res = await api("POST", `/projects/${project.id}/web-videos/search`, { query: "Move 37", limit: 4 });
+    expect(res.status).toBe(200);
+    const body = await res.json() as { query: string; results: Array<Record<string, unknown>> };
+    expect(body.query).toBe("Move 37");
+    expect(body.results).toEqual([
+      {
+        index: 1,
+        url: "https://www.youtube.com/watch?v=JNrXgpSEEIE",
+        title: "Move 37 match footage",
+        channel: "Archive",
+        duration: 152,
+        views: 279110,
+        uploaded: "2024-01-15",
+        thumbnailUrl: "https://i.ytimg.com/vi/JNrXgpSEEIE/hq720.jpg",
+        thumbnail: { mimeType: "image/jpeg", data: TINY_THUMB_JPEG.toString("base64") },
+      },
+      {
+        index: 2,
+        url: "https://www.youtube.com/watch?v=AbCdEfGhIjK",
+        title: "Bare id result",
+        channel: "Math Channel",
+        duration: 420,
+        thumbnailUrl: "https://i.ytimg.com/vi/AbCdEfGhIjK/hqdefault.jpg",
+        thumbnail: { mimeType: "image/jpeg", data: TINY_THUMB_JPEG.toString("base64") },
+      },
+    ]);
+    const searchCall = calls().find(args => args.includes("--flat-playlist"))!;
+    expect(searchCall).toEqual(expect.arrayContaining(["--ignore-config", "--flat-playlist", "-J", "--", "ytsearch7:Move 37"]));
+    expect(searchCall).not.toContain("--no-playlist");
+
+    const noThumb = await api("POST", `/projects/${project.id}/web-videos/search`, { query: "Move 37", limit: 1, thumbnails: false });
+    expect(noThumb.status).toBe(200);
+    const noThumbBody = await noThumb.json() as { results: Array<Record<string, unknown>> };
+    expect(noThumbBody.results).toHaveLength(1);
+    expect(noThumbBody.results[0]!.thumbnail).toBeUndefined();
+
+    const failed = await api("POST", `/projects/${project.id}/web-videos/search`, { query: "failsearch" });
+    expect(failed.status).toBe(502);
   });
 
   it.skipIf(!process.env.SCARLET_TEST_WEB_VIDEO)("takes ten seconds of a real video with the real downloader", async () => {

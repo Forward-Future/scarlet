@@ -391,6 +391,15 @@ describe("the skills Scarlet comes with", () => {
       const basePrompt = assistantSkills(library.map(s => ({ ...s, enabled: true })), [base.id], true);
       expect(basePrompt.map(skill => skill.name), baseName).not.toContain("find-sources");
     }
+    // B-roll, motion-graphics, and talking-head skills expose visual web search and rank real visuals above stat cards.
+    const broll = library.find(skill => skill.name === "b-roll")!;
+    const motion = library.find(skill => skill.name === "motion-graphics")!;
+    const matt = library.find(skill => skill.name === "matt-talking-head")!;
+    for (const skill of [broll, motion, matt]) {
+      expect(skill.content, skill.name).toContain("web_image");
+      expect(skill.content, skill.name).toContain("web_video");
+      expect(skill.content, skill.name).toMatch(/2\.5–4\.5/);
+    }
   });
 
   it("gives a copy the editor hasn't edited the text a later release ships", () => {

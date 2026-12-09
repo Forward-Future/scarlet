@@ -14,7 +14,8 @@ import { requestAttempt, requireProjectEditAttempt, requireProjectLocalPauseTarg
 import { assetPath, findAttachment, mimeFor, graphicSource, MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_PAGES, parseGraphicWaitMs, readDocument, removeStyleGuide, renderProjectGraphic,
   saveAttachment, saveStyleGuide, startGraphicRenderJob, waitGraphicRenderJob } from "../services/graphics.js";
 import { publicWebAddress } from "../services/publicWeb.js";
-import { aboutWebVideo, readWebVideoPart, saveWebVideoPart, webVideoCaptions } from "../services/webVideo.js";
+import { downloadWebImage, MAX_IMAGE_RESULTS, searchWebImages } from "../services/webImage.js";
+import { aboutWebVideo, MAX_VIDEO_SEARCH_RESULTS, readWebVideoPart, saveWebVideoPart, searchWebVideos, webVideoCaptions } from "../services/webVideo.js";
 import { branchForAttempt, resolveBranchProject } from "../services/branches.js";
 import { jsonBody, multipartError, requireProjectHeader } from "./util.js";
 
@@ -38,6 +39,23 @@ const WebVideoRequest = z.object({
   to: z.number().min(0).optional(),
   height: z.number().int().min(144).max(4320).optional(),
   captionsFrom: z.number().min(0).optional(),
+});
+
+const WebVideoSearchRequest = z.object({
+  query: z.string().trim().min(1).max(200),
+  limit: z.number().int().min(1).max(MAX_VIDEO_SEARCH_RESULTS).optional(),
+  thumbnails: z.boolean().optional(),
+});
+
+const WebImageSearchRequest = z.object({
+  query: z.string().trim().min(1).max(200),
+  limit: z.number().int().min(1).max(MAX_IMAGE_RESULTS).optional(),
+  source: z.enum(["all", "wikipedia", "commons"]).optional(),
+  thumbnails: z.boolean().optional(),
+});
+
+const WebImageDownloadRequest = z.object({
+  url: z.string().trim().min(1).max(4096),
 });
 
 export function graphicRoutes(ctx: Ctx) {
@@ -185,7 +203,32 @@ export function graphicRoutes(ctx: Ctx) {
     return c.json({ ...shot, png: shot.png.toString("base64") });
   });
 
+  // -- images from the web ----------------------------------------------------
+
+  // Search Wikipedia and Wikimedia Commons for public photos, portraits, logos, and diagrams, or download a verified
+  // public image file through Scarlet's public-web fetcher outside the agent's sandbox.
+  r.post("/projects/:id/web-images/search", async (c) => {
+    const project = requireProjectHeader(ctx, c.req.param("id"));
+    const body = await jsonBody(c, WebImageSearchRequest);
+    const signal = AbortSignal.any([ctx.projectSignal(project.id), c.req.raw.signal]);
+    return c.json(await ctx.track(searchWebImages(ctx, body, signal), project.id));
+  });
+
+  r.post("/projects/:id/web-images/download", async (c) => {
+    const project = requireProjectHeader(ctx, c.req.param("id"));
+    const body = await jsonBody(c, WebImageDownloadRequest);
+    const signal = AbortSignal.any([ctx.projectSignal(project.id), c.req.raw.signal]);
+    return c.json(await ctx.track(downloadWebImage(ctx, body.url, signal), project.id));
+  });
+
   // -- videos from the web ----------------------------------------------------
+
+  r.post("/projects/:id/web-videos/search", async (c) => {
+    const project = requireProjectHeader(ctx, c.req.param("id"));
+    const body = await jsonBody(c, WebVideoSearchRequest);
+    const signal = AbortSignal.any([ctx.projectSignal(project.id), c.req.raw.signal]);
+    return c.json(await ctx.track(searchWebVideos(ctx, body, signal), project.id));
+  });
 
   // A video on the web, read and downloaded by the engine as a page is captured: what it is and what is said in it,
   // or, with `from` and `to`, that part as a file the caller then fetches once.

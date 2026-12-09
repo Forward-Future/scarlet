@@ -7,14 +7,15 @@ import { access, constants, mkdir, mkdtemp, readdir, readFile, readlink, rename,
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { rootCertificates } from "node:tls";
-import { resolveFfmpeg, resolveFfprobe, startPublicWebProxy } from "@scarlet/render";
+import { isAllowedPublicRequestUrl, resolveFfmpeg, resolveFfprobe, startPublicWebProxy } from "@scarlet/render";
 import type { Ctx } from "../context.js";
 import { badRequest, HttpError, notFound } from "../errors.js";
 import { clip, humanDuration, logId } from "../logText.js";
 import { FfmpegError, run } from "../render/ffmpeg.js";
 import { assertDiskSpace, freeDiskBytes, isOutOfDiskError, minFreeBytes, outOfDiskError } from "./diskSpace.js";
-import { publicWebAddress } from "./publicWeb.js";
+import { fetchPublic, publicWebAddress } from "./publicWeb.js";
 import { DOWNLOADERS, VideoDownloader } from "./videoDownloader.js";
+import { fetchPreviewThumbnail, sanitizeSearchQuery } from "./webImage.js";
 
 /** The longest part one call saves: a call is one shot of B-roll, and the whole part is held in memory on its way to the task folder. */
 export const MAX_PART_SECONDS = 600;
@@ -80,6 +81,22 @@ async function surroundings(ctx: Ctx): Promise<{ ffmpegDir: string; env: NodeJS.
   return { ffmpegDir: links, env };
 }
 
+export const MAX_VIDEO_SEARCH_RESULTS = 8;
+export const DEFAULT_VIDEO_SEARCH_RESULTS = 6;
+
+/** One video returned by a keyword search. */
+export interface WebVideoSearchResult {
+  index: number;
+  url: string;
+  title: string;
+  channel?: string;
+  duration?: number;
+  views?: number;
+  uploaded?: string;
+  thumbnailUrl?: string;
+  thumbnail?: { mimeType: string; data: string };
+}
+
 /** What a site says about one video. */
 export interface WebVideoAbout {
   url: string;
@@ -136,7 +153,13 @@ async function classifyYtDlpError(ctx: Ctx, error: Error, fallback: string, what
   return new HttpError(502, "video_failed", fallback);
 }
 
-async function ytDlp(ctx: Ctx, args: string[], signal: AbortSignal, around?: Awaited<ReturnType<typeof surroundings>>): Promise<Buffer> {
+async function ytDlp(
+  ctx: Ctx,
+  args: string[],
+  signal: AbortSignal,
+  around?: Awaited<ReturnType<typeof surroundings>>,
+  opts: { playlist?: boolean } = {},
+): Promise<Buffer> {
   const { ffmpegDir, env } = around ?? await surroundings(ctx);
   const proxy = await startPublicWebProxy();
   const proxiedEnv: NodeJS.ProcessEnv = {
@@ -152,7 +175,16 @@ async function ytDlp(ctx: Ctx, args: string[], signal: AbortSignal, around?: Awa
   delete proxiedEnv.all_proxy;
   try {
     return await (await downloader(ctx)).run(
-      ["--ignore-config", "--no-playlist", "--no-warnings", "--no-progress", "--proxy", proxy.url, ...(ffmpegDir ? ["--ffmpeg-location", ffmpegDir] : []), ...args],
+      [
+        "--ignore-config",
+        ...(opts.playlist ? [] : ["--no-playlist"]),
+        "--no-warnings",
+        "--no-progress",
+        "--proxy",
+        proxy.url,
+        ...(ffmpegDir ? ["--ffmpeg-location", ffmpegDir] : []),
+        ...args,
+      ],
       { signal, env: proxiedEnv },
     );
   } finally {
@@ -418,4 +450,110 @@ export async function readWebVideoPart(projectId: string, id: string): Promise<B
   if (!part || part.projectId !== projectId) throw notFound("video part");
   parts.delete(id);
   try { return await readFile(part.file); } finally { await rm(part.folder, { recursive: true, force: true }); }
+}
+
+const YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+
+function pickSearchThumbnail(entry: Record<string, unknown>): string | undefined {
+  const candidates: Array<{ url: string; width?: number }> = [];
+  if (Array.isArray(entry.thumbnails)) {
+    for (const item of entry.thumbnails as Array<Record<string, unknown>>) {
+      const url = text(item?.url, 2048);
+      if (url && isAllowedPublicRequestUrl(url)) candidates.push({ url, width: number(item?.width) });
+    }
+  }
+  const single = text(entry.thumbnail, 2048);
+  if (single && isAllowedPublicRequestUrl(single) && !candidates.some(c => c.url === single)) {
+    candidates.push({ url: single });
+  }
+  if (!candidates.length) return undefined;
+  const medium = candidates
+    .filter(c => c.width !== undefined && c.width >= 300 && c.width <= 640)
+    .sort((a, b) => Math.abs((a.width ?? 360) - 360) - Math.abs((b.width ?? 360) - 360));
+  if (medium.length) return medium[0]!.url;
+  const sized = candidates
+    .filter(c => c.width !== undefined && c.width > 0)
+    .sort((a, b) => Math.abs((a.width ?? 360) - 360) - Math.abs((b.width ?? 360) - 360));
+  return sized[0]?.url ?? candidates[0]!.url;
+}
+
+/**
+ * Search public videos by keyword via yt-dlp (`--flat-playlist` over `ytsearch<N>:`), filtering out live streams and
+ * optionally fetching small preview thumbnails through Scarlet's public-web fetcher.
+ */
+export async function searchWebVideos(
+  ctx: Ctx,
+  opts: { query: string; limit?: number; thumbnails?: boolean },
+  signal: AbortSignal,
+): Promise<{ query: string; results: WebVideoSearchResult[] }> {
+  const query = sanitizeSearchQuery(opts.query);
+  const limit = Math.max(1, Math.min(MAX_VIDEO_SEARCH_RESULTS, Math.round(opts.limit ?? DEFAULT_VIDEO_SEARCH_RESULTS)));
+  const fetchCount = Math.min(12, limit + 3);
+  const began = performance.now();
+  await assertDiskSpace(tmpdir(), WEB_VIDEO_READ_MIN_FREE_BYTES, "search web videos", ctx.options.env);
+
+  const out = await ytDlp(
+    ctx,
+    ["--flat-playlist", "-J", "--", `ytsearch${fetchCount}:${query}`],
+    signal,
+    undefined,
+    { playlist: true },
+  ).catch(async (error: Error) => {
+    if (signal.aborted) throw error;
+    ctx.log(`[web-video] search failed after ${took(began)}: ${reasonForLog(error)}`);
+    throw await classifyYtDlpError(ctx, error, `Couldn't search videos: ${said(error)}`, "search web videos");
+  });
+
+  let raw: Record<string, unknown>;
+  try {
+    raw = JSON.parse(out.toString("utf8")) as Record<string, unknown>;
+  } catch {
+    throw new HttpError(502, "video_failed", "Video search returned an unreadable response.");
+  }
+
+  const entries = Array.isArray(raw.entries) ? (raw.entries as Array<Record<string, unknown>>) : [];
+  const items: Array<Omit<WebVideoSearchResult, "index" | "thumbnail">> = [];
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") continue;
+    const liveStatus = text(entry.live_status, 40);
+    if (entry.is_live === true || liveStatus === "is_live" || liveStatus === "is_upcoming") continue;
+    let url = text(entry.webpage_url, 2048) ?? text(entry.url, 2048);
+    if (!url || !/^https?:\/\//i.test(url)) {
+      const id = text(entry.id, 64) ?? url;
+      if (id && YOUTUBE_ID_RE.test(id)) url = `https://www.youtube.com/watch?v=${id}`;
+      else continue;
+    }
+    if (!isAllowedPublicRequestUrl(url)) continue;
+    const title = text(entry.title, 300);
+    if (!title) continue;
+    const day = /^(\d{4})(\d{2})(\d{2})$/.exec(String(entry.upload_date ?? ""));
+    const channel = text(entry.channel, 200) ?? text(entry.uploader, 200);
+    const duration = number(entry.duration);
+    const views = number(entry.view_count);
+    const thumbnailUrl = pickSearchThumbnail(entry);
+    items.push({
+      url,
+      title,
+      ...(channel && { channel }),
+      ...(duration !== undefined && duration > 0 && { duration }),
+      ...(views !== undefined && { views }),
+      ...(day && { uploaded: `${day[1]}-${day[2]}-${day[3]}` }),
+      ...(thumbnailUrl && { thumbnailUrl }),
+    });
+    if (items.length >= limit) break;
+  }
+
+  const fetcher = ctx.options.webSearch?.fetchPublic ?? fetchPublic;
+  const thumbs = opts.thumbnails !== false
+    ? await Promise.all(items.map(item => fetchPreviewThumbnail(fetcher, item.thumbnailUrl, signal)))
+    : items.map(() => undefined);
+
+  const results: WebVideoSearchResult[] = items.map((item, idx) => ({
+    index: idx + 1,
+    ...item,
+    ...(thumbs[idx] && { thumbnail: thumbs[idx] }),
+  }));
+
+  ctx.log(`[web-video] found ${results.length} video(s) for ${JSON.stringify(clip(query, 60))} in ${took(began)}`);
+  return { query, results };
 }

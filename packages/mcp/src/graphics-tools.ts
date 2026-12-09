@@ -385,6 +385,66 @@ export function registerGraphics(deps: GraphicsDeps) {
     async ({ mediaId }) => json(await client.graphic(deps.projectId, mediaId)),
   );
 
+  // Public image search (Wikipedia + Wikimedia Commons) and verified image download into the task folder.
+  if (deps.caps.shell) tool(
+    "web_image",
+    "Search Wikipedia and Wikimedia Commons for public photos, portraits, logos and diagrams (with thumbnails and licenses), or download a public image file. Pass `query` to search (returns each match's index, title, description, pageUrl, imageUrl, width, height, mimeType, license, artist, attributionRequired, and preview thumbnails when images are enabled) OR pass `url` to download a verified public image file into the task artifact directory (returns path, width, height, mimeType, size, url, and `source` for `asset_add` or `{ path }` for `graphic_render`). Only public http and https image addresses.",
+    {
+      query: z.string().trim().min(1).max(200).optional().describe("Search keywords for Wikipedia and Wikimedia Commons images (omit when downloading by url)"),
+      limit: z.number().int().min(1).max(8).optional().describe("Maximum search results to return (1 to 8; default 6)"),
+      source: z.enum(["all", "wikipedia", "commons"]).optional().describe("Search both Wikipedia lead images and Wikimedia Commons ('all', default), or only one"),
+      url: z.string().trim().min(1).max(4096).optional().describe("Direct public image URL to download into the task artifact directory (omit when searching by query)"),
+      path: z.string().trim().min(1).optional().describe("Where to save the downloaded image in the task artifact directory; default image-<host>-<time><ext>"),
+    },
+    async ({ query, limit, source, url, path }) => {
+      if ((query === undefined) === (url === undefined)) {
+        return errorText("Pass either `query` to search Wikipedia and Wikimedia Commons images, or `url` to download an image.");
+      }
+      if (query !== undefined) {
+        if (path !== undefined) return errorText("`path` only applies when downloading an image by `url`.");
+        type SearchItem = {
+          index: number; source: "wikipedia" | "commons"; title: string; description?: string;
+          pageUrl: string; imageUrl: string; thumbUrl?: string; width?: number; height?: number;
+          mimeType?: string; license?: string; artist?: string; attributionRequired?: boolean;
+          thumbnail?: { mimeType: string; data: string };
+        };
+        const found = await deps.client.post<{ query: string; results: SearchItem[] }>(
+          `/projects/${deps.projectId}/web-images/search`,
+          { query, ...(limit !== undefined && { limit }), ...(source && { source }), thumbnails: deps.caps.images },
+        );
+        const items = found.results.map(({ thumbnail: _thumb, ...rest }) => rest);
+        const content: ToolResult["content"] = [{ type: "text", text: JSON.stringify({ query: found.query, results: items }) }];
+        if (deps.caps.images) {
+          for (const item of found.results) {
+            if (!item.thumbnail) continue;
+            const dims = item.width && item.height ? `${item.width}×${item.height}` : undefined;
+            const meta = [dims, item.license].filter(Boolean).join(", ");
+            content.push({ type: "text", text: `[${item.index}] ${item.title}${meta ? ` (${meta})` : ""}` });
+            content.push({ type: "image", mimeType: item.thumbnail.mimeType, data: item.thumbnail.data });
+          }
+        }
+        return { content };
+      }
+      if (limit !== undefined || source !== undefined) {
+        return errorText("`limit` and `source` only apply when searching with `query`.");
+      }
+      const downloaded = await deps.client.post<{
+        url: string; mimeType: string; ext: string; width?: number; height?: number; size: number; data: string;
+      }>(`/projects/${deps.projectId}/web-images/download`, { url });
+      let host = "web";
+      try { host = new URL(downloaded.url).hostname.replace(/^www\./, "").replace(/[^a-z0-9.-]/gi, "") || host; } catch { /* default */ }
+      const saved = await deps.writeArtifact(path ?? `image-${host}-${Date.now()}${downloaded.ext}`, Buffer.from(downloaded.data, "base64"));
+      return json({
+        path: saved,
+        url: downloaded.url,
+        mimeType: downloaded.mimeType,
+        ...(downloaded.width && downloaded.height ? { width: downloaded.width, height: downloaded.height } : {}),
+        size: downloaded.size,
+        source: { url: downloaded.url, capture: saved },
+      });
+    },
+  );
+
   // A run launched with its harness's own tools, as every request is, captures pages into its task folder.
   if (deps.caps.shell) tool(
     "web_capture",
@@ -447,19 +507,53 @@ export function registerGraphics(deps: GraphicsDeps) {
     },
   );
 
-  // The engine reads and downloads it, as it captures a page: the part asked for lands in the task folder.
+  // The engine searches, reads and downloads it, as it captures a page: the part asked for lands in the task folder.
   if (deps.caps.shell) tool(
     "web_video",
-    "A video on the web (YouTube and most video sites), by the address of its page. Without from and to it downloads nothing and says what the video is: its title, channel, length in seconds, license, chapters and description, then its captions as lines of `seconds words`, from captionsFrom on (20,000 characters a call; captionsNext is where to read on). With from and to, in seconds of that video (up to 10 minutes a call), it saves that part in the task artifact directory, cut on those seconds, as an MP4 up to `height` pixels tall (default 1080), with a picture from its middle beside it. Use it for B-roll from a video: look at the part with your own tools, then bring it in with asset_add and the `source` this returns, so the editor sees where it came from. Only public videos: none that needs a sign-in, none still live. The first call on a machine fetches the downloader, about 40 MB.",
+    "Search public videos by keyword (with thumbnails), inspect a video's details and captions, or save a clip from a public video URL. Pass `query` (with optional `limit` 1 to 8, default 6) to search public videos and return titles, channels, durations, view counts, watch URLs, and preview thumbnails when images are enabled. Pass `url` without `from` and `to` to inspect a video's title, channel, length in seconds, license, chapters, description, and captions as lines of `seconds words` (from `captionsFrom`, 20,000 characters a call; `captionsNext` is where to read on) without downloading it. Pass `url` with `from` and `to` (in seconds, up to 10 minutes a call) to save that part in the task artifact directory as an MP4 up to `height` pixels tall (default 1080) with a middle-frame picture beside it and `source` for `asset_add`. Only public finished videos: none needing sign-in, none live. The first call on a machine fetches the downloader, about 40 MB.",
     {
-      url: z.string().describe("The address of the video's page"),
+      query: z.string().trim().min(1).max(200).optional().describe("Search keywords for public videos (omit when passing url)"),
+      limit: z.number().int().min(1).max(8).optional().describe("Maximum search results to return when using query (1 to 8; default 6)"),
+      url: z.string().optional().describe("The address of one public video's page (omit when searching with query)"),
       from: z.number().min(0).optional().describe("Where the part to save starts, in seconds of the video"),
       to: z.number().min(0).optional().describe("Where it ends"),
       height: z.number().int().min(144).max(4320).optional().describe("The tallest picture to save, in pixels; default 1080"),
       captionsFrom: z.number().min(0).optional().describe("Read the captions from this second on; default 0"),
       path: z.string().optional().describe("Where to save the part in the task artifact directory; default video-<host>-<time>.mp4"),
     },
-    async ({ url, from, to, height, captionsFrom, path }) => {
+    async ({ query, limit, url, from, to, height, captionsFrom, path }) => {
+      if ((query === undefined) === (url === undefined)) {
+        return errorText("Pass either `query` to search public videos, or `url` to inspect or clip a video.");
+      }
+      if (query !== undefined) {
+        if (from !== undefined || to !== undefined || height !== undefined || captionsFrom !== undefined || path !== undefined) {
+          return errorText("`from`, `to`, `height`, `captionsFrom` and `path` only apply when passing a video `url`.");
+        }
+        type SearchItem = {
+          index: number; url: string; title: string; channel?: string; duration?: number;
+          views?: number; uploaded?: string; thumbnailUrl?: string;
+          thumbnail?: { mimeType: string; data: string };
+        };
+        const found = await deps.client.post<{ query: string; results: SearchItem[] }>(
+          `/projects/${deps.projectId}/web-videos/search`,
+          { query, ...(limit !== undefined && { limit }), thumbnails: deps.caps.images },
+        );
+        const items = found.results.map(({ thumbnail: _thumb, ...rest }) => rest);
+        const content: ToolResult["content"] = [{ type: "text", text: JSON.stringify({ query: found.query, results: items }) }];
+        if (deps.caps.images) {
+          for (const item of found.results) {
+            if (!item.thumbnail) continue;
+            const dur = item.duration !== undefined ? `${Math.round(item.duration)}s` : undefined;
+            const meta = [item.channel, dur].filter(Boolean).join(" · ");
+            content.push({ type: "text", text: `[${item.index}] ${item.title}${meta ? ` (${meta})` : ""}` });
+            content.push({ type: "image", mimeType: item.thumbnail.mimeType, data: item.thumbnail.data });
+          }
+        }
+        return { content };
+      }
+      if (limit !== undefined) {
+        return errorText("`limit` only applies when searching with `query`.");
+      }
       type About = { url: string; title: string; channel?: string; duration?: number; uploaded?: string; license?: string; width?: number; height?: number;
         chapters?: Array<{ start: number; end: number; title: string }>; description?: string };
       const read = await deps.client.post<{ video: About; captions?: { language: string; automatic: boolean; text: string; next?: number };
