@@ -21,9 +21,9 @@ concurrency:
   group: >-
     ${{ github.workflow }}-${{
       (github.event_name != 'push' || github.run_attempt != '1') && github.run_id ||
-      (vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed') && github.ref ||
+      (vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed' && vars.SCARLET_STABLE_RELEASES != 'macos-signed') && github.ref ||
       'stable' }}
-  cancel-in-progress: ${{ github.event_name == 'push' && github.run_attempt == '1' && vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed' }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.run_attempt == '1' && vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed' && vars.SCARLET_STABLE_RELEASES != 'macos-signed' }}
 
 jobs:
   ci:
@@ -63,7 +63,7 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           case "$SIGNING" in
-            true|updater-signed) echo "signing=$SIGNING" >> "$GITHUB_OUTPUT" ;;
+            true|updater-signed|macos-signed) echo "signing=$SIGNING" >> "$GITHUB_OUTPUT" ;;
             *) echo "signing=false" >> "$GITHUB_OUTPUT" ;;
           esac
 
@@ -71,8 +71,9 @@ jobs:
     needs: version
     uses: ./.github/workflows/desktop-build.yml
     with:
-      release: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.version.outputs.signing == 'true' || needs.version.outputs.signing == 'updater-signed') }}
-      platform_signing: ${{ needs.version.outputs.signing == 'true' }}
+      release: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.version.outputs.signing == 'true' || needs.version.outputs.signing == 'updater-signed' || needs.version.outputs.signing == 'macos-signed') }}
+      macos_signing: ${{ needs.version.outputs.signing == 'true' || needs.version.outputs.signing == 'macos-signed' }}
+      windows_signing: ${{ needs.version.outputs.signing == 'true' }}
       version: ${{ needs.version.outputs.version }}
       early_access: ${{ github.event_name == 'workflow_dispatch' && inputs.early_access_version != '' }}
     secrets:
@@ -90,7 +91,7 @@ jobs:
 
   publish:
     needs: [version, build, linux, ci]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.version.outputs.signing == 'true' || needs.version.outputs.signing == 'updater-signed')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.version.outputs.signing == 'true' || needs.version.outputs.signing == 'updater-signed' || needs.version.outputs.signing == 'macos-signed')
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -140,6 +141,6 @@ jobs:
       - name: Publish the verified macOS, Windows and Ubuntu installers together
         env:
           GH_TOKEN: ${{ github.token }}
-          UPDATER_SIGNED_ONLY: ${{ needs.version.outputs.signing == 'updater-signed' }}
+          RELEASE_SIGNING: ${{ needs.version.outputs.signing }}
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: node .github/scripts/publish-desktop-release.mjs "$RELEASE_VERSION" installers

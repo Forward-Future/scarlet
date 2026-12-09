@@ -84,7 +84,7 @@ async function fixture(t) {
     throw new Error("Unexpected API request: " + method + " " + route);
   };
   return Object.assign(state, { directory, fetchImpl, publish: (options = {}) => publishDesktopRelease({ version, directory,
-    repository: "Forward-Future/scarlet", sha, token: "fixture-token", fetchImpl, retryDelayMs: 0, log: () => {}, ...options }) });
+    repository: "Forward-Future/scarlet", sha, token: "fixture-token", signing: "true", fetchImpl, retryDelayMs: 0, log: () => {}, ...options }) });
 }
 
 test("publishes one verified stable release and leaves a subsequent rerun read-only", async t => {
@@ -119,11 +119,29 @@ test("drafts, previews and numerically older releases do not block a new stable 
 
 test("the updater-signed release discloses OS signing and includes the same verified update feed", async t => {
   const remote = await fixture(t);
-  await remote.publish({ updaterSignedOnly: true });
+  await remote.publish({ signing: "updater-signed" });
+  assert.match(remote.release.body, /ad hoc signed and have not been notarized by Apple/);
   assert.match(remote.release.body, /Both Windows installers are unsigned/);
   assert.match(remote.release.body, /Restart to update/);
   assert.match(remote.release.body, /0\.1\.20.*once/);
   assert.ok(remote.assets.some(asset => asset.name === "latest.json"));
+});
+
+test("the macos-signed release warns only Windows users and includes the verified update feed", async t => {
+  const remote = await fixture(t);
+  await remote.publish({ signing: "macos-signed" });
+  assert.match(remote.release.body, /signed with Developer ID and notarized by Apple/);
+  assert.match(remote.release.body, /Both Windows installers are unsigned\. Windows may display a publisher warning/);
+  assert.doesNotMatch(remote.release.body, /ad hoc signed|not been notarized|Your operating system may display/);
+  assert.ok(remote.assets.some(asset => asset.name === "latest.json"));
+});
+
+test("refuses to publish with a missing or unrecognized signing mode", async t => {
+  const remote = await fixture(t);
+  for (const signing of [undefined, "false", "unknown"]) {
+    await assert.rejects(remote.publish({ signing }), /RELEASE_SIGNING/);
+  }
+  assert.deepEqual(remote.writes, []);
 });
 
 test("resumes a partial draft and recovers an empty interrupted upload", async t => {

@@ -6,9 +6,12 @@ on:
       release:
         required: true
         type: boolean
-      platform_signing:
+      macos_signing:
+        required: true
         type: boolean
-        default: true
+      windows_signing:
+        required: true
+        type: boolean
       early_access:
         type: boolean
         default: false
@@ -28,23 +31,27 @@ jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    # Apple's first notarization can take several hours.
+    timeout-minutes: ${{ inputs.release && matrix.sign && startsWith(matrix.os, 'macos-') && 360 || 90 }}
     if: ${{ !inputs.release || (!inputs.early_access && github.event_name == 'push' && github.ref == 'refs/heads/main') }}
-    environment: ${{ inputs.release && inputs.platform_signing && 'release' || 'desktop-build' }}
+    environment: ${{ inputs.release && matrix.sign && 'release' || 'desktop-build' }}
     strategy: &desktop-targets
       fail-fast: false
       matrix:
         include:
           - name: Windows x64
             os: windows-latest
+            sign: ${{ inputs.windows_signing }}
             triple: x86_64-pc-windows-msvc
             arch: x64
           - name: macOS Apple Silicon
             os: macos-15
+            sign: ${{ inputs.macos_signing }}
             triple: aarch64-apple-darwin
             arch: arm64
           - name: macOS Intel
             os: macos-15-intel
+            sign: ${{ inputs.macos_signing }}
             triple: x86_64-apple-darwin
             arch: x86_64
     env:
@@ -134,7 +141,7 @@ jobs:
           path: |
             apps/desktop/src-tauri/binaries/chrome-headless-shell
             apps/desktop/src-tauri/binaries/.pinned-chrome.json
-          key: pinned-chrome-${{ matrix.triple }}-signing-${{ inputs.release && inputs.platform_signing }}-${{ hashFiles('apps/desktop/scripts/fetch-chrome.mjs') }}
+          key: pinned-chrome-${{ matrix.triple }}-signing-${{ inputs.release && matrix.sign }}-${{ hashFiles('apps/desktop/scripts/fetch-chrome.mjs') }}
 
       - name: Fetch the headless browser for motion graphics
         run: node apps/desktop/scripts/fetch-chrome.mjs --target ${{ matrix.triple }}
@@ -273,7 +280,7 @@ jobs:
           node apps/desktop/scripts/smoke-engine.mjs "apps/desktop/src-tauri/target/${{ matrix.triple }}/release" "$env:RUNNER_TEMP/scarlet-media-tools"
 
       - name: Sign and notarize the Mac release
-        if: inputs.release && inputs.platform_signing && runner.os == 'macOS'
+        if: inputs.release && matrix.sign && runner.os == 'macOS'
         shell: bash
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -285,7 +292,7 @@ jobs:
         run: bash .github/scripts/sign-macos-release.sh "${{ matrix.triple }}"
 
       - name: Sign the Windows application and installers
-        if: inputs.release && inputs.platform_signing && runner.os == 'Windows'
+        if: inputs.release && matrix.sign && runner.os == 'Windows'
         shell: pwsh
         env:
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}

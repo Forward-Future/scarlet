@@ -96,9 +96,12 @@ The repository Actions variable `SCARLET_STABLE_RELEASES` controls what a succes
 
 - `false` or unset runs CI and builds installers for testing.
 - `updater-signed` publishes verified updates while OS publisher accounts are being set up. The first download has an ad hoc Mac signature or an unsigned Windows installer. The release page discloses the publisher warnings.
-- `true` also signs and notarizes the Mac application with Apple Developer ID and signs the Windows packages with Azure Artifact Signing. Both signing jobs must succeed.
+- `macos-signed` signs both Mac apps and disk images with Apple Developer ID and requires successful notarization before publishing. Windows installers stay unsigned and the release page warns Windows users. The updater still verifies every platform.
+- `true` also signs the Windows packages with Azure Artifact Signing. Both platforms must pass signing before publication.
 
-For the `true` setting, configure the `APPLE_CERTIFICATE` (base64-encoded Developer ID Application P12), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` (app-specific) and `APPLE_TEAM_ID` secrets. For Windows, provision an Azure Artifact Signing public-trust profile, grant its app registration the Certificate Profile Signer role, and set the `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET` secrets. Set `WINDOWS_SIGNING_ENDPOINT`, `WINDOWS_SIGNING_ACCOUNT` and `WINDOWS_SIGNING_PROFILE` as environment variables. A manual Desktop run on a branch checks packaging. [Desktop workflow](../.github/workflows/desktop.yml)
+For `macos-signed` and `true`, add these secrets to the main-only `release` environment before switching modes. Set `APPLE_CERTIFICATE` (base64-encoded Developer ID Application P12), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` (app-specific) and `APPLE_TEAM_ID`.
+
+For `true`, also provision an Azure Artifact Signing public-trust profile, grant its app registration the Certificate Profile Signer role, and set the `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET` secrets. Set `WINDOWS_SIGNING_ENDPOINT`, `WINDOWS_SIGNING_ACCOUNT` and `WINDOWS_SIGNING_PROFILE` as environment variables. A manual Desktop run on a branch checks packaging. [Desktop workflow](../.github/workflows/desktop.yml)
 
 ### WinGet
 
