@@ -332,7 +332,9 @@ export function segmentFiles(ctx: Ctx, id: string): string[] {
  * Claim all selected rebuildable caches (segments, finished unowned renders, proxies, and unreferenced graphic drafts)
  * inside a DB write transaction so nothing can reuse a file that is about to be unlinked.
  */
-export function claimProjectCache(ctx: Ctx, id: string, scopes: readonly StorageCacheScope[] = ALL_CACHE_SCOPES): string[] {
+export function claimProjectCache(
+  ctx: Ctx, id: string, scopes: readonly StorageCacheScope[] = ALL_CACHE_SCOPES, opts?: { automatic?: boolean },
+): string[] {
   const scopeSet = new Set(scopes);
   const claimed: string[] = [];
   if (scopeSet.has("segments")) {
@@ -343,7 +345,8 @@ export function claimProjectCache(ctx: Ctx, id: string, scopes: readonly Storage
     claimed.push(...claimFromDir(ctx, id, checkedSubdir(ctx, id, "renders"), "the rendered cache", name => renderFileName.test(name) && !keep.has(name)));
   }
   if (scopeSet.has("proxies")) {
-    claimed.push(...claimFromDir(ctx, id, checkedSubdir(ctx, id, "proxies"), "the playback proxy", name => proxyFileName.test(name), name => proxyDirName.test(name)));
+    claimed.push(...claimFromDir(ctx, id, checkedSubdir(ctx, id, "proxies"), "the playback proxy",
+      name => proxyFileName.test(name) && (!opts?.automatic || !requiredPlaybackProxy(ctx, id, name)), name => proxyDirName.test(name)));
   }
   if (scopeSet.has("unusedGraphics")) {
     claimed.push(...claimUnusedGraphics(ctx, id, unusedGraphics(ctx, id)));
@@ -609,6 +612,12 @@ function playbackBytes(info: Stats, links: Map<string, number>) {
   return remaining === 0 ? info.size : 0;
 }
 
+/** Older recordings play this file directly. Without it the player can only try the original, which may not decode. */
+function requiredPlaybackProxy(ctx: Ctx, id: string, name: string) {
+  return name.startsWith("med_") && !!ctx.db.prepare(`SELECT 1 FROM media
+    WHERE id = ? AND project_id = ? AND json_extract(json, '$.previewMode') IS NULL`).get(basename(name, ".mp4"), id);
+}
+
 /** Read recognized finished files only. Keep the working set to one folder, with bounded async disk reads. */
 async function playbackFiles(ctx: Ctx, id: string, folder: PlaybackFolder, nowMs: number, measure?: Map<string, number>) {
   const dir = checkedSubdir(ctx, id, folder);
@@ -632,6 +641,7 @@ async function playbackFiles(ctx: Ctx, id: string, folder: PlaybackFolder, nowMs
     if (pauseBudgetScan(ctx)) return;
     await Promise.all(names.slice(i, i + CACHE_BATCH).map(async name => {
       if (previews && !previews.has(name)) return;
+      if (folder === "proxies" && requiredPlaybackProxy(ctx, id, name)) return;
       const info = await lstatOf(join(dir, name));
       if (!info?.isFile() || !info.size) return;
       if (measure) bytes += playbackBytes(info, measure);
@@ -691,6 +701,7 @@ async function trimPlaybackCache(ctx: Ctx, projects: { id: string }[], nowMs: nu
         for (const file of files.cold.slice(i, i + CACHE_BATCH)) {
           if (needed <= 0) break;
           if (protectedRenders?.names.has(file.name)) continue;
+          if (folder === "proxies" && requiredPlaybackProxy(ctx, id, file.name)) continue;
           const src = join(dir, file.name);
           const dst = join(dir, CLAIMED + file.name);
           try {
@@ -807,7 +818,7 @@ export async function pruneCaches(ctx: Ctx, opts: PruneOptions = {}): Promise<Pr
           try {
             claimed = ctx.db.transaction(() => {
               if (!liveProject.get(p.id) || projectBusy(ctx, p.id)) return [];
-              return claimProjectCache(ctx, p.id, pass);
+              return claimProjectCache(ctx, p.id, pass, { automatic: true });
             }, "immediate")();
           } catch {
             continue;

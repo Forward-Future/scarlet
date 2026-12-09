@@ -11,6 +11,11 @@ import { compactStoredGraphics, prepareGraphicMovie } from "./graphicStorage.js"
 import { storeVersion } from "./timeline.js";
 import * as disk from "./diskSpace.js";
 
+vi.mock("node:fs", async original => {
+  const fs = await original<typeof import("node:fs")>();
+  return { ...fs, linkSync: vi.fn(fs.linkSync), renameSync: vi.fn(fs.renameSync) };
+});
+
 let root: string, project: string, path: string, movie: Buffer, app: ScarletApp;
 const id = "med_title";
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -117,6 +122,39 @@ it("rechecks active work at installation and rolls back a failed database commit
   expect(readdirSync(ctx.paths.tmp)).toEqual([]);
   ctx.db.exec("DROP TRIGGER reject_update");
   expect(await compactStoredGraphics(ctx)).toBe(1);
+});
+
+it("stops converting graphics on a volume that cannot link the original", async () => {
+  const { ctx } = app;
+  const second = "med_second";
+  writeFileSync(join(ctx.paths.media(project), second + ".mov"), movie);
+  ctx.repos.projects.putMedia(project, { ...ctx.repos.projects.getMedia(id)!, id: second, path: second + ".mov" }, "ready");
+  const inspected = new Map<string, string>();
+  const unsupported = new Set<number>();
+  vi.mocked(linkSync).mockImplementationOnce(() => { throw Object.assign(new Error("unsupported"), { code: "ENOTSUP", syscall: "link" }); });
+  expect(await compactStoredGraphics(ctx, inspected, unsupported)).toBe(0);
+  expect(await compactStoredGraphics(ctx, inspected, unsupported)).toBe(0);
+  expect(disk.freeDiskBytes).toHaveBeenCalledTimes(1);
+  expect(readFileSync(path)).toEqual(movie);
+  expect(readdirSync(ctx.paths.tmp)).toEqual([]);
+});
+
+it("does not keep rewriting a graphic that cannot be replaced, but retries a busy file", async () => {
+  const { ctx } = app;
+  const inspected = new Map<string, string>();
+  vi.mocked(renameSync).mockImplementationOnce(() => { throw Object.assign(new Error("read only"), { code: "EROFS", syscall: "rename" }); });
+  expect(await compactStoredGraphics(ctx, inspected)).toBe(0);
+  expect(await compactStoredGraphics(ctx, inspected)).toBe(0);
+  expect(disk.freeDiskBytes).toHaveBeenCalledTimes(1);
+  expect(readFileSync(path)).toEqual(movie);
+  expect(ctx.repos.projects.getMedia(id)?.hash).toBe(hash(movie));
+  expect(readdirSync(ctx.paths.tmp)).toEqual([]);
+
+  // A new session can pick it up after the drive is writable again.
+  inspected.clear();
+  vi.mocked(renameSync).mockImplementationOnce(() => { throw Object.assign(new Error("busy"), { code: "EBUSY", syscall: "rename" }); });
+  expect(await compactStoredGraphics(ctx, inspected)).toBe(0);
+  expect(await compactStoredGraphics(ctx, inspected)).toBe(1);
 });
 
 it("finishes an interrupted swap and keeps the backup if the installed file was damaged", async () => {

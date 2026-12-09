@@ -274,6 +274,29 @@ it("includes completed playback renders but leaves the current preview, exports,
   for (const file of keep) expect(existsSync(file)).toBe(true);
 });
 
+it("keeps the only playable preview of an older recording out of the playback budget", async () => {
+  const { ctx } = workspace;
+  const dir = ctx.paths.proxies(id);
+  const camera = { id: "med_camera", name: "Camera", kind: "video" as const, path: "camera.mxf", duration: 90 };
+  writeFileSync(join(ctx.paths.media(id), camera.path), "original");
+  ctx.repos.projects.putMedia(id, camera, "ready");
+  const legacy = agedFile(dir, camera.id + ".mp4", 72, 100);
+  const cached = agedFile(dir, "cached-" + "a".repeat(64) + ".mp4", 48, 10);
+  const opts = { freeBytes: 100 * 1024 ** 3, playbackBudgetBytes: 10 };
+
+  // A protected preview must not cause eviction of other files.
+  expect(await pruneCaches(ctx, opts)).toEqual({ removed: 0, reclaimedBytes: 0 });
+  expect(await pruneCaches(ctx, { ...opts, playbackBudgetBytes: 1 })).toEqual({ removed: 1, reclaimedBytes: 10 });
+  expect(existsSync(cached)).toBe(false);
+  // The same scheduled run can move on to low-disk relief.
+  expect(await pruneCaches(ctx, { freeBytes: 0 })).toEqual({ removed: 0, reclaimedBytes: 0 });
+  expect(existsSync(legacy)).toBe(true);
+
+  ctx.repos.projects.putMedia(id, { ...camera, previewMode: "on-demand" }, "ready");
+  expect(await pruneCaches(ctx, opts)).toEqual({ removed: 1, reclaimedBytes: 100 });
+  expect(existsSync(legacy)).toBe(false);
+});
+
 it("defers budget cleanup during playback, active work and offline media, then retries", async () => {
   const { ctx } = workspace;
   const segment = agedFile(ctx.paths.segments(id), "a".repeat(64) + ".mp4", 4);
