@@ -25,6 +25,9 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           node-version: 22
+      # Under a second: the linter's correctness rules (.oxlintrc.json), before anything is built.
+      - name: Lint
+        run: pnpm lint
       # Workspace builds run tsc in dependency order. The renderer type-checks before Vite builds it.
       - name: Build and type-check the workspace
         run: pnpm -r build
