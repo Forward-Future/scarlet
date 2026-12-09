@@ -17,6 +17,7 @@ import { pictureDecoder, pictureLane } from "./services/pictureWork.js";
 import { previewPictures, previewIdentity } from "./services/previewPictures.js";
 import * as pictureCopies from "./services/previewPictures.js";
 import { createTask } from "./services/tasks.js";
+import { claimTask } from "./services/taskQueue.js";
 
 let directory: string, workspace: ScarletApp, client: ScarletClient;
 let projectId: string, base: string;
@@ -720,7 +721,8 @@ it("requires another look before framing a shot whose overlay changed sides", as
   ctx.repos.projects.initializeHead(id, null, version);
   const queued = createTask(ctx, { projectId: id, kind: "edit", agent: ctx.settings().defaultAgent,
     instruction: "Frame the presenter beside the card.", createdBy: { type: "human", name: "Editor" } });
-  const task = ctx.repos.tasks.put({ ...queued, state: "claimed", startedAt: new Date().toISOString() });
+  const { host } = await client.registerHost({ name: "Framing", platform: "test", agents: [{ id: queued.agent, installed: true }] });
+  const task = claimTask(ctx, host, queued.id)!;
   const editor = new Client({ name: "test", version: "1" });
   const [engineSide, editorSide] = InMemoryTransport.createLinkedPair();
   const server = createScarletMcpServer(client, { projectId: id, task, taskId: task.id, author: { type: "agent", name: "Editor" }, fetch: fetchFromWorkspace });
