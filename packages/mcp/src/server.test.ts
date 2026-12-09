@@ -121,6 +121,77 @@ describe("MCP file tools", () => {
     }
   });
 
+  it("searches public images with thumbnails and downloads a chosen image into the artifact directory", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-artifact-test-"));
+    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.from("portrait")]);
+    const extra = mock.state.extra;
+    mock.state.extra = async (rec, res) => {
+      if (rec.path.endsWith("/web-images/search")) {
+        const body = rec.body as { query: string; thumbnails?: boolean };
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          query: body.query,
+          results: [{
+            index: 1,
+            source: "wikipedia",
+            title: "Bernhard Riemann",
+            pageUrl: "https://commons.wikimedia.org/wiki/File:Georg_Friedrich_Bernhard_Riemann.jpeg",
+            imageUrl: "https://upload.wikimedia.org/wikipedia/commons/8/82/Georg_Friedrich_Bernhard_Riemann.jpeg",
+            width: 903,
+            height: 986,
+            mimeType: "image/jpeg",
+            license: "Public domain",
+            ...(body.thumbnails !== false && { thumbnail: { mimeType: "image/jpeg", data: jpeg.toString("base64") } }),
+          }],
+        }));
+        return true;
+      }
+      if (rec.path.endsWith("/web-images/download")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          url: "https://upload.wikimedia.org/wikipedia/commons/8/82/Georg_Friedrich_Bernhard_Riemann.jpeg",
+          mimeType: "image/jpeg",
+          ext: ".jpg",
+          width: 903,
+          height: 986,
+          size: jpeg.length,
+          data: jpeg.toString("base64"),
+        }));
+        return true;
+      }
+      return extra ? extra(rec, res) : false;
+    };
+    const run = Task.parse({ id: "tsk_edit_img", projectId: "prj_test", kind: "edit", agent: "claude", state: "running", instruction: "Find a portrait of Riemann",
+      createdBy: { type: "human", name: "Editor" } });
+    const c = await connect(run.id, dir, run);
+    try {
+      const search = await c.callTool({ name: "web_image", arguments: { query: "Bernhard Riemann", limit: 3 } }) as CallToolResult;
+      expect(search.isError).toBeFalsy();
+      const firstText = (search.content[0] as { type: "text"; text: string }).text;
+      const parsed = JSON.parse(firstText);
+      expect(parsed.results).toHaveLength(1);
+      expect(parsed.results[0]).toMatchObject({ title: "Bernhard Riemann", license: "Public domain" });
+      expect(parsed.results[0].thumbnail).toBeUndefined();
+      expect((search.content[1] as { type: "text"; text: string }).text).toContain("[1] Bernhard Riemann");
+      const images = search.content.filter(item => item.type === "image");
+      expect(images).toEqual([{ type: "image", mimeType: "image/jpeg", data: jpeg.toString("base64") }]);
+
+      const dl = await c.callTool({ name: "web_image", arguments: { url: "https://upload.wikimedia.org/wikipedia/commons/8/82/Georg_Friedrich_Bernhard_Riemann.jpeg" } }) as CallToolResult;
+      expect(dl.isError).toBeFalsy();
+      const saved = JSON.parse(textOf(dl));
+      expect(saved.path).toMatch(/image-upload\.wikimedia\.org-\d+\.jpg$/);
+      expect(saved).toMatchObject({ width: 903, height: 986, mimeType: "image/jpeg", source: { url: saved.url, capture: saved.path } });
+      expect(await readFile(saved.path)).toEqual(jpeg);
+
+      const bad = await c.callTool({ name: "web_image", arguments: { query: "x", url: "https://example.com/a.jpg" } }) as CallToolResult;
+      expect(bad.isError).toBe(true);
+    } finally {
+      mock.state.extra = extra;
+      await c.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("reads a video on the web, then saves the part asked for in the artifact directory with where it came from", async () => {
     const dir = await mkdtemp(join(tmpdir(), "scarlet-artifact-test-"));
     const mp4 = Buffer.from("....ftypisom part of the video");
@@ -129,6 +200,22 @@ describe("MCP file tools", () => {
     const extra = mock.state.extra;
     mock.state.extra = async (rec, res) => {
       if (!rec.path.includes("/web-videos")) return extra ? extra(rec, res) : false;
+      if (rec.path.endsWith("/web-videos/search")) {
+        const body = rec.body as { query: string; thumbnails?: boolean };
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          query: body.query,
+          results: [{
+            index: 1,
+            url: video.url,
+            title: video.title,
+            channel: video.channel,
+            duration: video.duration,
+            ...(body.thumbnails !== false && { thumbnail: { mimeType: "image/jpeg", data: jpeg.toString("base64") } }),
+          }],
+        }));
+        return true;
+      }
       if (rec.method === "GET") {
         res.writeHead(200, { "content-type": "application/octet-stream" });
         res.end(mp4);
@@ -145,6 +232,15 @@ describe("MCP file tools", () => {
       createdBy: { type: "human", name: "Editor" } });
     const c = await connect(run.id, dir, run);
     try {
+      const searched = await c.callTool({ name: "web_video", arguments: { query: "agents at work", limit: 3 } }) as CallToolResult;
+      expect(searched.isError).toBeFalsy();
+      const found = JSON.parse((searched.content[0] as { type: "text"; text: string }).text);
+      expect(found.results).toEqual([{ index: 1, url: video.url, title: video.title, channel: video.channel, duration: video.duration }]);
+      expect((searched.content[1] as { type: "text"; text: string }).text).toContain("[1] Agents at work");
+      expect(searched.content.filter(item => item.type === "image")).toEqual([{ type: "image", mimeType: "image/jpeg", data: jpeg.toString("base64") }]);
+      expect(((await c.callTool({ name: "web_video", arguments: { query: "agents", url: video.url } })) as CallToolResult).isError).toBe(true);
+      expect(((await c.callTool({ name: "web_video", arguments: { query: "agents", from: 0, to: 5 } })) as CallToolResult).isError).toBe(true);
+
       const about = await c.callTool({ name: "web_video", arguments: { url: video.url } }) as CallToolResult;
       expect(about.isError).toBeFalsy();
       const texts = (about.content as Array<{ type: string; text: string }>).map(part => part.text);
@@ -160,7 +256,7 @@ describe("MCP file tools", () => {
         source: { url: video.url, capture: said.path.replace(/\.mp4$/, ".jpg"), clip: { start: 31, end: 37.5 } } });
       expect([await readFile(said.path), await readFile(said.picture)]).toEqual([mp4, jpeg]);
       const sent = mock.requests.filter(r => r.path.includes("/web-videos")).map(r => [r.method, r.path.split("/web-videos")[1], r.body]);
-      expect(sent).toEqual([["POST", "", { url: video.url }], ["POST", "", { url: video.url, from: 31, to: 37.5 }], ["GET", "/part%201", undefined]]);
+      expect(sent).toEqual([["POST", "/search", { query: "agents at work", limit: 3, thumbnails: true }], ["POST", "", { url: video.url }], ["POST", "", { url: video.url, from: 31, to: 37.5 }], ["GET", "/part%201", undefined]]);
     } finally {
       mock.state.extra = extra;
       await c.close();
@@ -339,14 +435,14 @@ describe("tools/list", () => {
       try {
         const tools = await reachableTools(c);
         const names = tools.map(t => t.name);
-        expect([names.includes("web_capture"), names.includes("web_video"), names.includes("asset_add"), names.includes("timeline_propose"), names.includes("broll_make")], agent).toEqual([true, true, true, true, false]);
+        expect([names.includes("web_image"), names.includes("web_capture"), names.includes("web_video"), names.includes("asset_add"), names.includes("timeline_propose"), names.includes("broll_make")], agent).toEqual([true, true, true, true, true, false]);
         expect(Object.keys(tools.find(t => t.name === "asset_add")!.inputSchema.properties ?? {}), agent).toEqual(["path", "attachmentId", "kind", "provenance", "source"]);
       } finally { await c.close(); }
     }
     const check = await connect("tsk_check", undefined, Task.parse({ ...edit, id: "tsk_check", kind: "learning_check", context: { checksTaskId: edit.id } }));
     try {
       const names = (await check.listTools()).tools.map(t => t.name);
-      expect([names.includes("web_capture"), names.includes("web_video"), names.includes("asset_add")]).toEqual([false, false, false]);
+      expect([names.includes("web_image"), names.includes("web_capture"), names.includes("web_video"), names.includes("asset_add")]).toEqual([false, false, false, false]);
     } finally { await check.close(); }
   });
   it("registers every Scarlet tool with a description", async () => {
@@ -356,7 +452,7 @@ describe("tools/list", () => {
     // file tools: nothing imports from the artifact directory or captures a page. Only the check that reads a request
     // offers a rule, only a request with a model that can hear signed in has it listen, only one with a model that watches
     // signed in has it watch, and only one with work the editor gave another model hands it off.
-    expect(names).toEqual([...SCARLET_TOOL_NAMES].filter(n => !["source_audio", "listen", "watch_video", "watch", "playback_confirm", "hand_off", "learning_suggest", "asset_add", "web_capture", "web_video", "image_generate"].includes(n)).sort());
+    expect(names).toEqual([...SCARLET_TOOL_NAMES].filter(n => !["source_audio", "listen", "watch_video", "watch", "playback_confirm", "hand_off", "learning_suggest", "asset_add", "web_image", "web_capture", "web_video", "image_generate"].includes(n)).sort());
     for (const t of tools) expect(Object.keys(t.inputSchema.properties ?? {})).not.toContain("includeAudio");
     expect(JSON.stringify(tools)).not.toMatch(/\bWAV\b|can (hear|play)|accepts audio|consume audio/);
     for (const t of tools) expect(t.description?.length ?? 0).toBeGreaterThan(20);

@@ -22,6 +22,7 @@ import { telemetryConfig } from "./telemetry/config.js";
 import { bundledWhisperCli, bundledWhisperGpu, devWhisperCli, dictationWhisperModel, LocalWhisperModel } from "./transcribe/localModel.js";
 import { hasCrisperWhisper } from "./transcribe/localRuntime.js";
 import { ModelPrices } from "./repo/modelPrices.js";
+import type { PublicFetch } from "./services/publicWeb.js";
 
 /** Permission errors mean the owner may still be working in another desktop instance. */
 export function processIsAlive(pid: number): boolean {
@@ -178,6 +179,10 @@ export interface ServerOptions {
     oauthTimeoutMs?: number;
     uploadChunkBytes?: number;
     fetch?: typeof fetch;
+  };
+  /** Override for public-web image/thumbnail fetches (used by tests). */
+  webSearch?: {
+    fetchPublic?: PublicFetch;
   };
 }
 
