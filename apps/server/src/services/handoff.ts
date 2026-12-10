@@ -12,13 +12,20 @@ import {
   captionTracks, exactRate, handoffFileNames, handoffLosses, handoffRateWarnings, handoffReadMe, isDropFrameRate,
   styledCaptionFile, parseColor, timecodeFrames, timelineToSrt, toFcpxml, toOtio, usedMedia, type HandoffSource, type Project, type Timeline,
 } from "@scarlet/timeline";
-import type { HandoffFile } from "@scarlet/shared";
+import type { HandoffFile, HandoffResponse } from "@scarlet/shared";
+import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
 import { clip, humanDuration, logId } from "../logText.js";
 import { ffmpeg, ffprobe } from "../render/ffmpeg.js";
+import { handoffAudio } from "./handoffAudio.js";
 import { safeFileName } from "./fileName.js";
 import { getTransitionPack } from "./transitions.js";
+
+export const HandoffRequest = z.object({
+  folder: z.string().min(1).max(4096),
+  includeProcessedAudio: z.boolean().optional(),
+});
 
 /** What another app needs to know about a file that Scarlet's own record leaves out: its timecode and its sound. */
 async function probeForHandoff(file: string, info: BigIntStats, signal?: AbortSignal, unreadable?: (reason: string) => void) {
@@ -51,18 +58,12 @@ async function solidPng(color: string, width: number, height: number, signal?: A
     "-f", "image2pipe", "-c:v", "png", "pipe:1"], { signal });
 }
 
-export interface Handoff {
-  /** The folder's contents, paths relative to it. */
-  files: HandoffFile[];
-  /** Bytes of footage the folder copies. */
-  mediaBytes: number;
-}
-
 /**
  * Everything the hand-off folder holds. `folder` is where the desktop app will write it, so the timeline files can
  * link the copies by their full path, which every app opens without asking.
  */
-export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timeline, folder: string, signal?: AbortSignal): Promise<Handoff> {
+export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timeline, folder: string,
+  signal?: AbortSignal, includeProcessedAudio = false): Promise<HandoffResponse> {
   if (!isAbsolute(folder)) throw badRequest("handoff_folder", "Choose where to save the folder.");
   const started = Date.now();
   let unreadable = 0, stillsMade = 0;
@@ -161,12 +162,18 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
       styledFiles.push(path);
     }
   }
+  const audio = includeProcessedAudio ? await handoffAudio(ctx, project, timeline, sources, signal) : undefined;
+  if (audio) {
+    files.push(...audio.files);
+    mediaBytes += audio.mediaBytes;
+  }
   files.push({ path: "Read me.txt", text: handoffReadMe({
+    processedAudio: audio?.files.map(file => file.path),
     projectName: project.name, timelineFiles: { fcpxml, otio }, captionFiles, styledFiles,
     losses: handoffLosses(project, timeline, sources), warnings: handoffRateWarnings(project, timeline, sources),
   }) });
   ctx.log(`[export] hand-off of ${logId(project.id)} ready in ${humanDuration(Date.now() - started)}: ${assets.length} footage ${assets.length === 1 ? "file" : "files"}`
     + ` (${(mediaBytes / 1e6).toFixed(1)} MB), ${colors.length} colour ${colors.length === 1 ? "still" : "stills"} (${stillsMade} made, ${colors.length - stillsMade} reused),`
     + ` ${captions.length} caption ${captions.length === 1 ? "file" : "files"}${unreadable ? `, ${unreadable} ffprobe couldn’t read` : ""}`);
-  return { files, mediaBytes };
+  return { files, mediaBytes, ...(audio && { processedAudio: audio.files.length > 0, staging: audio.staging }) };
 }

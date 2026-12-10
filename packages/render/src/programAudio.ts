@@ -33,6 +33,8 @@ export interface ProgramAudioOptions extends RenderOptions {
   exportRange?: TimeRange;
   concurrency?: number;
   onMixWarning?: (warning: string) => void;
+  /** Put a lossless WAV in this handoff's staging directory. Only intermediate mixes use the shared cache. */
+  wavDirectory?: string;
 }
 
 // AAC consumes exact sample positions. N/SR/TB can round just below an integer
@@ -65,14 +67,25 @@ function audioMixPlan(project: Project, timeline: Timeline, range: TimeRange, ca
   return { timeline, range, samples, codec, file, trim, output };
 }
 
+/** The same mix before lossy encoding, with RF64 available for programs over 4 GiB. */
+function soundOutput(project: Project, staged: string, codec: string[]) {
+  const { sampleRate, audioChannels } = project.settings;
+  const wav = staged.endsWith(".wav");
+  return [
+    ...(wav ? ["-c:a", "pcm_s24le", "-rf64", "auto"] : codec),
+    "-ar", String(sampleRate), "-ac", String(audioChannels),
+    ...(wav ? [] : ["-movie_timescale", String(sampleRate)]), staged,
+  ];
+}
+
 async function checkProgramLength(staged: string, sampleRate: number, samples: number, opts: RenderOptions) {
   // A successful exit alone does not guarantee a complete soundtrack. Check the
-  // gapless MP4 clock before this file can be reused by playback or another export.
+  // exact length before handing it to another editor or reusing it. WAV has no start timestamp.
   const { stdout } = await runCapture(resolveFfprobe(opts.ffprobePath), [
     "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=start_pts,time_base,duration_ts", "-of", "json", staged,
   ], { signal: opts.signal });
   const audio = JSON.parse(stdout.toString()).streams?.[0];
-  if (audio?.time_base !== `1/${sampleRate}` || audio.start_pts !== 0 || audio.duration_ts !== samples) {
+  if (audio?.time_base !== `1/${sampleRate}` || (!staged.endsWith(".wav") && audio.start_pts !== 0) || audio.duration_ts !== samples) {
     throw new Error("The finished soundtrack does not match the edit’s length. Scarlet stopped before saving it.");
   }
 }
@@ -93,15 +106,15 @@ async function mixAudio(project: Project, plan: ReturnType<typeof audioMixPlan>,
 /** Render original samples. AAC encoder priming belongs to the complete program, never to an interior edit. */
 async function writeMix(project: Project, plan: ReturnType<typeof audioMixPlan>, opts: RenderOptions) {
   const { timeline, range, samples, codec, file, trim } = plan;
-  const { sampleRate, audioChannels } = project.settings;
-  return withStagedFile(file, "part.m4a", async temp => {
+  const { sampleRate } = project.settings;
+  return withStagedFile(file, "part" + path.extname(file), async temp => {
     const clock = plan.output === "program" ? sampleClock : "asetpts=N/SR/TB";
     const audioFilter = trim ? `atrim=start_sample=${trim.skip}:end_sample=${trim.skip + trim.samples},${clock}`
       : plan.output === "program" ? sampleClock : undefined;
     const graph = await buildFilterGraph(project, timeline, range, { ...opts, indexedInputs: opts.indexedInputs ?? true,
       audioOnly: true, pictureOnly: false, audioSamples: samples, audioFilter });
     try {
-      const args = ["-y", ...graph.args, "-map_chapters", "-1", ...codec, "-ar", String(sampleRate), "-ac", String(audioChannels), "-movie_timescale", String(sampleRate), temp];
+      const args = ["-y", ...graph.args, "-map_chapters", "-1", ...soundOutput(project, temp, codec)];
       await withStreamInfoFallback(args, opts.signal, actual => runFfmpeg(actual, { ffmpegPath: opts.ffmpegPath, signal: opts.signal }));
       if (plan.output === "program") await checkProgramLength(temp, sampleRate, trim?.samples ?? samples, opts);
       await publishRenderFile(temp, file, "cache", opts.signal);
@@ -206,8 +219,11 @@ async function mixProgram(project: Project, timeline: Timeline, cacheDir: string
   const masterEffects = masterSoundEffects(timeline);
   // A short cut list fits one FFmpeg graph. Bound the number of simultaneously open
   // decoders on busy cuts by mixing to sample-counted lossless segments instead.
+  const destination = (file: string) => opts.wavDirectory
+    ? path.join(opts.wavDirectory, path.basename(file, ".m4a") + ".wav") : file;
   if (countClips(audible) <= 16) {
-    return mixAudio(project, audioMixPlan(project, audible, mixed, cacheDir, "program", media, bitrate, trim), opts);
+    const plan = audioMixPlan(project, audible, mixed, cacheDir, "program", media, bitrate, trim);
+    return mixAudio(project, { ...plan, file: destination(plan.file) }, opts);
   }
   // Apply master bus effects once across the continuous concatenated soundtrack, never independently per 10 s segment.
   const mixes = sectionMixes(project, audible, timelineDuration(timeline), cacheDir, media, mixed);
@@ -218,13 +234,13 @@ async function mixProgram(project: Project, timeline: Timeline, cacheDir: string
     ...(hasRevisedSound(masterEffects) ? ["revised-sound"] : []),
     ...(trim ? [{ trim }] : []),
   ]));
-  const file = path.join(cacheDir, "program-" + key + ".m4a");
+  const file = destination(path.join(cacheDir, "program-" + key + ".m4a"));
   return cachedMix(file, opts, async signal => {
     const warnings: string[] = [];
     await mixSections(project, mixes, { ...opts, signal, onMixWarning: warning => warnings.push(warning) });
     // Another process may have finished the program while its sections were being mixed.
     if (await fileHasContent(file)) return warnings;
-    await withTempDir(opts.tempDir, "scarlet-sound-", temp => withStagedFile(file, "part.m4a", async staged => {
+    await withTempDir(opts.tempDir, "scarlet-sound-", temp => withStagedFile(file, "part" + path.extname(file), async staged => {
       const list = path.join(temp, "sound.txt");
       await fs.writeFile(list, files.map(concatFile).join("\n") + "\n");
       const chain = masterChain(masterEffects, project, opts);
@@ -237,7 +253,7 @@ async function mixProgram(project: Project, timeline: Timeline, cacheDir: string
           ].join(",")
         : sampleClock;
       await runFfmpeg(["-y", "-xerror", "-f", "concat", "-safe", "0", "-i", list, "-map", "0:a:0", "-map_chapters", "-1",
-        "-af", afChain, "-c:a", "aac", "-b:a", bitrate, "-ar", String(sampleRate), "-ac", String(audioChannels), "-movie_timescale", String(sampleRate), staged],
+        "-af", afChain, ...soundOutput(project, staged, ["-c:a", "aac", "-b:a", bitrate])],
         { ffmpegPath: opts.ffmpegPath, signal });
       await checkProgramLength(staged, sampleRate, trim?.samples ?? totalSamples, { ...opts, signal });
       await publishRenderFile(staged, file, "cache", signal);

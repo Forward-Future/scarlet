@@ -47,7 +47,7 @@
  *   GET    /projects/:id/versions/:v/export.otio         → application/json (OTIO)
  *   GET    /projects/:id/versions/:v/export.srt          → application/x-subrip (SubRip); ?trackId&start&end
  *   GET    /projects/:id/versions/:v/export.vtt          → text/vtt (WebVTT); ?trackId&start&end
- *   POST   /projects/:id/versions/:v/handoff { folder }  → HandoffResponse (the folder for finishing the edit in another app)
+ *   POST   /projects/:id/versions/:v/handoff { folder, includeProcessedAudio? }  → HandoffResponse (the folder for finishing the edit in another app)
  *
  *  Changes (the review loop)
  *   POST   /projects/:id/changes    ProposeChangeRequest → { change: Change, timeline: Timeline }
@@ -294,7 +294,13 @@ export interface ExpandMediaPathsResponse {
 }
 
 /** The folder for finishing the edit in DaVinci Resolve, Final Cut Pro or Premiere Pro, and the bytes of footage it copies. */
-export interface HandoffResponse { files: HandoffFile[]; mediaBytes: number; staging?: string }
+export interface HandoffResponse {
+  files: HandoffFile[];
+  mediaBytes: number;
+  staging?: string;
+  /** False on a silent timeline. Absent when WAVs were not requested or the project computer is too old. */
+  processedAudio?: boolean;
+}
 
 // ---------------------------------------------------------------------------
 // Renders

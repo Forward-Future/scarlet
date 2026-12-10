@@ -432,6 +432,14 @@ it("refuses a handoff without a folder", async () => {
   expect(await api("POST", path("/versions/head/handoff"), { folder: "x".repeat(4097) })).toMatchObject({ status: 400 });
 });
 
+it("explains a requested WAV export when the timeline is silent", async () => {
+  const res = await api("POST", path("/versions/head/handoff"), { folder: directory, includeProcessedAudio: true });
+  expect(res.status).toBe(200);
+  expect(res.json.processedAudio).toBe(false);
+  expect(res.json.staging).toBeUndefined();
+  expect(res.json.files).toContainEqual({ path: "Read me.txt", text: expect.stringContaining("no audible tracks") });
+});
+
 it("lists the handoff folder for the version and logs the export", async () => {
   twoVersions();
   workspace.ctx.paths.ensureProject(project.id);

@@ -15,6 +15,7 @@ import { fromLinkedComputer } from "../devices/origin.js";
 import { ReceiveVideos } from "../devices/videoRequests.js";
 import { badRequest, forbidden, HttpError, notFound } from "../errors.js";
 import { AnalysisCache } from "../services/analysisCache.js";
+import { HandoffRequest } from "../services/handoff.js";
 import { requestAttempt } from "../services/taskAttempt.js";
 import { jsonBody, optionalNumberParam } from "./util.js";
 
@@ -203,11 +204,20 @@ export function deviceRoutes(ctx:Ctx) {
       } finally { if(importId) progress.delete(importId); }
     }
     const links=devices(ctx);
+    if (route.endsWith("/handoff") && c.req.method === "POST") {
+      const body = await jsonBody(c, HandoffRequest);
+      const response = await links.request(peer, route + url.search, { ...jsonRequest(body), signal: c.req.raw.signal });
+      if (!response.ok) return response;
+      const result = await response.json() as HandoffResponse;
+      if (body.includeProcessedAudio && result.processedAudio === undefined) {
+        throw new HttpError(409, "handoff_update_needed", "Update Scarlet on the project computer to include processed audio.");
+      }
+      return links.handoffs.stage(links, peer, result, c.req.raw.signal);
+    }
     const response=await links.request(peer, route+url.search,{method:c.req.method,headers:c.req.raw.headers,body:c.req.raw.body,signal:c.req.raw.signal});
     if (response.ok && c.req.method !== "GET" && c.req.method !== "HEAD" && /^\/api\/(?:projects|changes|media|notes|tasks)(?:\/|$)/.test(route)) {
       links.invalidateCatalog(peer);
     }
-    if (route.endsWith("/handoff") && c.req.method==="POST" && response.ok) return links.handoffs.stage(links,peer,await response.json() as HandoffResponse,c.req.raw.signal);
     return response;
   });
   return r;

@@ -115,3 +115,64 @@ it("aborts handoff probing instead of logging the file as unreadable", async () 
     expect(log).not.toHaveBeenCalled();
   } finally { read.mockRestore(); await rm(root, { recursive: true, force: true }); }
 });
+
+it("hands off sample-aligned, processed tracks and a mastered mix only on request", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "scarlet-handoff-wav-")));
+  try {
+    const rate = 48000;
+    const camera = join(root, "camera.mov");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=25:d=1",
+      "-f", "lavfi", "-i", "sine=frequency=440:duration=1:sample_rate=48000", "-ac", "2", "-c:v", "libx264", "-c:a", "pcm_s16le", camera]);
+    const ctx = { paths: { media: () => root, tmp: root, segments: () => join(root, "cache") }, options: {}, log() {} } as unknown as Ctx;
+    const project = createProject("Handoff", { width: 64, height: 64, fps: 25, sampleRate: rate, audioChannels: 2 });
+    project.media = [{ id: "cam", kind: "video", name: "Camera.mov", path: camera, storage: "linked", hasAudio: true, duration: 1 }];
+    const timeline = emptyTimeline(project.id);
+    timeline.tracks = [
+      { ...makeTrack("video", "...", "video"), clips: [{ ...makeMediaClip("cam", 0, 0.5, 0.5), audioFadeIn: 0.2 }],
+        effects: [{ type: "pan", enabled: true, params: { value: -1 } }] },
+      { ...makeTrack("audio", "/? ", "sound"), clips: [makeMediaClip("cam", 0.25, 0.75, 1.5)] },
+      { ...makeTrack("audio", "Muted", "muted"), muted: true, clips: [makeMediaClip("cam", 0, 1, 2)] },
+    ];
+    timeline.audioEffects = [{ type: "pan", enabled: true, params: { value: 1 } }];
+    const folder = join(root, "Transfer");
+    const basic = await buildHandoff(ctx, project, timeline, folder);
+    expect(basic.files.some(file => file.path.endsWith(".wav"))).toBe(false);
+    expect(basic.staging).toBeUndefined();
+    const result = await buildHandoff(ctx, project, timeline, folder, undefined, true);
+    const wavs = result.files.filter(file => file.path.startsWith("Processed audio/") && "source" in file);
+    expect(wavs.map(file => file.path)).toEqual(["Processed audio/Final mix.wav", "Processed audio/Track.wav", "Processed audio/Track 2.wav"]);
+    expect(result.staging).toBeTruthy();
+    let size = 0;
+    const tracks = [];
+    for (const file of wavs) {
+      if (!("source" in file)) throw new Error("Expected a WAV file");
+      size += file.size;
+      expect(file.size).toBeGreaterThanOrEqual(rate * 3 * 2 * 3);
+      expect(result.files.find(f => f.path === "Read me.txt")).toMatchObject({ text: expect.stringContaining(file.path) });
+      const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", file.source, "-f", "f32le", "-"]);
+      const samples = new Float32Array(stdout.buffer.slice(stdout.byteOffset, stdout.byteOffset + stdout.byteLength));
+      expect(samples.length).toBe(3 * 2 * rate);
+      tracks.push((time: number, channel: number) => {
+        const start = Math.round(time * rate) * 2 + channel;
+        let peak = 0;
+        for (let i = start; i < start + rate / 25; i += 2) peak = Math.max(peak, Math.abs(samples[i]!));
+        return peak;
+      });
+    }
+    expect(result.mediaBytes).toBe(basic.mediaBytes + size);
+    const [mix, voice, sound] = tracks;
+    expect(voice!(0.25, 0)).toBe(0);
+    expect(voice!(0.51, 0)).toBeLessThan(voice!(0.8, 0) * 0.2);
+    expect(voice!(0.8, 0)).toBeGreaterThan(0.05);
+    expect(voice!(0.8, 1)).toBe(0);
+    expect(voice!(1.6, 0)).toBe(0);
+    expect(sound!(0.8, 0)).toBe(0);
+    expect(sound!(1.6, 0)).toBeGreaterThan(0.05);
+    expect(mix!(0.8, 0)).toBe(0);
+    expect(mix!(1.3, 1)).toBe(0);
+    expect(mix!(1.6, 1)).toBeGreaterThan(0.05);
+    expect(mix!(2.5, 1)).toBe(0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

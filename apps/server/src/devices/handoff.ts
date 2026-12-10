@@ -22,13 +22,19 @@ const HandoffFileSchema = z.union([
 const HandoffResponseSchema = z.object({
   files: z.array(HandoffFileSchema).max(MAX_HANDOFF_FILES),
   mediaBytes: z.number().int().nonnegative().safe(),
-  staging: z.string().optional(),
+  staging: DeviceId.optional(),
+  processedAudio: z.boolean().optional(),
 });
 
+/** Generated WAVs and downloaded handoffs share the same cleanup after a save or interrupted transfer. */
+export function handoffStagingFolder(ctx: Ctx, id: string) {
+  return join(ctx.paths.tmp, "linked-handoffs", DeviceId.parse(id));
+}
+
 export class DeviceHandoffs {
-  private offered = new Map<string,{peer:string;file:string;size:number;until:number}>();
+  private offered = new Map<string,{peer:string;file:string;size:number;until:number;staging?:string}>();
   constructor(private ctx:Ctx) {}
-  private folder(id:string) { return join(this.ctx.paths.tmp,"linked-handoffs",DeviceId.parse(id)); }
+  private folder(id:string) { return handoffStagingFolder(this.ctx, id); }
   /** A linked computer may fetch the last file hours after the first. Every engine sharing the library
    * must leave that graphic at the advertised size until the offer expires. */
   private async reserveGraphics(result: HandoffResponse, until: number) {
@@ -63,23 +69,54 @@ export class DeviceHandoffs {
         throw new Error("Too many hand-off files are pending.");
       }
     };
-    checkCapacity();
-    await this.reserveGraphics(result, now + day);
-    checkCapacity();
+    try {
+      checkCapacity();
+      await this.reserveGraphics(result, now + day);
+      checkCapacity();
+    } catch (error) {
+      if (result.staging) await this.release(result.staging);
+      throw error;
+    }
     for(const file of result.files) if("source" in file) {
       const key=randomUUID();
-      this.offered.set(key,{peer,file:file.source,size:file.size,until:now+day});
+      this.offered.set(key,{peer,file:file.source,size:file.size,until:now+day,staging:result.staging});
       file.source=key;
     }
     return Response.json(result);
+  }
+  async releaseOffer(peer: string, id: string) {
+    let found = false;
+    for (const [key, file] of this.offered) if (file.peer === peer && file.staging === id) {
+      this.offered.delete(key);
+      found = true;
+    }
+    if (!found) throw notFound("Export files");
+    await this.release(id);
   }
   read(peer:string,id:string): Response {
     const file=this.offered.get(id);
     if(!file || file.peer!==peer || file.until<Date.now()) throw notFound("Export file");
     return new Response(Readable.toWeb(createReadStream(file.file)) as ReadableStream<Uint8Array>,{headers:{"content-length":String(file.size)}});
   }
-  async stage(links:DeviceLinks,peer:string,raw:unknown,signal:AbortSignal): Promise<Response> {
+  async stage(links: DeviceLinks, peer: string, raw: unknown, signal: AbortSignal): Promise<Response> {
     const result = HandoffResponseSchema.parse(raw) as HandoffResponse;
+    const id = randomUUID();
+    try {
+      await this.download(links, peer, result, this.folder(id), signal).finally(async () => {
+        // Once transferred or cancelled the project computer can discard its own temporary WAVs.
+        // After a broken connection its normal expiry cleanup will do this instead.
+        if (result.staging) await links.request(peer, "/handoff/" + result.staging, {
+          method: "DELETE", signal: AbortSignal.timeout(4000),
+        }, { skipOfflineMark: true }).catch(() => {});
+      });
+      signal.throwIfAborted();
+      return Response.json({ ...result, staging: id });
+    } catch (error) {
+      await this.release(id);
+      throw error;
+    }
+  }
+  private async download(links: DeviceLinks, peer: string, result: HandoffResponse, dir: string, signal: AbortSignal) {
     let totalBytes = 0;
     for (const file of result.files) {
       relativeFile(file.path);
@@ -88,17 +125,13 @@ export class DeviceHandoffs {
     if (totalBytes > 0) {
       await assertDiskSpace(this.ctx.paths.tmp, totalBytes + 32 * 1024 * 1024, "download a hand-off folder", this.ctx.options.env);
     }
-    const id=randomUUID(), dir=this.folder(id);
-    await mkdir(dir,{recursive:true,mode:0o700});
-    try {
-      for (const [i,file] of result.files.entries()) if("source" in file) {
-        const res=await links.request(peer,"/handoff/"+DeviceId.parse(file.source),{signal});
-        if(!res.ok) throw new Error("Couldn’t download a hand-off file.");
-        await receiveFile(dir,{name:String(i),size:file.size},res.body,signal);
-        file.source=join(dir,String(i));
-      }
-      return Response.json({...result,staging:id});
-    } catch(err) { await this.release(id); throw err; }
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    for (const [i, file] of result.files.entries()) if ("source" in file) {
+      const res = await links.request(peer, "/handoff/" + DeviceId.parse(file.source), { signal });
+      if (!res.ok) throw new Error("Couldn’t download a hand-off file.");
+      await receiveFile(dir, { name: String(i), size: file.size }, res.body, signal);
+      file.source = join(dir, String(i));
+    }
   }
   release(id:string) { return rm(this.folder(id),{recursive:true,force:true}); }
   async cleanup() {
