@@ -453,7 +453,7 @@ it("lets the editor configure Image generation (Automatic, Off, or a signed-in h
   }
 });
 
-it("keeps disconnected providers visible in Model selector and lets you sign in or sign in again", async () => {
+it("offers sign-in in the model selector only for disconnected providers", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
   const oldHosts = useHostsStore.getState();
@@ -491,10 +491,9 @@ it("keeps disconnected providers visible in Model selector and lets you sign in 
     expect(tabs.map(b => b.textContent?.trim())).toEqual(["Claude Code", "Gemini"]);
     expect(tabs[1]?.getAttribute("title")).toBe("Gemini · Not signed in");
     expect(tabs[1]?.getAttribute("aria-description")).toBe("Not signed in");
-    // Signed-in Claude Code offers Sign in again right in the provider bar.
-    expect(button("Sign in again")).toBeDefined();
-    await act(async () => button("Sign in again")!.click());
-    expect(startLogin).toHaveBeenCalledWith("claude");
+    expect(button("Sign in again")).toBeUndefined();
+    expect(button("Sign in with Claude")).toBeUndefined();
+    expect(button("Sign in with Google")).toBeUndefined();
     // Selecting disconnected Gemini shows its disconnected panel with one-click Sign in with Google.
     await act(async () => tabs[1]!.click());
     expect(container.querySelector('[data-provider-disconnected="gemini"]')?.textContent).toContain("Gemini isn’t signed in");
