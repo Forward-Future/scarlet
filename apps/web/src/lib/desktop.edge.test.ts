@@ -26,7 +26,7 @@ afterEach(() => {
 });
 
 it("names each command and passes its arguments as the desktop expects them", async () => {
-  const report = { description: "The export froze", about: "Export failed", page: "editor", onScreen: ["Export failed"] };
+  const report = { includeLogs: true, description: "The export froze", about: "Export failed", page: "editor", onScreen: ["Export failed"] };
   const pick = { agent: "codex", model: "gpt-5", effort: "high" } as const;
   const calls: [Promise<unknown>, string, Record<string, unknown> | undefined][] = [
     [desktop.measureProjectStorage([{ id: "prj_1", segments: [] } as never]), "measure_project_storage", { projects: [{ id: "prj_1", segments: [] }] }],
@@ -55,7 +55,7 @@ it("names each command and passes its arguments as the desktop expects them", as
     [desktop.revealPath("/Users/me/Movies"), "reveal_path", { path: "/Users/me/Movies" }],
     [desktop.exportLogs(), "export_logs", undefined],
     [desktop.sendProblemReport(report), "send_problem_report", { report }],
-    [desktop.sendProblemDetails({ reportId: "rep_1", description: "More" }), "send_problem_details", { details: { reportId: "rep_1", description: "More" } }],
+    [desktop.sendProblemDetails({ reportId: "rep_1", description: "More", includeLogs: false }), "send_problem_details", { details: { reportId: "rep_1", description: "More", includeLogs: false } }],
     [desktop.saveProblemReport(report), "save_problem_report", { report }],
     [desktop.pickFile("Choose a model"), "plugin:dialog|open", { options: { title: "Choose a model", multiple: false, directory: false } }],
     [desktop.pickFolder("Choose a folder"), "plugin:dialog|open", { options: { title: "Choose a folder", directory: true, multiple: false } }],

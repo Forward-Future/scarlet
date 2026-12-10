@@ -2,6 +2,7 @@ import type { MediaAsset } from "@scarlet/timeline";
 import { pct } from "../../lib/format";
 import { isLink } from "../../lib/pendingImports";
 import { useProjectStore } from "../../stores/project";
+import { SlowProgressReport } from "../shell/SlowProgressReport";
 import { ActivityProgress } from "../ui/primitives";
 import type { LocalImport } from "./UploadDropzone";
 
@@ -56,5 +57,8 @@ export function ImportProgress({ localImport, preparing }: {
     </div>
     {held ? <div role="status" className="mt-1.5 text-xs text-muted">{step}</div>
       : <ActivityProgress label={name ? `Import progress for ${name}` : "Import progress"} value={value}>{step}</ActivityProgress>}
+    {!held && value !== undefined && value < 1 && (
+      <SlowProgressReport key={localImport ? localImport.position : [preparing?.id, preparing?.preparation?.stage].join("/")} progress={value} />
+    )}
   </>;
 }

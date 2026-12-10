@@ -10,12 +10,14 @@ import {
 import { appLog, errorName } from "../../lib/appLog";
 import { activeDevice, api, errorMessage } from "../../lib/client";
 import { desktop } from "../../lib/desktop";
+import { PICTURE_DONE } from "../../lib/exportJobs";
 import { fmtBytes, pct, remainingTimeLabel } from "../../lib/format";
 import { cachedComputer } from "../../lib/linkedDevices";
 import type { ProjectData } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { useYouTubeStore } from "../../stores/youtube";
 import { ReportLink } from "../shell/ReportLink";
+import { SlowProgressReport } from "../shell/SlowProgressReport";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
 import { ActivityProgress, DotList, Icon, InlineError, Spinner } from "../ui/primitives";
 
@@ -270,12 +272,13 @@ export function YouTubePublishView({
     </div>
   );
 
+  const percent = Math.round((upload?.progress ?? 0) * 100);
+  const counting = upload?.phase === "rendering" && percent > 0 && percent < PICTURE_DONE;
   const progressContent = () => {
     if (!upload) return null;
     if (upload.phase === "queued") return "Preparing upload…";
     if (upload.phase === "rendering") {
-      const percent = Math.round(upload.progress * 100);
-      if (percent > 0 && percent < 97) {
+      if (counting) {
         const remaining = upload.remainingSeconds !== undefined ? remainingTimeLabel(upload.remainingSeconds) : "";
         return <DotList items={["Exporting…", pct(upload.progress), remaining || undefined]} />;
       }
@@ -305,6 +308,9 @@ export function YouTubePublishView({
             value={upload.phase === "queued" ? undefined : upload.progress}>
             {progressContent()}
           </ActivityProgress>
+          {(counting || (upload.phase === "uploading" && upload.progress < 1)) && (
+            <SlowProgressReport progress={`${upload.id}:${upload.phase}:${upload.progress}:${upload.bytesUploaded}`} />
+          )}
           {upload.reusedRender && upload.phase === "uploading" && (
             <p className="mt-1 text-[11px] text-dim">Reused your last export.</p>
           )}

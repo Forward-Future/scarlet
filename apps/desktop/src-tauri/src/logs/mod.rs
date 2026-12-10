@@ -1,8 +1,8 @@
 //! "Export logs…" (Settings → Advanced): one .zip a tester can send to whoever is helping them.
 //! It holds the log folder and a short system report. No media, projects or database.
 //!
-//! "Report a problem" (beside an error where it shows, the Help menu, Settings → Advanced and the screen a crash leaves)
-//! sends the same cleaned logs with the editor's own words straight to the Scarlet team (`send.rs`). Should that fail,
+//! "Report a problem" (beside an error, the Help menu, Settings → About and the screen a crash leaves)
+//! sends the editor's words and optionally the same cleaned logs to the Scarlet team (`send.rs`). Should that fail,
 //! it saves them as a bundle in Downloads instead.
 
 mod sanitize;
@@ -67,17 +67,30 @@ struct Bundle {
     bytes: Vec<u8>,
 }
 
+/// Existing clients sent diagnostics before they had an explicit choice.
+fn include_logs_by_default() -> bool {
+    true
+}
+
 /// What the editor wrote, and the error they were looking at when they asked to report it.
-#[derive(Debug, Default, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ReportWords {
     pub description: String,
+    /// Applies to all diagnostic context, both when sending and when saving a copy.
+    pub include_logs: bool,
     /// The error on screen where the report was asked for ("Couldn't finish: Claude Code stopped responding.").
     pub about: Option<String>,
     /// The page, as the window's log names it: its path and the names of its query parameters.
     pub page: Option<String>,
     /// The newest errors the window showed, oldest first, as its log records them.
     pub on_screen: Vec<String>,
+}
+
+impl Default for ReportWords {
+    fn default() -> Self {
+        Self { description: String::new(), include_logs: include_logs_by_default(), about: None, page: None, on_screen: Vec::new() }
+    }
 }
 
 impl ReportWords {
@@ -88,8 +101,19 @@ impl ReportWords {
         self.about.as_deref().map(str::trim).filter(|w| !w.is_empty()).map(|w| clip(w, ABOUT_CHARS))
     }
     fn on_screen(&self) -> Vec<String> {
+        if !self.include_logs {
+            return Vec::new();
+        }
         let start = self.on_screen.len().saturating_sub(ON_SCREEN_LINES);
         self.on_screen[start..].iter().map(|l| clip(l.trim(), PROBLEM_LINE_CHARS)).filter(|l| !l.is_empty()).collect()
+    }
+    /// Keep the engine token for redaction even when the editor declined all diagnostics.
+    async fn context(&self, state: &AppState, at: &str) -> (serde_json::Value, Option<String>) {
+        if self.include_logs {
+            system_report(state, at).await
+        } else {
+            (serde_json::Value::Null, state.engine.status().token)
+        }
     }
     /// The words as report.txt has them.
     fn text(&self) -> Option<String> {
@@ -155,6 +179,12 @@ fn recent_problems(logs: &[(String, Result<String, String>)]) -> Vec<String> {
 
 fn build_bundle(log_dir: &Path, system: &serde_json::Value, token: Option<&str>, words: Option<&ReportWords>) -> std::io::Result<Bundle> {
     let mut zip = Zip::new();
+    if let Some(report) = words.filter(|w| !w.include_logs) {
+        let header = format!("Scarlet {} ({} {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
+        let text = format!("{header}\n\n{}", report.text().unwrap_or_default());
+        zip.add("report.txt", redact(&text, token).as_bytes())?;
+        return Ok(Bundle { bytes: zip.finish() });
+    }
     zip.add("README.txt", README.as_bytes())?;
     let report = serde_json::to_string_pretty(system).unwrap_or_default();
     zip.add("system.json", redact(&report, token).as_bytes())?;
@@ -271,11 +301,11 @@ fn report_folder(data_dir: &Path) -> PathBuf {
     dirs::download_dir().filter(|d| d.is_dir()).unwrap_or_else(|| data_dir.join("reports"))
 }
 
-/// Save a problem report (the log bundle with the editor's words) to Downloads without asking where, when it couldn't
+/// Save a problem report with the chosen level of detail to Downloads without asking where, when it couldn't
 /// be sent. Returns where it went.
 #[tauri::command]
 pub async fn save_problem_report(state: State<'_, AppState>, report: ReportWords) -> Result<String, String> {
-    let (system, token) = system_report(&state, &crate::util::now_iso()).await;
+    let (system, token) = report.context(&state, &crate::util::now_iso()).await;
     let log_dir = state.paths.log_dir.clone();
     let folder = report_folder(&state.paths.data_dir());
     // Never the words: they are the editor's own, and they are in the .zip.
@@ -506,6 +536,7 @@ mod tests {
         log += "[2026-11-05][02:04:00][scarlet_desktop_lib::engine][ERROR] [ui] [error] 02:04:00.123 +2ms uncaught name=TypeError\n";
         std::fs::write(dir.path().join("scarlet-desktop.log"), log).unwrap();
         let words = ReportWords {
+            include_logs: true,
             description: "The export froze at 80% with key sk-ant-api03-AbCdEfGh1234 pasted".into(),
             about: Some("Export stopped: ffmpeg exited".into()),
             page: Some("/p/prj_demo?thread".into()),
@@ -542,6 +573,28 @@ mod tests {
         // Nothing written leaves report.txt out, and an export of logs never has one.
         let blank = build_bundle(dir.path(), &serde_json::json!({}), None, Some(&ReportWords { description: "   ".into(), ..Default::default() })).unwrap();
         assert!(!entry_names(&blank.bytes).contains(&"report.txt".to_string()));
+    }
+
+    #[test]
+    fn a_saved_report_without_logs_only_contains_the_redacted_report() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("scarlet-desktop.log"), format!("{RECORD} [engine] [task] tsk_123456789abc running\n")).unwrap();
+        let words: ReportWords = serde_json::from_value(serde_json::json!({
+            "includeLogs": false,
+            "description": "Export froze. Token: secretToken",
+            "about": "Failed to open /Users/ana/video.mp4",
+            "page": "/p/private",
+            "onScreen": ["unrelated error"],
+        })).unwrap();
+        let system = serde_json::json!({ "osVersion": "private system details" });
+        let bundle = build_bundle(dir.path(), &system, Some("secretToken"), Some(&words)).unwrap();
+        assert_eq!(entry_names(&bundle.bytes), ["report.txt"]);
+        let text = entry(&bundle.bytes, "report.txt");
+        assert!(text.contains(env!("CARGO_PKG_VERSION")) && text.contains(std::env::consts::OS));
+        assert!(text.contains("Export froze. Token: [redacted]") && text.contains("Failed to open ~/video.mp4"), "{text}");
+        for forbidden in ["secretToken", "unrelated error", "private", "tsk_123456789abc", "/Users/ana"] {
+            assert!(!text.contains(forbidden), "{text}");
+        }
     }
 
     #[test]

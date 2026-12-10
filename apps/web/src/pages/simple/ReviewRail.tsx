@@ -1,11 +1,12 @@
 import { ConversationButton, editConversation, WorkingStep, useConversationListRef, type ConversationList } from "./Conversations";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Task } from "@scarlet/shared";
 import { showRequestInChat } from "../../components/review/TimelineWorking";
 import { recordRevisionReceipt, useRevisionReceipt } from "../../lib/revisionNotices";
 import { AimRow, AimWords } from "../../components/review/AimRow";
 import { EditVersion } from "../../components/review/ThreadEdits";
 import { Icon } from "../../components/ui/primitives";
+import { ProgressReportPrompt } from "../../components/shell/SlowProgressReport";
 import { WorkingText } from "../../components/ui/WorkingText";
 import { clock as clockLabel } from "../../lib/format";
 import { isWorkingTask } from "../../lib/taskRun";
@@ -112,6 +113,12 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
   useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   const doneOpen = open.done;
   const paused = useProjectStore(s => s.current?.id === projectId ? !!s.current.project.editingPaused : false);
+  // Rows are buttons. Keep a single report link outside them, even if several requests stall.
+  const [delayed, setDelayed] = useState(0);
+  const onDelay = useCallback(() => {
+    setDelayed(n => n + 1);
+    return () => setDelayed(n => n - 1);
+  }, []);
   const { host, remember } = useConversationListRef(conversations.selected, conversations.rows);
   const openConversation = (id: string, button: HTMLButtonElement, row?: UnifiedRailRow) => {
     remember(button);
@@ -133,7 +140,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
           change={active ? undefined : r.thread.latest} since={active ? undefined : (r.thread.updatedAt || r.thread.createdAt)}
           paused={paused} active={open.working && !hidden} trailingDot />
         <WorkingText active={busy} className="review-work-step">{active && busy
-          ? <WorkingStep task={active} thread={r.thread} callTime={conversations.callTime} />
+          ? <WorkingStep onDelay={paused ? undefined : onDelay} task={active} thread={r.thread} callTime={conversations.callTime} />
           : busy ? "Working…" : paused ? "Paused" : "Queued"}</WorkingText>
       </> : undefined;
       return <ConversationButton key={r.thread.id} thread={r.thread} status={r.status} subtitle={r.subtitle} answer={section === "you" ? r.answer : undefined} answerTime={r.answerTime}
@@ -307,7 +314,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
                     change={!row.workingTaskIds?.length ? thread?.latest : undefined} since={row.workingSince}
                     paused={paused} active={expanded && !hidden} trailingDot />
                   <WorkingText active={row.busy && !row.asks} className="review-work-step">{activeTask && thread
-                    ? <WorkingStep task={activeTask} thread={thread} callTime={conversations.callTime} />
+                    ? <WorkingStep onDelay={paused ? undefined : onDelay} task={activeTask} thread={thread} callTime={conversations.callTime} />
                     : row.decision ?? statusWord ?? (row.busy ? "Working…" : paused ? "Paused" : "Queued")}</WorkingText>
                 </small> : <small className="review-poster-meta">
                   <span className={needTime ? "review-poster-time is-need" : "review-poster-time"}>{rowTime}</span>
@@ -387,6 +394,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
       <div className="review-sec-body" role="group" aria-label={name} hidden={!shown}>
         {key === "done" ? doneQuestions : workingConversations}
         {renderSectionList(key)}
+        {key === "working" && delayed > 0 && <ProgressReportPrompt />}
       </div>
     </>;
   };

@@ -18,6 +18,7 @@ import { Linked } from "../ui/Linked";
 import { Icon } from "../ui/primitives";
 import { WorkingText } from "../ui/WorkingText";
 import { ReportLink } from "../shell/ReportLink";
+import { SlowProgressReport } from "../shell/SlowProgressReport";
 import { RequestMetrics, Tokens } from "./RequestMetrics";
 
 export { RequestMetrics };
@@ -223,7 +224,8 @@ export function useWorkingProgress({ task, events: all, attempts, changes, callT
   // While the run waits on its recordings' transcripts, the line says how far along they are: the one figure there.
   const tasks = useProjectStore(s => s.current?.tasks);
   const media = useProjectStore(s => s.current?.media);
-  const transcripts = useMemo(() => {
+  const mediaPaused = useProjectStore(s => s.current?.project?.mediaPaused);
+  const transcriptProgress = useMemo(() => {
     if (doing !== TRANSCRIPT_WAIT) return;
     // The figure is of every recording the run has waited for, saved or not. Counted over the ones still pending, it
     // dropped back each time one of several transcripts was saved. One whose transcript couldn't be made is left out.
@@ -233,9 +235,9 @@ export function useWorkingProgress({ task, events: all, attempts, changes, callT
       if (data.done && data.failed) ids.delete(data.mediaId);
       else ids.add(data.mediaId);
     }
-    const progress = transcriptsProgress(tasks ?? [], media ?? [], [...ids]);
-    return progress && progress.stage !== "queued" ? transcriptionProgressLabel(progress) : undefined;
+    return transcriptsProgress(tasks ?? [], media ?? [], [...ids]);
   }, [doing, events, tasks, media]);
+  const transcripts = transcriptProgress?.stage !== "queued" && transcriptionProgressLabel(transcriptProgress);
   // A run cut short, by Scarlet closing or restarting or by a pause, carries on under a new task. Until that attempt
   // makes its first call the line says so: the editor who just reopened Scarlet sees the edit wasn't started over.
   // A model that thinks before that call hasn't made it: "Thinking" doesn't take the words away.
@@ -245,12 +247,17 @@ export function useWorkingProgress({ task, events: all, attempts, changes, callT
     : pickingUp ? PICKING_UP
     : preferHandOff ? handOffWords
     : doing ?? (voice ? voicePhase[voice.phase] : task.state === "claimed" ? STARTING : WORKING);
-  return { aim, words, events, earlier, handOffs, resolveCallTime };
+  // A retry, a handoff event or even a fraction too small to change the displayed percent is progress.
+  const held = doing === TRANSCRIPT_WAIT && (mediaPaused || transcriptProgress?.stage === "queued");
+  const activity = held ? undefined : [task.id, task.startedAt, task.state, events.at(-1)?.at, events.length, words,
+    transcriptProgress?.stage, transcriptProgress?.fraction,
+    ...handOffs.flatMap(h => [h.task.id, h.task.state, h.events.at(-1)?.at, h.events.length])].join("|");
+  return { aim, words, events, earlier, handOffs, resolveCallTime, activity };
 }
 
 function WorkingRun(props: RunBundleProps) {
   const { say, result, onStop, actions, under, changes, showStages } = props;
-  const { aim, words, events, earlier, handOffs, resolveCallTime } = useWorkingProgress(props);
+  const { aim, words, events, earlier, handOffs, resolveCallTime, activity } = useWorkingProgress(props);
   const rerun = !!props.task.repeatAudit?.returns;
   const progress = useMemo(() => showStages && !rerun
     ? requestProgress({ events, earlier, changes, handOffs, working: true, callTime: resolveCallTime })
@@ -268,6 +275,7 @@ function WorkingRun(props: RunBundleProps) {
         {controls}
       </div>
     </>}
+    {!props.paused && activity !== undefined && <SlowProgressReport progress={activity} />}
     {say}
     {result?.(undefined)}
   </div>;
@@ -471,13 +479,12 @@ function FinishedRun({ task, events, attempts, changes, showStages, onExpandHist
   const state = runEnded(task);
   const aside = usage?.totalTokens ? <Tokens usage={usage} /> : undefined;
   const rows = result?.(aside);
-  const action = !paused && recovery && <>
+  const controls = !paused && recovery && <>
     <button type="button" className="simple-link req-recover" onClick={recovery.run}>{recovery.label}</button>
     {recovery.alternative}
   </>;
   // A run that couldn't finish can be reported from here, with what went wrong.
   const report = failed && <ReportLink className="simple-link req-recover" about={`Couldn’t finish${task.error ? `: ${task.error}` : ""}`} />;
-  const controls = action || report ? <>{action}{report}</> : undefined;
   const made = summary ?? (state ? stoppedSummary(task, finalChange) : runSummary(task, finalChange));
   // Scarlet's note on one cut reads on up to two lines; a count stays on one.
   const madeClass = `req-summary${state ? "" : " run-summary"}${summary ? " is-note" : ""}`;
@@ -512,6 +519,7 @@ function FinishedRun({ task, events, attempts, changes, showStages, onExpandHist
     </div>)}
     {/* Under a heading that says "Stopped", the actions follow what the run left. */}
     {state && banded && controls && !actsOnLine && <div className="req-row req-act">{controls}</div>}
+    {report}
   </div>;
 }
 

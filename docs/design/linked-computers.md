@@ -13,3 +13,5 @@ With Work from set to This device, New project offers From another computer besi
 ### Other computers on your Tailscale network
 
 The same-account experience stays automatic. Starting Scarlet with `SCARLET_NET_ALLOW_TAILNET_PEERS=1` on each computer adds a separate list in Connections for tagged computers and computers with other owners on the same network. An entry here grants no access. Each editor compares the stable Tailscale ID with the one on the other computer and confirms approval on their own computer. A matching name is insufficient. Only approved computers can exchange project data, subject to Tailscale grants. Externally shared computers stay excluded. Revoke access stops existing connections and prevents new ones until the editor approves the computer again.
+
+A transfer that goes a minute without sending or receiving more bytes offers the [report form](report-a-problem.md) below its progress bar. Pausing the transfer clears the prompt.

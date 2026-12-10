@@ -1,13 +1,10 @@
-/**
- * The report form's state, opened from the Help menu or Settings, or to add details to a report a Report beside an
- * error already sent in one click. And the errors the window showed lately, so a report says what was on screen.
- */
+/** Shared state for the report form, follow-up notes and recent on-screen errors. */
 import { create } from "zustand";
 import { logPath } from "./appLog";
 import type { ProblemReportWords } from "./desktop";
 
 /** A report already sent, that the editor can add what happened to. */
-export interface SentReport { id: string; reference: string; about?: string }
+export interface SentReport { id: string; reference: string; about?: string; includeLogs: boolean }
 
 export const useProblemReport = create<{
   open: boolean;
@@ -23,15 +20,16 @@ export const useProblemReport = create<{
   open: false,
   follows: undefined,
   detailed: [],
-  show: () => set({ open: true, follows: undefined }),
+  show: () => set(s => s.open ? s : { open: true, follows: undefined }),
   addDetails: (follows) => set({ open: true, follows }),
   markDetailed: (id) => set(s => ({ detailed: [...s.detailed, id] })),
   hide: () => set({ open: false, follows: undefined }),
 }));
 
-/** What a report says beside the logs Scarlet adds: the editor's words, the error on screen, the page, what was shown. */
-export function reportWords(description: string, about?: string): ProblemReportWords {
-  return { description, about: about?.trim() || undefined, page: logPath(location.href), onScreen: recentOnScreenErrors() };
+/** The selected error is part of the report. Other errors and the page are optional diagnostics. */
+export function reportWords(description: string, includeLogs: boolean, about?: string): ProblemReportWords {
+  const words = { description, includeLogs, about: about?.trim() || undefined };
+  return includeLogs ? { ...words, page: logPath(location.href), onScreen: recentOnScreenErrors() } : words;
 }
 
 /** How many recent errors are kept, and for how long they count as recent. */

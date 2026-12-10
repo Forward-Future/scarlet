@@ -35,8 +35,8 @@ it("keeps the editor unloaded when a browser opens a project with a legacy launc
   expect(render).not.toHaveBeenCalled();
 });
 
-/** Each thing the window was asked to show, in order. */
-const shown = () => render.mock.calls.map(([element]) => element as { type?: unknown; props?: Record<string, unknown> } | string);
+/** Each page shares the same report form, including the opening screen. */
+const shown = () => render.mock.calls.map(([element]) => element as ReactElement<{ children: [ReactElement, ReactElement] }>);
 const startupScreen = async () => (await import("./components/shell/BootSplash")).BootSplash;
 
 it("shows the startup screen while the native handshake is still to come, with the editor unloaded", async () => {
@@ -50,13 +50,74 @@ it("shows the startup screen while the native handshake is still to come, with t
   try {
     await import("./main");
     const Startup = await startupScreen();
-    expect(shown().map(element => typeof element === "object" && element.type)).toEqual([Startup]);
+    expect(shown().map(element => element.props.children[0].type)).toEqual([Startup]);
     expect(loadEditor).not.toHaveBeenCalled();
     expect(loaded).not.toHaveBeenCalled();
   } finally {
     vi.doUnmock("./stores/auth");
     vi.doUnmock("./lib/changelog");
     vi.doUnmock("./lib/client");
+  }
+});
+
+it("opens a report during startup, keeps its draft in the editor and works over a focused dialog", async () => {
+  Object.assign(window, { __TAURI_INTERNALS__: {} });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  info.mockResolvedValueOnce({ platform: "windows" });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const { createRoot } = await vi.importActual<typeof import("react-dom/client")>("react-dom/client");
+  const root = createRoot(container);
+  try {
+    await import("./main");
+    await vi.waitFor(() => expect(render).toHaveBeenCalledTimes(2));
+    const { desktop } = await import("./lib/desktop");
+    const onReportProblem = vi.fn(async () => () => {});
+    Object.assign(desktop, { onReportProblem });
+    const press = async (target: HTMLElement, init: KeyboardEventInit) => {
+      const event = new KeyboardEvent("keydown", { key: "B", shiftKey: true, bubbles: true, cancelable: true, ...init });
+      await act(async () => { target.dispatchEvent(event); });
+      return event.defaultPrevented;
+    };
+    const [startup, editor] = shown();
+    await act(async () => root.render(startup));
+    expect(await press(container, { ctrlKey: true, repeat: true })).toBe(true);
+    expect(await press(container, { ctrlKey: true, shiftKey: false })).toBe(false);
+    expect(await press(container, { ctrlKey: true, altKey: true })).toBe(false);
+    expect(await press(container, { ctrlKey: true, metaKey: true })).toBe(false);
+    expect(await press(container, { ctrlKey: true, isComposing: true })).toBe(false);
+    expect(container.querySelector("dialog")).toBeNull();
+    expect(await press(container, { ctrlKey: true })).toBe(true);
+    const field = container.querySelector<HTMLTextAreaElement>("dialog[open] textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "Opening took a while");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const logs = container.querySelector<HTMLInputElement>('dialog input[type="checkbox"]')!;
+    await act(async () => logs.click());
+    await act(async () => root.render(editor));
+    expect(onReportProblem).toHaveBeenCalledTimes(1);
+    expect(container.querySelector<HTMLInputElement>('dialog input[type="checkbox"]')?.checked).toBe(false);
+    expect(container.querySelector("dialog[open] textarea")).toBe(field);
+    expect(field.value).toBe("Opening took a while");
+    await act(async () => container.querySelector<HTMLButtonElement>("dialog [aria-label=Close]")!.click());
+
+    const other = document.createElement("dialog");
+    const input = document.createElement("input");
+    other.append(input);
+    container.append(other);
+    other.showModal();
+    input.focus();
+    const typed = vi.fn();
+    input.addEventListener("keydown", typed);
+    expect(await press(input, { metaKey: true, key: "b" })).toBe(true);
+    expect(typed).not.toHaveBeenCalled();
+    expect(container.querySelector("dialog[open] textarea")).toBeTruthy();
+    expect(other.open).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
   }
 });
 
@@ -107,6 +168,11 @@ it("opens Add details from the screen a failed start leaves, after its report is
     const form = container.querySelector("dialog[open]");
     expect(form?.textContent).toContain("What were you doing when it happened?");
     expect(form?.textContent).toContain("Report AAAA-BBBB · sent");
+    // The shortcut must not replace a note in progress with a new report.
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "B", ctrlKey: true, shiftKey: true }));
+    });
+    expect(container.querySelector("dialog[open]")?.textContent).toContain("Report AAAA-BBBB · sent");
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -130,7 +196,7 @@ it.each(["macos", "windows", "linux"])("opens the editor inside the %s app", asy
   // The startup screen first, then the editor in its place.
   await vi.waitFor(() => expect(render).toHaveBeenCalledTimes(2));
   const Startup = await startupScreen();
-  expect(shown().map(element => typeof element === "object" && element.type === Startup)).toEqual([true, false]);
+  expect(shown().map(element => element.props.children[0].type === Startup)).toEqual([true, false]);
   // A failed start shows two screens too, the startup screen and then the recovery one. Only it logs an error.
   expect(log).not.toHaveBeenCalledWith(expect.anything(), "error");
 });

@@ -1,5 +1,5 @@
 import { restoreLastProject, restoreUpdatePlace } from "./lib/updatePlace";
-import { StrictMode } from "react";
+import { StrictMode, type ReactElement } from "react";
 import { desktop, isDesktop } from "./lib/desktop";
 import { appLog, errorName, startAppLog, withoutAddresses } from "./lib/appLog";
 import { startPlaybackLog } from "./lib/playbackLog";
@@ -15,6 +15,9 @@ import { startFocusRing } from "./lib/focusRing";
 import "./index.css";
 import "./workspace.css";
 
+// Keep the same form and draft while the startup screen gives way to the editor or recovery.
+const withReport = (page: ReactElement) => <>{page}<ReportProblemHost /></>;
+
 async function launch() {
   const root = document.getElementById("root")!;
   const desktopOnly = "Open Scarlet in the desktop app.";
@@ -26,7 +29,7 @@ async function launch() {
   // The startup screen is up from the window's first moment, and is the same one until the first page is ready.
   const opening = import("react-dom/client").then(({ createRoot }) => {
     const view = createRoot(root);
-    view.render(<BootSplash />);
+    view.render(withReport(<BootSplash />));
     return view;
   });
   try {
@@ -62,9 +65,7 @@ async function launch() {
     restoreAgentSelection(editorModel);
     restoreShortcuts(shortcuts);
     startRequestLog(useUiStore);
-    view.render(<StrictMode>
-      <App platform={platform} />
-    </StrictMode>);
+    view.render(withReport(<StrictMode><App platform={platform} /></StrictMode>));
     // Time from the window opening to the editor's first render: a slow start shows here before any page line.
     appLog("app", "editor-loaded", { ms: Math.round(performance.now()) });
   } catch (error) {
@@ -74,12 +75,10 @@ async function launch() {
       root.textContent = "Scarlet couldn’t start. Close Scarlet and open it again.";
       return;
     }
-    // The editor never loaded, and its form for Add details with it: the report's own form is here beside the screen.
-    view.render(<>
+    view.render(withReport(
       <StartupRecovery title="Scarlet couldn’t start"
         detail={`${error instanceof Error ? error.message : String(error)}\nClose Scarlet and open it again.`} />
-      <ReportProblemHost />
-    </>);
+    ));
   }
 }
 

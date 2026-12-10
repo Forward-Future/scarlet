@@ -13,6 +13,7 @@ import { useYouTubeStore } from "../../stores/youtube";
 import { ActivityProgress, DotList, Icon, InlineError, Modal, Segmented } from "../ui/primitives";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
 import { ReportLink } from "../shell/ReportLink";
+import { SlowProgressReport } from "../shell/SlowProgressReport";
 import { ExportInterruptionActions, ExportInterruptionMessage } from "../shell/ExportInterruptions";
 import { AspectGlyph, versionDisplayName } from "../shell/VersionSwitcher";
 import { ExportedFile } from "./ExportedFile";
@@ -448,6 +449,7 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
               <ActivityProgress label={`Export progress for ${busy.file.name}`} value={counting ? busy.progress : undefined} reused={reused?.progress}>
                 {progressContent}
               </ActivityProgress>
+              {counting && <SlowProgressReport progress={`${busy.version}:${busy.progress}`} />}
               {reused && (
                 <p className="mt-1.5 flex flex-wrap gap-x-3.5 text-[11px] text-muted tnum" data-testid="export-reused">
                   <span><span className="activity-progress-swatch" />Reused from an earlier export · {clock(reused.seconds)}</span>

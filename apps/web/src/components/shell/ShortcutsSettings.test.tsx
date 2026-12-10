@@ -110,6 +110,7 @@ it("blocks reserved system keys and plain letters for chat-box shortcuts", async
   const row = (id: string) => el.querySelector<HTMLElement>(`[data-shortcut-id="${id}"]`)!;
   const keyBtn = (id: string) => row(id).querySelector<HTMLButtonElement>(".shortcuts-key-btn")!;
 
+  expect([...el.querySelectorAll(".shortcuts-row.is-fixed")].some(row => row.textContent?.includes("Report a problem"))).toBe(true);
   await click(keyBtn("keep"));
   await pressKey("/");
   expect(row("keep").querySelector('[role="alert"]')?.textContent).toContain("fixed system key");

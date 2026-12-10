@@ -5,6 +5,8 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentHost, Task, TaskEvent, UsageResponse, UsageTotals } from "@scarlet/shared";
 import { api } from "../../lib/client";
+import { desktop } from "../../lib/desktop";
+import { useProblemReport } from "../../lib/problemReportStore";
 import { tokenBreakdown, tokenLabel } from "../../lib/format";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useHostsStore } from "../../stores/hosts";
@@ -53,6 +55,52 @@ it("labels token counts at a glance and breaks them down without cost", () => {
   ]);
   expect(tokenBreakdown(totals({ runs: 2, cacheWriteTokens: 5 }))).toBe(
     `${(1200).toLocaleString()} input · ${(3000).toLocaleString()} output · ${(44_000).toLocaleString()} cache read · 5 cache write · 2 runs`);
+});
+
+it("offers a report after a quiet minute, resetting on new activity or a retry and leaving work alone", () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  const send = vi.spyOn(desktop, "sendProblemReport");
+  const stop = vi.fn();
+  const running: Task = { ...task, state: "running" };
+  const props = { task: running, changes: [], events: [], onStop: stop };
+  const view = render(<RunBundle {...props} />);
+  const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+  const offered = () => view.host.textContent?.includes("Taking longer than expected?");
+  try {
+    wait(59_999);
+    expect(offered()).toBe(false);
+    const events: TaskEvent[] = [{ type: "log", text: "Checking audio.", data: { kind: "editor_progress" } }];
+    view.rerender(<RunBundle {...props} events={events} />);
+    wait(59_999);
+    expect(offered()).toBe(false);
+    wait(1);
+    expect(offered()).toBe(true);
+    expect(useProblemReport.getState().open).toBe(false);
+    const link = [...view.host.querySelectorAll("button")].find(b => b.textContent === "Report a problem")!;
+    act(() => link.click());
+    expect(useProblemReport.getState().open).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+    view.rerender(<RunBundle {...props} events={events} task={{ ...running, id: "retry" }} />);
+    expect(offered()).toBe(false);
+    wait(60_000);
+    expect(offered()).toBe(true);
+    view.rerender(<RunBundle {...props} events={[...events, ...events]} task={{ ...running, id: "retry" }} />);
+    expect(offered()).toBe(false);
+    for (const state of ["running", "queued", "waiting_for_user", "done"] as const) {
+      view.rerender(<RunBundle {...props} paused={state === "running"} task={{ ...task, state }} />);
+      wait(60_000);
+      expect(offered()).toBe(false);
+    }
+    view.rerender(<RunBundle {...props} task={{ ...task, state: "failed" }} told banded say={<p>The request failed.</p>} />);
+    expect(view.host.textContent).toContain("The request failed.Report this problem");
+    expect(view.host.querySelector("kbd")).not.toBeNull();
+  } finally {
+    view.unmount();
+    useProblemReport.getState().hide();
+    vi.unstubAllGlobals();
+  }
 });
 
 it("shows concise stages with titles, results, expandable history, and Stop only in an open conversation", () => {
@@ -398,6 +446,41 @@ it("keeps saying a request is picking up where it left off until its first call,
   view.rerender(<RunBundle task={again} events={[...called, { ...started[1]!, at: "2026-11-05T10:00:09.000Z" }]} changes={[]} banded />);
   expect(now()).toBe("Thinking");
   view.unmount();
+});
+
+it("treats small transcription advances as activity and skips queued or paused transcription", () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  const running: Task = { ...task, state: "running" };
+  const events: TaskEvent[] = [{ type: "log", text: "Waiting for the transcript",
+    data: { kind: "media_wait", wait: "transcript", mediaId: "cam" } }];
+  const progress = (fraction: number, mediaPaused = false) => act(() => {
+    const audio: Task = { ...running, id: "audio", kind: "transcribe", context: { mediaId: "cam" },
+      progress: { stage: fraction ? "transcribing" : "queued", fraction } };
+    useProjectStore.setState({ current: { id: "prj_1", project: { mediaPaused }, tasks: [running, audio],
+      media: [{ id: "cam", duration: 3380 }], taskEvents: {} } as ProjectData });
+  });
+  const tick = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+  progress(0);
+  const view = render(<RunBundle task={running} events={events} changes={[]} />);
+  const link = () => view.host.querySelector('[data-log-control="report-problem"]');
+  try {
+    tick(60_000);
+    expect(link()).toBeNull();
+    progress(0.3);
+    tick(59_000);
+    progress(0.301);
+    tick(1000);
+    expect(link()).toBeNull();
+    tick(59_000);
+    expect(link()).not.toBeNull();
+    progress(0.301, true);
+    tick(60_000);
+    expect(link()).toBeNull();
+  } finally {
+    view.unmount();
+    vi.unstubAllGlobals();
+  }
 });
 
 it("says how far the transcripts it waits on are, and keeps file progress in Media", () => {

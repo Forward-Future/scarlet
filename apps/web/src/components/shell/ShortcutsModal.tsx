@@ -1,10 +1,12 @@
 import { useEffect } from "react";
 import { useInRouterContext, useNavigate } from "react-router-dom";
+import { isTextEntry } from "../../lib/hotkeys";
 import { usePlayerStore, type SpeedUpRate } from "../../stores/player";
 import {
   bindingTokens,
   DEFAULT_STEP_BACK_MS,
   isMacPlatform,
+  REPORT_PROBLEM_BINDING,
   stepBackLabel,
   useShortcutsStore,
   wheelPanTokens,
@@ -98,6 +100,7 @@ function buildRows(
 
   return [
     { key: "settings", tokens: [platformKey, ","], what: "Open Settings", where: "Everywhere" },
+    { key: "reportProblem", tokens: bindingTokens(REPORT_PROBLEM_BINDING, mac), what: "Report a problem", where: "Everywhere" },
     { key: "select-all", tokens: [platformKey, "A"], what: "Select all projects", where: "Projects" },
     { key: "find-skill", tokens: [platformKey, "F"], what: "Find in skill", where: "Skill Editor" },
     { key: "clear-sel", tokens: ["Esc"], what: "Clear the selection", where: "Projects" },
@@ -165,7 +168,7 @@ export function ShortcutsModal() {
   useEffect(() => {
     if (!open) return;
     const close = (e: KeyboardEvent) => {
-      if (e.key !== "?" || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key !== "?" || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || isTextEntry(e.target)) return;
       e.preventDefault();
       // The press that opened the list keeps repeating while the key is held. Only a new press closes it.
       if (!e.repeat) setOpen(false);

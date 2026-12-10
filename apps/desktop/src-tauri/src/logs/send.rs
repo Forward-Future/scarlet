@@ -1,7 +1,7 @@
 //! Sending a problem report to the Scarlet team, from where the editor saw the problem.
 //!
 //! The report goes to the same PostHog project as Scarlet's usage reports, as one `bug.reported` event, the moment the
-//! editor presses Send: what they wrote, the error on screen, the page, the system report and the newest part of the
+//! editor presses Send: what they wrote, the error they reported and optionally the page, system report and newest
 //! cleaned log (the same allowlist and redaction as Export logs). It is sent only when the editor asks, whether or not
 //! usage reports are on. docs/telemetry.md says what is in it.
 
@@ -11,7 +11,7 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 use tauri::State;
 
-use super::{cleaned_logs, clip, recent_problems, redact, system_report, ReportWords};
+use super::{cleaned_logs, clip, recent_problems, redact, ReportWords};
 use crate::AppState;
 
 /// Public, write-only token for the Scarlet project in PostHog US Cloud. The same as `DEFAULT_POSTHOG_KEY` in
@@ -90,32 +90,39 @@ struct Report<'a> {
 fn payload(to: &Destination, report: &Report, token: Option<&str>) -> serde_json::Value {
     let clean = |text: String| redact(&text, token);
     let id = report.id.to_string();
+    let mut properties = serde_json::json!({
+        "reference": reference(&report.id),
+        "description": report.words.description().map(clean),
+        "about": report.words.about().map(clean),
+        "platform": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "scarletVersion": env!("CARGO_PKG_VERSION"),
+        "channel": to.channel,
+        "$process_person_profile": false,
+        "$geoip_disable": true,
+    });
+    // A report without diagnostics must not be linked back to the install, even when usage reports are on.
+    let mut distinct_id = format!("report-{id}");
+    if report.words.include_logs {
+        if let Some(install) = &report.install {
+            distinct_id = install.clone();
+        }
+        properties["installId"] = serde_json::json!(report.install);
+        properties["page"] = serde_json::json!(report.words.page.as_deref().map(|p| clean(clip(p, 200))));
+        properties["onScreen"] = serde_json::json!(report.words.on_screen().into_iter().map(clean).collect::<Vec<_>>());
+        properties["system"] = report.system.clone();
+        properties["recentProblems"] = serde_json::json!(report.recent);
+        properties["log"] = serde_json::json!(report.log.0);
+        properties["logTruncated"] = serde_json::json!(report.log.1);
+    }
     serde_json::json!({
         "api_key": to.key,
         "batch": [{
             "uuid": id,
             "event": "bug.reported",
-            // A report from an install with no usage id still needs one; it is the report's own.
-            "distinct_id": report.install.clone().unwrap_or_else(|| format!("report-{id}")),
+            "distinct_id": distinct_id,
             "timestamp": report.at,
-            "properties": {
-                "reference": reference(&report.id),
-                "description": report.words.description().map(clean),
-                "about": report.words.about().map(clean),
-                "page": report.words.page.as_deref().map(|p| clean(clip(p, 200))),
-                "onScreen": report.words.on_screen().into_iter().map(clean).collect::<Vec<_>>(),
-                "system": report.system,
-                "recentProblems": report.recent,
-                "log": report.log.0,
-                "logTruncated": report.log.1,
-                "installId": report.install,
-                "platform": std::env::consts::OS,
-                "arch": std::env::consts::ARCH,
-                "scarletVersion": env!("CARGO_PKG_VERSION"),
-                "channel": to.channel,
-                "$process_person_profile": false,
-                "$geoip_disable": true,
-            },
+            "properties": properties,
         }],
     })
 }
@@ -143,6 +150,14 @@ pub struct SentReport {
 pub struct ReportDetails {
     report_id: String,
     description: String,
+    #[serde(default = "super::include_logs_by_default")]
+    include_logs: bool,
+}
+
+impl ReportDetails {
+    fn install_id(&self, data_dir: &Path) -> Option<String> {
+        if self.include_logs { install_id(data_dir) } else { None }
+    }
 }
 
 /// Send a problem report now. Fails with a plain reason when it can't go, and the window offers to save it instead.
@@ -154,16 +169,20 @@ pub async fn send_problem_report(state: State<'_, AppState>, report: ReportWords
 
 async fn send(state: &AppState, to: &Destination, words: ReportWords) -> Result<SentReport, String> {
     let at = crate::util::now_iso();
-    let (system, token) = system_report(state, &at).await;
+    let (system, token) = words.context(state, &at).await;
     let system = serde_json::from_str(&redact(&system.to_string(), token.as_deref())).unwrap_or(serde_json::Value::Null);
-    let (log_dir, data_dir) = (state.paths.log_dir.clone(), state.paths.data_dir());
-    let read_token = token.clone();
-    let (recent, log, install) = tauri::async_runtime::spawn_blocking(move || {
-        let logs = cleaned_logs(&log_dir, read_token.as_deref());
-        (recent_problems(&logs), log_tail(&logs, LOG_TAIL_BYTES), install_id(&data_dir))
-    })
-    .await
-    .map_err(|e| e.to_string())?;
+    let (recent, log, install) = if words.include_logs {
+        let (log_dir, data_dir) = (state.paths.log_dir.clone(), state.paths.data_dir());
+        let read_token = token.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let logs = cleaned_logs(&log_dir, read_token.as_deref());
+            (recent_problems(&logs), log_tail(&logs, LOG_TAIL_BYTES), install_id(&data_dir))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    } else {
+        Default::default()
+    };
     let report = Report { id: uuid::Uuid::new_v4(), at, install, words: &words, system, recent, log };
     let reference = reference(&report.id);
     // Never the words: they are the editor's own, and they are in the report.
@@ -182,7 +201,7 @@ async fn send(state: &AppState, to: &Destination, words: ReportWords) -> Result<
 
 fn details_payload(to: &Destination, report: &uuid::Uuid, description: &str, install: Option<String>, token: Option<&str>) -> serde_json::Value {
     let id = report.to_string();
-    serde_json::json!({
+    let mut body = serde_json::json!({
         "api_key": to.key,
         "batch": [{
             "uuid": uuid::Uuid::new_v4().to_string(),
@@ -193,7 +212,6 @@ fn details_payload(to: &Destination, report: &uuid::Uuid, description: &str, ins
                 "reportId": id,
                 "reference": reference(report),
                 "description": redact(&clip(description.trim(), super::DESCRIPTION_CHARS), token),
-                "installId": install,
                 "platform": std::env::consts::OS,
                 "arch": std::env::consts::ARCH,
                 "scarletVersion": env!("CARGO_PKG_VERSION"),
@@ -202,7 +220,11 @@ fn details_payload(to: &Destination, report: &uuid::Uuid, description: &str, ins
                 "$geoip_disable": true,
             },
         }],
-    })
+    });
+    if let Some(install) = install {
+        body["batch"][0]["properties"]["installId"] = serde_json::Value::String(install);
+    }
+    body
 }
 
 /// Send what the editor added to a report already sent, tied to it by its id.
@@ -214,7 +236,7 @@ pub async fn send_problem_details(state: State<'_, AppState>, details: ReportDet
         return Err("Write what happened first.".into());
     }
     let token = state.engine.status().token;
-    let install = install_id(&state.paths.data_dir());
+    let install = details.install_id(&state.paths.data_dir());
     let reference = reference(&report);
     log::info!("sending details for problem report {reference} ({} characters written)", details.description.trim().chars().count());
     let sent = deliver(&to, &details_payload(&to, &report, &details.description, install, token.as_deref())).await;
@@ -232,6 +254,7 @@ mod tests {
 
     fn words() -> ReportWords {
         ReportWords {
+            include_logs: true,
             description: "Export froze at 80%".into(),
             about: Some("Couldn’t finish: Claude Code stopped responding. key sk-ant-api03-AbCdEfGh1234".into()),
             page: Some("/p/prj_demo?thread".into()),
@@ -321,11 +344,53 @@ mod tests {
         assert_eq!(payload(&to, &alone, None)["batch"][0]["distinct_id"], "report-3f2a91bc-0000-4000-8000-000000000000");
     }
 
+    #[test]
+    fn declining_logs_withholds_diagnostics_and_install_identity_even_if_supplied() {
+        let words = ReportWords {
+            include_logs: false,
+            description: "Export stopped with secretToken".into(),
+            about: Some("Failed to read /Users/ana/video.mp4".into()),
+            ..words()
+        };
+        let body = payload(&destination(|_| None, true), &report(&words), Some("secretToken"));
+        let event = &body["batch"][0];
+        assert_eq!(event["distinct_id"], "report-3f2a91bc-0000-4000-8000-000000000000");
+        let p = &event["properties"];
+        assert_eq!(p["reference"], "3F2A-91BC");
+        assert_eq!(p["description"], "Export stopped with [redacted]");
+        assert_eq!(p["about"], "Failed to read ~/video.mp4");
+        assert_eq!(p["platform"], std::env::consts::OS);
+        assert_eq!(p["scarletVersion"], env!("CARGO_PKG_VERSION"));
+        for key in ["installId", "page", "onScreen", "system", "recentProblems", "log", "logTruncated"] {
+            assert!(p.get(key).is_none(), "unexpected {key}");
+        }
+    }
+
+    #[test]
+    fn earlier_clients_still_include_logs_and_follow_ups_respect_the_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("telemetry-id"), "0f8fad5b-d9cb-469f-a165-70867728950e\n").unwrap();
+        let words: ReportWords = serde_json::from_value(serde_json::json!({"description": "Export froze"})).unwrap();
+        assert!(words.include_logs);
+        let id = uuid::Uuid::new_v4();
+        let mut request = serde_json::json!({"reportId": id.to_string(), "description": "On the last frame"});
+        let legacy: ReportDetails = serde_json::from_value(request.clone()).unwrap();
+        assert!(legacy.install_id(dir.path()).is_some());
+        request["includeLogs"] = false.into();
+        let details: ReportDetails = serde_json::from_value(request).unwrap();
+        let body = details_payload(&destination(|_| None, true), &id, &details.description, details.install_id(dir.path()), None);
+        let event = &body["batch"][0];
+        assert_eq!(event["distinct_id"], format!("report-{id}"));
+        assert_eq!(event["properties"]["reportId"], id.to_string());
+        assert!(event["properties"].get("installId").is_none());
+    }
+
     /// The error beside a Report can be a CLI's last words, with files in the editor's home folder and whatever key it
     /// was refused with; the page went as the window gave it.
     #[test]
     fn the_event_names_no_home_folder_and_holds_no_key_whichever_field_they_were_in() {
         let words = ReportWords {
+            include_logs: true,
             description: r"It stopped while C:\Users\Ana\Videos\cut.mp4 was open".into(),
             about: Some("Couldn’t finish: ENOENT: no such file or directory, open '/Users/ana/.claude/settings.json'".into()),
             page: Some(concat!("/p/prj_demo?from=/home/ana/cut.mp4&key=AIza", "SyD-1234567890abcdefghijklmnopqrstu").into()),

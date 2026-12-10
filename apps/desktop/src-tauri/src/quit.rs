@@ -162,8 +162,8 @@ pub fn menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
             scarlet.append(&quit)?;
         }
     }
-    // Help gets one item: a way to tell the team what went wrong, with the logs to show it.
-    let report = MenuItem::with_id(app, REPORT_PROBLEM_MENU_ID, "Report a Problem…", true, None::<&str>)?;
+    // The menu and its shortcut open the same report form, with optional diagnostic logs.
+    let report = MenuItem::with_id(app, REPORT_PROBLEM_MENU_ID, "Report a Problem…", true, Some("CmdOrCtrl+Shift+B"))?;
     match menu.get(tauri::menu::HELP_SUBMENU_ID) {
         Some(MenuItemKind::Submenu(help)) => help.append(&report)?,
         _ => menu.append(&tauri::menu::Submenu::with_items(app, "Help", true, &[&report])?)?,
