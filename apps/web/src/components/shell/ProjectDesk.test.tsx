@@ -1,0 +1,206 @@
+// @vitest-environment happy-dom
+import { act, useContext, useLayoutEffect, type ComponentProps } from "react";
+import { createRoot } from "react-dom/client";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { api } from "../../lib/client";
+import { usePlayerStore } from "../../stores/player";
+import { useProjectStore } from "../../stores/project";
+import { loadTabs, saveTabs, projectTab } from "../../stores/projectTabs";
+import { useUiStore } from "../../stores/ui";
+import type { GridPreview } from "../player/GridPreview";
+import { ProjectDesk } from "./ProjectDesk";
+import { ProjectDeskContext } from "./ProjectDeskContext";
+
+const computer = vi.hoisted(() => ({ active: "" }));
+vi.mock("../../lib/client", async original => {
+  const client = await original<typeof import("../../lib/client")>();
+  const { MockClient } = await import("../../lib/mock/MockClient");
+  const api = new MockClient(() => "test");
+  return { ...client, api, get activeDevice() { return computer.active; }, clientForDevice: () => api };
+});
+
+vi.mock("../player/GridPreview", () => ({
+  GridPreview: (props: ComponentProps<typeof GridPreview>) => {
+    useLayoutEffect(() => {
+      if (props.playback) props.onPlaying(props.playback.playing);
+    }, [props.playback]);
+    return <div data-sequence={props.playback?.sequence}>
+      <button onClick={props.onSelect}>Pick {props.name}</button>
+      <button onClick={() => props.onTime(18)}>Scrub {props.name}</button>
+    </div>;
+  },
+}));
+
+const initial = useProjectStore.getState();
+const initialUi = useUiStore.getState();
+const initialPlayer = usePlayerStore.getState();
+let container: HTMLDivElement;
+let root: ReturnType<typeof createRoot>;
+
+function Rail() {
+  const current = useProjectStore(s => s.current!);
+  const { search } = useLocation();
+  const desk = useContext(ProjectDeskContext);
+  const expand = desk?.expandGrid;
+  useLayoutEffect(() => useUiStore.getState().openDraft(current.id), [current.id]);
+  return <>
+    <output>{current.project.name}{search}</output>
+    <button onClick={() => desk?.reportStatus({ id: current.id, need: 12, working: true })}>Update review</button>
+    {expand && <button onClick={expand}>Review</button>}
+  </>;
+}
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  useUiStore.getState().setAlphaFeatures({ projectTabs: true });
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  useProjectStore.setState(initial, true);
+  useUiStore.setState(initialUi, true);
+  usePlayerStore.setState(initialPlayer, true);
+  sessionStorage.clear();
+  computer.active = "";
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+async function open(count = 1) {
+  const { projects } = await api.projects();
+  const list = projects.slice(0, 2).map((p, index) => ({ ...p, name: index ? "Second" : "First" }));
+  // The catalog can include projects outside the current grid.
+  for (let n = 3; n <= 5; n++) list.push({ ...list[0]!, id: "extra-" + n, name: "Extra " + n });
+  const tabs = list.slice(0, count).map(p => projectTab(p));
+  saveTabs({ tabs, places: new Map(), grid: false, visible: [] });
+  useProjectStore.setState({ list, listStatus: "ready" });
+  await act(async () => root.render(<MemoryRouter initialEntries={["/p/" + tabs[0]!.id]}><Routes>
+    <Route path="/p/:id" element={<ProjectDesk />}><Route index element={<Rail />} /></Route>
+    <Route index element={<output>Library</output>} />
+  </Routes></MemoryRouter>));
+  await waitForProject(tabs[0]!.id);
+  return list;
+}
+
+async function waitForProject(id: string) {
+  await act(async () => vi.waitFor(() => expect(useProjectStore.getState().current?.id).toBe(id)));
+}
+async function click(button: Element | null | undefined) {
+  expect(button).toBeInstanceOf(HTMLButtonElement);
+  await act(async () => (button as HTMLButtonElement).click());
+}
+function byText(label: string) {
+  return Array.from(document.querySelectorAll("button")).find(b => b.textContent === label);
+}
+const tabs = () => container.querySelectorAll('[role="tab"]');
+const monitors = () => container.querySelectorAll(".project-monitor");
+
+it("opens a second tab, preserves drafts and clocks, closes its neighbor and returns to Projects after the last close", async () => {
+  const [first, second] = await open();
+  usePlayerStore.getState().setTime(9.5);
+  useUiStore.setState({ agentDraft: "Shorten the intro" });
+  await click(container.querySelector('[aria-label="Open project in a tab"]'));
+  await click(byText("Second"));
+  await waitForProject(second!.id);
+  expect(tabs()).toHaveLength(2);
+  expect(useUiStore.getState().agentDraft).toBe("");
+  await click(tabs()[0]);
+  await waitForProject(first!.id);
+  expect(container.querySelector("output")?.textContent).toContain("?t=9.5");
+  expect(useUiStore.getState().agentDraft).toBe("Shorten the intro");
+  await click(container.querySelectorAll(".project-tab-close")[1]);
+  expect(tabs()).toHaveLength(1);
+  expect(useProjectStore.getState().current?.id).toBe(first!.id);
+  await click(container.querySelector(".project-tab-close"));
+  expect(container.textContent).toBe("Library");
+  expect(loadTabs().tabs).toEqual([]);
+});
+
+it("keeps at most four previews mounted as the rail changes and returns to the selected time", async () => {
+  const [first, second] = await open(5);
+  await click(byText("Grid"));
+  expect(tabs()).toHaveLength(5);
+  expect(monitors()).toHaveLength(4);
+  const original = monitors()[0];
+  await click(byText("Play all"));
+  expect(byText("Pause all")).toBeTruthy();
+  await click(byText("Scrub Second"));
+  expect(usePlayerStore.getState().time).toBe(0);
+  await click(byText("Pick Second"));
+  await waitForProject(second!.id);
+  expect(usePlayerStore.getState().time).toBe(18);
+  expect(monitors()[0]).toBe(original);
+  expect(monitors()[1]?.getAttribute("data-selected")).toBe("true");
+  expect(byText("Pause all")).toBeTruthy();
+  await click(byText("Tabs"));
+  expect(monitors()).toHaveLength(0);
+  expect(container.querySelector("output")?.textContent).toContain("?t=18");
+  await click(byText("Grid"));
+  expect(byText("Pause all")).toBeFalsy();
+  await click(byText("Review"));
+  expect(monitors()).toHaveLength(0);
+  await click(container.querySelectorAll(".project-tab-close")[1]);
+  expect(tabs()).toHaveLength(4);
+  expect(loadTabs().tabs.some(t => t.id === second!.id)).toBe(false);
+  expect(loadTabs().tabs[0]?.id).toBe(first!.id);
+});
+
+it("closes the active project in grid without exiting or dropping the surviving monitor", async () => {
+  const [, second] = await open(2);
+  await click(byText("Grid"));
+  const other = monitors()[1];
+  await click(container.querySelector(".project-tab-close"));
+  await waitForProject(second!.id);
+  expect(monitors()).toHaveLength(1);
+  expect(monitors()[0]).toBe(other);
+  expect(tabs()).toHaveLength(1);
+  expect(loadTabs().tabs.map(t => t.id)).toEqual([second!.id]);
+});
+
+
+it("shows the live rail count in the active tab and monitor while another edit is running", async () => {
+  await open(2);
+  await click(byText("Grid"));
+  await click(byText("Update review"));
+  expect(tabs()[0]?.querySelector(".project-tab-review")?.textContent).toBe("12");
+  expect(tabs()[0]?.querySelector('[data-state="working"]')).toBeTruthy();
+  expect(monitors()[0]?.querySelector("small")?.textContent).toBe("12 to review");
+  expect(monitors()[1]?.querySelector("small")?.textContent).not.toBe("12 to review");
+});
+
+it("leaves the linked computer when opening a local copy of the same project", async () => {
+  computer.active = "11111111-2222-3333-4444-555555555555";
+  useUiStore.getState().setAlphaFeatures({ projectTabs: false });
+  const { settings } = await api.settings();
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: { ...settings, alphaFeatures: { ...settings.alphaFeatures, projectTabs: true } } });
+  const move = vi.spyOn(window.location, "replace").mockImplementation(() => {});
+  const [first] = await open();
+  expect(tabs()).toHaveLength(2);
+  expect(tabs()[1]?.getAttribute("aria-selected")).toBe("true");
+  await click(tabs()[0]);
+  expect(move).toHaveBeenCalledWith("/p/" + first!.id);
+  expect(loadTabs().tabs.map(t => t.device)).toEqual([undefined, computer.active]);
+});
+
+it("leaves the normal editor and saved session alone when the alpha is off", async () => {
+  useUiStore.getState().setAlphaFeatures({});
+  const [first] = await open(2);
+  expect(useProjectStore.getState().current?.id).toBe(first!.id);
+  expect(container.querySelector("output")).toBeTruthy();
+  expect(tabs()).toHaveLength(0);
+  expect(container.querySelector(".project-desk-body")).toBeNull();
+  expect(loadTabs().tabs.map(t => t.name)).toEqual(["First", "Second"]);
+});
+
+it("falls back to the normal editor if the linked project's local preference cannot be read", async () => {
+  computer.active = "11111111-2222-3333-4444-555555555555";
+  vi.spyOn(api, "settings").mockRejectedValue(new Error("Unavailable"));
+  await open();
+  expect(container.querySelector("output")).toBeTruthy();
+  expect(tabs()).toHaveLength(0);
+});

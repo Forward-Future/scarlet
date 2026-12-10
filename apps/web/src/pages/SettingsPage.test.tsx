@@ -725,7 +725,7 @@ it("omits the removed dictation review and workspace layout settings", async () 
   expect(el.textContent).not.toContain("Classic workspace layout");
 });
 
-it("defaults to Learn from videos off in Alpha features and hides retired workspace toggles", async () => {
+it("keeps both alpha switches off by default and saves each independently", async () => {
   vi.stubGlobal("__SCARLET_RELEASE_CHANNEL__", "stable");
 
   await open("/settings#advanced");
@@ -734,6 +734,8 @@ it("defaults to Learn from videos off in Alpha features and hides retired worksp
   expect(el.querySelector('[role="switch"][aria-label="Edits and conversations"]')).toBeNull();
   const alphaCard = el.querySelector("#alpha")!;
   const learnToggle = alphaCard.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Learn from videos"]')!;
+  const tabsToggle = alphaCard.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Project tabs and grid"]')!;
+  expect(tabsToggle.getAttribute("aria-checked")).toBe("false");
   expect(alphaCard.getAttribute("aria-label")).toBe("Alpha features");
   expect(alphaCard.textContent).toContain("Alpha");
   expect(learnToggle.getAttribute("aria-checked")).toBe("false");
@@ -744,12 +746,18 @@ it("defaults to Learn from videos off in Alpha features and hides retired worksp
   }));
 
   await act(async () => { learnToggle.click(); });
-  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { learnFromVideos: true } });
+  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { learnFromVideos: true, projectTabs: false } });
   expect(learnToggle.getAttribute("aria-checked")).toBe("true");
   expect(navLabels()).toContain("Learn");
 
+  await act(async () => { tabsToggle.click(); });
+  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { learnFromVideos: true, projectTabs: true } });
+  expect(tabsToggle.getAttribute("aria-checked")).toBe("true");
   await act(async () => { learnToggle.click(); });
-  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { learnFromVideos: false } });
+  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { learnFromVideos: false, projectTabs: true } });
+  await act(async () => { tabsToggle.click(); });
+  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { learnFromVideos: false, projectTabs: false } });
+  expect(tabsToggle.getAttribute("aria-checked")).toBe("false");
   expect(learnToggle.getAttribute("aria-checked")).toBe("false");
   expect(navLabels()).not.toContain("Learn");
 
@@ -1014,6 +1022,8 @@ it("honors hidden sections and still finds the setting that enables Learn", asyn
   await open();
   await typeInto(settingsSearch(), "tailscale");
   expect(results()).toHaveLength(0);
+  await typeInto(settingsSearch(), "grid");
+  expect(results().map(row => row.textContent)).toContain("Alpha featuresAdvanced");
   await typeInto(settingsSearch(), "learn");
   expect(results().map(row => row.textContent)).toEqual(["LearningsGeneral", "Alpha featuresAdvanced"]);
   await act(async () => useUiStore.getState().setAlphaFeatures({ learnFromVideos: true }));
