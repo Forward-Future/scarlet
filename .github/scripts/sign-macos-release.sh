@@ -42,7 +42,10 @@ cp -p "$chrome" "$source_chrome"
 
 # The installer build already ran the bundle hook (FFmpeg and headless browser checks, licence notices) with no
 # secrets. Skip it here, so no build tool or dependency script runs while the signing identity and Apple ID can be read.
-pnpm --filter @scarlet/desktop exec tauri bundle --target "$1" --bundles app,dmg --config '{"build":{"beforeBundleCommand":""}}'
+# Tauri calls xcrun to submit the app. Limit the retry helper to this command and the DMG below.
+mkdir "$work/tools"
+install -m 700 .github/scripts/notarize.py "$work/tools/xcrun"
+PATH="$work/tools:$PATH" pnpm --filter @scarlet/desktop exec tauri bundle --target "$1" --bundles app,dmg --config '{"build":{"beforeBundleCommand":""}}'
 app="$BUNDLE/macos/Scarlet.app"
 codesign --verify --deep --strict --verbose=2 "$app"
 codesign --verify --strict -R="anchor apple generic and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\"" "$app/Contents/Resources/scarlet-browser/chrome-headless-shell"
@@ -54,6 +57,6 @@ images=("$BUNDLE"/dmg/*.dmg)
 [[ ${#images[@]} -eq 1 && -f "${images[0]}" ]]
 dmg="${images[0]}"
 codesign --verify --strict -R="anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists" "$dmg"
-xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+"$work/tools/xcrun" notarytool submit "$dmg" --output-format json --wait --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID"
 xcrun stapler staple "$dmg"
 xcrun stapler validate "$dmg"
