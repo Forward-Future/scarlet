@@ -3,8 +3,7 @@
  * Scarlet shapes its tools and prompt from this table instead of asking the
  * model to judge its own abilities ("only if you can play WAV").
  *
- * Keep entries conservative: claim a capability only after checking that the
- * harness forwards that content type from MCP tool results in headless mode.
+ * Catalog inputs take precedence over media defaults. The client determines how to deliver them.
  * Power users can override per run with SCARLET_AGENT_CAPS='{"audio":true}'. `plan` is read by the engine, which
  * tells each host how to launch the CLI, so set it where the engine runs: SCARLET_AGENT_CAPS='{"plan":true}'.
  */
@@ -19,8 +18,7 @@ export interface AgentCapabilities {
    */
   audioFiles?: boolean;
   /**
-   * The model watches a video file in its task folder when it opens it with its harness's own file viewer: its picture
-   * about once a second, with its sound. Only a run with file tools (`files`) can open one.
+   * Video is delivered as a file in the task folder. Sound is a separate input.
    */
   videoFiles?: boolean;
   /** The agent can read and write files in its task artifact directory (needed before `asset_add`). */
@@ -192,9 +190,9 @@ const VIDEO_FILE_MODELS: Record<string, RegExp> = {
   gemini: /^(?:models\/)?gemini-(?:4-(?:neon|carbon|argon)|pro-orchestrator(?:-neon)?)(?:-(?:minimal|low|medium|high|xhigh|max))?$/i,
 };
 
-/** Only enable inline sound on a transport that forwards audio blocks. */
-export function modelHearsAudio(agent: string | undefined, _model: string | undefined, inputs?: readonly string[]): boolean {
-  return agent === "codex" && !!inputs?.includes("audio");
+/** Deliver reported audio inline unless the client uses files for sound. */
+export function modelHearsAudio(agent: string | undefined, model: string | undefined, inputs?: readonly string[]): boolean {
+  return !!inputs?.includes("audio") && !modelHearsAudioFiles(agent, model, inputs);
 }
 
 /** Whether this model hears a WAV file opened with its harness's file viewer. Unset model means the harness's default. */
@@ -214,8 +212,8 @@ export function canHear(caps: Pick<AgentCapabilities, "audio" | "audioFiles">): 
 /** Whether this model watches a video file opened with its harness's file viewer. Unset model means the harness's default. */
 export function modelWatchesVideoFiles(agent: string | undefined, model: string | undefined, inputs?: readonly string[]): boolean {
   const known = agent && Object.hasOwn(KNOWN, agent) ? KNOWN[agent] : undefined;
+  if (inputs?.length) return inputs.includes("video");
   if (!known?.videoFiles) return false;
-  if (inputs?.length) return inputs.includes("video") && inputs.includes("audio");
   if (!model) return true;
   return !Object.hasOwn(VIDEO_FILE_MODELS, agent!) || VIDEO_FILE_MODELS[agent!]!.test(model);
 }
@@ -301,10 +299,7 @@ function mediaModels(agents: readonly SignedInAgent[], medium: "audio" | "video"
       const key = `${a.id}:${model ?? ""}`;
       if (seen.has(key)) continue;
       const inputs = inputsFor(a, model);
-      const supported = medium === "audio"
-        ? modelHearsAudio(a.id, model, inputs) || modelHearsAudioFiles(a.id, model, inputs)
-        : modelWatchesVideoFiles(a.id, model, inputs);
-      if (!supported) continue;
+      if (!modelAbilities(a.id, model, inputs)[medium]) continue;
       // Keep the file viewer's own default for older catalogs that list no default or media inputs.
       const useDefault = automatic && !a.model && !inputs && modelHearsAudioFiles(a.id, model);
       out.push(model && !useDefault ? { agent: a.id, model } : { agent: a.id });
@@ -446,9 +441,9 @@ export function agentCapabilities(agent: string | undefined, override?: Partial<
   const base = {
     ...known,
     images: inputs?.length ? inputs.includes("image") : known.images || modelSeesImages(agent, model),
-    audio: known.audio || modelHearsAudio(agent, model, inputs),
+    audio: inputs?.length ? modelHearsAudio(agent, model, inputs) : known.audio,
     ...(known.audioFiles && { audioFiles: modelHearsAudioFiles(agent, model, inputs) }),
-    ...(known.videoFiles && { videoFiles: modelWatchesVideoFiles(agent, model, inputs) }),
+    ...((inputs?.length || known.videoFiles) && { videoFiles: modelWatchesVideoFiles(agent, model, inputs) }),
   };
   let extra: Partial<AgentCapabilities> = {};
   if (typeof override === "string" && override.trim()) {

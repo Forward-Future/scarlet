@@ -390,7 +390,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   }
 
   const watches = watching(caps, !!writeArtifact);
-  const canWatchTool = watches ? "watch_video"
+  const canWatchTool = watches && listen ? "watch_video"
     : watcher && taskId && task && (isProjectEditTask(task) || isHandOff(task)) ? "watch" : undefined;
   const overAudioLimit = (limit: number, what: string, from: number, to: number) =>
     `Choose a passage of up to ${limit} s: ${what} ${from}–${to} is ${(to - from).toFixed(2)} s. ` +
@@ -547,10 +547,11 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
 
   // Offered only to a model that watches a video file it opens (see agentCapabilities).
   tool("watch_video",
-    `Watch video with sound. Up to ${WATCH_MINUTES} minutes, picture and sound together: give a recording in its own seconds (mediaId), or leave it out for the edit as the viewer will see and hear it, in timeline seconds (version, default head). ` +
+    (listen ? "Watch video with sound. " : "Watch video without sound. ") +
+      `Up to ${WATCH_MINUTES} minutes. Give a recording in its own seconds (mediaId), or leave it out for the edit in timeline seconds (version, default head). ` +
       "Watch a short stretch, 30 seconds to 2 minutes round what you changed or want to judge: it comes back fastest and costs least, and several can be watched in turn. Play the whole edit through only when the editor asks to see all of it. " +
       "Scarlet writes a small MP4 to your task folder and says where: open it with your own file viewer. Watch to judge what stills and a transcript can't: how a moment plays, whether a graphic lands with the words, what happens on screen in a demo, which take reads better. " +
-      `Each picture shows its own time in its top-left corner, on the clock you asked for: give times from there. Your viewer gives you the clip as one picture a second with its sound, ${watchCost}, and what you watch stays in your context. ` +
+      `Each picture shows its own time in its top-left corner, on the clock you asked for: give times from there. Your viewer gives you the clip as one picture a second, ${watchCost}, and what you watch stays in your context. ` +
       `Something on screen for under a second can fall between two pictures: \`slow\` (up to ${WATCH_SLOWEST}×) plays a short stretch that many times slower, without sound, for that many pictures of each second (e.g. slow ${WATCH_SLOWEST} over ~0.5–1 s shows every frame of a 30 fps cut). For one exact frame, or small text, use media_frame or frame_contact_sheet.`,
     WatchOptions,
     async ({ mediaId, version, from, to, slow }) => {
@@ -573,15 +574,15 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       const name = `watch/${clip.clock}-${clip.id}-${from.toFixed(2)}-${ends.toFixed(2)}${clip.slow > 1 ? `-slow${clip.slow}` : ""}.mp4`.replace(/[^\w./-]+/g, "-");
       const file = await writeArtifact!(name, Buffer.from(clip.mp4, "base64"));
       const plays = +watchPlays({ from, to: ends, slow: clip.slow }).toFixed(2);
-      const passage = { from: clip.from, to: ends, audio: clip.sound && clip.slow <= 1, video: true, slow: clip.slow };
+      const passage = { from: clip.from, to: ends, audio: !!listen && clip.sound && clip.slow <= 1, video: true, slow: clip.slow };
       if (clip.mp4) await helperDelivery({ ...passage, ...(clip.clock === "edit" ? { version: clip.id } : { mediaId: clip.id }) });
       const receipt = clip.mp4 && clip.clock === "edit" ? delivered({ version: clip.id, ...passage }) : {};
       return json({ watch: file, ...receipt, clock: clip.clock, ...(clip.clock === "source" ? { mediaId: clip.id } : { version: clip.id, ...await reviewVersion(clip.id) }), from, to: +ends.toFixed(3), seconds: +(ends - from).toFixed(2),
         ...(ends < to - 0.05 && { ends: `${clip.clock === "edit" ? "The edit" : "The recording"} ends at ${+ends.toFixed(2)} s.` }),
         ...(clip.slow > 1 && { slow: clip.slow, plays }),
-        ...(!clip.sound && { sound: clip.slow > 1 ? "A slowed clip has no sound." : "This recording has no sound." }),
+        ...(!passage.audio && { sound: !listen ? "Audio playback is unavailable." : clip.slow > 1 ? "A slowed clip has no sound." : "This recording has no sound." }),
         ...(clip.clock === "edit" && task?.kind !== "watch_review_check" && task?.kind !== "listen_check" && { next: "Fix any real problem you spot while watching and verify it, or bring anything left unfixed to the editor in Needs review with edit_flag (or a todo marker if no edit covers that spot)." }),
-        how: "Open this MP4 with your own file viewer to watch it" + (clip.sound ? ", picture and sound." : ".") + (clip.labelled
+        how: "Open this MP4 with your own file viewer to watch it" + (passage.audio ? ", picture and sound." : ".") + (clip.labelled
           ? ` Each picture shows its time on the ${clip.clock === "edit" ? "edit's timeline" : "recording's own clock"} in its top-left corner.`
           : ` The clip starts at ${clip.clock === "edit" ? "timeline" : "source"} second ${from}${clip.slow > 1 ? ` and plays ${clip.slow} times slower: divide the clip's own times by ${clip.slow}, then add that` : ": add that to the clip's own times"}.`) });
     });
@@ -589,7 +590,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   // A request whose model can't watch has another model watch for it, when one that can is signed in.
   // Keep the tool description static (never interpolate the live model name) so tool schemas stay prompt-cached.
   if (!watches && watcher && taskId && task && (isProjectEditTask(task) || isHandOff(task))) tool("watch",
-    `Have Scarlet's vision model (a model that watches video) watch up to ${WATCH_MINUTES} minutes for you, picture and sound together, and answer your question about it in words: a recording in its own seconds (mediaId), or the edit as the viewer will see and hear it, in timeline seconds (version, default head). ` +
+    `Have Scarlet's vision model (a model that watches video) watch up to ${WATCH_MINUTES} minutes for you and answer your question about it in words: a recording in its own seconds (mediaId), or the edit as the viewer will see and hear it, in timeline seconds (version, default head). ` +
       "Ask about a short stretch, 30 seconds to 2 minutes round what you changed or want to judge: it comes back fastest. Have the whole edit watched only when the editor asks for all of it. " +
       (caps.images
         ? "You see stills and read a transcript, which miss how a moment plays: whether a graphic lands with the words, what happens on screen in a demo, whether a cut feels abrupt, whether visuals keep moving with varied layouts instead of repeating static slides, and which take reads better. Ask what you need to decide. "

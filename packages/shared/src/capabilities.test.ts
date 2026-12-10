@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AgentAvailability } from "./agents.js";
+import { AGENT_LABEL, AgentAvailability } from "./agents.js";
 import { agentCapabilities, canHear, harnessGeneratesImages, harnessResumes, modelAbilities, modelInputModalities, modelSeesImages, chooseImageGenerator, chooseListener, chooseWatcher, hearingModels, imageGenerationModels, listenerAmong, modelHearsAudioFiles, modelWatchesVideoFiles, toolWait, watchingModels, workspaceCapabilities } from "./capabilities.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -26,17 +26,23 @@ describe("refreshed media inputs", () => {
     }
   });
 
-  it("needs both picture and sound for playback and a way to deliver each medium", () => {
-    const entry = catalog("gemini", ["audio", "video"]);
-    expect(chooseWatcher([entry])).toEqual({ agent: entry.id, model: entry.model });
-    expect(chooseWatcher([catalog(entry.id, ["video"])])).toBeUndefined();
-    expect(chooseWatcher([catalog(entry.id, ["image", "audio"])])).toBeUndefined();
-    const blocked = catalog("custom", ["image", "audio", "video"]);
-    expect(modelAbilities(blocked.id, blocked.model, blocked.modelOptions!.example!.inputModalities))
-      .toEqual({ images: true, audio: false, video: false });
-    expect(chooseListener([blocked])).toBeUndefined();
-    expect(chooseWatcher([blocked])).toBeUndefined();
-    expect(chooseWatcher([catalog("codex", ["video", "audio"])])).toBeUndefined();
+  it.each(Object.keys(AGENT_LABEL))(
+    "follows each reported input independently on %s, including after a refresh", id => {
+      const selected = { agent: id, model: "example" };
+      for (const inputs of [["text"], ["video"], ["image", "audio"], ["image", "audio", "video"], ["text"]]) {
+        const agents = [catalog(id, inputs)];
+        const video = inputs.includes("video");
+        const audio = inputs.includes("audio");
+        expect(modelAbilities(id, selected.model, inputs)).toEqual({ images: inputs.includes("image"), audio, video });
+        for (const setting of ["auto", id + ":example"]) {
+          expect(chooseWatcher(agents, setting)).toEqual(video ? selected : undefined);
+          expect(chooseListener(agents, setting)).toEqual(audio ? selected : undefined);
+        }
+      }
+    },
+  );
+
+  it("preserves explicit overrides", () => {
     expect(agentCapabilities("codex", '{"audio":false}', "example", ["audio"]).audio).toBe(false);
   });
 
@@ -46,7 +52,9 @@ describe("refreshed media inputs", () => {
     expect(hearingModels([signedOut])).toEqual([]);
     expect(modelInputModalities([signedOut], "codex", "example")).toBeUndefined();
     expect(hearingModels([signedOut, allowed, allowed])).toEqual([{ agent: "codex", model: "example" }]);
-    expect(watchingModels([catalog("gemini", ["audio"]), catalog("gemini", ["video"])])).toEqual([]);
+    const hosts = [catalog("custom", ["audio"]), catalog("custom", ["video"])];
+    expect(modelInputModalities(hosts, "custom", "example")).toEqual(["audio"]);
+    expect(watchingModels(hosts)).toEqual([{ agent: "custom", model: "example" }]);
   });
 });
 

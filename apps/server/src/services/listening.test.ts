@@ -189,6 +189,23 @@ describe("watching", () => {
     return task;
   }
 
+  it("uses the claiming host's video entry for the request and for helpers independently of audio", async () => {
+    const host = hostWith([{ ...source, modelOptions: {
+      ...source.modelOptions, second: { efforts: [], speeds: [], inputModalities: ["video"] },
+    } }, { id: "claude", installed: true }]);
+    const own = claimTask(ctx, host, request("codex", "second").id)!;
+    expect(watcherFor(ctx, own)).toBeUndefined();
+    expect(listenerFor(ctx, own)).toEqual({ agent: source.id, model: "first" });
+    const parent = claimTask(ctx, host, videoRequest().id)!;
+    expect(await watchFor(ctx, parent.id, watchAsk, 0)).toMatchObject({ state: "watching", by: { agent: source.id, model: "second" } });
+    const helper = claimTask(ctx, host, undefined, [], undefined, [source.id])!;
+    expect(helper).toMatchObject({ kind: "listen_check", inputModalities: ["video"] });
+    const prompt = taskPrompt(ctx, helper);
+    expect(prompt.instruction).toContain("watch_video");
+    expect(prompt.systemPrompt).toContain("Audio is unavailable");
+    expect(prompt.systemPrompt).not.toContain("SEEN AND HEARD");
+  });
+
   it("keeps a video helper off a host offering only sound for the same choice", async () => {
     const viewer: AgentAvailability = { id: "gemini", installed: true, model: "first",
       modelOptions: { first: { efforts: [], speeds: [], inputModalities: ["text", "audio", "video"] } } };

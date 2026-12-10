@@ -2073,6 +2073,24 @@ describe("watch_video and watch", () => {
   const clip = (body: { mediaId?: string; version?: string; from: number; to: number; slow?: number }) => ({ state: "ready", mp4: Buffer.from("mp4-bytes").toString("base64"),
     clock: body.mediaId ? "source" : "edit", id: body.mediaId ?? body.version, from: body.from, to: body.to, sound: !body.slow, labelled: true, slow: body.slow ?? 1 });
 
+  it.each([false, true])("uses the assigned video input and records sound only if offered (audio=%s)", async audio => {
+    mock.state.extra = (req, res) => req.path === "/projects/prj_test/watch-clip"
+      ? reply(res, clip(req.body as Parameters<typeof clip>[0])) : false;
+    const task = Task.parse({ ...edit, inputModalities: audio ? ["video", "audio"] : ["video"] });
+    const c = await connect({ taskId: task.id, task });
+    try {
+      const tools = (await c.listTools()).tools;
+      expect(tools.some(t => t.name === "source_audio")).toBe(audio);
+      expect(tools.find(t => t.name === "watch_video")?.description).toContain(audio ? "with sound" : "without sound");
+      const { receipt } = JSON.parse(textOf(await ok(c, "watch_video", { version: "v1", from: 0, to: 2 })));
+      if (!audio) expect(textOf(await ok(c, "playback_confirm", { receipt, heard: "Speech" }))).toContain("Describe only");
+      await ok(c, "playback_confirm", { receipt, saw: "A title", ...(audio && { heard: "Speech" }) });
+      expect(sent("/projects/prj_test/tasks/edit-task/events").at(-1)?.body).toMatchObject({
+        data: { kind: audio ? "edit_heard" : "edit_watched", watched: true, confirmed: true },
+      });
+    } finally { await c.close(); }
+  });
+
   it("writes a stretch of a recording, or of the edit, to the task folder as an MP4 for a model that watches", async () => {
     const { mkdtemp, readFile, realpath, rm } = await import("node:fs/promises");
     const { tmpdir } = await import("node:os");
