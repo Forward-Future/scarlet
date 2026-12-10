@@ -10,7 +10,7 @@ import type { RailStore } from "./railStore";
 import { editKindWord } from "../../lib/editKind";
 import { distinctClock, parseTimestamp } from "../../lib/format";
 import { focusRingTakesEscape, ignorePageShortcut, isComposing, isEditableTarget, matchesClearRangeKey } from "../../lib/hotkeys";
-import { matchesShortcut } from "../../stores/shortcuts";
+import { edgeNudgeFrames, matchesShortcut, useShortcutsStore } from "../../stores/shortcuts";
 import { editKey } from "../../lib/keptEdits";
 import { needNumbers } from "../../lib/needNumbers";
 import { savedChoices, type Call, type CutChoice } from "../../lib/passCalls";
@@ -308,11 +308,18 @@ export function useUndoShortcut(workspaceActive: boolean, projectId: string, und
   }, [workspaceActive, projectId, undoRef]);
 }
 
+/** Window capture runs before a focused timeline handle can consume its arrows. */
+function handleOwnsArrow(e: KeyboardEvent) {
+  return (e.key === "ArrowLeft" || e.key === "ArrowRight") && e.target instanceof Element
+    && e.target.closest("[data-cut-handle], [data-range-handle]")
+    && edgeNudgeFrames(e, useShortcutsStore.getState().bindings.nudgeEdge) !== 0;
+}
+
 /** Previous/next edit step when the key is allowed on an open card, including modified bindings like ⌥↓ or ⌘↓. */
 function cardEditStep(e: KeyboardEvent): -1 | 0 | 1 {
   const step = matchesShortcut(e, "nextEdit") ? 1 : matchesShortcut(e, "prevEdit") ? -1 : 0;
   // Full screen hides the card and timeline, so stepping between edits does not move them unseen.
-  if (!step || inFullScreen()) return 0;
+  if (!step || inFullScreen() || handleOwnsArrow(e)) return 0;
   if (!ignorePageShortcut(e)) return step;
   if (e.defaultPrevented || isEditableTarget(e.target) || !(e.metaKey || e.ctrlKey || e.altKey)) return 0;
   if (document.querySelector('dialog[open], [role="dialog"], [role="menu"], [data-shortcut-overlay]')) return 0;
@@ -418,7 +425,7 @@ export function useOutsideClearMarkedRange(hasMarkedRange: boolean, onClear: () 
       const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
       const escape = plain && e.key === "Escape";
       const erase = plain && !e.shiftKey && (e.key === "Delete" || e.key === "Backspace");
-      const clearInOut = matchesClearRangeKey(e);
+      const clearInOut = matchesClearRangeKey(e) && !handleOwnsArrow(e);
       if (!escape && !erase && !clearInOut) return;
       if (inFullScreen() || marksTakeEscape(e)) return;
       e.preventDefault();

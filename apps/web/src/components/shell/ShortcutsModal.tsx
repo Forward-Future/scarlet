@@ -3,6 +3,7 @@ import { useInRouterContext, useNavigate } from "react-router-dom";
 import { isTextEntry } from "../../lib/hotkeys";
 import { usePlayerStore, type SpeedUpRate } from "../../stores/player";
 import {
+  ACTION_BY_ID,
   bindingTokens,
   DEFAULT_STEP_BACK_MS,
   isMacPlatform,
@@ -126,6 +127,9 @@ function buildRows(
     ...zoomRow(),
     { key: "wheelZoom", tokens: wheelZoomTokens(wheelZoom, mac), what: "Zoom the timeline (pinch always zooms)", where: "Timeline" },
     { key: "wheelPan", tokens: wheelPanTokens(wheelPan, mac), what: "Scroll along the timeline", where: "Timeline" },
+    ...single("nudgeEdge", ACTION_BY_ID.nudgeEdge.what + " with ← or →", ACTION_BY_ID.nudgeEdge.where),
+    ...single("freeTrim", ACTION_BY_ID.freeTrim.what, ACTION_BY_ID.freeTrim.where),
+    ...single("markTimeRange", ACTION_BY_ID.markTimeRange.what + " by clicking or dragging", ACTION_BY_ID.markTimeRange.where),
     ...single("clearRange", "Clear the marked range (also Esc or Delete)", "Timeline"),
     ...single("aimChat", "Type a message at the playhead", "In a project"),
     ...single("markFrame", "Mark the current frame", "Preview"),

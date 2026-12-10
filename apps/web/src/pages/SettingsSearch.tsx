@@ -7,7 +7,7 @@ import { IS_MOCK } from "../lib/client";
 import { isDesktop } from "../lib/desktop";
 import { isComposing } from "../lib/hotkeys";
 import { AGENT_LABEL } from "../stores/hosts";
-import { isMacPlatform, SHORTCUT_ACTIONS, shortcutLabel, useShortcutsStore } from "../stores/shortcuts";
+import { GESTURE_KEYWORDS, isMacPlatform, SHORTCUT_ACTIONS, shortcutLabel, useShortcutsStore } from "../stores/shortcuts";
 import type { SettingsTab } from "./SettingsPage";
 
 type TranscriptionOptions = { speech: string; language: string };
@@ -59,7 +59,7 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
       { label: "Timeline scrolling", target: labelled("shortcuts-scroll"), keywords: "zoom pan mouse wheel trackpad pinch" },
       ...SHORTCUT_ACTIONS.map(action => ({
         label: shortcutLabel(action.id, stepBackMs), target: `[data-shortcut-id="${action.id}"]`,
-        keywords: action.id === "chatSend" ? "enter return new line" : action.id === "stepBack" ? `jump back seconds ${action.what}` : undefined,
+        keywords: action.scope === "gesture" ? `${GESTURE_KEYWORDS} ${action.detail}` : action.id === "chatSend" ? "enter return new line" : action.id === "stepBack" ? `jump back seconds ${action.what}` : undefined,
       })),
     ],
     usage: [
