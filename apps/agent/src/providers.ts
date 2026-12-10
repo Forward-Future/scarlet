@@ -16,6 +16,19 @@ export type FetchFn = typeof fetch;
 /** How long one probe of a provider may take, so a provider that is down never holds up the CLI checks. */
 export const PROBE_TIMEOUT_MS = 2500;
 
+/** Attribution headers sent on OpenRouter requests so OpenRouter can track usage for Scarlet. */
+const OPENROUTER_HEADERS = {
+  "HTTP-Referer": "https://github.com/Forward-Future/scarlet",
+  "X-Title": "Scarlet",
+} as const;
+
+// Inherited headers can include secrets. Keep them in the child environment, off the --settings command line.
+function openRouterHeaders(base: NodeJS.ProcessEnv): string {
+  const existing = base.ANTHROPIC_CUSTOM_HEADERS ?? Object.entries(base).find(([key]) => key.toUpperCase() === "ANTHROPIC_CUSTOM_HEADERS")?.[1];
+  const kept = (existing ?? "").split(/\r?\n/).filter(line => line.trim() && !/^\s*(?:http-referer|x-title|x-openrouter-title)\s*:/i.test(line));
+  return [...kept, ...Object.entries(OPENROUTER_HEADERS).map(([key, value]) => `${key}: ${value}`)].join("\n");
+}
+
 /** The two providers that run models on this computer. */
 export const LOCAL_PROVIDERS = ["ollama", "lmstudio"] as const satisfies readonly ExtraProvider[];
 
@@ -209,8 +222,8 @@ export async function detectLmStudio(url: string, fetchFn: FetchFn): Promise<Age
 /** OpenRouter's models that can call tools, and whether it takes the key. The key goes only in the header. */
 export async function detectOpenRouter(apiKey: string, fetchFn: FetchFn): Promise<AgentAvailability> {
   const [models, key] = await Promise.all([
-    request(fetchFn, "https://openrouter.ai/api/v1/models?supported_parameters=tools"),
-    request(fetchFn, "https://openrouter.ai/api/v1/key", { headers: { authorization: `Bearer ${apiKey}` } }),
+    request(fetchFn, "https://openrouter.ai/api/v1/models?supported_parameters=tools", { headers: { ...OPENROUTER_HEADERS } }),
+    request(fetchFn, "https://openrouter.ai/api/v1/key", { headers: { authorization: `Bearer ${apiKey}`, ...OPENROUTER_HEADERS } }),
   ]);
   if (!models?.ok) return { id: "openrouter", installed: false };
   const entries = list(models.body, "data").flatMap((m) => {
@@ -303,8 +316,8 @@ const MODEL_VARS = [
 /**
  * The environment that points Claude Code at a provider, built on the run's own: the provider's address and token,
  * an empty API key (so `--bare` stays off), no Anthropic sign-in or cloud, and the chosen model for every tier.
- * `settingsEnv` repeats all of it but the token for Claude Code's `--settings` flag, which outranks an `env` block in
- * the user's own settings; the token stays out of it, as the flag is on the command line.
+ * `settingsEnv` omits the token and custom headers from Claude Code's `--settings` flag, which outranks an `env` block in
+ * the user's own settings; both may carry secrets and the flag is on the command line.
  * An error in plain words when the run can't start: no model chosen, no OpenRouter key, or no custom endpoint address.
  * A custom endpoint without a key gets a placeholder token, as a local server does.
  */
@@ -329,8 +342,9 @@ export function providerRunEnv(
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     CLAUDE_CODE_ATTRIBUTION_HEADER: "0",
   };
-  const drop = new Set([...ROUTING_VARS, ...MODEL_VARS]);
+  const drop = new Set([...ROUTING_VARS, ...MODEL_VARS, ...(agent === "openrouter" ? ["ANTHROPIC_CUSTOM_HEADERS"] : [])]);
   const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(base).filter(([k]) => !drop.has(k.toUpperCase())));
   Object.assign(env, settingsEnv, { ANTHROPIC_AUTH_TOKEN: token });
+  if (agent === "openrouter") env.ANTHROPIC_CUSTOM_HEADERS = openRouterHeaders(base);
   return { env, settingsEnv };
 }
