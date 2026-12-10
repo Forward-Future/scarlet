@@ -132,14 +132,15 @@ export function deviceRoutes(ctx:Ctx) {
     const still = probed?.kind === "image";
     const t = still || !probed ? 0 : Math.min(2, (probed.duration ?? 4) / 2);
     const hdr = probed?.color?.hdr;
+    const sdrLook = probed?.color?.sdrLook;
     const log = still ? undefined : logConversionOf(probed?.color);
-    const key = JSON.stringify([file, info.size, info.mtimeMs, w, t, hdr ?? null, log ?? null, still]);
+    const key = JSON.stringify([file, info.size, info.mtimeMs, w, t, hdr ?? null, log ?? null, still, ...sdrLook ? [sdrLook] : []]);
     try {
       const bytes = await sendThumbs.get(
         key,
         async signal => {
           const indexedMp4 = probed && !still ? await indexedFrameInput(file, probed, signal) : undefined;
-          return ctx.render.extractFrame(file, t, { width: w, format: "jpeg", signal, hdr, log, indexedMp4, fps: probed?.fps, still });
+          return ctx.render.extractFrame(file, t, { width: w, format: "jpeg", signal, hdr, sdrLook, log, indexedMp4, fps: probed?.fps, still });
         },
         { signal: c.req.raw.signal },
       );

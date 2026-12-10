@@ -36,6 +36,19 @@ describe("pictureColorOf", () => {
     expect(pictureColorOf({ color_transfer: "bt709", color_primaries: "bt709", pix_fmt: "yuv420p" }, { title: "Tokyo Vlog", comment: "daily vlog" }))
       .toBeUndefined();
   });
+
+  it("follows a Samsung phone's own look for its HLG recordings, from the keys its camera writes", () => {
+    const hlg = { color_transfer: "arib-std-b67", color_primaries: "bt2020", pix_fmt: "yuv420p10le" };
+    expect(pictureColorOf(hlg, { "com.android.version": "17", "com.samsung.android.utc_offset": "-0500" }))
+      .toEqual({ hdr: "hlg", sdrLook: "samsung", primaries: "bt2020", transfer: "arib-std-b67", bitDepth: 10 });
+    expect(pictureColorOf(hlg, { "com.android.manufacturer": "samsung", "com.android.model": "SM-S938U" })?.sdrLook).toBe("samsung");
+    expect(pictureColorOf(hlg, { "com.android.manufacturer": "NotSamsung" })?.sdrLook).toBeUndefined();
+    // Another phone, a camera or an edited copy keeps BT.2408's SDR, and so does Samsung's HDR10+ (PQ).
+    expect(pictureColorOf(hlg, { "com.android.manufacturer": "Google" })?.sdrLook).toBeUndefined();
+    expect(pictureColorOf(hlg, { "com.apple.quicktime.make": "Apple" })?.sdrLook).toBeUndefined();
+    expect(pictureColorOf(hlg)?.sdrLook).toBeUndefined();
+    expect(pictureColorOf({ ...hlg, color_transfer: "smpte2084" }, { "com.samsung.android.utc_offset": "-0500" })?.sdrLook).toBeUndefined();
+  });
 });
 
 describe("toneMapChain", () => {
@@ -45,6 +58,13 @@ describe("toneMapChain", () => {
     expect(toneMapChain("pq", true)[0]).toContain("tin=smpte2084");
     expect(toneMapChain("pq", true)).toContain("zscale=t=bt709:m=bt709:r=tv");
     expect(toneMapChain("hlg", false)).toContainEqual(expect.stringMatching(/^lut3d=/));
+  });
+
+  it("shows HLG as BT.2408 pairs it with SDR, and a Samsung phone's recording as the phone shows it", () => {
+    expect(toneMapChain("hlg", true).join(",")).toMatch(/npl=203,.*tonemap=mobius:param=0\.5:desat=0:peak=4\.9261/);
+    expect(toneMapChain("hlg", true, "samsung").join(",")).toMatch(/npl=400,.*tonemap=hable:desat=0:peak=2\.5000/);
+    expect(toneMapChain("pq", true, "samsung")).toEqual(toneMapChain("pq", true));
+    expect(toneMapChain("hlg", false, "samsung")).not.toEqual(toneMapChain("hlg", false));
   });
 });
 
@@ -72,7 +92,7 @@ describe("HDR sources", () => {
       }
       const probe = await probeMedia(hlg);
       expect(probe.color).toMatchObject({ hdr: "hlg", primaries: "bt2020" });
-      expect(probeToAssetFields(await probeMedia(sdr)).color).toEqual({ read: 2 });
+      expect(probeToAssetFields(await probeMedia(sdr)).color).toEqual({ read: 3 });
 
       const project = createProject("HDR", { width: 160, height: 90, fps: 10 });
       const asset = { id: "cam", name: "HLG", kind: "video" as const, path: hlg, ...probeToAssetFields(probe) };
@@ -115,6 +135,28 @@ describe("HDR sources", () => {
         expect(sat).toBeGreaterThan(reference.sat * 0.75);
         expect(Math.abs(yavg - reference.yavg)).toBeLessThan(reference.yavg * 0.1);
       }
+
+      // A Samsung phone's own recording is shown as the phone shows it: below the SDR it was made at 203 nits from,
+      // with room above for highlights, but not crushed, and with its colour for its brightness. Its sections are its own.
+      const tagged = join(dir, "tagged.mkv"), phoneProxy = join(dir, "phone-proxy.mp4");
+      await runCapture(ffmpeg, ["-v", "error", "-i", hlg, "-c", "copy", "-metadata", "com.android.manufacturer=Samsung", tagged]);
+      const phoneColor = probeToAssetFields(await probeMedia(tagged)).color;
+      expect(phoneColor).toMatchObject({ hdr: "hlg", sdrLook: "samsung" });
+      await makeProxy(tagged, phoneProxy, { height: 90, hwaccel: "none" });
+      const samsung = { ...project, media: [{ ...asset, color: phoneColor }] };
+      expect(segmentKey(samsung, timeline, range, "delivery")).not.toBe(segmentKey(project, timeline, range, "delivery"));
+      const phoneRendered = join(dir, "samsung.mp4"), phoneFallback = join(dir, "samsung.mkv");
+      await renderRange(samsung, timeline, range, phoneRendered, { mediaRoot: dir, quality: "delivery", hwaccel: "none" });
+      await runCapture(ffmpeg, ["-v", "error", "-i", hlg, "-vf", toneMapChain("hlg", false, "samsung").join(","), "-c:v", "ffv1", phoneFallback]);
+      const phone = await Promise.all([phoneRendered, phoneFallback, phoneProxy].map(stats));
+      for (const { yavg, sat } of phone) {
+        expect(sat / yavg).toBeGreaterThan(reference.sat / reference.yavg * 0.6);
+        expect(yavg).toBeGreaterThan(reference.yavg * 0.55);
+        expect(yavg).toBeLessThan(reference.yavg * 0.9);
+      }
+      expect(Math.abs(phone[2]!.yavg - phone[0]!.yavg)).toBeLessThan(phone[0]!.yavg * 0.05);
+      // A build without zscale shows the same picture.
+      expect(Math.abs(phone[1]!.yavg - phone[0]!.yavg)).toBeLessThan(phone[0]!.yavg * 0.05);
       for (const file of [proxy, rendered, fallback]) {
         const tags = (await probeMedia(file)).raw as { streams: Array<{ codec_type: string; color_transfer?: string }> };
         expect(tags.streams.find(s => s.codec_type === "video")?.color_transfer).toBe("bt709");

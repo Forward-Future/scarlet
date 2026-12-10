@@ -8,7 +8,7 @@ import { FFMPEG_QUIET_ARGS, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failure
 import { drawtextFontArg } from "./fonts.js";
 import { CUDA_FRAMES_INPUT, rangeInput } from "./mediaInput.js";
 import { withDecoderFallback } from "./probe.js";
-import { toneMapFilters, type HdrTransfer } from "./hdr.js";
+import { toneMapFilters, type HdrTransfer, type SdrLook } from "./hdr.js";
 import { logConversionFilters } from "./effects.js";
 import type { LogConversion } from "./logConversion.js";
 import { waveformFromPcm } from "./waveform.js";
@@ -110,6 +110,8 @@ interface SheetOptions {
   decoder?: "cuda" | "videotoolbox";
   /** The file's HDR transfer (`MediaAsset.color.hdr`): the pictures are tone-mapped to SDR, on the CPU. */
   hdr?: HdrTransfer;
+  /** How the file's HLG picture becomes SDR (`MediaAsset.color.sdrLook`): as the phone that recorded it shows it. */
+  sdrLook?: SdrLook;
   /** The file's camera Log conversion: the pictures are shown in ordinary colour, on the CPU, from the original or its preview copy alike. */
   log?: LogConversion;
   /** Hears why the window was read the slower way: the GPU could not decode it, or its pictures could not be kept from one read. */
@@ -149,7 +151,7 @@ async function sheetFrom(file: string, range: TimeRange, opts: SheetOptions) {
 async function readSheet(file: string, range: TimeRange, opts: SheetOptions, retainPictures: boolean) {
   const args = input(file, range, opts.decoder);
   // An HDR picture is tone-mapped once it is sheet-sized, so the model sees what a normal screen shows.
-  const toneMap = await toneMapFilters(opts.hdr);
+  const toneMap = await toneMapFilters(opts.hdr, undefined, opts.sdrLook);
   // A Log picture is converted once it is sheet-sized too, whether read from the original or its preview copy.
   const fromLog = logConversionFilters(opts.log);
   const duration = range.end - range.start;
@@ -194,7 +196,7 @@ async function readSheet(file: string, range: TimeRange, opts: SheetOptions, ret
  */
 async function seekSheet(file: string, range: TimeRange, opts: SheetOptions) {
   const duration = range.end - range.start, start = opts.origin + range.start;
-  const picture = [sheetScale, ...await toneMapFilters(opts.hdr), ...logConversionFilters(opts.log), "showinfo=checksum=0"].join(",");
+  const picture = [sheetScale, ...await toneMapFilters(opts.hdr, undefined, opts.sdrLook), ...logConversionFilters(opts.log), "showinfo=checksum=0"].join(",");
   const times = sampleTimes(duration, opts.fps, opts.count, [], opts.focus === undefined ? undefined : opts.focus - start);
   const frames: Buffer[] = [], timestamps: number[] = [];
   for (const time of times) {
@@ -435,6 +437,8 @@ export interface WatchClipOptions {
   picture?: { file: string; start: number };
   /** The file's HDR transfer: the picture is tone-mapped to SDR, so the model sees what a normal screen shows. */
   hdr?: HdrTransfer;
+  /** How the file's HLG picture becomes SDR (`MediaAsset.color.sdrLook`): as the phone that recorded it shows it. */
+  sdrLook?: SdrLook;
   /** A camera Log file's conversion to ordinary colour, as its frames and sheets get: flat Log footage misreads as washed out. */
   log?: LogConversion;
   /** A folder for the clip while it is encoded. */
@@ -453,7 +457,7 @@ export interface WatchClipOptions {
 export async function watchClip(file: string, range: TimeRange, opts: WatchClipOptions): Promise<{ mp4: Buffer; labelled: boolean }> {
   const slow = Math.max(1, Math.round(opts.slow ?? 1));
   const seconds = range.end - range.start;
-  const toneMap = await toneMapFilters(opts.hdr);
+  const toneMap = await toneMapFilters(opts.hdr, undefined, opts.sdrLook);
   // Drawn before the clip is slowed, so the corner counts the footage's seconds however slowly they play.
   const corner = await hasDrawtext()
     ? [`drawtext=${drawtextFontArg()}:text='${opts.clock} %{pts\\:hms\\:${opts.origin.toFixed(3)}}':fontsize=h/24:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4:x=8:y=8`]
@@ -502,6 +506,8 @@ export interface ScreenFrameOptions {
   decoder?: SheetOptions["decoder"];
   /** The file's HDR transfer: the frames are tone-mapped to SDR, on the CPU. */
   hdr?: HdrTransfer;
+  /** How the file's HLG picture becomes SDR (`MediaAsset.color.sdrLook`): as the phone that recorded it shows it. */
+  sdrLook?: SdrLook;
   signal?: AbortSignal;
   onFallback?: (reason: string) => void;
 }
@@ -528,7 +534,7 @@ const FRAME_SLICE_MS = 8;
 
 async function framesFrom(file: string, range: TimeRange, opts: ScreenFrameOptions, onFrame: (index: number, rgb: Buffer) => void | Promise<void>) {
   const { width, height } = opts, size = width * height * 3;
-  const toneMap = (await toneMapFilters(opts.hdr)).map(f => f + ",").join("");
+  const toneMap = (await toneMapFilters(opts.hdr, undefined, opts.sdrLook)).map(f => f + ",").join("");
   const filter = shrinkFirst(opts.decoder, `${width}:${height}`, `fps=${opts.fps}:round=down,scale=${width}:${height}:flags=area,${toneMap}format=rgb24`);
   let pending: Buffer[] = [], held = 0, index = 0;
   let sliceStart = performance.now();

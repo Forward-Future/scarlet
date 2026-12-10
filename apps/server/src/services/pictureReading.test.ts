@@ -274,5 +274,9 @@ describe("naming what a kept reading depends on", () => {
     const hashed = (parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
     expect(readingIdentity(2, media, 4, 384, [1, 2])).toBe(hashed([2, "abc", 12.5, 4, 384, [1, 2]]));
     expect(readingIdentity(1, { ...media, hash: undefined }, 1.5)).toBe(hashed([1, "a.mp4", 12.5, 1.5]));
+    const hlg = readingIdentity(1, { ...media, color: { hdr: "hlg" } });
+    expect(hlg).not.toBe(readingIdentity(1, media));
+    expect(hlg).not.toBe(readingIdentity(1, { ...media, color: { hdr: "hlg", sdrLook: "samsung" } }));
+    expect(readingIdentity(1, { ...media, color: { hdr: "pq" } })).toBe(readingIdentity(1, media));
   });
 });

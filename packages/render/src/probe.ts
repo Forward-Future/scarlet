@@ -637,8 +637,11 @@ export function isMovingAsset(asset: Pick<MediaAsset, "kind" | "path">, file = a
   return asset.kind === "video" || (asset.kind === "graphic" && !isImagePath(file));
 }
 
-/** How Scarlet reads a file's colour (`MediaAsset.color.read`): 2 reads the camera's own metadata as well as ffprobe's tags. */
-export const COLOR_READ = 2;
+/**
+ * How Scarlet reads a file's colour (`MediaAsset.color.read`): 2 reads the camera's own metadata as well as ffprobe's
+ * tags, and 3 an HLG file's phone maker (`sdrLook`).
+ */
+export const COLOR_READ = 3;
 
 /** The media-asset fields the schema stores, taken from a probe. A moving picture always records its colour, `{}` for
  * ordinary SDR, so an asset without it is one imported before Scarlet read colour. */

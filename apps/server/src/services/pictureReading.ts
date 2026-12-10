@@ -8,7 +8,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdir, open as openFile, readFile, rm, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
-import { probeMedia, resolveMediaFileAsync, screenFrameSize, screenFrames } from "@scarlet/render";
+import { probeMedia, resolveMediaFileAsync, screenFrameSize, screenFrames, toneMapRevision } from "@scarlet/render";
 import type { MediaAsset } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { atomicWriteFile, errorMessage, rememberLast, round3 } from "../util.js";
@@ -41,6 +41,8 @@ export interface PictureReading<W> {
 
 /** A kept reading's identity: its version, the recording, and every setting the reading depends on, in order. */
 export function readingIdentity(version: number, media: MediaAsset, ...dependsOn: unknown[]): string {
+  // Older HLG analyses used different brightness. Never mix those windows with newly read frames.
+  if (media.color?.hdr === "hlg") dependsOn.push("hlg", toneMapRevision("hlg"), media.color.sdrLook);
   return createHash("sha256").update(JSON.stringify([version, media.hash ?? media.path, media.duration, ...dependsOn])).digest("hex");
 }
 
@@ -338,7 +340,7 @@ export async function withFrames<T>(ctx: Ctx, media: VideoMedia, file: string, n
   // The copy's clock runs `copy.start` seconds behind the source; a frame's second stays the source's. The copy is small
   // enough for the CPU, and an HDR original's is already tone-mapped.
   const fromCopy = copy && (() => screenFrames(copy.file, { start: start - copy.start, end: end - copy.start }, { fps, width, height, signal, onFallback }, onFrame));
-  const fromOriginal = () => screenFrames(file, { start, end }, { fps, width, height, decoder, hdr: media.color?.hdr, signal, onFallback }, onFrame);
+  const fromOriginal = () => screenFrames(file, { start, end }, { fps, width, height, decoder, hdr: media.color?.hdr, sdrLook: media.color?.sdrLook, signal, onFallback }, onFrame);
   try {
     await pictureLane(ctx).run(async () => {
       if (fromCopy) {

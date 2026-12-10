@@ -11,7 +11,7 @@ import { captionRendererKind, hasVisibleCaptions } from "./chromeCaptions.js";
 import { resolveFontFile, resolveWebFontFile, type CaptionFontWeight, type FontOptions } from "./fonts.js";
 import { mergeCaptionStyle, NEEDS_WIDE_FONT } from "./graphCaptions.js";
 import { clipSoundContext, delayedMixClock, samplePlacement, sectionSoundKey, sourceSampleOverride, usesRampAudio } from "./masterSound.js";
-import { TONE_MAP_REVISION } from "./hdr.js";
+import { toneMapRevision } from "./hdr.js";
 import { renderSourceHash } from "./graphicKey.js";
 import { clipLogConversion, LOG_CONVERSION_REVISION } from "./logConversion.js";
 import { fnum } from "./exec.js";
@@ -104,7 +104,8 @@ function mediaFingerprint(asset: MediaAsset | undefined, format: SegmentKeyOptio
     sourceAlpha: format.pictureOnly || format.allowProxy ? asset.hasAlpha : undefined,
     proxyGeometry: format.allowProxy ? [asset.width, asset.height, asset.fps, asset.previewClock] : undefined,
     // An HDR source depends on the colour conversion revision. Absent for every other source, so their keys stay as they were.
-    sdr: asset.color?.hdr ? TONE_MAP_REVISION : undefined,
+    sdr: asset.color?.hdr ? toneMapRevision(asset.color.hdr) : undefined,
+    sdrLook: asset.color?.hdr ? asset.color.sdrLook : undefined,
   };
 }
 
