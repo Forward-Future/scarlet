@@ -63,6 +63,9 @@ import type {
   YouTubeUploadJob,
 } from "./youtube.js";
 
+/** The chat import response omits local paths and storage details. */
+export type ImportedMediaSummary = Pick<MediaAsset, "id" | "name" | "kind" | "duration" | "status" | "missing" | "transcriptId" | "error">;
+
 /**
  * File extension for a recorded clip. Chromium (Windows) records webm/opus;
  * Safari's WebKit (macOS) records mp4/aac. Transcription providers go by the
@@ -305,6 +308,19 @@ export class ScarletClient extends ClientTransport {
       media: MediaAsset[];
       transcriptions?: Record<string, Pick<Task, "id" | "state" | "error">>;
     }>("GET", `/projects/${apiPathId(projectId)}/media?${query}`, undefined, { signal });
+  }
+  /** Chat receives opaque matches tied to this project and request. Only the engine resolves them to files. */
+  findLocalMedia(projectId: string, query: { folder: string; terms: string[] } | undefined, signal: AbortSignal) {
+    return this.request<{
+      matches: { matchId: string; name: string; size: number; modifiedAt: string; terms: string[] }[];
+      limited: boolean;
+      unreadable: number;
+    }>("POST", `/projects/${apiPathId(projectId)}/media/find-local`, query ?? {}, { signal });
+  }
+  importMediaMatch(projectId: string, matchId: string, signal: AbortSignal) {
+    return this.request<{ media: ImportedMediaSummary; deduplicatedFrom?: string }>(
+      "POST", `/projects/${apiPathId(projectId)}/media/import-match`, { matchId }, { signal },
+    );
   }
   /** Standalone clients must go through the engine's local folder approval gate. */
   importLocalMedia(projectId: string, path: string, signal: AbortSignal) {

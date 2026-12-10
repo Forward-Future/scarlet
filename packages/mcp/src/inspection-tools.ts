@@ -201,7 +201,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
         ...(m.source && { source: m.source }),
         ...(m.provenance && { provenance: m.provenance }), ...(m.graphic && { graphic: m.graphic }),
         ...(colorEvidence(m.color) && { color: colorEvidence(m.color) }),
-        ...(addedAfterRequest(m, task?.createdAt) && { addedAfterThisRequest: true }),
+        ...(addedAfterRequest(m, task?.createdAt, task?.id) && { addedAfterThisRequest: true }),
       }));
       const tl = detail.timeline;
       moveBase(tl, asked);

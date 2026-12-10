@@ -4,7 +4,7 @@ import { errorMessage, IS_DESKTOP, IS_MOCK, localRequest } from "../../lib/clien
 import { DialogSurface, Icon, InlineError } from "../ui/primitives";
 
 interface FolderGrant { id: string; projectId: string; projectName: string; folder: string }
-interface ImportRequest extends FolderGrant { files: string[]; relink?: string; expiresAt: number }
+interface ImportRequest extends FolderGrant { files: string[]; relink?: string; search?: string[]; expiresAt: number }
 interface Access { pending: ImportRequest[]; grants: FolderGrant[] }
 type Decision = "deny" | "once" | "folder";
 const route = "/media-import-access";
@@ -86,6 +86,7 @@ function ImportPermission({ request, decide }: {
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const { search } = request;
   const answer = async (decision: Decision) => {
     if (busy) return;
     setBusy(true);
@@ -100,26 +101,32 @@ function ImportPermission({ request, decide }: {
         <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" className="text-warn" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
           <path d="M10 1.5 17 4v5.5c0 4.5-3.2 7.2-7 9-3.8-1.8-7-4.5-7-9V4z" />
           <rect x="7.5" y="9" width="5" height="4" rx=".75" /><path d="M8.5 9V7.5a1.5 1.5 0 0 1 3 0V9" />
-        </svg>{request.relink ? "Allow this relink?" : "Allow this import?"}
+        </svg>{search ? "Allow this media search?" : request.relink ? "Allow this relink?" : "Allow this import?"}
       </h2>
       <div id="import-permission-detail" className="space-y-3 text-[13px] text-muted">
-        {request.relink ? <p>An external agent wants to relink <bdi className="font-medium text-fg">{visibleName(request.relink)}</bdi> in <bdi className="font-medium text-fg">{visibleName(request.projectName)}</bdi> to this file.</p> :
+        {search ? <p>For this request, Scarlet can search this folder and import media matching any term below into <bdi className="font-medium text-fg">{visibleName(request.projectName)}</bdi>.</p> :
+          request.relink ? <p>An external agent wants to relink <bdi className="font-medium text-fg">{visibleName(request.relink)}</bdi> in <bdi className="font-medium text-fg">{visibleName(request.projectName)}</bdi> to this file.</p> :
           <p>An external agent wants to add {request.files.length === 1 ? "a file" : "files"} to <bdi className="font-medium text-fg">{visibleName(request.projectName)}</bdi>.</p>}
         <div className="rounded-[10px] border border-line bg-white/[.03] p-3 flex gap-3 items-center">
-          <span className="text-accent-soft shrink-0"><Icon name={attachmentIcon(attachmentKind(request.files[0] ?? ""))} size={22} /></span>
+          <span className="text-accent-soft shrink-0"><Icon name={search ? "search" : attachmentIcon(attachmentKind(request.files[0] ?? ""))} size={22} /></span>
           <div className="select-text min-w-0">
-            {request.files.map(file => <bdi className="block text-fg font-medium whitespace-pre-wrap" key={file}>{visibleName(file)}</bdi>)}
+            {(search ?? request.files).map((name, index) => <bdi className="block text-fg font-medium whitespace-pre-wrap" key={index}>{visibleName(name)}</bdi>)}
             <code dir="ltr" className="block mt-1 text-xs whitespace-pre-wrap">{visibleName(request.folder)}</code>
           </div>
         </div>
-        <p>Folder access lets external agents on this computer import and relink media from this folder into this project. Subfolders stay private.</p>
-        <p className="text-xs text-dim">Revoke folder access in <span className="font-medium text-muted">Settings › Media</span>.</p>
+        {search ? <>
+          <p>Your model will see the names, sizes and dates of matching files. Subfolders stay private.</p>
+          <p className="text-xs text-dim">The search ignores capitalization and separators in filenames.</p>
+        </> : <>
+          <p>Folder access lets external agents on this computer import and relink media from this folder into this project. Subfolders stay private.</p>
+          <p className="text-xs text-dim">Revoke folder access in <span className="font-medium text-muted">Settings › Media</span>.</p>
+        </>}
       </div>
       <InlineError>{error}</InlineError>
     </div>
     <div className="flex flex-wrap shrink-0 items-center gap-2 px-5 py-3.5 border-t border-line">
       <button type="button" className="btn-quiet mr-auto" disabled={busy} onClick={() => void answer("deny")}>Deny</button>
-      <button type="button" className="btn-ghost" disabled={busy} onClick={() => void answer("folder")}>Allow folder for this project</button>
+      {!search && <button type="button" className="btn-ghost" disabled={busy} onClick={() => void answer("folder")}>Allow folder for this project</button>}
       <button type="button" className="btn-primary" disabled={busy} onClick={() => void answer("once")}>Allow once</button>
     </div>
   </DialogSurface>;

@@ -191,11 +191,126 @@ afterEach(() => {
   mock.state.notes = [];
 });
 
+describe("chat media import", () => {
+  const task = makeTask({
+    startedAt: "2026-12-10T12:00:00Z", createdBy: { type: "human", name: "Editor" },
+    instruction: "Find B cam, C cam and the wave file in Downloads and clean up the interview.",
+    context: { dialogueOperation: "none" },
+  });
+  const matchId = "d41122fb-922c-49e0-a827-fe777e3acded";
+  const search = { folder: "Downloads", terms: ["B cam", "C cam", "wave file"] };
+
+  it("offers opaque matches in an empty project, then waits for the selected recording with the same attempt", async () => {
+    mock.state.project.media = [];
+    const project = { project: mock.state.project, timeline: null };
+    expect(buildSystemPrompt({ task, project, skills: [] })).toContain("media_find");
+    const match = { matchId, name: "B-cam.mov", size: 8000, modifiedAt: task.startedAt, terms: ["B cam"] };
+    const media = { id: "m_cam", name: match.name, kind: "video", path: "/private/project/original.mov" };
+    mock.state.extra = (req, res) => {
+      if (req.path.endsWith("/find-local")) return reply(res, { matches: [{ ...match, path: media.path }], limited: false, unreadable: 1 });
+      if (req.path.endsWith("/import-match")) return reply(res, { media: { ...media, status: "ingesting" } });
+      if (req.path.endsWith("/media")) return reply(res, { media: [{ ...media, status: "ready", duration: 12 }] });
+      return false;
+    };
+    const c = await connect({ task, taskId: task.id });
+    try {
+      const { tools } = await c.listTools();
+      const find = tools.find(t => t.name === "media_find");
+      expect(find?.description).toContain("task_question");
+      expect(find?.annotations?.readOnlyHint).toBe(false); // Opening a permission prompt is a side effect.
+      expect(tools.find(t => t.name === "media_wait")?.annotations?.readOnlyHint).toBe(true);
+      const fields = tools.find(t => t.name === "media_import")?.inputSchema.properties;
+      expect(fields).toHaveProperty("matchIds");
+      expect(fields).not.toHaveProperty("paths");
+      expect(tools.some(t => t.name === "media_replace")).toBe(false);
+      expect((await call(c, "media_replace", { mediaId: "m_cam", path: "/private/original.mov", align: "none" })).isError).toBe(true);
+      const manage = tools.find(t => t.name === "media_manage");
+      expect(JSON.stringify(manage)).not.toContain("relink");
+      expect(manage?.inputSchema.properties).not.toHaveProperty("path");
+      expect((await call(c, "media_manage", { action: "relink", mediaId: "m_cam", path: "/private/original.mov" })).isError).toBe(true);
+      expect(jsonOf(await ok(c, "media_find", search))).toEqual({ matches: [match], limited: false, unreadable: 1 });
+      expect(jsonOf(await ok(c, "media_import", { matchIds: [matchId, matchId] }))).toEqual({
+        projectId: task.projectId, timedOut: false, media: [
+          { mediaId: media.id, name: match.name, kind: "video", status: "ready", duration: 12 },
+          { mediaId: media.id, name: match.name, kind: "video", status: "ready", duration: 12, deduplicatedFrom: media.id },
+        ],
+      });
+      const requests = mock.requests.filter(r => r.path.startsWith("/projects/prj_test/media"));
+      expect(requests.map(r => [r.method, r.path, r.body, r.query.toString()])).toEqual([
+        ["POST", "/projects/prj_test/media/find-local", search, ""],
+        ["POST", "/projects/prj_test/media/import-match", { matchId }, ""],
+        ["GET", "/projects/prj_test/media", undefined, "mediaId=m_cam"],
+      ]);
+      for (const req of requests) expect(req.headers).toMatchObject({
+        "x-scarlet-task": task.id, "x-scarlet-task-started-at": task.startedAt,
+      });
+    } finally { await c.close(); }
+  });
+
+  it("keeps media imported for this request in scope when a fresh session resumes after a question", () => {
+    const media = { ...mock.state.project.media[0]!, addedAt: task.startedAt, provenance: { by: "human" as const, taskId: task.id } };
+    const project = { project: { ...mock.state.project, media: [media] }, timeline: null };
+    const qa = [{ question: "Which take?", answer: "Take two" }];
+    expect(buildSystemPrompt({ task, project, qa, skills: [] })).not.toContain("added after this request");
+    expect(buildSystemPrompt({ task: { ...task, id: "another" }, project, skills: [] })).toContain("added after this request");
+  });
+
+  it("refuses arbitrary paths, empty searches and oversized filters before contacting the engine", async () => {
+    const c = await connect({ task, taskId: task.id });
+    try {
+      expect((await call(c, "media_import", { paths: ["/private/original.mov"] })).isError).toBe(true);
+      expect((await call(c, "media_import", { matchIds: ["/private/original.mov"] })).isError).toBe(true);
+      for (const terms of [[], [" "], ["x".repeat(129)], Array(13).fill("cam")]) {
+        expect((await call(c, "media_find", { ...search, terms })).isError).toBe(true);
+      }
+      expect((await call(c, "media_find", { folder: search.folder })).isError).toBe(true);
+      expect((await call(c, "media_find", { terms: search.terms })).isError).toBe(true);
+      expect(mock.requests.some(r => r.path.includes("/media/"))).toBe(false);
+    } finally { await c.close(); }
+  });
+
+  it("offers no chat imports outside a local editor’s active request", async () => {
+    const project = { project: { ...mock.state.project, media: [] }, timeline: null };
+    for (const changes of [
+      { kind: "hand_off" }, { kind: "note" }, { kind: "revise" }, { state: "waiting_for_user" }, { startedAt: undefined },
+      { createdBy: { type: "agent", name: "Helper" } }, { pendingHandOffs: { ids: ["t1"] } }, { stagedCutRevision: true },
+      { context: { fromLinkedComputer: true } }, { context: { spawnedFromTaskId: "t1" } },
+      { context: { changeId: "chg_1" } }, { context: { dialogueOperation: "local-pauses" } },
+    ] satisfies Partial<Task>[]) {
+      const other = { ...task, ...changes };
+      expect(buildSystemPrompt({ task: other, project, skills: [] })).not.toContain("media_find");
+      const c = await connect({ task: other, taskId: other.id });
+      try {
+        expect((await c.listTools()).tools.map(t => t.name).filter(n => /^media_(find|import|wait)$/.test(n))).toEqual([]);
+      } finally { await c.close(); }
+    }
+    for (const ctx of [{ taskId: "unrelated" }, { taskId: task.id, taskStartedAt: "2026-12-10T12:00:01Z" }, { taskId: undefined }]) {
+      const c = await connect({ ...ctx, task });
+      try { expect((await c.listTools()).tools.map(t => t.name)).not.toContain("media_find"); }
+      finally { await c.close(); }
+    }
+  });
+
+  it("makes the local workflow discoverable to brief-tool hosts and only in an empty project’s prompt", async () => {
+    const c = await connect({ task, taskId: task.id, capabilities: { images: true, audio: false, briefTools: true } });
+    try {
+      const help = textOf(await ok(c, "tool_help", { names: ["media_find", "media_import", "media_wait"] }));
+      expect(help).toContain("matchIds");
+      expect(help).toContain("task_question");
+      expect(help).toContain("Confirm a misspelled folder first with a named choice such as Downloads");
+      expect(help).toContain("wave file (includes .wav)");
+      expect(help).toContain("continue the original edit");
+      expect(help).not.toContain("Absolute file paths");
+      expect(buildSystemPrompt({ task, project: { project: mock.state.project, timeline: null }, skills: [] })).not.toContain("media_find");
+    } finally { await c.close(); }
+  });
+});
+
 describe("standalone media import and waiting", () => {
   const wav = { id: "m_voice", name: "Reel 1.wav", path: "/private/project/voice.wav", kind: "audio", hasAudio: true };
   const file = String.raw`C:\فیلم من\Narration\Reel 1.wav`;
 
-  it("keeps local imports and waits out of editing tasks, and labels only the wait as read-only", async () => {
+  it("keeps path imports exclusive to standalone sessions, and labels only the wait as read-only", async () => {
     const task = makeTask();
     const editing = await connect({ task, taskId: task.id });
     const external = await connect({ allowProjectSwitch: true });
@@ -204,6 +319,8 @@ describe("standalone media import and waiting", () => {
       expect(names).not.toContain("media_import");
       expect(names).not.toContain("media_wait");
       const { tools } = await external.listTools();
+      expect(tools.map(t => t.name)).not.toContain("media_find");
+      expect(tools.find(t => t.name === "media_import")?.inputSchema.properties).toHaveProperty("paths");
       expect(tools.find(t => t.name === "media_import")?.annotations?.readOnlyHint).toBe(false);
       expect(tools.find(t => t.name === "media_wait")?.annotations?.readOnlyHint).toBe(true);
     } finally {

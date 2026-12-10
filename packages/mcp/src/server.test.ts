@@ -452,7 +452,7 @@ describe("tools/list", () => {
     // file tools: nothing imports from the artifact directory or captures a page. Only the check that reads a request
     // offers a rule, only a request with a model that can hear signed in has it listen, only one with a model that watches
     // signed in has it watch, and only one with work the editor gave another model hands it off.
-    expect(names).toEqual([...SCARLET_TOOL_NAMES].filter(n => !["source_audio", "listen", "watch_video", "watch", "playback_confirm", "hand_off", "learning_suggest", "asset_add", "web_image", "web_capture", "web_video", "image_generate"].includes(n)).sort());
+    expect(names).toEqual([...SCARLET_TOOL_NAMES].filter(n => !["source_audio", "listen", "watch_video", "watch", "playback_confirm", "hand_off", "learning_suggest", "asset_add", "web_image", "web_capture", "web_video", "image_generate", "media_find", "media_import", "media_wait"].includes(n)).sort());
     for (const t of tools) expect(Object.keys(t.inputSchema.properties ?? {})).not.toContain("includeAudio");
     expect(JSON.stringify(tools)).not.toMatch(/\bWAV\b|can (hear|play)|accepts audio|consume audio/);
     for (const t of tools) expect(t.description?.length ?? 0).toBeGreaterThan(20);
@@ -481,6 +481,7 @@ describe("project_get", () => {
     mock.state.project.media = [
       { ...original[0]!, addedAt: "2026-11-23T20:00:00.000Z" },
       { id: "sponsor", kind: "video", name: "Integration.mp4", path: "sponsor.mp4", duration: 94, addedAt: "2026-11-23T21:00:00.000Z" } as never,
+      { ...original[1]!, addedAt: "2026-11-23T21:00:00.000Z", provenance: { by: "human", taskId: "talk-pass" } },
     ];
     const task = Task.parse({ id: "talk-pass", projectId: "prj_test", kind: "edit", agent: "claude", state: "running", instruction: "/matt-talking-head",
       context: {}, createdBy: { type: "human", name: "Editor" }, createdAt: "2026-11-23T20:19:38.414Z" });
@@ -489,6 +490,7 @@ describe("project_get", () => {
       const body = JSON.parse(textOf(await editor.callTool({ name: "project_get", arguments: {} }) as CallToolResult).split("\n\n").at(-1)!);
       expect(body.media[0]).not.toHaveProperty("addedAfterThisRequest");
       expect(body.media[1]).toMatchObject({ addedAfterThisRequest: true });
+      expect(body.media[2]).not.toHaveProperty("addedAfterThisRequest");
       expect(body.addedLater).toMatch(/aren't part of it unless the editor's words name them/);
       // A project whose files were all there when the request was sent reads as it did.
       mock.state.project.media = [{ ...original[0]!, addedAt: "2026-11-23T20:00:00.000Z" }];

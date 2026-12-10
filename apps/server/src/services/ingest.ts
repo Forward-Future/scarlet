@@ -749,9 +749,9 @@ export async function relinkMedia(
     const audioTrack = typeof current.audioTrack === "number" && current.audioTrack >= streamCount ? undefined : current.audioTrack;
     updatedAsset = {
       ...rest,
-      // The library preserves omitted retry keys for older editors. Rotate the external file's key
+      // The library preserves omitted retry keys for older editors. Rotate the local import's key
       // when it moves so importing the original location cannot return this new link.
-      importId: current.importId && current.provenance?.by === "agent" && (current.storage !== "linked" || current.path !== resolved)
+      importId: current.importId && (current.provenance?.by === "agent" || current.provenance?.taskId) && (current.storage !== "linked" || current.path !== resolved)
         ? randomUUID() : current.importId,
       path: resolved,
       storage: "linked",
@@ -885,8 +885,10 @@ async function ingestInBackground(ctx: Ctx, projectId: string, asset: MediaAsset
       ctx.log(`[ingest] ${logId(asset.id)} preparation stopped at ${preparation?.stage ?? "start"} and stays unfinished until its project's media work goes on`);
       return;
     }
-    const message = errorMessage(e);
-    ctx.log(`[ingest] ${asset.id} failed: ${message}`);
+    const reason = errorMessage(e);
+    ctx.log(`[ingest] ${asset.id} failed: ${reason}`);
+    const message = asset.provenance?.by === "human" && asset.provenance.taskId
+      ? "Scarlet couldn’t prepare this file. Check the original and its permissions." : reason;
     if (!publish("failed", preparation, message)) return;
     logActivity(ctx, { projectId, actor: { type: "scarlet", name: "Scarlet" }, type: "media.failed", summary: `${quote(asset.name)} couldn’t be read: ${message.slice(0, 160)}`, data: { mediaId: asset.id } });
     return;

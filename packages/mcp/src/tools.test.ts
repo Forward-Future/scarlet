@@ -2468,7 +2468,7 @@ describe("tool annotations", () => {
   const writes = ["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_transition", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "dialogue_apply_cuts", "dialogue_check_repeats", "dialogue_review_save",
     "dialogue_revise_cut", "edit_flag", "note_reply", "note_resolve", "render_request", "screen_area", "task_log", "task_question", "hand_off", "learning_suggest", "skill_save_from_change", "skill_save_edit", "asset_add", "lut_create", "export_otio",
     "graphic_render", "image_generate", "image_prepare_references", "image_submit", "style_guide_save", "style_guide_update", "style_guide_preview_render", "style_guide_preview_backdrop", "style_guide_sound_import", "style_guide_media_import", "transcript_fix",
-    "learn_save_draft", "learn_preview_render",
+    "learn_save_draft", "learn_preview_render", "media_find", "media_import",
     "edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "note_manage", "learning_manage", "skill_manage", "style_guide_manage", "settings_update", "export_manage"];
   const every = EDITING_TOOL_GROUPS.flatMap(g => [...g.tools] as string[]);
 
@@ -2572,7 +2572,7 @@ describe("tool annotations", () => {
     const learnCodexTask = Task.parse({ ...task, id: "learn-codex-task", kind: "learn_from_video", instruction: "Study reference", context: { learnSessionId: "lrn_1" } });
     const learnGeminiTask = Task.parse({ ...task, id: "learn-gemini-task", kind: "learn_from_video", agent: "gemini", instruction: "Study reference", context: { learnSessionId: "lrn_1" } });
     const check = Task.parse({ ...task, id: "check-task", kind: "learning_check", context: { checksTaskId: "asked-task" } });
-    const edit = Task.parse({ ...task, id: "edit-task", kind: "edit", instruction: "Add B-roll", context: {} });
+    const edit = Task.parse({ ...task, id: "edit-task", kind: "edit", instruction: "Add B-roll", startedAt: "2026-12-10T00:00:00Z", context: {} });
     const imageGenTask = Task.parse({ ...task, id: "image-gen-task", kind: "image_generate", agent: "gemini", instruction: "Generate image", context: { imageGenerate: { jobId: "img_1", prompt: "Simple geometric emblem" } } });
     const sessions = [await hearing(), await connect({ agent: "codex", taskId: task.id, task }), await connect({ agent: "codex", taskId: styleGuideTask.id, task: styleGuideTask }),
       await connect({ agent: "codex", taskId: learnCodexTask.id, task: learnCodexTask, listener: { agent: "gemini" }, watcher: { agent: "gemini" } }),

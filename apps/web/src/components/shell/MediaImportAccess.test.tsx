@@ -15,7 +15,7 @@ const url = "http://127.0.0.1:5999";
 const endpoint = url + "/api/media-import-access";
 const remote = "11111111-1111-4111-8111-111111111111";
 let host: HTMLDivElement, root: Root;
-let requests: ReturnType<typeof pending>[], grants: typeof grant[];
+let requests: (ReturnType<typeof pending> & { search?: string[] })[], grants: typeof grant[];
 let writes: { url: string; method: string; body: unknown }[];
 let failWrite: boolean;
 
@@ -78,6 +78,35 @@ it("shows a local request from any screen and grants only that file once", async
   expect(writes).toEqual([{ method: "POST", url: endpoint + "/requests/request1", body: { decision: "once" } }]);
   expect(dialog()).toBeNull();
   expect(host.querySelector("section")).toBeNull();
+});
+
+it("limits a chat search to one request and shows the exact folder, terms and information shared", async () => {
+  requests = [{ ...pending(), files: [], search: ["B cam", "C cam", ".wav", "take\u202Egpj"] }];
+  await mount();
+  const prompt = dialog()!;
+  expect(prompt.textContent).toContain("Allow this media search?");
+  expect(prompt.textContent).toContain("For this request");
+  expect(prompt.textContent).toContain("Studio Reel");
+  expect(prompt.textContent).toContain("names, sizes and dates");
+  expect(prompt.textContent).toContain("Subfolders stay private");
+  expect(prompt.textContent).not.toContain("external agent");
+  expect(prompt.querySelector("code")?.textContent).toBe(folder);
+  expect([...prompt.querySelectorAll("bdi")].map(el => el.textContent)).toEqual(["Studio Reel", "B cam", "C cam", ".wav", "take\\u202egpj"]);
+  expect([...prompt.querySelectorAll("button")].map(el => el.textContent)).toEqual(["Deny", "Allow once"]);
+  expect(writes).toEqual([]);
+  await click("Allow once");
+  expect(writes).toEqual([{ method: "POST", url: endpoint + "/requests/request1", body: { decision: "once" } }]);
+  expect(dialog()).toBeNull();
+  expect(host.querySelector("section")).toBeNull();
+});
+
+it("declines a chat search on Escape and keeps the next external request separate", async () => {
+  requests = [{ ...pending("search"), files: [], search: [".wav"] }, pending()];
+  await mount();
+  await act(async () => { dialog()!.dispatchEvent(new Event("cancel", { cancelable: true })); });
+  expect(writes).toEqual([{ method: "POST", url: endpoint + "/requests/search", body: { decision: "deny" } }]);
+  expect(dialog()?.textContent).toContain("Allow folder for this project");
+  expect(dialog()?.textContent).toContain("Take 2.wav");
 });
 
 it("keeps the remembered folder distinct from this file and revokes it without an open project", async () => {

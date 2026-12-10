@@ -70,7 +70,7 @@ export function graphicRoutes(ctx: Ctx) {
     const tooLarge = () => new HttpError(413, "attachment_too_large", `An attachment can be up to ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB.`);
     // The desktop app's own drops arrive as paths, as /media/import's do: the engine copies the file in.
     if (c.req.header("content-type")?.startsWith("application/json")) {
-      if (c.var.standalone) throw forbidden("Use media_import to request local files in Scarlet.");
+      if (c.var.standalone || requestAttempt(c.req.raw)) throw forbidden("Use media_import to request local files in Scarlet.");
       const { path } = await jsonBody(c, z.object({ path: z.string().min(1).max(4096) }));
       const info = isAbsolute(path) ? await stat(path).catch(() => null) : null;
       if (info?.isDirectory()) throw badRequest("directory_attachment", "Drop individual files rather than a folder.");

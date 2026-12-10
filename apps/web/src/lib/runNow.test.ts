@@ -7,6 +7,9 @@ const log = (text: string, data?: TaskEvent["data"]): TaskEvent => ({ type: "log
 
 it("says the latest call on the project as the work it is, with where in the recording", () => {
   const said = (event: TaskEvent) => runNow([event]);
+  expect(said(tool("media_find", { folder: "/private/footage" }))).toBe("Looking for your files");
+  expect(said(tool("media_import", { matchIds: ["private-id"] }))).toBe("Adding your files");
+  expect(said(tool("media_wait"))).toBe("Waiting for your files");
   expect(said(tool("audio_sync"))).toBe("Lining up the recordings");
   expect(said(tool("dialogue_scan", { mediaId: "cam", from: 0 }))).toBe("Reading the dialogue from the start");
   expect(said(tool("dialogue_scan", { mediaId: "cam", from: 1914 }))).toBe("Reading the dialogue at 31:54");
