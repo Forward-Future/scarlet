@@ -48,13 +48,10 @@ it("says what a file chosen by path is going through, with a bar only while ther
     .toEqual({ name: "Interview.mov", place: "File 1 of 1", step: "Downloading…", value: undefined, label: "Import progress for Interview.mov" });
 });
 
-it("says how an upload or a preparation is going, and something sensible before any file is known", async () => {
-  const upload = { id: 1, name: "Broll.mp4", size: 10, progress: 0.3, state: "uploading" as const };
-  expect(await read({ upload })).toMatchObject({ name: "Broll.mp4", step: "Uploading · 30%", value: 0.3, place: undefined });
-  expect(await read({ upload: { ...upload, progress: 1, state: "preparing" } })).toMatchObject({ step: "Reading media details…", value: undefined });
+it("says how preparation is going, and something sensible before any file is known", async () => {
   expect(await read({ preparing: file({ stage: "fingerprint", fraction: 0.25 }) })).toMatchObject({ name: "Interview.mov", step: "Checking file · 25%", value: 0.25 });
   // A file by path comes first: its own steps are the ones on screen while it is copied in.
-  expect(await read({ localImport: { projectId: "p", name: "A.mov", path: "/a", position: 1, total: 1 }, upload, preparing: file() })).toMatchObject({ name: "A.mov", step: "Copying original into project…" });
+  expect(await read({ localImport: { projectId: "p", name: "A.mov", path: "/a", position: 1, total: 1 }, preparing: file() })).toMatchObject({ name: "A.mov", step: "Copying original into project…" });
   expect(await read({})).toEqual({ name: "Adding footage", place: undefined, step: "Starting import…", value: undefined, label: "Import progress" });
 });
 
@@ -67,10 +64,9 @@ it("says a file's read is paused while the project is, with no step, percent or 
   try {
     // The engine holds the read until resume, so a bar here would only stand still.
     expect(await read({ preparing: reading })).toEqual({ name: "Interview.mov", place: undefined, step: "Reading paused", value: undefined, label: undefined });
-    // A file still being copied in or uploaded isn't held by the pause, and says its own step.
+    // A file still being copied in isn't held by the pause, and says its own step.
     expect(await read({ localImport: { projectId: "p", name: "A.mov", path: "/a", position: 1, total: 1, checked: 0.4 }, preparing: reading })).toMatchObject({ step: "Checking file · 40%", value: 0.4 });
-    expect(await read({ upload: { id: 1, name: "Broll.mp4", size: 10, progress: 0.3, state: "uploading" } })).toMatchObject({ step: "Uploading · 30%", value: 0.3 });
-  } finally {
+    } finally {
     useProjectStore.setState(previous, true);
   }
 });

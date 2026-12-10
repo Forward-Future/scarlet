@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { buildThreads, threadRevision } from "@scarlet/shared";
+import { buildThreads } from "@scarlet/shared";
 import { MockClient } from "./MockClient";
 import { PRJ } from "./fixtures";
 
@@ -29,7 +29,7 @@ it("previews a pending demo cut on the named working edit after an unrelated ove
   expect((await finish(api.timeline(PRJ))).timeline.version).toBe("ver_5");
 });
 
-it("returns a stopped, unreplaced demo revision to preview, apply and done", async () => {
+it("returns a stopped, unreplaced demo revision to preview and apply", async () => {
   const { task } = await finish(api.reviseChange("chg_ready", { text: "Try a longer pause" }));
   await finish(api.cancelTask(task!.id));
   const [{ changes }, { tasks }, { notes }] = await finish(Promise.all([api.changes(PRJ), api.tasks(PRJ), api.notes(PRJ)]));
@@ -38,8 +38,6 @@ it("returns a stopped, unreplaced demo revision to preview, apply and done", asy
   const { change } = await finish(api.change("chg_ready"));
   expect(change.renders[0]!.after).toBeTruthy();
   expect(change.revisionFrom).toBeUndefined();
-  const filed = await api.setThreadDone(PRJ, thread.id, true, threadRevision(thread));
-  expect(filed.completedThreads[thread.id]).toBe(threadRevision(thread));
   expect((await finish(api.approveChange(change.id))).outcome).toBe("applied");
 });
 

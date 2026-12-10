@@ -862,6 +862,7 @@ it("moves project records and linked footage, retains a recoverable original, an
   const asset={id,kind:"video",name:"A camera",path:file,storage:"linked",duration:3};
   studio.ctx.db.prepare("INSERT INTO media(id,project_id,status,json,created_at) VALUES(?,?,'ready',?,?)").run(id,project.id,JSON.stringify(asset),new Date().toISOString());
   const { note }=await studio.client.createNote(project.id,{time:1,mediaId:id,text:"Keep this answer."});
+  await mkdir(studio.ctx.paths.notes(project.id));
   await writeFile(join(studio.ctx.paths.notes(project.id),"notes.txt"),"Director’s notes");
   const { manifest } = await snapshot(studio.ctx, project.id);
   expect(manifestForPeer(manifest)).not.toContain(studio.root);

@@ -1,4 +1,4 @@
-import type { Dispatch, MouseEvent, ReactNode, SetStateAction } from "react";
+import type { Dispatch, MouseEvent, SetStateAction } from "react";
 import type { Change, CutAssessment, TimeRange, Timeline } from "@scarlet/timeline";
 import { cutText, type EditRef, type Task, type ThreadEdit } from "@scarlet/shared";
 import { clock as clockLabel, clockRange } from "../../lib/format";
@@ -160,13 +160,10 @@ export interface ChatActions {
 export type OpenList = "need" | "working" | "done" | undefined;
 export type PassList = [open: OpenList, setOpen: Dispatch<SetStateAction<OpenList>>];
 
-/**
- * A request about one cut or edit that is still in the chat, drawn directly under the row it is about. `key` is that
- * row's. `needs`: the request itself waits on the editor (it asks a question, or stopped early and offers Resume or
- * Retry), so its row stays in Needs review with it.
- */
+/** A row's related request can need an answer or offer recovery in its conversation. */
 export interface Nest {
-  key: string; node: ReactNode; needs?: boolean; version?: string;
+  key: string;
+  needs?: boolean;
   interruption?: { threadId: string; root: string; taskId: string };
 }
 export const noNests: readonly Nest[] = [];

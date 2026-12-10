@@ -405,8 +405,7 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
     if (final.state === "failed" || thread.tasks.some(t => isRedo(t) && runIsActive(t) && t.context.changeId === final.id)) return false;
     return !(final.state === "ready" && !isOpenPass(final, allTasks));
   };
-  // While such a request is still in the chat it sits inside the block that lists its cut or edit, directly under that
-  // row: this is the row's key for each. With nothing listed, or no row for it, it keeps a block of its own.
+  // The row where a request about one cut or edit reports its status.
   const rowOf = (run: Run) => {
     const target = targets.get(run.root);
     if (target?.edit) return editKey(target.edit);
@@ -415,8 +414,7 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
       ?? (target?.call !== undefined && target.changeId === open?.change.id ? open?.calls.find(c => c.index === target.call) : undefined);
     return call && callRowKey(call);
   };
-  // Active or queued card actions with a row in the Edits column live directly on their Working row (never as chat bubbles
-  // or nested subunits). While the thread's edits list is still loading, hold them out of chat so they never flash.
+  // Keep card actions out of chat while the list loads and once they have a Working row.
   const handledInRail = (run: Run) => run !== owner && aboutOne(run) && isCardAction(run)
     && (isWorking(run.task.state) || run.task.state === "queued")
     && (hasRows ? !!rowOf(run) : !listLoaded);
@@ -452,24 +450,6 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
     return summed ? <PassSummary {...shared} /> : <ThreadResult {...shared} />;
   };
   const leadQuestionId = actions.firstQuestionId?.(thread) ?? thread.question?.id;
-  // A request under a row is redrawn in the column of edits only when this changes.
-  const nestVersion = (about: Run) => {
-    const runEvents = events[about.task.id] ?? [];
-    const lastEv = runEvents.at(-1);
-    const runFinal = finalOf(about);
-    const runHeld = about.task.state === "queued" ? actions.waitsOn?.(about.task)?.words ?? "" : "";
-    return [
-      about.root, about.task.id, about.task.state, about.task.question ?? "", about.task.summary ?? "",
-      about.attempts.map(t => `${t.id}:${t.state}`).join(","),
-      runEvents.length, lastEv ? `${lastEv.id}:${lastEv.type}` : "",
-      runFinal ? `${runFinal.id}:${runFinal.state}` : "",
-      failed?.run === about.root ? failed.text : "",
-      editingPaused ? "1" : "0", actions.nextQueuedId === about.task.id ? "1" : "0", about.task.state === "queued" ? actions.queuedWord?.(about.task.id) ?? "" : "",
-      actions.answering === about.task.id ? "1" : "0", leadQuestionId === about.task.id ? "1" : "0", runHeld,
-      JSON.stringify(usage?.[about.task.id] ?? null),
-    ].join("|");
-  };
-
   // Whether Scarlet has this request and it can be stopped: such a request has Stop.
   const stoppable = (r: Run) => runIsActive(r.task) && !(waitingToStart(r.task) && r.root === r.task.id);
 
@@ -626,9 +606,8 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
     // The requests about one of this block's cuts or edits, each pointing back to its conversation.
     const below = run === owner ? [...nested].map(([root, key]) => ({ key, run: runs.find(r => r.root === root)! })) : [];
     const nests: Nest[] = below.map(({ key, run: about }) => ({
-      key, node: null, needs: about.task.state === "waiting_for_user" || !runIsActive(about.task),
+      key, needs: about.task.state === "waiting_for_user" || !runIsActive(about.task),
       interruption: runEnded(about.task) ? { threadId: thread.id, root: about.root, taskId: about.task.id } : undefined,
-      version: nestVersion(about),
     }));
     const rows = run === owner && hasRows ? (aside: ReactNode) => editLists({ aside, working: runIsActive(task), nests, replyHasPill: pillOnReply && !!editPill, fallbackPill: pillOnReply ? undefined : editPill }) : undefined;
     // The first request reports every edit in this thread, even when the selected one was made by a later request.

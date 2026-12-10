@@ -21,7 +21,7 @@ import { computerApi } from "../lib/computerApi";
 import { chatFailure } from "./skills/chatFailure";
 import { pastedWordsWithPicture } from "../lib/dropTargets";
 import { builtinStyleGuideByName } from "../lib/builtinStyleGuides";
-import { desktop, isDesktop } from "../lib/desktop";
+import { desktop } from "../lib/desktop";
 import { isComposing } from "../lib/hotkeys";
 import { useDeviceList } from "../lib/linkedDevices";
 import { taskActivityLabel } from "../lib/taskActivity";
@@ -113,7 +113,6 @@ export function StyleGuideEditorPage() {
   const threadRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const sendButton = useRef<HTMLButtonElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const askId = useId();
   const { effective, unavailableReason } = useAgentAvailability();
   const { view: devices } = useDeviceList();
@@ -304,8 +303,6 @@ export function StyleGuideEditorPage() {
 
   const { over: dropping, dropProps } = useFileDropTarget(
     paths => void handleIncomingFiles(paths.map(path => ({ path }))),
-    files => void handleIncomingFiles(Array.from(files)),
-    { ignoreChildLeave: true },
   );
 
   const exportStyleGuide = async () => {
@@ -327,31 +324,17 @@ export function StyleGuideEditorPage() {
     const fileName = `${guide.name}.style.json`;
     // The desktop window keeps no downloads: the file goes where a native Save dialog says, as an exported video does.
     // A dialog that was cancelled says nothing, and a save that failed says why.
-    if (isDesktop()) {
-      try {
-        const choice = await desktop.chooseVideoExport(fileName);
-        if (choice) await desktop.finishTextExport(choice.ticket, payload);
-      } catch (e) {
-        setAskErr(errorMessage(e));
-      }
-      return;
+    try {
+      const choice = await desktop.chooseVideoExport(fileName);
+      if (choice) await desktop.finishTextExport(choice.ticket, payload);
+    } catch (e) {
+      setAskErr(errorMessage(e));
     }
-    const blob = new Blob([payload], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = fileName;
-    a.click();
-    URL.revokeObjectURL(url);
   };
 
   const pickFiles = async () => {
-    if (isDesktop()) {
-      const picked = await desktop.pickFile("Attach a style file (.json, .md, .yaml, .pdf), logo, font, audio, or .cube look file").catch(() => null);
-      if (picked) void handleIncomingFiles([{ path: picked }]);
-      return;
-    }
-    fileInputRef.current?.click();
+    const picked = await desktop.pickFile("Attach a style file (.json, .md, .yaml, .pdf), logo, font, audio, or .cube look file").catch(() => null);
+    if (picked) void handleIncomingFiles([{ path: picked }]);
   };
 
   /** Saves what a press in the style's list took out of it. */
@@ -726,17 +709,6 @@ export function StyleGuideEditorPage() {
                   >
                     <Icon name="paperclip" size={14} />
                   </button>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    multiple
-                    className="sr-only"
-                    onChange={e => {
-                      const files = Array.from(e.target.files ?? []);
-                      if (files.length) void handleIncomingFiles(files);
-                      e.target.value = "";
-                    }}
-                  />
                   <SkillCommandInput
                     inputRef={boxRef}
                     value={ask}

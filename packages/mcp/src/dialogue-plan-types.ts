@@ -2,7 +2,7 @@
 import type { DialogueCutKind, Task } from "@scarlet/shared";
 import type { TimeRange, Timeline } from "@scarlet/timeline";
 import type { DialogueCutInput } from "./dialogue-cut-resolve.js";
-import type { JoinAir, JoinPace } from "./dialogue-join.js";
+import type { JoinAir } from "./dialogue-join.js";
 
 export type ResolvedCut = Omit<DialogueCutInput, "mediaId" | "fromWord" | "toWord" | "afterWord" | "leave"> & {
   start: number;

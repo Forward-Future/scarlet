@@ -4,7 +4,7 @@
  * the page and its files there and report what the drawing measured.
  */
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
-import { basename, dirname, extname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { z } from "zod/v3";
 import {
   BUILT_IN_STYLE_SOUNDS,

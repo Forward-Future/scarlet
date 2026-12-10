@@ -8,17 +8,13 @@ import { canResumeFirstClip, matchAddedClip, resumeFirstClip, type FormatMatch }
 import { fileBaseName } from "../../lib/format";
 import { changeFileSend } from "../../lib/linkedDevices";
 import { addPendingImports, isLink, markImportStarted, pendingImports, projectsWithPendingImports, removePendingImport, removePendingImports, retryInterruptedImport, type PendingImport } from "../../lib/pendingImports";
-import { importLocalFile, uploadMedia } from "../../lib/upload";
+import { importLocalFile } from "../../lib/upload";
 import { useProjectStore } from "../../stores/project";
 
-export interface UploadItem {
+export interface ImportError {
   id: number;
   name: string;
-  size?: number;
-  progress: number;
-  state: "uploading" | "preparing" | "done" | "error";
-  error?: string;
-  abort?: () => void;
+  error: string;
 }
 
 let seq = 1;
@@ -34,19 +30,17 @@ export interface LocalImport {
   cancelDownload?: () => void;
 }
 
-export type ImportSource = File | string;
 /**
  * What a source is called while it's added. A link's last part is its name when that reads as a file's, which is
  * how the engine names it; any other link, such as one to Google Drive, goes by the link itself.
  */
-export function filename(source: ImportSource) {
-  if (typeof source !== "string") return source.name;
+export function filename(source: string) {
   if (!isLink(source)) return fileBaseName(source);
   return importLinkFilename(source)?.name ?? source;
 }
 
 interface ProjectImports {
-  items: UploadItem[];
+  items: ImportError[];
   localImport: LocalImport | null;
   pending: number;
   /** Imports ended since the queue was last empty. */
@@ -83,7 +77,7 @@ function dismiss(projectId: string, id: number) {
 function reportErrors(projectId: string, entries: Array<{ name: string; error: string }>) {
   if (!entries.length) return;
   update(projectId, state => ({
-    items: [...state.items, ...entries.map(({ name, error }) => ({ id: seq++, name, progress: 0, state: "error" as const, error }))],
+    items: [...state.items, ...entries.map(({ name, error }) => ({ id: seq++, name, error }))],
   }));
 }
 
@@ -117,19 +111,11 @@ async function sendRemotePaths(projectId: string, destination: string, paths: st
  * waits for all of them: a file stays saved after it arrives until the format is set, and one kept for another try
  * after the engine went away holds the format until a resume brings it in.
  */
-export function enqueueImports(projectId: string, sources: ImportSource[], matchFormat?: FormatMatch) {
+export function enqueueImports(projectId: string, sources: string[], matchFormat?: FormatMatch) {
   if (!sources.length) return Promise.resolve();
-  let remoteJob: Promise<void> | undefined;
-  if (activeDevice) {
-    const remotePaths = sources.filter((source): source is string => typeof source === "string");
-    const browserFiles = sources.filter((source): source is File => typeof source !== "string");
-    if (remotePaths.length) remoteJob = sendRemotePaths(projectId, activeDevice, remotePaths);
-    if (!browserFiles.length) return remoteJob ?? Promise.resolve();
-    sources = browserFiles;
-  }
+  if (activeDevice) return sendRemotePaths(projectId, activeDevice, sources);
   const arrived = new Set<string>(), retrying: string[] = [];
   sources = sources.filter(source => {
-    if (typeof source !== "string") return true;
     const key = queueKey(projectId, source);
     if (queued.has(key)) return false;
     queued.add(key);
@@ -137,10 +123,8 @@ export function enqueueImports(projectId: string, sources: ImportSource[], match
   });
   if (!sources.length) return queues.get(projectId) ?? Promise.resolve();
   // Files by path are remembered until each is in the project, so a quit picks up where it stopped.
-  const paths = sources.filter((source): source is string => typeof source === "string");
-  addPendingImports(projectId, paths, !!matchFormat);
-  appLog("import", "queued", { project: projectId, count: sources.length, uploads: sources.length - paths.length,
-    links: paths.filter(isLink).length, first: !!matchFormat });
+  addPendingImports(projectId, sources, !!matchFormat);
+  appLog("import", "queued", { project: projectId, count: sources.length, links: sources.filter(isLink).length, first: !!matchFormat });
   update(projectId, state => ({ pending: state.pending + sources.length }));
   const remaining = [...sources];
   const job = (queues.get(projectId) ?? Promise.resolve()).then(async () => {
@@ -148,47 +132,32 @@ export function enqueueImports(projectId: string, sources: ImportSource[], match
       const source = remaining.shift()!;
       const id = seq++;
       const name = filename(source);
-      const patch = (changes: Partial<UploadItem>) => update(projectId, state => ({
-        items: state.items.map(item => item.id === id ? { ...item, ...changes } : item),
-      }));
-      const download = typeof source === "string" && isLink(source) ? new AbortController() : undefined;
-      let keepPending = typeof source === "string" && disconnected.has(projectId);
+      const download = isLink(source) ? new AbortController() : undefined;
+      let keepPending = disconnected.has(projectId);
       let expandedCount = 0;
       let wasDirectory = false;
       try {
         if (keepPending) continue;
-        let media: MediaAsset;
         // The engine leaves the format to the batch's match, or to another batch's still waiting.
         const deferFormat = !!matchFormat || pendingImports(projectId).some(i => i.setsFormat);
-        if (typeof source === "string") {
-          const current: LocalImport = { projectId, name, path: source, position: 1, total: 1 };
-          if (download) current.cancelDownload = () => {
-            removePendingImport(projectId, source);
-            download.abort();
-          };
-          update(projectId, () => ({ localImport: current }));
-          const importId = markImportStarted(projectId, source);
-          media = await importLocalFile(projectId, source, checked => update(projectId, () => ({ localImport: { ...current, checked } })), importId, deferFormat, download?.signal);
-          if (download) update(projectId, state => ({ localImport: state.localImport && {
-            ...state.localImport, checked: 1, cancelDownload: undefined,
-          } }));
-        } else {
-          const uploadId = crypto.randomUUID();
-          const upload = uploadMedia(projectId, source, progress => patch({ progress, state: progress === 1 ? "preparing" : "uploading" }), deferFormat, uploadId);
-          update(projectId, state => ({ items: [...state.items, { id, name, size: source.size, progress: 0, state: "uploading", abort: upload.abort }] }));
-          media = await upload.promise;
-        }
+        const current: LocalImport = { projectId, name, path: source, position: 1, total: 1 };
+        if (download) current.cancelDownload = () => {
+          removePendingImport(projectId, source);
+          download.abort();
+        };
+        update(projectId, () => ({ localImport: current }));
+        const importId = markImportStarted(projectId, source);
+        const media = await importLocalFile(projectId, source, checked => update(projectId, () => ({ localImport: { ...current, checked } })), importId, deferFormat, download?.signal);
+        if (download) update(projectId, state => ({ localImport: state.localImport && {
+          ...state.localImport, checked: 1, cancelDownload: undefined,
+        } }));
         useProjectStore.getState().upsertMedia(projectId, media);
         matchFormat?.add(media);
-        if (matchFormat && typeof source === "string") arrived.add(source);
-        if (typeof source !== "string") {
-          patch({ state: "done", progress: 1 });
-          window.setTimeout(() => dismiss(projectId, id), 6000);
-        }
+        if (matchFormat) arrived.add(source);
       } catch (error) {
         if (download?.signal.aborted) continue;
         // If a folder path reached the import route directly (e.g. resumed from an older session), expand it in place.
-        if (typeof source === "string" && error instanceof ScarletApiError && error.code === "path_is_directory") {
+        if (error instanceof ScarletApiError && error.code === "path_is_directory") {
           wasDirectory = true;
           try {
             const expanded = await expandDroppedPaths([source]);
@@ -204,33 +173,26 @@ export function enqueueImports(projectId: string, sources: ImportSource[], match
               remaining.unshift(...fresh);
               expandedCount = fresh.length;
             } else if (expanded.emptyFolders.length) {
-              update(projectId, state => ({ items: [...state.items.filter(item => item.id !== id),
-                { id, name, progress: 0, state: "error", error: `No video files found in “${name}”.` }] }));
+              reportErrors(projectId, [{ name, error: `No video files found in “${name}”.` }]);
             } else if (expanded.folders === 0) {
-              update(projectId, state => ({ items: [...state.items.filter(item => item.id !== id),
-                { id, name, progress: 0, state: "error", error: errorMessage(error) }] }));
+              reportErrors(projectId, [{ name, error: errorMessage(error) }]);
             }
           } catch (expandError) {
-            update(projectId, state => ({ items: [...state.items.filter(item => item.id !== id),
-              { id, name, progress: 0, state: "error", error: errorMessage(expandError) }] }));
+            reportErrors(projectId, [{ name, error: errorMessage(expandError) }]);
           }
           continue;
         }
-        if (typeof source === "string" && engineUnavailable(error)) {
+        if (engineUnavailable(error)) {
           disconnected.set(projectId, id);
           keepPending = retryInterruptedImport(projectId, source);
         }
         if (keepPending) continue;
-        if (error instanceof DOMException && error.name === "AbortError") dismiss(projectId, id);
-        else update(projectId, state => ({ items: [...state.items.filter(item => item.id !== id),
-          { id, name, progress: 0, state: "error", error: errorMessage(error) }] }));
+        if (!(error instanceof DOMException && error.name === "AbortError")) reportErrors(projectId, [{ name, error: errorMessage(error) }]);
       } finally {
-        if (typeof source === "string") {
-          if (keepPending) retrying.push(source);
-          // A first file that arrived stays saved until the format is set, so a quit before then still sets it.
-          else if (!arrived.has(source)) removePendingImport(projectId, source);
-          queued.delete(queueKey(projectId, source));
-        }
+        if (keepPending) retrying.push(source);
+        // A first file that arrived stays saved until the format is set, so a quit before then still sets it.
+        else if (!arrived.has(source)) removePendingImport(projectId, source);
+        queued.delete(queueKey(projectId, source));
         update(projectId, state => {
           const nextPending = state.pending - 1 + expandedCount;
           return {
@@ -249,7 +211,7 @@ export function enqueueImports(projectId: string, sources: ImportSource[], match
       if (engineUnavailable(error) || pendingImports(projectId).some(i => i.setsFormat)) {
         keepArrived = true;
       } else {
-        update(projectId, state => ({ items: [...state.items, { id: seq++, name: "Project format", progress: 0, state: "error", error: errorMessage(error) }] }));
+        reportErrors(projectId, [{ name: "Project format", error: errorMessage(error) }]);
       }
     } finally {
       if (!keepArrived) removePendingImports(projectId, arrived, { keepUnsettledFormat: true });
@@ -258,7 +220,7 @@ export function enqueueImports(projectId: string, sources: ImportSource[], match
     if (queues.get(projectId) === job) queues.delete(projectId);
   });
   queues.set(projectId, job);
-  return remoteJob ? Promise.all([remoteJob, job]).then(() => undefined) : job;
+  return job;
 }
 
 /**
@@ -368,7 +330,6 @@ export function useUploader(projectId: string, summary?: ProjectSummary) {
   };
   return {
     items, localImport,
-    start: (files: FileList | File[]) => { void enqueueImports(projectId, Array.from(files), matchFormat()); },
     startPaths: async (paths: string[], opts?: { expand?: boolean }) => {
       if (!paths.length) return;
       if (opts?.expand === false) return enqueueImports(projectId, paths, matchFormat());

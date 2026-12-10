@@ -19,7 +19,7 @@ import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { ConfirmDialog, ErrorState, Icon, InlineError, Loading, Modal, Spinner } from "../components/ui/primitives";
 import { errorMessage } from "../lib/client";
 import { computerApi } from "../lib/computerApi";
-import { desktop, isDesktop } from "../lib/desktop";
+import { desktop } from "../lib/desktop";
 import { clock } from "../lib/format";
 import { isComposing } from "../lib/hotkeys";
 import { taskActivityLabel } from "../lib/taskActivity";
@@ -33,7 +33,7 @@ import { chatFailure } from "./skills/chatFailure";
 import "../simple.css";
 
 interface LearnLocationState {
-  initialFiles?: Array<File | { path: string }>;
+  initialFiles?: Array<{ path: string }>;
 }
 
 interface CompareFrame {
@@ -128,7 +128,6 @@ function LearnEditorView() {
   const threadRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const sendButton = useRef<HTMLButtonElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const askId = useId();
   const { effective, unavailableReason } = useAgentAvailability();
 
@@ -275,7 +274,7 @@ function LearnEditorView() {
     return created;
   };
 
-  const handleIncomingFiles = async (items: Array<File | { path: string }>) => {
+  const handleIncomingFiles = async (items: Array<{ path: string }>) => {
     if (!items.length || working) return;
     setAskErr(null);
     setUploadingCount(c => c + items.length);
@@ -306,17 +305,11 @@ function LearnEditorView() {
 
   const { over: dropping, dropProps } = useFileDropTarget(
     paths => void handleIncomingFiles(paths.map(path => ({ path }))),
-    files => void handleIncomingFiles(Array.from(files)),
-    { ignoreChildLeave: true },
   );
 
   const pickVideos = async () => {
-    if (isDesktop()) {
-      const picked = await desktop.pickFile("Choose a reference video").catch(() => null);
-      if (picked) void handleIncomingFiles([{ path: picked }]);
-      return;
-    }
-    fileInputRef.current?.click();
+    const picked = await desktop.pickFile("Choose a reference video").catch(() => null);
+    if (picked) void handleIncomingFiles([{ path: picked }]);
   };
 
   const commitName = async () => {
@@ -705,18 +698,6 @@ function LearnEditorView() {
                   >
                     <Icon name="paperclip" size={14} />
                   </button>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="video/*"
-                    multiple
-                    className="sr-only"
-                    onChange={e => {
-                      const files = Array.from(e.target.files ?? []);
-                      if (files.length) void handleIncomingFiles(files);
-                      e.target.value = "";
-                    }}
-                  />
                   <SkillCommandInput
                     inputRef={boxRef}
                     value={ask}

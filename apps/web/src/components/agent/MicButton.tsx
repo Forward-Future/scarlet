@@ -7,10 +7,7 @@ import { formatBinding, useShortcutsStore } from "../../stores/shortcuts";
 import { useUiStore } from "../../stores/ui";
 import { Icon, Spinner } from "../ui/primitives";
 
-/** What the red button is named while it records: a press sends what was said, and Esc throws it away. */
-export const SEND_RECORDING = "Send (Esc to discard)";
-/** Its name when what was said waits in the message box to be read before sending. */
-export const REVIEW_RECORDING = "Stop and review (Esc to discard)";
+const REVIEW_RECORDING = "Stop and review (Esc to discard)";
 
 /** Relative heights shaping the 8 subtle voice bars during recording (edges calmer than center). */
 const BAR_WEIGHTS = [0.42, 0.72, 1, 0.68, 0.88, 0.55, 0.78, 0.4];
@@ -49,7 +46,6 @@ export interface MicButtonProps {
   disabled?: boolean;
   disabledReason?: string;
   followHold?: boolean;
-  review?: boolean;
   label?: string;
 }
 
@@ -72,7 +68,6 @@ export function MicButton({
   disabled,
   disabledReason,
   followHold = false,
-  review = false,
   label = "Record a voice note",
 }: MicButtonProps) {
   const rec = useRecorder(onResult, { preferWav });
@@ -191,9 +186,8 @@ export function MicButton({
 
   const unsupported = rec.state === "unsupported";
   const isDisabled = disabled || unsupported;
-  const stopLabel = review ? REVIEW_RECORDING : SEND_RECORDING;
   const holdSuffix = followHold && voiceHoldBinding ? ` (hold ${formatBinding(voiceHoldBinding)})` : "";
-  const title = unsupported ? "Scarlet can’t record audio on this computer" : disabled ? disabledReason : rec.recording ? stopLabel : `${label}${holdSuffix}`;
+  const title = unsupported ? "Scarlet can’t record audio on this computer" : disabled ? disabledReason : rec.recording ? REVIEW_RECORDING : `${label}${holdSuffix}`;
 
   if (rec.recording) {
     return (
@@ -203,9 +197,9 @@ export function MicButton({
           <button
             ref={button}
             type="button"
-            aria-label={stopLabel}
+            aria-label={REVIEW_RECORDING}
             aria-pressed={true}
-            title={stopLabel}
+            title={REVIEW_RECORDING}
             onClick={() => rec.stop()}
             className="mic-stop size-8 shrink-0 inline-flex items-center justify-center rounded-full transition-colors bg-bad text-white mic-voice"
           >

@@ -5,7 +5,7 @@ use super::task_runner::{drain_events, log_completion, outcome, stalled_reason, 
 use super::types::{CompleteTaskRequest, QuotaBucket, RunResult, RunnerEvent, SubscriptionQuota};
 use super::workspace::{claude_config_dir, claude_project_dir, real_path, remove_claude_sessions, remove_control_files};
 use super::*;
-use super::manager::{remember_host_id, run_limits, runs_on, DEFAULT_STALL_MINUTES};
+use super::manager::{run_limits, runs_on, DEFAULT_STALL_MINUTES};
 use crate::config::AppConfig;
 use crate::util::now_iso;
 
@@ -45,7 +45,6 @@ fn runtime(server: &str, work_root: &Path) -> (Arc<HostRuntime>, EmittedEvents) 
         stall: Some(Duration::from_secs(600)),
         max_parallel: AtomicUsize::new(1),
         last_error: StdMutex::new(None),
-        on_host_id: Arc::new(|_, _| {}),
         undelivered: Arc::default(),
         warm_cleanups: Arc::new(StdMutex::new(HashMap::new())),
     });
@@ -200,16 +199,12 @@ async fn a_host_the_engine_forgot_registers_again_on_its_next_heartbeat() {
         _ => (500, String::new()),
     }).await;
     let dir = tempfile::tempdir().unwrap();
-    let (mut rt, _) = runtime(&engine.url, dir.path());
-    let saved = Arc::new(StdMutex::new(Vec::new()));
-    let record = saved.clone();
-    Arc::get_mut(&mut rt).unwrap().on_host_id = Arc::new(move |server, id| record.lock().unwrap().push((server.to_string(), id.to_string())));
+    let (rt, _) = runtime(&engine.url, dir.path());
     rt.connected.store(true, Ordering::SeqCst);
     rt.heartbeat().await;
     // Registered under the new id, connected, and with no error left from the heartbeat that failed.
     let status = rt.status();
     assert_eq!((status.host_id.as_deref(), status.connected, status.error), (Some("host_2"), true, None));
-    assert_eq!(*saved.lock().unwrap(), [(engine.url.clone(), "host_2".to_string())]);
     assert_eq!(engine.bodies("POST /api/hosts/register")[0]["name"], json!("test (desktop)"));
     let (level, _) = crate::util::test_log::find(&["heartbeat failed: No such host (not_found 404)"]).expect("the failed heartbeat was not logged");
     assert_eq!(level, log::Level::Warn);
@@ -1430,23 +1425,6 @@ fn describes_the_assistants_it_found_on_one_line() {
         AgentAvailability { id: "gemini".into(), installed: false, ..Default::default() },
     ];
     assert_eq!(describe_agents(&found), "claude 2.1.316 (signed in, subscription, 2 models); codex (signed out, no model list); gemini not installed");
-}
-
-#[test]
-fn keeps_one_host_id_however_many_ports_the_engine_has_had() {
-    // The engine takes a new port at each launch, and the id is filed under its address.
-    let mut cfg = AppConfig::default();
-    for port in 50_000..50_003 {
-        cfg.host_ids.insert(format!("http://127.0.0.1:{port}"), "host_old".into());
-    }
-    assert!(remember_host_id(&mut cfg, "http://127.0.0.1:51000", "host_new"));
-    assert_eq!(cfg.host_ids, HashMap::from([("http://127.0.0.1:51000".to_string(), "host_new".to_string())]));
-    // Nothing to save when it is already the only one.
-    assert!(!remember_host_id(&mut cfg, "http://127.0.0.1:51000", "host_new"));
-    // A file from an older version is pruned even when this launch's entry is already there.
-    cfg.host_ids.insert("http://127.0.0.1:50000".into(), "host_old".into());
-    assert!(remember_host_id(&mut cfg, "http://127.0.0.1:51000", "host_new"));
-    assert_eq!(cfg.host_ids.len(), 1);
 }
 
 /// Claude Code was updated under a run with Ollama, LM Studio or OpenRouter, which is filed under the provider's name.

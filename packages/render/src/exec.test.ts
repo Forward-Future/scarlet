@@ -22,7 +22,6 @@ import {
   mediaToolLaunchError,
   outdatedMediaToolMessage,
   resolveFfmpeg,
-  resolveFfprobe,
   runCapture,
   runFfmpeg,
   runFields,

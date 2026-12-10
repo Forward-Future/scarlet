@@ -100,7 +100,6 @@ interface ProjectState {
   deleteBranch(name: string): Promise<Project>;
   applyEvent(ev: WsEvent): void;
 
-  setThreadDone(threadId: string, done: boolean, revision: string): Promise<void>;
   updateProject(body: UpdateProjectRequest, projectId?: string): Promise<void>;
 
   approve(changeId: string, spots?: number[], restoredCuts?: number[]): Promise<ApproveResponse | undefined>;
@@ -470,14 +469,13 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         const subscribed = tries ? undefined : subscribeProject(id);
         if (subscribed) await subscribed;
         if (request !== projectLoad) return;
-        const readAt = heldProject.tick();
         const detail = await api.workspace(id);
         if (request !== projectLoad) return;
         versionLookup = undefined;
         const prev = same ? get().current : null;
         const needsHistory = !prev || !!prev.reviewStatus;
-        // A fresh read replaces the snapshot held. A rename or a filing still on its way stays on top of it.
-        const project = heldProject.resetOnLoad(id, detail.project, readAt, !!prev);
+        // A fresh read replaces the snapshot held. Keep any pending rename on top of it.
+        const project = heldProject.resetOnLoad(id, detail.project, !!prev);
         set({
           status: "ready", error: null, errorStatus: null, errorCode: null,
           current: {
@@ -697,27 +695,6 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       }
     },
 
-    async setThreadDone(threadId, done, revision) {
-      const before = get().current;
-      if (!before) return;
-      const { id } = before;
-      const { completedThreads, project } = await api.setThreadDone(id, threadId, done, revision);
-      let headChanged = false;
-      patch(id, d => {
-        const h = heldFor(d);
-        if (project) {
-          const head = h.saved.head;
-          // Media has its own live state and can change without advancing the project row revision.
-          const shown = takeProject(d, d.media === before.media ? project : { ...project, media: d.media });
-          headChanged = !!shown && project.head !== head;
-          return shown ? { project: shown } : {};
-        }
-        // An older engine confirms only the filing. It stays on top of any snapshot read before it.
-        h.filings.set(threadId, { value: completedThreads[threadId] || undefined, at: heldProject.tick() });
-        return { project: showHeld(h) };
-      });
-      if (headChanged && project) void get().refreshHead(id).catch(headUnread(id, project.head));
-    },
     async updateProject(body, projectId = get().current?.id) {
       if (!projectId) return;
       const cur = get().current;

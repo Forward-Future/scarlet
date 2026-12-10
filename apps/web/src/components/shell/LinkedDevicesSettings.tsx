@@ -8,7 +8,7 @@ import { deviceCall, devicesAvailable, setTailnetPeerApproval, useDeviceList } f
 import { ConfirmDialog, InlineError, Toggle } from "../ui/primitives";
 import { ComputerIcon } from "../ui/ComputerIcon";
 import { SyncStatus } from "../ui/SyncStatus";
-import { openExternal, ReconnectButton } from "./ReconnectButton";
+import { ReconnectButton } from "./ReconnectButton";
 
 function ComputersMark() {
   return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" aria-hidden>
@@ -93,7 +93,7 @@ export function LinkedDevicesSettings() {
   }
   const signIn = () => run(async () => {
     const next = await deviceCall<typeof view>("/sign-in", "POST");
-    if (next.authURL) await openExternal(next.authURL);
+    if (next.authURL) await desktop.openUrl(next.authURL);
   });
   const signOut = () => run(async () => { await deviceCall("/sign-out", "POST"); });
   // Stay awake (on by default): the desktop app holds off idle sleep while this computer is linked to another.

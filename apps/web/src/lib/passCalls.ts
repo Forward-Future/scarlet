@@ -65,25 +65,18 @@ export function reviewCalls(change: Change, cuts: ReadonlyArray<Pick<CutReview["
 }
 
 export type PassForYouItem<C, E extends Omit<ThreadEdit, "at"> = ThreadEdit> =
-  | { kind: "call"; call: C; at: number; num?: number; waiting: boolean }
-  | { kind: "edit"; edit: E; at: number; num?: number; waiting: boolean };
+  | { kind: "call"; call: C; at: number; waiting: boolean }
+  | { kind: "edit"; edit: E; at: number; waiting: boolean };
 
-/**
- * The waiting pass's calls and flagged edits, decided or not, in the order they reached the editor: by stable
- * publication number (`num`) when any call carries `askOrder`, else by timeline position (`at`). Needs review lists the
- * ones that still wait in this order.
- */
+/** The waiting pass's calls and flagged edits in timeline order, including those already decided. */
 export function passForYouOrder<C, E extends Omit<ThreadEdit, "at">>(
-  calls: readonly { call: C; at: number; num?: number; waiting: boolean }[],
-  edits: readonly { edit: E; at: number; num?: number; waiting: boolean }[],
-  byNumber: boolean,
+  calls: readonly { call: C; at: number; waiting: boolean }[],
+  edits: readonly { edit: E; at: number; waiting: boolean }[],
 ): PassForYouItem<C, E>[] {
-  const items: PassForYouItem<C, E>[] = [
+  return [
     ...edits.map(e => ({ kind: "edit" as const, ...e })),
     ...calls.map(c => ({ kind: "call" as const, ...c })),
   ].sort((a, b) => a.at - b.at);
-  if (byNumber) items.sort((a, b) => (a.num ?? Infinity) - (b.num ?? Infinity));
-  return items;
 }
 
 /**

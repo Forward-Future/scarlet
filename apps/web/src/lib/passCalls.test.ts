@@ -13,39 +13,18 @@ const edit = (spot: number, at: number, label = `edit ${spot}`): ThreadEdit => (
   check: "Check this.",
 });
 
-it("orders Needs review items by publication number when asks are numbered, else by timeline position", () => {
+it("orders Needs review calls and edits together by timeline position", () => {
   const eLate = edit(0, 15, "late edit");
   const eEarly = edit(1, 4, "early edit");
-  // Publication numbers: Call A (#1 at 12s), Edit late (#2 at 15s), Call B (#3 at 6s), Edit early (#4 at 4s).
-  const byNum = passForYouOrder(
-    [
-      { call: "A", at: 12, num: 1, waiting: true },
-      { call: "B", at: 6, num: 3, waiting: true },
-    ],
-    [
-      { edit: eLate, at: 15, num: 2, waiting: true },
-      { edit: eEarly, at: 4, num: 4, waiting: true },
-    ],
-    true,
-  );
-  expect(byNum.map(item => (item.kind === "call" ? item.call : item.edit.label))).toEqual([
-    "A",
-    "late edit",
-    "B",
-    "early edit",
-  ]);
-
-  // Without numbered asks, items follow timeline position (calls and flagged edits interleaved).
   const byTime = passForYouOrder(
     [
-      { call: "A", at: 12, num: 1, waiting: true },
-      { call: "B", at: 6, num: 3, waiting: true },
+      { call: "A", at: 12, waiting: true },
+      { call: "B", at: 6, waiting: true },
     ],
     [
-      { edit: eLate, at: 15, num: 2, waiting: true },
-      { edit: eEarly, at: 4, num: 4, waiting: true },
+      { edit: eLate, at: 15, waiting: true },
+      { edit: eEarly, at: 4, waiting: true },
     ],
-    false,
   );
   expect(byTime.map(item => (item.kind === "call" ? item.call : item.edit.label))).toEqual([
     "early edit",

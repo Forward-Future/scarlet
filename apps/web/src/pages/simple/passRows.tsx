@@ -49,7 +49,6 @@ export interface PassRow {
   /** The order a call reached the editor in, never shown; 0 for any other row. */
   n: number;
   callIndex?: number;
-  num?: number;
   state?: string;
   decision?: string;
   value?: string;
@@ -91,14 +90,13 @@ export interface Entry {
   unfolded?: boolean;
   place: RowPlace;
   at: number;
-  num?: number;
 }
 
 interface RequestEdits {
   projectId: string; thread: Thread; edits: Edit[]; rejected: Edit[]; actions: ChatActions;
 }
 
-/** What a dialogue pass's block knows before it draws a row, the same in both layouts. */
+/** What a dialogue pass's block knows before it draws a row. */
 export function usePassFacts({ projectId, thread, edits, rejected, keptCalls, actions, listedNeed, working }: RequestEdits & {
   listedNeed: RefObject<Set<string>>; working?: boolean; keptCalls?: KeptCallRanges;
 }) {
@@ -282,7 +280,7 @@ export function passEntries(f: PassFacts, { thread, edits, rejected, actions, ne
   const momentsDrawn = new Set<string>();
   for (const row of rows) {
     const moment = momentOf.get(row.key);
-    if (!moment) { entries.push({ key: row.key, row, place: asks.has(row.key) ? "you" : placeOf(row), at: row.at, num: row.num }); continue; }
+    if (!moment) { entries.push({ key: row.key, row, place: asks.has(row.key) ? "you" : placeOf(row), at: row.at }); continue; }
     if (momentsDrawn.has(moment.key)) continue;
     momentsDrawn.add(moment.key);
     const members = moment.members.flatMap(e => {
@@ -309,10 +307,7 @@ export function passEntries(f: PassFacts, { thread, edits, rejected, actions, ne
   return { rows, calls, entries };
 }
 
-/** Every row key an entry stands for: its own and its moment's edits'. */
-export const entryKeys = ({ row, members }: Entry) => [row.key, ...members?.map(m => m.key) ?? []];
-
-/** The requests drawn under an entry's row. Folded, one about any of the moment's edits sits under the moment's row; unfolded, under its edit's. */
+/** Link requests to their row, including a folded moment’s individual edits. */
 export const nestsUnder = (nests: readonly Nest[], { row, members, unfolded: momentOpen }: Entry) =>
   nests.filter(nest => nest.key === row.key || (!momentOpen && !!members?.some(m => m.key === nest.key)));
 
@@ -342,14 +337,12 @@ export function useThreadFacts({ projectId, thread, edits, rejected, actions }: 
 /**
  * Where each of a request's rows is: every edit and every rejected one is under exactly one tab. A request that itself
  * waits on the editor (a question, or one that stopped early) keeps its row in Needs review. `rowOf` gives an edit's
- * row by its first edit's key, `placeOf` a row's tab, and `tracked` each row as a list's held rows follow it. With
- * `placeRows` off, no row has a place.
+ * row by its first edit's key, `placeOf` a row's tab, and `tracked` each row as a list's held rows follow it.
  */
-export function threadRowPlaces({ groups, gone, revising, reviewed }: Pick<ReturnType<typeof useThreadFacts>, "groups" | "gone" | "revising" | "reviewed">, nests: readonly Nest[], placeRows = true) {
+export function threadRowPlaces({ groups, gone, revising, reviewed }: Pick<ReturnType<typeof useThreadFacts>, "groups" | "gone" | "revising" | "reviewed">, nests: readonly Nest[]) {
   const asks = new Set(nests.flatMap(nest => nest.needs ? [nest.key] : []));
   const rowOf = new Map<string, string>(), placeOf = new Map<string, RowPlace>();
   const tracked: { key: string; place: RowPlace; was: string[]; busy?: boolean }[] = [];
-  if (!placeRows) return { rowOf, placeOf, tracked };
   for (const { members } of groups) {
     const row = members.map(m => m.edit), key = editKey(row[0]!);
     const place = row.some(e => asks.has(editKey(e))) ? "you"

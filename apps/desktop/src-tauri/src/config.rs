@@ -126,8 +126,6 @@ fn owner_only(path: &Path) -> Result<()> {
 /// Fields from older versions (`mode`, `serverUrl`, `teamToken` for the removed
 /// team mode) are ignored when loading and dropped on the next save.
 pub struct AppConfig {
-    /// Host id assigned by the engine, under the engine's address. Only the current one is kept.
-    pub host_ids: HashMap<String, String>,
     /// Default model per agent runtime.
     pub models: HashMap<String, String>,
     /// Optional cap on one agent run, in minutes. Unset (the default) or 0, a run continues while its agent works.
@@ -440,18 +438,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn settings_ignore_old_port_specific_host_ids() {
+        let file = r#"{"hostIds":{"http://127.0.0.1:5123":"host_1"},"maxParallel":3}"#;
+        let cfg: AppConfig = serde_json::from_str(file).unwrap();
+        assert_eq!(cfg.max_parallel, Some(3));
+        assert!(serde_json::to_value(cfg).unwrap().get("hostIds").is_none());
+    }
+
+    #[test]
     fn config_round_trips() {
         let dir = std::env::temp_dir().join(format!("scarlet-desktop-cfg-{}", std::process::id()));
         let file = dir.join("desktop.json");
         let mut c = AppConfig::default();
-        c.host_ids.insert("http://127.0.0.1:5123".into(), "host_1".into());
         c.models.insert("claude".into(), "opus".into());
         c.save(&file).unwrap();
         let back = AppConfig::load(&file);
-        assert_eq!(back.host_ids.get("http://127.0.0.1:5123").map(String::as_str), Some("host_1"));
         assert_eq!(back.models.get("claude").map(String::as_str), Some("opus"));
         let _ = std::fs::remove_dir_all(dir);
-        assert!(AppConfig::load(Path::new("/definitely/missing.json")).host_ids.is_empty());
+        assert!(AppConfig::load(Path::new("/definitely/missing.json")).max_parallel.is_none());
         // A BOM and team-mode settings from older versions still load.
         let bom = std::env::temp_dir().join(format!("scarlet-desktop-bom-{}.json", std::process::id()));
         std::fs::write(&bom, "\u{feff}{\"mode\":\"team\",\"serverUrl\":\"http://x\",\"teamToken\":\"sca_x\",\"timeoutMinutes\":30}").unwrap();

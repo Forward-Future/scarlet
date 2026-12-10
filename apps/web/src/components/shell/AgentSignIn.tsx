@@ -287,11 +287,6 @@ export function AgentSignIn({ agent, compact = false }: { agent: AgentAvailabili
     return compact || !isDesktop() || IS_MOCK ? null : <InstallAgent agent={id} />;
   }
 
-  if (!isDesktop()) {
-    if (compact || (agent.loggedIn !== false && agent.auth !== "api_key")) return null;
-    return <span className="text-dim text-[11.5px]">Run <code className="font-mono">npx scarlet-agent auth {id}</code> on that machine</span>;
-  }
-
   const start = () => void login.start();
 
   if (login.waiting) return <LoginWaiting id={id} login={login} compact={compact} />;

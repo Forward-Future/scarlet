@@ -10,6 +10,7 @@ import { SkillInstructions } from "../components/agent/SkillInstructions";
 import { ProjectSettingsDrawer } from "../components/shell/ProjectSettingsDrawer";
 import { BUILTIN_STYLE_GUIDES } from "../lib/builtinStyleGuides";
 import { api } from "../lib/client";
+import { desktop } from "../lib/desktop";
 import { buildDb, PRJ } from "../lib/mock/fixtures";
 import { useHostsStore } from "../stores/hosts";
 import { useProjectStore } from "../stores/project";
@@ -212,13 +213,8 @@ it("edits name, default toggle, attached files in chat, and deletes a style guid
     await act(async () => defaultToggle.click());
     expect(update).toHaveBeenCalledWith(guide.id, { isDefault: true });
 
-    // Attach a file via the hidden file input and send a chat message
-    const fileInput = el.querySelector<HTMLInputElement>('input[type="file"]')!;
-    const file = new File(["png"], "logo.png", { type: "image/png" });
-    await act(async () => {
-      Object.defineProperty(fileInput, "files", { value: [file], configurable: true });
-      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    vi.spyOn(desktop, "pickFile").mockResolvedValue("/assets/logo.png");
+    await act(async () => el.querySelector<HTMLButtonElement>('button[aria-label^="Attach style file"]')!.click());
     expect(el.textContent).toContain("logo.png");
 
     const promptBox = el.querySelector<HTMLTextAreaElement>("textarea")!;

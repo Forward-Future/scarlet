@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -7,8 +7,9 @@ import type { Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
 import { createNote } from "../services/notes.js";
+import { sweepLeftovers } from "../services/leftovers.js";
 import { OpenAIProvider } from "../transcribe/openai.js";
-import { voiceForm } from "./notes.js";
+import { readVoiceRecording } from "./notes.js";
 
 let dataDir: string;
 let app: ScarletApp;
@@ -31,7 +32,39 @@ it("bounds streamed recordings before reading dictation", async () => {
   const encoded = new Response(form);
   const raw = new Request("http://localhost/speech", { method: "POST", body: await encoded.arrayBuffer(),
     headers: { "content-type": encoded.headers.get("content-type")!, "content-length": "1" } });
-  await expect(voiceForm(raw, 8)).rejects.toMatchObject({ status: 413 });
+  await expect(readVoiceRecording(raw, 8)).rejects.toMatchObject({ status: 413, code: "voice_too_large" });
+});
+
+it("reads only the recording and still bounds extra fields after the audio", async () => {
+  const form = new FormData();
+  const request = () => new Request("http://localhost/speech", { method: "POST", body: form });
+  const audio = new Uint8Array([0, 1, 255]);
+  form.append("audio", new Blob([audio]), "voice.WAV");
+  form.append("text", "x".repeat(65536));
+  await expect(readVoiceRecording(request())).resolves.toEqual({ audio, ext: ".wav" });
+  form.set("text", "x".repeat(65537));
+  await expect(readVoiceRecording(request())).rejects.toMatchObject({ status: 413, code: "voice_metadata_too_large" });
+  form.set("text", "short");
+  form.append("audio", "not a file");
+  await expect(readVoiceRecording(request())).rejects.toMatchObject({ status: 400, code: "missing_audio" });
+});
+
+it("skips the recording folder on new projects and preserves recordings referenced by older notes", async () => {
+  const { ctx } = app;
+  ctx.paths.ensureProject(project.id);
+  const { note } = await createNote(ctx, localUser(ctx), project.id, { time: 1, text: "Keep this" });
+  const dir = ctx.paths.notes(project.id);
+  await expect(access(dir)).rejects.toMatchObject({ code: "ENOENT" });
+  await mkdir(dir);
+  const audioPath = "note_previous.webm";
+  await writeFile(join(dir, audioPath), "saved");
+  const orphan = join(dir, "note_orphan.webm");
+  await writeFile(orphan, "unfinished");
+  ctx.repos.notes.put({ ...note, audioPath });
+  sweepLeftovers(ctx, Date.now() + 2 * 86_400_000);
+  expect(ctx.repos.notes.get(note.id)?.audioPath).toBe(audioPath);
+  expect(await readFile(join(dir, audioPath), "utf8")).toBe("saved");
+  await expect(access(orphan)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 it("sends a spoken request to the model in the editor's own words, filler and all", async () => {

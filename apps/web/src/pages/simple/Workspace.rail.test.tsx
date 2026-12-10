@@ -2907,7 +2907,7 @@ describe("the workspace and its column of edits", () => {
     const doneBtn = (label: string) => [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Done"] button.simple-edit')]
       .find(b => b.textContent?.includes(label));
 
-    // Open Done, click "Kept captions", then keep Done open while sending a revision so it lingers in Done first.
+    // Open Done and send a revision for "Kept captions" with the section still open.
     await act(async () => doneToggle().click());
     await act(async () => {});
     await act(async () => doneBtn("Kept captions")!.click());

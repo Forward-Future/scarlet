@@ -21,7 +21,7 @@ import { FramedVideo } from "./FramedVideo";
 /** What the picture says when the reason it couldn't play is a command, a path or a code. */
 const COULDNT_PLAY = "Couldn’t play the video.";
 
-export function CutStream({ project, timeline, version, onStart, draft = false, proposed = false, joins, parkedAt }: { project: Project; timeline: Timeline; version: string; onStart(): void; draft?: boolean; proposed?: boolean; joins?: JoinClock; parkedAt?: number }) {
+export function CutStream({ project, timeline, version, onStart, proposed = false, joins, parkedAt }: { project: Project; timeline: Timeline; version: string; onStart(): void; proposed?: boolean; joins?: JoinClock; parkedAt?: number }) {
   const video = useRef<HTMLVideoElement>(null);
   const parkedFrame = useRef<number>(undefined);
   const wasActive = useRef(false);
@@ -172,21 +172,20 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
     }, parkedFrame.current);
     wasActive.current = true;
     parkedFrame.current = undefined;
-    if (draft) { player.seek(0); player.play(); }
     // When catching up on pause ("New edits ready · pause to see them"), render the current moment immediately so the
     // new frame replaces the held picture with live progress instead of sitting frozen until the editor presses Play.
-    else if (!proposed && useCaughtUpStore.getState().caughtUp?.frame) { player.prepare(); }
+    if (!proposed && useCaughtUpStore.getState().caughtUp?.frame) { player.prepare(); }
     return () => {
       if (player.element() === el) player.detach();
       if (!el.paused) el.pause();
     };
-  }, [sessionEpoch, plan.error, onStart, draft, proposed, parkedAt]);
-  useLayoutEffect(() => player.setJoins(video.current, joins), [joins, sessionEpoch, onStart, draft, parkedAt]);
+  }, [sessionEpoch, plan.error, onStart, proposed, parkedAt]);
+  useLayoutEffect(() => player.setJoins(video.current, joins), [joins, sessionEpoch, onStart, parkedAt]);
 
   // Register this working-cut stream so non-interrupting edits update upcoming sections (and shift the clock for
   // earlier cuts) in place without pausing or restarting playback.
   useEffect(() => {
-    if (draft || proposed || parkedAt !== undefined) return;
+    if (proposed || parkedAt !== undefined) return;
     const triggerResync = (captureFrame: boolean) => {
       const live = liveRef.current;
       if (captureFrame && live) {
@@ -306,7 +305,7 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
       unregister();
       unsubscribePause();
     };
-  }, [draft, proposed, parkedAt, formatKey]);
+  }, [proposed, parkedAt, formatKey]);
 
   // Recover automatically once Scarlet reconnects if the stream failed during an outage.
   useEffect(() => {
@@ -344,16 +343,17 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
   }
   const waitFraction = waitFractionValue !== undefined ? waitFractionValue.toFixed(3) : undefined;
   return <>
-    <FramedVideo ref={video} parked={parkedAt !== undefined} aria-label={draft || proposed ? "Suggested video" : "The video"}
+    <FramedVideo ref={video} parked={parkedAt !== undefined} aria-label={proposed ? "Suggested video" : "The video"}
       poster={poster} playsInline preload="auto" data-waiting={waiting || undefined}
       data-wait-stage={waiting ? "rendering" : undefined} data-wait-progress={waitProgress}
       data-wait-fraction={waitFraction}
       onClick={() => player.toggle()} onPlaying={() => setStatus("ready")}
       onWaiting={() => setStatus("waiting")} onCanPlay={() => setStatus("ready")} onSeeked={e => { if (e.currentTarget.readyState >= 2) setStatus("ready"); }} onLoadedData={() => setStatus("ready")} />
     {plan.error && <p role="alert" className="absolute inset-0 grid place-items-center bg-black/75 p-6 text-center">{failureReason(plan.error) ?? COULDNT_PLAY}</p>}
-    {!plan.error && status !== "ready" && !waiting && (error || draft) && <div className="absolute inset-0 grid place-items-center bg-black/75 p-6 text-center">
-      <div>{error && <p role="alert" className="mb-2 text-sm">{failureReason(error) ?? COULDNT_PLAY}</p>}
-        <button className="btn-ghost" onClick={() => player.play()}><Icon name="play" /> {error ? "Retry" : "Play"}</button>
+    {!plan.error && status !== "ready" && !waiting && error && <div className="absolute inset-0 grid place-items-center bg-black/75 p-6 text-center">
+      <div>
+        <p role="alert" className="mb-2 text-sm">{failureReason(error) ?? COULDNT_PLAY}</p>
+        <button className="btn-ghost" onClick={() => player.play()}><Icon name="play" /> Retry</button>
       </div>
     </div>}
   </>;

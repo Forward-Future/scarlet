@@ -111,7 +111,6 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
   useEffect(() => { if (!quietWorking) setPressedInWorking(undefined); }, [quietWorking]);
   useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   const doneOpen = open.done;
-  store.setDoneOpen(doneOpen);
   const paused = useProjectStore(s => s.current?.id === projectId ? !!s.current.project.editingPaused : false);
   const { host, remember } = useConversationListRef(conversations.selected, conversations.rows);
   const openConversation = (id: string, button: HTMLButtonElement, row?: UnifiedRailRow) => {
@@ -227,11 +226,8 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
       {rows.map(row => {
         const leaving = !!row.leaving;
         const arriving = !!row.arriving;
-        const lingerKind = row.lingerFrom
-          ? (row.place === "working" ? "working" : (row.decided || row.rejected || row.skipped) ? "done" : undefined)
-          : undefined;
+        const lingering = row.lingering && (row.decided || row.rejected || row.skipped);
         const workingState = row.pending && !row.asks ? (row.busy ? "busy" : "pending") : undefined;
-        const spinning = workingState === "busy" || (lingerKind === "working" && workingState === "pending" && !paused);
         const applied = key === "done" && !row.pending && !row.rejected && !row.skipped && !row.isMarker
           && (row.place === "optional" || !!row.safeEdit);
         const canStopRow = key === "working" && !leaving && !!onStopWorking && !!row.workingTaskIds?.length;
@@ -254,7 +250,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
         const current = conversations.selected ? !conversations.selectedRow && request?.id === conversations.selected : row.on;
         const kept = !applied && row.decided && !row.skipped && !row.rejected && !row.needs;
         const rejected = row.rejected || row.skipped;
-        const posterOutcome: PosterOutcome | undefined = lingerKind === "done"
+        const posterOutcome: PosterOutcome | undefined = lingering
           ? (kept ? "kept" : rejected ? "rejected" : undefined)
           : undefined;
         const detail = row.skipped ? "Skipped" : row.rejected ? "Rejected" : applied ? "Applied"
@@ -267,7 +263,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
           ? thread?.tasks.find(t => t.id === row.workingRunId)
           : undefined;
         const posterTask = hasThumbnailContext(matchedTask) ? matchedTask : rootTask ?? matchedTask;
-        const posterWorking = inlineWork ? row.busy : spinning;
+        const posterWorking = inlineWork ? row.busy : workingState === "busy";
         const makePoster = (activePoster: boolean) => (expanded || row.on) && row.placeLabel && conversations.workingThumbnail
           ? <WorkingRowPoster task={posterTask} activeTaskId={activeTask ? activeTask.id : undefined}
               chat={request && request.tasks.length > 1} outcome={posterOutcome} working={activePoster}
@@ -279,7 +275,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
         return <li key={row.key} className={itemClass}
             data-revision-key={row.key}
             data-run={key === "working" ? row.workingRunId : undefined}
-            data-lingering={lingerKind}
+            data-lingering={lingering ? "done" : undefined}
             data-working={workingState}
             data-paused={workingState === "pending" && paused ? "" : undefined}
             data-spotlight={spotlight}>
@@ -349,7 +345,6 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
               })}>{row.busy ? "Stop" : "Remove"}</button>
           </span>}
           <AimRow on={row.on}>{row.on ? makePoster(false) : null}{lead}<AimWords text={row.label} />{row.version > 0 && <EditVersion n={row.version} />}</AimRow>
-          {row.nests.map(nest => nest.node)}
           {moment?.unfolded && <ol className="simple-pass-list is-moment" aria-label="Edits in this moment">
             {moment.subRows.map(m => (
               <li key={m.key} data-working={m.busy && !m.asks ? "busy" : undefined}>
@@ -366,7 +361,6 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
                 {m.value && !m.word && <WorkingText active={m.busy} className="simple-pass-value" title={m.spent}>{m.value}</WorkingText>}
                 {m.word && <WorkingText active={m.busy} className={`simple-pass-check${m.revised || m.asks ? "" : " is-kept"}`} title={m.spent}>{m.word}</WorkingText>}
               </button>
-              {m.nests?.map(nest => nest.node)}
             </li>
             ))}
           </ol>}

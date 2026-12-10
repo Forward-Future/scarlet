@@ -44,7 +44,7 @@ describe("YouTubeSettings", () => {
     vi.spyOn(api, "youtubeStatus").mockResolvedValue({ status: ready });
     const startConnect = vi.spyOn(api, "youtubeConnect").mockResolvedValue({ authUrl: connecting.authUrl!, status: connecting });
     const disconnect = vi.spyOn(api, "youtubeDisconnect").mockResolvedValue({ status: ready });
-    const openWin = vi.spyOn(window, "open").mockReturnValue(null);
+    const open = vi.spyOn(desktop, "openUrl").mockResolvedValue();
 
     await mount();
     // At rest the card says only where it stands, in plain words, with one button and no form.
@@ -56,7 +56,7 @@ describe("YouTubeSettings", () => {
 
     await act(async () => buttonByText("Connect YouTube")!.click());
     expect(startConnect).toHaveBeenCalledTimes(1);
-    expect(openWin).toHaveBeenCalledWith(connecting.authUrl, "_blank", "noopener,noreferrer");
+    expect(open).toHaveBeenCalledWith(connecting.authUrl);
     expect(el.textContent).toContain("Waiting for Google sign-in in your browser…");
 
     await act(async () => dispatchWsEvent({ type: "youtube.connection.updated", status: connected }));
@@ -111,7 +111,7 @@ describe("YouTubeSettings", () => {
     const saveConfig = vi.spyOn(api, "youtubeUpdateConfig").mockResolvedValue({ status: configured });
     const startConnect = vi.spyOn(api, "youtubeConnect").mockResolvedValue({ authUrl: connecting.authUrl!, status: connecting });
     const disconnect = vi.spyOn(api, "youtubeDisconnect").mockResolvedValue({ status: configured });
-    const openWin = vi.spyOn(window, "open").mockReturnValue(null);
+    const open = vi.spyOn(desktop, "openUrl").mockResolvedValue();
 
     await mount();
     expect(el.textContent).toContain("Not connected");
@@ -148,7 +148,7 @@ describe("YouTubeSettings", () => {
     // Start OAuth sign-in -> opens browser and shows waiting state
     await act(async () => buttonByText("Connect YouTube")!.click());
     expect(startConnect).toHaveBeenCalledTimes(1);
-    expect(openWin).toHaveBeenCalledWith(connecting.authUrl, "_blank", "noopener,noreferrer");
+    expect(open).toHaveBeenCalledWith(connecting.authUrl);
     expect(el.textContent).toContain("Waiting for Google sign-in in your browser");
 
     // Live WebSocket event completes connection -> displays channel & Disconnect button
@@ -189,7 +189,6 @@ describe("YouTubeSettings", () => {
     vi.spyOn(api, "youtubeConnect").mockResolvedValue({ authUrl: connecting.authUrl!, status: connecting });
     const cancel = vi.spyOn(api, "youtubeCancelConnect").mockResolvedValue({ status: disconnected });
     vi.spyOn(desktop, "openUrl").mockResolvedValue();
-    vi.spyOn(window, "open").mockReturnValue(null);
 
     await mount();
     expect(el.textContent).toContain("Sign-in expired");

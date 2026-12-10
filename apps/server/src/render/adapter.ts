@@ -19,7 +19,6 @@
  * or colour clips (gaps render black/silent).
  */
 import { audioMapArgs, LOCAL_MEDIA_INPUT, extractWaveformFull as decodeWaveform, hashFile, logReason, logRender, mediaFilePath, renderPlaybackSegment, type LogConversion, type WaveformCache as BinaryWaveformCache } from "@scarlet/render";
-import { join } from "node:path";
 import type { MediaAsset, MediaClip, MediaKind, Project, Timeline, TimeRange } from "@scarlet/timeline";
 import { clipEnd, timelineDuration, timelineToSource } from "@scarlet/timeline";
 import { ffmpeg, ffmpegPosition, ffprobe } from "./ffmpeg.js";

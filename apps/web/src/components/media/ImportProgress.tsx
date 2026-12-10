@@ -3,7 +3,7 @@ import { pct } from "../../lib/format";
 import { isLink } from "../../lib/pendingImports";
 import { useProjectStore } from "../../stores/project";
 import { ActivityProgress } from "../ui/primitives";
-import type { LocalImport, UploadItem } from "./UploadDropzone";
+import type { LocalImport } from "./UploadDropzone";
 
 /**
  * The step of reading a file that Scarlet is on, and how far that step has got. Media's row and the card over the
@@ -23,11 +23,11 @@ export function preparationLabel(file: MediaAsset, paused = false) {
   return held ? text : percent ? `${text} · ${percent}` : `${text}…`;
 }
 
-export function ImportProgress({ localImport, upload, preparing }: {
-  localImport?: LocalImport | null; upload?: UploadItem; preparing?: MediaAsset;
+export function ImportProgress({ localImport, preparing }: {
+  localImport?: LocalImport | null; preparing?: MediaAsset;
 }) {
   const paused = useProjectStore(s => !!s.current?.project.mediaPaused);
-  const name = localImport?.name ?? upload?.name ?? preparing?.name;
+  const name = localImport?.name ?? preparing?.name;
   let step = "Starting import…";
   let value: number | undefined;
   // A read the pause holds has no bar: one that stood still would say it was under way.
@@ -41,11 +41,7 @@ export function ImportProgress({ localImport, upload, preparing }: {
       step = `Checking file · ${pct(checked)}`;
       value = checked;
     } else step = "Finishing import…";
-  } else if (upload?.state === "uploading") {
-    value = upload.progress;
-    step = `Uploading · ${pct(value)}`;
-  } else if (upload) step = "Reading media details…";
-  else if (preparing) {
+  } else if (preparing) {
     step = preparationLabel(preparing, paused);
     value = preparing.preparation?.fraction;
     held = paused;

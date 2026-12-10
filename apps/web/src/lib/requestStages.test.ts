@@ -1,21 +1,25 @@
 import { expect, it } from "vitest";
 import type { Task, TaskEvent } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
-import { requestProgress, requestStages, stageActivity } from "./requestStages";
+import { requestProgress, stageActivity } from "./requestStages";
 
 const log = (stage: string, stageResult?: string, text = "Checking the opening.", at?: string): TaskEvent => ({
   type: "log", ...(at && { at }), text, data: { kind: "editor_progress", stage, stageResult },
 });
 
+function stageSummaries(events: TaskEvent[], earlier: TaskEvent[][] = []) {
+  return requestProgress({ events, earlier, working: true }).stages.map(({ stage, stageResult }) => ({ stage, stageResult }));
+}
+
 it("keeps the latest result for each part of a request across resumes and revisits", () => {
   const earlier = [log("Camera and screen", "Synced the first pair."), log("camera and screen", "Synced both pairs.")];
   const current = [log("At the cutoff", "Joined the recordings."), log("Dialogue cleanup"), log("Dialogue cleanup")];
-  expect(requestStages(current, [earlier])).toEqual([
+  expect(stageSummaries(current, [earlier])).toEqual([
     { stage: "Camera and screen", stageResult: "Synced both pairs." },
     { stage: "At the cutoff", stageResult: "Joined the recordings." },
     { stage: "Dialogue cleanup" },
   ]);
-  expect(requestStages([...current, log(" Camera  and screen ")], [earlier])).toEqual([
+  expect(stageSummaries([...current, log(" Camera  and screen ")], [earlier])).toEqual([
     { stage: "At the cutoff", stageResult: "Joined the recordings." },
     { stage: "Camera and screen", stageResult: "Synced both pairs." },
   ]);
@@ -29,13 +33,13 @@ it("never checks off a heading without a result or turns plans, tools or old upd
     log("Looking ahead"), log("theme_music", "Ran ffmpeg."), log("Titles", "Writing /tmp/source"),
     log("More than five words for this title"), log("Music", "x".repeat(121)), log("Closing credits"),
   ];
-  expect(requestStages(events.slice(0, 3))).toEqual([]);
-  expect(requestStages(events)).toEqual([{ stage: "Closing credits" }]);
+  expect(stageSummaries(events.slice(0, 3))).toEqual([]);
+  expect(stageSummaries(events)).toEqual([{ stage: "Closing credits" }]);
 });
 
 it("keeps numbers in real headings and results but skips formatted lists", () => {
   const stage = "3 camera angles", stageResult = "2 cameras showed the opening goal.";
-  expect(requestStages([log(stage, stageResult), log("1. Goal"), log("**Goal**")])).toEqual([{ stage, stageResult }]);
+  expect(stageSummaries([log(stage, stageResult), log("1. Goal"), log("**Goal**")])).toEqual([{ stage, stageResult }]);
 });
 
 it("shows new live words only once", () => {

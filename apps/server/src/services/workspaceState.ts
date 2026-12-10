@@ -26,7 +26,6 @@ import {
   PENDING_STATES,
   queueOrder,
   queueWaits,
-  requestText,
   taskNeedsTranscripts,
   threadEditList,
   threadTimeline,

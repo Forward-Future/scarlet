@@ -37,23 +37,6 @@ function makeRow(over: Partial<RailRow> & Pick<RailRow, "key" | "threadId" | "th
 }
 
 describe("RailStore", () => {
-  it("gives each request one place in each list, and tells its readers when a place arrives or goes", () => {
-    const store = new RailStore();
-    const heard = vi.fn();
-    store.subscribe(heard);
-    // The ref of a place is the same function each time, so React sets it once and a redraw of the column moves nothing.
-    expect(store.ref("you", "a")).toBe(store.ref("you", "a"));
-    expect(store.ref("you", "a")).not.toBe(store.ref("working", "a"));
-    const place = {} as HTMLElement;
-    store.ref("you", "a")(place);
-    expect([store.host("you", "a"), store.host("working", "a"), heard.mock.calls.length]).toEqual([place, null, 1]);
-    // Set again with the same element, nothing has changed.
-    store.ref("you", "a")(place);
-    expect(heard).toHaveBeenCalledTimes(1);
-    store.ref("you", "a")(null);
-    expect([store.host("you", "a"), heard.mock.calls.length]).toEqual([null, 2]);
-  });
-
   it("adds up what every request has in a list, and says so only when a count changes", () => {
     const store = new RailStore();
     const heard = vi.fn();
@@ -309,10 +292,9 @@ describe("RailStore", () => {
       store.dispose();
     });
 
-    it("moves a Done -> Working revision straight to Working even while queued or when Done is expanded", () => {
+    it("moves a revision from Done straight to Working even while queued", () => {
       vi.useFakeTimers();
       const store = new RailStore();
-      store.setDoneOpen(true);
       store.report("t1", {
         you: 0, optional: 0, working: 0, done: 2, threadOrder: 0, listLoaded: true,
         rows: [
@@ -333,7 +315,6 @@ describe("RailStore", () => {
       expect(store.view().display.sections.working.map(r => r.label)).toEqual(["Kept A"]);
 
       // Revising d/1 also moves straight to Working.
-      store.setDoneOpen(false);
       store.report("t1", {
         you: 0, optional: 0, working: 2, done: 0, threadOrder: 0, listLoaded: true,
         rows: [
@@ -387,9 +368,9 @@ describe("RailStore", () => {
           makeRow({ key: "r/s", was: ["s/rej"], threadId: "t1", threadOrder: 0, at: 15, label: "Safe reject", place: "done", decided: true, rejected: true, decision: "Rejected" }),
         ],
       });
-      expect(store.view().display.sections.you.map(r => [r.label, r.lingerFrom])).toEqual([
-        ["Flagged keep", "you"],
-        ["Flagged reject", "you"],
+      expect(store.view().display.sections.you.map(r => [r.label, r.lingering])).toEqual([
+        ["Flagged keep", true],
+        ["Flagged reject", true],
       ]);
       expect(store.view().display.sections.low).toHaveLength(0);
       expect(store.view().display.done).toBe(1);
@@ -471,7 +452,7 @@ describe("RailStore", () => {
       expect(brollRow.version).toBe(2);
       expect(brollRow.members).toHaveLength(6);
       expect(brollRow.threadIds).toEqual(["t1", "t2", "t3"]);
-      // The B-roll removal right after the section (where camera returned) stays separate in Safe edits.
+      // The B-roll removal right after the section (where camera returned) stays a separate Applied edit in Done.
       expect(view.optional).toBe(1);
       expect(view.sections.low[0]!.label).toBe("Original return to you");
     });
@@ -726,19 +707,19 @@ describe("RailStore's cached column", () => {
     store.subscribe(heard);
     const edit = { changeId: "chg", spot: 0, label: "Zoom in", range: { start: 4, end: 6 }, previous: [] };
     const firstOpen = vi.fn(), firstToggle = vi.fn(), firstSub = vi.fn();
-    const rows = (open: () => void, toggle: () => void, sub: () => void, node: string): RailRow[] => [
+    const rows = (open: () => void, toggle: () => void, sub: () => void): RailRow[] => [
       makeRow({ key: "chg/0", threadId: "t1", threadOrder: 0, at: 4, label: "Zoom in", place: "you", editRef: edit, open,
-        members: [{ threadId: "t1", edit }], nests: [{ key: "chg/0", node }] }),
+        members: [{ threadId: "t1", edit }], nests: [{ key: "chg/0" }] }),
       makeRow({ key: "call/1", threadId: "t1", threadOrder: 0, at: 9, label: "Pause", place: "done", isCall: true, open, members: [],
         moment: { key: "m", more: "+1", unfolded: true, toggle, subRows: [{ key: "s1", label: "Pause", decided: false, needs: false, asks: false, busy: false,
-          revised: false, version: 0, on: false, open: sub, nests: [{ key: "s1", node: `${node} under` }] }] } }),
+          revised: false, version: 0, on: false, open: sub }] } }),
     ];
-    report(store, rows(firstOpen, firstToggle, firstSub, "first"));
+    report(store, rows(firstOpen, firstToggle, firstSub));
     const view = store.view();
     expect(heard).toHaveBeenCalledTimes(1);
-    // The same rows, drawn again with new closures and nested nodes: the column is the same object, and nobody is told.
+    // The same rows, drawn again with new closures: the column is the same object, and nobody is told.
     const open = vi.fn(), toggle = vi.fn(), sub = vi.fn();
-    report(store, rows(open, toggle, sub, "second"));
+    report(store, rows(open, toggle, sub));
     expect(store.view()).toBe(view);
     expect(heard).toHaveBeenCalledTimes(1);
     // A press on any of its rows reaches what the request reported last.
@@ -748,9 +729,18 @@ describe("RailStore's cached column", () => {
     call.moment!.subRows[0]!.open!();
     expect([open, toggle, sub].map(f => f.mock.calls.length)).toEqual([1, 1, 1]);
     expect([firstOpen, firstToggle, firstSub].map(f => f.mock.calls.length)).toEqual([0, 0, 0]);
-    // A nested request under a row is drawn as it was reported last.
-    expect(you.nests.map(n => n.node)).toEqual(["second"]);
-    expect(call.moment!.subRows[0]!.nests!.map(n => n.node)).toEqual(["second under"]);
+  });
+
+  it("refreshes a row when the interrupted request behind its conversation changes", () => {
+    const store = new RailStore();
+    const row = (taskId: string) => makeRow({
+      key: "chg/0", threadId: "t1", threadOrder: 0, at: 4, label: "Zoom in", place: "you",
+      nests: [{ key: "chg/0", needs: true, interruption: { threadId: "t1", root: "first", taskId } }],
+    });
+    report(store, [row("first")]);
+    expect(store.view().findByKey("t1:chg/0")?.nests[0]?.interruption?.taskId).toBe("first");
+    report(store, [row("retry")]);
+    expect(store.view().findByKey("t1:chg/0")?.nests[0]?.interruption?.taskId).toBe("retry");
   });
 
   it("builds the column anew when a row changes, or when an edit behind it is a new object with the same words", () => {

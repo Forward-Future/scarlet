@@ -361,17 +361,6 @@
 
 .simple-action { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 4px; font-size: 12.5px; }
 .simple-action.is-done { color: var(--color-dim); }
-.simple-action-main { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; color: var(--color-fg); font: inherit; font-weight: 600; white-space: nowrap; cursor: pointer; }
-.simple-action-main:disabled { opacity: .6; cursor: default; }
-.simple-action-more { display: inline-grid; place-items: center; width: 24px; height: 20px; border-radius: 5px; color: var(--color-dim); }
-.simple-action-more:hover { background: var(--color-raised); color: var(--color-fg); }
-/* A thread's menu (⋯) shows while the pointer is on the thread, or while the menu has focus or is open. */
-.simple-turn .simple-action-more { opacity: 0; transition: opacity .12s; }
-.simple-turn:hover .simple-action-more, .simple-action button:focus-visible .simple-action-more, .simple-action [aria-expanded="true"] .simple-action-more { opacity: 1; }
-/* When the menu is a thread's only action it takes no row: the ⋯ sits in the gap below the thread. */
-.simple-turn > .simple-action:not(.is-done):not(:has(.simple-action-main, .simple-link-quiet, [role="status"], [role="alert"])) { height: 0; margin-top: -12px; overflow: visible; justify-content: flex-end; }
-.simple-turn > .simple-action:not(.is-done):not(:has(.simple-action-main, .simple-link-quiet, [role="status"], [role="alert"])) .simple-action-more { height: 16px; }
-
 /* An applied edit's Before/After sits in the review panel's toolbar. */
 .review-compare { display: inline-flex; }
 .review-compare:empty { display: none; }
@@ -855,7 +844,7 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
 .unit-metrics-dot { color: var(--color-dim); }
 /* A finished request's time and tokens aren't drawn in its heading: they show in the note above when the pointer rests
    on the heading. The count stays where it was, unseen, for the note to hang from and for the keyboard to reach. */
-.unit-msg, .subunit-msg { position: relative; }
+.unit-msg { position: relative; }
 .run-tokens.is-quiet { position: absolute; top: 0; right: 0; opacity: 0; pointer-events: none; }
 .unit > .unit-msg > .run-tokens.is-quiet { top: 8px; right: var(--chat-gutter, 18px); }
 .run-tokens.is-quiet:focus-visible { opacity: 1; }
@@ -874,7 +863,7 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
 .tokens-tip > .tokens-tip-total { margin-top: 3px; padding-top: 4px; border-top: 1px solid var(--color-line); color: var(--color-fg); }
 .tokens-tip > .tokens-tip-total b { font-weight: 600; }
 @container (max-width: 400px) {
-  .unit-msg:has(.unit-tokens), .subunit-msg:has(.unit-tokens) { column-gap: 7px; }
+  .unit-msg:has(.unit-tokens) { column-gap: 7px; }
 }
 @container (max-width: 350px) {
   .unit-token-word { display: none; }
@@ -883,49 +872,14 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
    beside it the editor's words were left a few letters, so the time and tokens step aside for it until the chat is
    wide enough for all of them. */
 @container (max-width: 460px) {
-  :is(.unit-msg, .subunit-msg):has(.unit-word.is-at-once) .unit-tokens { display: none; }
+  .unit-msg:has(.unit-word.is-at-once) .unit-tokens { display: none; }
 }
 /* Stop, or the word for where it stands, sits on the first line of the editor's words, on their baseline, however
    many lines they take. A dot has no baseline of its own, so it sits in the middle of that
    line, beside the Stop after it. */
 .unit > .unit-msg > .unit-stop, .unit > .unit-msg > .unit-state:not(:has(> .unit-dot)) { align-self: baseline; }
 .unit > .unit-msg > .unit-state:has(> .unit-dot) { align-self: flex-start; height: 19px; }
-/* A request about one cut or edit, inside the block that lists it and directly under that cut's or edit's row: a rule
-   at its left, its name and the editor's words, then its work. It leaves when it's done. */
-.subunit { min-width: 0; margin: 4px 0 8px 31px; padding: 1px 0 1px 10px; border-left: 2px solid var(--color-line); font-size: 12.5px; text-align: left; }
-.simple-pass > .subunit { margin-left: 3px; }
-/* Under its row the rule hangs from the middle of the row's number, or sits before the row's words where the row
-   leads with a time, and the request's own words start where the row's do. */
-.simple-pass-list > li > .subunit { margin-left: 44px; padding-left: 8px; }
-.simple-pass-list.has-hours > li > .subunit { margin-left: 58px; }
-.simple-edits > li > .subunit { margin-left: 8px; padding-left: 16px; }
-/* The last row's request ends the list, so the line under the list isn't pushed off by both their margins. */
-.simple-pass-list > li:last-child > .subunit { margin-bottom: 3px; }
-/* In the edits' grid it spans every column. Its own width counts for nothing there, or its words would widen the
-   column of amounts and push the titles into wrapping. */
-:is(.simple-pass-list, .simple-edits) > li > .subunit { justify-self: stretch; contain: inline-size; }
-.subunit-msg { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
-.subunit-msg .simple-who { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-/* The editor's words are the bright line under the row, and what Scarlet says about the request is quieter, so the
-   request reads first. A question stays bright: it needs the editor. */
-.subunit-msg p { flex: 1; min-width: 0; margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--color-fg); overflow-wrap: anywhere;
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-/* Stop, or the word for where it stands, sits on the first line of the editor's words, on their baseline, however
-   many lines they take. A dot has no baseline of its own and stays centred. */
-.subunit-msg > .unit-stop, .subunit-msg > .unit-state:not(:has(> .unit-dot)) { align-self: baseline; line-height: 1.45; }
-.subunit .req-row { min-height: 24px; }
-/* The editor's words stand a little clear of Scarlet's under them. Nothing in here is set larger than the row it sits
-   under, and its steps are as close as its rows. */
-.subunit-msg { padding-bottom: 3px; }
-.subunit .req-say, .subunit .req-now { font-size: 12.5px; }
-.subunit .req-say.said { color: var(--color-muted); }
-/* Under the row it is about, that row names it: its own tag shows only where it sits apart from its row. */
-.subunit-msg .simple-revising { margin: 0 7px 0 0; }
-.simple-pass-list .subunit-msg .simple-revising, .simple-edits > li > .subunit .subunit-msg .simple-revising { display: none; }
-/* A recheck Scarlet started itself keeps its Auto tag under the row: it says who asked, which the row doesn't. */
-:is(.simple-pass-list, .simple-edits) .subunit .subunit-msg .simple-revising.is-auto { display: inline-block; }
-/* The list's rows reach 8px past the text on each side: a request under one ends where the row's own words do. */
-.simple-pass-list > li > .subunit { margin-right: 8px; }
+
 .unit-msg p { flex: 1; min-width: 0; margin: 0; font-size: 13px; line-height: 1.45; color: var(--color-muted); white-space: pre-wrap; overflow-wrap: anywhere;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .unit-msg .simple-revising { margin: 0 7px 0 0; }
@@ -1094,7 +1048,7 @@ button.req-summary:hover > span { text-decoration: underline; text-decoration-co
 .simple-pass-list > li > button.is-asking:disabled { color: var(--color-fg); }
 .simple-pass-value.is-need { color: var(--color-warn); }
 .req .simple-edits { margin: 0 0 6px; padding-top: 0; border-top: 0; }
-.simple-action.is-menu { margin: 0; gap: 6px; font-size: 12px; color: var(--color-dim); }
+.simple-action.is-undone { margin: 0; gap: 6px; font-size: 12px; color: var(--color-dim); }
 
 /* The requests waiting their turn, in the chat, in running order. */
 .queue-row { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 30px; padding: 0 4px 0 6px; border: 0; border-radius: 6px;
@@ -1171,5 +1125,3 @@ button.req-summary:hover > span { text-decoration: underline; text-decoration-co
 .transcript-words .reading-passage [data-match="current"] { background: rgba(237, 194, 133, .34); color: var(--color-fg);
   box-shadow: 0 0 0 1px rgba(237, 194, 133, .55); }
 .transcript-words .reading-passage [data-current] { background: var(--color-fg) !important; color: var(--color-bg) !important; font-weight: 500; }
-
-.simple-pass-list.is-moment > li > .subunit { margin-left: 8px; }

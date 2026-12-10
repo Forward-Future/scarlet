@@ -14,7 +14,6 @@ import {
   resetShortcutsStore,
   restoreShortcuts,
   SHORTCUT_PRESETS,
-  timelineScrollSummary,
   timelineZoomWheelHint,
   useShortcutsStore,
   validateBinding,
@@ -279,8 +278,6 @@ it("manages timeline scroll & wheel zoom mappings with conflict-free switching a
   // Switching zoom to Alt/Option + scroll from default hands plain scroll straight to timeline scrolling (#942).
   store.setWheelZoom("alt");
   expect(useShortcutsStore.getState()).toMatchObject({ wheelZoom: "alt", wheelPan: "scroll" });
-  expect(timelineScrollSummary("alt", "scroll", true)).toContain("Normal scroll moves along the timeline");
-  expect(timelineScrollSummary("alt", "scroll", false)).toContain("Alt + scroll zooms");
   expect(timelineZoomWheelHint("alt", false)).toBe("Alt + scroll or pinch over the timeline to zoom");
 
   // Reloading from localStorage preserves custom timeline scroll settings.

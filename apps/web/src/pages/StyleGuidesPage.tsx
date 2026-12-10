@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import type { StyleGuideRecord } from "@scarlet/shared";
 import { BUILTIN_STYLE_GUIDES, builtinStyleGuideByName, type BuiltinStyleGuide } from "../lib/builtinStyleGuides";
 import { errorMessage } from "../lib/client";
 import { computerApi } from "../lib/computerApi";
-import { desktop, isDesktop } from "../lib/desktop";
+import { desktop } from "../lib/desktop";
 import { useDeviceList } from "../lib/linkedDevices";
 import { isActiveTask } from "../lib/taskRun";
 import { useFileDropTarget } from "../lib/uiHooks";
@@ -71,20 +71,19 @@ export function StyleGuidesPage() {
   const [importErr, setImportErr] = useState<string | null>(null);
   const [adding, setAdding] = useState<string | null>(null);
   const [addError, setAddError] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (status === "idle") void load();
   }, [status, load]);
 
-  const handleFiles = async (items: Array<File | { path: string }>) => {
+  const handleFiles = async (items: Array<{ path: string }>) => {
     if (!items.length || importing) return;
     setImportErr(null);
 
     // If a single JSON file is dropped/picked, try instant structured import first.
     if (items.length === 1) {
       const only = items[0]!;
-      const name = only instanceof File ? only.name : only.path.split(/[\\/]/).pop() || "";
+      const name = only.path.split(/[\\/]/).pop() || "";
       if (JSON_FILE.test(name)) {
         setImporting(true);
         try {
@@ -112,17 +111,11 @@ export function StyleGuidesPage() {
 
   const { over: dropping, dropProps } = useFileDropTarget(
     paths => void handleFiles(paths.map(path => ({ path }))),
-    files => void handleFiles(Array.from(files)),
-    { ignoreChildLeave: true },
   );
 
   const pickFile = async () => {
-    if (isDesktop()) {
-      const picked = await desktop.pickFile("Import a style file (.json, .md, .yaml, .pdf, or .cube)").catch(() => null);
-      if (picked) void handleFiles([{ path: picked }]);
-      return;
-    }
-    fileInputRef.current?.click();
+    const picked = await desktop.pickFile("Import a style file (.json, .md, .yaml, .pdf, or .cube)").catch(() => null);
+    if (picked) void handleFiles([{ path: picked }]);
   };
 
   const query = q.trim().toLowerCase();
@@ -186,18 +179,6 @@ export function StyleGuidesPage() {
             <SyncStatus query={{ devices, kinds: ["style"] }} />
           </span>
         </SectionTitle>
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          className="sr-only"
-          aria-label="Import style file"
-          onChange={e => {
-            const files = Array.from(e.target.files ?? []);
-            if (files.length) void handleFiles(files);
-            e.target.value = "";
-          }}
-        />
         <p className="mb-4 text-muted">
           Your default style applies automatically. Type <span className="font-mono text-fg">@name</span> in chat or in a skill to use another, or drop a style file (<span className="font-mono text-fg">.json</span>, <span className="font-mono text-fg">.md</span>, <span className="font-mono text-fg">.yaml</span>, <span className="font-mono text-fg">.pdf</span>, or <span className="font-mono text-fg">.cube</span>) anywhere here.
         </p>

@@ -4,7 +4,7 @@
  * event emitter that plays the role of the WebSocket: renders progress,
  * tasks stream log lines, a change becomes ready, uploads finish ingesting.
  */
-import { archivedMixName, relocateBranchHistory, buildThreads, threadRevision, threadTimeline, taskNeedsTranscripts, taskRecoveryAction, takeChanges, ScarletApiError, isAsideTask, isProjectEditTask, isSkillEdit, ReviseLearningRequest } from "@scarlet/shared";
+import { archivedMixName, relocateBranchHistory, buildThreads, threadTimeline, taskNeedsTranscripts, taskRecoveryAction, takeChanges, ScarletApiError, isAsideTask, isProjectEditTask, isSkillEdit, ReviseLearningRequest } from "@scarlet/shared";
 import { appliedReviewChange } from "@scarlet/timeline";
 import type { KeptCallRanges, ApproveLearningRequest, EditSkillRequest, Learning, RunChoice, UsageGroupBy, UsageResponse } from "@scarlet/shared";
 import type {
@@ -165,19 +165,6 @@ export class MockClient implements ScarletApi {
     const keptCalls: KeptCallRanges = {};
     return { version: project.head, keptCalls, edits: head ? threadTimeline(thread, head, this.store.db.versions[id] ?? [],
       version => this.store.db.timelines[version], project.settings.fps, this.store.db.media[id], projectChanges, keptCalls) : [] };
-  }
-
-  async setThreadDone(id: string, threadId: string, done: boolean, revision: string) {
-    const project = this.store.projectById(id);
-    const thread = this.projectThread(id, threadId);
-    if (threadRevision(thread) !== revision || (done && (thread.active || thread.question || thread.status === "working")))
-      throw new ScarletApiError(409, "thread_changed", "Wait for the thread to finish.");
-    const completedThreads = { ...project.completedThreads };
-    if (done) completedThreads[thread.id] = revision;
-    else delete completedThreads[thread.id];
-    project.completedThreads = completedThreads;
-    this.store.emit({ type: "project.updated", projectId: id, project: { ...project } });
-    return { completedThreads };
   }
 
   async updateProject(id: string, body: UpdateProjectRequest): Promise<{ project: Project }> {

@@ -25,7 +25,6 @@ export type ScarletApi = Pick<
   | "recordCheckpoint"
   | "keepEdits"
   | "unkeepEdits"
-  | "setThreadDone"
   | "deleteProject"
   | "media"
   | "uploadMedia"

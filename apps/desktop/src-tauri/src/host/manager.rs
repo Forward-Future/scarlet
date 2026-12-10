@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::api::Api;
 use super::workspace::claude_config_dir;
-use super::{detect, providers, requests_at_once, Emit, HostIdSink, HostRuntime, HostStatus, McpLauncher, Undelivered};
+use super::{detect, providers, requests_at_once, Emit, HostRuntime, HostStatus, McpLauncher, Undelivered};
 use crate::config::{AppConfig, Paths};
 use crate::util::human_duration;
 
@@ -78,16 +78,6 @@ impl HostManager {
             let cfg = self.config.lock().unwrap();
             (cfg.models.clone(), run_limits(&cfg), requests_at_once(cfg.max_parallel))
         };
-        let config = self.config.clone();
-        let cfg_path = self.paths.config_file.clone();
-        let on_host_id: HostIdSink = Arc::new(move |server: &str, id: &str| {
-            let mut cfg = config.lock().unwrap();
-            if remember_host_id(&mut cfg, server, id) {
-                if let Err(e) = cfg.save(&cfg_path) {
-                    log::warn!("could not save {}: {e:#}", cfg_path.display());
-                }
-            }
-        });
         let app = self.app.clone();
         let emit: Emit = Arc::new(move |event, payload| {
             crate::util::note_emit(event, app.emit(event, payload));
@@ -117,7 +107,6 @@ impl HostManager {
             stall,
             max_parallel: AtomicUsize::new(max_parallel),
             last_error: StdMutex::new(None),
-            on_host_id,
             undelivered: self.undelivered.clone(),
             warm_cleanups: Arc::new(StdMutex::new(HashMap::new())),
         });
@@ -130,7 +119,8 @@ impl HostManager {
     }
 
     pub async fn stop(&self) {
-        self.stop_as(false).await
+        let _lifecycle = self.lifecycle.lock().await;
+        self.stop_inner(None, false).await;
     }
 
     /// Requests each assistant runs at once (Settings → Advanced), as saved in desktop.json.
@@ -173,18 +163,6 @@ impl HostManager {
         let Some(generation) = generation else { return };
         let _lifecycle = self.lifecycle.lock().await;
         self.stop_inner(Some(generation), engine_lost).await;
-    }
-
-    /// Stop because the engine went away by itself. A run cut short by that counts as a lost worker: an engine back
-    /// before the run's CLI has stopped would otherwise take it for a quit, and a run whose own work brings the
-    /// engine down would carry on without end.
-    pub async fn stop_for_lost_engine(&self) {
-        self.stop_as(true).await
-    }
-
-    async fn stop_as(&self, engine_lost: bool) {
-        let _lifecycle = self.lifecycle.lock().await;
-        self.stop_inner(None, engine_lost).await;
     }
 
     async fn stop_inner(&self, only_generation: Option<u64>, engine_lost: bool) {
@@ -304,15 +282,4 @@ pub(super) const DEFAULT_STALL_MINUTES: u64 = 10;
 pub(super) fn run_limits(cfg: &AppConfig) -> (Option<Duration>, Option<Duration>) {
     let minutes = |m: u64| (m > 0).then(|| Duration::from_secs(m.saturating_mul(60)));
     (cfg.timeout_minutes.and_then(minutes), minutes(cfg.stall_minutes.unwrap_or(DEFAULT_STALL_MINUTES)))
-}
-
-/// Note the host id the engine assigned. True when desktop.json has to be saved.
-/// The engine takes a new port at each launch, so an id filed under another address is never asked for again.
-pub(super) fn remember_host_id(cfg: &mut AppConfig, server: &str, id: &str) -> bool {
-    if cfg.host_ids.len() == 1 && cfg.host_ids.get(server).map(String::as_str) == Some(id) {
-        return false;
-    }
-    cfg.host_ids.clear();
-    cfg.host_ids.insert(server.to_string(), id.to_string());
-    true
 }

@@ -61,7 +61,7 @@ try {
   const timescale = settings.fps, duration = timelineDuration(timeline);
   assert(duration > 0);
   const sourceProject = join(library, "projects", id), copyProject = join(data, "projects", id);
-  for (const name of ["media", "waveforms", "renders", "segments", "proxies", "notes"]) await mkdir(join(copyProject, name), { recursive: true });
+  for (const name of ["media", "waveforms", "renders", "segments", "proxies"]) await mkdir(join(copyProject, name), { recursive: true });
   target = openDb(join(data, "scarlet.db"));
   // A library written by a newer engine can carry columns this engine doesn't know yet. Copy the ones it does.
   const columns = new Map();

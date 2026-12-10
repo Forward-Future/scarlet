@@ -17,7 +17,7 @@ import { useProjectStore } from "../stores/project";
 import { hasPendingKeptEdits, whenKeptEditsSent } from "../lib/keptEdits";
 import { rememberProject } from "../lib/updatePlace";
 import { clearVersionPlaces } from "../stores/versionPlaces";
-import { Dropzone, type ImportSource } from "../components/media/UploadDropzone";
+import { Dropzone } from "../components/media/UploadDropzone";
 import { useImportTranscription } from "../components/media/TranscriptionAction";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { TrashView, trashChanged, useTrash } from "../components/shell/TrashView";
@@ -263,7 +263,7 @@ export function ProjectsPage() {
     setView(next);
     try { localStorage.setItem("scarlet.projectView", next); } catch { /* Storage is optional. */ }
   };
-  const [createDialog, setCreateDialog] = useState<{ sources: ImportSource[]; error?: string } | null>(null);
+  const [createDialog, setCreateDialog] = useState<{ sources: string[]; error?: string } | null>(null);
   const [dropError, setDropError] = useState("");
   const { notice, local } = useImportTranscription();
   // Where the grid puts what the list has in its heading row: the box that selects every project beside the layout
@@ -271,7 +271,7 @@ export function ProjectsPage() {
   const selectAllSlot = useRef<HTMLSpanElement>(null);
   const selectionSlot = useRef<HTMLSpanElement>(null);
 
-  const begin = (sources: ImportSource[]) => {
+  const begin = (sources: string[]) => {
     setDropError("");
     setCreateDialog({ sources });
   };
@@ -357,7 +357,7 @@ export function ProjectsPage() {
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      <Dropzone onFiles={sources => begin(Array.from(sources))} onPaths={paths => { void beginPaths(paths); }} label="Create a project from these files" notice={notice} className="flex-1 min-h-0 flex flex-col">
+      <Dropzone onPaths={paths => { void beginPaths(paths); }} label="Create a project from these files" notice={notice} className="flex-1 min-h-0 flex flex-col">
         {/* On macOS the window moves by its top edge here too, however far the page under it has scrolled. */}
         <div className="window-drag-strip" data-tauri-drag-region="deep" aria-hidden />
         <div className="flex-1 min-h-0 overflow-y-auto">

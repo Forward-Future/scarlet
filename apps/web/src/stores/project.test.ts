@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { archivedMixName, filterBranchReview, fullRenderContext, type ActivityEntry, type Learning, type ProjectDetail, type TaskEvent } from "@scarlet/shared";
+import { archivedMixName, filterBranchReview, fullRenderContext, type Learning, type ProjectDetail, type TaskEvent } from "@scarlet/shared";
 import { lastStep, recordUndo, useUndoStore } from "../lib/undo";
 import { api } from "../lib/client";
 import { flushAppLog, startAppLog, stopAppLog } from "../lib/appLog";
@@ -372,24 +372,6 @@ it.each([2, 3, 4])("uses the latest authoritative project when the head refresh 
   expect(store().project).toEqual(expected);
 });
 
-it.each([true, false])("keeps both fetched settings and a concurrent filing decision (%s)", async done => {
-  const { current, project } = open();
-  const before: ProjectData["project"] = { ...project, completedThreads: done ? {} : { thread_a: "old revision" } };
-  useProjectStore.setState({ current: { ...current, project: before } });
-  const fetched = { ...before, settings: { ...project.settings, fps: 24 },
-    completedThreads: { ...before.completedThreads, other_thread: "new revision" } };
-  let release!: (detail: Pick<ProjectDetail, "project" | "timeline">) => void;
-  vi.spyOn(api, "workspace").mockImplementation(() => new Promise(resolve => { release = resolve; }));
-  vi.spyOn(api, "setThreadDone").mockResolvedValue({ completedThreads: done ? { thread_a: "filed revision" } : {} });
-  const refresh = initial.refreshHead();
-  await initial.setThreadDone("thread_a", done, "filed revision");
-  release({ project: fetched, timeline: current.timeline });
-  await refresh;
-
-  expect(store().project.settings).toEqual(fetched.settings);
-  expect(store().project.completedThreads).toEqual({ other_thread: "new revision", ...(done && { thread_a: "filed revision" }) });
-});
-
 it("uses a newer workspace snapshot when a full filing event arrives during the read", async () => {
   const { current, project } = open();
   const before = { ...project, rowRevision: 1, completedThreads: {} };
@@ -404,41 +386,6 @@ it("uses a newer workspace snapshot when a full filing event arrives during the 
   await refresh;
 
   expect(store().project).toEqual(fetched);
-});
-
-it.each([2, 4])("uses the newest project after a filing response carrying revision %s", async rowRevision => {
-  const { current, project } = open();
-  const before = { ...project, rowRevision: 1, completedThreads: {} };
-  useProjectStore.setState({ current: { ...current, project: before } });
-  const intermediate = { ...before, rowRevision: 3, mediaPaused: true };
-  const filed = { ...before, rowRevision, completedThreads: { thread_a: "filed revision" },
-    settings: { ...before.settings, fps: 24 } };
-  let release!: (response: { completedThreads: Record<string, string>; project: ProjectData["project"] }) => void;
-  vi.spyOn(api, "setThreadDone").mockImplementation(() => new Promise(resolve => { release = resolve; }));
-  const filing = initial.setThreadDone("thread_a", true, "filed revision");
-  initial.applyEvent({ type: "project.updated", projectId: PRJ, project: intermediate });
-  release({ project: filed, completedThreads: filed.completedThreads });
-  await filing;
-
-  expect(store().project).toEqual(rowRevision === 4 ? filed : intermediate);
-});
-
-it("keeps live media when a filing response carries an older copy of it", async () => {
-  const { current, project } = open();
-  const media = current.media[0]!;
-  const before = { ...project, rowRevision: 1, media: [media] };
-  useProjectStore.setState({ current: { ...current, project: before, media: [media] } });
-  const filed = { ...before, rowRevision: 2, completedThreads: { thread_a: "filed revision" } };
-  let release!: (response: { completedThreads: Record<string, string>; project: ProjectData["project"] }) => void;
-  vi.spyOn(api, "setThreadDone").mockImplementation(() => new Promise(resolve => { release = resolve; }));
-  const filing = initial.setThreadDone("thread_a", true, "filed revision");
-  const transcribed = { ...media, transcriptId: "trs_new" };
-  initial.applyEvent({ type: "media.updated", projectId: PRJ, media: transcribed });
-  release({ project: filed, completedThreads: filed.completedThreads });
-  await filing;
-
-  expect(store().project).toMatchObject({ ...filed, media: [transcribed] });
-  expect(store().media).toEqual([transcribed]);
 });
 
 it.each(["rename fails before refresh", "refresh finishes before rename fails"])("keeps a format read during a refused rename when %s", async order => {
@@ -484,22 +431,6 @@ it.each(["an undo", "an approval"] as const)("keeps a rename still being saved o
   refuse(new Error("Rename failed"));
   await expect(renaming).rejects.toThrow("Rename failed");
   expect(store().project).toEqual(moved);
-});
-
-it("keeps a filing an older engine confirmed over the project an undo read before it", async () => {
-  const { db, project } = open();
-  const change = { ...db.changes[0]!, projectId: PRJ, toVersion: "v_moved" };
-  const moved = { ...project, head: "v_moved", completedThreads: {} };
-  let read!: (detail: Pick<ProjectDetail, "project" | "timeline">) => void;
-  vi.spyOn(api, "historyEdit").mockResolvedValue({ project: moved, change });
-  vi.spyOn(api, "workspace").mockImplementation(() => new Promise(resolve => { read = resolve; }));
-  vi.spyOn(api, "setThreadDone").mockResolvedValue({ completedThreads: { thread_a: "filed revision" } });
-  const undoing = initial.historyEdit("v_old", "revert");
-  await vi.waitFor(() => expect(api.workspace).toHaveBeenCalled());
-  await initial.setThreadDone("thread_a", true, "filed revision");
-  read({ project: moved, timeline: null });
-  await undoing;
-  expect(store().project).toEqual({ ...moved, completedThreads: { thread_a: "filed revision" } });
 });
 
 it("preserves a ready media event that beats the import response", () => {
@@ -1337,20 +1268,6 @@ it("follows a request through stop, retry and finishing when its transcripts are
   await initial.retryTask(task.id);
   await initial.cancelTask(task.id);
   expect(useProjectStore.getState().current).toBe(elsewhere);
-});
-
-it("marks a thread filed or open again as the engine has it", async () => {
-  const { project } = open();
-  const send = vi.spyOn(api, "setThreadDone").mockResolvedValue({ completedThreads: { thread_a: "rev_1" } } as never);
-  await initial.setThreadDone("thread_a", true, "rev_1");
-  expect(send).toHaveBeenCalledExactlyOnceWith(PRJ, "thread_a", true, "rev_1");
-  expect(store().project.completedThreads).toEqual({ ...project.completedThreads, thread_a: "rev_1" });
-  send.mockResolvedValue({ completedThreads: {} } as never);
-  await initial.setThreadDone("thread_a", false, "rev_1");
-  expect(store().project.completedThreads).toEqual(project.completedThreads ?? {});
-  useProjectStore.setState({ current: null });
-  await initial.setThreadDone("thread_a", true, "rev_1");
-  expect(send).toHaveBeenCalledTimes(2);
 });
 
 it("copies the default at creation without changing existing projects or losing an offline model", async () => {

@@ -188,11 +188,6 @@ export function setPlaybackScope(next: PlaybackScope) {
   if ((next === "source" || next === "draft") && heldBack) sync();
 }
 
-/** The player shows the working cut, with nothing open on it. */
-export function showingWorkingCut(on: boolean) {
-  setPlaybackScope(on ? "working" : "review");
-}
-
 /** Register the active working-cut player that can absorb non-interrupting edits in place. */
 export function registerLivePlayer(bridge: LivePlayerBridge): () => void {
   livePlayer = bridge;

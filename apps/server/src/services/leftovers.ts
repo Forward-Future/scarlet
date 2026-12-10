@@ -115,7 +115,7 @@ export function sweepLeftovers(ctx: Ctx, now = Date.now()): number {
       const media = /^(med_[A-Za-z0-9]+)\.[A-Za-z0-9]+$/.exec(name)?.[1];
       return !!media && !known.get(media);
     }, name => /^med_/.test(name));
-    // A voice note's recording is saved before its words are read and its note written. One no note names never became one.
+    // Older versions saved recordings before writing their notes. Keep every recording a saved note still names.
     sweep(ctx.paths.notes(id), name => /^note_[A-Za-z0-9]+\.[A-Za-z0-9]+$/.test(name) && !namedRecording.get(id, name));
     sweep(ctx.paths.proxies(id), name => name.endsWith(".part.mp4") || name.endsWith(".part.mov"));
     sweepDirs(ctx.paths.proxies(id), name => name.startsWith(".clearing-"));

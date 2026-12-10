@@ -400,7 +400,7 @@ it("names the red button for what a press does, and throws the recording away on
   };
   await act(async () => { button().click(); });
   await act(async () => { grant(stream); });
-  expect([button().title, button().getAttribute("aria-label"), button().getAttribute("aria-pressed")]).toEqual(["Send (Esc to discard)", "Send (Esc to discard)", "true"]);
+  expect([button().title, button().getAttribute("aria-label"), button().getAttribute("aria-pressed")]).toEqual(["Stop and review (Esc to discard)", "Stop and review (Esc to discard)", "true"]);
   // Esc: the recording stops and nothing of it is handed over. The press goes no further.
   now.mockReturnValue(3000);
   const pressed = await esc();
@@ -411,13 +411,14 @@ it("names the red button for what a press does, and throws the recording away on
   // With nothing recording, Esc is the page's as ever.
   expect((await esc()).defaultPrevented).toBe(false);
   expect([early.mock.calls.length, late.mock.calls.length]).toEqual([1, 1]);
-  // A press on the red button still sends what was said.
+  // A press on the red button hands the recording to the composer for review.
   await act(async () => { button().click(); });
   await act(async () => { grant(stream); });
   now.mockReturnValue(5000);
   await act(async () => { button().click(); });
   expect(result).toHaveBeenCalledOnce();
   expect(result.mock.calls[0]![0]).toMatchObject({ seconds: 2 });
+  expect(button().title).toBe("Talk to Scarlet");
   window.removeEventListener("keydown", early, true);
   document.removeEventListener("keydown", late);
   await act(async () => host.unmount());
@@ -463,24 +464,6 @@ it("shows a visible Discard button during active dictation that discards the rec
   expect(mic().getAttribute("aria-pressed")).toBe("false");
   expect(cancelBtn()).toBeNull();
 
-  await act(async () => host.unmount());
-  el.remove();
-});
-
-it("names the red button for review when what was said waits in the box, and still hands over the recording on a press", async () => {
-  const now = vi.spyOn(performance, "now").mockReturnValue(1000);
-  const el = document.createElement("div");
-  document.body.append(el);
-  const host = createRoot(el);
-  await act(async () => host.render(<MicButton review onResult={result} label="Talk to Scarlet" />));
-  const button = () => el.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
-  await act(async () => { button().click(); });
-  await act(async () => { grant(stream); });
-  expect([button().title, button().getAttribute("aria-label")]).toEqual(["Stop and review (Esc to discard)", "Stop and review (Esc to discard)"]);
-  now.mockReturnValue(3000);
-  await act(async () => { button().click(); });
-  expect(result).toHaveBeenCalledOnce();
-  expect(button().title).toBe("Talk to Scarlet");
   await act(async () => host.unmount());
   el.remove();
 });

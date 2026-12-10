@@ -217,6 +217,13 @@ it("leaves Esc to an open list, which closes without leaving Settings", async ()
 
 it("says who is signed in once on Models & accounts, and has no default to pick on Media that the selector would override", async () => {
   const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } as typeof settings }));
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  vi.spyOn(desktop, "onHostStatus").mockResolvedValue(() => {});
+  vi.spyOn(desktop, "hostStatus").mockResolvedValue({
+    hostId: "local", agents: [], running: [], connected: true, serverUrl: null, name: "Studio",
+    error: null, mcpCommand: null, configured: true,
+  });
+  vi.spyOn(desktop, "providerSettings").mockRejectedValue(new Error("Still connecting"));
   await open("/settings#accounts");
   // Old #accounts link opens the combined Models & accounts section, with no duplicate sign-in card.
   expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Models & accounts");

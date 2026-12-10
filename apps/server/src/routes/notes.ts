@@ -15,43 +15,36 @@ import { requestAttempt, requireProjectLocalPauseTarget } from "../services/task
 import { notify } from "../services/notify.js";
 import { readDictation } from "../transcribe/dictation.js";
 import { getDictationProvider } from "../transcribe/index.js";
-import { formFile, jsonBody, multipartError, requireProjectHeader, requireScoped } from "./util.js";
+import { jsonBody, multipartError, requireProjectHeader, requireScoped } from "./util.js";
 
 const NO_SPEECH = "Didn’t catch any words. Try again, or type it.";
 const NOT_CONFIGURED = "To use voice, select and configure OpenAI or local whisper.cpp transcription in Settings.";
 
-/** Count the incoming bytes before buffering a voice command or parsing its embedded metadata. */
-export async function voiceForm(request: Request, maxBytes = 64 * 1024 * 1024) {
-  const fields: Record<string, string | File> = Object.create(null);
-  if (!isMultipartRequest(request)) return fields;
+/** Keep only the dictation audio, enforcing the upload limits even on fields we discard. */
+export async function readVoiceRecording(request: Request, maxBytes = 64 * 1024 * 1024) {
+  const missing = () => badRequest("missing_audio", "multipart field `audio` is required");
+  if (!isMultipartRequest(request)) throw missing();
+  let recording: { audio: Uint8Array; ext: string } | undefined;
   const tooLarge = () => new HttpError(413, "voice_too_large", "The voice recording is too large. Send a shorter recording.");
   if (Number(request.headers.get("content-length")) > maxBytes) throw tooLarge();
   try {
     for await (const part of parseMultipartRequest(request, { maxTotalSize: maxBytes, maxFileSize: maxBytes, maxParts: 32 })) {
       if (part.isFile) {
-        if (part.name === "audio") fields.audio = new File([await part.bytes()], part.filename || "voice.webm", { type: part.mediaType });
+        if (part.name === "audio") recording = { audio: await part.bytes(), ext: extname(part.filename ?? "").toLowerCase() || ".webm" };
       } else if (part.name) {
+        if (part.name === "audio") recording = undefined;
         let size = 0;
-        const chunks: Uint8Array[] = [];
         for await (const chunk of part) {
           size += chunk.byteLength;
           if (size > 65536) throw new HttpError(413, "voice_metadata_too_large", "Voice note metadata exceeds 64 KiB.");
-          chunks.push(chunk);
         }
-        fields[part.name] = Buffer.concat(chunks).toString("utf8");
       }
     }
   } catch (error) {
     multipartError(error, { tooLarge, tooManyParts: tooLarge, invalid: () => badRequest("bad_voice_form", "Invalid voice recording form.") });
   }
-  return fields;
-}
-
-/** The recording a voice form carries, and the extension to keep it under. */
-function voiceAudio(form: Record<string, string | File>) {
-  const audio = formFile(form.audio);
-  if (!audio) throw badRequest("missing_audio", "multipart field `audio` is required");
-  return { audio, ext: extname(audio.name || "").toLowerCase() || ".webm" };
+  if (!recording) throw missing();
+  return recording;
 }
 
 export function noteRoutes(ctx: Ctx) {
@@ -82,13 +75,12 @@ export function noteRoutes(ctx: Ctx) {
    * give an instruction). The audio is transcribed and discarded.
    */
   r.post("/speech", async (c) => {
-    const form = await voiceForm(c.req.raw);
-    const { audio, ext } = voiceAudio(form);
+    const { audio, ext } = await readVoiceRecording(c.req.raw);
     const provider = getDictationProvider(ctx);
     if (!provider) throw badRequest("transcription_not_configured", NOT_CONFIGURED);
     const abs = join(ctx.paths.tmp, `${newId("speech")}${ext}`);
     const wav = join(ctx.paths.tmp, `${newId("speech")}.wav`);
-    await writeFile(abs, Buffer.from(await audio.arrayBuffer()));
+    await writeFile(abs, audio);
     try {
       const text = await readDictation(ctx, provider, { audioPath: abs, wavPath: wav, signal: c.req.raw.signal });
       if (!text) throw badRequest("no_speech", NO_SPEECH);

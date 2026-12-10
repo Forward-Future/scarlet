@@ -6,7 +6,7 @@ import { buildThreads, ScarletApiError, threadEditList, type VersionSummary } fr
 import { api } from "../../lib/client";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { useProjectStore, type ProjectData } from "../../stores/project";
-import { addInstruction, RejectEdit, rejectInstruction, ThreadAction } from "./ThreadEdits";
+import { addInstruction, RejectEdit, rejectInstruction, ThreadStatus } from "./ThreadEdits";
 import { revisionWord, useThreadEdits } from "./threadEditState";
 import type { Thread, ThreadEdit } from "@scarlet/shared";
 
@@ -38,50 +38,33 @@ afterEach(async () => {
 });
 
 const click = (element: Element) => act(async () => (element as HTMLElement).click());
-const menuItems = () => [...container.querySelectorAll('[role="menuitem"]')].map(item => item.textContent?.trim());
 
-it("asks for the versions again when the head moved while they were on their way, so Undo these edits comes back", async () => {
+it("loads the latest history to show Undone if the head changed during the first read", async () => {
   const thread = buildThreads(data).find(t => t.changes.some(c => c.id === "chg_approved_2"))!;
   // The working cut after an undo elsewhere: a new head on top of this thread's version.
   const moved = { ...data.project, head: "ver_4" };
   const after: VersionSummary[] = [...data.versions!.map(v => ({ ...v, isHead: false })),
-    { version: "ver_4", parent: "ver_3", name: "Main", changeId: null, description: "Undo · Trim the pause", duration: 16, isHead: true, createdAt: new Date().toISOString() }];
+    { version: "ver_4", parent: "ver_3", revertsVersion: "ver_3", name: "Main", changeId: null, description: "Undo · Trim the pause", duration: 16, isHead: true, createdAt: new Date().toISOString() }];
   let deliver!: (list: { versions: VersionSummary[] }) => void;
   const asked = vi.spyOn(api, "versions").mockImplementationOnce(() => new Promise(resolve => { deliver = resolve; }))
     .mockResolvedValue({ versions: after });
   vi.spyOn(api, "workspace").mockResolvedValue({ project: moved, timeline: { ...data.timeline!, version: "ver_4" } });
-  // The list isn't loaded yet, so the menu's lookup is on its way when the head moves.
+  // The list isn't loaded yet, so the history lookup is on its way when the head moves.
   useProjectStore.setState({ current: { ...data, versions: undefined }, status: "ready" });
-  await act(async () => root.render(<ThreadAction projectId={PRJ} thread={thread} edits={threadEditList(thread)} onPlay={() => {}} />));
+  await act(async () => root.render(<ThreadStatus thread={thread} hasEdits />));
   expect(asked).toHaveBeenCalledTimes(1);
   await act(() => useProjectStore.getState().refreshHead(PRJ));
   // The store drops the list that was asked for under the old head, and leaves it unset.
   await act(async () => deliver({ versions: data.versions! }));
   expect(asked).toHaveBeenCalledTimes(2);
   expect(useProjectStore.getState().current!.versions).toEqual(after);
-  await click(container.querySelector('[aria-label="More for this thread"]')!);
-  expect(menuItems()).toEqual(["Undo these edits", "File this thread"]);
+  expect(container.textContent).toBe("Undone");
 });
 
-it("undoes every applied change in the thread from its menu, newest first, and files the thread", async () => {
-  const thread = buildThreads(data).find(t => t.changes.some(c => c.id === "chg_approved_2"))!;
-  const historyEdit = vi.fn().mockResolvedValue(undefined), setThreadDone = vi.fn().mockResolvedValue(undefined);
-  useProjectStore.setState({ current: data, status: "ready", historyEdit, setThreadDone });
-  await act(async () => root.render(<ThreadAction projectId={PRJ} thread={thread} edits={threadEditList(thread)} onPlay={() => {}} />));
-  const item = (text: string) => [...container.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(i => i.textContent?.trim() === text)!;
-  await click(container.querySelector('[aria-label="More for this thread"]')!);
-  await click(item("Undo these edits"));
-  const applied = thread.changes.filter(c => c.state === "approved").map(c => c.appliedVersion ?? c.toVersion).reverse();
-  expect(historyEdit.mock.calls).toEqual(applied.map(version => [version, "revert"]));
-  await click(container.querySelector('[aria-label="More for this thread"]')!);
-  await click(item("File this thread"));
-  expect(setThreadDone).toHaveBeenCalledWith(thread.id, true, expect.any(String));
-});
-
-it("leaves the menu out where it is turned off, and still says what it reported", async () => {
+it("shows a previously filed thread without offering thread actions", async () => {
   const thread = buildThreads(data).find(t => t.changes.some(c => c.id === "chg_approved_2"))!;
   useProjectStore.setState({ current: data, status: "ready" });
-  await act(async () => root.render(<ThreadAction projectId={PRJ} thread={thread} edits={threadEditList(thread)} onPlay={() => {}} menuOnly menu={false} />));
+  await act(async () => root.render(<ThreadStatus thread={thread} hasEdits />));
   // With nothing to report there is nothing at all.
   expect(container.innerHTML).toBe("");
   // A thread filed earlier still says so.

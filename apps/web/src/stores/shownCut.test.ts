@@ -10,7 +10,6 @@ import {
   registerLivePlayer,
   setLiveFileWaiting,
   setPlaybackScope,
-  showingWorkingCut,
   takeUpLatest,
   useCaughtUpStore,
   useShownCutStore,
@@ -23,7 +22,7 @@ afterEach(() => {
   unregisterLive?.();
   unregisterLive = undefined;
   setLiveFileWaiting(false);
-  showingWorkingCut(false);
+  setPlaybackScope("review");
   useCaughtUpStore.setState({ caughtUp: undefined, waiting: false });
   useProjectStore.setState(initialProject, true);
   usePlayerStore.setState(initialPlayer, true);
@@ -101,7 +100,7 @@ it("shows another project at once", () => {
 it("says what it caught up with once it stops, and keeps the playhead on the footage it was on", () => {
   vi.useFakeTimers();
   const { timeline } = open();
-  showingWorkingCut(true);
+  setPlaybackScope("working");
   usePlayerStore.getState().setTime(20);
   usePlayerStore.getState().setPlaying(true);
   // A pass takes out two seconds before the playhead while the video plays.
@@ -118,7 +117,7 @@ it("says what it caught up with once it stops, and keeps the playhead on the foo
 it.each(["playback", "scrubbing"])("keeps the same footage when a save's timeline arrives after %s stops", action => {
   vi.useFakeTimers();
   const { project, timeline } = open();
-  showingWorkingCut(true);
+  setPlaybackScope("working");
   usePlayerStore.getState().setTime(20);
   if (action === "playback") usePlayerStore.getState().setPlaying(true);
   else usePlayerStore.setState({ scrubGesture: new AbortController().signal });
@@ -162,7 +161,7 @@ it("stops saying edits are ready when the working cut goes back to the one on sc
 
 it("clears caught-up state instead of cross-mapping when switching to another version while a save was held", () => {
   const { timeline } = open();
-  showingWorkingCut(true);
+  setPlaybackScope("working");
   usePlayerStore.getState().setTime(20);
   usePlayerStore.getState().setPlaying(true);
   save("v2");
@@ -178,7 +177,7 @@ it("clears caught-up state instead of cross-mapping when switching to another ve
 it("holds background saves during an active timeline drag/scrub and catches up with fromTime + noticeAt on release", () => {
   vi.useFakeTimers();
   const { project, timeline } = open();
-  showingWorkingCut(true);
+  setPlaybackScope("working");
   usePlayerStore.getState().setTime(15);
   usePlayerStore.setState({ scrubGesture: new AbortController().signal });
   const cur = useProjectStore.getState().current!;
@@ -232,7 +231,7 @@ it("applies seamless live saves without flashing the pause reminder during the h
 
 it("holds back and shows the pause reminder only when the live player reports an interruption", () => {
   vi.useFakeTimers();
-  const { project, timeline } = open();
+  const { project } = open();
   setPlaybackScope("working");
   let allow = false;
   const tryLiveUpdate = vi.fn(() => allow);

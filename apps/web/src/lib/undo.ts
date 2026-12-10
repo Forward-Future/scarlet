@@ -4,7 +4,7 @@ import { ScarletApiError, type EditRef, type Task } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { appLog, errorName } from "./appLog";
 import { api, errorMessage } from "./client";
-import { editKey, keepEdits, unkeepEdits, type KeptRef } from "./keptEdits";
+import { editKey, unkeepEdits, type KeptRef } from "./keptEdits";
 import { lastAttempt } from "./requestRuns";
 import { failureReason } from "./threads";
 import { recordRevisionReceipt } from "./revisionNotices";
@@ -43,17 +43,9 @@ export type UndoStep = {
   threadId?: string;
   edit?: EditRef & { single?: boolean };
 } | {
-  /** Taking back a Keep from a kept row's hover control: ⌘Z keeps it again. */
-  kind: "unkeep";
-  word: "Unkeep";
-  threadId: string;
-  refs: KeptRef[];
-  /** Additional threads' edits unkept together when a row combines edits across requests. */
-  extraParts?: { threadId: string; refs: KeptRef[] }[];
-} | {
-  /** Keep, Reject edit, or Unkeep on a call of a pass that waits on the editor. */
+  /** Keep or Reject on a call of a pass that waits on the editor. */
   kind: "call";
-  word: "Keep" | "Reject" | "Unkeep";
+  word: "Keep" | "Reject";
   /** The pass the call was made on, and which of its cuts. */
   changeId: string;
   index: number;
@@ -254,14 +246,12 @@ export interface UndoPhrases { doing: string; done: string; failed: string }
 const PHRASES: Record<string, UndoPhrases> = {
   keep: { doing: "Undoing keep…", done: "Undid keep", failed: "Couldn’t undo keep" },
   reject: { doing: "Undoing reject…", done: "Undid reject", failed: "Couldn’t undo reject" },
-  // Taking back an Unkeep keeps the edit again, and taking back a drag puts the edge where it was: said as what happens.
-  unkeep: { doing: "Keeping again…", done: "Kept again", failed: "Couldn’t keep it again" },
   done: { doing: "Undoing done…", done: "Undid done", failed: "Couldn’t undo done" },
   adjust: { doing: "Putting the edge back…", done: "Put the edge back", failed: "Couldn’t put the edge back" },
   add: { doing: "Taking back Add…", done: "Took back Add", failed: "Couldn’t take back Add" },
   revision: { doing: "Taking back the revision…", done: "Took back the revision", failed: "Couldn’t take back the revision" },
 };
-/** The words for a step's kind ("reject", "unkeep", "adjust"…), whatever its case. One not listed reads "Undoing keep all…". */
+/** The words for a step's kind ("reject", "adjust"…), whatever its case. One not listed reads "Undoing keep all…". */
 export function undoPhrases(word: string): UndoPhrases {
   const plain = noticeWord(word);
   return PHRASES[plain] ?? { doing: `Undoing ${plain}…`, done: `Undid ${plain}`, failed: `Couldn’t undo ${plain}` };
@@ -297,7 +287,7 @@ export function lastStep(steps: readonly UndoStep[], projectId: string, branch =
     ? step.projectId === projectId && step.branchId === branchId : sameMix(step, projectId, branch));
 }
 
-const stepWord = (step: UndoStep) => step.kind === "keep" || step.kind === "unkeep" ? step.word : step.word ?? "revision";
+const stepWord = (step: UndoStep) => step.word ?? "revision";
 
 /**
  * Take back the newest step in this project. A Keep is taken back here and on the engine, and the edit waits on the
@@ -345,10 +335,6 @@ export async function undoLast(projectId: string, project: { changes: readonly C
       if (step.refs.length) unkeepEdits(projectId, step.threadId, step.refs);
       for (const part of step.extraParts ?? []) if (part.refs.length) unkeepEdits(projectId, part.threadId, part.refs);
     }
-    else if (step.kind === "unkeep") {
-      if (step.refs.length) keepEdits(projectId, step.threadId, step.refs);
-      for (const part of step.extraParts ?? []) if (part.refs.length) keepEdits(projectId, part.threadId, part.refs);
-    }
     else if (step.kind === "call") {
       if (!uncall) throw new Error("its pass isn’t open here.");
       await uncall(step);
@@ -364,8 +350,7 @@ export async function undoLast(projectId: string, project: { changes: readonly C
     }
     else if (step.version) await revert(step.version);
     else if (step.taskId) await undoRevision(projectId, step.taskId, project, revert, options);
-    appLog("action", "undo", { project: projectId, kind: step.kind, ...(step.kind === "keep" && { change: step.edit.changeId }),
-      ...(step.kind === "unkeep" && { count: step.refs.length + (step.extraParts?.reduce((n, part) => n + part.refs.length, 0) ?? 0) }) });
+    appLog("action", "undo", { project: projectId, kind: step.kind, ...(step.kind === "keep" && { change: step.edit.changeId }) });
     useUndoStore.setState(s => ({ steps: s.steps.filter(other => other.id !== step.id) }));
     // A step that opens its edit again says it is done once that edit's card is up (or after a moment regardless).
     if (options.holdNotice?.(step)) setTimeout(() => finishUndoNotice(step.id), NOTICE_HOLD_MS);

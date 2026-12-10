@@ -42,7 +42,7 @@ export function Tokens({ usage, className, time, details = [], quiet = false }: 
   const open = mode !== null && hasButton;
   // Quiet, the bubble or heading the count sits in opens the note once the pointer rests on it, and closes it as it leaves.
   useEffect(() => {
-    const host = quiet && hasButton ? ref.current?.closest<HTMLElement>(".unit-bubble, .unit-msg, .subunit-msg") : null;
+    const host = quiet && hasButton ? ref.current?.closest<HTMLElement>(".unit-bubble, .unit-msg") : null;
     if (!host) return;
     let timer = 0;
     const enter = (event: PointerEvent) => {

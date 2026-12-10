@@ -62,15 +62,12 @@ interface HeldProject {
   projectId: string;
   saved: Project;
   shown: Project;
-  read: number;
   changed: number;
   rename?: { name: string };
-  filings: Map<string, { value?: string; at: number }>;
 }
 
 /**
- * Tracks the open project as the engine last described it (`saved`) alongside optimistic local changes (a rename or
- * model choice still being saved, and filings an older engine confirmed without sending the project).
+ * Show pending preferences and renames over the latest project snapshot.
  */
 export function createHeldProjectController(modelWrites: ReadonlyMap<string, { choice: Project["chatModel"] }>) {
   let held: HeldProject | undefined;
@@ -79,23 +76,13 @@ export function createHeldProjectController(modelWrites: ReadonlyMap<string, { c
   const heldFor = (d: { id: string; project: Project }) => {
     // A project set from outside the store's actions starts again from what it shows.
     if (held?.projectId !== d.id || held.shown !== d.project) {
-      held = { projectId: d.id, saved: d.project, shown: d.project, read: 0, changed: 0, filings: new Map() };
+      held = { projectId: d.id, saved: d.project, shown: d.project, changed: 0 };
     }
     return held;
   };
 
   const showHeld = (h: HeldProject) => {
     let project = h.saved;
-    // A filing the snapshot's read began after isn't in it.
-    const filings = [...h.filings].filter(([, filing]) => filing.at > h.read);
-    if (filings.length) {
-      const completedThreads = { ...project.completedThreads };
-      for (const [id, { value }] of filings) {
-        if (value === undefined) delete completedThreads[id];
-        else completedThreads[id] = value;
-      }
-      project = { ...project, completedThreads };
-    }
     if (h.rename) project = { ...project, name: h.rename.name };
     const pending = modelWrites.get(h.projectId);
     if (pending) project = { ...project, chatModel: pending.choice };
@@ -114,18 +101,15 @@ export function createHeldProjectController(modelWrites: ReadonlyMap<string, { c
     const unordered = incoming.rowRevision === undefined || h.saved.rowRevision === undefined;
     if (unordered && h.changed > readAt && incoming.head === h.saved.head) return undefined;
     h.saved = incoming;
-    h.read = readAt;
     h.changed = ++clock;
-    for (const [id, filing] of h.filings) if (filing.at <= readAt) h.filings.delete(id);
     return showHeld(h);
   };
 
-  /** Replace the held snapshot on a fresh project load while keeping in-flight rename and newer filings. */
-  const resetOnLoad = (id: string, project: Project, readAt: number, hasPrev: boolean): Project => {
+  /** Replace the held snapshot on a fresh project load while keeping any pending rename. */
+  const resetOnLoad = (id: string, project: Project, hasPrev: boolean): Project => {
     const kept = hasPrev && held?.projectId === id ? held : undefined;
     held = {
-      projectId: id, saved: project, shown: project, read: readAt, changed: ++clock,
-      rename: kept?.rename, filings: new Map([...kept?.filings ?? []].filter(([, filing]) => filing.at > readAt)),
+      projectId: id, saved: project, shown: project, changed: ++clock, rename: kept?.rename,
     };
     return showHeld(held);
   };

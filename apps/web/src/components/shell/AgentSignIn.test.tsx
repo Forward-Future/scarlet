@@ -262,22 +262,6 @@ it("offers to install a missing agent in the app, and says what else is needed",
   expect(container.textContent).not.toContain("Install Node.js");
 });
 
-it("names the terminal command outside the desktop app, where the app can't run the sign-in", async () => {
-  inDesktop(false);
-  await show();
-  expect(container.textContent).toBe("Run npx scarlet-agent auth claude on that machine");
-  expect(container.querySelector("button")).toBeNull();
-  await show({ id: "claude", installed: true, auth: "api_key" });
-  expect(container.textContent).toContain("npx scarlet-agent auth claude");
-  // Signed in with a subscription, not installed, or in a menu: nothing to say.
-  await show({ id: "claude", installed: true, auth: "subscription" });
-  expect(container.textContent).toBe("");
-  await show({ id: "claude", installed: false });
-  expect(container.textContent).toBe("");
-  await show(claude, true);
-  expect(container.textContent).toBe("");
-});
-
 it("follows this app's own agent host: what it last reported, then each report after", async () => {
   const host = (name: string): HostStatus => ({ hostId: "local", agents: [], running: [], connected: true, serverUrl: null, name, error: null, mcpCommand: null, configured: true });
   let tell: (status: HostStatus) => void = () => {};

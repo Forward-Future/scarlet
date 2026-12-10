@@ -6,7 +6,7 @@ import { useUploader } from "../../components/media/UploadDropzone";
 import { ImportProgress } from "../../components/media/ImportProgress";
 
 export function ImportPreview({ projectId, preparing, onMedia }: { projectId: string; preparing?: MediaAsset; onMedia(): void }) {
-  const { localImport, items } = useUploader(projectId);
+  const { localImport } = useUploader(projectId);
   const path = localImport?.path;
   const [frame, setFrame] = useState<{ path: string; url: string }>();
   useEffect(() => {
@@ -31,12 +31,11 @@ export function ImportPreview({ projectId, preparing, onMedia }: { projectId: st
     })().catch(() => {}); // The import still reports its own errors and prepares compatible footage.
     return () => { controller.abort(); if (url) URL.revokeObjectURL(url); };
   }, [path, projectId]);
-  const upload = items.find(item => item.state === "uploading" || item.state === "preparing");
   return <div className="absolute inset-0 flex items-end justify-center p-3">
     {frame && frame.path === path && <img src={frame.url} alt="" className="absolute inset-0 w-full h-full object-contain" />}
     <div className="relative w-full max-w-sm rounded-lg border border-white/15 bg-black/85 px-4 py-3 text-fg">
-      <ImportProgress localImport={localImport} upload={upload} preparing={preparing} />
-      {!localImport && !upload && preparing && <button className="btn-quiet mt-1" onClick={onMedia}>View media</button>}
+      <ImportProgress localImport={localImport} preparing={preparing} />
+      {!localImport && preparing && <button className="btn-quiet mt-1" onClick={onMedia}>View media</button>}
     </div>
   </div>;
 }

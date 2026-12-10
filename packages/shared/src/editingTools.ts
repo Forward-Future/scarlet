@@ -10,7 +10,7 @@ export const EDITING_TOOL_GROUPS = [
     tools: ["screen_text", "screen_reading", "screen_motion"] },
   { title: "Faces", description: "Find where the people are in the frame and where they look over time, check that their lips keep time with the sound, and match speakers to camera angles.",
     tools: ["faces", "lip_sync", "multicam_analyze"] },
-  { title: "Review and delivery", description: "See and manage edits in Needs review, Safe edits, Working and Done, manage notes, preview changes and export or publish video.",
+  { title: "Review and delivery", description: "Manage edits in Needs review, Working and Done. Review notes, preview changes and export or publish your video.",
     tools: ["edits_list", "edit_manage", "change_get", "change_list", "edit_flag", "notes_list", "note_manage", "note_reply", "note_resolve", "render_request", "render_status", "export_manage"] },
   { title: "Requests and skills", description: "Inspect and manage tasks, queue, workspace status, project settings, media, learnings, skills, styles and preferences, report progress, ask editorial questions and hand work off to task models.",
     tools: ["scarlet_status", "tasks_list", "task_manage", "project_update", "media_manage", "learning_manage", "skill_manage", "style_guide_manage", "settings_update", "task_log", "task_question", "hand_off", "skills_list", "learning_suggest", "skill_save_from_change", "skill_save_edit", "learn_session_get", "learn_video_frame", "learn_video_clip", "learn_video_audio", "learn_watch", "learn_listen", "learn_save_draft", "learn_preview_render"] },

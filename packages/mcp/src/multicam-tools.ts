@@ -21,7 +21,6 @@ import {
   type MulticamAudioInput,
   type MulticamCameraInput,
   type SyncSegment,
-  type Timeline,
   type TranscriptWord,
 } from "@scarlet/timeline";
 import { round3 } from "./analysis.js";

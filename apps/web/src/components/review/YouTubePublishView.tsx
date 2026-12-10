@@ -9,7 +9,7 @@ import {
 } from "@scarlet/shared";
 import { appLog, errorName } from "../../lib/appLog";
 import { activeDevice, api, errorMessage } from "../../lib/client";
-import { desktop, isDesktop } from "../../lib/desktop";
+import { desktop } from "../../lib/desktop";
 import { fmtBytes, pct, remainingTimeLabel } from "../../lib/format";
 import { cachedComputer } from "../../lib/linkedDevices";
 import type { ProjectData } from "../../stores/project";
@@ -28,11 +28,6 @@ const VISIBILITY_OPTIONS: Array<{ value: YouTubeVisibility; label: string }> = [
   { value: "unlisted", label: "Unlisted" },
   { value: "public", label: "Public" },
 ];
-
-async function openExternal(url: string) {
-  if (isDesktop()) await desktop.openUrl(url);
-  else window.open(url, "_blank", "noopener,noreferrer");
-}
 
 function RouterSettingsButton({ className, children, onBeforeNavigate }: { className?: string; children: ReactNode; onBeforeNavigate?: () => void }) {
   const navigate = useNavigate();
@@ -146,7 +141,7 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
     try {
       const res = await api.youtubeConnect();
       applyStatus(res.status);
-      if (res.authUrl) await openExternal(res.authUrl);
+      if (res.authUrl) await desktop.openUrl(res.authUrl);
     } catch (err) {
       setSubmitError(errorMessage(err));
     } finally {
@@ -207,7 +202,7 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
     if (!upload?.studioUrl) return;
     setSubmitError("");
     try {
-      await openExternal(upload.studioUrl);
+      await desktop.openUrl(upload.studioUrl);
     } catch (err) {
       setSubmitError(errorMessage(err));
     }

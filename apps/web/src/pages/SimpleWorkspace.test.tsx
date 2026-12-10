@@ -1558,7 +1558,7 @@ it("keeps the editor's answer and a note of theirs to two lines, with the whole 
   expect([answer.textContent, foldsAt(answer), answer.classList.contains("said")]).toEqual([ANSWER, 2, true]);
   const note = [...container.querySelectorAll<HTMLElement>(".simple-turn > .simple-msg.from-you")].find(m => m.textContent?.includes(NOTE))!;
   expect([foldsAt(note.querySelector("p")!), note.querySelector("p")!.classList.contains("said")]).toEqual([2, true]);
-  for (const words of container.querySelectorAll<HTMLElement>(".unit-msg > p, .subunit-msg > p")) expect(words.classList.contains("said")).toBe(true);
+  for (const words of container.querySelectorAll<HTMLElement>(".unit-msg > p")) expect(words.classList.contains("said")).toBe(true);
 });
 
 it("stops aiming the message box at a request that is no longer in the project", async () => {

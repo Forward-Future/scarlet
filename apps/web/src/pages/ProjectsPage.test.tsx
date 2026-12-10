@@ -30,7 +30,7 @@ it.each(["empty", "populated"])("can start a project from the %s library and cre
   useProjectStore.setState({ list: projects, listStatus: "ready", createProject: create });
   vi.spyOn(api, "trash").mockResolvedValue({ projects: [] });
   vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings });
-  const picker = vi.spyOn(HTMLInputElement.prototype, "click");
+  const picker = vi.spyOn(desktop, "pickFiles").mockResolvedValueOnce(["/clips/take-one.mov"]).mockResolvedValueOnce([]);
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -56,18 +56,11 @@ it.each(["empty", "populated"])("can start a project from the %s library and cre
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "Interview");
       name.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
     expect(container.querySelector("#np-file-types")?.textContent).toMatch(/MP4.*WAV.*JPEG/);
-    await act(() => button("Choose files…").click());
-    expect(picker.mock.instances).toEqual([input]);
-    const files = new DataTransfer();
-    files.items.add(new File(["video"], "take-one.mov"));
-    await act(() => {
-      input.files = files.files;
-      input.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    await act(() => button("Add files…").click());
-    await act(() => { input.dispatchEvent(new Event("cancel", { bubbles: true })); });
+    await act(async () => button("Choose files…").click());
+    expect(picker).toHaveBeenCalledOnce();
+    await act(async () => button("Add files…").click());
+    expect(picker).toHaveBeenCalledTimes(2);
     expect(name.value).toBe("Interview");
     expect(container.querySelector('[aria-label="Selected files"]')?.textContent).toBe("take-one.mov");
     expect(create).not.toHaveBeenCalled();
@@ -207,10 +200,9 @@ it("creates a named project from a drop, handles a bad file, and matches the fir
   const format = vi.spyOn(api, "updateProject").mockResolvedValue({ project });
   const video = { ...db.media[PRJ]!.find(m => m.kind === "video")!, width: 720, height: 1280, fps: 24 };
   let finishImport!: (media: typeof video) => void;
-  const transfer = vi.spyOn(upload, "uploadMedia").mockImplementation((_id, file) => ({
-    promise: file.name === "bad.mov" ? Promise.reject(new Error("Unreadable")) : new Promise(resolve => { finishImport = resolve; }),
-    abort: vi.fn(),
-  }));
+  vi.spyOn(api, "expandMediaPaths").mockImplementation(async paths => ({ files: [...paths], folders: 0, emptyFolders: [] }));
+  const transfer = vi.spyOn(upload, "importLocalFile").mockImplementation((_id, path) =>
+    path.endsWith("bad.mov") ? Promise.reject(new Error("Unreadable")) : new Promise(resolve => { finishImport = resolve; }));
   function Workspace() {
     const { items, dismiss } = useUploader(PRJ);
     const { search } = useLocation();
@@ -225,12 +217,8 @@ it("creates a named project from a drop, handles a bad file, and matches the fir
     </Routes></MemoryRouter>));
     expect(container.textContent).toContain("Make your first edit");
     expect(container.textContent).not.toContain("sent to OpenAI");
-    const files = new DataTransfer();
-    files.items.add(new File(["x"], "bad.mov"));
-    files.items.add(new File(["y"], "portrait.mp4"));
-    const drop = new Event("drop", { bubbles: true, cancelable: true });
-    Object.defineProperty(drop, "dataTransfer", { value: files });
-    await act(() => { container.querySelector("main")!.dispatchEvent(drop); });
+    const zone = container.querySelector("[data-file-drop]")!;
+    await act(async () => { dropTargets.get(zone)!.drop(["/clips/bad.mov", "/clips/portrait.mp4"]); });
     const name = container.querySelector<HTMLInputElement>("#np-name")!;
     expect(name.value).toBe("bad");
     expect(container.querySelector("dialog")?.textContent).toContain("sent to OpenAI");

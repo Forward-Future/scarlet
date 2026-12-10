@@ -788,7 +788,7 @@ it("rejecting a bundled graphic + camera framing edit undoes both the graphic an
   });
 
   // Save 2: graphic 2 at 40–50s bundled with camera shift on cam_b.
-  const save2 = proposeChange(ctx, user, project.id, {
+  proposeChange(ctx, user, project.id, {
     fromVersion: save1.change.toVersion,
     description: "Added Card 2 beside you",
     reason: "Shows Card 2 while you explain it.",

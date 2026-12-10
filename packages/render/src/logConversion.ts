@@ -23,7 +23,6 @@ export type GamutId = "rec709" | "rec2020" | "sgamut3" | "sgamut3cine" | "vgamut
 /** A Log picture's curve and gamut: what converting it takes. */
 export interface LogConversion { curve: LogCurveId; gamut: GamutId }
 
-const log10 = (x: number) => Math.log10(x);
 const pow10 = (x: number) => 10 ** x;
 
 /**
