@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { appLog } from "../../lib/appLog";
 import { clock } from "../../lib/format";
-import { useRecorder, type RecorderResult } from "../../lib/recorder";
+import { useRecorder, type RecorderResult, type StartRecorderStream } from "../../lib/recorder";
 import { isComposing } from "../../lib/hotkeys";
 import { formatBinding, useShortcutsStore } from "../../stores/shortcuts";
 import { useUiStore } from "../../stores/ui";
@@ -43,6 +43,7 @@ export interface MicButtonProps {
   onCancelTranscribe?(): void;
   /** Prefer local 16 kHz mono PCM WAV capture (skipping server FFmpeg conversion). */
   preferWav?: boolean;
+  startStream?: StartRecorderStream;
   disabled?: boolean;
   disabledReason?: string;
   followHold?: boolean;
@@ -65,12 +66,19 @@ export function MicButton({
   transcribing = false,
   onCancelTranscribe,
   preferWav = true,
+  startStream,
   disabled,
   disabledReason,
   followHold = false,
   label = "Record a voice note",
 }: MicButtonProps) {
-  const rec = useRecorder(onResult, { preferWav });
+  const rec = useRecorder(onResult, { preferWav, startStream });
+  const preview = rec.streamUpdate?.type === "preview" ? rec.streamUpdate.text : "";
+  const previewRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const view = previewRef.current;
+    if (view) view.scrollTop = view.scrollHeight;
+  }, [preview]);
   useEffect(() => { if (rec.error) onError?.(rec.error); }, [onError, rec.error]);
   const hold = useUiStore((s) => s.voiceHold);
   const voiceHoldBinding = useShortcutsStore((s) => s.bindings.voiceHold);
@@ -189,9 +197,14 @@ export function MicButton({
   const holdSuffix = followHold && voiceHoldBinding ? ` (hold ${formatBinding(voiceHoldBinding)})` : "";
   const title = unsupported ? "Scarlet can’t record audio on this computer" : disabled ? disabledReason : rec.recording ? REVIEW_RECORDING : `${label}${holdSuffix}`;
 
+  const previewLine = preview && <div ref={previewRef} className="mic-live-preview" aria-label="Live dictation preview">{preview}</div>;
+
   if (rec.recording) {
     return (
-      <div className="mic-root is-bar">
+      <div className="mic-root is-bar flex-col">
+        {rec.streamUpdate?.type === "interrupted"
+          ? <div className="mic-live-preview" role="status">Live preview interrupted. Keep speaking.</div>
+          : previewLine}
         <div className="mic-bar is-recording">
           {/* Keep Stop button first in DOM so primary focus/click targets stop, while CSS order aligns it on the right where the mic sat. */}
           <button
@@ -251,7 +264,8 @@ export function MicButton({
 
   if (transcribing) {
     return (
-      <div className="mic-root is-bar">
+      <div className="mic-root is-bar flex-col">
+        {previewLine}
         <div className="mic-bar is-transcribing" role="status" aria-live="polite">
           <div className="mic-bar-status">
             <Spinner className="size-3.5 shrink-0" />

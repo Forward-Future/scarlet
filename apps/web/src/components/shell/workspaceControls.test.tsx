@@ -216,11 +216,11 @@ it("chooses a preference with the keyboard and saves it", async () => {
   const options = await openOptions(trigger);
   expect(options.find(o => o.getAttribute("aria-selected") === "true")?.textContent).toBe(trigger.textContent);
   for (const key of ["End", "Enter"]) {
-    await act(() => { trigger.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })); });
+    await act(async () => { trigger.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })); });
   }
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
   // The choice is saved as it is made: this tab has no Save.
-  expect(save).toHaveBeenCalledExactlyOnceWith({ transcription: expect.objectContaining({ provider: "openai" }) });
+  expect(save).toHaveBeenCalledExactlyOnceWith({ transcription: expect.objectContaining({ provider: "elevenlabs" }) });
   expect(el.querySelector('button[type="submit"]')).toBeNull();
 });
 

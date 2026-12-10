@@ -1,5 +1,6 @@
 import { SettingsSearch } from "./SettingsSearch";
 import { DriveConnection } from "../components/connectors/DriveConnection";
+import elevenLabsWordmark from "../assets/providers/elevenlabs-wordmark.svg";
 import { ImportExportSettings } from "./ImportExportSettings";
 import { SettingsRevision } from "../components/shell/useServerSetting";
 import { AboutSettings } from "../components/shell/AboutSettings";
@@ -14,6 +15,7 @@ import { TalkingToYouSettings } from "../components/shell/TalkingToYouSettings";
 import { LinkedDevicesSettings } from "../components/shell/LinkedDevicesSettings";
 import { LocalModelNotice, TranscriptionGuide, useLocalModelStatus, useNeedsCrisperSetup } from "../components/shell/LocalModelNotice";
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
+import { TranscriptionLanguageHints } from "../components/shell/TranscriptionLanguageHints";
 import { RequestsAtOnceSettings } from "../components/shell/RequestsAtOnce";
 import { StorageSettings } from "../components/shell/StorageSettings";
 import { AllMediaSettings } from "../components/shell/AllMediaSettings";
@@ -21,7 +23,7 @@ import { UsageSettings } from "../components/shell/UsageSettings";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { useUpdateMenu } from "../components/shell/UpdateButton";
 import { useEffect, useRef, useState } from "react";
-import { selectedLocalModel, type LocalTranscriptionModel, type ServerSettings } from "@scarlet/shared";
+import { canonicalTranscriptionLanguage, selectedLocalModel, type ElevenLabsTranscriptionSetup, type LocalTranscriptionModel, type ServerSettings } from "@scarlet/shared";
 import { errorMessage } from "../lib/client";
 import { devicesAvailable, useDeviceList } from "../lib/linkedDevices";
 import { computerApi } from "../lib/computerApi";
@@ -46,12 +48,159 @@ import { ErrorState, Field, Icon, InlineError, Loading, Modal, SectionTitle, Spi
  */
 const clearable = (value: string | undefined) => value || (null as unknown as undefined);
 
-const transcriptionModels: { value: LocalTranscriptionModel | "openai"; label: string }[] = [
+const transcriptionModels: { value: LocalTranscriptionModel | "openai" | "elevenlabs"; label: string }[] = [
   { value: "whispercpp", label: "Whisper large-v3-turbo (default)" },
   { value: "crisperwhisper", label: "CrisperWhisper 2.0" },
   { value: "custom", label: "Custom local model" },
   { value: "openai", label: "OpenAI Whisper (cloud)" },
+  { value: "elevenlabs", label: "ElevenLabs (cloud)" },
 ];
+
+type ElevenLabsOptions = NonNullable<ServerSettings["transcription"]["elevenLabs"]>;
+
+function ElevenLabsTranscriptionOptions({ options, setup, primaryLanguage, busy, onChange, onConnect }: {
+  options?: ElevenLabsOptions;
+  setup?: ElevenLabsTranscriptionSetup;
+  primaryLanguage?: string;
+  busy: boolean;
+  onChange(options: ElevenLabsOptions): void;
+  onConnect(setup: ElevenLabsTranscriptionSetup): void;
+}) {
+  const [accountAction, setAccountAction] = useState<"connect" | "disconnect">();
+  const connecting = accountAction === "connect";
+  const [connectionError, setConnectionError] = useState("");
+  const selected = options?.modelId ?? setup?.defaultModel ?? "";
+  const models = setup?.models ?? [];
+  const active = models.find(model => model.id === selected);
+  const labelSpeakers = options?.labelSpeakers !== false;
+  const connection = setup?.connection;
+  const split = (text: string) => text.split(",").map(value => value.trim()).filter(Boolean);
+  const keyterms = options?.keyterms?.join(", ") ?? "";
+  const field = "w-full rounded-lg border border-line bg-bg px-3 py-2 text-[13px] text-fg";
+  const updateConnection = async (action: "connect" | "disconnect") => {
+    setConnectionError("");
+    setAccountAction(action);
+    try {
+      const client = computerApi();
+      onConnect(await (action === "connect" ? client.connectElevenLabs() : client.disconnectElevenLabs()));
+    } catch (error) {
+      setConnectionError(errorMessage(error));
+    } finally {
+      setAccountAction(undefined);
+    }
+  };
+  const switchWorkspace = connection === "browser";
+  const signInLabel = connecting ? "Waiting for sign-in…" : switchWorkspace ? "Switch workspace" : "Sign in with ElevenLabs";
+  const showWordmark = !connecting && !switchWorkspace;
+  const signIn = (
+    <button type="button" className={switchWorkspace ? "btn-quiet shrink-0 py-0.5" : "btn-primary shrink-0 px-2.5"}
+      aria-label={signInLabel} title={switchWorkspace && !connecting ? "Open your browser to choose a different ElevenLabs workspace" : undefined}
+      disabled={busy || !!accountAction || setup?.canSignIn === false} onClick={() => void updateConnection("connect")}>
+      {showWordmark ? (
+        <span className="inline-flex items-baseline gap-1">
+          Sign in with<img src={elevenLabsWordmark} alt="" className="h-[10px] w-auto" />
+        </span>
+      ) : signInLabel}
+    </button>
+  );
+  if (!connection || connection === "disconnected") {
+    return (
+      <div className="mx-5 mb-[18px] space-y-2">
+        {signIn}
+        {connecting && <p role="status" className="text-xs text-muted">Finish sign-in and choose your workspace in your browser.</p>}
+        {setup?.canSignIn === false && <p className="text-xs text-muted">Open Settings on this computer to sign in.</p>}
+        {connectionError && <p role="alert" className="text-xs text-bad">{connectionError}</p>}
+      </div>
+    );
+  }
+  return (
+    <div className="mx-5 mb-[18px] space-y-4 rounded-xl border border-line/70 bg-bg/40 p-4 text-[13px]">
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <div className="font-medium text-fg">ElevenLabs account</div>
+          <p className="mt-0.5 text-xs text-muted">
+            {connecting ? "Finish sign-in and choose your workspace in your browser."
+              : connection === "browser" ? "Connected. Transcription is billed to the workspace you authorized."
+              : "Connected using local credentials."}
+          </p>
+        </div>
+        {setup?.canSignIn && <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+          {signIn}
+          {connection === "browser" && <button type="button" className="btn-quiet py-0.5 text-muted"
+            disabled={busy || !!accountAction} onClick={() => void updateConnection("disconnect")}>
+            {accountAction === "disconnect" ? "Disconnecting…" : "Disconnect"}
+          </button>}
+        </div>}
+      </div>
+      {connectionError && <p role="alert" className="text-xs text-bad">{connectionError}</p>}
+      <div className="flex items-center justify-between gap-4 border-t border-line/70 pt-3">
+        <div className="min-w-0">
+          <label className="block font-medium text-fg" htmlFor="tr-elevenlabs-model">Model</label>
+          {active?.description && <p className="mt-0.5 text-xs text-muted">{active.description}</p>}
+        </div>
+        <div className="w-56 shrink-0">
+          <PreferenceSelect id="tr-elevenlabs-model" value={selected} disabled={busy || !models.length}
+            valueLabel={active ? undefined : "Choose a model"}
+            options={models.map(model => ({ value: model.id, label: model.label }))}
+            onChange={modelId => onChange({ ...options, modelId })} />
+        </div>
+      </div>
+      <div className="space-y-3 border-t border-line/70 pt-3">
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <div className="font-medium text-fg">Label speakers</div>
+            <p className="text-xs text-muted">Identify different voices in recordings.</p>
+          </div>
+          <Toggle label="Label speakers" checked={labelSpeakers} disabled={busy}
+            onChange={labelSpeakers => onChange({ ...options, labelSpeakers })} />
+        </div>
+        {labelSpeakers && <div className="flex items-center justify-between gap-4 pl-4">
+          <div>
+            <div className="font-medium text-fg">Infer speaker names</div>
+            <p className="text-xs text-muted">Use names spoken in the recording. Inferred names can be wrong.</p>
+          </div>
+          <Toggle label="Infer speaker names" checked={!!options?.inferSpeakerNames} disabled={busy}
+            onChange={inferSpeakerNames => onChange({ ...options, inferSpeakerNames })} />
+        </div>}
+      </div>
+      {(active?.languageHints || active?.numberFormat) && <div className="grid grid-cols-2 gap-3">
+        {active.languageHints && <TranscriptionLanguageHints languages={options?.secondaryLanguages} primaryLanguage={primaryLanguage} busy={busy}
+          onChange={secondaryLanguages => onChange({ ...options, secondaryLanguages })} />}
+        {active.numberFormat && <div className="min-w-0">
+          <label className="mb-1 block font-medium text-fg" htmlFor="tr-elevenlabs-numbers">Number format</label>
+          <PreferenceSelect id="tr-elevenlabs-numbers" value={options?.numbersFormat ?? "auto"} disabled={busy}
+            options={[{ value: "auto", label: "Automatic" }, { value: "digits", label: "Digits" }, { value: "words", label: "Words" }]}
+            onChange={numbersFormat => onChange({ ...options, numbersFormat })} />
+        </div>}
+      </div>}
+      <label className="flex flex-col gap-1">
+        <span className="font-medium text-fg">Spelling hints</span>
+        <input className={field} key={keyterms} defaultValue={keyterms} maxLength={5200}
+          placeholder="Names and terms, separated by commas"
+          onBlur={e => {
+            const input = e.currentTarget;
+            const terms = split(input.value);
+            if (terms.length > 100 || terms.some(term => term.length > 50 || term.split(/\s+/).length > 5 || /[<>{}\[\]\\]/.test(term))) {
+              input.setCustomValidity("Enter up to 100 terms, each up to 50 characters and five words. Leave out brackets and backslashes.");
+              input.reportValidity();
+              return;
+            }
+            input.setCustomValidity("");
+            if (terms.join(", ") !== keyterms) onChange({ ...options, keyterms: terms });
+          }} />
+        <span className="text-xs text-muted">Hints may increase the transcription cost.</span>
+      </label>
+      {setup?.liveDictationAvailable && <div className="flex items-center justify-between gap-4 border-t border-line/70 pt-3">
+        <div>
+          <div className="font-medium text-fg">Live dictation</div>
+          <p className="text-xs text-muted">See your words in chat as you speak to Scarlet. Microphone audio goes to ElevenLabs during dictation.</p>
+        </div>
+        <Toggle label="Live dictation" checked={!!options?.liveDictation} disabled={busy}
+          onChange={liveDictation => onChange({ ...options, liveDictation })} />
+      </div>}
+    </div>
+  );
+}
 
 const transcriptionLanguages: { value: string; label: string }[] = [
   { value: "", label: "Auto-detect" },
@@ -81,6 +230,7 @@ const transcriptionOptions = {
 function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
   const [saveError, setSaveError] = useState("");
   const [settings, setSettings] = useState<ServerSettings | null>(null);
+  const [elevenLabsSetup, setElevenLabsSetup] = useState<ElevenLabsTranscriptionSetup>();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [savingImmediate, setSavingImmediate] = useState(false);
@@ -98,7 +248,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
     setError(null);
     return computerApi()
       .settings()
-      .then((r) => show(r.settings))
+      .then((r) => { show(r.settings); setElevenLabsSetup(r.elevenLabsTranscription); })
       .catch((e) => setError(errorMessage(e)));
   };
   useEffect(() => void load(), []);
@@ -138,8 +288,12 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
   if (!settings || !tr) return <Loading label="Loading settings…" />;
 
   const modelChoice = tr.provider === "whispercpp" ? localModel : tr.provider;
+  const familyLabel = elevenLabsSetup?.familyLabel;
+  const providerOptions = familyLabel
+    ? transcriptionModels.map(option => option.value === "elevenlabs" ? { ...option, label: `ElevenLabs ${familyLabel} (cloud)` } : option)
+    : transcriptionModels;
   const rd = settings.render;
-  const languageValue = !tr.language || tr.language === "auto" ? "" : tr.language;
+  const languageValue = !tr.language || tr.language === "auto" ? "" : canonicalTranscriptionLanguage(tr.language);
   const languageOptions = languageValue && !transcriptionLanguages.some(o => o.value === languageValue)
     ? [...transcriptionLanguages, { value: languageValue, label: languageValue }]
     : transcriptionLanguages;
@@ -183,6 +337,16 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
       setSavingImmediate(false);
     }
   };
+  const chooseLanguage = (value: string) => {
+    const language = value || undefined;
+    const transcription = { ...tr, language };
+    const hints = tr.elevenLabs?.secondaryLanguages;
+    if (language && hints) {
+      const secondaryLanguages = hints.filter(code => canonicalTranscriptionLanguage(code) !== language);
+      if (secondaryLanguages.length !== hints.length) transcription.elevenLabs = { ...tr.elevenLabs, secondaryLanguages };
+    }
+    void choose({ transcription }, { transcription: { ...transcription, language: clearable(language) } });
+  };
 
   return (
     <>
@@ -206,8 +370,8 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
             </div>
             <div className="min-w-0">
               <label className="label" htmlFor="tr-provider">Preferred model</label>
-              <PreferenceSelect id="tr-provider" value={modelChoice} valueLabel={tr.provider === "none" ? "Transcription unavailable" : undefined} disabled={busy} options={transcriptionModels}
-                onChange={value => void choose({ transcription: value === "openai" || value === "none"
+              <PreferenceSelect id="tr-provider" value={modelChoice} valueLabel={tr.provider === "none" ? "Transcription unavailable" : undefined} disabled={busy} options={providerOptions}
+                onChange={value => void choose({ transcription: value === "openai" || value === "elevenlabs" || value === "none"
                   ? { ...tr, provider: value } : { ...tr, provider: "whispercpp", localModel: value } })} />
             </div>
           </div>
@@ -219,11 +383,16 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
                 Configure model file and adapter <Icon name="chevron" size={14} />
               </Link>
             )}
-          </> : (
+          </> : <>
             <p className="transcription-status text-muted">
-              {tr.provider === "openai" ? <><Icon name="link" /> Audio is sent to OpenAI for transcription.</> : "Choose a model to turn transcription on."}
+              {tr.provider === "none" ? "Choose a model to turn transcription on."
+                : <><Icon name="link" />{`Audio is sent to ${tr.provider === "openai" ? "OpenAI" : "ElevenLabs"} for transcription.`}</>}
             </p>
-          )}
+            {tr.provider === "elevenlabs" && (
+              <ElevenLabsTranscriptionOptions options={tr.elevenLabs} setup={elevenLabsSetup} primaryLanguage={languageValue} busy={busy}
+                onConnect={setElevenLabsSetup} onChange={elevenLabs => void choose({ transcription: { ...tr, elevenLabs } })} />
+            )}
+          </>}
         </fieldset>
       ) : (
       <fieldset disabled={busy} className="min-w-0">
@@ -239,10 +408,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
                 value={languageValue}
                 disabled={busy}
                 options={languageOptions}
-                onChange={value => void choose(
-                  { transcription: { ...tr, language: value || undefined } },
-                  { transcription: { ...tr, language: clearable(value || undefined) } },
-                )}
+                onChange={chooseLanguage}
               />
             </div>
           </div>

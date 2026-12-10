@@ -3,11 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject, type Note, type Project } from "@scarlet/timeline";
-import type { Task } from "@scarlet/shared";
+import { ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_SIGN_IN_REQUIRED, LIVE_DICTATION_SETTINGS_CHANGED, type Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
-import { accessToken, localUser } from "../auth.js";
+import { accessToken, editorToken, localUser } from "../auth.js";
 import { createNote } from "../services/notes.js";
 import { sweepLeftovers } from "../services/leftovers.js";
+import { ElevenLabsAuthorizationError, ElevenLabsProvider } from "../transcribe/elevenlabs.js";
 import { OpenAIProvider } from "../transcribe/openai.js";
 import { readVoiceRecording } from "./notes.js";
 
@@ -125,6 +126,52 @@ it("treats silent /speech dictation that Whisper hallucinates as \"Thank you.\" 
   });
   expect(res.status).toBe(400);
   expect(await res.json()).toMatchObject({ error: { code: "no_speech" } });
+});
+
+it("returns actionable dictation sign-in to the local editor only", async () => {
+  const { ctx } = app;
+  ctx.elevenLabsModels = { models: [{ id: "recording", label: "Recording" }], defaultModel: "recording", familyLabel: undefined };
+  ctx.repos.settings.update({ transcription: { provider: "elevenlabs", elevenLabs: { liveDictation: true } } });
+  const { revision } = ctx.repos.settings.transcriptionPolicy();
+  await writeFile(join(dataDir, "elevenlabs.env"), "ELEVENLABS_API_KEY=fixture-credential\n");
+  const transcribe = vi.spyOn(ElevenLabsProvider.prototype, "transcribe").mockRejectedValue(new ElevenLabsAuthorizationError(true));
+  const send = (token: string, path = "/api/speech") => {
+    const form = new FormData();
+    form.append("audio", new Blob(["fixture audio"]), "voice.webm");
+    return app.app.request(path, { method: "POST", headers: { Authorization: "Bearer " + token }, body: form });
+  };
+  const stale = await send(editorToken(ctx), `/api/speech?elevenLabsConnection=${revision}/environment`);
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toMatchObject({ error: { code: ELEVENLABS_CONNECTION_CHANGED } });
+  expect(transcribe).not.toHaveBeenCalled();
+  const local = await send(editorToken(ctx));
+  expect(local.status).toBe(400);
+  expect(await local.json()).toMatchObject({ error: { code: ELEVENLABS_SIGN_IN_REQUIRED } });
+  const remote = await send(accessToken(ctx));
+  expect(remote.status).toBe(400);
+  expect(await remote.json()).toMatchObject({ error: { code: "elevenlabs_authorization_failed" } });
+  expect(transcribe).toHaveBeenCalledTimes(2);
+});
+
+it("rejects recorded fallback after live dictation was disabled and enabled again", async () => {
+  const { ctx } = app;
+  ctx.env.elevenLabsKey = "fixture-credential";
+  ctx.env.elevenLabsLiveModel = "fixture";
+  const token = editorToken(ctx);
+  ctx.repos.settings.update({ transcription: { provider: "elevenlabs", elevenLabs: { liveDictation: true } } });
+  const settings = await app.app.request("/api/settings", { headers: { Authorization: "Bearer " + token } });
+  const { elevenLabsTranscription } = await settings.json();
+  expect(elevenLabsTranscription.liveDictationRevision).toMatch(/^\d+\/environment$/);
+  ctx.repos.settings.update({ transcription: { elevenLabs: { liveDictation: false } } });
+  ctx.repos.settings.update({ transcription: { elevenLabs: { liveDictation: true } } });
+
+  const guard = encodeURIComponent(elevenLabsTranscription.liveDictationRevision);
+  const response = await app.app.request(`/api/speech?elevenLabsConnection=${guard}`, {
+    method: "POST", headers: { Authorization: "Bearer " + token },
+    // Consent is checked before the server even tries to read the recording.
+  });
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ error: { code: LIVE_DICTATION_SETTINGS_CHANGED } });
 });
 
 it("converts a file note once and keeps it open if the edit cannot be queued", async () => {

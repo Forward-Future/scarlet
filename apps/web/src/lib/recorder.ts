@@ -7,7 +7,19 @@ export interface RecorderResult {
   blob: Blob;
   seconds: number;
   mimeType: string;
+  liveText?: RecorderStream["finish"];
+  liveConnection?: RecorderStream["connection"];
 }
+
+export interface RecorderStream {
+  connection?(): string | undefined;
+  write(chunk: Float32Array): void;
+  finish(signal: AbortSignal): Promise<string | undefined>;
+  cancel(): void;
+}
+
+export type RecorderStreamUpdate = { type: "preview"; text: string } | { type: "interrupted" } | null;
+export type StartRecorderStream = (sampleRate: number, onUpdate: (update: RecorderStreamUpdate) => void) => RecorderStream | undefined;
 
 /** How loud the voice is, from 0 for silence to 1 for clear speech, from the samples' RMS: about -55 dB to -15 dB. */
 export function voiceLevel(samples: ArrayLike<number>) {
@@ -33,15 +45,21 @@ export function encodeWav16k(chunks: readonly Float32Array[], sourceRate: number
   for (const chunk of chunks) total += chunk.length;
   if (!total || !(sourceRate > 0)) return new Blob([], { type: "audio/wav" });
 
-  const ratio = sourceRate / WAV_SAMPLE_RATE;
-  const outLength = Math.max(1, Math.round(total / ratio));
-  const buffer = new ArrayBuffer(44 + outLength * 2);
-  const view = new DataView(buffer);
+  const flat = chunks.length === 1 ? chunks[0]! : (() => {
+    const merged = new Float32Array(total);
+    let at = 0;
+    for (const chunk of chunks) { merged.set(chunk, at); at += chunk.length; }
+    return merged;
+  })();
+
+  const pcm = encodePcm16k(flat, sourceRate);
+  const header = new ArrayBuffer(44);
+  const view = new DataView(header);
   const writeAscii = (offset: number, text: string) => {
     for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
   };
   writeAscii(0, "RIFF");
-  view.setUint32(4, 36 + outLength * 2, true);
+  view.setUint32(4, 36 + pcm.byteLength, true);
   writeAscii(8, "WAVEfmt ");
   view.setUint32(16, 16, true);
   view.setUint16(20, 1, true); // PCM
@@ -51,23 +69,25 @@ export function encodeWav16k(chunks: readonly Float32Array[], sourceRate: number
   view.setUint16(32, 2, true);
   view.setUint16(34, 16, true);
   writeAscii(36, "data");
-  view.setUint32(40, outLength * 2, true);
+  view.setUint32(40, pcm.byteLength, true);
+  return new Blob([header, pcm], { type: "audio/wav" });
+}
 
-  const flat = chunks.length === 1 ? chunks[0]! : (() => {
-    const merged = new Float32Array(total);
-    let at = 0;
-    for (const chunk of chunks) { merged.set(chunk, at); at += chunk.length; }
-    return merged;
-  })();
-
+export function encodePcm16k(samples: Float32Array, sourceRate: number): ArrayBuffer {
+  if (!samples.length || !(sourceRate > 0)) return new ArrayBuffer(0);
+  const ratio = sourceRate / WAV_SAMPLE_RATE;
+  const outLength = Math.max(1, Math.round(samples.length / ratio));
+  const buffer = new ArrayBuffer(outLength * 2);
+  const view = new DataView(buffer);
+  const total = samples.length;
   if (ratio >= 1) {
     for (let i = 0; i < outLength; i++) {
       const start = Math.floor(i * ratio);
       const end = Math.min(total, Math.max(start + 1, Math.floor((i + 1) * ratio)));
       let sum = 0;
-      for (let j = start; j < end; j++) sum += flat[j]!;
+      for (let j = start; j < end; j++) sum += samples[j]!;
       const sample = Math.max(-1, Math.min(1, sum / (end - start)));
-      view.setInt16(44 + i * 2, Math.max(-32768, Math.min(32767, Math.round(sample * 32767))), true);
+      view.setInt16(i * 2, Math.max(-32768, Math.min(32767, Math.round(sample * 32767))), true);
     }
   } else {
     for (let i = 0; i < outLength; i++) {
@@ -75,11 +95,11 @@ export function encodeWav16k(chunks: readonly Float32Array[], sourceRate: number
       const idx = Math.min(total - 1, Math.floor(pos));
       const next = Math.min(total - 1, idx + 1);
       const frac = pos - idx;
-      const sample = Math.max(-1, Math.min(1, flat[idx]! * (1 - frac) + flat[next]! * frac));
-      view.setInt16(44 + i * 2, Math.max(-32768, Math.min(32767, Math.round(sample * 32767))), true);
+      const sample = Math.max(-1, Math.min(1, samples[idx]! * (1 - frac) + samples[next]! * frac));
+      view.setInt16(i * 2, Math.max(-32768, Math.min(32767, Math.round(sample * 32767))), true);
     }
   }
-  return new Blob([buffer], { type: "audio/wav" });
+  return buffer;
 }
 
 function pickMime(): string {
@@ -271,27 +291,32 @@ function micHeard(mic: Mic) {
  * sound: until then the button says the microphone is starting, so the editor knows when to speak. What comes in
  * meanwhile is kept.
  */
-export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { preferWav?: boolean }) {
+export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { preferWav?: boolean; startStream?: StartRecorderStream }) {
   const [state, setState] = useState<RecorderState>(() =>
     typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia ? "unsupported" : "idle",
   );
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [streamUpdate, setStreamUpdate] = useState<RecorderStreamUpdate>(null);
   const rec = useRef<MediaRecorder | null>(null);
   const mic = useRef<Mic | null>(null);
-  const chunks = useRef<Blob[]>([]);
   const startedAt = useRef(0);
   const timer = useRef<number | null>(null);
   const readyTimer = useRef<number | null>(null);
   const cancelled = useRef(false);
   const pending = useRef<symbol | null>(null);
-  const pcm = useRef<{ chunks: Float32Array[]; samples: number; rate: number; overflow: boolean }>({ chunks: [], samples: 0, rate: 0, overflow: false });
   const preferWavRef = useRef(opts?.preferWav ?? true);
   preferWavRef.current = opts?.preferWav ?? true;
+  const stream = useRef<RecorderStream | undefined>(undefined);
+  const streamSession = useRef<symbol | null>(null);
+  const startStreamRef = useRef(opts?.startStream);
+  startStreamRef.current = opts?.startStream;
   const onResultRef = useRef(onResult);
   onResultRef.current = onResult;
 
   const cleanup = useCallback(() => {
+    stream.current?.cancel();
+    stream.current = undefined;
     if (timer.current !== null) window.clearInterval(timer.current);
     timer.current = null;
     if (readyTimer.current !== null) window.clearInterval(readyTimer.current);
@@ -300,7 +325,6 @@ export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { pref
     mic.current = null;
     rec.current = null;
     if (open) parkMic(open);
-    pcm.current = { chunks: [], samples: 0, rate: 0, overflow: false };
   }, []);
 
   /** The voice's level this moment, from 0 to 1. Without a meter, as when audio can't be read here, 0. */
@@ -319,12 +343,16 @@ export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { pref
       }
       const r = rec.current;
       if (!r) return;
-      if (r.state === "inactive") {
-        if (discard) cancelled.current = true;
-        return;
+      if (stream.current && mic.current) mic.current.tap = null;
+      if (discard) {
+        cancelled.current = true;
+        streamSession.current = null;
+        const live = stream.current;
+        stream.current = undefined;
+        live?.cancel();
       }
-      cancelled.current = discard;
-      r.stop();
+      setStreamUpdate(update => discard || update?.type === "interrupted" ? null : update);
+      if (r.state !== "inactive") r.stop();
     },
     [],
   );
@@ -334,9 +362,12 @@ export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { pref
     if (state === "unsupported") { appLog("voice", "start-ignored", { reason: "unsupported" }); return; }
     const request = Symbol();
     pending.current = request;
+    streamSession.current = request;
     const deliver = onResultRef.current;
+    const startStream = startStreamRef.current;
     const pressedAt = performance.now();
     setError(null);
+    setStreamUpdate(null);
     setState("requesting");
     try {
       const reused = takeWarmMic(preferWavRef.current);
@@ -372,10 +403,10 @@ export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { pref
       mic.current = open;
       const preroll = reused?.preroll ?? [];
       const capture = { chunks: [...preroll], samples: preroll.reduce((n, c) => n + c.length, 0), rate: open.rate, overflow: false };
-      pcm.current = capture;
       if (open.pcm) {
         const maxSamples = Math.round(MAX_PCM_SECONDS * open.rate);
         open.tap = (chunk) => {
+          stream.current?.write(chunk);
           if (capture.overflow) return;
           if (capture.samples + chunk.length > maxSamples) {
             capture.overflow = true;
@@ -394,39 +425,66 @@ export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { pref
       } catch {
         r = new MediaRecorder(s, mimeType ? { mimeType } : undefined);
       }
-      chunks.current = [];
+      const chunks: Blob[] = [];
+      const beganAt = performance.now();
       cancelled.current = false;
       let failed = false;
       r.ondataavailable = (e) => {
-        if (e.data.size) chunks.current.push(e.data);
+        if (e.data.size) chunks.push(e.data);
       };
       r.onstop = () => {
-        const seconds = (performance.now() - startedAt.current) / 1000;
-        const capturedPcm = pcm.current;
-        const useWav = !failed && !cancelled.current && seconds >= 0.4 && !capturedPcm.overflow && capturedPcm.samples > 0 && capturedPcm.rate > 0;
+        const current = rec.current === r;
+        r.onstop = null;
+        r.ondataavailable = null;
+        r.onerror = null;
+        if (!current && !failed) return;
+        const seconds = (performance.now() - beganAt) / 1000;
+        const canDeliver = current && !failed && !cancelled.current && seconds >= 0.4;
+        const useWav = canDeliver && !capture.overflow && capture.samples > 0 && capture.rate > 0;
         const blob = useWav
-          ? encodeWav16k(capturedPcm.chunks, capturedPcm.rate)
-          : new Blob(chunks.current, { type: r.mimeType || mimeType || "audio/webm" });
-        cleanup();
-        // A recorder that failed stops too. It has already said so, and what it caught is not a finished message.
-        if (!failed) setState("idle");
-        setElapsed(0);
+          ? encodeWav16k(capture.chunks, capture.rate)
+          : new Blob(chunks, { type: r.mimeType || mimeType || "audio/webm" });
+        const deliverable = canDeliver && blob.size > 0;
+        const liveText = deliverable ? stream.current?.finish : undefined;
+        const liveConnection = deliverable ? stream.current?.connection : undefined;
         const reason = failed ? "failed" : cancelled.current ? "discard" : !blob.size ? "empty" : seconds < 0.4 ? "too-short" : "send";
         appLog("voice", "stop", { reason, seconds, bytes: blob.size });
-        if (!failed && !cancelled.current && blob.size > 0 && seconds >= 0.4) {
-          deliver({ blob, seconds, mimeType: blob.type });
-        }
+        // A stop from a failed microphone can arrive after a new recording is already under way.
+        if (!current) return;
+        if (liveText) stream.current = undefined;
+        else streamSession.current = null;
+        cleanup();
+        setStreamUpdate(update => !liveText || update?.type === "interrupted" ? null : update);
+        setState("idle");
+        setElapsed(0);
+        if (deliverable) deliver({ blob, seconds, mimeType: blob.type, ...(liveText && { liveText }), ...(liveConnection && { liveConnection }) });
       };
       r.onerror = () => {
+        if (rec.current !== r) return;
         failed = true;
         appLog("error", "microphone", { when: "recording" }, { level: "warn" });
+        streamSession.current = null;
         cleanup();
+        setStreamUpdate(null);
+        setElapsed(0);
         setError("Recording failed.");
         setState("error");
       };
       rec.current = r;
-      startedAt.current = performance.now();
+      startedAt.current = beganAt;
       r.start(1000);
+      if (open.pcm && startStream) {
+        const onUpdate = (update: RecorderStreamUpdate) => {
+          if (streamSession.current !== request) return;
+          setStreamUpdate(update?.type === "interrupted" && r.state === "inactive" ? null : update);
+        };
+        try {
+          stream.current = startStream(open.rate, onUpdate);
+        } catch {
+          onUpdate({ type: "interrupted" });
+        }
+        for (const chunk of preroll) stream.current?.write(chunk);
+      }
       pending.current = null;
       appLog("voice", "start", { warm: !!reused });
       // Listening shows once real sound comes in, or after READY_TIMEOUT_MS whatever the microphone sends.
@@ -473,8 +531,22 @@ export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { pref
     }
   }, [cleanup, state]);
 
+  useEffect(() => {
+    const discardStream = () => { if (stream.current) stop(true); };
+    const onVisibility = () => { if (document.hidden) discardStream(); };
+    window.addEventListener("blur", discardStream);
+    window.addEventListener("pagehide", discardStream);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("blur", discardStream);
+      window.removeEventListener("pagehide", discardStream);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [stop]);
+
   useEffect(() => () => {
     pending.current = null;
+    streamSession.current = null;
     cancelled.current = true;
     if (rec.current) {
       rec.current.onstop = null;
@@ -486,5 +558,5 @@ export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { pref
     cleanup();
   }, [cleanup]);
 
-  return { state, elapsed, error, start, stop, readLevel, recording: state === "recording" };
+  return { state, elapsed, error, start, stop, readLevel, streamUpdate, recording: state === "recording" };
 }

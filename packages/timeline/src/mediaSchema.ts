@@ -93,6 +93,8 @@ export type AudioStreamInfo = z.infer<typeof AudioStreamInfo>;
 export const AudioTrackSelection = z.union([z.literal("all"), z.number().int().nonnegative()]);
 export type AudioTrackSelection = z.infer<typeof AudioTrackSelection>;
 
+export const TranscriptionService = z.enum(["openai", "whispercpp", "elevenlabs"]);
+
 export const MediaAsset = z.object({
   voiceRoles: DialogueVoiceRoles.optional(),
   /** All probed audio streams for recordings with multiple audio tracks (e.g. OBS, podcasts). */
@@ -148,7 +150,7 @@ export const MediaAsset = z.object({
     bitDepth: z.number().int().positive().optional(),
   }).optional(),
   /** Automatic transcription permitted at import, retained across interrupted preparation. */
-  transcriptionOnImport: z.enum(["openai", "whispercpp"]).optional(),
+  transcriptionOnImport: TranscriptionService.optional(),
   /** Provider revision when imported. An older import without it needs a new transcription request. */
   transcriptionRevisionOnImport: z.number().int().nonnegative().optional(),
   /** Transcript id for media with speech. */
@@ -257,7 +259,18 @@ export type TranscriptWordFix = z.infer<typeof TranscriptWordFix>;
 export const LocalTranscriptionModel = z.enum(["crisperwhisper", "whispercpp", "custom"]);
 export type LocalTranscriptionModel = z.infer<typeof LocalTranscriptionModel>;
 
+export const TranscriptAudioEvent = z.object({
+  text: z.string(),
+  start: Seconds,
+  end: Seconds,
+});
+export type TranscriptAudioEvent = z.infer<typeof TranscriptAudioEvent>;
+
 export const Transcript = z.object({
+  /** Whether the provider assigned speaker labels or the editor chose to skip labeling. */
+  speakerSource: z.enum(["provider", "disabled"]).optional(),
+  /** Timed non-speech sounds, separate from words that can anchor a cut. */
+  audioEvents: z.array(TranscriptAudioEvent).optional(),
   speakerAnalysis: z.object({ version: z.number().int().positive(), count: z.number().int().nonnegative() }).optional(),
   /**
    * Present while word alignment is still under way. Words that end before `through` (source seconds) are placed on

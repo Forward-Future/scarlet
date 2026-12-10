@@ -8,7 +8,9 @@ import { ProjectLayout } from "../components/shell/ProjectLayout";
 import { resetShortcutsStore, useShortcutsStore } from "../stores/shortcuts";
 import { useUiStore } from "../stores/ui";
 import { flushAppLog, startAppLog, stopAppLog } from "./appLog";
-import { encodeWav16k, releaseWarmMic, setMicWarmMs, useRecorder } from "./recorder";
+import { api } from "./client";
+import { encodeWav16k, releaseWarmMic, setMicWarmMs, useRecorder, type StartRecorderStream } from "./recorder";
+import { useSpeech } from "./speech";
 
 let root: Root | undefined;
 let grant: (stream: MediaStream) => void;
@@ -554,6 +556,90 @@ function audioThatHears(initial = 0) {
   const feed = (samples: Float32Array) => state.processors.at(-1)!.onaudioprocess?.({ inputBuffer: { getChannelData: () => samples } });
   return { state, close, feed };
 }
+
+it.each(["stop", "Escape", "Escape before stop completes"])("handles a live preview interruption followed by %s", async action => {
+  const audio = audioThatHears(0.2);
+  const now = vi.spyOn(performance, "now").mockReturnValue(1000);
+  const transcribe = vi.spyOn(api, "speechToText").mockResolvedValue({ text: "Complete draft." });
+  const onText = vi.fn();
+  const onError = vi.fn();
+  const finish = vi.fn().mockResolvedValue(undefined);
+  const cancel = vi.fn();
+  const startStream = vi.fn<StartRecorderStream>().mockReturnValue({ write: vi.fn(), finish, cancel });
+  function LiveMic() {
+    const speech = useSpeech(onText, onError);
+    return <MicButton startStream={startStream} onResult={speech.handle} transcribing={speech.busy} onCancelTranscribe={speech.cancel} />;
+  }
+
+  const el = document.createElement("div");
+  await act(async () => root!.unmount());
+  root = createRoot(el);
+  await act(async () => root!.render(<LiveMic />));
+  const button = () => el.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
+  const start = async () => {
+    await act(async () => button().click());
+    await act(async () => grant(stream));
+  };
+  const escape = () => act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+
+  await start();
+  const device = recorders.at(-1)!;
+  const lateError = device.onerror;
+  const lateStop = device.onstop;
+  const update = startStream.mock.calls[0]![1];
+  audio.feed(new Float32Array(8000).fill(0.25));
+  await act(async () => update({ type: "preview", text: "Partial words" }));
+  expect(el.textContent).toContain("Partial words");
+  expect(el.textContent).not.toContain("Live preview interrupted");
+  await act(async () => update({ type: "interrupted" }));
+  expect(el.querySelector('[role="status"]')?.textContent).toBe("Live preview interrupted. Keep speaking.");
+  expect(el.textContent).not.toContain("Partial words");
+  expect(button().getAttribute("aria-pressed")).toBe("true");
+  expect(transcribe).not.toHaveBeenCalled();
+
+  audio.feed(new Float32Array(8000).fill(0.5));
+  now.mockReturnValue(2000);
+  if (action === "stop") {
+    await act(async () => button().click());
+    expect(finish).toHaveBeenCalledOnce();
+    expect(transcribe).toHaveBeenCalledOnce();
+    const blob = transcribe.mock.calls[0]![0];
+    expect(blob.size).toBe(44 + 16_000 * 2);
+    const wav = new DataView(await blob.arrayBuffer());
+    expect(wav.getInt16(44, true)).toBe(8192);
+    expect(wav.getInt16(44 + 8000 * 2, true)).toBe(16384);
+    expect(onText).toHaveBeenCalledExactlyOnceWith("Complete draft.", expect.objectContaining({ blob }));
+  } else {
+    if (action === "Escape before stop completes") {
+      vi.spyOn(device, "stop").mockImplementationOnce(() => { device.state = "inactive"; });
+      await act(async () => button().click());
+      expect(el.textContent).not.toContain("Live preview interrupted");
+    }
+    await escape();
+    if (action === "Escape before stop completes") await act(async () => device.stop());
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(finish).not.toHaveBeenCalled();
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(onText).not.toHaveBeenCalled();
+  }
+  expect(onError).not.toHaveBeenCalled();
+  expect(el.textContent).not.toContain("Live preview interrupted");
+
+  await start();
+  await act(async () => {
+    startStream.mock.calls[1]![1]({ type: "preview", text: "Fresh words" });
+    update({ type: "interrupted" });
+    lateError?.();
+    lateStop?.();
+  });
+  expect(button().getAttribute("aria-pressed")).toBe("true");
+  expect(el.textContent).toContain("Fresh words");
+  expect(el.textContent).not.toContain("Live preview interrupted");
+  await escape();
+  expect(transcribe).toHaveBeenCalledTimes(action === "stop" ? 1 : 0);
+});
 
 it("keeps the microphone open a minute after a recording, so the next starts at once with the half second before its press", async () => {
   vi.useFakeTimers();

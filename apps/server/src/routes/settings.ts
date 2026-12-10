@@ -9,7 +9,8 @@ import { settingsLine } from "../services/machine.js";
 import { sampleProjectThreadId } from "../services/sampleProject.js";
 import { PROJECT_EDIT_KINDS } from "../services/tasks.js";
 import { normalizeRemoteVideoFolders, videoFoldersInfo } from "../services/videoFolders.js";
-import { availableTranscriptionProvider } from "../transcribe/index.js";
+import { connectElevenLabs, disconnectElevenLabs, elevenLabsSetup } from "../transcribe/elevenlabsSetup.js";
+import { availableTranscriptionProvider, elevenLabsTranscriptionIssue } from "../transcribe/index.js";
 import { localRuntimeIssue, localRuntimeStatus, resolveLocalRuntime } from "../transcribe/localRuntime.js";
 import { jsonBody } from "./util.js";
 
@@ -32,6 +33,7 @@ function editorRequestCount(ctx: Ctx, sampleThreadId?: string): number {
 async function transcriptionIssue(ctx: Ctx): Promise<string> {
   const s = ctx.settings().transcription;
   if (s.provider === "openai") return ctx.env.openaiKey ? "OpenAI transcription is unavailable." : "OpenAI transcription needs an API key.";
+  if (s.provider === "elevenlabs") return elevenLabsTranscriptionIssue(ctx) ?? "ElevenLabs transcription is unavailable.";
   // A library is left off only where no local runtime was found: each launch that finds one turns it on.
   return await localRuntimeIssue(resolveLocalRuntime(ctx, { ...s, provider: "whispercpp" })) ?? "Local transcription is unavailable.";
 }
@@ -52,9 +54,29 @@ export function settingsRoutes(ctx: Ctx) {
     const transcriptionAvailable = !!await availableTranscriptionProvider(ctx);
     const sampleThreadId = sampleProjectThreadId(ctx);
     const editorRequests = editorRequestCount(ctx, sampleThreadId);
-    return c.json({ settings, transcriptionAvailable, telemetryUnavailable: ctx.telemetry.unavailable,
+    return c.json({ settings, transcriptionAvailable, elevenLabsTranscription: elevenLabsSetup(ctx, !!c.var.editor), telemetryUnavailable: ctx.telemetry.unavailable,
       editorRequests, ...(sampleThreadId && { sampleThreadId }),
       ...!transcriptionAvailable && { transcriptionIssue: await transcriptionIssue(ctx) } });
+  });
+
+  r.post("/settings/elevenlabs/connect", async c => {
+    if (!c.var.editor) throw forbidden("Connect ElevenLabs from the Scarlet window on this computer.");
+    try {
+      await connectElevenLabs(ctx);
+    } catch (error) {
+      throw badRequest("elevenlabs_connection_failed", error instanceof Error ? error.message : "Couldn’t connect ElevenLabs.");
+    }
+    return c.json(elevenLabsSetup(ctx, true));
+  });
+
+  r.post("/settings/elevenlabs/disconnect", async c => {
+    if (!c.var.editor) throw forbidden("Disconnect ElevenLabs from the Scarlet window on this computer.");
+    try {
+      await disconnectElevenLabs(ctx);
+    } catch {
+      throw badRequest("elevenlabs_disconnect_failed", "Couldn’t disconnect ElevenLabs. Try again.");
+    }
+    return c.json(elevenLabsSetup(ctx, true));
   });
 
   r.get("/settings/local-model", async (c) => c.json(await localRuntimeStatus(ctx)));

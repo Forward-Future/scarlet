@@ -266,6 +266,62 @@ it("doesn't run a migration again when another engine applied it after the versi
   second.close();
 });
 
+it.each([false, true])("installs the ElevenLabs transcription policy by name in a library with a newer schema version (beta trigger: %s)", beta => {
+  const file = join(directory, "transcription-policy.db");
+  const old = new Db(file);
+  migrate(old, 26);
+  old.pragma("user_version = 99");
+  old.prepare("INSERT INTO settings (id, json) VALUES (1, ?)").run(JSON.stringify({
+    transcription: { provider: "elevenlabs", elevenLabs: { labelSpeakers: false, inferSpeakerNames: true } },
+  }));
+  if (beta) old.exec(`CREATE TRIGGER elevenlabs_transcription_changed AFTER UPDATE OF json ON settings
+    BEGIN UPDATE settings SET transcription_revision = transcription_revision + 1 WHERE id = NEW.id; END;`);
+  const library = openDb(file);
+  try {
+    expect(library.pragma("user_version", { simple: true })).toBe(99);
+    const { settings } = createRepos(library);
+    const previous = settings.transcriptionPolicy();
+    expect(previous.settings.elevenLabs).toEqual({ labelSpeakers: false, inferSpeakerNames: true });
+    old.exec("UPDATE settings SET json = json_set(json, '$.transcription.elevenLabs.labelSpeakers', json('true'))");
+    const current = settings.transcriptionPolicy();
+    expect(current.settings.elevenLabs).toEqual({ labelSpeakers: true, inferSpeakerNames: true });
+    expect(current.revision).toBe(previous.revision + 1);
+    expect(previous.signal.aborted).toBe(true);
+  } finally {
+    library.close();
+    old.close();
+  }
+});
+
+it("preserves ElevenLabs preferences across older settings writes and allows an explicit clear", () => {
+  const file = join(directory, "transcription-preferences.db");
+  const library = openDb(file);
+  const old = new Db(file);
+  try {
+    const { settings } = createRepos(library);
+    const hasPreferences = { labelSpeakers: false, inferSpeakerNames: true, keyterms: ["Garden"] };
+    settings.update({ telemetryEnabled: false, transcription: { provider: "whispercpp", elevenLabs: hasPreferences } });
+    const local = settings.transcriptionPolicy();
+    old.prepare("UPDATE settings SET json = ? WHERE id = 1").run(JSON.stringify({
+      transcription: { provider: "whispercpp" }, render: { concurrency: 3 },
+    }));
+    expect(settings.get()).toMatchObject({ telemetryEnabled: false, transcription: { elevenLabs: hasPreferences }, render: { concurrency: 3 } });
+    expect(settings.transcriptionPolicy().revision).toBe(local.revision);
+    expect(local.signal.aborted).toBe(false);
+
+    settings.update({ transcription: { provider: "elevenlabs" } });
+    const active = settings.transcriptionPolicy();
+    settings.update({ transcription: { elevenLabs: null } });
+    const cleared = settings.transcriptionPolicy();
+    expect(cleared.settings.elevenLabs).toBeUndefined();
+    expect(cleared.revision).toBe(active.revision + 1);
+    expect(active.signal.aborted).toBe(true);
+  } finally {
+    library.close();
+    old.close();
+  }
+});
+
 it("preserves a telemetry opt-out across upgrades and later settings changes from an older engine", () => {
   const file = join(directory, "telemetry.db");
   const old = new Db(file);

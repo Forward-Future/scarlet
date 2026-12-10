@@ -90,6 +90,10 @@ try {
 
   const config = await api("GET", "/settings");
   if (config.settings.transcription.provider !== "whispercpp" || !config.transcriptionAvailable) fail("bundled transcription unavailable");
+  const cloud = config.elevenLabsTranscription;
+  if (cloud?.connection !== "disconnected" || !cloud.models.some(entry => entry.id === cloud.defaultModel)) {
+    fail("bundled ElevenLabs recording options unavailable");
+  }
   // Bundled Whisper transcribes at import, which first downloads its model. Transcription can't be turned off any
   // more ("none" reads as the bundled engine, so the import began the download and this check failed every build
   // since). OpenAI is chosen instead: the engine runs with no key here, so nothing is transcribed or sent, and the

@@ -9,7 +9,7 @@ import { MultipartParseError, parseMultipartRequest } from "@remix-run/multipart
 import { embedMediaMeta, openSeekableGraphic, packedGraphicPath, fileInDirectoryAsync, graphicFileStamp, indexedFrameInput, heardAudio, heardAudioKey, isStillAsset, LOG_CONVERSION_REVISION, logConversionFromParams, logConversionOf, lookLutText, lutProblem, resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
 import { Hono } from "hono";
 import { z } from "zod/v3";
-import { AudioTrackSelection, DialogueVoiceRoles, isPlayableMedia, MediaKind, Provenance, WebSource } from "@scarlet/timeline";
+import { TranscriptionService, AudioTrackSelection, DialogueVoiceRoles, isPlayableMedia, MediaKind, Provenance, WebSource } from "@scarlet/timeline";
 import { flattenWords, SEARCH_CONTEXT_WORDS_MOST } from "@scarlet/shared";
 import { retakeGroups } from "@scarlet/mcp/media-profile";
 import type { AppEnv } from "../auth.js";
@@ -803,7 +803,7 @@ export function mediaRoutes(ctx: Ctx) {
 
   r.post("/media/:mediaId/transcribe", async (c) => {
     const media = requireMedia(ctx, c.req.param("mediaId"));
-    const body = await jsonBody(c, z.object({ provider: z.enum(["openai", "whispercpp"]).optional() }));
+    const body = await jsonBody(c, z.object({ provider: TranscriptionService.optional() }));
     requireAudio(media);
     const { status: _s, error: _e, projectId, ...asset } = media;
     // Runs in the background; the task is returned immediately and updated over WS. It logs its own outcome ([transcribe]).

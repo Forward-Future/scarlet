@@ -1,11 +1,14 @@
-import type { LocalTranscriptionModel, ServerSettings } from "@scarlet/shared";
-import type { TranscriptSegment } from "@scarlet/timeline";
+import { ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_RETRY_RECORDING, type LocalTranscriptionModel, type ServerSettings } from "@scarlet/shared";
+import type { Transcript, TranscriptAudioEvent, TranscriptSegment } from "@scarlet/timeline";
 import type { HeardAudio } from "@scarlet/render";
 import { join, win32 } from "node:path";
 import type { Ctx } from "../context.js";
+import { conflict } from "../errors.js";
 import { FfmpegError } from "../render/ffmpeg.js";
 import { dictationSpeed } from "./dictationSpeed.js";
 import { bundledWhisperModel } from "./localModel.js";
+import { elevenLabsConnectionSignal, elevenLabsCredential, selectedElevenLabsModel } from "./elevenlabsSetup.js";
+import { ElevenLabsProvider } from "./elevenlabs.js";
 import { OpenAIProvider } from "./openai.js";
 import { hasCrisperWhisper, localRuntimeIssue, resolveLocalRuntime, type LocalRuntime } from "./localRuntime.js";
 import { bundledWhisperOnGpu, WhisperCppProvider } from "./whispercpp.js";
@@ -44,6 +47,8 @@ export interface TranscribeResult {
   timing?: { decodeMs: number; recognizeMs: number; build?: "GPU" | "CPU" };
   /** Optional model display name reported by a custom adapter for this recording. */
   modelLabel?: string;
+  audioEvents?: TranscriptAudioEvent[];
+  speakerSource?: Transcript["speakerSource"];
   segments: TranscriptSegment[];
 }
 
@@ -103,6 +108,11 @@ async function dictationModelOnDisk(ctx: Ctx, signal: AbortSignal, background: A
   });
 }
 
+export function elevenLabsTranscriptionIssue(ctx: Ctx): string | undefined {
+  if (!elevenLabsCredential(ctx).key) return "Connect ElevenLabs in Settings to transcribe.";
+  if (!selectedElevenLabsModel(ctx)) return "Choose an available ElevenLabs recording model in Settings.";
+}
+
 /** Null when transcription is not configured. */
 export function getTranscriptionProvider(ctx: Ctx, override?: string, snapshot = ctx.repos.settings.transcriptionPolicy(), local?: LocalRuntime, quiet = false): TranscriptionProvider | null {
   const { settings: s, signal: policy } = snapshot;
@@ -111,12 +121,32 @@ export function getTranscriptionProvider(ctx: Ctx, override?: string, snapshot =
   let localModel: LocalTranscriptionModel | undefined;
   let modelLabel: string | undefined;
   let separateWhisperLane = false;
+  let elevenLabs: { signal: AbortSignal; assertCurrent(): void } | undefined;
   switch (name) {
     case "openai":
       if (s.provider !== "openai" || !ctx.env.openaiKey) return null;
       if (s.openaiModel && !win32.isAbsolute(s.openaiModel)) modelLabel = s.openaiModel;
       provider = new OpenAIProvider({ apiKey: ctx.env.openaiKey, model: s.openaiModel, language: s.language, log: message => ctx.log(message) });
       break;
+    case "elevenlabs": {
+      const { key, source } = elevenLabsCredential(ctx);
+      const model = selectedElevenLabsModel(ctx, s);
+      if (s.provider !== "elevenlabs" || !key || !model) return null;
+      const connection = elevenLabsConnectionSignal(ctx);
+      elevenLabs = { signal: connection, assertCurrent() {
+        const current = elevenLabsCredential(ctx);
+        if (connection.aborted || current.key !== key || current.source !== source) {
+          throw conflict(ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_RETRY_RECORDING);
+        }
+      } };
+      modelLabel = model.label;
+      provider = new ElevenLabsProvider({
+        apiKey: key, browserSignIn: source === "browser", model: model.id, language: s.language,
+        options: { ...s.elevenLabs, numbersFormat: model.numberFormat ? s.elevenLabs?.numbersFormat : undefined,
+          secondaryLanguages: model.languageHints ? s.elevenLabs?.secondaryLanguages : undefined },
+      });
+      break;
+    }
     case "whispercpp": {
       const runtime = local ?? resolveLocalRuntime(ctx, s);
       if (!runtime.binary) return null;
@@ -182,19 +212,33 @@ export function getTranscriptionProvider(ctx: Ctx, override?: string, snapshot =
     async transcribe(input) {
       const signals = [policy, ctx.shutdown];
       if (input.signal && input.signal !== ctx.shutdown) signals.push(input.signal);
-      const signal = AbortSignal.any(signals);
-      signal.throwIfAborted();
+      const callerPolicy = AbortSignal.any(signals);
+      const signal = elevenLabs ? AbortSignal.any([callerPolicy, elevenLabs.signal]) : callerPolicy;
+      const assertAuthorized = () => {
+        callerPolicy.throwIfAborted();
+        elevenLabs?.assertCurrent();
+      };
+      assertAuthorized();
+      const { checkpoint } = input;
       try {
-        const result = await provider.transcribe({ ...input, signal, beforeUpload() {
-          ctx.settings();
-          input.beforeUpload?.();
-          signal.throwIfAborted();
-        } });
+        const result = await provider.transcribe({
+          ...input, signal,
+          beforeUpload() {
+            ctx.settings();
+            input.beforeUpload?.();
+            assertAuthorized();
+          },
+          ...(elevenLabs && checkpoint && { checkpoint: { ...checkpoint, save(...args) {
+            ctx.settings();
+            assertAuthorized();
+            checkpoint.save(...args);
+          } } }),
+        });
         ctx.settings(); // A peer can revoke consent while the final response is arriving.
-        signal.throwIfAborted();
+        assertAuthorized();
         return result;
       } catch (error) {
-        if (signal.aborted) throw signal.reason;
+        assertAuthorized();
         // ffmpeg's or whisper-cli's own output, when one of them fails on the recording, means nothing to the editor,
         // who reads this error under the message box or on the recording. It goes to the log.
         if (error instanceof FfmpegError) {

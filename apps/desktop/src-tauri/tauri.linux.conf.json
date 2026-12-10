@@ -7,12 +7,14 @@
       "linux/bin/scarlet-engine": "scarlet-engine",
       "linux/bin/whisper-cli": "whisper-cli",
       "linux/bin/scarlet-net": "scarlet-net",
+      "linux/bin/scarlet-elevenlabs": "scarlet-elevenlabs",
       "linux/bin/whisper-cpu/whisper-cli": "whisper-cpu/whisper-cli"
     },
     "linux": {
       "deb": {
         "depends": [
           "ffmpeg",
+          "xdg-utils",
           "gstreamer1.0-plugins-base",
           "gstreamer1.0-plugins-good",
           "gstreamer1.0-plugins-bad",
