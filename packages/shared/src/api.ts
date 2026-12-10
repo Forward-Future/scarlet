@@ -577,7 +577,7 @@ export const ServerSettings = z.object({
    */
   learningChecks: z.boolean().default(true),
   /** Offer a draft for the editor’s next message after Scarlet replies. */
-  promptSuggestions: z.boolean().default(false),
+  promptSuggestions: z.boolean().default(true),
   /**
    * How Scarlet writes to the editor, in their own words: in the chat and on its cards, in every project, whichever
    * model runs the request. Their own instructions for Claude Code, Codex or Gemini are for their own chats and never

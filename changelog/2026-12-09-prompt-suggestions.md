@@ -1,3 +1,3 @@
 ## December 9, 2026
 
-- Turn on Prompt suggestions in Settings → General to see a possible follow-up after Scarlet replies, then press Tab to edit it or start typing your own.
+- Scarlet can suggest a follow-up in the message box after it replies. Press Tab to edit it, type your own, or turn off Prompt suggestions in Settings → General.

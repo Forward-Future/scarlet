@@ -65,6 +65,8 @@ async function claimed(agent = "claude", instruction = "Tighten the intro", cont
 it("offers one optional next request only to the editor, outside the reply and chat history", async () => {
   const { ctx } = app;
   const task = await claimed();
+  expect(taskPrompt(ctx, task).systemPrompt).toContain("SCARLET_NEXT_PROMPT:");
+  ctx.repos.settings.update({ promptSuggestions: false });
   expect(taskPrompt(ctx, task).systemPrompt).not.toContain("SCARLET_NEXT_PROMPT:");
   ctx.repos.settings.update({ promptSuggestions: true });
   expect(taskPrompt(ctx, task).systemPrompt).toContain("SCARLET_NEXT_PROMPT:");

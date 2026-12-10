@@ -275,7 +275,7 @@ export interface PromptContext {
   checkIn?: CheckIn;
   /** The editor's own words, from Settings, on how Scarlet writes to them. Omitted or empty = nothing added. */
   talkingToYou?: string;
-  /** The editor opted into an optional next request in their message box. */
+  /** Whether to suggest a possible next request in the editor's message box. */
   promptSuggestions?: boolean;
   /** The open edit conversation groups live updates by the part of this request being worked on. */
   progressStages?: boolean;

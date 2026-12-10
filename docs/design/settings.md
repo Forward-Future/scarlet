@@ -2,7 +2,7 @@
 
 Part of Scarlet's interface design record, which [AGENTS.md](../../AGENTS.md) lists. The editor chose what is written here: get their approval before changing a layout, a label or a shortcut it records, and when a design changes, change this file with it.
 
-Settings → General → Prompt suggestions is off by default. Turn it on to let Scarlet suggest a next message after it replies. Tab puts the suggestion in the message box for review. Typing dismisses it.
+Settings → General → Prompt suggestions is on by default. Turn it off to stop suggestions after Scarlet replies. Tab puts a suggestion in the message box for review. Typing dismisses it.
 
 Settings → Shortcuts → While typing includes “Send message”. Choose Enter (the default) or Ctrl+Enter (⌘Enter on Mac). The row shows how to start a new line, and the choice saves with the shortcut preset.
 

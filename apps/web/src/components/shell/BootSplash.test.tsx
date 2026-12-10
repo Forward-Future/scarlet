@@ -84,10 +84,10 @@ it("loads prompt suggestions at startup and refreshes the choice on reconnect", 
   const { useUiStore } = await import("../../stores/ui");
   const { buildDb } = await import("../../lib/mock/fixtures");
   const { settings } = buildDb();
-  vi.mocked(api.settings).mockResolvedValue({ settings: { ...settings, promptSuggestions: true } });
+  vi.mocked(api.settings).mockResolvedValue({ settings });
   await shell("/");
   expect(useUiStore.getState().promptSuggestions).toBe(true);
-  vi.mocked(api.settings).mockResolvedValue({ settings });
+  vi.mocked(api.settings).mockResolvedValue({ settings: { ...settings, promptSuggestions: false } });
   await act(async () => { window.dispatchEvent(new Event("scarlet:reconnected")); });
   expect(useUiStore.getState().promptSuggestions).toBe(false);
 });

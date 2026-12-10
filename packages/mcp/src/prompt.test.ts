@@ -8,7 +8,7 @@ const skill = (over: Partial<Skill> = {}): Skill => ({ id: "skl_house", name: "h
   content: "---\nname: house-style\ndescription: Our house rules for interviews.\n---\n# House style\n\nNever cut laughter.", scope: "team", ownerId: null,
   projectId: null, agents: [], enabled: true, version: 2, ...over });
 
-it("asks for an optional unsent follow-up only in an opted-in editor's closing reply", () => {
+it("asks for an optional unsent follow-up only when enabled for the closing reply", () => {
   const input = { project: "Interview", skills: [], progressStages: true };
   const off = buildPromptParts(input);
   const on = buildPromptParts({ ...input, promptSuggestions: true });
