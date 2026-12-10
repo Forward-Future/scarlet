@@ -1,12 +1,11 @@
-import { useId } from "react";
+import { useId, useState } from "react";
 import type { ModelAccessFailure, RunChoice, Task } from "@scarlet/shared";
 import { useActiveComputer } from "../../lib/activeComputer";
 import { useModelPreferences } from "../../stores/modelPicker";
 import { useUiStore } from "../../stores/ui";
 import { canSignIn } from "../shell/AgentSignIn";
 import { useAgentAvailability } from "./AgentChip";
-import { ModelSelectorPicker } from "./ModelSelectorPicker";
-import { normalizeSpeedTier, supportedOptions } from "./modelOptions";
+import { ModelSelectorPicker, type ModelPickerSelection } from "./ModelSelectorPicker";
 import { isQuotaStale, minRemainingPercent, summaryBuckets } from "./subscriptionQuota";
 
 /** A one-request choice. Keep the project model, draft and the original request's recovery path intact. */
@@ -17,6 +16,7 @@ export function ModelRecovery({ task, reason, label, onChoose }: {
   onChoose(choice: RunChoice): void;
 }) {
   const id = useId();
+  const [pending, setPending] = useState<ModelPickerSelection>();
   const computer = useActiveComputer();
   const { agents, choices } = useAgentAvailability("project");
   const credentials = reason === "agent_not_signed_in";
@@ -40,17 +40,21 @@ export function ModelRecovery({ task, reason, label, onChoose }: {
           onClick={() => useUiStore.getState().setAgentSetupOpen(signIn ? true : "models")}>
           {signIn ? "Sign in" : "Manage models"}
         </button>)}
-    {alternatives.length > 0 && <ModelSelectorPicker id={id} label={`${label} with another model`} value=""
-      actionClassName="simple-link req-recover" triggerLabel={`${label} with…`} allowTuning={false}
+    {alternatives.length > 0 && <ModelSelectorPicker id={id} label={`${label} with another model`}
+      value={pending?.model ?? ""} effort={pending?.effort} serviceTier={pending?.serviceTier}
+      actionClassName="simple-link req-recover" triggerLabel={`${label} with…`}
       triggerTitle={`${label} just this request with another model`} choices={alternatives}
       agents={agents.filter(a => alternatives.some(m => m.agent === a.id))}
-      onChange={({ model }) => {
-        const choice = alternatives.find(m => m.key === model);
-        if (!choice) return;
+      onChange={next => {
+        if (pending?.model === next.model) return setPending(next);
         const { tuningByModel } = useModelPreferences.getState();
-        const saved = tuningByModel[JSON.stringify([task.projectId, choice.key])] ?? tuningByModel[choice.key];
-        const tier = normalizeSpeedTier(choice.agent, choice.profiles, saved?.serviceTier);
-        onChoose({ agent: choice.agent, model: choice.model, ...supportedOptions(choice.profiles, saved?.effort, tier) });
+        const saved = tuningByModel[JSON.stringify([task.projectId, next.model])] ?? tuningByModel[next.model];
+        setPending({ model: next.model, ...saved });
+      }}
+      confirmLabel={label}
+      onConfirm={({ model, effort, serviceTier }) => {
+        const choice = alternatives.find(m => m.key === model);
+        if (choice) onChoose({ agent: choice.agent, model: choice.model, effort, serviceTier });
       }} />}
   </>;
 }

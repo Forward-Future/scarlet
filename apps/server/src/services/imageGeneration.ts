@@ -3,7 +3,6 @@ import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { logConversionOf, resolveMediaFileAsync } from "@scarlet/render";
 import {
-  chooseImageGenerator,
   inspectSelectedModels,
   isHandOff,
   isProjectEditTask,
@@ -22,12 +21,11 @@ import { waitFor } from "../events.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
 import { findAttachment } from "./graphics.js";
 import { inspectImageBytes } from "./imageInspect.js";
+import { helperUsed, mediaHelperFor, sameHelper } from "./helperModels.js";
 import { computerNameForModelStatus, hostsWithOnline, recordHelperUnavailable } from "./modelValidation.js";
 import { runAttemptIds, runRoot } from "./runAttempts.js";
 import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, cancelTask, createTask } from "./tasks.js";
 
-/** How long since a host's last heartbeat it still counts as online (`ONLINE_WINDOW_MS` in routes/hosts.ts). */
-const HOST_ONLINE_MS = 90_000;
 const SAFE_ID = /^[a-zA-Z0-9_-]+$/;
 export const MAX_REFERENCE_IMAGES = 4;
 export const MAX_REFERENCE_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -44,18 +42,6 @@ interface StoredRefManifest {
   note?: string;
 }
 
-function onlineAgents(ctx: Ctx) {
-  return ctx.repos.hosts.select()
-    .filter(h => h.lastSeenAt && Date.now() - Date.parse(h.lastSeenAt) < HOST_ONLINE_MS)
-    .flatMap(h => h.agents);
-}
-
-function named(agents: ReturnType<typeof onlineAgents>, by: Listener | undefined): Listener | undefined {
-  if (!by) return undefined;
-  const label = by.model ? agents.find(a => a.id === by.agent && a.modelLabels?.[by.model!])?.modelLabels?.[by.model] : undefined;
-  return label ? { ...by, label } : by;
-}
-
 function canRequestImageGeneration(task: Task): boolean {
   return isProjectEditTask(task) || isHandOff(task);
 }
@@ -63,8 +49,7 @@ function canRequestImageGeneration(task: Task): boolean {
 /** The helper configured for image generation when online and enabled, else undefined. */
 export function imageGeneratorFor(ctx: Ctx, task: Task): Listener | undefined {
   if (!canRequestImageGeneration(task)) return undefined;
-  const agents = onlineAgents(ctx);
-  return named(agents, chooseImageGenerator(agents, ctx.settings().imageGeneration));
+  return mediaHelperFor(ctx, "imageGeneration");
 }
 
 function imageGeneratorUnavailableReason(ctx: Ctx, asker: Task): string {
@@ -261,7 +246,7 @@ export async function generateImageFor(
 
     // Reuse an in-flight or already-delivered generation for the same request unless `again` asks for a fresh take.
     for (const candidate of earlier) {
-      if (candidate.context.imageGenerate?.requestHash !== reqHash) continue;
+      if (candidate.context.imageGenerate?.requestHash !== reqHash || !sameHelper(candidate, generator)) continue;
       if (again && FINISHED_TASK.has(candidate.state)) continue;
       if (candidate.state === "failed") continue;
       if (candidate.state === "done") {
@@ -301,6 +286,8 @@ export async function generateImageFor(
         kind: "image_generate",
         agent: generator.agent as AgentId,
         model: generator.model,
+        effort: generator.effort,
+        serviceTier: generator.serviceTier,
         instruction: `Generate image: ${prompt.slice(0, 120)}`,
         context: {
           checksTaskId: asker.id,
@@ -323,7 +310,7 @@ export async function generateImageFor(
   }
 
   const activeJobId = jobTask.context.imageGenerate!.jobId;
-  const by: Listener = named(onlineAgents(ctx), { agent: jobTask.agent, ...(jobTask.model && { model: jobTask.model }) })!;
+  const by = helperUsed(ctx, jobTask);
   const deadline = Date.now() + waitMs;
 
   for (;;) {

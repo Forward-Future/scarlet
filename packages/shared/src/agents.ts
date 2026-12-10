@@ -114,6 +114,15 @@ export const ModelOptions = z.object({
 export type ModelOptions = z.infer<typeof ModelOptions>;
 export type AgentEffort = z.infer<typeof AgentEffort>;
 
+// A provider on two hosts can offer different settings for the same model.
+export function supportedOptions(profiles: readonly ModelOptions[], effort?: string, serviceTier?: string, preferSpeed = false) {
+  const withEffort = profiles.filter(p => p.efforts.some(o => o.id === effort));
+  const withSpeed = profiles.filter(p => p.speeds.some(o => o.id === serviceTier));
+  if (withEffort.some(p => withSpeed.includes(p))) return { effort, serviceTier };
+  if (withEffort.length && !(preferSpeed && withSpeed.length)) return { effort, serviceTier: undefined };
+  return { effort: undefined, serviceTier: withSpeed.length ? serviceTier : undefined };
+}
+
 export const QuotaBucket = z.object({
   id: z.string(),
   /** Short human label for the bucket (e.g. "5-hour", "Weekly", "Gemini · 5h"). */

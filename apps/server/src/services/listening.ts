@@ -1,4 +1,4 @@
-import { taskCapabilities, canHear, chooseWatcher, inspectSelectedModels, isHandOff, isLearnFromVideo, isProjectEditTask, chooseListener, workspaceCapabilities, WATCH_SECONDS, WATCH_SLOWEST, watchPlays, type AgentId, type Listener, type ListenResult, type Task, type WatchResult } from "@scarlet/shared";
+import { taskCapabilities, canHear, inspectSelectedModels, isHandOff, isLearnFromVideo, isProjectEditTask, workspaceCapabilities, WATCH_SECONDS, WATCH_SLOWEST, watchPlays, type AgentId, type Listener, type ListenResult, type Task, type WatchResult } from "@scarlet/shared";
 import { mergeRanges } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
@@ -6,12 +6,10 @@ import { waitFor } from "../events.js";
 import { resolveBranchHeader } from "./branches.js";
 import { resolveTimeline } from "./timeline.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
+import { helperUsed, mediaHelperFor, sameHelper } from "./helperModels.js";
 import { computerNameForModelStatus, hostsWithOnline, recordHelperUnavailable } from "./modelValidation.js";
 import { runAttemptIds, runRoot } from "./runAttempts.js";
 import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, cancelTask, createTask } from "./tasks.js";
-
-/** How long since a host's last heartbeat it still counts as online (`ONLINE_WINDOW_MS` in routes/hosts.ts). */
-const HOST_ONLINE_MS = 90_000;
 
 /** The passage a request wants heard, and what it wants to know of it: a recording's own seconds, or the edit's. */
 export interface ListenAsk {
@@ -67,20 +65,6 @@ export function helperAnswer(ctx: Ctx, task: Task): ReturnType<typeof heardAnswe
   return sampled ? { ...answer, answer: `From timestamped frames (motion between frames is unverified): ${answer.answer}` } : answer;
 }
 
-/** Online agents on hosts seen recently. */
-function onlineAgents(ctx: Ctx) {
-  return ctx.repos.hosts.select()
-    .filter(h => h.lastSeenAt && Date.now() - Date.parse(h.lastSeenAt) < HOST_ONLINE_MS)
-    .flatMap(h => h.agents);
-}
-
-/** Attach the host's friendly catalog label ("Gemini 4 Neon") when known, so logs and prompts read cleanly. */
-function named(agents: ReturnType<typeof onlineAgents>, by: Listener | undefined): Listener | undefined {
-  if (!by) return undefined;
-  const label = by.model ? agents.find(a => a.id === by.agent && a.modelLabels?.[by.model!])?.modelLabels?.[by.model] : undefined;
-  return label ? { ...by, label } : by;
-}
-
 /**
  * The model that hears for this request, when the request's own model can't hear and a host the editor has online
  * has one signed in that can. None for a request whose model hears itself: it plays the recording with its own tools.
@@ -90,8 +74,7 @@ export function listenerFor(ctx: Ctx, task: Task): Listener | undefined {
   if (!isProjectEditTask(task) && !isHandOff(task) && !isLearnFromVideo(task)) return undefined;
   const env = (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS;
   if (canHear(workspaceCapabilities(taskCapabilities(task, env)))) return undefined;
-  const agents = onlineAgents(ctx);
-  return named(agents, chooseListener(agents, ctx.settings().listening));
+  return mediaHelperFor(ctx, "listening");
 }
 
 function helperUnavailableReason(ctx: Ctx, asker: Task, role: "vision" | "hearing"): string {
@@ -178,7 +161,7 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
     `project_id = ? AND kind = 'listen_check' AND json_extract(json, '$.context.checksTaskId') IN (${attempts.sql})`,
     [asker.projectId, ...attempts.params],
     "created_at DESC, rowid DESC",
-  ).filter(task => task.context.listenCheck && sameAsk(task.context.listenCheck as ListenAsk, ask) && task.state !== "cancelled");
+  ).filter(task => task.context.listenCheck && sameHelper(task, listener) && sameAsk(task.context.listenCheck as ListenAsk, ask) && task.state !== "cancelled");
   // A listen that failed, or finished with no answer, is asked again; one heard or under way serves this call, unless
   // the request asks `again` because what came back doesn't hold up.
   let check = again ? earlier.find(task => !FINISHED_TASK.has(task.state)) : earlier.find(task => task.state !== "failed" && answered(ctx, task));
@@ -190,13 +173,14 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
     }
     check = createTask(ctx, {
       projectId: asker.projectId, kind: "listen_check", agent: listener.agent as AgentId, model: listener.model,
+      effort: listener.effort, serviceTier: listener.serviceTier,
       instruction: `Hear ${what} from ${ask.from} s to ${ask.to} s`,
       context: { checksTaskId: asker.id, ...mixOf(asker), listenCheck: { ...(ask.mediaId && { mediaId: ask.mediaId }), ...(ask.version && { version: ask.version }), ...(ask.learnSessionId && { learnSessionId: ask.learnSessionId }), ...(ask.learnVideoId && { learnVideoId: ask.learnVideoId }), from: ask.from, to: ask.to, ...(ask.voice && { voice: ask.voice }), question: ask.question.trim() } },
       createdBy: asker.createdBy,
     });
     ctx.log(`[listen] ${asker.id} requested audio from ${ask.learnVideoId ?? ask.mediaId ?? ask.version} ${ask.from}–${ask.to} s as ${check.id}`);
   }
-  const by: Listener = named(onlineAgents(ctx), { agent: check.agent, ...(check.model && { model: check.model }) })!;
+  const by = helperUsed(ctx, check);
   const deadline = Date.now() + waitMs;
   for (;;) {
     const now = ctx.repos.tasks.get(check.id);
@@ -266,8 +250,7 @@ export function watcherFor(ctx: Ctx, task: Task): Listener | undefined {
   const env = (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS;
   const caps = workspaceCapabilities(taskCapabilities(task, env));
   if (caps.videoFiles && caps.files) return undefined;
-  const agents = onlineAgents(ctx);
-  return named(agents, chooseWatcher(agents, ctx.settings().watching));
+  return mediaHelperFor(ctx, "watching");
 }
 
 /**
@@ -280,7 +263,7 @@ export function reviewerFor(ctx: Ctx, task: Task): Listener {
   const caps = workspaceCapabilities(taskCapabilities(task, env));
   const own: Listener = { agent: task.agent, ...(task.model && { model: task.model }) };
   if (caps.videoFiles && caps.files && canHear(caps)) return own;
-  return chooseWatcher(onlineAgents(ctx), ctx.settings().watching) ?? own;
+  return mediaHelperFor(ctx, "watching") ?? own;
 }
 
 const sameWatch = (a: WatchAsk, b: WatchAsk) => a.mediaId === b.mediaId && a.version === b.version
@@ -330,7 +313,7 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
     `project_id = ? AND kind = 'listen_check' AND json_extract(json, '$.context.checksTaskId') IN (${attempts.sql})`,
     [asker.projectId, ...attempts.params],
     "created_at DESC, rowid DESC",
-  ).filter(task => task.context.watchCheck && sameWatch(task.context.watchCheck, ask) && task.state !== "cancelled");
+  ).filter(task => task.context.watchCheck && sameHelper(task, watcher) && sameWatch(task.context.watchCheck, ask) && task.state !== "cancelled");
   // A watch that failed, or finished with no answer, is asked again; one seen or under way serves this call, unless the
   // request asks `again`.
   let check = again ? earlier.find(task => !FINISHED_TASK.has(task.state)) : earlier.find(task => task.state !== "failed" && answered(ctx, task));
@@ -342,13 +325,14 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
     }
     check = createTask(ctx, {
       projectId: asker.projectId, kind: "listen_check", agent: watcher.agent as AgentId, model: watcher.model,
+      effort: watcher.effort, serviceTier: watcher.serviceTier,
       instruction: `Watch ${what} from ${ask.from} s to ${ask.to} s${slow > 1 ? `, ${slow} times slower` : ""}`,
       context: { checksTaskId: asker.id, ...mixOf(asker), watchCheck: { ...(ask.mediaId && { mediaId: ask.mediaId }), ...(ask.version && { version: ask.version }), ...(ask.learnSessionId && { learnSessionId: ask.learnSessionId }), ...(ask.learnVideoId && { learnVideoId: ask.learnVideoId }), from: ask.from, to: ask.to, ...(slow > 1 && { slow }), question: ask.question.trim() } },
       createdBy: asker.createdBy,
     });
     ctx.log(`[watch] ${asker.id} requested pictures from ${ask.mediaId ?? ask.version} ${ask.from}–${ask.to} s as ${check.id}`);
   }
-  const by: Listener = named(onlineAgents(ctx), { agent: check.agent, ...(check.model && { model: check.model }) })!;
+  const by = helperUsed(ctx, check);
   const deadline = Date.now() + waitMs;
   for (;;) {
     const now = ctx.repos.tasks.get(check.id);

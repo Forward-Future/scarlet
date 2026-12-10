@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createProject } from "@scarlet/timeline";
-import { ATTEMPT_HEADER, TASK_HEADER, type AgentAvailability, type AgentHost, type Task } from "@scarlet/shared";
+import { AgentId, ATTEMPT_HEADER, harnessGeneratesImages, TASK_HEADER, type AgentAvailability, type AgentHost, type Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import type { Ctx } from "../context.js";
@@ -156,6 +156,24 @@ describe("generateImageFor end-to-end lifecycle", () => {
       reason: "The editor turned image generation off.",
     });
     expect(ctx.repos.tasks.select("kind = 'image_generate'")).toHaveLength(0);
+  });
+
+  it("runs with the chosen options and keeps polling tied to the original job", async () => {
+    const parent = editTask();
+    const id = AgentId.options.find(harnessGeneratesImages)!;
+    const host = hostWith([{ id: parent.agent, installed: true }, { id, installed: true, model: "first",
+      modelOptions: { first: { efforts: [{ id: "a" }], speeds: [{ id: "b" }] } } }]);
+    const model = `${id}:first`;
+    const options = { effort: "a", serviceTier: "b" };
+    ctx.repos.settings.update({ imageGeneration: { model, ...options } });
+    claimTask(ctx, host, parent.id);
+    const ask = { prompt: "Blue star" };
+    const first = await generateImageFor(ctx, parent.id, ask, 0);
+    if (first.state !== "generating") throw new Error("expected a job");
+    expect(claimTask(ctx, host, undefined, [], undefined, [id])).toMatchObject({ kind: "image_generate", ...options });
+    ctx.repos.settings.update({ imageGeneration: model });
+    expect(await generateImageFor(ctx, parent.id, ask, 0)).toMatchObject({ state: "generating", jobId: expect.not.stringMatching(first.jobId) });
+    expect(await generateImageFor(ctx, parent.id, { jobId: first.jobId }, 0)).toMatchObject({ jobId: first.jobId, by: options });
   });
 
   it("spawns an image_generate helper task with references, accepts verified submission, deduplicates, and supports again", async () => {

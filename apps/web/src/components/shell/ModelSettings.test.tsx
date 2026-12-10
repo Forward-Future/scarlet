@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
+import { AgentId, harnessGeneratesImages, type ServerSettings } from "@scarlet/shared";
 import { buildDb } from "../../lib/mock/fixtures";
 import { useHostsStore } from "../../stores/hosts";
 import { useUiStore } from "../../stores/ui";
@@ -310,7 +311,7 @@ it("lets the editor pick Hearing and Vision models inside Task models, or turn e
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const oldHosts = useHostsStore.getState();
   const host = buildDb().hosts[0]!;
-  let saved = { ...buildDb().settings, listening: "auto", watching: "auto" };
+  let saved: ServerSettings = { ...buildDb().settings, listening: "auto", watching: "auto" };
   vi.spyOn(api, "settings").mockImplementation(async () => ({ settings: saved }));
   const update = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: (saved = { ...saved, ...patch }) }));
   const container = document.createElement("div");
@@ -349,7 +350,8 @@ it("lets the editor pick Hearing and Vision models inside Task models, or turn e
     expect([...hearingDialog.querySelectorAll<HTMLElement>('[aria-label="Models"] [role="radio"]')].map(o => o.getAttribute("aria-label") ?? o.textContent))
       .toEqual(["AutomaticGemini", "Gemini · Gemini 4 Neon", "Gemini · Gemini 3.8 Flash"]);
     await act(async () => hearingDialog.querySelector<HTMLElement>('[role="radio"][aria-label="Gemini · Gemini 3.8 Flash"]')!.click());
-    expect(container.querySelector('[role="dialog"][aria-label="Model selector"]')).toBeNull();
+    expect(container.querySelector('[role="dialog"][aria-label="Model selector"]')).toBe(hearingDialog);
+    await act(async () => container.querySelector<HTMLButtonElement>("#hearing-model")!.click());
     expect(update).toHaveBeenLastCalledWith({ listening: "gemini:gemini-3.8-flash" });
     expect(status("hearing-heading")).toMatch(/^Gemini 3.8 Flash hears the sound/);
     await act(async () => container.querySelector<HTMLButtonElement>("#vision-model")!.click());
@@ -359,7 +361,8 @@ it("lets the editor pick Hearing and Vision models inside Task models, or turn e
     expect([...visionDialog.querySelectorAll<HTMLElement>('[aria-label="Models"] [role="radio"]')].map(o => o.getAttribute("aria-label") ?? o.textContent))
       .toEqual(["AutomaticGemini 4 Neon", "Gemini · Gemini 4 Neon"]);
     await act(async () => visionDialog.querySelector<HTMLElement>('[role="radio"][aria-label="Gemini · Gemini 4 Neon"]')!.click());
-    expect(container.querySelector('[role="dialog"][aria-label="Model selector"]')).toBeNull();
+    expect(container.querySelector('[role="dialog"][aria-label="Model selector"]')).toBe(visionDialog);
+    await act(async () => container.querySelector<HTMLButtonElement>("#vision-model")!.click());
     expect(update).toHaveBeenLastCalledWith({ watching: "gemini:gemini-4-neon" });
     // A picked Hearing model Scarlet can't use says so in amber while Vision keeps working independently.
     saved = { ...saved, listening: "codex:gpt-6-astra-audio" };
@@ -412,7 +415,7 @@ it("lets the editor configure Image generation (Automatic, Off, or a signed-in h
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const oldHosts = useHostsStore.getState();
   const host = buildDb().hosts[0]!;
-  let saved = { ...buildDb().settings, imageGeneration: "auto" };
+  let saved: ServerSettings = { ...buildDb().settings, imageGeneration: "auto" };
   vi.spyOn(api, "settings").mockImplementation(async () => ({ settings: saved }));
   const update = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: (saved = { ...saved, ...patch }) }));
   const container = document.createElement("div");
@@ -452,9 +455,7 @@ it("lets the editor configure Image generation (Automatic, Off, or a signed-in h
     expect(update).toHaveBeenLastCalledWith({ imageGeneration: "gemini:helper-b" });
     expect(status("image-generation-heading")).toContain("Helper B generates custom illustrations");
 
-    await act(async () => container.querySelector<HTMLButtonElement>("#image-generation-model")!.click());
-    const offDialog = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Model selector"]')!;
-    const offOption = [...offDialog.querySelectorAll<HTMLElement>('[aria-label="Models"] [role="radio"]')].find(o => o.textContent?.startsWith("Off"))!;
+    const offOption = [...dialog.querySelectorAll<HTMLElement>('[aria-label="Models"] [role="radio"]')].find(o => o.textContent?.startsWith("Off"))!;
     await act(async () => offOption.click());
     expect(update).toHaveBeenLastCalledWith({ imageGeneration: "off" });
     expect(status("image-generation-heading")).toContain("Off: Scarlet only uses your footage, web captures, and drawn motion graphics.");
@@ -530,6 +531,49 @@ it("offers sign-in in the model selector only for disconnected providers", async
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
     useHostsStore.setState(oldHosts, true);
     useModelPreferences.setState(oldPrefs, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(["listening", "watching", "imageGeneration"] as const)("saves and restores %s options independently", async key => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const oldHosts = useHostsStore.getState();
+  const host = buildDb().hosts[0]!;
+  const model = "example";
+  const profile = { efforts: [{ id: "first" }, { id: "second" }], defaultEffort: "first", speeds: [{ id: "express" }] };
+  const provider = { id: AgentId.options.find(harnessGeneratesImages)!, installed: true, loggedIn: true, models: [model],
+    modelOptions: { [model]: { ...profile, inputModalities: ["audio", "video"] } } };
+  const original = buildDb().settings;
+  let saved: ServerSettings = { ...original, [key]: "auto" };
+  vi.spyOn(api, "settings").mockImplementation(async () => ({ settings: saved }));
+  vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: (saved = { ...saved, ...patch }) }));
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const mount = async (id: number) => act(async () => root.render(<MemoryRouter><TaskModelsSettings key={id} /></MemoryRouter>));
+  const field = () => container.querySelector<HTMLButtonElement>(`[data-helper="${key}"] .task-model-trigger`)!;
+  const click = async (selector: string) => act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
+  try {
+    useHostsStore.setState({ status: "ready", hosts: [{ ...host, online: true, agents: [provider] }] });
+    await mount(1);
+    await act(async () => field().click());
+    await click('[aria-label="Models"] [role="radio"][aria-label]');
+    expect(field().textContent).toContain("First");
+    await click('[aria-label^="Tune "]');
+    await click('[aria-label="Effort"] [role="radio"]:last-child');
+    await click('[aria-label="Speed"] [role="radio"]:last-child');
+    expect(saved).toEqual({ ...original, [key]: { model: `${provider.id}:${model}`, effort: "second", serviceTier: "express" } });
+    await mount(2);
+    expect(field().textContent).toContain("Second");
+    await act(async () => field().click());
+    await click('[aria-label^="Tune "]');
+    expect(container.querySelector('[aria-label="Speed"] [aria-checked="true"]')?.textContent).toBe("Express");
+    await click('[aria-label="Models"] [role="radio"]');
+    expect(saved[key]).toBe("auto");
+    expect(field().getAttribute("aria-expanded")).toBe("false");
+  } finally {
+    await act(() => root.unmount());
+    useHostsStore.setState(oldHosts, true);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }

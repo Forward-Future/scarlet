@@ -1,16 +1,11 @@
 import { create } from "zustand";
-import { AGENT_LABEL, agentCapabilities, CUSTOM_MODEL_HARNESS, isExtraProvider, type AgentAvailability, type AgentHost, type AgentId, type ModelOptions, type ServerSettings, type SubscriptionQuota, type TaskModelType } from "@scarlet/shared";
+import { AGENT_LABEL, agentCapabilities, CUSTOM_MODEL_HARNESS, isExtraProvider, type AgentAvailability, type AgentHost, type AgentId, type ModelOptions, type ServerSettings, type SubscriptionQuota } from "@scarlet/shared";
 import { activeDevice, errorMessage, IS_MOCK } from "../lib/client";
 import { computerApi, sameComputer, showsThisComputer } from "../lib/computerApi";
 import { desktop, isDesktop } from "../lib/desktop";
 import { changedDuringLoad } from "./changedDuringLoad";
 
-export type ComputerModelSettings = {
-  listening?: string;
-  watching?: string;
-  imageGeneration?: string;
-  taskModels?: TaskModelType[];
-};
+export type ComputerModelSettings = Partial<Pick<ServerSettings, "listening" | "watching" | "imageGeneration" | "taskModels">>;
 
 interface HostsState {
   hosts: AgentHost[];
@@ -26,7 +21,7 @@ interface HostsState {
   refreshModels(): Promise<void>;
   refreshQuota(opts?: { force?: boolean }): Promise<void>;
   apply(host: AgentHost): void;
-  applyModelSettings(settings: Pick<ServerSettings, "listening" | "watching" | "imageGeneration" | "taskModels"> | ComputerModelSettings): void;
+  applyModelSettings(settings: ComputerModelSettings): void;
 }
 
 /** Hosts the socket reported while a read of the list was on its way: they are newer than that read. */

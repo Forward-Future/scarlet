@@ -189,6 +189,46 @@ describe("watching", () => {
     return task;
   }
 
+  it("keeps hearing and vision choices independent and reuses only matching checks", async () => {
+    const parent = videoRequest();
+    const host = hostWith([{ id: parent.agent, installed: true }, { ...source, modelOptions: {
+      first: { efforts: [{ id: "a" }, { id: "b" }], speeds: [{ id: "c" }], inputModalities: ["audio", "image"] },
+    } }]);
+    const model = `${source.id}:${source.model}`;
+    const listening = { model, effort: "a", serviceTier: "c" };
+    const watching = { model, effort: "b" };
+    ctx.repos.settings.update({ listening, watching });
+    claimTask(ctx, host, parent.id);
+    await listenFor(ctx, parent.id, ask, 0);
+    await watchFor(ctx, parent.id, watchAsk, 0);
+    const claim = () => claimTask(ctx, host, undefined, [], undefined, [source.id]);
+    expect(claim()).toMatchObject({ model: source.model, effort: "a", serviceTier: "c", context: { listenCheck: ask } });
+    const watch = claim();
+    expect(watch).toMatchObject({ model: source.model, effort: "b", context: { watchCheck: watchAsk } });
+    expect(watch?.serviceTier).toBeUndefined();
+    await watchFor(ctx, parent.id, watchAsk, 0);
+    expect(claim()).toBeNull();
+    ctx.repos.settings.update({ watching: listening });
+    await watchFor(ctx, parent.id, watchAsk, 0);
+    expect(claim()).toMatchObject({ model: source.model, effort: "a", serviceTier: "c", context: { watchCheck: watchAsk } });
+  });
+
+  it("drops options offered only on a host that cannot watch the clip", async () => {
+    const parent = videoRequest();
+    const host = hostWith([{ id: parent.agent, installed: true }, { ...source, modelOptions: {
+      first: { efforts: [], speeds: [{ id: "c" }], inputModalities: ["video"] },
+    } }]);
+    hostWith([{ ...source, modelOptions: {
+      first: { efforts: [{ id: "a" }], speeds: [{ id: "c" }], inputModalities: ["text"] },
+    } }]);
+    ctx.repos.settings.update({ watching: { model: `${source.id}:${source.model}`, effort: "a", serviceTier: "c" } });
+    claimTask(ctx, host, parent.id);
+    await watchFor(ctx, parent.id, watchAsk, 0);
+    const check = claimTask(ctx, host, undefined, [], undefined, [source.id]);
+    expect(check).toMatchObject({ kind: "listen_check", serviceTier: "c" });
+    expect(check?.effort).toBeUndefined();
+  });
+
   it("uses the claiming host's video entry for the request and for helpers independently of audio", async () => {
     const host = hostWith([{ ...source, modelOptions: {
       ...source.modelOptions, second: { efforts: [], speeds: [], inputModalities: ["video"] },

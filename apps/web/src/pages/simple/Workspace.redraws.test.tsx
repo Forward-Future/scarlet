@@ -11,6 +11,7 @@ import * as client from "../../lib/client";
 import { api } from "../../lib/client";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { AGENT_LABEL, onlineAgents, useHostsStore } from "../../stores/hosts";
+import { useModelPreferences } from "../../stores/modelPicker";
 import { useUiStore } from "../../stores/ui";
 import { usePlayerStore } from "../../stores/player";
 import { SimpleWorkspace } from "../SimpleWorkspace";
@@ -44,6 +45,7 @@ describe("a redraw of the workspace that has nothing to do with the requests", (
   const oldUi = useUiStore.getState();
   const oldProject = useProjectStore.getState();
   const oldHosts = useHostsStore.getState();
+  const oldPrefs = useModelPreferences.getState();
 
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -63,6 +65,7 @@ describe("a redraw of the workspace that has nothing to do with the requests", (
     useUiStore.setState(oldUi, true);
     useProjectStore.setState(oldProject, true);
     useHostsStore.setState(oldHosts, true);
+    useModelPreferences.setState(oldPrefs, true);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -266,10 +269,49 @@ describe("a redraw of the workspace that has nothing to do with the requests", (
     const model = other.models.find(id => selected.textContent?.includes(id));
     expect(model).toBeTruthy();
     await act(async () => selected.click());
+    expect(retryTask).not.toHaveBeenCalled();
+    const retry = [...run.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(button => button.textContent === "Retry")!;
+    await act(async () => retry.click());
+    expect(run.querySelector('[role="dialog"]')).toBeNull();
     expect(retryTask).toHaveBeenCalledExactlyOnceWith("blocked", { agent: other.id, model });
     expect(useProjectStore.getState().current?.project.chatModel).toEqual(pinned);
     expect(useUiStore.getState().agent).toEqual(before);
     expect(api.createTask).not.toHaveBeenCalled();
+  });
+
+  it("lets the editor tune a single resume without changing project preferences", async () => {
+    const { retryTask, run, pinned, other } = await failEdit("Please sign in again", true);
+    const options = { efforts: [{ id: "first" }, { id: "second" }], speeds: [{ id: "express" }] };
+    const keys = other.models.map(model => `${other.id}:${model}`);
+    const tuningByModel = Object.fromEntries(keys.map(key => [JSON.stringify([PRJ, key]), { effort: options.efforts[0]!.id }]));
+    await act(async () => {
+      useModelPreferences.setState({ tuningByModel });
+      useHostsStore.setState(s => ({ hosts: s.hosts.map(host => ({
+        ...host, agents: host.agents.map(agent => agent.id === other.id
+          ? { ...agent, modelOptions: Object.fromEntries(other.models.map(model => [model, options])) } : agent),
+      })) }));
+    });
+    const trigger = run.querySelector<HTMLButtonElement>('[aria-label="Resume with another model"]')!;
+    await act(async () => trigger.click());
+    const dialog = run.querySelector<HTMLElement>('[role="dialog"]')!;
+    const confirm = [...dialog.querySelectorAll("button")].find(button => button.textContent === "Resume")!;
+    expect(confirm.disabled).toBe(true);
+    const selected = dialog.querySelector<HTMLButtonElement>('[aria-label="Models"] [role="radio"]')!;
+    const model = other.models.find(id => selected.textContent?.includes(id));
+    expect(model).toBeTruthy();
+    await act(async () => selected.click());
+    await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label^="Tune "]')!.click());
+    const efforts = dialog.querySelectorAll<HTMLButtonElement>('[aria-label="Effort"] [role="radio"]');
+    expect(efforts[0]!.getAttribute("aria-checked")).toBe("true");
+    await act(async () => efforts[1]!.click());
+    await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label="Speed"] [role="radio"]:last-child')!.click());
+    expect(retryTask).not.toHaveBeenCalled();
+    await act(async () => confirm.click());
+    expect(retryTask).toHaveBeenCalledExactlyOnceWith("blocked", {
+      agent: other.id, model, effort: options.efforts[1]!.id, serviceTier: options.speeds[0]!.id,
+    });
+    expect(useProjectStore.getState().current?.project.chatModel).toEqual(pinned);
+    expect(useModelPreferences.getState().tuningByModel).toEqual(tuningByModel);
   });
 
   it("opens sign-in without sending the request again and keeps Resume for an interrupted attempt", async () => {

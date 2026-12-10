@@ -89,6 +89,18 @@ it("gives a finished request that changed the video its final review, with no wa
   expect(checks()).toHaveLength(1);
 });
 
+it("uses the selected Vision options for the final review", () => {
+  const { task } = setupEditWithWatch("none");
+  const { ctx } = app;
+  ctx.repos.hosts.put({ id: "host", userId: "editor", name: "Desktop", platform: "test", online: true,
+    lastSeenAt: new Date().toISOString(), agents: [{ id: task.agent, installed: true, model: "first",
+      modelOptions: { first: { efforts: [{ id: "a" }], speeds: [{ id: "b" }], inputModalities: ["video"] } } }] });
+  const options = { effort: "a", serviceTier: "b" };
+  ctx.repos.settings.update({ watching: { model: `${task.agent}:first`, ...options } });
+  done(task, "Done");
+  expect(checks()[0]).toMatchObject({ model: "first", ...options });
+});
+
 it("reads only edit watch-throughs, not a watch of a raw recording", () => {
   done(setupEditWithWatch("source").task, "Done");
   expect(checks()).toEqual([expect.objectContaining({ context: expect.objectContaining({ finalReview: true, watchCheckIds: [] }) })]);

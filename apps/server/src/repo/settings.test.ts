@@ -59,3 +59,14 @@ it("retires an untouched default Cutting task once while keeping a customized or
     ["motion-graphics", "same"],
   ]);
 });
+
+it.each(["listening", "watching", "imageGeneration"] as const)("replaces the entire %s selection on save", key => {
+  const db = openDb(":memory:");
+  const { settings } = createRepos(db, "none");
+  const model = "test:example";
+  settings.update({ [key]: model });
+  settings.update({ [key]: { model, effort: "a", serviceTier: "b" } });
+  expect(createRepos(db, "none").settings.get()[key]).toEqual({ model, effort: "a", serviceTier: "b" });
+  expect(settings.update({ [key]: { model, effort: "a" } })[key]).toEqual({ model, effort: "a" });
+  expect(settings.update({ [key]: "auto" })[key]).toBe("auto");
+});

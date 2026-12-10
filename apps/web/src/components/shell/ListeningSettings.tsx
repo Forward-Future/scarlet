@@ -1,4 +1,4 @@
-import { chooseImageGenerator, chooseListener, chooseWatcher, hearingModels, imageGenerationModels, listenerKey, watchingModels, type AgentId, type Listener } from "@scarlet/shared";
+import { chooseImageGenerator, chooseListener, chooseWatcher, hearingModels, imageGenerationModels, listenerKey, mediaModelKey, mediaModelProfiles, watchingModels, type AgentId, type Listener } from "@scarlet/shared";
 import { AGENT_LABEL, onlineAgents, useHostsStore } from "../../stores/hosts";
 import { modelChoices, type ModelChoice } from "../../stores/modelPicker";
 import { ModelSelectorPicker, type ModelPickerSpecialOption } from "../agent/ModelSelectorPicker";
@@ -76,8 +76,10 @@ type HelperState = ReturnType<typeof useServerSetting<"listening" | "watching" |
 
 function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: HelperState; onSignIn?: () => void }) {
   const { hosts, customOpenaiModels, customClaudeModels, customGeminiModels, status } = useHostsStore();
-  const { value, busy, error, choose } = state;
-  if (!value) return error ? <li className="task-model-row-error"><InlineError>{error}</InlineError></li> : null;
+  const { value: setting, error, choose } = state;
+  if (!setting) return error ? <li className="task-model-row-error"><InlineError>{error}</InlineError></li> : null;
+  const value = mediaModelKey(setting);
+  const tuning = typeof setting === "string" ? undefined : setting;
   const online = onlineAgents(hosts, customOpenaiModels, customClaudeModels, customGeminiModels);
   const rawAgents = hosts.filter(h => h.online).flatMap(h => h.agents);
   const allChoices = modelChoices(online);
@@ -86,7 +88,8 @@ function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: He
   const models = spec.listModels(rawAgents);
   const choices: ModelChoice[] = models.map(l => {
     const existing = allChoices.find(c => c.agent === l.agent && c.model === l.model);
-    if (existing) return existing;
+    const profiles = mediaModelProfiles(rawAgents, l, spec.chooseModel);
+    const defaultEffort = profiles[0]?.defaultEffort;
     const label = nameOf(l);
     return {
       key: `${l.agent}:${l.model ?? ""}`,
@@ -94,7 +97,9 @@ function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: He
       model: l.model,
       name: label,
       label,
-      profiles: [],
+      ...existing,
+      profiles,
+      defaultEffort: profiles.every(p => p.defaultEffort === defaultEffort) ? defaultEffort : undefined,
     };
   });
   const helperAgents = online.filter(a => choices.some(c => c.agent === a.id));
@@ -154,8 +159,8 @@ function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: He
           id={spec.selectId}
           label={spec.selectLabel}
           value={pickerValue}
-          allowTuning={false}
-          disabled={busy}
+          effort={tuning?.effort}
+          serviceTier={tuning?.serviceTier}
           choices={choices}
           agents={helperAgents}
           missing={missing && picked ? { agent: savedAgent(picked), name: pickedName!, status: missingStatus } : undefined}
@@ -165,10 +170,12 @@ function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: He
           triggerTitle={triggerTitle}
           muted={value === "off" || (!missing && !chosen)}
           warn={missing}
-          onChange={({ model }) => {
+          onChange={({ model, ...options }) => {
             if (model === "auto" || (spec.allowOff && model === "off")) return void choose(model);
             const choice = choices.find(c => c.key === model);
-            if (choice) void choose(listenerKey({ agent: choice.agent, ...(choice.model ? { model: choice.model } : {}) }));
+            if (!choice) return;
+            const key = listenerKey(choice);
+            void choose(options.effort || options.serviceTier ? { model: key, ...options } : key);
           }}
         />
       </div>

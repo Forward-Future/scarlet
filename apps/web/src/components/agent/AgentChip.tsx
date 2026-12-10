@@ -1,5 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { isComposing } from "../../lib/hotkeys";
+import { useEffect, useRef, useState } from "react";
 import { Link, useMatch } from "react-router-dom";
 import { inspectSelectedModels, type RunChoice, type SelectedModelsReport, type Task } from "@scarlet/shared";
 import { activeDevice } from "../../lib/client";
@@ -10,15 +9,13 @@ import { useProjectStore } from "../../stores/project";
 import { isDesktop, type AgentPick, type HostStatus } from "../../lib/desktop";
 import { AGENT_LABEL, isConfiguredAgent, onlineAgents, useHostsStore } from "../../stores/hosts";
 import { isChoiceHidden, modelChoices, OPT_IN_PROVIDERS, selectVisibleModel, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
-import { ProviderIcon, type ModelScope } from "./ModelProviders";
+import { ModelSelectorPanel } from "./ModelSelectorPicker";
 import { ModelRefreshButton, ModelRefreshFeedback, useModelRefresh } from "./ModelRefresh";
-import { compactReasonLabel, describeHelperModels, ModelRow, ModelScopeBar, ModelSearch, scopeModels } from "./ModelSelectorParts";
+import { compactReasonLabel, describeHelperModels } from "./ModelSelectorParts";
 import { ComputerIcon } from "../ui/ComputerIcon";
-import { QuotaDetails, QuotaSummaryButton } from "./QuotaDetails";
-import { moveSelectorFocus, placeModelSelector } from "./modelSelectorLayout";
-import { EffortDial, GaugeIcon, TuneDrawer, TuneSummaryButton } from "./ModelControls";
+import { EffortDial, GaugeIcon } from "./ModelControls";
 import { describeModelOptions, effortLevel, normalizeSpeedTier, optionLabel, supportedOptions } from "./modelOptions";
-import { isQuotaStale, providerShortName, summarizeQuota } from "./subscriptionQuota";
+import { providerShortName } from "./subscriptionQuota";
 import { useUiStore } from "../../stores/ui";
 import { AgentSignIn, AgentUpdate, canSignIn, useLocalHost } from "../shell/AgentSignIn";
 import { Icon } from "../ui/primitives";
@@ -191,21 +188,14 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
     setSaveError("");
   }, [projectId]);
   const hostsReady = useHostsStore(s => s.status === "ready");
-  const refreshingQuota = useHostsStore((s) => s.refreshingQuota);
-  const refreshQuota = useHostsStore((s) => s.refreshQuota);
-  const favorites = useModelPreferences((s) => s.favorites);
   const tuningByModel = useModelPreferences((s) => s.tuningByModel);
   const setModelTuning = useModelPreferences((s) => s.setModelTuning);
-  const [search, setSearch] = useState("");
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [drawer, setDrawer] = useState<"none" | "tune" | "quota">("none");
   const setAppModel = useUiStore((s) => s.setAgent);
   const localHost = useLocalHost();
   const modelRefresh = useModelRefresh();
   const activeComputer = useActiveComputer();
   const modelSettings = useHostsStore((s) => s.modelSettings);
   const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -217,70 +207,6 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   }, [open]);
 
   const trigger = useRef<HTMLButtonElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
-  const searchField = useRef<HTMLInputElement>(null);
-  const [scope, setScope] = useState<ModelScope>();
-  const providers = agents.filter(a => choices.some(m => m.agent === a.id)).map(a => a.id);
-  const active: ModelScope = scope === "all" || scope === "favorites"
-    ? scope
-    : providers.find(id => id === scope) ?? providers[0] ?? "all";
-
-  useLayoutEffect(() => {
-    if (!open || !panel.current || !trigger.current) return;
-    const menu = panel.current;
-    const anchor = trigger.current;
-    const place = () => placeModelSelector(menu, anchor, direction, variant === "menu");
-    place();
-    (searchField.current ?? menu).focus();
-    const observer = new ResizeObserver(place);
-    observer.observe(menu);
-    observer.observe(anchor);
-    window.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", place);
-      window.removeEventListener("scroll", place, true);
-    };
-  }, [open, direction, variant]);
-
-  useLayoutEffect(() => {
-    if (!open || !panel.current || !trigger.current) return;
-    placeModelSelector(panel.current, trigger.current, direction, variant === "menu");
-  }, [open, drawer, direction, variant]);
-
-  useEffect(() => {
-    if (open && searchOpen) searchField.current?.focus();
-  }, [open, searchOpen]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onMouseDown = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
-    };
-    // Esc closes search before the picker, and nothing behind the picker:
-    // left to go on, the same press also cancels the dialog the picker sits in, such as a note.
-    const esc = (e: KeyboardEvent) => {
-      // While an input method composes in the search, Esc is its own.
-      if (e.key !== "Escape" || isComposing(e)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (searchOpen) {
-        setSearch("");
-        setSearchOpen(false);
-        panel.current?.focus();
-      } else {
-        setOpen(false);
-        trigger.current?.focus();
-      }
-    };
-    document.addEventListener("mousedown", onMouseDown);
-    window.addEventListener("keydown", esc);
-    return () => {
-      document.removeEventListener("mousedown", onMouseDown);
-      window.removeEventListener("keydown", esc);
-    };
-  }, [open, searchOpen]);
 
   const remote = Boolean(activeDevice) && !showsThisComputer();
   const remoteComputerName = remote ? activeComputer.name : undefined;
@@ -419,17 +345,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
     }
     setAgent({ ...merged, ...resolved });
   };
-  const {
-    efforts,
-    speedOptions,
-    dialEffort,
-    effortSummary,
-    effortTitle,
-    hasOptions,
-    activeSpeedId,
-    speed,
-    speedSummary,
-  } = describeModelOptions(selected, effective);
+  const { efforts, dialEffort, effortTitle, speed } = describeModelOptions(selected, effective);
   const connecting = remote && !agents.length && stillConnecting(hostsReady, localHost, discoveringHost, remote);
   const linkedOffline = remote && !agents.length && !connecting && !needsSetup;
   const linkedState = !remote || choices.length ? undefined
@@ -437,13 +353,6 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
     : hasCatalog && !missing ? "Choose visible models" : undefined;
   const label = selected?.name ?? linkedState ?? (missing ? "Choose model" : emptyCatalog ? "Refresh models" : "Sign in to start");
   const details = effective ? `${providerShortName(effective.agent)} · ${label}. ${effortTitle}${speed ? `, speed: ${optionLabel(speed)}` : ""}` : label;
-
-  // Subscription quota (strictly omitted for API-key providers).
-  const { subscriptionAgents, quotaProviders, activeQuotaLow, activeQuotaTitle, quotaPillText } = summarizeQuota(agents, selected);
-  const hasDock = Boolean((effective && hasOptions) || quotaPillText);
-
-  const { query, scoped, favRows, otherRows, multiProvider } = scopeModels(choices, favorites, search, active);
-  const selectedInView = Boolean(selected && scoped.some((m) => m.key === selected.key));
 
   const unavailable = connecting ? CONNECTING_REASON : linkedOffline ? "The model is offline" : effectiveUnavailableReason;
   const warning = saveError || (missing || linkedState ? unavailable : undefined);
@@ -454,12 +363,9 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   const triggerTip = iconOnly || inHeader
     ? selected ? (helperWarning ? `Model: ${details} — ${helperWarning}` : `Model: ${details}`) : iconOnly ? "Choose model" : undefined
     : selected ? effortTitle : undefined;
-  const renderModelRow = (m: (typeof choices)[number]) => (
-    <ModelRow key={m.key} choice={m} selected={selected?.key === m.key} multiProvider={multiProvider} onPick={() => choose({ agent: m.agent, model: m.model })} />
-  );
 
   return (
-    <div ref={ref} className="relative min-w-0 max-w-full" data-log-private>
+    <div className="relative min-w-0 max-w-full" data-log-private>
       <button
         type="button"
         ref={trigger}
@@ -470,19 +376,8 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
         title={warning ?? (emptyCatalog && !iconOnly ? effectiveUnavailableReason : triggerTip)}
         onClick={() => {
           if (!open) {
-            setScope(selected?.agent ?? "all");
-            setSearch("");
-            setSearchOpen(false);
-            setDrawer("none");
             modelRefresh.clear();
             if (emptyCatalog && !iconOnly) void modelRefresh.refresh();
-            // Stale-while-revalidate: trigger a non-blocking background quota check when missing, >60s old, or past reset.
-            if (subscriptionAgents.length > 0) {
-              const now = Date.now();
-              if (subscriptionAgents.some((a) => isQuotaStale(a.quota, now))) {
-                void refreshQuota({ force: false });
-              }
-            }
           }
           setOpen(!open);
         }}
@@ -511,31 +406,11 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
         </>}
       </button>
       {open && (
-        <div
-          ref={panel}
-          role="dialog"
-          aria-label="Model selector"
-          data-shortcut-overlay
-          tabIndex={-1}
-          onKeyDown={event => {
-            const target = event.target as HTMLElement;
-            // Type any printable character while the selector is focused to jump straight into search.
-            if (
-              choices.length > 0 && !searchOpen &&
-              event.key.length === 1 && event.key !== " " &&
-              !event.ctrlKey && !event.metaKey && !event.altKey &&
-              target.tagName !== "INPUT" && target.tagName !== "TEXTAREA"
-            ) {
-              event.preventDefault();
-              setSearchOpen(true);
-              setSearch(event.key);
-              return;
-            }
-            moveSelectorFocus(event, panel.current, searchField.current);
-          }}
-          className="fixed z-50 flex w-[22rem] !max-w-[calc(100vw-16px)] flex-col overflow-y-auto card shadow-2xl outline-none"
-        >
-          {remote && (
+        <ModelSelectorPanel trigger={trigger} setOpen={setOpen} direction={direction} besideMenu={inMenu}
+          choices={choices} agents={agents} chosen={selected} resolved={effective ?? {}}
+          onPick={m => choose({ agent: m.agent, model: m.model })}
+          onTune={({ effort, serviceTier }) => choose({ effort, serviceTier })}
+          header={remote && (
             <div
               data-model-computer={remoteComputerName}
               className="flex shrink-0 items-center justify-between gap-2 border-b border-line/60 bg-bg/60 px-3 py-1.5 text-[11.5px] text-muted"
@@ -546,104 +421,22 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
               </span>
             </div>
           )}
+          toolbar={
+            <Link
+              to="/settings#models"
+              aria-label="Model settings"
+              title={settingsTitle}
+              onClick={() => setOpen(false)}
+              className="flex size-[26px] items-center justify-center rounded-md text-muted transition-colors hover:bg-raised hover:text-fg"
+            >
+              <Icon name="settings" size={13} />
+            </Link>
+          }
+        >
           {!choices.length ? (
             !linkedWarning && <p className="px-3 py-3 text-[13px] text-muted">{unavailable}</p>
           ) : (
             <>
-              <div className="flex h-[39px] shrink-0 items-center gap-1 border-b border-line/60 px-2">
-                {searchOpen ? (
-                  <ModelSearch inputRef={searchField} value={search} onChange={setSearch}
-                    onClose={() => { setSearch(""); setSearchOpen(false); panel.current?.focus(); }} />
-                ) : (
-                  <ModelScopeBar providers={providers} agents={agents} active={active}
-                    onScope={setScope} onSearch={() => setSearchOpen(true)}>
-                    <Link
-                      to="/settings#models"
-                      aria-label="Model settings"
-                      title={settingsTitle}
-                      onClick={() => setOpen(false)}
-                      className="flex size-[26px] items-center justify-center rounded-md text-muted transition-colors hover:bg-raised hover:text-fg"
-                    >
-                      <Icon name="settings" size={13} />
-                    </Link>
-                  </ModelScopeBar>
-                )}
-              </div>
-
-              <div role="radiogroup" aria-label="Models" className="min-h-0 flex-1 max-h-[min(40vh,17rem)] overflow-y-auto p-1.5">
-                {favRows.map(renderModelRow)}
-                {favRows.length > 0 && otherRows.length > 0 && (
-                  <div className="mx-2 my-1 border-t border-line/50" aria-hidden />
-                )}
-                {otherRows.map(renderModelRow)}
-                {!scoped.length && (
-                  <p className="px-2.5 py-3 text-[13px] text-muted">
-                    {!query && active === "favorites" ? "Star a model to find it here." : "No matching models."}
-                  </p>
-                )}
-              </div>
-
-              {hasDock && (
-                <div className="shrink-0 border-t border-line bg-bg/50">
-                  {drawer !== "quota" && effective && hasOptions && !selectedInView && selected && (
-                    <div className="flex items-center gap-1.5 px-3 pt-2 text-[11px] text-dim">
-                      <ProviderIcon id={selected.agent} size={11} />
-                      <span className="truncate">{selected.label}</span>
-                    </div>
-                  )}
-                  {drawer === "none" ? (
-                    <div className="flex items-center">
-                      {effective && hasOptions ? (
-                        TuneSummaryButton({
-                          label: selected?.label,
-                          efforts,
-                          dialEffort,
-                          effortSummary,
-                          effortTitle,
-                          speedOptions,
-                          speedSummary,
-                          onOpen: () => setDrawer("tune"),
-                        })
-                      ) : (
-                        <span className="flex-1" />
-                      )}
-                      {effective && hasOptions && quotaPillText && (
-                        <span className="my-1.5 w-px self-stretch bg-line/70" aria-hidden="true" />
-                      )}
-                      {quotaPillText && (
-                        QuotaSummaryButton({
-                          pillText: quotaPillText,
-                          low: activeQuotaLow,
-                          title: activeQuotaTitle,
-                          onOpen: () => setDrawer("quota"),
-                        })
-                      )}
-                    </div>
-                  ) : drawer === "tune" && effective && hasOptions ? (
-                    // Called, not mounted: the drawer's <div> and its Done button must stay the same elements as the
-                    // dock's <div> and Tune button, so React keeps the focused button and only flips aria-expanded.
-                    TuneDrawer({
-                      efforts,
-                      dialEffort,
-                      effortSummary,
-                      effortValue: effective.effort,
-                      speedOptions,
-                      activeSpeedId,
-                      onEffortChange: (effort) => choose({ effort }),
-                      onSpeedChange: (v) => choose({ serviceTier: v || undefined }),
-                      onDone: () => setDrawer("none"),
-                    })
-                  ) : quotaProviders.length > 0 ? (
-                    QuotaDetails({
-                      quotaProviders,
-                      refreshingQuota,
-                      onRefresh: () => void refreshQuota({ force: true }),
-                      onDone: () => setDrawer("none"),
-                    })
-                  ) : null}
-                </div>
-              )}
-
               {!remote && (() => {
                 const helper = describeHelperModels(effective, agents, modelSettings ?? {}, { hosts });
                 if (!helper) return null;
@@ -720,7 +513,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
             {modelReport.mainIssue ? `${modelReport.mainIssue.message} Choose another model.` : `${pick.model ?? AGENT_LABEL[pick.agent]} is unavailable. Choose another model.`}
           </p>}
           {saveError && <p role="alert" className="border-t border-line/60 px-3 py-2 text-[12px] text-warn">{saveError}</p>}
-        </div>
+        </ModelSelectorPanel>
       )}
     </div>
   );

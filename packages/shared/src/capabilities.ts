@@ -1,3 +1,6 @@
+import type { AgentAvailability, AgentEffort, AgentOptionId, ModelOptions } from "./agents.js";
+import { mediaModelKey, type MediaModelSetting } from "./taskModels.js";
+
 /**
  * What each harness actually delivers to its model and allows in its workspace.
  * Scarlet shapes its tools and prompt from this table instead of asking the
@@ -236,6 +239,8 @@ export function modelAbilities(agent: string | undefined, model: string | undefi
 
 /** A model that hears or watches for a request whose own model can't, on a host that has it. */
 export interface Listener {
+  effort?: AgentEffort;
+  serviceTier?: AgentOptionId;
   sampledVision?: true;
   agent: string;
   /** The model passed to its CLI; none for the CLI's own default. */
@@ -292,6 +297,24 @@ export function modelDisplayName(by: { agent: string; model?: string; label?: st
 /** The setting's value for one model: "agent:model", or "agent:default" for its CLI's own default model. */
 export const listenerKey = (listener: Listener): ListeningSetting => `${listener.agent}:${listener.model ?? "default"}`;
 
+/** Only offer options from hosts that can run this helper on the selected medium. */
+export function mediaModelProfiles(agents: readonly AgentAvailability[], by: Listener, select: typeof chooseListener): ModelOptions[] {
+  const key = listenerKey(by);
+  return agents.flatMap(a => {
+    if (a.id !== by.agent) return [];
+    const options = a.modelOptions?.[by.model ?? a.model ?? ""];
+    return options && select([a], key) ? [options] : [];
+  });
+}
+
+function selectedHelper(models: Listener[], setting: MediaModelSetting): Listener | undefined {
+  const key = mediaModelKey(setting);
+  const chosen = models.find(l => listenerKey(l) === key);
+  if (!chosen || typeof setting === "string") return chosen;
+  const { effort, serviceTier } = setting;
+  return { ...chosen, ...(effort && { effort }), ...(serviceTier && { serviceTier }) };
+}
+
 /** The two menus and automatic selection use the same eligibility test, per host. */
 function mediaModels(agents: readonly SignedInAgent[], medium: "audio" | "video", automatic = false): Listener[] {
   const usable = agents.filter(a => a.installed && a.loggedIn !== false);
@@ -324,10 +347,10 @@ export function hearingModels(agents: readonly SignedInAgent[]): Listener[] {
  * The model that listens under the editor's setting. A model they picked that isn't signed in now listens for nobody:
  * Scarlet doesn't swap in another behind their back, and Settings says so.
  */
-export function chooseListener(agents: ReadonlyArray<SignedInAgent>, setting: string = "auto"): Listener | undefined {
+export function chooseListener(agents: ReadonlyArray<SignedInAgent>, setting: MediaModelSetting = "auto"): Listener | undefined {
   if (setting === "off") return undefined;
   if (setting === "auto") return listenerAmong(agents);
-  return hearingModels(agents).find(l => listenerKey(l) === setting);
+  return selectedHelper(hearingModels(agents), setting);
 }
 
 export function listenerAmong(agents: readonly SignedInAgent[]): Listener | undefined {
@@ -354,11 +377,11 @@ export function harnessResumes(agent: string | undefined): boolean {
  * The model that watches video under the editor's Vision setting (`watching`). A model they picked that isn't signed
  * in now watches for nobody: Scarlet doesn't swap in another behind their back, and Settings says so.
  */
-export function chooseWatcher(agents: ReadonlyArray<SignedInAgent>, setting: string = "auto"): Listener | undefined {
+export function chooseWatcher(agents: ReadonlyArray<SignedInAgent>, setting: MediaModelSetting = "auto"): Listener | undefined {
   if (setting === "off") return undefined;
   const models = watchingModels(agents);
   if (setting === "auto") return models.find(m => !m.sampledVision) ?? models[0];
-  return models.find(l => listenerKey(l) === setting);
+  return selectedHelper(models, setting);
 }
 
 /** Whether a signed-in agent's harness provides built-in image generation. */
@@ -435,11 +458,11 @@ export function imageGenerationModels(agents: ReadonlyArray<SignedInAgent>): Lis
  * The helper chosen for image generation under the editor's Image generation setting (`imageGeneration`).
  * A picked entry that isn't signed in now isn't silently swapped for another, and Settings says so.
  */
-export function chooseImageGenerator(agents: ReadonlyArray<SignedInAgent>, setting: string = "auto"): Listener | undefined {
+export function chooseImageGenerator(agents: ReadonlyArray<SignedInAgent>, setting: MediaModelSetting = "auto"): Listener | undefined {
   if (setting === "off") return undefined;
   const models = imageGenerationModels(agents);
   if (setting === "auto") return models[0];
-  return models.find(l => listenerKey(l) === setting);
+  return selectedHelper(models, setting);
 }
 
 export function agentCapabilities(agent: string | undefined, override?: Partial<AgentCapabilities> | string, model?: string, inputs?: readonly string[]): AgentCapabilities {

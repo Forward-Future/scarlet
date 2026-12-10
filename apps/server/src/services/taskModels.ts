@@ -4,7 +4,7 @@
  * request and outside the project's queue, whose edits join the request. The request waits for it and hears back what
  * it saved and said.
  */
-import { inspectSelectedModels, isProjectEditTask, taskModelChoice, type AgentEffort, type AgentId, type AgentOptionId, type HandOffModel, type HandOffResult, type Task, type TaskModelType } from "@scarlet/shared";
+import { inspectSelectedModels, isProjectEditTask, supportedOptions, taskModelChoice, type AgentId, type HandOffModel, type HandOffResult, type Task, type TaskModelType } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
 import { waitFor } from "../events.js";
@@ -38,19 +38,9 @@ function signedIn(ctx: Ctx, by: Pick<By, "agent" | "model">): boolean {
   return matchingAgents(ctx, by).length > 0;
 }
 
-/** Keep only the effort and speed tier an online host actually advertises for this model, so a hand-off never stalls in the queue. */
-function resolvedTuning(ctx: Ctx, by: By): { effort?: AgentEffort; serviceTier?: AgentOptionId } {
+function resolvedTuning(ctx: Ctx, by: By): Pick<By, "effort" | "serviceTier"> {
   if (!by.effort && !by.serviceTier) return {};
-  const profiles = modelProfiles(ctx, by);
-  const withEffort = by.effort ? profiles.filter(p => p.efforts.some(o => o.id === by.effort)) : [];
-  const withSpeed = by.serviceTier ? profiles.filter(p => p.speeds.some(o => o.id === by.serviceTier)) : [];
-  if (by.effort && by.serviceTier) {
-    if (withEffort.some(p => withSpeed.includes(p))) return { effort: by.effort, serviceTier: by.serviceTier };
-    if (withEffort.length) return { effort: by.effort };
-    return withSpeed.length ? { serviceTier: by.serviceTier } : {};
-  }
-  if (by.effort) return withEffort.length ? { effort: by.effort } : {};
-  return withSpeed.length ? { serviceTier: by.serviceTier } : {};
+  return supportedOptions(modelProfiles(ctx, by), by.effort, by.serviceTier);
 }
 
 /** The model with the name its host gives it ("Gemini 3 Pro"), so the chat and the model running a request say it as the editor reads it. */

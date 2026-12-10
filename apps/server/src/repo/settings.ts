@@ -17,7 +17,8 @@ function deepMerge(base: Record<string, unknown>, patch: Record<string, unknown>
       delete out[k];
       continue;
     }
-    const cur = out[k];
+    // Each picker saves a complete choice. An omitted option returns to the provider default.
+    const cur = k === "listening" || k === "watching" || k === "imageGeneration" ? undefined : out[k];
     if (v && typeof v === "object" && !Array.isArray(v) && cur && typeof cur === "object" && !Array.isArray(cur)) {
       out[k] = deepMerge(cur as Record<string, unknown>, v as Record<string, unknown>);
     } else {

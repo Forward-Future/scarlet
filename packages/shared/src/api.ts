@@ -137,7 +137,7 @@
 import { z } from "zod/v3";
 import { AlphaFeatures } from "./alpha.js";
 import { CheckIn } from "./checkIn.js";
-import { DEFAULT_TASK_MODELS, TASK_MODELS_MAX, TaskModelType } from "./taskModels.js";
+import { DEFAULT_TASK_MODELS, MediaModelSetting, TASK_MODELS_MAX, TaskModelType } from "./taskModels.js";
 
 /** The longest "Talking to you" the editor can write: a few short lines of how they like to be spoken to. */
 export const TALKING_TO_YOU_MAX = 2000;
@@ -596,17 +596,17 @@ export const ServerSettings = z.object({
    * Which model hears audio for a request whose own model can't hear: "auto" (the best one signed in), "off", or
    * one model as "agent:model" (`chooseListener`). Shown as Hearing in Settings → Models.
    */
-  listening: z.string().regex(/^(auto|off|[a-z]+:[^\s]+)$/).default("auto"),
+  listening: MediaModelSetting.default("auto"),
   /**
    * Which model watches video for a request whose own model can't: "auto" (the best one signed in), "off", or
    * one model as "agent:model" (`chooseWatcher`). Shown as Vision in Settings → Models.
    */
-  watching: z.string().regex(/^(auto|off|[a-z]+:[^\s]+)$/).default("auto"),
+  watching: MediaModelSetting.default("auto"),
   /**
    * Which helper generates or edits images through its harness's built-in image generator: "auto", "off", or
    * one entry as "agent:model" (`chooseImageGenerator`). Shown as Image generation in Settings → Models.
    */
-  imageGeneration: z.string().regex(/^(auto|off|[a-z]+:[^\s]+)$/).default("auto"),
+  imageGeneration: MediaModelSetting.default("auto"),
   /**
    * Kinds of work the editor gives to a model of their choosing, each with what counts as it (Settings → Models → Task
    * models). The model running a request hands such work to that model with `hand_off`. "same" leaves it with the chat's.
