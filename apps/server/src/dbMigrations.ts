@@ -399,11 +399,10 @@ function ensureTelemetryRevision(db: Db): void {
 
 /** Keep preferences through older settings writers and cancel queued audio when the active preferences change. */
 function ensureElevenLabsTranscriptionPolicy(db: Db): void {
-  const installed = () => db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'elevenlabs_transcription_policy'").get();
-  if (installed()) return;
-  db.transaction(() => {
-    if (installed()) return;
-    db.exec(`DROP TRIGGER IF EXISTS elevenlabs_transcription_changed;
+  ensureColumn(db, "settings", "live_dictation_revision", `
+      ALTER TABLE settings ADD COLUMN live_dictation_revision INTEGER NOT NULL DEFAULT 0;
+      DROP TRIGGER IF EXISTS elevenlabs_transcription_changed;
+      DROP TRIGGER IF EXISTS elevenlabs_transcription_policy;
       CREATE TRIGGER elevenlabs_transcription_policy AFTER UPDATE OF json ON settings
       BEGIN
         UPDATE settings SET json = json_set(json, '$.transcription.elevenLabs', json_extract(OLD.json, '$.transcription.elevenLabs'))
@@ -414,9 +413,14 @@ function ensureElevenLabsTranscriptionPolicy(db: Db): void {
             AND json_extract(NEW.json, '$.transcription.provider') = 'elevenlabs'
             AND (json_extract(OLD.json, '$.transcription.language') IS NOT json_extract(NEW.json, '$.transcription.language')
               OR (json_type(NEW.json, '$.transcription.elevenLabs') IS NOT NULL
-                AND json_extract(OLD.json, '$.transcription.elevenLabs') IS NOT json_extract(NEW.json, '$.transcription.elevenLabs')));
+                AND coalesce(json_remove(json_extract(OLD.json, '$.transcription.elevenLabs'), '$.liveDictation'), '{}')
+                  IS NOT coalesce(json_remove(json_extract(NEW.json, '$.transcription.elevenLabs'), '$.liveDictation'), '{}')));
+        -- A microphone opt-out revokes live sessions and their fallback recordings, never a paid file upload.
+        UPDATE settings SET live_dictation_revision = live_dictation_revision + 1
+          WHERE id = NEW.id AND json_type(NEW.json, '$.transcription.elevenLabs') IS NOT NULL
+            AND coalesce(json_extract(OLD.json, '$.transcription.elevenLabs.liveDictation'), 0)
+              != coalesce(json_extract(NEW.json, '$.transcription.elevenLabs.liveDictation'), 0);
       END;`);
-  }, "immediate")();
 }
 
 /**

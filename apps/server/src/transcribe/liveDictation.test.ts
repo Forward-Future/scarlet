@@ -11,6 +11,7 @@ import { WebSocket } from "ws";
 import { createApp, type ScarletApp } from "../app.js";
 import { editorToken } from "../auth.js";
 import { attachWebSocket } from "../ws.js";
+import { elevenLabsSetup } from "./elevenlabsSetup.js";
 
 const { connect } = vi.hoisted(() => ({ connect: vi.fn() }));
 vi.mock("@elevenlabs/elevenlabs-js", async importOriginal => ({
@@ -20,7 +21,7 @@ vi.mock("@elevenlabs/elevenlabs-js", async importOriginal => ({
   },
 }));
 
-it.each(["local preference", "peer preference", "peer provider"])("revokes an active live stream after a %s change", async change => {
+it.each(["local preference", "peer preference", "peer provider", "workspace"])("revokes an active live stream after a %s change", async change => {
   const dataDir = await mkdtemp(join(tmpdir(), "scarlet-live-dictation-"));
   const create = () => createApp({ dataDir, env: {}, skillsSeedDir: join(dataDir, "empty"), log: () => {} });
   const app = create();
@@ -38,7 +39,8 @@ it.each(["local preference", "peer preference", "peer provider"])("revokes an ac
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     const { port } = server.address() as AddressInfo;
-    socket = new WebSocket(`ws://127.0.0.1:${port}${LIVE_DICTATION_PATH}?token=${editorToken(ctx)}`);
+    const revision = elevenLabsSetup(ctx, true).liveDictationRevision!;
+    socket = new WebSocket(`ws://127.0.0.1:${port}${LIVE_DICTATION_PATH}?token=${editorToken(ctx)}&elevenLabsConnection=${encodeURIComponent(revision)}`);
     const events: LiveDictationEvent[] = [];
     socket.on("message", data => events.push(JSON.parse(data.toString())));
     await once(socket, "open");
@@ -49,7 +51,10 @@ it.each(["local preference", "peer preference", "peer provider"])("revokes an ac
     await vi.waitFor(() => expect(provider.send).toHaveBeenCalledOnce());
 
     const closed = once(socket, "close");
-    if (change === "local preference") {
+    if (change === "workspace") {
+      ctx.env.elevenLabsKey = "second-workspace";
+      socket.send(Buffer.from([0, 2]));
+    } else if (change === "local preference") {
       ctx.repos.settings.update({ transcription: { elevenLabs: { liveDictation: false } } });
     } else {
       peer = create();
@@ -66,7 +71,7 @@ it.each(["local preference", "peer preference", "peer provider"])("revokes an ac
       }
     }
 
-    await vi.waitFor(() => expect(events.at(-1)).toEqual({ type: "settings-changed" }));
+    await vi.waitFor(() => expect(events.at(-1)).toEqual({ type: change === "workspace" ? "connection-changed" : "settings-changed" }));
     await closed;
     expect(provider.close).toHaveBeenCalledOnce();
     expect(provider.send).toHaveBeenCalledOnce();

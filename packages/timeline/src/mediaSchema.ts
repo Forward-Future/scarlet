@@ -153,6 +153,7 @@ export const MediaAsset = z.object({
   transcriptionOnImport: TranscriptionService.optional(),
   /** Provider revision when imported. An older import without it needs a new transcription request. */
   transcriptionRevisionOnImport: z.number().int().nonnegative().optional(),
+  transcriptionWorkspaceOnImport: z.string().optional(),
   /** Transcript id for media with speech. */
   transcriptId: Id.optional(),
   /** Last successful transcription, preserved when its words are relabelled or a new attempt fails. */

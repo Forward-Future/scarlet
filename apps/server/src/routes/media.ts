@@ -486,6 +486,7 @@ export function mediaRoutes(ctx: Ctx) {
     const persistUrl = source.type === "url" && !!importId && !attempt;
     if (persistUrl) {
       persistUrlImport(ctx, {
+        cloudConsent: transcription.cloudConsent,
         importId,
         projectId: project.id,
         url: body.url!,
@@ -596,6 +597,9 @@ export function mediaRoutes(ctx: Ctx) {
     }
     const { task, done } = startTranscription(ctx, project.id, media, undefined, "interrupt", "missing");
     if (task.state === "done") return c.json({ state: "ready" });
+    if ((task.state === "failed" || task.state === "cancelled") && task.context.transcribedWith === "elevenlabs") {
+      throw conflict("transcription_unavailable", "ElevenLabs transcription stopped. Choose Retry in Media to send this recording again.");
+    }
     if (task.state === "failed" && task.transcriptionCrashRevision !== undefined) throw conflict("transcription_unavailable",
       "Local transcription stopped unexpectedly. Choose Retry in Media to try this recording again.");
     if (task.state === "failed" && task.interrupted) throw conflict("transcription_unavailable",

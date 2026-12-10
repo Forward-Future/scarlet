@@ -199,7 +199,7 @@ function transferredTask(ctx: Ctx, row: Row, tasks: ReadonlySet<string>) {
   // History can be answered or retried explicitly. Neither a local CLI session nor an instruction to
   // restart a job unattended travels with it, even if the sender says the request was local.
   row.json = JSON.stringify({
-    ...task, context: { ...task.context, fromLinkedComputer: true }, hostId: null,
+    ...task, context: { ...task.context, fromLinkedComputer: true, transcriptionWorkspace: undefined }, hostId: null,
     session: undefined, sessionCarriesOn: undefined, sessionWarmUntil: undefined, sessionWorkspaceId: undefined, sessionRevokedFor: undefined,
     continueWhenReady: undefined, retryAfter: undefined, interrupted: task.kind === "transcribe" ? undefined : task.interrupted,
   });
@@ -297,13 +297,13 @@ export function installRows(ctx: Ctx, m: Manifest, ids: Record<string,string>) {
     }
   }
   // The provider choice and consent revision only authorize automatic transcription on the sending computer.
-  const clearConsent = ctx.db.prepare("UPDATE media SET json = json_remove(json, '$.transcriptionOnImport', '$.transcriptionRevisionOnImport') WHERE id=?");
+  const clearConsent = ctx.db.prepare("UPDATE media SET json = json_remove(json, '$.transcriptionOnImport', '$.transcriptionRevisionOnImport', '$.transcriptionWorkspaceOnImport') WHERE id=?");
   for (const row of ctx.db.prepare("SELECT id, json FROM media WHERE project_id=?").all(id) as {id:string; json:string}[]) {
     const asset = JSON.parse(row.json);
     if (asset.id !== row.id) throw new Error("A transferred media record has two different ids.");
     if (asset.storage === "linked" || !m.files.some(f => mapped(f.name) === "media/" + relativeFile(asset.path)))
       throw new Error("The transferred project is missing a media file.");
-    if ("transcriptionOnImport" in asset || "transcriptionRevisionOnImport" in asset) clearConsent.run(row.id);
+    if ("transcriptionOnImport" in asset || "transcriptionRevisionOnImport" in asset || "transcriptionWorkspaceOnImport" in asset) clearConsent.run(row.id);
   }
   return id;
 }

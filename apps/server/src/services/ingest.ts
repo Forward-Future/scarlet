@@ -54,6 +54,7 @@ export function activeImportMap(ctx: Ctx): Map<string, Promise<MediaWithStatus>>
 }
 
 export interface PersistedUrlImport {
+  cloudConsent?: string;
   importId: string;
   projectId: string;
   url: string;
@@ -151,7 +152,7 @@ export async function recoverUrlImports(ctx: Ctx, projectId?: string): Promise<v
       deleteUrlImport(ctx, row.id);
       continue;
     }
-    const transcription = await importTranscriptionPolicy(ctx);
+    const transcription = await importTranscriptionPolicy(ctx, job.cloudConsent ?? null);
     ctx.log(`[ingest] resuming interrupted URL import id=${logId(job.importId)} project=${logId(job.projectId)}`);
     const running = ingestMedia(
       ctx,
@@ -570,6 +571,7 @@ export async function ingestMedia(
       ...(opts.transcription.provider && !opts.transcription.signal.aborted && {
         transcriptionOnImport: opts.transcription.provider,
         transcriptionRevisionOnImport: opts.transcription.revision,
+        transcriptionWorkspaceOnImport: opts.transcription.workspaceRevision,
       }),
     };
   } catch (e) {

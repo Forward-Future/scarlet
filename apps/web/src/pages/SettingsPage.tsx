@@ -120,7 +120,7 @@ function ElevenLabsTranscriptionOptions({ options, setup, primaryLanguage, busy,
           <div className="font-medium text-fg">ElevenLabs account</div>
           <p className="mt-0.5 text-xs text-muted">
             {connecting ? "Finish sign-in and choose your workspace in your browser."
-              : connection === "browser" ? "Connected. Transcription is billed to the workspace you authorized."
+              : connection === "browser" ? `Transcription is billed to ${setup?.workspaceName ?? "the workspace you authorized"}.`
               : "Connected using local credentials."}
           </p>
         </div>

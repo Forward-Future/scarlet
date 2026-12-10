@@ -132,7 +132,7 @@ it("returns actionable dictation sign-in to the local editor only", async () => 
   const { ctx } = app;
   ctx.elevenLabsModels = { models: [{ id: "recording", label: "Recording" }], defaultModel: "recording", familyLabel: undefined };
   ctx.repos.settings.update({ transcription: { provider: "elevenlabs", elevenLabs: { liveDictation: true } } });
-  const { revision } = ctx.repos.settings.transcriptionPolicy();
+  const { revision } = ctx.repos.settings.liveDictationPolicy();
   await writeFile(join(dataDir, "elevenlabs.env"), "ELEVENLABS_API_KEY=fixture-credential\n");
   const transcribe = vi.spyOn(ElevenLabsProvider.prototype, "transcribe").mockRejectedValue(new ElevenLabsAuthorizationError(true));
   const send = (token: string, path = "/api/speech") => {
@@ -161,7 +161,8 @@ it("rejects recorded fallback after live dictation was disabled and enabled agai
   ctx.repos.settings.update({ transcription: { provider: "elevenlabs", elevenLabs: { liveDictation: true } } });
   const settings = await app.app.request("/api/settings", { headers: { Authorization: "Bearer " + token } });
   const { elevenLabsTranscription } = await settings.json();
-  expect(elevenLabsTranscription.liveDictationRevision).toMatch(/^\d+\/environment$/);
+  expect(elevenLabsTranscription.liveDictationRevision).toMatch(/^\d+\/.+$/);
+  expect(elevenLabsTranscription.liveDictationRevision).not.toContain(ctx.env.elevenLabsKey);
   ctx.repos.settings.update({ transcription: { elevenLabs: { liveDictation: false } } });
   ctx.repos.settings.update({ transcription: { elevenLabs: { liveDictation: true } } });
 

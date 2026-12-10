@@ -14,6 +14,17 @@ import { alignmentVersion, type AlignmentCheckpoint } from "../transcribe/wordAl
 
 export type TranscriptionResume = { interrupted?: Task; stranded?: string };
 
+export const ELEVENLABS_UPLOAD_INTERRUPTED = "ElevenLabs may have charged for this recording. Choose Retry in Media to send it again.";
+
+/** A quit or crash is safe to resume before a paid upload or once we have its result on disk. */
+export function transcriptionInterruption(ctx: Ctx, task: Task): Pick<Task, "interrupted" | "error"> {
+  if (task.context.elevenLabsUploadStarted && !ctx.db.prepare(`SELECT 1 FROM transcription_work w WHERE task_id = ?
+    AND (w.alignment IS NOT NULL OR EXISTS (SELECT 1 FROM transcription_chunks c WHERE c.media_id = w.media_id AND c.through > 0))`).get(task.id)) {
+    return { interrupted: undefined, error: ELEVENLABS_UPLOAD_INTERRUPTED };
+  }
+  return { interrupted: true, error: "Transcription was interrupted." };
+}
+
 export async function transcriptionIdentity(ctx: Ctx, asset: MediaAsset, source: Stats | undefined, provider: TranscriptionProvider) {
   const { settings, revision } = ctx.repos.settings.transcriptionPolicy();
   const runtime = provider.name === "whispercpp" ? resolveLocalRuntime(ctx, settings) : undefined;
@@ -32,12 +43,14 @@ export async function transcriptionIdentity(ctx: Ctx, asset: MediaAsset, source:
     : file(runtime?.script);
   // Another audio track's words are another transcript's. The first track's keep the identity they had.
   const heard = heardAudioKey(heardAudio(asset));
+  // Live dictation has no effect on a recording's words or its checkpoint.
+  const { liveDictation: _live, ...batch } = settings.elevenLabs ?? {};
   return JSON.stringify([1, alignmentVersion, asset.path, source?.size, source?.mtimeMs, source?.ctimeMs,
     settings.language, revision, provider.name, provider.localModel, provider.modelLabel,
     file(adapter), file(runtime?.model), script,
     runtime && !runtime.model && !runtime.adapterOwnsModel ? bundledWhisperModel.sha256 : undefined,
     provider.name === "openai" ? settings.openaiModel : undefined,
-    ...provider.name === "elevenlabs" ? [selectedElevenLabsModel(ctx, settings)?.id, settings.elevenLabs] : [],
+    ...provider.name === "elevenlabs" ? [selectedElevenLabsModel(ctx, settings)?.id, batch] : [],
     ...heard === null ? [] : [heard]]);
 }
 

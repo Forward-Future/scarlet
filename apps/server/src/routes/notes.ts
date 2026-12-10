@@ -16,7 +16,7 @@ import { requestAttempt, requireProjectLocalPauseTarget } from "../services/task
 import { notify } from "../services/notify.js";
 import { readDictation } from "../transcribe/dictation.js";
 import { ElevenLabsAuthorizationError } from "../transcribe/elevenlabs.js";
-import { elevenLabsSetup, liveDictationRevision } from "../transcribe/elevenlabsSetup.js";
+import { elevenLabsWorkspaceRevision, liveDictationRevision } from "../transcribe/elevenlabsSetup.js";
 import { getDictationProvider } from "../transcribe/index.js";
 import { jsonBody, multipartError, requireProjectHeader, requireScoped } from "./util.js";
 
@@ -24,12 +24,12 @@ const NO_SPEECH = "Didn’t catch any words. Try again, or type it.";
 const NOT_CONFIGURED = "To use voice, set up speech transcription in Settings.";
 
 function liveDictationPolicy(ctx: Ctx, expected: string) {
-  const policy = ctx.repos.settings.transcriptionPolicy();
+  const policy = ctx.repos.settings.liveDictationPolicy();
   if (policy.settings.provider !== "elevenlabs" || !policy.settings.elevenLabs?.liveDictation ||
     expected.split("/", 1)[0] !== String(policy.revision)) {
     throw conflict(LIVE_DICTATION_SETTINGS_CHANGED, LIVE_DICTATION_RECORD_AGAIN);
   }
-  if (expected !== liveDictationRevision(policy.revision, elevenLabsSetup(ctx, false))) {
+  if (expected !== liveDictationRevision(policy.revision, elevenLabsWorkspaceRevision(ctx))) {
     throw conflict(ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_RETRY_RECORDING);
   }
   return policy;
@@ -95,6 +95,10 @@ export function noteRoutes(ctx: Ctx) {
     const { audio, ext } = await readVoiceRecording(c.req.raw);
     const policy = expectedConnection === undefined ? undefined : liveDictationPolicy(ctx, expectedConnection);
     const provider = getDictationProvider(ctx, policy);
+    // Compare the exact credential the provider captured, including a switch during request setup.
+    if (policy && expectedConnection !== liveDictationRevision(policy.revision, provider?.workspaceRevision)) {
+      throw conflict(ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_RETRY_RECORDING);
+    }
     if (!provider) throw badRequest("transcription_not_configured", NOT_CONFIGURED);
     const abs = join(ctx.paths.tmp, `${newId("speech")}${ext}`);
     const wav = join(ctx.paths.tmp, `${newId("speech")}.wav`);

@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ELEVENLABS_CONNECTION_CHANGED, LIVE_DICTATION_RECORD_AGAIN, LIVE_DICTATION_SETTINGS_CHANGED, ScarletApiError } from "@scarlet/shared";
+import { ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_SIGN_IN_REQUIRED, LIVE_DICTATION_RECORD_AGAIN, LIVE_DICTATION_SETTINGS_CHANGED, ScarletApiError } from "@scarlet/shared";
 import { flushAppLog, startAppLog, stopAppLog } from "./appLog";
 import { api } from "./client";
 import type { RecorderResult } from "./recorder";
@@ -109,6 +109,29 @@ it("keeps the policy guard when retrying a transient live fallback error", async
   expect(speech.canRetry).toBe(true);
   await act(() => speech.retry());
   expect(send).toHaveBeenLastCalledWith(recording.blob, { signal: expect.any(AbortSignal), elevenLabsConnection: "2/environment" });
+  expect(speech.canRetry).toBe(false);
+});
+
+it.each([ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_SIGN_IN_REQUIRED])("releases an old connection after a transient failure followed by %s", async code => {
+  const send = vi.spyOn(api, "speechToText")
+    .mockRejectedValueOnce(new Error("Connection interrupted."))
+    .mockRejectedValueOnce(new ScarletApiError(409, code, "Reconnect."))
+    .mockResolvedValueOnce({ text: "Recovered words." });
+  const signIn = vi.spyOn(api, "connectElevenLabs").mockResolvedValue({ models: [], connection: "browser", canSignIn: true });
+  const liveText = vi.fn().mockResolvedValue(undefined);
+  await act(() => speech.handle({ ...recording, liveText, liveConnection: () => "2/browser:123" }));
+  await act(() => speech.retry());
+  expect(send).toHaveBeenLastCalledWith(recording.blob, { signal: expect.any(AbortSignal), elevenLabsConnection: "2/browser:123" });
+  expect(speech.signInRequired).toBe(code === ELEVENLABS_SIGN_IN_REQUIRED);
+  if (speech.signInRequired) {
+    await act(() => speech.signInAgain());
+    expect(signIn).toHaveBeenCalledOnce();
+  }
+  expect(send).toHaveBeenCalledTimes(2);
+  await act(() => speech.retry());
+  expect(send).toHaveBeenLastCalledWith(recording.blob, { signal: expect.any(AbortSignal) });
+  expect(liveText).toHaveBeenCalledOnce();
+  expect(heard).toHaveBeenCalledExactlyOnceWith("Recovered words.", expect.objectContaining({ blob: recording.blob }));
   expect(speech.canRetry).toBe(false);
 });
 
