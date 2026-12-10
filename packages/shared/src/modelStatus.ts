@@ -1,5 +1,5 @@
 import { AGENT_LABEL, isExtraProvider, modelIdLabel, type AgentAvailability, type AgentHost, type AgentId } from "./agents.js";
-import { chooseImageGenerator, chooseListener, chooseWatcher, harnessGeneratesImages, modelAbilities, modelHearsAudioFiles, modelWatchesVideoFiles } from "./capabilities.js";
+import { chooseImageGenerator, chooseListener, chooseWatcher, harnessGeneratesImages, modelAbilities, modelInputModalities, modelHearsAudioFiles, modelWatchesVideoFiles } from "./capabilities.js";
 import { taskModelChoice, type TaskModelType } from "./taskModels.js";
 
 /** Primary CLI subscription providers shown in a stable order on every computer. */
@@ -257,7 +257,7 @@ function hostHasAgentModel(agents: readonly AgentAvailability[], agent: AgentId,
   return agents.some((a) => {
     if (a.id !== agent || !isAgentConfiguredOnHost(a)) return false;
     if (!model) return true;
-    // Matches taskQueue.ts hostCanRun: when `models` is omitted, any model is accepted; when present, it must match.
+    // Matches taskQueue.ts claimInputs: when `models` is omitted, any model is accepted; when present, it must match.
     return !a.models || a.models.includes(model) || a.model === model;
   });
 }
@@ -351,7 +351,7 @@ export function inspectSelectedModels(params: {
     }
   }
 
-  const own = main ? modelAbilities(main.agent, main.model) : undefined;
+  const own = main ? modelAbilities(main.agent, main.model, modelInputModalities(onlineAgents, main.agent, main.model)) : undefined;
   const mainNeedsVision = !own || !own.video;
   const mainNeedsHearing = !own || !own.audio;
 

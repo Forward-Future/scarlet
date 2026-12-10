@@ -18,7 +18,7 @@ import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync }
 import { pathToFileURL } from "node:url";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { agentCapabilities, ScarletClient } from "@scarlet/shared";
+import { agentCapabilities, ScarletClient, taskCapabilities } from "@scarlet/shared";
 import { createDesktopSessionClient, defaultScarletDataDir, DesktopSessionMissingError } from "./desktop-session.js";
 import { pickLatestProject } from "./project-selection.js";
 import { createScarletMcpServer } from "./server.js";
@@ -93,7 +93,6 @@ export async function main(argv = process.argv.slice(2), transport?: Transport):
     return;
   }
   const opts = parseArgs(argv);
-  const capabilities = agentCapabilities(opts.agent, process.env.SCARLET_AGENT_CAPS, opts.model);
   const author = { type: "agent" as const, id: opts.agent ?? "agent", name: opts.agent ?? "agent", model: opts.model };
 
   let server: ReturnType<typeof createScarletMcpServer>;
@@ -116,7 +115,7 @@ export async function main(argv = process.argv.slice(2), transport?: Transport):
       taskStartedAt,
       task,
       agent: opts.agent,
-      capabilities,
+      capabilities: taskCapabilities(task, process.env.SCARLET_AGENT_CAPS),
       ...(assignment?.listener && { listener: assignment.listener }),
       ...(assignment?.watcher && { watcher: assignment.watcher }),
       ...(assignment?.imageGenerator && { imageGenerator: assignment.imageGenerator }),
@@ -171,7 +170,7 @@ export async function main(argv = process.argv.slice(2), transport?: Transport):
       allowProjectSwitch: true,
       followLatest,
       agent: opts.agent,
-      capabilities,
+      capabilities: agentCapabilities(opts.agent, process.env.SCARLET_AGENT_CAPS, opts.model),
       workDir: opts.workDir,
       ...(fetchImpl && { fetch: fetchImpl }),
       author,

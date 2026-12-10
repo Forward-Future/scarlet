@@ -5,6 +5,7 @@ import { z } from "zod/v3";
 import { AgentOptionId, type AgentAvailability, type ModelOptions } from "@scarlet/shared";
 import { hasApiKey } from "./detect.js";
 import { acquireGeminiAuthGate } from "./geminiAuthGate.js";
+import { inputModalities } from "./inputModalities.js";
 import { DEFAULT_GEMINI_EFFORT, findAcpEffortOption, findAcpModelOption, isAcpAuthError } from "./runners/acp.js";
 import { agyLogShowsNetworkError, captureLogSnapshot, isNetworkError } from "./runners/geminiOffline.js";
 import { stderrTail } from "./logText.js";
@@ -15,6 +16,7 @@ export type CliAgent = "claude" | "codex" | "gemini";
 export const MODEL_ID = /^[a-z0-9][a-z0-9._:/@+\[\]-]*$/i;
 type Catalog = Pick<AgentAvailability, "models" | "model" | "modelLabels" | "modelOptions" | "plan">;
 
+const inputs = z.unknown().transform(inputModalities);
 const claudeEnvelope = z.object({
   type: z.literal("control_response"),
   response: z.object({
@@ -24,13 +26,13 @@ const claudeEnvelope = z.object({
   }),
 });
 const claudeCatalog = z.object({ models: z.array(z.object({
-  value: z.string(), displayName: z.string(),
+  value: z.string(), displayName: z.string(), inputModalities: inputs,
   supportsEffort: z.boolean().optional(), supportedEffortLevels: z.array(z.string()).optional(),
   supportsFastMode: z.boolean().optional(),
 })) });
 const codexPage = z.object({
   data: z.array(z.object({
-    model: z.string(), displayName: z.string(), isDefault: z.boolean().optional(),
+    model: z.string(), displayName: z.string(), isDefault: z.boolean().optional(), inputModalities: inputs,
     supportedReasoningEfforts: z.array(z.object({ reasoningEffort: z.string(), description: z.string().optional() })).optional(),
     defaultReasoningEffort: z.string().nullish(),
     serviceTiers: z.array(z.object({ id: z.string(), name: z.string(), description: z.string().optional() })).optional(),
@@ -40,6 +42,7 @@ const codexPage = z.object({
 });
 const acpOptionValue = z.object({
   value: z.string(),
+  inputModalities: inputs,
   name: z.string().optional(),
   description: z.string().optional(),
 });
@@ -57,7 +60,7 @@ const geminiSession = z.object({
   configOptions: z.array(acpConfigOption).optional(),
   models: z.object({
     currentModelId: z.string().optional(),
-    availableModels: z.array(z.object({ modelId: z.string(), name: z.string() })),
+    availableModels: z.array(z.object({ modelId: z.string(), name: z.string(), inputModalities: inputs })),
   }).optional(),
   _meta: z.object({
     antigravity: z.object({
@@ -106,6 +109,7 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
       const speeds = options.speeds.filter(o => AgentOptionId.safeParse(o.id).success);
       modelOptions.set(id, {
         efforts, speeds,
+        ...(options.inputModalities ? { inputModalities: options.inputModalities } : {}),
         defaultEffort: efforts.find(o => o.id === options.defaultEffort)?.id,
         defaultSpeed: speeds.find(o => o.id === options.defaultSpeed)?.id,
       });
@@ -143,6 +147,7 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
           if (!m.value) continue;
           // Claude's default alias means omitting --model, and has its own capabilities.
           add(m.value === "default" ? "" : m.value, m.displayName, {
+            inputModalities: m.inputModalities,
             efforts: (m.supportsEffort === false ? [] : m.supportedEffortLevels ?? []).map(id => ({ id })),
             speeds: m.supportsFastMode ? [{ id: "standard", label: "Standard" }, { id: "fast", label: "Fast" }] : [],
           });
@@ -206,10 +211,15 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
           if (tierName?.trim()) plan = tierName.trim();
           const configModels = flattenAcpOptions(modelConfig?.options);
           if (configModels.length > 0) {
-            for (const m of configModels) if (m.value) add(m.value, m.name ?? m.value, sharedOptions);
+            const available = new Map(session.data.models?.availableModels.map(m => [m.modelId, m.inputModalities]));
+            for (const m of configModels) if (m.value) add(m.value, m.name ?? m.value, {
+              ...sharedOptions, inputModalities: m.inputModalities ?? available.get(m.value),
+            });
             defaultModel = modelConfig?.currentValue;
           } else if (session.data.models) {
-            for (const m of session.data.models.availableModels) if (m.modelId) add(m.modelId, m.name, sharedOptions);
+            for (const m of session.data.models.availableModels) if (m.modelId) add(m.modelId, m.name, {
+              ...sharedOptions, inputModalities: m.inputModalities,
+            });
             defaultModel = session.data.models.currentModelId;
           } else {
             return fail("invalid_response");
@@ -220,6 +230,7 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
           for (const m of page.data.data) {
             if (!m.model) continue;
             add(m.model, m.displayName, {
+              inputModalities: m.inputModalities,
               efforts: (m.supportedReasoningEfforts ?? []).map(e => ({ id: e.reasoningEffort, description: e.description })),
               speeds: m.serviceTiers?.map(t => ({ id: t.id, label: t.name, description: t.description }))
                 ?? (m.additionalSpeedTiers ?? []).map(id => ({ id })),

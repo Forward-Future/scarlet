@@ -36,7 +36,7 @@ const HEARING_SPEC: HelperSpec = {
   missingLine: name => `${name} isn’t available, so nothing hears for now. Sign in again or choose another model.`,
   activeLine: name => `${name} hears the sound for models that can’t, so Scarlet catches a stumble or a clipped word the transcript misses.`,
   loadingLine: "Looking for models that can hear…",
-  noneLine: "No model here can hear. Sign in to Gemini so Scarlet hears cuts instead of only reading the transcript.",
+  noneLine: "No model here can hear. Refresh models or sign in to an account that supports audio.",
 };
 
 const VISION_SPEC: HelperSpec = {
@@ -111,7 +111,9 @@ function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: He
     return model && model !== "default" ? model : AGENT_LABEL[agent as AgentId] ?? agent;
   };
   const matched = picked ? models.find(l => listenerKey(l) === picked) : undefined;
-  const pickedName = picked ? (missing ? savedName(picked) : matched ? nameOf(matched) : undefined) : undefined;
+  const unavailable = missing && picked ? allChoices.find(c => c.key === picked) : undefined;
+  const missingStatus = unavailable ? "unavailable" : "not signed in";
+  const pickedName = picked ? (missing ? unavailable?.name ?? savedName(picked) : matched ? nameOf(matched) : undefined) : undefined;
   const chosen = spec.chooseModel(rawAgents, value);
   const autoChosen = spec.chooseModel(rawAgents, "auto");
   const pickerValue = value === "auto" || value === "off" ? value : value.replace(/:default$/, ":");
@@ -124,7 +126,7 @@ function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: He
     : value === "off" ? "Off" : undefined;
   const triggerTitle = value === "auto"
     ? (chosen ? `Automatic · ${nameOf(chosen)}` : "Automatic")
-    : missing ? `${pickedName} (not signed in)` : undefined;
+    : missing ? `${pickedName} (${missingStatus})` : undefined;
   const triggerAgent = value === "off"
     ? null
     : ((chosen?.agent ?? (missing && picked ? savedAgent(picked) : undefined)) as AgentId | undefined) ?? null;
@@ -139,6 +141,7 @@ function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: He
         </div>
         <p className={`task-model-helper-status${missing ? " is-warn" : ""}`}>
           {value === "off" ? spec.offLine
+            : unavailable ? `${unavailable.name} is no longer available for ${spec.title}. Refresh models or choose another model.`
             : missing ? <>{spec.missingLine(pickedName!)} {signIn}</>
             : chosen ? spec.activeLine(nameOf(chosen))
             : status === "loading" ? spec.loadingLine
@@ -154,7 +157,7 @@ function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: He
           disabled={busy}
           choices={choices}
           agents={helperAgents}
-          missing={missing && picked ? { agent: savedAgent(picked), name: pickedName!, status: "not signed in" } : undefined}
+          missing={missing && picked ? { agent: savedAgent(picked), name: pickedName!, status: missingStatus } : undefined}
           leadingOptions={leadingOptions}
           triggerLabel={triggerLabel}
           triggerAgent={triggerAgent}

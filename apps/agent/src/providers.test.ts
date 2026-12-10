@@ -101,6 +101,40 @@ describe("resolveProviders", () => {
 });
 
 describe("detecting the providers", () => {
+  it("updates the available inputs on a fresh list, keeping a timed-out local answer", async () => {
+    const tags = { [`${OLLAMA}/api/tags`]: { models: [{ name: "sample" }] } };
+    const refresh = async (capabilities?: string[]) => {
+      const answer = capabilities ? { [show("sample")]: { capabilities } } : {};
+      return (await detectOllama(OLLAMA, fakeFetch({ ...tags, ...answer }))).modelOptions?.sample;
+    };
+    expect(await refresh(["tools", "completion", "vision"])).toMatchObject({ inputModalities: ["text", "image"] });
+    expect(await refresh()).toMatchObject({ inputModalities: ["text", "image"] });
+    expect(await refresh(["tools", "completion"])).toMatchObject({ inputModalities: ["text"] });
+    expect(await refresh(["vision"])).toBeUndefined();
+    expect(await refresh()).toBeUndefined();
+  });
+
+  it("keeps image input distinct from video and ignores output formats and malformed declarations", async () => {
+    const native = { data: [{ id: "a", type: "vlm" }, { id: "b", type: "llm" }] };
+    const studio = await detectLmStudio(LMSTUDIO, fakeFetch({ [`${LMSTUDIO}/api/v0/models`]: native }));
+    expect(studio.modelOptions?.a?.inputModalities).toEqual(["text", "image"]);
+    expect(studio.modelOptions?.b?.inputModalities).toEqual(["text"]);
+    const entries = { data: [
+      { id: "a", architecture: { input_modalities: ["text", "audio", "video", "file", "audio"], output_modalities: ["image"] } },
+      { id: "b", input_modalities: ["text"], output_modalities: ["audio"] },
+      { id: "c", input_modalities: "image" }, { id: "d", input_modalities: ["file"] },
+    ] };
+    const routed = await detectOpenRouter("key", fakeFetch({ "https://openrouter.ai/api/v1/models?supported_parameters=tools": entries }));
+    const custom = await detectCustom(CUSTOM, undefined, fakeFetch({ [`${CUSTOM}/v1/models`]: entries }));
+    const legacy = await detectLmStudio(LMSTUDIO, fakeFetch({ [`${LMSTUDIO}/v1/models`]: entries }));
+    for (const found of [routed, custom, legacy]) {
+      expect(found.modelOptions?.a?.inputModalities).toEqual(["text", "audio", "video"]);
+      expect(found.modelOptions?.b?.inputModalities).toEqual(["text"]);
+      expect(found.modelOptions?.c).not.toHaveProperty("inputModalities");
+      expect(found.modelOptions?.d).not.toHaveProperty("inputModalities");
+    }
+  });
+
   it("keeps Ollama's models that call tools, and all but embedding models on an Ollama without capabilities", async () => {
     const fetchFn = fakeFetch({
       [`${OLLAMA}/api/tags`]: { models: [{ name: "qwen3:8b" }, { name: "gemma3:4b" }, { name: "nomic-embed-text:latest" }, { name: "llama3.1:8b" }, { name: "old-embed" }] },
@@ -111,11 +145,13 @@ describe("detecting the providers", () => {
       [show("llama3.1:8b")]: { details: {} },
       [show("old-embed")]: { details: {} },
     });
-    expect(await detectOllama(OLLAMA, fetchFn)).toEqual({
+    const found = await detectOllama(OLLAMA, fetchFn);
+    const [current, legacy] = found.models!;
+    expect(found).toEqual({
       id: "ollama", installed: true, loggedIn: true, version: "0.12.3",
       models: ["qwen3:8b", "llama3.1:8b"],
       modelLabels: { "qwen3:8b": "qwen3:8b", "llama3.1:8b": "llama3.1:8b" },
-      modelOptions: { "qwen3:8b": { efforts: [], speeds: [] }, "llama3.1:8b": { efforts: [], speeds: [] } },
+      modelOptions: { [current!]: { efforts: [], speeds: [], inputModalities: ["text"] }, [legacy!]: { efforts: [], speeds: [] } },
     });
     expect(await detectOllama(OLLAMA, fakeFetch({}))).toEqual({ id: "ollama", installed: false });
   });

@@ -1,4 +1,4 @@
-import { heldForFiles, isAsideTask, mapSpotAcrossTimelines, PROJECT_EDIT_TASK_KINDS, queueBlocker, SIDE_CHECK_KINDS, type AgentHost, type QueueChange, type Task, type TaskKind } from "@scarlet/shared";
+import { canHear, heldForFiles, isAsideTask, mapSpotAcrossTimelines, modelInputModalities, PROJECT_EDIT_TASK_KINDS, queueBlocker, SIDE_CHECK_KINDS, taskCapabilities, type AgentHost, type QueueChange, type Task, type TaskKind } from "@scarlet/shared";
 import { filesOnTheWay } from "./filesOnTheWay.js";
 import type { Change, Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -13,14 +13,19 @@ const SIDE_CHECKS = `(${SIDE_CHECK_KINDS.map(kind => `'${kind}'`).join(",")})`;
 /** What a pause of the project's editing holds back: its requests, and the reads of their words, which run on Resume. */
 const HELD_WHILE_PAUSED = `(${[...PROJECT_EDIT_TASK_KINDS, "learning_check", "instruction_check", "watch_review_check", "layer_check"].map(kind => `'${kind}'`).join(",")})`;
 
-function hostCanRun(host: AgentHost, task: Task): boolean {
+function claimInputs(host: AgentHost, task: Task): Pick<Task, "hostDefaultModel" | "inputModalities"> | undefined {
   const agent = host.agents.find(a => a.id === task.agent && a.installed && a.loggedIn !== false);
-  if (!agent) return false;
-  if (task.model && agent.models && !agent.models.includes(task.model) && agent.model !== task.model) return false;
-  if (!agent.modelOptions) return !task.effort && !task.serviceTier;
-  const options = agent.modelOptions[task.model ?? agent.model ?? ""];
-  return (!task.effort || !!options?.efforts.some(o => o.id === task.effort))
-    && (!task.serviceTier || !!options?.speeds.some(o => o.id === task.serviceTier));
+  if (!agent) return undefined;
+  if (task.model && agent.models && !agent.models.includes(task.model) && agent.model !== task.model) return undefined;
+  const options = agent.modelOptions?.[task.model ?? agent.model ?? ""];
+  if (task.effort && !options?.efforts.some(o => o.id === task.effort)) return undefined;
+  if (task.serviceTier && !options?.speeds.some(o => o.id === task.serviceTier)) return undefined;
+  const inputs = { hostDefaultModel: task.model ? undefined : agent.model, inputModalities: modelInputModalities([agent], task.agent, task.model) };
+  if (task.kind === "listen_check") {
+    const caps = taskCapabilities({ agent: task.agent, model: task.model, ...inputs });
+    if (task.context.watchCheck ? !caps.videoFiles : !canHear(caps)) return undefined;
+  }
+  return inputs;
 }
 
 /** Lazy version-to-version spot mapper for a project's queue snapshot. Reads timelines only when versions differ. */
@@ -83,7 +88,7 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
     const target = ctx.repos.tasks.get(taskId);
     if (!target) return null;
     if (target.state !== "queued") throw conflict("not_queued", `task is ${target.state}`);
-    if (!hostCanRun(host, target)) throw conflict("agent_unavailable", `host has no usable "${target.agent}" agent`);
+    if (!claimInputs(host, target)) throw conflict("agent_unavailable", `host has no usable "${target.agent}" agent`);
   }
   const usable = (free?: string[]) => host.agents.filter(a => a.installed && a.loggedIn !== false && (!free || free.includes(a.id))).map(a => a.id);
   const agents = usable(freeAgents);
@@ -147,7 +152,8 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
     }
     // A host that can't run the request never reads the project's queue for it.
     const task = ctx.repos.tasks.parse(row.json);
-    if (!hostCanRun(host, task)) {
+    const inputs = claimInputs(host, task);
+    if (!inputs) {
       logBlocked(row, "capability");
       continue;
     }
@@ -173,7 +179,7 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
     const waited = since(createdAt, Date.parse(seenAt));
     ctx.log(`[task] ${task.id} claimed by ${logId(host.id)}${waited ? ` after ${waited} in the queue` : ""}`);
     // Under way, it no longer waits to reconnect: an answer that puts it in line again later starts it as any answer does.
-    return saveTask(ctx, { ...task, createdAt, state: "claimed", hostId: host.id, startedAt, workedMs: pausedWork(ctx, task) ?? 0, sessionRevokedFor: undefined, retryAfter: undefined });
+    return saveTask(ctx, { ...task, ...inputs, createdAt, state: "claimed", hostId: host.id, startedAt, workedMs: pausedWork(ctx, task) ?? 0, sessionRevokedFor: undefined, retryAfter: undefined });
   }
   // An agent is free and only another request's turn holds these: they could start now if they change other parts of the video.
   const started = !taskId && checkers ? [...takingTurns].filter(queue => startLayerChecks(ctx, [...queue.byId.values()])) : [];

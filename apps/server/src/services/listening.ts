@@ -1,4 +1,4 @@
-import { agentCapabilities, canHear, chooseWatcher, inspectSelectedModels, isHandOff, isLearnFromVideo, isProjectEditTask, chooseListener, workspaceCapabilities, WATCH_SECONDS, WATCH_SLOWEST, watchPlays, type AgentId, type Listener, type ListenResult, type Task, type WatchResult } from "@scarlet/shared";
+import { taskCapabilities, canHear, chooseWatcher, inspectSelectedModels, isHandOff, isLearnFromVideo, isProjectEditTask, chooseListener, workspaceCapabilities, WATCH_SECONDS, WATCH_SLOWEST, watchPlays, type AgentId, type Listener, type ListenResult, type Task, type WatchResult } from "@scarlet/shared";
 import { mergeRanges } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
@@ -86,7 +86,7 @@ function named(agents: ReturnType<typeof onlineAgents>, by: Listener | undefined
 export function listenerFor(ctx: Ctx, task: Task): Listener | undefined {
   if (!isProjectEditTask(task) && !isHandOff(task) && !isLearnFromVideo(task)) return undefined;
   const env = (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS;
-  if (canHear(workspaceCapabilities(agentCapabilities(task.agent, env, task.model)))) return undefined;
+  if (canHear(workspaceCapabilities(taskCapabilities(task, env)))) return undefined;
   const agents = onlineAgents(ctx);
   return named(agents, chooseListener(agents, ctx.settings().listening));
 }
@@ -261,7 +261,7 @@ export interface WatchAsk {
 export function watcherFor(ctx: Ctx, task: Task): Listener | undefined {
   if (!isProjectEditTask(task) && !isHandOff(task) && !isLearnFromVideo(task)) return undefined;
   const env = (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS;
-  const caps = workspaceCapabilities(agentCapabilities(task.agent, env, task.model));
+  const caps = workspaceCapabilities(taskCapabilities(task, env));
   if (caps.videoFiles && caps.files) return undefined;
   const agents = onlineAgents(ctx);
   return named(agents, chooseWatcher(agents, ctx.settings().watching));
@@ -274,7 +274,7 @@ export function watcherFor(ctx: Ctx, task: Task): Listener | undefined {
  */
 export function reviewerFor(ctx: Ctx, task: Task): Listener {
   const env = (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS;
-  const caps = workspaceCapabilities(agentCapabilities(task.agent, env, task.model));
+  const caps = workspaceCapabilities(taskCapabilities(task, env));
   const own: Listener = { agent: task.agent, ...(task.model && { model: task.model }) };
   if (caps.videoFiles && caps.files && canHear(caps)) return own;
   return chooseWatcher(onlineAgents(ctx), ctx.settings().watching) ?? own;

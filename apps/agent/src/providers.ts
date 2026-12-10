@@ -9,6 +9,7 @@ import { isIPv4 } from "node:net";
 import { AGENT_LABEL, PROVIDER_DEFAULT_URL, sideCheckSlots, type AgentAvailability, type AgentId, type ExtraProvider } from "@scarlet/shared";
 import type { ProvidersConfig } from "./config.js";
 import { MODEL_ID } from "./modelCatalog.js";
+import { inputModalities } from "./inputModalities.js";
 
 export type FetchFn = typeof fetch;
 
@@ -125,8 +126,20 @@ const list = (body: unknown, key: string): unknown[] => {
 };
 const field = (item: unknown, key: string) => (item && typeof item === "object" ? text((item as Record<string, unknown>)[key]) : undefined);
 
+interface ProviderEntry {
+  id: string;
+  label?: string;
+  inputModalities?: string[];
+}
+
+function listedInputs(item: unknown): string[] | undefined {
+  if (!item || typeof item !== "object") return undefined;
+  const row = item as { input_modalities?: unknown; architecture?: { input_modalities?: unknown } };
+  return inputModalities(row.input_modalities) ?? inputModalities(row.architecture?.input_modalities);
+}
+
 /** A reachable provider as the host reports it: its models, by the IDs passed to Claude Code, with no effort or speed. */
-function ready(id: ExtraProvider, models: Array<{ id: string; label?: string }>, extra: Partial<AgentAvailability> = {}): AgentAvailability {
+function ready(id: ExtraProvider, models: ProviderEntry[], extra: Partial<AgentAvailability> = {}): AgentAvailability {
   const usable = models.filter((m, i) => MODEL_ID.test(m.id) && models.findIndex((n) => n.id === m.id) === i);
   return {
     id,
@@ -135,12 +148,14 @@ function ready(id: ExtraProvider, models: Array<{ id: string; label?: string }>,
     ...extra,
     models: usable.map((m) => m.id),
     modelLabels: Object.fromEntries(usable.map((m) => [m.id, m.label ?? m.id])),
-    modelOptions: Object.fromEntries(usable.map((m) => [m.id, { efforts: [], speeds: [] }])),
+    modelOptions: Object.fromEntries(usable.map((m) => [m.id, {
+      efforts: [], speeds: [], ...(m.inputModalities && { inputModalities: m.inputModalities }),
+    }])),
   };
 }
 
-/** Whether each Ollama model was offered when its probe last answered, by address and name, for as long as this process runs. */
-const ollamaLastAnswer = new Map<string, boolean>();
+/** Entries that were offered at the last successful probe, keyed by address and name. */
+const ollamaLastAnswer = new Map<string, ProviderEntry>();
 
 /**
  * Whether to offer a model, from its `/api/show` probe. An answer decides and is remembered: its `capabilities` list
@@ -148,13 +163,18 @@ const ollamaLastAnswer = new Map<string, boolean>();
  * that got no answer says nothing of the model, so the last answer this process got for it at that address stands, and
  * a model never answered for is left out until a probe answers. The desktop host does the same (`ollama_offers`).
  */
-function ollamaOffers(url: string, name: string, show: Reply | undefined): boolean {
+function ollamaOffers(url: string, name: string, show: Reply | undefined): ProviderEntry | undefined {
   const key = `${url}\n${name}`;
-  if (!show) return ollamaLastAnswer.get(key) ?? false;
+  if (!show) return ollamaLastAnswer.get(key);
   const caps = show.ok ? (show.body as { capabilities?: unknown } | undefined)?.capabilities : undefined;
-  const offered = Array.isArray(caps) ? caps.includes("tools") : !/embed/i.test(name);
-  ollamaLastAnswer.set(key, offered);
-  return offered;
+  if (Array.isArray(caps) ? !caps.includes("tools") : /embed/i.test(name)) {
+    ollamaLastAnswer.delete(key);
+    return undefined;
+  }
+  const inputs = Array.isArray(caps) ? inputModalities(caps.map(c => c === "vision" ? "image" : c === "completion" ? "text" : c)) : undefined;
+  const entry = { id: name, inputModalities: inputs };
+  ollamaLastAnswer.set(key, entry);
+  return entry;
 }
 
 /** Ollama's models that can call tools; an Ollama from before `capabilities` keeps all but embedding models. */
@@ -164,23 +184,26 @@ export async function detectOllama(url: string, fetchFn: FetchFn): Promise<Agent
   const names = list(tags.body, "models").map((m) => field(m, "name")).filter((n): n is string => !!n);
   const kept = await Promise.all(names.map(async (name) => {
     const show = await request(fetchFn, `${url}/api/show`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: name }) });
-    return ollamaOffers(url, name, show) ? name : undefined;
+    return ollamaOffers(url, name, show);
   }));
   const v = field(version?.body, "version");
-  return ready("ollama", kept.filter((n): n is string => !!n).map((id) => ({ id })), v ? { version: v } : {});
+  return ready("ollama", kept.filter((entry) => entry !== undefined), v ? { version: v } : {});
 }
 
 /** LM Studio's language models, from its own list when it has one, else the OpenAI-style list without embedding models. */
 export async function detectLmStudio(url: string, fetchFn: FetchFn): Promise<AgentAvailability> {
   const own = await request(fetchFn, `${url}/api/v0/models`);
   if (own?.ok) {
-    const ids = list(own.body, "data").filter((m) => ["llm", "vlm"].includes(field(m, "type") ?? "")).map((m) => field(m, "id"));
-    return ready("lmstudio", ids.filter((id): id is string => !!id).map((id) => ({ id })));
+    return ready("lmstudio", list(own.body, "data").flatMap(m => {
+      const id = field(m, "id");
+      const type = field(m, "type");
+      if (!id || (type !== "llm" && type !== "vlm")) return [];
+      return [{ id, inputModalities: listedInputs(m) ?? (type === "vlm" ? ["text", "image"] : ["text"]) }];
+    }));
   }
   const openai = await request(fetchFn, `${url}/v1/models`);
   if (!openai?.ok) return { id: "lmstudio", installed: false };
-  const ids = list(openai.body, "data").map((m) => field(m, "id")).filter((id): id is string => !!id && !/embed/i.test(id));
-  return ready("lmstudio", ids.map((id) => ({ id })));
+  return ready("lmstudio", modelEntries(openai.body).map(({ id, inputModalities }) => ({ id, inputModalities })));
 }
 
 /** OpenRouter's models that can call tools, and whether it takes the key. The key goes only in the header. */
@@ -192,19 +215,19 @@ export async function detectOpenRouter(apiKey: string, fetchFn: FetchFn): Promis
   if (!models?.ok) return { id: "openrouter", installed: false };
   const entries = list(models.body, "data").flatMap((m) => {
     const id = field(m, "id");
-    return id ? [{ id, label: field(m, "name") }] : [];
+    return id ? [{ id, label: field(m, "name"), inputModalities: listedInputs(m) }] : [];
   });
   const refused = key?.status === 401 || key?.status === 403;
   return ready("openrouter", entries, { auth: "api_key", ...(refused ? { loggedIn: false } : {}) });
 }
 
 /** An Anthropic or OpenAI-style model list's entries: id and name, without embedding models. */
-function modelEntries(body: unknown): Array<{ id: string; label?: string }> {
+function modelEntries(body: unknown): ProviderEntry[] {
   return list(body, "data").flatMap((m) => {
     const id = field(m, "id");
     if (!id || /embed/i.test(id)) return [];
     const label = field(m, "display_name") ?? field(m, "name");
-    return [{ id, ...(label ? { label } : {}) }];
+    return [{ id, label, inputModalities: listedInputs(m) }];
   });
 }
 

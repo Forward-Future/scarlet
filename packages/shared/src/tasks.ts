@@ -1,7 +1,8 @@
 /** Requests: what the editor asked and pointed at, how a run of it went, and what a host is told and reports. */
 import { z } from "zod/v3";
 import { Author, Id, LocalTranscriptionModel, Seconds, TimeRange } from "@scarlet/timeline";
-import { AgentEffort, AgentId, AgentOptionId } from "./agents.js";
+import { AgentEffort, AgentId, AgentOptionId, ModelOptions } from "./agents.js";
+import { agentCapabilities } from "./capabilities.js";
 import { WATCH_SLOWEST } from "./inspection.js";
 import { SkillSlug } from "./skills.js";
 
@@ -263,6 +264,10 @@ export const Task = z.object({
   state: TaskState,
   createdBy: Author,
   hostId: Id.nullable().default(null),
+  /** The claiming host's inputs for this attempt, shared by its prompt and tools. */
+  inputModalities: ModelOptions.shape.inputModalities,
+  /** Preserve the host's default for this attempt without changing what the editor selected. */
+  hostDefaultModel: z.string().optional(),
   /** The skill a skill_from_change task produced, or a skill_edit task revised. */
   resultSkillId: Id.optional(),
   /** The approved rules a skill_edit task's save carried, when it saved several: one it left out goes back to the editor. */
@@ -409,6 +414,10 @@ export const Task = z.object({
   finishedAt: z.string().datetime().optional(),
 });
 export type Task = z.infer<typeof Task>;
+
+export function taskCapabilities(task: Pick<Task, "agent" | "model" | "hostDefaultModel" | "inputModalities"> | undefined, override?: string) {
+  return agentCapabilities(task?.agent, override, task?.model ?? task?.hostDefaultModel, task?.inputModalities);
+}
 
 export const ExpectedQuestion = z.object({ question: z.string(), questionAt: Task.shape.questionAt });
 export type ExpectedQuestion = z.infer<typeof ExpectedQuestion>;

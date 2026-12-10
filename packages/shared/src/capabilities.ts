@@ -102,7 +102,7 @@ const KNOWN: Record<string, AgentCapabilities> = {
   // claude -p then runs with tool search alone (--tools ToolSearch, no file tools); Claude models take images but not audio.
   // Plan: Claude Code 2.1.316 has TaskCreate and TaskUpdate (TodoWrite before it) only when --tools names them.
   claude: { images: true, audio: false, files: false, plan: false, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240, resume: true, unlistedDefault: true },
-  // codex exec has a writable workspace. It forwards MCP audio blocks, but only some models hear them (`HEARING_MODELS`).
+  // The catalog tells us when to send audio blocks through this client.
   // Plan: Codex 0.166 has update_plan only with tools.update_plan.enabled, and reports it as `todo_list` items.
   // Resume: a Codex run keeps its thread in a private Codex home beside its task folder, out of the user's own list.
   // Brief tools: Codex has no built-in deferred tool search like Claude Code; sending all ~80 full tool schemas
@@ -174,14 +174,6 @@ function validResultChars(value: unknown): value is number {
 }
 
 /**
- * Models that hear audio in a tool's result where their harness's other models don't. None now: Codex's
- * `gpt-6-astra-audio` did on 2026-11-22, but on 2026-12-03 OpenAI refused sound from Scarlet ("Audio input is not
- * supported for this request", as it did for `gpt-6.1-terra`), while taking the same clip from Codex's own CLI. The
- * refusal goes by the client's name, and Scarlet gives its own.
- */
-const HEARING_MODELS: Record<string, RegExp> = {};
-
-/**
  * Models that hear a WAV file opened through their harness's file viewer, where the harness also exposes third-party
  * models that don't. `agy` (`agent: "gemini"`) offers Claude and GPT models alongside Gemini; only Gemini models hear
  * WAV files opened there (2026-11-23: `agy` + `claude-opus-5-5` received `source_audio` WAVs it couldn't hear).
@@ -200,15 +192,16 @@ const VIDEO_FILE_MODELS: Record<string, RegExp> = {
   gemini: /^(?:models\/)?gemini-(?:4-(?:neon|carbon|argon)|pro-orchestrator(?:-neon)?)(?:-(?:minimal|low|medium|high|xhigh|max))?$/i,
 };
 
-/** Whether this model hears audio in a tool's result, though its harness's others don't. */
-export function modelHearsAudio(agent: string | undefined, model: string | undefined): boolean {
-  return !!(agent && model && Object.hasOwn(HEARING_MODELS, agent) && HEARING_MODELS[agent]!.test(model));
+/** Only enable inline sound on a transport that forwards audio blocks. */
+export function modelHearsAudio(agent: string | undefined, _model: string | undefined, inputs?: readonly string[]): boolean {
+  return agent === "codex" && !!inputs?.includes("audio");
 }
 
 /** Whether this model hears a WAV file opened with its harness's file viewer. Unset model means the harness's default. */
-export function modelHearsAudioFiles(agent: string | undefined, model: string | undefined): boolean {
+export function modelHearsAudioFiles(agent: string | undefined, model: string | undefined, inputs?: readonly string[]): boolean {
   const known = agent && Object.hasOwn(KNOWN, agent) ? KNOWN[agent] : undefined;
   if (!known?.audioFiles) return false;
+  if (inputs?.length) return inputs.includes("audio");
   if (!model) return true;
   return !Object.hasOwn(AUDIO_FILE_MODELS, agent!) || AUDIO_FILE_MODELS[agent!]!.test(model);
 }
@@ -219,9 +212,10 @@ export function canHear(caps: Pick<AgentCapabilities, "audio" | "audioFiles">): 
 }
 
 /** Whether this model watches a video file opened with its harness's file viewer. Unset model means the harness's default. */
-export function modelWatchesVideoFiles(agent: string | undefined, model: string | undefined): boolean {
+export function modelWatchesVideoFiles(agent: string | undefined, model: string | undefined, inputs?: readonly string[]): boolean {
   const known = agent && Object.hasOwn(KNOWN, agent) ? KNOWN[agent] : undefined;
   if (!known?.videoFiles) return false;
+  if (inputs?.length) return inputs.includes("video") && inputs.includes("audio");
   if (!model) return true;
   return !Object.hasOwn(VIDEO_FILE_MODELS, agent!) || VIDEO_FILE_MODELS[agent!]!.test(model);
 }
@@ -234,8 +228,8 @@ export interface ModelAbilities {
 }
 
 /** What this model can see and hear of the footage when it runs a request, with its harness's own tools. */
-export function modelAbilities(agent: string | undefined, model: string | undefined): ModelAbilities {
-  const caps = workspaceCapabilities(agentCapabilities(agent, undefined, model));
+export function modelAbilities(agent: string | undefined, model: string | undefined, inputs?: readonly string[]): ModelAbilities {
+  const caps = workspaceCapabilities(agentCapabilities(agent, undefined, model, inputs));
   return { images: caps.images, audio: canHear(caps), video: !!caps.videoFiles && caps.files };
 }
 
@@ -255,8 +249,28 @@ export type ListenResult =
   | { state: "failed"; error: string; by: Listener }
   | { state: "unavailable"; reason: string };
 
-/** What the listening setting needs to know of a host's agent. */
-type SignedInAgent = { id: string; installed: boolean; loggedIn?: boolean; model?: string; models?: string[] };
+type SignedInAgent = {
+  id: string;
+  installed: boolean;
+  loggedIn?: boolean;
+  model?: string;
+  models?: string[];
+  modelOptions?: Record<string, { inputModalities?: string[] }>;
+};
+
+function inputsFor(a: SignedInAgent, model: string | undefined) {
+  return a.modelOptions?.[model ?? a.model ?? ""]?.inputModalities;
+}
+
+/** Use a single signed-in host's entry. A named choice never borrows the default's inputs. */
+export function modelInputModalities(agents: readonly SignedInAgent[], agent: string | undefined, model: string | undefined): string[] | undefined {
+  for (const a of agents) {
+    if (a.id !== agent || !a.installed || a.loggedIn === false) continue;
+    const inputs = inputsFor(a, model);
+    if (inputs?.length) return inputs;
+  }
+  return undefined;
+}
 
 /**
  * The editor's listening setting: "auto" for the best model signed in that can hear (`listenerAmong`), "off" for none,
@@ -276,26 +290,33 @@ export function modelDisplayName(by: { agent: string; model?: string; label?: st
 /** The setting's value for one model: "agent:model", or "agent:default" for its CLI's own default model. */
 export const listenerKey = (listener: Listener): ListeningSetting => `${listener.agent}:${listener.model ?? "default"}`;
 
-/** Every model signed in on these agents that can hear, Gemini's first, for the editor to pick from. */
-export function hearingModels(agents: ReadonlyArray<SignedInAgent>): Listener[] {
+/** The two menus and automatic selection use the same eligibility test, per host. */
+function mediaModels(agents: readonly SignedInAgent[], medium: "audio" | "video", automatic = false): Listener[] {
   const usable = agents.filter(a => a.installed && a.loggedIn !== false);
   const seen = new Set<string>();
   const out: Listener[] = [];
   for (const a of [...usable.filter(a => a.id === "gemini"), ...usable.filter(a => a.id !== "gemini")]) {
     const listed = [a.model, ...(a.models ?? [])].filter((m): m is string => !!m);
-    const models = listed.filter(m => a.id === "gemini" ? modelHearsAudioFiles(a.id, m) : modelHearsAudio(a.id, m));
-    for (const model of models) {
-      if (seen.has(`${a.id}:${model}`)) continue;
-      seen.add(`${a.id}:${model}`);
-      out.push({ agent: a.id, model });
-    }
-    // Gemini whose CLI lists no models still hears, on its own default.
-    if (a.id === "gemini" && !listed.length && !seen.has("gemini:")) {
-      seen.add("gemini:");
-      out.push({ agent: "gemini" });
+    for (const model of listed.length ? listed : [undefined]) {
+      const key = `${a.id}:${model ?? ""}`;
+      if (seen.has(key)) continue;
+      const inputs = inputsFor(a, model);
+      const supported = medium === "audio"
+        ? modelHearsAudio(a.id, model, inputs) || modelHearsAudioFiles(a.id, model, inputs)
+        : modelWatchesVideoFiles(a.id, model, inputs);
+      if (!supported) continue;
+      // Keep the file viewer's own default for older catalogs that list no default or media inputs.
+      const useDefault = automatic && !a.model && !inputs && modelHearsAudioFiles(a.id, model);
+      out.push(model && !useDefault ? { agent: a.id, model } : { agent: a.id });
+      if (automatic) return out;
+      seen.add(key);
     }
   }
   return out;
+}
+
+export function hearingModels(agents: readonly SignedInAgent[]): Listener[] {
+  return mediaModels(agents, "audio");
 }
 
 /**
@@ -308,27 +329,8 @@ export function chooseListener(agents: ReadonlyArray<SignedInAgent>, setting: st
   return hearingModels(agents).find(l => listenerKey(l) === setting);
 }
 
-/**
- * The model that listens for a request whose own model can't hear, among the agents the editor's hosts have signed in:
- * Gemini first, which caught the most of the editor's own slips (6 of 9 on 40 labelled spots, 2026-11-22), then any
- * other model that hears (`HEARING_MODELS`). None when no host has one.
- */
-export function listenerAmong(agents: ReadonlyArray<SignedInAgent>): Listener | undefined {
-  const usable = agents.filter(a => a.installed && a.loggedIn !== false);
-  for (const gemini of usable.filter(a => a.id === "gemini")) {
-    if (gemini.model) {
-      if (modelHearsAudioFiles("gemini", gemini.model)) return { agent: "gemini", model: gemini.model };
-      const heard = (gemini.models ?? []).find(m => modelHearsAudioFiles("gemini", m));
-      if (heard) return { agent: "gemini", model: heard };
-    } else if (!gemini.models?.length || gemini.models.some(m => modelHearsAudioFiles("gemini", m))) {
-      return { agent: "gemini" };
-    }
-  }
-  for (const a of usable) {
-    const model = [a.model, ...(a.models ?? [])].find(m => modelHearsAudio(a.id, m));
-    if (model) return { agent: a.id, model };
-  }
-  return undefined;
+export function listenerAmong(agents: readonly SignedInAgent[]): Listener | undefined {
+  return mediaModels(agents, "audio", true)[0];
 }
 
 /** What a request saw through the model that watches for it (`POST /projects/:id/watch`). */
@@ -338,24 +340,8 @@ export type WatchResult =
   | { state: "failed"; error: string; by: Listener }
   | { state: "unavailable"; reason: string };
 
-/** Every model signed in on these agents that watches video, Gemini's first, for the editor to pick from. */
-export function watchingModels(agents: ReadonlyArray<SignedInAgent>): Listener[] {
-  const usable = agents.filter(a => a.installed && a.loggedIn !== false);
-  const seen = new Set<string>();
-  const out: Listener[] = [];
-  for (const a of [...usable.filter(a => a.id === "gemini"), ...usable.filter(a => a.id !== "gemini")]) {
-    const listed = [a.model, ...(a.models ?? [])].filter((m): m is string => !!m);
-    for (const model of listed.filter(m => modelWatchesVideoFiles(a.id, m))) {
-      if (seen.has(`${a.id}:${model}`)) continue;
-      seen.add(`${a.id}:${model}`);
-      out.push({ agent: a.id, model });
-    }
-    if (!listed.length && modelWatchesVideoFiles(a.id, undefined) && !seen.has(`${a.id}:`)) {
-      seen.add(`${a.id}:`);
-      out.push({ agent: a.id });
-    }
-  }
-  return out;
+export function watchingModels(agents: readonly SignedInAgent[]): Listener[] {
+  return mediaModels(agents, "video");
 }
 
 /** Whether this agent's harness carries a run on in its own session (`resume`). */
@@ -455,12 +441,15 @@ export function chooseImageGenerator(agents: ReadonlyArray<SignedInAgent>, setti
   return models.find(l => listenerKey(l) === setting);
 }
 
-export function agentCapabilities(agent: string | undefined, override?: Partial<AgentCapabilities> | string, model?: string): AgentCapabilities {
+export function agentCapabilities(agent: string | undefined, override?: Partial<AgentCapabilities> | string, model?: string, inputs?: readonly string[]): AgentCapabilities {
   const known = (agent && Object.hasOwn(KNOWN, agent) && KNOWN[agent]) || UNKNOWN;
-  let base = modelHearsAudio(agent, model) ? { ...known, audio: true } : known;
-  if (!base.images && modelSeesImages(agent, model)) base = { ...base, images: true };
-  if (base.audioFiles && !modelHearsAudioFiles(agent, model)) base = { ...base, audioFiles: false };
-  if (base.videoFiles && !modelWatchesVideoFiles(agent, model)) base = { ...base, videoFiles: false };
+  const base = {
+    ...known,
+    images: inputs?.length ? inputs.includes("image") : known.images || modelSeesImages(agent, model),
+    audio: known.audio || modelHearsAudio(agent, model, inputs),
+    ...(known.audioFiles && { audioFiles: modelHearsAudioFiles(agent, model, inputs) }),
+    ...(known.videoFiles && { videoFiles: modelWatchesVideoFiles(agent, model, inputs) }),
+  };
   let extra: Partial<AgentCapabilities> = {};
   if (typeof override === "string" && override.trim()) {
     try {

@@ -12,7 +12,7 @@ import { AREA_HOLDS_AT, AREA_PICTURE_CHANGE, AREA_SIDES, SHOW_EDGE_HEIGHT, SHOW_
 import type { Ctx } from "../context.js";
 import { badRequest, notFound } from "../errors.js";
 import { waitFor } from "../events.js";
-import { agentCapabilities, areaAt, wholePicture } from "@scarlet/shared";
+import { taskCapabilities, areaAt, wholePicture } from "@scarlet/shared";
 import { atomicWriteFile, errorMessage, rememberLast } from "../util.js";
 import { clip, humanDuration } from "../logText.js";
 import { FINISHED_TASK, areaCheckSaved, createTask } from "./tasks.js";
@@ -181,7 +181,7 @@ export async function askAreas(ctx: Ctx, media: VideoMedia, opts: { seconds: num
     return { asked: 0, answered: 0, waiting: 0 };
   }
   // A model that can't see pictures can't look at a frame. Said so, the save goes ahead and reports what no area covers.
-  if (!agentCapabilities(asker.agent, (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS, asker.model).images) {
+  if (!taskCapabilities(asker, (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS).images) {
     return { asked: 0, answered: 0, waiting: 0, cannotLook: true };
   }
   const deadline = Date.now() + opts.waitMs;
