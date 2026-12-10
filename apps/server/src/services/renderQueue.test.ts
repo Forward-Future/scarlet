@@ -2341,7 +2341,7 @@ it("aborts draining caches and throttles background work when memory pressure ri
   const spec = ctx.renders.request({ projectId: project.id, version, kind: "playback", quality: "preview", range: { start: 0, end: 4 }, speculative: true }, "guess");
   await vi.waitFor(() => expect(specSignal).toBeDefined());
 
-  // Low memory immediately aborts draining caches; critical memory also cancels speculative preparation.
+  // Low memory aborts draining caches. Critical pressure also suspends guesses without losing their readers.
   limits = { concurrency: 1, burst: 0, lowMemory: true };
   ctx.renders.onMemoryChange();
   expect(fullSignal!.aborted).toBe(true);
@@ -2349,7 +2349,57 @@ it("aborts draining caches and throttles background work when memory pressure ri
   expect(lines.some(line => line.includes("reason=low_memory"))).toBe(true);
   finishFull();
   await settle();
+  expect(ctx.repos.renders.get(spec.id)?.state).toBe("queued");
+  ctx.renders.release(spec.id, "guess");
   expect(ctx.repos.renders.get(spec.id)?.state).toBe("cancelled");
+});
+
+it("keeps playback responsive through a flood of background requests, then resumes the original readers", async () => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 6, concurrencyChosen: true } });
+  const settings = ctx.settings();
+  const sample = machine.effectiveRenderLimits;
+  let available = 8;
+  vi.spyOn(machine, "effectiveRenderLimits").mockImplementation(() => sample(settings, {
+    system: "darwin", memory: 16 * 1024 ** 3, available: available * 1024 ** 3, compressorRatio: 0,
+  }));
+  const draw = vi.spyOn(ctx.render, "renderPlaybackSegment");
+  const unfinished = new Set<AbortSignal>();
+  draw.mockImplementation(async (_p, _t, _r, _cache, file, { signal }) => {
+    if (unfinished.size < 4 && draw.mock.calls.length <= 4) {
+      unfinished.add(signal!);
+      await new Promise<void>(resolve => signal!.addEventListener("abort", () => resolve(), { once: true }));
+      return;
+    }
+    writeFileSync(file, "fragment");
+  });
+  const input = (i: number) => ({
+    ...section(), kind: "playback" as const, quality: "preview" as const, range: { start: i, end: i + 0.5 },
+    playbackPriority: i % 2 ? "standby" as const : "next" as const,
+  });
+  const readers = Array.from({ length: 4 }, (_, i) => ctx.renders.request(input(i), "reader-" + i));
+  await vi.waitFor(() => expect(unfinished.size).toBe(4));
+  available = 0.8;
+  ctx.renders.onMemoryChange();
+  await settle();
+  expect([...unfinished].every(signal => signal.aborted)).toBe(true);
+  for (let i = 4; i < 30; i++) readers.push(ctx.renders.request(input(i), "reader-" + i));
+  for (let i = 0; i < 10; i++) ctx.renders.onMemoryChange();
+  expect(draw).toHaveBeenCalledTimes(4);
+  expect(readers.every(r => ctx.repos.renders.get(r.id)?.state === "queued")).toBe(true);
+  ctx.renders.setPlaybackPriority(readers[2]!.id, "reader-2", "playback");
+  await settle();
+  expect(ctx.repos.renders.get(readers[2]!.id)?.state).toBe("done");
+  expect(draw).toHaveBeenCalledTimes(5);
+  available = 1.8;
+  ctx.renders.onMemoryChange();
+  await settle();
+  expect(draw).toHaveBeenCalledTimes(5);
+  available = 8;
+  ctx.renders.onMemoryChange();
+  await settle();
+  expect(readers.every(r => ctx.repos.renders.get(r.id)?.state === "done")).toBe(true);
+  expect(draw).toHaveBeenCalledTimes(34);
 });
 
 /**

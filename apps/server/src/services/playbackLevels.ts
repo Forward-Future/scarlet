@@ -36,6 +36,7 @@ export class PlaybackLevels {
   private readonly streams = new Map<string, Promise<boolean>>();
   private readonly waiting = new Map<string, { ready: boolean; signal: AbortSignal; run(): Promise<void> }>();
   private active?: string;
+  private lowMemory = false;
   /** Mixes that failed, by `mixKey`: the files they read (`inputs`), how often in a row, and when to try again. */
   private readonly failed = new Map<string, { inputs: string; tries: number; until: number }>();
 
@@ -103,8 +104,15 @@ export class PlaybackLevels {
     this.start();
   }
 
+  /** A temporary mix already plays, so a new whole-video measurement can wait for room. */
+  pauseForMemory(low: boolean) {
+    if (low === this.lowMemory) return;
+    this.lowMemory = low;
+    if (!low) this.start();
+  }
+
   private start() {
-    if (this.active) return;
+    if (this.active || this.lowMemory) return;
     const next = [...this.waiting].find(([, job]) => job.ready);
     if (!next) return;
     const [key, job] = next;

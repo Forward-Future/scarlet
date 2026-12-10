@@ -11,6 +11,7 @@ import { errorMessage } from "../util.js";
 import type { MediaWithStatus } from "../repo/projects.js";
 import { fullProxyVariants, legacyFullPicture, previewIdentity, sourceCheckpointDir } from "./previewPictures.js";
 import { editorFirst } from "./editorFirst.js";
+import { effectiveRenderLimits, type RenderLimits } from "./machine.js";
 
 type SourceMedia = MediaWithStatus & { projectId: string };
 type SourcePlaybackCache = PlaybackCacheStatus & Pick<SourceCacheStatus, "queued">;
@@ -92,7 +93,7 @@ class SourcePreviews {
 
   async full(ctx: Ctx, media: SourceMedia, prepare: boolean, poll?: CachePoll): Promise<{ status: SourcePlaybackCache; run?: Promise<void> }> {
     if (media.kind !== "video" && !(media.kind === "graphic" && media.duration && media.fps)) throw badRequest("not_video", "Choose a video to cache.");
-    const signal = prepare ? ctx.mediaSignal(media.projectId) : undefined;
+    const mediaSignal = prepare ? ctx.mediaSignal(media.projectId) : undefined;
     const { identity, target: { file, height, suffix }, readyFile, ext } = await this.fullTarget(ctx, media, undefined, poll);
     const request = poll ? poll.requests.get(media.id) :
       ctx.db.prepare("SELECT worker_pid FROM source_cache_requests WHERE media_id = ?").get(media.id) as CacheRequest | undefined;
@@ -104,8 +105,13 @@ class SourcePreviews {
     const existing = this.fullJobs.get(file);
     if (existing?.state === "caching") return { status: existing, run: this.fullRuns.get(file) };
     if (active) return { status: { state: "caching" } };
-    if (!signal) return { status: existing ?? { state: "uncached" } };
-    if (signal.aborted) return { status: request ? { state: "uncached", queued: true } : existing ?? { state: "uncached" } };
+    if (!mediaSignal) return { status: existing ?? { state: "uncached" } };
+    if (mediaSignal.aborted) return { status: request ? { state: "uncached", queued: true } : existing ?? { state: "uncached" } };
+    // A direct cache request and the automatic queue both reach this point after asynchronous file checks.
+    if (effectiveRenderLimits(ctx.settings()).lowMemory) {
+      queueSourceProxies(ctx, [media.id]);
+      return { status: { state: "uncached", queued: true } };
+    }
     // Only one engine publishes or cleans up a recording's checkpoint directory.
     const claimed = ctx.db.prepare(`INSERT INTO source_cache_requests (media_id, worker_pid)
       SELECT m.id, ? FROM media m JOIN projects p ON p.id = m.project_id
@@ -113,6 +119,9 @@ class SourcePreviews {
       ON CONFLICT(media_id) DO UPDATE SET worker_pid = excluded.worker_pid WHERE worker_pid IS ?`)
       .run(process.pid, media.id, request?.worker_pid ?? null);
     if (!claimed.changes) return { status: { state: "caching" } };
+    let pressure = proxyStops.get(ctx);
+    if (!pressure || pressure.signal.aborted) proxyStops.set(ctx, pressure = new AbortController());
+    const signal = AbortSignal.any([mediaSignal, pressure.signal]);
     const job: SourcePlaybackCache = { state: "caching", progress: 0 };
     this.fullJobs.set(file, job);
     const run = ctx.track((async () => {
@@ -121,7 +130,7 @@ class SourcePreviews {
       const timeLeft = cacheTimeLeft();
       const started = performance.now();
       const target = `media=${logId(media.id)} project=${logId(media.projectId)} height=${height}`;
-      const result = (outcome: "done" | "failed" | "interrupted", reason?: "shutdown" | "media_stopped") => {
+      const result = (outcome: "done" | "failed" | "interrupted", reason?: "shutdown" | "media_stopped" | "low_memory") => {
         ctx.log(`[media] proxy_finished ${target} outcome=${outcome} elapsed_ms=${Math.round(performance.now() - started)}` +
           (reason ? ` reason=${reason}` : ""));
       };
@@ -157,7 +166,7 @@ class SourcePreviews {
           job.queued = true;
           delete job.progress;
           this.fullJobs.delete(file);
-          result("interrupted", ctx.shutdown.aborted ? "shutdown" : "media_stopped");
+          result("interrupted", ctx.shutdown.aborted ? "shutdown" : mediaSignal.aborted ? "media_stopped" : "low_memory");
         } else {
           job.state = "failed";
           result("failed");
@@ -300,6 +309,18 @@ export const sourcePreviews = new SourcePreviews();
 /** The videos waiting for a full preview copy, in the order they are made, one at a time, and the one being made. */
 type ProxyQueue = { queued: Set<string>; waiting: string[]; worker?: Promise<void> };
 const proxyQueue = new WeakMap<Ctx, ProxyQueue>();
+const proxyStops = new WeakMap<Ctx, AbortController>();
+
+/** Full source copies run outside the render queue. Keep their checkpoints and resume in order. */
+export function sourcePreviewMemoryChanged(ctx: Ctx, limits: RenderLimits) {
+  if (limits.lowMemory) {
+    if (limits.concurrency === 1) proxyStops.get(ctx)?.abort();
+    return;
+  }
+  const q = proxyQueue.get(ctx);
+  if (q?.waiting.length) makeProxiesInTurn(ctx, q);
+}
+
 // A monitor lookup can arrive just before its source joins the queue. Keep only recent positions and
 // never let a stale seek hold up the rest of a recording or survive an engine restart.
 const positions = new WeakMap<Ctx, Map<string, { time: number; until: number }>>();
@@ -388,18 +409,21 @@ function queueSourceProxies(ctx: Ctx, mediaIds: string[]): void {
 
 /** Make the waiting copies one after another, front of the line first, until none is left. */
 function makeProxiesInTurn(ctx: Ctx, q: ProxyQueue): void {
-  if (q.worker) return;
+  if (q.worker || ctx.shutdown.aborted || effectiveRenderLimits(ctx.settings()).lowMemory) return;
   q.worker = (async () => {
     for (let id = q.waiting.shift(); id !== undefined; id = q.waiting.shift()) {
       try {
-        // Nothing to cache after all, so nothing is left waiting.
         // A source proxy speeds later previews. Nobody waits for it, so it yields to the editor's playback.
-        if (!(await editorFirst.run(() => true, () => cacheInTurn(ctx, id!)))) ctx.db.prepare("DELETE FROM source_cache_requests WHERE media_id = ? AND worker_pid IS NULL").run(id);
+        const result = await editorFirst.run(() => true, () => cacheInTurn(ctx, id!));
+        if (result === "deferred") {
+          q.waiting.unshift(id);
+          break;
+        }
+        if (!result) ctx.db.prepare("DELETE FROM source_cache_requests WHERE media_id = ? AND worker_pid IS NULL").run(id);
       } catch (error) {
         if (!ctx.shutdown.aborted) ctx.log(`[media] ${id} couldn’t prepare its source proxy: ${error}`);
-      } finally {
-        q.queued.delete(id);
       }
+      q.queued.delete(id);
     }
   })().finally(() => {
     q.worker = undefined;
@@ -434,12 +458,13 @@ export function wantSourceProxy(ctx: Ctx, mediaId: string, kind: string, sourceT
 }
 
 /** One queued video's turn. False when it isn't a video Scarlet can cache, so its request can go. */
-async function cacheInTurn(ctx: Ctx, id: string): Promise<boolean> {
+async function cacheInTurn(ctx: Ctx, id: string): Promise<boolean | "deferred"> {
   // A quit or a pause keeps the request for the next launch or resume.
   if (ctx.shutdown.aborted) return true;
   const media = ctx.repos.projects.getMedia(id);
   if (!isCacheableSource(media, ctx.settings().render.previewHeight)) return false;
   while (!ctx.mediaSignal(media.projectId).aborted) {
+    if (effectiveRenderLimits(ctx.settings()).lowMemory) return "deferred";
     const { status, run } = await sourcePreviews.full(ctx, media, true);
     await run;
     // A turn still in the queue owns its own retry if the pause ended before its worker handed back the job.
