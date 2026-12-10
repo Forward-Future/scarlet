@@ -5,6 +5,7 @@ import { editorFirst } from "./services/editorFirst.js";
 import { AnalysisCache } from "./services/analysisCache.js";
 import type { ServerSettings } from "@scarlet/shared";
 import type { JoinFades, Transcript } from "@scarlet/timeline";
+import { backUpLibrary } from "./libraryRecovery.js";
 import { openDb, type Db } from "./db.js";
 import { startWalCheckpointer } from "./walCheckpointer.js";
 import { Bus } from "./events.js";
@@ -158,7 +159,7 @@ export interface ServerOptions {
   render?: RenderAdapter;
   /** Make complete GPU proxies for footage in the background (the desktop engine). */
   prepareSourceProxies?: boolean;
-  /** Move SQLite checkpoints off the serving thread while the engine is running. */
+  /** Run desktop database maintenance, including startup backups and background checkpoints. */
   backgroundCheckpoints?: boolean;
   /** Look up prices for models the shipped price list doesn't have. */
   modelPrices?: { fetch?: typeof fetch };
@@ -241,6 +242,7 @@ export interface Ctx {
 export function createContext(options: ServerOptions): Omit<Ctx, "renders"> {
   const paths = new Paths(options.dataDir);
   startupFileAccess("library", () => paths.ensureRoot(), options.log ?? console.log);
+  const snapshot = options.backgroundCheckpoints ? backUpLibrary(paths.db, options.log ?? console.log) : undefined;
   // The library's schema changes go to this engine's log too.
   const db = openDb(paths.db, options.log ?? (m => console.log(m)));
   const env = options.env ?? process.env;
@@ -367,6 +369,7 @@ export function createContext(options: ServerOptions): Omit<Ctx, "renders"> {
       } catch {
         // It stays, as after a kill.
       }
+      await snapshot;
       await checkpointer?.stop();
       await closeCaptionBrowsers();
       // Shutdown work can still record an event. Read the final privacy preference before closing the library.

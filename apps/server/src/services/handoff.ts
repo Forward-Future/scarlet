@@ -84,7 +84,7 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
   let mediaBytes = 0;
   const root = ctx.paths.media(project.id);
   for (const [i, asset] of assets.entries()) {
-    const file = await resolveMediaFileAsync(root, asset);
+    const file = await resolveMediaFileAsync(root, asset, signal, { retryMissing: true });
     const info = file ? await stat(file, { bigint: true }).catch(() => undefined) : undefined;
     if (!file || !info) {
       throw badRequest("handoff_media_missing", isLinkedMedia(asset)

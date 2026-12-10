@@ -49,7 +49,12 @@ it("runs as many render jobs as the computer has room for, unless someone chose 
   expect(effectiveRenderLimits(saved, { cores: 32, memory: 96 * GB, available: 24 * GB, compressorRatio: 0.48, system: "darwin" })).toEqual({ concurrency: 1, burst: 0, lowMemory: true });
   expect(effectiveRenderLimits(saved, { cores: 18, memory: 36 * GB, available: 1.5 * GB, system: "darwin" })).toEqual({ concurrency: 2, burst: 0, lowMemory: true });
   expect(effectiveRenderLimits(saved, { cores: 16, memory: 32 * GB, available: 1.2 * GB, system: "linux" })).toEqual({ concurrency: 2, burst: 0, lowMemory: true });
-  expect(effectiveRenderLimits({ render: { ...saved.render, concurrency: 6, concurrencyChosen: true } }, { cores: 18, memory: 36 * GB, available: 0.2 * GB, system: "darwin" })).toEqual({ concurrency: 6, burst: 0, lowMemory: false });
+  const chosen = { render: { ...saved.render, concurrency: 6, concurrencyChosen: true } };
+  const laptop = { cores: 8, memory: 16 * GB, system: "darwin" };
+  expect(effectiveRenderLimits(chosen, { ...laptop, available: 0.8 * GB })).toEqual({ concurrency: 1, burst: 0, lowMemory: true });
+  expect(effectiveRenderLimits(chosen, { ...laptop, available: 1.8 * GB })).toEqual({ concurrency: 2, burst: 0, lowMemory: true });
+  expect(effectiveRenderLimits(chosen, { ...laptop, available: 8 * GB })).toEqual({ concurrency: 6, burst: 0, lowMemory: false });
+  expect(effectiveRenderLimits({ render: { ...chosen.render, concurrency: 1 } }, { ...laptop, available: 1.8 * GB }).concurrency).toBe(1);
   // Modern macOS vm_stat: dirty anonymous pages in `Pages inactive` must not be counted as free memory.
   const saturatedMac = [
     "Mach Virtual Memory Statistics: (page size of 16384 bytes)",

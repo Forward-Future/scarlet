@@ -701,6 +701,52 @@ it("auditions only a short audio range from the selected project before any edit
   await expect(client.sourceAudio(projectId, { ...request, to: 9 })).rejects.toMatchObject({ status: 400 });
 });
 
+it("reviews and undoes a batch of framing-only plans as one change", async () => {
+  const { ctx } = workspace;
+  const { id } = ctx.repos.projects.insert(createProject("Reframe both shots", { width: 320, height: 180, fps: 25 }));
+  ctx.paths.ensureProject(id);
+  await copyFile(join(ctx.paths.media(projectId), "sample.mp4"), join(ctx.paths.media(id), "shots.mp4"));
+  ctx.repos.projects.putMedia(id, { id: "shots", kind: "video", name: "Shots", path: "shots.mp4",
+    hasAudio: true, duration: 4, fps: 25, width: 320, height: 180 }, "ready");
+  const original = emptyTimeline(id);
+  original.tracks[0]!.clips = [makeMediaClip("shots", 0, 2, 0, { id: "a" }), makeMediaClip("shots", 2, 4, 2, { id: "b" })];
+  const version = storeVersion(ctx, id, original, { parent: null }).version;
+  ctx.repos.projects.initializeHead(id, null, version);
+  const editor = new Client({ name: "test", version: "1" });
+  const [engineSide, editorSide] = InMemoryTransport.createLinkedPair();
+  const server = createScarletMcpServer(client, { projectId: id, author: { type: "agent", name: "Editor" }, fetch: fetchFromWorkspace });
+  await server.connect(engineSide);
+  await editor.connect(editorSide);
+  try {
+    const propose = async () => await editor.callTool({ name: "timeline_propose", arguments: {
+      description: "Framed both shots", reason: "Make each detail fill the picture.", intent: "suggestion", fromVersion: version,
+      framing: [
+        { mediaId: "shots", framings: [{ at: 0, show: [0, 0, 50, 50], over: 0 }], to: 2 },
+        { mediaId: "shots", framings: [{ at: 2, show: [50, 50, 100, 100], over: 0 }], to: 4 },
+      ],
+    } }) as CallToolResult;
+    const unchecked = await propose();
+    expect(unchecked.isError).toBe(true);
+    expect(unchecked.content[0]).toMatchObject({ text: expect.stringContaining("screen_area") });
+    expect((await client.changes(id)).changes).toEqual([]);
+    await editor.callTool({ name: "media_frame", arguments: { mediaId: "shots", t: .05, width: 320 } });
+    await editor.callTool({ name: "screen_area", arguments: { mediaId: "shots", set: [{ at: .05, area: [0, 0, 100, 100] }] } });
+    const proposal = await propose();
+    const text = proposal.content.find(block => block.type === "text")?.text ?? "";
+    expect(proposal.isError, text).toBeFalsy();
+    const saved = JSON.parse(text);
+    expect((await client.changes(id)).changes).toMatchObject([{ id: saved.changeId, fromVersion: version, state: "ready" }]);
+    expect(ctx.repos.projects.header(id)!.head).toBe(version);
+    await client.approveChange(saved.changeId);
+    const { timeline } = await client.timeline(id);
+    expect(timeline.tracks[0]!.clips).toMatchObject([
+      { id: "a", transform: { cropRight: .5 } }, { id: "b", transform: { cropLeft: .5 } },
+    ]);
+    await client.historyEdit(id, timeline.version, "revert", timeline.version, "main");
+    expect((await client.timeline(id)).timeline.tracks).toEqual(original.tracks);
+  } finally { await editor.close(); }
+});
+
 it("requires another look before framing a shot whose overlay changed sides", async () => {
   const { ctx } = workspace;
   const { id } = ctx.repos.projects.insert(createProject("Framing", { width: 320, height: 180, fps: 25 }));

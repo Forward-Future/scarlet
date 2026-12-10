@@ -38,6 +38,7 @@ import { resolveFolderVideo } from "../services/videoFolders.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { annotateMissingMedia } from "../services/mediaPath.js";
 import { latestTranscription, settleAlignment, startTranscription, transcriptionHeld } from "../services/transcription.js";
+import { waveformPauses } from "../services/waveformPauses.js";
 import { getWaveform, readWaveformCache } from "../services/waveforms.js";
 import { fixTranscriptWords } from "../services/transcriptFix.js";
 import { recordingSpeechActivity } from "../services/recordingAudio.js";
@@ -717,6 +718,13 @@ export function mediaRoutes(ctx: Ctx) {
     const to = numberParam(c.req.query("to"), "to", duration);
     const points = Math.min(20000, Math.max(1, Math.floor(numberParam(c.req.query("points"), "points", 1000))));
     const wf = ctx.render.waveformFromCache(cache, from, to, points);
+    const thresholdDb = optionalNumberParam(c.req.query("thresholdDb"), "thresholdDb");
+    const minSilence = numberParam(c.req.query("minSilence"), "minSilence", 0.25);
+    if (thresholdDb !== undefined && (thresholdDb > 0 || minSilence < 0 || from < 0 || to <= from)) {
+      throw badRequest("bad_pause_range", "Choose a positive range, a threshold at or below 0 dBFS and a non-negative pause duration.");
+    }
+    const pauses = thresholdDb === undefined ? undefined : waveformPauses(cache, from, to, thresholdDb, minSilence,
+      (start, end) => transcripts.read(media, Math.max(0, start - 2), end + 2, false));
     if (c.req.query("speechActivity") === "1") {
       // A video container can run slightly past its audio stream; accept ranges up to either duration and read speech up to the audio end.
       const maxDuration = Math.max(duration, media.duration ?? duration);
@@ -725,7 +733,7 @@ export function mediaRoutes(ctx: Ctx) {
       }
       const speechTo = Math.min(to, cache.duration);
       if (from >= speechTo) {
-        return c.json({ mediaId: media.id, from, to, ...wf, speechActivity: [] });
+        return c.json({ mediaId: media.id, from, to, ...wf, ...pauses, speechActivity: [] });
       }
       const file = await resolveMediaFileAsync(ctx.paths.media(media.projectId), media);
       if (!file) throw notFound("source file");
@@ -734,7 +742,7 @@ export function mediaRoutes(ctx: Ctx) {
       const key = JSON.stringify(["vad", file, media.hash, info.size, info.ctimeMs, info.mtimeMs, from, speechTo, heardAudioKey(audio)]);
       // Up to a minute, read because someone asked: a running edit checks its joins with it while caching is paused too.
       const spans = await speech.get(key, () => ctx.track(recordingSpeechActivity(ctx, file, from, speechTo, ctx.projectSignal(media.projectId), audio), media.projectId));
-      return c.json({ mediaId: media.id, from, to, ...wf, speechActivity: spans });
+      return c.json({ mediaId: media.id, from, to, ...wf, ...pauses, speechActivity: spans });
     }
     if (c.req.query("format") === "peaks-f64le") {
       // Legacy JSON caches may contain more precision than the current float32 cache.
@@ -742,7 +750,7 @@ export function mediaRoutes(ctx: Ctx) {
       for (let i = 0; i < wf.peaks.length; i++) data.setFloat64(i * 8, wf.peaks[i]!, true);
       return c.body(data.buffer, 200, { "Content-Type": "application/octet-stream" });
     }
-    return c.json({ mediaId: media.id, from, to, peaks: wf.peaks, rms: wf.rms });
+    return c.json({ mediaId: media.id, from, to, peaks: wf.peaks, rms: wf.rms, ...pauses });
   });
 
   r.on("GET", ["/media/:mediaId/transcript", "/projects/:projectId/media/:mediaId/transcript"], async (c) => {

@@ -113,7 +113,7 @@ pub const SCARLET_TOOLS: &[&str] = &[
     "timeline_crossfade_audio", "timeline_transition", "timeline_framing", "timeline_picture_sync", "version_create",
     "mix_list", "mix_manage", "version_history", "version_restore",
     "transcript_get", "transcript_search", "timeline_transcript", "timeline_join_audit", "waveform_get", "sound_picture",
-    "transcript_fix", "media_profile", "music_beats", "audio_sync", "dialogue_scan", "dialogue_check_join", "dialogue_check_repeats", "dialogue_apply_cuts",
+    "transcript_fix", "media_profile", "mix_loudness", "music_beats", "audio_sync", "dialogue_scan", "dialogue_check_join", "dialogue_check_repeats", "dialogue_apply_cuts",
     "dialogue_review_inspect", "dialogue_review_save", "dialogue_revise_cut",
     "screen_text", "screen_reading", "screen_motion",
     "faces", "lip_sync", "multicam_analyze",

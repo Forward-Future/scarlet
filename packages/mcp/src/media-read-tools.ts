@@ -308,7 +308,7 @@ export function registerMediaReadTools(deps: MediaReadToolsDeps) {
     if (suggestCuts && to > from + 60) throw new Error("suggestCuts reads at most 60 source seconds per call. Split the range.");
     const threshold = 10 ** (thresholdDb / 20);
     const resolution = suggestCuts ? Math.max(points, Math.ceil((to - from) * 50)) : points;
-    const wf = await readPrepared(mediaId, "waveform", () => client.waveform(mediaId, from, to, resolution, true, suggestCuts));
+    const wf = await readPrepared(mediaId, "waveform", () => client.waveform(mediaId, from, to, resolution, true, suggestCuts, { thresholdDb, minSilence }));
     let dialogue: object | undefined;
     if (suggestCuts) {
       try {
@@ -321,24 +321,26 @@ export function registerMediaReadTools(deps: MediaReadToolsDeps) {
       }
     }
     const peaks = wf.peaks.map(p => round3(p));
-    const silences = detectSilences(peaks, wf.from, wf.to, { threshold, minDuration: minSilence });
-    return (buckets: number) => {
+    // Older engines return only the display buckets.
+    const silences = wf.silences ?? detectSilences(wf.peaks, wf.from, wf.to, { threshold, minDuration: minSilence });
+    return (buckets: number, pauseCount: number) => {
       const shown = downsample(peaks, buckets);
       return { mediaId, from: wf.from, to: wf.to, bucketSeconds: round3((wf.to - wf.from) / Math.max(1, shown.length)),
-        peaksDb: shown.map(dbfs), sparkline: sparkline(peaks, 100), silences, speechActivity: wf.speechActivity, dialogue };
+        peaksDb: shown.map(dbfs), sparkline: sparkline(peaks, 100), silences: silences.slice(0, pauseCount),
+        moreSilencesFrom: silences[pauseCount]?.start ?? wf.moreSilencesFrom, speechActivity: wf.speechActivity, dialogue };
     };
   }
 
   tool(
     "waveform_get",
-    "Audio levels for a range of a media asset in source seconds; missing waveforms are prepared automatically. Returns peak level per bucket in dBFS (evenly spaced over from..to), a sparkline, and silences: runs below thresholdDb lasting at least minSilence seconds. With suggestCuts (a window up to 60 s) it also returns the removable interiors of pauses between timed words and the air left either side. " +
+    "Audio levels for a range of a media asset in source seconds; missing waveforms are prepared automatically. Returns peak level per bucket in dBFS (evenly spaced over from..to), a sparkline, and silences measured before display downsampling: runs below thresholdDb lasting at least minSilence seconds, with source start, end, duration, suggestedCut (midpoint) and sentenceBoundary when timed words surround it. Continue with from=moreSilencesFrom when present. With suggestCuts (a window up to 60 s) it also returns the removable interiors of pauses between timed words and the air left either side. " +
       "To read the same range on several recordings, such as two microphones, list them as mediaIds instead of mediaId: the result's `reads` has one reading per recording in that order, and one that couldn't be read carries its own `error` (or `preparing`). A list too long to return whole comes back with fewer buckets on each recording (bucketSeconds).",
     {
       mediaId: z.string().optional(),
       mediaIds: RecordingList.optional().describe("Several recordings to read over the same range in one call, instead of mediaId"),
       from: z.number().min(0).describe("Range start, source seconds"),
       to: z.number().min(0).describe("Range end, source seconds"),
-      points: z.number().int().min(10).default(400).describe(`Number of buckets, up to ${WAVEFORM_MAX_POINTS}: a larger request returns ${WAVEFORM_MAX_POINTS} and says so. 400 over 60 s = 0.15 s resolution; the recording is measured every 0.02 s, so more than 50 a second adds nothing`),
+      points: z.number().int().min(10).default(400).describe(`Number of buckets, up to ${WAVEFORM_MAX_POINTS}: a larger request returns ${WAVEFORM_MAX_POINTS} and says so. 400 over 60 s = 0.15 s per display bucket. This does not change pause detection`),
       thresholdDb: z.number().max(0).default(-26).describe("Peak level in dBFS below which a bucket counts as silent"),
       suggestCuts: z.boolean().default(false),
       minSilence: z.number().min(0).default(0.25).describe("Minimum silence duration to report, seconds"),
@@ -350,14 +352,18 @@ export function registerMediaReadTools(deps: MediaReadToolsDeps) {
       // all failed and were all sent again (2026-11-16).
       const points = Math.min(askedPoints, WAVEFORM_MAX_POINTS);
       const capped = askedPoints > points ? { pointsCapped: { asked: askedPoints, returned: points } } : {};
-      if (!several) return json({ ...capped, ...(await readWaveform(mediaId!, from, to, { points, ...opts }))(points) });
-      const reads = await eachRecording(several, id => readWaveform(id, from, to, { points, ...opts }));
+      const one = several ? undefined : await readWaveform(mediaId!, from, to, { points, ...opts });
+      const reads = several ? await eachRecording(several, id => readWaveform(id, from, to, { points, ...opts })) : [];
       const budget = caps.resultChars ?? DEFAULT_RESULT_CHARS;
-      // The buckets are what grows with a list: fewer of them on each recording until the whole list fits.
-      for (let buckets = points; ; ) {
-        const body = JSON.stringify({ ...capped, reads: reads.map(r => "read" in r ? r.read(buckets) : r) });
-        if (body.length <= budget || buckets <= 10) return text(body);
-        buckets = Math.max(10, Math.floor(buckets * budget / body.length * .9));
+      // Leave the measured pauses alone as the graph shrinks. Page them too if even a tiny graph won't fit.
+      let buckets = points, pauseCount = 128;
+      for (;;) {
+        const body = JSON.stringify({ ...capped, ...(one ? one(buckets, pauseCount)
+          : { reads: reads.map(r => "read" in r ? r.read(buckets, pauseCount) : r) }) });
+        if (body.length <= budget || (buckets <= 10 && pauseCount === 1)) return text(body);
+        const scale = budget / body.length * .9;
+        if (buckets > 10) buckets = Math.max(10, Math.floor(buckets * scale));
+        else pauseCount = Math.max(1, Math.floor(pauseCount * scale));
       }
     },
   );

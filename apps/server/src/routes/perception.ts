@@ -8,6 +8,9 @@ import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
 import { serveOriginal } from "../files.js";
+import { branchForAttempt, resolveBranchProject } from "../services/branches.js";
+import { mixReader } from "../services/mixLoudness.js";
+import { resolveTimeline } from "../services/timeline.js";
 import { measuredLoudness } from "../render/loudness.js";
 import { faces } from "../services/faces.js";
 import { generateImageFor, MAX_REFERENCE_IMAGES, readGeneratedImage, readGeneratedImageReference, submitGeneratedImage } from "../services/imageGeneration.js";
@@ -33,6 +36,18 @@ function requireSourceRange(from: number | undefined, to: number | undefined) {
 /** Read-only measurements the agent tools need beyond waveforms and transcripts. */
 export function perceptionRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
+  const mix = mixReader(ctx);
+  r.post("/projects/:projectId/mix-loudness", async c => {
+    const id = c.req.param("projectId");
+    const body = await jsonBody(c, z.object({
+      version: z.string().min(1).optional(), from: z.number().finite().nonnegative().optional(), to: z.number().finite().positive().optional(),
+    }).strict());
+    const project = resolveBranchProject(ctx, id, branchForAttempt(ctx, id, requestAttempt(c.req.raw)));
+    const timeline = resolveTimeline(ctx, project, body.version);
+    const wait = Math.min(60, Math.max(0, optionalNumberParam(c.req.query("wait"), "wait") ?? 20));
+    return c.json(await mix(project, timeline, body, wait * 1000));
+  });
+
   // Integrated loudness (EBU R128) of a source's chosen audio track, or its first, optionally for a range.
   r.get("/projects/:projectId/media/:mediaId/loudness", async c => {
     const media = requireMedia(ctx, c.req.param("mediaId"), c.req.param("projectId"));

@@ -252,6 +252,10 @@ export const WaveformResponse = z.object({
   /** RMS per bucket, 0..1. */
   rms: z.array(z.number()).optional(),
   speechActivity: z.array(TimeRange).optional(),
+  silences: z.array(z.object({
+    start: Seconds, end: Seconds, duration: Seconds, suggestedCut: Seconds, sentenceBoundary: z.boolean().optional(),
+  })).optional(),
+  moreSilencesFrom: Seconds.optional(),
 });
 export type WaveformResponse = z.infer<typeof WaveformResponse>;
 

@@ -31,6 +31,7 @@ const toolActivity: Record<string, string> = {
   change_review_cut: "Looking at an edit",
   dialogue_apply_cuts: "Applying edits and preparing review",
   waveform_get: "Checking the sound",
+  mix_loudness: "Measuring the final mix",
   sound_picture: "Checking the sound",
   timeline_get: "Reading timeline",
   timeline_summary: "Reviewing timeline",

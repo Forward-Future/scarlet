@@ -173,6 +173,20 @@ export function registerChangeAndAssetTools(deps: ChangeAndAssetToolsDeps) {
   // -- renders --------------------------------------------------------------
 
   tool(
+    "mix_loudness",
+    "Measure the final mix with all effects, without rendering video or exporting a file. Omit the range for the whole edit. Returns integratedLufs, truePeakDbtp, loudnessRangeLu, silent and the loudest 400 ms in timeline seconds (null without a complete audible window). If preparing, repeat with the returned version and range.",
+    {
+      version: z.string().min(1).optional().describe("Default head"),
+      from: z.number().finite().nonnegative().optional().describe("Timeline seconds, default start"),
+      to: z.number().finite().positive().optional().describe("Timeline seconds, default end"),
+    },
+    async (args) => {
+      if (args.from !== undefined && args.to !== undefined && args.to <= args.from) return errorText("Choose a range with to after from.");
+      return json(await client.post(`/projects/${apiPathId(projectId)}/mix-loudness`, args));
+    },
+  );
+
+  tool(
     "render_request",
     "Request a short quality check with a timeline range in seconds. Use preview for low resolution or full for delivery quality. It is strictly for your own internal checks (saved in Scarlet's private render cache, never shown to the editor): NEVER call render_request when the editor asks to render, export or save the whole video OR a clip/time range — call export_manage with action open_export instead (passing start and end when they asked for a range). Proposing and approving edits do not require a render. Poll render_status with the returned id.",
     {

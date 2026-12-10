@@ -5,6 +5,7 @@ import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { Paths } from "./paths.js";
 import { SCARLET_VERSION } from "./telemetry/config.js";
 
 // The engine's sub-commands hand over to workers that take over the process. Each is replaced by one that only records
@@ -98,6 +99,41 @@ it("refuses to serve the editor, which lives in the desktop app", async () => {
   await vi.waitFor(() => expect(process.exitCode).toBe(2));
   expect(err).toEqual(["The engine serves the API only. Open the Scarlet desktop app to edit a project."]);
   expect(added("SIGTERM")).toEqual([]);
+});
+
+it("signals permanent library damage separately so the desktop can stop restarting", async () => {
+  // Damage an existing private library. Windows refuses to take ownership of a shared
+  // folder containing an unrecognizable database before SQLite can check it.
+  const paths = new Paths(directory);
+  paths.ensureRoot();
+  const file = paths.db;
+  const damaged = Buffer.alloc(4096, 42);
+  fs.writeFileSync(file, damaged);
+  await engine("serve", "--solo", "--port", "0", "--data", directory);
+  await vi.waitFor(() => expect(exits).toHaveLength(1), { timeout: 10_000 });
+  expect(exits, err.join("\n")).toEqual([78]);
+  expect(err.join("\n")).toContain("SQLITE_CORRUPT");
+  expect(out.some(line => line.startsWith("SCARLET_READY"))).toBe(false);
+  expect(fs.readFileSync(file)).toEqual(damaged);
+});
+
+it("also stops on damage found while the socket is opening, before the desktop handshake", async ({ onTestFinished }) => {
+  // Hold the listening callback to exercise the error handler after serve() has returned.
+  vi.doMock("@hono/node-server", async original => {
+    const actual = await original<typeof import("@hono/node-server")>();
+    return { ...actual, serve: (options: Parameters<typeof actual.serve>[0]) => actual.serve(options) };
+  });
+  onTestFinished(() => vi.doUnmock("@hono/node-server"));
+  await engine("serve", "--solo", "--port", "0", "--data", directory);
+  await vi.waitFor(() => expect(added("SIGTERM")).toHaveLength(1), { timeout: 10_000 });
+  try {
+    const [uncaught] = added("uncaughtException") as Array<(e: unknown) => void>;
+    uncaught!(Object.assign(new Error("database disk image is malformed"), { code: "ERR_SQLITE_ERROR", errcode: 11 }));
+    expect(exits).toEqual([78]);
+    expect(out.some(line => line.startsWith("SCARLET_READY"))).toBe(false);
+  } finally {
+    await (added("SIGTERM")[0] as () => Promise<void>)();
+  }
 });
 
 it("serves for the desktop app: hands over its address and token, and stops when the app goes away", async () => {

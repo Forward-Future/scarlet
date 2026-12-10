@@ -87,7 +87,7 @@ export function registerTimelineTools(deps: TimelineToolsDeps) {
 
   tool(
     "timeline_get",
-    (authoring ? "Read the timeline version approved for the requested skill." : "Read a timeline version (default head).") + ` summary: per track, each clip with id, label, timeline in–out (timecode), source range, speed, volume, fades, framing (scale, x, y, rotation, crops), mask, effects and transition in, plus markers. Pass optional from/to (TIMELINE seconds) to read one stretch; long summaries page automatically with a from cursor. full: the Timeline JSON with every clip property (transforms, masks, keyframes, effects, caption styles), taking from/to and paging the same way; ${FULL_TIMELINE_DEFAULTS} Read one stretch in full rather than the whole timeline. Clip ids are what ops reference. A media clip lasts (sourceOut - sourceIn) / speed on the timeline.`,
+    (authoring ? "Read the timeline version approved for the requested skill." : "Read a timeline version (default head).") + ` summary: per track, each clip with id, label, timeline in–out (timecodes and seconds), source range, speed, volume, fades, framing (scale, x, y, rotation, crops), mask, effects and transition in, plus markers. Pass optional from/to (TIMELINE seconds) to read one stretch; long summaries page automatically with a from cursor. full: the Timeline JSON with every clip property (transforms, masks, keyframes, effects, caption styles), taking from/to and paging the same way; ${FULL_TIMELINE_DEFAULTS} Read one stretch in full rather than the whole timeline. Clip ids are what ops reference. A media clip lasts (sourceOut - sourceIn) / speed on the timeline.`,
     { version: z.string().optional().describe(authoring ? "Defaults to the approved version" : "Version id; default head"),
       format: z.enum(["summary", "full"]).default("summary"),
       from: z.number().finite().nonnegative().optional().describe("Optional start in TIMELINE seconds"),
@@ -160,7 +160,7 @@ export function registerTimelineTools(deps: TimelineToolsDeps) {
 
   tool(
     "timeline_propose",
-    `Propose an edit to the timeline: EITHER \`ops\`, operations on the base version, OR \`timeline\`, a full replacement. Scarlet validates it and stores a new version, with short before/after previews when the editor opens the change. Directly requested edits apply at once, onto the current video when it moved since the base version; an edit that meets footage changed since then is not applied, and \`notApplied\` says where and the current version to make it on. Suggestions and alternatives wait for review. Every audible clip edge the edit makes, whichever op makes it, is measured on its recording: one inside a sounding word, or through a sound it would leave a piece of, refuses the edit with the quiet second beside it. Audible clips playing the same moment of one recording in sync add up in the mix: an edit that plays a moment louder that way than its base version did is refused with the clips, the stretch and both levels. Make the change it names over that stretch alone (turning down the copy the edit added or changed, and another when that alone can't), or pass \`layeredSound\` when the layering is meant. Returns the change id, state, affected timeline ranges, the new version id and a diff.
+    `Propose an edit with \`ops\` on the base version, a full replacement \`timeline\`, or \`framing\` alone. Scarlet validates it and stores a new version, with short before/after previews when the editor opens the change. Directly requested edits apply at once, onto the current video when it moved since the base version; an edit that meets footage changed since then is not applied, and \`notApplied\` says where and the current version to make it on. Suggestions and alternatives wait for review. Every audible clip edge the edit makes, whichever op makes it, is measured on its recording: one inside a sounding word, or through a sound it would leave a piece of, refuses the edit with the quiet second beside it. Audible clips playing the same moment of one recording in sync add up in the mix: an edit that plays a moment louder that way than its base version did is refused with the clips, the stretch and both levels. Make the change it names over that stretch alone (turning down the copy the edit added or changed, and another when that alone can't), or pass \`layeredSound\` when the layering is meant. Returns the change id, state, affected timeline ranges, the new version id and a diff.
 
 ${OPS_DOC}`,
     {
@@ -177,7 +177,7 @@ ${OPS_DOC}`,
       }), z.literal("asPlaced")]).optional()
         .describe("A camera inset over the two clips' overlap, placed on the presenter where `faces` finds one face: `presenter` sets its corner, how much of them shows, its shape, size and rounded corners (bottom right, head and shoulders, a quarter of the video when omitted); `framing` sets the transform outright instead. Omit pictureLayout to use the submitted clip transforms."),
       framing: z.union([FramingSpecSchema, z.array(FramingSpecSchema).min(1).max(20)]).optional()
-        .describe("Optional camera framing ({ mediaId, trackId?, framings, to? }, same shape as timeline_framing, or an array of them) applied in this same atomic save after `ops`. Save B-roll, graphics or other overlays with the camera moves made for them. Give each visual and its supporting moves a single timelineEdits entry, including any check or revision, so one Reject undoes both. Save independent zooms separately even when they overlap."),
+        .describe("Optional camera framing ({ mediaId, trackId?, framings, to? }, same shape as timeline_framing, or an array of them) applied together on the base timeline or after any supplied operations or replacement. Save B-roll, graphics or other overlays with the camera moves made for them. Give each visual and its supporting moves a single timelineEdits entry, including any check or revision, so one Reject undoes both. Save independent zooms separately even when they overlap."),
       withoutVisual: z.boolean().optional().describe("Save `framing` side-shifts (`align: \"left\" | \"right\"`) with nothing beside the speaker. Your skill or the editor's words say when an off-center framing over empty space is wanted."),
       intent: intentInput,
       reviewGroup: reviewGroupInput,
@@ -221,10 +221,10 @@ ${OPS_DOC}`,
         if (inside.length) throw new Error(inside.slice(0, 12).map(e => edgeInSoundText(e)).join("; ") +
           `${inside.length > 12 ? `; and ${inside.length - 12} more` : ""}. ${EDGES_IN_SOUND}`);
       };
-      if (!ops && !timeline) throw new Error("Provide either `ops` or `timeline`.");
+      if (!ops?.length && !timeline && !framing) throw new Error("Provide either nonempty `ops`, a replacement `timeline`, or `framing`.");
       if (ops && timeline) throw new Error("Provide only one of `ops` or `timeline`.");
       const before = fromVersion ? await peekTimeline(fromVersion) : await headTimelineOrNull();
-      if (range && (typeof pictureLayout === "object" || !before || !ops || ops.some(o => o.op !== "rippleDelete" || o.trackIds)))
+      if (range && (typeof pictureLayout === "object" || !before || !ops?.length || ops.some(o => o.op !== "rippleDelete" || o.trackIds)))
         throw new Error("A bounded ripple edit takes only rippleDelete ops across all tracks on the existing timeline.");
       const body: ProposeChangeRequest = { description, reason, noteIds, intent, reviewGroup, autoApprove: !taskId && autoApprove === true ? true : undefined, timelineEdits, skipRender,
         ...(withdraws?.length && { withdraws }) };
@@ -272,14 +272,15 @@ ${OPS_DOC}`,
         insetNote = presetInsetText(camera.id, preset, inset.presenter);
         return { ...inset, framing: preset.framing };
       };
-      if (ops) {
+      if (!timeline) {
+        // A framing-only proposal starts on the pinned version and adds its generated ops below.
+        ops ??= [];
         const checked = validateOps(ops);
         if (!checked.ok) return errorText(checked.error);
-        if (!checked.ops.length) throw new Error("ops is empty");
         const expanded = await expandDips(checked.ops, before ?? emptyTimeline(projectId), speechOn);
         dips = expanded.dips;
         const v: { ops: ProposedOp[] } = { ops: expanded.ops };
-        if (before && (range || (selectedRange(task?.context) && v.ops.every(o => o.op === "rippleDelete" && !o.trackIds)))) {
+        if (before && v.ops.length && (range || (selectedRange(task?.context) && v.ops.every(o => o.op === "rippleDelete" && !o.trackIds)))) {
           body.range = cutScope(before, await cutAnchor(before), range);
           const aligned = boundedRippleOps(v.ops as TimelineOp[], body.range, (await getHeader()).project.settings.fps, timelineDuration(before), before);
           const drift = rippleDrift();

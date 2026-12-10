@@ -9,6 +9,7 @@ import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import type { RenderAdapter } from "../render/adapter.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
+import * as machine from "./machine.js";
 import { cacheTimeLeft, prepareSourceProxies, recoverSourcePreviews, wantSourceProxy } from "./sourcePreviews.js";
 
 function estimator() {
@@ -78,6 +79,36 @@ async function withVideos(render: Partial<RenderAdapter>, options: { prepareSour
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+it.each(["requested", "queued"])("holds a %s source cache through memory pressure without losing the request", how =>
+  withVideos({}, {}, async engine => {
+    const { ctx } = engine.app();
+    let limits = { concurrency: 4, burst: 1, lowMemory: false };
+    const spy = vi.spyOn(machine, "effectiveRenderLimits").mockImplementation(() => limits);
+    onTestFinished(() => spy.mockRestore());
+    if (how === "requested") await engine.api("POST", "/media/first/playback-cache");
+    else prepareSourceProxies(ctx, ["first"], true);
+    await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1));
+    limits = { concurrency: 1, burst: 0, lowMemory: true };
+    ctx.renders.onMemoryChange();
+    await engine.settle();
+    expect(engine.encode.mock.calls[0]![2].signal!.aborted).toBe(true);
+    const deferred = await engine.api("POST", "/media/second/playback-cache");
+    expect(await deferred.json()).toMatchObject({ state: "uncached", queued: true });
+    prepareSourceProxies(ctx, ["first", "second"], true);
+    limits = { concurrency: 2, burst: 0, lowMemory: true };
+    ctx.renders.onMemoryChange();
+    await engine.settle();
+    expect(await engine.states()).toEqual({ first: "uncached, queued", second: "uncached, queued" });
+    expect(engine.encode).toHaveBeenCalledTimes(1);
+    engine.finish();
+    limits = { concurrency: 4, burst: 1, lowMemory: false };
+    ctx.renders.onMemoryChange();
+    await engine.settle();
+    expect(engine.encode).toHaveBeenCalledTimes(3);
+    expect(await engine.states()).toEqual({ first: "ready", second: "ready" });
+    expect(ctx.db.prepare("SELECT media_id FROM source_cache_requests").all()).toEqual([]);
+  }));
 
 it.each(["pause", "quit"])("keeps a video that was waiting to cache through a %s, and caches it afterwards", how => withVideos({}, {}, async engine => {
   prepareSourceProxies(engine.app().ctx, ["first", "second"], true);

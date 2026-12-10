@@ -63,7 +63,7 @@ pub struct EngineStatus {
 enum RunOutcome {
     /// The engine ran (or stopped on request) and can be supervised normally.
     Continue,
-    /// A permanent installation mismatch (such as a stale sidecar after an incomplete update): stop restarting.
+    /// A permanent installation or library problem. Repeating the same startup cannot fix it.
     Fatal,
 }
 
@@ -179,6 +179,17 @@ fn error_os_code(error: &anyhow::Error) -> Option<i32> {
     let (_, after) = text.split_once("(os error ")?;
     let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
     digits.parse().ok()
+}
+
+/// The engine uses this exit code only before it is ready. Its stderr may still be in the pipe.
+const DAMAGED_LIBRARY: i32 = 78;
+
+fn library_needs_recovery(s: &mut EngineStatus) {
+    s.state = "error".into();
+    s.pid = None;
+    s.url = None;
+    s.token = None;
+    s.error = Some("Scarlet’s project library is damaged. Automatic restarts have stopped. Choose Report a problem for recovery help. Before restoring a backup, quit Scarlet and copy the entire library folder, including any backups.".into());
 }
 
 /// Failed starts in a row after which the window says Scarlet couldn't start, and why. The engine is still started
@@ -547,6 +558,10 @@ impl EngineManager {
                 let status = exit.await;
                 let reason = *startup_reason.lock().unwrap();
                 log_engine_exit(status, pid, "startup", "early_exit", reason, log::Level::Warn);
+                if status.and_then(|s| s.code()) == Some(DAMAGED_LIBRARY) {
+                    self.update(library_needs_recovery);
+                    return Ok(RunOutcome::Fatal);
+                }
                 // stdout closed before ready: the process died. Maybe the port
                 // was taken; let the next attempt pick a fresh one.
                 self.port.store(0, Ordering::SeqCst);
@@ -847,6 +862,15 @@ mod tests {
         if result.is_err() { kill_group(pid).await; }
         reader.await.unwrap();
         assert!(matches!(result, Ok(None)), "the startup handshake waited for the dead engine's media helper");
+    }
+
+    #[test]
+    fn a_damaged_library_stops_with_recovery_guidance_and_no_stale_session() {
+        let mut status = EngineStatus { state: "starting".into(), url: Some("old".into()), token: Some("old".into()), pid: Some(7), ..Default::default() };
+        library_needs_recovery(&mut status);
+        assert_eq!((status.state.as_str(), status.restarts, status.pid, status.token, status.url), ("error", 0, None, None, None));
+        let message = status.error.unwrap();
+        assert!(message.contains("library is damaged") && message.contains("copy the entire library") && message.contains("Report a problem"));
     }
 
     #[test]

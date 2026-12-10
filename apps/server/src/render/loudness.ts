@@ -27,18 +27,32 @@ export function parseEbur128(stderr: string): Loudness {
   };
 }
 
-function measureLoudness(file: string, from: number | undefined, to: number | undefined, signal: AbortSignal, audio?: HeardAudio): Promise<Loudness> {
+function measureLoudness(file: string, from: number | undefined, to: number | undefined, signal: AbortSignal, audio?: HeardAudio,
+  onMoment?: (end: number, lufs: number) => void): Promise<Loudness> {
   const args = ["-hide_banner", "-nostats", "-nostdin"];
   if (from !== undefined) args.push("-ss", ffmpegPosition(from));
   if (to !== undefined) args.push("-t", String(to - (from ?? 0)));
-  args.push(...LOCAL_MEDIA_INPUT, "-i", file, "-vn", ...audioMapArgs(audio, { filters: "ebur128=peak=true:framelog=verbose" }), "-f", "null", "-");
+  args.push(...LOCAL_MEDIA_INPUT, "-i", file, "-vn", ...audioMapArgs(audio, { filters: `ebur128=peak=true:framelog=${onMoment ? "info" : "verbose"}` }), "-f", "null", "-");
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
     const child = spawn(FFMPEG, args, { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
     const onAbort = () => child.kill("SIGKILL");
     signal.addEventListener("abort", onAbort, { once: true });
-    child.stderr.on("data", (d: Buffer) => { stderr = (stderr + d.toString("utf8")).slice(-8192); });
+    let partial = "";
+    child.stderr.on("data", (d: Buffer) => {
+      const chunk = d.toString("utf8");
+      stderr = (stderr + chunk).slice(-8192);
+      if (!onMoment) return;
+      // Each EBU frame describes the preceding 400 ms. Parse complete lines as they arrive,
+      // keeping constant memory even for an hours-long program.
+      const lines = (partial + chunk).split("\n");
+      partial = lines.pop()!.slice(-1024);
+      for (const line of lines) {
+        const frame = /\bt:\s*([\d.]+).*?\bM:\s*(-?[\d.]+)/.exec(line);
+        if (frame) onMoment(Math.round(Number(frame[1]) * 10) / 10, Number(frame[2]));
+      }
+    });
     child.on("error", reject);
     child.on("close", code => {
       signal.removeEventListener("abort", onAbort);
@@ -47,6 +61,22 @@ function measureLoudness(file: string, from: number | undefined, to: number | un
       else resolve(parseEbur128(stderr));
     });
   });
+}
+
+/** Measure the delivery audio in a single pass. A fully silent program has a true peak
+ * of -inf. EBU's -70 LUFS floor is not a measured integrated level for silence. */
+export async function programLoudness(file: string, start: number, end: number, signal: AbortSignal): Promise<Loudness & {
+  silent: boolean; loudest: { start: number; end: number; momentaryLufs: number } | null;
+}> {
+  let loudest: { start: number; end: number; momentaryLufs: number } | null = null;
+  const levels = await measureLoudness(file, undefined, undefined, signal, undefined, (at, lufs) => {
+    if (at < 0.4 || start + at > end + 1e-6 || lufs <= -120 || (loudest && lufs <= loudest.momentaryLufs)) return;
+    loudest = { start: +(start + at - 0.4).toFixed(6), end: +(start + at).toFixed(6), momentaryLufs: lufs };
+  });
+  if (levels.loudnessRangeLu === null) throw new Error("The final mix has no readable EBU R128 measurement.");
+  const silent = levels.truePeakDbtp === null;
+  return { ...levels, silent, integratedLufs: silent || end - start < 0.4 - 1e-6 ? null : levels.integratedLufs,
+    loudest: silent ? null : loudest };
 }
 
 // The cache also charges for each key, and this one carries the file's path and fingerprint:

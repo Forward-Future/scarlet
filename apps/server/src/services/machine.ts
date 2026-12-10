@@ -161,10 +161,8 @@ export interface RenderLimits {
 }
 
 /**
- * Memory-safe render queue limits: honors an explicit user choice (`concurrencyChosen`) verbatim; otherwise caps
- * total concurrent + urgent-burst renders so multi-job renders do not overrun RAM (while still allowing urgent
- * burst slots on >=6 GB hosts so playhead seeks need not kill running work), and backs off parallelism as live
- * available memory tightens or the macOS compressor fills up.
+ * A chosen limit is a ceiling, with no burst slots. Back off even below that ceiling when memory runs short,
+ * without changing the saved preference. Automatic limits can also borrow slots for an urgent seek.
  */
 export function effectiveRenderLimits(
   settings: Pick<ServerSettings, "render">,
@@ -173,18 +171,18 @@ export function effectiveRenderLimits(
   const system = host.system ?? platform();
   const memory = host.memory ?? totalmem();
   const base = renderConcurrency(settings, autoRenderConcurrency(host.cores, memory));
-  if (settings.render.concurrencyChosen) return { concurrency: base, burst: 0, lowMemory: false };
   const available = host.available !== undefined ? host.available : availableMemory(system);
   const compressorRatio = host.compressorRatio !== undefined ? host.compressorRatio : (system === "darwin" ? recent?.compressorRatio : undefined);
   // Scale the headroom floor with host RAM (2 GB on 8-20 GB hosts, up to 8 GB on 96 GB workstations).
   const floor = memory >= 8 * GB ? Math.min(8 * GB, Math.max(2 * GB, Math.round(memory * 0.1))) : 1 * GB;
-  const criticalFloor = Math.max(Math.round(0.5 * GB), Math.min(4 * GB, Math.round(floor * 0.35)));
+  // Even a smaller laptop needs room for the operating system alongside a single decoder.
+  const criticalFloor = Math.max(memory >= 8 * GB ? GB : GB / 2, Math.round(floor * 0.35));
   const criticalMemory = (available !== undefined && available < criticalFloor) || (compressorRatio !== undefined && compressorRatio >= 0.45);
   const lowMemory = criticalMemory || (available !== undefined && available < floor) || (compressorRatio !== undefined && compressorRatio >= 0.35);
   const concurrency = criticalMemory ? 1 : lowMemory ? Math.min(base, 2) : base;
   const memoryCap = Math.max(concurrency, Math.floor(memory / (3 * GB)), memory >= 6 * GB ? concurrency + 1 : concurrency);
   const wantedBurst = Math.min(2, Math.max(1, Math.ceil(concurrency / 2)));
-  const burst = lowMemory ? 0 : Math.max(0, Math.min(wantedBurst, memoryCap - concurrency));
+  const burst = lowMemory || settings.render.concurrencyChosen ? 0 : Math.max(0, Math.min(wantedBurst, memoryCap - concurrency));
   return { concurrency, burst, lowMemory };
 }
 

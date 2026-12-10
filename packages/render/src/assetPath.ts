@@ -63,7 +63,7 @@ export function mediaFilePath(mediaRoot: string, asset: MediaPathRef): string {
 }
 
 // A drive waking up, a sync client or a burst of opens can briefly refuse either lookup.
-// Retry the full check once at the recorded location. A missing path or broken link stays missing.
+// Retry the full check once at the recorded location. Never search for an alternative file.
 function retryLinkedLookup(error: unknown): boolean {
   return ["EBUSY", "EAGAIN", "EPERM", "EACCES", "EMFILE", "ENFILE", "ESTALE"].includes((error as NodeJS.ErrnoException)?.code ?? "");
 }
@@ -91,7 +91,8 @@ export function resolveMediaFile(mediaRoot: string, asset: MediaPathRef): string
  * Resolve and verify an existing media file asynchronously.
  * Library assets are strictly confined inside `mediaRoot`; linked assets must be an absolute path to a real file.
  */
-export async function resolveMediaFileAsync(mediaRoot: string, asset: MediaPathRef, signal?: AbortSignal): Promise<string | undefined> {
+export async function resolveMediaFileAsync(mediaRoot: string, asset: MediaPathRef, signal?: AbortSignal,
+  options?: { retryMissing?: boolean }): Promise<string | undefined> {
   if (asset.storage === "linked") {
     if (!asset.path || asset.path.includes("\0") || !path.isAbsolute(asset.path)) return undefined;
     for (let attempt = 0; ; attempt++) {
@@ -99,7 +100,9 @@ export async function resolveMediaFileAsync(mediaRoot: string, asset: MediaPathR
         const target = await fs.promises.realpath(asset.path);
         return (await fs.promises.stat(target)).isFile() ? target : undefined;
       } catch (error) {
-        if (attempt || !retryLinkedLookup(error)) return undefined;
+        // A cloud folder can briefly look empty. Only retry a requested source, never every poster in a library scan.
+        const missing = options?.retryMissing && (error as NodeJS.ErrnoException)?.code === "ENOENT";
+        if (attempt || (!missing && !retryLinkedLookup(error))) return undefined;
         await delay(50, undefined, { signal });
       }
     }

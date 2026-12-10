@@ -135,7 +135,7 @@ export function inspectionRoutes(ctx: Ctx) {
     const renderIds: string[] = [];
     const inputs = await Promise.all(plans.map(async ({ media, ...plan }) => {
       if (media) {
-        const file = await resolveMediaFileAsync(ctx.paths.media(project.id), media);
+        const file = await resolveMediaFileAsync(ctx.paths.media(project.id), media, signal, { retryMissing: true });
         if (!file) throw notFound("source file");
         return { plan, file, origin: 0, local: plan.range, sourceWidth: media.width, fps: media.fps || project.settings.fps, media };
       }
@@ -290,7 +290,7 @@ export function inspectionRoutes(ctx: Ctx) {
       if (!media) throw notFound("media in this project");
       if (media.kind === "audio" || !media.duration) throw badRequest("no_video", "Choose a moving video source.");
       if (to > media.duration + 0.000001) throw badRequest("outside_media", "Window exceeds source duration.");
-      const file = await resolveMediaFileAsync(ctx.paths.media(project.id), media);
+      const file = await resolveMediaFileAsync(ctx.paths.media(project.id), media, signal, { retryMissing: true });
       if (!file) throw notFound("source file");
       const range = { start: from, end: to }, fps = media.fps || project.settings.fps;
       const [info, picture] = await Promise.all([stat(file), sourcePicture(project, media, range, "activity")]);

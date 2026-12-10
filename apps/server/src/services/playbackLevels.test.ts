@@ -74,3 +74,17 @@ it("doesn't mix again a level that keeps failing on the same inputs on every che
   await check("ten");
   expect(measure).toHaveBeenCalledTimes(7);
 });
+
+it("plays with temporary levels while memory is low and measures the mix once it recovers", async () => {
+  const timeline = { ...timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 30 }]), version: "v2" };
+  timeline.audioEffects = [{ type: "loudnorm", params: { i: -14 }, enabled: true }];
+  levels.pauseForMemory(true);
+  expect(await levels.temporary(project, timeline, "first")).toBe(true);
+  levels.playable(project.id, timeline.version, project.settings);
+  await settle();
+  expect(measure).not.toHaveBeenCalled();
+  levels.pauseForMemory(false);
+  levels.pauseForMemory(false);
+  await settle();
+  expect(measure).toHaveBeenCalledTimes(1);
+});

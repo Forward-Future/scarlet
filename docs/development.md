@@ -189,6 +189,17 @@ By default, the desktop host stops an agent after ten minutes without CLI output
 
 **Settings → Usage** shows rebuildable render segments and projects in Trash. Scarlet checks for busy jobs before cleanup. The macOS estimate uses private allocation where available. Development builds also list registered compiler and QA folders under **Developer caches**. To include an existing test directory for inspection, run `node apps/desktop/scripts/register-storage.mjs scratch <directory>`.
 
+### Recover a damaged library
+
+If startup finds a damaged render index, Scarlet rebuilds the indexes in a transaction and checks them before retrying once. If the data itself is unreadable, the desktop stops restarting. Use **Report a problem** for help. The desktop log names the active library folder at startup.
+
+At the first launch each UTC day with an existing library, Scarlet starts a private database snapshot before migrations and cleanup. It keeps the two newest verified days under `backups/scarlet-auto-YYYY-MM-DD.db` and skips the copy if it would leave under 4 GiB free. A snapshot contains private project history and settings. Keep it local. Back up the original media separately.
+
+1. Quit every copy of Scarlet that uses the library. Copy the entire library folder to a safe location, including the database and any journal files. Keep this copy intact.
+2. Check the date of the newest verified backup. Restoring it rolls back edits, settings and permissions to that date. If newer work matters or no backup exists, stop here and request recovery help.
+3. To restore, move `scarlet.db` and any `scarlet.db-wal`, `scarlet.db-shm` and `scarlet.db-journal` together into a separate empty folder outside the library. Copy the chosen backup into the library as `scarlet.db`. Never pair it with the damaged database’s journal files.
+4. Reopen Scarlet and check the projects, media links and folder permissions. Retain the original files until you have verified the recovery.
+
 ## Media resource limits
 
 URL imports allow 64 GiB per file, keep 1 GiB free on the library volume and stop after six hours. The engine reads `SCARLET_URL_IMPORT_MAX_BYTES` and `SCARLET_URL_IMPORT_RESERVE_BYTES` as positive byte counts to override the size and disk limits. Larger local files can be added with the file picker.

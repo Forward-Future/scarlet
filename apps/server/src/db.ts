@@ -162,6 +162,17 @@ export class Db {
 export function openDb(path: string, log: (line: string) => void = () => {}): Db {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const db = new Db(path);
+  try {
+    initializeDb(db, log);
+    return db;
+  } catch (error) {
+    // Release the file for recovery on Windows, without hiding the original SQLite result.
+    try { db.close(); } catch { /* Preserve the startup failure. */ }
+    throw error;
+  }
+}
+
+function initializeDb(db: Db, log: (line: string) => void) {
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
   db.pragma("busy_timeout = 5000");
@@ -253,7 +264,6 @@ export function openDb(path: string, log: (line: string) => void = () => {}): Db
   retireDefaultCuttingTask(db);
   ensureColumn(db, "projects", "chat_model", "ALTER TABLE projects ADD COLUMN chat_model TEXT;");
   ensureColumn(db, "projects", "editing_paused", "ALTER TABLE projects ADD COLUMN editing_paused INTEGER NOT NULL DEFAULT 0;");
-  return db;
 }
 
 export const now = () => new Date().toISOString();

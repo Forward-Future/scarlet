@@ -351,7 +351,7 @@ describe("an editing prompt", () => {
     const near = buildSystemPrompt({ ...base, project: { project, timeline }, task: task({ time: 60, end: 62 }) });
     expect(near).toContain("c30 ");
     expect(near).not.toContain("c0 ");
-    expect(near).toContain("Listed: the clips within 15 s of 1:00.00–1:02.00, of 60. `timeline_get` lists every clip");
+    expect(near).toContain("Listed: the clips within 15 s of 1:00.00–1:02.00 (60–62 s), of 60. `timeline_get` lists every clip");
     const whole = buildSystemPrompt({ ...base, project: { project, timeline }, task: task({}) });
     expect(whole).not.toContain("c30 ");
     expect(whole).toContain("The 60 clips aren't listed here");

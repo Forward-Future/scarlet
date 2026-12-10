@@ -27,6 +27,7 @@ export type ScarletApi = Pick<
   | "unkeepEdits"
   | "deleteProject"
   | "media"
+  | "mediaStatus"
   | "uploadMedia"
   | "expandMediaPaths"
   | "importMedia"

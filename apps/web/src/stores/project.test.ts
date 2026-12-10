@@ -616,6 +616,65 @@ function open(extra: Partial<ProjectData> = {}) {
 const said = (id: string, second: number, text = id): TaskEvent => ({ id, type: "log", text, at: new Date(Date.UTC(2026, 9, 30, 12, 0, second)).toISOString() });
 const store = () => useProjectStore.getState().current!;
 
+it("rechecks links as a drive wakes up without opening Media and stops when found or closed", async () => {
+  vi.useFakeTimers();
+  const { project } = open();
+  const clip = { ...project.media[0]!, storage: "linked" as const, path: "camera.mov", missing: true };
+  vi.spyOn(api, "workspace").mockResolvedValue({ project: { ...project, media: [clip] }, timeline: null });
+  vi.spyOn(api, "changes").mockResolvedValue({ changes: [] });
+  vi.spyOn(api, "notes").mockResolvedValue({ notes: [] });
+  vi.spyOn(api, "tasks").mockResolvedValue({ tasks: [] });
+  const check = vi.spyOn(api, "mediaStatus").mockResolvedValueOnce({ media: [clip] })
+    .mockResolvedValue({ media: [{ ...clip, missing: undefined }] });
+  await initial.load(PRJ);
+  expect(store().media[0]?.missing).toBe(true);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(check).toHaveBeenCalledExactlyOnceWith(PRJ, [clip.id], false, expect.any(AbortSignal));
+  expect(store().media[0]?.missing).toBe(true);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(store().media[0]?.missing).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(check).toHaveBeenCalledTimes(2);
+  await initial.load(PRJ);
+  useProjectStore.setState({ current: null });
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(check).toHaveBeenCalledTimes(2);
+});
+
+it("shares simultaneous checks and only asks for the missing links, 100 at a time", async () => {
+  const { project } = open();
+  const clip = { ...project.media[0]!, storage: "linked" as const, path: "camera.mov", missing: true };
+  const missing = Array.from({ length: 205 }, (_, i) => ({ ...clip, id: "missing-" + i }));
+  const present = { ...clip, id: "present", missing: undefined };
+  const local = { ...clip, id: "local", storage: "library" as const };
+  open({ media: [present, ...missing, local] });
+  const all = vi.spyOn(api, "media");
+  const check = vi.spyOn(api, "mediaStatus").mockImplementation(async (_, ids) => ({
+    media: ids.map(id => ({ ...clip, id, missing: undefined })),
+  }));
+  const reads = [initial.recheckMissingMedia(), initial.recheckMissingMedia(), initial.recheckMissingMedia()];
+  expect(check).toHaveBeenCalledOnce();
+  const moved = { ...missing[0]!, path: "moved.mov" };
+  initial.applyEvent({ type: "media.updated", projectId: PRJ, media: moved });
+  await Promise.all(reads);
+  expect(check.mock.calls.map(([, ids]) => ids.length)).toEqual([100, 100, 5]);
+  expect(check.mock.calls.flatMap(([, ids]) => ids)).toEqual(missing.map(m => m.id));
+  expect(all).not.toHaveBeenCalled();
+  expect(store().media.filter(m => m.missing)).toEqual([moved, local]);
+});
+
+it("stops the current check and skips later batches when the project closes", async () => {
+  const { project } = open();
+  const clip = { ...project.media[0]!, storage: "linked" as const, path: "camera.mov", missing: true };
+  open({ media: Array.from({ length: 101 }, (_, i) => ({ ...clip, id: "clip-" + i })) });
+  const check = vi.spyOn(api, "mediaStatus").mockResolvedValue({ media: [clip] });
+  const pending = initial.recheckMissingMedia();
+  useProjectStore.setState({ current: null });
+  await pending;
+  expect(check).toHaveBeenCalledOnce();
+  expect(check.mock.calls[0]![3].aborted).toBe(true);
+});
+
 it("clears a stale missing flag on a workspace read without replacing newer media or trusting an unrelated path", async () => {
   const { project } = open();
   const clip = { ...project.media[0]!, storage: "linked" as const, path: "camera.mov", missing: true };

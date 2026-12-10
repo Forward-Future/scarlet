@@ -40,7 +40,7 @@ import {
   type RenderVersion,
   type SourceStats,
 } from "./renderKeys.js";
-import { prepareSourceProxies, wantSourceProxy } from "./sourcePreviews.js";
+import { prepareSourceProxies, sourcePreviewMemoryChanged, wantSourceProxy } from "./sourcePreviews.js";
 import { previewPictures } from "./previewPictures.js";
 import { isLibraryDiskCritical, relieveDiskSpaceIfLow } from "./storage.js";
 import { activeProjectUpload } from "./youtubePublish.js";
@@ -53,6 +53,7 @@ function sourceWindow(input: Pick<RenderInput, "kind" | "range" | "playbackSecti
 }
 
 const yieldCacheWorker = Symbol("yield cache worker");
+const yieldForMemory = Symbol("yield for memory");
 
 /** Wait for background prep work unless the render is cancelled or preempted first. */
 async function awaitUnlessAborted(work: Promise<unknown>, signal: AbortSignal): Promise<void> {
@@ -854,7 +855,10 @@ export class RenderQueue {
   /** Re-evaluate running and queued work when host available memory changes. */
   onMemoryChange() {
     if (this.ctx.shutdown.aborted) return;
-    const { concurrency, lowMemory } = effectiveRenderLimits(this.ctx.settings());
+    const limits = effectiveRenderLimits(this.ctx.settings());
+    const { concurrency, lowMemory } = limits;
+    sourcePreviewMemoryChanged(this.ctx, limits);
+    this.levels.pauseForMemory(lowMemory);
     if (lowMemory) {
       for (const [id, worker] of this.running) {
         if (worker.controller.signal.aborted) continue;
@@ -865,12 +869,10 @@ export class RenderQueue {
         }
         if (concurrency <= 1) {
           const rank = worker.job.playback ? worker.priority : this.priority(worker.job);
-          if (rank === Priority.FullCache && !worker.assembling) {
+          if (rank >= Priority.Next && !worker.assembling && !worker.finishing) {
+            // Keep the reader and its ticket. The editor may seek here before memory recovers.
             this.ctx.log(`[render] preempted render=${logId(id)} reason=low_memory`);
-            worker.controller.abort(yieldCacheWorker);
-          } else if (rank === Priority.Preparation || rank === Priority.Standby) {
-            this.ctx.log(`[render] preempted render=${logId(id)} reason=low_memory`);
-            this.cancel(id);
+            worker.controller.abort(yieldForMemory);
           }
         }
       }
@@ -950,8 +952,7 @@ export class RenderQueue {
     this.updatePlaybackPriority();
     const settings = this.ctx.settings();
     // Work the editor is waiting on starts beside background work, up to a memory-bounded burst, instead of killing it:
-    // the background work's processes yield to it anyway (`editorFirst`), and a killed one starts over. A number of
-    // jobs someone chose is kept to exactly.
+    // the background work's processes yield to it anyway (`editorFirst`), and a killed one starts over.
     const { concurrency, burst, lowMemory } = effectiveRenderLimits(settings);
     while (this.queue.length) {
       const { total, urgent, guesses } = this.occupancy();
@@ -961,11 +962,11 @@ export class RenderQueue {
       for (const [i, job] of this.queue.entries()) {
         if (this.activeKeys.has(job.key)) continue;
         const rank = this.priority(job);
+        if (lowMemory && rank >= Priority.Next) continue;
         if (rank >= Priority.Preparation && total >= BACKGROUND_SLOTS) continue;
-        if (rank === Priority.Preparation && (guesses >= MAX_GUESSES || this.waitingForPicture || lowMemory)) continue;
-        if (rank === Priority.Standby && lowMemory && concurrency <= 1) continue;
+        if (rank === Priority.Preparation && (guesses >= MAX_GUESSES || this.waitingForPicture)) continue;
         if (rank === Priority.FullCache) {
-          if (job.rest?.timer || this.waitingForPicture || hasFullPreview || lowMemory) continue;
+          if (job.rest?.timer || this.waitingForPicture || hasFullPreview) continue;
           if (cacheIndex < 0) cacheIndex = i;
         }
         if (index >= 0 && rank >= priority) continue;
@@ -982,7 +983,7 @@ export class RenderQueue {
       }
       // Assembly only copies finished picture and sound. Allow at most one extra
       // playhead job here so a seek needn't throw away that last copy or wait for it.
-      const spare = priority === Priority.Playback && [...this.running.values()].some(w => w.assembling && this.priority(w.job) === Priority.FullCache);
+      const spare = !lowMemory && priority === Priority.Playback && [...this.running.values()].some(w => w.assembling && this.priority(w.job) === Priority.FullCache);
       const beside = priority <= Priority.Ahead && urgent < concurrency ? burst : 0;
       if (total >= concurrency + Math.max(spare ? 1 : 0, beside)) {
         this.yieldFor(priority, this.queue[index]!.id);
@@ -1024,10 +1025,11 @@ export class RenderQueue {
             try {
               // Release durable work only after the cancelled encoder has closed its file.
               if (this.ctx.shutdown.aborted) this.releaseWorker(id);
-              else if (ac.signal.reason === yieldCacheWorker) {
+              else if (ac.signal.reason === yieldCacheWorker || ac.signal.reason === yieldForMemory) {
                 const queued = this.update(id, r => r.state === "running" ? { state: "queued", progress: 0, reused: undefined, remainingSeconds: undefined } : undefined);
                 if (queued) {
-                  this.ctx.log(`[render] requeued render=${logId(id)} project=${logId(projectId)} reason=higher_priority`);
+                  const reason = ac.signal.reason === yieldForMemory ? "low_memory" : "higher_priority";
+                  this.ctx.log(`[render] requeued render=${logId(id)} project=${logId(projectId)} reason=${reason}`);
                   this.ctx.bus.publish({ type: "render.updated", projectId: queued.projectId, render: queued });
                   if (this.priority(job) === Priority.FullCache) {
                     job.restartDelay = Math.min(1_600, job.restartDelay ? job.restartDelay * 2 : 200);

@@ -20,6 +20,7 @@ it("says every call on the project that has words of its own", () => {
 });
 
 it("says where in the recording a call looks, as a span when it covers a second or more and a moment otherwise", () => {
+  expect(said("mix_loudness", { from: 30, to: 90 })).toBe("Measuring the final mix 0:30–1:30");
   expect(said("music_beats", { from: 30, to: 90 })).toBe("Finding the beat of the music 0:30–1:30");
   expect(said("music_beats", { from: 30, to: 30.5 })).toBe("Finding the beat of the music at 0:30");
   expect(said("music_beats", { to: 90 })).toBe("Finding the beat of the music");
