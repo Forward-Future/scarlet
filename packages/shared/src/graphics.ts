@@ -1,6 +1,6 @@
 /** Graphics Scarlet draws from a page, and the project's style guide. */
 import { z } from "zod/v3";
-import { clipEnd, Id, type MediaAsset, type Timeline } from "@scarlet/timeline";
+import { clipEnd, Id, type ClipMask, type KeyframeEase, type MaskKeyframePatch, type MediaAsset, type Timeline } from "@scarlet/timeline";
 
 /** Phrases the model wants to locate in a web capture. */
 export const CapturePhrases = z.array(z.string().trim().min(1).max(300)).min(1).max(8);
@@ -59,6 +59,21 @@ export const GraphicRenderRequest = z.object({
 export type GraphicRenderRequest = z.infer<typeof GraphicRenderRequest>;
 
 type CameraMove = { start: number; end: number };
+export type PanelExit = CameraMove & { dx: number; ease: KeyframeEase };
+
+/** Signed travel in canvas widths when a full-height side panel closes. */
+function panelTravel(base: ClipMask, from: MaskKeyframePatch, to: MaskKeyframePatch) {
+  const edges = (mask: MaskKeyframePatch) => {
+    const x = mask.x ?? base.x ?? .5, half = (mask.width ?? base.width ?? 1) / 2;
+    const y = mask.y ?? base.y ?? .5, height = mask.height ?? base.height ?? 1;
+    return { left: x - half, right: x + half, fullHeight: height / 2 >= Math.max(y, 1 - y) - 1e-6 };
+  };
+  const before = edges(from), after = edges(to);
+  if (!before.fullHeight || !after.fullHeight || Math.abs(after.left) > 1e-6 || Math.abs(after.right - 1) > 1e-6) return 0;
+  if (Math.abs(before.right - 1) < 1e-6 && before.left > 0) return -before.left;
+  if (Math.abs(before.left) < 1e-6 && before.right < 1) return 1 - before.right;
+  return 0;
+}
 
 /** The camera glides touching a graphic on the preview or saved timeline. A move crossing a cut
  * keeps its original keyframe times on both pieces, even when one key falls outside the clip. */
@@ -66,6 +81,7 @@ export function graphicEdgeMoves(timeline: Timeline, media: readonly MediaAsset[
   const frame = 1 / fps;
   const videos = new Set(media.filter(m => m.kind === "video").map(m => m.id));
   let entry: CameraMove | undefined, exit: CameraMove | undefined;
+  let panelExit: PanelExit | undefined;
   for (const track of timeline.tracks) {
     if (track.hidden || track.kind !== "video") continue;
     if (graphicClipId && track.clips.some(c => c.id === graphicClipId)) break;
@@ -74,6 +90,20 @@ export function graphicEdgeMoves(timeline: Timeline, media: readonly MediaAsset[
       const first = clip.timelineIn, last = clipEnd(clip);
       const covers = (at: number) => first <= at + frame && last >= at - frame;
       if (!covers(from) && !covers(to)) continue;
+      // A full-height split opens along the edge of the camera mask. Its travel
+      // can be quite different from the pan of the picture inside that mask.
+      if (covers(to) && clip.mask?.shape === "rect" && !clip.mask.invert) {
+        const base = clip.mask;
+        const masks = clip.keyframes.filter(k => k.mask).sort((a, b) => a.time - b.time);
+        for (let i = 1; i < masks.length; i++) {
+          const a = masks[i - 1]!, b = masks[i]!;
+          const start = first + a.time, end = first + b.time;
+          if (a.ease === "hold" || end - start <= frame || start < from || start >= last ||
+              end <= first || Math.abs(end - to) > frame) continue;
+          const dx = panelTravel(base, a.mask!, b.mask!);
+          if (Math.abs(dx) > 1e-6 && Math.abs(dx) < 1) panelExit = { start, end, dx, ease: a.ease };
+        }
+      }
       const keys = clip.keyframes.filter(k => !k.mask || Object.keys(k.transform).length).sort((a, b) => a.time - b.time);
       for (let i = 1; i < keys.length; i++) {
         const a = keys[i - 1]!, b = keys[i]!;
@@ -90,7 +120,7 @@ export function graphicEdgeMoves(timeline: Timeline, media: readonly MediaAsset[
       }
     }
   }
-  return { entry, exit };
+  return { entry, exit: panelExit ?? exit, panelExit };
 }
 
 const GraphicBox = z.object({ left: z.number(), top: z.number(), right: z.number(), bottom: z.number() });

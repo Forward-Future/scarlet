@@ -417,7 +417,7 @@ export function registerGraphics(deps: GraphicsDeps) {
         duration: result.duration, width: result.width, height: result.height, fps: result.fps,
         ...(fadesOut && {
           fadesOut: true,
-          fadesOutNote: "This graphic fades out at its end. Keep that smooth exit when it leaves mid-shot or during a smooth camera transition back to full screen (removing a 1/3 or side-shifted layout, even if a dialogue cut sits near the end of that camera glide). Only re-render without an exit fade (use fields.exitDuration: 0 when the design offers it, trim before the fade, or revise a custom page with basedOn) if it ends at or right before a hard cut with no smooth camera return, so it survives at full presence until the cut.",
+          fadesOutNote: "The rendered picture clears at the end. Check how it moves during a smooth camera transition back to full screen. To replace a built-in fade with a slide, use fields.exitDuration: 0 when available and animate the clip with position keyframes, or check slideExitOption on the saved insert. For a hard cut, disable or trim the fade so the graphic survives at full presence until the cut.",
         }),
         ...(result.missingFonts.length && { missingFonts: result.missingFonts, ...(result.installedFonts && { installedFonts: result.installedFonts }),
           next: "Not added. A font the editor named: ask them whether they will add its file or which installed font to use. A font you chose: use an installed one." }),

@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { applyOps, emptyTimeline, makeMediaClip, makeTrack, Transform, type MediaAsset } from "@scarlet/timeline";
+import { applyOps, clipEnd, ClipMask, emptyTimeline, makeMediaClip, makeTrack, Transform, type MediaAsset } from "@scarlet/timeline";
+import { graphicEndsBeforeCut, graphicHoldsDuringReturn } from "./brief-pictures.js";
+import { maskRectAt, pictureBox } from "./framing.js";
 import { changedInserts, graphicChecks, insertCues, insertFrames, visualWords } from "./visual-cues.js";
 
 const media: MediaAsset[] = [
@@ -193,5 +195,70 @@ describe("checking pictures against the saved narration", () => {
     camTrack.clips = [makeMediaClip("camera", 0, 10, 0, { id: "speaker_inset", volume: 1 })];
     pip.tracks.push(camTrack);
     expect(changedInserts(null, pip, media)).toEqual([]);
+  });
+});
+
+describe("sliding a graphic with the split-screen edge", () => {
+  const canvas = { width: 1920, height: 1080 };
+  const ease: [number, number, number, number] = [.3, 0, .2, 1];
+  function split(left: boolean, baked: boolean) {
+    const { tl, read, cards } = scene();
+    const assets = structuredClone(media);
+    const card = assets[0]!;
+    card.duration = 6;
+    card.graphic = { source: "card.html", fadesOut: baked, holds: [{ start: 2, end: 5.25 }] };
+    const side = { x: left ? .75 : .3, width: left ? .5 : .6, height: 1 };
+    const camera = makeMediaClip("camera", 0, 6.004, 0, {
+      mask: ClipMask.parse({ shape: "rect", ...side }),
+      keyframes: [
+        { time: 5.25, transform: left ? { x: .22 } : {}, mask: side, ease },
+        { time: 6, transform: left ? { x: 0 } : {}, mask: { x: .5, width: 1 }, ease: "linear" },
+      ],
+    });
+    tl.tracks[0]!.clips = [camera, makeMediaClip("camera", 15, 18, 6.004)];
+    const overlay = makeMediaClip("card", 1, 6, 1, { id: "panel", videoFadeOut: baked ? 0 : .75 });
+    cards.clips = [overlay];
+    const cue = async () => (await insertCues(null, tl, assets, read))!.inserts[0]!;
+    return { tl, camera, overlay, assets, cue };
+  }
+
+  it.each([true, false])("matches the moving edge throughout the exit, including a mask-only move (left=%s)", async left => {
+    const { tl, camera, assets, cue } = split(left, left);
+    const original = structuredClone(tl);
+    const result = await cue();
+    expect(result.panelTravel).toEqual({ frameWidths: left ? -.5 : .4, ease });
+    expect(tl).toEqual(original);
+    const preview = applyOps(tl, result.slideExitOption!.ops);
+    const parts = preview.tracks.at(-1)!.clips;
+    expect(parts).toHaveLength(left ? 2 : 1);
+    const tail = parts.at(-1)!;
+    if (tail.kind !== "media") throw Error("expected graphic");
+    expect(clipEnd(tail)).toBe(6);
+    expect(tail.videoFadeOut).toBe(0);
+    if (left) expect(tail).toMatchObject({ freezeFrame: true, sourceIn: 5.25 });
+    const edge = left ? 0 : 2;
+    for (const t of [5.25, 5.36, 5.57, 5.85, 6]) {
+      const dx = maskRectAt(camera, t)![edge] - maskRectAt(camera, 5.25)![edge];
+      expect(pictureBox(tail, t - tail.timelineIn, canvas, canvas)[0]).toBeCloseTo(dx, 6);
+    }
+    expect(graphicEndsBeforeCut(preview, assets, canvas)).toEqual([]);
+    expect(graphicHoldsDuringReturn(preview, assets, canvas)).toEqual([]);
+    tail.keyframes = [];
+    expect(graphicHoldsDuringReturn(preview, assets, canvas)).toMatchObject([{ clip: tail.id }]);
+  });
+
+  it("leaves a live animation, an existing move, a hard cut and an inset alone", async () => {
+    const { camera, overlay, assets, cue } = split(true, true);
+    assets[0]!.graphic!.holds = [];
+    expect((await cue()).slideExitOption).toBeUndefined();
+    assets[0]!.graphic!.fadesOut = false;
+    overlay.keyframes = [{ time: 0, transform: { x: .1 }, ease: "linear" }];
+    expect((await cue()).slideExitOption).toBeUndefined();
+    overlay.keyframes = [];
+    camera.keyframes![0]!.ease = "hold";
+    expect((await cue()).panelTravel).toBeUndefined();
+    camera.keyframes![0]!.ease = ease;
+    camera.keyframes![0]!.mask!.height = .6;
+    expect((await cue()).panelTravel).toBeUndefined();
   });
 });
