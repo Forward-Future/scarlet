@@ -21,6 +21,8 @@ depends=(
 # Chrome for Testing has no aarch64 Linux build, so motion graphics render in the system's Chromium there.
 depends_aarch64=('chromium')
 makedepends=('git' 'nodejs>=22' 'pnpm' 'cargo' 'cmake' 'patchelf')
+# The x86-64 build unpacks the bundled browser from a zip archive.
+makedepends_x86_64=('unzip')
 provides=('scarlet-desktop')
 conflicts=('scarlet-desktop')
 options=('!lto' '!debug' '!strip')
