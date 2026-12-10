@@ -42,6 +42,9 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
     connections: [
       { label: "Your other computers", target: "#linked-settings", keywords: "link devices tailscale network remote sync reconnect stay awake sleep" },
     ],
+    connectors: [
+      { label: "Google Drive", target: named("Google Drive"), keywords: "connect disconnect sign in import files footage linked computers" },
+    ],
     media: [
       { label: "Video tools (FFmpeg)", target: labelled("ffmpeg-setup"), keywords: "install playback", available: local },
       { label: "Speech transcription", target: labelled("transcription"), keywords: `transcribe captions dialogue voice notes preferred model file adapter executable ${options.speech}` },

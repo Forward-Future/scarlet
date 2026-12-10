@@ -17,7 +17,7 @@ export function MediaDrawer({ uploads, notice, openId, onPlay, onClose }: {
   useEffect(() => () => useMediaDragStore.getState().cancel(), []);
   return <>
     <Drawer open modal={false} dismissOutsideIgnore="[data-media-toggle], [data-media-drag-ghost]" title="Media" width={600} onClose={onClose}
-      headerAction={<div ref={setHeaderSlot} className="drawer-head-actions flex items-center gap-2" />}
+      headerAction={<div ref={setHeaderSlot} className="drawer-head-actions flex flex-wrap items-center justify-end gap-2" />}
       wrapContents={contents => (
         <Dropzone className="flex flex-1 min-h-0 flex-col" label="Drop to add files" notice={notice}
           onPaths={uploads.startPaths}>

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createWriteStream, existsSync, renameSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, renameSync } from "node:fs";
 import { realpath, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -19,6 +19,7 @@ import { audioLane } from "./audioWork.js";
 import { hearsSameTrack, remakeTrackPreview } from "./audioTrackChange.js";
 import { editorFirst } from "./editorFirst.js";
 import { awaitingVideoFormat, chosenAt } from "./filesOnTheWay.js";
+import { downloadGoogleDrive, type ResolvedGoogleDriveFile } from "./googleDrive.js";
 import { downloadImport } from "./importUrl.js";
 import { checkLibraryVideo } from "./libraryMedia.js";
 import { syncLinkedMediaAllowlist } from "./mediaPath.js";
@@ -79,7 +80,7 @@ export function deleteUrlImport(ctx: Ctx, importId: string): void {
 }
 
 function isTransientUrlError(error: unknown): boolean {
-  if (error instanceof HttpError) return error.status >= 500 || error.status === 408 || error.status === 429;
+  if (error instanceof HttpError) return (error.status >= 500 && error.status !== 507) || error.status === 408 || error.status === 429;
   if (!(error instanceof Error)) return false;
   if (error.name === "AbortError") return false;
   const code = (error as NodeJS.ErrnoException & { cause?: { code?: string } }).code
@@ -241,7 +242,8 @@ export function resumeImportsInBackground(ctx: Ctx, projectId?: string): void {
 export type IngestSource =
   | { type: "upload"; path: string; hash: string; importId?: string }
   | { type: "path"; path: string; importId?: string; hash?: string; verify?: (linkedPath?: string) => Promise<void> }
-  | { type: "url"; url: string; signal?: AbortSignal; importId?: string };
+  | { type: "url"; url: string; signal?: AbortSignal; importId?: string }
+  | { type: "google-drive"; file: ResolvedGoogleDriveFile; importId: string; signal: AbortSignal; onProgress: (received: number) => void };
 
 /** Google Drive share links → direct download; other URLs unchanged. */
 export function normalizeImportUrl(url: string): string {
@@ -278,7 +280,9 @@ export async function writeHashedFile(file: string, source: AsyncIterable<Uint8A
 type DownloadSpace = { available: number; written: number; pending: number; users: number; refresh?: Promise<void> };
 const downloadSpace = new Map<number, DownloadSpace>();
 
-async function* downloadChunks(directory: string, response: Awaited<ReturnType<typeof downloadImport>>, env: NodeJS.ProcessEnv, initialReceived = 0) {
+type DownloadResponse = Awaited<ReturnType<typeof downloadImport>> | Awaited<ReturnType<typeof downloadGoogleDrive>>;
+
+async function* downloadChunks(directory: string, response: DownloadResponse, env: NodeJS.ProcessEnv, initialReceived = 0) {
   const maxBytes = configuredBytes(env.SCARLET_URL_IMPORT_MAX_BYTES, URL_IMPORT_BYTES);
   const reserve = configuredBytes(env.SCARLET_URL_IMPORT_RESERVE_BYTES, DOWNLOAD_RESERVE);
   const tooLarge = () => new HttpError(413, "download_too_large", `URL imports can be up to ${byteCount(maxBytes)}. For a larger recording, add a local file.`);
@@ -330,7 +334,7 @@ export async function ingestMedia(
   opts: { name?: string; kind?: MediaKind; deferFormat?: boolean; forceLibraryCopy?: boolean; hideSourcePath?: boolean; saveTransferredVideo?: boolean; by?: MediaAsset["provenance"]; source?: MediaAsset["source"]; uploadedBy?: string; transcription: Awaited<ReturnType<typeof importTranscriptionPolicy>>; checkAttempt?: () => void; tryClone?: typeof tryCloneFile },
 ): Promise<MediaWithStatus> {
   const projectSignal = ctx.projectSignal(project.id);
-  const clientSignal = source.type === "url" ? source.signal : undefined;
+  const clientSignal = source.type === "url" || source.type === "google-drive" ? source.signal : undefined;
   const cancelled = () => new HttpError(408, "download_cancelled", "The URL import was cancelled.");
   if (clientSignal?.aborted) throw cancelled();
   const signal = clientSignal ? AbortSignal.any([projectSignal, clientSignal]) : projectSignal;
@@ -344,8 +348,10 @@ export async function ingestMedia(
   let linked = false;
   let linkedPath: string | undefined;
 
-  if (source.type === "url") {
-    const url = normalizeImportUrl(source.url);
+  if (source.type === "url" || source.type === "google-drive") {
+    const drive = source.type === "google-drive" ? source : undefined;
+    const url = source.type === "url" ? normalizeImportUrl(source.url) : "";
+    if (drive) name = drive.file.name;
     const deadline = AbortSignal.timeout(URL_IMPORT_TIMEOUT_MS);
     const downloadSignal = AbortSignal.any([signal, deadline]);
     const timeout = () => new HttpError(408, "download_timed_out", "This URL import exceeded six hours. Download the recording locally and add the file.");
@@ -357,7 +363,7 @@ export async function ingestMedia(
       : error instanceof HttpError ? `${error.code}: ${clip(error.message)}`
       : typeof (error as NodeJS.ErrnoException | undefined)?.code === "string" ? (error as NodeJS.ErrnoException).code! : clip(errorMessage(error));
     const resumable = Boolean(source.importId);
-    const partial = resumable ? join(mediaDir, `.url-${source.importId}.part`) : join(mediaDir, `.${mediaId}.part`);
+    const partial = resumable ? join(mediaDir, `.${drive ? "drive" : "url"}-${source.importId}.part`) : join(mediaDir, `.${mediaId}.part`);
     const maxAttempts = resumable ? URL_IMPORT_MAX_ATTEMPTS : 1;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -366,10 +372,12 @@ export async function ingestMedia(
         const existing = await stat(partial).catch(() => null);
         if (existing?.isFile() && existing.size > 0) resumeOffset = existing.size;
       }
-      let res: Awaited<ReturnType<typeof downloadImport>>;
+      // Without a Drive checksum, a partial from an earlier attempt could belong to a different revision.
+      if (drive && (resumeOffset >= drive.file.size || !(drive.file.sha256Checksum || drive.file.md5Checksum))) resumeOffset = 0;
+      let res: DownloadResponse;
       try {
-        res = resumeOffset > 0
-          ? await downloadImport(new URL(url), downloadSignal, resumeOffset)
+        res = drive ? await downloadGoogleDrive(ctx, drive.file, downloadSignal, resumeOffset)
+          : resumeOffset > 0 ? await downloadImport(new URL(url), downloadSignal, resumeOffset)
           : await downloadImport(new URL(url), downloadSignal);
       } catch (error) {
         const retryable = resumable && attempt < maxAttempts - 1
@@ -380,6 +388,7 @@ export async function ingestMedia(
           continue;
         }
         ctx.log(`[ingest] url import ${ids} couldn't start after ${humanDuration(performance.now() - began)}: ${why(error)}`);
+        if (drive && !clientSignal?.aborted && !ctx.shutdown.aborted && !isTransientUrlError(error)) await rm(partial, { force: true });
         if (deadline.aborted) throw timeout();
         if (clientSignal?.aborted) throw cancelled();
         // A lookup, connection, certificate or timeout failure is about the address, not a fault in the engine.
@@ -390,20 +399,43 @@ export async function ingestMedia(
       const appending = resumeOffset > 0 && res.statusCode === 206 && validRangeStart(res.headers["content-range"], resumeOffset);
       const startOffset = appending ? resumeOffset : 0;
       let received = startOffset;
+      // Drive may provide only MD5 for an older original. Prefer SHA-256, which Scarlet already computes.
+      const md5 = drive?.file.md5Checksum && !drive.file.sha256Checksum ? createHash("md5") : undefined;
+      const changed = () => badRequest("drive_file_changed", "This download didn’t match the file in Google Drive. Select the file again.");
       async function* counted(chunks: AsyncIterable<Buffer>) {
-        for await (const chunk of chunks) { received += chunk.byteLength; yield chunk; }
+        for await (const chunk of chunks) {
+          received += chunk.byteLength;
+          if (drive && received > drive.file.size) throw changed();
+          if (!appending) md5?.update(chunk);
+          drive?.onProgress(received);
+          yield chunk;
+        }
       }
       let keepPartial = false;
       try {
-        if (!opts.name) name = filenameFromResponse(res.headers["content-disposition"], url);
+        if (!drive && !opts.name) name = filenameFromResponse(res.headers["content-disposition"], url);
+        drive?.onProgress(startOffset);
         const body = counted(downloadChunks(mediaDir, res, ctx.options.env ?? process.env, startOffset));
         if (appending) {
           await pipeline(body, createWriteStream(partial, { flags: "a" }), { signal: downloadSignal });
           downloadSignal.throwIfAborted();
-          hash = await ctx.render.hashFile(partial, undefined, downloadSignal);
+          if (md5) {
+            // Hash both the old prefix and the new suffix in one read after the network stream is closed.
+            const sha = createHash("sha256");
+            for await (const chunk of createReadStream(partial, { signal: downloadSignal })) {
+              sha.update(chunk);
+              md5.update(chunk);
+            }
+            hash = sha.digest("hex");
+          } else hash = await ctx.render.hashFile(partial, undefined, downloadSignal);
         } else {
           hash = await writeHashedFile(partial, body, downloadSignal, resumable ? "w" : "wx");
           downloadSignal.throwIfAborted();
+        }
+        if (drive) {
+          if (received < drive.file.size) throw new HttpError(502, "drive_incomplete", "The Google Drive download stopped early. Try again.");
+          if ((drive.file.sha256Checksum && hash !== drive.file.sha256Checksum) ||
+              (md5 && md5.digest("hex") !== drive.file.md5Checksum)) throw changed();
         }
         await rename(partial, join(mediaDir, mediaId + safeExt(name)));
         ctx.log(`[ingest] url import ${ids} downloaded ${received} bytes${appending ? ` (resumed from ${startOffset})` : ""} in ${humanDuration(performance.now() - began)}`);
@@ -412,7 +444,8 @@ export async function ingestMedia(
       } catch (error) {
         const retryable = resumable && attempt < maxAttempts - 1
           && !deadline.aborted && !clientSignal?.aborted && !signal.aborted && isTransientUrlError(error);
-        keepPartial = resumable && received > 0 && (ctx.shutdown.aborted || Boolean(clientSignal?.aborted) || retryable);
+        keepPartial = resumable && received > 0 && (ctx.shutdown.aborted || Boolean(clientSignal?.aborted) ||
+          retryable || (Boolean(drive) && isTransientUrlError(error)));
         res.destroy();
         if (!keepPartial) await rm(partial, { force: true });
         if (retryable) {

@@ -787,7 +787,7 @@ it("lists the sections down the left in groups, with the open one named over its
   await open("/settings");
   const nav = el.querySelector('aside nav[aria-label="Settings sections"]')!;
   expect([...nav.querySelectorAll(".settings-nav-group")].map(group => [...group.querySelectorAll("a")].map(a => a.textContent)))
-    .toEqual([["General", "Models & accounts", "Media"], ["Skills", "Styles", "Shortcuts"], ["Usage", "Advanced", "About"]]);
+    .toEqual([["General", "Models & accounts", "Connectors", "Media"], ["Skills", "Styles", "Shortcuts"], ["Usage", "Advanced", "About"]]);
   expect(heading()).toBe("Settings");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("General");
   // General is how Scarlet works with the editor; models/accounts and footage have sections of their own.
@@ -796,6 +796,23 @@ it("lists the sections down the left in groups, with the open one named over its
   await press("Models & accounts");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("Models & accounts");
   expect(nav.querySelector('a[aria-current="page"]')?.textContent).toBe("Models & accounts");
+});
+
+it.each([false, true])("opens Google Drive from the top-level Connectors section with computer linking available: %s", async available => {
+  linked.available = available;
+  await open("/settings");
+  const nav = el.querySelector('aside nav[aria-label="Settings sections"]')!;
+  const link = nav.querySelector<HTMLAnchorElement>('a[href="/settings#connectors"]')!;
+  expect(link.textContent).toBe("Connectors");
+  expect(link.nextElementSibling?.textContent).toBe("Media");
+  expect(el.querySelector('section[aria-label="Google Drive"]')).toBeNull();
+  await act(async () => link.click());
+  expect(link.getAttribute("aria-current")).toBe("page");
+  expect(el.querySelector(".settings-section-title")?.textContent).toBe("Connectors");
+  expect(el.querySelector('section[aria-label="Google Drive"] h2')?.textContent).toBe("Google Drive");
+  expect(el.querySelector("#linked-settings")).toBeNull();
+  await press("Media");
+  expect(el.querySelector('section[aria-label="Google Drive"]')).toBeNull();
 });
 
 it("hides the Learn section until Learn from videos is turned on in Alpha features", async () => {
@@ -817,7 +834,7 @@ it("gives the editor's other computers a section of their own, Connections, list
   linked.available = true;
   linked.view = { state: "off", device: { id: "11111111-1111-4111-8111-111111111111", name: "MacBook Pro" }, peers: [] } as unknown as LinkedDevicesView;
   await open("/settings#models");
-  expect(sections().slice(0, 4)).toEqual(["General", "Models & accounts", "Connections", "Media"]);
+  expect(sections().slice(0, 5)).toEqual(["General", "Models & accounts", "Connections", "Connectors", "Media"]);
   expect(el.querySelector("#linked-settings")).toBeNull();
   await press("Connections");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("Connections");
@@ -965,6 +982,15 @@ it("clears unsuccessful searches with Escape or the clear button and restores th
   await esc();
   expect(document.activeElement).toBe(settingsSearch());
   expect(settingsSearch().value).toBe("");
+});
+
+it("finds Google Drive in Connectors without requiring linked computers", async () => {
+  await open();
+  await typeInto(settingsSearch(), "google drive");
+  expect(results().map(row => row.textContent)).toEqual(["Google DriveConnectors"]);
+  await searchKey("Enter");
+  expect(el.querySelector('a[aria-current="page"]')?.textContent).toBe("Connectors");
+  await vi.waitFor(() => expect(el.querySelector("[data-settings-match]")?.getAttribute("aria-label")).toBe("Google Drive"));
 });
 
 it("honors hidden sections and still finds the setting that enables Learn", async () => {

@@ -26,6 +26,8 @@ import { projectRoutes } from "./routes/projects.js";
 import { renderRoutes } from "./routes/renders.js";
 import { storageRoutes } from "./routes/storage.js";
 import { settingsRoutes } from "./routes/settings.js";
+import { connectorRoutes } from "./routes/connectors.js";
+import { ConnectorImports } from "./services/connectorImports.js";
 import { youtubeRoutes } from "./routes/youtube.js";
 import { skillRoutes } from "./routes/skills.js";
 import { styleGuideRoutes } from "./routes/styleGuides.js";
@@ -100,6 +102,7 @@ export function createApp(options: ServerOptions): ScarletApp {
   wireHostExportCompletion(ctx);
   // Before anything is recovered or claimed: an engine that was killed may have had the process id this one was given.
   const inheritedPid = noteEngineStart(ctx);
+  const downloads = new ConnectorImports(ctx);
   ctx.renders.recover(inheritedPid);
   try {
     reconcileRenderingChanges(ctx);
@@ -198,6 +201,7 @@ export function createApp(options: ServerOptions): ScarletApp {
       ctx.log(`[${tag}] ${what} failed and will run again: ${(err as Error).message}`);
     }
   };
+  step("connectors", "resuming downloads", () => downloads.recover(inheritedPid));
   const taskRecovery = setInterval(() => {
     // A round that comes late means the computer slept or the engine stalled, and no worker could say it was alive
     // meanwhile. A worker's last word can be half a minute old as that begins and it is given up after 90 s without
@@ -214,6 +218,7 @@ export function createApp(options: ServerOptions): ScarletApp {
     step("task", "continuing waiting runs", () => continueReadyRuns(ctx));
     step("render", "recovering interrupted renders", () => ctx.renders.recover());
     step("review", "settling rendering changes", () => reconcileRenderingChanges(ctx));
+    step("connectors", "resuming downloads", () => downloads.recover());
     step("youtube", "recovering interrupted uploads", () => recoverYouTubeUploads(ctx));
     step("learn", "recovering reference videos", () => recoverLearnVideos(ctx));
     recoverIngestInBackground(ctx);
@@ -391,6 +396,7 @@ export function createApp(options: ServerOptions): ScarletApp {
   api.route("/", graphicRoutes(ctx));
   api.route("/", settingsRoutes(ctx));
   api.route("/", youtubeRoutes(ctx));
+  api.route("/", connectorRoutes(ctx, downloads));
   api.route("/", storageRoutes(ctx));
   api.route("/", evalExportRoutes(ctx));
   app.route("/api", api);

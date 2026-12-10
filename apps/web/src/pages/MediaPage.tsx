@@ -1,10 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import type { SourceCacheStatus } from "@scarlet/shared";
 import type { AudioStreamInfo, AudioTrackSelection, MediaAsset } from "@scarlet/timeline";
 import { activeDevice, api, errorMessage } from "../lib/client";
 import { failureReason } from "../lib/threads";
 import { desktop } from "../lib/desktop";
+import { connectors } from "../lib/connectors";
+import { DrivePicker } from "../components/connectors/DrivePicker";
+import { GoogleDriveMark } from "../components/connectors/DriveConnection";
+import { ConnectorProgress } from "../components/connectors/ConnectorProgress";
 import { canPreviewMedia, isPreparingMedia, MEDIA_FORMAT_HINT, MEDIA_FORMATS } from "../lib/upload";
 import { clock, plural } from "../lib/format";
 import { notesByFile } from "./simple/NotesMode";
@@ -184,6 +188,10 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
   const { items, startPaths, localImport, dismiss } = uploads;
   const [picking, setPicking] = useState(false);
   const [remotePickerOpen, setRemotePickerOpen] = useState(false);
+  const [drivePickerProject, setDrivePickerProject] = useState<string>();
+  const [driveProject, setDriveProject] = useState<string>();
+  const driveActive = !!current && driveProject === current.id;
+  const reportDriveActivity = useCallback((active: boolean) => setDriveProject(active ? current?.id : undefined), [current?.id]);
   // A file being copied in holds the picker until it is in. A link can download for minutes, and more files can wait behind it.
   const adding = picking || (!!localImport && !isLink(localImport.path));
   const remoteComputer = activeDevice ? { id: activeDevice, ...cachedComputer(activeDevice) } : undefined;
@@ -257,7 +265,11 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
   const canBrowse = !!remoteComputer || onlinePeers.length > 0;
   const browseLabel = remoteComputer ? `From ${remoteComputer.name}` : "From another computer…";
   const browseIcon = remoteComputer ? <ComputerIcon device={remoteComputer} size={12} /> : <Icon name="desktop-pc" size={12} />;
-  const showHeaderAdd = media.length > 0 || Boolean(canBrowse && (localImport || sends.length > 0));
+  const showHeaderAdd = media.length > 0 || !!localImport || sends.length > 0 || driveActive;
+  const driveButton = <button type="button" className={`btn-ghost${showHeaderAdd ? " media-header-add" : ""}`} disabled={adding}
+    title="Add files from Google Drive" onClick={() => setDrivePickerProject(current.id)}>
+    <GoogleDriveMark size={13} /> Google Drive
+  </button>;
   const headerControls = (showHeaderAdd || (clips.length === 0 && processing.available)) ? (
     <>
       {clips.length === 0 && processing.available && (
@@ -272,7 +284,8 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
           {browseIcon}<span>{browseLabel}</span>
         </button>
       )}
-      {media.length > 0 && <button type="button" className="btn-ghost media-header-add" aria-describedby="media-file-types" disabled={adding} onClick={addFiles}>
+      {showHeaderAdd && driveButton}
+      {(media.length > 0 || driveActive) && <button type="button" className="btn-ghost media-header-add" aria-describedby="media-file-types" disabled={adding} onClick={addFiles}>
         <Icon name="upload" size={12} /> Add files
       </button>}
     </>
@@ -453,24 +466,20 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
         </div>
       )}
       {sends.map(send => <div key={`${send.source ?? ""}/${send.id}`} className="card mb-3 px-3 py-2.5"><SendProgress send={send} detailed /></div>)}
+      <ConnectorProgress key={current.id} projectId={current.id} device={activeDevice} onActiveChange={reportDriveActivity} />
       <InlineError>{processing.error || pickerError || cacheError || relinkError}</InlineError>
       <UploadList items={items} onDismiss={dismiss} />
       {media.length === 0 ? (
-        !localImport && !sends.length && <div className="media-empty"><EmptyState icon="upload" title="No media yet" body={`Drop files here (${MEDIA_FORMATS}), or add footage later.`} action={
-          canBrowse ? (
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              <button type="button" className="btn-primary" aria-describedby="media-file-types" disabled={adding} onClick={addFiles}>
-                <Icon name="upload" /> Choose files
-              </button>
-              <button type="button" className="btn-ghost" disabled={adding} onClick={() => setRemotePickerOpen(true)}>
-                {browseIcon} {browseLabel}
-              </button>
-            </div>
-          ) : (
+        !showHeaderAdd && <div className="media-empty"><EmptyState icon="upload" title="No media yet" body={`Drop files here (${MEDIA_FORMATS}), or add footage later.`} action={
+          <div className="flex flex-wrap items-center justify-center gap-2">
             <button type="button" className="btn-primary" aria-describedby="media-file-types" disabled={adding} onClick={addFiles}>
               <Icon name="upload" /> Choose files
             </button>
-          )
+            {driveButton}
+            {canBrowse && <button type="button" className="btn-ghost" disabled={adding} onClick={() => setRemotePickerOpen(true)}>
+              {browseIcon} {browseLabel}
+            </button>}
+          </div>
         } /></div>
       ) : (
         <div className="media-sections">
@@ -493,6 +502,8 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
           )}
         </div>
       )}
+      {drivePickerProject === current.id && <DrivePicker device={activeDevice} deviceName={remoteComputer?.name}
+        onChoose={files => connectors(activeDevice).importFiles(current.id, files)} onClose={() => setDrivePickerProject(undefined)} />}
       {remotePickerOpen && remoteComputer && (
         <RemoteLibraryModal
           device={remoteComputer}

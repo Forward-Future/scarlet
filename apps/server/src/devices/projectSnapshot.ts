@@ -34,6 +34,9 @@ function columns(ctx: Ctx, table: string) {
 }
 export function projectRows(ctx: Ctx, id: string) {
   if (!ctx.repos.projects.header(id)) throw notFound("Project");
+  // The destination cannot resume a download using the source computer's private sign-in.
+  if (ctx.db.prepare("SELECT 1 FROM connector_imports WHERE project_id=?").get(id))
+    throw conflict("project_busy", "Finish or cancel the Google Drive imports in Media before moving this project.");
   if (projectBusy(ctx, id) || ctx.db.prepare("SELECT 1 FROM renders WHERE project_id=? AND json_extract(json,'$.export') IS NOT NULL").get(id))
     throw conflict("project_busy", "Wait for the current edit, import or export to finish.");
   const rows: Record<string, Row[]> = {};
@@ -62,6 +65,8 @@ export async function snapshot(ctx: Ctx, project: string) {
   const root = checkedProjectDir(ctx, project);
   await warmProjectGraphics(ctx, project);
   const files: SnapshotFile[] = (await listFiles(root, new Set(["proxies","segments","renders","waveforms"])))
+    // A cancelled download can still be closing or awaiting cleanup. Its private bytes never travel.
+    .filter(f => !/^media\/\.drive-[a-f0-9-]{36}\.part$/i.test(f.name))
     .map(f => ({ ...f, ...(f.name.startsWith("media/") && { isMedia: true }) }));
   const byName = new Map(files.map(f => [f.name, f]));
   const external: Record<string,string> = {};

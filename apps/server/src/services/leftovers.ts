@@ -110,6 +110,8 @@ export function sweepLeftovers(ctx: Ctx, now = Date.now()): number {
     if (!project.isDirectory()) continue;
     const id = project.name;
     sweep(ctx.paths.media(id), name => {
+      const drive = /^\.drive-([a-f0-9-]{36})\.part$/i.exec(name);
+      if (drive && ctx.db.prepare("SELECT 1 FROM connector_imports WHERE project_id = ? AND id = ?").get(id, drive[1])) return false;
       if (/^\..+\.part$/.test(name)) return true;
       // An original is copied into the project before its row is written. A copy with no row was never imported.
       const media = /^(med_[A-Za-z0-9]+)\.[A-Za-z0-9]+$/.exec(name)?.[1];
