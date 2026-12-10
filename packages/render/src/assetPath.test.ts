@@ -48,6 +48,9 @@ describe("resolveMediaFile", () => {
     lookup.mockClear().mockRejectedValue(Object.assign(new Error("gone"), { code: "ENOENT" }));
     expect(await resolveMediaFileAsync(media, linked)).toBeUndefined();
     expect(lookup).toHaveBeenCalledTimes(1);
+    lookup.mockClear();
+    expect(await resolveMediaFileAsync(media, linked, undefined, { retryMissing: true })).toBeUndefined();
+    expect(lookup.mock.calls.map(([path]) => path)).toEqual([outside, outside]);
   });
 
   it("allows linked absolute files while still confining library assets to mediaRoot", async () => {

@@ -278,6 +278,12 @@ export class MockClient implements ScarletApi {
     this.requireAuth();
     return this.latency({ media: this.store.db.media[projectId] ?? [] });
   }
+  async mediaStatus(projectId: string, mediaIds: string[], _transcriptions: boolean, signal: AbortSignal) {
+    const { media } = await this.media(projectId);
+    signal.throwIfAborted();
+    const ids = new Set(mediaIds);
+    return { media: media.filter(item => ids.has(item.id)) };
+  }
   async uploadMedia(projectId: string, file: Blob, name: string, kind?: string): Promise<{ media: MediaAsset }> {
     this.requireAuth();
     return this.latency(uploadMedia(this.store, projectId, file, name, kind), 200);

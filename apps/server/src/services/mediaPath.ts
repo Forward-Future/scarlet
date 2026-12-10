@@ -14,9 +14,10 @@ export async function annotateMissingAsset<T extends MediaPathRef & { missing?: 
   ctx: Ctx,
   projectId: string,
   asset: T,
+  options?: { retryMissing?: boolean },
 ): Promise<T> {
   if (!isLinkedMedia(asset)) return asset;
-  const found = await resolveMediaFileAsync(ctx.paths.media(projectId), asset);
+  const found = await resolveMediaFileAsync(ctx.paths.media(projectId), asset, undefined, options);
   if (found) return asset.missing ? { ...asset, missing: undefined } : asset;
   return { ...asset, missing: true };
 }
@@ -40,9 +41,10 @@ export async function annotateMissingMedia<T extends MediaPathRef & { missing?: 
   ctx: Ctx,
   projectId: string,
   assets: T[],
+  options?: { retryMissing?: boolean },
 ): Promise<T[]> {
   if (!assets.some(isLinkedMedia)) return assets;
-  return Promise.all(assets.map(asset => annotateMissingAsset(ctx, projectId, asset)));
+  return Promise.all(assets.map(asset => annotateMissingAsset(ctx, projectId, asset, options)));
 }
 
 /**

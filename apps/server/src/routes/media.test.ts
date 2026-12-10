@@ -837,7 +837,26 @@ it.each(["a recovery sweep", "a second Locate", "a change of owner"] as const)("
   expect(row()).toEqual({ status: "ready", ingest_pid: null });
 });
 
-it("reopens a briefly busy linked recording for the workspace, contact sheets and export without Locate", async () => {
+it("looks up each offline poster once and only rechecks the links the editor asked about", async () => {
+  const { ctx, app } = workspace;
+  const paths = Array.from({ length: 12 }, (_, i) => join(directory, "offline", `camera-${i}.mov`));
+  for (const [i, path] of paths.entries()) {
+    ctx.repos.projects.putMedia(project.id, { id: "camera-" + i, name: "Shot", kind: "video", storage: "linked", path, duration: 2 }, "ready");
+  }
+  const lookup = vi.spyOn(fs.promises, "realpath");
+  const sources = () => lookup.mock.calls.map(([file]) => String(file)).filter(path => paths.includes(path));
+  const listing = await (await api("GET", "/projects")).json();
+  expect(listing.projects[0].poster).toBeNull();
+  expect(sources().sort()).toEqual([...paths].sort());
+  lookup.mockClear();
+  const client = new ScarletClient({ baseUrl: "https://engine.invalid", token: accessToken(ctx),
+    fetch: (url, init) => app.request(String(url), init) });
+  const { media } = await client.mediaStatus(project.id, ["camera-7"], false, new AbortController().signal);
+  expect(media).toMatchObject([{ id: "camera-7", missing: true }]);
+  expect(sources()).toEqual([paths[7]]);
+});
+
+it.each(["EBUSY", "ENOENT"])("reopens a temporarily unavailable linked recording (%s) for the workspace, contact sheets and export without Locate", async code => {
   const name = "گفتگو – take 2.mp4";
   const original = join(realpathSync.native(directory), name);
   await ffmpeg(["-f", "lavfi", "-i", "color=blue:size=160x90:d=1", "-c:v", "libx264", "-y", original]);
@@ -854,7 +873,7 @@ it("reopens a briefly busy linked recording for the workspace, contact sheets an
   vi.spyOn(fs.promises, "realpath").mockImplementation((async (path: fs.PathLike, ...args: []) => {
     if (path === original && busy) {
       busy = false;
-      throw Object.assign(new Error("drive busy"), { code: "EBUSY" });
+      throw Object.assign(new Error("drive busy"), { code });
     }
     return realpath(path, ...args);
   }) as typeof realpath);

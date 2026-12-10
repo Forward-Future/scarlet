@@ -134,7 +134,7 @@ export function projectRoutes(ctx: Ctx) {
         return { project, timeline };
       })();
       prepareWorkspaceGraphics(ctx, id, snapshot.project.media, snapshot.timeline);
-      const project = { ...snapshot.project, media: await annotateMissingMedia(ctx, id, snapshot.project.media) };
+      const project = { ...snapshot.project, media: await annotateMissingMedia(ctx, id, snapshot.project.media, { retryMissing: true }) };
       // This fast path sends the saved timeline directly and bypasses the normal JSON responder.
       const shown = JSON.stringify(project, c.req.header(PEER_HEADER) === "1" ? peerMediaValue : undefined);
       // The first drag can land before any playback response arrives. An older or

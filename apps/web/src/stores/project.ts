@@ -202,8 +202,30 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     clearTimeout(headAgain?.timer);
     headAgain = undefined;
   };
+  // A synced folder can take seconds to become available after startup, even with Media closed.
+  let mediaAgain: ReturnType<typeof setTimeout> | undefined;
+  let mediaRead: { client: typeof api; check: number; stop: AbortController; job: Promise<void> } | undefined;
+  const dropMediaChecks = () => {
+    clearTimeout(mediaAgain);
+    mediaAgain = undefined;
+    mediaRead?.stop.abort();
+    mediaRead = undefined;
+  };
+  const recheckOnOpen = (id: string, request: number, client: typeof api, tries = 0) => {
+    const current = get().current;
+    const wait = READ_AGAIN_AFTER_MS[tries];
+    if (wait === undefined || request !== projectLoad || client !== api || current?.id !== id ||
+        !current.media.some(m => m.storage === "linked" && m.missing)) return;
+    mediaAgain = setTimeout(async () => {
+      mediaAgain = undefined;
+      if (request !== projectLoad || client !== api || get().current?.id !== id) return;
+      await get().recheckMissingMedia();
+      recheckOnOpen(id, request, client, tries + 1);
+    }, wait);
+  };
   // Each wait is the open project's own: it goes when the project is closed or another takes its place.
-  store.subscribe(({ current }) => {
+  store.subscribe(({ current }, previous) => {
+    if (current?.id !== previous.current?.id) dropMediaChecks();
     if (readAgain && current?.id !== readAgain.id) dropReadAgain();
     if (headAgain && current?.id !== headAgain.id) dropHeadAgain();
     if (headRead && current?.id !== headRead.projectId) headRead = undefined;
@@ -449,6 +471,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       // Whatever reads a project takes over from a wait to read one again, or to read its timeline again.
       dropReadAgain();
       dropHeadAgain();
+      dropMediaChecks();
       // A read of the working cut that is out was asked before this one: its answer is dropped, so none waits on it.
       headRead = undefined;
       const request = ++projectLoad;
@@ -469,7 +492,8 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         const subscribed = tries ? undefined : subscribeProject(id);
         if (subscribed) await subscribed;
         if (request !== projectLoad) return;
-        const detail = await api.workspace(id);
+        const client = api;
+        const detail = await client.workspace(id);
         if (request !== projectLoad) return;
         versionLookup = undefined;
         const prev = same ? get().current : null;
@@ -488,6 +512,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         });
         opening = undefined;
         replayPending();
+        recheckOnOpen(id, request, client);
 
         // Token counts are secondary: a failed read leaves them out without blocking the edit history.
         void api.projectUsage(id, "task").then(usage => {
@@ -1081,13 +1106,32 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     },
     async recheckMissingMedia() {
       const before = get().current;
-      if (!before?.media.some(m => m.storage === "linked" && m.missing)) return;
+      if (!before) return;
+      // The timer, focus and visibility can all ask about the same drive at once.
+      if (mediaRead?.client === api && mediaRead.check === mediaCheck) return mediaRead.job;
+      const ids = before.media.filter(m => m.storage === "linked" && m.missing).map(m => m.id);
+      if (!ids.length) return;
+      mediaRead?.stop.abort();
       const client = api, epoch = projectLoad, check = ++mediaCheck;
-      const result = await client.media(before.id).catch(() => undefined);
-      const current = get().current;
-      if (!result || client !== api || epoch !== projectLoad || check !== mediaCheck || current?.id !== before.id) return;
-      const media = recoveredLinks(current.media, before.media, result.media);
-      if (media !== current.media) set({ current: { ...current, media } });
+      const stop = new AbortController();
+      const job = (async () => {
+        const checked: MediaAsset[] = [];
+        // The engine accepts 100 ids per call. Keep one batch in flight, even for a whole drive of missing links.
+        for (let i = 0; i < ids.length; i += 100) {
+          const result = await client.mediaStatus(before.id, ids.slice(i, i + 100), false, stop.signal).catch(() => undefined);
+          if (stop.signal.aborted || client !== api || epoch !== projectLoad || check !== mediaCheck) return;
+          if (!result) break;
+          checked.push(...result.media);
+        }
+        const current = get().current;
+        if (!checked.length || current?.id !== before.id) return;
+        const media = recoveredLinks(current.media, before.media, checked);
+        if (media !== current.media) set({ current: { ...current, media } });
+      })().finally(() => {
+        if (mediaRead?.check === check) mediaRead = undefined;
+      });
+      mediaRead = { client, check, stop, job };
+      return job;
     },
     async removeMedia(mediaId) {
       const projectId = get().current?.id;
