@@ -504,6 +504,9 @@ function buildTaskItems(
       if (editingPaused) {
         waitReason = "paused";
         waitDetail = "Project editing is paused.";
+      } else if (t.heldAfterFailures) {
+        waitReason = "paused";
+        waitDetail = "On hold after repeated failures. Resume with the selected model or choose another model first.";
       } else if (t.rewordingUntil && Date.parse(t.rewordingUntil) > Date.now()) {
         waitReason = "held_for_rewording";
         waitDetail = "Held while the editor is rewording the request.";
@@ -524,7 +527,7 @@ function buildTaskItems(
       waitReason = "needs_transcripts";
       waitDetail = `Waiting for transcripts of ${t.needsTranscripts!.length} file(s).`;
     }
-    const canStartNow = t.state === "queued" && wait?.kind === "review" && !t.startsBeforeCalls;
+    const canStartNow = t.state === "queued" && !t.heldAfterFailures && wait?.kind === "review" && !t.startsBeforeCalls;
     const target = (t.context.changeId || t.context.editIndex !== undefined || t.context.cutIndex !== undefined || t.context.time !== undefined || t.context.mediaId)
       ? {
           ...(t.context.changeId && { changeId: t.context.changeId }),

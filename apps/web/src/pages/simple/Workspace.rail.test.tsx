@@ -321,6 +321,33 @@ describe("the workspace and its column of edits", () => {
     expect(container.querySelector("#conversation-panel .composer-ask-text")?.textContent).toBe(task.question);
   });
 
+  it("keeps a failed model’s queued edits visible and offers Resume without stopping the project", async () => {
+    const { db, data } = setupReview();
+    const resumeEditing = vi.fn().mockResolvedValue(undefined);
+    const held = { ...data.tasks.find(t => t.id === "task_ask")!, state: "queued" as const, question: null, heldAfterFailures: true };
+    useProjectStore.setState({ current: { ...data, tasks: [held], changes: [], notes: [] }, resumeEditing });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    expect(container.querySelector(".queue-paused")?.textContent).toContain("repeated failures");
+    const working = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")]
+      .find(button => button.textContent?.startsWith("Working"))!;
+    if (working.getAttribute("aria-expanded") !== "true") await act(async () => working.click());
+    expect(container.querySelector(".review-work-step")?.textContent).toBe("On hold");
+    const resume = container.querySelector<HTMLButtonElement>(".queue-editing-action")!;
+    expect(resume.textContent).toBe("Resume");
+    expect(resume.title).toContain("selected model");
+    const hosts = useHostsStore.getState();
+    try {
+      await act(async () => {
+        useHostsStore.setState({ hosts: db.hosts });
+        useProjectStore.setState({ current: { ...data, project: { ...data.project, chatModel: { agent: "codex" } }, tasks: [held], changes: [], notes: [] } });
+      });
+      await act(async () => resume.click());
+      expect(resumeEditing).toHaveBeenCalledExactlyOnceWith(PRJ, expect.objectContaining({ agent: "codex" }));
+    } finally {
+      useHostsStore.setState(hosts, true);
+    }
+  });
+
   it("keeps one visible Resume even with no conversations", async () => {
     const { data } = setupReview();
     const resumeEditing = vi.fn().mockResolvedValue(undefined);

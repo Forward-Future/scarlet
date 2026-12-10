@@ -1,5 +1,5 @@
 import { editFlagGroup, namedTimelineEdits, threadTimeline, unlistedTodoMarkers, type FlagEditRequest, type KeepEditsRequest, type KeptEdit, type RepeatAuditResult, type Task, type ThreadEdit, type UnkeepEditsRequest } from "@scarlet/shared";
-import { timelineDuration, type Change } from "@scarlet/timeline";
+import { timelineDuration, type Change, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../../context.js";
 import { now } from "../../db.js";
 import { badRequest, conflict, notFound } from "../../errors.js";
@@ -97,12 +97,56 @@ interface FlaggedEdit { changeId: string; spot: number; label: string; request: 
 export function flagEdit(ctx: Ctx, projectId: string, task: Task, body: FlagEditRequest,
   excludeFromRange?: ReadonlySet<string>): { flagged: FlaggedEdit; version: string; alsoThere?: FlaggedEdit[] } | { withdrawn: number; changeId: string; spot: number } {
   if (body.withdraw) return withdrawFlags(ctx, projectId, task, body.changeId!, body.spot!);
-  const check = body.check!;
+  return flagsForReview(ctx, projectId, task, excludeFromRange)(body);
+}
+
+/**
+ * Resolve a single review against the cut it inspected. A flag can change how review rows are grouped,
+ * so the next finding must still address the original spots. Keep this lookup inside the caller's
+ * write transaction and reread each change when appending a flag.
+ */
+export function flagsForReview(ctx: Ctx, projectId: string, task: Task, excludeFromRange?: ReadonlySet<string>) {
   const project = resolveBranchProject(ctx, projectId, task.context.branch);
   if (!project.head) throw conflict("no_timeline", "There is no video to flag an edit in yet.");
   const read = (version: string) => ctx.repos.versions.get(projectId, version)?.timeline;
   const head = read(project.head);
   if (!head) throw conflict("no_timeline", "There is no video to flag an edit in yet.");
+  const branch = task.context.branch ?? project.branch ?? "main";
+  const allThreads = ctx.repos.projects.threads(projectId);
+  const branchOf = (thread: (typeof allThreads)[number]) =>
+    thread.tasks.find(t => t.kind !== "transcribe")?.context.branch ?? "main";
+  const threads = allThreads.filter(t => branchOf(t) === branch);
+  const projectChanges = threads.flatMap(t => t.changes);
+  // Every applied edit on the working cut of this version, as its own request lists it, so a revision is flagged and
+  // not what it replaced, and a short version never accidentally flags an ancestor edit from main.
+  // When the call names changeId, only that change's own thread can contain it, so skip projecting every other request.
+  const approved = threads.filter(t => t.changes.some(c => c.state === "approved"));
+  const links = approved.length ? ctx.repos.versions.links(projectId) : [];
+  const projected = new Map<(typeof threads)[number], ThreadEdit[]>();
+  const version = project.head;
+  return (body: FlagEditRequest) => {
+    const edits = approved.flatMap(thread => {
+      if (body.changeId !== undefined && !thread.changes.some(c => c.id === body.changeId && c.state === "approved")) return [];
+      let rows = projected.get(thread);
+      if (!rows) {
+        rows = threadTimeline({ ...thread, flagged: undefined }, head, links, read, project.settings.fps, project.media, projectChanges)
+          .filter(e => !e.elsewhere);
+        projected.set(thread, rows);
+      }
+      return rows.map(edit => ({ edit, thread }));
+    });
+    return applyFlag(ctx, projectId, task, body, { version, head, read, edits }, excludeFromRange);
+  };
+}
+
+function applyFlag(ctx: Ctx, projectId: string, task: Task, body: FlagEditRequest,
+  { version: currentVersion, head, read, edits }: {
+    version: string;
+    head: Timeline;
+    read: (version: string) => Timeline | undefined;
+    edits: { edit: ThreadEdit; thread: { title: string } }[];
+  }, excludeFromRange?: ReadonlySet<string>) {
+  const check = body.check!;
   let location: NonNullable<Change["flags"]>[number]["location"];
   if (body.range) {
     const version = body.version && body.version !== "head" ? body.version : head.version;
@@ -118,19 +162,6 @@ export function flagEdit(ctx: Ctx, projectId: string, task: Task, body: FlagEdit
     }
     location = { version, range: { start: Math.min(body.range.start, duration), end: Math.min(body.range.end, duration) } };
   }
-  const branch = task.context.branch ?? project.branch ?? "main";
-  const allThreads = ctx.repos.projects.threads(projectId);
-  const branchOf = (thread: (typeof allThreads)[number]) =>
-    thread.tasks.find(t => t.kind !== "transcribe")?.context.branch ?? "main";
-  const threads = allThreads.filter(t => branchOf(t) === branch);
-  const projectChanges = threads.flatMap(t => t.changes);
-  // Every applied edit on the working cut of this version, as its own request lists it, so a revision is flagged and
-  // not what it replaced, and a short version never accidentally flags an ancestor edit from main.
-  // When the call names changeId, only that change's own thread can contain it, so skip projecting every other request.
-  const scope = threads.filter(t => t.changes.some(c => c.state === "approved" && (body.changeId === undefined || c.id === body.changeId)));
-  const links = scope.length ? ctx.repos.versions.links(projectId) : [];
-  const edits = scope.flatMap(thread =>
-    threadTimeline({ ...thread, flagged: undefined }, head, links, read, project.settings.fps, project.media, projectChanges).filter(e => !e.elsewhere).map(edit => ({ edit, thread })));
   const named = (e: { edit: ThreadEdit; thread: { title: string } }): FlaggedEdit => ({ changeId: e.edit.changeId, spot: e.edit.spot,
     label: e.edit.label, request: e.thread.title, range: e.edit.range, ...(e.edit.at !== undefined && { at: e.edit.at }) });
   let found: (typeof edits)[number] | undefined;
@@ -191,7 +222,7 @@ export function flagEdit(ctx: Ctx, projectId: string, task: Task, body: FlagEdit
           `${edit.changeId}[${edit.spot}] "${edit.label}" (${edit.range.start.toFixed(2)}\u2013${edit.range.end.toFixed(2)} s)`).join("; ")}. ` +
           "Pass changeId and spot explicitly if your doubt is about one of those; with no edit at the place, a todo marker there (addMarker in timeline_propose) says it."
         : " Read the current version's times with timeline_get or timeline_at. With no edit at the place, a todo marker there (addMarker in timeline_propose) says it.";
-      throw badRequest("no_edit_there", `No applied edit matches ${start.toFixed(2)}\u2013${end.toFixed(2)} s on the working cut (${project.head}).${detail}`);
+      throw badRequest("no_edit_there", `No applied edit matches ${start.toFixed(2)}\u2013${end.toFixed(2)} s on the working cut (${currentVersion}).${detail}`);
     }
     [found, ...alsoThere] = there;
   }
@@ -209,7 +240,7 @@ export function flagEdit(ctx: Ctx, projectId: string, task: Task, body: FlagEdit
   } else if (location && !existing.location) {
     saveChange(ctx, { ...change, flags: flags.map(f => f === existing ? { ...f, location } : f) });
   }
-  return { flagged: named(found!), version: project.head, ...(alsoThere.length && { alsoThere: alsoThere.slice(0, 6).map(named) }) };
+  return { flagged: named(found!), version: currentVersion, ...(alsoThere.length && { alsoThere: alsoThere.slice(0, 6).map(named) }) };
 }
 
 /** The run's attempts: a resumed run is a new task of the same run, and the doubts its earlier attempt raised are its own. */

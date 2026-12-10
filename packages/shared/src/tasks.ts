@@ -332,6 +332,8 @@ export const Task = z.object({
      */
     words: z.object({ fraction: z.number().min(0).max(1), remainingSeconds: z.number().nonnegative().optional() }).optional(),
   }).optional(),
+  /** A local transcription crashed with these settings. Reading its status must not start it again. */
+  transcriptionCrashRevision: z.number().int().nonnegative().optional(),
   /** The worker stopped before finishing, possibly after saving changes. */
   interrupted: z.boolean().optional(),
   /** The run's worker went missing while Scarlet stayed open. A quit doesn't count: only these limit how often a run carries on by itself. */
@@ -362,6 +364,8 @@ export const Task = z.object({
   queueSequence: z.number().int().optional(),
   /** This attempt was put back in line by the project's Stop control. It takes priority over waiting requests. */
   resumesAfterProjectStop: z.boolean().optional(),
+  /** Still in line, held for Resume because several edits on this model just failed before saving anything. */
+  heldAfterFailures: z.boolean().optional(),
   /** Whether the selected cut was still staged when the request was made. Editing an applied cut uses the timeline. */
   stagedCutRevision: z.boolean().optional(),
   /**

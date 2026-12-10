@@ -596,6 +596,8 @@ export function mediaRoutes(ctx: Ctx) {
     }
     const { task, done } = startTranscription(ctx, project.id, media, undefined, "interrupt", "missing");
     if (task.state === "done") return c.json({ state: "ready" });
+    if (task.state === "failed" && task.transcriptionCrashRevision !== undefined) throw conflict("transcription_unavailable",
+      "Local transcription stopped unexpectedly. Choose Retry in Media to try this recording again.");
     if (task.state === "failed" && task.interrupted) throw conflict("transcription_unavailable",
       "The interrupted transcription cannot resume with the current provider. Retry it from Media.");
     // The transcription logs its own outcome ([transcribe]) and fails its task.

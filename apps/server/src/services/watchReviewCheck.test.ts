@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject } from "@scarlet/timeline";
 import type { ClosingLeftover, Task } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
@@ -111,6 +111,25 @@ it("gives no final review to a request Scarlet made itself, or one that changed 
   done(own, "Done");
   done(makeEdit(), "Nothing to change.");
   expect(checks()).toHaveLength(0);
+});
+
+it("looks up a review’s named and range findings on the same cut without rereading its history for every flag", () => {
+  const { task, graphicChange, watchedVersion } = setupEditWithWatch("none");
+  done(task, "Finished editing.");
+  const findings = Array.from({ length: 22 }, (_, i) => ({
+    start: 12 + i / 10, end: 16 + i / 10, check: `Check chart detail ${i}`,
+    ...(i % 2 ? { changeId: graphicChange.id, spot: 0 } : {}),
+  }));
+  const links = vi.spyOn(app.ctx.repos.versions, "links");
+  try {
+    done(checks()[0]!, JSON.stringify([...findings, findings[0]]));
+    const flags = app.ctx.repos.changes.get(graphicChange.id)?.flags;
+    expect(flags?.map(f => f.check)).toEqual(findings.map(f => f.check));
+    expect(flags?.every(f => f.location?.version === watchedVersion && f.spot === 0)).toBe(true);
+    expect(head().markers).toHaveLength(0);
+    // The closing check and the flags each read the cut, independent of the number of findings.
+    expect(links.mock.calls.length).toBeLessThanOrEqual(4);
+  } finally { links.mockRestore(); }
 });
 
 it("flags matching edits and leaves folded To dos for uncovered spots when watch findings remain unfixed", () => {

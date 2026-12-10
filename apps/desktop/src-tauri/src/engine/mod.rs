@@ -181,6 +181,36 @@ fn error_os_code(error: &anyhow::Error) -> Option<i32> {
     digits.parse().ok()
 }
 
+/// A previous process or a scanner can briefly hold a Windows folder. This runs
+/// on the blocking pool, before any engine or host can see the workspace.
+fn prepare_workspace(windows: bool, mut ensure: impl FnMut() -> Result<()>, wait: impl Fn(Duration)) -> Result<()> {
+    for delay in [50, 150, 350] {
+        match ensure() {
+            Err(error) if windows && matches!(error_os_code(&error), Some(5 | 32 | 33)) => wait(Duration::from_millis(delay)),
+            result => return result,
+        }
+    }
+    ensure()
+}
+
+/// These exit codes come from the Windows privacy check in privateStorage.ts.
+/// A known unsafe item always needs the owner's attention. Give a failed check
+/// or a locked file a few tries, then leave the library closed.
+fn access_recovery(code: i32, starts: u32, custom: bool) -> Option<String> {
+    let detail = match code {
+        79 if starts >= FAILED_STARTS_SHOWN => "Windows couldn’t verify the library’s permissions. Check that your account can open the library and run Windows PowerShell.",
+        80 if starts >= FAILED_STARTS_SHOWN => "Windows couldn’t protect Scarlet’s private session files. Check that your account can write to the library.",
+        81 => "The library contains a linked item. Back up the library and move the link outside it.",
+        82 => "A library item belongs to another account. Open Scarlet with the Windows account that owns the library.",
+        83 => "A library item is shared with another account. Ask its owner to restrict access to your Windows account.",
+        84 => "Scarlet couldn’t safely change this folder’s permissions. Choose an existing private Scarlet library or an empty folder.",
+        85 if starts >= FAILED_STARTS_SHOWN => "Windows blocked access during startup. Close other copies of Scarlet and check your account’s permissions.",
+        _ => return None,
+    };
+    let prefix = if custom && code != 85 { "Custom library folder unavailable. " } else { "" };
+    Some(format!("{prefix}{detail} Reopen Scarlet to try again, or choose Report a problem for help."))
+}
+
 /// The engine uses this exit code only before it is ready. Its stderr may still be in the pipe.
 const DAMAGED_LIBRARY: i32 = 78;
 
@@ -316,15 +346,25 @@ impl EngineManager {
             // On Windows this applies the workspace ACL. Let the window paint while it runs,
             // but never start the engine or host on failure.
             let paths = me.paths.clone();
-            let prepared = tauri::async_runtime::spawn_blocking(move || paths.ensure()).await;
+            let prepared = tauri::async_runtime::spawn_blocking(move || {
+                prepare_workspace(cfg!(windows), || paths.ensure(), std::thread::sleep)
+            }).await;
             if me.generation.load(Ordering::SeqCst) != generation { return; }
             if let Err(error) = prepared.map_err(anyhow::Error::from).and_then(|result| result) {
-                let code = error_os_code(&error).map(|c| format!(" code={c}")).unwrap_or_default();
-                log::error!("[desktop] workspace-prepare-failed{code}");
-                log::error!("preparing the Scarlet workspace: {error:#}");
+                let os_code = error_os_code(&error);
+                let code = os_code.map(|c| format!(" code={c}")).unwrap_or_default();
+                let stage = error.downcast_ref::<crate::config::WorkspaceStage>().map_or("library", |stage| stage.0);
+                log::error!("[desktop] workspace-prepare-failed stage={stage}{code}");
+                let message = if cfg!(windows) && matches!(os_code, Some(5 | 32 | 33)) {
+                    let prefix = if stage == "library" && me.paths.is_custom_data_dir() { "Custom library folder unavailable. " } else { "" };
+                    format!("{prefix}Windows blocked access to Scarlet’s {stage} folder. Close other copies of Scarlet, check that your account can write to the folder and reopen Scarlet. If it still won’t open, choose Report a problem.")
+                } else {
+                    format!("Could not prepare the Scarlet workspace: {error:#}")
+                };
+                me.stopped.store(true, Ordering::SeqCst);
                 me.update(|s| {
                     s.state = "error".into();
-                    s.error = Some(format!("Could not prepare the Scarlet workspace: {error:#}"));
+                    s.error = Some(message);
                 });
                 return;
             }
@@ -377,7 +417,7 @@ impl EngineManager {
                 return;
             }
             let started = Instant::now();
-            match self.run_once(&launch, generation).await {
+            match self.run_once(&launch, generation, failed_starts + 1).await {
                 Ok(RunOutcome::Continue) => failed_starts = 0,
                 Ok(RunOutcome::Fatal) => {
                     self.stopped.store(true, Ordering::SeqCst);
@@ -465,7 +505,7 @@ impl EngineManager {
         env
     }
 
-    async fn run_once(&self, launch: &EngineLaunch, generation: u64) -> Result<RunOutcome> {
+    async fn run_once(&self, launch: &EngineLaunch, generation: u64, starts: u32) -> Result<RunOutcome> {
         let env = self.launch_env(launch);
 
         let mut cmd = tokio::process::Command::new(&launch.program);
@@ -561,6 +601,16 @@ impl EngineManager {
                 if status.and_then(|s| s.code()) == Some(DAMAGED_LIBRARY) {
                     self.update(library_needs_recovery);
                     return Ok(RunOutcome::Fatal);
+                }
+                if cfg!(windows) {
+                    if let Some(message) = status.and_then(|s| s.code()).and_then(|code| access_recovery(code, starts, self.paths.is_custom_data_dir())) {
+                        self.update(|s| {
+                            stopped(s);
+                            s.state = "error".into();
+                            s.error = Some(message);
+                        });
+                        return Ok(RunOutcome::Fatal);
+                    }
                 }
                 // stdout closed before ready: the process died. Maybe the port
                 // was taken; let the next attempt pick a fresh one.
@@ -862,6 +912,47 @@ mod tests {
         if result.is_err() { kill_group(pid).await; }
         reader.await.unwrap();
         assert!(matches!(result, Ok(None)), "the startup handshake waited for the dead engine's media helper");
+    }
+
+    #[test]
+    fn windows_workspace_retries_only_temporary_access_failures_and_stays_closed() {
+        let mut attempts = 0;
+        let result = prepare_workspace(true, || {
+            attempts += 1;
+            if attempts < 3 { return Err(std::io::Error::from_raw_os_error(5).into()); }
+            Ok(())
+        }, |_| {});
+        assert!(result.is_ok());
+        assert_eq!(attempts, 3);
+        for (windows, code, expected) in [(true, 5, 4), (true, 32, 4), (true, 33, 4), (true, 3, 1), (false, 5, 1)] {
+            let mut calls = 0;
+            let failure = prepare_workspace(windows, || {
+                calls += 1;
+                Err(anyhow!("private name (os error {code})"))
+            }, |_| {}).unwrap_err();
+            assert_eq!(calls, expected);
+            assert_eq!(error_os_code(&failure), Some(code));
+        }
+    }
+
+    #[test]
+    fn windows_privacy_failures_stop_with_specific_recovery_instead_of_restarting_forever() {
+        for (code, hint) in [(79, "permissions"), (80, "session"), (81, "linked"), (82, "belongs"), (83, "shared"), (84, "folder")] {
+            let message = access_recovery(code, 3, false).unwrap();
+            assert!(message.contains(hint) && message.contains("Report a problem"), "{message}");
+            assert!(!message.contains("Custom library folder unavailable"));
+            assert!(access_recovery(code, 3, true).unwrap().contains("Custom library folder unavailable"));
+            if code < 81 {
+                assert!(access_recovery(code, 1, false).is_none());
+                assert!(access_recovery(code, 2, false).is_none());
+            } else {
+                assert!(access_recovery(code, 1, false).is_some());
+            }
+        }
+        assert!(access_recovery(85, 2, true).is_none());
+        assert!(!access_recovery(85, 3, true).unwrap().contains("Custom library folder unavailable"));
+        assert!(access_recovery(1, 10, false).is_none());
+        assert!(access_recovery(78, 3, true).is_none());
     }
 
     #[test]

@@ -8,7 +8,8 @@ import { createProject, timelineFromKeepRanges, type Project } from "@scarlet/ti
 import { ATTEMPT_HEADER, ScarletClient, TASK_HEADER } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
-import { ffmpeg } from "../render/ffmpeg.js";
+import { ffmpeg, FfmpegError } from "../render/ffmpeg.js";
+import { WhisperCppProvider } from "../transcribe/whispercpp.js";
 import { OpenAIProvider } from "../transcribe/openai.js";
 import { transcribeForDialogue } from "../services/transcription.js";
 import { previewIdentity } from "../services/previewPictures.js";
@@ -92,6 +93,55 @@ it.each(["prepare", "dialogue"])("continues saved recognition when a resumed edi
   expect(offsets).toEqual([0, 600]);
   const savedId = workspace.ctx.repos.projects.getMedia(id)!.transcriptId!;
   expect(workspace.ctx.repos.transcripts.get(savedId)?.segments).toEqual([first]);
+});
+
+it.each(["Media Retry", "new settings"])("leaves a crashed local transcript for %s instead of repeatedly starting it on reads", async recovery => {
+  const { ctx } = workspace;
+  ctx.whisperCli = "whisper-cli";
+  ctx.repos.settings.update({ transcription: { provider: "whispercpp", localModel: "whispercpp" } });
+  const media = ctx.repos.projects.putMedia(project.id, { id: "voice", name: "Voice", path: "voice.wav", kind: "audio", duration: 60 }, "ready");
+  const prepare = () => api("POST", `/projects/${project.id}/media/voice/prepare`, { kind: "transcript" });
+  const read = vi.spyOn(WhisperCppProvider.prototype, "transcribe")
+    .mockRejectedValueOnce(new FfmpegError("whisper-cli exited with code null", [], "worker killed"))
+    .mockResolvedValue({ language: "fr", segments: [] });
+  expect((await prepare()).status).toBe(202);
+  await settle();
+  expect(ctx.repos.tasks.count("kind = 'transcribe' AND state = 'failed'")).toBe(1);
+  for (let i = 0; i < 3; i++) {
+    const held = await prepare();
+    expect(held.status).toBe(409);
+    expect((await held.json()).error.message).toMatch(/Retry.*Media/);
+    expect(transcribeForDialogue(ctx, project.id, media)).toBeNull();
+  }
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(ctx.repos.tasks.count("kind = 'transcribe'")).toBe(1);
+  if (recovery === "Media Retry") {
+    expect((await api("POST", "/media/voice/transcribe", {})).status).toBe(202);
+  } else {
+    // A changed policy can return to the same provider and preset.
+    ctx.repos.settings.update({ transcription: { provider: "openai" } });
+    ctx.repos.settings.update({ transcription: { provider: "whispercpp" } });
+    expect((await prepare()).status).toBe(202);
+  }
+  await settle();
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(await (await prepare()).json()).toEqual({ state: "ready" });
+});
+
+it("allows automatic preparation after an unreadable recording becomes available", async () => {
+  const { ctx } = workspace;
+  ctx.whisperCli = "whisper-cli";
+  ctx.repos.settings.update({ transcription: { provider: "whispercpp" } });
+  const media = ctx.repos.projects.putMedia(project.id, { id: "voice", name: "Voice", path: "voice.wav", kind: "audio", duration: 60 }, "ready");
+  const read = vi.spyOn(WhisperCppProvider.prototype, "transcribe")
+    .mockRejectedValueOnce(new FfmpegError("whisper-cli exited with code 11", [], "failed to read audio file"))
+    .mockResolvedValue({ language: "fr", segments: [] });
+  expect(transcribeForDialogue(ctx, project.id, media)?.state).toBe("running");
+  await settle();
+  expect(transcribeForDialogue(ctx, project.id, media)?.state).toBe("running");
+  await settle();
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(ctx.repos.projects.getMedia(media.id)?.transcriptId).toBeTruthy();
 });
 
 it("keeps an interrupted local recording off the cloud when automatic preparation finds it", async () => {

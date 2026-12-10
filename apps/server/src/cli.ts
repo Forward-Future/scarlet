@@ -69,6 +69,14 @@ function stopForDamage(): never {
   process.exit(78);
 }
 
+// The desktop can distinguish a privacy policy rejection from a temporary Windows lock.
+// Never print the failed PowerShell command, its stack or the name of a private file.
+function stopForPrivacy(error: import("./privateStorage.js").WindowsPrivacyError): never {
+  const stage = error.exitCode === 85 ? "startup" : error.exitCode === 80 ? "session" : "library";
+  console.error(`[lifecycle] startup-access stage=${stage} operation=${error.exitCode === 85 ? "access" : "privacy"} code=${error.exitCode}`);
+  process.exit(error.exitCode);
+}
+
 async function runServe(argv: string[]) {
   const args = parseArgs(argv);
   if (args.help) {
@@ -84,11 +92,11 @@ async function runServe(argv: string[]) {
   // Initialize the HTTP engine only in the process that will serve requests.
   const [
     { DeviceLinks, devices }, { logMachine, settingsLine }, { serve }, { createApp },
-    { accessToken, editorToken, localUser, publishDesktopSession }, { attachWebSocket }, { DEFAULT_POSTHOG_KEY, SCARLET_VERSION }, { humanDuration }, { libraryDamaged },
+    { accessToken, editorToken, localUser, publishDesktopSession }, { attachWebSocket }, { DEFAULT_POSTHOG_KEY, SCARLET_VERSION }, { humanDuration }, { libraryDamaged }, { windowsStartupAccess },
   ] = await Promise.all([
     import("./devices/links.js"), import("./services/machine.js"),
     import("@hono/node-server"), import("./app.js"), import("./auth.js"), import("./ws.js"),
-    import("./telemetry/config.js"), import("./logText.js"), import("./libraryRecovery.js"),
+    import("./telemetry/config.js"), import("./logText.js"), import("./libraryRecovery.js"), import("./privateStorage.js"),
   ]);
   const solo = args.solo === true;
   const port = Number(args.port ?? process.env.SCARLET_PORT ?? (solo ? 0 : 4000));
@@ -111,6 +119,8 @@ async function runServe(argv: string[]) {
   let ready = false;
   const fatal = (what: string) => (err: unknown) => {
     // Database reads in the listening callback happen after runServe has already returned.
+    const blocked = !ready && windowsStartupAccess(err);
+    if (blocked) return stopForPrivacy(blocked);
     if (!ready && libraryDamaged(err)) return stopForDamage();
     console.error(`[error] engine stopped on ${what}: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
     process.exit(1);
@@ -282,6 +292,9 @@ if (command === "review-spots") {
   });
 } else if (command === "serve") {
   runServe(rest).catch(async err => {
+    const { windowsStartupAccess } = await import("./privateStorage.js");
+    const blocked = windowsStartupAccess(err);
+    if (blocked) return stopForPrivacy(blocked);
     const { libraryDamaged } = await import("./libraryRecovery.js");
     if (libraryDamaged(err)) return stopForDamage();
     console.error(err instanceof Error ? err.stack : err);

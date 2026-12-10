@@ -36,9 +36,9 @@ export function runChoiceDiffers(task: Pick<Task, "agent" | "model" | "effort" |
  * The model choice Resume editing sends: the one picked now when any paused request would run on something else.
  * Resume picks up every paused request in the project, so each is compared, not only the one whose band was pressed.
  */
-export function resumeRunChoice(tasks: readonly Pick<Task, "state" | "resumesAfterProjectStop" | "startedAt" | "agent" | "model" | "effort" | "fast" | "serviceTier">[],
+export function resumeRunChoice(tasks: readonly Pick<Task, "state" | "resumesAfterProjectStop" | "heldAfterFailures" | "startedAt" | "agent" | "model" | "effort" | "fast" | "serviceTier">[],
   choice: RunChoice | null | undefined): RunChoice | undefined {
-  return choice && tasks.some(t => t.state === "queued" && t.resumesAfterProjectStop && !t.startedAt && runChoiceDiffers(t, choice)) ? choice : undefined;
+  return choice && tasks.some(t => t.state === "queued" && (t.heldAfterFailures || t.resumesAfterProjectStop) && !t.startedAt && runChoiceDiffers(t, choice)) ? choice : undefined;
 }
 
 /** Which agent, model, effort and speed the next instruction goes to, resolved against what is online. */

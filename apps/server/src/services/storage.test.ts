@@ -463,6 +463,28 @@ function draftHistory(count: number) {
   }
 }
 
+it("lists storage in one paged pass for all drafts and yields between pages", async () => {
+  const { ctx } = workspace;
+  draftHistory(80);
+  const prepare = ctx.db.prepare.bind(ctx.db);
+  let pages = 0, yielded = false;
+  const queries = vi.spyOn(ctx.db, "prepare").mockImplementation(sql => {
+    if (sql.includes("FROM timeline_versions")) {
+      if (++pages === 1) setImmediate(() => { yielded = true; });
+      else expect(yielded).toBe(true);
+    }
+    return prepare(sql);
+  });
+  try {
+    const [project] = await storageProjects(ctx);
+    const drafts = project!.unusedGraphics.map(d => d.mediaId);
+    expect(drafts).toHaveLength(77);
+    for (const n of [0, 16, 39]) expect(drafts).not.toContain("med_g" + n);
+    expect(pages).toBe(3);
+    expect(readdirSync(ctx.paths.media(id))).toHaveLength(80);
+  } finally { queries.mockRestore(); }
+});
+
 it("checks the saved versions in small pages once for all drafts, outside the write lock", async () => {
   const { ctx } = workspace;
   draftHistory(80);
