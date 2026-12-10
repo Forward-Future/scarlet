@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { restoreGraphicFile } from "./graphicRestore.js";
 
 function containsFile(root: string, file: string): boolean {
@@ -61,6 +62,12 @@ export function mediaFilePath(mediaRoot: string, asset: MediaPathRef): string {
   return path.join(mediaRoot, asset.path);
 }
 
+// A drive waking up, a sync client or a burst of opens can briefly refuse either lookup.
+// Retry the full check once at the recorded location. A missing path or broken link stays missing.
+function retryLinkedLookup(error: unknown): boolean {
+  return ["EBUSY", "EAGAIN", "EPERM", "EACCES", "EMFILE", "ENFILE", "ESTALE"].includes((error as NodeJS.ErrnoException)?.code ?? "");
+}
+
 /**
  * Resolve and verify an existing media file synchronously.
  * Library assets are strictly confined inside `mediaRoot`; linked assets must be an absolute path to a real file.
@@ -68,11 +75,13 @@ export function mediaFilePath(mediaRoot: string, asset: MediaPathRef): string {
 export function resolveMediaFile(mediaRoot: string, asset: MediaPathRef): string | undefined {
   if (asset.storage === "linked") {
     if (!asset.path || asset.path.includes("\0") || !path.isAbsolute(asset.path)) return undefined;
-    try {
-      const target = fs.realpathSync(asset.path);
-      return fs.statSync(target).isFile() ? target : undefined;
-    } catch {
-      return undefined;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const target = fs.realpathSync(asset.path);
+        return fs.statSync(target).isFile() ? target : undefined;
+      } catch (error) {
+        if (attempt || !retryLinkedLookup(error)) return undefined;
+      }
     }
   }
   return fileInDirectory(mediaRoot, asset.path);
@@ -85,11 +94,14 @@ export function resolveMediaFile(mediaRoot: string, asset: MediaPathRef): string
 export async function resolveMediaFileAsync(mediaRoot: string, asset: MediaPathRef, signal?: AbortSignal): Promise<string | undefined> {
   if (asset.storage === "linked") {
     if (!asset.path || asset.path.includes("\0") || !path.isAbsolute(asset.path)) return undefined;
-    try {
-      const target = await fs.promises.realpath(asset.path);
-      return (await fs.promises.stat(target)).isFile() ? target : undefined;
-    } catch {
-      return undefined;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const target = await fs.promises.realpath(asset.path);
+        return (await fs.promises.stat(target)).isFile() ? target : undefined;
+      } catch (error) {
+        if (attempt || !retryLinkedLookup(error)) return undefined;
+        await delay(50, undefined, { signal });
+      }
     }
   }
   return resolveInDirectory(mediaRoot, asset.path, asset, signal);

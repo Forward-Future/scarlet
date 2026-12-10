@@ -163,6 +163,17 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
   onPlay(id: string): void;
 }) {
   const current = useProjectStore((s) => s.current);
+  // A drive may have been unavailable when the project opened. Check on entry and when the editor comes back.
+  useEffect(() => {
+    const check = () => { if (!document.hidden) void useProjectStore.getState().recheckMissingMedia(); };
+    check();
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [current?.id, current?.loadRevision]);
   // Media leaves out the note that transcription runs on this computer; the OpenAI and off notices stay.
   const importTranscription = useImportTranscription();
   const { available: transcriptionAvailable, notice: importNotice, local } = importTranscription;

@@ -779,6 +779,36 @@ it("offers only Choose files in an empty Media drawer, with no Skip for now", as
   }
 });
 
+it("rechecks missing links on opening Media and returning to Scarlet, without relinking or polling", async () => {
+  const clip = fixtureVideo({ id: "camera", storage: "linked", path: "/Volumes/Work/camera.mov", missing: true });
+  const read = vi.spyOn(api, "media").mockRejectedValueOnce(new Error("Offline"))
+    .mockResolvedValue({ media: [{ ...clip, missing: undefined }] });
+  const relink = vi.spyOn(api, "relinkMedia");
+  await showMedia({ media: [clip] }, async container => {
+    expect(read).toHaveBeenCalledExactlyOnceWith(PRJ);
+    expect(container.textContent).toContain("File missing");
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(container.textContent).not.toContain("File missing");
+    expect(container.querySelector(".media-thumb-button")).not.toBeNull();
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(relink).not.toHaveBeenCalled();
+  });
+});
+
+it("ignores a late file check from a different computer with the same project and file names", async () => {
+  const clip = fixtureVideo({ id: "camera", storage: "linked", path: "camera.mov", missing: true });
+  let answer!: () => void;
+  vi.spyOn(api, "media").mockReturnValue(new Promise(resolve => {
+    answer = () => resolve({ media: [{ ...clip, missing: undefined }] });
+  }));
+  await showMedia({ media: [clip] }, async container => {
+    vi.spyOn(client, "api", "get").mockReturnValue(new Proxy(api, {}));
+    await act(async () => answer());
+    expect(container.textContent).toContain("File missing");
+  });
+});
+
 it("shows linked status, flags missing linked media, relinks via native file picker, and explains non-destructive removal", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const previous = useProjectStore.getState();

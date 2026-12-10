@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { fileInDirectory, fileInDirectoryAsync, isLinkedMedia, mediaFilePath, resolveMediaFile, resolveMediaFileAsync } from "./assetPath.js";
 
 // The temporary folder in its full spelling: on Windows it can be given with a short name (RUNNER~1), which one
@@ -29,6 +29,26 @@ describe("fileInDirectory", () => {
 
 describe("resolveMediaFile", () => {
   const outside = join(root, "outside.mp4");
+  const linked = { path: outside, storage: "linked" } as const;
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("checks the same link again when its drive temporarily refuses the file check", async () => {
+    const denied = Object.assign(new Error("temporarily denied"), { code: "EPERM" });
+    vi.spyOn(fs.promises, "stat").mockRejectedValueOnce(denied);
+    expect(await resolveMediaFileAsync(media, linked)).toBe(outside);
+    vi.spyOn(fs, "statSync").mockImplementationOnce(() => { throw denied; });
+    expect(resolveMediaFile(media, linked)).toBe(outside);
+  });
+
+  it("stops after a second busy response and never guesses a substitute for an unavailable link", async () => {
+    const busy = Object.assign(new Error("busy"), { code: "EBUSY" });
+    const lookup = vi.spyOn(fs.promises, "realpath").mockRejectedValue(busy);
+    expect(await resolveMediaFileAsync(media, linked)).toBeUndefined();
+    expect(lookup).toHaveBeenCalledTimes(2);
+    lookup.mockClear().mockRejectedValue(Object.assign(new Error("gone"), { code: "ENOENT" }));
+    expect(await resolveMediaFileAsync(media, linked)).toBeUndefined();
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
 
   it("allows linked absolute files while still confining library assets to mediaRoot", async () => {
     expect(isLinkedMedia({ storage: "linked" })).toBe(true);

@@ -838,6 +838,42 @@ it.each(["a recovery sweep", "a second Locate", "a change of owner"] as const)("
   expect(row()).toEqual({ status: "ready", ingest_pid: null });
 });
 
+it("reopens a briefly busy linked recording for the workspace, contact sheets and export without Locate", async () => {
+  const name = "گفتگو – take 2.mp4";
+  const original = join(realpathSync.native(directory), name);
+  await ffmpeg(["-f", "lavfi", "-i", "color=blue:size=160x90:d=1", "-c:v", "libx264", "-y", original]);
+  workspace.ctx.paths.ensureProject(project.id);
+  workspace.ctx.repos.projects.putMedia(project.id, { id: "camera", name, kind: "video", storage: "linked",
+    path: original, duration: 1, width: 160, height: 90, fps: 25, hasAudio: false }, "ready");
+  await workspace.ctx.close();
+  workspace = createApp({ dataDir: directory, env: {}, log: () => {} });
+  const { ctx, app } = workspace;
+  const client = new ScarletClient({ baseUrl: "https://engine.invalid", token: accessToken(ctx),
+    fetch: (url, init) => app.request(String(url), init) });
+  const realpath = fs.promises.realpath;
+  let busy = true;
+  vi.spyOn(fs.promises, "realpath").mockImplementation((async (path: fs.PathLike, ...args: []) => {
+    if (path === original && busy) {
+      busy = false;
+      throw Object.assign(new Error("drive busy"), { code: "EBUSY" });
+    }
+    return realpath(path, ...args);
+  }) as typeof realpath);
+  const detail = await (await api("GET", `/projects/${project.id}?view=workspace`)).json() as { project: Project };
+  expect(busy).toBe(false);
+  expect(detail.project.media[0]!.missing).toBeUndefined();
+  busy = true;
+  const sheet = await client.contactSheet(project.id, { mediaId: "camera", from: 0, to: 0.8, count: 3 });
+  expect(busy).toBe(false);
+  expect(sheet.state).toBe("ready");
+  busy = true;
+  const tl = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 0.5 }]);
+  const handoff = await buildHandoff(ctx, ctx.repos.projects.get(project.id)!, tl, join(directory, "Handoff"));
+  expect(busy).toBe(false);
+  expect(handoff.files).toContainEqual(expect.objectContaining({ source: original }));
+  expect(ctx.repos.projects.getMedia("camera")).toMatchObject({ path: original, storage: "linked", status: "ready" });
+});
+
 it("detects missing linked media dynamically and relinks moved files safely", async () => {
   const { ctx } = workspace;
   const external = mkdtempSync(join(tmpdir(), "scarlet-relink-media-"));
