@@ -191,6 +191,184 @@ afterEach(() => {
   mock.state.notes = [];
 });
 
+describe("standalone media import and waiting", () => {
+  const wav = { id: "m_voice", name: "Reel 1.wav", path: "/private/project/voice.wav", kind: "audio", hasAudio: true };
+  const file = String.raw`C:\فیلم من\Narration\Reel 1.wav`;
+
+  it("keeps local imports and waits out of editing tasks, and labels only the wait as read-only", async () => {
+    const task = makeTask();
+    const editing = await connect({ task, taskId: task.id });
+    const external = await connect({ allowProjectSwitch: true });
+    try {
+      const names = (await editing.listTools()).tools.map(t => t.name);
+      expect(names).not.toContain("media_import");
+      expect(names).not.toContain("media_wait");
+      const { tools } = await external.listTools();
+      expect(tools.find(t => t.name === "media_import")?.annotations?.readOnlyHint).toBe(false);
+      expect(tools.find(t => t.name === "media_wait")?.annotations?.readOnlyHint).toBe(true);
+    } finally {
+      await editing.close();
+      await external.close();
+    }
+  });
+
+  it("sends paths unchanged to the authenticated project gate in sequence and preserves per-file results", async () => {
+    const c = await connect({ allowProjectSwitch: true });
+    let active = 0, peak = 0;
+    mock.state.extra = async (req, res) => {
+      if (req.path !== "/projects/prj_test/media/import-local") return false;
+      peak = Math.max(peak, ++active);
+      await new Promise(resolve => setTimeout(resolve, 15));
+      active--;
+      const { path } = req.body as { path: string };
+      if (path === file) return reply(res, { media: { ...wav, status: "ingesting" } });
+      if (path === "/existing.png") return reply(res, {
+        media: { id: "m_still", name: "existing.png", kind: "image" }, deduplicatedFrom: "m_still",
+      });
+      return reply(res, { error: { code: "denied", message: "Allow this folder in Scarlet." } }, 403);
+    };
+    try {
+      const result = jsonOf(await ok(c, "media_import", { paths: [file, "/blocked/a.wav", "/existing.png", file], wait: "none" }));
+      expect(result).toEqual({ projectId: "prj_test", timedOut: false, media: [
+        { mediaId: wav.id, name: wav.name, kind: "audio", status: "ingesting" },
+        { status: "failed", name: "a.wav", reason: expect.stringContaining("Allow this folder") },
+        { mediaId: "m_still", name: "existing.png", kind: "image", status: "ready", deduplicatedFrom: "m_still" },
+        { mediaId: wav.id, name: wav.name, kind: "audio", status: "ingesting", deduplicatedFrom: wav.id },
+      ] });
+      expect(peak).toBe(1);
+      expect(mock.requests.map(r => [r.method, r.path, r.headers.authorization, r.body])).toEqual(
+        [file, "/blocked/a.wav", "/existing.png"].map(path => ["POST", "/projects/prj_test/media/import-local", "Bearer tok", { path }]),
+      );
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("waits for imported IDs only, then follows the scoped transcript event until words are readable", async () => {
+    const c = await connect({ allowProjectSwitch: true });
+    mock.state.extra = (req, res) => {
+      if (req.path.endsWith("/import-local")) return reply(res, { media: { ...wav, status: "ingesting" } });
+      if (req.path === "/projects/prj_test/media") return reply(res, {
+        media: [{ ...wav, duration: 9.5, status: "ready" }, { id: "ignored", status: "ingesting" }],
+        transcriptions: { [wav.id]: { id: "tsk_voice", state: "running" } },
+      });
+      if (req.path === "/projects/prj_test/tasks/tsk_voice") return reply(res, {
+        task: { state: "running", progress: { words: { fraction: 1 } } }, waited: true,
+      });
+      return false;
+    };
+    try {
+      const result = jsonOf(await ok(c, "media_import", { paths: [file], wait: "transcribed", timeoutSeconds: 2 }));
+      expect(result).toEqual({ projectId: "prj_test", timedOut: false, media: [
+        { mediaId: wav.id, name: wav.name, kind: "audio", duration: 9.5, status: "ready", transcribed: true },
+      ] });
+      expect(mock.requests.map(r => [r.method, r.path, r.query.toString()])).toEqual([
+        ["POST", "/projects/prj_test/media/import-local", ""],
+        ["GET", "/projects/prj_test/media", "mediaId=m_voice&transcriptions=1"],
+        ["GET", "/projects/prj_test/tasks/tsk_voice", "wait=transcript"],
+      ]);
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("reports failures per ID without retrying failed transcription or starting paid work", async () => {
+    const c = await connect({ allowProjectSwitch: true });
+    mock.state.extra = (req, res) => req.path === "/projects/prj_test/media" && reply(res, {
+      media: [wav, { ...wav, id: "m_bad", status: "failed", error: "Unsupported codec" },
+        { ...wav, id: "m_gone", missing: true }, { ...wav, id: "m_silent", hasAudio: false },
+        { ...wav, id: "m_done", transcriptId: "t_done" }, { ...wav, id: "m_off" }],
+      transcriptions: { [wav.id]: { id: "tsk_failed", state: "failed", error: "Not enough memory" } },
+    });
+    try {
+      const mediaIds = [wav.id, "m_bad", "m_gone", "m_silent", "m_done", "m_off", "m_unknown", wav.id];
+      const result = jsonOf(await ok(c, "media_wait", { mediaIds, until: "transcribed", timeoutSeconds: 2 }));
+      expect(result).toMatchObject({ timedOut: false, media: [
+        { mediaId: wav.id, status: "failed", reason: "Not enough memory" },
+        { mediaId: "m_bad", status: "failed", reason: "Unsupported codec" },
+        { mediaId: "m_gone", status: "failed", reason: expect.stringMatching(/missing/i) },
+        { mediaId: "m_silent", status: "failed", reason: expect.stringMatching(/no audio/i) },
+        { mediaId: "m_done", status: "ready", transcribed: true },
+        { mediaId: "m_off", status: "failed", reason: expect.stringContaining("media_manage") },
+        { mediaId: "m_unknown", status: "failed", reason: expect.stringMatching(/project/i) },
+        { mediaId: wav.id, status: "failed", reason: "Not enough memory" },
+      ] });
+      expect(mock.requests).toHaveLength(1);
+      expect(mock.requests[0]!.query.getAll("mediaId")).toEqual([...new Set(mediaIds)]);
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("waits for ingest by default and stops querying finished files", async () => {
+    const c = await connect({ allowProjectSwitch: true });
+    let reads = 0;
+    mock.state.extra = (req, res) => {
+      if (req.path !== "/projects/prj_test/media") return false;
+      return reply(res, { media: ++reads === 1
+        ? [{ ...wav, status: "ingesting" }, { ...wav, id: "m_ready", duration: 2 }]
+        : [{ ...wav, duration: 12, status: "ready" }] });
+    };
+    try {
+      const result = jsonOf(await ok(c, "media_wait", { mediaIds: [wav.id, "m_ready"], timeoutSeconds: 4 }));
+      expect(result).toMatchObject({ timedOut: false, media: [
+        { mediaId: wav.id, status: "ready", duration: 12 },
+        { mediaId: "m_ready", status: "ready", duration: 2 },
+      ] });
+      expect(mock.requests.map(r => r.query.toString())).toEqual(["mediaId=m_voice&mediaId=m_ready", "mediaId=m_voice"]);
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("stops submitting paths after the shared import deadline and keeps earlier successes", async () => {
+    const c = await connect({ allowProjectSwitch: true });
+    mock.state.extra = (req, res) => req.path.endsWith("/import-local") &&
+      ((req.body as { path: string }).path === file ? reply(res, { media: wav }) : true);
+    try {
+      const result = jsonOf(await ok(c, "media_import", { paths: [file, "/pending.wav", "/later.wav"], timeoutSeconds: 0.2 }));
+      expect(result).toMatchObject({ timedOut: true, media: [
+        { mediaId: wav.id, status: "ready" },
+        { name: "pending.wav", timedOut: true },
+        { name: "later.wav", timedOut: true, reason: expect.stringMatching(/not attempted/i) },
+      ] });
+      expect(mock.requests.map(r => r.body)).toEqual([{ path: file }, { path: "/pending.wav" }]);
+    } finally {
+      await c.close();
+    }
+  }, 3000);
+
+  it("keeps completed results and bounds the whole batch even when a transcript request never returns", async () => {
+    const c = await connect({ allowProjectSwitch: true });
+    mock.state.extra = (req, res) => {
+      if (req.path === "/projects/prj_test/media") return reply(res, {
+        media: [wav, { ...wav, id: "m_done", transcriptId: "t_done" }, { ...wav, id: "m_busy", status: "ingesting" }],
+        transcriptions: { [wav.id]: { id: "tsk_voice", state: "running" } },
+      });
+      return req.path.endsWith("/tasks/tsk_voice");
+    };
+    try {
+      const mediaIds = [wav.id, "m_done", "m_busy"];
+      const result = jsonOf(await ok(c, "media_wait", { mediaIds, until: "transcribed", timeoutSeconds: 0.2 }));
+      expect(result).toMatchObject({ timedOut: true, media: [
+        { mediaId: wav.id, status: "ready", transcribed: false, timedOut: true },
+        { mediaId: "m_done", status: "ready", transcribed: true },
+        { mediaId: "m_busy", status: "ingesting", timedOut: true },
+      ] });
+      expect(mock.requests).toHaveLength(2);
+      mock.state.extra = (req, res) => req.path === "/projects/prj_test/media" && reply(res, {
+        media: [{ ...wav, transcriptId: "t_voice" }, { ...wav, id: "m_busy", transcriptId: "t_busy" }],
+      });
+      const retry = jsonOf(await ok(c, "media_wait", { mediaIds: [wav.id, "m_busy"], until: "transcribed" }));
+      expect(retry).toMatchObject({ timedOut: false, media: [
+        { mediaId: wav.id, transcribed: true }, { mediaId: "m_busy", transcribed: true },
+      ] });
+    } finally {
+      await c.close();
+    }
+  }, 3000);
+});
+
 describe("edits_list & edit_manage", () => {
   it("forwards workspace-state query params and paginates within resultChars", async () => {
     const summary = sampleSummary();
@@ -1106,6 +1284,25 @@ describe("style_guide_manage & settings_update", () => {
       expect((await call(c, "style_guide_manage", { action: "update", styleGuideId: "ff-style", removeSoundIds: ["sfx_nope"] })).isError).toBe(true);
       expect(textOf(await call(c, "style_guide_manage", { action: "update", styleGuideId: "@nope", description: "x" }))).toContain("No style guide");
       expect((await call(c, "style_guide_manage", { action: "update", styleGuideId: "ff-style" })).isError).toBe(true);
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("attaches a project file to a style by ID without reading or resubmitting its local path", async () => {
+    const c = await connect({ allowProjectSwitch: true });
+    mock.state.extra = (req, res) => {
+      if (req.path === "/style-guides") return reply(res, { styleGuides: [brand()] });
+      if (req.path === "/style-guides/sg_ff/assets") return reply(res, { asset: { id: "as_1", name: "brief.txt" } }, 201);
+      return false;
+    };
+    try {
+      const saved = await ok(c, "style_guide_manage", { action: "attach_file", styleGuideId: "ff-style", attachmentId: "att_brief" });
+      expect(jsonOf(saved)).toMatchObject({ assetId: "as_1", name: "brief.txt" });
+      expect(mock.requests.map(r => [r.path, r.body])).toEqual([
+        ["/style-guides", undefined],
+        ["/style-guides/sg_ff/assets", { projectId: "prj_test", attachmentId: "att_brief" }],
+      ]);
     } finally {
       await c.close();
     }

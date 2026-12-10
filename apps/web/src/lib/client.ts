@@ -102,7 +102,12 @@ export let api: ScarletApi = IS_MOCK
   ? (mockInstance = new MockClient(() => "mock-token", true))
   : new ScarletClient({ baseUrl: serverUrl, previewFrames: true, ...clientTransport });
 
-let localClient: ScarletApi | undefined;
+let localClient: ScarletClient | undefined;
+/** Sensitive window-only operations must never fall back to the active project's engine. */
+export async function localRequest<T>(method: string, path: string, body?: unknown, init?: RequestInit): Promise<T> {
+  if (!localClient) throw new Error(ENGINE_UNREACHABLE);
+  return localClient.request<T>(method, path, body, init);
+}
 export const localApi = () => localClient ?? api;
 export let activeDevice = "";
 const peerClients = new Map<string, ScarletApi>();
@@ -118,8 +123,8 @@ export function clientForDevice(id?: string): ScarletApi {
 
 export function connectDesktopEngine(url: string, token: string) {
   serverUrl = url;
-  api = new ScarletClient({ baseUrl: url, token, previewFrames: true, ...clientTransport });
-  localClient = api;
+  localClient = new ScarletClient({ baseUrl: url, token, previewFrames: true, ...clientTransport });
+  api = localClient;
   // Settings names no computer in its address. Opened over a project, it leaves the window on that project's.
   if (!window.location.pathname.startsWith("/settings")) activeDevice = projectDevice();
   peerClients.clear();

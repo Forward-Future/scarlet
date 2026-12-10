@@ -16,7 +16,7 @@ import { restrictWindowsAccess } from "./privateStorage.js";
  * machine or network can drive the server; the token is handed to the desktop
  * app through its engine startup handshake.
  */
-export type AppEnv = { Variables: { user: User; editor: boolean; claimWaitMs?: number } };
+export type AppEnv = { Variables: { user: User; editor: boolean; standalone: boolean; claimWaitMs?: number } };
 
 // -- the local user ------------------------------------------------------------
 
@@ -146,6 +146,7 @@ export function authMiddleware(ctx: Ctx): MiddlewareHandler<AppEnv> {
     const user = resolveToken(ctx, token);
     if (!user) throw unauthorized("invalid token");
     c.set("user", user);
+    c.set("standalone", token === desktopSessions.get(ctx));
     // A run's tools name its request, so what they ask for comes from where the request did.
     const attempt = requestAttempt(c.req.raw);
     const taskId = attempt?.taskId;

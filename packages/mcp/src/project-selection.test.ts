@@ -229,6 +229,9 @@ describe("multi-project MCP server", () => {
       expect(textOf(held)).toBe(
         'Nothing was changed: render_request was about to change "Past Video" (prj_old), but "Latest Video" (prj_new) is now the latest project. '
         + 'Call project_get to follow "Latest Video", or project_select with projectId "prj_old" to stay on "Past Video", then call render_request again.');
+      const importing = await session.client.callTool({ name: "media_import", arguments: { paths: ["/voice.wav"] } }) as CallToolResult;
+      expect(importing.isError).toBe(true);
+      expect(textOf(importing)).toContain("media_import was about to change");
       // Asked again at once, it is still held: the answer is one of the two calls, not a second try.
       expect((await render()).isError).toBe(true);
       expect(writes).toEqual(["POST /projects/prj_old/renders"]);
@@ -252,6 +255,67 @@ describe("multi-project MCP server", () => {
       await session.close();
     }
   });
+
+  it.each([
+    { name: "media_import", args: { paths: ["/voice.wav"] }, projectId: "prj_latest" },
+    { name: "media_wait", args: { mediaIds: ["m_prj_latest"] }, projectId: undefined },
+  ])("does not redirect $name when the selection changes during a project lookup", async ({ name, args, projectId }) => {
+    const { api, writes } = createMultiProjectApi([
+      makeProject("prj_other", "Other", "2026-11-26T10:00:00.000Z"),
+      makeProject("prj_latest", "Latest", "2026-11-28T10:00:00.000Z"),
+    ]);
+    const session = await connect(api, { projectId, allowProjectSwitch: true, followLatest: true });
+    // Hold the import's latest-project check or the wait's initial project lookup.
+    const projects = api.projects.bind(api);
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    const listing = vi.spyOn(api, "projects").mockImplementationOnce(async () => {
+      const result = await projects();
+      await gate;
+      return result;
+    });
+    try {
+      const pending = session.client.callTool({ name, arguments: args });
+      await vi.waitFor(() => expect(listing).toHaveBeenCalled());
+      const changed = await session.client.callTool({ name: "project_select", arguments: { projectId: "prj_other" } });
+      expect(changed.isError).toBeFalsy();
+      resume();
+      const result = await pending as CallToolResult;
+      expect(writes).toEqual([]);
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toContain("project changed");
+    } finally {
+      resume();
+      await session.close();
+    }
+  });
+
+  it("abandons pending imports when the editor switches projects", async () => {
+    const { fetchImpl } = createMultiProjectApi([
+      makeProject("prj_old", "Old", "2026-11-26T10:00:00.000Z"),
+      makeProject("prj_new", "New", "2026-11-28T10:00:00.000Z"),
+    ]);
+    const requests: string[] = [];
+    const api = new ScarletClient({ baseUrl: "http://127.0.0.1:4199", token: "tok", fetch: async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (!path.endsWith("/import-local")) return fetchImpl(input, init);
+      requests.push(path);
+      return new Promise<Response>((_, reject) => init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason), { once: true }));
+    } });
+    const session = await connect(api, { projectId: "prj_old", allowProjectSwitch: true });
+    try {
+      const importing = session.client.callTool({ name: "media_import", arguments: { paths: ["/voice.wav", "/next.wav"] } });
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      const changed = await session.client.callTool({ name: "project_select", arguments: { projectId: "prj_new" } });
+      expect(changed.isError).toBeFalsy();
+      expect(JSON.parse(textOf(await importing as CallToolResult))).toMatchObject({
+        projectId: "prj_old", timedOut: false, media: [{ status: "failed" }, { status: "failed" }],
+      });
+      expect(requests).toEqual(["/api/projects/prj_old/media/import-local"]);
+    } finally {
+      await session.close();
+    }
+  }, 3000);
 
   it("when following latest, looks for a newer project at most every few seconds between changes", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });

@@ -4,6 +4,7 @@ import { AboutSettings } from "../components/shell/AboutSettings";
 import { AlphaSettings } from "../components/shell/AlphaSettings";
 import { CheckInSettings } from "../components/shell/CheckInSettings";
 import { LearningSettings } from "../components/shell/LearningSettings";
+import { MediaImportFolders } from "../components/shell/MediaImportAccess";
 import { MediaStorageSettings } from "../components/shell/MediaStorageSettings";
 import { VideoFoldersSettings } from "../components/shell/VideoFoldersSettings";
 import { TalkingToYouSettings } from "../components/shell/TalkingToYouSettings";
@@ -449,6 +450,7 @@ export function SettingsPage() {
                 <ServerSettingsForm section="general" />
                 <MediaStorageSettings />
                 <VideoFoldersSettings />
+                <MediaImportFolders />
                 <AllMediaSettings />
               </>
             )}

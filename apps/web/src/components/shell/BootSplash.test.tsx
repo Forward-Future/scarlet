@@ -372,6 +372,10 @@ it("keeps a project on another computer open and connected through Settings", as
   expect(host.textContent).toBe("Project");
   expect(host.querySelector(".remote-reconnect")).toBeNull();
   expect(computerApi()).toBe(remote);
-  expect(following).toBe(0);
+  // A local import can ask for permission while the project is on the other computer.
+  expect(following).toBe(1);
   expect(useHostsStore.getState().hosts).toEqual(hosts);
+  await act(async () => root!.unmount());
+  root = undefined;
+  expect(following).toBe(0);
 });

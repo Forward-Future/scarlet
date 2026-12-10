@@ -18,6 +18,7 @@ import { useUiStore } from "../../stores/ui";
 import { useYouTubeStore } from "../../stores/youtube";
 import { resumeAllImports } from "../media/importQueue";
 import { scheduleStorageScan } from "../../lib/storage";
+import { MediaImportAccess } from "./MediaImportAccess";
 import { ExportStarNotice } from "./ExportStarNotice";
 import { ShortcutsModal } from "./ShortcutsModal";
 import { StartupRecovery } from "./StartupRecovery";
@@ -57,7 +58,8 @@ function Page() {
     showThisComputer(here);
     shown(n => n + 1);
   }, [ready, here]);
-  useEffect(() => here ? followThisComputer() : undefined, [here]);
+  // Import requests always belong to this computer, even while a linked project is on screen.
+  useEffect(() => activeDevice ? followThisComputer() : undefined, []);
   return ready ? <Outlet /> : null;
 }
 
@@ -231,7 +233,7 @@ export function AppShell() {
   return (
     <div className="h-full flex flex-col">
       <div className="flex-1 min-h-0 flex flex-col">
-        <Page />
+        <MediaImportAccess><Page /></MediaImportAccess>
       </div>
       <ExportStarNotice />
       <ShortcutsModal />

@@ -17,13 +17,13 @@ import {
   styleGuideEditTarget,
   type StyleGuideRecord,
 } from "@scarlet/shared";
-import { resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
+import { fileInDirectoryAsync, resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.js";
 import { contentTypeFor, serveOriginal } from "../files.js";
 import { actorFor, agentName, logActivity, quote } from "../services/activity.js";
-import { MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_PAGES, mimeFor } from "../services/graphics.js";
+import { findAttachment, MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_PAGES, mimeFor } from "../services/graphics.js";
 import {
   builtInStyleSoundWav,
   clearStyleGuidePreviewBackdrop,
@@ -386,9 +386,17 @@ export function styleGuideRoutes(ctx: Ctx) {
       const body = await jsonBody(c, z.union([
         z.object({ path: z.string().min(1).max(4096) }),
         z.object({ mediaId: z.string().min(1) }),
+        z.object({ projectId: z.string().min(1), attachmentId: z.string().min(1).max(128) }),
         z.object({ projectId: z.string().min(1), lutFile: z.string().min(1).max(4096) }),
       ]));
-      // A file of a project's media by id, or a project/library LUT: a request saving a sound or look it used to a style.
+      if (c.var.standalone && "path" in body) throw forbidden("Use media_import first, then attach the project media by ID.");
+      let attachmentPath: string | undefined;
+      if ("attachmentId" in body) {
+        const project = requireProjectHeader(ctx, body.projectId);
+        const found = await findAttachment(ctx, project.id, body.attachmentId);
+        if (found) attachmentPath = await fileInDirectoryAsync(ctx.paths.attachments(project.id), found.path);
+        if (!attachmentPath) throw notFound("project attachment");
+      }
       const media = "mediaId" in body ? requireMedia(ctx, body.mediaId) : undefined;
       const lut = "lutFile" in body
         ? resolveLutFile(body.lutFile, ctx.paths.media(requireProjectHeader(ctx, body.projectId).id), ctx.paths.lutRoots)
@@ -396,7 +404,7 @@ export function styleGuideRoutes(ctx: Ctx) {
       if ("lutFile" in body && (!lut || !/\.(cube|3dl)$/i.test(lut))) throw notFound("LUT file");
       const path = media
         ? await resolveMediaFileAsync(ctx.paths.media(media.projectId), media)
-        : lut ?? ("path" in body ? body.path : undefined);
+        : lut ?? attachmentPath ?? ("path" in body ? body.path : undefined);
       if (!path) throw notFound("source file");
       const info = isAbsolute(path) ? await stat(path).catch(() => null) : null;
       if (!info?.isFile()) throw notFound("file");

@@ -1204,9 +1204,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
           } else if (args.lutFile) {
             saved = await client.uploadStyleGuideAsset(guide.id, { projectId, lutFile: args.lutFile });
           } else if (args.attachmentId) {
-            const doc = await client.readDocument(projectId, { attachmentId: args.attachmentId, pages: [] });
-            if (!doc.path) return errorText(`Attachment ${args.attachmentId} has no file Scarlet can copy.`);
-            saved = await client.uploadStyleGuideAsset(guide.id, { path: doc.path });
+            saved = await client.uploadStyleGuideAsset(guide.id, { projectId, attachmentId: args.attachmentId });
           } else {
             saved = await client.uploadStyleGuideAsset(guide.id, new Blob([await readArtifact(await artifactDir(), args.path!)]), basename(args.path!));
           }

@@ -38,6 +38,7 @@ import { keptEditsNote } from "./editor-kept.js";
 import { registerGraphics } from "./graphics-tools.js";
 import { listening, registerInspectionTools, watching } from "./inspection-tools.js";
 import { unsharedShape, watchRefusedArguments } from "./mcp-schema.js";
+import { registerMediaImportTools } from "./media-import-tools.js";
 import { registerMediaReadTools } from "./media-read-tools.js";
 import { createMediaSession } from "./media-session.js";
 import { createRevisionTracker, createSessionErrorHelpers } from "./media-state.js";
@@ -57,6 +58,7 @@ import {
   toolRefusal,
   unmeasured,
   unmeasuredLine,
+  type McpToolName,
   type ToolRegistrar,
   type ToolResult,
 } from "./tool-result.js";
@@ -188,15 +190,15 @@ export interface ScarletMcpContext {
 }
 
 type ToolOutcome = "ok" | "failed" | "refused" | "preparing" | "degraded";
-type ToolHandler = (args: Record<string, unknown>) => Promise<ToolResult>;
+type ToolHandler = (args: Record<string, unknown>, signal?: AbortSignal) => Promise<ToolResult>;
 interface CapturedTool {
-  name: ScarletToolName;
+  name: McpToolName;
   description: string;
   shape: z.ZodRawShape;
 }
 interface ProjectSession {
   projectId: string;
-  handlers: Map<ScarletToolName, ToolHandler>;
+  handlers: Map<McpToolName, ToolHandler>;
   reportResult(name: string, outcome: ToolOutcome, began: number, misses: number, result: ToolResult): Promise<void>;
   close(): void;
 }
@@ -294,7 +296,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
   /** Each tool's parameters, as the SDK checks a call's arguments against them. */
   const toolParameters = new Map<string, z.ZodTypeAny>();
   /** Whether this session offers a tool: what its harness can use, and the few tools a side check or a skill's revision has. */
-  function offers(name: ScarletToolName): boolean {
+  function offers(name: McpToolName): boolean {
     if (name === "source_audio" && !listening(caps, true)) return false;
     if (name === "playback_confirm" && (!ctx.taskId || !(listening(caps, true) || watching(caps, true)))) return false;
     if (name === "watch_video" && !watching(caps, true)) return false;
@@ -433,18 +435,18 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     }
 
     // The calls of each tool under way. A harness can send several calls at once, as a save and the next read.
-    const running = new Map<ScarletToolName, Set<Promise<unknown>>>();
-    const handlers = new Map<ScarletToolName, ToolHandler>();
+    const running = new Map<McpToolName, Set<Promise<unknown>>>();
+    const handlers = new Map<McpToolName, ToolHandler>();
 
     const tool: ToolRegistrar = <Shape extends z.ZodRawShape>(
-      name: ScarletToolName,
+      name: McpToolName,
       description: string,
       shape: Shape,
-      handler: (args: z.infer<z.ZodObject<Shape>>) => Promise<ToolResult>,
+      handler: (args: z.infer<z.ZodObject<Shape>>, signal?: AbortSignal) => Promise<ToolResult>,
     ) => {
       if (!offers(name)) return;
       captureSchema?.({ name, description, shape });
-      handlers.set(name, async (args: Record<string, unknown>) => {
+      handlers.set(name, async (args, signal) => {
         const calls = running.get(name) ?? new Set<Promise<unknown>>();
         running.set(name, calls);
         let finish!: () => void;
@@ -467,7 +469,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
               const selected = await revision.useStagedCut();
               if (selected) throw selected;
             }
-            result = await callDeadline.run(deadline, () => toolDiagnostics.run(diagnostic, () => unmeasured.run(missed, () => handler(args as z.infer<z.ZodObject<Shape>>))));
+            result = await callDeadline.run(deadline, () => toolDiagnostics.run(diagnostic, () => unmeasured.run(missed, () => handler(args as z.infer<z.ZodObject<Shape>>, signal))));
             outcome = result.isError ? "failed" : diagnostic.preparing ? "preparing" : "ok";
           } catch (err) {
             outcome = err instanceof MediaPreparing ? "preparing" : "failed";
@@ -600,11 +602,13 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       exported: path => { if (!ctx.workDir) keptExports.add(path); },
     });
 
+    const imports = allowProjectSwitch ? registerMediaImportTools(tool, client, projectId, waitLeft) : undefined;
     return {
       projectId,
       handlers,
       reportResult,
       close: () => {
+        imports?.close();
         inspection.close();
         reviewTools.close();
       },
@@ -757,7 +761,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     server.registerTool(
       def.name,
       { description, inputSchema, annotations: toolAnnotations(def.name), ...(alwaysLoad && { _meta: { [ALWAYS_LOAD]: true } }) },
-      (async (args: Record<string, unknown>) => {
+      (async (args: Record<string, unknown>, extra: { signal: AbortSignal }) => {
         try {
           if (allowProjectSwitch && def.name === "project_get") {
             if (followLatest) {
@@ -810,13 +814,16 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
             }
             return res;
           }
-          let sess = await ensureActiveSession();
+          // A selection can overtake the initial lookup or the check below. Never redirect a pending call.
+          const pendingSelection = activeSession ? undefined : selectionEpoch;
+          const sess = activeSession ?? await ensureActiveSession();
           if (followLatest && !toolAnnotations(def.name).readOnlyHint) {
             const held = await heldForNewerProject(sess, def.name);
             if (held) return errorText(held);
-            sess = await ensureActiveSession();
           }
-          return await sess.handlers.get(def.name)!(args);
+          if (activeSession !== sess || (pendingSelection !== undefined && pendingSelection !== selectionEpoch))
+            return errorText(`The selected project changed before ${def.name} started. Check project_get and retry.`);
+          return await sess.handlers.get(def.name)!(args, extra.signal);
         } catch (err) {
           return errorResult(err);
         }

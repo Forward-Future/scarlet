@@ -11,11 +11,14 @@ import { OpError } from "@scarlet/timeline";
 
 export type ToolResult = CallToolResult;
 
+/** Standalone session tools stay out of the editing task inventory. */
+export type McpToolName = ScarletToolName | "media_import" | "media_wait";
+
 export type ToolRegistrar = <Shape extends z.ZodRawShape>(
-  name: ScarletToolName,
+  name: McpToolName,
   description: string,
   shape: Shape,
-  handler: (args: z.infer<z.ZodObject<Shape>>) => Promise<ToolResult>,
+  handler: (args: z.infer<z.ZodObject<Shape>>, signal?: AbortSignal) => Promise<ToolResult>,
 ) => void;
 
 /** Race `work` against a non-ref'd timeout, aborting the timer as soon as either settles. */
