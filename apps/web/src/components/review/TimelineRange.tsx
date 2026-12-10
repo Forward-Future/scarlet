@@ -8,6 +8,7 @@ import { matchesClearRangeKey } from "../../lib/hotkeys";
 import type { ScrubRelease } from "../../lib/player";
 import { DimMs, Icon } from "../ui/primitives";
 import { QueuedImg } from "./QueuedImg";
+import { edgeNudgeFrames, modifierLabel, useShortcutsStore } from "../../stores/shortcuts";
 import { useUiStore } from "../../stores/ui";
 
 /** How near, in pixels, a dragged end comes to the edge of a cut or an edit before it lands on it. */
@@ -142,8 +143,8 @@ interface RangeSelect {
   onScrubStart?(gesture: AbortSignal): ((release?: ScrubRelease) => void) | undefined;
   /** A press on the ruler that never became a range. It moves the playhead and keeps the range there was. */
   onPress(time: number): void;
-  /** The same press with Shift held: its time goes into the message being written. */
-  onShiftPress?(time: number): void;
+  /** A modified press adds the time to the message being written. */
+  onAddTime?(time: number): void;
   beforeGesture(): void;
   displayClock?: TimelineDisplayClock;
 }
@@ -176,12 +177,12 @@ export function LoupePicture({ frame, last, fps, frameAt, sheet, foreground }: {
  * still on the ruler opens the same close-up, to draw a range by frames from there, and so does a drag that stops and
  * holds still: the end it was moving carries on by frames. A click on the ruler moves the playhead and keeps the range.
  */
-export function useRangeSelect({ slider, drag, from, span, start, end, fps, edges, frameAt, sheet, pictureAspect = 16 / 9, containerWidth, range, onRange, onSeek, onScrubStart, onPress, onShiftPress, beforeGesture, displayClock }: RangeSelect) {
+export function useRangeSelect({ slider, drag, from, span, start, end, fps, edges, frameAt, sheet, pictureAspect = 16 / 9, containerWidth, range, onRange, onSeek, onScrubStart, onPress, onAddTime, beforeGesture, displayClock }: RangeSelect) {
   const [live, setLive] = useState<{ range: TimeRange; moving: "start" | "end"; at: number; snapped: boolean; precise?: number }>();
   const [menu, setMenu] = useState<{ x: number; y: number }>();
   const gesture = useRef<Gesture>(undefined);
-  const now = useRef({ edges, fps, start, end, onRange, onSeek, onPress, onShiftPress });
-  useLayoutEffect(() => { now.current = { edges, fps, start, end, onRange, onSeek, onPress, onShiftPress }; });
+  const now = useRef({ edges, fps, start, end, onRange, onSeek, onPress, onAddTime });
+  useLayoutEffect(() => { now.current = { edges, fps, start, end, onRange, onSeek, onPress, onAddTime }; });
   useEffect(() => () => gesture.current?.stop(), []);
   useEffect(() => { if (!range || live) setMenu(undefined); }, [range, live]);
 
@@ -210,7 +211,8 @@ export function useRangeSelect({ slider, drag, from, span, start, end, fps, edge
     onSeek(time);
   };
 
-  const begin = (e: PointerEvent<HTMLElement>, edge?: "start" | "end") => {
+  const begin = (e: PointerEvent<HTMLElement>, action: "start" | "end" | "addTime" | "seek") => {
+    const edge = action === "start" || action === "end" ? action : undefined;
     const el = slider.current;
     if (!el || drag.current || gesture.current || e.button !== 0 || !e.isPrimary || !(span > 0)) return false;
     const rect = el.getBoundingClientRect();
@@ -221,7 +223,7 @@ export function useRangeSelect({ slider, drag, from, span, start, end, fps, edge
     const pressed = from + (e.clientX - rect.left) * perPixel;
     const anchor = edge && range ? (edge === "start" ? range.end : range.start)
       : snapTime(pressed, edges, RANGE_SNAP_PX * perPixel) ?? toFrame(clampTime(pressed, start, end), fps);
-    const id = e.pointerId, shift = e.shiftKey;
+    const id = e.pointerId;
     const g: Gesture = { id, anchor, edge, from, span, left: rect.left, width: rect.width, x0: e.clientX, x: e.clientX, moved: false, stillX: e.clientX, stop: () => {} };
     // A drag that stops and holds still goes into the close-up at the end it was moving, without letting go.
     const holdStill = () => {
@@ -260,7 +262,7 @@ export function useRangeSelect({ slider, drag, from, span, start, end, fps, edge
         now.current.onRange(g.last);
       } else if (!cancelled && !edge) {
         const at = clampTime(pressed, now.current.start, now.current.end);
-        if (shift && now.current.onShiftPress) now.current.onShiftPress(toFrame(at, now.current.fps)); else now.current.onPress(at);
+        if (action === "addTime" && now.current.onAddTime) now.current.onAddTime(toFrame(at, now.current.fps)); else now.current.onPress(at);
       }
     };
     // The release can be lost with the window (⌘Tab, a system dialog in the middle of a drag). The drag ends there, as
@@ -315,26 +317,28 @@ export function useRangeSelect({ slider, drag, from, span, start, end, fps, edge
 
   const shown = live?.range ?? range;
   const lit = useUiStore(s => s.aimLit);
+  const nudgeEdge = useShortcutsStore(s => s.bindings.nudgeEdge);
   const nudge = (edge: "start" | "end", e: KeyboardEvent<HTMLButtonElement>) => {
     if (!range) return;
-    if (matchesClearRangeKey(e)) {
+    const frames = edgeNudgeFrames(e, nudgeEdge);
+    if (!frames && matchesClearRangeKey(e)) {
       e.preventDefault(); e.stopPropagation();
       appLog("timeline", "range-cleared", { via: "key", key: "alt+x" });
       onRange(undefined);
       return;
     }
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === "Escape" || (!e.shiftKey && (e.key === "Delete" || e.key === "Backspace"))) {
+    if (!e.metaKey && !e.ctrlKey && !e.altKey &&
+        (e.key === "Escape" || (!e.shiftKey && (e.key === "Delete" || e.key === "Backspace")))) {
       e.preventDefault();
       e.stopPropagation();
       appLog("timeline", "range-cleared", { via: "key", key: e.key });
       onRange(undefined);
       return;
     }
-    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    if (!frames) return;
     e.preventDefault();
     e.stopPropagation();
-    const step = (e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 10 : 1) / fps;
+    const step = frames / fps;
     // Snapped to a frame first, then kept inside the video: the frame nearest a length between frames lies past its end.
     const moved = clampTime(toFrame((edge === "start" ? range.start : range.end) + step, fps), start, end);
     const next = edge === "start" ? { start: Math.min(moved, range.end - 1 / fps), end: range.end } : { start: range.start, end: Math.max(moved, range.start + 1 / fps) };
@@ -371,7 +375,7 @@ export function useRangeSelect({ slider, drag, from, span, start, end, fps, edge
       return <button key={edge} type="button" className={`timeline-range-handle is-${edge}${held ? " is-held" : ""}${held && live.snapped ? " is-snapped" : ""}`}
         style={{ left: `${percent(time)}%` }}
         aria-label={`${edge === "start" ? "Start" : "End"} of the marked range, ${formatDisplayTime(time, displayClock)}`}
-        title="Drag to adjust · hold for frame steps · ← → one frame · Esc to clear"
+        title={`Drag to adjust · hold for frame steps · ← → one frame · ${modifierLabel(nudgeEdge)} + ← → ten frames · Esc to clear`}
         onPointerDown={e => { if (begin(e, edge)) { e.stopPropagation(); e.currentTarget.focus({ preventScroll: true }); } }}
         data-range-handle="" onKeyDown={e => nudge(edge, e)} />;
     };

@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { TimeRange } from "@scarlet/timeline";
+import { resetShortcutsStore, useShortcutsStore } from "../../stores/shortcuts";
 import { TimelineScrubber } from "./TimelineScrubber";
 import { HOLD_MS, LOUPE_PICTURES, LOUPE_PX_PER_FRAME, orderedRange, rangeEdges, snapTime } from "./TimelineRange";
 import { useEditCardShortcuts, useOutsideClearMarkedRange } from "../../pages/simple/workspaceHooks";
@@ -28,6 +29,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  resetShortcutsStore();
   Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
   Reflect.deleteProperty(HTMLElement.prototype, "setPointerCapture");
   vi.restoreAllMocks();
@@ -383,4 +385,77 @@ it("scales the magnified strip cleanly on narrower timelines so both sides stay 
   } finally {
     clientWidth.mockRestore();
   }
+});
+
+it("uses the chosen modifier on a focused range end without changing plain arrows or accepting extra modifiers", async () => {
+  useShortcutsStore.getState().setBinding("nudgeEdge", "Alt");
+  await show({ start: 300, end: 450 });
+  const end = container.querySelector<HTMLButtonElement>(".timeline-range-handle.is-end")!;
+  const key = (init: KeyboardEventInit) => act(async () => {
+    end.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, ...init }));
+  });
+  await key({ altKey: true });
+  expect(marked.mock.lastCall?.[0]?.end).toBeCloseTo(450 + 10 / 30);
+  expect(picks).toEqual([]);
+  await key({ shiftKey: true });
+  await key({ shiftKey: true, altKey: true });
+  expect(marked).toHaveBeenCalledTimes(1);
+  await key({});
+  expect(marked.mock.lastCall?.[0]?.end).toBeCloseTo(450 + 1 / 30);
+});
+
+it("uses the remapped modifier for times and ranges across the timeline while the ruler still works alone", async () => {
+  const addTime = vi.fn();
+  useShortcutsStore.getState().setBinding("markTimeRange", "Alt");
+  await act(async () => root.render(
+    <TimelineScrubber start={0} duration={3000} playhead={100} frameAt={() => undefined} onSeek={t => seeks.push(t)}
+      onSelectTime={t => picks.push(t)} onAddTime={addTime} onRange={marked} fps={30} marks={[]} />));
+  const slider = container.querySelector<HTMLElement>(".timeline-slider")!;
+  const ruler = container.querySelector<HTMLElement>(".timeline-range-zone")!;
+  expect(ruler.title).toMatch(/Alt|Option/);
+  const down = (node: HTMLElement, keys: PointerEventInit) => act(async () => {
+    node.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, button: 0, isPrimary: true, clientX: 100, bubbles: true, ...keys }));
+  });
+  await down(slider, { altKey: true });
+  await release(100);
+  expect(addTime).toHaveBeenCalledWith(300);
+  await down(ruler, { shiftKey: true });
+  await release(100);
+  expect(addTime).toHaveBeenCalledTimes(1);
+  expect(picks).toEqual([300]);
+  for (const target of [slider, ruler]) {
+    await down(target, { altKey: target === slider });
+    await move(120);
+    await release(120);
+    expect(marked).toHaveBeenCalledWith({ start: 300, end: 360 });
+    marked.mockClear();
+  }
+});
+
+it("keeps a handle nudge from also clearing a range or switching edits with an overlapping shortcut", async () => {
+  const cleared = vi.fn(), step = vi.fn();
+  const { setBinding } = useShortcutsStore.getState();
+  setBinding("nudgeEdge", "Alt");
+  setBinding("clearRange", "Alt+ArrowLeft");
+  setBinding("nextEdit", "Alt+ArrowRight");
+  function Harness() {
+    useOutsideClearMarkedRange(true, cleared);
+    useEditCardShortcuts(true, step, () => {});
+    return <TimelineScrubber start={0} duration={3000} playhead={100} frameAt={() => undefined} onSeek={t => seeks.push(t)}
+      range={{ start: 300, end: 450 }} onRange={marked} fps={30} marks={[]} />;
+  }
+  await act(async () => root.render(<Harness />));
+  const end = container.querySelector<HTMLButtonElement>(".timeline-range-handle.is-end")!;
+  const pressArrow = (target: EventTarget, key: string) => act(async () => {
+    target.dispatchEvent(new KeyboardEvent("keydown", { key, altKey: true, bubbles: true, cancelable: true }));
+  });
+  await pressArrow(end, "ArrowRight");
+  await pressArrow(end, "ArrowLeft");
+  expect(step).not.toHaveBeenCalled();
+  expect(cleared).not.toHaveBeenCalled();
+  expect(marked.mock.lastCall?.[0]?.end).toBeCloseTo(450 - 10 / 30);
+  await pressArrow(window, "ArrowRight");
+  await pressArrow(window, "ArrowLeft");
+  expect(step).toHaveBeenCalledOnce();
+  expect(cleared).toHaveBeenCalledOnce();
 });

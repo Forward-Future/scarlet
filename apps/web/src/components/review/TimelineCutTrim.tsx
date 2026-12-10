@@ -3,6 +3,7 @@ import type { TimeRange } from "@scarlet/timeline";
 import { formatDisplayTime, type TimelineDisplayClock } from "../../lib/timelineDisplayClock";
 import { appLog } from "../../lib/appLog";
 import type { ScrubRelease } from "../../lib/player";
+import { edgeNudgeFrames, holdsModifier, modifierLabel, useShortcutsStore } from "../../stores/shortcuts";
 import { DimMs } from "../ui/primitives";
 import { LOUPE_PX_PER_FRAME, RangeLoupe, compactLoupeStripWidth, lastFrameBefore, type LoupeSheet } from "./TimelineRange";
 import type { WaveformMedia } from "./TimelineWaveform";
@@ -32,7 +33,7 @@ export interface CutAdjustOptions {
   /**
    * The cut beside this one, where an edge can meet it (`at`, the bound on that side). `short` is the last place that
    * still leaves footage between the two; past it there is none to leave, so the edge meets the cut. An edge dragged
-   * near the cut, or past `sliver`, which would leave less than is worth keeping, lands on it too, unless Shift is held:
+   * near the cut, or past `sliver`, which would leave less than is worth keeping, lands on it too, unless the free trim modifier is held:
    * then it goes where it's dragged, and stops at `short` instead of meeting the cut.
    */
   meets?: { start?: CutMeet; end?: CutMeet };
@@ -113,7 +114,7 @@ interface Gesture {
   at: number;
   last: TimeRange;
   precise?: { time: number; x: number; at: number };
-  /** Shift is held: the edge doesn't snap onto the cut beside it. */
+  /** The free trim modifier is held: the edge doesn't snap onto the cut beside it. */
   free: boolean;
   paint?: number;
   stop(): void;
@@ -139,6 +140,8 @@ export function useCutTrim({
     precise?: number;
     free?: boolean;
   }>();
+  const freeTrim = useShortcutsStore(s => s.bindings.freeTrim);
+  const nudgeEdge = useShortcutsStore(s => s.bindings.nudgeEdge);
   const gesture = useRef<Gesture>(undefined);
   const now = useRef({ band, cutAdjust, fps, start, end, onSeek, nudgedOf });
   useLayoutEffect(() => { now.current = { band, cutAdjust, fps, start, end, onSeek, nudgedOf }; });
@@ -169,7 +172,7 @@ export function useCutTrim({
 
   /**
    * `from` is where the edge was: one leaving the cut it meets steps out to the first place worth keeping. `magnet` is in
-   * seconds. `free` (Shift held) goes where it's dragged, short of meeting the cut.
+   * seconds. `free` (modifier held) goes where it's dragged, short of meeting the cut.
    */
   const clampEdge = (edge: "start" | "end", raw: number, orig: TimeRange, adj: CutAdjustOptions, rate: number, lo: number, hi: number, from: number,
     magnet = 0, free = false) => {
@@ -228,14 +231,14 @@ export function useCutTrim({
       id, of: nudgedOf, edge, orig, from, span, left: rect.left, width: rect.width, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY,
       // Keep the grabbed point under the pointer, including grips just outside a very short cut.
       coarseOffset: rect.width > 0 && cutAdjust.tone !== "edit" ? startAt - (from + (e.clientX - rect.left) * span / rect.width) : 0,
-      moved: false, at: startAt, last: orig, free: e.shiftKey, stop: () => {},
+      moved: false, at: startAt, last: orig, free: holdsModifier(e, freeTrim), stop: () => {},
     };
 
     const move = (event: globalThis.PointerEvent) => {
       if (event.pointerId !== id) return;
       g.x = event.clientX;
       g.y = event.clientY;
-      g.free = event.shiftKey;
+      g.free = holdsModifier(event, freeTrim);
       if (!g.precise && Math.abs(g.x - g.x0) > HOLD_SLOP_PX) {
         g.moved = true;
       }
@@ -287,9 +290,9 @@ export function useCutTrim({
       finishDrag(event.type === "pointercancel", event.clientX);
     };
     const key = (event: globalThis.KeyboardEvent) => {
-      // Shift pressed or let go with the pointer still: the edge goes free of the cut beside it, or lands on it again.
-      if (event.key === "Shift") {
-        g.free = event.type === "keydown";
+      // Recompute the edge even if the modifier changes while the pointer stays still.
+      if (["Shift", "Control", "Alt", "Meta"].includes(event.key)) {
+        g.free = holdsModifier(event, freeTrim);
         if (g.moved || g.precise) g.paint ??= requestAnimationFrame(() => place(g));
         return;
       }
@@ -332,14 +335,15 @@ export function useCutTrim({
   };
 
   const nudge = (edge: "start" | "end", e: KeyboardEvent<HTMLButtonElement>) => {
-    if (!band || !cutAdjust || cutAdjust.locked !== undefined || leaving || e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    if (!band || !cutAdjust || cutAdjust.locked !== undefined || leaving) return;
+    const frames = edgeNudgeFrames(e, nudgeEdge);
+    if (!frames) return;
     e.preventDefault();
     e.stopPropagation();
     nudged.current = { of: nudgedOf, edge, el: e.currentTarget };
     // The key stays the handle's while its last move is saved: on the page it would skip the video.
     if (cutAdjust.busy?.()) return;
-    const step = (e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 10 : 1) / fps;
+    const step = frames / fps;
     const base = edge === "start" ? band.start : band.end;
     const at = clampEdge(edge, base + step, band, cutAdjust, fps, start, end, base);
     if (Math.abs(at - base) < 0.5 / fps) return;
@@ -396,7 +400,7 @@ export function useCutTrim({
           className={`timeline-cut-handle is-${edge}${tight}${toneClass}${held ? " is-held" : ""}${meeting ? " is-meeting" : ""}`}
           style={{ left: `${Math.max(0, Math.min(100, percent(time)))}%` }}
           aria-label={`Adjust ${edge === "start" ? "start" : "end"} of ${subject}, ${formatDisplayTime(time, displayClock)}`}
-          title={`Drag edge to adjust ${subject}${meet ? " · Shift-drag to move it without snapping to the next cut" : ""} · drag up for frame steps · ← → one frame`}
+          title={`Drag edge to adjust ${subject}${meet ? ` · ${modifierLabel(freeTrim)}-drag to move it without snapping to the next cut` : ""} · drag up for frame steps · ← → one frame · ${modifierLabel(nudgeEdge)} + ← → ten frames`}
           data-cut-handle={edge}
           data-no-scrub-preview=""
           onPointerDown={e => {
@@ -416,7 +420,7 @@ export function useCutTrim({
       );
     };
 
-    // Where the dragged edge stops, marked from the moment it moves: on the cut beside it, short of it with Shift held,
+    // Where the dragged edge stops, marked from the moment it moves: on the cut beside it, short of it when moving freely,
     // or at its bound. Got there, the readout says what is there, unless it says the edge joins the cut beside it.
     const liveMeet = live && (live.edge === "start" ? cutAdjust.meets?.start : cutAdjust.meets?.end);
     const liveStop = live && (live.edge === "start" ? cutAdjust.stops?.start : cutAdjust.stops?.end);

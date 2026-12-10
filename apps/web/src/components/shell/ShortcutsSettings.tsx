@@ -5,8 +5,11 @@ import {
   eventToBinding,
   FIXED_SHORTCUTS,
   formatBinding,
+  GESTURE_KEYWORDS,
   isBuiltInPreset,
   isMacPlatform,
+  modifierLabel,
+  TIMELINE_MODIFIERS,
   presetBase,
   SHORTCUT_ACTIONS,
   SHORTCUT_GROUPS,
@@ -137,6 +140,7 @@ export function ShortcutsSettings({ revealAction }: { revealAction?: string }) {
   const [deleting, setDeleting] = useState(false);
 
   const mac = isMacPlatform();
+  const modifierOptions = TIMELINE_MODIFIERS.map(value => ({ value, label: modifierLabel(value, mac) }));
   const sendOptions = [
     { value: "Enter", label: "Enter", detail: "Shift+Enter starts a new line" },
     { value: "Mod+Enter", label: formatBinding("Mod+Enter", mac), detail: "Enter starts a new line" },
@@ -234,6 +238,7 @@ export function ShortcutsSettings({ revealAction }: { revealAction?: string }) {
       if (action.group !== group.id) return false;
       if (!search) return true;
       if (action.id === "chatSend" && sendOptions.some(o => o.label.toLowerCase().includes(search))) return true;
+      if (action.scope === "gesture" && GESTURE_KEYWORDS.includes(search)) return true;
       const keyStr = formatBinding(bindings[action.id], mac).toLowerCase();
       return (
         nameOf(action.id).toLowerCase().includes(search)
@@ -424,13 +429,13 @@ export function ShortcutsSettings({ revealAction }: { revealAction?: string }) {
                             Clear
                           </button>
                         )}
-                        {action.id === "chatSend" ? (
+                        {action.id === "chatSend" || action.scope === "gesture" ? (
                           <PreferenceSelect
-                            label="Send message with"
+                            label={action.scope === "gesture" ? `Modifier for ${what}` : "Send message with"}
                             className="shortcuts-select"
                             compact
-                            value={binding ?? "Enter"}
-                            options={sendOptions}
+                            value={binding ?? (action.scope === "gesture" ? "Shift" : "Enter")}
+                            options={action.scope === "gesture" ? modifierOptions : sendOptions}
                             onChange={next => {
                               setRecordingId(null);
                               const check = validateBinding(bindings, action.id, next, mac);

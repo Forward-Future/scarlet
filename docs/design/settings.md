@@ -12,6 +12,8 @@ Settings → Shortcuts → While typing includes “Send message”. Choose Ente
 
 Settings → Shortcuts → Playback lets the editor type the number of seconds in the “Back 1 second” row. It starts at one second, saves with the shortcut preset and appears in keyboard help. Forward stays at one second. “Back 1 frame” and “Forward 1 frame” default to Shift+← and Shift+→ and can be rebound separately.
 
+Settings → Shortcuts → Timeline lets the editor pick a modifier separately for moving an edge ten frames, dragging a cut without snapping, and clicking or dragging to add a time or range. Each starts on Shift and can use Option or Command on Mac, Alt or Ctrl on Windows and Linux. The three choices save with the preset and appear in keyboard help.
+
 Settings' heading row is the way back, the title and the tabs (General, Models, Skills, Styles, Shortcuts, Usage, Advanced, About) on one row, every card has one title style, skills are "Skills" everywhere (2026-11-29), and styles are "Styles" everywhere (the editor renamed Style guides to Styles on 2026-12-01).
 
 **Increase limit** opens Settings → Advanced at **Requests at once** (2026-12-10). The current value stays in place until the editor chooses a different one. The warning **More at once uses your plan’s limits faster.** is bold.

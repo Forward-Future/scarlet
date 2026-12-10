@@ -389,3 +389,22 @@ it("stops recording a shortcut when the editor starts a settings search", async 
   await act(async () => field.dispatchEvent(new KeyboardEvent("keydown", { key: "q", bubbles: true, cancelable: true })));
   expect(useShortcutsStore.getState().bindings.revise).toBe("R");
 });
+
+it("lets timeline gestures share a modifier or change independently, including in saved presets", async () => {
+  await mount();
+  const trigger = (id: string) => el.querySelector<HTMLButtonElement>(`[data-shortcut-id="${id}"] [role="combobox"]`)!;
+  expect(trigger("nudgeEdge")?.textContent).toBe("Shift");
+  await selectOption(trigger("nudgeEdge"), /Alt|Option/);
+  await selectOption(trigger("freeTrim"), /Alt|Option/);
+  expect(trigger("markTimeRange").textContent).toBe("Shift");
+  await act(async () => { useShortcutsStore.getState().savePreset("Trim"); });
+  const saved = JSON.parse(localStorage.getItem("scarlet.shortcuts.v1")!);
+  await act(async () => { resetShortcutsStore(); restoreShortcuts(saved); });
+  expect(trigger("nudgeEdge").textContent).toMatch(/Alt|Option/);
+  await selectOption(trigger("freeTrim"), "Shift");
+  await click(el.querySelector<HTMLButtonElement>('[data-shortcut-id="freeTrim"] .shortcuts-row-reset')!);
+  expect(trigger("freeTrim").textContent).toMatch(/Alt|Option/);
+  expect(useShortcutsStore.getState().bindings).toMatchObject({ nudgeEdge: "Alt", freeTrim: "Alt", markTimeRange: "Shift" });
+  await act(async () => { useUiStore.setState({ shortcutsOpen: true }); });
+  expect(el.querySelector("dialog")?.textContent).toMatch(/(Alt|⌥).*Move an edge 10 frames/);
+});

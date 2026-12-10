@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { createStore, useStore } from "zustand";
 import type { TimeRange } from "@scarlet/timeline";
 import { useUiStore } from "../../stores/ui";
-import { ariaKeyShortcut, formatBinding, matchesZoomShortcut, timelineZoomWheelHint, useShortcutsStore } from "../../stores/shortcuts";
+import { ariaKeyShortcut, formatBinding, holdsModifier, matchesZoomShortcut, modifierLabel, timelineZoomWheelHint, useShortcutsStore } from "../../stores/shortcuts";
 import { blurOnPointerClick, ignorePageShortcut, isModifiedWorkspaceShortcut, useHotkeys } from "../../lib/hotkeys";
 import { playbackLog } from "../../lib/playbackLog";
 import type { ExpandedCut } from "../../lib/expandedCut";
@@ -122,7 +122,7 @@ interface TimelineScrubberProps {
    * still moves the playhead; without it the ruler scrubs like the rest of the timeline.
    */
   onRange?(range: TimeRange | undefined, byKey?: boolean): void;
-  /** Shift + click anywhere on the timeline: that moment's time goes into the message being written. */
+  /** Modified click anywhere on the timeline: that moment's time goes into the message being written. */
   onAddTime?(time: number): void;
   /** Identifies which timeline subject (such as project + version) this scrubber shows, so zoom and held stills never carry across versions. */
   subjectKey?: string;
@@ -352,18 +352,19 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
   const waiting = useStore(markHover, key => key === undefined ? undefined
     : markLayout.find(mark => mark.key === key)?.dots.find(dot => dot.state === "check" && dot.need));
   const markNote = waiting && <span className="simple-timeline-need"><span className="simple-timeline-need-text">{waiting.need}</span></span>;
-  // With Shift held, a click adds the time under the pointer to the message being written, and the hover says so.
-  const [shiftHeld, setShiftHeld] = useState(false);
+  const markTimeRange = useShortcutsStore(s => s.bindings.markTimeRange);
+  const [markHeld, setMarkHeld] = useState(false);
   useEffect(() => {
+    setMarkHeld(false);
     if (!onAddTime) return;
-    const key = (e: KeyboardEvent) => setShiftHeld(e.shiftKey);
-    const off = () => setShiftHeld(false);
+    const key = (e: KeyboardEvent) => setMarkHeld(holdsModifier(e, markTimeRange));
+    const off = () => setMarkHeld(false);
     window.addEventListener("keydown", key);
     window.addEventListener("keyup", key);
     window.addEventListener("blur", off);
     return () => { window.removeEventListener("keydown", key); window.removeEventListener("keyup", key); window.removeEventListener("blur", off); };
-  }, [!!onAddTime]); // eslint-disable-line react-hooks/exhaustive-deps
-  const addNote = shiftHeld && onAddTime && <span className="simple-timeline-add">Click to add this time · drag for a range</span>;
+  }, [!!onAddTime, markTimeRange]); // eslint-disable-line react-hooks/exhaustive-deps
+  const addNote = markHeld && onAddTime && <span className="simple-timeline-add">Click to add this time · drag for a range</span>;
   // A click on another cut's footage opens its edit, whichever side plays (the editor asked for it on 2026-11-30: a press
   // on a cut should pick it). Skipped footage no edit is known for can be heard: a press hands it to the caller.
   const { ref: gapRef, point: setHotGap } = useHighlights(slider);
@@ -528,7 +529,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
   // The close-up's strip loads a run of frames per request from the same cache as the filmstrip.
   const sheet = useMemo(() => previewStrip ? { fps: previewStrip.fps, url: (frames: number[]) => stripUrl(previewStrip, frames) } : undefined, [previewStrip]);
   const marking = useRangeSelect({ slider, drag, from, span, start, end, fps, edges, frameAt, sheet, pictureAspect, containerWidth: width, range, onRange: onRange ?? noRange, onSeek,
-    onScrubStart, onPress: selectPosition, onShiftPress: onAddTime, beforeGesture: stopZoom, displayClock });
+    onScrubStart, onPress: selectPosition, onAddTime, beforeGesture: stopZoom, displayClock });
   const cutTrim = useCutTrim({ slider, drag, from, span, start, end, fps, band: highlight?.band, leaving: highlight?.leaving, cutAdjust, nudged, nudgedOf: highlightKey, edges,
     waveform, frameAt, sheet, pictureAspect, containerWidth: width, onSeek, onScrubStart, beforeGesture: stopZoom, displayClock });
   const activeBand = cutTrim.liveBand ?? highlight?.band;
@@ -582,8 +583,9 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
         const box = e.currentTarget.getBoundingClientRect();
         const ruler = e.currentTarget.querySelector<HTMLElement>(".timeline-lanes")?.offsetTop ?? 0;
         const onRuler = !!(e.target as Element).closest(".timeline-range-zone") || (ruler > 0 && box.height > 0 && e.clientY - box.top < ruler);
-        // Shift held (when enabled), a drag anywhere on the timeline marks a stretch as a drag along the ruler does, and a click adds its time.
-        if (onRange && (onRuler || (e.shiftKey && !!onAddTime)) && marking.begin(e)) return;
+        // A modified press works anywhere. The ruler still accepts a plain drag.
+        const addTime = onAddTime && holdsModifier(e, markTimeRange);
+        if (onRange && (onRuler || addTime) && marking.begin(e, addTime ? "addTime" : "seek")) return;
         const hitGap = !onRuler && interactiveGaps.length
           ? (box.width > 0 ? gapAt(interactiveGaps, from, span, box.width, e.clientX - box.left) : undefined) ?? directGap : undefined;
         if (hitGap?.skipped && onGap && (!hitGap.open || hitGap.call)) {
@@ -646,7 +648,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
       onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish}>
       <TimelineRuler start={from} duration={span} width={width} endInset={zoomSpace} displayClock={displayClock} />
       {onRange && total > 0 && <div aria-hidden="true" className="timeline-range-zone"
-        title={range ? "Drag to mark a new range · double-click to clear" : onAddTime ? "Drag to mark a range for your message (or Shift + drag anywhere)" : "Drag to mark a range for your message"}
+        title={range ? "Drag to mark a new range · double-click to clear" : onAddTime ? `Drag to mark a range for your message (or ${modifierLabel(markTimeRange)} + drag anywhere)` : "Drag to mark a range for your message"}
         onDoubleClick={e => {
           if (!range) return;
           e.stopPropagation();

@@ -7,7 +7,7 @@ export type ShortcutPresetId = "default" | "jkl";
 
 export type ShortcutGroup = "playback" | "chat" | "review" | "project" | "marks";
 
-export type ShortcutScope = "workspace" | "chat" | "marks";
+export type ShortcutScope = "workspace" | "chat" | "marks" | "gesture";
 
 export type WheelZoomBinding = "scroll" | "alt" | "mod" | "shift" | "off";
 export type WheelPanBinding = "shift" | "scroll" | "alt" | "mod" | "sideways";
@@ -54,6 +54,9 @@ export type ShortcutActionId =
   | "voiceHold"
   | "markFrame"
   | "clearRange"
+  | "nudgeEdge"
+  | "freeTrim"
+  | "markTimeRange"
   | "markDraw"
   | "markBox"
   | "markPoint";
@@ -124,6 +127,10 @@ export const SHORTCUT_ACTIONS: ShortcutAction[] = [
   { id: "voiceHold", group: "project", what: "Hold to talk", where: "In a project", scope: "workspace" },
   { id: "markFrame", group: "project", what: "Mark the current frame", where: "Preview", scope: "workspace" },
   { id: "clearRange", group: "project", what: "Clear the marked range (also Esc or Delete)", where: "Timeline", scope: "workspace" },
+
+  { id: "nudgeEdge", group: "project", what: "Move an edge 10 frames", detail: "With ← or →", where: "Edit or range handle", scope: "gesture" },
+  { id: "freeTrim", group: "project", what: "Drag without snapping", detail: "Keep cuts apart", where: "Cut handle", scope: "gesture" },
+  { id: "markTimeRange", group: "project", what: "Add a time or mark a range", detail: "Click or drag", where: "Timeline", scope: "gesture" },
 
   // Frame marking tools
   { id: "markDraw", group: "marks", what: "Draw freehand", where: "Frame marking", scope: "marks" },
@@ -208,6 +215,9 @@ export const SHORTCUT_PRESETS: Record<ShortcutPresetId, {
       voiceHold: "V",
       markFrame: "M",
       clearRange: "Alt+X",
+      nudgeEdge: "Shift",
+      freeTrim: "Shift",
+      markTimeRange: "Shift",
       markDraw: "D",
       markBox: "B",
       markPoint: "P",
@@ -246,6 +256,9 @@ export const SHORTCUT_PRESETS: Record<ShortcutPresetId, {
       voiceHold: "V",
       markFrame: "M",
       clearRange: "Alt+X",
+      nudgeEdge: "Shift",
+      freeTrim: "Shift",
+      markTimeRange: "Shift",
       markDraw: "D",
       markBox: "B",
       markPoint: "P",
@@ -280,11 +293,37 @@ interface ShortcutChoices {
 
 export const isBuiltInPreset = (id: string): id is ShortcutPresetId => Object.hasOwn(SHORTCUT_PRESETS, id);
 
+export const GESTURE_KEYWORDS = "timeline keyframe modifier shift alt option command ctrl";
+export const TIMELINE_MODIFIERS = ["Shift", "Alt", "Mod"] as const;
+
+export function modifierLabel(binding: string | null, mac = isMacPlatform()) {
+  if (binding === "Alt") return mac ? "Option" : "Alt";
+  if (binding === "Mod") return mac ? "Command" : "Ctrl";
+  return "Shift";
+}
+
+type ModifierState = Pick<KeyEventLike, "shiftKey" | "altKey" | "ctrlKey" | "metaKey">;
+
+/** A gesture only takes the chosen modifier, leaving other key combinations alone. */
+export function holdsModifier(event: ModifierState, binding: string | null, mac = isMacPlatform()) {
+  const key = binding === "Mod" ? (mac ? "Meta" : "Control") : binding;
+  return !!key && event.shiftKey === (key === "Shift") && event.altKey === (key === "Alt")
+    && event.ctrlKey === (key === "Control") && event.metaKey === (key === "Meta");
+}
+
+export function edgeNudgeFrames(event: KeyEventLike, binding: string | null) {
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return 0;
+  const direction = event.key === "ArrowLeft" ? -1 : 1;
+  if (holdsModifier(event, binding)) return direction * 10;
+  return event.shiftKey || event.altKey || event.ctrlKey || event.metaKey ? 0 : direction;
+}
+
 function readBindings(saved: unknown): Partial<BindingMap> {
   const out: Partial<BindingMap> = {};
   if (!saved || typeof saved !== "object") return out;
-  for (const { id } of SHORTCUT_ACTIONS) {
+  for (const { id, scope } of SHORTCUT_ACTIONS) {
     const val = (saved as Record<string, unknown>)[id];
+    if (scope === "gesture" && !TIMELINE_MODIFIERS.some(key => key === val)) continue;
     if (id === "chatSend" && val !== "Enter" && val !== "Mod+Enter") continue;
     // Earlier versions let the editor assign the now app-wide reporting shortcut.
     if (val === REPORT_PROBLEM_BINDING) continue;
@@ -533,7 +572,8 @@ export function matchesZoomShortcut(e: KeyEventLike, id: "zoomIn" | "zoomOut" | 
 
 /** True when `a` and `b` can be active at the same time and therefore cannot share a key. */
 function actionsConflict(a: ShortcutAction, b: ShortcutAction): boolean {
-  if (a.id === b.id || a.scope !== b.scope) return false;
+  // Each timeline gesture has a different target or input, so they can share a modifier.
+  if (a.id === b.id || a.scope !== b.scope || a.scope === "gesture") return false;
   // Keep only appears on edit/call cards; Apply/Add and Mark done only appear on suggestion/to-do cards.
   const isKeepVsTodo =
     (a.id === "keep" && (b.id === "applySuggestion" || b.id === "markDone"))
@@ -556,6 +596,8 @@ export function validateBinding(
   mac = isMacPlatform(),
 ): BindingValidation {
   const action = ACTION_BY_ID[actionId];
+  if (action.scope === "gesture") return TIMELINE_MODIFIERS.some(key => key === binding)
+    ? { ok: true } : { ok: false, error: "Choose a modifier from the list." };
   if (actionId === "chatSend") {
     if (binding === "Enter") return { ok: true };
     if (binding !== "Mod+Enter") return { ok: false, error: "Choose a send shortcut from the list." };

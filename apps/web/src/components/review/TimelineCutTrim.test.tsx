@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MediaAsset } from "@scarlet/timeline";
 import { api } from "../../lib/client";
 import { pauseForScrub, player } from "../../lib/player";
+import { resetShortcutsStore, useShortcutsStore } from "../../stores/shortcuts";
 import { usePlayerStore } from "../../stores/player";
 import { CUT_PRECISE_DOWN_PX, CUT_PRECISE_UP_PX } from "./TimelineCutTrim";
 import { HOLD_MS, LOUPE_PX_PER_FRAME } from "./TimelineRange";
@@ -35,6 +36,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  resetShortcutsStore();
   endAudition?.();
   endAudition = undefined;
   player.detach();
@@ -234,7 +236,7 @@ it("marks the cut an edge meets, and with Shift held the place it stops short of
 
   // Shift keeps footage between them: the edge stops short, and so does the mark.
   await act(async () => {
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", shiftKey: true, bubbles: true }));
     await new Promise(requestAnimationFrame);
   });
   expect(stopLine()?.style.left).toBe("15%");
@@ -418,4 +420,34 @@ it("moves a cut by the distance dragged when the pointer grabs the outside of a 
   await move(1, 244);
   await up(1, 244);
   expect(onCommit).toHaveBeenCalledWith({ start: 2.5, end: 4 });
+});
+
+it("moves a cut by ten frames with the chosen arrow modifier and leaves playback keys unchanged", async () => {
+  useShortcutsStore.getState().setBinding("nudgeEdge", "Alt");
+  const onCommit = vi.fn();
+  const handle = await mountStopped({ onCommit });
+  const start = handle("start");
+  expect(start.title).toMatch(/Alt|Option/);
+  await act(async () => { start.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", altKey: true, bubbles: true })); });
+  expect(onCommit.mock.lastCall?.[0].start).toBeCloseTo(2 + 10 / FPS);
+  expect(useShortcutsStore.getState().bindings.stepFrameForward).toBe("Shift+ArrowRight");
+});
+
+it("toggles snapping with the chosen modifier even while the pointer stays still", async () => {
+  useShortcutsStore.getState().setBinding("freeTrim", "Alt");
+  const handle = await mountStopped({ meets: { start: { at: 1, short: 1.5, sliver: 1.5 } } });
+  const key = (type: string, key: string) => act(async () => {
+    window.dispatchEvent(new KeyboardEvent(type, { key, bubbles: true, altKey: type === "keydown" && key === "Alt", shiftKey: type === "keydown" && key === "Shift" }));
+    await new Promise(requestAnimationFrame);
+  });
+  await down(handle("start"), 1, 200);
+  await move(1, 40);
+  await key("keydown", "Shift");
+  expect(stopLine()?.style.left).toBe("10%");
+  await key("keyup", "Shift");
+  await key("keydown", "Alt");
+  expect(stopLine()?.style.left).toBe("15%");
+  await key("keyup", "Alt");
+  expect(stopLine()?.style.left).toBe("10%");
+  await esc();
 });
