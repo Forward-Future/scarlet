@@ -16,6 +16,7 @@ import { learningCheckContext } from "./learnings.js";
 import { learnEdits } from "./learn.js";
 import { listenerFor, watcherFor } from "./listening.js";
 import { imageGeneratorFor } from "./imageGeneration.js";
+import { wantsPromptSuggestion } from "./promptSuggestion.js";
 import { taskSkillContext } from "./skills.js";
 import { listTransitionPacks } from "./transitions.js";
 import { listLuts } from "./luts.js";
@@ -212,6 +213,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     checkIn: ctx.settings().checkIn,
     // A run that edits no video writes nothing the editor reads as Scarlet talking to them.
     talkingToYou: aside ? undefined : ctx.settings().talkingToYou,
+    promptSuggestions: wantsPromptSuggestion(ctx, task),
     progressStages: isProjectEditTask(task),
     workDir: opts.workDir,
     timeLimitMinutes: opts.timeLimitMinutes,

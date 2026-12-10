@@ -78,6 +78,36 @@ async function reopened() {
     opens: (history: "loading" | "read" = "read") => becomes({ status: "ready", current: { ...data, reviewStatus: history === "loading" ? "loading" : undefined } }) };
 }
 
+it("loads prompt suggestions at startup and refreshes the choice on reconnect", async () => {
+  await engine("ready");
+  const { api } = await import("../../lib/client");
+  const { useUiStore } = await import("../../stores/ui");
+  const { buildDb } = await import("../../lib/mock/fixtures");
+  const { settings } = buildDb();
+  vi.mocked(api.settings).mockResolvedValue({ settings });
+  await shell("/");
+  expect(useUiStore.getState().promptSuggestions).toBe(true);
+  vi.mocked(api.settings).mockResolvedValue({ settings: { ...settings, promptSuggestions: false } });
+  await act(async () => { window.dispatchEvent(new Event("scarlet:reconnected")); });
+  expect(useUiStore.getState().promptSuggestions).toBe(false);
+});
+
+it("ignores a stale reconnect response after prompt suggestions have been switched off", async () => {
+  await engine("ready");
+  const { api } = await import("../../lib/client");
+  const { useUiStore, setPromptSuggestions } = await import("../../stores/ui");
+  const { buildDb } = await import("../../lib/mock/fixtures");
+  const settings = { ...buildDb().settings, promptSuggestions: true };
+  vi.mocked(api.settings).mockResolvedValue({ settings });
+  await shell("/");
+  expect(useUiStore.getState().promptSuggestions).toBe(true);
+  let finish!: () => void;
+  vi.mocked(api.settings).mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ settings }); }));
+  await act(async () => { window.dispatchEvent(new Event("scarlet:reconnected")); });
+  await act(async () => { setPromptSuggestions(false); finish(); });
+  expect(useUiStore.getState().promptSuggestions).toBe(false);
+});
+
 /** The startup screen's own line: the one thing Scarlet is doing. */
 const starting = /^Opening Scarlet…$/;
 

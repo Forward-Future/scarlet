@@ -17,6 +17,7 @@ async function remoteWindow() {
     asked.push(`${there ? "studio" : "here"} ${route}`);
     const body = route === "skills" ? { skills: [{ ...skill, id: there ? "skl_studio" : "skl_here" }] }
       : route === "hosts" ? { hosts: [{ id: there ? "host_studio" : "host_here", agents: [] }] }
+      : route === "settings" ? { settings: { promptSuggestions: !there } }
       : { styleGuides: [] };
     return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
   }));
@@ -43,6 +44,17 @@ it("shows this computer's lists in Settings, and the project's again at once on 
   expect(w.listed()).toEqual(["skl_studio", "host_studio"]);
   expect(w.hosts.getState().status).toBe("ready");
   await vi.waitFor(() => expect(w.asked.filter(a => a === "studio hosts")).toHaveLength(2));
+});
+
+it("keeps this computer’s prompt suggestions out of a project on another computer", async () => {
+  const w = await remoteWindow();
+  const { useUiStore } = await import("./ui");
+  w.showThisComputer(true);
+  await vi.waitFor(() => expect(useUiStore.getState().promptSuggestions).toBe(true));
+  w.showThisComputer(false);
+  expect(useUiStore.getState().promptSuggestions).toBe(false);
+  await vi.waitFor(() => expect(useUiStore.getState().editorUsageLoaded).toBe(true));
+  expect(useUiStore.getState().promptSuggestions).toBe(false);
 });
 
 it("ends a refresh of the models that Settings opened over, wherever it ends", async () => {

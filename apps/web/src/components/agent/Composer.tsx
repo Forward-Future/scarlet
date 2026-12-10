@@ -27,7 +27,7 @@ import { commandStyleGuideIds } from "../../stores/styleGuides";
 import { draftInserter, editTargetAt, markedRangeOf, momentPicker, pointOf, spliceDraft, useUiStore, withMarkedRange, type AgentContext } from "../../stores/ui";
 import { Icon, Spinner, InlineError } from "../ui/primitives";
 import { AgentChip, CONNECTING_REASON, runChoiceDiffers, useAgentAvailability, useModelsConnecting } from "./AgentChip";
-import { SkillCommandInput } from "./SkillCommandInput";
+import { SkillCommandInput, type PromptHint } from "./SkillCommandInput";
 import { MicButton, type MicActivityState } from "./MicButton";
 import { AimTimecode, ComposerAim, type AimItem } from "./ComposerAim";
 import { AttachedFiles, NO_FILES, NO_MEDIA_IDS, sendMarks } from "./ComposerAttachments";
@@ -128,6 +128,8 @@ interface ComposerProps {
   welcome?: boolean;
   /** First-time or not-yet-active editor: suggest enabled skills above the empty box. */
   suggestSkills?: boolean;
+  /** A possible follow-up for the empty box. It isn't part of the draft until accepted. */
+  promptSuggestion?: PromptHint;
   /** Whether the composer registers its own file-drop zone. Workspace sets false when the whole chat rail owns drops. */
   dropTarget?: boolean;
   /** Notes mode (`NotesTarget`): the message is saved as a note on the raw file that's on the player. */
@@ -136,7 +138,7 @@ interface ComposerProps {
   fromNote?: Note;
   selectedEdit?: AgentContext; onClearSelectedEdit?(): void; thread?: Thread; onCreated?(task: Task): void; onSent?(): void; modelPicker?: boolean }
 
-function ComposerBox({ project, conversation, newRequestHint, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, onOpenMarked, pausedAt, targetTime, aimSlot, chipClock, onOpenAsked, askedSubject, askedTimeline, askedTask, onSendingAnswer, onSendingRevision, welcome, suggestSkills, dropTarget = true, notes, fromNote }: ComposerProps & { project: Project }) {
+function ComposerBox({ project, conversation, newRequestHint, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, onOpenMarked, pausedAt, targetTime, aimSlot, chipClock, onOpenAsked, askedSubject, askedTimeline, askedTask, onSendingAnswer, onSendingRevision, welcome, suggestSkills, promptSuggestion, dropTarget = true, notes, fromNote }: ComposerProps & { project: Project }) {
   const media = useProjectStore(s => s.current?.media);
   const createTask = useProjectStore((s) => s.createTask);
   const createNote = useProjectStore((s) => s.createNote);
@@ -773,6 +775,12 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
   const transcribing = speech.busy;
   const voiceBar = dictating || transcribing;
   const hasDraft = value.trim().length > 0;
+  // A reply can arrive while the editor is already writing or speaking. Clearing the draft shouldn't bring it back.
+  useEffect(() => {
+    if (promptSuggestion && !rewording && (value || voiceBar)) promptSuggestion.dismiss();
+  }, [promptSuggestion, rewording, value, voiceBar]);
+  const suggestPrompt = !value && !voiceBar && !busy && !rewording && !noteMode && !fromNote && !question &&
+    !displayAnchor && !tag && !attached.length && !attachedMediaIds.length && !markedFrame && !dropping && !mediaDrag;
   const showSuggestedSkills = Boolean(
     suggestSkills &&
     !skillSuggestionsDismissed &&
@@ -953,6 +961,7 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
               title={recording || heard ? "Waits until what you’re saying is sent" : "New edit instead"} onClick={takeOffTarget}><Icon name="x" size={10} /></button>
           </span>}
           <SkillCommandInput key={owner} id={inputId} inputRef={inputRef} value={value} skills={skills} plain={noteMode} openListTick={openSkillsTick}
+            suggestion={suggestPrompt ? promptSuggestion : undefined}
             placeholder={rewording ? "What should it ask instead?" : noteMode ? "Add a note…" : choices ? "Or type your own answer…" : question ? "Answer Scarlet…" : displayAnchor?.changeId && context ? (placeTag ? "What should change here?" : "What should change?") : conversation ? "Ask a follow-up…" : replying ? "Write a follow-up…" : newRequestHint ?? NEW_EDIT_HINT}
             timestamps={sameClock ? times : undefined} onTimestamp={inputClock?.seek ?? chipClock?.seek} onChange={changeText} onSubmit={() => void submitText()} />
           {/* The reason is only for a mic with no agent to talk to. While transcribing, the bar shows Transcribing… and Cancel. */}

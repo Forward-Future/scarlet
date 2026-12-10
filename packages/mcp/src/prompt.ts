@@ -5,6 +5,7 @@
  * and includes the applicable skills verbatim.
  */
 import { BUILT_IN_COMMANDS, BUILT_IN_STYLE_SOUNDS, CLEAR_HEARD_MOST, FLAG_CHECK_MOST, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, builtInCommand, taskDialogueOperation, taskCapabilities, changeEdits, extractGraphicSlots, namedTimelineEdits, skillCommands, skillExtends, skillRuns, type ActiveStyleGuide, type AgentCapabilities, type CheckIn, type LearnSession, type Listener, type PictureMark, type Skill, type StyleGuideAsset, type StyleGuideColorLook, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task, type WorkspaceStateSummary } from "@scarlet/shared";
+import { PROMPT_SUGGESTION_MAX, PROMPT_SUGGESTION_PREFIX } from "@scarlet/shared";
 import type { CaptionStyle, Change, Note, Project, Timeline, TimelineDiff } from "@scarlet/timeline";
 import { clipById, describeDiff, formatTimecode } from "@scarlet/timeline";
 import { summarizeProject } from "./analysis.js";
@@ -274,6 +275,8 @@ export interface PromptContext {
   checkIn?: CheckIn;
   /** The editor's own words, from Settings, on how Scarlet writes to them. Omitted or empty = nothing added. */
   talkingToYou?: string;
+  /** Whether to suggest a possible next request in the editor's message box. */
+  promptSuggestions?: boolean;
   /** The open edit conversation groups live updates by the part of this request being worked on. */
   progressStages?: boolean;
   /** Directory the agent may use for temp files; mentioned in the prompt. */
@@ -1132,6 +1135,9 @@ export function buildPromptParts(ctx: PromptContext): PromptParts {
     }\nOn Log footage a LUT is taken to convert from Log itself, as a camera maker's does. When one is a look made for normal colour, add \`"look": true\` to its params and Scarlet converts the footage from Log before it.`);
   }
   if (ctx.talkingToYou?.trim()) systemParts.push(talkingToYouSection(ctx.talkingToYou));
+  if (ctx.promptSuggestions && !ctx.handOff) systemParts.push(
+    `Only when a natural next request is clear from the conversation, append a separate final line after your usual closing reply. Start it with \`${PROMPT_SUGGESTION_PREFIX} \` followed by one self-contained request about the video in the editor’s language and voice. Use plain text, at most ${PROMPT_SUGGESTION_MAX} characters. Omit it when unsure. This is an unsent draft. Never act on it or treat it as approval.`,
+  );
   if (ctx.libraryStyleGuides?.length) systemParts.push(libraryStyleGuidesSection(ctx.libraryStyleGuides));
 
   // Skills (typically 10k-30k tokens; placing them in the static prefix lets follow-ups and revisions reuse them cached).

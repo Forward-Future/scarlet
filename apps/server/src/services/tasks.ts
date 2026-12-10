@@ -44,6 +44,7 @@ import { saveLayers } from "./layerCheck.js";
 import { skillEditEnded, startLearningCheck } from "./learnings.js";
 import { renamedTo } from "./skillSeed.js";
 import { notify } from "./notify.js";
+import { splitPromptSuggestion, wantsPromptSuggestion } from "./promptSuggestion.js";
 import { restoreUnreplacedProposal } from "./revisionState.js";
 import { runAttemptIds, runRoot } from "./runAttempts.js";
 import { isEditReply } from "./editConversation.js";
@@ -308,6 +309,8 @@ export function returnRulesLeftWithQuestions(ctx: Ctx): void {
 
 export function appendTaskEvent(ctx: Ctx, task: Task, ev: TaskEvent): { task: Task; event: TaskEvent } {
   if (FINISHED_TASK.has(task.state)) throw conflict("task_finished", `task is already ${task.state}`);
+  // Some hosts echo the closing answer as a progress event before reporting completion.
+  if (ev.type === "log" && isProjectEditTask(task)) ev = { ...ev, text: splitPromptSuggestion(ev.text).summary };
   if (ev.type === "answer" && task.state !== "waiting_for_user") throw conflict("no_question", "task is not waiting for an answer");
   if (ev.type === "plan") {
     // The agent's own plan, as its harness reported it. Scarlet keeps the steps and their states, and says them as text.
@@ -432,18 +435,22 @@ export function areaCheckSaved(ctx: Ctx, task: Task): boolean {
     .get(check.mediaId, check.at, task.id);
 }
 
-export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): Task {
+export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, deferredSuggestion?: string): Task {
   if (FINISHED_TASK.has(task.state)) {
     throw conflict("task_finished", `task is already ${task.state}`);
   }
   // A host can post its result more than once. The first completion already released this host.
   if (task.pendingHandOffs) return task;
+  const closing = body.summary && isProjectEditTask(task) ? splitPromptSuggestion(body.summary) : undefined;
+  if (closing) body = { ...body, summary: closing.summary };
+  const draft = closing?.promptSuggestion ?? deferredSuggestion;
+  const promptSuggestion = draft && wantsPromptSuggestion(ctx, task) ? draft : undefined;
   // Keep ownership of the timeline and let the host go. A hand-off may still be waiting for a slot or
   // saving edits. Finishing now would cancel it and run final review against an incomplete version.
   if (body.state === "done" && isProjectEditTask(task)) {
     const active = openChecks(ctx, task, "hand_off");
     if (active.length) {
-      const pendingHandOffs = { ids: active.map(run => run.id), summary: body.summary };
+      const pendingHandOffs = { ids: active.map(run => run.id), summary: body.summary, promptSuggestion };
       return saveTask(ctx, { ...task, state: "running", hostId: null, pendingHandOffs, session: undefined, sessionWorkspaceId: undefined,
         changeIds: [...new Set([...task.changeIds, ...(body.changeIds ?? [])])] });
     }
@@ -513,6 +520,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): T
     state: body.state,
     summary,
     ...(reply ? { reply } : {}),
+    ...(body.state === "done" && !needsTranscripts.length && promptSuggestion && { promptSuggestion }),
     ...(needsTranscripts.length ? { needsTranscripts } : {}),
     error: body.error,
     changeIds,
@@ -621,7 +629,7 @@ export function settleHandOffs(ctx: Ctx, parent: Task): void {
   const incomplete = children.some(c => c?.state !== "done");
   completeTask(ctx, { ...parent, pendingHandOffs: undefined }, incomplete
     ? { state: "failed", interrupted: true, error: "A delegated edit couldn’t finish. Your saved edits are still here. Resume to finish." }
-    : { state: "done", summary: pending.summary });
+    : { state: "done", summary: pending.summary }, pending.promptSuggestion);
 }
 
 function finishHandOffParent(ctx: Ctx, task: Task) {

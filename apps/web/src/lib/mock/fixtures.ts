@@ -718,6 +718,7 @@ export function buildDb(chatLayouts = false): MockDb {
     remoteVideoFolders: [],
     checkIn: "balanced",
     learningChecks: true,
+    promptSuggestions: true,
     talkingToYou: "",
     listening: "auto",
     watching: "auto",

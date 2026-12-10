@@ -5,6 +5,8 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { api } from "../../lib/client";
+import { flushAppLog, startAppLog, stopAppLog } from "../../lib/appLog";
+import { startUiLog, stopUiLog } from "../../lib/uiLog";
 import * as markedFrame from "../../lib/markedFrame";
 import { buildThreads } from "../../lib/threads";
 import { useAttachmentsStore, type PendingAttachment } from "../../stores/attachments";
@@ -15,6 +17,8 @@ import { useProjectStore, type ProjectData } from "../../stores/project";
 import { insertInDraft, markedRangeOf, useUiStore, withMarkedRange, type MarkedRange } from "../../stores/ui";
 import * as mic from "../../components/agent/MicButton";
 import { Composer } from "../../components/agent/Composer";
+import { usePromptSuggestion } from "./WorkspaceComposer";
+import { ConversationPanel } from "./Conversations";
 
 const stores = [useProjectStore.getState(), useUiStore.getState(), usePlayerStore.getState(), useHostsStore.getState()] as const;
 const db = buildDb();
@@ -49,6 +53,151 @@ afterEach(async () => {
 const show = (props: Partial<ComponentProps<typeof Composer>> = {}) => act(async () => root.render(
   <MemoryRouter><Composer {...props} /></MemoryRouter>,
 ));
+
+const suggestion = "Tighten the pause before the last answer.";
+const answered = { ...db.tasks.find(t => t.id === "task_done")!, promptSuggestion: suggestion };
+function PromptBox({ tasks, ...props }: { tasks: ProjectData["tasks"] } & ComponentProps<typeof Composer>) {
+  const promptSuggestion = usePromptSuggestion(tasks, true);
+  return <Composer {...props} promptSuggestion={promptSuggestion} />;
+}
+const prompts = (tasks: ProjectData["tasks"] = [answered], props: ComponentProps<typeof Composer> = {}) =>
+  act(async () => root.render(<MemoryRouter><PromptBox tasks={tasks} {...props} /></MemoryRouter>));
+const field = () => container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!;
+const accept = () => container.querySelector<HTMLButtonElement>('button[aria-label="Use suggested prompt"]');
+async function press(key: string, init?: KeyboardEventInit) {
+  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
+  await act(async () => { field().dispatchEvent(event); });
+  return event.defaultPrevented;
+}
+
+it("offers just the latest reply when enabled and makes Tab an editable draft, never a send", async () => {
+  const createTask = vi.fn().mockResolvedValue(answered);
+  useProjectStore.setState({ createTask });
+  await prompts();
+  expect(accept()).toBeNull();
+  await act(() => useUiStore.setState({ promptSuggestions: true }));
+  expect(field().placeholder).toBe(suggestion);
+  expect(field().value).toBe("");
+  expect(useUiStore.getState().agentDraft).toBe("");
+  expect(container.querySelector(".composer-send")).toBeNull();
+  await act(() => field().focus());
+  await press("Enter");
+  expect(await press("Tab", { shiftKey: true })).toBe(false);
+  expect(await press("Tab", { isComposing: true })).toBe(false);
+  await press("Tab", { repeat: true });
+  expect(field().value).toBe("");
+  expect(await press("Tab")).toBe(true);
+  expect(field().value).toBe(suggestion);
+  expect(field().selectionStart).toBe(suggestion.length);
+  expect(document.activeElement).toBe(field());
+  expect(accept()).toBeNull();
+  expect(createTask).not.toHaveBeenCalled();
+  await act(() => useUiStore.getState().setAgentDraft("Tighten just the last pause."));
+  await press("Enter");
+  expect(createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({ instruction: "Tighten just the last pause." }));
+  expect(accept()).toBeNull();
+});
+
+it("keeps suggested words out of the app log when the editor clicks the box or presses a key", async () => {
+  useUiStore.setState({ promptSuggestions: true });
+  await prompts();
+  const lines: string[] = [];
+  startAppLog(batch => { lines.push(...batch); });
+  startUiLog();
+  try {
+    await act(() => field().click());
+    await press("Tab");
+    flushAppLog();
+    expect(lines.join("\n")).toContain('key=Tab in="Message box"');
+    expect(lines.join("\n")).not.toContain(suggestion);
+  } finally {
+    stopUiLog();
+    stopAppLog();
+  }
+});
+
+it("dismisses a suggestion before closing the conversation and accepts a new one by click", async () => {
+  useUiStore.setState({ promptSuggestions: true });
+  const thread = buildThreads(current).find(t => !t.question)!;
+  const close = vi.fn();
+  const render = (id: string) => act(async () => root.render(<MemoryRouter>
+    <ConversationPanel thread={thread} close={close}>
+      <PromptBox tasks={[{ ...answered, id }]} conversation thread={thread} />
+    </ConversationPanel>
+  </MemoryRouter>));
+  await render("first");
+  await act(() => field().focus());
+  await press("Escape");
+  expect(close).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(field());
+  expect(accept()).toBeNull();
+  expect(await press("Tab")).toBe(false);
+  await press("Escape");
+  expect(close).toHaveBeenCalledOnce();
+  await act(() => root.render(null));
+  await render("first");
+  expect(accept()).toBeNull();
+  await render("second");
+  await act(() => accept()!.click());
+  expect(field().value).toBe(suggestion);
+  expect(useUiStore.getState().agentContext).toBe("whole");
+});
+
+it("leaves the editor's words alone, including when a reply arrives during typing", async () => {
+  useUiStore.setState({ promptSuggestions: true });
+  await prompts();
+  await act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field(), "My own edit");
+    field().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(accept()).toBeNull();
+  await prompts([{ ...answered, id: "next" }]);
+  expect(field().value).toBe("My own edit");
+  await act(() => useUiStore.getState().setAgentDraft(""));
+  expect(accept()).toBeNull();
+  await prompts();
+  expect(accept()).toBeNull();
+});
+
+it("never falls back to an old suggestion or interrupts an active request, including queued work", async () => {
+  useUiStore.setState({ promptSuggestions: true });
+  const newer = { ...answered, id: "newer", createdAt: answered.finishedAt, promptSuggestion: undefined };
+  for (const state of ["done", "failed", "cancelled", "queued", "running", "waiting_for_user"] as const) {
+    await prompts([{ ...newer, state }, answered]);
+    expect(accept()).toBeNull();
+  }
+  await prompts([{ ...answered, state: "running" }, { ...newer, promptSuggestion: suggestion }]);
+  expect(accept()).toBeNull();
+  await prompts([answered, { ...newer, kind: "learning_check", state: "running" }]);
+  expect(accept()).not.toBeNull();
+  await act(() => useUiStore.setState({ promptSuggestions: false }));
+  expect(accept()).toBeNull();
+});
+
+it("keeps suggestions out of notes, questions, queued rewrites, attachments, dictation and selected moments", async () => {
+  useUiStore.setState({ promptSuggestions: true });
+  let microphone!: ComponentProps<typeof mic.MicButton>;
+  vi.spyOn(mic, "MicButton").mockImplementation(props => { microphone = props; return <></>; });
+  await prompts([answered], { notes: { mediaId: "video", name: "Interview", onEditInstead: vi.fn() } });
+  expect(accept()).toBeNull();
+  await prompts([answered], { thread: buildThreads(current).find(t => t.question), targetTag: "Answer" });
+  expect(accept()).toBeNull();
+  await prompts([answered], { rewording: { id: "queued", text: "", onChange: vi.fn(), onSave: vi.fn(), onCancel: vi.fn() } });
+  expect(accept()).toBeNull();
+  await prompts();
+  await act(() => useAttachmentsStore.setState({ mediaByProject: { [PRJ]: [project.media[0]!.id] } }));
+  expect(accept()).toBeNull();
+  await act(() => useAttachmentsStore.setState({ mediaByProject: {} }));
+  await act(() => useUiStore.getState().setAgentContext({ time: 2, clipIds: [] }));
+  expect(accept()).toBeNull();
+  await act(() => useUiStore.getState().setAgentContext(null));
+  expect(accept()).not.toBeNull();
+  await act(() => microphone.onRecording?.(true));
+  expect(accept()).toBeNull();
+  await act(() => microphone.onRecording?.(false));
+  expect(accept()).toBeNull();
+});
+
 const marked: MarkedRange = { start: 42, end: 51, version: project.head!, clipIds: [] };
 /** What the workspace does with a stretch marked on the ruler: it aims the box, then writes its times, in one go. */
 const markRange = () => act(async () => {

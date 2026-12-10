@@ -2,6 +2,8 @@
 
 Part of Scarlet's interface design record, which [AGENTS.md](../../AGENTS.md) lists. The editor chose what is written here: get their approval before changing a layout, a label or a shortcut it records, and when a design changes, change this file with it.
 
+Settings → General → Prompt suggestions is on by default. Turn it off to stop suggestions after Scarlet replies. Tab puts a suggestion in the message box for review. Typing dismisses it.
+
 Settings → Shortcuts → While typing includes “Send message”. Choose Enter (the default) or Ctrl+Enter (⌘Enter on Mac). The row shows how to start a new line, and the choice saves with the shortcut preset.
 
 Settings → Shortcuts → Playback lets the editor type the number of seconds in the “Back 1 second” row. It starts at one second, saves with the shortcut preset and appears in keyboard help. Forward stays at one second. “Back 1 frame” and “Forward 1 frame” default to Shift+← and Shift+→ and can be rebound separately.
