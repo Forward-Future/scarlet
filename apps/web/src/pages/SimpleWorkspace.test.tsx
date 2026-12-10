@@ -628,6 +628,28 @@ it("steps between a request's edits with a modified next/previous edit shortcut"
   }
 });
 
+it("jumps back the chosen seconds on each press of the rebound key and stops at the start", async () => {
+  const shortcuts = useShortcutsStore.getState();
+  shortcuts.setStepBackMs(5000);
+  shortcuts.setBinding("stepBack", "G");
+  try {
+    await show();
+    await act(async () => { usePlayerStore.setState({ time: 12 }); });
+    await skipKey("ArrowLeft");
+    expect(usePlayerStore.getState().time).toBe(12);
+    for (const target of [7, 2, 0]) {
+      await press("g");
+      expect(usePlayerStore.getState().time).toBe(target);
+    }
+    await skipKey("ArrowRight");
+    expect(usePlayerStore.getState().time).toBe(1);
+    await skipKey("ArrowLeft", true);
+    expect(usePlayerStore.getState().time).toBeCloseTo(29 / 30);
+  } finally {
+    resetShortcutsStore();
+  }
+});
+
 it("steps 1 frame in the workspace timeline with custom shortcuts without Shift", async () => {
   useShortcutsStore.getState().setBinding("stepFrameBack", ",");
   useShortcutsStore.getState().setBinding("stepFrameForward", ".");

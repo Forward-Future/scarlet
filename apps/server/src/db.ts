@@ -196,6 +196,11 @@ export function openDb(path: string, log: (line: string) => void = () => {}): Db
   CREATE TABLE IF NOT EXISTS task_prompt_snapshots (
     task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE, system_prompt TEXT NOT NULL, created_at TEXT NOT NULL
   );`);
+  // Native-editor grants live outside synced settings and the project data exposed to tools.
+  db.exec(`CREATE TABLE IF NOT EXISTS media_import_grants (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    folder TEXT NOT NULL, UNIQUE(project_id, folder)
+  ) WITHOUT ROWID;`);
   // Files another of the editor's computers is sending here (devices/arrivals.ts).
   db.exec(`CREATE TABLE IF NOT EXISTS files_on_the_way (
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, peer TEXT NOT NULL,

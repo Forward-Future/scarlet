@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { isComposing } from "../../lib/hotkeys";
 import {
-  ACTION_BY_ID,
   bindingTokens,
   eventToBinding,
   FIXED_SHORTCUTS,
@@ -12,6 +11,7 @@ import {
   SHORTCUT_ACTIONS,
   SHORTCUT_GROUPS,
   SHORTCUT_PRESETS,
+  shortcutLabel,
   useShortcutsStore,
   validateBinding,
   type ShortcutActionId,
@@ -67,10 +67,43 @@ const CATEGORIES: { id: CategoryFilter; label: string }[] = [
   { id: "fixed", label: "Fixed" },
 ];
 
+function StepBackField({ ms, onFocus }: { ms: number; onFocus(): void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const seconds = draft === null ? ms / 1000 : Number(draft);
+  return (
+    <label className="inline-flex items-center gap-1.5">
+      Back
+      <input
+        type="number"
+        className="field shortcuts-step-back"
+        aria-label="Jump back in seconds"
+        min={0.001}
+        step="any"
+        value={draft ?? ms / 1000}
+        onFocus={onFocus}
+        onChange={e => setDraft(e.currentTarget.value)}
+        onBlur={e => {
+          useShortcutsStore.getState().setStepBackMs(Math.round(e.currentTarget.valueAsNumber * 1000));
+          setDraft(null);
+        }}
+        onKeyDown={e => {
+          if (isComposing(e.nativeEvent) || (e.key !== "Enter" && e.key !== "Escape")) return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.key === "Escape") e.currentTarget.value = String(ms / 1000);
+          e.currentTarget.blur();
+        }}
+      />
+      {seconds === 1 ? "second" : "seconds"}
+    </label>
+  );
+}
+
 export function ShortcutsSettings() {
   const preset = useShortcutsStore(s => s.preset);
   const overrides = useShortcutsStore(s => s.overrides);
   const bindings = useShortcutsStore(s => s.bindings);
+  const stepBackMs = useShortcutsStore(s => s.stepBackMs);
   const wheelZoom = useShortcutsStore(s => s.wheelZoom);
   const wheelPan = useShortcutsStore(s => s.wheelPan);
   const customPresets = useShortcutsStore(s => s.customPresets);
@@ -105,9 +138,10 @@ export function ShortcutsSettings() {
   const base = presetBase(preset, customPresets);
   const keysCustomized = Object.keys(overrides).length > 0;
   const wheelCustomized = wheelZoom !== base.wheelZoom || wheelPan !== base.wheelPan;
-  const customized = keysCustomized || wheelCustomized;
-  // A saved preset holds its scrolling too, so a change to that is a change to the preset.
-  const presetCustomized = keysCustomized || (!builtIn && wheelCustomized);
+  const stepCustomized = stepBackMs !== base.stepBackMs;
+  const customized = keysCustomized || wheelCustomized || stepCustomized;
+  const presetCustomized = keysCustomized || (!builtIn && customized);
+  const nameOf = (id: ShortcutActionId) => shortcutLabel(id, stepBackMs);
 
   function pickPreset(next: string) {
     setPreset(next);
@@ -186,7 +220,8 @@ export function ShortcutsSettings() {
       if (action.id === "chatSend" && sendOptions.some(o => o.label.toLowerCase().includes(search))) return true;
       const keyStr = formatBinding(bindings[action.id], mac).toLowerCase();
       return (
-        action.what.toLowerCase().includes(search)
+        nameOf(action.id).toLowerCase().includes(search)
+        || (action.id === "stepBack" && action.what.toLowerCase().includes(search))
         || (action.detail?.toLowerCase().includes(search) ?? false)
         || action.where.toLowerCase().includes(search)
         || keyStr.includes(search)
@@ -229,10 +264,10 @@ export function ShortcutsSettings() {
                   value={preset}
                   valueLabel={presetCustomized ? `${base.label} (Custom)` : undefined}
                   title={presetCustomized ? `${base.label} (Custom)` : base.label}
-                  options={[...PRESET_OPTIONS, ...customPresets.map(p => ({ value: p.id, label: p.name, detail: "Saved by you · keys and timeline scrolling" }))]}
+                  options={[...PRESET_OPTIONS, ...customPresets.map(p => ({ value: p.id, label: p.name, detail: "Saved by you · keys, jump back and scrolling" }))]}
                   onChange={next => {
-                    const losesScroll = wheelCustomized && !(builtIn && isBuiltInPreset(next));
-                    if (keysCustomized || losesScroll) setSwitchTo(next);
+                    const losesPreferences = (wheelCustomized || stepCustomized) && !(builtIn && isBuiltInPreset(next));
+                    if (keysCustomized || losesPreferences) setSwitchTo(next);
                     else pickPreset(next);
                   }}
                 />
@@ -324,7 +359,8 @@ export function ShortcutsSettings() {
               {actions.map(action => {
                 const binding = bindings[action.id];
                 const isRecording = recordingId === action.id;
-                const isModified = action.id in overrides;
+                const isModified = action.id in overrides || (action.id === "stepBack" && stepCustomized);
+                const what = nameOf(action.id);
                 const movedByPreset = !isModified && preset === "jkl" && SHORTCUT_PRESETS.jkl.bindings[action.id] !== SHORTCUT_PRESETS.default.bindings[action.id];
                 const rowNotice = notice?.actionId === action.id ? notice : null;
                 const tokens = bindingTokens(binding, mac);
@@ -335,7 +371,9 @@ export function ShortcutsSettings() {
                     <div className="shortcuts-row-main">
                       <div className="shortcuts-row-label">
                         <span className="shortcuts-row-name">
-                          <span>{action.what}</span>
+                          {action.id === "stepBack" ? (
+                            <StepBackField ms={stepBackMs} onFocus={() => { setRecordingId(null); setNotice(null); }} />
+                          ) : <span>{what}</span>}
                           {isModified && <span className="shortcuts-mod-dot" title="Customized" aria-hidden />}
                         </span>
                         {detail && <span className="shortcuts-row-detail"><span className="dot-sep" aria-hidden="true">· </span>{detail}</span>}
@@ -347,7 +385,7 @@ export function ShortcutsSettings() {
                           <button
                             type="button"
                             className="shortcuts-row-reset"
-                            aria-label={`Reset ${action.what}`}
+                            aria-label={`Reset ${what}`}
                             title="Reset to preset default"
                             onClick={() => {
                               resetOne(action.id);
@@ -387,7 +425,7 @@ export function ShortcutsSettings() {
                         ) : <button
                           type="button"
                           className={`shortcuts-key-btn${isRecording ? " is-recording" : ""}`}
-                          aria-label={isRecording ? `Press new shortcut for ${action.what}` : `Change shortcut for ${action.what}`}
+                          aria-label={isRecording ? `Press new shortcut for ${what}` : `Change shortcut for ${what}`}
                           aria-pressed={isRecording}
                           title={isRecording ? "Press keys, or Esc to cancel" : "Click to change shortcut"}
                           onClick={() => {
@@ -494,7 +532,7 @@ export function ShortcutsSettings() {
         <div className="shortcuts-footer">
           <span>
             {recordingId
-              ? `Listening for “${ACTION_BY_ID[recordingId].what}” — press your new key combination, or Esc to cancel.`
+              ? `Listening for “${nameOf(recordingId)}” — press your new key combination, or Esc to cancel.`
               : "Click any key pill to rebind it. Changes save right away."}
           </span>
           <span>

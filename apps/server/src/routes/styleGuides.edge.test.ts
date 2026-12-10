@@ -1,11 +1,11 @@
-import { mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createProject, type Project } from "@scarlet/timeline";
 import { ATTEMPT_HEADER, STYLE_GUIDE_LIMITS, TASK_HEADER, type StyleGuideAsset, type StyleGuideRecord, type Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
-import { accessToken } from "../auth.js";
+import { accessToken, editorToken, publishDesktopSession } from "../auth.js";
 import { MAX_ATTACHMENT_BYTES } from "../services/graphics.js";
 import { builtInStyleSoundWav } from "../services/styleGuides.js";
 import { saveTask } from "../services/tasks.js";
@@ -275,6 +275,41 @@ describe("a style_guide_edit task saving its guide", () => {
 });
 
 describe("style guide files over HTTP", () => {
+  it("blocks standalone style uploads by path and copies only verified project attachments", async () => {
+    publishDesktopSession(workspace.ctx, 41001);
+    const { token } = JSON.parse(readFileSync(join(directory, "desktop-session.json"), "utf8"));
+    const standalone = { Authorization: "Bearer " + token };
+    const editor = { Authorization: "Bearer " + editorToken(workspace.ctx) };
+    const guide = await createGuide({ name: "project-attachments" });
+    const route = `/style-guides/${guide.id}/assets`;
+    const path = join(directory, "brand.txt");
+    writeFileSync(path, "Not attached");
+    expect((await api("POST", route, { path }, standalone)).status).toBe(403);
+    expect((await api("POST", route, { path: path + ".missing" }, standalone)).status).toBe(403);
+    expect((await workspace.app.request(`/api${route}?token=${token}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path }),
+    })).status).toBe(403);
+    expect((await api("POST", route, { path }, editor)).status).toBe(201);
+    const upload = await api("POST", `/projects/${project.id}/attachments`, fileForm("Attached", "brief.txt", "text/plain"), editor);
+    const { attachment } = await upload.json() as { attachment: { id: string } };
+    const file = { projectId: project.id, attachmentId: attachment.id };
+    expect((await api("POST", route, { ...file, path }, standalone)).status).toBe(403);
+    const other = workspace.ctx.repos.projects.insert(createProject("Other"));
+    expect((await api("POST", route, { ...file, projectId: other.id }, standalone)).status).toBe(404);
+    expect((await api("POST", route, { ...file, attachmentId: "../brand.txt" }, standalone)).status).toBe(404);
+    if (process.platform !== "win32") {
+      const folder = join(workspace.ctx.paths.attachments(project.id), "att_alias");
+      mkdirSync(folder);
+      symlinkSync(path, join(folder, "alias.txt"));
+      expect((await api("POST", route, { ...file, attachmentId: "att_alias" }, standalone)).status).toBe(404);
+    }
+    const saved = await api("POST", route, file, standalone);
+    expect(saved.status).toBe(201);
+    const { asset } = await saved.json() as { asset: StyleGuideAsset };
+    expect(asset.name).toBe("brief.txt");
+    expect(await (await api("GET", route + "/" + asset.id)).text()).toBe("Attached");
+  });
+
   it("refuses a relative, missing or oversized path and an upload declared too large", async () => {
     const guide = await createGuide({ name: "file-limits" });
     expect((await api("POST", `/style-guides/${guide.id}/assets`, { path: "logo.png" })).status).toBe(404);

@@ -5,7 +5,7 @@
  */
 import { WsEvent } from "@scarlet/shared";
 import type { WsClientMessage } from "@scarlet/shared";
-import { api, IS_MOCK, localApi, mockClient } from "./client";
+import { activeDevice, api, IS_MOCK, localApi, mockClient } from "./client";
 import { showsThisComputer } from "./computerApi";
 import { appLog, errorName, withoutAddresses } from "./appLog";
 import { reportImportCheck } from "./upload";
@@ -70,6 +70,9 @@ function logEvent(ev: WsEvent) {
 export function dispatchWsEvent(ev: WsEvent) {
   logEvent(ev);
   switch (ev.type) {
+    case "media_import_access.updated":
+      window.dispatchEvent(new Event("scarlet:media-import-access"));
+      return;
     case "media.import.checking":
       reportImportCheck(ev.importId, ev.fraction);
       return;
@@ -206,6 +209,7 @@ function connect() {
     } else if (currentProjectId) void useProjectStore.getState().load(currentProjectId);
     if (pingTimer !== null) window.clearInterval(pingTimer);
     pingTimer = window.setInterval(() => send({ type: "ping" }), 25_000);
+    if (!activeDevice) window.dispatchEvent(new Event("scarlet:media-import-access"));
     if (reconnected) window.dispatchEvent(new Event("scarlet:reconnected"));
   };
   ws.onmessage = (e) => {
@@ -224,6 +228,7 @@ function connect() {
       if (type !== "pong") unreadable({ type: typeof type === "string" ? type.slice(0, 40) : undefined, at: parsed.error.issues[0]?.path.join(".") || undefined });
       return;
     }
+    if (activeDevice && parsed.data.type === "media_import_access.updated") return;
     if (parsed.data.type === "project.subscribed") {
       if (parsed.data.projectId === currentProjectId) {
         if (!parsed.data.found) appLog("realtime", "project-unknown", { project: parsed.data.projectId }, { level: "warn" });
@@ -291,8 +296,8 @@ const OWN_NEWS: ReadonlySet<WsEvent["type"]> = new Set<WsEvent["type"]>(["host.u
   "style_guide.deleted", "learn_session.updated", "learn_session.deleted", "youtube.connection.updated", "youtube.upload.updated", "devices.updated"]);
 
 /**
- * Settings opened over a project on another computer: the project's connection stays as it is, and this computer's own
- * news, such as a sign-in that went through, comes over a second one until Settings closes. Returns a stop function.
+ * A linked project keeps its own connection. This one carries local import requests and, while Settings is open,
+ * this computer's news, such as a sign-in that went through. Returns a stop function.
  */
 export function followThisComputer(): () => void {
   let ws: WebSocket | undefined;
@@ -303,14 +308,16 @@ export function followThisComputer(): () => void {
     ws = new WebSocket(localApi().wsUrl());
     ws.onopen = () => {
       if (left) return;
-      if (openedOnce) window.dispatchEvent(new Event("scarlet:reconnected"));
+      window.dispatchEvent(new Event("scarlet:media-import-access"));
+      if (openedOnce && showsThisComputer()) window.dispatchEvent(new Event("scarlet:reconnected"));
       openedOnce = true;
     };
     ws.onmessage = e => {
       let raw: unknown;
       try { raw = JSON.parse(String(e.data)); } catch { return; }
       const parsed = WsEvent.safeParse(raw);
-      if (!left && parsed.success && OWN_NEWS.has(parsed.data.type)) dispatchWsEvent(parsed.data);
+      if (!left && parsed.success && (parsed.data.type === "media_import_access.updated" ||
+          (showsThisComputer() && OWN_NEWS.has(parsed.data.type)))) dispatchWsEvent(parsed.data);
     };
     ws.onclose = () => { if (!left) retry = window.setTimeout(follow, 2000); };
   };

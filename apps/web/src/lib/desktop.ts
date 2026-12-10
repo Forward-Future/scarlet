@@ -67,9 +67,10 @@ export type { AgentPick };
 export interface SavedShortcuts {
   preset: string;
   overrides: Record<string, string | null>;
+  stepBackMs?: number;
   wheelZoom?: string;
   wheelPan?: string;
-  customPresets?: { id: string; name: string; bindings: Record<string, string | null>; wheelZoom?: string; wheelPan?: string }[];
+  customPresets?: { id: string; name: string; bindings: Record<string, string | null>; stepBackMs?: number; wheelZoom?: string; wheelPan?: string }[];
 }
 
 /** How many requests each assistant runs at the same time, its default and the most it may be set to. */

@@ -32,12 +32,12 @@ import { previewPictures } from "../services/previewPictures.js";
 import { expandMediaPaths } from "../services/folderMedia.js";
 import { findAttachment } from "../services/graphics.js";
 import { filesOnTheWay } from "../services/filesOnTheWay.js";
-import { activeImportMap, deleteUrlImport, ingestMedia, persistUrlImport, releaseUrlImport, relinkMedia, removeProjectMedia, writeHashedFile } from "../services/ingest.js";
+import { activeImportMap, deleteUrlImport, ingestMedia, persistUrlImport, releaseUrlImport, removeProjectMedia, writeHashedFile } from "../services/ingest.js";
 import { isEditorMedia } from "../services/libraryMedia.js";
 import { resolveFolderVideo } from "../services/videoFolders.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { annotateMissingMedia } from "../services/mediaPath.js";
-import { settleAlignment, startTranscription, transcriptionHeld } from "../services/transcription.js";
+import { latestTranscription, settleAlignment, startTranscription, transcriptionHeld } from "../services/transcription.js";
 import { getWaveform, readWaveformCache } from "../services/waveforms.js";
 import { fixTranscriptWords } from "../services/transcriptFix.js";
 import { recordingSpeechActivity } from "../services/recordingAudio.js";
@@ -356,12 +356,14 @@ export function mediaRoutes(ctx: Ctx) {
 
   // Expand dropped folders into the video files inside them; individual files and URLs pass through unchanged.
   r.post("/media/expand-paths", async (c) => {
+    if (c.var.standalone) throw forbidden("Choose individual files with media_import.");
     const { paths } = await jsonBody(c, z.object({ paths: z.array(z.string().min(1).max(4096)).max(1000) }));
     return c.json(await expandMediaPaths(paths, { signal: c.req.raw.signal, log: line => ctx.log(line) }));
   });
 
   // Show the first frame while a large original is still being copied into the project.
   r.post("/projects/:id/media/import-frame", async c => {
+    if (c.var.standalone) throw forbidden("Use media_import before requesting a frame.");
     const project = requireProjectHeader(ctx, c.req.param("id"));
     const { path } = await jsonBody(c, z.object({ path: z.string() }));
     if (!isAbsolute(path) || !(await stat(path).catch(() => null))?.isFile()) throw notFound("source file");
@@ -433,6 +435,7 @@ export function mediaRoutes(ctx: Ctx) {
     requireProjectLocalPauseTarget(ctx, attempt, project.id);
     const transcription = await importTranscriptionPolicy(ctx);
     const body = await jsonBody(c, ImportRequest);
+    if (c.var.standalone && (body.path || body.folderVideoId)) throw forbidden("Use media_import to request local files in Scarlet.");
     // A renderer can reopen while its original HTTP request is still copying, or just after it saved the asset.
     const { importId } = body;
     const key = JSON.stringify([project.id, importId]);
@@ -520,15 +523,21 @@ export function mediaRoutes(ctx: Ctx) {
 
   r.get("/projects/:id/media", async (c) => {
     const project = requireProjectHeader(ctx, c.req.param("id"));
-    return c.json({ media: await annotateMissingMedia(ctx, project.id, ctx.repos.projects.listMedia(project.id)) });
-  });
-
-  r.put("/projects/:id/media/:mediaId/relink", async (c) => {
-    const project = requireProjectHeader(ctx, c.req.param("id"));
-    requireProjectLocalPauseTarget(ctx, requestAttempt(c.req.raw), project.id);
-    const { path } = await jsonBody(c, z.object({ path: z.string().min(1) }));
-    const media = await relinkMedia(ctx, project.id, c.req.param("mediaId"), path, c.var.user);
-    return c.json({ media });
+    const ids = c.req.queries("mediaId");
+    if (ids && ids.length > 100) throw badRequest("too_many_files", "Check at most 100 files at a time.");
+    const assets = !ids ? ctx.repos.projects.listMedia(project.id) : [...new Set(ids)].flatMap(id => {
+      const item = ctx.repos.projects.getMedia(id);
+      if (item?.projectId !== project.id) return [];
+      const { projectId: _, ...asset } = item;
+      return [asset];
+    });
+    const media = await annotateMissingMedia(ctx, project.id, assets);
+    if (!ids || c.req.query("transcriptions") !== "1") return c.json({ media });
+    const transcriptions = Object.fromEntries(media.flatMap(item => {
+      const task = latestTranscription(ctx, project.id, item.id);
+      return task ? [[item.id, { id: task.id, state: task.state, error: task.error }]] : [];
+    }));
+    return c.json({ media, transcriptions });
   });
 
   // The Media drawer and agent tools can still take out only unreadable files.

@@ -147,6 +147,7 @@ interface ProjectState {
 
   transcribe(mediaId: string): Promise<Task>;
   upsertMedia(projectId: string, media: MediaAsset): void;
+  recheckMissingMedia(): Promise<void>;
   /** Take a file Scarlet couldn't read out of the project. The engine refuses one the video or its history uses. */
   removeMedia(mediaId: string): Promise<void>;
   relinkMedia(mediaId: string, path: string): Promise<void>;
@@ -162,6 +163,15 @@ export function newProjectDefaults() {
   return chatModel ? { chatModel } : {};
 }
 
+/** Only the media list and workspace reads check disk. Clear just the flag on links untouched since that read began. */
+function recoveredLinks(live: MediaAsset[], before: MediaAsset[], checked: MediaAsset[]) {
+  const missing = new Set(before.filter(m => m.storage === "linked" && m.missing));
+  if (!missing.size) return live;
+  const found = new Map(checked.filter(m => m.storage === "linked" && !m.missing).map(m => [m.id, m.path]));
+  const next = live.map(m => missing.has(m) && found.get(m.id) === m.path ? { ...m, missing: undefined } : m);
+  return next.some((m, i) => m !== live[i]) ? next : live;
+}
+
 export const useProjectStore = create<ProjectState>((set, get, store) => {
   let renderLookup = 0;
   let projectLoad = 0;
@@ -173,6 +183,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
   /** The runs whose steps the open project's pages have asked for, each with the fullest read asked. */
   let askedEvents: { project: string; scopes: Record<string, "all" | "conversation"> } | undefined;
   let headLookup = 0;
+  let mediaCheck = 0;
   /** The read of the open project's new working cut that is out, and the one more a burst of new ones asked for. */
   let headRead: { projectId: string; job: Promise<void>; again?: Promise<void> } | undefined;
   const modelWrites = new Map<string, { choice: Project["chatModel"]; request: ReturnType<typeof api.updateProject> }>();
@@ -318,14 +329,17 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     const readAt = heldProject.tick();
     const request = ++headLookup;
     const epoch = projectLoad;
-    const detail = await api.workspace(projectId);
-    if (request !== headLookup || epoch !== projectLoad || get().current?.id !== projectId) return;
+    const client = api;
+    const check = ++mediaCheck;
+    const detail = await client.workspace(projectId);
+    if (client !== api || request !== headLookup || epoch !== projectLoad || get().current?.id !== projectId) return;
     versionLookup = undefined;
     dropHeadAgain();
     patch(projectId, d => {
       const h = heldFor(d);
       const project = takeProject(d, detail.project, readAt);
       return { ...(project && { project }),
+        ...(project && check === mediaCheck && { media: recoveredLinks(d.media, before.media, detail.project.media) }),
         ...(detail.project.head === h.saved.head && {
           timeline: sameVersion(d.timeline, detail.timeline), versions: undefined,
           historyRevision: (d.historyRevision ?? 0) + 1, headError: undefined,
@@ -1087,6 +1101,16 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       // have delivered progress or the finished asset before the response arrives.
       if (media.status === "ingesting" && get().current?.media.some((item) => item.id === media.id)) return;
       patch(projectId, (d) => ({ media: upsert(d.media, media) }));
+    },
+    async recheckMissingMedia() {
+      const before = get().current;
+      if (!before?.media.some(m => m.storage === "linked" && m.missing)) return;
+      const client = api, epoch = projectLoad, check = ++mediaCheck;
+      const result = await client.media(before.id).catch(() => undefined);
+      const current = get().current;
+      if (!result || client !== api || epoch !== projectLoad || check !== mediaCheck || current?.id !== before.id) return;
+      const media = recoveredLinks(current.media, before.media, result.media);
+      if (media !== current.media) set({ current: { ...current, media } });
     },
     async removeMedia(mediaId) {
       const projectId = get().current?.id;

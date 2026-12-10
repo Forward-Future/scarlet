@@ -240,7 +240,7 @@ export function resumeImportsInBackground(ctx: Ctx, projectId?: string): void {
 
 export type IngestSource =
   | { type: "upload"; path: string; hash: string; importId?: string }
-  | { type: "path"; path: string; importId?: string; hash?: string }
+  | { type: "path"; path: string; importId?: string; hash?: string; verify?: (linkedPath?: string) => Promise<void> }
   | { type: "url"; url: string; signal?: AbortSignal; importId?: string };
 
 /** Google Drive share links → direct download; other URLs unchanged. */
@@ -479,6 +479,7 @@ export async function ingestMedia(
   let asset: MediaAsset;
   try {
     signal.throwIfAborted();
+    if (source.type === "path") await source.verify?.(linkedPath);
     const probe = await ctx.render.probeMedia(dest, signal);
     // What the file is, as a decoder sees it: a camera's 4:2:2 10-bit recording decodes far slower than a phone's.
     if (probe.formatFields) ctx.log(`[media] format media=${logId(mediaId)} project=${logId(project.id)} ${probe.formatFields}`);
@@ -545,6 +546,7 @@ export async function ingestMedia(
     if (clientSignal?.aborted) throw cancelled();
     // An import stopped, by its project going to the trash, says so rather than blaming the file.
     signal.throwIfAborted();
+    if (e instanceof HttpError) throw e;
     // FFprobe names the file and itself by full path. The log keeps them; the editor reads the file's own name.
     const reason = errorMessage(e);
     ctx.log(`[ingest] probe_failed media=${logId(mediaId)} project=${logId(project.id)}: ${reason}`);
@@ -556,6 +558,7 @@ export async function ingestMedia(
   }
   let stored: MediaWithStatus;
   try {
+    if (source.type === "path") await source.verify?.(linkedPath);
     stored = ctx.db.transaction(() => {
       opts.checkAttempt?.();
       if (clientSignal?.aborted) throw cancelled();
@@ -634,6 +637,7 @@ export async function relinkMedia(
   mediaId: string,
   newPath: string,
   by: User,
+  verify?: (path: string) => Promise<void>,
 ): Promise<MediaWithStatus> {
   const signal = ctx.projectSignal(projectId);
   signal.throwIfAborted();
@@ -649,6 +653,7 @@ export async function relinkMedia(
   if (info?.isDirectory()) throw badRequest("path_is_directory", `${basename(newPath)} is a folder`);
   if (!info?.isFile()) throw badRequest("path_not_found", `No file at ${newPath}`);
   const resolved = await realpath(newPath);
+  if (verify) await verify(resolved);
   const pickedName = basename(newPath);
   let probe: Awaited<ReturnType<Ctx["render"]["probeMedia"]>>;
   try {
@@ -683,6 +688,7 @@ export async function relinkMedia(
   const different = hash && hash === existing.hash ? undefined : differentFile(existing, probe);
   if (different) throw badRequest("different_file", different);
   let updatedAsset!: MediaAsset;
+  if (verify) await verify(resolved);
   let alreadyLocated = false;
   const stored = ctx.db.transaction(() => {
     // The file probe and hash can outlast the project or another Locate.
@@ -710,6 +716,10 @@ export async function relinkMedia(
     const audioTrack = typeof current.audioTrack === "number" && current.audioTrack >= streamCount ? undefined : current.audioTrack;
     updatedAsset = {
       ...rest,
+      // The library preserves omitted retry keys for older editors. Rotate the external file's key
+      // when it moves so importing the original location cannot return this new link.
+      importId: current.importId && current.provenance?.by === "agent" && (current.storage !== "linked" || current.path !== resolved)
+        ? randomUUID() : current.importId,
       path: resolved,
       storage: "linked",
       hash,

@@ -685,6 +685,21 @@ function open(extra: Partial<ProjectData> = {}) {
 const said = (id: string, second: number, text = id): TaskEvent => ({ id, type: "log", text, at: new Date(Date.UTC(2026, 9, 30, 12, 0, second)).toISOString() });
 const store = () => useProjectStore.getState().current!;
 
+it("clears a stale missing flag on a workspace read without replacing newer media or trusting an unrelated path", async () => {
+  const { project } = open();
+  const clip = { ...project.media[0]!, storage: "linked" as const, path: "camera.mov", missing: true };
+  const media = [clip, { ...clip, id: "changed" }, { ...clip, id: "other" }, { ...clip, id: "gone" }];
+  open({ media });
+  const checked = media.map(m => ({ ...m, missing: undefined, path: m.id === "other" ? "elsewhere.mov" : m.path }));
+  vi.spyOn(api, "workspace").mockResolvedValue({ project: { ...project, media: checked }, timeline: null });
+  const pending = initial.refreshHead(PRJ);
+  const newer = { ...media[1]!, transcriptId: "new-transcript" };
+  initial.applyEvent({ type: "media.updated", projectId: PRJ, media: newer });
+  initial.applyEvent({ type: "media.removed", projectId: PRJ, mediaId: "gone" });
+  await pending;
+  expect(store().media).toEqual([{ ...clip, missing: undefined }, newer, media[2]]);
+});
+
 it("doesn't put a new request back in line when the reply that made it arrives after Scarlet picked it up", async () => {
   const { db, project, current } = open();
   const queued = { ...db.tasks.find(t => t.kind !== "transcribe")!, id: "task_new", projectId: PRJ, state: "queued" as const, finishedAt: undefined };

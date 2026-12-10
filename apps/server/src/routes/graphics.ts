@@ -8,7 +8,7 @@ import { z } from "zod/v3";
 import { CapturePhrases, GraphicRenderRequest, SaveStyleGuideRequest } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
-import { badRequest, HttpError, notFound } from "../errors.js";
+import { badRequest, forbidden, HttpError, notFound } from "../errors.js";
 import { serveOriginal } from "../files.js";
 import { requestAttempt, requireProjectEditAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
 import { assetPath, findAttachment, mimeFor, graphicSource, MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_PAGES, parseGraphicWaitMs, readDocument, removeStyleGuide, renderProjectGraphic,
@@ -70,6 +70,7 @@ export function graphicRoutes(ctx: Ctx) {
     const tooLarge = () => new HttpError(413, "attachment_too_large", `An attachment can be up to ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB.`);
     // The desktop app's own drops arrive as paths, as /media/import's do: the engine copies the file in.
     if (c.req.header("content-type")?.startsWith("application/json")) {
+      if (c.var.standalone) throw forbidden("Use media_import to request local files in Scarlet.");
       const { path } = await jsonBody(c, z.object({ path: z.string().min(1).max(4096) }));
       const info = isAbsolute(path) ? await stat(path).catch(() => null) : null;
       if (info?.isDirectory()) throw badRequest("directory_attachment", "Drop individual files rather than a folder.");

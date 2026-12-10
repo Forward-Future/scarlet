@@ -383,6 +383,33 @@ it("saves the current keys and scrolling as a preset, switches away and back, an
   expect(useShortcutsStore.getState()).toMatchObject({ overrides: {}, bindings: { keep: "G", revise: "Q" } });
 });
 
+it("keeps jump-back with the preset across restarts and resets, defaulting old or invalid intervals to one second", () => {
+  const store = useShortcutsStore.getState();
+  store.setStepBackMs(5000);
+  store.setBinding("stepBack", "G");
+  store.savePreset("Review");
+  const { preset } = useShortcutsStore.getState();
+  store.setStepBackMs(2500);
+  const saved = JSON.parse(localStorage.getItem("scarlet.shortcuts.v1")!);
+  expect(restart(saved)).toMatchObject({ stepBackMs: 2500, bindings: { stepBack: "G" } });
+  store.resetOne("keep");
+  expect(useShortcutsStore.getState().stepBackMs).toBe(2500);
+  store.resetOne("stepBack");
+  expect(useShortcutsStore.getState().stepBackMs).toBe(5000);
+  store.setStepBackMs(750);
+  store.updatePreset();
+  store.setPreset("default");
+  expect(useShortcutsStore.getState().stepBackMs).toBe(1000);
+  store.setPreset(preset);
+  expect(useShortcutsStore.getState().stepBackMs).toBe(750);
+  store.setStepBackMs(3000);
+  store.resetAll();
+  expect(useShortcutsStore.getState().stepBackMs).toBe(750);
+  for (const stepBackMs of [undefined, -1, 0, Infinity, "5000"]) {
+    expect(restart({ preset: "default", overrides: {}, stepBackMs }).stepBackMs).toBe(1000);
+  }
+});
+
 it("refuses a preset with no name or a name already in use", () => {
   const { savePreset } = useShortcutsStore.getState();
   expect(savePreset("  ")).toMatch(/name/i);

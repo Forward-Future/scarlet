@@ -297,6 +297,21 @@ export class ScarletClient extends ClientTransport {
   media(projectId: string) {
     return this.get<{ media: MediaAsset[] }>(`/projects/${projectId}/media`);
   }
+  mediaStatus(projectId: string, mediaIds: string[], transcriptions: boolean, signal: AbortSignal) {
+    const query = new URLSearchParams();
+    for (const id of mediaIds) query.append("mediaId", id);
+    if (transcriptions) query.set("transcriptions", "1");
+    return this.request<{
+      media: MediaAsset[];
+      transcriptions?: Record<string, Pick<Task, "id" | "state" | "error">>;
+    }>("GET", `/projects/${apiPathId(projectId)}/media?${query}`, undefined, { signal });
+  }
+  /** Standalone clients must go through the engine's local folder approval gate. */
+  importLocalMedia(projectId: string, path: string, signal: AbortSignal) {
+    return this.request<{ media: MediaAsset; deduplicatedFrom?: string }>(
+      "POST", `/projects/${apiPathId(projectId)}/media/import-local`, { path }, { signal },
+    );
+  }
   uploadMedia(projectId: string, file: Blob, name: string, kind?: string, provenance?: Record<string, unknown>) {
     const fd = new FormData();
     fd.append("file", file, name);
@@ -681,8 +696,10 @@ export class ScarletClient extends ClientTransport {
     return this.withResource("tasks", taskId, path => this.get<{ task: Task; events: TaskEvent[]; checksTaskAttempts?: true; listener?: Listener; watcher?: Listener; imageGenerator?: Listener;
       taskModels?: Array<{ id: string; name: string; description?: string; by: HandOffModel }> }>(path + (events === "all" ? "" : "?events=" + events)));
   }
-  waitForTranscription(taskId: string) {
-    return this.withResource("tasks", taskId, path => this.get<{ task: Task; waited?: boolean }>(path + "?wait=transcript"));
+  waitForTranscription(taskId: string, signal?: AbortSignal) {
+    return this.withResource("tasks", taskId, path => this.request<{ task: Task; waited?: boolean }>(
+      "GET", path + "?wait=transcript", undefined, { signal },
+    ));
   }
   /**
    * Stop a request, or take it out of the queue with `queuedOnly`. `withdrawn`: the editor took the words back (⌘Z), so
@@ -940,11 +957,13 @@ export class ScarletClient extends ClientTransport {
   saveTaskStyleGuideEdit(projectId: string, taskId: string, body: TaskStyleGuideDraft & { styleGuideId: string; hostId: string }) {
     return this.post<{ styleGuide: StyleGuideRecord }>(`/projects/${apiPathId(projectId)}/tasks/${apiPathId(taskId)}/style-guide-edit`, body);
   }
-  /** A file for a style guide: its bytes, a local path, a project media file by id, or a project/library LUT file. */
-  uploadStyleGuideAsset(styleGuideId: string, file: Blob | { path: string } | { mediaId: string } | { projectId: string; lutFile: string }, name?: string) {
+  /** Supply bytes, a desktop path, project media or attachment by ID, or a project/library LUT. */
+  uploadStyleGuideAsset(styleGuideId: string, file: Blob | { path: string } | { mediaId: string } |
+    { projectId: string; attachmentId: string } | { projectId: string; lutFile: string }, name?: string) {
     const path = `/style-guides/${apiPathId(styleGuideId)}/assets`;
     if (!(file instanceof Blob)) {
       const payload = "mediaId" in file ? { mediaId: file.mediaId }
+        : "attachmentId" in file ? { projectId: file.projectId, attachmentId: file.attachmentId }
         : "lutFile" in file ? { projectId: file.projectId, lutFile: file.lutFile }
         : { path: file.path };
       return this.post<{ asset: StyleGuideAsset; styleGuide: StyleGuideRecord; duration?: number }>(path, payload);

@@ -166,6 +166,45 @@ it("updates Keep and PlaybackSpeed buttons and handlers live when switching to J
   expect(el.querySelector(".playback-speed-shortcut-label")?.textContent).toBe("] plays at");
 });
 
+it("edits the jump-back interval without changing the key, shows it in help and resets the row", async () => {
+  await mount();
+  const row = el.querySelector<HTMLElement>('[data-shortcut-id="stepBack"]')!;
+  const field = row.querySelector<HTMLInputElement>('[aria-label="Jump back in seconds"]')!;
+  const edit = async (value: string, key?: string) => {
+    await act(async () => {
+      field.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      if (key) field.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      else field.blur();
+    });
+  };
+  expect(field.value).toBe("1");
+  await edit("5", "Enter");
+  expect(useShortcutsStore.getState()).toMatchObject({ stepBackMs: 5000, bindings: { stepBack: "ArrowLeft" } });
+  expect(row.querySelector(".shortcuts-key-btn")?.getAttribute("aria-label")).toBe("Change shortcut for Back 5 seconds");
+  for (const invalid of ["", "0", "-1"]) {
+    await edit(invalid);
+    expect(field.value).toBe("5");
+  }
+  await edit("2.5", "Escape");
+  expect(field.value).toBe("5");
+  await act(() => useUiStore.setState({ shortcutsOpen: true }));
+  const help = el.querySelector("dialog")!;
+  expect(help.textContent).toContain("Back 5 seconds");
+  expect(help.textContent).toContain("Forward 1 second");
+  expect(help.textContent).not.toContain("Back / forward 1 second");
+  await act(() => useUiStore.setState({ shortcutsOpen: false }));
+  await click(el.querySelector<HTMLButtonElement>('[data-shortcut-id="keep"] .shortcuts-key-btn')!);
+  await pressKey("ArrowLeft");
+  expect(el.querySelector('[role="alert"]')?.textContent).toContain("Back 5 seconds");
+  await click(row.querySelector<HTMLButtonElement>(".shortcuts-row-reset")!);
+  expect(field.value).toBe("1");
+  expect(row.querySelector(".shortcuts-key-btn")?.getAttribute("aria-label")).toBe("Change shortcut for Back 1 second");
+});
+
 it("rebinds 1-frame step shortcuts without Shift, checks conflicts, and records a macOS Option dead key", async () => {
   await mount();
   const row = (id: string) => el.querySelector<HTMLElement>(`[data-shortcut-id="${id}"]`)!;

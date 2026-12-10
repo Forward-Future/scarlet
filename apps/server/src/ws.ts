@@ -112,7 +112,7 @@ export function attachWebSocket(server: Server, ctx: Ctx, otherUpgrade?: (req: I
   });
 
   const onEvent = (event: WsEvent) => {
-    const editorOnly = event.type.startsWith("youtube.") || (event.type === "activity.added" && event.entry.type === "youtube.published");
+    const editorOnly = event.type === "media_import_access.updated" || event.type.startsWith("youtube.") || (event.type === "activity.added" && event.entry.type === "youtube.published");
     const payload = JSON.stringify(event);
     let remote: string | undefined;
     for (const client of clients) {
