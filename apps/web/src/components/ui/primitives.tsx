@@ -332,14 +332,16 @@ export function Toggle({ checked, onChange, label, disabled }: { checked: boolea
 
 /** A few choices side by side, one of them pressed, or none where `value` is none of them. */
 export function Segmented<const T extends string>({ id, label, options, value, onChange, disabled }: {
-  id?: string; label: string; options: Array<{ value: T; label: string }>; value: T | undefined; onChange(value: NoInfer<T>): void; disabled?: boolean;
+  id?: string; label: string; options: Array<{ value: T; label: string; detail?: string }>; value: T | undefined; onChange(value: NoInfer<T>): void; disabled?: boolean;
 }) {
   return (
     <div id={id} role="group" aria-label={label} className="export-segment">
       {options.map(option => (
         <button key={option.value} type="button" aria-pressed={option.value === value} disabled={disabled}
+          aria-label={option.detail ? option.label : undefined} aria-description={option.detail}
           onClick={() => onChange(option.value)}>
           {option.label}
+          {option.detail && <small className="block text-[11px] font-normal tnum opacity-85">{option.detail}</small>}
         </button>
       ))}
     </div>

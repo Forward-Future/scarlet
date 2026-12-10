@@ -1438,6 +1438,27 @@ it("asks for the file's name once, in the system's Save dialog, which opens on t
   expect(choose).toHaveBeenLastCalledWith(data.project.name);
 });
 
+it("estimates all three export sizes for the selected resolution and valid time range", async () => {
+  const settings = { ...data.project.settings, width: 3840, height: 2160, fps: 30 };
+  useProjectStore.setState({ current: { ...data, project: { ...data.project, settings } } });
+  await show(<ExportSheet hasCut initialRange={{ start: 2, end: 12 }} onClose={() => {}} />);
+  const sizes = () => [...container.querySelectorAll("#export-quality button small")].map(el => el.textContent);
+  const setEnd = (value: string) => act(() => {
+    const field = container.querySelector<HTMLInputElement>("#export-end")!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(sizes()).toEqual(["≈ 4.2 MB", "≈ 12.2 MB", "≈ 30.2 MB"]);
+  await selectOption(container.querySelector<HTMLButtonElement>("#export-resolution")!, "1280 × 720");
+  expect(sizes()).toEqual(["≈ 2.2 MB", "≈ 5.3 MB", "≈ 6.8 MB"]);
+  await setEnd("0:02");
+  expect(sizes()).toEqual(["—", "—", "—"]);
+  await setEnd("0:07");
+  expect(sizes()).toEqual(["≈ 1.1 MB", "≈ 2.7 MB", "≈ 3.4 MB"]);
+  await click(buttonByText("Whole video")!);
+  expect(sizes()).toEqual(["≈ 3.5 MB", "≈ 8.5 MB", "≈ 10.9 MB"]);
+});
+
 it("offers standard export resolutions from the short side for vertical, square and 4:5 projects", async () => {
   const cases: Array<[number, number, string[]]> = [
     [3840, 2160, ["Project · 3840 × 2160", "1920 × 1080", "1280 × 720", "854 × 480"]],

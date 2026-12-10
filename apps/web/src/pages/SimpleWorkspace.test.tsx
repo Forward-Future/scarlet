@@ -4885,6 +4885,8 @@ const menuRow = (name: string) => [...container.querySelectorAll<HTMLElement>('[
 /** Open Media from the header icon button, or Export from the ⋯ menu. */
 const openMedia = () => click(mediaButton());
 const openExport = async () => { await openMenu(); await click(menuRow("Export")); };
+const pickQuality = (name: string) => click(container.querySelector(`#export-quality button[aria-label="${name}"]`)!);
+const pickedQuality = () => container.querySelector('#export-quality button[aria-pressed="true"]')!.getAttribute("aria-label");
 /** The thin progress line at the foot of Media or ⋯ while videos cache or export, and how much of it is filled (0–100). */
 const moreLine = () => moreButton().querySelector<HTMLElement>(".progress-line");
 const mediaLine = () => mediaButton().querySelector<HTMLElement>(".progress-line");
@@ -5470,7 +5472,7 @@ it("continues editing during an export and reopens the original range, quality a
   await openExport();
   await click(buttonIn(sheet(), "Custom")!);
   expect(field("#export-captions")).toBeNull();
-  await click(buttonIn(sheet(), "Compressed")!);
+  await pickQuality("Compressed");
   await selectOption(field("#export-resolution"), / × 480$/);
   const resolution = field("#export-resolution").textContent!;
   const end = sheet().querySelector<HTMLInputElement>("#export-end")!.value;
@@ -5503,7 +5505,7 @@ it("continues editing during an export and reopens the original range, quality a
   expect(exportRequests).toHaveLength(1);
   await click(buttonIn(sheet(), "Cancel export")!);
   expect(sheet().querySelector("progress")).toBeNull();
-  expect(sheet().querySelector('#export-quality button[aria-pressed="true"]')!.textContent).toBe("Compressed");
+  expect(pickedQuality()).toBe("Compressed");
   expect(sheet().querySelector('#export-range button[aria-pressed="true"]')!.textContent).toBe("Custom");
   expect(sheet().querySelector<HTMLInputElement>("#export-end")!.value).toBe(end);
   expect(release).toHaveBeenCalledWith("custom-export", exportRequests[0]![1].owner);
@@ -5523,9 +5525,9 @@ it("exports at Original quality as a software encode, and reopens on it", async 
   const sheet = () => container.querySelector<HTMLDialogElement>("dialog[open]")!;
   await openExport();
   // High is the default, and each level says what it trades.
-  expect(sheet().querySelector('#export-quality button[aria-pressed="true"]')!.textContent).toBe("High");
+  expect(pickedQuality()).toBe("High");
   expect(sheet().textContent).toContain("Looks the same as the original, in a smaller file.");
-  await click(buttonIn(sheet(), "Original quality")!);
+  await pickQuality("Original quality");
   expect(sheet().textContent).toContain("Matches the original footage, for re-editing or grading. About the size of the original.");
   await click(buttonIn(sheet(), "Export")!);
   expect(request).toHaveBeenCalledWith(PRJ, expect.objectContaining({ kind: "export", quality: "delivery",
@@ -5538,20 +5540,19 @@ it("exports at Original quality as a software encode, and reopens on it", async 
 it("opens Export on the quality the editor last picked", async () => {
   await show();
   const sheet = () => container.querySelector<HTMLDialogElement>("dialog[open]")!;
-  const picked = () => sheet().querySelector('#export-quality button[aria-pressed="true"]')!.textContent;
   await openExport();
-  expect(picked()).toBe("High");
-  await click(buttonIn(sheet(), "Original quality")!);
+  expect(pickedQuality()).toBe("High");
+  await pickQuality("Original quality");
   await click(sheet().querySelector('button[aria-label="Close"]')!);
   expect(sheet()).toBeNull();
   await openExport();
-  expect(picked()).toBe("Original quality");
-  await click(buttonIn(sheet(), "Compressed")!);
+  expect(pickedQuality()).toBe("Original quality");
+  await pickQuality("Compressed");
   await click(sheet().querySelector('button[aria-label="Close"]')!);
   await openExport();
-  expect(picked()).toBe("Compressed");
+  expect(pickedQuality()).toBe("Compressed");
   // Going back to the default leaves nothing behind.
-  await click(buttonIn(sheet(), "High")!);
+  await pickQuality("High");
   expect(localStorage.getItem("scarlet.exportQuality")).toBeNull();
 });
 
