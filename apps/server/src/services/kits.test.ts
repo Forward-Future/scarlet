@@ -171,7 +171,7 @@ it("replaces: the kit's takes the name, and the editor's own stays in history or
   expect(listLuts(there.ctx).map(l => l.name).sort()).toEqual(["Teal", "Teal (old)"]);
 });
 
-it("chooses the editor's own skills and leaves out the ones every library has, unless they were switched on", async () => {
+it("preselects personal skills and built-ins the editor switched on or off, then adds the skills they call", async () => {
   const matt = library("matt", true);
   const stock = matt.ctx.repos.skills.select("json_extract(json, '$.source') = 'bundled'");
   const example = stock.find(s => !s.enabled)!, plain = stock.find(s => s.enabled)!;
@@ -179,14 +179,40 @@ it("chooses the editor's own skills and leaves out the ones every library has, u
   createSkill(matt.ctx, user, { name: "mine", content: text("mine", `Run /${plain.name}.`) });
   const { items } = await request<KitChoices>(matt, "/kits/library");
   expect(items.filter(i => i.selected).map(i => i.name).sort()).toEqual([example.name, "mine"].sort());
-  expect(items.find(i => i.name === "mine")!.uses).toEqual([]);
+  expect(items.find(i => i.name === "mine")!.uses).toEqual([plain.id]);
   // The other editor has the same example, off: the kit turns it on.
   const there = library("sam", true), file = await save(matt);
-  expect((await inspect(there, file)).items.find(i => i.name === example.name)).toMatchObject({ status: "update", turns: "on" });
+  const plan = await inspect(there, file);
+  expect(plan.items.find(i => i.name === example.name)).toMatchObject({ status: "update", turns: "on" });
+  expect(plan.items.find(i => i.name === plain.name)).toMatchObject({ status: "same" });
   await bring(there, file);
   expect(skill(there, example.name)).toMatchObject({ enabled: true, source: "bundled", version: 1 });
   await undo(there, (await history(there))[0]!, example.name);
   expect(skill(there, example.name)).toMatchObject({ enabled: false, source: "bundled", version: 1 });
+});
+
+it("exports a workflow with its nested skills and styles even when the other library has no built-ins", async () => {
+  const matt = library("matt"), there = library("sam");
+  seedSkillList(matt.ctx, [
+    { folder: "cuts", content: text("cuts", "Run /levels.") },
+    { folder: "levels", content: text("levels", "Balance the voices.") },
+    { folder: "titles", content: text("titles", "Use @neon.") },
+    { folder: "unrelated", content: text("unrelated", "Make a trailer.") },
+  ]);
+  const edit = createSkill(matt.ctx, user, { name: "edit", content: text("edit", "Use @neon.", "extends: cuts\n") });
+  createStyleGuide(matt.ctx, user, { name: "neon", instructions: "Run /cuts and /titles." });
+  const file = await save(matt, { items: [edit.id] });
+  expect((await inspect(there, file)).items.map(i => i.name).sort()).toEqual(["cuts", "edit", "levels", "neon", "titles"]);
+  expect(await bring(there, file)).toEqual({ added: 5, updated: 0 });
+  expect(skill(there, "levels")!.content).toBe(skill(matt, "levels")!.content);
+});
+
+it("includes the skill behind a built-in command when it goes by another name", async () => {
+  const matt = library("matt", true);
+  const edit = createSkill(matt.ctx, user, { name: "edit", content: text("edit", "Run /tighten-pauses-here.") });
+  const file = await save(matt, { items: [edit.id] });
+  const plan = await inspect(library("sam"), file);
+  expect(plan.items.map(i => i.name).sort()).toEqual(["dialogue-pass", "edit"]);
 });
 
 it("takes preferences only where asked, and suggests the ones the editor never set", async () => {

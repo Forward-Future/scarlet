@@ -44,7 +44,7 @@ export interface KitChoice {
   kind: KitKind;
   name: string;
   description?: string;
-  /** Chosen to begin with: the editor's own. A skill Scarlet came with that they haven't changed is in every library. */
+  /** Chosen initially, before adding what these items use. */
   selected: boolean;
   /** Other items here that this one uses. */
   uses: string[];
