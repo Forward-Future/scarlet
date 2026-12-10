@@ -7,6 +7,7 @@ import { fullRenderContext, Task, type ThreadEdit } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { buildThreads } from "../../lib/threads";
+import * as client from "../../lib/client";
 import { api } from "../../lib/client";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { AGENT_LABEL, onlineAgents, useHostsStore } from "../../stores/hosts";
@@ -277,6 +278,17 @@ describe("a redraw of the workspace that has nothing to do with the requests", (
     const signIn = [...run.querySelectorAll("button")].find(button => button.textContent === "Sign in")!;
     await act(async () => signIn.click());
     expect(useUiStore.getState().agentSetupOpen).toBe(true);
+    expect(retryTask).not.toHaveBeenCalled();
+  });
+
+  it("shows sign-in guidance on a linked computer and keeps the option to retry elsewhere", async () => {
+    const device = "22222222-2222-4222-8222-222222222222";
+    localStorage.setItem("scarlet.device." + device, "Studio");
+    vi.spyOn(client, "activeDevice", "get").mockReturnValue(device);
+    const { run, retryTask } = await failEdit("Please sign in again");
+    expect(run.textContent).toContain("Sign in on Studio");
+    expect(run.querySelector('[aria-label="Retry with another model"]')).toBeTruthy();
+    expect([...run.querySelectorAll("button")].some(b => b.textContent === "Sign in")).toBe(false);
     expect(retryTask).not.toHaveBeenCalled();
   });
 

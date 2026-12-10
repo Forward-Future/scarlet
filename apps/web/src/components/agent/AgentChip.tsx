@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isComposing } from "../../lib/hotkeys";
 import { Link, useMatch } from "react-router-dom";
-import { inspectSelectedModels, type RunChoice, type Task } from "@scarlet/shared";
+import { inspectSelectedModels, type RunChoice, type SelectedModelsReport, type Task } from "@scarlet/shared";
 import { activeDevice } from "../../lib/client";
 import { useActiveComputer } from "../../lib/activeComputer";
 import { computerApi, showsThisComputer } from "../../lib/computerApi";
@@ -115,6 +115,23 @@ function SignInRows({ agents }: { agents: HostStatus["agents"] }) {
       <AgentSignIn agent={a} compact />
     </div>
   ));
+}
+
+/** Group the work affected by one sign-in problem so the picker only names that account once. */
+function linkedWarnings(report: SelectedModelsReport) {
+  const issues = [
+    ...report.explicitHelperIssues,
+    ...report.activeHelperIssues.filter(issue => !issue.explicit),
+  ];
+  const lines = report.signedOutProviders.map(provider => {
+    const roles = issues.filter(issue => issue.agent === provider.id).map(issue => issue.roleLabel);
+    const status = provider.status === "invalid_key" ? "Invalid key" : "Signed out";
+    return [provider.label, status, roles.join(", ")].filter(Boolean).join(" · ");
+  });
+  for (const issue of issues) {
+    if (!report.signedOutProviders.some(provider => provider.id === issue.agent)) lines.push(issue.message);
+  }
+  return lines;
 }
 
 /** True when an online host just registered and hasn't published its first assistant scan yet. */
@@ -279,7 +296,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
     settings: modelSettings,
     computerName: remoteComputerName,
   });
-  const remoteSignedOutProviders = remote ? modelReport.signedOutProviders : [];
+  const linkedIssues = remote && modelReport.hasScannedOnlineHost ? linkedWarnings(modelReport) : [];
   const taskModelIssues = modelReport.explicitHelperIssues.filter((i) => i.role === "task");
   const effectiveUnavailableReason = missing && modelReport.mainIssue
     ? `${modelReport.mainIssue.message} Choose another model.`
@@ -299,10 +316,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
       return active.map((i) => i.message).join(" ");
     }
     if (explicit.length) return explicit.map((i) => i.message).join(" ");
-    if (remote && remoteSignedOutProviders.length > 0) {
-      const names = remoteSignedOutProviders.map((p) => p.label).join(" and ");
-      return `${names} ${remoteSignedOutProviders.length === 1 ? "is" : "are"} signed out on ${remoteComputerName}.`;
-    }
+    if (linkedIssues.length) return `${linkedIssues.join(". ")} on ${remoteComputerName}.`;
     return undefined;
   })();
 
@@ -325,7 +339,9 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   const inHeader = variant === "header";
   const iconOnly = variant === "icon";
   const emptyCatalog = agents.length > 0 && !hasCatalog && !missing;
-  if (!open && !iconOnly && !agents.length && !needsSetup) {
+  // Linked projects always open the picker. Setup and sign-in here only affect this computer.
+  const localShortcut = !remote && !open && !iconOnly;
+  if (localShortcut && !agents.length && !needsSetup) {
     // The menu row and header button stay and say why no request can run. Still connecting needs nothing from the editor.
     // A host that was signed in and is offline does: the control carries the amber mark and opens sign-in, which says why.
     const connecting = stillConnecting(hostsReady, localHost, discoveringHost, remote);
@@ -342,7 +358,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
     return threadInput ? <button type="button" className="btn-quiet" onClick={() => setSetupOpen("models")}>Models</button> : null;
   }
 
-  if (!open && !iconOnly && !missing && none && !emptyCatalog && (inProject || inHeader)) {
+  if (localShortcut && !missing && none && !emptyCatalog && (inProject || inHeader)) {
     const setUp = agents.length ? "Choose visible models" : "Set up a model";
     return inMenu
       ? <button type="button" role="menuitem" className={`${MENU_ITEM_CLASS} text-fg`} onClick={() => setSetupOpen(agents.length ? "models" : true)}>
@@ -355,7 +371,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
         </button>
       : <button type="button" className="btn-quiet" onClick={() => setSetupOpen(agents.length ? "models" : true)}>{setUp}</button>;
   }
-  if (!open && !iconOnly && !missing && none && !emptyCatalog && (agents.length || !needsSignIn.length)) {
+  if (localShortcut && !missing && none && !emptyCatalog && (agents.length || !needsSignIn.length)) {
     return (
       <Link to={agents.length ? "/settings#models" : "/settings#hosts"} className="inline-flex items-center gap-1.5 rounded-full border border-warn/40 px-3 py-1.5 text-[12px] text-warn hover:bg-warn/10" title={unavailableReason}>
         <span className="size-1.5 rounded-full bg-warn" /> {agents.length ? "Choose visible models" : isDesktop() ? "Set up a model" : "No model is ready"}
@@ -415,7 +431,12 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
     speed,
     speedSummary,
   } = describeModelOptions(selected, effective);
-  const label = selected?.name ?? (missing ? "Choose model" : emptyCatalog ? "Refresh models" : "Sign in to start");
+  const connecting = remote && !agents.length && stillConnecting(hostsReady, localHost, discoveringHost, remote);
+  const linkedOffline = remote && !agents.length && !connecting && !needsSetup;
+  const linkedState = !remote || choices.length ? undefined
+    : connecting ? "Connecting…" : linkedOffline ? "Offline" : needsSetup ? "Set up a model"
+    : hasCatalog && !missing ? "Choose visible models" : undefined;
+  const label = selected?.name ?? linkedState ?? (missing ? "Choose model" : emptyCatalog ? "Refresh models" : "Sign in to start");
   const details = effective ? `${providerShortName(effective.agent)} · ${label}. ${effortTitle}${speed ? `, speed: ${optionLabel(speed)}` : ""}` : label;
 
   // Subscription quota (strictly omitted for API-key providers).
@@ -425,7 +446,11 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   const { query, scoped, favRows, otherRows, multiProvider } = scopeModels(choices, favorites, search, active);
   const selectedInView = Boolean(selected && scoped.some((m) => m.key === selected.key));
 
-  const warning = saveError || (missing ? effectiveUnavailableReason : undefined);
+  const unavailable = connecting ? CONNECTING_REASON : linkedOffline ? "The model is offline" : effectiveUnavailableReason;
+  const warning = saveError || (missing || linkedState ? unavailable : undefined);
+  const linkedWarning = remote && !connecting && !linkedOffline && (linkedIssues.length > 0 || needsSetup || missing);
+  const showRefresh = !choices.length || linkedWarning;
+  const needsAttention = !connecting && (none || helperWarning);
   const headerAttention = warning || helperWarning || updateNote;
   const triggerTip = iconOnly || inHeader
     ? selected ? (helperWarning ? `Model: ${details} — ${helperWarning}` : `Model: ${details}`) : iconOnly ? "Choose model" : undefined
@@ -441,7 +466,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
         ref={trigger}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={iconOnly ? "Choose model" : emptyCatalog ? "Refresh models" : `Model: ${details}. Change model, effort or speed`}
+        aria-label={iconOnly ? "Choose model" : linkedState ?? (emptyCatalog ? "Refresh models" : `Model: ${details}. Change model, effort or speed`)}
         aria-description={warning ?? (iconOnly && selected ? details : inHeader && emptyCatalog ? effectiveUnavailableReason : inHeader ? (helperWarning ?? updateNote) : undefined)}
         title={warning ?? (emptyCatalog && !iconOnly ? effectiveUnavailableReason : triggerTip)}
         onClick={() => {
@@ -465,23 +490,23 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
         {...(inMenu && { role: "menuitem" })}
         className={inMenu ? `${MENU_ITEM_CLASS} text-fg`
           : iconOnly ? "btn-icon aria-expanded:bg-raised aria-expanded:text-fg"
-          : inHeader ? `${selected && !headerAttention ? "btn-icon" : "btn-quiet"} simple-model aria-expanded:bg-raised aria-expanded:text-fg${none || headerAttention ? " needs-you" : ""}`
-          : `inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] hover:text-fg ${none ? "border-warn/40 text-warn" : "border-line text-muted hover:border-dim"}`}
+          : inHeader ? `${selected && !headerAttention ? "btn-icon" : "btn-quiet"} simple-model aria-expanded:bg-raised aria-expanded:text-fg${!connecting && (none || headerAttention) ? " needs-you" : ""}`
+          : `inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] hover:text-fg ${none && !connecting ? "border-warn/40 text-warn" : "border-line text-muted hover:border-dim"}`}
       >
         {iconOnly ? <EffortDial level={effortLevel(efforts, dialEffort?.id)} /> : inMenu ? <>
           <EffortDial level={selected ? effortLevel(efforts, dialEffort?.id) : 0} />
           {emptyCatalog ? label : <>Model<span className="menu-value truncate">{label}</span></>}
-          {(none || helperWarning) && <span className="menu-dot" aria-hidden />}
+          {needsAttention && <span className="menu-dot" aria-hidden />}
         </> : inHeader ? <>
           {selected ? (
             dialEffort ? <EffortDial level={effortLevel(efforts, dialEffort.id)} size={16} /> : <GaugeIcon size={16} />
           ) : <>
             <span className="truncate">{label}</span>
-            <span className="menu-dot" role="img" aria-label={effectiveUnavailableReason} />
+            {!connecting && <span className="menu-dot" role="img" aria-label={unavailable} />}
           </>}
           {selected && headerAttention && <span className="menu-dot" role="img" aria-label={headerAttention} />}
         </> : <>
-          {none && <span className="size-1.5 rounded-full bg-warn" aria-hidden />}
+          {none && !connecting && <span className="size-1.5 rounded-full bg-warn" aria-hidden />}
           <span className="truncate">{label}</span>
           {selected ? <EffortDial level={effortLevel(efforts, dialEffort?.id)} /> : <Icon name="down" size={11} />}
         </>}
@@ -520,48 +545,10 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
                 {activeComputer.device && <ComputerIcon device={activeComputer.device} size={12} />}
                 <span className="truncate">On <strong className="font-medium text-fg">{remoteComputerName}</strong></span>
               </span>
-              {remoteSignedOutProviders.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => { setOpen(false); setSetupOpen(true); }}
-                  className="shrink-0 flex items-center gap-1.5 text-[11.5px] text-warn hover:underline"
-                  title={`View provider status on ${remoteComputerName}`}
-                >
-                  <span className="size-1.5 rounded-full bg-warn" aria-hidden />
-                  <span>{remoteSignedOutProviders.map((p) => p.label).join(", ")} signed out</span>
-                </button>
-              )}
             </div>
           )}
           {!choices.length ? (
-            <>
-              <p className="px-3 py-3 text-[13px] text-muted">{effectiveUnavailableReason}</p>
-              <SignInRows agents={needsSignIn} />
-              {remoteSignedOutProviders.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  data-remote-signed-out={p.id}
-                  onClick={() => { setOpen(false); setSetupOpen(true); }}
-                  className="flex w-full items-center justify-between gap-2 border-t border-line/60 px-3 py-2 text-left text-[12.5px] transition-colors hover:bg-raised/60"
-                >
-                  <span className="flex min-w-0 items-center gap-2 text-fg">
-                    <span className="size-1.5 shrink-0 rounded-full bg-warn" aria-hidden />
-                    <ProviderIcon id={p.id} size={13} />
-                    <span className="truncate">{p.label}</span>
-                  </span>
-                  <span className="shrink-0 text-[11.5px] text-warn">Signed out on {remoteComputerName}</span>
-                </button>
-              ))}
-              {updateRows}
-              <div className="border-t border-line/60 px-3 py-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
-                  <ModelRefreshButton action={modelRefresh} />
-                  <Link to="/settings#models" title={settingsTitle} className="text-[12px] whitespace-nowrap text-muted hover:text-fg" onClick={() => setOpen(false)}>Model settings</Link>
-                </div>
-                <ModelRefreshFeedback action={modelRefresh} />
-              </div>
-            </>
+            !linkedWarning && <p className="px-3 py-3 text-[13px] text-muted">{unavailable}</p>
           ) : (
             <>
               <div className="flex h-[39px] shrink-0 items-center gap-1 border-b border-line/60 px-2">
@@ -658,8 +645,8 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
                 </div>
               )}
 
-              {(() => {
-                const helper = describeHelperModels(effective, agents, modelSettings ?? {}, { hosts, computerName: remoteComputerName, omitLocationInText: remote });
+              {!remote && (() => {
+                const helper = describeHelperModels(effective, agents, modelSettings ?? {}, { hosts });
                 if (!helper) return null;
                 const rowClass = `flex w-full items-center justify-between gap-2 border-t border-line/60 bg-bg/40 px-3 py-1.5 text-left text-[11.5px] transition-colors hover:bg-raised/60 ${helper.warn ? "text-warn" : "text-muted hover:text-fg"}`;
                 const inner = (
@@ -671,18 +658,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
                     <span className="shrink-0 opacity-70"><Icon name="chevron" size={11} /></span>
                   </>
                 );
-                return remote ? (
-                  <button
-                    type="button"
-                    data-model-helpers
-                    data-helper-warn={helper.warn ? "true" : undefined}
-                    title={helper.title ?? `View Hearing and Vision models on ${remoteComputerName}`}
-                    onClick={() => { setOpen(false); setSetupOpen("models"); }}
-                    className={rowClass}
-                  >
-                    {inner}
-                  </button>
-                ) : (
+                return (
                   <Link
                     to="/settings#models"
                     data-model-helpers
@@ -696,67 +672,52 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
                 );
               })()}
 
-              {taskModelIssues.map((issue) => (
-                remote ? (
-                  <button
-                    key={issue.taskTypeId ?? issue.roleLabel}
-                    type="button"
-                    data-task-model-issue={issue.taskTypeId ?? issue.roleLabel}
-                    title={issue.message}
-                    onClick={() => { setOpen(false); setSetupOpen("models"); }}
-                    className="flex w-full items-center justify-between gap-2 border-t border-line/60 bg-bg/40 px-3 py-1.5 text-left text-[11.5px] text-warn transition-colors hover:bg-raised/60"
-                  >
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <span className="size-1.5 shrink-0 rounded-full bg-warn" aria-hidden />
-                      <span className="truncate">{issue.roleLabel} · {issue.modelLabel} ({compactReasonLabel(issue.reason)})</span>
-                    </span>
-                    <span className="shrink-0 opacity-70"><Icon name="chevron" size={11} /></span>
-                  </button>
-                ) : (
-                  <Link
-                    key={issue.taskTypeId ?? issue.roleLabel}
-                    to="/settings#models"
-                    data-task-model-issue={issue.taskTypeId ?? issue.roleLabel}
-                    title={issue.message}
-                    onClick={() => setOpen(false)}
-                    className="flex w-full items-center justify-between gap-2 border-t border-line/60 bg-bg/40 px-3 py-1.5 text-left text-[11.5px] text-warn transition-colors hover:bg-raised/60"
-                  >
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <span className="size-1.5 shrink-0 rounded-full bg-warn" aria-hidden />
-                      <span className="truncate">{issue.roleLabel} · {issue.modelLabel} ({compactReasonLabel(issue.reason)})</span>
-                    </span>
-                    <span className="shrink-0 opacity-70"><Icon name="chevron" size={11} /></span>
-                  </Link>
-                )
-              ))}
-
-              <SignInRows agents={needsSignIn} />
-              {remoteSignedOutProviders.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  data-remote-signed-out={p.id}
-                  onClick={() => { setOpen(false); setSetupOpen(true); }}
-                  className="flex w-full items-center justify-between gap-2 border-t border-line/60 px-3 py-2 text-left text-[12.5px] transition-colors hover:bg-raised/60"
+              {!remote && taskModelIssues.map((issue) => (
+                <Link
+                  key={issue.taskTypeId ?? issue.roleLabel}
+                  to="/settings#models"
+                  data-task-model-issue={issue.taskTypeId ?? issue.roleLabel}
+                  title={issue.message}
+                  onClick={() => setOpen(false)}
+                  className="flex w-full items-center justify-between gap-2 border-t border-line/60 bg-bg/40 px-3 py-1.5 text-left text-[11.5px] text-warn transition-colors hover:bg-raised/60"
                 >
-                  <span className="flex min-w-0 items-center gap-2 text-fg">
+                  <span className="flex min-w-0 items-center gap-1.5">
                     <span className="size-1.5 shrink-0 rounded-full bg-warn" aria-hidden />
-                    <ProviderIcon id={p.id} size={13} />
-                    <span className="truncate">{p.label}</span>
+                    <span className="truncate">{issue.roleLabel} · {issue.modelLabel} ({compactReasonLabel(issue.reason)})</span>
                   </span>
-                  <span className="shrink-0 text-[11.5px] text-warn">Signed out on {remoteComputerName}</span>
-                </button>
+                  <span className="shrink-0 opacity-70"><Icon name="chevron" size={11} /></span>
+                </Link>
               ))}
-              {updateRows}
-
-              {modelRefresh.result !== null && (
-                <div className="border-t border-line/60 px-3 py-1.5">
-                  <ModelRefreshFeedback action={modelRefresh} />
-                </div>
-              )}
             </>
           )}
-          {missing && <p role="status" className="border-t border-line/60 px-3 py-2 text-[12px] text-warn break-words">
+          <SignInRows agents={needsSignIn} />
+          {updateRows}
+          {linkedWarning && (
+            <div data-linked-warnings role="status" className="max-h-36 shrink-0 overflow-y-auto border-t border-line/60 px-3 py-2 text-[12px] text-warn break-words">
+              {linkedIssues.map((line, index) => <p key={index}>{line}</p>)}
+              {missing && !modelReport.signedOutProviders.some(provider => provider.id === pick.agent) && (
+                <p>{modelReport.mainIssue?.message ?? "This project’s model is unavailable."}</p>
+              )}
+              <p className="text-muted">
+                {missing && choices.length > 0 && "Choose another model. "}
+                {modelReport.signedOutProviders.some(provider => provider.status === "signed_out") || (needsSetup && !linkedIssues.length)
+                  ? `Sign in on ${remoteComputerName} in Scarlet’s Settings → Models & accounts.`
+                  : `Check Settings → Models & accounts in Scarlet on ${remoteComputerName}.`}
+              </p>
+            </div>
+          )}
+          {(showRefresh || modelRefresh.result !== null) && (
+            <div className="border-t border-line/60 px-3 py-1.5">
+              {showRefresh && (
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+                  <ModelRefreshButton action={modelRefresh} />
+                  {!choices.length && <Link to="/settings#models" title={settingsTitle} className="text-[12px] whitespace-nowrap text-muted hover:text-fg" onClick={() => setOpen(false)}>Model settings</Link>}
+                </div>
+              )}
+              <ModelRefreshFeedback action={modelRefresh} />
+            </div>
+          )}
+          {!remote && missing && <p role="status" className="border-t border-line/60 px-3 py-2 text-[12px] text-warn break-words">
             {modelReport.mainIssue ? `${modelReport.mainIssue.message} Choose another model.` : `${pick.model ?? AGENT_LABEL[pick.agent]} is unavailable. Choose another model.`}
           </p>}
           {saveError && <p role="alert" className="border-t border-line/60 px-3 py-2 text-[12px] text-warn">{saveError}</p>}

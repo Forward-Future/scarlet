@@ -1406,6 +1406,17 @@ it.each(["app", "project"] as const)("waits for a remote host's scan, updates th
     expect(bootingBtn.classList.contains("needs-you")).toBe(false);
     expect(bootingBtn.querySelector(".menu-dot")).toBeNull();
 
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: buildDb().settings });
+    await act(async () => bootingBtn.click());
+    const picker = container.querySelector('[aria-label="Model selector"]')!;
+    expect(picker.textContent).toContain("Still connecting");
+    expect(picker.querySelector("[data-linked-warnings]")).toBeNull();
+    expect(useUiStore.getState().agentSetupOpen).toBe(false);
+    await act(() => useHostsStore.getState().apply({ ...studioReady, online: false }));
+    expect(bootingBtn.textContent).toBe("Offline");
+    expect(picker.textContent).toContain("offline");
+    expect(picker.textContent).not.toMatch(/sign in/i);
+
     // Remote host finishes scanning and pushes host.updated over the peer socket.
     await act(() => useHostsStore.getState().apply(studioReady));
     const readyBtn = container.querySelector<HTMLButtonElement>(".simple-model")!;
@@ -1424,7 +1435,7 @@ it.each(["app", "project"] as const)("waits for a remote host's scan, updates th
   }
 });
 
-it("shows remote computer name, amber status dot, signed-out provider, and opens remote modal instead of local Settings", async () => {
+it("shows one inline sign-in warning with all affected tasks and refreshes the linked computer", async () => {
   const oldHosts = useHostsStore.getState();
   const oldUi = useUiStore.getState();
   const previous = useProjectStore.getState();
@@ -1464,18 +1475,22 @@ it("shows remote computer name, amber status dot, signed-out provider, and opens
     expect(btn.querySelector(".menu-dot")).not.toBeNull();
     expect(btn.title).toContain("Gemini is signed out on Mac Studio");
 
-    // Open popover and verify remote computer scope, signed-out Gemini row, task warning, and amber helper footer.
-    await act(() => btn.click());
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: { ...buildDb().settings, ...useHostsStore.getState().modelSettings } });
+    await act(async () => btn.click());
     const pop = document.querySelector<HTMLElement>('[role="dialog"]')!;
     expect(pop.textContent).toContain("On Mac Studio");
     expect(pop.textContent).toContain("Gemini");
-    expect(pop.textContent).toContain("Signed out on Mac Studio");
-    expect(pop.textContent).toContain("Motion graphics");
-    const helperBtn = pop.querySelector<HTMLButtonElement>('[data-model-helpers][data-helper-warn="true"]')!;
-    expect(helperBtn).not.toBeNull();
-    expect(helperBtn.textContent).toContain("Vision");
-    await act(() => helperBtn.click());
-    expect(useUiStore.getState().agentSetupOpen).toBe("models");
+    const warnings = pop.querySelector("[data-linked-warnings]")!;
+    expect(warnings.textContent?.match(/signed out/gi)).toHaveLength(1);
+    expect(warnings.textContent).toContain("Motion graphics");
+    expect(warnings.textContent).toContain("Vision");
+    expect(warnings.textContent).toContain("Sign in on Mac Studio");
+    expect(warnings.querySelector("button, a")).toBeNull();
+    const refresh = vi.spyOn(useHostsStore.getState(), "refreshModels").mockResolvedValue(undefined);
+    await act(async () => refreshButton(pop).click());
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(pop.textContent).toContain("Models refreshed");
+    expect(useUiStore.getState().agentSetupOpen).toBe(false);
   } finally {
     await act(() => root.unmount());
     container.remove();
@@ -1486,4 +1501,28 @@ it("shows remote computer name, amber status dot, signed-out provider, and opens
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }
+});
+
+it("keeps setup and refresh in the linked picker when no account is signed in", async () => {
+  const host = modelHost([]);
+  host.agents[0]!.loggedIn = false;
+  const { container, root, discover, readHosts } = setupModelRefresh(host);
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: buildDb().settings });
+  vi.spyOn(client, "activeDevice", "get").mockReturnValue("2f1b15a7-5282-4989-9b16-2fb18f7114c5");
+  await act(() => root.render(<MemoryRouter initialEntries={["/p/test"]}><AgentChip variant="header" /></MemoryRouter>));
+  const trigger = container.querySelector<HTMLButtonElement>(".simple-model")!;
+  expect(trigger.textContent).toBe("Set up a model");
+  await act(() => trigger.click());
+  const picker = container.querySelector('[aria-label="Model selector"]')!;
+  expect(picker.querySelector("[data-linked-warnings]")?.textContent).toContain("Sign in on ");
+  expect(picker.querySelector('a[href="/settings#models"]')?.getAttribute("title")).toBe("Model settings on this computer");
+  expect(useUiStore.getState().agentSetupOpen).toBe(false);
+  const ready = buildDb().hosts[0]!;
+  readHosts.mockResolvedValue({ hosts: [{ ...ready, agents: ready.agents.filter(agent => agent.loggedIn) }] });
+  await act(async () => refreshButton(picker).click());
+  expect(readHosts).toHaveBeenCalledOnce();
+  expect(discover).not.toHaveBeenCalled();
+  expect(picker.querySelector('[role="radio"]')).toBeTruthy();
+  expect(picker.querySelector("[data-linked-warnings]")).toBeNull();
+  expect(picker.querySelector("[data-model-helpers]")).toBeNull();
 });

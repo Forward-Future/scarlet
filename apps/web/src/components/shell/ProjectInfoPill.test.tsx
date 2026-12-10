@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { LinkedDevicesView, StyleGuideRecord } from "@scarlet/shared";
 import { buildDb } from "../../lib/mock/fixtures";
-import { useHostsStore } from "../../stores/hosts";
+import { AGENT_LABEL, useHostsStore } from "../../stores/hosts";
 import { useProjectStore } from "../../stores/project";
 import { useStyleGuidesStore } from "../../stores/styleGuides";
 import { useUiStore } from "../../stores/ui";
@@ -387,9 +387,21 @@ it("shows an amber dot and Providers row when a provider is signed out on a link
     await click(el.querySelector(".project-info-trigger")!);
     const rows = [...el.querySelectorAll(".project-info-kv-row")];
     const providersRow = rows.find(r => r.querySelector("dt")?.textContent === "Providers");
-    expect(providersRow?.textContent).toContain("Claude Code, Codex");
-    expect(providersRow?.textContent).toContain("Gemini signed out");
-    await click(providersRow!.querySelector("button")!);
+    const hosts = useHostsStore.getState().hosts;
+    const signedOut = hosts[0]!.agents.find(a => !a.loggedIn)!;
+    expect(providersRow?.querySelector("dd")?.textContent).toBe(`${AGENT_LABEL[signedOut.id]} signed out`);
+    expect(providersRow?.querySelector("button, a")).toBeNull();
+    expect(providersRow?.classList.contains("is-style-link")).toBe(false);
+
+    await act(() => useHostsStore.setState({
+      hosts: hosts.map(h => ({ ...h, agents: h.agents.filter(a => a.loggedIn) })),
+    }));
+    expect(el.querySelector(".project-info-dot.is-warn")).toBeNull();
+    expect(el.querySelector("[data-project-info-providers]")).toBeNull();
+
+    mocks.activeDevice = "";
+    await act(() => useHostsStore.setState({ hosts }));
+    await click(el.querySelector("[data-project-info-providers] button")!);
     expect(useUiStore.getState().agentSetupOpen).toBe(true);
   } finally {
     useHostsStore.setState(oldHosts, true);

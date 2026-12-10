@@ -170,11 +170,8 @@ export function ProjectInfoPill() {
 
   const providerSummary = summarizeComputerProviders(hosts);
   const providerLine = providerSummary.hasScannedOnlineHost ? formatComputerProvidersLine(providerSummary.providers) : null;
-  const showProviderWarnDot = !showOfflineDot && Boolean(activeDevice) && providerSummary.hasScannedOnlineHost && providerSummary.signedOutProviders.length > 0;
-  const providerWarnTip = showProviderWarnDot
-    ? `${providerSummary.signedOutProviders.map(p => p.label).join(", ")} signed out on ${computerName}`
-    : undefined;
-  const showProvidersRow = Boolean(providerLine && (activeDevice || providerSummary.signedOutProviders.length > 0));
+  const remoteWarning = activeDevice && computer.tone === "ok" && providerLine?.signedOutText;
+  const providerWarnTip = remoteWarning ? `${remoteWarning} on ${computerName}` : undefined;
 
   const format = formatSummary(project.settings);
   const mediaText = mediaSummary(project.id, media ?? [], !!activeDevice);
@@ -218,7 +215,7 @@ export function ProjectInfoPill() {
             <span className="project-info-device" title={providerWarnTip}>
               <span className="project-info-device-name"><ComputerIcon device={badge} size={12} />{badge.name}</span>
               {showOfflineDot && <span className="project-info-dot is-bad" aria-hidden />}
-              {showProviderWarnDot && <span className="project-info-dot is-warn" aria-hidden />}
+              {remoteWarning && <span className="project-info-dot is-warn" aria-hidden />}
             </span>
           </>
         )}
@@ -258,26 +255,27 @@ export function ProjectInfoPill() {
                 ) : null}
               </dd>
             </div>
-            {showProvidersRow && providerLine && (
+            {remoteWarning && (
+              <div className="project-info-kv-row" data-project-info-providers>
+                <dt>Providers</dt>
+                <dd><span className="text-warn whitespace-normal">{remoteWarning}</span></dd>
+              </div>
+            )}
+            {!activeDevice && providerLine?.signedOutText && (
               <div className="project-info-kv-row is-style-link" data-project-info-providers>
                 <dt>Providers</dt>
                 <dd>
                   <button
                     type="button"
                     className="project-info-providers-btn"
-                    title={providerWarnTip ?? `View providers on ${computerName}`}
+                    title={`View providers on ${computerName}`}
                     onClick={() => {
                       setOpen(false);
                       useUiStore.getState().setAgentSetupOpen(true);
                     }}
                   >
                     {providerLine.signedInText && <span>{providerLine.signedInText}</span>}
-                    {providerLine.signedOutText && (
-                      <span className="text-warn">{providerLine.signedOutText}</span>
-                    )}
-                    {!providerLine.signedInText && !providerLine.signedOutText && (
-                      <span className="text-dim">None signed in</span>
-                    )}
+                    <span className="text-warn">{providerLine.signedOutText}</span>
                   </button>
                 </dd>
               </div>
