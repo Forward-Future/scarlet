@@ -9,7 +9,13 @@ export function GoogleDriveMark({ size = 22 }: { size?: number }) {
     strokeLinejoin="round" aria-hidden><path d="M8.5 3h7L23 16l-3.5 6h-15L1 16zM8.5 3 16 16M4.5 22l7.5-13M8 16h15" /></svg>;
 }
 
-export function DriveConnection({ onConnected }: { onConnected?: () => void }) {
+export function DriveConnection({ onConnected, chooseMore, link, disabled, onPicking }: {
+  onConnected?: (status: ConnectorStatus) => void;
+  chooseMore?: boolean;
+  link?: string;
+  disabled?: boolean;
+  onPicking?: (active: boolean) => void;
+}) {
   const [status, setStatus] = useState<ConnectorStatus>();
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState(false);
@@ -17,6 +23,9 @@ export function DriveConnection({ onConnected }: { onConnected?: () => void }) {
   const ready = useRef(onConnected);
   ready.current = onConnected;
   const version = useRef(0);
+  const launched = useRef(false);
+  const picking = busy || !!status?.connecting;
+  useEffect(() => { onPicking?.(picking); }, [onPicking, picking]);
 
   useEffect(() => {
     let disposed = false;
@@ -27,15 +36,18 @@ export function DriveConnection({ onConnected }: { onConnected?: () => void }) {
         const next = await connectors().status();
         if (disposed || version.current !== asked) return;
         setStatus(next);
-        if (next.connected) ready.current?.();
         if (next.connecting) timer = window.setTimeout(read, 1200);
+        else {
+          if (next.connected && !next.error && (!chooseMore || launched.current)) ready.current?.(next);
+          launched.current = false;
+        }
       } catch (e) {
         if (!disposed && version.current === asked) setError(errorMessage(e));
       }
     };
     if (!busy) void read();
     return () => { disposed = true; window.clearTimeout(timer); };
-  }, [busy]);
+  }, [busy, chooseMore]);
 
   const act = async (work: () => Promise<ConnectorStatus>) => {
     ++version.current;
@@ -48,16 +60,32 @@ export function DriveConnection({ onConnected }: { onConnected?: () => void }) {
 
   const connect = async () => {
     const drive = connectors();
-    const { authUrl } = await drive.connect();
+    const { authUrl } = await drive.connect(link);
     try {
       if (new URL(authUrl).origin !== "https://accounts.google.com") throw new Error("Couldn’t open Google sign-in.");
       await desktop.openUrl(authUrl);
+      launched.current = true;
     } catch (e) {
       await drive.cancel().catch(() => {});
       throw e;
     }
     return drive.status();
   };
+
+  const cancel = () => {
+    launched.current = false;
+    void act(() => connectors().cancel());
+  };
+  if (chooseMore) return <div className="mb-3 space-y-2">
+    <div className="flex items-center gap-3 flex-wrap">
+      <button type="button" className="btn-ghost" disabled={busy || disabled}
+        onClick={status?.connecting ? cancel : () => void act(connect)}>
+        {status?.connecting ? "Cancel selection" : link ? "Choose this file in Google Drive" : "Choose in Google Drive"}
+      </button>
+      {status?.connecting && <span className="text-xs text-muted">Choose files in your browser.</span>}
+    </div>
+    <InlineError>{error || status?.error}</InlineError>
+  </div>;
 
   return <section className={onConnected ? "space-y-3" : "card space-y-4 p-5"} aria-label="Google Drive">
     <div className="flex items-center gap-3 flex-wrap">
@@ -66,14 +94,14 @@ export function DriveConnection({ onConnected }: { onConnected?: () => void }) {
         <div className="min-w-0">
           {!onConnected && <h2>Google Drive</h2>}
           <p className="leading-5 text-muted break-words">
-            {status?.connecting ? "Finish signing in with Google in your browser."
+            {status?.connecting ? "Finish signing in with Google and choose files in your browser."
               : status?.connected ? status.account || "Connected on this computer"
-              : "Find footage or paste a file link. Scarlet downloads it directly to the computer with your project."}
+              : "Choose files in Google Drive. Scarlet downloads them directly to the computer with your project."}
           </p>
         </div>
       </div>
       {!status && !error ? <Spinner className="size-4" /> : status?.connecting
-        ? <button type="button" className="btn-ghost" disabled={busy} onClick={() => void act(() => connectors().cancel())}>Cancel</button>
+        ? <button type="button" className="btn-ghost" disabled={busy} onClick={cancel}>Cancel</button>
         : status?.connected
           ? <button type="button" className="btn-ghost" disabled={busy} onClick={() => setAsking(true)}>Disconnect</button>
           : status?.configured
@@ -82,11 +110,14 @@ export function DriveConnection({ onConnected }: { onConnected?: () => void }) {
     </div>
     {status?.connected && !onConnected ? <div className="flex items-center justify-between gap-4 border-t border-line pt-4">
       <div><p className="text-[13px]">Allow imports from linked computers</p>
-        <p className="text-[12px] text-muted mt-1 max-w-xl">Your other computers on the same account can browse Drive media and add it to projects here. Google sign-in stays on this computer.</p></div>
+        <p className="text-[12px] text-muted mt-1 max-w-xl">Your other computers on the same account can browse the Drive files you chose and add them to projects here. Google sign-in stays on this computer.</p></div>
       <Toggle label="Allow imports from linked computers" checked={status.allowLinked} disabled={busy}
         onChange={value => void act(() => connectors().allowLinked(value))} />
     </div> : status && !status.connecting && !status.connected && <p className="text-[12px] text-muted">
-      {status.configured ? "Scarlet requests read-only access to your Drive files. You choose which files to import."
+      {status.needsReconnect && <>Reconnect to use selected files only. To remove earlier access to all files, revoke Scarlet in your{" "}
+        <button type="button" className="underline" onClick={() => void desktop.openUrl("https://myaccount.google.com/permissions")
+          .catch(e => setError(errorMessage(e)))}>Google Account</button> first. This can disconnect YouTube too. </>}
+      {status.configured ? "Google allows changes to files you choose. Scarlet only reads and downloads them. Your originals stay untouched."
         : IS_MOCK ? "Connect Google Drive in your own library." : "Google sign-in for Drive isn’t configured in this build."}
     </p>}
     <InlineError>{error || status?.error}</InlineError>

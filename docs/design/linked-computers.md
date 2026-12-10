@@ -10,7 +10,7 @@ For a project on a linked computer, provider warnings stay in Project Info, the 
 
 With Work from set to This device, New project offers From another computer beside Choose files when a linked computer is online. It opens the videos in that computer’s Scarlet projects and shared video folders. If several computers are online, the picker switches between them without losing selections. A video chosen on a different computer stays listed with the computer’s name and a remove button. Local files and linked videos can go into one project. Creating the project opens Media while the selected videos copy here. Projects and Media show incoming progress with Pause, Resume, Cancel and Retry. The originals stay on their computers. When Work from names another computer, its own videos are still added there directly.
 
-For Google Drive, the computer chosen in Work from handles the search and download. Its editor must connect Drive there and explicitly allow imports from linked computers. Only computers on the same account can use this feature. Switching the project computer clears the Drive selection. No Google sign-in details or footage need to pass through the controlling computer for the import.
+For Google Drive, the computer chosen in Work from handles the search and download. Its editor must choose the files in Google’s picker there and explicitly allow imports from linked computers. Linked computers can only browse media already shared with Scarlet. Only computers on the same account can use this feature. Switching the project computer clears the Drive selection. No Google sign-in details or footage need to pass through the controlling computer for the import.
 
 ### Other computers on your Tailscale network
 

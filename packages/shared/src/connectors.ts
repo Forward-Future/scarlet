@@ -5,6 +5,9 @@ export interface ConnectorStatus {
   connecting: boolean;
   allowLinked: boolean;
   account?: string;
+  /** Returned to the local editor for the most recent Google Picker session only. */
+  pickedIds?: string[];
+  needsReconnect?: boolean;
   error?: string;
 }
 

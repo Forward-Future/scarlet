@@ -7,9 +7,11 @@ import { createApp, type ScarletApp } from "../app.js";
 import {
   cancelGoogleDriveAuth, disconnectGoogleDrive, googleDriveStatus, googleDriveToken, setGoogleDriveLinked, startGoogleDriveAuth,
 } from "./googleDriveAuth.js";
+import { encryptPayload, writePrivateFile } from "./youtubeAuth.js";
+import { editorToken } from "../auth.js";
 
 const browser = globalThis.fetch;
-const scope = "https://www.googleapis.com/auth/drive.readonly";
+const scope = "https://www.googleapis.com/auth/drive.file";
 const builtIn = vi.hoisted(() => ({ secret: "" }));
 vi.mock("./youtubeClient.js", () => ({
   DEFAULT_YOUTUBE_CLIENT_ID: "packaged-client",
@@ -57,7 +59,7 @@ async function start() {
   const { authUrl } = await startGoogleDriveAuth(app.ctx);
   const params = new URL(authUrl).searchParams;
   const redirect = new URL(params.get("redirect_uri")!);
-  const callback = async (query = "code=private-code") =>
+  const callback = async (query = "code=private-code&picked_file_ids=file_1,file-2,file_1") =>
     (await browser(`${redirect}?state=${params.get("state")}&${query}`)).text();
   return { params, redirect, callback };
 }
@@ -114,6 +116,9 @@ it("checks the real loopback callback and PKCE, then stores only encrypted owner
   const { params, redirect, callback } = await start();
   expect(redirect.hostname).toBe("127.0.0.1");
   expect(params.get("scope")).toBe(scope);
+  expect(params.get("trigger_onepick")).toBe("true");
+  expect(params.get("allow_multiple")).toBe("true");
+  expect(params.get("include_granted_scopes")).toBe("false");
   expect(params.get("access_type")).toBe("offline");
   expect(params.get("client_id")).toBe("drive-client");
   expect(params.get("code_challenge_method")).toBe("S256");
@@ -131,7 +136,7 @@ it("checks the real loopback callback and PKCE, then stores only encrypted owner
   expect(requests[1]!.headers.get("Authorization")).toBe("Bearer access-editor");
   expect(requests[1]!.url.searchParams.get("fields")).toContain("emailAddress");
   expect(googleDriveStatus(ctx)).toEqual({
-    configured: true, connecting: false, connected: true, account: "editor@example.org", allowLinked: false,
+    configured: true, connecting: false, connected: true, account: "editor@example.org", allowLinked: false, pickedIds: ["file_1", "file-2"],
   });
   const authFile = join(directory, "google-drive-auth.json");
   const raw = readFileSync(authFile, "utf8");
@@ -158,6 +163,9 @@ it("requires opt-in for each account and forgets only Drive on disconnect, witho
   await connect();
   expect(googleDriveStatus(ctx).allowLinked).toBe(true);
   user = "second";
+  expect(await (await start()).callback()).toContain("connected account");
+  expect(googleDriveStatus(ctx)).toMatchObject({ account: "editor@example.org", allowLinked: true });
+  disconnectGoogleDrive(ctx);
   await connect();
   expect(googleDriveStatus(ctx)).toMatchObject({ allowLinked: false, account: "second@example.org" });
   expect(await googleDriveToken(ctx)).toBe("access-second");
@@ -173,7 +181,7 @@ it("requires opt-in for each account and forgets only Drive on disconnect, witho
 it("refuses partial consent and never reflects OAuth errors or codes", async () => {
   const { ctx } = app;
   post = () => Response.json({ access_token: "private-access", refresh_token: "private-refresh", scope: "other" });
-  for (const query of ["error=private-failure", "code=private-code"]) {
+  for (const query of ["error=private-failure", "code=private-code&picked_file_ids=file"]) {
     const html = await (await start()).callback(query);
     expect(html).toContain("Couldn’t connect Google Drive");
     expect(googleDriveStatus(ctx)).toMatchObject({ connecting: false, connected: false });
@@ -256,4 +264,64 @@ it("distinguishes a disabled Drive API without surfacing Google's private error 
   expect(status.connected).toBe(false);
   expect(status.error).toContain("Google Drive API");
   expect(html + JSON.stringify(status) + logs.join("")).not.toContain("private-project");
+});
+
+it("never reuses a previous all-files token or its linked-computer grant", async () => {
+  const { ctx } = app;
+  writePrivateFile(join(directory, "google-drive-auth.json"), encryptPayload(join(directory, "google-drive-auth.key"), {
+    account: "editor@example.org", permissionId: "editor", clientId: "drive-client", allowLinked: true,
+    accessToken: "old", refreshToken: "old-refresh", expiresAt: Date.now() + 3_600_000,
+  }));
+  expect(googleDriveStatus(ctx)).toMatchObject({ connected: false, needsReconnect: true, allowLinked: false });
+  await expect(googleDriveToken(ctx)).rejects.toMatchObject({ status: 401 });
+  await expect(googleDriveToken(ctx, true)).rejects.toMatchObject({ status: 401 });
+  expect(requests).toHaveLength(0);
+  await connect();
+  expect(googleDriveStatus(ctx)).toMatchObject({ connected: true, allowLinked: false });
+  expect(googleDriveStatus(ctx).needsReconnect).toBeUndefined();
+});
+
+it("rejects malformed selections and tokens with any wider permission", async () => {
+  for (const value of ["", "abc%2Fdef", "id,,id", Array.from({ length: 101 }, (_, i) => String(i)).join(",")]) {
+    expect(await (await start()).callback("code=private-code&picked_file_ids=" + value)).toContain("Choose between");
+  }
+  expect(requests).toHaveLength(0);
+  for (const grant of [undefined, scope + " https://www.googleapis.com/auth/drive.readonly"]) {
+    post = () => Response.json({ access_token: "wide", refresh_token: "wide", scope: grant });
+    expect(await (await start()).callback()).toContain("Couldn’t connect");
+    expect(googleDriveStatus(app.ctx).connected).toBe(false);
+  }
+});
+
+it("filters Picker by a validated link and resolves only the returned IDs, in order, without importing anything", async () => {
+  const { ctx } = app;
+  const call = (route: string, body: object) => app.app.request("/api/connectors/google-drive/" + route, {
+    method: "POST", headers: { authorization: "Bearer " + editorToken(ctx), "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  expect((await call("connect", { link: "https://drive.google.com.evil.test/open?id=a" })).status).toBe(400);
+  const response = await call("connect", { link: "https://drive.google.com/file/d/abc/view?resourcekey=secret" });
+  const { authUrl } = await response.json() as { authUrl: string };
+  const params = new URL(authUrl).searchParams;
+  expect(params.get("file_ids")).toBe("abc");
+  expect(authUrl).not.toContain("resourcekey");
+  const redirect = params.get("redirect_uri") + "?state=" + params.get("state") + "&code=test&picked_file_ids=abc,def";
+  expect(await (await browser(redirect)).text()).toContain("Google Drive connected");
+  expect((await call("search", { pickedIds: ["abc", "forged"] })).status).toBe(403);
+  expect((await call("search", { pickedIds: ["abc"], query: "mixed" })).status).toBe(400);
+  const lookup = vi.fn(async (url: URL, init: RequestInit) => {
+    expect(url.origin).toBe("https://www.googleapis.com");
+    expect(init.method ?? "GET").toBe("GET");
+    expect(new Headers(init.headers).get("Authorization")).toBe("Bearer access-editor");
+    const id = url.pathname.split("/").at(-1)!;
+    return Response.json({ id, name: id + ".mov", size: "123", mimeType: "video/quicktime", capabilities: { canDownload: true } });
+  });
+  vi.stubGlobal("fetch", lookup);
+  const selection = await call("search", { pickedIds: ["abc", "def"] });
+  expect(await selection.json()).toEqual({ files: [
+    { id: "abc", name: "abc.mov", size: 123 }, { id: "def", name: "def.mov", size: 123 },
+  ] });
+  expect(lookup).toHaveBeenCalledTimes(2);
+  disconnectGoogleDrive(ctx);
+  expect(googleDriveStatus(ctx).pickedIds).toBeUndefined();
 });

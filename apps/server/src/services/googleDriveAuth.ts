@@ -11,12 +11,13 @@ import {
 } from "./youtubeAuth.js";
 import { DEFAULT_YOUTUBE_CLIENT_ID, DEFAULT_YOUTUBE_CLIENT_SECRET } from "./youtubeClient.js";
 
-const SCOPE = "https://www.googleapis.com/auth/drive.readonly";
+const SCOPE = "https://www.googleapis.com/auth/drive.file";
 const CALLBACK = "/oauth/google-drive/callback";
 const SIGN_IN_FAILED = "Couldn’t connect Google Drive. Try connecting again.";
 const RECONNECT = "Reconnect Google Drive in Settings to use your files.";
 
 interface Credentials {
+  scope: typeof SCOPE;
   clientId: string;
   account: string;
   permissionId?: string;
@@ -33,6 +34,7 @@ interface SignIn {
 }
 interface State {
   pending?: SignIn;
+  pickedIds?: string[];
   error?: string;
   refreshing?: Promise<string>;
 }
@@ -81,7 +83,7 @@ function client(ctx: Ctx) {
 const authFile = (ctx: Ctx) => join(ctx.paths.root, "google-drive-auth.json");
 const keyFile = (ctx: Ctx) => join(ctx.paths.root, "google-drive-auth.key");
 
-function read(ctx: Ctx): Credentials | undefined {
+function readStored(ctx: Ctx): Credentials | undefined {
   try {
     const raw = readPrivateFile(authFile(ctx));
     if (!raw) return;
@@ -94,6 +96,13 @@ function read(ctx: Ctx): Credentials | undefined {
   } catch { /* Missing or unreadable private credentials grant no access. */ }
 }
 
+// Older installations stored a whole-Drive token without a scope. Never use it,
+// even for a refresh or as a fallback if the new sign-in is cancelled.
+function read(ctx: Ctx) {
+  const saved = readStored(ctx);
+  return saved?.scope === SCOPE ? saved : undefined;
+}
+
 function save(ctx: Ctx, value: Credentials) {
   try {
     writePrivateFile(authFile(ctx), encryptPayload(keyFile(ctx), value));
@@ -103,11 +112,14 @@ function save(ctx: Ctx, value: Credentials) {
 }
 
 export function googleDriveStatus(ctx: Ctx): ConnectorStatus {
-  const { pending, error } = stateFor(ctx);
-  const saved = read(ctx);
+  const { pending, error, pickedIds } = stateFor(ctx);
+  const stored = readStored(ctx);
+  const saved = stored?.scope === SCOPE ? stored : undefined;
   return {
     configured: !!client(ctx), connected: !!saved, connecting: !!pending,
     allowLinked: saved?.allowLinked === true,
+    ...(stored && !saved && { needsReconnect: true }),
+    ...(saved && pickedIds?.length && { pickedIds }),
     ...(saved && { account: saved.account }), ...(error && { error }),
   };
 }
@@ -142,6 +154,7 @@ export function disconnectGoogleDrive(ctx: Ctx) {
   const state = stateFor(ctx);
   closeSignIn(state);
   state.refreshing = undefined;
+  state.pickedIds = undefined;
   state.error = undefined;
   forgetCredentials(ctx);
   return googleDriveStatus(ctx);
@@ -169,7 +182,8 @@ async function exchange(ctx: Ctx, params: Record<string, string>, signal: AbortS
   if (!response.ok || typeof data?.access_token !== "string" || !data.access_token) {
     throw new HttpError(502, "drive_sign_in", "Couldn’t verify your Google Drive sign-in. Try again.");
   }
-  if (typeof data.scope === "string" && !data.scope.split(/\s+/).includes(SCOPE)) throw disconnected();
+  // Google can omit an unchanged scope on refresh. A new grant must be explicitly per-file.
+  if ((params.grant_type === "authorization_code" || data.scope !== undefined) && data.scope !== SCOPE) throw disconnected();
   return {
     accessToken: data.access_token,
     refreshToken: typeof data.refresh_token === "string" ? data.refresh_token : undefined,
@@ -194,12 +208,13 @@ async function identify(accessToken: string, signal: AbortSignal) {
   return { account: user.emailAddress, permissionId: user.permissionId };
 }
 
-export async function startGoogleDriveAuth(ctx: Ctx): Promise<{ authUrl: string }> {
+export async function startGoogleDriveAuth(ctx: Ctx, fileId?: string): Promise<{ authUrl: string }> {
   const config = client(ctx);
   if (!config) throw badRequest("drive_not_configured", "Google Drive sign-in is unavailable in this build.");
   const state = stateFor(ctx);
   closeSignIn(state);
   state.error = undefined;
+  state.pickedIds = undefined;
   const server = createServer();
   const controller = new AbortController();
   const { signal } = controller;
@@ -230,6 +245,8 @@ export async function startGoogleDriveAuth(ctx: Ctx): Promise<{ authUrl: string 
   const auth = new URL("https://accounts.google.com/o/oauth2/v2/auth");
   auth.search = new URLSearchParams({
     client_id: config.client_id, redirect_uri: redirect, response_type: "code", scope: SCOPE, state: csrf,
+    trigger_onepick: "true", allow_multiple: "true", include_granted_scopes: "false",
+    ...(fileId && { file_ids: fileId }),
     code_challenge: codeChallenge, code_challenge_method: "S256", access_type: "offline", prompt: "consent",
   }).toString();
 
@@ -251,21 +268,30 @@ export async function startGoogleDriveAuth(ctx: Ctx): Promise<{ authUrl: string 
     let message: string | undefined;
     try {
       if (!code || error) throw new Error(SIGN_IN_FAILED);
+      const ids = [...new Set((url.searchParams.get("picked_file_ids") ?? "").split(","))];
+      if (ids.length > 100 || ids.some(id => !/^[a-zA-Z0-9_-]{1,256}$/.test(id))) {
+        throw badRequest("drive_selection", "Choose between 1 and 100 files in Google Drive.");
+      }
       const tokens = await exchange(ctx, {
         grant_type: "authorization_code", code, redirect_uri: redirect, code_verifier: codeVerifier,
       }, signal);
       signal.throwIfAborted();
       const identity = await identify(tokens.accessToken, signal);
       signal.throwIfAborted();
+      // Choosing more files must not switch an active project to a different Google account.
       const previous = read(ctx);
+      if (previous && (previous.permissionId ? previous.permissionId !== identity.permissionId : previous.account !== identity.account)) {
+        throw badRequest("drive_account", "Choose files with the connected account, or disconnect it in Settings first.");
+      }
       const same = previous && identity.permissionId && previous.permissionId === identity.permissionId ? previous : undefined;
       const refreshToken = tokens.refreshToken || same?.refreshToken;
       if (!refreshToken) throw new Error(SIGN_IN_FAILED);
-      save(ctx, { ...tokens, ...identity, clientId: config.client_id, refreshToken, allowLinked: same?.allowLinked === true });
+      save(ctx, { ...tokens, ...identity, scope: SCOPE, clientId: config.client_id, refreshToken, allowLinked: same?.allowLinked === true });
+      state.pickedIds = ids;
       state.refreshing = undefined;
     } catch (cause) {
       message = error === "access_denied" ? "Google sign-in was cancelled."
-        : cause instanceof HttpError && cause.code === "drive_api_disabled" ? cause.message : SIGN_IN_FAILED;
+        : cause instanceof HttpError && ["drive_api_disabled", "drive_selection", "drive_account"].includes(cause.code) ? cause.message : SIGN_IN_FAILED;
     }
     if (signal.aborted) return;
     state.error = message;

@@ -53,7 +53,7 @@ afterEach(async () => {
 it("opens Google in the external browser, waits for sign-in and returns the picker to the local account", async () => {
   const ready = vi.fn();
   await mount(ready);
-  expect(el.textContent).toContain("read-only access");
+  expect(el.textContent).toContain("Scarlet only reads and downloads");
   await click("Connect Google Drive");
   expect(drive.connect).toHaveBeenCalledOnce();
   expect(desktop.openUrl).toHaveBeenCalledWith(authUrl);
@@ -153,4 +153,28 @@ it("lets only Settings opt the local account into linked access and asks before 
   expect(el.textContent).not.toContain(connected.account);
   expect(button("Connect Google Drive")).toBeDefined();
   expect(vi.mocked(connectors).mock.calls.every(([device]) => device == null)).toBe(true);
+});
+
+it("never reapplies an old selection and waits for the current picker even while signed in", async () => {
+  const ready = vi.fn();
+  const link = "https://drive.google.com/file/d/file/view";
+  status = { ...connected, pickedIds: ["previous"] };
+  drive.connect.mockImplementation(async () => {
+    status = { ...connected, connecting: true };
+    return { authUrl };
+  });
+  await act(async () => root.render(<DriveConnection chooseMore link={link} onConnected={ready} />));
+  expect(ready).not.toHaveBeenCalled();
+  await click("Choose this file in Google Drive");
+  expect(drive.connect).toHaveBeenCalledWith(link);
+  await advance(1200);
+  expect(ready).not.toHaveBeenCalled();
+  status = { ...connected, pickedIds: ["file"] };
+  await advance(1200);
+  expect(ready).toHaveBeenCalledExactlyOnceWith(status);
+  await click("Choose this file in Google Drive");
+  status = { ...connected, error: "Google sign-in was cancelled." };
+  await advance(1200);
+  expect(el.textContent).toContain("cancelled");
+  expect(ready).toHaveBeenCalledOnce();
 });
