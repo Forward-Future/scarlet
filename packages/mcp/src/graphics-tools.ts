@@ -31,12 +31,13 @@ import {
   type Task,
   type TaskEvent,
 } from "@scarlet/shared";
-import { applyOps, type Author } from "@scarlet/timeline";
+import { applyOps, makeMediaClip, makeTrack, type Author } from "@scarlet/timeline";
 import type { MediaSession } from "./media-session.js";
 import type { SessionErrorHelpers } from "./media-state.js";
 import type { RecordingAreas } from "./show-area.js";
 import { CAMERA_MOTION_NEXT, newCameraMotions, type CameraMotionIssue } from "./camera-motion.js";
-import { computeFramingPlan, FramingSpecSchema } from "./framing-plan.js";
+import { computeFramingPlan, FramingSpecSchema, type PlanFramingDeps } from "./framing-plan.js";
+import { clearanceOption, type CameraCheck } from "./graphic-clearance.js";
 import { graphicChecks, visualWords } from "./visual-cues.js";
 import { round3 } from "./analysis.js";
 import { percentBox } from "./mcp-schema.js";
@@ -195,6 +196,14 @@ function scriptAssetLinks(html: string): string[] {
 
 export function registerGraphics(deps: GraphicsDeps) {
   const { tool, client } = deps;
+  // Retain only the geometry across a queued render, never the pictures or timeline.
+  const queuedChecks = new Map<string, CameraCheck>();
+  const planDeps: PlanFramingDeps = {
+    client, projectId: deps.projectId,
+    recordingAreas: deps.recordingAreas ?? (async () => undefined),
+    withoutOnce: deps.errors?.withoutOnce ?? ((_what, fallback) => () => fallback),
+    unavailableOnce: deps.errors?.unavailableOnce ?? (() => {}),
+  };
 
   /** The page a harness with file tools wrote, and the files it links to by relative path (HTML attributes, CSS url, or JS strings). */
   async function pageFromArtifact(path: string, extraAssets: readonly string[] = []): Promise<{ html: string; assets: Array<{ name: string; data: Buffer<ArrayBuffer> }> }> {
@@ -284,7 +293,7 @@ export function registerGraphics(deps: GraphicsDeps) {
       name: z.string().trim().min(1).max(200).optional().describe("How the media list names it"),
       checkAt: z.number().nonnegative().optional().describe("Timeline start of the whole graphic including its entrance, in seconds. For an entrance with a camera move, use the start of that move. Defaults to the playhead"),
       framing: FramingSpecSchema.optional().describe("Optional planned camera framing ({ mediaId, trackId?, framings, to? }, same shape as timeline_framing) applied ONLY in memory for this preview — never saved to the live timeline — so you can check the graphic over a shifted or zoomed camera before saving both together with timeline_propose"),
-      keepClear: GraphicRenderRequest.shape.keepClear.describe("Areas to check for overlap, each [left, top, right, bottom] as percentages of the final video after framing. Mark the speaker including shoulders, gestures and mic from the unobstructed picture. Each sample reports the percentage of each area covered by solid graphic pixels."),
+      keepClear: GraphicRenderRequest.shape.keepClear.describe("Areas to check for overlap, each [left, top, right, bottom] as percentages of the final video after framing. Mark the speaker including shoulders, gestures and mic from the unobstructed picture. Each sample reports the percentage of each area covered by solid graphic pixels. For a static camera crop beside a graphic, clearanceOption can show a full-height slide and its framing."),
       checkTimes: z.array(z.number().nonnegative()).max(6).optional().describe("Seconds into the graphic to check. Defaults include holds and camera moves at the edges."),
     },
     async (args) => {
@@ -293,6 +302,7 @@ export function registerGraphics(deps: GraphicsDeps) {
       const extraAssets = (args as { assets?: string[] }).assets;
       const waitSeconds = deps.waitLeft ? deps.waitLeft(20, 200) : 200;
       let outcome;
+      let camera = jobId ? queuedChecks.get(jobId) : undefined;
       let previewCameraMotion: CameraMotionIssue[] = [];
       if (jobId) {
         if (html !== undefined || path !== undefined || styleGuideId !== undefined || graphicId !== undefined || basedOn !== undefined || framing !== undefined || keepClear !== undefined) {
@@ -316,19 +326,12 @@ export function registerGraphics(deps: GraphicsDeps) {
           if (!base || base.version === "draft") {
             return errorText("There is no saved timeline to preview framing on yet.");
           }
-          const { plan } = await computeFramingPlan(
-            {
-              client,
-              projectId: deps.projectId,
-              recordingAreas: deps.recordingAreas ?? (async () => undefined),
-              withoutOnce: deps.errors?.withoutOnce ?? ((_what, fallback) => () => fallback),
-              unavailableOnce: deps.errors?.unavailableOnce ?? (() => {}),
-            },
-            base,
-            project,
-            framing,
-            { readText: false, areaWaitSeconds: 2 },
-          );
+          const { plan } = await computeFramingPlan(planDeps, base, project, framing, { readText: false, areaWaitSeconds: 2 });
+          const source = project.media.find(m => m.id === framing.mediaId);
+          if (keepClear && framing.framings.length === 1 && !basedOn && source?.kind === "video" && source.width && source.height &&
+              source.width * project.settings.height === source.height * project.settings.width) {
+            camera = { spec: framing, shot: plan.frames[0]!, version: base.version };
+          }
           checkOps = plan.ops as Array<Record<string, unknown>>;
           checkVersion = base.version;
           try {
@@ -354,6 +357,10 @@ export function registerGraphics(deps: GraphicsDeps) {
         outcome = await client.startGraphicRender(deps.projectId, fd, waitSeconds);
       }
       if (isGraphicRenderPending(outcome)) {
+        if (camera && !jobId) {
+          if (queuedChecks.size >= 32) queuedChecks.delete(queuedChecks.keys().next().value!);
+          queuedChecks.set(outcome.jobId, camera);
+        }
         notePreparing();
         const detail = outcome.status === "queued"
           ? `Queued for graphic rendering (#${outcome.queuePosition} in line; ${outcome.elapsedSeconds} s elapsed).`
@@ -363,6 +370,7 @@ export function registerGraphics(deps: GraphicsDeps) {
           next: `${detail} No work was lost and it continues on the server. Carry on with other work, then call graphic_render with { jobId: ${JSON.stringify(outcome.jobId)} } to collect the finished graphic.`,
         });
       }
+      if (jobId) queuedChecks.delete(jobId);
       const result = outcome;
       const checks = result.checks.map(({ jpeg: _jpeg, backgroundJpeg: _background, ...c }) => c);
       const overlap = checks.flatMap(c => (c.coveredPercent ?? []).flatMap((percent, i) => percent > 0
@@ -376,6 +384,32 @@ export function registerGraphics(deps: GraphicsDeps) {
           const words = await visualWords(tl, [{ from, to: from + result.duration }], deps.session.transcriptWords);
           return words.length ? { version, ...graphicChecks(words, from, result.duration, checks.map(c => c.time)) } : undefined;
         }).catch(() => undefined) : undefined;
+      const alternative = camera && result.media && !result.media.graphic?.fullFrame && overlap.length
+        ? clearanceOption(camera, result) : undefined;
+      const extra: ToolResult["content"] = [];
+      let option;
+      if (alternative && version && from !== undefined && result.media) {
+        // Render on the exact version used for the original check. Never change the live cut.
+        const { framing, time, ...geometry } = alternative;
+        try {
+          const [base, { project }] = await Promise.all([deps.session.peekTimeline(version), deps.session.getProject()]);
+          const { plan } = await computeFramingPlan(planDeps, base, project, framing, { areaWaitSeconds: 2 });
+          const shot = plan.frames[0]!;
+          if (shot.arrives === "move" && !shot.beyondWithin && !shot.hidden && time >= shot.settles && time < shot.settles + shot.holds) {
+            option = { ...geometry, framing, note: "Unsaved full-height slide based on keepClear. Check the exposed edge behind the graphic, gestures and motion. To use it, pass this framing with the graphic to timeline_propose." };
+            if (deps.caps.images) {
+              const track = makeTrack("video", "Graphic preview");
+              track.clips.push(makeMediaClip(result.media.id, 0, result.duration, from));
+              const ops = [...plan.ops, { op: "addTrack", track }];
+              const { pictures } = await client.timelinePictures(deps.projectId, { version, times: [time], width: 640, ops }, AbortSignal.timeout(10_000));
+              if (pictures[0]) extra.push({ type: "text", text: `Unsaved clearanceOption at ${time.toFixed(3)} s:` },
+                { type: "image", mimeType: "image/jpeg", data: pictures[0].jpeg });
+            }
+          }
+        } catch (err) {
+          deps.errors?.unavailableOnce?.("the alternative camera preview", err);
+        }
+      }
       const summary = {
         ...(narration && { narration }),
         ...(result.media ? { mediaId: result.media.id, name: result.media.name, source: result.source } : { added: false }),
@@ -388,6 +422,7 @@ export function registerGraphics(deps: GraphicsDeps) {
         ...(result.missingFonts.length && { missingFonts: result.missingFonts, ...(result.installedFonts && { installedFonts: result.installedFonts }),
           next: "Not added. A font the editor named: ask them whether they will add its file or which installed font to use. A font you chose: use an installed one." }),
         ...(problems.length && { problems }),
+        ...(option && { clearanceOption: option }),
         ...(previewCameraMotion.length && { cameraMotion: previewCameraMotion.slice(0, 20), cameraMotionNext: CAMERA_MOTION_NEXT }),
         ...(result.keepClear && { keepClear: result.keepClear }),
         ...(!result.media?.graphic?.fullFrame && result.checks.some(c => c.backgroundJpeg || c.coveredPercent) && {
@@ -395,7 +430,7 @@ export function registerGraphics(deps: GraphicsDeps) {
         }),
         checks, ...(result.checkAt !== undefined && { checkAt: result.checkAt }), renderSeconds: round3(result.renderMs / 1000),
       };
-      return { content: [{ type: "text", text: JSON.stringify(summary) }, ...checkPictures(result.checks)] };
+      return { content: [{ type: "text", text: JSON.stringify(summary) }, ...checkPictures(result.checks), ...extra] };
     },
   );
 

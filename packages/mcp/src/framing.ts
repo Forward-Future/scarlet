@@ -521,7 +521,15 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
       return srcGap <= 0.05;
     })
     : undefined;
-  const sideShift = snapped[0]!.align === "left" || snapped[0]!.align === "right";
+  const first = snapped[0]!;
+  // A sideways slide can use matching source and canvas strips to retain the
+  // shot's full height. Start an explicit glide on the incoming shot here too.
+  const strip = first.region;
+  const slide = strip && (first.over ?? 0) > 0 && strip[1] === 0 && strip[3] === 1 &&
+    first.show[1] === 0 && first.show[3] === 1 && Math.abs(w(strip) - w(first.show)) < 1e-6 &&
+    ((strip[0] === 0 && strip[2] < 1 && first.show[2] === 1) ||
+     (strip[2] === 1 && strip[0] > 0 && first.show[0] === 0));
+  const sideShift = first.align === "left" || first.align === "right" || slide;
   const fromFirstFrame = from === 0 || (sideShift && !startsInside && !continuousPrev);
   const before = startsInside || fromFirstFrame
     ? frameInRegionShown(startsIn.clip, from - startsIn.clip.timelineIn, source, canvas)

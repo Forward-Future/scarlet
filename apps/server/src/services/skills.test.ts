@@ -308,6 +308,8 @@ describe("the skills Scarlet comes with", () => {
   it("keeps side cards clear of the whole speaker and allows a smooth entrance even at the opening", () => {
     seedSkillList(app.ctx, BUNDLED_SKILLS);
     const library = app.ctx.repos.skills.select().map(skill => ({ ...skill, enabled: true }));
+    const matt = library.find(s => s.name === "matt-talking-head")!;
+    expect(matt.content).toMatch(/screenshot beside me, center me.*clearanceOption.*mic or shoulder/);
     for (const name of ["matt-talking-head", "b-roll", "motion-graphics"]) {
       const skill = library.find(s => s.name === name)!;
       const guides = assistantSkills(library, [skill.id], true);

@@ -6,8 +6,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { ScarletClient, StyleGuideRecord, type AgentCapabilities, type Task } from "@scarlet/shared";
-import { emptyTimeline, makeMediaClip } from "@scarlet/timeline";
+import { applyOps, emptyTimeline, makeMediaClip, TimelineOp } from "@scarlet/timeline";
 import { relativeLinks } from "./graphics-tools.js";
+import { clearanceOption, type CameraCheck } from "./graphic-clearance.js";
 import { createScarletMcpServer, type ScarletMcpContext } from "./server.js";
 
 type Handler = (init: RequestInit | undefined, url: URL) => unknown;
@@ -122,6 +123,62 @@ describe("graphic_render", () => {
     expect(images(result)).toEqual(["YmFzZQ==", "Y2FyZA=="]);
     expect((await call(c, "graphic_render", { html: "<p>Post</p>", keepClear: [[50, 0, 20, 80]] })).isError).toBe(true);
     expect(sentTo("POST /projects/prj_1/graphics")).toHaveLength(1);
+  });
+
+  it.each(["left", "right"])("previews a full-height slide %s on the incoming shot without saving it", async direction => {
+    const left = direction === "left";
+    const tl = emptyTimeline("prj_1");
+    tl.version = "original";
+    tl.tracks[0]!.clips.push(makeMediaClip("camera", 0, 5, 0), makeMediaClip("camera", 8, 14, 5));
+    routes["GET /projects/prj_1"] = () => ({ project: {
+      id: "prj_1", head: tl.version, settings: { width: 1920, height: 1080, fps: 30 },
+      media: [{ id: "camera", kind: "video", width: 1920, height: 1080, duration: 14 }],
+    } });
+    routes["GET /projects/prj_1/timeline"] = () => ({ timeline: tl });
+    const keepClear = left ? [[20, 0, 60, 100], [55, 25, 75, 65]] : [[25, 0, 80, 100]];
+    const box = { left: left ? 0.575 : 0, right: left ? 1 : 0.425, top: 0, bottom: 1 };
+    const done = renderResult({ checkVersion: tl.version, checkAt: 5, duration: 6, keepClear,
+      checks: [{ time: 1, box, opaqueBox: box, coveredPercent: left ? [3, 75] : [25] }] });
+    routes["POST /projects/prj_1/graphics"] = () => left ? done : { status: "queued", jobId: "grj_card", queuePosition: 1, elapsedSeconds: 0 };
+    routes["GET /projects/prj_1/graphics/jobs/grj_card"] = () => done;
+    routes["POST /projects/prj_1/timeline-pictures"] = () => ({ pictures: [{ time: 6, jpeg: "c2xpZGU=" }] });
+    const c = await connect();
+    const show = left ? [16.67, 0, 100, 83.33] : [0, 0, 83.33, 83.33];
+    const started = await call(c, "graphic_render", { html: "<p>Source</p>", duration: 6, checkAt: 5, keepClear,
+      framing: { mediaId: "camera", to: 11, framings: [{ at: 5, show, over: 0 }] } });
+    const reply = left ? started : await call(c, "graphic_render", { jobId: firstJson(started).jobId });
+    const option = firstJson(reply).clearanceOption;
+    expect(option).toMatchObject({ direction, estimatedGapPercent: expect.closeTo(5.83, 2),
+      framing: { mediaId: "camera", to: 11, framings: [{ at: 5, over: 0.75, ease: "cubicOut" }] } });
+    expect(images(reply)).toEqual(["c2xpZGU="]);
+    const preview = body(sentTo("POST /projects/prj_1/timeline-pictures")[0]!);
+    expect(preview).toMatchObject({ version: tl.version, times: [6] });
+    const trial = applyOps(tl, TimelineOp.array().parse(preview.ops));
+    expect(trial.tracks.at(-1)!.clips[0]).toMatchObject({ mediaId: "med_gfx", timelineIn: 5 });
+    expect(trial.tracks[0]!.clips[0]).toEqual(tl.tracks[0]!.clips[0]);
+    const moved = trial.tracks[0]!.clips[1]!;
+    expect(moved).toMatchObject({ keyframes: [
+      { time: 0, transform: { x: 0 } },
+      { time: 0.75, transform: { x: expect.closeTo(left ? -0.275 : 0.275, 2), scale: expect.closeTo(1, 2) } },
+    ] });
+    expect(sentTo("POST /projects/prj_1/changes")).toEqual([]);
+  });
+
+  it("skips a slide when the measured shot is clear, moving, stale or too wide for the open side", () => {
+    const camera: CameraCheck = {
+      version: "v1", spec: { mediaId: "camera", framings: [{ at: 0, show: [0, 0, 100, 100] }] },
+      shot: { at: 0, settles: 0, holds: 5, frame: [0, 0, 1, 1], covers: [], hidden: 0, arrives: "cut",
+        zoom: 1, sourcePixels: 1, sourceTime: 0, clipId: "clip" },
+    };
+    const box = { left: 0.6, right: 1, top: 0, bottom: 1 };
+    const sample = { time: 2, box, opaqueBox: box, coveredPercent: [20] };
+    const result = { ...renderResult(), checkVersion: "v1", checkAt: 0, keepClear: [[30, 0, 70, 100]], checks: [sample] };
+    expect(clearanceOption(camera, result)?.direction).toBe("left");
+    expect(clearanceOption(camera, { ...result, checks: [{ ...sample, coveredPercent: [0] }] })).toBeUndefined();
+    expect(clearanceOption(camera, { ...result, checkVersion: "v2" })).toBeUndefined();
+    expect(clearanceOption(camera, { ...result, keepClear: [[10, 0, 90, 100]] })).toBeUndefined();
+    expect(clearanceOption(camera, { ...result, checks: [{ ...sample, opaqueBox: { ...box, left: 0.4 } }] })).toBeUndefined();
+    expect(clearanceOption({ ...camera, shot: { ...camera.shot, settles: 1 } }, result)).toBeUndefined();
   });
 
   it("leaves an intentional full-screen graphic out of speaker framing advice", async () => {
