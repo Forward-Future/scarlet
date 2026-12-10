@@ -578,9 +578,9 @@ it("shares provider-scoped visibility and favorites between Settings and the pic
     await render("/");
     await click(picker());
     await click(button("Favorite Codex · New model"));
-    await click(button("Favorites"));
-    expect(button("Codex · New model")).toBeTruthy();
-    expect(button("Codex · Shared")).toBeNull();
+    expect(button("Favorites")).toBeNull();
+    expect(button("Favorite Codex · New model").getAttribute("aria-pressed")).toBe("true");
+    expect(button("Codex · Shared").getAttribute("aria-checked")).toBe("true");
     await click(button("Search models"));
     const search = container.querySelector<HTMLInputElement>('input[aria-label="Search models"]')!;
     await act(() => {
@@ -769,7 +769,7 @@ it("reflects each selected model's actual available efforts and speeds in the tu
     // Collapsed dock summarizes the selected model's actual default effort and speed (without redundant "Tune" text).
     const tuneBtn = byLabel("Tune GPT-5.4 options");
     expect(tuneBtn.textContent).toContain("Medium");
-    expect(tuneBtn.textContent).toContain("Standard");
+    expect(tuneBtn.textContent).not.toContain("Standard");
     expect(tuneBtn.textContent).not.toContain("Tune");
     expect(container.querySelector('[aria-label="Effort"]')).toBeNull();
 
@@ -1016,7 +1016,7 @@ it("remembers and restores the last effort and speed settings independently for 
   }
 });
 
-it("shows Option A subscription quota micro-bars, bottom dock pill, mutually exclusive drawers, and omits API-key providers", async () => {
+it("shows quota remaining once in the dock, keeps drawers mutually exclusive, and omits API-key providers", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const oldHosts = useHostsStore.getState();
   const oldUi = useUiStore.getState();
@@ -1108,18 +1108,12 @@ it("shows Option A subscription quota micro-bars, bottom dock pill, mutually exc
     // Opening with stale Gemini quota triggers a non-blocking background refresh (force: false).
     expect(refreshQuotaSpy).toHaveBeenCalledWith({ force: false });
 
-    // Top provider pills show 2px micro-bars for Claude (low amber) and Gemini (normal), and NONE for API-key Codex.
-    const claudeBar = container.querySelector('[data-quota-bar="claude"]');
-    const geminiBar = container.querySelector('[data-quota-bar="gemini"]');
-    const codexBar = container.querySelector('[data-quota-bar="codex"]');
-    expect(claudeBar?.getAttribute("data-low")).toBe("true");
-    expect(geminiBar?.getAttribute("data-low")).toBe("false");
-    expect(codexBar).toBeNull();
-
-    // Collapsed bottom dock shows Tune on left and compact low-amber quota pill (14%) on right.
+    // Keep the provider tabs quiet. The lower of the two limits appears once, beside effort.
+    expect(container.querySelector("[data-quota-bar]")).toBeNull();
+    expect(byLabel("Codex").title).not.toContain("%");
     expect(byLabel("Tune Opus options")).toBeTruthy();
     const quotaPill = byLabel("Subscription quota");
-    expect(quotaPill.textContent).toContain("14%");
+    expect(quotaPill.textContent).toBe("14% left");
     expect(quotaPill.getAttribute("data-low")).toBe("true");
 
     // Expanding Quota drawer hides Tune controls and shows Claude + Gemini cards (omitting API-key Codex, and NO "Switch").
@@ -1128,7 +1122,7 @@ it("shows Option A subscription quota micro-bars, bottom dock pill, mutually exc
     const details = container.querySelector('[aria-label="Subscription quota details"]')!;
     expect(details).toBeTruthy();
     expect(details.textContent).toContain("Max");
-    expect(details.textContent).toContain("Low");
+    expect(details.textContent).toContain("Low quota");
     expect(details.textContent).toContain("14%");
     expect(details.textContent).toContain("59%");
     expect(details.textContent).toContain("Google AI Ultra");
@@ -1221,12 +1215,12 @@ it("keeps Antigravity Claude/GPT limits from pulling down Gemini's pill, shows w
     // Even with fetchedAt 5s ago, an elapsed bucket reset triggers a background refresh.
     expect(refreshQuotaSpy).toHaveBeenCalledWith({ force: false });
 
-    // Gemini provider pill and Gemini 4 Neon dock gauge report Gemini's 99% (not Claude/GPT's 15% or 51%) and name both windows.
+    // Both tooltips name the two Gemini limits. The dock shows the remaining quota for the selected model.
     const geminiPill = byLabel("Gemini");
     expect(geminiPill.title).toBe("Gemini · 5h 99% · Weekly 99% left");
-    expect(container.querySelector('[data-quota-bar="gemini"]')?.getAttribute("data-low")).toBe("false");
+    expect(geminiPill.querySelector("[data-quota-bar]")).toBeNull();
     const quotaPill = byLabel("Subscription quota");
-    expect(quotaPill.textContent).toContain("99%");
+    expect(quotaPill.textContent).toBe("99% left");
     expect(quotaPill.getAttribute("data-low")).toBe("false");
     expect(quotaPill.title).toBe("Gemini · 5h 99% · Weekly 99% left");
 
@@ -1237,12 +1231,12 @@ it("keeps Antigravity Claude/GPT limits from pulling down Gemini's pill, shows w
     expect(details.textContent).toContain("Claude/GPT · 5h");
     expect(details.textContent).toContain("15%");
 
-    // Selecting a Claude model hosted through Antigravity switches the dock gauge to the Claude/GPT pool.
+    // Selecting a Claude model hosted through Antigravity switches the dock to the Claude/GPT pool.
     await act(() => { useUiStore.setState({ agent: { agent: "gemini", model: "claude-opus-5-5-high" } }); });
     const doneBtn = [...details.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("Done"))!;
     await click(doneBtn);
     const updatedPill = byLabel("Subscription quota");
-    expect(updatedPill.textContent).toContain("15%");
+    expect(updatedPill.textContent).toBe("15% left");
     expect(updatedPill.getAttribute("data-low")).toBe("true");
     expect(updatedPill.title).toBe("Claude/GPT · 5h 15% · Weekly 51% left");
   } finally {
@@ -1268,6 +1262,7 @@ it("updates Claude Code and Codex independently from the model selector", async 
   const update = vi.spyOn(desktop, "agentUpdate").mockImplementation(id => new Promise(resolve => finish.set(id, resolve)));
   await act(async () => root.render(<MemoryRouter><AgentChip variant="header" /></MemoryRouter>));
   await act(() => container.querySelector<HTMLButtonElement>(".simple-model")!.click());
+  await act(() => container.querySelector<HTMLButtonElement>('[aria-label="Provider updates"]')!.click());
   const row = (id: string) => container.querySelector(`[data-agent-update="${id}"]`)!;
   const button = (id: string) => row(id).querySelector("button")!;
   const first = button("claude");
@@ -1283,43 +1278,65 @@ it("updates Claude Code and Codex independently from the model selector", async 
   await act(async () => finish.get("claude")!("1.1.0"));
 });
 
-it("marks the header's model button when a newer Codex is out and updates it from the selector", async () => {
-  const host = modelHost(["gpt-6.1-sol"]);
-  host.agents = [{ ...host.agents[0]!, version: "0.50.0", latestVersion: "0.171.0" }];
+it("keeps provider updates folded behind one button without marking the model as needing attention", async () => {
+  const host = modelHost(["example"]);
+  host.agents = [{ ...host.agents[0]!, version: "1.0.0", latestVersion: "1.1.0" }];
   const { container, root, hostStatus } = setupModelRefresh(host);
-  let finish: (version: string | null) => void = () => {};
-  const update = vi.spyOn(desktop, "agentUpdate").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
-  await act(() => root.render(<MemoryRouter><AgentChip variant="header" /></MemoryRouter>));
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  useUiStore.setState({ agent: { agent: "codex", model: "example" } });
+  const render = (key: string) => act(async () => root.render(<MemoryRouter><AgentChip key={key} variant="header" /></MemoryRouter>));
+  await render("before");
   const trigger = container.querySelector<HTMLButtonElement>(".simple-model")!;
-  // The dial stays visible. The tooltip and accessible label identify the model.
-  expect(trigger.classList.contains("needs-you")).toBe(true);
+  expect(trigger.classList.contains("needs-you")).toBe(false);
   expect(trigger.textContent).toBe("");
-  expect(trigger.title).toContain("Codex · gpt-6.1-sol");
-  expect(trigger.getAttribute("aria-label")).toContain("Codex · gpt-6.1-sol");
-  expect(trigger.querySelector("img")).toBeNull();
+  expect(trigger.title).toContain("Codex · example");
+  expect(trigger.getAttribute("aria-label")).toContain("Codex · example");
   expect(trigger.querySelectorAll("svg")).toHaveLength(1);
-  expect(trigger.querySelector('.menu-dot[role="img"]')?.getAttribute("aria-label")).toBe("A newer Codex is available");
-  expect(trigger.getAttribute("aria-description")).toBe("A newer Codex is available");
+  expect(trigger.querySelector(".menu-dot")).toBeNull();
+  expect(trigger.hasAttribute("aria-description")).toBe(false);
 
-  await act(() => trigger.click());
-  const row = container.querySelector('[aria-label="Model selector"] [data-agent-update="codex"]')!;
-  expect(row.textContent).toContain("Codex");
-  expect(row.querySelector(".menu-dot")).toBeTruthy();
-  const press = [...row.querySelectorAll("button")].find(b => b.textContent === "Update to 0.171.0")!;
-  expect(press.title).toBe("Codex 0.50.0 is installed");
-  await act(() => press.click());
-  expect(update).toHaveBeenCalledWith("codex");
-  expect(row.textContent).toContain("Updating…");
-  await act(async () => finish("0.171.0"));
+  await act(async () => trigger.click());
+  const settings = () => container.querySelector<HTMLAnchorElement>('[aria-label="Model settings"]')!;
+  const updates = () => container.querySelector<HTMLButtonElement>('[aria-label="Provider updates"]');
+  expect(updates()?.title).toBe("Update available for Codex");
+  expect(updates()?.getAttribute("aria-expanded")).toBe("false");
+  expect(settings().getAttribute("href")).toBe("/settings#models");
+  expect(container.querySelector("[data-agent-update]")).toBeNull();
+  expect(container.textContent).not.toMatch(/Update to|Updating…/);
+  await act(() => updates()!.click());
+  expect(container.querySelector('[data-agent-update="codex"]')?.textContent).toContain("Update to 1.1.0");
+  await act(() => updates()!.click());
+  expect(container.querySelector("[data-agent-update]")).toBeNull();
 
-  // Once the app has the new version there is nothing to offer: no dot and no row.
-  hostStatus.agents = [{ ...host.agents[0]!, version: "0.171.0", latestVersion: undefined }];
-  await act(() => root.render(<MemoryRouter><AgentChip key="again" variant="header" /></MemoryRouter>));
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
-  const after = container.querySelector<HTMLButtonElement>(".simple-model")!;
-  expect(after.classList.contains("needs-you")).toBe(false);
-  expect(after.querySelector(".menu-dot")).toBeNull();
+  hostStatus.agents = [{ ...host.agents[0]!, version: "1.1.0", latestVersion: undefined }];
+  await render("after");
+  await act(async () => container.querySelector<HTMLButtonElement>(".simple-model")!.click());
+  expect(settings().title).toBe("Model settings");
+  expect(updates()).toBeNull();
+});
+
+it("shows a Vision warning only while the assigned helper is unavailable", async () => {
+  const host = modelHost(["editor"]);
+  host.agents.push({ id: "gemini", installed: true, loggedIn: true, models: ["watcher"],
+    modelOptions: { watcher: { efforts: [], speeds: [], inputModalities: ["video"] } } });
+  const { container, root } = setupModelRefresh(host);
+  useUiStore.setState({ agent: { agent: "codex", model: "editor" } });
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: { ...buildDb().settings, watching: "gemini:watcher", listening: "off" } });
+  await act(async () => root.render(<MemoryRouter><AgentChip variant="header" /></MemoryRouter>));
+  const trigger = container.querySelector<HTMLButtonElement>(".simple-model")!;
+  await act(async () => trigger.click());
+  const notice = () => container.querySelector<HTMLAnchorElement>("[data-model-helpers]");
+  expect(notice()).toBeNull();
+  expect(trigger.querySelector(".menu-dot")).toBeNull();
+
+  const signedOut = { ...host, agents: [host.agents[0]!, { ...host.agents[1]!, loggedIn: false, models: [] }] };
+  await act(() => useHostsStore.setState({ hosts: [signedOut] }));
+  expect(notice()?.textContent).toMatch(/Vision.*signed out/i);
+  expect(notice()?.getAttribute("href")).toBe("/settings#models");
+  expect(trigger.querySelector(".menu-dot")).toBeTruthy();
+
+  await act(() => useHostsStore.setState({ hosts: [host] }));
+  expect(notice()).toBeNull();
+  expect(trigger.querySelector(".menu-dot")).toBeNull();
 });
 
 it("keeps the model the editor already picked though it is off the recommended list, until they pick another or hide it", async () => {

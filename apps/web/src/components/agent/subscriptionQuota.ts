@@ -65,7 +65,7 @@ function shortWindowLabel(bucket: Pick<QuotaBucket, "label" | "window">): string
 }
 
 /**
- * Hover text for a provider pill or dock quota gauge. Names every window in the summary pool so a
+ * Hover text for a provider tab or quota button. Names every window in the summary pool so a
  * lower 5-hour or weekly limit is never mistaken for the other window.
  */
 export function formatQuotaTooltip(baseLabel: string, quota?: SubscriptionQuota, scope?: QuotaSummaryScope): string {
@@ -156,11 +156,15 @@ export function summarizeQuota(
   const activeQuotaTitle = activeQuotaProvider
     ? formatQuotaTooltip(activeQuotaLabel, activeQuotaProvider.quota, activeQuotaScope)
     : "Subscription quota";
-  const quotaPillText = activeQuotaProvider?.quota.unlimited && !activeQuotaProvider.quota.buckets.length
-    ? "∞"
+  const remaining = activeQuotaProvider?.quota.unlimited && !activeQuotaProvider.quota.buckets.length
+    ? "Unlimited"
     : activeQuotaMin !== undefined
-      ? formatPercent(activeQuotaMin)
+      ? `${formatPercent(activeQuotaMin)} left`
       : undefined;
+  // A model using an API key or a local server may be showing a different subscription's quota.
+  const quotaPillText = remaining && activeQuotaProvider?.id !== selected?.agent
+    ? `${activeQuotaLabel} ${remaining}`
+    : remaining;
   return {
     subscriptionAgents,
     quotaProviders,

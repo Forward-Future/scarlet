@@ -71,7 +71,7 @@ it("opens on every model with Main model first, and on the chosen model's provid
   expect(trigger().getAttribute("aria-expanded")).toBe("true");
   expect(document.activeElement).toBe(panel());
   // Only providers with models get a button.
-  expect([...container.querySelectorAll('[aria-label="Providers"] button')].map(b => b.textContent || b.getAttribute("aria-label"))).toEqual(["All", "Favorites", "Claude Code", "Gemini"]);
+  expect([...container.querySelectorAll('[aria-label="Providers"] button')].map(b => b.textContent || b.getAttribute("aria-label"))).toEqual(["All", "Claude Code", "Gemini"]);
   expect(pressed()).toEqual(["All"]);
   expect(rows()).toEqual(["Main modelYour main model does it", "Claude Code · Opus 5.5", "Claude Code · Sonnet 5", "Gemini · Gemini 3 Pro"]);
   expect(container.querySelector('[aria-label="Models"] [aria-checked="true"]')!.textContent).toContain("Main model");
@@ -81,7 +81,7 @@ it("opens on every model with Main model first, and on the chosen model's provid
   await show({ value: "claude:sonnet" });
   await open();
   expect(pressed()).toEqual(["Claude Code"]);
-  expect(rows()).toEqual(["Main modelYour main model does it", "Claude Code · Opus 5.5", "Claude Code · Sonnet 5"]);
+  expect(rows()).toEqual(["Main modelYour main model does it", "Claude Code · Sonnet 5", "Claude Code · Opus 5.5"]);
   expect(container.querySelector('[aria-label="Models"] [aria-checked="true"]')!.getAttribute("aria-label")).toBe("Claude Code · Sonnet 5");
 });
 
@@ -126,10 +126,10 @@ it("lets the editor select thinking effort and speed with the same tuning dock a
   expect(trigger().title).toBe("Codex · gpt-6.2-sol. Thinking effort: Medium (provider default)");
 
   await open();
-  // Collapsed dock summarizes current effort and speed.
+  // Standard speed stays inside the drawer.
   const tuneBtn = byLabel("Tune gpt-6.2-sol options");
   expect(tuneBtn.textContent).toContain("Medium");
-  expect(tuneBtn.textContent).toContain("Standard");
+  expect(tuneBtn.textContent).not.toContain("Standard");
   expect(container.querySelector('[aria-label="Effort"]')).toBeNull();
 
   // Switching to another provider tab shows which model is being tuned above the dock.
@@ -180,7 +180,7 @@ it("keeps a saved model that isn't signed in chosen, right under Main model", as
   expect(panel()).toBeNull();
 });
 
-it("shows one provider's models, or the favorites, and says when there are none to show", async () => {
+it("keeps favorites first in All and keeps a provider in view when removing its last favorite", async () => {
   useModelPreferences.setState({ favorites: ["gemini:gemini-3-pro"] });
   await show();
   await open();
@@ -191,11 +191,12 @@ it("shows one provider's models, or the favorites, and says when there are none 
   // Within one provider the rows don't repeat its mark (ability icons still appear beside capable models).
   const nonAbilitySvgs = [...container.querySelectorAll('[aria-label="Models"] [role="radio"] svg')].filter(s => !s.closest("[data-model-abilities]"));
   expect(nonAbilitySvgs.length).toBe(1);
-  await act(async () => byLabel("Favorites").click());
+  expect(byLabel("Favorites")).toBeNull();
   expect(rows()).toEqual(["Main modelYour main model does it", "Gemini · Gemini 3 Pro"]);
   await act(async () => byLabel("Favorite Gemini · Gemini 3 Pro").click());
-  expect(rows()).toEqual(["Main modelYour main model does it"]);
-  expect(container.textContent).toContain("Star a model to find it here.");
+  expect(pressed()).toEqual(["Gemini"]);
+  expect(rows()).toEqual(["Main modelYour main model does it", "Gemini · Gemini 3 Pro"]);
+  expect(byLabel("Favorite Gemini · Gemini 3 Pro").getAttribute("aria-pressed")).toBe("false");
   await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[aria-label="Providers"] button')].find(b => b.textContent === "All")!.click());
   expect(rows()).toHaveLength(4);
 });
