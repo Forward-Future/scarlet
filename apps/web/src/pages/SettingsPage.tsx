@@ -320,7 +320,7 @@ const tabGroups = [
   [
     { id: "general", label: "General", to: "/settings" },
     { id: "models", label: "Models & accounts", to: "/settings#models" },
-    { id: "connections", label: "Connections", to: "/settings#connections" },
+    { id: "connections", label: "Linked computers", to: "/settings#connections" },
     { id: "connectors", label: "Connectors", to: "/settings#connectors" },
     { id: "media", label: "Media", to: "/settings#media" },
   ],
@@ -411,7 +411,7 @@ export function SettingsPage() {
   };
   const skillsUnread = useSkillsStore(s => s.status === "idle");
   useEffect(() => { if (skillsUnread) void useSkillsStore.getState().load(); }, [skillsUnread]);
-  // Where this computer can't be linked to others, Connections would be an empty page, so it isn't listed.
+  // Where this computer can't be linked to others, Linked computers would be an empty page, so it isn't listed.
   const { view: devices } = useDeviceList();
   const canLink = devicesAvailable && devices?.state !== "unavailable";
   const learnEnabled = useUiStore(s => !!s.alphaFeatures.learnFromVideos);

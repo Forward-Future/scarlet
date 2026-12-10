@@ -38,7 +38,7 @@
   const tabs = [
     ["General", "/settings", () => has(".talking-to-you-field") && has(".check-in-preferences") && has(".learning-preferences")],
     ["Models & accounts", "/settings#models", () => has(".task-models-list button") && has("#task-models-heading") && has("#hosts") && has("#youtube-settings button") && !has('#hosts [aria-label="Loading"]')],
-    ["Connections", "/settings#connections", () => has("#linked-settings") && has("#linked-settings button")],
+    ["Linked computers", "/settings#connections", () => has("#linked-settings") && has("#linked-settings button")],
     ["Connectors", "/settings#connectors", () => has('section[aria-label="Google Drive"] h2') && !has('section[aria-label="Google Drive"] [aria-label="Loading"]')],
     ["Media", "/settings#media", () => has(".all-media") && has(".all-media summary, .all-media-project, .all-media button") && has(".media-storage-preferences")],
     ["Skills", "/settings/skills", () => has(".skill-row a") && has(".skill-search input"), ".skill-row a", "#sk-name"],

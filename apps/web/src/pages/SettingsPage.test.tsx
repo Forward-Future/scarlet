@@ -829,28 +829,28 @@ it("hides the Learn section until Learn from videos is turned on in Alpha featur
   expect(el.textContent).toContain("Learn gallery");
 });
 
-it("gives the editor's other computers a section of their own, Connections, listed only where computers can be linked", async () => {
+it("gives the editor's other computers a section of their own, Linked computers, listed only where computers can be linked", async () => {
   const sections = () => [...el.querySelectorAll('nav[aria-label="Settings sections"] a')].map(a => a.textContent);
   linked.available = true;
   linked.view = { state: "off", device: { id: "11111111-1111-4111-8111-111111111111", name: "MacBook Pro" }, peers: [] } as unknown as LinkedDevicesView;
   await open("/settings#models");
-  expect(sections().slice(0, 5)).toEqual(["General", "Models & accounts", "Connections", "Connectors", "Media"]);
+  expect(sections().slice(0, 5)).toEqual(["General", "Models & accounts", "Linked computers", "Connectors", "Media"]);
   expect(el.querySelector("#linked-settings")).toBeNull();
-  await press("Connections");
-  expect(el.querySelector(".settings-section-title")?.textContent).toBe("Connections");
+  await press("Linked computers");
+  expect(el.querySelector(".settings-section-title")?.textContent).toBe("Linked computers");
   expect(el.querySelector("#linked-settings")).not.toBeNull();
   expect(el.querySelector("#hosts")).toBeNull();
   // A link to the card opens the section it's in.
   await act(async () => root.unmount());
   root = createRoot(el);
   await open("/settings#linked-settings");
-  expect(el.querySelector(".settings-section-title")?.textContent).toBe("Connections");
+  expect(el.querySelector(".settings-section-title")?.textContent).toBe("Linked computers");
   // Where they can't be linked there is no empty section to open.
   await act(async () => root.unmount());
   root = createRoot(el);
   linked.view = { ...linked.view, state: "unavailable" };
   await open("/settings#connections");
-  expect(sections()).not.toContain("Connections");
+  expect(sections()).not.toContain("Linked computers");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("General");
 });
 

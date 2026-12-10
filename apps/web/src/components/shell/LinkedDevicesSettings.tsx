@@ -42,14 +42,14 @@ function TailnetAccessRow({ peer, busy }: { peer: TailnetPeer; busy: boolean }) 
         <p className="text-fg mb-2"><bdi>{peer.name}</bdi> · Tailscale ID <bdi>{peer.id}</bdi></p>
         {peer.approved
           ? "This ends the connection. Neither computer will be able to open the other’s projects."
-          : "Check that this ID matches the one under This computer in Settings › Connections on the other computer. Once connected, it can open and edit your projects and sync your library."}
+          : "Check that this ID matches the one under This computer in Settings › Linked computers on the other computer. Once connected, it can open and edit your projects and sync your library."}
       </>}
       onConfirm={() => setTailnetPeerApproval(peer.id, !peer.approved)} />}
   </div>;
 }
 
 /**
- * Settings → Connections → Your other computers (the editor's design of 2026-12-01: one sign-in on each computer, nothing
+ * Settings → Linked computers → Your other computers (the editor's design of 2026-12-01: one sign-in on each computer, nothing
  * else). Sign in opens Tailscale's page in the browser; every computer signed in to the same account shows up here by
  * itself, and its projects in the Projects list. Built like the YouTube card in Accounts. A computer that goes offline
  * stays listed, with Reconnect, until it is removed or this one signs out, even while this computer's own link is down.
@@ -170,7 +170,7 @@ export function LinkedDevicesSettings() {
         <div className="linked-setting-row">
           <div>
             <h3 id="tailnet-heading" className="font-medium">Other computers on your Tailscale network</h3>
-            <small>To connect, approve each computer in the other’s Connections settings.</small>
+            <small>To connect, approve each computer in Settings › Linked computers on the other computer.</small>
           </div>
         </div>
         {/* A change of identity or approval closes any pending confirmation. */}
