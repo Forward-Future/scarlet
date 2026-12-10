@@ -2,9 +2,8 @@
  * Checks a pull request against the rules of AGENTS.md that a tool can decide, so they don't rest on whoever opens
  * or lands it remembering to look:
  *
- * - No AI model is named or credited in the branch name, the commit messages, or the pull request's title and text.
- *   The names come from the price list Scarlet ships (modelPrices.generated.ts), so this file names none itself and
- *   a new model is covered once it is priced.
+ * - Keep private early-access codenames out of the diff and pull request. Public model names are fine.
+ * - No tool credits in the branch name, commit messages, pull request title or description.
  * - CHANGELOG.md isn't edited in a pull request: a change adds its own file in changelog/, named
  *   `YYYY-MM-DD-short-slug.md`, with a line an editor can read. A file already there keeps its words.
  *
@@ -12,50 +11,37 @@
  * environment, it checks this branch against origin/main: `node .github/scripts/pr-rules.mjs`.
  */
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { dateFromFilename, parseChangelog } from "./changelog.mjs";
 
-const PRICE_LIST = "apps/server/src/repo/modelPrices.generated.ts";
-const BETWEEN = "[-._ ]?";
-const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-/**
- * What a model can be called, from the ids in the price list. An id is a name and then a version
- * (`maker-family-4-5-20260101`): any version of that name counts, written with dashes, dots or spaces, and so does
- * the name alone when it is more than one word. An id with no number in it is ordinary words and is left out.
- */
-export function modelPatterns(priceListSource) {
-  const sources = new Set();
-  for (const [, id] of priceListSource.matchAll(/^\s*"([^"]+)":\s*\{/gm)) {
-    if (!/\d/.test(id)) continue;
-    const parts = id.toLowerCase().split(/[-.]/);
-    const version = parts.findIndex(part => /^\d/.test(part));
-    if (version === 0) continue;
-    if (version < 0) {
-      // No version of its own (a letter and a number as one word): only the id as written.
-      sources.add(parts.map(escape).join(BETWEEN));
-      continue;
-    }
-    const name = parts.slice(0, version).map(escape);
-    sources.add(`${name.join(BETWEEN)}${BETWEEN}\\d[\\d.]*(?:[-. ]\\d+)*`);
-    if (name.length > 1) sources.add(name.join("[-._ ]"));
+// Even a public hash of a short codename would let someone verify guesses.
+// Keep this list in the maintainer's private checkout, away from untrusted PR jobs.
+function localFingerprints(git) {
+  try {
+    return new Set(git("config", "--local", "--get-all", "scarlet.earlyAccessFingerprint").trim().split(/\s+/));
+  } catch (error) {
+    if (error.status === 1) return new Set(); // No private list on this checkout.
+    throw error;
   }
-  return [...sources].sort().map(source => new RegExp(`(?<![a-z0-9])${source}(?![a-z0-9])`, "i"));
 }
 
-/** The model names a text holds, as written there. */
-export function modelNames(text, patterns) {
-  const found = new Set();
-  for (const line of text.split(/\r?\n/)) {
-    for (const pattern of patterns) {
-      const match = pattern.exec(line)?.[0];
-      if (match) found.add(match.trim());
+export function codenameFingerprint(word) {
+  return createHash("sha256").update("scarlet:early-access:" + word.toLowerCase()).digest("hex");
+}
+
+export function mentionsPrivateModel(text, fingerprints) {
+  if (!fingerprints?.size) return false;
+  const words = new Set(text.match(/[a-z]+/gi));
+  for (const word of words) {
+    if (fingerprints.has(codenameFingerprint(word))) return true;
+    // Source identifiers also join words in camelCase and PascalCase.
+    for (const part of word.split(/(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/)) {
+      if (part !== word && fingerprints.has(codenameFingerprint(part))) return true;
     }
   }
-  // A longer name already says the shorter one inside it.
-  return [...found].filter(name => ![...found].some(other => other !== name && other.includes(name)));
+  return false;
 }
 
 /** Lines that credit a tool for the work: a "Generated with" line, or a co-author who is nobody's own address. */
@@ -88,13 +74,13 @@ export function changelogProblems(changes) {
   return problems;
 }
 
-/**
- * Everything the pull request breaks. `changes` are its changed files, `commits` its own commits (`{ sha, message }`).
- * A pull request that only refreshes the generated price list lists the models it priced, and is let through for it.
- */
-export function pullRequestProblems({ title = "", body = "", branch = "", commits = [], changes = [], patterns }) {
-  const problems = changelogProblems(changes);
-  if (changes.length && changes.every(change => change.path === PRICE_LIST)) return problems;
+/** Do not repeat a private name in a diagnostic, even if it appears in a path or tool credit. */
+export function pullRequestProblems({ title = "", body = "", branch = "", commits = [], changes = [], addedLines = "", fingerprints }) {
+  const problems = [];
+  const safePaths = changes.filter(change => change.status === "D" || !mentionsPrivateModel(change.path, fingerprints));
+  if (safePaths.length !== changes.length) problems.push("A file name mentions an early-access model.");
+  problems.push(...changelogProblems(safePaths));
+  if (mentionsPrivateModel(addedLines, fingerprints)) problems.push("The diff mentions an early-access model.");
   const places = [
     ["The branch name", branch],
     ["The title", title],
@@ -102,9 +88,8 @@ export function pullRequestProblems({ title = "", body = "", branch = "", commit
     ...commits.map(({ sha, message }) => [`Commit ${sha.slice(0, 9)}`, message]),
   ];
   for (const [place, text] of places) {
-    const names = modelNames(text, patterns);
-    if (names.length) problems.push(`${place} names a model (${names.map(name => `“${name}”`).join(", ")}). Models aren't named in a pull request.`);
-    for (const line of toolCredits(text)) problems.push(`${place} credits a tool (“${line}”). Take the line out.`);
+    if (mentionsPrivateModel(text, fingerprints)) problems.push(`${place} mentions an early-access model.`);
+    if (toolCredits(text).length) problems.push(`${place} credits a tool. Remove the credit.`);
   }
   return problems;
 }
@@ -126,11 +111,14 @@ function main() {
       const [sha, message] = entry.split("\x00");
       return { sha, message };
     });
-  const patterns = modelPatterns(readFileSync(join(root, PRICE_LIST), "utf8"));
+  const fingerprints = localFingerprints(git);
+  const addedLines = fingerprints.size ? git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U0", `${base}...${head}`)
+    .split("\n").filter(line => line.startsWith("+") && !line.startsWith("+++ ")).join("\n") : "";
   const problems = pullRequestProblems({
-    title: process.env.PR_TITLE, body: process.env.PR_BODY, branch: branch === "HEAD" ? "" : branch, commits, changes, patterns,
+    title: process.env.PR_TITLE, body: process.env.PR_BODY, branch: branch === "HEAD" ? "" : branch, commits, changes, addedLines, fingerprints,
   });
 
+  if (!fingerprints.size) console.log("No private list configured. Review early-access details by hand.");
   if (!problems.length) {
     console.log(`Pull request rules: nothing to fix (${commits.length} commit(s), ${changes.length} changed file(s)).`);
     return;

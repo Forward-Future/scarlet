@@ -1,7 +1,6 @@
 name: Pull request rules
 
-# The rules of AGENTS.md a tool can decide (.github/scripts/pr-rules.mjs): no AI model named or credited in the branch
-# name, the commit messages, the title or the description, and the changelog changed only by adding a file.
+# Check tool credits and the changelog. Private early-access checks run on the maintainer’s computer.
 # It is a workflow of its own so that editing the title or description runs it again without restarting the builds.
 
 on:
