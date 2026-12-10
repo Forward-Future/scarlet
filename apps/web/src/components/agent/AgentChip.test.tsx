@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes } from "react-router-dom";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { AgentHost } from "@scarlet/shared";
 import * as client from "../../lib/client";
@@ -92,9 +92,6 @@ it("saves project choices without changing the default and recovers from a faile
   expect(useUiStore.getState().agent).toEqual({ ...tuned, serviceTier: "priority" });
   expect(saveDefault).not.toHaveBeenCalled();
   expect(container.textContent).not.toMatch(/app default|This project only|Keep for this project/i);
-  await click(byLabel("Model settings"));
-  expect(container.textContent).not.toContain("Set as app default");
-  await click(byLabel("Model settings"));
   save.mockRejectedValueOnce(new Error("Connection lost."));
   await click(byLabel("Codex · gpt-6-astra"));
   expect(container.querySelector('[role="alert"]')?.textContent).toContain("Connection lost.");
@@ -105,17 +102,37 @@ it("saves project choices without changing the default and recovers from a faile
   expect(saveDefault).not.toHaveBeenCalled();
 });
 
-it("refreshes the open picker and shares one discovery with Settings while preserving model preferences", async () => {
-  const oldModels = ["gpt-6.1-sol", "gpt-6-luna", "gpt-6-astra"];
-  const { container, root, hostStatus, discover, readHosts } = setupModelRefresh(modelHost(oldModels));
+it.each(["local", "linked"])("opens Models & accounts in one click from a %s project", async (computer) => {
+  const { container, root } = setupModelRefresh(buildDb().hosts[0]!);
+  if (computer === "linked") vi.spyOn(client, "activeDevice", "get").mockReturnValue("2f1b15a7-5282-4989-9b16-2fb18f7114c5");
+  const router = createMemoryRouter([
+    { path: "/p/:id", element: <AgentChip variant="header" modelScope="project" /> },
+    { path: "/settings", element: <SettingsPage /> },
+  ], { initialEntries: ["/p/test"] });
+  await act(async () => root.render(<RouterProvider router={router} />));
+  await act(() => container.querySelector<HTMLButtonElement>(".simple-model")!.click());
+  const picker = container.querySelector('[aria-label="Model selector"]')!;
+  expect(!!picker.querySelector("[data-model-computer]")).toBe(computer === "linked");
+  const settings = picker.querySelector<HTMLElement>('[aria-label="Model settings"]')!;
+  expect(settings.title).toBe(computer === "linked" ? "Model settings on this computer" : "Model settings");
+  expect(settings.hasAttribute("aria-haspopup")).toBe(false);
+  await act(async () => settings.click());
+  expect(router.state.location).toMatchObject({ pathname: "/settings", hash: "#models" });
+  expect(container.querySelector('[aria-label="Model selector"]')).toBeNull();
+  expect(container.querySelector(".settings-section-title")?.textContent).toBe("Models & accounts");
+  expect(useUiStore.getState().agentSetupOpen).toBe(false);
+});
+
+it("shares one discovery between the empty picker and Settings while preserving model preferences", async () => {
+  const { container, root, hostStatus, discover, readHosts } = setupModelRefresh(modelHost([]));
   readHosts.mockResolvedValue({ hosts: [modelHost(["gpt-6.1-sol", "gpt-6-luna", "gpt-6.2-sol", "studio-model"])] });
   let finishDiscovery!: (value: HostStatus) => void;
   discover.mockReturnValueOnce(new Promise(resolve => { finishDiscovery = resolve; }));
-  await act(() => root.render(<MemoryRouter><AgentChip /><ModelSettings /></MemoryRouter>));
+  await act(() => root.render(<MemoryRouter><AgentChip variant="icon" /><ModelSettings /></MemoryRouter>));
   const trigger = container.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
   await act(() => trigger.click());
   const picker = container.querySelector('[aria-label="Model selector"]')!;
-  await act(() => picker.querySelector<HTMLButtonElement>('[aria-label="Model settings"]')!.click());
+  expect(picker.querySelector('a[href="/settings#models"]')?.textContent).toBe("Model settings");
   const refreshPicker = refreshButton(picker);
   const refreshSettings = refreshButton(container.querySelector("section")!);
   try {
@@ -124,18 +141,17 @@ it("refreshes the open picker and shares one discovery with Settings while prese
     expect(readHosts).not.toHaveBeenCalled();
     expect(refreshPicker.disabled).toBe(true);
     expect(refreshSettings.disabled).toBe(true);
-    expect(picker.querySelector('[aria-label="Codex · gpt-6-astra"]')).toBeTruthy();
+    expect(picker.querySelector('[aria-label="Models"]')).toBeNull();
   } finally {
     await act(() => finishDiscovery(hostStatus));
   }
   expect(readHosts).toHaveBeenCalledTimes(1);
   expect(trigger.getAttribute("aria-expanded")).toBe("true");
   expect(picker.querySelector('[role="status"]')?.textContent).toContain("Models refreshed");
-  expect(refreshPicker.disabled).toBe(false);
+  expect(picker.contains(refreshPicker)).toBe(false);
   expect(refreshSettings.disabled).toBe(false);
   expect(picker.querySelector('[aria-label="Codex · gpt-6.2-sol"]')).toBeTruthy();
   expect(picker.querySelector('[aria-label="Codex · studio-model · Custom"]')).toBeTruthy();
-  expect(picker.querySelector('[aria-label="Codex · gpt-6-astra"]')).toBeNull();
   expect(picker.querySelector('[aria-label="Codex · gpt-6-luna"]')).toBeNull();
   expect(picker.querySelector('[aria-label="Favorite Codex · gpt-6.1-sol"]')?.getAttribute("aria-pressed")).toBe("true");
   expect(picker.querySelector('[aria-label="Codex · gpt-6.1-sol"]')?.getAttribute("aria-checked")).toBe("true");
@@ -595,8 +611,7 @@ it("shares provider-scoped visibility and favorites between Settings and the pic
     await click(button("Codex · Shared"));
     expect(picker().textContent).toContain("Shared");
     expect(container.querySelector('[aria-label="Models"] [role="radio"]')?.textContent).toContain("New model");
-    await click(button("Model settings"));
-    await click(container.querySelector<HTMLAnchorElement>('a[href="/settings#models"]')!);
+    await click(container.querySelector<HTMLAnchorElement>('a[aria-label="Model settings"]')!);
     await click(button("Show Codex · Shared in selector"));
     await click(button("Claude Code"));
     expect(button("Show Claude Code · Shared in selector").getAttribute("aria-checked")).toBe("true");
@@ -807,13 +822,6 @@ it("reflects each selected model's actual available efforts and speeds in the tu
     expect(byLabel("Codex · GPT-5.4")).toBeTruthy();
     expect(byLabel("Claude Code · Opus")).toBeTruthy();
     expect(byLabel("Gemini · Gemini 2.5 Pro")).toBeTruthy();
-
-    // Layered Escape closes gear menu -> search -> picker in order.
-    await click(byLabel("Model settings"));
-    expect(container.querySelector('[role="menu"][aria-label="Model settings"]')).toBeTruthy();
-    await press("Escape");
-    expect(container.querySelector('[role="menu"][aria-label="Model settings"]')).toBeNull();
-    expect(trigger.getAttribute("aria-expanded")).toBe("true");
 
     // Typing a printable character jumps straight into inline search.
     await press("k");

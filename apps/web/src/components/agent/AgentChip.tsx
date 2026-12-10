@@ -182,7 +182,6 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   const setModelTuning = useModelPreferences((s) => s.setModelTuning);
   const [search, setSearch] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
-  const [gearOpen, setGearOpen] = useState(false);
   const [drawer, setDrawer] = useState<"none" | "tune" | "quota">("none");
   const setAppModel = useUiStore((s) => s.setAgent);
   const localHost = useLocalHost();
@@ -204,8 +203,6 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const searchField = useRef<HTMLInputElement>(null);
-  const gearButton = useRef<HTMLButtonElement>(null);
-  const gearMenu = useRef<HTMLDivElement>(null);
   const [scope, setScope] = useState<ModelScope>();
   const providers = agents.filter(a => choices.some(m => m.agent === a.id)).map(a => a.id);
   const active: ModelScope = scope === "all" || scope === "favorites"
@@ -243,26 +240,16 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   useEffect(() => {
     if (!open) return;
     const onMouseDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (!ref.current?.contains(target)) {
-        setOpen(false);
-        return;
-      }
-      if (gearOpen && !gearMenu.current?.contains(target) && !gearButton.current?.contains(target)) {
-        setGearOpen(false);
-      }
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
     };
-    // Esc closes layered menus first (gear -> search -> picker) and nothing behind the picker:
+    // Esc closes search before the picker, and nothing behind the picker:
     // left to go on, the same press also cancels the dialog the picker sits in, such as a note.
     const esc = (e: KeyboardEvent) => {
       // While an input method composes in the search, Esc is its own.
       if (e.key !== "Escape" || isComposing(e)) return;
       e.preventDefault();
       e.stopPropagation();
-      if (gearOpen) {
-        setGearOpen(false);
-        gearButton.current?.focus();
-      } else if (searchOpen) {
+      if (searchOpen) {
         setSearch("");
         setSearchOpen(false);
         panel.current?.focus();
@@ -277,10 +264,11 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
       document.removeEventListener("mousedown", onMouseDown);
       window.removeEventListener("keydown", esc);
     };
-  }, [open, gearOpen, searchOpen]);
+  }, [open, searchOpen]);
 
   const remote = Boolean(activeDevice) && !showsThisComputer();
   const remoteComputerName = remote ? activeComputer.name : undefined;
+  const settingsTitle = remote ? "Model settings on this computer" : "Model settings";
   const discoveringHost = hasDiscoveringHost(hosts);
   const localAgents = remote ? [] : (localHost?.agents ?? []);
 
@@ -461,7 +449,6 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
             setScope(selected?.agent ?? "all");
             setSearch("");
             setSearchOpen(false);
-            setGearOpen(false);
             setDrawer("none");
             modelRefresh.clear();
             if (emptyCatalog && !iconOnly) void modelRefresh.refresh();
@@ -510,7 +497,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
             const target = event.target as HTMLElement;
             // Type any printable character while the selector is focused to jump straight into search.
             if (
-              choices.length > 0 && !searchOpen && !gearOpen &&
+              choices.length > 0 && !searchOpen &&
               event.key.length === 1 && event.key !== " " &&
               !event.ctrlKey && !event.metaKey && !event.altKey &&
               target.tagName !== "INPUT" && target.tagName !== "TEXTAREA"
@@ -570,103 +557,30 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
               <div className="border-t border-line/60 px-3 py-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
                   <ModelRefreshButton action={modelRefresh} />
-                  {inProject ? <>
-                    <button type="button" className="text-[12px] whitespace-nowrap text-muted hover:text-fg" onClick={() => { setOpen(false); setSetupOpen("models"); }}>{remote ? `Models on ${remoteComputerName}…` : "Manage models…"}</button>
-                    <button type="button" className="text-[12px] whitespace-nowrap text-dim hover:text-muted" onClick={() => { setOpen(false); setSetupOpen(true); }}>{remote ? `Providers on ${remoteComputerName}…` : "Manage sign-in…"}</button>
-                  </> : <>
-                    <Link to="/settings#models" className="text-[12px] whitespace-nowrap text-muted hover:text-fg" onClick={() => setOpen(false)}>Manage models…</Link>
-                    <Link to="/settings#hosts" className="text-[12px] whitespace-nowrap text-dim hover:text-muted" onClick={() => setOpen(false)}>Manage sign-in…</Link>
-                  </>}
+                  <Link to="/settings#models" title={settingsTitle} className="text-[12px] whitespace-nowrap text-muted hover:text-fg" onClick={() => setOpen(false)}>Model settings</Link>
                 </div>
                 <ModelRefreshFeedback action={modelRefresh} />
               </div>
             </>
           ) : (
             <>
-              <div className="relative flex h-[39px] shrink-0 items-center gap-1 border-b border-line/60 px-2">
+              <div className="flex h-[39px] shrink-0 items-center gap-1 border-b border-line/60 px-2">
                 {searchOpen ? (
                   <ModelSearch inputRef={searchField} value={search} onChange={setSearch}
                     onClose={() => { setSearch(""); setSearchOpen(false); panel.current?.focus(); }} />
                 ) : (
                   <ModelScopeBar providers={providers} agents={agents} active={active}
-                    onScope={(next) => { setScope(next); setGearOpen(false); }}
-                    onSearch={() => { setGearOpen(false); setSearchOpen(true); }}>
-                    <button
-                      ref={gearButton}
-                      type="button"
+                    onScope={setScope} onSearch={() => setSearchOpen(true)}>
+                    <Link
+                      to="/settings#models"
                       aria-label="Model settings"
-                      aria-haspopup="menu"
-                      aria-expanded={gearOpen}
-                      title="Model settings"
-                      onClick={() => setGearOpen((v) => !v)}
-                      className={`flex size-[26px] items-center justify-center rounded-md transition-colors ${gearOpen ? "bg-raised text-fg" : "text-muted hover:bg-raised hover:text-fg"}`}
+                      title={settingsTitle}
+                      onClick={() => setOpen(false)}
+                      className="flex size-[26px] items-center justify-center rounded-md text-muted transition-colors hover:bg-raised hover:text-fg"
                     >
                       <Icon name="settings" size={13} />
-                    </button>
+                    </Link>
                   </ModelScopeBar>
-                )}
-
-                {gearOpen && (
-                  <div
-                    ref={gearMenu}
-                    role="menu"
-                    aria-label="Model settings"
-                    // The shared menu's surface and rows (Dropdown, MENU_ITEM_CLASS), as the header's ⋯ menu has.
-                    className="absolute right-2 top-[38px] z-20 min-w-44 card shadow-2xl p-1"
-                  >
-                    {inProject ? (
-                      <>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className={`${MENU_ITEM_CLASS} text-fg hover:bg-raised whitespace-nowrap`}
-                          onClick={() => { setGearOpen(false); setOpen(false); setSetupOpen("models"); }}
-                        >
-                          {remote ? `Models on ${remoteComputerName}…` : "Manage models…"}
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className={`${MENU_ITEM_CLASS} text-fg hover:bg-raised whitespace-nowrap`}
-                          onClick={() => { setGearOpen(false); setOpen(false); setSetupOpen(true); }}
-                        >
-                          {remote ? `Providers on ${remoteComputerName}…` : "Manage sign-in…"}
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <Link
-                          to="/settings#models"
-                          role="menuitem"
-                          className={`${MENU_ITEM_CLASS} text-fg hover:bg-raised`}
-                          onClick={() => { setGearOpen(false); setOpen(false); }}
-                        >
-                          Manage models…
-                        </Link>
-                        <Link
-                          to="/settings#hosts"
-                          role="menuitem"
-                          className={`${MENU_ITEM_CLASS} text-fg hover:bg-raised`}
-                          onClick={() => { setGearOpen(false); setOpen(false); }}
-                        >
-                          Manage sign-in…
-                        </Link>
-                      </>
-                    )}
-                    <div className="my-1 border-t border-line" role="separator" />
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={modelRefresh.busy}
-                      className={`${MENU_ITEM_CLASS} text-fg`}
-                      onClick={() => void modelRefresh.refresh()}
-                    >
-                      <span className={modelRefresh.busy ? "inline-flex animate-spin" : "inline-flex"}>
-                        <Icon name="refresh" size={12} />
-                      </span>
-                      {modelRefresh.busy ? "Refreshing…" : "Refresh models"}
-                    </button>
-                  </div>
                 )}
               </div>
 
@@ -702,7 +616,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
                           effortTitle,
                           speedOptions,
                           speedSummary,
-                          onOpen: () => { setGearOpen(false); setDrawer("tune"); },
+                          onOpen: () => setDrawer("tune"),
                         })
                       ) : (
                         <span className="flex-1" />
@@ -715,7 +629,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
                           pillText: quotaPillText,
                           low: activeQuotaLow,
                           title: activeQuotaTitle,
-                          onOpen: () => { setGearOpen(false); setDrawer("quota"); },
+                          onOpen: () => setDrawer("quota"),
                         })
                       )}
                     </div>
