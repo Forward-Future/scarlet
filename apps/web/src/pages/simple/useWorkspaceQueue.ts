@@ -40,6 +40,7 @@ interface QueueOptions {
   rootOf: (task: Task) => string;
   mapSpot: SpotRangeMapper;
   paused?: boolean;
+  drafting?: boolean;
   pass?: OpenPass;
   spots: readonly { task: Task; original: TimeRange; range?: TimeRange }[];
   cutName: (context: Task["context"]) => string | undefined;
@@ -94,7 +95,7 @@ function requestStatus(task: Task, now: number, wait: Wait | undefined, files: F
 
 /** The engine decides which requests can start. Describe its answers once for both Working and the chat.
  * A resumed request keeps its original conversation, so it needs a status even when it has no queued bubble. */
-export function useWorkspaceQueue({ projectId, tasks, changes, rootOf, mapSpot, paused, pass, spots, cutName }: QueueOptions) {
+export function useWorkspaceQueue({ projectId, tasks, changes, rootOf, mapSpot, paused, drafting, pass, spots, cutName }: QueueOptions) {
   const queue = useMemo(() => projectQueue(tasks, changes, mapSpot), [tasks, changes, mapSpot]);
   const queued = useMemo(() => queue.ordered().filter(t => waitingToStart(t) && rootOf(t) === t.id), [queue, rootOf]);
   const answeredPassId = pass && !pass.calls.some(c => c.state === "open") ? pass.change.id : undefined;
@@ -108,7 +109,7 @@ export function useWorkspaceQueue({ projectId, tasks, changes, rootOf, mapSpot, 
     const reason = blockers.get(task.id);
     return !reason?.hold && !reason?.wait;
   });
-  const files = useFilesOnTheWay(projectId, unblocked.some(task => heldForFiles(task, [{ since: "" }]).length));
+  const files = useFilesOnTheWay(projectId, drafting || unblocked.some(task => heldForFiles(task, [{ since: "" }]).length));
 
   // Change “Starting…” to “Waiting for an agent” even when nothing else redraws the workspace.
   const [now, setNow] = useState(() => Date.now());
@@ -135,5 +136,7 @@ export function useWorkspaceQueue({ projectId, tasks, changes, rootOf, mapSpot, 
   // Only new requests have queued bubbles. Keep the chat actions stable while their explanations are unchanged.
   const words = new Map(queued.map(t => [t.id, byId.get(t.id)?.status?.word]));
   const queueStatusKey = queued.map(t => `${t.id}:${byId.get(t.id)?.status?.line ?? ""}`).join("|");
-  return { queued, byId, nextQueuedId, queuedWord: (id: string) => words.get(id), queueStatusKey };
+  const transfer = !files.length ? undefined
+    : queued.some(task => byId.get(task.id)?.waitingForFiles) ? "queued" as const : "pending" as const;
+  return { queued, byId, transfer, nextQueuedId, queuedWord: (id: string) => words.get(id), queueStatusKey };
 }

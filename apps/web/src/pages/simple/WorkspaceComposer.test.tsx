@@ -70,6 +70,42 @@ async function press(key: string, init?: KeyboardEventInit) {
   return event.defaultPrevented;
 }
 
+it("explains the transfer as the editor types and confirms a queued request only after sending", async () => {
+  const createTask = vi.fn().mockResolvedValue({ ...answered, state: "queued" });
+  useProjectStore.setState({ createTask });
+  const notice = () => container.querySelector('.composer-box [role="status"]')?.textContent;
+  await show({ transfer: "pending" });
+  expect(notice()).toBeUndefined();
+  await act(() => useUiStore.getState().setAgentDraft("Tighten the interview"));
+  expect(notice()).toBe("Send now. Scarlet will start after the transfer finishes.");
+  expect(createTask).not.toHaveBeenCalled();
+  await show();
+  expect(notice()).toBeUndefined();
+  expect(field().value).toBe("Tighten the interview");
+  await show({ transfer: "pending" });
+  await press("Enter");
+  expect(createTask).toHaveBeenCalledOnce();
+  expect(field().value).toBe("");
+  expect(notice()).toBeUndefined();
+  await show({ transfer: "queued" });
+  expect(notice()).toBe("Request queued until the transfer finishes.");
+  await show();
+  expect(notice()).toBeUndefined();
+});
+
+it("keeps transfer notices out of notes, answers, revisions and queued rewrites", async () => {
+  useUiStore.setState({ agentDraft: "Leave it in" });
+  const notice = () => container.querySelector(".composer-transfer");
+  await show({ transfer: "queued", notes: { mediaId: "video", name: "Interview", onEditInstead: vi.fn() } });
+  expect(notice()).toBeNull();
+  await show({ transfer: "queued", thread: buildThreads(current).find(t => t.question) });
+  expect(notice()).toBeNull();
+  await show({ transfer: "queued", selectedEdit: { changeId: "edit", time: 1, clipIds: [] } });
+  expect(notice()).toBeNull();
+  await show({ transfer: "queued", rewording: { id: "queued", text: "New words", onChange: vi.fn(), onSave: vi.fn(), onCancel: vi.fn() } });
+  expect(notice()).toBeNull();
+});
+
 it("offers just the latest reply when enabled and makes Tab an editable draft, never a send", async () => {
   const createTask = vi.fn().mockResolvedValue(answered);
   useProjectStore.setState({ createTask });

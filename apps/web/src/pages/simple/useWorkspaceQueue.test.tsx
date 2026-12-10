@@ -50,6 +50,22 @@ it("updates both labels when a request has waited 15 seconds without another pro
   expect(queue.queueStatusKey).not.toBe(key);
 });
 
+it("checks for transfers while drafting, then follows the actual hold on the sent request", async () => {
+  files = [{ since: createdAt, sent: 1, total: 2 }];
+  await draw([]);
+  expect(queue.transfer).toBeUndefined();
+  await draw([], { drafting: true });
+  expect(queue.transfer).toBe("pending");
+  const tasks = [request("new")];
+  await draw(tasks);
+  expect(queue.transfer).toBe("queued");
+  await draw([request("new", { startsBeforeCalls: true })]);
+  expect(queue.transfer).toBeUndefined();
+  files = [];
+  await draw(tasks);
+  expect(queue.transfer).toBeUndefined();
+});
+
 it("counts only files chosen before the request and hides the start action when paused", async () => {
   files = [
     { since: createdAt, sent: 1, total: 2 },
