@@ -1,5 +1,6 @@
 import { z } from "zod/v3";
 import {
+  canHear,
   learnSessionTarget,
   TaskLearnDraft,
   type AgentCapabilities,
@@ -242,7 +243,7 @@ export function registerLearnTools(deps: LearnToolsDeps) {
         const path = await writeArtifact(fileName, bytes);
         // Reference extraction caps the returned clip at 120 seconds, even for a longer request.
         if (bytes.length) await deps.helperDelivery({ learnSessionId: sid, learnVideoId: videoId, from, to: Math.min(to, from + 120),
-          slow, audio: (slow ?? 1) === 1, video: true });
+          slow, audio: canHear(caps) && (slow ?? 1) === 1, video: true });
         return json({ path, videoId, from, to, ...(slow && { slow }), bytes: bytes.byteLength });
       },
     );

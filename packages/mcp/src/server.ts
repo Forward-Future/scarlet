@@ -11,6 +11,7 @@ import { z } from "zod/v3";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   agentCapabilities,
+  taskCapabilities,
   apiPathId,
   isProjectEditTask,
   ScarletApiError,
@@ -238,7 +239,9 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
   if (ctx.task && ctx.task.projectId !== activeProjectId) throw new Error("Task belongs to a different project");
   // A request is launched with its harness's own shell, file and web tools; a run that edits no video (a side check, a
   // skill's revision) with Scarlet's alone, and a client Scarlet didn't launch as it says of itself.
-  const harness = ctx.capabilities ?? agentCapabilities(ctx.agent, undefined, ctx.author?.model);
+  const harness = ctx.capabilities ?? (ctx.task && (!ctx.agent || ctx.task.agent === ctx.agent)
+    ? taskCapabilities(ctx.task)
+    : agentCapabilities(ctx.agent, undefined, ctx.author?.model));
   // A listen has its harness's file tools too, since Gemini hears a passage only by opening its file (`taskPrompt`). A
   // hand-off edits the video for its request, with the tools a request has.
   const caps = ctx.task && (isProjectEditTask(ctx.task) || ctx.task.kind === "listen_check" || ctx.task.kind === "image_generate" || ctx.task.kind === "watch_review_check" || ctx.task.kind === "hand_off" || ctx.task.kind === "learn_from_video") ? workspaceCapabilities(harness) : harness;
@@ -522,12 +525,10 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       tool, client, projectId, caps, task: ctx.task, session, errors,
     });
 
-    // The longest passage of the edit this run hears at once: its own ears, a model that listens for it, or a clip it
-    // watches with sound. The closing check lists the joins it hasn't heard.
+    // Only sound inputs or a listening helper let this run check joins by ear.
     const hears = listening(caps, true);
     const listenSeconds = hears && offers("source_audio") ? hears.most
-      : ctx.listener && ctx.taskId && ctx.task && isProjectEditTask(ctx.task) ? SOURCE_AUDIO_MOST
-      : watching(caps, true) && offers("watch_video") ? SOURCE_AUDIO_MOST : undefined;
+      : ctx.listener && ctx.taskId && ctx.task && isProjectEditTask(ctx.task) ? SOURCE_AUDIO_MOST : undefined;
     registerDialogueTools({
       listenSeconds,
       tool, client, projectId, taskId: ctx.taskId, taskStartedAt: ctx.taskStartedAt,
