@@ -262,7 +262,8 @@ export function createContext(options: ServerOptions): Omit<Ctx, "renders"> {
   const shutdown = new AbortController();
   const log = options.log ?? ((m: string) => console.log(m));
   if (bundledWhisper && process.platform === "linux") {
-    log(`[whisper] Bundled CPU runtime: ${basename(dirname(bundledWhisper)) === "whisper-cpu" ? "AVX2" : "baseline"}`);
+    const optimized = process.arch === "arm64" ? "ARM dot product + FP16" : "AVX2";
+    log(`[whisper] Bundled CPU runtime: ${basename(dirname(bundledWhisper)) === "whisper-cpu" ? optimized : "baseline"}`);
   } else if (!bundledWhisper && whisperCli) {
     log(`[whisper] Using development runtime: ${whisperCli}`);
   }

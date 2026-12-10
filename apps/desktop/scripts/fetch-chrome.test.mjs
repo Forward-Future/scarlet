@@ -3,13 +3,18 @@ import { mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BUILDS, CHROME_VERSION, chromeExecutable, installedChrome } from "./fetch-chrome.mjs";
+import { BUILDS, CHROME_VERSION, SYSTEM_CHROME_TARGETS, chromeExecutable, installedChrome } from "./fetch-chrome.mjs";
+import { HOST_TRIPLES } from "./targets.mjs";
 
 test("pins one headless shell build for every desktop target", () => {
   assert.deepEqual(Object.keys(BUILDS).sort(), ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]);
   for (const { sha256 } of Object.values(BUILDS)) assert.match(sha256, /^[0-9a-f]{64}$/);
   assert.equal(chromeExecutable("x86_64-pc-windows-msvc"), "chrome-headless-shell.exe");
   assert.equal(chromeExecutable("aarch64-apple-darwin"), "chrome-headless-shell");
+});
+
+test("every target Scarlet builds for either pins a headless shell or uses the system's browser", () => {
+  assert.deepEqual([...Object.keys(BUILDS), ...SYSTEM_CHROME_TARGETS].sort(), Object.values(HOST_TRIPLES).sort());
 });
 
 test("a fetched folder counts only for its own target and pinned archive, and survives re-signing", t => {

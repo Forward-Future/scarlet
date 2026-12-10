@@ -47,6 +47,38 @@ fn build_frames(manifest: &Path, target: &str) {
     }
 }
 
+/// The Linux bundle copies its programs as resources (tauri.linux.conf.json), and Tauri merges configs per OS, not per
+/// CPU. So the config names arch-neutral paths in linux/bin, linked here to this target's builds. Tauri follows the links
+/// when it copies resources.
+#[cfg(unix)]
+fn stage_linux_sidecars(manifest: &Path, target: &str) {
+    let staged = manifest.join("linux/bin");
+    std::fs::create_dir_all(staged.join("whisper-cpu")).expect("create the staged Linux programs folder");
+    // Leave a correct link alone: `tauri dev` watches this folder, and rewriting it would rebuild the app forever.
+    let link = |from: String, to: PathBuf| {
+        if std::fs::read_link(&to).is_ok_and(|current| current == Path::new(&from)) {
+            return;
+        }
+        let _ = std::fs::remove_file(&to);
+        std::os::unix::fs::symlink(from, to).expect("link a staged Linux program");
+    };
+    for name in ["scarlet-engine", "whisper-cli", "scarlet-net"] {
+        link(format!("../../binaries/{name}-{target}"), staged.join(name));
+    }
+    let cpu = if target == "aarch64-unknown-linux-gnu" { "whisper-cli-arm64" } else { "whisper-cli" };
+    let program = manifest.join("binaries/whisper-cpu").join(cpu);
+    if !program.exists() {
+        std::fs::create_dir_all(program.parent().unwrap()).expect("create optimized runtime directory");
+        std::fs::write(&program, b"").expect("create development placeholder");
+    }
+    link(format!("../../../binaries/whisper-cpu/{cpu}"), staged.join("whisper-cpu/whisper-cli"));
+}
+
+#[cfg(not(unix))]
+fn stage_linux_sidecars(_: &Path, target: &str) {
+    panic!("build the {target} package on Linux");
+}
+
 fn main() {
     let target = std::env::var("TARGET").unwrap_or_default();
     println!("cargo:rustc-env=SCARLET_BUILD_TARGET={target}");
@@ -73,14 +105,6 @@ fn main() {
     if std::fs::read_dir(&chrome).map(|mut entries| entries.next().is_none()).unwrap_or(true) {
         let _ = std::fs::write(chrome.join("README.txt"), "Run pnpm desktop:chrome to fetch the headless browser Scarlet renders motion graphics with.\n");
     }
-    if target == "x86_64-unknown-linux-gnu" {
-        let cpu = dir.join("whisper-cpu");
-        std::fs::create_dir_all(&cpu).expect("create optimized Whisper runtime directory");
-        let program = cpu.join("whisper-cli");
-        if !program.exists() {
-            std::fs::write(program, b"").expect("create development Whisper placeholder");
-        }
-    }
     // Windows bundles the GPU builds of whisper-cli and the speaker runtime from these folders (tauri.windows.conf.json),
     // so they are never empty, with or without the GPU builds.
     for (name, note) in [("whisper-gpu", "the Vulkan whisper-cli"), ("speaker-gpu", "the DirectML speaker runtime")] {
@@ -97,6 +121,9 @@ fn main() {
             println!("cargo:warning=sidecar {} not found; writing an empty placeholder (README.md, Desktop app: `pnpm desktop:ffmpeg` and `build:sea`)", sidecar.display());
             let _ = std::fs::write(&sidecar, b"");
         }
+    }
+    if target.contains("-linux-") {
+        stage_linux_sidecars(&manifest, &target);
     }
     println!("cargo:rerun-if-env-changed=SCARLET_RELEASE_CHANNEL");
     println!("cargo:rerun-if-changed=binaries");

@@ -19,7 +19,7 @@ vi.mock("@scarlet/render", async actual => {
   const render = await actual<typeof import("@scarlet/render")>();
   return { ...render, hashFile: (...args: Parameters<typeof render.hashFile>) => { hashing.count++; return render.hashFile(...args); } };
 });
-import { BUNDLED_WHISPER_CPP, LocalWhisperModel, bundledWhisperCli, bundledWhisperGpu, bundledWhisperModel, devWhisperCli, parseRetryAfterMs, renameWithRetry, supportsWhisperAvx2 } from "./localModel.js";
+import { BUNDLED_WHISPER_CPP, LocalWhisperModel, bundledWhisperCli, bundledWhisperGpu, bundledWhisperModel, devWhisperCli, parseRetryAfterMs, renameWithRetry, supportsWhisperArm, supportsWhisperAvx2 } from "./localModel.js";
 
 const bytes = Buffer.from("test model");
 const model = { name: "test.bin", url: "https://example.invalid/test.bin", size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
@@ -129,6 +129,19 @@ it("falls back in dev to SCARLET_WHISPER_CLI or a usable whisper-cli on PATH, ne
   expect(devWhisperCli({ SCARLET_WHISPER_CLI: join(dir, "missing"), PATH: pathList }, false)).toBe(onPath);
   // Packaged SEA builds never fall back outside the bundle.
   expect(devWhisperCli({ SCARLET_WHISPER_CLI: explicit, PATH: pathList }, true)).toBeUndefined();
+});
+
+it("requires dot product and both forms of half precision on every ARM core", () => {
+  const flags = ["asimddp", "fphp", "asimdhp"];
+  const core = (n: number, features: string[]) => `processor\t: ${n}\nFeatures\t: fp asimd ${features.join(" ")}`;
+  const info = core(0, flags) + "\n\n";
+  expect(supportsWhisperArm(info + core(1, flags))).toBe(true);
+  for (const flag of flags) {
+    expect(supportsWhisperArm(info + core(1, flags.filter(f => f !== flag)))).toBe(false);
+  }
+  expect(supportsWhisperArm(info + "processor : 1")).toBe(false);
+  expect(supportsWhisperArm(core(0, []))).toBe(false);
+  expect(supportsWhisperArm("")).toBe(false);
 });
 
 it("selects Linux's optimized Whisper only on CPUs that can run it", async () => {
