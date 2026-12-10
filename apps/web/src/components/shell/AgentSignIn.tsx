@@ -13,6 +13,8 @@ import { errorMessage, IS_MOCK } from "../../lib/client";
 import { AGENT_LABEL, isConfiguredAgent, useHostsStore } from "../../stores/hosts";
 import { InlineError, Spinner } from "../ui/primitives";
 import { followDesktop } from "./followDesktop";
+import { useUiStore } from "../../stores/ui";
+import { useModelPreferences } from "../../stores/modelPicker";
 
 type SignInAgent = "claude" | "codex" | "gemini";
 
@@ -47,13 +49,18 @@ function capitalize(s: string) {
 // The first screen can close (including when opening the sample) before the desktop process
 // reports its result. Follow only this login, even if a different account signs in meanwhile.
 const watching = new Map<string, () => void>();
-function followFirstLogin(agent: string, progress: (step: OnboardingStep) => void) {
+function followFirstLogin(agent: SignInAgent, progress: (step: OnboardingStep) => void) {
   progress("sign_in_waiting");
   const stop = followDesktop<AgentLoginStatus>(
     on => desktop.onAgentLogin(s => { if (s.agent === agent) on(s); }),
     () => desktop.agentLoginStatus(agent),
     s => {
       if (s.state === "waiting") return;
+      // The catalog may arrive later. Remember the plan, leaving its model up to the live picker.
+      if (s.state === "done") {
+        const ui = useUiStore.getState();
+        if (!ui.agentSelected && !useModelPreferences.getState().defaultProjectModel) ui.setAgent({ agent });
+      }
       progress(s.state === "done" ? "signed_in" : s.state === "failed" ? "sign_in_failed" : "cancelled");
       dispose();
     },

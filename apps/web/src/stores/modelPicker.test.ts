@@ -15,6 +15,46 @@ it("starts with a visible model and its remembered settings when no model has be
     .toEqual({ agent: "claude", model: "opus" });
 });
 
+it("starts a new project with a connected model when a saved GPT model is gone", () => {
+  const agents: OnlineAgent[] = [
+    { id: "claude", models: ["opus"], hostNames: ["Studio"], modelLabels: {}, modelOptions: {} },
+    { id: "gemini", models: ["video"], hostNames: ["Studio"], modelLabels: {}, modelOptions: {} },
+  ];
+  const saved = { agent: "codex", model: "gpt-retired", effort: "high", serviceTier: "priority" } as const;
+  const prefs = useModelPreferences.getState();
+  expect(newProjectModel(saved, [], prefs)).toBeUndefined();
+  expect(newProjectModel(saved, agents, prefs)).toEqual({ agent: "claude", model: "opus" });
+  expect(newProjectModel(saved, agents, { ...prefs, favorites: ["gemini:video"] })).toEqual({ agent: "gemini", model: "video" });
+  expect(newProjectModel({ agent: "claude" }, agents, { ...prefs, defaultProjectModel: saved })).toEqual(saved);
+});
+
+it("uses visible favorites and provider defaults for missing picks without carrying over stale tuning", () => {
+  const agents: OnlineAgent[] = [
+    { id: "codex", models: ["gpt"], hostNames: ["Studio"], modelLabels: {}, modelOptions: {} },
+    { id: "gemini", models: ["one", "two"], defaultModel: "two", hostNames: ["Studio"], modelLabels: {}, modelOptions: {} },
+  ];
+  const prefs = { ...useModelPreferences.getState(), tuningByModel: { "gemini:two": { effort: "low" } } };
+  const gemini = { agent: "gemini", model: "two", effort: "low" };
+  const saved = { agent: "codex", model: "gpt", serviceTier: "priority" } as const;
+  expect(newProjectModel({ agent: "gemini", model: "gone", effort: "high" }, agents, prefs)).toEqual(gemini);
+  expect(newProjectModel(saved, agents, { ...prefs, hidden: ["codex:gpt"] })).toEqual(gemini);
+  expect(newProjectModel({ agent: "claude" }, agents, { ...prefs, favorites: ["gemini:two"] })).toEqual(gemini);
+  expect(newProjectModel(saved, agents, { ...prefs, favorites: ["gemini:two"] })).toEqual(saved);
+  expect(newProjectModel(saved, agents, { ...prefs, hidden: ["codex:gpt", "gemini:one", "gemini:two"] })).toBeUndefined();
+});
+
+it("keeps deliberate selections even when the recommended list or available providers change", () => {
+  const agents: OnlineAgent[] = [
+    { id: "claude", models: ["opus", "sonnet"], hostNames: ["Studio"], modelLabels: {}, modelOptions: {} },
+  ];
+  const prefs = useModelPreferences.getState();
+  const saved = { agent: "claude", model: "sonnet", effort: "high" } as const;
+  const offline = { agent: "ollama", model: "local" } as const;
+  expect(newProjectModel(saved, agents, prefs)).toEqual(saved);
+  expect(newProjectModel(saved, agents, { ...prefs, defaultProjectModel: offline })).toEqual(offline);
+  expect(newProjectModel(offline, agents, prefs)).toEqual(offline);
+});
+
 it("ignores a local server that has no tool models ready yet", () => {
   expect(isConfiguredAgent({ id: "ollama", installed: true, loggedIn: true, models: [] })).toBe(false);
   expect(isConfiguredAgent({ id: "ollama", installed: true, loggedIn: true, models: ["qwen3:8b"] })).toBe(true);

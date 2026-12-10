@@ -8,7 +8,7 @@ import { errorMessage } from "../../lib/requestError";
 import { useProjectStore } from "../../stores/project";
 import { isDesktop, type AgentPick, type HostStatus } from "../../lib/desktop";
 import { AGENT_LABEL, isConfiguredAgent, onlineAgents, useHostsStore } from "../../stores/hosts";
-import { isChoiceHidden, modelChoices, OPT_IN_PROVIDERS, selectVisibleModel, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
+import { modelChoices, selectVisibleModel, useModelPreferences, visibleModelChoices } from "../../stores/modelPicker";
 import { ModelSelectorPanel } from "./ModelSelectorPicker";
 import { ModelRefreshButton, ModelRefreshFeedback, useModelRefresh } from "./ModelRefresh";
 import { compactReasonLabel, describeHelperModels } from "./ModelSelectorParts";
@@ -74,13 +74,9 @@ function agentAvailability(
   const pick = projectModel ?? appModel;
   const agents = onlineAgents(hosts, customOpenaiModels, customClaudeModels, customGeminiModels);
   const available = modelChoices(agents);
-  // The model already picked stays listed though it is off its provider's recommended ones, as a task's does in Settings,
-  // so the next request goes to it and not to another model. One the editor hid themselves is hidden, and so is one of a
-  // provider whose models are all opt-in, where taking a model off the list is how it is hidden.
-  const picked = (m: ModelChoice) => m.agent === pick.agent && m.model === pick.model && !hidden.includes(m.key) && !OPT_IN_PROVIDERS.includes(m.agent);
-  const choices = available.filter((m) => !isChoiceHidden({ hidden, shown, favorites }, m, available) || picked(m));
+  const choices = visibleModelChoices(available, pick, { hidden, shown, favorites });
   // A project pinned to a local model must never silently send its next edit to a cloud provider.
-  const selected = !projectModel ? selectVisibleModel(choices, pick, agents)
+  const selected = !projectModel ? selectVisibleModel(choices, pick, agents, favorites)
     : pick.model === undefined ? selectVisibleModel(choices.filter(m => m.agent === pick.agent), pick, agents)
     : choices.find(m => m.agent === pick.agent && m.model === pick.model);
   const same = pick.agent === selected?.agent && pick.model === selected?.model;

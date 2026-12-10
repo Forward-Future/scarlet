@@ -15,7 +15,7 @@ import { GoogleDriveMark } from "../../components/connectors/DriveConnection";
 import { emptyFolderMessage, expandDroppedPaths } from "../../lib/expandMediaPaths";
 import { bestVideoFormat, matchFirstClip } from "../../lib/firstClipFormat";
 import { MEDIA_FORMAT_HINT } from "../../lib/upload";
-import { newProjectDefaults, useProjectStore } from "../../stores/project";
+import { linkedProjectDefaults, useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { Dropzone, enqueueImports, filename } from "../../components/media/UploadDropzone";
 import { importRemoteVideos } from "../../components/media/RemoteLibraryVideos";
@@ -170,7 +170,9 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
     try {
       if (remoteDevice && remoteClient) {
         // Files that couldn't be read leave the dialog open. Trying again adds to the project already made.
-        const project = startedProject ?? (await remoteClient.createProject({ name: name.trim() || "Untitled project", ...newProjectDefaults() })).project;
+        const project = startedProject ?? (await remoteClient.createProject({
+          name: name.trim() || "Untitled project", ...await linkedProjectDefaults(remoteClient),
+        })).project;
         setStartedProject(project);
         if (remoteFiles.length) {
           const deferFormat = remoteFiles.length > 1;
