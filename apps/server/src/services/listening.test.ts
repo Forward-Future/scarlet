@@ -206,6 +206,25 @@ describe("watching", () => {
     expect(prompt.systemPrompt).not.toContain("SEEN AND HEARD");
   });
 
+  it("routes Vision to inline frames and sound without claiming MP4 playback", async () => {
+    const model = "sample-review";
+    const host = hostWith([{ id: "claude", installed: true }, { id: "codex", installed: true, models: [model],
+      modelOptions: { [model]: { efforts: [], speeds: [], inputModalities: ["text", "image", "audio"] } } }]);
+    ctx.repos.settings.update({ watching: "codex:sample-review" });
+    const parent = claimTask(ctx, host, videoRequest().id)!;
+    expect(await watchFor(ctx, parent.id, watchAsk, 0)).toMatchObject({ state: "watching", by: { agent: "codex", model } });
+    const helper = claimTask(ctx, host, undefined, [], undefined, ["codex"])!;
+    expect(helper.model).toBe(model);
+    const prompt = taskPrompt(ctx, helper);
+    expect(prompt.instruction).toContain("watch_video");
+    expect(prompt.instruction).not.toContain("MP4");
+    const result = () => helperAnswer(ctx, { ...helper, summary: "SEEN AND HEARD\nA title appears." });
+    deliver(helper, { ...watchAsk, frames: true, video: false, audio: true, to: 28 });
+    expect(result()).toHaveProperty("error");
+    deliver(helper, { ...watchAsk, frames: true, video: false, audio: true, from: 28 });
+    expect(result()).toMatchObject({ heard: true, answer: expect.stringContaining("A title appears.") });
+  });
+
   it("keeps a video helper off a host offering only sound for the same choice", async () => {
     const viewer: AgentAvailability = { id: "gemini", installed: true, model: "first",
       modelOptions: { first: { efforts: [], speeds: [], inputModalities: ["text", "audio", "video"] } } };

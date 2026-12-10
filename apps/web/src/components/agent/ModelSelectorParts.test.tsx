@@ -25,18 +25,18 @@ function renderRow(choice: Pick<ModelChoice, "agent" | "label"> & Partial<ModelC
 const choice = (agent: ModelChoice["agent"], model: string, label: string): ModelChoice =>
   ({ key: `${agent}:${model}`, agent, model, name: label, label, profiles: [] });
 
-it("uses the refreshed inputs for both the row and the missing helper notice", () => {
+it("uses refreshed inputs for the row and the sampled Vision helper", () => {
   const selected = choice("codex", "example", "Example");
   const profile = { efforts: [], speeds: [], inputModalities: ["image", "audio"] };
   const row = renderRow({ ...selected, profiles: [profile] });
-  expect(row.querySelector('[role="radio"]')?.getAttribute("aria-description")).toBe("Sees pictures and hears sound. Can’t watch video.");
+  expect(row.querySelector('[role="radio"]')?.getAttribute("aria-description")).toBe("Sees pictures and hears sound. Reviews video using timestamped frames.");
   expect(row.querySelector("[data-model-abilities]")).not.toBeNull();
   const agents = [{ id: selected.agent, models: ["example"], modelLabels: {} }];
   const hosts = [{ id: "host", userId: "user", name: "Local", platform: "darwin", online: true,
     agents: [{ id: selected.agent, installed: true, models: ["example"], modelOptions: { example: profile } }] }];
   expect(describeHelperModels(selected, agents, { listening: "codex:removed" }, { hosts }))
-    .toEqual({ text: "No vision model", warn: false });
-  expect(helperModelsLine({ agent: "claude" }, agents, {}, hosts)).toBe("Hearing · example · No vision model");
+    .toEqual({ text: "Vision · example", warn: false });
+  expect(helperModelsLine({ agent: "claude" }, agents, {}, hosts)).toBe("Hearing & vision · example");
 });
 
 it("marks a model that watches or hears with one quiet icon, named the moment the pointer rests on it", () => {

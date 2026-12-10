@@ -23,7 +23,7 @@ function claimInputs(host: AgentHost, task: Task): Pick<Task, "hostDefaultModel"
   const inputs = { hostDefaultModel: task.model ? undefined : agent.model, inputModalities: modelInputModalities([agent], task.agent, task.model) };
   if (task.kind === "listen_check") {
     const caps = taskCapabilities({ agent: task.agent, model: task.model, ...inputs });
-    if (task.context.watchCheck ? !caps.videoFiles : !canHear(caps)) return undefined;
+    if (task.context.watchCheck ? !caps.videoFiles && !caps.sampledVision : !canHear(caps)) return undefined;
   }
   return inputs;
 }

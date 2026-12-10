@@ -1,3 +1,4 @@
+import { samplesDescription, visionSamples } from "./vision-samples.js";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod/v3";
@@ -43,7 +44,7 @@ const SHEET_MOST = 12;
 
 export type HelperDelivery = {
   mediaId?: string; version?: string; learnSessionId?: string; learnVideoId?: string;
-  from: number; to: number; audio: boolean; video: boolean; slow?: number; voice?: "me" | "other voices";
+  from: number; to: number; audio: boolean; video: boolean; frames?: boolean; slow?: number; voice?: "me" | "other voices";
 };
 
 export interface InspectionToolsDeps {
@@ -431,13 +432,17 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
     });
 
   /** The edit's own sound over a stretch of timeline seconds, as the viewer will hear it, or why it isn't ready yet. */
-  async function editHeard(version: string | undefined, from: number, to: number): Promise<ToolResult["content"] | string> {
+  async function editSound(version: string | undefined, from: number, to: number) {
     const ask = { version: version && version !== "head" ? version : (await getHeader()).project.head ?? undefined, from, to };
     let res = await client.editAudio(projectId, ask);
     while (res.state === "preparing" && waitLeft(15) > 0) {
       if (await rendersDone(res.renderIds)) res = await client.editAudio(projectId, ask);
       else await delay(500);
     }
+    return res;
+  }
+  async function editHeard(version: string | undefined, from: number, to: number): Promise<ToolResult["content"] | string> {
+    const res = await editSound(version, from, to);
     if (res.state === "preparing") {
       notePreparing();
       return `Scarlet is preparing the edit's sound for ${from}–${to} s (version ${res.version}). Call again with the same stretch and version ${res.version} to hear it.`;
@@ -545,9 +550,10 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
     : undefined;
   const watchCost = `about ${WATCH_TOKENS_A_SECOND} tokens for each second it plays (a minute is about ${Math.round(WATCH_TOKENS_A_SECOND * 60 / 1000)},000, ten minutes about ${Math.round(WATCH_TOKENS_A_SECOND * 600 / 1000)},000)`;
 
-  // Offered only to a model that watches a video file it opens (see agentCapabilities).
+  const samples = caps.sampledVision && task?.context.watchCheck;
+  // A sampled check uses the same pinned recording or timeline and the same time range for both inputs.
   tool("watch_video",
-    (listen ? "Watch video with sound. " : "Watch video without sound. ") +
+    samples ? samplesDescription : (listen ? "Watch video with sound. " : "Watch video without sound. ") +
       `Up to ${WATCH_MINUTES} minutes. Give a recording in its own seconds (mediaId), or leave it out for the edit in timeline seconds (version, default head). ` +
       "Watch a short stretch, 30 seconds to 2 minutes round what you changed or want to judge: it comes back fastest and costs least, and several can be watched in turn. Play the whole edit through only when the editor asks to see all of it. " +
       "Scarlet writes a small MP4 to your task folder and says where: open it with your own file viewer. Watch to judge what stills and a transcript can't: how a moment plays, whether a graphic lands with the words, what happens on screen in a demo, which take reads better. " +
@@ -558,6 +564,30 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       const refusal = watchRefusal({ mediaId, version, from, to, slow });
       if (refusal) return text(refusal);
       const ask = { ...(mediaId && { mediaId }), ...(!mediaId && { version: version && version !== "head" ? version : (await getHeader()).project.head ?? undefined }), from, to, ...(slow && slow > 1 && { slow }) };
+      if (samples) {
+        const target = mediaId ? { mediaId } : { version: ask.version };
+        return visionSamples(target, from, to, slow ?? 1, async (until, count) => {
+          const { windows, result } = await preparePictures({ ...target, from, to: until, count, mode: "uniform" });
+          if (!windows.length) return result;
+          const [w] = windows;
+          if (!w?.jpeg || !w.timestamps.length || w.id !== (mediaId ?? ask.version) || w.clock !== (mediaId ? "source" : "timeline")) {
+            throw new Error("No frames for the requested stretch.");
+          }
+          return result;
+        }, async until => {
+          if (mediaId) {
+            try { return (await client.sourceAudio(projectId, { mediaId, from, to: until })).wav; }
+            catch (err) {
+              if (err instanceof ScarletApiError && err.code === "no_audio") return undefined;
+              throw err;
+            }
+          }
+          const res = await editSound(ask.version, from, until);
+          if (res.state !== "ready") throw new Error("The edit’s sound is preparing. Repeat this call.");
+          if (res.version !== ask.version || res.from > from || res.to < until) throw new Error("The edit’s sound did not cover this stretch.");
+          return res.wav;
+        }, helperDelivery);
+      }
       // A long clip takes minutes to make, and the edit's is drawn from its preview render: wait while this call has time.
       const waits = () => Math.max(0, Math.min(20, waitLeft(15)));
       let clip = await client.watchClip(projectId, ask, waits());

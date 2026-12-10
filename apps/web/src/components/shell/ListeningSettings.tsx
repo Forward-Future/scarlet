@@ -52,7 +52,7 @@ const VISION_SPEC: HelperSpec = {
   missingLine: name => `${name} isn’t signed in, so nothing watches video for now. Sign in again or choose another model.`,
   activeLine: name => `${name} watches video for models that can’t, so Scarlet sees how cuts, graphics and demos play with sound.`,
   loadingLine: "Looking for models that watch video…",
-  noneLine: "No model here watches video. Sign in to Gemini so Scarlet can watch how the edit plays.",
+  noneLine: "No Vision model is available. Refresh models or sign in to an account that supports video review.",
 };
 
 const IMAGE_GENERATION_SPEC: HelperSpec = {
@@ -143,6 +143,7 @@ function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: He
           {value === "off" ? spec.offLine
             : unavailable ? `${unavailable.name} is no longer available for ${spec.title}. Refresh models or choose another model.`
             : missing ? <>{spec.missingLine(pickedName!)} {signIn}</>
+            : chosen?.sampledVision ? `${nameOf(chosen)} reviews timestamped frames with matching sound. It can miss motion between frames.`
             : chosen ? spec.activeLine(nameOf(chosen))
             : status === "loading" ? spec.loadingLine
             : <>{spec.noneLine} {signIn}</>}

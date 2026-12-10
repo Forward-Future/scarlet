@@ -21,8 +21,8 @@ describe("refreshed media inputs", () => {
       expect(chooseListener(agents)).toEqual(audio ? selected : undefined);
       expect(chooseListener(agents, "codex:example")).toEqual(audio ? selected : undefined);
       expect(chooseListener(agents, "off")).toBeUndefined();
-      expect(watchingModels(agents)).toEqual([]);
-      expect(modelAbilities(selected.agent, selected.model, inputs)).toEqual({ images: audio, audio, video: false });
+      expect(watchingModels(agents)).toEqual(audio ? [{ ...selected, sampledVision: true }] : []);
+      expect(modelAbilities(selected.agent, selected.model, inputs)).toEqual({ images: audio, audio, video: false, ...(audio && { sampledVision: true }) });
     }
   });
 
@@ -33,14 +33,26 @@ describe("refreshed media inputs", () => {
         const agents = [catalog(id, inputs)];
         const video = inputs.includes("video");
         const audio = inputs.includes("audio");
-        expect(modelAbilities(id, selected.model, inputs)).toEqual({ images: inputs.includes("image"), audio, video });
+        const sampled = id === "codex" && !video && audio && inputs.includes("image");
+        expect(modelAbilities(id, selected.model, inputs)).toEqual({ images: inputs.includes("image"), audio, video, ...(sampled && { sampledVision: true }) });
         for (const setting of ["auto", id + ":example"]) {
-          expect(chooseWatcher(agents, setting)).toEqual(video ? selected : undefined);
+          expect(chooseWatcher(agents, setting)).toEqual(video ? selected : sampled ? { ...selected, sampledVision: true } : undefined);
           expect(chooseListener(agents, setting)).toEqual(audio ? selected : undefined);
         }
       }
     },
   );
+
+  it("prefers direct video in Automatic, and needs both inline inputs on the same host for sampled Vision", () => {
+    const samples = catalog("codex", ["image", "audio"]);
+    const direct = catalog("custom", ["video"]);
+    expect(chooseWatcher([samples, direct])).toEqual({ agent: "custom", model: "example" });
+    expect(chooseWatcher([samples, direct], "codex:example")).toEqual({ agent: "codex", model: "example", sampledVision: true });
+    expect(chooseWatcher([catalog("codex", ["image"]), catalog("codex", ["audio"])])).toBeUndefined();
+    expect(chooseWatcher([{ ...samples, loggedIn: false }])).toBeUndefined();
+    expect(chooseWatcher([samples], "off")).toBeUndefined();
+    expect(agentCapabilities("codex", { audio: false }, "example", ["audio", "image"]).sampledVision).toBeUndefined();
+  });
 
   it("preserves explicit overrides", () => {
     expect(agentCapabilities("codex", '{"audio":false}', "example", ["audio"]).audio).toBe(false);

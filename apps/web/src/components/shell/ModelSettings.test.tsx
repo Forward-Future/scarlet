@@ -331,7 +331,7 @@ it("lets the editor pick Hearing and Vision models inside Task models, or turn e
     expect(shown("hearing-model")).toBe("None");
     expect(shown("vision-model")).toBe("None");
     expect(status("hearing-heading")).toBe("No model here can hear. Refresh models or sign in to an account that supports audio. Manage sign-in");
-    expect(status("vision-heading")).toBe("No model here watches video. Sign in to Gemini so Scarlet can watch how the edit plays. Manage sign-in");
+    expect(status("vision-heading")).toBe("No Vision model is available. Refresh models or sign in to an account that supports video review. Manage sign-in");
     await show([claude, gemini, codex]);
     // Hearing defaults to Automatic (showing the active model name, Gemini); Vision shows Gemini 4 Neon.
     expect(shown("hearing-model")).toBe("Gemini");
@@ -382,6 +382,19 @@ it("lets the editor pick Hearing and Vision models inside Task models, or turn e
     expect(status("hearing-heading")).toContain("no longer available for Hearing");
     await updateInputs(["audio"]);
     expect(shown("hearing-model")).toBe("Example");
+    expect(saved.listening).toBe("codex:example");
+    const reviewer = { ...codex, models: ["sample-review"], modelOptions: {
+      "sample-review": { efforts: [], speeds: [], inputModalities: ["text", "image", "audio"] },
+    } };
+    saved = { ...saved, watching: "auto" };
+    await show([reviewer, gemini]);
+    await act(async () => container.querySelector<HTMLButtonElement>("#vision-model")!.click());
+    const row = container.querySelector<HTMLButtonElement>('[role=radio][aria-label="Codex · sample-review"]');
+    expect(row).not.toBeNull();
+    await act(async () => row!.click());
+    expect(update).toHaveBeenLastCalledWith({ watching: "codex:sample-review" });
+    expect(shown("vision-model")).toBe("sample-review");
+    expect(status("vision-heading")).toContain("timestamped frames");
     expect(saved.listening).toBe("codex:example");
     saved = { ...saved, listening: "off", watching: "off" };
     await show([claude, gemini]);

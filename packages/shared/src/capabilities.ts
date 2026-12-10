@@ -21,6 +21,8 @@ export interface AgentCapabilities {
    * Video is delivered as a file in the task folder. Sound is a separate input.
    */
   videoFiles?: boolean;
+  /** Vision helpers can inspect timestamped samples and inline sound, without opening an MP4. */
+  sampledVision?: true;
   /** The agent can read and write files in its task artifact directory (needed before `asset_add`). */
   files: boolean;
   /**
@@ -223,16 +225,18 @@ export interface ModelAbilities {
   images: boolean;
   audio: boolean;
   video: boolean;
+  sampledVision?: true;
 }
 
 /** What this model can see and hear of the footage when it runs a request, with its harness's own tools. */
 export function modelAbilities(agent: string | undefined, model: string | undefined, inputs?: readonly string[]): ModelAbilities {
   const caps = workspaceCapabilities(agentCapabilities(agent, undefined, model, inputs));
-  return { images: caps.images, audio: canHear(caps), video: !!caps.videoFiles && caps.files };
+  return { images: caps.images, audio: canHear(caps), video: !!caps.videoFiles && caps.files, ...(caps.sampledVision && { sampledVision: true }) };
 }
 
 /** A model that hears or watches for a request whose own model can't, on a host that has it. */
 export interface Listener {
+  sampledVision?: true;
   agent: string;
   /** The model passed to its CLI; none for the CLI's own default. */
   model?: string;
@@ -299,10 +303,12 @@ function mediaModels(agents: readonly SignedInAgent[], medium: "audio" | "video"
       const key = `${a.id}:${model ?? ""}`;
       if (seen.has(key)) continue;
       const inputs = inputsFor(a, model);
-      if (!modelAbilities(a.id, model, inputs)[medium]) continue;
+      const abilities = modelAbilities(a.id, model, inputs);
+      const sampled = medium === "video" && abilities.sampledVision;
+      if (!abilities[medium] && !sampled) continue;
       // Keep the file viewer's own default for older catalogs that list no default or media inputs.
       const useDefault = automatic && !a.model && !inputs && modelHearsAudioFiles(a.id, model);
-      out.push(model && !useDefault ? { agent: a.id, model } : { agent: a.id });
+      out.push({ agent: a.id, ...(model && !useDefault && { model }), ...(sampled && { sampledVision: true }) });
       if (automatic) return out;
       seen.add(key);
     }
@@ -351,7 +357,7 @@ export function harnessResumes(agent: string | undefined): boolean {
 export function chooseWatcher(agents: ReadonlyArray<SignedInAgent>, setting: string = "auto"): Listener | undefined {
   if (setting === "off") return undefined;
   const models = watchingModels(agents);
-  if (setting === "auto") return models[0];
+  if (setting === "auto") return models.find(m => !m.sampledVision) ?? models[0];
   return models.find(l => listenerKey(l) === setting);
 }
 
@@ -462,5 +468,10 @@ export function agentCapabilities(agent: string | undefined, override?: Partial<
   } else if (override && typeof override === "object") extra = override;
   const fallbackResultChars = validResultChars(base.resultChars) ? base.resultChars : DEFAULT_RESULT_CHARS;
   const resultChars = validResultChars(extra.resultChars) ? extra.resultChars : fallbackResultChars;
-  return { ...base, ...extra, resultChars };
+  const caps = { ...base, ...extra, resultChars };
+  // Require both inputs from a single host and keep sample delivery separate from playback.
+  if (agent === "codex" && inputs?.includes("image") && inputs.includes("audio") && caps.images && caps.audio && !caps.videoFiles) {
+    return { ...caps, sampledVision: true };
+  }
+  return caps;
 }

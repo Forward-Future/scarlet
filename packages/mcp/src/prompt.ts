@@ -821,6 +821,10 @@ function buildWatchCheckParts(check: NonNullable<PromptContext["watchCheck"]>, c
   const toolName = isLearn ? "learn_video_clip" : "watch_video";
   const target = isLearn ? `\`videoId\` "${check.learnVideoId}"` : check.mediaId ? `\`mediaId\` ${check.mediaId}` : `\`version\` ${check.version}`;
   const call = `\`${prefix}${toolName}\` with ${target}, \`from\` ${check.from}${slowed ? `, \`to\` ${check.to} and \`slow\` ${check.slow}` : ` and \`to\` ${check.to}`}`;
+  if (caps.sampledVision) return {
+    systemPrompt: "Review timestamped frames and any accompanying sound for Scarlet. Answer from the samples, giving times and noting uncertainty between frames. Do not infer continuous motion. Put SEEN on the first line, or SEEN AND HEARD if you also heard the entire passage. If any page could not be inspected, put NOT SEEN and say why. Use only the requested tool and edit nothing.",
+    contextMessage: `Review ${where} in ${clock}. Call ${call}. While nextFrom is present, repeat with that start and the same end and speed. Answer this question:\n\n> ${check.question.trim().replace(/\n+/g, "\n> ")}`,
+  };
   const systemPrompt = [
     "# You are watching one stretch of video for Scarlet, a video editor",
     isLearn

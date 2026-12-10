@@ -302,7 +302,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
   function offers(name: McpToolName): boolean {
     if (name === "source_audio" && !listening(caps, true)) return false;
     if (name === "playback_confirm" && (!ctx.taskId || !(listening(caps, true) || watching(caps, true)))) return false;
-    if (name === "watch_video" && !watching(caps, true)) return false;
+    if (name === "watch_video" && !watching(caps, true) && !(caps.sampledVision && ctx.task?.context.watchCheck)) return false;
     if (ctx.task?.kind === "image_generate") return IMAGE_GENERATE_TOOLS.has(name);
     if (IMAGE_GENERATE_TOOLS.has(name)) return false;
     if (name === "image_generate" && (!caps.files || !ctx.taskId || !ctx.imageGenerator)) return false;
