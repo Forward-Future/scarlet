@@ -15,6 +15,7 @@ import { useYouTubeStore } from "../../stores/youtube";
 import { ActivityProgress, DotList, Icon, InlineError, Modal, Segmented } from "../ui/primitives";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
 import { ReportLink } from "../shell/ReportLink";
+import { ExportInterruptionActions, ExportInterruptionMessage } from "../shell/ExportInterruptions";
 import { AspectGlyph, versionDisplayName } from "../shell/VersionSwitcher";
 import { isYouTubeUploadActive, useYouTubePublish, YouTubePublishFooter, YouTubePublishView } from "./YouTubePublishView";
 
@@ -129,7 +130,8 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
   const { project } = current;
   const job = useExports(s => s.jobs[current.id]);
   const busy = job && "cancel" in job ? job : undefined;
-  const running = busy?.phase === "rendering" || busy?.phase === "saving";
+  const interrupted = busy?.phase === "interrupted";
+  const showingJob = interrupted || busy?.phase === "rendering" || busy?.phase === "saving";
   const { width, height, fps } = busy?.projectSettings ?? project.settings;
   // The video as it is now. An edit applied while the sheet is open is the one exported: the sheet follows it.
   const context = fullRenderContext(project);
@@ -333,7 +335,7 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
     tabRefs.current[target]?.focus();
   };
 
-  const tabs = !running ? (
+  const tabs = !showingJob ? (
     <div className="export-tabs" role="tablist" aria-label="Export destination">
       {TABS.map((item, i) => (
         <button key={item.id} ref={el => { tabRefs.current[item.id] = el; }} type="button" role="tab"
@@ -358,7 +360,7 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
         ]} />
   );
 
-  const inlineError = !running && !isYouTube && !timelineBehind && (
+  const inlineError = !showingJob && !isYouTube && !timelineBehind && (
     captions && noCaptionTrack ? ""
       : captions && noCaptionsInRange ? NO_CAPTIONS_IN_RANGE
       : noVideo ? ""
@@ -369,7 +371,7 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
 
   const showVersionBanner = (current.branches?.length ?? 0) > 1 || (!!project.branch && project.branch !== "main");
 
-  const modalFooter = running ? (
+  const modalFooter = interrupted ? <ExportInterruptionActions job={busy} onClose={onClose} /> : showingJob ? (
     <>
       {busy.phase === "rendering" && <button type="button" className="btn-quiet" onClick={busy.cancel}>Cancel export</button>}
       <button type="button" className="btn-primary" onClick={onClose}>Continue editing</button>
@@ -395,24 +397,34 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
           <span className="ml-auto shrink-0 whitespace-nowrap tnum">{project.settings.aspect === "custom" ? "Custom" : project.settings.aspect} · {width}×{height}</span>
         </div>
       )}
-      {running ? (
+      {showingJob ? (
         <div className="export-progress-card">
           <div className="min-w-0">
             <div className="export-progress-file truncate" title={busy.file.name} data-log-private>{busy.file.name}</div>
             <div className="export-progress-meta tnum"><DotList items={exportJobSummaryParts(busy, width, height, fps)} /></div>
           </div>
-          <div>
-            <ActivityProgress label={`Export progress for ${busy.file.name}`} value={counting ? busy.progress : undefined} reused={reused?.progress}>
-              {progressContent}
-            </ActivityProgress>
-            {reused && (
-              <p className="mt-1.5 flex flex-wrap gap-x-3.5 text-[11px] text-muted tnum" data-testid="export-reused">
-                <span><span className="activity-progress-swatch" />Reused from an earlier export · {clock(reused.seconds)}</span>
-                <span><span className="activity-progress-swatch is-new" />Exporting now</span>
+          {interrupted ? (
+            <div className="export-interruption-in-sheet">
+              <ExportInterruptionMessage job={busy} inSheet />
+              <p className="mt-2 text-xs text-muted">
+                {busy.context !== context && "This export is for an earlier version of the video. "}
+                Scarlet keeps your settings and reuses any finished sections it can.
               </p>
-            )}
-          </div>
-          <p className="text-xs text-muted">Your export continues in the background while you edit.</p>
+            </div>
+          ) : <>
+            <div>
+              <ActivityProgress label={`Export progress for ${busy.file.name}`} value={counting ? busy.progress : undefined} reused={reused?.progress}>
+                {progressContent}
+              </ActivityProgress>
+              {reused && (
+                <p className="mt-1.5 flex flex-wrap gap-x-3.5 text-[11px] text-muted tnum" data-testid="export-reused">
+                  <span><span className="activity-progress-swatch" />Reused from an earlier export · {clock(reused.seconds)}</span>
+                  <span><span className="activity-progress-swatch is-new" />Exporting now</span>
+                </p>
+              )}
+            </div>
+            <p className="text-xs text-muted">Your export continues in the background while you edit.</p>
+          </>}
         </div>
       ) : isYouTube ? (
         <div role="tabpanel" id="export-panel" aria-labelledby="export-tab-youtube">

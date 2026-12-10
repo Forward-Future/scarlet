@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { fullRenderContext, ScarletApiError, type Render } from "@scarlet/shared";
 import { flushAppLog, startAppLog, stopAppLog } from "./appLog";
-import { api } from "./client";
+import { api, clientForDevice } from "./client";
+import { pendingExports, rememberExport, type PendingExport } from "./exportRecovery";
 import { desktop } from "./desktop";
 import { exportCounting, exportFailureSeen, exportFile, resumeExports, useExports, videoExport, type ExportFile, type ExportJob } from "./exportJobs";
 import { buildDb, PRJ } from "./mock/fixtures";
@@ -517,4 +518,259 @@ it("carries remainingSeconds from live render updates and clears it once saving 
   finishSave(DESTINATION.path);
   await exporting;
   expect(job()).toMatchObject({ phase: "done", path: DESTINATION.path });
+});
+
+const offline = new ScarletApiError(503, "device_offline", "That computer isn’t reachable right now.");
+function interrupted() {
+  const current = job();
+  if (current?.phase !== "interrupted") throw new Error("Expected an interrupted export");
+  return current;
+}
+
+it("offers to resume after the linked computer drops out as the export starts", async () => {
+  useUiStore.setState({ exportStarNotice: "visible", exportNotice: { path: "/Movies/Old.mp4", format: "mp4" } });
+  const signal = vi.spyOn(desktop, "alertExportInterrupted").mockResolvedValue();
+  const owed = vi.spyOn(api, "exports").mockResolvedValue({ renders: [] });
+  const options = { range: { start: 1, end: 6 }, exportOptions: { height: 480, bestQuality: true } };
+  const custom = { ...video, video: { ...video.video, ...options } };
+  render = { ...render, ...options, state: "done" };
+  asked.request.mockRejectedValueOnce(offline);
+  // An edit made in the meantime shouldn't change what's exported.
+  vi.spyOn(api, "projectHeader").mockResolvedValue({ project: { ...project.project, head: "new-version" } });
+  const running = exportFile(project, custom);
+  await vi.waitFor(() => expect(job()).toMatchObject({ phase: "interrupted", file: custom, resume: expect.any(Function) }));
+  expect(signal).toHaveBeenCalledOnce();
+  expect(useUiStore.getState()).toMatchObject({ exportNotice: null, exportStarNotice: "seen" });
+  expect(asked.discard).not.toHaveBeenCalled();
+  expect(JSON.stringify(localStorage)).not.toContain("/Users/me");
+  expect(pendingExports()).toMatchObject([{ mode: "ask", request: { version: project.project.head, ...options } }]);
+  await resumeExports();
+  await exportFile(project, video);
+  expect(asked.request).toHaveBeenCalledTimes(1);
+  const resume = interrupted().resume!;
+  owed.mockRejectedValueOnce(offline);
+  resume();
+  resume();
+  await vi.waitFor(() => expect(owed).toHaveBeenCalledTimes(2));
+  expect(interrupted().resume).toBeUndefined();
+  expect(pendingExports()[0]?.mode).toBe("automatic");
+  window.dispatchEvent(new Event("scarlet:reconnected"));
+  await running;
+  expect(asked.request.mock.calls).toEqual([asked.request.mock.calls[0], asked.request.mock.calls[0]]);
+  expect(desktop.chooseVideoExport).toHaveBeenCalledOnce();
+  expect(asked.save).toHaveBeenCalledExactlyOnceWith(4, api.renderFileUrl(render.id));
+  expect(job()).toMatchObject({ phase: "done", path: DESTINATION.path, context: fullRenderContext(project.project) });
+  expect(pendingExports()).toEqual([]);
+});
+
+it("reattaches to an accepted export after a lost reply without submitting or saving twice", async () => {
+  asked.request.mockRejectedValueOnce(offline);
+  const running = exportFile(project, video);
+  await vi.waitFor(() => expect(job()?.phase).toBe("interrupted"));
+  const owner = asked.request.mock.calls[0]![1].owner!;
+  const accepted: Render = { ...render, state: "done", export: { owner, name: NAME, ...DESTINATION } };
+  vi.spyOn(api, "exports").mockResolvedValue({ renders: [accepted] });
+  await resumeExports();
+  expect(asked.save).not.toHaveBeenCalled();
+  interrupted().resume!();
+  await running;
+  expect(asked.request).toHaveBeenCalledTimes(1);
+  expect(asked.save).toHaveBeenCalledOnce();
+  expect(asked.release).toHaveBeenCalledExactlyOnceWith(render.id, owner);
+});
+
+it("offers to resume at the last known progress when the link drops during rendering", async () => {
+  vi.useFakeTimers();
+  try {
+    asked.found.mockRejectedValueOnce(offline);
+    const running = exportFile(project, video);
+    await vi.advanceTimersByTimeAsync(750);
+    expect(interrupted().progress).toBe(0.3);
+    const owner = asked.request.mock.calls[0]![1].owner!;
+    const kept: Render = { ...render, progress: 0.72, export: { owner, name: NAME, ...DESTINATION } };
+    vi.spyOn(api, "exports").mockResolvedValue({ renders: [kept] });
+    interrupted().resume!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(job()).toMatchObject({ phase: "rendering", progress: 0.72 });
+    initial.applyEvent({ type: "render.updated", projectId: PRJ, render: { ...kept, state: "done", progress: 1 } });
+    await running;
+    expect(asked.request).toHaveBeenCalledTimes(1);
+    expect(asked.save).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});
+
+it("resumes a dropped file transfer with its original ticket and finished render", async () => {
+  render = { ...render, state: "done" };
+  asked.save.mockRejectedValueOnce("The export stopped arriving from the engine.");
+  asked.found.mockRejectedValueOnce(offline);
+  const running = exportFile(project, video);
+  await vi.waitFor(() => expect(job()?.phase).toBe("interrupted"));
+  const owner = asked.request.mock.calls[0]![1].owner!;
+  vi.spyOn(api, "exports").mockResolvedValue({ renders: [{ ...render, export: { owner, name: NAME, ...DESTINATION } }] });
+  interrupted().resume!();
+  await running;
+  expect(asked.request).toHaveBeenCalledOnce();
+  expect(asked.save.mock.calls).toEqual([[4, api.renderFileUrl(render.id)], [4, api.renderFileUrl(render.id)]]);
+  expect(job()?.phase).toBe("done");
+});
+
+it("cancels an interrupted export and releases even a late acknowledgement without saving", async () => {
+  asked.request.mockRejectedValueOnce(offline);
+  const running = exportFile(project, video);
+  await vi.waitFor(() => expect(job()?.phase).toBe("interrupted"));
+  const waiting = interrupted();
+  const owner = asked.request.mock.calls[0]![1].owner!;
+  vi.spyOn(api, "exports").mockRejectedValueOnce(offline).mockResolvedValue({ renders: [{ ...render, state: "done", export: { owner, name: NAME, ...DESTINATION } }] });
+  waiting.cancel();
+  waiting.resume!();
+  await running;
+  await resumeExports();
+  expect(job()).toBeUndefined();
+  expect(asked.release).toHaveBeenCalledExactlyOnceWith(render.id, owner);
+  expect(asked.save).not.toHaveBeenCalled();
+  expect(asked.discard).toHaveBeenCalledExactlyOnceWith(4);
+  expect(pendingExports()).toEqual([]);
+});
+
+function leftOver(mode: PendingExport["mode"]): PendingExport {
+  return { projectId: PRJ, mode, progress: 0, device: "", settings: project.project.settings, request: {
+    ...video.video, version: project.project.head!, owner: crypto.randomUUID(), export: { ...DESTINATION, name: NAME },
+  } };
+}
+
+it("restores the offer after a restart while offline, without scheduling a retry before approval", async () => {
+  rememberExport(leftOver("ask"));
+  vi.spyOn(api, "exports").mockRejectedValueOnce(offline).mockResolvedValue({ renders: [] });
+  await expect(resumeExports()).rejects.toBe(offline);
+  expect(interrupted().resume).toBeTypeOf("function");
+  await resumeExports();
+  expect(asked.request).not.toHaveBeenCalled();
+  expect(desktop.chooseVideoExport).not.toHaveBeenCalled();
+  interrupted().cancel();
+  expect(asked.discard).toHaveBeenCalledOnce();
+});
+
+it("restores automatic retry after a restart and checks the original ticket before rendering", async () => {
+  const pending = leftOver("automatic");
+  rememberExport(pending);
+  render = { ...render, state: "done" };
+  vi.spyOn(api, "exports").mockResolvedValue({ renders: [] });
+  vi.spyOn(api, "projectHeader").mockResolvedValue({ project: project.project });
+  await Promise.all([resumeExports(), resumeExports()]);
+  await vi.waitFor(() => expect(job()?.phase).toBe("done"));
+  expect(asked.keep).toHaveBeenCalledExactlyOnceWith(4);
+  expect(asked.request).toHaveBeenCalledExactlyOnceWith(PRJ, expect.objectContaining({ owner: pending.request.owner, version: pending.request.version }));
+  expect(asked.save).toHaveBeenCalledOnce();
+  expect(desktop.chooseVideoExport).not.toHaveBeenCalled();
+  expect(pendingExports()).toEqual([]);
+});
+
+it("never substitutes a changed video format for the original export on retry", async () => {
+  rememberExport(leftOver("automatic"));
+  vi.spyOn(api, "exports").mockResolvedValue({ renders: [] });
+  vi.spyOn(api, "projectHeader").mockResolvedValue({ project: { ...project.project, settings: { ...project.project.settings, fps: 50 } } });
+  await resumeExports();
+  await vi.waitFor(() => expect(job()).toMatchObject({ phase: "failed", recoveryFailed: true, error: expect.stringContaining("format changed") }));
+  expect(asked.request).not.toHaveBeenCalled();
+  expect(asked.discard).toHaveBeenCalledExactlyOnceWith(4);
+  expect(pendingExports()).toEqual([]);
+});
+
+it("cancels an unconfirmed export immediately if the other computer is already back", async () => {
+  asked.request.mockRejectedValueOnce(offline);
+  const running = exportFile(project, video);
+  await vi.waitFor(() => expect(job()?.phase).toBe("interrupted"));
+  const owner = asked.request.mock.calls[0]![1].owner!;
+  vi.spyOn(api, "exports").mockResolvedValue({ renders: [{ ...render, export: { owner, name: NAME, ...DESTINATION } }] });
+  interrupted().cancel();
+  await running;
+  await vi.waitFor(() => expect(asked.release).toHaveBeenCalledExactlyOnceWith(render.id, owner));
+  expect(asked.save).not.toHaveBeenCalled();
+  expect(pendingExports()).toEqual([]);
+});
+
+it("follows an approved retry on its own computer even when Scarlet restarts in the library", async () => {
+  const device = "12345678-1234-4123-8123-123456789abc";
+  const peer = clientForDevice(device);
+  const pending = { ...leftOver("automatic"), device };
+  rememberExport(pending);
+  vi.spyOn(api, "exports").mockResolvedValue({ renders: [] });
+  vi.spyOn(peer, "exports").mockResolvedValue({ renders: [] });
+  vi.spyOn(peer, "projectHeader").mockResolvedValue({ project: project.project });
+  const remoteRequest = vi.spyOn(peer, "requestRender").mockResolvedValue({ render });
+  const release = vi.spyOn(peer, "releaseRender").mockResolvedValue();
+  await resumeExports();
+  await vi.waitFor(() => expect(job()?.phase).toBe("rendering"));
+  expect(pendingExports()[0]).toMatchObject({ device, renderId: render.id, mode: "automatic" });
+  expect(asked.request).not.toHaveBeenCalled();
+  expect(remoteRequest).toHaveBeenCalledTimes(1);
+  initial.applyEvent({ type: "render.updated", projectId: PRJ, render: { ...render, state: "done", progress: 1 } });
+  await vi.waitFor(() => expect(job()?.phase).toBe("done"));
+  expect(asked.save).toHaveBeenCalledExactlyOnceWith(DESTINATION.ticket, peer.renderFileUrl(render.id));
+  expect(release).toHaveBeenCalledExactlyOnceWith(render.id, pending.request.owner);
+  expect(pendingExports()).toEqual([]);
+});
+
+it("stops an approved retry during the reconnect check without sending another request", async () => {
+  let answer!: (value: { renders: Render[] }) => void;
+  const checking = new Promise<{ renders: Render[] }>(resolve => { answer = resolve; });
+  asked.request.mockRejectedValueOnce(offline);
+  vi.spyOn(api, "exports").mockReturnValueOnce(checking).mockResolvedValue({ renders: [] });
+  const running = exportFile(project, video);
+  await vi.waitFor(() => expect(job()?.phase).toBe("interrupted"));
+  interrupted().resume!();
+  await vi.waitFor(() => expect(api.exports).toHaveBeenCalledOnce());
+  interrupted().cancel();
+  answer({ renders: [] });
+  await running;
+  expect(asked.request).toHaveBeenCalledOnce();
+  expect(job()).toBeUndefined();
+  expect(asked.save).not.toHaveBeenCalled();
+});
+
+it("does not start a render for a destination already used in another window", async () => {
+  rememberExport(leftOver("automatic"));
+  asked.keep.mockRejectedValueOnce("Export destination expired");
+  vi.spyOn(api, "exports").mockResolvedValue({ renders: [] });
+  await resumeExports();
+  await vi.waitFor(() => expect(job()).toMatchObject({ phase: "failed", recoveryFailed: true }));
+  expect(asked.request).not.toHaveBeenCalled();
+  expect(asked.save).not.toHaveBeenCalled();
+  expect(pendingExports()).toEqual([]);
+});
+
+it("reconciles repeated lost host-save responses without rendering or choosing a destination again", async () => {
+  const device = "12345678-1234-4123-8123-123456789abc";
+  const peer = clientForDevice(device);
+  const pending = { ...leftOver("automatic"), device, renderId: render.id };
+  pending.request.export = { name: NAME, ticket: 0, onHost: true };
+  rememberExport(pending);
+  const owed: Render = { ...render, state: "done", export: { ...pending.request.export, owner: pending.request.owner } };
+  vi.spyOn(api, "exports").mockResolvedValue({ renders: [] });
+  vi.spyOn(peer, "exports").mockResolvedValue({ renders: [owed] });
+  const submit = vi.spyOn(peer, "requestRender");
+  const release = vi.spyOn(peer, "releaseRender").mockResolvedValue();
+  const requests: string[] = [];
+  const hostSave = vi.spyOn(globalThis, "fetch").mockImplementation(async url => {
+    requests.push(String(url));
+    return requests.length <= 4
+      ? Response.json({ error: { code: "device_offline", message: "MacBook is offline." } }, { status: 503 })
+      : Response.json({ path: "Movies/Scarlet Exports/Interview.mp4" });
+  });
+  vi.useFakeTimers();
+  try {
+    await resumeExports();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hostSave).toHaveBeenCalledOnce();
+    expect(job()?.phase).toBe("interrupted");
+    await vi.advanceTimersByTimeAsync(6100);
+    expect(job()).toMatchObject({ phase: "done", path: "Movies/Scarlet Exports/Interview.mp4" });
+  } finally { vi.useRealTimers(); }
+  expect(hostSave).toHaveBeenCalledTimes(5);
+  expect(requests.every(url => url.endsWith("/api/devices/exports/" + device))).toBe(true);
+  expect(submit).not.toHaveBeenCalled();
+  expect(desktop.chooseVideoExport).not.toHaveBeenCalled();
+  expect(asked.keep).not.toHaveBeenCalled();
+  expect(release).toHaveBeenCalledExactlyOnceWith(render.id, pending.request.owner);
+  expect(pendingExports()).toEqual([]);
 });

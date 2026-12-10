@@ -231,6 +231,11 @@ export const desktop = {
   agentLoginStatus: (agent: string) => invoke<AgentLoginStatus | null>("agent_login_status", { agent }),
   openUrl: (url: string) => invoke<void>("open_url", { url }),
   openPath: (path: string) => invoke<void>("open_path", { path }),
+  async alertExportInterrupted() {
+    if (!isDesktop() || document.hasFocus()) return;
+    const { getCurrentWindow, UserAttentionType } = await import("@tauri-apps/api/window");
+    await getCurrentWindow().requestUserAttention(UserAttentionType.Informational);
+  },
   /** Native Save dialog. The ticket lets the app write only the file the user picked. Null when cancelled. */
   chooseVideoExport: (fileName: string) => invoke<{ ticket: number; path: string } | null>("choose_video_export", { fileName }),
   /** Remember a chosen destination across a restart, until the export is saved or discarded. */

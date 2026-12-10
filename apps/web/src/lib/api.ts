@@ -15,6 +15,7 @@ export type ScarletApi = Pick<
   | "projects"
   | "createProject"
   | "createSampleProject"
+  | "projectHeader"
   | "workspace"
   | "updateProject"
   | "stopEditing"

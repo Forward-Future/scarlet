@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { activeDevice, IS_MOCK } from "../../lib/client";
 import { computerApi, showsThisComputer } from "../../lib/computerApi";
@@ -26,6 +26,8 @@ import { RemoteReconnectView } from "./RemoteReconnectView";
 import { deviceName, projectDevice } from "../../lib/deviceScope";
 import { loadRemoteSnapshot } from "../../lib/remoteSnapshot";
 import { captureProjectPlace, rememberProject } from "../../lib/updatePlace";
+
+const ExportInterruptions = lazy(() => import("./ExportInterruptions"));
 
 /** How long the startup screen may stay before we admit something is wrong and offer logs. */
 const SLOW_START_MS = 45_000;
@@ -233,6 +235,7 @@ export function AppShell() {
       <div className="flex-1 min-h-0 flex flex-col">
         <Page />
       </div>
+      <Suspense fallback={null}><ExportInterruptions /></Suspense>
       <ExportStarNotice />
       <ShortcutsModal />
     </div>

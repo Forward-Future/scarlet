@@ -378,6 +378,12 @@ input[type="range"] {
   .computer-update-spinner { @apply mx-1 size-3.5 shrink-0 rounded-full border-2 border-line border-t-fg motion-safe:animate-spin; }
   .computer-updates-error { @apply mt-2 flex items-center justify-between gap-2 rounded-lg border border-bad/30 bg-bad/5 px-3 py-2 text-[12px] text-bad; }
   .computer-updates-error button { @apply shrink-0 px-2 py-1 text-[12px]; }
+  .export-interruption-strip {
+    @apply flex shrink-0 flex-wrap items-center gap-3 border-t border-line bg-panel px-4 py-2 text-[13px] text-fg;
+  }
+  .export-interruption-strip > [role] { flex-basis: 260px; }
+  /* The modal has its own recovery actions. Show the strip as soon as the editor closes it. */
+  body:has(.export-interruption-in-sheet) .export-interruption-strip { display: none; }
   /* Export-finished strip at the bottom of the window: tinted in Scarlet's completion green (--color-ok) so a
      finished export stands out clearly from the neutral dark workspace. */
   .export-notice {
