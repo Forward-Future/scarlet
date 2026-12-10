@@ -273,7 +273,7 @@ it("lets a whole-video cache that's let go of finish the batches it's encoding i
   expect(lines.some(line => line.includes(`${full.id} failed`))).toBe(false);
 });
 
-it("yields a speculative fragment to playback, then finishes it before resuming the full cache", async () => {
+it("lets a guess wait for a full preview but still yields to the playhead", async () => {
   const { ctx } = workspace;
   ctx.repos.settings.update({ render: { concurrency: 1 } });
   const order: string[] = [];
@@ -281,19 +281,180 @@ it("yields a speculative fragment to playback, then finishes it before resuming 
   vi.spyOn(ctx.render, "renderFullCached").mockImplementationOnce(async (_p, _t, _c, _out, opts) => {
     order.push("full"); await untilAbort(opts.signal!);
   }).mockImplementation(async (_p, _t, _c, out) => { order.push("full"); writeFileSync(out, "full"); });
-  vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementationOnce(async (_p, _t, _r, _c, _out, opts) => {
-    order.push("warm"); await untilAbort(opts.signal!);
-  }).mockImplementation(async (_p, _t, range, _c, out) => {
+  vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, range, _c, out) => {
     order.push(range.start ? "play" : "warm"); writeFileSync(out, "fragment");
   });
   const input = { projectId: project.id, version, quality: "preview" } as const;
   const full = ctx.renders.request({ ...input, kind: "full", range: null }, "cache");
   const warm = ctx.renders.request({ ...input, kind: "playback", range: { start: 0, end: 4 }, speculative: true }, "next");
-  await vi.waitFor(() => expect(order).toEqual(["full", "warm"]));
+  const interruptedBeforePlay = lines.some(line => line.includes("preempted"));
   const playing = ctx.renders.request({ ...input, kind: "playback", range: { start: 8, end: 12 } }, "viewer");
   await settle();
-  expect(order).toEqual(["full", "warm", "play", "warm", "full"]);
+  expect(interruptedBeforePlay).toBe(false);
+  expect(order).toEqual(["full", "play", "warm", "full"]);
   for (const render of [full, warm, playing]) expect(ctx.repos.renders.get(render.id)?.state).toBe("done");
+});
+
+it("lets Play interrupt a guess before a whole preview even when the preview started last", async () => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
+  let finish!: () => void;
+  const ready = new Promise<void>(resolve => { finish = resolve; });
+  const full = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, file) => {
+    await ready;
+    writeFileSync(file, "preview");
+  });
+  const warm = vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_p, _t, _range, file) => {
+    await ready;
+    writeFileSync(file, "window");
+  });
+  const input = { ...section(), quality: "preview" as const };
+  const guess = ctx.renders.request({ ...input, speculative: true }, "review");
+  const cache = ctx.renders.request({ ...input, kind: "full", range: null }, "cache");
+  const viewer = ctx.renders.request({ ...input, kind: "playback", range: { start: 8, end: 12 } }, "viewer");
+  try {
+    expect(full.mock.calls[0]![4].signal!.aborted).toBe(false);
+    expect(warm.mock.calls[0]![4].signal!.aborted).toBe(true);
+  } finally { finish(); await settle(); }
+  expect(full).toHaveBeenCalledTimes(1);
+  for (const job of [guess, cache, viewer]) expect(ctx.repos.renders.get(job.id)?.state).toBe("done");
+});
+
+it("shares four background encoders between a cache and at most two guesses on a large computer", async () => {
+  const { ctx } = workspace;
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 8, burst: 2, lowMemory: false });
+  vi.spyOn(machine, "renderConcurrency").mockReturnValue(8);
+  const { encoding, finishAll } = wholeVideoRenders(ctx);
+  const gates = Array.from({ length: 6 }, () => Promise.withResolvers<void>());
+  const draw = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, range, _c, file) => {
+    await gates[range.start / 2]!.promise;
+    writeFileSync(file, "fragment");
+  });
+  const input = (start: number) => ({ projectId: project.id, version, kind: "playback" as const, quality: "preview" as const, range: { start, end: start + 1 } });
+  const guesses = Array.from({ length: 6 }, (_, i) => ctx.renders.request({ ...input(i * 2), speculative: true }, "guess"));
+  const full = ctx.renders.request({ ...input(0), kind: "full", range: null }, "cache");
+  await turns();
+  try {
+    expect(draw).toHaveBeenCalledTimes(2);
+    expect(encoding.size).toBe(2);
+    const opened = ctx.renders.request(input(10), "viewer");
+    expect(opened.id).toBe(guesses.at(-1)!.id);
+    expect(draw.mock.calls.map(call => call[2].start)).toEqual([0, 2, 10]);
+    // When the viewer leaves, the same worker becomes a guess again. Let it finish,
+    // and count it against the limit before starting any more.
+    ctx.renders.release(opened.id, "viewer");
+    gates[0]!.resolve();
+    await turns();
+    expect(draw).toHaveBeenCalledTimes(3);
+    gates[1]!.resolve();
+    await turns();
+    expect(draw).toHaveBeenCalledTimes(4);
+    expect(lines.some(line => line.includes("preempted"))).toBe(false);
+  } finally { for (const gate of gates) gate.resolve(); await finishAll(); }
+  for (const job of [...guesses, full]) expect(ctx.repos.renders.get(job.id)?.state).toBe("done");
+});
+
+it("gives a waiting cache the next free encoder while another guess is running", async () => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
+  const first = Promise.withResolvers<void>(), others = Promise.withResolvers<void>();
+  const draw = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, range, _c, file) => {
+    await (range.start === 0 ? first : others).promise;
+    writeFileSync(file, "fragment");
+  });
+  const full = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, file) => {
+    await others.promise;
+    writeFileSync(file, "preview");
+  });
+  const input = { projectId: project.id, version, quality: "preview" } as const;
+  for (const start of [0, 4, 8]) ctx.renders.request({ ...input, kind: "playback", range: { start, end: start + 4 }, speculative: true }, "guess");
+  ctx.renders.request({ ...input, kind: "full", range: null }, "cache");
+  first.resolve();
+  await turns();
+  try {
+    expect(full).toHaveBeenCalledOnce();
+    expect(draw).toHaveBeenCalledTimes(2);
+  } finally { others.resolve(); await settle(); }
+  expect(draw).toHaveBeenCalledTimes(3);
+});
+
+function previewOrder(ctx: ScarletApp["ctx"]) {
+  const first = Promise.withResolvers<void>();
+  const order: string[] = [];
+  vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, range, _c, file) => {
+    order.push(String(range.start));
+    if (!range.start) await first.promise;
+    writeFileSync(file, "fragment");
+  });
+  vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, file) => {
+    order.push("cache");
+    writeFileSync(file, "preview");
+  });
+  return { order, first };
+}
+
+it.each(["guess", "standby", "busy"] as const)("shares one free encoder in arrival order with a backlog of %s reads", async mode => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: mode === "busy" ? 2 : 1, concurrencyChosen: true } });
+  const release = Promise.withResolvers<void>();
+  if (mode === "busy") {
+    vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_p, _t, _r, file) => {
+      await release.promise;
+      writeFileSync(file, "requested");
+    });
+    ctx.renders.request(section());
+  }
+  const { order, first } = previewOrder(ctx);
+  const input = { projectId: project.id, version, quality: "preview" } as const;
+  const read = (start: number) => ctx.renders.request({ ...input, kind: "playback", range: { start, end: start + 1 },
+    ...(mode === "guess" || mode === "busy" ? { speculative: true } : { playbackPriority: mode }) }, "reader");
+  read(0);
+  for (let i = 1; i <= 5; i++) {
+    const saved = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: i, end: 30 }]), { parent: version });
+    ctx.renders.request({ ...input, version: saved.version, kind: "full", range: null }, "cache");
+    read(i);
+  }
+  first.resolve();
+  try {
+    await vi.waitFor(() => expect(order).toHaveLength(11));
+    expect(order).toEqual(["0", "cache", "1", "cache", "2", "cache", "3", "cache", "4", "cache", "5"]);
+  } finally { release.resolve(); await settle(); }
+  expect(lines.some(line => line.includes("preempted"))).toBe(false);
+});
+
+it("gives the section right after a paused seek the first spare encoder before a cache or a guess", async () => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 1 } });
+  const { order, first } = previewOrder(ctx);
+  const input = { projectId: project.id, version, kind: "playback", quality: "preview" } as const;
+  ctx.renders.request({ ...input, range: { start: 0, end: 4 } }, "viewer");
+  ctx.renders.request({ ...input, kind: "full", range: null }, "cache");
+  ctx.renders.request({ ...input, range: { start: 8, end: 12 }, speculative: true }, "guess");
+  const next = ctx.renders.request({ ...input, range: { start: 4, end: 8 }, playbackPriority: "standby" }, "near");
+  ctx.renders.setPlaybackPriority(next.id, "near", "next");
+  first.resolve();
+  await settle();
+  expect(order).toEqual(["0", "4", "cache", "8"]);
+});
+
+it("does not refill a critical memory slot with the next guess and lets a viewer promote it", async () => {
+  const { ctx } = workspace;
+  let limits = { concurrency: 1, burst: 0, lowMemory: true };
+  vi.spyOn(machine, "effectiveRenderLimits").mockImplementation(() => limits);
+  const draw = vi.spyOn(ctx.render, "renderPlaybackSegment");
+  const first = { ...section(), kind: "playback", quality: "preview" } as const;
+  const next = { ...first, range: { start: 4, end: 8 } };
+  const cold = ctx.renders.request({ ...first, speculative: true }, "guess");
+  const opened = ctx.renders.request({ ...next, speculative: true }, "guess");
+  expect(draw).not.toHaveBeenCalled();
+  expect(ctx.renders.request(next, "viewer").id).toBe(opened.id);
+  await settle();
+  expect(draw).toHaveBeenCalledTimes(1);
+  expect(ctx.repos.renders.get(cold.id)?.state).toBe("queued");
+  limits = { concurrency: 2, burst: 1, lowMemory: false };
+  ctx.renders.onMemoryChange();
+  await settle();
+  expect(ctx.repos.renders.get(cold.id)?.state).toBe("done");
 });
 
 it.each(["promote", "cancel"])("lets a request %s a preview while it waits to restart", async action => {

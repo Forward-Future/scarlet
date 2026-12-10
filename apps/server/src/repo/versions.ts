@@ -75,6 +75,11 @@ export class VersionsRepo {
     });
   }
 
+  /** Size already known from validation. An uncached or oversized version gets no extra space in dependent caches. */
+  cachedSize(projectId: string, version: string): number | undefined {
+    return this.validated.get(JSON.stringify([projectId, version]))?.bytes;
+  }
+
   get(projectId: string, version: string): VersionRow | null {
     const found = this.read(projectId, version);
     if (!found) return null;

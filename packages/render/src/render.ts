@@ -21,14 +21,15 @@ import { COMPRESSED_AUDIO_BITRATE, PROGRAM_AUDIO_BITRATE, hardwareEncoderFailure
 export { bestEncoder, encoderArgs, resolveVideoEncoder, type HwAccel, type RenderQuality } from "./encoder.js";
 
 /**
- * High-core Apple silicon decodes AVC previews and single-frame seeks faster in software. With `cpuHasRoom`, for a
- * picture the editor is waiting on while the machine isn't busy, it decodes HEVC in software too: VideoToolbox hands
+ * On high-core Apple silicon, background jobs decode AVC in software. Interactive previews use hardware
+ * for both AVC and HEVC under heavy load, and software for both with spare cores. VideoToolbox hands
  * every 4K frame back whole and opens a session per FFmpeg, so four seconds of a 4K HEVC camera took 0.94 s that way and
  * 0.19 s on the CPU, and a single frame 0.35 s against 0.13 s, with identical decoded frames (M5 Max, 2026-11-26).
  */
-export function timelinePreviewDecoder(accel: HwAccel | undefined, decoder: GraphOptions["decoder"], cpuHasRoom = false): GraphOptions["decoder"] {
+export function timelinePreviewDecoder(accel: HwAccel | undefined, decoder: GraphOptions["decoder"], cpuHasRoom?: boolean): GraphOptions["decoder"] {
   if ((accel ?? "auto") !== "auto" || decoder !== "videotoolbox" || !threadedAvcPreview) return decoder;
-  return cpuHasRoom ? undefined : "videotoolbox-hevc";
+  if (cpuHasRoom === undefined) return "videotoolbox-hevc";
+  return cpuHasRoom ? undefined : decoder;
 }
 
 export interface RenderOptions extends FontOptions {
@@ -209,7 +210,7 @@ export async function renderRange(
   // On a high-core Apple Silicon Mac, threaded AVC decoding also wins on verified
   // full-size delivery. Both routes feed the same hardware encoder.
   const appleDecoder = encoder === "h264_videotoolbox"
-    ? timelinePreviewDecoder(opts.hwaccel, "videotoolbox", !!opts.editorWaiting && !exporting && !machineBusy()) : undefined;
+    ? timelinePreviewDecoder(opts.hwaccel, "videotoolbox", opts.editorWaiting && !exporting ? !machineBusy() : undefined) : undefined;
   const threadedAvc = appleDecoder === "videotoolbox-hevc";
   const device = exporting && opts.pictureOnly && !opts.softwareDecode && !threadedAvc && !opts.splits?.length && !opts.extraArgs?.length
     ? directDevice(encoder) : undefined;

@@ -23,6 +23,7 @@ import {
   withoutOldMix,
   isVideoExport,
   playbackCoverage,
+  playbackRangeAt,
   renderFailure,
   renderKeyFor,
   renderOutputFormat,
@@ -70,8 +71,13 @@ async function awaitUnlessAborted(work: Promise<unknown>, signal: AbortSignal): 
   }
 }
 // Next is the immediate successor of a seek whose picture is already on screen.
-// Like standby it only uses a spare slot, but its process can run at normal speed.
-enum Priority { Playback, Requested, Ahead, Inspection, Preparation, Next, Standby, FullCache }
+// It takes a spare slot before guesses and parked reads, without interrupting a running cache.
+enum Priority { Playback, Requested, Ahead, Inspection, Next, Preparation, Standby, FullCache }
+
+// One card's Before and After can warm together. Share the whole preview's four encoders
+// with those guesses and parked sections, leaving larger machines room for live work.
+const MAX_GUESSES = 2;
+const BACKGROUND_SLOTS = 4;
 
 const playbackRanks = { standby: Priority.Standby, next: Priority.Next, ahead: Priority.Ahead, playback: Priority.Playback };
 
@@ -292,6 +298,10 @@ export class RenderQueue {
 
   private version(project: Pick<Project, "id" | "head">, version: string): RenderVersion {
     return resolveRenderVersion(this.ctx, this.versions, project, version);
+  }
+
+  playbackRangeAt(project: Pick<Project, "id" | "settings">, version: string, time: number, legacy = false) {
+    return playbackRangeAt(this.version({ id: project.id, head: null }, version), project, time, legacy);
   }
 
   async playbackLevels(project: Pick<Project, "id" | "settings">, version: string, stream?: string): Promise<true | undefined> {
@@ -797,11 +807,15 @@ export class RenderQueue {
       }
       // The worker's first active batch uses the base queue slot it already holds.
       if (worker.activeBatches === 0) return true;
-      const { total } = this.occupancy();
+      const { total, guesses } = this.occupancy();
       if (total >= limits.concurrency) return false;
       if (isBackgroundCache) {
-        if (worker.activeBatches >= Math.min(limits.concurrency, 4)) return false;
-        if (this.queue.some(job => !this.activeKeys.has(job.key) && this.priority(job) < Priority.FullCache)) return false;
+        if (total >= BACKGROUND_SLOTS) return false;
+        if (this.queue.some(job => {
+          if (this.activeKeys.has(job.key)) return false;
+          const rank = this.priority(job);
+          return rank < Priority.FullCache && (rank !== Priority.Preparation || guesses < MAX_GUESSES);
+        })) return false;
       }
       return true;
     };
@@ -872,7 +886,7 @@ export class RenderQueue {
   }
 
   private yieldFor(priority: Priority, blocker: string) {
-    // Passive neighbors can fill idle slots but must never restart an active cache.
+    // Guesses and parked sections can fill idle slots, never restart a whole preview.
     if (priority >= Priority.Next) return;
     // An abandoned cache winding down gives up its slots first whenever live work needs room.
     for (const [id, worker] of this.running) {
@@ -881,19 +895,22 @@ export class RenderQueue {
       worker.controller.abort();
       return;
     }
-    let victim: string | undefined;
+    let victim: string | undefined, cache: string | undefined;
     let lowest: Priority = priority;
     for (const [id, { controller, job, priority: active, finishing, assembling, draining }] of this.running) {
       if (draining) continue;
       if (finishing || controller.signal.aborted) return; // A slot is already on its way.
       if (assembling) continue;
       const rank = job.playback ? active : this.priority(job);
+      if (rank === Priority.FullCache) { cache = id; continue; }
       if (rank <= lowest || rank === Priority.Requested) continue;
       // Only an actual viewer may interrupt an inspection or the next section of playback.
       if ((rank === Priority.Ahead || rank === Priority.Inspection) && priority !== Priority.Playback) continue;
       victim = id;
       lowest = rank;
     }
+    // Restarting a short guess costs less than losing the entire mix for a full preview.
+    if (cache && lowest < Priority.Preparation) victim = cache;
     if (victim) {
       this.ctx.log(`[render] preempted render=${logId(victim)} blocker=${logId(blocker)} reason=higher_priority`);
       // A borrowed worker with no readers on its own version needn't restart. The waiting
@@ -915,13 +932,16 @@ export class RenderQueue {
 
   /** How many encoder slots the running jobs take (including caches winding down), and how many of them the editor is waiting on. */
   private occupancy() {
-    let total = 0, urgent = 0;
+    let total = 0, urgent = 0, guesses = 0;
     for (const worker of this.running.values()) {
       const slots = this.workerSlots(worker);
       total += slots;
-      if (!worker.draining && (worker.job.playback ? worker.priority : this.priority(worker.job)) <= Priority.Ahead) urgent += slots;
+      if (worker.draining) continue;
+      const rank = worker.job.playback ? worker.priority : this.priority(worker.job);
+      if (rank <= Priority.Ahead) urgent += slots;
+      if (rank === Priority.Preparation) guesses += slots;
     }
-    return { total, urgent };
+    return { total, urgent, guesses };
   }
 
   private pump() {
@@ -934,23 +954,35 @@ export class RenderQueue {
     // jobs someone chose is kept to exactly.
     const { concurrency, burst, lowMemory } = effectiveRenderLimits(settings);
     while (this.queue.length) {
+      const { total, urgent, guesses } = this.occupancy();
       const hasFullPreview = [...this.running.values()].some(w => w.job.fullPreview);
       // An equivalent job can reuse its predecessor's finished file. Let unrelated work run meanwhile.
-      let index = -1, priority = Priority.FullCache;
+      let index = -1, cacheIndex = -1, priority = Priority.FullCache;
       for (const [i, job] of this.queue.entries()) {
         if (this.activeKeys.has(job.key)) continue;
         const rank = this.priority(job);
-        if (rank === Priority.FullCache && (job.rest?.timer || this.waitingForPicture || hasFullPreview || lowMemory)) continue;
+        if (rank >= Priority.Preparation && total >= BACKGROUND_SLOTS) continue;
+        if (rank === Priority.Preparation && (guesses >= MAX_GUESSES || this.waitingForPicture || lowMemory)) continue;
+        if (rank === Priority.Standby && lowMemory && concurrency <= 1) continue;
+        if (rank === Priority.FullCache) {
+          if (job.rest?.timer || this.waitingForPicture || hasFullPreview || lowMemory) continue;
+          if (cacheIndex < 0) cacheIndex = i;
+        }
         if (index >= 0 && rank >= priority) continue;
         index = i;
         priority = rank;
         if (rank === Priority.Playback) break;
       }
       if (index < 0) break;
+      // Run a waiting cache beside a guess, or take turns in arrival order when
+      // only one encoder is free. Later guesses and parked reads can't starve it.
+      if (priority >= Priority.Preparation && cacheIndex >= 0 && (guesses > 0 || cacheIndex < index)) {
+        index = cacheIndex;
+        priority = Priority.FullCache;
+      }
       // Assembly only copies finished picture and sound. Allow at most one extra
       // playhead job here so a seek needn't throw away that last copy or wait for it.
       const spare = priority === Priority.Playback && [...this.running.values()].some(w => w.assembling && this.priority(w.job) === Priority.FullCache);
-      const { total, urgent } = this.occupancy();
       const beside = priority <= Priority.Ahead && urgent < concurrency ? burst : 0;
       if (total >= concurrency + Math.max(spare ? 1 : 0, beside)) {
         this.yieldFor(priority, this.queue[index]!.id);
@@ -1132,7 +1164,7 @@ export class RenderQueue {
         // As many encoders as the computer runs with memory to spare: `acquirePictureBatch` keeps them to what it has room
         // for now. Sized to a moment when memory was short, the render kept one or two for its whole length.
         const most = renderConcurrency(this.ctx.settings());
-        const fullConcurrency = fullPreview && !render.export ? Math.min(most, 4) : most;
+        const fullConcurrency = fullPreview && !render.export ? Math.min(most, BACKGROUND_SLOTS) : most;
         encoding = await this.ctx.render.renderFullCached(project, timeline, this.ctx.paths.segments(project.id), output, {
           ...opts, ...custom, concurrency: fullConcurrency,
           automaticConcurrency: !this.ctx.settings().render.concurrencyChosen,

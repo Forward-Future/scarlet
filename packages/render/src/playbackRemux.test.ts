@@ -1,10 +1,11 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { applyOps, createProject, makeMediaClip, planPlaybackSegments, timelineFromKeepRanges } from "@scarlet/timeline";
 import type { Timeline } from "@scarlet/timeline";
 import { resolveFfmpeg, runCapture, sampleCount, spawnStats } from "./exec.js";
+import * as ffmpeg from "./exec.js";
 import { playbackRemuxFile, renderFullCached, renderPlaybackSegment, segmentKey } from "./segments.js";
 
 let dir: string;
@@ -166,6 +167,30 @@ it("shares the picture between a full preview and playback, even after a level c
   expect(quieter.rendered).toBe(0);
   expect((await level(quieter.output)) / (await level(full.output))).toBeCloseTo(0.25, 2);
 }, 60_000);
+
+it("assembles a cached preview in one pass without encoding the picture or sound again", async () => {
+  const cache = path.join(dir, "cached-preview");
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 8 }]);
+  const first = await renderFullCached(project, timeline, cache, path.join(dir, "initial.mp4"), opts());
+  const spy = vi.spyOn(ffmpeg, "runFfmpeg");
+  try {
+    const next = await renderFullCached(project, timeline, cache, path.join(dir, "repeat.mp4"), opts());
+    expect(next.reused).toBe(first.segments.length);
+    expect(spy).toHaveBeenCalledOnce();
+    const args = spy.mock.calls[0]![0];
+    expect(args).toContain("-moov_size");
+    expect(args).not.toContain("+faststart");
+    const bytes = await fs.readFile(next.output);
+    expect(bytes.indexOf("moov")).toBeGreaterThan(0);
+    expect(bytes.indexOf("moov")).toBeLessThan(bytes.indexOf("mdat"));
+    const decoded = async (file: string) => (await runCapture(resolveFfmpeg(), [
+      "-v", "error", "-i", file, "-map", "0:v", "-map", "0:a", "-f", "streamhash", "-hash", "sha256", "-",
+    ])).stdout.toString();
+    expect(await decoded(next.output)).toBe(await decoded(first.output));
+  } finally {
+    spy.mockRestore();
+  }
+});
 
 it("reuses the remaining delivery pictures after trimming the beginning and matches a fresh export", async () => {
   const source = path.join(dir, "long.mp4");

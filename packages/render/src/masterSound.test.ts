@@ -73,6 +73,37 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     }
   });
 
+  it("encodes one continuous soundtrack for overlapping previews of the same busy edit", async () => {
+    const cache = path.join(dir, "shared-program");
+    await fs.mkdir(cache);
+    const edit = emptyTimeline(project.id);
+    const clips = edit.tracks[1]!.clips = Array.from({ length: 20 }, (_, i) => makeMediaClip("tone", 0, 1, i));
+    const render = (signal?: AbortSignal) => renderProgramAudio(project, edit, cache, { mediaRoot: dir, quality: "preview", signal });
+    const previous = new AbortController();
+    const run = ffmpeg.runFfmpeg;
+    const spy = vi.spyOn(ffmpeg, "runFfmpeg").mockImplementation((args, options) => {
+      // The original preview is dropped while another one still needs this same soundtrack.
+      if (args.includes("aac")) previous.abort(new Error("left"));
+      return run(args, options);
+    });
+    try {
+      const [, first] = await Promise.all([expect(render(previous.signal)).rejects.toThrow("left"), render()]);
+      expect(spy.mock.calls.filter(([args]) => args.includes("aac"))).toHaveLength(1);
+      const original = await excerptSamples(first, 20 * SR);
+      spy.mockClear();
+      expect(await render()).toBe(first);
+      expect(spy).not.toHaveBeenCalled();
+      clips[0]!.volume = 0.25;
+      const changed = await render();
+      expect(changed).not.toBe(first);
+      const quieter = await excerptSamples(changed, 20 * SR);
+      expect(level(quieter, 0, SR) - level(original, 0, SR)).toBeCloseTo(-12, 0);
+      expect((await fs.readdir(cache)).filter(name => name.includes(".part."))).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("keeps whole takes together and reuses their sound after a trim moves the cuts", async () => {
     const cache = path.join(dir, "shifted-sound"), file = path.join(dir, "takes.wav");
     await fs.mkdir(cache);

@@ -71,6 +71,7 @@ The commands below read the newest active project by default. Pass `--data DIR -
 ```sh
 node packages/render/native/mac/test-smart-copy.mjs
 node packages/render/native/mac/test-indexed-seek.mjs
+node packages/render/native/mac/test-encoder.mjs
 node packages/render/bench/native-joins.mjs
 node packages/render/bench/native-coverage.mjs
 node packages/render/bench/native-frames.mjs

@@ -66,7 +66,7 @@ export {
 };
 
 export interface AssembleOptions {
-  /** Final export only. Estimate front index space from the video and AAC packet counts. */
+  /** Estimate front index space from the video and AAC packet counts for previews and exports. */
   deliveryFps?: number;
   /** Frame-snapped section lengths. Container audio padding must not move a later picture. */
   pictureDurations?: number[];
@@ -662,10 +662,11 @@ export async function renderFullCached(
   // One continuous AAC encode keeps priming and frame padding out of interior joins.
   // When winding down (`stopBeforeBatch`), abort the whole-program audio mix immediately:
   // only in-flight video sections are kept in the cache, and the final MP4 will not be assembled.
+  let soundReady = 0;
   const sound = await renderWithSound(opts.signal, encodePictures, async signal => {
     const mixSignal = opts.stopBeforeBatch ? AbortSignal.any([signal, opts.stopBeforeBatch]) : signal;
     try {
-      return await renderProgramAudio(project, timeline, cacheDir, {
+      const file = await renderProgramAudio(project, timeline, cacheDir, {
         ...opts,
         onMixWarning: warn,
         exportRange: opts.exportRange ? { start: ranges[0]!.start, end: ranges.at(-1)!.end } : undefined,
@@ -674,6 +675,8 @@ export async function renderFullCached(
         concurrency: 1,
         signal: mixSignal,
       });
+      soundReady = Date.now() - started;
+      return file;
     } catch (error) {
       if (opts.stopBeforeBatch?.aborted && !signal.aborted) return "";
       throw error;
@@ -682,11 +685,12 @@ export async function renderFullCached(
   opts.stopBeforeBatch?.throwIfAborted();
 
   opts.onAssembling?.();
+  const assembling = Date.now();
   await withStagedFile(output, "assembly.mp4", async assembled => {
     const pictureDurations = ranges.map(r => r.end - r.start);
     await assembleSegments(segments.map(s => s.file), assembled, {
       ffmpegPath: opts.ffmpegPath, signal: opts.signal, tempDir: opts.tempDir,
-      deliveryFps: exporting ? project.settings.fps : undefined,
+      deliveryFps: project.settings.fps,
       completedAudio: { file: sound, pictureDurations, sampleRate: project.settings.sampleRate },
     });
     await publishRenderFile(assembled, output, "output", opts.signal);
@@ -696,7 +700,7 @@ export async function renderFullCached(
   const reused = segments.filter(segment => segment.cached).length;
   logRender(() => `[render] ${quality} ${exporting ? "export" : "render"} of ${segments.length} section${segments.length === 1 ? "" : "s"}` +
     ` assembled in ${logElapsed(Date.now() - started)}: ${segments.length - reused} encoded with ${encoder}${runs.length < todo.length ? ` in ${runs.length} runs` : ""},` +
-    ` ${reused} reused from the cache, sound mixed separately`);
+    ` ${reused} reused from the cache, sound ready after ${logElapsed(soundReady)}, final copy in ${logElapsed(Date.now() - assembling)}`);
   return {
     output,
     duration: total,

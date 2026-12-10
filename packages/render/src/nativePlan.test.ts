@@ -117,6 +117,43 @@ describe("native picture clock", () => {
     expect((await plan({ start, count: 1, singleFrame: false }))?.frames).toEqual([[]]);
   });
 
+  it.each(["video", "graphic"] as const)("reveals the layer below a short clocked %s after EOF", async kind => {
+    const { project, plan, timeline, reference } = fixture(makeMediaClip("camera", 0, 2, 0));
+    project.settings.fps = 24;
+    project.media.push({ ...project.media[0]!, id: "overlay", kind });
+    const top = makeTrack("video", "Overlay");
+    top.clips.push(makeMediaClip("overlay", 4.89, 6, 0));
+    timeline.tracks.push(top);
+    const start = .625, count = 5;
+    const result = await plan({ start, count });
+    expect(result?.frames.map(frame => expectedFrame(frame[0]))).toEqual(await reference(start, count));
+    // The reference extends some final pictures by one tick for resampling.
+    // Hand a mixed tail to it before starting an encode, never guess its fill.
+    const onFallback = vi.fn();
+    expect(await plan({ count: 10, onFallback })).toBeUndefined();
+    expect(onFallback).toHaveBeenCalledWith("source ends during playback");
+  });
+
+  it("avoids submitting a same-rate seek that steps beyond the last camera picture", async () => {
+    const { plan, reference } = fixture(makeMediaClip("camera", 4.9, 5.1, 0));
+    const result = await plan({ count: 3 });
+    expect(result?.frames.map(frame => expectedFrame(frame[0]))).toEqual(await reference(0, 3));
+    const onFallback = vi.fn();
+    expect(await plan({ count: 6, onFallback })).toBeUndefined();
+    expect(onFallback).toHaveBeenCalledWith("source ends during playback");
+  });
+
+  it.each([1.4, 2])("reads the original when a preview copy cannot cover the request at %f", async start => {
+    const { plan, reference } = fixture(makeMediaClip("camera", 0, 4, 0));
+    const file = join(mediaRoot, "short-" + start + ".mp4");
+    await ff("-i", join(mediaRoot, "camera.mp4"), "-frames:v", "30", "-c:v", "copy", file);
+    const pictureSource = vi.fn(async () => ({ file, start: .5 }));
+    const result = await plan({ pictureSource, start, count: 5 });
+    expect(pictureSource).toHaveBeenCalledOnce();
+    expect(result?.frames[0]?.[0]?.path).toBe((await plan({ start }))?.frames[0]?.[0]?.path);
+    expect(result?.frames.map(frame => expectedFrame(frame[0]))).toEqual(await reference(start, 5));
+  });
+
   it("normalizes frame rate on the clip clock across independent playback sections", async () => {
     const { project, plan, reference } = fixture(makeMediaClip("camera", .5, 4.5, 0));
     project.settings.fps = 24;

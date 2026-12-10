@@ -207,7 +207,8 @@ async function picture(asset: MediaAsset, clip: MediaClip, opts: NativePlanOptio
         source.videoStartPts === undefined || !(source.fps > 0 && source.fps < 500) || !source.videoTimeBase ||
         Math.abs(source.videoStart - source.videoStartPts * parseRate(source.videoTimeBase)) > 1e-6) return;
   }
-  return { source, offset: proxy?.start ?? 0 };
+  const end = source.videoDuration && source.videoDuration > 0 ? (source.videoStart ?? 0) + source.videoDuration : Infinity;
+  return { source, offset: proxy?.start ?? 0, proxy: !!proxy, end };
 }
 
 /** Return nothing for the whole request when even one visible frame needs the reference compositor. */
@@ -279,9 +280,21 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
         : clock ? clock.start / rate : t;
       let from = sourceAt(asset.previewClock?.videoStart ?? 0);
       const duration = held || hold ? Math.max(.5, 4 / rate) : clock ? (clock.end + 1 - clock.start) / rate : p.vis * clip.speed;
-      const input = await picture(asset, clip, opts, from, duration, single);
+      let input = await picture(asset, clip, opts, from, duration, single);
+      // A preview copy can end early. Its missing pictures say nothing about the original.
+      const through = single || held || hold ? from : Math.min(clip.sourceOut, t + p.vis * clip.speed);
+      if (input?.proxy && (from - input.offset >= input.end || through - input.offset > input.end + 1e-6)) {
+        input = await picture(asset, clip, { ...opts, pictureSource: undefined }, from, duration, single);
+      }
       if (!input) return fallback("source unavailable or unsupported");
       const { source, offset } = input;
+      // An edit can outlast the file's picture track. A read starting past EOF
+      // contributes no layer, including when it would have covered the canvas.
+      if (from - offset >= input.end) {
+        if (!single && !held && !hold && source.previewClock?.startPts === 0 && source.videoFrameCount &&
+            Math.abs(input.end * source.fps - source.videoFrameCount) <= .001 && from - offset > input.end + 1e-6) continue;
+        return fallback("source ends during playback");
+      }
       if (!clock && !held && !hold && source.videoCodec === "h264" && source.width === width && source.height === height)
         hasAvcSource = true;
       // A translucent logo casts its own silhouette, not a rounded-rectangle shadow.
@@ -300,7 +313,7 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
       // marking coverage, even for opaque graphics. Compare source ticks
       // because the first sample can be rounded onto the seek timestamp.
       const firstSample = still ? 0 : Math.max(0, Math.ceil((seek - origin - tick / 2 - 1e-7) * source.fps));
-      const available = asset.kind === "graphic" && !still && !clock && source.videoFrameCount
+      const available = !still && !clock && source.videoFrameCount
         ? source.videoFrameCount - firstSample : Infinity;
       // Animated clips resample before placement. A regular, retimed clip
       // resamples after placement, so its fractional phase matters. Cameras
@@ -336,6 +349,9 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
           }
           const sourceFrame = Math.max(clock.minStart ?? clock.origin ?? clock.start, Math.min(index, clock.end - 1));
           layer.time = Math.max(0, sourceFrame / rate - offset);
+          // A read spanning EOF can need a final repeated picture for the fps filter.
+          // Let that filter resolve its phase before starting any native work.
+          if (layer.time >= input.end) return fallback("source ends during playback");
         } else if (!still) {
           layer.time = seek;
           if (origin) layer.sourceStart = origin;
@@ -343,7 +359,10 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
           // Anchor once, then advance in source pictures. At a fractional local start,
           // moving to clip time and back in whole ticks can skip a frame and duplicate the last.
           layer.step = looped || single ? 0 : Math.max(0, Math.ceil((i - shift + .5) * clip.speed * rate / fps - 1e-7) - 1);
-          if (layer.step >= available) continue;
+          if (layer.step >= available) {
+            if (asset.kind === "graphic") continue;
+            return fallback("source ends during playback");
+          }
           // Even at a constant rate, a camera or animated overlay can have
           // rounded timestamps. Check the actual sample against the clip trim.
           if (!single && !held) {

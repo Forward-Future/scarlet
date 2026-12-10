@@ -13,6 +13,7 @@ import { frameKey } from "./renders.js";
 import { accessToken } from "../auth.js";
 import { FFMPEG } from "../render/ffmpeg.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
+import { waitForPlayback } from "../services/playback.js";
 import { storeVersion } from "../services/timeline.js";
 
 let directory: string;
@@ -92,6 +93,58 @@ it("prepares only the requested canonical fragments of the saved cut and reuses 
   });
   expect(await playback.text()).toBe("fragment");
   expect(encode).toHaveBeenCalledTimes(2);
+});
+
+it("skips the next poll when a preview finishes before its reader subscribes", async () => {
+  const { ctx } = workspace;
+  vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, file) => { writeFileSync(file, "fragment"); });
+  const queued = ctx.renders.request({ projectId: project.id, version, kind: "playback", quality: "preview", range: { start: 0, end: 4 } });
+  await settle();
+  const done = ctx.repos.renders.get(queued.id)!;
+  expect(done.state).toBe("done");
+  const controller = new AbortController();
+  const file = waitForPlayback(ctx, queued, controller.signal);
+  controller.abort();
+  expect(await file).toBe(join(ctx.paths.renders(project.id), done.path!));
+});
+
+it("shares the section plan and sound checks while switching between review versions", async () => {
+  const { ctx } = workspace;
+  const versions = Array.from({ length: 10 }, (_, start) => {
+    const timeline = timelineFromKeepRanges(project.id, "camera", [{ start, end: 30 }]);
+    timeline.audioEffects = [{ type: "loudnorm", enabled: true, params: { i: -16 } }];
+    return storeVersion(ctx, project.id, timeline, { parent: version }).version;
+  });
+  vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, file) => { writeFileSync(file, "fragment"); });
+  const render = await import("@scarlet/render");
+  vi.spyOn(render, "loudnessReady").mockResolvedValue(true);
+  const digest = vi.spyOn(render, "segmentKey");
+  const readVersion = vi.spyOn(ctx.repos.versions, "get");
+  for (const v of versions) expect((await prepare([0, 5], undefined, v)).status).toBe(204);
+  expect(readVersion).toHaveBeenCalledTimes(versions.length);
+  expect(digest).toHaveBeenCalled();
+  digest.mockClear();
+  readVersion.mockClear();
+  for (const v of versions) expect((await prepare([0, 5], undefined, v)).status).toBe(204);
+  expect(readVersion).not.toHaveBeenCalled();
+  expect(digest).not.toHaveBeenCalled();
+});
+
+it("bounds large review plans and replans the same version at a new frame rate", () => {
+  const { ctx } = workspace;
+  const versions = Array.from({ length: 6 }, (_, start) =>
+    storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start, end: 29.98 }]), { parent: version }));
+  vi.spyOn(ctx.repos.versions, "cachedSize").mockReturnValue(5 * 1024 * 1024);
+  const read = vi.spyOn(ctx.repos.versions, "get");
+  for (const v of versions) ctx.renders.playbackRangeAt(project, v.version, 0);
+  read.mockClear();
+  const changed = { ...project, settings: { ...project.settings, fps: 23.976 } };
+  for (const v of versions.slice(-4)) {
+    expect(ctx.renders.playbackRangeAt(changed, v.version, 0)).toEqual(planPlaybackSegments(changed, v)[0]);
+  }
+  expect(read).not.toHaveBeenCalled();
+  ctx.renders.playbackRangeAt(project, versions[0]!.version, 0);
+  expect(read).toHaveBeenCalledOnce();
 });
 
 function requestPlayback(start: number, end: number, query = "wait=1&window=1", changes: Record<string, unknown> = {}) {
@@ -433,6 +486,7 @@ it("returns a playback limit for an oversized historical version before requesti
   version = timeline.version = "ver_oversized";
   ctx.db.prepare("INSERT INTO timeline_versions (version, project_id, parent, json, created_at) VALUES (?, ?, NULL, ?, ?)")
     .run(version, project.id, JSON.stringify(timeline), new Date().toISOString());
+  const plan = vi.spyOn(await import("@scarlet/timeline"), "planPlaybackSegments");
   const render = vi.spyOn(ctx.renders, "request");
   const result = await workspace.app.request(`/api/projects/${project.id}/renders`, {
     method: "POST",
@@ -443,6 +497,7 @@ it("returns a playback limit for an oversized historical version before requesti
     expect(denied.status).toBe(422);
     expect(await denied.json()).toMatchObject({ error: { code: "timeline_limit" } });
   }
+  expect(plan).toHaveBeenCalledOnce();
   expect(render).not.toHaveBeenCalled();
 });
 

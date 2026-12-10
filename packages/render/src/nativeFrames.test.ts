@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isSea } from "node:sea";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createProject, emptyTimeline } from "@scarlet/timeline";
 import { renderTimelineFrame } from "./frame.js";
@@ -18,6 +19,13 @@ afterEach(() => {
   closeNativeFrames();
   vi.unstubAllEnvs();
 });
+
+it.runIf(process.platform === "darwin" && process.arch === "arm64" && !!nativeFrameBinary())(
+  "keeps independently decodable sections when AVC callbacks reach the writer out of order", async () => {
+    const script = fileURLToPath(new URL("../native/mac/test-encoder.mjs", import.meta.url));
+    await runCapture(process.execPath, [script]);
+  },
+);
 
 it.each([["win32", "x64"], ["linux", "x64"], ["darwin", "x64"], ["darwin", "arm64"]])(
   "only accepts a packaged frame helper on Apple Silicon even with an inherited override (%s, %s)", (platform, arch) => {

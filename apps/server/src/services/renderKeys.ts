@@ -34,13 +34,16 @@ import {
 import type { Render, RenderKind } from "@scarlet/shared";
 import {
   clipEnd,
+  firstIndexBy,
   intervalCandidates,
   planPlaybackSegments,
+  planSegments,
   previewPixelHeight,
   planTransitions,
   sha256,
   stableStringify,
   timelineDuration,
+  TimelinePlanningError,
   type Clip,
   type Project,
   type Timeline,
@@ -96,8 +99,8 @@ export interface RenderVersion {
   joins?: { key: string; overlapping: (start: number, end: number) => TransitionJoin[] };
   windows: Map<string, RenderWindow>;
   normalizedKeys?: Map<string, string>;
-  /** The version's playback sections at a frame rate. Empty when the timeline is past the planning limits. */
-  sections?: { fps: number; ranges: TimeRange[] };
+  /** The version's playback sections at a frame rate, including the older ten-second plan only on demand. */
+  sections?: { fps: number; ranges: TimeRange[]; legacy?: TimeRange[]; limit?: TimelinePlanningError };
 }
 
 export type RenderFormat = { height: number; hwaccel: NonNullable<Render["hwaccel"]> };
@@ -235,19 +238,45 @@ export function resolveRenderVersion(
   }
   const entry: RenderVersion = { timeline, duration: timelineDuration(timeline), sourceIds, hasLut, hasTransitions, fullKeys: new Map(), windows: new Map() };
   // A proposal can enqueue a new version within its own database transaction.
-  // Reviewing a cut plays the working cut, the call's version and the one before it in turn: keep all of them planned.
-  ctx.db.afterCommit(() => { rememberLast(versions, key, entry, 4); });
+  // Keep the open comparison and nearby reviews together. Bound the extra plans by the
+  // serialized size we already know, so large projects retain only the original four.
+  ctx.db.afterCommit(() => {
+    rememberLast(versions, key, entry, 16);
+    if (versions.size <= 4) return;
+    let budget = 16 * 1024 * 1024;
+    const recent = [...versions].reverse();
+    for (const [i, [id, { timeline }]] of recent.entries()) {
+      budget -= ctx.repos.versions.cachedSize(timeline.projectId, timeline.version) ?? Infinity;
+      if (i >= 4 && budget < 0) versions.delete(id);
+    }
+  });
   return entry;
 }
 
-export function renderVersionSections(entry: RenderVersion, project: Pick<Project, "settings">): TimeRange[] {
+function sectionPlan(entry: RenderVersion, project: Pick<Project, "settings">) {
   const fps = project.settings.fps;
   if (entry.sections?.fps !== fps) {
-    let ranges: TimeRange[] = [];
-    try { ranges = planPlaybackSegments(project, entry.timeline); } catch { /* Too long to plan: no file is assembled from sections. */ }
-    entry.sections = { fps, ranges };
+    try {
+      entry.sections = { fps, ranges: planPlaybackSegments(project, entry.timeline) };
+    } catch (limit) {
+      if (!(limit instanceof TimelinePlanningError)) throw limit;
+      // Explicit range renders can still run without assembling playback sections.
+      entry.sections = { fps, ranges: [], limit };
+    }
   }
-  return entry.sections.ranges;
+  return entry.sections;
+}
+
+export function renderVersionSections(entry: RenderVersion, project: Pick<Project, "settings">): TimeRange[] {
+  return sectionPlan(entry, project).ranges;
+}
+
+/** Playback requests report planning limits, even when an earlier range request couldn't use sections. */
+export function playbackRangeAt(entry: RenderVersion, project: Pick<Project, "settings">, time: number, legacy: boolean) {
+  const plan = sectionPlan(entry, project);
+  if (plan.limit) throw plan.limit;
+  const ranges = legacy ? plan.legacy ??= planSegments(project, entry.timeline) : plan.ranges;
+  return ranges[firstIndexBy(ranges, range => range.end > time)];
 }
 
 /** The clips a transition joins inside `range`, both sides of each join, wherever those clips start or end. */
