@@ -177,6 +177,14 @@ it("loads cleanly and strips retired alpha feature switches saved by earlier bui
   expect(body.settings.alphaFeatures).toEqual({ learnFromVideos: false });
 });
 
+it("keeps prompt suggestions off until enabled and remembers the choice across settings changes", async () => {
+  expect(app.ctx.settings().promptSuggestions).toBe(false);
+  expect((await save({ promptSuggestions: true })).settings.promptSuggestions).toBe(true);
+  await save({ transcription: { language: "fr" } });
+  expect(app.ctx.settings().promptSuggestions).toBe(true);
+  expect((await save({ promptSuggestions: false })).settings.promptSuggestions).toBe(false);
+});
+
 it("defaults to Learn from videos off and preserves choices across settings changes", async () => {
   expect(app.ctx.settings().alphaFeatures).toEqual({ learnFromVideos: false });
   expect((await save({ alphaFeatures: { learnFromVideos: true } })).status).toBe(200);

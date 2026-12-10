@@ -70,7 +70,7 @@ import { reopenMarkedFrame } from "../../components/player/PictureMarks";
 import { EditHoverContext, type TimelineDot, type TimelineGap } from "../../components/review/TimelineScrubber";
 import { afterPlayerMount, aimedAtChange, approves, belongsTo, changeForEdit, firstKey, isWorking, letGo, noEdits, noop, shortTitle, stepsOver, tagOf,
   type ChatActions, type HoveredReviewRow, type Listening, type LocatedReview, type OpenList, type OpenPass, type Panel, type PassList, type ReportReviewMarkers } from "./types";
-import { WorkspaceComposer } from "./WorkspaceComposer";
+import { usePromptSuggestion, WorkspaceComposer } from "./WorkspaceComposer";
 import { SimpleHeader } from "./SimpleHeader";
 import { SampleProjectStart } from "./SampleProjectStart";
 import { AspectGlyph, versionDisplayName } from "../../components/shell/VersionSwitcher";
@@ -3611,6 +3611,9 @@ export function Workspace() {
     ? editorRequests < STARTER_REQUEST_LIMIT
     : editorUsageLoaded && projectListReady && projectListCount <= 1;
   const suggestSkills = !skillSuggestionsDismissed && !current.reviewStatus && !notesMode && !conversation && !hasRealProjectRequest && newToScarlet;
+  const promptSuggestion = usePromptSuggestion(conversation?.tasks ?? requestTasks,
+    !current.reviewStatus && !notesMode && !editingPaused && !rewordingItem && !suggestSkills &&
+    (conversation ? !conversationQuestion && !conversationTarget : !replyThread && !asking));
   const sentOnAim = sentUnder(aims.current);
   const takingNotes = notesMode && !noteAsEdit && !!chosenSource;
   const composerProps = {
@@ -3631,6 +3634,7 @@ export function Workspace() {
     },
     welcome: !ordered.length && media.length > 0,
     suggestSkills,
+    promptSuggestion,
     // In Notes mode the box takes notes, even with a request's reply open in the chat: that waits for the way back.
     newEdit: !replyTo || notesMode, playerVersion, mediaId: source?.id, thread: notesMode ? undefined : replyThread, dropTarget: false,
     // A new request is the latest thing said, so the chat goes to it. Submitting any new edit (whether a highlighted
@@ -3899,6 +3903,7 @@ export function Workspace() {
                   Answer “{pendingQuestion.question}”
                 </button>}
               {conversation && <WorkspaceComposer key={draftThread} newEdit={false} conversation thread={conversation} selectedEdit={conversationTarget}
+                promptSuggestion={promptSuggestion}
                 onOpenMarked={returnToMarked} onSendingAnswer={setSendingAnswer}
                 targetTag={conversationQuestion ? "Answer" : undefined} onClearTarget={clearTarget}
                 askedTask={conversationQuestion ?? null} rewording={composerProps.rewording}

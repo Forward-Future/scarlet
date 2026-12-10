@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { activeDevice, IS_MOCK } from "../../lib/client";
-import { computerApi, showsThisComputer } from "../../lib/computerApi";
+import { computerApi, sameComputer, showsThisComputer } from "../../lib/computerApi";
 import { appLog } from "../../lib/appLog";
 import { desktop } from "../../lib/desktop";
 import { useHotkeys } from "../../lib/hotkeys";
@@ -14,7 +14,7 @@ import { useLutsStore } from "../../stores/luts";
 import { useProjectStore } from "../../stores/project";
 import { useSkillsStore } from "../../stores/skills";
 import { useStyleGuidesStore } from "../../stores/styleGuides";
-import { useUiStore } from "../../stores/ui";
+import { readPromptSuggestions, useUiStore } from "../../stores/ui";
 import { useYouTubeStore } from "../../stores/youtube";
 import { resumeAllImports } from "../media/importQueue";
 import { scheduleStorageScan } from "../../lib/storage";
@@ -100,20 +100,6 @@ export function AppShell() {
   useEffect(() => status === "ready" ? scheduleStorageScan() : undefined, [status]);
 
   useEffect(() => {
-    if (status !== "ready") return;
-    let active = true;
-    void computerApi().settings().then(({ settings, editorRequests, sampleThreadId }) => {
-      if (!active) return;
-      const ui = useUiStore.getState();
-      ui.setAlphaFeatures(settings.alphaFeatures ?? {});
-      ui.setEditorUsage(editorRequests, sampleThreadId);
-    }).catch(() => {
-      if (active) useUiStore.setState({ alphaFeaturesLoaded: true });
-    });
-    return () => { active = false; };
-  }, [status]);
-
-  useEffect(() => {
     if (IS_MOCK) {
       void bootstrap();
       return;
@@ -163,9 +149,18 @@ export function AppShell() {
     if (status !== "ready") return;
     let active = true;
     const syncLoaded = () => {
-      void computerApi().settings().then(({ settings }) => {
-        if (active) useUiStore.getState().setDefaultAgent(settings.defaultAgent);
-      }).catch(() => undefined);
+      const current = sameComputer();
+      const suggestions = readPromptSuggestions();
+      void computerApi().settings().then(({ settings, editorRequests, sampleThreadId }) => {
+        if (!active || !current()) return;
+        const ui = useUiStore.getState();
+        ui.setDefaultAgent(settings.defaultAgent);
+        ui.setAlphaFeatures(settings.alphaFeatures ?? {});
+        ui.setEditorUsage(editorRequests, sampleThreadId);
+        suggestions(settings.promptSuggestions);
+      }).catch(() => {
+        if (active && current()) useUiStore.setState({ alphaFeaturesLoaded: true });
+      });
       void useHostsStore.getState().load();
       void useProjectStore.getState().loadList();
       void useStyleGuidesStore.getState().load();

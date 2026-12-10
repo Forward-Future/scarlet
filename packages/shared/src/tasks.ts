@@ -115,6 +115,13 @@ export const ClosingLeftover = z.object({
 });
 export type ClosingLeftover = z.infer<typeof ClosingLeftover>;
 
+/** An optional final line, kept separate from the reply the editor reads. */
+export const PROMPT_SUGGESTION_PREFIX = "SCARLET_NEXT_PROMPT:";
+export const PROMPT_SUGGESTION_MAX = 100;
+// Plain text only. Never complete a command or hide part of a request behind a line break or direction override.
+export const PromptSuggestion = z.string().trim().max(PROMPT_SUGGESTION_MAX).regex(/[\p{L}\p{N}]/u)
+  .regex(/^(?![/@])[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Bidi_Control}]+$/u);
+
 export const Task = z.object({
   id: Id,
   projectId: Id,
@@ -309,7 +316,7 @@ export const Task = z.object({
     failed: z.string().optional(),
   }).optional(),
   /** The editor's model has finished, but these delegated edits are still saving against this request. */
-  pendingHandOffs: z.object({ ids: z.array(Id).min(1), summary: z.string().optional() }).optional(),
+  pendingHandOffs: z.object({ ids: z.array(Id).min(1), summary: z.string().optional(), promptSuggestion: PromptSuggestion.optional() }).optional(),
   /** Change(s) produced. */
   changeIds: z.array(Id).default([]),
   /** Median running time of recent comparable completed requests, when available. */
@@ -406,6 +413,8 @@ export const Task = z.object({
    * saved, so its own words are kept here: those of the pass itself, not of the repeat check that follows it.
    */
   reply: z.string().optional(),
+  /** A possible next request. It becomes the editor's words only if they choose to send it. */
+  promptSuggestion: PromptSuggestion.optional(),
   error: z.string().optional(),
   createdAt: z.string().datetime().optional(),
   /** Milliseconds spent working on closed claims. An active claim starts at startedAt. */

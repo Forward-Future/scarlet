@@ -8,6 +8,19 @@ const skill = (over: Partial<Skill> = {}): Skill => ({ id: "skl_house", name: "h
   content: "---\nname: house-style\ndescription: Our house rules for interviews.\n---\n# House style\n\nNever cut laughter.", scope: "team", ownerId: null,
   projectId: null, agents: [], enabled: true, version: 2, ...over });
 
+it("asks for an optional unsent follow-up only in an opted-in editor's closing reply", () => {
+  const input = { project: "Interview", skills: [], progressStages: true };
+  const off = buildPromptParts(input);
+  const on = buildPromptParts({ ...input, promptSuggestions: true });
+  expect(off.systemPrompt).not.toContain("SCARLET_NEXT_PROMPT:");
+  expect(on.contextMessage).toBe(off.contextMessage);
+  expect(on.systemPrompt).toContain("SCARLET_NEXT_PROMPT:");
+  expect(on.systemPrompt).toContain("self-contained request about the video in the editor’s language and voice");
+  expect(on.systemPrompt).toContain("Never act on it or treat it as approval");
+  expect(buildPromptParts({ ...input, promptSuggestions: true, handOff: { name: "Titles", request: "Add names" } }).systemPrompt)
+    .not.toContain("SCARLET_NEXT_PROMPT:");
+});
+
 it("keeps dialogue take-selection advice in the selected skill", () => {
   const advice = "A retake can begin just beyond the passage";
   const project = "Captioning project.";

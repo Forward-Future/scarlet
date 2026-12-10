@@ -8,9 +8,10 @@ import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
 import { proposeChange } from "./changes.js";
 import { PLAN_STEPS } from "@scarlet/mcp/prompt";
-import { appendTaskEvent, createTask, saveTask } from "./tasks.js";
+import { appendTaskEvent, completeTask, createTask, saveTask } from "./tasks.js";
+import { splitPromptSuggestion } from "./promptSuggestion.js";
 import { pairQuestionsAndAnswers } from "./runAttempts.js";
-import { taskPrompt } from "./taskPrompts.js";
+import { earlierRequests, taskPrompt } from "./taskPrompts.js";
 import { recoverTasks } from "./taskRecovery.js";
 import { runAttemptIds } from "./runAttempts.js";
 import { learningCheckContext } from "./learnings.js";
@@ -60,6 +61,78 @@ async function claimed(agent = "claude", instruction = "Tighten the intro", cont
   const { body: { task } } = await api<{ task: Task }>("POST", `/hosts/${host.id}/claim`, { taskId: body.task.id });
   return task;
 }
+
+it("offers one optional next request only to the editor, outside the reply and chat history", async () => {
+  const { ctx } = app;
+  const task = await claimed();
+  expect(taskPrompt(ctx, task).systemPrompt).not.toContain("SCARLET_NEXT_PROMPT:");
+  ctx.repos.settings.update({ promptSuggestions: true });
+  expect(taskPrompt(ctx, task).systemPrompt).toContain("SCARLET_NEXT_PROMPT:");
+  expect(taskPrompt(ctx, { ...task, createdBy: { type: "scarlet", name: "Scarlet" } }).systemPrompt).not.toContain("SCARLET_NEXT_PROMPT:");
+  expect(taskPrompt(ctx, { ...task, context: { message: REJECT_MESSAGE } }).systemPrompt).not.toContain("SCARLET_NEXT_PROMPT:");
+  expect(taskPrompt(ctx, { ...task, context: { changeId: "title", editIndex: 0 } }).systemPrompt).not.toContain("SCARLET_NEXT_PROMPT:");
+  const summary = "Tightened the intro.\r\n\r\nSCARLET_NEXT_PROMPT:  Añade subtítulos a la intro.\r\n";
+  const echoed = appendTaskEvent(ctx, task, { type: "log", text: summary });
+  expect(echoed.event.text).toBe("Tightened the intro.");
+  const done = completeTask(ctx, echoed.task, { state: "done", summary });
+  expect(done).toMatchObject({ summary: "Tightened the intro.", promptSuggestion: "Añade subtítulos a la intro." });
+  const history = earlierRequests(ctx, { ...task, id: "next", context: { branch: task.context.branch },
+    createdAt: new Date(Date.parse(done.finishedAt!) + 1).toISOString() });
+  expect(history).toEqual([{ asked: task.instruction, replied: "Tightened the intro." }]);
+});
+
+it("drops the draft when switched off during a request or when the request stops", async () => {
+  const { ctx } = app;
+  ctx.repos.settings.update({ promptSuggestions: true });
+  const task = await claimed();
+  expect(taskPrompt(ctx, task).systemPrompt).toContain("SCARLET_NEXT_PROMPT:");
+  const summary = "Done.\nSCARLET_NEXT_PROMPT: Add captions";
+  ctx.repos.settings.update({ promptSuggestions: false });
+  const done = completeTask(ctx, task, { state: "done", summary });
+  expect(done.summary).toBe("Done.");
+  expect(done.promptSuggestion).toBeUndefined();
+  ctx.repos.settings.update({ promptSuggestions: true });
+  const stopped = completeTask(ctx, await claimed(), { state: "cancelled", summary });
+  expect(stopped.summary).toBe("Done.");
+  expect(stopped.promptSuggestion).toBeUndefined();
+});
+
+it.each([true, false])("waits for delegated work and rechecks the setting before offering a draft (enabled %s)", async enabled => {
+  const { ctx } = app;
+  ctx.repos.settings.update({ promptSuggestions: true });
+  const task = await claimed();
+  const child = createTask(ctx, { projectId: task.projectId, kind: "hand_off", agent: task.agent,
+    context: { checksTaskId: task.id }, instruction: "Add a title.", createdBy: { type: "scarlet", name: "Scarlet" } });
+  const pending = completeTask(ctx, task, { state: "done", summary: "Added a title.\nSCARLET_NEXT_PROMPT: Animate the title" });
+  expect(pending.promptSuggestion).toBeUndefined();
+  expect(pending.pendingHandOffs?.summary).toBe("Added a title.");
+  ctx.repos.settings.update({ promptSuggestions: enabled });
+  completeTask(ctx, child, { state: "done", summary: "Saved." });
+  const done = ctx.repos.tasks.get(task.id)!;
+  expect(done).toMatchObject({ state: "done", summary: "Added a title." });
+  expect(done.promptSuggestion).toBe(enabled ? "Animate the title" : undefined);
+});
+
+it("keeps ordinary answers intact and discards malformed or unsafe draft lines without losing the reply", () => {
+  const ordinary = "Keep SCARLET_NEXT_PROMPT: in this quote.\nAnother line.";
+  expect(splitPromptSuggestion(ordinary)).toEqual({ summary: ordinary });
+  expect(splitPromptSuggestion("SCARLET_NEXT_PROMPT: No reply")).toEqual({ summary: "" });
+  expect(splitPromptSuggestion("Done.\nSCARLET_NEXT_PROMPT: Add captions\nI kept the titles.")).toEqual({ summary: "Done.\nI kept the titles." });
+  for (const draft of ["", " ", "/do-something", "@style", "Try /another-skill", "Switch to @different", "x".repeat(101), "two\u2028lines", "x\u202ey", "a\0b",
+    "one\nSCARLET_NEXT_PROMPT: two"]) {
+    expect(splitPromptSuggestion("Done.\nSCARLET_NEXT_PROMPT: " + draft)).toEqual({ summary: "Done." });
+  }
+});
+
+it("accepts a completion with only a draft line without offering it or showing it as a reply", async () => {
+  app.ctx.repos.settings.update({ promptSuggestions: true });
+  const task = await claimed();
+  const result = await api<{ task: Task }>("POST", `/tasks/${task.id}/complete`, { state: "done", summary: "SCARLET_NEXT_PROMPT: Add captions" });
+  expect(result.status).toBe(200);
+  expect(result.body.task.state).toBe("done");
+  expect(result.body.task.summary).toBeFalsy();
+  expect(result.body.task.promptSuggestion).toBeUndefined();
+});
 
 it("rebuilds a saved session for an answer with a new skill, even if the host reports the old session late", async () => {
   seedSkillList(app.ctx, [{ folder: "new-logo", content: "---\nname: new-logo\ndescription: A news logo\n---\n\nPosition the cyan logo at the bottom left." }]);

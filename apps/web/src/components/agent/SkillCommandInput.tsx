@@ -11,12 +11,15 @@ import { styleGuideCommands, useStyleGuidesStore } from "../../stores/styleGuide
 import { Icon } from "../ui/primitives";
 import { useTokenList } from "./useTokenList";
 
+export interface PromptHint { text: string; dismiss(): void }
+
 interface Props {
   inputRef: RefObject<HTMLTextAreaElement | null>;
   value: string;
   skills: SkillCommand[];
   id: string;
   placeholder: string;
+  suggestion?: PromptHint;
   timestamps?: MessageTimestamp[];
   onTimestamp?(time: number): void;
   onChange(value: string): void;
@@ -34,7 +37,7 @@ interface Props {
  * under them, the LUTs the editor saved, which go into the message by name. What
  * follows the sign filters the list, ↑ ↓ light a row, Enter or Tab puts its name in the box and Esc puts the list away.
  */
-export function SkillCommandInput({ inputRef, value, skills, id, placeholder, timestamps, onTimestamp, onChange, onSubmit, plain, openListTick, disabled, ariaLabel }: Props) {
+export function SkillCommandInput({ inputRef, value, skills, id, placeholder, suggestion, timestamps, onTimestamp, onChange, onSubmit, plain, openListTick, disabled, ariaLabel }: Props) {
   const sendKey = useShortcutsStore(s => s.bindings.chatSend);
   const list = useTokenList(inputRef, value, onChange);
   const { caret, index } = list;
@@ -117,6 +120,11 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
   };
   const chooseStyle = (row: StyleGuideRecord) => list.replaceToken(token, "@" + row.name);
 
+  const hint = suggestion?.text ?? placeholder;
+  const acceptSuggestion = () => {
+    if (suggestion && inputRef.current?.value === "") list.replaceToken({ start: 0, end: 0 }, suggestion.text, false);
+  };
+
   function createAction() {
     list.close();
     if (mode === "style") {
@@ -145,15 +153,18 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
 
   return <>
     <div className="composer-message">
-      <span aria-hidden="true">{value || placeholder}{"​"}</span>
+      <span aria-hidden="true">{value || hint}{"​"}</span>
       <textarea id={id} ref={inputRef} rows={1} className="placeholder:text-dim" disabled={disabled} aria-label={ariaLabel}
-        placeholder={placeholder} aria-description={plain ? undefined : "Type / to choose an editing skill, or @ to choose a style."}
-        aria-autocomplete="list" aria-haspopup="listbox" aria-controls={open ? listId : undefined}
+        placeholder={hint} data-log-label={suggestion ? "Message box" : undefined}
+        aria-description={suggestion ? `Suggested message “${suggestion.text}” Press Tab to use it or Escape to dismiss it.` : plain ? undefined : "Type / to choose an editing skill, or @ to choose a style."}
+        data-escape-owner={suggestion && list.focused ? "" : undefined}
+        aria-autocomplete={suggestion ? "both" : "list"} aria-haspopup="listbox" aria-controls={open ? listId : undefined}
         aria-activedescendant={activeId} value={value}
         onScroll={e => { if (overlay.current) overlay.current.scrollTop = e.currentTarget.scrollTop; }}
         onSelect={e => { list.syncCaret(e.currentTarget); }}
         onFocus={e => list.focus(e.currentTarget)}
         onBlur={() => list.setFocused(false)}
+        onCompositionStart={suggestion?.dismiss}
         onChange={e => {
           // WebKit can return the caret from a native dialog before the textarea receives another focus event.
           list.setFocused(document.activeElement === e.currentTarget);
@@ -161,7 +172,16 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
           onChange(e.target.value);
         }}
         onKeyDown={e => {
-          if (isComposing(e)) return;
+          if (e.defaultPrevented || isComposing(e)) return;
+          if (suggestion && (e.key === "Tab" || e.key === "Escape") && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!e.repeat) {
+              if (e.key === "Tab") acceptSuggestion();
+              else suggestion.dismiss();
+            }
+            return;
+          }
           if (open && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
             if (list.navigate(e, matchCount)) return;
             // Enter still completes a suggestion. A complete or unmatched command follows the normal send shortcut.
@@ -195,6 +215,9 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
         {markedText}<span aria-hidden="true">{value.slice(end)}{"​"}</span>
       </div>}
     </div>
+    {suggestion && <button type="button" className="composer-prompt-tab" tabIndex={-1}
+      aria-label="Use suggested prompt" title="Use suggested prompt (Tab)"
+      onMouseDown={e => e.preventDefault()} onClick={acceptSuggestion}>Tab</button>}
     {open && mode === "skill" && <div className="composer-skills" role="listbox" id={listId} aria-label="Skills" data-shortcut-overlay>
       <div className="composer-skill-head">
         <div className="eyebrow">Skills</div>

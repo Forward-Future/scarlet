@@ -5,7 +5,7 @@ import { useLutsStore } from "./luts";
 import { useSkillsStore } from "./skills";
 import { useStyleGuidesStore } from "./styleGuides";
 import { useLearnStore } from "./learn";
-import { useUiStore } from "./ui";
+import { readPromptSuggestions, useUiStore } from "./ui";
 import { useYouTubeStore } from "./youtube";
 
 /** Each list as it was when the other computer's took its place. */
@@ -35,12 +35,14 @@ export function showThisComputer(on: boolean) {
   swap(useLutsStore);
   swap(useYouTubeStore);
   const current = sameComputer();
-  useUiStore.setState({ alphaFeaturesLoaded: false, editorUsageLoaded: false, editorRequests: null, sampleThreadId: null });
+  const suggestions = readPromptSuggestions();
+  useUiStore.setState({ alphaFeaturesLoaded: false, editorUsageLoaded: false, editorRequests: null, sampleThreadId: null, promptSuggestions: false });
   void computerApi().settings().then(({ settings, editorRequests, sampleThreadId }) => {
     if (!current()) return;
     const ui = useUiStore.getState();
     ui.setAlphaFeatures(settings.alphaFeatures ?? {});
     ui.setEditorUsage(editorRequests, sampleThreadId);
+    suggestions(settings.promptSuggestions);
     useHostsStore.getState().applyModelSettings(settings);
     if (settings.alphaFeatures?.learnFromVideos) void useLearnStore.getState().load();
   }).catch(() => {

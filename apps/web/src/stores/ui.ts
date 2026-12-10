@@ -98,6 +98,20 @@ export function pointOf(context: AgentContext | "whole" | null | undefined) {
   return context && context !== "whole" && !context.changeId && context.end === undefined && !context.label ? context : undefined;
 }
 
+// A slow startup or reconnect read must never undo a choice saved while it was in flight.
+let suggestionRevision = 0;
+export function readPromptSuggestions() {
+  const revision = ++suggestionRevision;
+  return (enabled: boolean) => {
+    if (revision === suggestionRevision) setPromptSuggestions(enabled);
+  };
+}
+
+export function setPromptSuggestions(enabled: boolean) {
+  suggestionRevision++;
+  useUiStore.setState({ promptSuggestions: enabled === true });
+}
+
 const AGENT_KEY = "scarlet.agent";
 const FIRST_EDIT_HINT_KEY = "scarlet.firstEditHint";
 const SIGN_IN_LATER_KEY = "scarlet.signInLater";
@@ -195,6 +209,9 @@ interface UiState {
   sampleThreadId: string | null;
   setEditorUsage(editorRequests: number | undefined, sampleThreadId?: string): void;
   recordEditorRequest(): void;
+  promptSuggestions: boolean;
+  /** Remember dismissals across project switches for this window, without storing any suggested words. */
+  dismissedPromptSuggestions: ReadonlySet<string>;
   skillSuggestionsDismissed: boolean;
   dismissSkillSuggestions(): void;
 
@@ -319,6 +336,8 @@ export const useUiStore = create<UiState>((set, get) => ({
   recordEditorRequest: () => {
     set(s => ({ editorRequests: (s.editorRequests ?? 0) + 1, editorUsageLoaded: true }));
   },
+  promptSuggestions: false,
+  dismissedPromptSuggestions: new Set(),
   skillSuggestionsDismissed: loadSkillSuggestionsDismissed(),
   dismissSkillSuggestions: () => {
     try { localStorage.setItem(SKILL_SUGGESTIONS_DISMISSED_KEY, "1"); } catch { /* Keep it for this session. */ }

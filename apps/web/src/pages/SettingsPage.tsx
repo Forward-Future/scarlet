@@ -5,6 +5,7 @@ import { AlphaSettings } from "../components/shell/AlphaSettings";
 import { CheckInSettings } from "../components/shell/CheckInSettings";
 import { LearningSettings } from "../components/shell/LearningSettings";
 import { MediaImportFolders } from "../components/shell/MediaImportAccess";
+import { PromptSuggestionsSettings } from "../components/shell/PromptSuggestionsSettings";
 import { MediaStorageSettings } from "../components/shell/MediaStorageSettings";
 import { VideoFoldersSettings } from "../components/shell/VideoFoldersSettings";
 import { TalkingToYouSettings } from "../components/shell/TalkingToYouSettings";
@@ -429,6 +430,7 @@ export function SettingsPage() {
               <>
                 <SettingsRevision.Provider value={revision}>
                   <TalkingToYouSettings />
+                  <PromptSuggestionsSettings />
                   <CheckInSettings />
                   <LearningSettings />
                 </SettingsRevision.Provider>

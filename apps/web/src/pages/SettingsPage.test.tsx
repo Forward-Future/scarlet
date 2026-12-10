@@ -243,6 +243,31 @@ it("says who is signed in once on Models & accounts, and has no default to pick 
   expect(save).toHaveBeenCalledExactlyOnceWith({ transcription: expect.objectContaining({ provider: "whispercpp", localModel: "whispercpp" }) });
 });
 
+it("lets the editor turn prompt suggestions on and off in General without changing other settings", async () => {
+  const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } }));
+  await open();
+  const toggle = el.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Prompt suggestions"]')!;
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  await act(async () => toggle.click());
+  expect(save).toHaveBeenCalledExactlyOnceWith({ promptSuggestions: true });
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(useUiStore.getState().promptSuggestions).toBe(true);
+  await act(async () => toggle.click());
+  expect(save).toHaveBeenLastCalledWith({ promptSuggestions: false });
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(useUiStore.getState().promptSuggestions).toBe(false);
+});
+
+it("keeps prompt suggestions off if the opt-in could not be saved", async () => {
+  vi.spyOn(api, "updateSettings").mockRejectedValueOnce(new Error("The engine is offline."));
+  await open();
+  const toggle = el.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Prompt suggestions"]')!;
+  await act(async () => toggle.click());
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(useUiStore.getState().promptSuggestions).toBe(false);
+  expect(toggle.closest("section")?.textContent).toContain("The engine is offline.");
+});
+
 it("picks how much Scarlet checks with the editor on General, saved as it is chosen", async () => {
   const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } as typeof settings }));
   await open();

@@ -1,11 +1,34 @@
-import { useEffect, type ComponentProps } from "react";
+import { useEffect, useMemo, type ComponentProps } from "react";
+import { isProjectEditTask, type Task } from "@scarlet/shared";
 import { Composer } from "../../components/agent/Composer";
-import { clock as clockLabel } from "../../lib/format";
+import { clock as clockLabel, parseTimestamp } from "../../lib/format";
+import { runIsActive } from "../../lib/taskRun";
 import { usePlayerStore } from "../../stores/player";
 import { pointOf, useUiStore } from "../../stores/ui";
 
 /** Where the message box is: aimed at a new edit or not, and the cut and footage the player shows. */
 export type NewEditPlace = { newEdit: boolean; playerVersion?: string; mediaId?: string };
+
+/** Never reach past a newer request for an older suggestion, even if the older work finished last. */
+export function usePromptSuggestion(tasks: readonly Task[], enabled: boolean) {
+  const on = useUiStore(s => s.promptSuggestions);
+  const dismissed = useUiStore(s => s.dismissedPromptSuggestions);
+  return useMemo(() => {
+    if (!on || !enabled) return;
+    let latest: Task | undefined;
+    for (const task of tasks) {
+      if (!isProjectEditTask(task)) continue;
+      if (runIsActive(task)) return;
+      if (!latest || parseTimestamp(task.createdAt) >= parseTimestamp(latest.createdAt)) latest = task;
+    }
+    if (!latest?.promptSuggestion || latest.state !== "done" || latest.interrupted || latest.needsTranscripts?.length ||
+      latest.retryTaskId || latest.context.sample || dismissed.has(latest.id)) return;
+    const { id, promptSuggestion: text } = latest;
+    return { text, dismiss: () => useUiStore.setState(s => ({
+      dismissedPromptSuggestions: new Set(s.dismissedPromptSuggestions).add(id),
+    })) };
+  }, [on, enabled, tasks, dismissed]);
+}
 
 /**
  * The message box's tag for the moment a new edit is aimed at, and whether it is that moment's (`targetTag`, when given,
