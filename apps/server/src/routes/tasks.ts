@@ -436,7 +436,12 @@ export function taskRoutes(ctx: Ctx) {
     return c.json(ctx.repos.usage.summary(usageGroupBy(c.req.query("by"), "thread"), project.id));
   });
 
-  r.get("/usage", (c) => c.json(ctx.repos.usage.summary(usageGroupBy(c.req.query("by"), "project"))));
+  r.get("/usage", (c) => {
+    const by = usageGroupBy(c.req.query("by"), "project");
+    const summary = ctx.repos.usage.summary(by);
+    if (by === "project" && c.req.query("includeRuns") === "1") summary.entries = ctx.repos.usage.entries();
+    return c.json(summary);
+  });
 
   r.post("/projects/:projectId/tasks/:taskId/repeat-audit", async c => {
     const task = requireTask(c.req.param("taskId"), c.req.param("projectId"));

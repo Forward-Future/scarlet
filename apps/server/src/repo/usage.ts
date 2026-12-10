@@ -1,4 +1,4 @@
-import type { AgentUsage, Task, UsageGroup, UsageGroupBy, UsageResponse, UsageTotals } from "@scarlet/shared";
+import type { AgentUsage, Task, UsageEntry, UsageGroup, UsageGroupBy, UsageResponse, UsageTotals } from "@scarlet/shared";
 import { newId } from "@scarlet/timeline";
 import { now, type Db } from "../db.js";
 import { estimateApiTokenCost, priceLabel, speedTier } from "./apiTokenCost.js";
@@ -116,6 +116,30 @@ export class UsageRepo {
   taskTotals(taskId: string): UsageTotals {
     return toTotals(this.db.prepare(`SELECT ${TASK_SUMS} FROM task_usage WHERE task_id = ?
       OR task_id IN (SELECT id FROM tasks WHERE kind = 'hand_off' AND json_extract(json, '$.context.checksTaskId') = ?)`).get(taskId, taskId) as TotalsRow | undefined, this.prices);
+  }
+
+  /** The minimum needed to count a run once across libraries, even if the source project is still in Trash. */
+  entries(): UsageEntry[] {
+    const rows = this.db.prepare(`SELECT id, project_id AS projectId, agent, model, at,
+      input_tokens AS inputTokens, output_tokens AS outputTokens, cache_read_tokens AS cacheReadTokens,
+      cache_write_tokens AS cacheWriteTokens, reasoning_tokens AS reasoningTokens FROM task_usage`).all() as UsageEntry[];
+    // A returning project gets fresh ids where it collides with the copy in Trash. Follow completed moves
+    // backwards, including earlier returns. Libraries that have never linked need no transfer journal.
+    if (!rows.length || !this.db.prepare("SELECT 1 FROM pragma_table_info('linked_incoming') WHERE name='names'").get()) return rows;
+    const previous = new Map<string, string>();
+    for (const { original, replacement } of this.db.prepare(`SELECT j.key AS original, j.value AS replacement
+      FROM linked_incoming m, json_each(m.names) j
+      WHERE m.state='done' AND json_valid(m.names) AND j.key GLOB 'use_*' AND j.value GLOB 'use_*'`).all() as { original: string; replacement: string }[]) {
+      previous.set(replacement, original);
+    }
+    for (const row of rows) {
+      for (let i = 0; i < previous.size; i++) {
+        const original = previous.get(row.id);
+        if (!original) break;
+        row.id = original;
+      }
+    }
+    return rows;
   }
 
   /** Totals and groups, most recently used first. Omit `projectId` for every project. */

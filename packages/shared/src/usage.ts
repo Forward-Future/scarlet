@@ -51,5 +51,17 @@ export type UsageTotals = z.infer<typeof UsageTotals>;
 export const UsageGroup = UsageTotals.extend({ key: z.string().nullable() });
 export type UsageGroup = z.infer<typeof UsageGroup>;
 
-export const UsageResponse = z.object({ by: UsageGroupBy, total: UsageTotals, groups: z.array(UsageGroup) });
+/** A reported run, identified across copies of a moved project. Only requested for combined usage. */
+export const UsageEntry = AgentUsage.extend({
+  id: z.string(),
+  projectId: z.string(),
+  agent: z.string(),
+  model: z.string().nullable(),
+  at: z.string(),
+});
+export type UsageEntry = z.infer<typeof UsageEntry>;
+
+export const UsageResponse = z.object({
+  by: UsageGroupBy, total: UsageTotals, groups: z.array(UsageGroup), entries: z.array(UsageEntry).optional(),
+});
 export type UsageResponse = z.infer<typeof UsageResponse>;
