@@ -1920,12 +1920,14 @@ it("carries the frame the editor drew on with the next message: its picture as a
   expect(row.querySelector(".composer-file-name")?.textContent).toBe("Marked frame 0:07");
   expect(row.querySelector(".composer-file-state")?.textContent).toBe("2 marks");
   expect(row.querySelector("img")?.getAttribute("src")).toBe("frame://7");
-  await type("Blur 1 and swap 2 for the new logo");
+  expect(row.querySelector(".composer-marked-picture")?.textContent).toBe("");
+  expect(row.querySelectorAll(".picture-mark-point")).toHaveLength(1);
+  await type("Blur the circled area and put the logo at the dot");
   await submit();
   expect(draw).toHaveBeenCalledWith("frame://7", [ring, point]);
   expect(upload).toHaveBeenCalledWith(PRJ, expect.any(File));
   expect(useProjectStore.getState().createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({
-    instruction: "Blur 1 and swap 2 for the new logo",
+    instruction: "Blur the circled area and put the logo at the dot",
     context: expect.objectContaining({
       attachments: [{ id: "att_frame", name: "Marked frame 0.07.png", size: 3, mime: "image/png" }],
       pictureMarks: { attachmentId: "att_frame", time: 7, version: project.head, marks: [ring, point] },

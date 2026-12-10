@@ -25,7 +25,7 @@ it("gives pasted guide text in full and says nothing of graphics a project doesn
 });
 
 it("says what the editor drew on the picture, where, and which attachment shows it", () => {
-  const drawn = { ...task, instruction: "Blur 1 and swap 2 for the new logo", context: { pictureMarks: {
+  const drawn = { ...task, instruction: "Blur the line and put the logo at the dot", context: { pictureMarks: {
     attachmentId: "att_frame", time: 7, version: "ver_1",
     marks: [
       { kind: "draw" as const, box: { x: 0.55, y: 0.4, w: 0.1, h: 0.2 }, points: [[0.55, 0.5], [0.65, 0.5]] as [number, number][] },
@@ -34,7 +34,10 @@ it("says what the editor drew on the picture, where, and which attachment shows 
   } } };
   const prompt = buildSystemPrompt({ project: { project, timeline: null }, task: drawn, skills: [],
     attachments: [{ id: "att_frame", name: "Marked frame 0.07.png", size: 9000, mime: "image/png", path: "/lib/projects/p/attachments/att_frame/Marked frame 0.07.png" }] });
-  expect(prompt).toContain(`- The editor drew 2 numbered marks on the picture at timeline 7.00 s (0:07.00) on version ver_1, in fractions of the frame from its top left: mark 1, a line drawn by hand over 0.55–0.65 across and 0.40–0.60 down; mark 2, a point at 0.70 across, 0.30 down. The frame with the marks drawn on it is attachment att_frame ("Marked frame 0.07.png").`);
+  expect(prompt).toContain(`- The editor drew 2 marks on the picture at timeline 7.00 s (0:07.00) on version ver_1, in fractions of the frame from its top left: a line drawn by hand over 0.55–0.65 across and 0.40–0.60 down; a point at 0.70 across, 0.30 down. The frame with the marks drawn on it is attachment att_frame ("Marked frame 0.07.png").`);
+  const answer = buildSystemPrompt({ project: { project, timeline: null }, task, skills: [],
+    qa: [{ question: "Where?", answer: "Here", pictureMarks: drawn.context.pictureMarks }] });
+  expect(answer).toContain("On attachment att_frame at 7 s of ver_1: a line drawn by hand over 0.55–0.65 across and 0.40–0.60 down; a point at 0.70 across, 0.30 down.");
   const one = buildSystemPrompt({ project: { project, timeline: null }, skills: [],
     task: { ...drawn, context: { pictureMarks: { ...drawn.context.pictureMarks, marks: [{ kind: "box" as const, box: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 } }] } } } });
   expect(one).toContain("drew a mark on the picture at timeline 7.00 s (0:07.00) on version ver_1, in fractions of the frame from its top left: a box over 0.10–0.40 across and 0.20–0.60 down.");

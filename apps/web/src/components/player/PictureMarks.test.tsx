@@ -41,7 +41,7 @@ const marks = () => usePictureMarksStore.getState().byProject.prj?.marks ?? [];
 /** The player rests at 7 s in these tests, so that is the frame marked. */
 const FRAME_AT = "0:07";
 
-it("draws a line, a box and a point on the frame, in fractions of the picture, and numbers them once there are several", async () => {
+it("draws a line, a box and a point without numbering the marks, even mid-stroke", async () => {
   await show();
   expect(container.querySelector(".picture-marks")).toBeNull();
   // The tools are always over the picture, with no time beside them.
@@ -58,11 +58,14 @@ it("draws a line, a box and a point on the frame, in fractions of the picture, a
   await press("pointerup", 200, 62);
   expect(marks()).toHaveLength(1);
   expect(marks()[0]).toMatchObject({ kind: "draw", box: { x: 0.4, y: 0.3, w: 0.2, h: 0.4 } });
-  expect(container.querySelector(".picture-mark-number")).toBeNull();
+  const frame = container.querySelector(".picture-marks-frame")!;
+  expect(frame.textContent).toBe("");
 
   await act(async () => (container.querySelector('[aria-label="Box"]') as HTMLButtonElement).click());
   await press("pointerdown", 20, 20);
   await press("pointermove", 100, 80);
+  expect(frame.textContent).toBe("");
+  expect(frame.querySelector("span")).toBeNull();
   await press("pointerup", 100, 80);
   expect(marks()[1]).toEqual({ kind: "box", box: { x: 0.05, y: 0.1, w: 0.2, h: 0.3 } });
 
@@ -70,7 +73,10 @@ it("draws a line, a box and a point on the frame, in fractions of the picture, a
   await press("pointerdown", 360, 40);
   await press("pointerup", 361, 40);
   expect(marks()[2]).toEqual({ kind: "point", box: { x: 0.9, y: 0.2, w: 0, h: 0 } });
-  expect(Array.from(container.querySelectorAll(".picture-mark-number, .picture-mark-point"), n => n.textContent)).toEqual(["1", "2", "3"]);
+  expect(frame.textContent).toBe("");
+  expect(frame.querySelector("polyline:not(.picture-mark-hit)")).not.toBeNull();
+  expect(frame.querySelector("rect:not(.picture-mark-hit)")).not.toBeNull();
+  expect(frame.querySelectorAll(".picture-mark-point")).toHaveLength(1);
 });
 
 it("starts marking from M pressed while the video plays, once the player hears it stopped, on the frame marked", async () => {
@@ -248,8 +254,8 @@ it("lets the editor grab and move boxes, freehand marks, and points, clamping to
   expect(marks()[0]).toEqual({ kind: "box", box: { x: 0.3, y: 0.4, w: 0.2, h: 0.3 } });
   expect(usePictureMarksStore.getState().marking).toBe("prj");
 
-  // Grab the freehand mark by its number badge and drag it past the left edge — it clamps without squishing.
-  await dragEl('.picture-mark-number[data-mark-index="1"]', 220, 60, -100, 60);
+  // Drag the freehand line past the left edge. It clamps without squishing.
+  await dragEl('polyline.picture-mark-hit[data-mark-index="1"]', 220, 100, -100, 100);
   expect(marks()[1]!.box).toEqual({ x: 0, y: 0.3, w: 0.2, h: 0.4 });
   expect(marks()[1]!.points!.every(([px, py]) => px >= 0 && px <= 1 && py >= 0 && py <= 1)).toBe(true);
 
