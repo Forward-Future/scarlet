@@ -295,6 +295,42 @@ describe("timeline_framing", () => {
   const proposed = () => sent("/projects/prj_test/changes").map(r => r.body as { ops: Array<{ op: string; clipId: string; patch: { transform: Record<string, number>; keyframes: unknown[] } }> });
   const framings = [{ at: 0, show: [25, 20, 70, 70], within: [20, 5, 90, 95] }, { at: 9.5, show: [30, 28, 52, 40] }];
 
+  it("saves a framing-only proposal once, with or without an empty ops list", async () => {
+    const c = await connect();
+    try {
+      const first = { mediaId: "scr", framings: [framings[0]], to: 10 };
+      const second = { mediaId: "scr", framings: [{ at: 10, show: [10, 10, 60, 60] }] };
+      const edit = { description: "Zoomed in on the chart", reason: "Make the labels readable.", intent: "suggestion" };
+      await ok(c, "timeline_get");
+      await ok(c, "timeline_propose", { ...edit, framing: [first, second] });
+      expect(proposed()).toMatchObject([{ fromVersion: "cut", intent: "suggestion",
+        ops: [{ op: "updateClip", clipId: "s0" }, { op: "updateClip", clipId: "s1" }] }]);
+      expect(proposed()[0]).not.toHaveProperty("timeline");
+      await ok(c, "timeline_propose", { ...edit, ops: [], framing: first });
+      expect(proposed()[1]!.ops).toMatchObject([{ op: "updateClip", clipId: "s0" }]);
+    } finally { await c.close(); }
+  });
+
+  it("leaves the timeline alone if any framing fails or the proposal is empty", async () => {
+    mock.state.timeline!.tracks = mock.state.timeline!.tracks.filter(t => t.id !== "v2");
+    const original = structuredClone(mock.state.timeline);
+    const c = await connect();
+    try {
+      const edit = { description: "Reframed the demo", reason: "Keep the menu in view." };
+      const first = { mediaId: "scr", framings: [framings[0]], to: 10 };
+      const invalid = { mediaId: "scr", framings: [{ at: 32, show: [15, 25, 65, 75] }] };
+      const emptySide = { mediaId: "scr", framings: [{ at: 10, show: [35, 5, 65, 85], align: "left" }] };
+      await ok(c, "timeline_get");
+      for (const args of [{ ops: [] }, { framing: [] }, { framing: first, ops: [], range: { start: 0, end: 10 } }]) {
+        expect((await call(c, "timeline_propose", { ...edit, ...args })).isError).toBe(true);
+      }
+      expect(textOf(await call(c, "timeline_propose", { ...edit, framing: [first, invalid] }))).toContain("doesn't play there");
+      expect(textOf(await call(c, "timeline_propose", { ...edit, framing: emptySide }))).toContain("withoutVisual");
+      expect(proposed()).toEqual([]);
+      expect(mock.state.timeline).toEqual(original);
+    } finally { await c.close(); }
+  });
+
   it("previews and saves the same opening move when given a duration, and starts settled otherwise", async () => {
     mock.state.timeline!.tracks = mock.state.timeline!.tracks.filter(t => t.id !== "v2");
     const c = await connect();

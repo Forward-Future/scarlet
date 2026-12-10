@@ -234,6 +234,19 @@ describe("files added after a request", () => {
 });
 
 describe("summarizeTimelinePage", () => {
+  it("shows timeline seconds beside clip and marker timecodes at fractional frame rates in both views", () => {
+    const tl = emptyTimeline("prj");
+    const fps = 30_000 / 1_001;
+    tl.tracks[0]!.clips.push(makeMediaClip("m1", 3, 7, 61.375, { id: "demo", speed: 2 }));
+    tl.markers.push({ id: "cue", time: 62.625, kind: "chapter", text: "Demo", resolved: false });
+    for (const page of [summarizeTimelinePage(tl, fps), summarizeTimelinePage(tl, fps, { from: 61, to: 64 })]) {
+      expect(page).toContain("demo 1:01.11–1:03.11 (61.375–63.375 s) <- m1 3.00–7.00 x2");
+      expect(page).toContain("cue @1:02.18 (62.625 s) [chapter]");
+    }
+    expect(JSON.parse(fullTimelinePage(tl)).tracks[0].clips[0]).toEqual({ id: "demo", kind: "media", mediaId: "m1",
+      timelineIn: 61.375, sourceIn: 3, sourceOut: 7, speed: 2 });
+  });
+
   it("returns summarizeTimeline verbatim when within maxChars and pages clips by start time when over", () => {
     const tl = emptyTimeline("prj");
     tl.version = "v_many";
@@ -277,7 +290,7 @@ describe("summarizeTimelinePage", () => {
     tl.tracks[0]!.clips.push(makeMediaClip("m1", 4, 8, 4, { id: "plain" }));
     const lines = summarizeTimeline(tl, 30).split("\n");
     expect(lines.find(l => l.includes("framed"))).toContain(" framed scale 1.5 x 0.1 crop l0.2 b0.05 effects lut dissolve in 0.5 s");
-    expect(lines.find(l => l.includes("plain"))).toBe("  plain 0:04.00–0:08.00 <- m1 4.00–8.00");
+    expect(lines.find(l => l.includes("plain"))).toBe("  plain 0:04.00–0:08.00 (4–8 s) <- m1 4.00–8.00");
   });
 });
 

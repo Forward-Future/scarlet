@@ -248,8 +248,15 @@ export function fullTimelinePage(timeline: Timeline, opts: { from?: number; to?:
   return render(starts[best]!);
 }
 
+/** Tool inputs use seconds. Keep those independent of the frame counter, including at fractional frame rates. */
+function summaryTime(start: number, fps: number, end?: number): string {
+  return end === undefined
+    ? `${formatTimecode(start, fps)} (${round4(start)} s)`
+    : `${formatTimecode(start, fps)}–${formatTimecode(end, fps)} (${round4(start)}–${round4(end)} s)`;
+}
+
 function describeClip(clip: Clip, fps = 30): string {
-  const range = `${formatTimecode(clip.timelineIn, fps)}–${formatTimecode(clipEnd(clip), fps)}`;
+  const range = summaryTime(clip.timelineIn, fps, clipEnd(clip));
   const label = clip.label ? ` "${clip.label}"` : "";
   const off = clip.enabled === false ? " (disabled)" : "";
   if (clip.kind === "media") {
@@ -283,7 +290,7 @@ function describeClip(clip: Clip, fps = 30): string {
 export function summarizeTimeline(timeline: Timeline, fps = 30, brief?: { most: number; near?: TimeRange }): string {
   const lines: string[] = [];
   lines.push(
-    `Timeline "${timeline.name}" version ${timeline.version} — duration ${formatTimecode(timelineDuration(timeline), fps)} (${timelineDuration(timeline).toFixed(2)} s), ${timeline.tracks.length} tracks, ${timeline.markers.length} markers`,
+    `Timeline "${timeline.name}" version ${timeline.version} — duration ${summaryTime(timelineDuration(timeline), fps)}, ${timeline.tracks.length} tracks, ${timeline.markers.length} markers`,
   );
   const total = timeline.tracks.reduce((n, t) => n + t.clips.length, 0);
   const short = brief && total > brief.most ? brief : undefined;
@@ -291,19 +298,19 @@ export function summarizeTimeline(timeline: Timeline, fps = 30, brief?: { most: 
   const shown = (c: Clip) => !short || (!!short.near && c.timelineIn < short.near.end + pad && clipEnd(c) > short.near.start - pad);
   for (const t of timeline.tracks) {
     const flags = [t.muted ? "muted" : "", t.hidden ? "hidden" : ""].filter(Boolean).join(", ");
-    const span = short && t.clips.length ? `, ${formatTimecode(Math.min(...t.clips.map(c => c.timelineIn)), fps)}–${formatTimecode(Math.max(...t.clips.map(clipEnd)), fps)}` : "";
+    const span = short && t.clips.length ? `, ${summaryTime(Math.min(...t.clips.map(c => c.timelineIn)), fps, Math.max(...t.clips.map(clipEnd)))}` : "";
     lines.push(`Track ${t.id} (${t.kind}) "${t.name}" — ${t.clips.length} clips${span}${flags ? ` [${flags}]` : ""}`);
     for (const c of [...t.clips].sort((a, b) => a.timelineIn - b.timelineIn)) if (shown(c)) lines.push(`  ${describeClip(c, fps)}`);
   }
   if (short) {
     lines.push(short.near
-      ? `Listed: the clips within ${pad} s of ${formatTimecode(short.near.start, fps)}–${formatTimecode(short.near.end, fps)}, of ${total}. \`timeline_get\` lists every clip and \`timeline_at\` reads what plays at a time.`
+      ? `Listed: the clips within ${pad} s of ${summaryTime(short.near.start, fps, short.near.end)}, of ${total}. \`timeline_get\` lists every clip and \`timeline_at\` reads what plays at a time.`
       : `The ${total} clips aren't listed here: \`timeline_get\` lists every clip and \`timeline_at\` reads what plays at a time.`);
   }
   if (timeline.markers.length) {
     lines.push("Markers:");
     for (const m of timeline.markers) {
-      lines.push(`  ${m.id} @${formatTimecode(m.time, fps)} [${m.kind}] ${truncate(m.text, 80)}${m.resolved ? " (resolved)" : ""}`);
+      lines.push(`  ${m.id} @${summaryTime(m.time, fps)} [${m.kind}] ${truncate(m.text, 80)}${m.resolved ? " (resolved)" : ""}`);
     }
   }
   return lines.join("\n");
@@ -335,7 +342,7 @@ export function summarizeTimelinePage(
   const inWindowTotal = trackClips.reduce((n, t) => n + t.clips.length, 0);
   const render = (cutoff?: number) => {
     const lines: string[] = [
-      `Timeline "${timeline.name}" version ${timeline.version} — duration ${formatTimecode(duration, fps)} (${duration.toFixed(2)} s), ${timeline.tracks.length} tracks, ${timeline.markers.length} markers`,
+      `Timeline "${timeline.name}" version ${timeline.version} — duration ${summaryTime(duration, fps)}, ${timeline.tracks.length} tracks, ${timeline.markers.length} markers`,
     ];
     let shown = 0;
     for (const { track: t, clips } of trackClips) {
@@ -353,7 +360,7 @@ export function summarizeTimelinePage(
     if (markers.length) {
       lines.push("Markers:");
       for (const m of markers) {
-        lines.push(`  ${m.id} @${formatTimecode(m.time, fps)} [${m.kind}] ${truncate(m.text, 80)}${m.resolved ? " (resolved)" : ""}`);
+        lines.push(`  ${m.id} @${summaryTime(m.time, fps)} [${m.kind}] ${truncate(m.text, 80)}${m.resolved ? " (resolved)" : ""}`);
       }
     }
     if (cutoff !== undefined) {
