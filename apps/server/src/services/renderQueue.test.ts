@@ -38,8 +38,13 @@ let project: Project;
 let version: string;
 let lines: string[];
 const programs: ChildProcess[] = [];
+const renderLimitsForHost = machine.effectiveRenderLimits;
 
 beforeEach(() => {
+  // Queue ordering assumes room to run. A busy runner must not pause speculative reads
+  // midway through a test. Pressure tests supply their own samples and exercise recovery.
+  vi.spyOn(machine, "effectiveRenderLimits").mockImplementation((settings, host) =>
+    renderLimitsForHost(settings, { available: 8 * 1024 ** 3, compressorRatio: 0, ...host }));
   directory = mkdtempSync(join(tmpdir(), "scarlet-render-queue-test-"));
   const said: string[] = lines = [];
   workspace = createApp({
@@ -2358,9 +2363,8 @@ it("keeps playback responsive through a flood of background requests, then resum
   const { ctx } = workspace;
   ctx.repos.settings.update({ render: { concurrency: 6, concurrencyChosen: true } });
   const settings = ctx.settings();
-  const sample = machine.effectiveRenderLimits;
   let available = 8;
-  vi.spyOn(machine, "effectiveRenderLimits").mockImplementation(() => sample(settings, {
+  vi.spyOn(machine, "effectiveRenderLimits").mockImplementation(() => renderLimitsForHost(settings, {
     system: "darwin", memory: 16 * 1024 ** 3, available: available * 1024 ** 3, compressorRatio: 0,
   }));
   const draw = vi.spyOn(ctx.render, "renderPlaybackSegment");
