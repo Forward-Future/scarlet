@@ -24,6 +24,7 @@ const TARGETS = {
   "aarch64-apple-darwin": ["darwin", "arm64", ""],
   "x86_64-apple-darwin": ["darwin", "amd64", ""],
   "x86_64-unknown-linux-gnu": ["linux", "amd64", ""],
+  "aarch64-unknown-linux-gnu": ["linux", "arm64", ""],
   "x86_64-pc-windows-msvc": ["windows", "amd64", ".exe"],
 };
 

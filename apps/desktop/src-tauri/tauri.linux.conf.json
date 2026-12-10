@@ -4,10 +4,10 @@
     "targets": ["deb"],
     "externalBin": [],
     "resources": {
-      "binaries/scarlet-engine-x86_64-unknown-linux-gnu": "scarlet-engine",
-      "binaries/whisper-cli-x86_64-unknown-linux-gnu": "whisper-cli",
-      "binaries/scarlet-net-x86_64-unknown-linux-gnu": "scarlet-net",
-      "binaries/whisper-cpu/whisper-cli": "whisper-cpu/whisper-cli"
+      "linux/bin/scarlet-engine": "scarlet-engine",
+      "linux/bin/whisper-cli": "whisper-cli",
+      "linux/bin/scarlet-net": "scarlet-net",
+      "linux/bin/whisper-cpu/": "whisper-cpu/"
     },
     "linux": {
       "deb": {
