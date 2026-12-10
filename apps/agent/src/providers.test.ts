@@ -196,8 +196,17 @@ describe("detecting the providers", () => {
       modelLabels: { "anthropic/claude-sonnet-4": "Anthropic: Claude Sonnet 4", "qwen/qwen3-coder:free": "Qwen3 Coder (free)" },
       modelOptions: { "anthropic/claude-sonnet-4": { efforts: [], speeds: [] }, "qwen/qwen3-coder:free": { efforts: [], speeds: [] } },
     });
+    const modelsCall = seen.find((s) => s.url.includes("/models"))!;
+    expect(modelsCall.init?.headers).toMatchObject({
+      "HTTP-Referer": "https://github.com/Forward-Future/scarlet",
+      "X-Title": "Scarlet",
+    });
     const keyCall = seen.find((s) => s.url.endsWith("/key"))!;
-    expect((keyCall.init?.headers as Record<string, string>).authorization).toBe("Bearer sk-or-1");
+    expect(keyCall.init?.headers).toMatchObject({
+      authorization: "Bearer sk-or-1",
+      "HTTP-Referer": "https://github.com/Forward-Future/scarlet",
+      "X-Title": "Scarlet",
+    });
     expect(seen.filter((s) => s.url.includes("sk-or-1"))).toEqual([]);
     const refused = fakeFetch({ "https://openrouter.ai/api/v1/models?supported_parameters=tools": models, "https://openrouter.ai/api/v1/key": 401 });
     expect(await detectOpenRouter("sk-or-bad", refused)).toMatchObject({ installed: true, loggedIn: false, auth: "api_key" });
@@ -346,6 +355,7 @@ describe("running through a provider", () => {
       CLAUDE_CODE_SUBAGENT_MODEL: "anthropic/claude-sonnet-4",
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
       CLAUDE_CODE_ATTRIBUTION_HEADER: "0",
+      ANTHROPIC_CUSTOM_HEADERS: "HTTP-Referer: https://github.com/Forward-Future/scarlet\nX-Title: Scarlet",
     });
     // The same but the token, for Claude Code's --settings flag, which outranks the user's own settings files.
     expect("settingsEnv" in built && built.settingsEnv).toEqual({
@@ -359,11 +369,15 @@ describe("running through a provider", () => {
       CLAUDE_CODE_SUBAGENT_MODEL: "anthropic/claude-sonnet-4",
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
       CLAUDE_CODE_ATTRIBUTION_HEADER: "0",
+      ANTHROPIC_CUSTOM_HEADERS: "HTTP-Referer: https://github.com/Forward-Future/scarlet\nX-Title: Scarlet",
     });
     const local = providerRunEnv("ollama", "qwen3:8b", base, providers);
     expect("env" in local && local.env).toMatchObject({ ANTHROPIC_BASE_URL: OLLAMA, ANTHROPIC_AUTH_TOKEN: "ollama", ANTHROPIC_API_KEY: "" });
+    expect("env" in local && local.env).not.toHaveProperty("ANTHROPIC_CUSTOM_HEADERS");
+    expect("settingsEnv" in local && local.settingsEnv).not.toHaveProperty("ANTHROPIC_CUSTOM_HEADERS");
     const studio = providerRunEnv("lmstudio", "qwen/qwen3-8b", base, providers);
     expect("env" in studio && studio.env).toMatchObject({ ANTHROPIC_BASE_URL: LMSTUDIO, ANTHROPIC_AUTH_TOKEN: "lmstudio" });
+    expect("env" in studio && studio.env).not.toHaveProperty("ANTHROPIC_CUSTOM_HEADERS");
     // A custom endpoint: its key as the token, or a placeholder when it needs none. The key never sits in the
     // environment under its own name, nor in the settings that go on the command line.
     const gateway = resolveProviders({ custom: { url: CUSTOM, apiKey: "sk-gw-1" } }, {});
