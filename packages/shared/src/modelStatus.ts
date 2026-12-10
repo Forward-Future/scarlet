@@ -1,5 +1,5 @@
 import { AGENT_LABEL, isExtraProvider, modelIdLabel, type AgentAvailability, type AgentHost, type AgentId } from "./agents.js";
-import { chooseImageGenerator, chooseListener, chooseWatcher, harnessGeneratesImages, modelAbilities, modelInputModalities, modelHearsAudioFiles, modelWatchesVideoFiles } from "./capabilities.js";
+import { chooseImageGenerator, chooseListener, chooseWatcher, harnessGeneratesImages, imageGeneratorForAgent, modelAbilities, modelInputModalities, modelHearsAudioFiles, modelWatchesVideoFiles } from "./capabilities.js";
 import { mediaModelKey, type MediaModelSetting, taskModelChoice, type TaskModelType } from "./taskModels.js";
 
 /** Primary CLI subscription providers shown in a stable order on every computer. */
@@ -378,7 +378,8 @@ export function inspectSelectedModels(params: {
     if (parsed) {
       const provider = byId.get(parsed.agent);
       const reason = providerReason(provider, hosts);
-      const modelLabel = formatSelectedModelName(parsed.agent, parsed.model, hosts);
+      const generator = role === "imageGeneration" ? imageGeneratorForAgent(parsed.agent) : undefined;
+      const modelLabel = generator?.label ?? formatSelectedModelName(parsed.agent, parsed.model, hosts);
       const issue: SelectedModelIssue = {
         role,
         roleLabel,

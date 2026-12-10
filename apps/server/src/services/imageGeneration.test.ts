@@ -101,10 +101,10 @@ describe("imageGeneratorFor", () => {
       { id: "claude", installed: true, loggedIn: true },
       { id: "gemini", installed: true, loggedIn: true, model: "helper-a", models: ["helper-a", "helper-b"], modelLabels: { "helper-a": "Helper A", "helper-b": "Helper B" } },
     ]);
-    expect(imageGeneratorFor(ctx, claude)).toEqual({ agent: "gemini", model: "helper-a", label: "Helper A" });
+    expect(imageGeneratorFor(ctx, claude)).toEqual({ agent: "gemini", model: "helper-a", label: "Nano Banana" });
 
     // Works for Gemini main tasks and hand_off tasks too (always routed through the configured helper).
-    expect(imageGeneratorFor(ctx, editTask("gemini"))).toEqual({ agent: "gemini", model: "helper-a", label: "Helper A" });
+    expect(imageGeneratorFor(ctx, editTask("gemini"))).toEqual({ agent: "gemini", model: "helper-a", label: "Nano Banana" });
     const handOff = createTask(ctx, {
       projectId: claude.projectId,
       kind: "hand_off",
@@ -113,7 +113,7 @@ describe("imageGeneratorFor", () => {
       context: { checksTaskId: claude.id, handOff: { typeId: "motion-graphics", name: "Motion graphics", brief: "Make a prop" } },
       createdBy: by,
     });
-    expect(imageGeneratorFor(ctx, handOff)).toEqual({ agent: "gemini", model: "helper-a", label: "Helper A" });
+    expect(imageGeneratorFor(ctx, handOff)).toEqual({ agent: "gemini", model: "helper-a", label: "Nano Banana" });
 
     // Non-project tasks do not offer image generation.
     const check = createTask(ctx, {
@@ -128,7 +128,7 @@ describe("imageGeneratorFor", () => {
 
     // Explicit selection attaches its display label; off disables it.
     ctx.repos.settings.update({ imageGeneration: "gemini:helper-b" });
-    expect(imageGeneratorFor(ctx, claude)).toEqual({ agent: "gemini", model: "helper-b", label: "Helper B" });
+    expect(imageGeneratorFor(ctx, claude)).toEqual({ agent: "gemini", model: "helper-b", label: "Nano Banana" });
 
     ctx.repos.settings.update({ imageGeneration: "off" });
     expect(imageGeneratorFor(ctx, claude)).toBeUndefined();
@@ -158,22 +158,23 @@ describe("generateImageFor end-to-end lifecycle", () => {
     expect(ctx.repos.tasks.select("kind = 'image_generate'")).toHaveLength(0);
   });
 
-  it("runs with the chosen options and keeps polling tied to the original job", async () => {
+  it.each(["default", "first"])("runs with the chosen options for %s and keeps polling tied to the original job", async selection => {
     const parent = editTask();
     const id = AgentId.options.find(harnessGeneratesImages)!;
     const host = hostWith([{ id: parent.agent, installed: true }, { id, installed: true, model: "first",
       modelOptions: { first: { efforts: [{ id: "a" }], speeds: [{ id: "b" }] } } }]);
-    const model = `${id}:first`;
+    const model = `${id}:${selection}`;
     const options = { effort: "a", serviceTier: "b" };
     ctx.repos.settings.update({ imageGeneration: { model, ...options } });
     claimTask(ctx, host, parent.id);
     const ask = { prompt: "Blue star" };
     const first = await generateImageFor(ctx, parent.id, ask, 0);
     if (first.state !== "generating") throw new Error("expected a job");
+    expect(first.by).toMatchObject({ model: "first", label: "Nano Banana", ...options });
     expect(claimTask(ctx, host, undefined, [], undefined, [id])).toMatchObject({ kind: "image_generate", ...options });
     ctx.repos.settings.update({ imageGeneration: model });
     expect(await generateImageFor(ctx, parent.id, ask, 0)).toMatchObject({ state: "generating", jobId: expect.not.stringMatching(first.jobId) });
-    expect(await generateImageFor(ctx, parent.id, { jobId: first.jobId }, 0)).toMatchObject({ jobId: first.jobId, by: options });
+    expect(await generateImageFor(ctx, parent.id, { jobId: first.jobId }, 0)).toMatchObject({ jobId: first.jobId, by: first.by });
   });
 
   it("spawns an image_generate helper task with references, accepts verified submission, deduplicates, and supports again", async () => {
@@ -187,6 +188,7 @@ describe("generateImageFor end-to-end lifecycle", () => {
     const refPng = makeTestPng(8, 8, 255);
     const outPng = makeTestPng(16, 9, 0);
 
+    ctx.repos.settings.update({ imageGeneration: "gemini:default" });
     // First call with waitMs=0 returns generating immediately with a jobId.
     const started = await generateImageFor(ctx, claude.id, {
       prompt: "Gold geometric emblem on transparent background",
@@ -200,6 +202,7 @@ describe("generateImageFor end-to-end lifecycle", () => {
     const [jobTask] = ctx.repos.tasks.select("kind = 'image_generate'");
     expect(jobTask).toMatchObject({
       agent: "gemini",
+      model: "helper-a",
       context: {
         checksTaskId: claude.id,
         imageGenerate: {
@@ -255,7 +258,7 @@ describe("generateImageFor end-to-end lifecycle", () => {
     const collected = await generateImageFor(ctx, claude.id, { jobId: started.jobId }, 0);
     expect(collected).toEqual({
       state: "generated",
-      by: { agent: "gemini", model: "helper-a" },
+      by: { agent: "gemini", model: "helper-a", label: "Nano Banana" },
       ...meta,
     });
     const delivered = await readGeneratedImage(ctx, claude.projectId, started.jobId);

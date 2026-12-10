@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import type { Task } from "@scarlet/shared";
+import { imageGeneratorForAgent, type Task } from "@scarlet/shared";
 import { taskModelName } from "../components/shell/TaskModelsSettings";
 import { useHostsStore } from "../stores/hosts";
 import { useProjectStore } from "../stores/project";
@@ -25,7 +25,8 @@ export function workingModel(
       : handedTo.kind === "image_generate"
       ? "Image generation"
       : handedTo.context.handOff?.name ?? "Handed off";
-    return `${role} · ${taskModelName(hosts, handedTo)}`;
+    const generator = handedTo.kind === "image_generate" ? imageGeneratorForAgent(handedTo.agent) : undefined;
+    return `${role} · ${generator?.label ?? taskModelName(hosts, handedTo)}`;
   }
   const own = tasks.find(t => t.id === request.id);
   return own ? taskModelName(hosts, own) : undefined;

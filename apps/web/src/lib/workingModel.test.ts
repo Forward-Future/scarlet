@@ -28,7 +28,7 @@ describe("workingModel", () => {
     const imgHosts = [{ online: true, agents: [{ id: "gemini", modelLabels: { "helper-a": "Helper A" } }] }] as unknown as Parameters<typeof workingModel>[3];
     const imageGen = { kind: "image_generate", agent: "gemini", model: "helper-a", state: "running",
       context: { checksTaskId: "t1", imageGenerate: { jobId: "img_1", prompt: "Icon" } } } as unknown as Task;
-    expect(workingModel(request, [request], [imageGen], imgHosts)).toBe("Image generation · Helper A");
+    expect(workingModel(request, [request], [imageGen], imgHosts)).toBe("Image generation · Nano Banana");
     expect(handedOffModel(request, [imageGen], imgHosts)).toBeUndefined();
   });
   it("names the request's own model otherwise, and nothing while it isn't at work", () => {

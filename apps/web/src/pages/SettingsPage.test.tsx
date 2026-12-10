@@ -972,6 +972,12 @@ it("searches across sections without leaving the open page, then reveals the sel
   expect(reveal.mock.instances).toContain(document.activeElement);
 });
 
+it("finds Image generation by the name of the built-in generator", async () => {
+  await open();
+  await typeInto(settingsSearch(), "nano banana");
+  expect(results().map(row => row.textContent)).toEqual(["Image generationModels & accounts"]);
+});
+
 it("clears unsuccessful searches with Escape or the clear button and restores the same page", async () => {
   await open("/settings#media");
   const original = transcribeWith();

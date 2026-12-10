@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { ALPHA_FEATURES } from "@scarlet/shared";
+import { ALPHA_FEATURES, IMAGE_GENERATORS } from "@scarlet/shared";
 import { useHasImportFolders } from "../components/shell/MediaImportAccess";
 import { Icon } from "../components/ui/primitives";
 import { IS_MOCK } from "../lib/client";
@@ -35,7 +35,7 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
       { label: "Task models", target: labelled("task-models"), keywords: "editing tasks motion graphics add task" },
       { label: "Hearing", target: labelled("hearing"), keywords: "audio sound listening" },
       { label: "Vision", target: labelled("vision"), keywords: "watch video" },
-      { label: "Image generation", target: labelled("image-generation"), keywords: "generate images illustrations" },
+      { label: "Image generation", target: labelled("image-generation"), keywords: `generate images illustrations ${IMAGE_GENERATORS.map(g => g.label).join(" ")}` },
       { label: "Providers", target: "#hosts", keywords: `sign in login switch account update all API key endpoint ${Object.values(AGENT_LABEL).join(" ")}`, available: desktop },
       { label: "YouTube", target: "#youtube-settings", keywords: "connect channel upload google sign in" },
     ],

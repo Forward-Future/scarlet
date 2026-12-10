@@ -1,4 +1,4 @@
-import { chooseImageGenerator, chooseListener, chooseWatcher, hearingModels, imageGenerationModels, listenerKey, mediaModelKey, mediaModelProfiles, watchingModels, type AgentId, type Listener } from "@scarlet/shared";
+import { chooseImageGenerator, chooseListener, chooseWatcher, hearingModels, imageGenerationModels, imageGeneratorForAgent, listenerKey, mediaModelKey, mediaModelProfiles, watchingModels, type AgentId, type Listener } from "@scarlet/shared";
 import { AGENT_LABEL, onlineAgents, useHostsStore } from "../../stores/hosts";
 import { modelChoices, type ModelChoice } from "../../stores/modelPicker";
 import { ModelSelectorPicker, type ModelPickerSpecialOption } from "../agent/ModelSelectorPicker";
@@ -66,10 +66,10 @@ const IMAGE_GENERATION_SPEC: HelperSpec = {
   listModels: imageGenerationModels,
   chooseModel: chooseImageGenerator,
   offLine: "Off: Scarlet only uses your footage, web captures, and drawn motion graphics.",
-  missingLine: name => `${name} isn’t signed in, so image generation isn’t available for now. Sign in again or choose another option.`,
+  missingLine: name => `Sign in to Gemini to use ${name}, or choose another option.`,
   activeLine: name => `${name} generates custom illustrations, transparent props, and concept visuals when an edit calls for one.`,
   loadingLine: "Looking for image-generation helpers…",
-  noneLine: "No image-generation helper is available. Sign in to Gemini so Scarlet can generate illustrations and props.",
+  noneLine: "Sign in to Gemini to generate images with Nano Banana.",
 };
 
 type HelperState = ReturnType<typeof useServerSetting<"listening" | "watching" | "imageGeneration">>;
@@ -82,17 +82,22 @@ function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: He
   const tuning = typeof setting === "string" ? undefined : setting;
   const online = onlineAgents(hosts, customOpenaiModels, customClaudeModels, customGeminiModels);
   const rawAgents = hosts.filter(h => h.online).flatMap(h => h.agents);
-  const allChoices = modelChoices(online);
-  const nameOf = (l: Listener) => l.agent === "gemini" && !l.model ? "Gemini"
-    : rawAgents.find(a => a.id === l.agent)?.modelLabels?.[l.model ?? ""] ?? l.model ?? AGENT_LABEL[l.agent as AgentId];
+  const generating = spec.setting === "imageGeneration";
+  const allChoices = generating ? [] : modelChoices(online);
+  const nameOf = (l: Listener) => l.label ?? (l.agent === "gemini" && !l.model ? "Gemini"
+    : rawAgents.find(a => a.id === l.agent)?.modelLabels?.[l.model ?? ""] ?? l.model ?? AGENT_LABEL[l.agent as AgentId]);
+  const chosen = spec.chooseModel(rawAgents, value);
   const models = spec.listModels(rawAgents);
   const choices: ModelChoice[] = models.map(l => {
     const existing = allChoices.find(c => c.agent === l.agent && c.model === l.model);
-    const profiles = mediaModelProfiles(rawAgents, l, spec.chooseModel);
+    // Image choices name the generator, but its session supplies the available effort and speed options.
+    const runner = generating && chosen?.agent === l.agent ? chosen : l;
+    const profiles = mediaModelProfiles(rawAgents, runner, spec.chooseModel);
     const defaultEffort = profiles[0]?.defaultEffort;
     const label = nameOf(l);
     return {
-      key: `${l.agent}:${l.model ?? ""}`,
+      key: generating ? listenerKey(l) : `${l.agent}:${l.model ?? ""}`,
+      imageGenerator: generating,
       agent: l.agent as AgentId,
       model: l.model,
       name: label,
@@ -103,7 +108,9 @@ function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: He
     };
   });
   const helperAgents = online.filter(a => choices.some(c => c.agent === a.id));
-  const picked = value !== "auto" && value !== "off" ? value : undefined;
+  // Older settings named the session that called the generator. Keep that route until the editor changes it.
+  const picked = value === "auto" || value === "off" ? undefined
+    : generating && chosen ? listenerKey({ agent: chosen.agent }) : value;
   const missing = Boolean(picked && status !== "loading" && !models.some(l => listenerKey(l) === picked));
   // A model that isn't signed in now goes by the name it was saved under; one saved with no name of its own goes by its maker's.
   const savedAgent = (key: string): AgentId | undefined => {
@@ -113,15 +120,15 @@ function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: He
   const savedName = (key: string) => {
     const [agent = "", ...rest] = key.split(":");
     const model = rest.join(":");
+    if (generating) return imageGeneratorForAgent(agent)?.label ?? "Image generator";
     return model && model !== "default" ? model : AGENT_LABEL[agent as AgentId] ?? agent;
   };
-  const matched = picked ? models.find(l => listenerKey(l) === picked) : undefined;
   const unavailable = missing && picked ? allChoices.find(c => c.key === picked) : undefined;
-  const missingStatus = unavailable ? "unavailable" : "not signed in";
-  const pickedName = picked ? (missing ? unavailable?.name ?? savedName(picked) : matched ? nameOf(matched) : undefined) : undefined;
-  const chosen = spec.chooseModel(rawAgents, value);
+  const missingRunner = generating && missing && picked && models.some(l => l.agent === savedAgent(picked));
+  const missingStatus = unavailable || missingRunner ? "unavailable" : "not signed in";
+  const pickedName = missingRunner ? "Previous selection" : missing && picked ? unavailable?.name ?? savedName(picked) : undefined;
   const autoChosen = spec.chooseModel(rawAgents, "auto");
-  const pickerValue = value === "auto" || value === "off" ? value : value.replace(/:default$/, ":");
+  const pickerValue = generating ? picked ?? value : value.replace(/:default$/, ":");
   const leadingOptions: readonly ModelPickerSpecialOption[] = [
     { value: "auto", label: "Automatic", description: autoChosen ? nameOf(autoChosen) : "Best available" },
     ...(spec.allowOff ? [{ value: "off", label: "Off", description: "Don’t generate images" }] : []),
@@ -146,6 +153,7 @@ function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: He
         </div>
         <p className={`task-model-helper-status${missing ? " is-warn" : ""}`}>
           {value === "off" ? spec.offLine
+            : missingRunner ? "The previous selection is unavailable. Choose an image generator."
             : unavailable ? `${unavailable.name} is no longer available for ${spec.title}. Refresh models or choose another model.`
             : missing ? <>{spec.missingLine(pickedName!)} {signIn}</>
             : chosen?.sampledVision ? `${nameOf(chosen)} reviews timestamped frames with matching sound. It can miss motion between frames.`
@@ -174,7 +182,8 @@ function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: He
             if (model === "auto" || (spec.allowOff && model === "off")) return void choose(model);
             const choice = choices.find(c => c.key === model);
             if (!choice) return;
-            const key = listenerKey(choice);
+            // Tuning a previously saved session must not switch it to a different one.
+            const key = generating && model === picked ? value : listenerKey(choice);
             void choose(options.effort || options.serviceTier ? { model: key, ...options } : key);
           }}
         />
