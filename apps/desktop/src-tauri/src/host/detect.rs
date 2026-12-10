@@ -1,6 +1,6 @@
 //! Detect installed AI CLIs (Claude Code, Codex, Gemini) and whether they look
-//! logged in (port of apps/agent/src/detect.ts). Heuristics only: a CLI is
-//! reported as loggedIn=true when it is installed and we cannot tell otherwise.
+//! logged in (port of apps/agent/src/detect.ts). An inconclusive Google sign-in
+//! stays unknown until the host can open an authenticated session.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -257,33 +257,32 @@ pub async fn detect_gemini<I: DetectIo>(io: &I, o: &DetectOptions<'_>) -> AgentA
     let auth_prompt = ["not logged in", "authentication required", "unauthenticated", "not authenticated", "sign in", "please login", "run agy"]
         .iter()
         .any(|needle| out.contains(needle));
-    if st.code == Some(0) && !st.stdout.trim().is_empty() && !auth_prompt {
+    // A clean exit can print a browser link or a code prompt instead of a model list.
+    // Leave unfamiliar output to the authenticated session used for catalog discovery.
+    static MODEL_ID: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)^[a-z0-9][a-z0-9._:/@+\[\]-]*$").unwrap());
+    let offline = log_offline || is_network_error(&out);
+    let output = st.stdout.trim();
+    let listed = st.code == Some(0) && !output.is_empty() && output.lines().all(|line| {
+        let id = line.trim();
+        !id.contains("://") && MODEL_ID.is_match(id)
+    });
+    if !auth_prompt && ((listed && !offline) || (log_authed && (st.code == Some(0) || timed_out || offline))) {
         logged_in = Some(true);
         auth = Some(SUBSCRIPTION.into());
-    } else if is_network_error(&out) || log_offline || (timed_out && !auth_prompt && log_authed) {
-        // Offline while a saved token exists, or a slow startup after keyring auth already succeeded:
-        // keep Gemini marked signed in so model discovery and the retry loop load its models once it answers.
-        logged_in = Some(true);
-        auth = Some(SUBSCRIPTION.into());
-    } else if auth_prompt || (!timed_out && st.code.is_some() && st.code != Some(0)) {
-        logged_in = Some(false);
-    }
-    if logged_in != Some(true) && has_api_key("gemini", o.env) {
+    } else if has_api_key("gemini", o.env) {
         logged_in = Some(true);
         auth = Some(API_KEY.into());
+    } else if !offline && (auth_prompt || (!timed_out && (st.code != Some(0) || output.is_empty()))) {
+        logged_in = Some(false);
     }
-    // When `agy models` timed out without an auth error, sign-in status is unknown rather than signed out:
-    // leaving `logged_in` as `None` lets model discovery and the background retry loop confirm it.
-    let final_logged_in = if logged_in.is_none() && timed_out && !auth_prompt {
-        None
-    } else {
-        Some(logged_in.unwrap_or(false))
-    };
+    // Unknown keeps catalog retries alive. A refresh can retain a previously verified
+    // account while offline, but a network failure cannot establish a new one.
     AgentAvailability {
         id: "gemini".into(),
         installed: true,
         version,
-        logged_in: final_logged_in,
+        logged_in,
         auth,
         ..Default::default()
     }
@@ -592,7 +591,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn keeps_gemini_signed_in_when_offline_during_detection_and_serializes_with_auth_gate() {
+    async fn a_google_code_prompt_or_link_is_not_a_model_list_even_on_a_clean_exit() {
+        let home = tempfile::tempdir().unwrap();
+        let o = DetectOptions { env: &HashMap::new(), home: home.path().to_owned(), models: &HashMap::new() };
+        for text in ["Paste the authorization code:", "https://example.test/login", "Open this page:\nhttps://example.test/login"] {
+            let agent = detect_gemini(&FilesIo { status: (0, text), files: vec![] }, &o).await;
+            assert_eq!(sign_in(&agent), (None, None), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn leaves_gemini_unconfirmed_when_offline_and_serializes_with_auth_gate() {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
 
@@ -630,14 +639,14 @@ mod tests {
         let env = HashMap::new();
         let o = DetectOptions { env: &env, home: home.clone(), models: &models };
 
-        // 1. Fresh offline token-validation failure in agy's log keeps Gemini marked signed in.
+        // 1. Offline token validation is inconclusive, even if agy asks for sign-in.
         let io = OfflineGeminiIo {
             log_dir: log_dir.clone(),
             write_network_log: true,
             stderr: "Authentication required. Run agy login.\n",
             started_models: Arc::new(AtomicBool::new(false)),
         };
-        assert_eq!(sign_in(&detect_gemini(&io, &o).await), (Some(true), Some(SUBSCRIPTION)));
+        assert_eq!(sign_in(&detect_gemini(&io, &o).await), (None, None));
 
         // 2. A stale pre-existing network log does NOT mask a genuine sign-out when no new network error is logged.
         let io = OfflineGeminiIo {
@@ -648,14 +657,14 @@ mod tests {
         };
         assert_eq!(sign_in(&detect_gemini(&io, &o).await), (Some(false), None));
 
-        // 3. A direct network error on stderr keeps Gemini marked signed in.
+        // 3. A network error alone doesn't establish a Google account.
         let io = OfflineGeminiIo {
             log_dir: log_dir.clone(),
             write_network_log: false,
             stderr: "dial tcp: lookup oauth2.googleapis.com: no such host\n",
             started_models: Arc::new(AtomicBool::new(false)),
         };
-        assert_eq!(sign_in(&detect_gemini(&io, &o).await), (Some(true), Some(SUBSCRIPTION)));
+        assert_eq!(sign_in(&detect_gemini(&io, &o).await), (None, None));
 
         // 4. `agy models` waits for the shared Gemini auth gate before running.
         let started = Arc::new(AtomicBool::new(false));
@@ -680,7 +689,7 @@ mod tests {
         drop(gate);
         let res = handle.await.unwrap();
         assert!(started.load(Ordering::SeqCst));
-        assert_eq!(sign_in(&res), (Some(true), Some(SUBSCRIPTION)));
+        assert_eq!(sign_in(&res), (None, None));
     }
 
     #[tokio::test]
@@ -724,6 +733,17 @@ mod tests {
             result: ExecResult { code: None, stdout: String::new(), stderr: "timed out".into(), timed_out: true },
         };
         assert_eq!(sign_in(&detect_gemini(&io, &o).await), (Some(true), Some(SUBSCRIPTION)));
+
+        // A formatted list with fresh OAuth confirmation still uses the subscription, even with a stray key.
+        std::fs::remove_file(log_dir.join("cli-fresh.log")).unwrap();
+        let keyed = HashMap::from([("GOOGLE_API_KEY".into(), "fixture-key".into())]);
+        let formatted = TimeoutGeminiIo {
+            log_dir: log_dir.clone(),
+            write_auth_log: true,
+            result: ExecResult { code: Some(0), stdout: "Model A (default)".into(), ..Default::default() },
+        };
+        assert_eq!(sign_in(&detect_gemini(&formatted, &DetectOptions { env: &keyed, home: home.clone(), models: &models }).await),
+            (Some(true), Some(SUBSCRIPTION)));
 
         // 2. Timeout without a fresh auth log (stale log only) leaves status unknown (None), never signed out.
         let io = TimeoutGeminiIo {

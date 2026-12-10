@@ -217,7 +217,6 @@ pub(super) fn log_text_shows_authenticated(text: &str) -> bool {
         let lower = line.to_ascii_lowercase();
         lower.contains("oauth: authenticated successfully")
             || lower.contains("chainedauth: authenticated via keyring")
-            || lower.contains("keyringauth: loaded token")
     })
 }
 

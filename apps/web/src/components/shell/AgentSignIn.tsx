@@ -10,7 +10,7 @@ import type { OnboardingStep } from "../../lib/onboarding";
 import type { AgentAvailability } from "@scarlet/shared";
 import { desktop, isDesktop, type AgentLoginStatus, type HostStatus } from "../../lib/desktop";
 import { errorMessage, IS_MOCK } from "../../lib/client";
-import { AGENT_LABEL, useHostsStore } from "../../stores/hosts";
+import { AGENT_LABEL, isConfiguredAgent, useHostsStore } from "../../stores/hosts";
 import { InlineError, Spinner } from "../ui/primitives";
 import { followDesktop } from "./followDesktop";
 
@@ -34,7 +34,7 @@ export function canSignIn(id: string): id is SignInAgent {
 /** What the agent is signed in with, in words. */
 export function authLabel(a: AgentAvailability): string {
   if (!a.installed) return "Not installed";
-  if (a.loggedIn === false) return "Not signed in";
+  if (!isConfiguredAgent(a)) return "Not signed in";
   if (a.auth === "subscription") return a.plan ? `${capitalize(a.plan)} subscription` : "Subscription";
   if (a.auth === "api_key") return "API key (pay per use)";
   return "Signed in";
@@ -104,10 +104,13 @@ function useAgentLogin(agent: SignInAgent, progress?: (step: OnboardingStep) => 
     async start() {
       setError(null);
       try {
-        setStatus({ agent, state: "waiting", acceptsCode: agent === "claude" || agent === "gemini" });
+        const starting: AgentLoginStatus = { agent, state: "waiting", acceptsCode: false };
+        setStatus(starting);
         watching.get(agent)?.();
         attempt.current = desktop.agentLoginStart(agent);
-        await attempt.current;
+        const initial = await attempt.current;
+        // The desktop may already have sent a newer URL or a terminal result.
+        setStatus(current => current === starting ? initial : current);
         if (progress) followFirstLogin(agent, progress);
       } catch (e) {
         attempt.current = null;
@@ -285,16 +288,19 @@ function LoginWaiting({ id, login, compact }: { id: SignInAgent; login: ReturnTy
           Cancel
         </button>
       </div>
+      {id === "gemini" && login.status?.acceptsCode && <p className="text-[12px] text-muted">If Google shows a code, paste it here.</p>}
       {(!compact || id === "gemini") && login.status?.acceptsCode && (
         showCode ? (
           <form
             className="flex items-center gap-2"
             onSubmit={(e) => {
               e.preventDefault();
-              if (code.trim()) void login.submitCode(code);
+              if (code.trim()) void login.submitCode(code.trim());
             }}
           >
-            <input className="field font-mono flex-1 min-w-0 py-1" placeholder="Paste the code from the browser" value={code} onChange={(e) => setCode(e.target.value)} autoFocus />
+            <input className="field font-mono flex-1 min-w-0 py-1" aria-label="Authorization code" autoComplete="off" spellCheck={false}
+              placeholder={id === "gemini" ? "Authorization code" : "Paste the code from the browser"}
+              value={code} onChange={(e) => setCode(e.target.value)} autoFocus />
             <button className="btn-primary py-1" disabled={!code.trim()}>
               Submit
             </button>
@@ -328,7 +334,7 @@ export function AgentSignIn({ agent, compact = false }: { agent: AgentAvailabili
 
   if (login.waiting) return <LoginWaiting id={id} login={login} compact={compact} />;
 
-  const signedIn = agent.loggedIn !== false && agent.auth !== "api_key";
+  const signedIn = isConfiguredAgent(agent) && agent.auth !== "api_key";
   if (signedIn) {
     if (compact) return null;
     return (
@@ -341,7 +347,7 @@ export function AgentSignIn({ agent, compact = false }: { agent: AgentAvailabili
     );
   }
 
-  const onApiKey = agent.loggedIn !== false && agent.auth === "api_key";
+  const onApiKey = isConfiguredAgent(agent) && agent.auth === "api_key";
   const button = (
     <button className={onApiKey ? "btn-quiet py-0.5" : "btn-primary py-1"} title={signInTitle(id)} onClick={start}>
       {onApiKey && id !== "codex" ? "Use my subscription instead" : SIGN_IN[id].button}

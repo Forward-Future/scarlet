@@ -183,7 +183,6 @@ export function logTextShowsAuthenticated(text: string): boolean {
     if (
       lower.includes("oauth: authenticated successfully")
       || lower.includes("chainedauth: authenticated via keyring")
-      || lower.includes("keyringauth: loaded token")
     ) {
       return true;
     }

@@ -202,12 +202,33 @@ describe("sign-in detection without a status command to trust", () => {
     })).toEqual({ id: "gemini", installed: true, version: undefined, loggedIn: true, auth: "subscription" });
   });
 
-  it("gemini: keeps signed in when offline during detection and serializes with the auth gate", async () => {
+  it.each(["https://example.test/authorize", "Paste the authorization code:", "model-a\nhttps://example.test/authorize"])(
+    "gemini: waits for a session when a successful probe prints %s instead of a model list",
+    async stdout => {
+      const probe = await detectGemini(await base(cli({ stdout })));
+      expect(probe.loggedIn).toBeUndefined();
+      expect(probe.auth).toBeUndefined();
+    },
+  );
+
+  it("gemini: a rejected session overrides a successful models probe", async () => {
+    const agents = await detect({
+      ...await base(cli({ stdout: "model-a" })),
+      find: async name => name === "agy" ? "/bin/agy" : null,
+      fetch: async () => { throw new TypeError("offline"); },
+      log: () => {},
+      catalog: async () => { throw new ModelCatalogError("auth_required"); },
+    });
+    expect(agents[2]?.loggedIn).toBe(false);
+    expect(agents[2]?.auth).toBeUndefined();
+  });
+
+  it("gemini: leaves offline status unresolved and serializes with the auth gate", async () => {
     const home = await tempDir();
     const logDir = join(home, ".gemini", "antigravity-cli", "log");
     const baseCtx = (exec: ExecFn) => ({ find: async (name: string) => `/bin/${name}`, exec, env: {}, home });
 
-    // 1. Fresh offline token-validation failure in agy's log keeps Gemini marked signed in.
+    // 1. A fresh offline failure can look like a sign-out, so leave it to model discovery.
     const offlineLogExec: ExecFn = async (_f, args) => {
       if (args[0] === "--version") return { code: 0, stdout: "1.5.24\n", stderr: "" };
       await mkdir(logDir, { recursive: true });
@@ -217,7 +238,7 @@ describe("sign-in detection without a status command to trust", () => {
       );
       return { code: 1, stdout: "", stderr: "Authentication required. Run agy login.\n" };
     };
-    expect(await detectGemini(baseCtx(offlineLogExec))).toMatchObject({ loggedIn: true, auth: "subscription" });
+    expect((await detectGemini(baseCtx(offlineLogExec))).loggedIn).toBeUndefined();
 
     // 2. A stale pre-existing network log does NOT mask a genuine sign-out when no new network error is logged.
     const signedOutExec: ExecFn = async (_f, args) =>
@@ -226,12 +247,12 @@ describe("sign-in detection without a status command to trust", () => {
         : { code: 1, stdout: "", stderr: "Authentication required. Run agy login.\n" };
     expect(await detectGemini(baseCtx(signedOutExec))).toMatchObject({ loggedIn: false });
 
-    // 3. A direct network error on stderr keeps Gemini marked signed in.
+    // 3. A direct network error on stderr is also inconclusive.
     const stderrOfflineExec: ExecFn = async (_f, args) =>
       args[0] === "--version"
         ? { code: 0, stdout: "1.5.24\n", stderr: "" }
         : { code: 1, stdout: "", stderr: "dial tcp: lookup oauth2.googleapis.com: no such host\n" };
-    expect(await detectGemini(baseCtx(stderrOfflineExec))).toMatchObject({ loggedIn: true, auth: "subscription" });
+    expect((await detectGemini(baseCtx(stderrOfflineExec))).loggedIn).toBeUndefined();
 
     // 4. `agy models` waits for the shared Gemini auth gate before running.
     let modelsStarted = false;
@@ -271,6 +292,16 @@ describe("sign-in detection without a status command to trust", () => {
     };
     expect(await detectGemini(baseCtx(authedTimeoutExec))).toMatchObject({ loggedIn: true, auth: "subscription" });
 
+    // A formatted list with fresh authentication still uses the subscription, even with a stray key.
+    const formatted = await detectGemini({
+      ...baseCtx(async (_file, args) => {
+        if (args[0] === "models") await writeFile(join(logDir, "formatted.log"), "OAuth: authenticated successfully\n");
+        return { code: 0, stdout: "Model A (default)", stderr: "" };
+      }),
+      env: { GOOGLE_API_KEY: "fixture-key" },
+    });
+    expect(formatted).toMatchObject({ loggedIn: true, auth: "subscription" });
+
     // 2. Timeout without a fresh auth log leaves loggedIn undefined (unknown), not false.
     const bareTimeoutExec: ExecFn = async (_f, args) =>
       args[0] === "--version"
@@ -279,6 +310,13 @@ describe("sign-in detection without a status command to trust", () => {
     const unknown = await detectGemini(baseCtx(bareTimeoutExec));
     expect(unknown.installed).toBe(true);
     expect(unknown.loggedIn).toBeUndefined();
+
+    // A saved token may be expired. Reading it alone does not prove that the account signed in.
+    const loadedToken = await detectGemini(baseCtx(async (file, args) => {
+      if (args[0] === "models") await writeFile(join(logDir, "loaded.log"), "keyringAuth: loaded token, expired=true\n");
+      return bareTimeoutExec(file, args);
+    }));
+    expect(loadedToken.loggedIn).toBeUndefined();
 
     // 3. Explicit auth prompt still reports signed out even if timedOut is set.
     const authPromptTimeoutExec: ExecFn = async (_f, args) =>

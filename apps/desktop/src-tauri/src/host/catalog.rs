@@ -115,8 +115,9 @@ impl McpLauncher {
         for probe in futures_util::future::join_all(probes).await.into_iter().flatten() {
             match probe {
                 CatalogProbe::AuthRequired(id) => {
-                    // Only settle an unconfirmed startup timeout (`logged_in: None`) to signed out.
-                    if let Some(a) = agents.iter_mut().find(|a| a.id == id && a.logged_in.is_none()) {
+                    // Gemini's session explicitly refused authentication. The catalog probe
+                    // distinguishes that from network failures and supersedes the CLI's model list.
+                    if let Some(a) = agents.iter_mut().find(|a| a.id == id && (id == "gemini" || a.logged_in.is_none())) {
                         a.logged_in = Some(false);
                         a.auth = None;
                         a.quota = None;

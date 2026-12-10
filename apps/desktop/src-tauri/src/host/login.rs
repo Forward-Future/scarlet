@@ -21,7 +21,8 @@ use tokio::process::ChildStdin;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use super::detect::{api_key_vars, strip_vars};
+use super::detect::{api_key_vars, strip_vars, SUBSCRIPTION};
+use super::types::AgentAvailability;
 use super::spawn::command::{build_command, spawn_spec};
 use super::spawn::resolve_cli;
 use super::manager::HostManager;
@@ -43,6 +44,19 @@ pub struct LoginStatus {
     pub accepts_code: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+}
+
+impl LoginStatus {
+    /// The login process can exit cleanly without completing the browser exchange.
+    /// Either a pasted code or an automatic callback can establish the subscription.
+    fn verify(&mut self, agents: &[AgentAvailability]) {
+        if self.agent == "gemini" && self.state == "done" && !agents.iter().any(|a| {
+            a.id == self.agent && a.installed && a.logged_in == Some(true) && a.auth.as_deref() == Some(SUBSCRIPTION)
+        }) {
+            self.state = "failed".into();
+            self.message = Some("Couldn’t confirm your Google sign-in. Please try again.".into());
+        }
+    }
 }
 
 /// CLI binary and arguments that start a subscription sign-in.
@@ -201,7 +215,7 @@ impl LoginManager {
                 }
             }
             let url = url_seen.get().cloned();
-            let st = match outcome {
+            let mut st = match outcome {
                 _ if cancelled => LoginStatus { agent: agent_s.clone(), state: "cancelled".into(), url, accepts_code, message: None },
                 None => LoginStatus { agent: agent_s.clone(), state: "failed".into(), url, accepts_code, message: Some("Sign-in timed out. Try again.".into()) },
                 Some(Some(0)) => LoginStatus { agent: agent_s.clone(), state: "done".into(), url: None, accepts_code, message: None },
@@ -211,23 +225,24 @@ impl LoginManager {
                     LoginStatus { agent: agent_s.clone(), state: "failed".into(), url, accepts_code, message: Some(message) }
                 }
             };
-            // Only how it ended: what the CLI printed can hold the sign-in address.
+            if st.state != "cancelled" {
+                // Publish the refreshed account to the engine and window before reporting success.
+                me.host.refresh_and_check(|fresh| st.verify(fresh)).await;
+            }
+            // Only how it ended: the CLI output can include a sign-in address.
             match outcome {
                 _ if cancelled => log::info!("{agent_s} sign-in cancelled"),
                 None => log::warn!("{agent_s} sign-in timed out after {}", crate::util::human_duration(LOGIN_TIMEOUT)),
-                Some(Some(0)) => log::info!("{agent_s} sign-in done"),
+                Some(Some(0)) if st.state == "done" => log::info!("{agent_s} sign-in done"),
+                Some(Some(0)) => log::warn!("{agent_s} sign-in could not be confirmed"),
                 Some(code) => log::warn!("{agent_s} sign-in failed (exit code {code:?})"),
-            }
-            if st.state != "cancelled" {
-                // Re-detect so the new sign-in shows up (and reaches the server) right away.
-                me.host.refresh_agents().await;
             }
             me.report(&cancel, st);
         });
         Ok(waiting)
     }
 
-    /// Paste the authorization code shown by the browser (Claude's manual fallback).
+    /// Paste the authorization code shown by the browser for Google or Claude.
     pub async fn submit_code(&self, agent: &str, code: &str) -> Result<()> {
         let stdin = self.sessions.lock().unwrap().get(agent).and_then(|s| s.stdin.clone()).ok_or_else(|| anyhow!("no {agent} sign-in in progress"))?;
         let mut pipe = stdin.lock().await;
@@ -254,6 +269,33 @@ impl LoginManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn google_requires_a_confirmed_subscription_even_after_a_clean_exit() {
+        let done = LoginStatus { agent: "gemini".into(), state: "done".into(), url: None, accepts_code: true, message: None };
+        let confirmed = AgentAvailability {
+            id: "gemini".into(), installed: true, logged_in: Some(true), auth: Some(SUBSCRIPTION.into()), ..Default::default()
+        };
+        for agents in [
+            vec![],
+            vec![AgentAvailability { id: "claude".into(), ..confirmed.clone() }],
+            vec![AgentAvailability { logged_in: None, ..confirmed.clone() }],
+            vec![AgentAvailability { logged_in: Some(false), ..confirmed.clone() }],
+            vec![AgentAvailability { auth: Some("api_key".into()), ..confirmed.clone() }],
+        ] {
+            let mut status = done.clone();
+            status.verify(&agents);
+            assert_eq!(status.state, "failed");
+            assert!(status.message.unwrap().contains("try again"));
+        }
+        // Automatic sign-in and the code flow have the same proof. A failed or cancelled
+        // attempt stays that way even if the computer still has an earlier subscription.
+        for state in ["done", "failed", "cancelled"] {
+            let mut status = LoginStatus { state: state.into(), ..done.clone() };
+            status.verify(std::slice::from_ref(&confirmed));
+            assert_eq!(status.state, state);
+        }
+    }
 
     #[test]
     fn a_restarted_sign_in_ignores_the_old_address_and_result() {

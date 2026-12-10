@@ -195,11 +195,16 @@ impl HostManager {
 
     /// Re-detect installed CLIs and push the result to the server.
     pub async fn refresh_agents(&self) -> HostStatus {
+        self.refresh_and_check(|_| {}).await
+    }
+
+    /// Check this refresh's own results before restoring cached account or catalog information.
+    pub(super) async fn refresh_and_check(&self, check_fresh: impl FnOnce(&[super::AgentAvailability]) + Send) -> HostStatus {
         let rt = self.runtime.lock().await.as_ref().map(|(_, rt)| rt.clone());
         let env = providers::host_env(&self.paths);
         let mut status = match rt {
             Some(rt) => {
-                let catalog_error = rt.detect_agents(&env).await;
+                let catalog_error = rt.detect_agents_then(&env, None, check_fresh).await;
                 rt.heartbeat().await;
                 rt.wake.notify_one();
                 rt.emit_status();
@@ -225,6 +230,7 @@ impl HostManager {
                 let (mut agents, extra) = tokio::join!(clis, providers::detect(&env, &models));
                 let claude = agents.iter().any(|a| a.id == "claude" && a.installed);
                 agents.extend(providers::through_claude(extra, claude));
+                check_fresh(&agents);
                 HostStatus { agents, mcp_command: mcp.as_ref().map(|m| m.describe()), ..Default::default() }
             }
         };
