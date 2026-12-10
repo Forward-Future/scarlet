@@ -135,9 +135,9 @@ export function useUpdateMenu() {
     title = error;
   } else if (available) {
     tone = "ok";
-    label = readyTotal > 1 ? `Update Scarlet (${readyTotal})` : "Update Scarlet";
+    label = "Update Scarlet";
     menuValue = readyTotal > 1 ? `${readyTotal} ready` : singleReadyVersion ? `v${singleReadyVersion}` : "Ready";
-    ariaLabel = readyTotal > 1 ? `Update Scarlet (${readyTotal})` : "Update Scarlet";
+    ariaLabel = label;
     if (localReady && others.ready.length === 0) {
       title = local.release ? `Scarlet v${local.ready} is ready to install` : "Scarlet update is ready to install";
     } else if (publishedReady && others.ready.length === 0) {
