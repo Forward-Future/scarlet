@@ -12,9 +12,10 @@ import { claimTask } from "../services/taskQueue.js";
 
 // The readings and runs behind these routes spawn FFmpeg, native models or other agents: the test says what they answer.
 const engine = vi.hoisted(() => ({
-  screenMotion: vi.fn(), pictureCuts: vi.fn(), faces: vi.fn(), screenText: vi.fn(), lipSync: vi.fn(), mouthActivity: vi.fn(),
+  readPreviewSync: vi.fn(), screenMotion: vi.fn(), pictureCuts: vi.fn(), faces: vi.fn(), screenText: vi.fn(), lipSync: vi.fn(), mouthActivity: vi.fn(),
   showArea: vi.fn(), editShowAreas: vi.fn(), askAreas: vi.fn(), listenFor: vi.fn(), handOff: vi.fn(),
 }));
+vi.mock("../services/readPreviewSync.js", () => ({ readPreviewSync: engine.readPreviewSync }));
 vi.mock("../services/screenMotion.js", async real => ({ ...await real<object>(), screenMotion: engine.screenMotion }));
 vi.mock("../services/pictureCuts.js", async real => ({ ...await real<object>(), pictureCuts: engine.pictureCuts }));
 vi.mock("../services/faces.js", async real => ({ ...await real<object>(), faces: engine.faces }));
@@ -69,6 +70,22 @@ async function call(method: string, path: string, body?: unknown, headers: Recor
 }
 const get = (path: string, signal?: AbortSignal) => call("GET", path, undefined, {}, signal);
 const post = (path: string, body?: unknown, headers?: Record<string, string>, signal?: AbortSignal) => call("POST", path, body, headers, signal);
+
+it("compares two videos from this project in order and leaves inconclusive previews unmatched", async () => {
+  const path = "/media/clip/preview-sync/";
+  const match = { offset: -2, matchedWindows: 2, support: 32, uncertainty: .1 };
+  engine.readPreviewSync.mockResolvedValueOnce(match).mockResolvedValueOnce(null);
+  expect((await get(path + "mute")).body).toEqual({ match });
+  expect(engine.readPreviewSync).toHaveBeenCalledWith(workspace.ctx, expect.objectContaining({ id: "clip" }),
+    expect.objectContaining({ id: "mute" }), expect.any(AbortSignal));
+  expect((await get(path + "mute")).body).toEqual({ match: null });
+  workspace.ctx.repos.projects.putMedia(otherProjectId, { id: "outside", name: "Outside", path: "outside.mp4", kind: "video", duration: 20 }, "ready");
+  expect((await get(path + "clip")).status).toBe(400);
+  expect((await get(path + "voice")).status).toBe(400);
+  expect((await get(path + "outside")).status).toBe(404);
+  expect((await get("/media/outside/preview-sync/clip")).status).toBe(404);
+  expect(engine.readPreviewSync).toHaveBeenCalledTimes(2);
+});
 
 /** A request at work, claimed by its host, and the headers its run sends. */
 function runningRequest(project = projectId): { task: Task; headers: Record<string, string> } {

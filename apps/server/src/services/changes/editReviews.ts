@@ -94,7 +94,8 @@ interface FlaggedEdit { changeId: string; spot: number; label: string; request: 
  * The edit is named by its change and place, or found on the working cut where `range` falls. The range also
  * records what the editor should inspect. Caller holds the write lock.
  */
-export function flagEdit(ctx: Ctx, projectId: string, task: Task, body: FlagEditRequest): { flagged: FlaggedEdit; version: string; alsoThere?: FlaggedEdit[] } | { withdrawn: number; changeId: string; spot: number } {
+export function flagEdit(ctx: Ctx, projectId: string, task: Task, body: FlagEditRequest,
+  excludeFromRange?: ReadonlySet<string>): { flagged: FlaggedEdit; version: string; alsoThere?: FlaggedEdit[] } | { withdrawn: number; changeId: string; spot: number } {
   if (body.withdraw) return withdrawFlags(ctx, projectId, task, body.changeId!, body.spot!);
   const check = body.check!;
   const project = resolveBranchProject(ctx, projectId, task.context.branch);
@@ -165,6 +166,8 @@ export function flagEdit(ctx: Ctx, projectId: string, task: Task, body: FlagEdit
         ? start >= e.range.start - near && start <= e.range.end + near
         : Math.min(end, e.range.end) - Math.max(start, e.range.start) > 0;
     const weigh = (e: ThreadEdit) => {
+      // A parallel check can add a To do the reviewer never saw. It cannot be the edit at fault.
+      if (excludeFromRange?.has(e.changeId)) return 0;
       if (e.at !== undefined) return e.at >= start - near && e.at <= end + near ? 1 : 0;
       if (isPointFlag) {
         if (start < e.range.start - near || start > e.range.end + near) return 0;

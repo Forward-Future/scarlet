@@ -947,6 +947,13 @@ function placeEdits(change: Change, ranges: TimeRange[], clocks: Clocks = {},
     }
     return { verdict: decide(here.map(f => f.facet), clocks, all), here };
   };
+  // An all-To-do save names one row per marker in operation order. Matching by time alone
+  // would give two rows at the same instant both instructions and both marker IDs.
+  if (ranges.length > 1 && change.ops?.length === ranges.length && facets.length === ranges.length &&
+    facets.every((f, i) => change.ops![i]?.op === "addMarker" && f.facet === "marker" && f.markerId && f.ask &&
+      f.range?.start === ranges[i]!.start && f.range.end === ranges[i]!.end)) {
+    return facets.map(f => verdict([f]));
+  }
   let found: PlacedEdit[];
   if (ranges.length <= 1 || !facets.length) {
     const whole = verdict(facets, ranges[0], true);

@@ -146,11 +146,14 @@ describe("audio_sync", () => {
     } finally { await c.close(); }
   });
 
-  it("reports no offset for a recording without sound, and never reads its levels", async () => {
+  it("keeps the no-match result when a video without an audio track has no matching preview", async () => {
+    const path = "/projects/prj_test/media/m1/preview-sync/silent";
+    mock.state.extra = (req, res) => req.path === path && reply(res, { match: null });
     const c = await connect();
     try {
       expect(JSON.parse(textOf(await ok(c, "audio_sync", { referenceId: "m1", secondaryId: "silent" }))))
         .toEqual({ matchedWindows: 0, reason: "No unambiguous constant offset from shared audio." });
+      expect(sent(path, "GET")).toHaveLength(1);
       expect(windows("silent")).toEqual([]);
     } finally { await c.close(); }
   });
@@ -181,8 +184,55 @@ describe("audio_sync", () => {
           list: [{ from: 10, to: 13.4, pictureAt: [7.5, 10.9], said: "superintelligence has arrived, welcome to the singularity." }] });
         const back = JSON.parse(textOf(await ok(c, "audio_sync", { referenceId: "scr", secondaryId: "m1" })));
         expect(back.saidOnScreen.list).toEqual(forward.saidOnScreen.list);
+        expect(mock.requests.some(r => r.path.includes("/preview-sync/"))).toBe(false);
         // Only the screen's text is read, never the camera's.
         expect(mock.requests.filter(r => r.path.endsWith("/screen-text")).map(r => r.path)).toEqual(Array(2).fill("/projects/prj_test/media/scr/screen-text"));
+      } finally { await c.close(); }
+    });
+
+    it.each([true, false])("estimates sync from a silent camera preview in either order (audio track: %s)", async hasAudio => {
+      mock.state.project.media.find(m => m.id === "scr")!.hasAudio = hasAudio;
+      levels.scr = Array(mic.length).fill(0);
+      const path = "/projects/prj_test/media/m1/preview-sync/scr";
+      const read = mock.state.extra!;
+      mock.state.extra = (req, res) => req.path === path
+        ? reply(res, { match: { offset: 2.5, matchedWindows: 3, support: 0.9, uncertainty: 0.04 } }) : read(req, res);
+      const c = await connect();
+      try {
+        const forward = JSON.parse(textOf(await ok(c, "audio_sync", { referenceId: "m1", secondaryId: "scr" })));
+        const back = JSON.parse(textOf(await ok(c, "audio_sync", { referenceId: "scr", secondaryId: "m1" })));
+        expect(forward).toMatchObject({ method: "visual", secondaryStartRelativeToReference: 2.5, matchedWindows: 3,
+          support: 0.9, uncertaintySeconds: 0.04, note: expect.stringContaining("Display lag") });
+        expect(back.secondaryStartRelativeToReference).toBe(-2.5);
+        expect(forward.saidOnScreen.list[0].pictureAt).toEqual([7.5, 10.9]);
+        expect(back.saidOnScreen).toEqual(forward.saidOnScreen);
+        expect(sent(path, "GET")).toHaveLength(2);
+        if (!hasAudio) expect(windows("scr")).toEqual([]);
+      } finally { await c.close(); }
+    });
+
+    it("keeps the unclear audio result if preview matching is unavailable", async () => {
+      levels.scr = Array(mic.length).fill(0);
+      const c = await connect();
+      try {
+        const result = JSON.parse(textOf(await ok(c, "audio_sync", { referenceId: "m1", secondaryId: "scr" })));
+        expect(result).toMatchObject({ matchedWindows: 0, fit: { kind: "unclear" }, points: [] });
+        expect(result.secondaryStartRelativeToReference).toBeUndefined();
+        expect(sent("/projects/prj_test/media/m1/preview-sync/scr", "GET")).toHaveLength(1);
+      } finally { await c.close(); }
+    });
+
+    it("skips preview matching for unrelated sound, two silent videos, an audio file or missing duration", async () => {
+      levels.scr = envelope(17, mic.length);
+      const c = await connect();
+      try {
+        await ok(c, "audio_sync", { referenceId: "m1", secondaryId: "scr" });
+        await ok(c, "audio_sync", { referenceId: "m2", secondaryId: "silent" });
+        levels.scr = Array(mic.length).fill(0);
+        await ok(c, "audio_sync", { referenceId: "scr", secondaryId: "silent" });
+        delete mock.state.project.media.find(m => m.id === "scr")!.duration;
+        await ok(c, "audio_sync", { referenceId: "m1", secondaryId: "scr" });
+        expect(mock.requests.some(r => r.path.includes("/preview-sync/"))).toBe(false);
       } finally { await c.close(); }
     });
 

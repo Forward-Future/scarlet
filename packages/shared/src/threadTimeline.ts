@@ -301,7 +301,8 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     first.changeId !== later.changeId && sameRun(first, later) && sameFootage(first, later);
   const flaggedSoFar: ThreadEdit[] = [];
   const sameAs = (edit: ThreadEdit, named: boolean | undefined) => {
-    if (!named || edit.previous.length) return undefined;
+    // Distinct To dos can ask different things at the same time. Marker updates already follow their IDs.
+    if (!named || edit.previous.length || edit.marker) return undefined;
     const words = edit.label.trim().toLowerCase(), at = edit.at ?? edit.range.start;
     const listed = listedAs.get(words) ?? [];
     // Two saves which actually took footage out have distinct identities. The join pass below

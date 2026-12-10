@@ -8,7 +8,8 @@ import { resolveBranchHeader } from "./branches.js";
 import { persistProposal } from "./changes/propose.js";
 import { runRoot } from "./runAttempts.js";
 import { createTask } from "./tasks.js";
-import { resolveTimeline } from "./timeline.js";
+import { resolveTimeline, reviewTodosSince } from "./timeline.js";
+import { reviewLeftTodo } from "./watchReviewCheck.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
 
 function start(ctx: Ctx, task: Task, instructionChanges: string[], again = false) {
@@ -99,10 +100,11 @@ function finish(ctx: Ctx, check: Task) {
   const results = decisions(check.summary);
   const retry = () => { if (!check.context.recheckingInstructions) start(ctx, task, check.context.instructionChanges ?? [], true); };
   // A queued request or an editor decision can move the footage underneath the reviewer.
-  if (project.head !== check.context.version) return retry();
-  const { cues, duration, todos } = instructionCheckContext(ctx, check);
+  const added = reviewTodosSince(ctx, task, check.context.version, project.head);
+  if (!added) return retry();
+  const { cues, duration, todos, version } = instructionCheckContext(ctx, check);
   const evidence = ctx.repos.taskEvents.list(check.id).flatMap(e => e.data?.kind === "instruction_evidence" &&
-    e.data.version === project.head ? [e.data] : []);
+    e.data.version === version ? [e.data] : []);
   const markers: Marker[] = [];
   const valid = (time: unknown): time is number => typeof time === "number" && time >= 0 && time <= duration;
   let incomplete = false;
@@ -132,7 +134,9 @@ function finish(ctx: Ctx, check: Task) {
       incomplete = true;
       continue;
     }
-    if (![...todos, ...markers].some(m => m.text === text && m.time === time))
+    // Parallel reviewers can describe the same moment a few frames apart, in either completion order.
+    if (!reviewLeftTodo(ctx, task, version, added, text, time) &&
+        ![...todos, ...markers].some(m => m.text === text && m.time === time))
       markers.push({ id: newId("mk"), kind: "todo", text, time, resolved: false });
   }
   if (incomplete) ctx.log(`[instructions] incomplete check for ${task.id}`);

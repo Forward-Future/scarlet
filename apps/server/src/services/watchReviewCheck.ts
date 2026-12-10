@@ -17,7 +17,7 @@ import { resolvePromptStyleGuides } from "./styleGuides.js";
 import { requestAnswers, runAttemptIds, runAttempts, runRoot } from "./runAttempts.js";
 import { logActivity } from "./activity.js";
 import { createTask, saveTask } from "./tasks.js";
-import { resolveTimeline } from "./timeline.js";
+import { resolveTimeline, reviewTodosSince } from "./timeline.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
 
 const seconds = (n: number) => +n.toFixed(3);
@@ -261,12 +261,11 @@ export async function warmWatchReviewChecks(ctx: Ctx, check: Task, waitMs = 4000
   } catch { /* Non-fatal: final review still proceeds with any cached cuts. */ }
 }
 
-/** Whether the request already has its final review, run or under way. */
-function reviewed(ctx: Ctx, task: Task) {
+function finalReviews(ctx: Ctx, task: Task) {
   return ctx.repos.tasks.select(
     `project_id = ? AND kind = 'watch_review_check' AND json_extract(json, '$.context.checksTaskId') = ? AND json_extract(json, '$.context.finalReview') = 1`,
     [task.projectId, task.id],
-  ).length > 0;
+  );
 }
 
 /**
@@ -276,7 +275,7 @@ function reviewed(ctx: Ctx, task: Task) {
  */
 function start(ctx: Ctx, task: Task, watchCheckIds: string[], again = false) {
   if (task.agent === "api" || task.createdBy.type !== "human" || task.needsTranscripts?.length) return;
-  if (!again && reviewed(ctx, task)) return;
+  if (!again && finalReviews(ctx, task).length) return;
   const changes = runChanges(ctx, task);
   if (changes.some(c => c.state === "ready")) return;
   if (!watchCheckIds.length && !changes.some(c => c.state === "approved")) return;
@@ -537,12 +536,29 @@ export function fitCheck(check: string) {
   return `${(word > FLAG_CHECK_MOST / 2 ? cut.slice(0, word) : cut).replace(/[\s,;:–—-]+$/, "")}…`;
 }
 
+/** Compare full findings before any shortening for display. Reviewers can differ by a few frames. */
+function hasReviewTodo(markers: readonly Marker[], text: string, time: number): boolean {
+  const normalized = text.trim().replace(/\s+/g, " ");
+  return markers.some(m => Math.abs(m.time - time) < 0.5 && m.text.trim().replace(/\s+/g, " ") === normalized);
+}
+
+/** A shortened card alone cannot distinguish two instructions with the same opening words. */
+export function reviewLeftTodo(ctx: Ctx, task: Task, version: string, added: readonly Marker[], text: string, time: number) {
+  if (!added.length) return false;
+  if (hasReviewTodo(added, text, time)) return true;
+  const short = fitCheck(text);
+  if (!hasReviewTodo(added, short, time)) return false;
+  return finalReviews(ctx, task).some(review => review.state === "done" && review.context.version === version &&
+    parseFindings(review.summary)?.findings.some(f => Math.abs(f.start - time) < 0.5 &&
+      f.check.replace(/\s+/g, " ") === text.trim().replace(/\s+/g, " ")));
+}
+
 /**
  * Brings each problem to the editor in Needs review: on the edit named, else on the edit there, else as a To do at its
  * time. Returns how many were flagged and how many To dos were left.
  */
 function bringToEditor(ctx: Ctx, task: Task, by: Pick<Task, "agent" | "model">, branch: { branch?: string; branchId?: string }, items: readonly Flaggable[],
-  description: string, retry: () => void): { flagged: number; todos: number } {
+  description: string, retry: () => void, excludeFromRange?: ReadonlySet<string>): { flagged: number; todos: number } {
   const project = resolveBranchHeader(ctx, task.projectId, branch.branch, branch.branchId);
   if (!project.head || !items.length) return { flagged: 0, todos: 0 };
   const head = resolveTimeline(ctx, project, project.head);
@@ -556,8 +572,8 @@ function bringToEditor(ctx: Ctx, task: Task, by: Pick<Task, "agent" | "model">, 
   ctx.db.savepoint(() => {
     const current = resolveBranchHeader(ctx, task.projectId, branch.branch, branch.branchId);
     if (current.head !== project.head) return retry();
-    for (const raw of items) {
-      const item = { ...raw, check: fitCheck(raw.check) };
+    for (const item of items) {
+      const check = fitCheck(item.check);
       const startTime = Math.max(0, Math.min(duration, item.start));
       const endTime = Math.max(startTime, Math.min(duration, item.end ?? startTime));
       const range = { start: seconds(startTime), end: seconds(endTime) };
@@ -568,7 +584,7 @@ function bringToEditor(ctx: Ctx, task: Task, by: Pick<Task, "agent" | "model">, 
       let done = false;
       for (const named of tries) {
         try {
-          flagEdit(ctx, task.projectId, task, FlagEditRequest.parse({ ...named, range, version: project.head, check: item.check }));
+          flagEdit(ctx, task.projectId, task, FlagEditRequest.parse({ ...named, range, version: project.head, check }), excludeFromRange);
           done = true;
           flagged++;
           break;
@@ -578,8 +594,11 @@ function bringToEditor(ctx: Ctx, task: Task, by: Pick<Task, "agent" | "model">, 
         }
       }
       if (done) continue;
-      const dup = [...existingTodos, ...fallbackMarkers].some(m => m.text === item.check && Math.abs(m.time - range.start) < 0.5);
-      if (!dup) fallbackMarkers.push({ id: newId("mk"), kind: "todo", text: item.check, time: range.start, resolved: false });
+      // A To do can hold the full finding. Keep it when short cards would lose the distinction.
+      const text = check !== item.check && items.some(other => other.check !== item.check && fitCheck(other.check) === check)
+        ? item.check : check;
+      const dup = hasReviewTodo([...existingTodos, ...fallbackMarkers], text, range.start);
+      if (!dup) fallbackMarkers.push({ id: newId("mk"), kind: "todo", text, time: range.start, resolved: false });
     }
     if (fallbackMarkers.length) {
       persistProposal(ctx, user, task.projectId, {
@@ -616,14 +635,16 @@ function finish(ctx: Ctx, check: Task) {
   const retry = () => {
     if (!check.context.recheckingWatchReview) start(ctx, task, check.context.watchCheckIds ?? [], true);
   };
-  const leftNow = () => {
+  const leftOn = (version: string) => {
     if (!final) return [];
     const full = resolveBranchProject(ctx, task.projectId, project.branch);
-    const tl = resolveTimeline(ctx, full, project.head!);
+    const tl = resolveTimeline(ctx, full, version);
     return combinedClosingLeft(ctx, task, full, tl, reviewScopeOn(ctx, task, full, tl), false);
   };
-  if (project.head !== check.context.version) {
-    if (check.context.recheckingWatchReview) flagLeftovers(ctx, task, branch, leftNow());
+  const version = check.context.version;
+  const added = project.head === version ? [] : final && reviewTodosSince(ctx, task, version, project.head);
+  if (!version || !added) {
+    if (check.context.recheckingWatchReview) flagLeftovers(ctx, task, branch, leftOn(project.head));
     return retry();
   }
   const read = parseFindings(check.summary);
@@ -631,15 +652,15 @@ function finish(ctx: Ctx, check: Task) {
     ctx.log(`[watch-review] unreadable check output for ${task.id}`);
     if (check.context.recheckingWatchReview && final) {
       reportPlayback(ctx, task, check, []);
-      flagLeftovers(ctx, task, branch, leftNow());
+      flagLeftovers(ctx, task, branch, leftOn(version));
     }
     return retry();
   }
   // Each finding of the closing check is heard: reported, cleared with what plays there, or, left unsaid, flagged as it is.
   // A finding is cleared only once the review heard it close up: a long passage of the edit reads as the transcript does.
   // What the picture does is cleared by a close watch instead: no listen shows a picture that flashes by.
-  const left = leftNow();
-  const playback = confirmedPlayback(ctx, check, project.head);
+  const left = leftOn(version);
+  const playback = confirmedPlayback(ctx, check, version);
   const close = playback.filter(p => p.to - p.from <= CLEAR_HEARD_MOST + 0.01);
   const listens = close.filter(p => p.heard), watches = close.filter(p => p.watched);
   if (final) reportPlayback(ctx, task, check, playback);
@@ -652,9 +673,14 @@ function finish(ctx: Ctx, check: Task) {
   const unsaid = left.filter(l => !accounted.has(l.id)).map(l => ({ start: l.start, end: l.end, check: l.what }));
   if (cleared.length) ctx.log(`[watch-review] ${task.id}: heard ${cleared.length} closing-check finding${cleared.length === 1 ? "" : "s"} play right`);
   if (read.cleared.length > cleared.length) ctx.log(`[watch-review] ${task.id}: ${read.cleared.length - cleared.length} cleared without a close listen or watch, flagged as found`);
-  const items: Flaggable[] = [...read.findings, ...unsaid];
+  // A new To do is itself a flaggable edit. Don't flag it again for the same finding.
+  const items = [...read.findings, ...unsaid].filter((item: Flaggable) =>
+    (item.changeId !== undefined && item.spot !== undefined) ||
+    !hasReviewTodo(added, item.check, item.start));
   if (!items.length) return;
-  const { flagged, todos } = bringToEditor(ctx, task, check, branch, items, final ? "Flagged what the final review found" : "Flagged unfixed watch-through findings", retry);
+  const { flagged, todos } = bringToEditor(ctx, task, check, branch, items,
+    final ? "Flagged what the final review found" : "Flagged unfixed watch-through findings", retry,
+    added.length ? new Set(added.map(m => m.changeId)) : undefined);
   if (flagged || todos) {
     ctx.log(`[watch-review] ${task.id}: flagged ${flagged} edit${flagged === 1 ? "" : "s"}, added ${todos} To do${todos === 1 ? "" : "s"}${unsaid.length ? ` (${unsaid.length} from the closing check, unsaid by the review)` : ""}`);
   }
@@ -674,9 +700,11 @@ export function checkWatchReviews(ctx: Ctx, task: Task) {
       }
       if (task.context.finalReview) {
         const project = resolveBranchProject(ctx, req.projectId, task.context.branch ?? req.context.branch);
-        if (project.head === task.context.version) reportPlayback(ctx, req, task, []);
         if (project.head) {
-          const tl = resolveTimeline(ctx, project, project.head);
+          const checked = task.context.version;
+          const same = checked && reviewTodosSince(ctx, req, checked, project.head);
+          if (same) reportPlayback(ctx, req, task, []);
+          const tl = resolveTimeline(ctx, project, same ? checked : project.head);
           flagLeftovers(ctx, req, { branch: task.context.branch, branchId: task.context.branchId },
             combinedClosingLeft(ctx, req, project, tl, reviewScopeOn(ctx, req, project, tl), false));
         }
@@ -689,7 +717,7 @@ export function checkWatchReviews(ctx: Ctx, task: Task) {
       start(ctx, task, editWatchIdsFor(ctx, task));
       const started = ctx.repos.tasks.select(`project_id = ? AND kind = 'watch_review_check' AND json_extract(json, '$.context.checksTaskId') = ?`, [task.projectId, task.id]).length > before;
       // A pass still waiting on the editor's calls is reviewed once it goes in; one no review will read is flagged now.
-      if (!started && !reviewed(ctx, task) && !runChanges(ctx, task).some(c => c.state === "ready")) {
+      if (!started && !finalReviews(ctx, task).length && !runChanges(ctx, task).some(c => c.state === "ready")) {
         const project = resolveBranchProject(ctx, task.projectId, task.context.branch);
         if (project.head) {
           const tl = resolveTimeline(ctx, project, project.head);

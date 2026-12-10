@@ -353,8 +353,9 @@ export function createDialogueScanReader(deps: DialogueScanReaderDeps) {
     const pending = taskId ? await stagedState.stagedReview : undefined;
     const reviewReminder = pending?.unchecked ? reviewReminderText(pending) : undefined;
     const saveCheckpoint = batch?.checkpointShown();
-    return json({ ...shown, nextFrom, ...(restoredPages.length ? { restoredPages } : {}), ...(saveReminder && { saveReminder }),
-      ...(saveCheckpoint && { saveCheckpoint }), ...(reviewReminder && { reviewReminder }) });
+    // One call can deliver both pages. Show the checkpoint and the cursor past all returned pages first.
+    return json({ ...(saveCheckpoint && { saveCheckpoint }), nextFrom, ...shown, ...(restoredPages.length ? { restoredPages } : {}),
+      ...(saveReminder && { saveReminder }), ...(reviewReminder && { reviewReminder }) });
   }
 
   return {

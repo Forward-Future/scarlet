@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createProject } from "@scarlet/timeline";
-import type { Task } from "@scarlet/shared";
+import { threadTimeline, type Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
 import { proposeChange, submitDialogueCuts } from "./changes.js";
@@ -11,6 +11,7 @@ import { instructionCheckContext } from "./instructionCheck.js";
 import { taskPrompt } from "./taskPrompts.js";
 import { appendTaskEvent, completeTask, createTask } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
+import { fitCheck } from "./watchReviewCheck.js";
 
 let app: ScarletApp;
 let directory: string;
@@ -27,17 +28,18 @@ afterEach(async () => {
 
 const head = () => resolveTimeline(app.ctx, app.ctx.repos.projects.header(projectId)!);
 const checks = () => app.ctx.repos.tasks.select("kind = 'instruction_check'", [], "rowid");
+const reviews = () => app.ctx.repos.tasks.select("kind = 'watch_review_check'", [], "rowid");
 const edit = (resumeRootId?: string) => createTask(app.ctx, { projectId, kind: "edit", agent: "codex",
   instruction: "Edit this talk", createdBy: { type: "human", name: "Editor" }, resumeRootId, state: "running" });
 const done = (task: Task, summary: string) => completeTask(app.ctx, app.ctx.repos.tasks.get(task.id)!, { state: "done", summary });
 const todo = "Play both examples after the introduction.";
 const verified = { id: 1, status: "verified", kind: "picture", start: 6, end: 10, evidence: "Both examples play.", todo };
 
-function prepare(resume = false) {
+function prepare(resume = false, duration = 30) {
   const { ctx } = app;
   const user = localUser(ctx);
   const first = edit();
-  ctx.repos.projects.putMedia(projectId, { id: "cam", name: "cam", path: "cam.mp4", kind: "video", duration: 30,
+  ctx.repos.projects.putMedia(projectId, { id: "cam", name: "cam", path: "cam.mp4", kind: "video", duration,
     hasAudio: true, transcriptId: "trs" }, "ready");
   ctx.repos.transcripts.put({ projectId, id: "trs", mediaId: "cam", segments: [
     { id: "intro", start: 6, end: 10, text: "Here are two examples", words: [] },
@@ -45,7 +47,7 @@ function prepare(resume = false) {
     { id: "next", start: 14, end: 17, text: "Now another topic", words: [] },
   ] });
   proposeChange(ctx, user, projectId, { taskId: first.id, intent: "requested", description: "Assemble", skipRender: true,
-    ops: [{ op: "addClip", trackId: "v1", clip: { id: "raw", kind: "media", mediaId: "cam", timelineIn: 0, sourceIn: 0, sourceOut: 30 } }] });
+    ops: [{ op: "addClip", trackId: "v1", clip: { id: "raw", kind: "media", mediaId: "cam", timelineIn: 0, sourceIn: 0, sourceOut: duration } }] });
   submitDialogueCuts(ctx, user, projectId, { taskId: first.id, fromVersion: head().version, description: "Cut asides",
     cuts: [{ start: 10, end: 14, review: false, kind: "coaching", reason: "Kept the shorter introduction." }] });
   if (!resume) return first;
@@ -91,6 +93,119 @@ it.each([["wrong version", "old", [7, 9]], ["elsewhere", "head", [2, 5]], ["no p
   expect(head().markers).toHaveLength(which === "in place" ? 0 : 1);
 });
 
+it("keeps the original review, its evidence and both findings when the instruction check adds a To do", () => {
+  const task = prepare();
+  done(task, "Done");
+  const review = reviews()[0]!;
+  const version = head().version;
+  appendTaskEvent(app.ctx, review, { type: "log", text: "", data: {
+    kind: "edit_heard", confirmed: true, version, from: 0, to: 26,
+  } });
+  done(checks()[0]!, JSON.stringify([{ id: 1, status: "todo", todo }]));
+  const [marker] = head().markers;
+  expect(marker).toMatchObject({ kind: "todo", time: 10, text: todo });
+  expect(head().version).not.toBe(version);
+  // Only the original playback counts, even if the later version is otherwise equivalent.
+  appendTaskEvent(app.ctx, app.ctx.repos.tasks.get(review.id)!, { type: "log", text: "", data: {
+    kind: "edit_watched", confirmed: true, watched: true, version: head().version, from: 0, to: 26,
+  } });
+  const issue = "The ending cuts off early.";
+  done(review, JSON.stringify([{ start: 10, check: todo }, { start: 24, end: 25, check: issue }]));
+  expect(reviews()).toHaveLength(1);
+  expect(app.ctx.repos.tasks.get(task.id)?.reviewPlayback).toMatchObject({ version, status: "partial", unheard: [] });
+  expect(head().markers).toContainEqual(marker);
+  const flags = app.ctx.repos.changes.select("project_id = ?", [projectId]).flatMap(c => (c.flags ?? []).map(f => f.check));
+  expect([...flags, ...head().markers.map(m => m.text)].sort()).toEqual([issue, todo].sort());
+});
+
+it.each([45, 45.1])("keeps one To do when the final review leaves it before the instruction check finishes at %s", at => {
+  done(prepare(false, 60), "Done");
+  done(reviews()[0]!, JSON.stringify([{ start: 45, end: 46, check: todo }]));
+  const marked = head();
+  expect(marked.markers).toMatchObject([{ kind: "todo", time: 45, text: todo }]);
+  done(checks()[0]!, JSON.stringify([{ id: 1, status: "todo", at, todo }]));
+  expect(checks()).toHaveLength(1);
+  expect(head()).toEqual(marked);
+});
+
+function listedTodos() {
+  const { projects, versions } = app.ctx.repos;
+  const project = projects.header(projectId)!;
+  const rows = projects.threads(projectId).flatMap(thread => threadTimeline(thread, head(), versions.links(projectId),
+    version => versions.get(projectId, version)?.timeline, project.settings.fps));
+  return rows.flatMap(row => row.todo ? [row.todo] : []).sort();
+}
+
+it("keeps an unrelated finding separate from a new To do at the same moment", () => {
+  done(prepare(false, 60), "Done");
+  done(checks()[0]!, JSON.stringify([{ id: 1, status: "todo", at: 45, todo }]));
+  const issue = "The picture goes black here.";
+  done(reviews()[0]!, JSON.stringify([{ start: 45, end: 46, check: issue }]));
+  expect(head().markers.map(m => m.text).sort()).toEqual([todo, issue].sort());
+  expect(app.ctx.repos.changes.select("project_id = ?", [projectId]).flatMap(c => c.flags ?? [])).toEqual([]);
+  expect(listedTodos()).toEqual([todo, issue].sort());
+});
+
+it("gives separate review rows to findings saved together at the same instant", () => {
+  done(prepare(false, 60), "Done");
+  const issues = ["The picture goes black here.", "The music stops early."];
+  done(reviews()[0]!, JSON.stringify(issues.map(check => ({ start: 45, end: 46, check }))));
+  expect(listedTodos()).toEqual(issues.sort());
+});
+
+const longOpening = "Show the comparison of the original recording with the final edit while the presenter explains how the two versions differ in ";
+
+it("keeps both full instructions when two findings would shorten to the same words", () => {
+  done(prepare(false, 60), "Done");
+  const issues = [longOpening + "pacing.", longOpening + "color."];
+  done(reviews()[0]!, JSON.stringify(issues.map(check => ({ start: 45, end: 46, check }))));
+  done(checks()[0]!, JSON.stringify([{ id: 1, status: "todo", at: 45.1, todo: issues[1] }]));
+  expect(listedTodos()).toEqual(issues.sort());
+});
+
+it.each([true, false])("compares the full To do across checks in either order (review first %s)", reviewFirst => {
+  done(prepare(false, 60), "Done");
+  const text = longOpening + "pacing.";
+  const review = () => done(reviews()[0]!, JSON.stringify([{ start: 45, end: 46, check: text }]));
+  const instructions = () => done(checks()[0]!, JSON.stringify([{ id: 1, status: "todo", at: 45.1, todo: text.replace("the presenter", "the\npresenter") }]));
+  if (reviewFirst) { review(); instructions(); } else { instructions(); review(); }
+  expect(head().markers.map(m => m.text.replace(/\s+/g, " "))).toEqual([reviewFirst ? fitCheck(text) : text]);
+  expect(app.ctx.repos.changes.select("project_id = ?", [projectId]).flatMap(c => c.flags ?? [])).toEqual([]);
+});
+
+it("keeps distinct To dos with the same opening words", () => {
+  done(prepare(false, 60), "Done");
+  done(reviews()[0]!, JSON.stringify([{ start: 45, end: 46, check: longOpening + "pacing." }]));
+  done(checks()[0]!, JSON.stringify([{ id: 1, status: "todo", at: 45.1, todo: longOpening + "color." }]));
+  expect(head().markers.map(m => m.text)).toEqual([fitCheck(longOpening + "pacing."), longOpening + "color."]);
+});
+
+it("uses instruction evidence from the checked version after a final review adds a To do", () => {
+  done(prepare(false, 60), "Done");
+  const check = checks()[0]!;
+  const version = head().version;
+  appendTaskEvent(app.ctx, check, { type: "log", text: "",
+    data: { kind: "instruction_evidence", version, times: [7, 9] } });
+  done(reviews()[0]!, JSON.stringify([{ start: 45, end: 46, check: "Check the ending." }]));
+  const marked = head();
+  expect(marked.version).not.toBe(version);
+  done(check, JSON.stringify([verified]));
+  expect(checks()).toHaveLength(1);
+  expect(head()).toEqual(marked);
+});
+
+it("still retries an unreadable review after the other check has added a To do", () => {
+  const task = prepare();
+  done(task, "Done");
+  done(checks()[0]!, JSON.stringify([{ id: 1, status: "todo", todo }]));
+  done(reviews()[0]!, "invalid");
+  expect(reviews()).toHaveLength(2);
+  expect(reviews()[1]?.context.version).toBe(head().version);
+  done(reviews()[1]!, "[]");
+  expect(app.ctx.repos.tasks.get(task.id)?.reviewPlayback?.status).toBe("unverified");
+  expect(head().markers).toMatchObject([{ text: todo }]);
+});
+
 it("rechecks when playback moved and respects a To do already left by another edit", () => {
   done(prepare(), "Done");
   const check = checks()[0]!;
@@ -98,6 +213,10 @@ it("rechecks when playback moved and respects a To do already left by another ed
     ops: [{ op: "addMarker", marker: { id: "already", time: 10, text: "Add examples", kind: "todo", resolved: false } }] });
   done(check, JSON.stringify([{ id: 1, status: "todo", todo }]));
   expect(checks()).toHaveLength(2);
+  done(reviews()[0]!, JSON.stringify([{ start: 10, check: "Stale finding" }]));
+  expect(reviews()).toHaveLength(2);
+  expect(reviews()[1]?.context.version).toBe(head().version);
+  expect(app.ctx.repos.changes.select("project_id = ?", [projectId]).flatMap(c => c.flags ?? [])).toEqual([]);
   const next = checks()[1]!;
   expect(instructionCheckContext(app.ctx, next).todos[0]?.id).toBe("already");
   done(next, JSON.stringify([{ id: 1, status: "existing", markerId: "already" }]));
