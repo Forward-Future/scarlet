@@ -73,7 +73,7 @@ rustup component add rust-docs
 cd apps/desktop/src-tauri/linux/arch && makepkg -si
 ```
 
-The same package builds on aarch64, including Apple silicon under Asahi Linux. Transcription runs on ARMv8-A and uses the faster build only when every CPU core supports dot product and half-precision math. Chrome for Testing has no aarch64 Linux build, so on aarch64 the package depends on `chromium` and motion graphics render in it.
+The build downloads a checksum-verified Node.js runtime for the engine. It leaves your system installation alone. The same package builds on aarch64, including Apple silicon under Asahi Linux. Transcription runs on ARMv8-A and uses the faster build only when every CPU core supports dot product and half-precision math. Chrome for Testing has no aarch64 Linux build, so on aarch64 the package depends on `chromium` and motion graphics render in it.
 
 ## Transcription
 

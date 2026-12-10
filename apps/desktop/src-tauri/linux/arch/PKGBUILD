@@ -28,6 +28,14 @@ conflicts=('scarlet-desktop')
 options=('!lto' '!debug' '!strip')
 source=("scarlet::${_source:-git+https://github.com/Forward-Future/scarlet.git}")
 sha256sums=('SKIP')
+# The engine embeds a copy of Node. Injecting its payload into Arch's system
+# executable can produce a crashing binary. Use the upstream Linux builds.
+_nodever=24.22.3
+_nodeurl="https://nodejs.org/dist/v$_nodever/node-v$_nodever-linux"
+source_x86_64=("$_nodeurl-x64.tar.xz")
+source_aarch64=("$_nodeurl-arm64.tar.xz")
+sha256sums_x86_64=('4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb')
+sha256sums_aarch64=('6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c')
 
 pkgver() {
   cd scarlet
@@ -39,10 +47,14 @@ build() {
   local target="$CARCH-unknown-linux-gnu"
   # makepkg's CFLAGS would retune the bundled whisper.cpp; its build pins its own instruction set.
   unset CFLAGS CXXFLAGS LDFLAGS RUSTFLAGS
+  local cpu=x64
+  if [[ $CARCH == aarch64 ]]; then cpu=arm64; fi
+  export PATH="$srcdir/node-v$_nodever-linux-$cpu/bin:$PATH"
   export SCARLET_TELEMETRY_ENABLED=false
   pnpm install --frozen-lockfile
   pnpm -r build
   pnpm --filter @scarlet/server build:sea -- --out "$PWD/apps/desktop/src-tauri/binaries/scarlet-engine-$target"
+  node apps/desktop/scripts/smoke-engine-startup.mjs "$PWD/apps/desktop/src-tauri/binaries/scarlet-engine-$target"
   # A build tree that makepkg reuses can still hold an older version's package.
   rm -rf "apps/desktop/src-tauri/target/$target/release/bundle/deb"
   pnpm --filter @scarlet/desktop exec tauri build --target "$target" --bundles deb
