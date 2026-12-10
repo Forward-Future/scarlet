@@ -984,6 +984,15 @@ it("clears unsuccessful searches with Escape or the clear button and restores th
   expect(settingsSearch().value).toBe("");
 });
 
+it("finds Google Drive in Connectors without requiring linked computers", async () => {
+  await open();
+  await typeInto(settingsSearch(), "google drive");
+  expect(results().map(row => row.textContent)).toEqual(["Google DriveConnectors"]);
+  await searchKey("Enter");
+  expect(el.querySelector('a[aria-current="page"]')?.textContent).toBe("Connectors");
+  await vi.waitFor(() => expect(el.querySelector("[data-settings-match]")?.getAttribute("aria-label")).toBe("Google Drive"));
+});
+
 it("honors hidden sections and still finds the setting that enables Learn", async () => {
   await open();
   await typeInto(settingsSearch(), "tailscale");
