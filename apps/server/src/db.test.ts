@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -27,6 +27,15 @@ afterEach(() => {
 });
 
 const bodies = () => (db.prepare("SELECT body FROM notes ORDER BY id").all() as { body: string | null }[]).map(row => row.body);
+
+it("releases a damaged database on failed startup and preserves the SQLite error", () => {
+  const file = join(directory, "unreadable.db");
+  writeFileSync(file, Buffer.alloc(4096, 42));
+  const closed = vi.spyOn(Db.prototype, "close");
+  expect(() => openDb(file)).toThrow(expect.objectContaining({ code: "ERR_SQLITE_ERROR", errcode: 26 }));
+  expect(closed).toHaveBeenCalledOnce();
+  rmSync(file);
+});
 
 it("checkpoints a busy library off the writer thread and preserves committed edits on close", async () => {
   const file = join(directory, "library.db");
