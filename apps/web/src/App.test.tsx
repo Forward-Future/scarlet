@@ -66,11 +66,12 @@ it("opens Settings over a project on another computer, and goes back to it, with
   const root = createRoot(container);
   await act(async () => root.render(<App platform="macos" />));
   try {
-    await vi.waitFor(async () => { await act(async () => {}); expect(container.textContent).toBe("The project"); }, 20_000);
+    await vi.waitFor(async () => { await act(async () => {}); expect(container.querySelector(".project-desk-editor")?.textContent).toBe("The project"); }, 20_000);
     await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: ",", metaKey: true, cancelable: true })); });
     await vi.waitFor(async () => { await act(async () => {}); expect(container.textContent).toBe("Back to project"); }, 20_000);
     await act(async () => container.querySelector("a")!.click());
-    await vi.waitFor(async () => { await act(async () => {}); expect(container.textContent).toBe("The project"); });
+    await vi.waitFor(async () => { await act(async () => {}); expect(container.querySelector(".project-desk-editor")?.textContent).toBe("The project"); });
+    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("aria-label")).toBe(project.name);
     expect(window.location.pathname + window.location.search).toBe(address);
     expect(loadedAgain).not.toHaveBeenCalled();
     // The projects list is another matter: it is this computer's, and the window loads again for it.

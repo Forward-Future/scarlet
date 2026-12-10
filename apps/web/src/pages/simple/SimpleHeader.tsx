@@ -4,9 +4,10 @@ import { useProblemReport } from "../../lib/problemReportStore";
 import { REPORT_PROBLEM_BINDING, shortKeyLabel } from "../../stores/shortcuts";
 import { cachedComputer } from "../../lib/linkedDevices";
 import { ComputerIcon, ConnectedDot } from "../../components/ui/ComputerIcon";
-import { useState, type Dispatch, type SetStateAction } from "react";
+import { useContext, useState, type Dispatch, type SetStateAction } from "react";
 import { Link } from "react-router-dom";
 import { UpdateShortcut, useUpdateMenu } from "../../components/shell/UpdateButton";
+import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
 import { ConnectionStatus } from "../../components/shell/StatusIndicators";
 import { Dropdown, MenuItem } from "../../components/shell/WorkspaceNavigation";
 import { AgentChip } from "../../components/agent/AgentChip";
@@ -40,9 +41,10 @@ interface SimpleHeaderProps {
  * The chat header keeps the model picker, Media and ⋯ together. A ready update also has a shortcut beside ⋯.
  */
 export function SimpleHeader(props: SimpleHeaderProps) {
+  const desk = useContext(ProjectDeskContext);
   // The window moves by its headings: on macOS there is no title bar of its own (lib/titleBar.ts).
   return <header className="simple-header" data-tauri-drag-region="deep">
-    <Link to="/" className="btn-icon simple-back" onClick={() => player.pause()} title="Projects" aria-label="Projects">
+    <Link to="/" className="btn-icon simple-back" onClick={() => { desk?.leavingForLibrary(); player.pause(); }} title="Projects" aria-label="Projects">
       <span className="rotate-180 inline-flex"><Icon name="arrow" size={13} /></span></Link>
     <ConnectionStatus />
     {/* Model and Media mark their own buttons; Export and Learnings bubble onto ⋯ while the menu is closed. */}

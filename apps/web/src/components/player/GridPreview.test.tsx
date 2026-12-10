@@ -1,0 +1,195 @@
+// @vitest-environment happy-dom
+import { act, type ComponentProps } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { fullRenderContext } from "@scarlet/shared";
+import { planPlaybackSegments, timelineDuration } from "@scarlet/timeline";
+import { api, clientForDevice } from "../../lib/client";
+import * as clients from "../../lib/client";
+import * as cutStream from "../../lib/cutStream";
+import { buildDb, PRJ } from "../../lib/mock/fixtures";
+import { GridPreview } from "./GridPreview";
+
+const db = buildDb();
+const project = db.projects.find(p => p.id === PRJ)!;
+const timeline = db.timelines[project.head!]!;
+const cut = { project, timeline, playbackWindows: true };
+const props = { projectId: PRJ, name: "Interview", initialTime: 2, active: true, onSelect: vi.fn(), onTime: vi.fn(), onPlaying: vi.fn() };
+const fetchFrame = vi.fn<typeof fetch>(() => new Promise(() => {}));
+const sessions = new Map<HTMLVideoElement, cutStream.CutStreamSession>();
+let root: Root;
+let host: HTMLDivElement;
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("fetch", fetchFrame);
+  vi.spyOn(api, "workspace").mockResolvedValue(cut);
+  vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+  vi.spyOn(api, "waveform").mockRejectedValue(new Error("Not cached"));
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.spyOn(cutStream, "openCutStream").mockImplementation((el, _, start) => {
+    el.currentTime = start;
+    const session = { seek: vi.fn(), finishSeek: vi.fn(), sourceTime: () => el.currentTime, dispose: vi.fn(), async bufferThrough() {} };
+    sessions.set(el, session);
+    return session;
+  });
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  sessions.clear();
+  host.remove();
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const show = (extra: Partial<ComponentProps<typeof GridPreview>> = {}) => act(async () => {
+  root.render(<GridPreview {...props} {...extra} />);
+});
+const click = (label: string) => act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click());
+const scrub = (time: number) => act(async () => {
+  const range = host.querySelector("input")!;
+  range.value = String(time);
+  range.dispatchEvent(new Event("input", { bubbles: true }));
+  range.dispatchEvent(new Event("pointerup", { bubbles: true }));
+});
+
+it("opens only a still until Play, then streams the edit from the scrubbed position through its own computer", async () => {
+  const peer = clientForDevice("peer");
+  vi.spyOn(peer, "workspace").mockResolvedValue(cut);
+  vi.spyOn(peer, "renders").mockResolvedValue({ renders: [] });
+  vi.spyOn(peer, "waveform").mockRejectedValue(new Error("Not cached"));
+  const loader = vi.spyOn(cutStream, "playbackLoader");
+  await show({ device: "peer", speed: 1.75 });
+  await scrub(4);
+  expect(api.workspace).not.toHaveBeenCalled();
+  expect(peer.workspace).toHaveBeenCalledWith(PRJ);
+  expect(peer.waveform).toHaveBeenCalledWith(expect.any(String), 0, expect.any(Number), 1024, true);
+  const frame = new URL(String(fetchFrame.mock.calls.at(-1)![0]));
+  expect(frame.pathname).toContain(`/devices/to/peer/api/projects/${PRJ}/versions/${timeline.version}/frame`);
+  expect(frame.searchParams.get("frame")).toBe(String(Math.floor(4 * project.settings.fps)));
+  expect(cutStream.openCutStream).not.toHaveBeenCalled();
+  await click("Play Interview");
+  expect(loader).toHaveBeenCalledWith(PRJ, timeline.version, project.settings.fps, peer);
+  const video = host.querySelector("video")!;
+  expect(video.muted).toBe(true);
+  expect(video.playbackRate).toBe(1.75);
+  expect(cutStream.openCutStream).toHaveBeenCalledWith(video, planPlaybackSegments(project, timeline), 4,
+    expect.objectContaining({ windowFps: project.settings.fps }), expect.any(Function));
+  await scrub(5);
+  expect(sessions.get(video)!.seek).toHaveBeenCalledWith(5);
+  expect(sessions.get(video)!.finishSeek).toHaveBeenCalledOnce();
+  expect(props.onTime).toHaveBeenLastCalledWith(5);
+  expect(props.onSelect).not.toHaveBeenCalled();
+  await click("Select Interview");
+  expect(props.onSelect).toHaveBeenCalledOnce();
+});
+
+it("follows source cuts and stops at the edit end in the native demo", async () => {
+  vi.spyOn(clients, "IS_MOCK", "get").mockReturnValue(true);
+  vi.spyOn(api, "frameUrl").mockImplementation((id, time) => `/scrub/${id}-${time}.webp`);
+  vi.spyOn(api, "renderFileUrl").mockReturnValue("/sample.mp4");
+  await show();
+  expect(host.querySelector("img")?.src).toContain("-4.5.webp");
+  await click("Play Interview");
+  expect(cutStream.openCutStream).not.toHaveBeenCalled();
+  const video = host.querySelector("video")!;
+  Object.defineProperty(video, "readyState", { value: 1 });
+  await act(async () => { video.dispatchEvent(new Event("loadedmetadata")); });
+  expect(video.currentTime).toBe(4.5);
+  await scrub(11.25);
+  expect(video.currentTime).toBe(13.75);
+  video.currentTime = 14.25;
+  await act(async () => { video.dispatchEvent(new Event("timeupdate")); });
+  expect(video.currentTime).toBe(15.25);
+  expect(props.onTime).toHaveBeenLastCalledWith(11.75);
+  video.currentTime = 19.75;
+  await act(async () => { video.dispatchEvent(new Event("timeupdate")); });
+  expect(props.onTime).toHaveBeenLastCalledWith(16);
+  expect(props.onPlaying).toHaveBeenLastCalledWith(false);
+});
+
+it("uses an existing preview at the right nonzero position and uses the stream if the file fails", async () => {
+  const full = db.renders.find(r => r.kind === "full")!;
+  const preview = { ...full, state: "done" as const, projectId: project.id, version: timeline.version, key: "cached", range: null };
+  vi.mocked(api.renders).mockResolvedValue({
+    fullRenderKeys: { context: fullRenderContext(project), preview: "cached", delivery: "delivery" },
+    renders: [preview],
+  });
+  await show();
+  await click("Play Interview");
+  const video = host.querySelector("video")!;
+  expect(video.src).toBe(api.renderFileUrl(preview.id));
+  expect(cutStream.openCutStream).not.toHaveBeenCalled();
+  await scrub(5);
+  Object.defineProperty(video, "readyState", { value: 1 });
+  await act(async () => { video.dispatchEvent(new Event("loadedmetadata")); });
+  expect(video.currentTime).toBe(5);
+  await act(async () => { video.dispatchEvent(new Event("error")); });
+  await click("Play Interview");
+  expect(vi.mocked(cutStream.openCutStream).mock.calls[0]![2]).toBe(5);
+});
+
+it("takes a group command once and lets either tile play or pause independently", async () => {
+  const playback = { sequence: 1, playing: true };
+  const draw = () => act(async () => root.render(<>
+    <GridPreview {...props} playback={playback} />
+    <GridPreview {...props} playback={playback} name="Trailer" active={false} />
+  </>));
+  await draw();
+  const [first, second] = host.querySelectorAll("video");
+  expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2);
+  await click("Pause Interview");
+  await draw();
+  expect(host.querySelector('[aria-label="Play Interview"]')).toBeTruthy();
+  expect(host.querySelector('[aria-label="Pause Trailer"]')).toBeTruthy();
+  await scrub(3);
+  expect(sessions.get(first!)!.seek).toHaveBeenCalledWith(3);
+  expect(sessions.get(second!)!.seek).not.toHaveBeenCalled();
+  await act(async () => root.render(null));
+  expect(sessions.get(first!)!.dispose).toHaveBeenCalledOnce();
+  expect(sessions.get(second!)!.dispose).toHaveBeenCalledOnce();
+});
+
+it("keeps a playing clock stable across a new revision and follows the new edit when paused", async () => {
+  await show({ revision: "before" });
+  await click("Play Interview");
+  const video = host.querySelector("video")!;
+  vi.mocked(api.workspace).mockResolvedValue({ ...cut, timeline: { ...timeline, version: "new" } });
+  await show({ revision: "after" });
+  expect(api.workspace).toHaveBeenCalledOnce();
+  video.currentTime = 3;
+  await act(async () => { video.dispatchEvent(new Event("timeupdate")); });
+  expect(props.onTime).toHaveBeenLastCalledWith(3);
+  await click("Pause Interview");
+  expect(sessions.get(video)!.dispose).toHaveBeenCalledOnce();
+  expect(String(fetchFrame.mock.calls.at(-1)![0])).toContain("/versions/new/frame");
+  await click("Play Interview");
+  expect(vi.mocked(cutStream.openCutStream).mock.calls.at(-1)![2]).toBe(3);
+});
+
+it("uses the final real frame for the endpoint and restarts playback at the beginning", async () => {
+  await show({ initialTime: timelineDuration(timeline) + 100 });
+  const frame = new URL(String(fetchFrame.mock.calls.at(-1)![0]));
+  expect(Number(frame.searchParams.get("frame"))).toBe(Math.ceil(timelineDuration(timeline) * project.settings.fps - 1e-6) - 1);
+  await click("Play Interview");
+  expect(vi.mocked(cutStream.openCutStream).mock.calls[0]![2]).toBe(0);
+});
+
+it("keeps an unavailable or empty project selectable and leaves it out of playback", async () => {
+  vi.mocked(api.workspace).mockRejectedValueOnce(new Error("Disconnected"))
+    .mockResolvedValueOnce({ project: { ...project, media: [] }, timeline: null });
+  await show({ playback: { sequence: 1, playing: true } });
+  expect(host.textContent).toContain("Preview unavailable");
+  await act(async () => host.querySelector<HTMLButtonElement>(".grid-preview-retry")!.click());
+  expect(host.textContent).toContain("Blank project");
+  expect(host.querySelector("video")).toBeNull();
+  expect(cutStream.openCutStream).not.toHaveBeenCalled();
+  await click("Select Interview");
+  expect(props.onSelect).toHaveBeenCalledOnce();
+});

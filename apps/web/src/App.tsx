@@ -52,7 +52,7 @@ const router = createBrowserRouter(createRoutesFromElements(
       <Route path="/settings/learn/:learnId" lazy={loadLearnEditor} />
       <Route path="/settings/style-guides/new" element={<LegacyStyleRedirect to="/settings/styles/new" />} />
       <Route path="/settings/style-guides/:styleGuideId" element={<LegacyStyleRedirect />} />
-      <Route path="/p/:id" lazy={async () => ({ Component: (await import("./components/shell/ProjectLayout")).ProjectLayout })}>
+      <Route path="/p/:id" lazy={async () => ({ Component: (await import("./components/shell/ProjectDesk")).ProjectDesk })}>
         <Route index lazy={async () => ({ Component: (await import("./pages/SimpleWorkspace")).SimpleWorkspace })} />
         <Route path="*" element={<ProjectHome />} />
       </Route>

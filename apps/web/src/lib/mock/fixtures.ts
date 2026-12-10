@@ -266,7 +266,7 @@ export function buildDb(chatLayouts = false): MockDb {
     updatedAt: minutesAgo(4),
   };
 
-  const shortTl = tl("ver_s1", null, "Main", [track("v1", "video", "V1", [mc("clip_s", MED_MAIN, 0, 12, 0, { label: "Hook" })]), track("a1", "audio", "A1", [])], minutesAgo(400));
+  const shortTl = tl("ver_s1", null, "Main", [track("v1", "video", "V1", [mc("clip_s", "med_short_main", 0, 12, 0, { label: "Hook" })]), track("a1", "audio", "A1", [])], minutesAgo(400));
   shortTl.projectId = PRJ_SHORT;
   timelines.ver_s1 = shortTl;
   const projectShort: Project = {

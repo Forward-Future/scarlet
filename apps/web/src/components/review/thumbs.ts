@@ -86,12 +86,12 @@ export function scrubFrameUrl(source: MediaAsset | undefined, timeline: Timeline
 }
 
 /** Versioned cut frames include the effects, layers and captions visible in playback. */
-export function cutFrameUrl(project: Project, timeline: Timeline | null | undefined, t: number, exact = false, monitor = false) {
+export function cutFrameUrl(project: Project, timeline: Timeline | null | undefined, t: number, exact = false, monitor = false, client = api) {
   if (!timeline) return;
   if (IS_MOCK) return scrubFrameUrl(undefined, timeline, project.media, t, exact);
   const { width, height, fps } = project.settings;
   const sample = exact ? t : Math.floor(t * 4) / 4;
-  const url = new URL(api.fileUrl(`/projects/${encodeURIComponent(project.id)}/versions/${encodeURIComponent(timeline.version)}/frame`));
+  const url = new URL(client.fileUrl(`/projects/${encodeURIComponent(project.id)}/versions/${encodeURIComponent(timeline.version)}/frame`));
   if (monitor) url.searchParams.set("view", "monitor");
   url.searchParams.set("frame", String(Math.floor(sample * fps + 1e-7)));
   url.searchParams.set("format", `${width}x${height}@${fps}`);

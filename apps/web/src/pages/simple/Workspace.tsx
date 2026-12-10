@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { useSearchParams } from "react-router-dom";
 import { ConversationPanel, indexThreadsByRun, useAnswerVisibility, useConversations } from "./Conversations";
 import { cutFrameUrl, timelineFrameUrl } from "../../components/review/thumbs";
 import { UpdatesDialog } from "../../components/shell/UpdateButton";
+import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { appliedReviewChange, makeTimeMap, planPlaybackSegments, timelineDuration, type Change, type CutAssessment, type Note, type TimeRange } from "@scarlet/timeline";
 import { filterBranchReview, editRevisionCount, isAddRequest, isAsideTask, fullRenderContext, isProjectEditTask, isRejectRequest, mapSpotAcrossTimelines, matchesEdit, locatedSpot, requestText, taskSpotRange, threadEditList, type EditRef, type LearningDecision, type Task, type ThreadEdit } from "@scarlet/shared";
@@ -118,6 +119,7 @@ export const WORKING_HIGHLIGHT_MS = 3000;
  * in the player on the right. Every request is in one conversation, oldest first.
  */
 export function Workspace() {
+  const expandGrid = useContext(ProjectDeskContext)?.expandGrid;
   const current = useProjectStore(useShallow(s => {
     if (!s.current) return null;
     const { id, project, changes, tasks, notes, timeline, media, renderSettingsRevision, reviewStatus, reviewError, headError } = s.current;
@@ -3842,6 +3844,22 @@ export function Workspace() {
     selected={reviewingEdit ? editKey(reviewingEdit) : listening ? `call/${listening.index}` : activePendingSpot ? `spot/${activePendingSpot.task.id}` : undefined}
     spotlightRows={spotlight?.rows} quietWorking={quietWorking}
     onStopWorking={stopWorking} onHover={lightMark} />;
+  // The monitors show working cuts. A new review, source or transcript needs this project's full player.
+  const inGrid = !!expandGrid;
+  const wasInGrid = useRef(false);
+  useLayoutEffect(() => {
+    const entering = inGrid && !wasInGrid.current;
+    wasInGrid.current = inGrid;
+    if (!expandGrid) return;
+    if (entering) {
+      if (chosenSource) backToVideo();
+      if (reviewingEdit || listening || suggestion || activePendingSpot || activeQuestionSpot) stopShowing();
+      if (transcript) setTranscript(false);
+      setReopen(undefined);
+    } else if (transcript || chosenSource || reviewingEdit || listening || suggestion || activePendingSpot || activeQuestionSpot) {
+      expandGrid();
+    }
+  }, [inGrid, transcript, chosenSource, reviewingEdit, listening, suggestion, activePendingSpot, activeQuestionSpot]); // eslint-disable-line react-hooks/exhaustive-deps
   const page = <>
     <main className="min-h-0 flex flex-1 flex-col" data-workspace="">
       <div {...workspaceDropProps} className="edit-workspace simple-workspace">
@@ -3903,7 +3921,7 @@ export function Workspace() {
             </div>}
           </div>
         </ChatRail>
-        <Dropzone className="workspace-stage simple-stage" label="Add to project media" notice={notice} hint="Drop here to add to media"
+        {!inGrid && <Dropzone className="workspace-stage simple-stage" label="Add to project media" notice={notice} hint="Drop here to add to media"
           lit={workspaceDropping} onPaths={addPathsToMedia}>
           {notesMode && <NotesModeHeader name={chosenSource!.name} notes={fileNotes.get(chosenSource!.id)?.length ?? 0} onBack={backToVideo} />}
           {/* An applied cut plays on the version before it, where the working cut's times don't hold, and a suggestion's
@@ -3951,8 +3969,8 @@ export function Workspace() {
             onRetryDraft={openingJoin ? single.retry : pinnedCallVersion ? savedBefore.retry : retryDraft} source={source} autoPlaySource={sourceChoice.play && source === chosenSource} hasCut={hasCut}
             change={side === "after" && draftVersion && !appliedCut ? viewed : undefined} spot={shownPlace} approval={side === "after" && !!draftVersion && !appliedCut} playChange={reviewPlays}
             active={workspaceActive} onMedia={() => setPanel("media")} joined={joinedPlayer} />
-        </Dropzone>
-        {transcript && <TranscriptRail compact={false} paneKey={source?.id ?? previewVersion ?? head}
+        </Dropzone>}
+        {!inGrid && transcript && <TranscriptRail compact={false} paneKey={source?.id ?? previewVersion ?? head}
           draft={previewTimeline} displayClock={displayClock} source={source} onAsk={askAbout} onClose={() => setTranscript(false)} />}
       </div>
     </main>

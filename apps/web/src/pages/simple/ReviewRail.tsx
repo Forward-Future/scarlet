@@ -1,11 +1,12 @@
 import { ConversationButton, editConversation, WorkingStep, useConversationListRef, type ConversationList } from "./Conversations";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Task } from "@scarlet/shared";
 import { showRequestInChat } from "../../components/review/TimelineWorking";
 import { recordRevisionReceipt, useRevisionReceipt } from "../../lib/revisionNotices";
 import { AimRow, AimWords } from "../../components/review/AimRow";
 import { EditVersion } from "../../components/review/ThreadEdits";
 import { Icon } from "../../components/ui/primitives";
+import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
 import { ProgressReportPrompt } from "../../components/shell/SlowProgressReport";
 import { WorkingText } from "../../components/ui/WorkingText";
 import { clock as clockLabel } from "../../lib/format";
@@ -168,6 +169,12 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
     previousTop.current = { offset, count: reviewQuestions.length };
   }, [reviewQuestions.length, sections.you.length, hidden]);
   const need = view.need + reviewQuestions.length;
+  // A conversation that needs attention can add a row beyond the library's pending decisions.
+  const reportStatus = useContext(ProjectDeskContext)?.reportStatus;
+  const reading = useProjectStore(s => s.current?.reviewStatus);
+  useLayoutEffect(() => {
+    if (!reading) reportStatus?.({ id: projectId, need, working: working > 0 && !paused });
+  }, [projectId, need, working, paused, reading, reportStatus]);
   // Applied and kept edits both count once. Keeping one only changes its status.
   const done = display.done + doneQuestions.length + sections.low.length;
   const hasYouRows = sections.you.length > 0 || reviewQuestions.length > 0;

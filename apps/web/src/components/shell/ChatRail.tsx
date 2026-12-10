@@ -50,7 +50,7 @@ export function ChatRail({ compact, children, id = "simple-chat", className = "s
     } catch { return undefined; }
   });
   useLayoutEffect(() => {
-    const container = rail.current?.parentElement;
+    const container = rail.current?.closest(".project-desk-body") ?? rail.current?.parentElement;
     if (!container) return;
     const measure = () => setAvailable(container.clientWidth || window.innerWidth);
     measure();

@@ -70,11 +70,10 @@ const AT_ONCE = 2;
 // and Play somewhere new waited on the next. They're asked for as standby, which only fills a free render slot.
 const PAUSED_AHEAD = 3;
 
-export function playbackLoader(projectId: string, version: string, fps?: number): Load {
+export function playbackLoader(projectId: string, version: string, fps?: number, client = api): Load {
   // Keep the volume consistent across concurrent requests and seeks in this decoder.
   const stream = crypto.randomUUID();
   const tickets = new WeakMap<AbortSignal, { id: string; revision: number }>();
-  const client = api;
   const path = `/projects/${encodeURIComponent(projectId)}/renders`;
   const read = async ({ window, ...range }: PlaybackRange, signal: AbortSignal, priority: Priority, emit?: Prefix) => {
     signal.throwIfAborted();
