@@ -63,6 +63,12 @@ async function runMcp(argv: string[]) {
   await runMcpCli(argv);
 }
 
+// The desktop supervisor treats 78 as permanent startup damage. Retrying cannot repair a library.
+function stopForDamage(): never {
+  console.error("[db] SQLITE_CORRUPT: Scarlet stopped opening the damaged library. Preserve it and its backups for recovery.");
+  process.exit(78);
+}
+
 async function runServe(argv: string[]) {
   const args = parseArgs(argv);
   if (args.help) {
@@ -78,11 +84,11 @@ async function runServe(argv: string[]) {
   // Initialize the HTTP engine only in the process that will serve requests.
   const [
     { DeviceLinks, devices }, { logMachine, settingsLine }, { serve }, { createApp },
-    { accessToken, editorToken, localUser, publishDesktopSession }, { attachWebSocket }, { DEFAULT_POSTHOG_KEY, SCARLET_VERSION }, { humanDuration },
+    { accessToken, editorToken, localUser, publishDesktopSession }, { attachWebSocket }, { DEFAULT_POSTHOG_KEY, SCARLET_VERSION }, { humanDuration }, { libraryDamaged },
   ] = await Promise.all([
     import("./devices/links.js"), import("./services/machine.js"),
     import("@hono/node-server"), import("./app.js"), import("./auth.js"), import("./ws.js"),
-    import("./telemetry/config.js"), import("./logText.js"),
+    import("./telemetry/config.js"), import("./logText.js"), import("./libraryRecovery.js"),
   ]);
   const solo = args.solo === true;
   const port = Number(args.port ?? process.env.SCARLET_PORT ?? (solo ? 0 : 4000));
@@ -102,7 +108,10 @@ async function runServe(argv: string[]) {
   const sampleDir = process.env.SCARLET_SAMPLE_DIR ?? (checkoutSample && existsSync(resolve(checkoutSample, "sample.json")) ? checkoutSample : undefined);
 
   // Nothing else catches these, and either one stops the engine. Say so in the log's own form as it goes.
+  let ready = false;
   const fatal = (what: string) => (err: unknown) => {
+    // Database reads in the listening callback happen after runServe has already returned.
+    if (!ready && libraryDamaged(err)) return stopForDamage();
     console.error(`[error] engine stopped on ${what}: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
     process.exit(1);
   };
@@ -140,12 +149,14 @@ async function runServe(argv: string[]) {
     const token = accessToken(ctx);
     if (solo) {
       publishDesktopSession(ctx, info.port);
-      const ready = { port: info.port, url: `http://127.0.0.1:${info.port}`, token, editorToken: editorToken(ctx), userId: user.id, dataDir, version: SCARLET_VERSION };
-      console.log(`SCARLET_READY ${JSON.stringify(ready)}`);
+      const handshake = { port: info.port, url: `http://127.0.0.1:${info.port}`, token, editorToken: editorToken(ctx), userId: user.id, dataDir, version: SCARLET_VERSION };
+      console.log(`SCARLET_READY ${JSON.stringify(handshake)}`);
+      ready = true;
       logReady(info.port);
       return;
     }
     const settings = ctx.settings();
+    ready = true;
     console.log(`Scarlet engine listening on ${hostname}:${info.port}`);
     console.log(`  data:          ${dataDir}`);
     console.log(`  transcription: ${settings.transcription.provider}`);
@@ -270,7 +281,9 @@ if (command === "review-spots") {
     process.exit(1);
   });
 } else if (command === "serve") {
-  runServe(rest).catch(err => {
+  runServe(rest).catch(async err => {
+    const { libraryDamaged } = await import("./libraryRecovery.js");
+    if (libraryDamaged(err)) return stopForDamage();
     console.error(err instanceof Error ? err.stack : err);
     process.exit(1);
   });

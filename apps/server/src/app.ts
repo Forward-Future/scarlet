@@ -58,6 +58,7 @@ import { foldStrandedPasses, reconcileRenderingChanges, recordLeftOutFootage, re
 import { PEER_HEADER, peerMediaValue } from "./devices/origin.js";
 import { secureEarlierMoves } from "./devices/projectSnapshot.js";
 import { wireHostExportCompletion } from "./devices/export.js";
+import { recoverInterruptedRenders } from "./libraryRecovery.js";
 import { RenderQueue } from "./services/renderQueue.js";
 import { migrateQuickActions } from "./services/migrateQuickActions.js";
 import { addCommandHeaders, retireMergedSkills, migrateGlobalSkills, seedSkillList, seedSkills } from "./services/skills.js";
@@ -103,7 +104,7 @@ export function createApp(options: ServerOptions): ScarletApp {
   // Before anything is recovered or claimed: an engine that was killed may have had the process id this one was given.
   const inheritedPid = noteEngineStart(ctx);
   const downloads = new ConnectorImports(ctx);
-  ctx.renders.recover(inheritedPid);
+  recoverInterruptedRenders(ctx.db, () => ctx.renders.recover(inheritedPid), ctx.log);
   try {
     reconcileRenderingChanges(ctx);
   } catch (err) {
