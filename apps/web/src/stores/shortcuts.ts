@@ -12,6 +12,15 @@ export type WheelPanBinding = "shift" | "scroll" | "alt" | "mod" | "sideways";
 
 export const DEFAULT_WHEEL_ZOOM: WheelZoomBinding = "scroll";
 export const DEFAULT_WHEEL_PAN: WheelPanBinding = "shift";
+export const DEFAULT_STEP_BACK_MS = 1000;
+
+export function stepBackLabel(ms: number) {
+  return `Back ${ms / 1000} ${ms === 1000 ? "second" : "seconds"}`;
+}
+
+function validStepBackMs(ms: unknown): ms is number {
+  return typeof ms === "number" && Number.isSafeInteger(ms) && ms > 0;
+}
 
 export type ShortcutActionId =
   | "playPause"
@@ -82,7 +91,7 @@ export const SHORTCUT_ACTIONS: ShortcutAction[] = [
   { id: "shuttleBack", group: "playback", what: "Rewind (shuttle)", detail: "Tap for −1×, −2×, −4×", where: "Preview", scope: "workspace" },
   { id: "shuttleStop", group: "playback", what: "Stop / pause shuttle", detail: "Stops playback and resets to 1×", where: "Preview", scope: "workspace" },
   { id: "shuttleForward", group: "playback", what: "Play forward (shuttle)", detail: "Tap for 1×, 2×, 4×", where: "Preview", scope: "workspace" },
-  { id: "stepBack", group: "playback", what: "Back 1 second", where: "Preview", scope: "workspace" },
+  { id: "stepBack", group: "playback", what: stepBackLabel(DEFAULT_STEP_BACK_MS), where: "Preview", scope: "workspace" },
   { id: "stepForward", group: "playback", what: "Forward 1 second", where: "Preview", scope: "workspace" },
   { id: "stepFrameBack", group: "playback", what: "Back 1 frame", where: "Preview", scope: "workspace" },
   { id: "stepFrameForward", group: "playback", what: "Forward 1 frame", where: "Preview", scope: "workspace" },
@@ -123,6 +132,10 @@ export const SHORTCUT_ACTIONS: ShortcutAction[] = [
 export const ACTION_BY_ID: Record<ShortcutActionId, ShortcutAction> = Object.fromEntries(
   SHORTCUT_ACTIONS.map(a => [a.id, a]),
 ) as Record<ShortcutActionId, ShortcutAction>;
+
+export function shortcutLabel(id: ShortcutActionId, stepBackMs: number) {
+  return id === "stepBack" ? stepBackLabel(stepBackMs) : ACTION_BY_ID[id].what;
+}
 
 export const FIXED_SHORTCUTS: FixedShortcut[] = [
   { id: "openSettings", keys: ["Mod", ","], what: "Open Settings", where: "Everywhere", inModal: true },
@@ -240,11 +253,12 @@ const STORAGE_KEY = "scarlet.shortcuts.v1";
 const VALID_WHEEL_ZOOM = new Set<WheelZoomBinding>(["scroll", "alt", "mod", "shift", "off"]);
 const VALID_WHEEL_PAN = new Set<WheelPanBinding>(["shift", "scroll", "alt", "mod", "sideways"]);
 
-/** A preset the editor saved: every key, and how the timeline scrolls. */
+/** A preset the editor saved: every key, how far to jump back and how the timeline scrolls. */
 export interface CustomPreset {
   id: string;
   name: string;
   bindings: Partial<BindingMap>;
+  stepBackMs: number;
   wheelZoom: WheelZoomBinding;
   wheelPan: WheelPanBinding;
 }
@@ -254,6 +268,7 @@ interface ShortcutChoices {
   /** A built-in preset, or the id of one of `customPresets`. */
   preset: string;
   overrides: Partial<BindingMap>;
+  stepBackMs: number;
   wheelZoom: WheelZoomBinding;
   wheelPan: WheelPanBinding;
   customPresets: CustomPreset[];
@@ -272,9 +287,10 @@ function readBindings(saved: unknown): Partial<BindingMap> {
   return out;
 }
 
-function readWheel(saved: { wheelZoom?: unknown; wheelPan?: unknown }) {
+function readPreferences(saved: { stepBackMs?: number; wheelZoom?: unknown; wheelPan?: unknown }) {
   const zoom = saved.wheelZoom as WheelZoomBinding, pan = saved.wheelPan as WheelPanBinding;
   return {
+    stepBackMs: validStepBackMs(saved.stepBackMs) ? saved.stepBackMs : DEFAULT_STEP_BACK_MS,
     wheelZoom: VALID_WHEEL_ZOOM.has(zoom) ? zoom : DEFAULT_WHEEL_ZOOM,
     wheelPan: VALID_WHEEL_PAN.has(pan) ? pan : DEFAULT_WHEEL_PAN,
   };
@@ -284,9 +300,9 @@ function readWheel(saved: { wheelZoom?: unknown; wheelPan?: unknown }) {
 function readChoices(saved: Partial<SavedShortcuts>): ShortcutChoices {
   const customPresets = (Array.isArray(saved.customPresets) ? saved.customPresets : [])
     .filter(p => typeof p?.id === "string" && typeof p.name === "string" && !isBuiltInPreset(p.id))
-    .map(p => ({ id: p.id, name: p.name, bindings: readBindings(p.bindings), ...readWheel(p) }));
+    .map(p => ({ id: p.id, name: p.name, bindings: readBindings(p.bindings), ...readPreferences(p) }));
   const known = typeof saved.preset === "string" && (isBuiltInPreset(saved.preset) || customPresets.some(p => p.id === saved.preset));
-  return { preset: known ? saved.preset! : "default", overrides: readBindings(saved.overrides), ...readWheel(saved), customPresets };
+  return { preset: known ? saved.preset! : "default", overrides: readBindings(saved.overrides), ...readPreferences(saved), customPresets };
 }
 
 function loadLocal(): ShortcutChoices {
@@ -302,8 +318,9 @@ let nativeWrite = Promise.resolve();
  * The desktop app keeps these in a file of its own. The window's storage belongs to the address it was opened from and
  * can start empty after an update, so it is only a second copy.
  */
-function persist({ preset, overrides, wheelZoom, wheelPan, customPresets }: ShortcutChoices) {
+function persist({ preset, overrides, stepBackMs, wheelZoom, wheelPan, customPresets }: ShortcutChoices) {
   const saved: SavedShortcuts = { preset, overrides };
+  if (stepBackMs !== DEFAULT_STEP_BACK_MS) saved.stepBackMs = stepBackMs;
   if (wheelZoom !== DEFAULT_WHEEL_ZOOM) saved.wheelZoom = wheelZoom;
   if (wheelPan !== DEFAULT_WHEEL_PAN) saved.wheelPan = wheelPan;
   if (customPresets.length > 0) saved.customPresets = customPresets;
@@ -334,6 +351,7 @@ export function presetBase(preset: string, customPresets: CustomPreset[]) {
   const custom = customPresets.find(p => p.id === preset);
   return {
     label: custom?.name ?? SHORTCUT_PRESETS[isBuiltInPreset(preset) ? preset : "default"].label,
+    stepBackMs: custom?.stepBackMs ?? DEFAULT_STEP_BACK_MS,
     bindings: custom ? layBindings(SHORTCUT_PRESETS.default.bindings, custom.bindings) : SHORTCUT_PRESETS[isBuiltInPreset(preset) ? preset : "default"].bindings,
     wheelZoom: custom?.wheelZoom ?? DEFAULT_WHEEL_ZOOM,
     wheelPan: custom?.wheelPan ?? DEFAULT_WHEEL_PAN,
@@ -607,7 +625,7 @@ export function validateBinding(
       ok: false,
       // Sending has two choices. A swap could put a playback key on Send or make Enter start playback.
       conflictId: conflict.id === "chatSend" || actionId === "chatSend" ? undefined : conflict.id,
-      error: `${formatBinding(binding, mac)} is currently used by “${conflict.what}”.`,
+      error: `${formatBinding(binding, mac)} is currently used by “${shortcutLabel(conflict.id, useShortcutsStore.getState().stepBackMs)}”.`,
     };
   }
   if (action.scope === "chat" && (binding === "Mod+ArrowLeft" || binding === "Mod+ArrowRight")) {
@@ -624,12 +642,13 @@ export function validateBinding(
 interface ShortcutsState extends ShortcutChoices {
   bindings: BindingMap;
   setPreset(preset: string): void;
-  /** Save the current keys and scrolling as a new preset and use it. Returns why it couldn't. */
+  /** Save the current shortcuts and scrolling as a new preset and use it. Returns why it couldn't. */
   savePreset(name: string): string | null;
   /** Save the changes made since into the editor's preset in use. */
   updatePreset(): void;
   deletePreset(id: string): void;
   setBinding(id: ShortcutActionId, binding: string | null): void;
+  setStepBackMs(ms: number): void;
   swapBindings(id: ShortcutActionId, otherId: ShortcutActionId, newBinding: string): void;
   replaceBinding(id: ShortcutActionId, otherId: ShortcutActionId, newBinding: string): void;
   setWheelZoom(next: WheelZoomBinding): void;
@@ -642,43 +661,46 @@ interface ShortcutsState extends ShortcutChoices {
 export const useShortcutsStore = create<ShortcutsState>((set, get) => {
   const base = () => presetBase(get().preset, get().customPresets);
   const commit = (change: Partial<ShortcutChoices>) => {
-    const { preset, overrides, wheelZoom, wheelPan, customPresets } = get();
-    const next = { preset, overrides, wheelZoom, wheelPan, customPresets, ...change };
+    const { preset, overrides, stepBackMs, wheelZoom, wheelPan, customPresets } = get();
+    const next = { preset, overrides, stepBackMs, wheelZoom, wheelPan, customPresets, ...change };
     persist(next);
     set(withBindings(next));
   };
-  const override = (overrides: Partial<BindingMap>) => {
+  const override = (overrides: Partial<BindingMap>, stepBackMs = get().stepBackMs) => {
     const { bindings } = base();
-    commit({ overrides: Object.fromEntries(Object.entries(overrides).filter(([id, key]) => key !== bindings[id as ShortcutActionId])) });
+    commit({ stepBackMs, overrides: Object.fromEntries(Object.entries(overrides).filter(([id, key]) => key !== bindings[id as ShortcutActionId])) });
   };
   return {
     ...withBindings(loadLocal()),
     setPreset: (preset) => {
       const { preset: from, customPresets } = get();
-      // The built-in presets are keys alone: between them, the timeline goes on scrolling as the editor set it.
-      const { wheelZoom, wheelPan } = presetBase(preset, customPresets);
-      commit({ preset, overrides: {}, ...(isBuiltInPreset(from) && isBuiltInPreset(preset) ? {} : { wheelZoom, wheelPan }) });
+      // Switching between built-ins changes only the keys, preserving the editor's jump and scrolling preferences.
+      const { stepBackMs, wheelZoom, wheelPan } = presetBase(preset, customPresets);
+      commit({ preset, overrides: {}, ...(isBuiltInPreset(from) && isBuiltInPreset(preset) ? {} : { stepBackMs, wheelZoom, wheelPan }) });
     },
     savePreset: (typed) => {
       const name = typed.trim();
       if (!name) return "Give the preset a name.";
-      const { bindings, wheelZoom, wheelPan, customPresets } = get();
+      const { bindings, stepBackMs, wheelZoom, wheelPan, customPresets } = get();
       const taken = [...Object.values(SHORTCUT_PRESETS).map(p => p.label), ...customPresets.map(p => p.name)];
       if (taken.some(other => other.toLowerCase() === name.toLowerCase())) return `There is already a preset named “${name}”.`;
       const id = crypto.randomUUID();
-      commit({ preset: id, overrides: {}, customPresets: [...customPresets, { id, name, bindings, wheelZoom, wheelPan }] });
+      commit({ preset: id, overrides: {}, customPresets: [...customPresets, { id, name, bindings, stepBackMs, wheelZoom, wheelPan }] });
       return null;
     },
     updatePreset: () => {
-      const { preset, bindings, wheelZoom, wheelPan, customPresets } = get();
+      const { preset, bindings, stepBackMs, wheelZoom, wheelPan, customPresets } = get();
       if (isBuiltInPreset(preset)) return;
-      commit({ overrides: {}, customPresets: customPresets.map(p => p.id === preset ? { ...p, bindings, wheelZoom, wheelPan } : p) });
+      commit({ overrides: {}, customPresets: customPresets.map(p => p.id === preset ? { ...p, bindings, stepBackMs, wheelZoom, wheelPan } : p) });
     },
     deletePreset: (id) => {
       if (get().preset === id) get().setPreset("default");
       commit({ customPresets: get().customPresets.filter(p => p.id !== id) });
     },
     setBinding: (id, binding) => override({ ...get().overrides, [id]: binding }),
+    setStepBackMs: (ms) => {
+      if (validStepBackMs(ms) && ms !== get().stepBackMs) commit({ stepBackMs: ms });
+    },
     swapBindings: (id, otherId, newBinding) => override({ ...get().overrides, [id]: newBinding, [otherId]: get().bindings[id] }),
     replaceBinding: (id, otherId, newBinding) => override({ ...get().overrides, [id]: newBinding, [otherId]: null }),
     setWheelZoom: (next) => {
@@ -709,7 +731,7 @@ export const useShortcutsStore = create<ShortcutsState>((set, get) => {
     },
     resetOne: (id) => {
       const { overrides, bindings } = get();
-      const saved = base().bindings;
+      const { bindings: saved, stepBackMs } = base();
       const restored = saved[id];
       const next = { ...overrides };
       delete next[id];
@@ -727,11 +749,11 @@ export const useShortcutsStore = create<ShortcutsState>((set, get) => {
           next[conflict.id] = bindings[id] === own || ownFree ? own : null;
         }
       }
-      override(next);
+      override(next, id === "stepBack" ? stepBackMs : get().stepBackMs);
     },
     resetAll: () => {
-      const { wheelZoom, wheelPan } = base();
-      commit({ overrides: {}, wheelZoom, wheelPan });
+      const { stepBackMs, wheelZoom, wheelPan } = base();
+      commit({ overrides: {}, stepBackMs, wheelZoom, wheelPan });
     },
   };
 });

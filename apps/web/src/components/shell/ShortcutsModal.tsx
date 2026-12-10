@@ -3,7 +3,9 @@ import { useInRouterContext, useNavigate } from "react-router-dom";
 import { usePlayerStore, type SpeedUpRate } from "../../stores/player";
 import {
   bindingTokens,
+  DEFAULT_STEP_BACK_MS,
   isMacPlatform,
+  stepBackLabel,
   useShortcutsStore,
   wheelPanTokens,
   wheelZoomTokens,
@@ -28,6 +30,7 @@ function buildRows(
   wheelPan: WheelPanBinding,
   mac: boolean,
   speedUpRate: SpeedUpRate,
+  stepBackMs: number,
 ): ModalRow[] {
   const platformKey = mac ? "⌘" : "Ctrl";
   const single = (id: ShortcutActionId, what: string, where: string): ModalRow[] => {
@@ -47,8 +50,10 @@ function buildRows(
     return [...single(a, aWhat, "Preview"), ...single(b, bWhat, "Preview")];
   };
   const stepRows = (): ModalRow[] => {
+    const back = stepBackLabel(stepBackMs);
     if (
-      bindings.stepBack === "ArrowLeft"
+      stepBackMs === DEFAULT_STEP_BACK_MS
+      && bindings.stepBack === "ArrowLeft"
       && bindings.stepForward === "ArrowRight"
       && bindings.stepFrameBack === "Shift+ArrowLeft"
       && bindings.stepFrameForward === "Shift+ArrowRight"
@@ -56,7 +61,9 @@ function buildRows(
       return pair("stepBack", "stepForward", "Back / forward 1 second (1 frame with Shift)", "Preview");
     }
     return [
-      ...stepPair("stepBack", "stepForward", "Back / forward 1 second", "Back 1 second", "Forward 1 second"),
+      ...(stepBackMs === DEFAULT_STEP_BACK_MS
+        ? stepPair("stepBack", "stepForward", "Back / forward 1 second", back, "Forward 1 second")
+        : [...single("stepBack", back, "Preview"), ...single("stepForward", "Forward 1 second", "Preview")]),
       ...stepPair("stepFrameBack", "stepFrameForward", "Back / forward 1 frame", "Back 1 frame", "Forward 1 frame"),
     ];
   };
@@ -148,6 +155,7 @@ export function ShortcutsModal() {
   const open = useUiStore((s) => s.shortcutsOpen);
   const setOpen = useUiStore((s) => s.setShortcutsOpen);
   const bindings = useShortcutsStore((s) => s.bindings);
+  const stepBackMs = useShortcutsStore((s) => s.stepBackMs);
   const wheelZoom = useShortcutsStore((s) => s.wheelZoom);
   const wheelPan = useShortcutsStore((s) => s.wheelPan);
   const speedUpRate = usePlayerStore((s) => s.speedUpRate);
@@ -168,7 +176,7 @@ export function ShortcutsModal() {
 
   // The list names the keys of the computer it is on.
   const mac = isMacPlatform();
-  const rows = buildRows(bindings, wheelZoom, wheelPan, mac, speedUpRate);
+  const rows = buildRows(bindings, wheelZoom, wheelPan, mac, speedUpRate, stepBackMs);
 
   return (
     <Modal

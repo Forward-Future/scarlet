@@ -228,6 +228,8 @@ pub struct SavedShortcutPreset {
     #[serde(default)]
     pub bindings: BTreeMap<String, Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_back_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wheel_zoom: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wheel_pan: Option<String>,
@@ -239,6 +241,8 @@ pub struct SavedShortcutPreset {
 pub struct ShortcutSettings {
     pub preset: String,
     pub overrides: BTreeMap<String, Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step_back_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wheel_zoom: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -743,6 +747,7 @@ mod tests {
             },
             "wheelZoom": "alt",
             "wheelPan": "scroll",
+            "stepBackMs": 5000,
             "customPresets": [
                 {
                     "id": "preset_premiere",
@@ -754,6 +759,7 @@ mod tests {
                         "shuttleForward": "L"
                     },
                     "wheelZoom": "alt",
+                    "stepBackMs": 2500,
                     "wheelPan": "scroll"
                 }
             ]

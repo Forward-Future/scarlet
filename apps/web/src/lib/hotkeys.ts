@@ -124,7 +124,7 @@ export interface StepMatch {
   frame: boolean;
 }
 
-/** Match the configured 1-second or 1-frame step shortcut (← / → and Shift+← / Shift+→ by default). */
+/** Match the configured time or frame step shortcut (← / → and Shift+← / Shift+→ by default). */
 export function matchStepShortcut(e: KeyEventLike): StepMatch | null {
   if (matchesShortcut(e, "stepFrameBack")) return { dir: "ArrowLeft", frame: true };
   if (matchesShortcut(e, "stepFrameForward")) return { dir: "ArrowRight", frame: true };
@@ -133,7 +133,7 @@ export function matchStepShortcut(e: KeyEventLike): StepMatch | null {
   return null;
 }
 
-/** Skip 1 second, or 1 frame when `frame` is true. Holding either repeats at the keyboard's own rate. */
+/** Jump back by the chosen interval, forward one second, or one frame either way. */
 export function arrowSeekTime(time: number, key: SeekArrow, frame: boolean, fps = 30): number {
   const dir = key === "ArrowLeft" ? -1 : 1;
   if (frame) {
@@ -141,7 +141,8 @@ export function arrowSeekTime(time: number, key: SeekArrow, frame: boolean, fps 
     const slack = Math.min(0.1, 1e-3 * rate);
     return (Math.floor(time * rate + slack) + dir) / rate;
   }
-  return (Math.round(time * 1000) + dir * 1000) / 1000;
+  const deltaMs = dir < 0 ? -useShortcutsStore.getState().stepBackMs : 1000;
+  return (Math.round(time * 1000) + deltaMs) / 1000;
 }
 
 /** Step in the time of the video being watched, then place the playhead on the ruler that includes cut footage. */
