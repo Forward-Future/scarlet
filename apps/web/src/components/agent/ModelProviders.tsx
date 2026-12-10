@@ -14,14 +14,14 @@ const logos: Record<Exclude<AgentId, "api" | "custom">, string> = {
   claude: claudeLogo, codex: openaiLogo, gemini: geminiLogo, ollama: ollamaLogo, lmstudio: lmstudioLogo, openrouter: openrouterLogo,
 };
 
-export function ModelProviders<T extends ModelScope>({ providers, active, onChange, compact = false, warnProviders, borderless = false }: {
-  providers: T[]; active?: T; onChange: (value: T) => void; compact?: boolean; warnProviders?: readonly T[]; borderless?: boolean;
+export function ModelProviders<T extends ModelScope>({ providers, active, onChange, compact = false, warnProviders }: {
+  providers: T[]; active?: T; onChange: (value: T) => void; compact?: boolean; warnProviders?: readonly T[];
 }) {
   const labels = { ...AGENT_LABEL, favorites: "Favorites", all: "All" };
   return (
     <div aria-label="Providers" role="group" className={compact
       ? "flex shrink-0 flex-col items-center gap-1 border-r border-line bg-bg/50 p-1.5"
-      : borderless ? "flex flex-wrap gap-1" : "flex flex-wrap gap-1 border-b border-line pb-3"}>
+      : "flex flex-wrap gap-1 border-b border-line pb-3"}>
       {providers.map(id => {
         const label = labels[id];
         const warn = warnProviders?.includes(id);

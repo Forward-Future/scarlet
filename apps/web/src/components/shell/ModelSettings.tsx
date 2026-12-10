@@ -80,8 +80,7 @@ export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
       ...onlineProviders.filter(id => !canSignIn(id)),
     ];
   const active = providers.find(id => id === provider) ?? providers[0];
-  const activeLocalSignIn = active && canSignIn(active) ? localAgents.find(a => a.id === active) : undefined;
-  const activeDisconnected = Boolean(active && disconnectedIds.includes(active));
+  const activeDisconnected = disconnectedLocal.find(a => a.id === active);
   const catalog = choices.filter(m => m.agent === active);
   const isHidden = (choice: ModelChoice) => isChoiceHidden(prefs, choice, choices);
   const startingModel = newProjectModel(appModel, agents, prefs);
@@ -222,17 +221,14 @@ export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
         agents.length ? <p className="mt-4 text-[13px] text-muted">Couldn’t read the model list. Refresh models to try again, and update Claude Code, Codex or Gemini if it still fails.</p> :
         !providers.length && <p className="mt-4 text-[13px] text-muted">Models appear when Claude Code, Codex or Gemini is online. <ManageSignIn onSignIn={onSignIn} /></p>)}
       {active && <div className="mt-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
-          <ModelProviders providers={providers} active={active} warnProviders={disconnectedIds} borderless onChange={id => { setProvider(id); setSearch(""); }} />
-          {!activeDisconnected && activeLocalSignIn && <AgentSignIn key={activeLocalSignIn.id} agent={activeLocalSignIn} />}
-        </div>
-        {activeDisconnected && activeLocalSignIn ? (
+        <ModelProviders providers={providers} active={active} warnProviders={disconnectedIds} onChange={id => { setProvider(id); setSearch(""); }} />
+        {activeDisconnected ? (
           <div className="flex flex-wrap items-center justify-between gap-3 py-4" data-provider-disconnected={active}>
             <div className="min-w-0">
               <div className="text-[13px] font-medium text-fg">{AGENT_LABEL[active]} isn’t signed in</div>
               <p className="mt-0.5 text-[12px] text-muted">Sign in to use {AGENT_LABEL[active]} models in Scarlet.</p>
             </div>
-            <AgentSignIn key={activeLocalSignIn.id} agent={activeLocalSignIn} />
+            <AgentSignIn key={activeDisconnected.id} agent={activeDisconnected} />
           </div>
         ) : <>
         <div className="flex flex-wrap items-center gap-2 py-3">
