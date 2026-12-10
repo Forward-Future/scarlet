@@ -7,6 +7,8 @@ import {
   DEFAULT_WHEEL_ZOOM,
   eventToBinding,
   formatBinding,
+  holdsModifier,
+  modifierLabel,
   matchesBinding,
   matchesShortcut,
   matchesShortcutRelease,
@@ -469,4 +471,17 @@ it("drops what it can't read in saved settings and keeps the rest", () => {
   });
   expect(s).toMatchObject({ preset: "default", overrides: { keep: "G" }, wheelZoom: DEFAULT_WHEEL_ZOOM });
   expect(s.customPresets.map(p => p.name)).toEqual(["Fine"]);
+});
+
+it("uses Command on Mac and Ctrl elsewhere for the same saved timeline modifier", () => {
+  const { bindings } = restart({ preset: "default", overrides: { nudgeEdge: "Mod", freeTrim: "wrong", markTimeRange: null } });
+  expect(bindings).toMatchObject({ nudgeEdge: "Mod", freeTrim: "Shift", markTimeRange: "Shift" });
+  const command = new KeyboardEvent("keydown", { metaKey: true });
+  const control = new KeyboardEvent("keydown", { ctrlKey: true });
+  expect(modifierLabel(bindings.nudgeEdge, true)).toBe("Command");
+  expect(holdsModifier(command, bindings.nudgeEdge, true)).toBe(true);
+  expect(holdsModifier(control, bindings.nudgeEdge, true)).toBe(false);
+  expect(modifierLabel(bindings.nudgeEdge, false)).toBe("Ctrl");
+  expect(holdsModifier(control, bindings.nudgeEdge, false)).toBe(true);
+  expect(holdsModifier(command, bindings.nudgeEdge, false)).toBe(false);
 });
