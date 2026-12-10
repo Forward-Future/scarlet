@@ -339,7 +339,7 @@ export type SettingsTab = (typeof tabs)[number];
 // Old links to tabs that were folded into another one.
 const movedTabs: Record<string, string> = { "#tools": "/settings/skills", "#storage": "/settings#usage", "#actions": "/settings/skills", "#accounts": "/settings#models" };
 // Links to one card keep their hash, so the card can scroll itself into view, and open the section it's in.
-const cardTabs: Record<string, string> = { "#hosts": "models", "#youtube": "models", "#linked-settings": "connections" };
+const cardTabs: Record<string, string> = { "#parallel": "advanced", "#hosts": "models", "#youtube": "models", "#linked-settings": "connections" };
 
 export function SettingsPage() {
   const returnTo = useUiStore(s => s.settingsReturnTo);
@@ -354,7 +354,7 @@ export function SettingsPage() {
   const learn = useMatch("/settings/learn");
   const [revision, setRevision] = useState(0);
   useEffect(() => {
-    const selector = target ?? (hash === "#import-export" || hash === "#hosts" ? hash : null);
+    const selector = target ?? (hash === "#import-export" || hash === "#hosts" || hash === "#parallel" ? hash : null);
     const container = page.current;
     if (!container || !selector) return;
     // The destination and cards above it can arrive later. Follow the layout until the editor takes over.

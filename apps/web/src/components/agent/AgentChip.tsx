@@ -161,10 +161,9 @@ function setupNeeded(hostsReady: boolean, localHost: HostStatus | null, hasConfi
 export const CONNECTING_REASON = "Still connecting. Try again in a moment.";
 
 /** True while the model button reads "Connecting…": no model is online yet and Scarlet is still finding them. */
-export function useModelsConnecting({ agents, hasConfiguredHost }: Pick<ReturnType<typeof useAgentAvailability>, "agents" | "hasConfiguredHost">) {
+export function useModelsConnecting({ agents, hasConfiguredHost }: Pick<ReturnType<typeof useAgentAvailability>, "agents" | "hasConfiguredHost">, localHost: HostStatus | null) {
   const hosts = useHostsStore((s) => s.hosts);
   const hostsReady = useHostsStore(s => s.status === "ready");
-  const localHost = useLocalHost();
   const remote = Boolean(activeDevice) && !showsThisComputer();
   const discoveringHost = hasDiscoveringHost(hosts);
   return !agents.length && !setupNeeded(hostsReady, localHost, hasConfiguredHost, discoveringHost, remote)

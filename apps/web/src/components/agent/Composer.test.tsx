@@ -9,6 +9,7 @@ import { builtInCommand, commandGuides } from "@scarlet/shared";
 const dialogueGuide = (skills: Parameters<typeof commandGuides>[1]) => commandGuides(builtInCommand("first-cut").name, skills)[0];
 import * as client from "../../lib/client";
 import { api } from "../../lib/client";
+import { desktop, type HostStatus } from "../../lib/desktop";
 import { player } from "../../lib/player";
 import { flushAppLog, startAppLog, stopAppLog } from "../../lib/appLog";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
@@ -2563,6 +2564,47 @@ it("hides skill suggestions in Notes mode, while answering a question, or when f
   useAttachmentsStore.getState().addMedia(PRJ, source.id);
   await show({ suggestSkills: true });
   expect(container.querySelector(".composer-suggestions")).toBeNull();
+});
+
+it("offers to raise the selected assistant’s limit only while it is full, without changing it", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  const agent = currentRunChoice()!.agent;
+  const host: HostStatus = {
+    hostId: "local", agents: db.hosts[0]!.agents, running: [], connected: true, serverUrl: null,
+    name: null, error: null, mcpCommand: null, configured: true,
+  };
+  const listeners = new Set<(status: HostStatus) => void>();
+  vi.spyOn(desktop, "onHostStatus").mockImplementation(async on => {
+    listeners.add(on);
+    return () => { listeners.delete(on); };
+  });
+  vi.spyOn(desktop, "hostStatus").mockResolvedValue(host);
+  const save = vi.spyOn(desktop, "saveRequestsAtOnce");
+  const report = (limits: Record<string, number>) => act(async () => {
+    for (const on of listeners) on({ ...host, requestLimitsReached: limits });
+  });
+  const hint = () => container.querySelector(".composer-box .request-limit-hint");
+  await show();
+  await report({ other: 4 });
+  expect(hint()).toBeNull();
+  await report({ [agent]: 4 });
+  expect(hint()?.textContent).toContain("4 requests at once");
+  expect(hint()?.querySelector("a")?.getAttribute("href")).toBe("/settings#parallel");
+  await act(async () => hint()!.querySelector("button")!.click());
+  await act(async () => useProjectStore.setState({ current: { ...current, project: { ...project, editingPaused: true } } }));
+  await act(async () => useProjectStore.setState({ current }));
+  await report({ [agent]: 4 });
+  expect(hint()).toBeNull();
+  await report({});
+  await report({ [agent]: 1 });
+  expect(hint()?.textContent).toContain("1 request at a time");
+  await report({});
+  expect(hint()).toBeNull();
+  expect(save).not.toHaveBeenCalled();
+
+  vi.spyOn(client, "activeDevice", "get").mockReturnValue("other-computer");
+  await report({ [agent]: 4 });
+  expect(hint()).toBeNull();
 });
 
 it("shows a model status notice, blocks silent send when explicit Vision is signed out, and lets the editor continue without Vision", async () => {

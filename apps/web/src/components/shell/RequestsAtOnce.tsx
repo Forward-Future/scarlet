@@ -47,7 +47,7 @@ export function RequestsAtOnceSettings() {
           <label className="block text-[13px] font-medium text-fg" htmlFor="requests-at-once">Per assistant</label>
           <p className="mt-0.5 text-[12px] text-muted">
             How many requests Claude Code, Codex or Gemini works on at the same time, across your projects. Requests about
-            the same part of a video still take turns. More at once uses your plan’s limits faster.
+            the same part of a video still take turns. <strong className="font-bold">More at once uses your plan’s limits faster.</strong>
           </p>
         </div>
         <div className="sm:w-48 shrink-0">

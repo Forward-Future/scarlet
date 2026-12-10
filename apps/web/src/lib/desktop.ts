@@ -34,6 +34,8 @@ export interface HostStatus {
   hostId: string | null;
   agents: AgentAvailability[];
   running: string[];
+  /** Adjustable limits currently reached by each assistant across this computer’s projects. */
+  requestLimitsReached?: Record<string, number>;
   connected: boolean;
   serverUrl: string | null;
   name: string | null;

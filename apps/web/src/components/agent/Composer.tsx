@@ -1,9 +1,11 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { AGENT_LABEL, agentTarget, expectedQuestionOf, inspectSelectedModels, type PictureMarks, type SelectedModelIssue, type Task, type TaskAttachment } from "@scarlet/shared";
 import { canStartCutReview, cutSummary, type Note, type Project } from "@scarlet/timeline";
 import { recordEditReview, requestPosition } from "../../lib/editReviews";
 import { recordUndo } from "../../lib/undo";
-import { activeDevice, api, errorMessage } from "../../lib/client";
+import { activeDevice, api, errorMessage, IS_MOCK } from "../../lib/client";
+import { useLocalHost } from "../shell/AgentSignIn";
 import { useActiveComputer } from "../../lib/activeComputer";
 import { useHostsStore } from "../../stores/hosts";
 import { player } from "../../lib/player";
@@ -50,6 +52,22 @@ export function Composer(props: ComposerProps) {
   // The box is its own component, so every hook of it runs on each of its renders: a project opening or closing under
   // a box already on the page mounts or unmounts it instead of changing how many hooks run.
   return project ? <ComposerBox {...props} project={project} /> : null;
+}
+
+function RequestLimitHint({ limit, hidden }: { limit: number; hidden: boolean }) {
+  const [dismissed, setDismissed] = useState(false);
+  if (hidden || dismissed) return null;
+  return (
+    <div className="request-limit-hint" role="status">
+      <span>
+        {limit === 1 ? "You’re limited to 1 request at a time." : `You’re at your limit of ${limit} requests at once.`}
+      </span>
+      <Link className="simple-link" to="/settings#parallel"
+        title="Change Requests at once in Settings">Increase limit</Link>
+      <button type="button" className="composer-ask-clear" aria-label="Dismiss limit suggestion"
+        title="Dismiss" onClick={() => setDismissed(true)}><Icon name="x" size={11} /></button>
+    </div>
+  );
 }
 
 interface Rewording { id: string; text: string; onChange(text: string): void; onSave(text: string, skillIds?: string[]): Promise<void>; onCancel(): void }
@@ -187,7 +205,10 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
       ? `This project’s model is unavailable${remoteComputerName ? ` on ${remoteComputerName}` : ""} (${modelReport.mainIssue.modelLabel}). Choose another model.`
       : `${modelReport.mainIssue.message} Choose another model.`
     : availability.unavailableReason;
-  const unavailableReason = useModelsConnecting(availability) ? CONNECTING_REASON : specificUnavailableReason;
+  const localHost = useLocalHost();
+  const unavailableReason = useModelsConnecting(availability, localHost) ? CONNECTING_REASON : specificUnavailableReason;
+  const requestLimit = !activeComputer.remote && !IS_MOCK && localHost?.connected && effective
+    ? localHost.requestLimitsReached?.[effective.agent] : undefined;
   const [busy, setBusy] = useState(false);
   const voiceAnchor = useRef<AgentContext | null | undefined>(undefined);
   // The time put in the box as a dictation began, for the moment on screen: what was said goes after it.
@@ -1001,6 +1022,8 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
             <Icon name={rewording || noteMode ? "check" : "arrow"} size={15} />
           </button>}
         </div>
+        {requestLimit && <RequestLimitHint key={`${effective?.agent}:${requestLimit}`} limit={requestLimit}
+          hidden={!!(modelNotice || question || noteMode || rewording || project.editingPaused || dictating || transcribing || errorText)} />}
       </div>
     </div>
   );
