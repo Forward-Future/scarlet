@@ -6,13 +6,17 @@
 
 <p align="center">
   <strong>The open-source AI video editor that does the tedious part.</strong><br>
-  Native desktop app for macOS, Windows, and Linux. Scarlet handles the ums, dead air, retakes, framing, and captions in seconds—so you can focus on the creative calls. Your original footage stays untouched.
+  Native desktop app for macOS, Windows, and Linux. Ask Scarlet to cut retakes, sync cameras, balance voices, add graphics, or turn a long video into shorts. Your original footage stays untouched.
 </p>
 
 <p align="center">
   <a href="https://github.com/Forward-Future/scarlet/releases/latest"><strong>Download for macOS, Windows &amp; Ubuntu</strong></a>
   &nbsp;·&nbsp;
-  <a href="#editing-skills--learnings">Editing Skills</a>
+  <a href="#what-scarlet-can-do">Features</a>
+  &nbsp;·&nbsp;
+  <a href="#editing-skills--learnings">Editing skills</a>
+  &nbsp;·&nbsp;
+  <a href="#export-nle-handoff--youtube">Export</a>
 </p>
 
 <p align="center">
@@ -21,32 +25,35 @@
 
 ---
 
-Most of video editing isn't creative. It's scrubbing for false starts, nudging pauses, cutting the same "um" for the fortieth time, syncing cameras, and timing captions.
+> “Keep the laugh, cut the false start, and bring up the chart when I say ‘three things.’”
 
-Scarlet is built around a simple split: **AI agents edit the cut list, Scarlet renders only the seconds that changed, and you make the creative calls.**
-
-> “Tighten the pause before ‘three things.’ Let me hear it both ways.”
-
----
+Scarlet edits a cut list and leaves the source files alone. Play each change against the original, move an edge by a frame, or reply to just one edit with “Leave the chart up until I finish the sentence.”
 
 ## How it works
 
-1. **Sign in—or try a sample first.** Connect your existing **Claude Code**, **Codex**, or **Gemini** plan right from the welcome screen (or use local/hosted models via **Ollama**, **LM Studio**, **OpenRouter**, or your own Anthropic-compatible endpoint). Not ready to import footage? Click **Try a sample project** on the sign-in screen to explore a real transcribed and edited clip right away.
-2. **Import your footage.** Create a project and drop in video, separate audio, still images, entire folders, or a media URL—or pick videos already stored on another of your linked computers. Start asking for edits while transcripts and previews prepare in the background.
-3. **Ask for edits naturally.** Type a request, talk to Scarlet by voice, run a built-in `/` skill (such as `/dialogue-pass`), or point at a specific moment by pausing, dragging a range on the ruler, highlighting words in the transcript, or drawing directly on a frame.
-4. **Review and export.** Check judgment calls and questions in **Needs review** with instant Before/After playback, fine-tune edges on the timeline, then export MP4, captions, a handoff folder for your NLE, or publish straight to YouTube.
+1. **Try a sample or sign in.** Select **Try a sample project** to review four cuts in a 44-second NASA clip without signing in. **Edit my own footage** starts a separate project. Connect a [model](#models--accounts) to request new edits.
+2. **Add footage.** Drop in videos, audio, images, or folders, or choose files from Google Drive or a linked computer. Send your first request while files transfer. Scarlet queues it until they arrive.
+3. **Describe the edit.** Type, dictate, or pick a [skill](#editing-skills--learnings) with `/`. Try `/dialogue-pass` to clean up speech or `/podcast` to edit a whole interview.
+4. **Review and export.** Play the moments in **Needs review**, keep or revise the changes, then [export](#export-nle-handoff--youtube) a video, captions, or a timeline for another editor. You can also publish to YouTube.
 
 ---
 
 ## What Scarlet can do
 
-### Fast, conversational editing
+### Footage and notes
 
-- **Instant partial rendering:** Scarlet only re-renders the few seconds around a change and stitches the rest from cache, prioritizing the spot you're watching so playback stays responsive even on hour-long recordings.
-- **Voice or text, whole video or exact moment:** Dictate requests with no time limit—local transcription warms up while you speak and drops your words into the message box to review before sending. Target the whole video, a paused frame, a timeline range, or highlighted words in the transcript.
-- **Draw on frames & attach files:** Sketch, box, or point on any paused video frame so Scarlet sees exactly which part of the picture you mean. Drag or paste images (with inline previews), audio, video, LUTs (`.cube`/`.3dl`), or brand-guide PDFs onto the message box, or paste timed `.srt` text directly into chat to import an editable caption track.
-- **Notes mode on raw footage:** Open **Media** to browse your raw files in a thumbnail grid and click any clip to open **Notes mode**—watch footage and type or dictate timestamped notes as you go without editing anything. Scarlet reads your notes automatically whenever you ask for an edit.
-- **Work on several edits at once:** Send multiple cuts or edits back for revision in parallel. Whole-video requests that change different things, such as captions and music, run together too; overlapping edits take turns automatically.
+- **Google Drive** · Give Scarlet [read-only access](docs/privacy.md#google-drive) in **Settings → Connectors**. In **New project** or **Media**, browse recent files, search by name, or paste a file link. The computer holding the project downloads the originals directly. [Google sign-in setup for source builds →](docs/development.md#google-drive-connector)
+- **Media** · Choose one audio track or mix them all. Pause and resume preparation or re-transcribe individual clips. The Media button shows transfer and render progress while you edit.
+- **Notes mode** · Open a raw clip in Media and type or dictate time-stamped notes as you watch. Scarlet saves them on the file and reads them on later requests. Choose **Edit now instead** to act on a note immediately.
+- **Transcript** · Open **⋯ → Transcript** to follow playback, search for a phrase, or jump to a word. Select a passage and choose **Ask about this** to target just those words.
+
+### Conversational editing
+
+- **Voice and text** · Hold **V** to dictate for as long as you like. Release it to review before sending. Start with an empty message and no selection to include the current playback time, or say another time. Press **Tab** to edit a suggested follow-up, or turn off **Prompt suggestions** in **Settings → General**.
+- **Frames and ranges** · Pause on a frame, drag across the timeline ruler, or press **M** to draw, box, or point at something in the picture. Your marks go with the next message.
+- **Attachments** · Drop or paste images, audio, video, color LUTs, or a brand-guide PDF into chat. Paste timed SubRip (`.srt`) text to add an editable caption track.
+- **Parallel work** · Revise different edits at once, or ask for captions and music together. Conflicting changes wait their turn. Edit or remove a queued message, stop a single request, or change **Settings → Advanced → Requests at once**.
+- **Live playback** · Keep watching while Scarlet applies changes elsewhere in the video. Scarlet asks before pausing for a change to the moment you're watching or to settings for the whole video.
 
 ### Review with confidence
 
@@ -54,46 +61,63 @@ Scarlet is built around a simple split: **AI agents edit the cut list, Scarlet r
   <img src="assets/scarlet-cut-review.png" width="100%" alt="Scarlet cut review showing Needs review on the left, the video player with an open cut card, Before and After toggle, and docked timeline in the center, and the searchable Transcript panel on the right.">
 </p>
 
-- **Unified Edits and conversations workspace:** Keeps **Needs review**, **Working**, and **Done** in one column beside the floating player and docked timeline. Every edit row wears a full-frame footage thumbnail and opens its own conversation when hovered or clicked; opening a working edit shows live named stages as Scarlet works.
-- **Judgment calls, questions, and to-dos up front:** Uncertain cuts, questions Scarlet pauses to ask, and planned B-roll to-dos wait in **Needs review**, while routine applied edits and kept edits sit together in timeline order under **Done**. Scarlet streams a pass's cuts as it goes, and you can choose which kinds of cut it asks you about in **Settings → General → Checking with you** (`Less`, `Balanced`, or `More`).
-- **Instant Before / After & cut transcripts:** Flip between the original footage and the new join on any open edit card, read struck-through removed words in context, and click timestamps or ranges inside Scarlet's questions to jump straight to that moment.
-- **Searchable Transcript panel:** Open **Transcript** alongside the player to read along (following speed changes and reverse playback), search spoken phrases, click any word to jump the playhead, or highlight words to ask Scarlet to change that exact passage.
-- **Direct timeline fine-tuning:** Drag up while scrubbing the timeline for frame-by-frame precision with a magnified thumbnail strip and zoomed waveform lens, or drag the left or right edge of any open cut or timed edit (captions, B-roll, graphics, zooms, reframes, music dips, or J/L splits) with a live frame and word readout.
-- **Non-destructive history, fast playback & custom shortcuts:** Every edit saves a new timeline version, so undo works across keeps, rejections, and revisions. Toggle **1× / 2×** playback speed in one click (or pick other speeds from its menu), mute the player without touching your mix, watch in full screen, and save custom shortcut presets—including classic J/K/L shuttle playback—in **Settings → Shortcuts**.
+| In Edits and conversations | What you'll find |
+| --- | --- |
+| **Needs review** | Judgment calls, questions, and to-dos. Choose **Less**, **Balanced**, or **More** under **Settings → General → Checking with you**. |
+| **Working** | Active and queued requests. Open one to see its stages, elapsed time, and what each model is doing. Completed stages stay under **Progress**. |
+| **Done** | Edits Scarlet applied and decisions you made, in timeline order. Reopen an applied or kept edit to revise or reject it. |
 
-### Bring your own AI—and match models to tasks
+- **Before and after** · Select an edit to play it. Press `\` to switch between versions. A cut shows the original phrase, the removed words, and what remains. **Review** says what to check. A **Move** highlights footage in its new spot.
+- **One conversation per edit** · Use an edit's conversation button to reply about that change. Expand **Original request** for context.
+- **Linked changes** · Keep or reject a graphic and its camera move together, or a transition and its sound. You can also review and undo several camera moves as a group.
+- **Final review** · Scarlet checks for clipped or repeated words, framing jumps, unreadable screenshots, and graphics that clash with your style. Concerns go to **Needs review**. Scarlet tells you when it couldn't verify playback.
+- **Frame-by-frame adjustments** · Drag up while scrubbing for a magnified filmstrip and waveform. Drag an edge to adjust a cut, caption, B-roll clip, graphic, zoom, music dip, or J/L cut. If the edge is locked, hover to see why. Undo trims and review decisions with **⌘Z** or **Ctrl+Z**.
+- **Playback and shortcuts** · Switch speeds, mute playback without changing the mix, or go full screen. **Settings → Shortcuts** saves presets for J/K/L playback, frame stepping, jump-back time, and sending messages. Choose which key to hold to move an edge ten frames, drag without snapping, or add a time or range to a message.
 
-- **Use the subscription you already pay for:** Sign in to **Claude Code**, **Codex**, or **Gemini** in **Settings → Accounts**. Scarlet runs your agent locally over MCP with no separate AI billing or terminal setup.
-- **Local & custom model providers:** Connect **Ollama**, **LM Studio**, or **OpenRouter** models in **Settings → Models** (run through Claude Code) once you have tool-capable models ready. A **Custom endpoint** takes any server or proxy that speaks Anthropic’s API (a company gateway, LiteLLM, a self-hosted router): give its address and, if it needs one, a key.
-- **Per-project models** — Choose the default for new projects in **Settings → Models**. Each project remembers the model you pick in its chat header.
-- **Task models (`Settings → Models`):** Assign a specific model to each kind of work—such as Cutting, Motion graphics, or your own custom tasks—and let your chat model hand that work off automatically.
-- **Hearing & Vision helpers (`Settings → Models`):** When editing with a model that can't hear audio or watch video, let a multimodal model (such as Gemini) automatically listen to cuts for stumbles and clipped words and watch how cuts, graphics, and demos play with sound.
+### Sound, sync, and playback
 
-### Styles, captions, motion graphics & formats
+- **Local transcription** · Whisper large-v3-turbo downloads on first use. Scarlet refines word timing in English and Spanish, detects fillers, and can tell which pauses fall between sentences. [Other options](docs/transcription-models.md) include CrisperWhisper 2.0, custom local models, and OpenAI Whisper in the cloud.
+- **Sync and mix** · Sync cameras and microphones, check lip sync, clean up speech, smooth joins with crossfades, and duck music under dialogue. Scarlet can estimate sync for a silent screen recording when its camera preview matches near both ends.
+- **Loudness** · Ask “How loud is the finished mix, and which moment is loudest?” to check levels before exporting.
+- **Responsive previews** · Scarlet renders just the changed sections, reuses cached footage, and prepares the part you're watching first. Background previews pause when memory runs low. On Apple silicon, the [native renderer](docs/native-video-renderer.md) can accelerate previews and 4K exports and copy eligible H.264 footage without re-encoding it.
 
-- **Reusable Styles (`Settings → Styles`):** Define your visual and audio identity once—covering **captions, reusable HTML motion-graphic templates, overlays, stings, intros/outros, transitions, sound effects** (with built-in editorial SFX), and **camera color looks** (`.cube` and `.3dl` LUTs). Preview everything on the live full-height stage, ask Scarlet in chat to save anything it made directly into a style, import `.json`, `.md`, `.yaml`, `.pdf`, or `.cube` files, export `.style.json`, set a Default style, or type `@name` in chat or skills.
-- **Sharp B-roll & multi-layout motion graphics:** Combine split-screens beside the speaker, camera side-shifts with floating cards and props, live blurred backdrops, 8K web captures, and full-resolution lossless stills from screen recordings—rendered cleanly at full project resolution (up to 4K+).
-- **Automatic camera Log color, HDR & reusable LUTs:** Footage shot in camera Log profiles (Sony S-Log, Apple Log, Panasonic V-Log, Canon Log, Nikon N-Log, Fujifilm F-Log, ARRI LogC, and DJI D-Log) displays and exports in normal color automatically, and HDR footage keeps your approved looks in HDR preview and Original-quality export. Ask Scarlet in plain words for a color look (like *"warmer and softer"* or *"faded film"*) to generate and preview a `.cube` LUT, or drop any `.cube` or `.3dl` file into chat to save it across every project and apply it from `/`.
-- **Keyframed motion & any aspect ratio:** Animate smooth zooms, pans, crops, rotation, and masks with custom easing. Switch between **16:9**, **9:16**, **1:1**, **4:5**, or custom dimensions at 720p, 1080p, 1440p, 4K, and up while keeping your resolution intact.
-- **Mixes:** Spin off separate edits inside one project—such as a 9:16 Short or standalone social clips from a widescreen main video—each with its own shape, resolution, timeline, and chat, while footage, transcripts, and styles stay shared and Scarlet can check your other mixes on demand.
-- **Transitions & custom packs:** Open **Transitions** from the `⋯` menu to preview built-in transitions live on your footage—including dissolve, dip, push, slide, whip pan, smooth zoom, blur dissolve, light leak, film burn, diagonal wipe, and whip spin—or import custom video transition packs (`.mov` alpha swipes, `.mp4` light leaks and film burns, or luma mattes) to use across projects and in AI prompts.
+### B-roll, graphics, and color
 
-### Edit across your computers & share kits
+- **Find real visuals** · Scarlet can pull full-resolution stills from recordings, capture web pages at 8K, search Wikipedia and Wikimedia Commons for images, and find clips in public videos. Review the sources and available license details for visuals Scarlet finds online in **Needs review**. Use **Show source** on web B-roll to inspect the captured page or clip.
+- **Generate artwork** · With Gemini signed in, use Nano Banana to create illustrations and transparent overlays or edit a reference frame. Choose a generator or turn it off under **Settings → Models & accounts → Image generation**.
+- **Motion graphics** · Combine split screens, floating cards, captions, and animated overlays with camera moves. Scarlet reads on-screen text, tracks faces, and checks that graphics leave room for the speaker's hands and microphone. Animate zooms, pans, crops, rotation, and masks with keyframes and easing.
+- **Reusable styles** · Preview captions, HTML motion graphics, intros, outros, stings, transitions, sound effects, and color looks in **Settings → Styles**. Customize a preset in chat, save a graphic from an edit, or import a `.json`, `.md`, `.yaml`, `.pdf`, or `.cube` file. Set a default, mention `@name` in chat or a skill, or export a `.style.json` file.
+- **Color** · Scarlet converts footage tagged with Sony S-Log, Apple Log, Panasonic V-Log, Canon Log, Nikon N-Log, Fujifilm F-Log, ARRI LogC, or DJI D-Log. It maps HLG phone footage for standard displays. HDR previews and **Original quality** exports preserve HDR looks. Ask for a look like “warmer and softer” or import a `.cube` or `.3dl` LUT and reuse it from `/`.
+- **Transitions** · Preview dissolves, dips, pushes, wipes, whip pans, zooms, light leaks, film burns, and more on your footage in **⋯ → Transitions**. Import custom packs with alpha video, overlays, or luma mattes.
+- **Mixes** · Create a vertical Short or a square cut alongside a widescreen video. Each mix has its own timeline, chat, aspect ratio, and resolution, with shared footage, transcripts, and styles. Choose 16:9, 9:16, 1:1, 4:5, or custom dimensions. Open a new mix directly from the conversation that created it.
 
-- **Your other computers (`Settings → Linked computers`):** Sign in with the same Tailscale account across your Mac, Windows, and Linux computers to see every project (and Trash) in one list, edit projects hosted on another machine as if they were local, add videos already stored on that computer or transfer new footage with live progress, move projects between machines, keep skills, styles, LUTs, and transitions in sync, and update all your computers together.
+### Models & accounts
+
+Sign in to **Claude Code**, **Codex**, or **Gemini** with an existing plan. **Settings → Models & accounts** also supports **Ollama**, **LM Studio**, **OpenRouter**, and custom Anthropic-compatible endpoints through Claude Code. Choose a model that supports tools.
+
+- **Project defaults** · Search and favorite models, check available plan limits, and set a default for new projects. Each project remembers its own model, thinking effort, and speed where supported.
+- **Task models** · Assign a different model to **Motion graphics** or a task you define. Choose **Hearing**, **Vision**, and **Image generation** separately. If your main model can't hear or watch a cut, a helper can check it. Vision can also review time-stamped frames with matching sound.
+- **Account recovery** · If you hit a limit or need to sign in again, retry or resume just that request with another available model. Under **Providers**, switch accounts or use **Update all** when multiple updates are available.
+- **Usage** · **Settings → Usage** combines token counts from available linked computers. Filter by computer to see its daily totals and breakdowns by project, provider, and model.
+
+In Settings, press **⌘F** on Mac or **Ctrl+F** on Windows and Linux to find a setting or shortcut and jump straight to it.
+
+### Projects and linked computers
+
+- **Library** · Browse active or archived projects in a grid or list, check format and disk use, and restore deleted projects from Trash for 30 days. Scarlet compresses older motion graphics without losing quality and clears old previews as the cache grows. In **Settings → Usage**, clear caches, move the library, or switch libraries.
+- **Media storage** · In **Settings → Media**, choose automatic storage, leave originals in place, or copy them into the library. Add video folders and browse **All media** by computer and project. Scarlet rechecks missing recordings when a drive reconnects. Use **Locate file** if you moved one.
+- **Work from another computer** · Sign in to the same Tailscale account on each computer under **Settings → Linked computers**. Choose **Work from** when creating a project, open or move existing projects across computers, and sync skills, styles, LUTs, and transitions. Keep a computer awake, reconnect when it goes offline, or update linked computers together.
+- **Bring files here** · Choose **From another computer** in **New project** or **Media** to copy videos into a local project. Pause, resume, retry, or cancel transfers. Scarlet reuses matching files already at the destination. To import from Drive remotely, use the same Tailscale account and enable **Allow imports from linked computers** on the project computer.
+- **Recovery** · Interrupted edits, transcriptions, downloads, file transfers, and YouTube uploads can resume after a restart. Scarlet also keeps [verified backups of the library database](docs/development.md#recover-a-damaged-library) when space permits. Back up your original footage separately.
+
+<details>
+<summary>Connect tagged computers or other accounts on the same Tailscale network</summary>
+
 - **Tagged computers or other Tailscale accounts** can connect with your approval on the same Tailscale network. Quit Scarlet and restart it on both computers with `SCARLET_NET_ALLOW_TAILNET_PEERS=1` in the environment. Only the exact value `1` turns on discovery. In **Settings → Linked computers**, compare the other computer’s Tailscale ID with the ID shown on that computer, then approve it. Repeat on the other computer. Approving a computer lets it open and edit your projects. A computer name alone is not proof of identity. You can revoke access there at any time.
   - On macOS, run `open --env SCARLET_NET_ALLOW_TAILNET_PEERS=1 -a Scarlet` after quitting. On Linux, run `SCARLET_NET_ALLOW_TAILNET_PEERS=1 scarlet`. On Windows, set the variable before launching Scarlet.
   - Restrict Tailscale grants for TCP port `43872` to the participating Scarlet devices. Each app uses its own `scarlet-*` identity in Tailscale. Apply tags and grants to that identity. Computers shared from another network are excluded.
-- **Media & Video folders (`Settings → Media`):** Manage how imported footage is stored, choose extra video folders on your computer to browse when starting projects, and view **All media** project-by-project across your connected computers.
-- **Shareable Kits (`Settings → General → Import & Export`):** Pack your skills, styles, transitions, LUTs, and preferences into one file to back up or share with another editor, with a preview of what will change on import and per-change undo.
 
-### Local media perception & cut safety
-
-So your agent edits from real measurements instead of guesswork, Scarlet analyzes your footage locally:
-
-- **Verbatim local transcription & word alignment:** Uses bundled **Whisper large-v3-turbo** out of the box (downloaded on first use), refined with local forced alignment (English and Spanish) and acoustic filler detection. Also supports optional **CrisperWhisper 2.0**, custom local models/adapters, or OpenAI Whisper (cloud).
-- **Audio & join safety:** Room-tone and noise-floor awareness, multi-track voice selection, audio crossfades, and safety gates that prevent cuts inside spoken words.
-- **Visual intelligence:** Local OCR reads on-screen text and matches it to spoken narration; local face tracking follows faces and gaze for punch-ins and multi-camera angle switching; screen-motion detection, edge-sliver checks, and sharpness checks keep screen recordings and graphics crisp.
+</details>
 
 ---
 
@@ -103,27 +127,27 @@ So your agent edits from real measurements instead of guesswork, Scarlet analyze
   <img src="assets/scarlet-skills.png" width="100%" alt="Settings → Skills showing Scarlet's sidebar navigation and categorized editable Markdown editing workflows.">
 </p>
 
-Type `/` in the message box to run one of Scarlet's built-in skills—star favorites to pin them to the top, or pick saved LUTs from the same list. Every skill is an editable Markdown file shared across your projects in **Settings → Skills**—customize shipped guides, extend them in your own style without copying them, or turn any edit you liked into a reusable skill. [Browse all skills →](skills/README.md)
+Type `/` in the message box to run a skill or select a saved LUT. New editors can start with **Try a skill** above the message box. In **Settings → Skills**, star favorites, edit the Markdown instructions, or write a skill that calls other skills and adds your own preferences. You can review earlier versions and restore one. [Browse all skills →](skills/README.md)
 
-**Getting started (full video workflows)**
+**Full video workflows**
 
 | Skill | What it does |
 | --- | --- |
-| `/talking-head` | End-to-end talking-head video edit: tight dialogue cuts, clean balanced voice audio, purposeful camera punch-ins, framed screen demos when present, supporting B-roll and motion graphics, and cohesive color. |
-| `/podcast` | End-to-end podcast or interview edit: syncs cameras and mics, keeps conversational pacing, balances every speaker, switches angles with J and L cuts, adds speaker lower thirds, and matches camera color. |
-| `/tutorial` | End-to-end screen-recording tutorial or coding walkthrough: cleans narration while letting steps land, speeds through waits, frames active panes and code, and adds lightweight step callouts. |
-| `/product-demo` | End-to-end product demo or launch video: sharp benefit-first pacing, hero UI framing, beat-aligned music and reveals, crisp feature callouts, and a clean closing end card. |
-| `/vlog` | End-to-end vlog, travel, or lifestyle story: keeps personality intact, weaves A-roll with personal B-roll and natural sound via J and L cuts, balances changing audio with music, and matches color across locations. |
-| `/video-essay` | End-to-end documentary or video essay: deliberate pacing, balanced narration and interviews over score, J and L cuts, archival B-roll and highlighted evidence, chapter cards, and cohesive color. |
-| `/short` | End-to-end vertical edit for Reels, TikTok, and Shorts — from raw footage or pulled from a long video: immediate hook, tight high-energy cuts, dynamic vertical layouts, movement, B-roll, punchy sound, and safe-zone captions. |
-| `/highlight-reel` | End-to-end music-driven event recap or montage: maps the track's beats and energy arc, selects peak visual shots and optional soundbites, cuts on the beat, matches color, and adds clean titles. |
-| `/commentary` | End-to-end reaction or clip commentary edit: trims dead watching time while keeping real reactions, balances creator mic and watched clip audio, choreographs picture-in-picture and full-screen breaks, and adds punch-ins. |
+| `/talking-head` | Cleans up dialogue, balances voice levels, frames screen demos, and adds punch-ins, B-roll, and graphics. |
+| `/podcast` | Syncs cameras and microphones, balances speakers, switches angles with J and L cuts, and adds speaker names. |
+| `/tutorial` | Keeps the steps easy to follow, speeds through waits, and zooms in on the relevant window or code. |
+| `/product-demo` | Shows the main benefit early, frames the product in use, times reveals to music, and adds an end card. |
+| `/vlog` | Weaves narration, location sound, music, and B-roll together and matches color across locations. |
+| `/video-essay` | Builds a story from narration, interviews, archival footage, on-screen evidence, and chapter cards. |
+| `/short` | Makes a vertical Short, Reel, or TikTok from raw footage or a longer video, with a hook and captions clear of platform controls. |
+| `/highlight-reel` | Selects key shots and soundbites, cuts them to the beat, matches color, and adds titles. |
+| `/commentary` | Cuts quiet stretches, keeps reactions, balances both audio sources, and switches between picture-in-picture and full screen. |
 
 **Story & pacing**
 
 | Skill | What it does |
 | --- | --- |
-| `/dialogue-pass` | First cut: removes false starts, repeated takes, filler words, and dead air while preserving pacing and flagging judgment calls. |
+| `/dialogue-pass` | Removes false starts, repeated takes, distracting fillers, and dead air while preserving the speaker's pace and flagging judgment calls. |
 | `/tighten-pauses-here` | Focuses pause tightening on a selected passage or around the playhead. |
 | `/fit-length` | Trims the edit down to a target runtime, cutting the least essential passages first. |
 | `/hook` | Suggests the strongest later moment as a cold open at the start for you to keep or swap. |
@@ -149,23 +173,31 @@ Type `/` in the message box to run one of Scarlet's built-in skills—star favor
 | `/punch-in` | Cuts between wide and tight framing on jump cuts and key lines using local face tracking. |
 | `/add-captions` | Builds clean, readable captions timed to retained speech using your active style. |
 | `/motion-graphics` | Generates full-screen explainers, split-screen graphics, floating props, lower thirds, and callouts from HTML/CSS/JS rendered locally at full project resolution. |
-| `/b-roll` | Plans B-roll and graphic beats as to-dos first, then builds visuals from real footage, pages, screenshots, and clean graphics for the ones you ask for. |
+| `/b-roll` | Plans visuals as to-dos. Choose **Add** to build one from footage, photos, web sources, or graphics. |
 | `/find-sources` | Opt-in pass that captures supplied links directly without searching, looks up unlinked cited posts, tweets, articles, or papers on the live web, and flags web-found sources for your review. |
 | `/color-match` | Evens out exposure, white balance, and contrast across cameras, or applies your style's color look. |
 | `/transitions` | Adds dissolves, dips, and pushes only where time, place, or chapter changes, in one consistent style. |
 
 Scarlet also ships with an example end-to-end talking-head workflow (`/matt-talking-head`, installed switched off) showing how to chain and customize built-in skills into a personal editing style.
 
-**Learnings & communication style:** When you mention a recurring preference (*“Keep the laughs, only cut the dead air after them”*), Scarlet suggests saving it as a rule on your skill—edit the wording, approve it, dismiss it, or turn off automatic rule checks in **Settings → General → Learnings**. You can also tell Scarlet how to write chat notes and cards in your own words under **Settings → General → Talking to you**.
+### Save and share your editing preferences
+
+- **Learnings** · Scarlet can suggest rules from your feedback or patterns in the edits you keep and reject. Open **⋯ → Learnings** to see the examples, adjust the wording, and choose a skill. Only approved rules change a skill. In **Settings → General**, turn off automatic suggestions under **Learnings** or customize Scarlet's replies under **Talking to you**.
+- **Learn from videos (alpha)** · Enable this in **Settings → Advanced → Alpha features**. From **Skills** or **Styles**, give Scarlet reference videos or links to draft a style and a matching skill. Review both before saving.
+- **Shareable kits** · In **Settings → General → Import & Export**, save skills, styles, transitions, LUTs, and preferences in a `.scarlet-kit` file. Scarlet includes the skills your selections call. Preview differences before importing, choose what to keep or replace, and undo individual changes later. Projects, accounts, hardware settings, and shortcuts stay out of the kit.
 
 ---
 
 ## Export, NLE handoff & YouTube
 
-- **Direct MP4 export:** Export the full cut or a custom range at project size or standard smaller presets (including vertical, square, and 4:5 sizes) in **Compressed**, **High** (hardware-accelerated), or **Original quality** (preserving HDR looks). Exports keep running in the background while you continue editing.
-- **Caption files:** Export captions on their own as SubRip (`.srt`) or WebVTT (`.vtt`) for the whole video or a custom range.
-- **Finish in DaVinci Resolve, Final Cut Pro, or Premiere Pro:** Open the **Timeline** tab in the Export window to save a folder with the timeline, copies of the used footage, captions, and a short Read me on opening it in each app.
-- **Publish to YouTube:** Connect your channel in **Settings → Accounts** (OAuth tokens stay encrypted locally on your machine), then open **Export → YouTube** to upload finished cuts as Private drafts (default), Unlisted, or Public—with auto-generated chapters from your final cut.
+Open **⋯ → Export**. Choose **Continue editing** to leave a file export running in the background. Each file tab shows its last export and indicates when it came from an earlier version.
+
+- **Video** · Export an MP4 of the whole video or a custom range at project size or a smaller resolution. Compare estimated file sizes for **Compressed**, **High** (hardware-accelerated), and **Original quality** as you change the range or resolution.
+- **Captions** · Choose a caption track and export SubRip (`.srt`) or WebVTT (`.vtt`) for the whole video or a range.
+- **Timeline** · Save a handoff folder with FCPXML for DaVinci Resolve or Final Cut Pro, OpenTimelineIO (`.otio`) for Premiere Pro 26.5+, copies of the footage used, caption files, and notes on what carries over. Under **Audio options**, select **Include processed audio** for separate WAV files of the final mix and each audible track, all aligned to the start of the timeline. Only the final mix includes master effects.
+- **YouTube** · Connect a channel in **Settings → Models & accounts**. On the project computer, upload with chapters generated from the finished video. Uploads default to **Private**. You can choose **Unlisted** or **Public**, follow progress, or cancel from Export.
+
+**Exporting from a linked computer** · Video saves on the project computer by default. Choose **This device** before exporting or **Get file** afterward to copy the finished video without rendering again. If the connection drops, choose **Resume automatically** to keep the same settings and destination. Captions and timeline folders save on this device.
 
 ---
 
@@ -173,7 +205,7 @@ Scarlet also ships with an example end-to-end talking-head workflow (`/matt-talk
 
 Scarlet is in active early development and builds on **macOS 13+** (Apple Silicon or Intel), **Windows x64**, and **Ubuntu 24.04 x86-64**. [Community source builds](docs/development.md#arch-linux-x86-64-and-aarch64) also support Arch Linux, Omarchy and ARM64 Linux, including Asahi.
 
-**Prerequisites:** Git, Node.js 22 or 24, pnpm 12.16.1, Rust, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). On Ubuntu, install the [desktop build and playback dependencies](docs/development.md#ubuntu-2404-x86-64) first.
+Install Git, Node.js 22 or 24, pnpm 12.16.1, Rust, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). On Ubuntu, install the [desktop build and playback dependencies](docs/development.md#ubuntu-2404-x86-64) first.
 
 ```sh
 git clone https://github.com/Forward-Future/scarlet.git
@@ -182,13 +214,13 @@ pnpm install --frozen-lockfile
 pnpm build
 ```
 
-**Try the sample interview** (no extra setup, isolated project with a simulated agent):
+**Try the sample interview** in an isolated project with a simulated agent.
 
 ```sh
 pnpm desktop:demo
 ```
 
-**Edit your own footage:** Install CMake, fetch the pinned media tools, build local Whisper support, and start the desktop app:
+To **edit your own footage**, install CMake, then fetch the pinned media tools, build local Whisper support, and start the desktop app.
 
 ```sh
 pnpm desktop:ffmpeg
@@ -197,35 +229,37 @@ node apps/desktop/scripts/build-whisper.mjs
 pnpm desktop:dev
 ```
 
-### Architecture, external MCP clients & Docker
+### Desktop engine and external MCP clients
 
 Scarlet is a native Tauri 2 desktop app built on a Rust shell, a local Node + SQLite engine, FFmpeg, and bundled headless Chrome.
 
-- **Connect external MCP clients** (such as Antigravity, Cursor, or Claude Desktop): configure `scarlet-engine mcp` or `pnpm mcp` as a stdio MCP server. With no flags, it connects to the running Scarlet desktop app and automatically follows the latest project.
-- **Run the engine headless:** Start the containerized engine with `docker compose up -d`.
+- **External clients** · Configure `scarlet-engine mcp` or `pnpm mcp` as a stdio MCP server in Antigravity, Cursor, Claude Desktop, or another MCP client. It connects to the running desktop app and follows the latest project by default.
+- **Media imports** · External tools can request local files with `media_import` and wait for files or transcripts with `media_wait`. Approve one file or a specific folder for that project. Subfolders need separate approval. Revoke access in **Settings → Media**.
+- **Headless engine** · After building, run `pnpm --filter @scarlet/server start` for the API and render workers.
 
-See the [Development guide](docs/development.md) for testing, packaging installers, diagnostics, and remote engine configuration.
+See the [development guide](docs/development.md) for testing, packaging installers, diagnostics, and remote engine configuration.
 
 ---
 
 ## Privacy & telemetry
 
-- **Local by default:** Projects, media, transcripts, waveforms, renders, and YouTube OAuth tokens stay on your computer. Imported footage uses instant zero-space clones or stays linked in place without duplicating files (**Settings → Media → Imported footage**, with **Locate file** in Media if a file moves), and deleted projects rest in Trash for 30 days so you can restore them if needed. [Privacy policy →](docs/privacy.md)
-- **Local transcription:** Bundled **Whisper large-v3-turbo** runs locally on your machine. Switch to **CrisperWhisper 2.0**, a custom local model, or OpenAI Whisper (cloud) in **Settings → Media**. [Transcription model guide →](docs/transcription-models.md)
-- **Your AI provider:** Only the AI provider you connect receives your editing requests and the project context the agent inspects (such as transcript excerpts and video frames).
-- **Agent telemetry off:** Whenever Scarlet launches Claude Code, Codex, Gemini, headless Chrome, or Whisper, it disables their built-in telemetry automatically.
-- **Optional anonymous usage reports:** Packaged releases send anonymous usage, review decisions, and task/export outcomes to PostHog—never media, audio, transcripts, prompts, project names, file paths, or error text. Turn off **Send usage reports** in **Settings → About** (which also deletes the installation's anonymous ID immediately), or set `SCARLET_TELEMETRY_ENABLED=false` before launching. [See everything Scarlet sends →](docs/telemetry.md)
+- **Local by default** · The project computer stores your media, transcripts, edits, previews, and renders. Local transcription runs there too. Switch transcription providers in **Settings → Media → Speech transcription**.
+- **Model providers** · The models you use for editing, hearing, vision, and image generation receive the context they need, which can include your words, transcript excerpts, audio, video, and reference images.
+- **Google services** · Drive imports are read-only. Your Google sign-in keys stay encrypted on the computer you connected. You decide when to publish to YouTube. [Privacy policy →](docs/privacy.md)
+- **Usage reports** · Packaged releases send anonymous usage, review decisions, and task and export outcomes to PostHog by default. Reports exclude media, transcripts, prompts, project names, file paths, and error text. Turn off **Send usage reports** in **Settings → About** to delete the anonymous ID, or set `SCARLET_TELEMETRY_ENABLED=false` before launching. Scarlet also disables the built-in telemetry of the agent tools, headless Chrome, and local speech model it starts. [Telemetry details →](docs/telemetry.md)
 
 ---
 
 ## Contributing & documentation
 
-Bug reports and pull requests are welcome! For bugs, include your operating system, steps to reproduce, and what you expected to see or hear—and use generated media or a sample project so your own footage stays private. (You can also export sanitized diagnostic logs from **Settings → Advanced** or click **Report a problem** in **Settings → About**.)
+Choose **⋯ → Report a problem** or press **⌘⇧B** on Mac or **Ctrl+Shift+B** on Windows and Linux. If work stalls, you can open the same form without stopping it. Uncheck **Include diagnostic logs** to leave them out. **Report this problem** under an error sends immediately. [What a problem report includes →](docs/telemetry.md#problem-reports)
+
+Bug reports and pull requests are welcome. For public bug reports, include your operating system, steps to reproduce, and what you expected to see or hear. Use generated media or a sample project to keep your footage private.
 
 - [Open an issue](https://github.com/Forward-Future/scarlet/issues) · [Contributing guide](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Security](SECURITY.md)
-- **Building & testing:** [Development guide](docs/development.md) · [Editor performance benchmarks](docs/editor-performance.md)
-- **How agents edit:** [How Scarlet works with AI agents](docs/AI-AGENTS.md) · [Skill & tool ownership](docs/skills-and-tools.md) · [Editing evaluations](evals/README.md)
-- **Models & privacy:** [Transcription models](docs/transcription-models.md) · [Privacy policy](docs/privacy.md) · [Telemetry](docs/telemetry.md)
+- **Building & testing** · [Development guide](docs/development.md) · [Editor performance benchmarks](docs/editor-performance.md)
+- **How agents edit** · [How Scarlet works with AI agents](docs/AI-AGENTS.md) · [Skill & tool ownership](docs/skills-and-tools.md) · [Editing evaluations](evals/README.md)
+- **Models & privacy** · [Transcription models](docs/transcription-models.md) · [Privacy policy](docs/privacy.md) · [Telemetry](docs/telemetry.md)
 
 ## License
 
