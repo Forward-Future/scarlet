@@ -148,7 +148,8 @@ it("keeps ready rows to the version and action, but shows a restart refusal", as
   status.mockResolvedValue({ ready: "abcdef12345", building: null, source: "local" });
   listed = [{ ...studio, release: false, appVersion: "1.4.0", version: "1234567", ready: "abcdef12345" }];
   await open();
-  expect(trigger().textContent).toBe("Update Scarlet (2)");
+  expect(trigger().textContent).toBe("Update Scarlet");
+  expect(trigger().getAttribute("aria-label")).toBe("Update Scarlet");
   expect(trigger().getAttribute("aria-description")).toBe("Scarlet updates ready on this computer and Mac Studio");
   const info = [...panel().querySelectorAll(".computer-update-info")];
   expect(info.map(row => row.querySelector(".sr-only[aria-live]")?.textContent)).toEqual(["Update ready", "Update ready"]);
@@ -314,7 +315,8 @@ it("checks unsaved work first and restarts here only after all selected computer
   status.mockResolvedValue({ ready: "1.5.0", building: null });
   vi.mocked(desktop.restartForUpdate).mockResolvedValue();
   await open();
-  expect(trigger().textContent).toBe("Update Scarlet (3)");
+  expect(trigger().textContent).toBe("Update Scarlet");
+  expect(trigger().getAttribute("aria-label")).toBe("Update Scarlet");
   expect(trigger().getAttribute("aria-description")).toBe("Scarlet updates ready on 3 computers");
   expect(group().textContent).toBe("Update all");
   expect(panel().textContent).not.toContain("Scarlet will restart");
