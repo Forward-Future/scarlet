@@ -1,4 +1,4 @@
-import { clipEnd, clipRange, intervalCandidates, SOUND_EFFECTS, sameJson as equal, sourceAt, sourceToTimeline, timelineDuration, type Change, type Clip, type Timeline, type TimelineEditKind, type TimeRange, type Track } from "@scarlet/timeline";
+import { clipEnd, clipRange, intervalCandidates, isGlobalRippleDelete, SOUND_EFFECTS, sameJson as equal, sourceAt, sourceToTimeline, timelineDuration, type Change, type Clip, type Timeline, type TimelineEditKind, type TimeRange, type Track } from "@scarlet/timeline";
 import { visualKind, type VisualFile } from "./visualKind.js";
 
 /**
@@ -264,6 +264,43 @@ function insertedGaps(ops: Op[], baseVideo: string | undefined, before: Timeline
     if (before && !before.tracks.find(t => t.id === baseVideo)?.clips.some(c => mediaOf(c) === media)) found.add(index);
   });
   return found;
+}
+
+const sameSpan = (a: TimeRange, b: TimeRange) => Math.abs(a.start - b.start) <= TOUCH && Math.abs(a.end - b.end) <= TOUCH;
+
+/** A passage can be cut out and placed in a gap with a new clip id. Its old source frames
+ * must close to a join elsewhere, even when the editor only kept part of the original take. */
+function movedGaps(change: Change, { before, after, excerpt }: Clocks): TimeRange[] {
+  const ops = change.ops;
+  if (excerpt || !ops?.some(isGlobalRippleDelete) || !ops.some(op => op.op === "rippleInsertGap")) return [];
+  const was = before?.tracks.find(t => t.kind === "video"), now = after?.tracks.find(t => t.kind === "video");
+  if (was?.hidden || now?.hidden || (before && after && was?.id !== now?.id)) return [];
+  const main = now?.id ?? was?.id ?? "v1";
+  const fills = ops.flatMap(op => {
+    const clip = op.clip as Clip | undefined;
+    return op.op === "addClip" && op.trackId === main && clip?.kind === "media" && clip.enabled !== false && !clip.freezeFrame ? [clip] : [];
+  });
+  return ops.flatMap((op, index) => {
+    if (op.op !== "rippleInsertGap" || op.trackIds !== undefined || typeof op.at !== "number" || typeof op.duration !== "number") return [];
+    const gap = { start: op.at, end: op.at + op.duration };
+    const fill = fills.find(clip => sameSpan(clipRange(clip), gap));
+    if (!fill) return [];
+    const later = ops.slice(index + 1);
+    const range = { start: settled(gap.start, later), end: settled(gap.end, later) };
+    // While the versions load, use a saved Move tag only with the matching removal, gap and placement.
+    if (!before) return change.timelineEdits?.some(e => e.kind === "move" && sameSpan(e.range, range)) ? [range] : [];
+    const covers = (clip: Clip): clip is MediaClip => clip.kind === "media" && clip.enabled !== false && !clip.freezeFrame
+      && clip.mediaId === fill.mediaId && clip.sourceIn <= fill.sourceIn + 1e-6 && clip.sourceOut >= fill.sourceOut - 1e-6;
+    const previous = was?.clips.filter(covers);
+    if (previous?.length !== 1) return [];
+    if (after) {
+      const current = now?.clips.filter(covers);
+      if (current?.length !== 1 || !sameSpan(clipRange(current[0]!), range)) return [];
+    }
+    const a = settled(sourceToTimeline(previous[0]!, fill.sourceIn), ops);
+    const b = settled(sourceToTimeline(previous[0]!, fill.sourceOut), ops);
+    return Math.abs(a - b) <= 1e-6 && (a < range.start - TOUCH || a > range.end + TOUCH) ? [range] : [];
+  });
 }
 
 /** Moving a passage often also slides dozens of shots to make room. Look for the footage that
@@ -925,7 +962,6 @@ function placeEdits(change: Change, ranges: TimeRange[], clocks: Clocks = {},
       // stretch: then it is that edit's. A one-second spot left just after a demo laid over the picture took the
       // demo's B-roll and its card said B-roll, when the spot changed nothing (ant crash, 2026-11-21).
       const overlaps = (a: TimeRange, b: TimeRange) => Math.min(a.end, b.end) - Math.max(a.start, b.start) > TOUCH;
-      const sameSpan = (a: TimeRange, b: TimeRange) => Math.abs(a.start - b.start) <= TOUCH && Math.abs(a.end - b.end) <= TOUCH;
       // A to-do left inside, beside, or on the exact same stretch as another edit stays a to-do: the clip, zoom or
       // crop belongs to that other edit. On Matt's "reimann 2" punch-ins ran under sponsor/outro spots (2026-11-23),
       // and on mixed clip + to-do saves a ranged to-do can match or enclose the clip edit's range.
@@ -947,6 +983,12 @@ function placeEdits(change: Change, ranges: TimeRange[], clocks: Clocks = {},
           : overlaps(other, f.range))));
       return own.length ? verdict(own) : unplaced;
     });
+  }
+  // The joins only describe what was trimmed. A named placement still has its own picture,
+  // and a reminder at its edge belongs to the reminder's separate row.
+  for (const range of movedGaps(change, clocks)) {
+    const spot = ranges.findIndex(r => r.end > r.start && sameSpan(r, range));
+    if (spot >= 0) found[spot] = { verdict: "move", here: [{ facet: "move", range }] };
   }
   return found;
 }

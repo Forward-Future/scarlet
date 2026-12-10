@@ -126,6 +126,23 @@ it.each([
     expect(reject(listed[0]!).tracks).toEqual(first.tracks);
   });
 
+it("reviews a trimmed move and its reminder together and can reject the whole placement", async () => {
+  const { first, save, rows, reject } = await fixture();
+  const marker = { id: "ad", kind: "todo" as const, time: 8, text: "Insert the ad", resolved: false };
+  const saved = save([
+    { op: "rippleDelete", start: 10, end: 16 },
+    { op: "rippleInsertGap", at: 4, duration: 4 },
+    { op: "addClip", trackId: "v1", clip: makeMediaClip("cam", 18.1, 22.1, 4) },
+    { op: "addMarker", marker },
+  ], [{ ...row("Sponsor segue", 4, 8, "Check the placement."), kind: "move" }, row(marker.text, 8, 8)]);
+  expect(saved.leftOut?.joins).toMatchObject([{ at: 4 }]);
+  const listed = rows();
+  expect(listed).toMatchObject([{ spot: 0, kind: "move", range: { start: 4, end: 8 }, decision: { todo: { spot: 1 } } }]);
+  const result = reject(listed[0]!);
+  expect(result.tracks).toEqual(first.tracks);
+  expect(result.markers).toEqual(first.markers);
+});
+
 it("rejects a sponsor segue and its outstanding insertion marker as one decision in a single save", async () => {
   const { first, save, rows, reject } = await fixture();
   save([insert("segue", "screen", 4, 10), { op: "addMarker", marker: {

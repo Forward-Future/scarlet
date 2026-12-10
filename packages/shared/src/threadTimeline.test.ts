@@ -1815,6 +1815,38 @@ describe("a doubt a later request raises about an edit already in the video", ()
     expect(afterResolve[0]).toMatchObject({ changeId: "chg_sponsor", spot: 0, label: "Placed sponsor segue" });
   });
 
+  it("reviews a moved excerpt at its destination even when the rest of the take was trimmed", () => {
+    const before = { ...timelineFromKeepRanges("project", "cam", [{ start: 0, end: 20 }, { start: 50, end: 82 }]), version: "v1" };
+    const range = { start: 5, end: 15 };
+    const marker = { id: "ad", kind: "todo" as const, time: 15, text: "Insert the ad", resolved: false };
+    const ops: timeline.TimelineOp[] = [
+      { op: "rippleDelete", start: 20, end: 52 },
+      { op: "rippleInsertGap", at: 5, duration: 10 },
+      { op: "addClip", trackId: "v1", clip: makeMediaClip("cam", 50.022, 60.022, 5, { id: "segue" }) },
+      { op: "addMarker", marker },
+    ];
+    const after = { ...timeline.applyOps(before, ops), version: "v2", parent: "v1" };
+    const saved = { ...change, fromVersion: "v1", toVersion: "v2", ops, reviewGroup: "placement",
+      timelineEdits: [
+        { label: "Sponsor segue", kind: "move" as const, range, check: "Check the placement." },
+        { label: marker.text, range: { start: 15, end: 15 } },
+      ] };
+    const read = (v: string) => v === "v1" ? before : after;
+    // The save also took a sliver off the front and trimmed the unused tail. Neither names the placement.
+    const grouped = threadTimeline(thread([saved]), after, links, read, 30);
+    expect(grouped).toMatchObject([{ spot: 0, kind: "move", label: "Sponsor segue + Insert the ad", range,
+      decision: { todo: { spot: 1, text: marker.text } }, checks: [{ check: "Check the placement." }, { check: marker.text }] }]);
+    expect(grouped[0]!.beforeCut).toBeUndefined();
+    expect(grouped[0]!.marker).toBeUndefined();
+    expect(grouped[0]!.decision!.members.map(m => m.spot)).toEqual([0, 1, 2, 3]);
+    expect(threadEditList(thread([saved]))).toMatchObject([{ kind: "move", range }]);
+
+    const separate = threadTimeline(thread([{ ...saved, reviewGroup: undefined }]), after, links, read, 30);
+    expect(separate.filter(e => e.beforeCut).map(e => e.at)).toEqual([5, 30]);
+    expect(separate.find(e => e.spot === 0)).toMatchObject({ kind: "move", range });
+    expect(separate.find(e => e.spot === 1)).toMatchObject({ marker: true, at: 15 });
+  });
+
   it("does not turn moving a later clip earlier into a giant phantom cut or swallow its edit and to-do marker", () => {
     // Mirrors the real sponsor-segue move: earlier dialogue passes cut a pause at 100 s, 130 s of sponsor
     // brainstorming before the segue, and 10 s of wrap-up chatter after the segue; then a later save moves
@@ -1900,7 +1932,7 @@ describe("a doubt a later request raises about an edit already in the video", ()
     const flagged = edits.filter(e => e.check);
     expect(flagged).toHaveLength(2);
     expect(flagged[0]).toMatchObject({
-      changeId: "chg_move", spot: 0, label: "Placed sponsor segue at 1:40",
+      changeId: "chg_move", spot: 0, label: "Placed sponsor segue at 1:40", kind: "move",
       range: { start: 100, end: 108 }, check: "Check sponsor segue placement around 1:40",
     });
     expect(flagged[0]!.beforeCut).toBeUndefined();

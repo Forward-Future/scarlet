@@ -72,6 +72,24 @@ describe("telling what an applied edit did", () => {
     expect(editKinds(change(back), spot, { before: joined })).toEqual(["restore"]);
   });
 
+  it("distinguishes moving an excerpt from copying it, restoring footage or inserting a new take", () => {
+    const before = timelineFromKeepRanges("project", "camera", [{ start: 0, end: 40 }]);
+    const range = { start: 20, end: 25 };
+    const place = (mediaId: string, sourceIn: number) => {
+      const ops: TimelineOp[] = [
+        { op: "rippleDelete", start: 0, end: 8 },
+        { op: "rippleInsertGap", at: 20, duration: 5 },
+        { op: "addClip", trackId: "v1", clip: makeMediaClip(mediaId, sourceIn, sourceIn + 5, 20) },
+      ];
+      const tagged = { ...change(ops), timelineEdits: [{ label: "Excerpt", kind: "move" as const, range }] };
+      return editKinds(tagged, [range, { start: 0, end: 0 }], { before, after: applyOps(before, ops) });
+    };
+    expect(place("camera", 1)).toEqual(["move", "cut"]);
+    expect(place("camera", 10)).toEqual(["restore", "cut"]);
+    expect(place("camera", 50)).toEqual(["restore", "cut"]);
+    expect(place("another", 1)).toEqual(["insert", "cut"]);
+  });
+
   it("names the relocated pickup Move, leaves its ad to-do separate and ignores the shots shifted to make room", () => {
     const before = timelineFromKeepRanges("project", "camera", [
       { start: 0, end: 10 }, { start: 10, end: 25 }, { start: 25, end: 43 }, { start: 43, end: 60 },
