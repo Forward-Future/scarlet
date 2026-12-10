@@ -716,12 +716,12 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
     const markerIdsBySpot = named && classified.markers.some(Boolean) ? editMarkerIds(change, ranges, clocks, joinsForClassify) : undefined;
     const placedClipsBySpot = !rippleJoins && change.ops?.length ? editPlacedClips(change, ranges, clocks, joinsForClassify) : undefined;
     const fromSteps = classified.kinds;
-    // What a built change's steps say is that footage was placed. An edit named on a join where footage was left out is a cut.
+    // A join where footage was left out is a cut. A relocated passage can also have a trim at its edge.
     // An edit named over a swapped take is that swap: it took nothing out to join, and Before plays the take it replaced.
     const swapped = (range: TimeRange) => found && swaps.some(s => range.end > range.start
       ? Math.min(range.end, s.after.end) - Math.max(range.start, s.after.start) > NAMED_SLACK
       : range.start > s.after.start + NAMED_SLACK && range.start < s.after.end - NAMED_SLACK);
-    const kinds = (built && taken ? fromSteps.map((kind, spot) => taken.some(cut => cut.range.start >= ranges[spot]!.start - NAMED_SLACK &&
+    const kinds = (built && taken ? fromSteps.map((kind, spot) => kind !== "move" && taken.some(cut => cut.range.start >= ranges[spot]!.start - NAMED_SLACK &&
       cut.range.start <= ranges[spot]!.end + NAMED_SLACK) ? "cut" : kind) : fromSteps).map((kind, spot) => swapped(ranges[spot]!) ? "other" : kind);
     const joins = named && cuts ? rangedJoins(ranges, kinds, cuts) : undefined;
     // A spot read as a cut took footage out there, whatever markers it also left.

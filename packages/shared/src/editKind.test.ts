@@ -72,6 +72,77 @@ describe("telling what an applied edit did", () => {
     expect(editKinds(change(back), spot, { before: joined })).toEqual(["restore"]);
   });
 
+  it("distinguishes moving an excerpt from copying it, restoring footage or inserting a new take", () => {
+    const before = timelineFromKeepRanges("project", "camera", [{ start: 0, end: 40 }]);
+    const range = { start: 20, end: 25 };
+    const place = (mediaId: string, sourceIn: number) => {
+      const ops: TimelineOp[] = [
+        { op: "rippleDelete", start: 0, end: 8 },
+        { op: "rippleInsertGap", at: 20, duration: 5 },
+        { op: "addClip", trackId: "v1", clip: makeMediaClip(mediaId, sourceIn, sourceIn + 5, 20) },
+      ];
+      const tagged = { ...change(ops), timelineEdits: [{ label: "Excerpt", kind: "move" as const, range }] };
+      return editKinds(tagged, [range, { start: 0, end: 0 }], { before, after: applyOps(before, ops) });
+    };
+    expect(place("camera", 1)).toEqual(["move", "cut"]);
+    expect(place("camera", 10)).toEqual(["restore", "cut"]);
+    expect(place("camera", 50)).toEqual(["restore", "cut"]);
+    expect(place("another", 1)).toEqual(["insert", "cut"]);
+  });
+
+  it("recognizes the same multi-shot move from its steps and from a rebuilt timeline", () => {
+    const before = timelineFromKeepRanges("project", "camera", [{ start: 0, end: 50 }]);
+    const range = { start: 5, end: 13 };
+    const ops: TimelineOp[] = [
+      { op: "rippleDelete", start: 40, end: 50 },
+      { op: "rippleInsertGap", at: 5, duration: 8 },
+      { op: "addClip", trackId: "v1", clip: makeMediaClip("camera", 40, 43, 5) },
+      { op: "addClip", trackId: "v1", clip: makeMediaClip("camera", 45, 50, 8) },
+    ];
+    const saved = { ...change(ops), timelineEdits: [{ label: "Closing remarks", kind: "move" as const, range }] };
+    const rebuilt = timelineFromKeepRanges("project", "camera", [
+      { start: 0, end: 5 }, { start: 40, end: 43 }, { start: 45, end: 50 }, { start: 5, end: 40 },
+    ]);
+    const joins = [{ range: { start: 8, end: 8 } }];
+    const ranges = [range, joins[0]!.range];
+    expect(editKinds(change(ops), ranges, { before, after: applyOps(before, ops) }, joins)).toEqual(["move", "cut"]);
+    expect(editKinds(change([]), ranges, { before, after: rebuilt }, joins)).toEqual(["move", "cut"]);
+    expect(editKinds(saved, [range])).toEqual(["move"]);
+  });
+
+  it("follows newly split pieces of a single take when the last piece moves ahead of the middle", () => {
+    const before = timelineFromKeepRanges("project", "interview", [{ start: 0, end: 40 }]);
+    const ops: TimelineOp[] = [
+      { op: "splitClip", clipId: before.tracks[0]!.clips[0]!.id, at: 5, newClipId: "middle" },
+      { op: "splitClip", clipId: "middle", at: 30, newClipId: "closing" },
+      { op: "moveClip", clipId: "middle", timelineIn: 15 },
+      { op: "moveClip", clipId: "closing", timelineIn: 5 },
+    ];
+    expect(editKinds(change(ops), [{ start: 5, end: 15 }], { before, after: applyOps(before, ops) })).toEqual(["move"]);
+  });
+
+  it("keeps a direct move when a separate cut makes the video shorter", () => {
+    const before = timelineFromKeepRanges("project", "camera", [{ start: 0, end: 4 }, { start: 4, end: 26 }, { start: 26, end: 30 }]);
+    const [first, middle] = before.tracks[0]!.clips;
+    const ops: TimelineOp[] = [
+      { op: "rippleDelete", start: 26, end: 30 },
+      { op: "moveClip", clipId: first!.id, timelineIn: 22 },
+      { op: "moveClip", clipId: middle!.id, timelineIn: 0 },
+    ];
+    const cut = { start: 26, end: 26 };
+    expect(editKinds(change(ops), [{ start: 22, end: 26 }, cut], { before, after: applyOps(before, ops) }, [{ range: cut }]))
+      .toEqual(["move", "cut"]);
+  });
+
+  it("does not infer a move from a replay or from shortening a rebuilt timeline", () => {
+    const before = timelineFromKeepRanges("project", "camera", [{ start: 0, end: 40 }]);
+    const original = { start: 30, end: 40 };
+    for (const spans of [[original, { start: 0, end: 40 }], [{ start: 5, end: 40 }]]) {
+      const after = timelineFromKeepRanges("project", "camera", spans);
+      expect(editKinds(change([]), [{ start: 0, end: 10 }], { before, after }, [])).not.toContain("move");
+    }
+  });
+
   it("names the relocated pickup Move, leaves its ad to-do separate and ignores the shots shifted to make room", () => {
     const before = timelineFromKeepRanges("project", "camera", [
       { start: 0, end: 10 }, { start: 10, end: 25 }, { start: 25, end: 43 }, { start: 43, end: 60 },
@@ -131,7 +202,9 @@ describe("telling what an applied edit did", () => {
     before.tracks[0]!.clips = [makeMediaClip("camera", 0, 4, 0), makeMediaClip("camera", 4, 20, 4, { id: "middle" }),
       makeMediaClip("camera", 20, 30, 35)];
     const ops: TimelineOp[] = [{ op: "moveClip", clipId: "middle", timelineIn: 12 }];
-    expect(editKinds(change(ops), [{ start: 12, end: 28 }], { before, after: applyOps(before, ops) })).toEqual(["move"]);
+    const versions = { before, after: applyOps(before, ops) };
+    expect(editKinds(change(ops), [{ start: 12, end: 28 }], versions)).toEqual(["move"]);
+    expect(editKinds(change([]), [{ start: 12, end: 28 }], versions, [])).toEqual(["move"]);
   });
 
   it("keeps a removal a cut when later shots are moved up to close the gap", () => {

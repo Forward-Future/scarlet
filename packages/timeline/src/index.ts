@@ -7,7 +7,7 @@ export * from "./projectSchema.js";
 export * from "./changeSchema.js";
 export * from "./time.js";
 export * from "./speedRamp.js";
-export { firstIndex, firstIndexBy, intervalCandidates } from "./intervals.js";
+export { firstIndex, firstIndexBy, indexBySource, intervalCandidates } from "./intervals.js";
 export * from "./ids.js";
 export * from "./ops.js";
 export * from "./transitions.js";

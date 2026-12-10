@@ -1,4 +1,4 @@
-import { clipEnd, clipRange, intervalCandidates, SOUND_EFFECTS, sameJson as equal, sourceAt, sourceToTimeline, timelineDuration, type Change, type Clip, type Timeline, type TimelineEditKind, type TimeRange, type Track } from "@scarlet/timeline";
+import { clipEnd, clipRange, indexBySource, intervalCandidates, isGlobalRippleDelete, mergeRanges, SOUND_EFFECTS, sameJson as equal, sourceAt, sourceToTimeline, timelineDuration, type Change, type Clip, type Timeline, type TimelineEditKind, type TimeRange, type Track } from "@scarlet/timeline";
 import { visualKind, type VisualFile } from "./visualKind.js";
 
 /**
@@ -266,27 +266,69 @@ function insertedGaps(ops: Op[], baseVideo: string | undefined, before: Timeline
   return found;
 }
 
+const sameSpan = (a: TimeRange, b: TimeRange) => Math.abs(a.start - b.start) <= TOUCH && Math.abs(a.end - b.end) <= TOUCH;
+
+/** While the versions load, keep a saved move tag only if the steps could have placed the passage. */
+function pendingMoves(change: Change, main?: string): TimeRange[] {
+  const tagged = (change.timelineEdits ?? []).flatMap(e => e.kind === "move" && e.range.end > e.range.start ? [e.range] : []);
+  const ops = change.ops;
+  if (!tagged.length || !ops?.length) return tagged;
+  const removed = ops.some(op => isGlobalRippleDelete(op) || op.op === "removeClip");
+  const added = removed ? mergeRanges(ops.flatMap(op => {
+    const clip = op.clip as Clip | undefined;
+    return op.op === "addClip" && (!main || op.trackId === main) && clip?.kind === "media" && clip.enabled !== false && !clip.freezeFrame
+      ? [clipRange(clip)] : [];
+  }), TOUCH) : [];
+  return tagged.filter(range => added.some(span => sameSpan(span, range)) || ops.some(op => {
+    const at = op.op === "moveClip" ? op.timelineIn : op.op === "updateClip" ? (op.patch as Op | undefined)?.timelineIn : undefined;
+    return typeof at === "number" && Math.abs(at - range.start) <= TOUCH;
+  }));
+}
+
 /** Moving a passage often also slides dozens of shots to make room. Look for the footage that
  * crossed those shots, in either direction. An ordinary ripple leaves the surviving shots in order. */
-function movedPictures(change: Change, ranges: TimeRange[], { before, after, excerpt }: Clocks): Placed[] {
-  if (!before || !after || before === after || excerpt) return [];
+function movedPictures(change: Change, ranges: TimeRange[], { before, after, excerpt }: Clocks): TimeRange[] {
+  if (excerpt) return [];
+  const was = before?.tracks.find(t => t.kind === "video"), now = after?.tracks.find(t => t.kind === "video");
+  if (!before || !after) return pendingMoves(change, now?.id ?? was?.id);
+  if (before === after || !was || !now || was.hidden || now.hidden) return [];
   const moved = new Set<string>();
+  const wholeSave = !change.ops?.length;
+  let placed = wholeSave;
   for (const op of change.ops ?? []) {
+    if (op.op === "addClip" && op.trackId === now.id) placed = true;
     if (typeof op.clipId !== "string") continue;
     if (op.op === "moveClip" || (op.op === "updateClip" && typeof (op.patch as Op | undefined)?.timelineIn === "number")) moved.add(op.clipId);
   }
-  const wholeSave = !change.ops?.length;
-  if (!wholeSave && !moved.size) return [];
-  const was = before.tracks.find(t => t.kind === "video"), now = after.tracks.find(t => t.kind === "video");
-  if (!was || !now || was.id !== now.id || was.hidden || now.hidden) return [];
-  const prior = new Map(was.clips.map(c => [c.id, c]));
-  const destinations = intervalCandidates(ranges.filter(r => r.end - r.start > TOUCH), r => r.start, r => r.end);
-  const kept = now.clips.flatMap(clip => {
+  if (!placed && !moved.size) return [];
+
+  // Splitting or placing a passage again can give every piece a new id. Match the recording's
+  // frames on the main picture only, and don't treat a second copy as a relocation.
+  const active = (clip: Clip): clip is MediaClip => clip.kind === "media" && clip.enabled !== false && !clip.freezeFrame;
+  const prior = new Map(was.clips.filter(active).map(c => [c.id, c]));
+  const sources = (track: Track) => indexBySource(track.clips.filter(active), c => c);
+  let original: ReturnType<typeof sources> | undefined, current: ReturnType<typeof sources> | undefined;
+  const origin = (clip: MediaClip) => {
     const old = prior.get(clip.id);
-    if (clip.kind !== "media" || old?.kind !== "media" || old.mediaId !== clip.mediaId || clip.enabled === false || old.enabled === false
-      || Math.min(old.sourceOut, clip.sourceOut) <= Math.max(old.sourceIn, clip.sourceIn)) return [];
+    if (old?.mediaId === clip.mediaId && Math.min(old.sourceOut, clip.sourceOut) > Math.max(old.sourceIn, clip.sourceIn)) return old;
+    original ??= sources(was);
+    current ??= sources(now);
+    const overlaps = (index: ReturnType<typeof sources>) => index.get(clip.mediaId)?.(clip.sourceIn, clip.sourceOut)
+      .filter(c => c.sourceIn < clip.sourceOut - 1e-6 && c.sourceOut > clip.sourceIn + 1e-6);
+    const matches = overlaps(original);
+    if (matches?.length !== 1 || overlaps(current)?.length !== 1) return;
+    const only = matches[0]!;
+    if (only.sourceIn <= clip.sourceIn + 1e-6 && only.sourceOut >= clip.sourceOut - 1e-6) return only;
+  };
+  const destinations = intervalCandidates(ranges.filter(r => r.end - r.start > TOUCH), r => r.start, r => r.end);
+  const kept = now.clips.filter(active).flatMap(clip => {
+    const old = origin(clip);
+    if (!old) return [];
+    // Compare the same frame in both versions. Several shots can come from one unbroken take.
+    const frame = (Math.max(old.sourceIn, clip.sourceIn) + Math.min(old.sourceOut, clip.sourceOut)) / 2;
+    const from = sourceToTimeline(old, frame);
     const named = destinations(clip.timelineIn + TOUCH).some(r => r.end >= clipEnd(clip) - TOUCH);
-    return [{ clip, old, named, distance: Math.abs(clip.timelineIn - old.timelineIn) }];
+    return [{ clip, old, from, named, distance: Math.abs(sourceToTimeline(clip, frame) - from) }];
   });
   // Scan from each end. Prefer the passage the edit covers, even if it crossed a shorter shot.
   // Without a unique destination, the passage that travelled farther displaced the other one.
@@ -294,16 +336,17 @@ function movedPictures(change: Change, ranges: TimeRange[], { before, after, exc
   for (const direction of [1, -1]) {
     let edge: typeof kept[number] | undefined;
     for (const shot of direction === 1 ? kept : kept.toReversed()) {
-      if (!edge || (shot.old.timelineIn - edge.old.timelineIn) * direction >= 0) edge = shot;
+      if (!edge || (shot.from - edge.from) * direction >= 0) edge = shot;
       else if (shot.named !== edge.named ? shot.named : shot.distance >= edge.distance - TOUCH) crossed.add(shot.clip.id);
     }
   }
   // An isolated move into empty space needn't cross another shot. A trim, addition or removal
   // can shift everything after it without moving any passage of its own.
-  const slide = !wholeSave && !crossed.size && kept.length === was.clips.length && kept.length === now.clips.length
+  const slide = !crossed.size && kept.length === was.clips.length && kept.length === now.clips.length
     && kept.every(({ clip, old }) => clip.sourceIn === old.sourceIn && clip.sourceOut === old.sourceOut && clip.speed === old.speed);
-  return kept.filter(({ clip, distance }) => (wholeSave || moved.has(clip.id)) && distance > TOUCH && (slide || crossed.has(clip.id)))
-    .map(({ clip }) => ({ facet: "move", range: clipRange(clip), clipId: clip.id }));
+  return kept.filter(({ clip, named, distance }) => distance > TOUCH &&
+    (crossed.has(clip.id) || (slide && (moved.has(clip.id) || (wholeSave && named)))))
+    .map(({ clip }) => clipRange(clip));
 }
 
 /** Each op's facet, and where it lands on the finished cut when that can be told. */
@@ -893,11 +936,20 @@ function placeEdits(change: Change, ranges: TimeRange[], clocks: Clocks = {},
   const facets: Placed[] = rippleJoins
     ? [...rippleJoins.map(({ range, facet }) => ({ facet: facet ?? "cut" as const, range })), ...wholeFacets, ...steps.filter(f => f.facet === "marker")]
     : [...steps, ...wholeFacets];
-  if (!rippleJoins || !change.ops?.length) facets.push(...movedPictures(change, ranges, clocks));
-  const verdict = (here: Placed[], all = false) => ({ verdict: decide(here.map(f => f.facet), clocks, all), here });
+  const moves = movedPictures(change, ranges, clocks);
+  for (const range of moves) facets.push({ facet: "move", range });
+  // A named move can include several shots and a trim between them. Keep point cuts and
+  // reminders separate, even when they share the placement's start or end.
+  const verdict = (here: Placed[], range?: TimeRange, all = false): PlacedEdit => {
+    if (moves.length && range && range.end > range.start) {
+      const placed = here.flatMap(f => f.facet === "move" && f.range ? [f.range] : []);
+      if (mergeRanges(placed, TOUCH).some(span => sameSpan(span, range))) return { verdict: "move", here };
+    }
+    return { verdict: decide(here.map(f => f.facet), clocks, all), here };
+  };
   let found: PlacedEdit[];
   if (ranges.length <= 1 || !facets.length) {
-    const whole = verdict(facets, true);
+    const whole = verdict(facets, ranges[0], true);
     // A save of the whole video has no steps to place, so what it did is read from how much longer or shorter it left
     // the cut. That is the doing of the edits where the video changed, not of every edit it names: on Matt's pass a
     // save that lengthened one pickup at 9:05 also named "Pricing and model names", a passage it left as it was, and
@@ -925,7 +977,6 @@ function placeEdits(change: Change, ranges: TimeRange[], clocks: Clocks = {},
       // stretch: then it is that edit's. A one-second spot left just after a demo laid over the picture took the
       // demo's B-roll and its card said B-roll, when the spot changed nothing (ant crash, 2026-11-21).
       const overlaps = (a: TimeRange, b: TimeRange) => Math.min(a.end, b.end) - Math.max(a.start, b.start) > TOUCH;
-      const sameSpan = (a: TimeRange, b: TimeRange) => Math.abs(a.start - b.start) <= TOUCH && Math.abs(a.end - b.end) <= TOUCH;
       // A to-do left inside, beside, or on the exact same stretch as another edit stays a to-do: the clip, zoom or
       // crop belongs to that other edit. On Matt's "reimann 2" punch-ins ran under sponsor/outro spots (2026-11-23),
       // and on mixed clip + to-do saves a ranged to-do can match or enclose the clip edit's range.
@@ -945,7 +996,7 @@ function placeEdits(change: Change, ranges: TimeRange[], clocks: Clocks = {},
         f.range.end - f.range.start <= TOUCH
           ? f.range.start >= other.start - TOUCH && f.range.start <= other.end + TOUCH
           : overlaps(other, f.range))));
-      return own.length ? verdict(own) : unplaced;
+      return own.length ? verdict(own, range) : unplaced;
     });
   }
   return found;

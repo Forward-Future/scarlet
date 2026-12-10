@@ -43,12 +43,16 @@ export function groupReviewEdits(edits: ThreadEdit[], changes: readonly Change[]
     } };
     result.push(row);
     if (parts.length === 1) continue;
-    const labels = unique(parts.map(e => e.label));
+    // Trims inferred from the unused ends of a moved take belong to the decision, but
+    // shouldn't title it or stretch its preview from the destination to the old location.
+    const shown = first.kind === "move" ? parts.filter(e => e.changeId !== first.changeId || !e.beforeCut ||
+      e.spot < (byId.get(e.changeId)?.timelineEdits?.length ?? 0)) : parts;
+    const labels = unique(shown.map(e => e.label));
     const title = labels.length > 3 ? `${labels.slice(0, 2).join(" + ")} + ${labels.length - 2} more` : labels.join(" + ");
     row.label = title.length <= 180 ? title : `${title.slice(0, 179).trimEnd()}…`;
     row.range = {
-      start: Math.min(...parts.map(e => e.at ?? e.range.start)),
-      end: Math.max(...parts.map(e => e.at ?? e.range.end)),
+      start: Math.min(...shown.map(e => e.at ?? e.range.start)),
+      end: Math.max(...shown.map(e => e.at ?? e.range.end)),
     };
     row.joined = [...first.joined ?? [], ...parts.filter(e => e !== first).flatMap(e => [ref(e), ...e.previous, ...e.joined ?? []])];
     if (row.range.end > row.range.start) {
