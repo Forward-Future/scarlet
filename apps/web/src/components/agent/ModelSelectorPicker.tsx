@@ -6,8 +6,8 @@ import { useModelPreferences, type ModelChoice } from "../../stores/modelPicker"
 import { Icon } from "../ui/primitives";
 import { BoltIcon, EffortDial, TuneDrawer, TuneSummaryButton } from "./ModelControls";
 import { describeModelOptions, normalizeSpeedTier, optionLabel, supportedOptions } from "./modelOptions";
-import { ProviderIcon, type ModelScope } from "./ModelProviders";
-import { ModelRow, ModelScopeBar, ModelSearch, scopeModels } from "./ModelSelectorParts";
+import { ProviderIcon } from "./ModelProviders";
+import { ModelRow, ModelScopeBar, ModelSearch, scopeModels, type PickerScope } from "./ModelSelectorParts";
 import { moveSelectorFocus, placeModelSelector } from "./modelSelectorLayout";
 import { QuotaDetails, QuotaSummaryButton } from "./QuotaDetails";
 import { isQuotaStale, summarizeQuota } from "./subscriptionQuota";
@@ -47,7 +47,7 @@ export interface ModelSelectorPickerProps {
   serviceTier?: AgentOptionId;
   /** Available models shown in the selector. */
   choices: ModelChoice[];
-  /** Online agents (for provider tabs, quota bars, and the subscription quota drawer). */
+  /** Online agents (for provider tabs and subscription quotas). */
   agents: OnlineAgent[];
   /** Saved model that isn't currently available (not signed in, offline, or hidden): stays chosen and says so. */
   missing?: ModelPickerMissing;
@@ -250,7 +250,7 @@ export function ModelSelectorPicker({
 /** Mounted only while open. All entry points share navigation, selection, tuning and quota. */
 export function ModelSelectorPanel({
   trigger, setOpen, direction = "down", besideMenu = false, choices, agents, chosen, resolved,
-  header, toolbar, leading, emptyMessage, onPick, onTune, children,
+  header, toolbar, updates, leading, emptyMessage, onPick, onTune, children,
 }: {
   trigger: React.RefObject<HTMLButtonElement | null>;
   setOpen(open: boolean): void;
@@ -262,6 +262,7 @@ export function ModelSelectorPanel({
   resolved: Pick<ModelPickerSelection, "effort" | "serviceTier">;
   header?: React.ReactNode;
   toolbar?: React.ReactNode;
+  updates?: { title: string; rows: React.ReactNode };
   leading?: React.ReactNode;
   emptyMessage?: string;
   onPick(choice: ModelChoice): void;
@@ -273,8 +274,9 @@ export function ModelSelectorPanel({
   const refreshQuota = useHostsStore((s) => s.refreshQuota);
   const [search, setSearch] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
-  const [drawer, setDrawer] = useState<"none" | "tune" | "quota">("none");
-  const [scope, setScope] = useState<ModelScope>(chosen?.agent ?? "all");
+  const [drawer, setDrawer] = useState<"none" | "tune" | "quota" | "updates">("none");
+  const [scope, setScope] = useState<PickerScope>(chosen?.agent ?? "all");
+  const [openingKey] = useState(chosen?.key);
   const panel = useRef<HTMLDivElement>(null);
   const searchField = useRef<HTMLInputElement>(null);
 
@@ -282,14 +284,15 @@ export function ModelSelectorPanel({
   const canTune = Boolean(chosen && options.hasOptions);
 
   const providers = agents.filter((a) => choices.some((m) => m.agent === a.id)).map((a) => a.id);
-  const active: ModelScope = scope === "all" || scope === "favorites"
+  const active: PickerScope = scope === "all"
     ? scope
     : providers.find((p) => p === scope) ?? providers[0] ?? "all";
-  const { query, favRows, otherRows, scoped, multiProvider } = scopeModels(choices, favorites, search, active);
+  const { query, favRows, otherRows, scoped, multiProvider } = scopeModels(choices, favorites, search, active, openingKey);
   const selectedInView = Boolean(chosen && scoped.some((m) => m.key === chosen.key));
 
   const { subscriptionAgents, quotaProviders, activeQuotaLow, activeQuotaTitle, quotaPillText } = summarizeQuota(agents, chosen);
   const hasDock = Boolean(canTune || quotaPillText);
+  const showingUpdates = Boolean(updates && drawer === "updates");
 
   useEffect(() => {
     const now = Date.now();
@@ -318,6 +321,10 @@ export function ModelSelectorPanel({
     if (!panel.current || !trigger.current) return;
     placeModelSelector(panel.current, trigger.current, direction, besideMenu);
   }, [trigger, direction, besideMenu, drawer]);
+
+  useEffect(() => {
+    if (drawer === "updates" && !updates) setDrawer("none");
+  }, [drawer, updates]);
 
   useEffect(() => {
     if (searchOpen) searchField.current?.focus();
@@ -370,7 +377,6 @@ export function ModelSelectorPanel({
 
   const hasLeading = !query && Boolean(leading);
   const emptyText = scoped.length ? undefined
-    : !query && active === "favorites" ? "Star a model to find it here."
     : query ? "No matching models."
     : !choices.length && !hasLeading ? emptyMessage : undefined;
 
@@ -397,14 +403,23 @@ export function ModelSelectorPanel({
         }
         moveSelectorFocus(event, panel.current, searchField.current);
       }}
-      className="fixed z-50 flex w-[22rem] !max-w-[calc(100vw-16px)] flex-col overflow-y-auto card shadow-2xl outline-none"
+      className="fixed z-50 flex w-[276px] !max-w-[calc(100vw-16px)] flex-col overflow-y-auto card shadow-2xl outline-none"
     >
       {header}
       {choices.length > 0 && (
-        <div className="flex h-[39px] shrink-0 items-center gap-1 border-b border-line/60 px-2">
+        <div className="flex h-[41px] shrink-0 items-center gap-1 border-b border-line/60 px-2">
           {searchOpen
             ? <ModelSearch inputRef={searchField} value={search} onChange={setSearch} onClose={() => { setSearch(""); setSearchOpen(false); panel.current?.focus(); }} />
-            : <ModelScopeBar providers={providers} agents={agents} active={active} onScope={setScope} onSearch={() => setSearchOpen(true)}>{toolbar}</ModelScopeBar>}
+            : <ModelScopeBar providers={providers} agents={agents} active={active} onScope={setScope} onSearch={() => setSearchOpen(true)}>
+                {updates && (
+                  <button type="button" aria-label="Provider updates" aria-expanded={showingUpdates} title={updates.title}
+                    onClick={() => setDrawer(showingUpdates ? "none" : "updates")}
+                    className="flex size-[26px] items-center justify-center rounded-md text-muted hover:bg-raised hover:text-fg aria-expanded:bg-raised aria-expanded:text-fg">
+                    <Icon name="update" size={15} />
+                  </button>
+                )}
+                {toolbar}
+              </ModelScopeBar>}
         </div>
       )}
       {(choices.length > 0 || hasLeading || emptyText) && (
@@ -419,10 +434,21 @@ export function ModelSelectorPanel({
           {emptyText && <p className="px-2.5 py-3 text-[13px] text-muted">{emptyText}</p>}
         </div>
       )}
-      {choices.length > 0 && hasDock && (
-        <div className="shrink-0 border-t border-line bg-bg/50">
-          {drawer !== "quota" && canTune && !selectedInView && chosen && (
-            <div className="flex items-center gap-1.5 px-3 pt-2 text-[11px] text-dim">
+      {updates && (showingUpdates || !choices.length) && (
+        <div className="shrink-0 bg-bg/50">
+          {choices.length > 0 && (
+            <button type="button" onClick={() => setDrawer("none")} className="flex h-[38px] w-full items-center justify-between border-t border-line/60 px-3.5 text-[12px] hover:bg-raised/40">
+              <span className="text-muted">Provider updates</span>
+              <span className="inline-flex items-center gap-1.5">Done<span className="rotate-180"><Icon name="down" size={12} /></span></span>
+            </button>
+          )}
+          {updates.rows}
+        </div>
+      )}
+      {choices.length > 0 && hasDock && !showingUpdates && (
+        <div className="shrink-0 border-t border-line/60 bg-bg/50">
+          {drawer !== "quota" && !selectedInView && chosen && (
+            <div className="flex items-center gap-2 px-3.5 pt-2 text-[11.5px] text-muted">
               <ProviderIcon id={chosen.agent} size={11} />
               <span className="truncate">{chosen.label}</span>
             </div>
@@ -458,13 +484,11 @@ export function ModelSelectorPanel({
                   effortTitle: options.effortTitle,
                   speedOptions: options.speedOptions,
                   speedSummary: options.speedSummary,
+                  isNonStandardSpeed: options.isNonStandardSpeed,
                   onOpen: () => setDrawer("tune"),
                 })
               ) : (
                 <span className="flex-1" />
-              )}
-              {canTune && quotaPillText && (
-                <span className="my-1.5 w-px self-stretch bg-line/70" aria-hidden="true" />
               )}
               {quotaPillText && (
                 QuotaSummaryButton({

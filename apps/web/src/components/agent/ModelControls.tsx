@@ -76,8 +76,7 @@ export function EffortSlider({ options, value, visualId, onChange }: {
   const displayRatio = dragRatio ?? settledRatio;
   const isDragging = dragRatio !== null;
   const isExplicit = activeIndex >= 0 || isDragging;
-  const alphaLeft = isExplicit ? 0.14 + displayRatio * 0.14 : 0.1;
-  const alphaRight = isExplicit ? 0.24 + displayRatio * 0.24 : 0.18;
+  const fillOpacity = isExplicit ? 0.1 + displayRatio * 0.12 : 0.1;
   const shimmerOpacity = isExplicit ? (displayRatio >= 0.95 ? 0.85 : displayRatio >= 0.6 ? 0.35 : 0) : 0;
 
   function ratioFromClientX(clientX: number): number | null {
@@ -101,7 +100,7 @@ export function EffortSlider({ options, value, visualId, onChange }: {
     <div role="radiogroup" aria-label="Effort" className="select-none touch-none">
       <div
         ref={trackRef}
-        className="relative h-[26px] cursor-pointer overflow-hidden rounded-full bg-bg shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_2px_rgba(0,0,0,0.35)]"
+        className="relative h-[22px] cursor-pointer overflow-hidden rounded-full bg-raised/80 shadow-[inset_0_0_0_1px_var(--color-line)]"
         onPointerDown={(e) => {
           if (e.button !== 0) return;
           e.preventDefault();
@@ -137,7 +136,7 @@ export function EffortSlider({ options, value, visualId, onChange }: {
           className={`pointer-events-none absolute inset-y-0 left-0 overflow-hidden rounded-full ${isDragging ? "" : "transition-[width] duration-150 ease-out"}`}
           style={{
             width: `calc(26px + (100% - 26px) * ${displayRatio})`,
-            background: `linear-gradient(90deg, rgba(244, 244, 245, ${alphaLeft.toFixed(3)}), rgba(244, 244, 245, ${alphaRight.toFixed(3)}))`,
+            backgroundColor: `rgba(255, 255, 255, ${fillOpacity})`,
           }}
         >
           <div
@@ -168,7 +167,7 @@ export function EffortSlider({ options, value, visualId, onChange }: {
         <span
           aria-hidden="true"
           style={{ left: `calc(13px + (100% - 26px) * ${displayRatio})` }}
-          className={`pointer-events-none absolute top-[3px] z-20 size-[20px] -translate-x-1/2 rounded-full ${
+          className={`pointer-events-none absolute top-1/2 z-20 size-[17px] -translate-1/2 rounded-full ${
             isExplicit ? "bg-fg" : "bg-fg/85"
           } ${
             isDragging
@@ -177,18 +176,11 @@ export function EffortSlider({ options, value, visualId, onChange }: {
           }`}
         />
       </div>
-      <div className="relative mt-1.5 h-[18px]">
+      {/* Each end label gets half a step plus the track inset. Keep long labels in their own column. */}
+      <div className="mt-1 flex items-start">
         {options.map((o, i) => {
-          const stepRatio = i / (options.length - 1);
-          const isFirst = i === 0;
-          const isLast = i === options.length - 1;
           const isSelected = value === o.id;
           const isVisual = visualIndex === i;
-          const posStyle = isFirst
-            ? { left: 0 }
-            : isLast
-              ? { right: 0 }
-              : { left: `calc(13px + (100% - 26px) * ${stepRatio})` };
           return (
             <button
               key={o.id}
@@ -196,11 +188,8 @@ export function EffortSlider({ options, value, visualId, onChange }: {
               role="radio"
               aria-checked={isSelected}
               title={o.title}
-              style={posStyle}
               onClick={() => { if (!draggedRef.current) onChange(o.id); }}
-              className={`absolute top-0 rounded text-[10.5px] leading-[18px] whitespace-nowrap transition-colors focus-visible:outline-offset-2 ${
-                isFirst || isLast ? "" : "-translate-x-1/2"
-              } ${
+              className={`flex-1 rounded text-center text-[11px] leading-[18px] wrap-anywhere transition-colors first:flex-[0.5_0_13px] first:text-left last:flex-[0.5_0_13px] last:text-right focus-visible:outline-offset-2 ${
                 isSelected
                   ? "font-semibold text-fg"
                   : isVisual
@@ -227,7 +216,7 @@ export function SpeedSegmented({ options, value, onChange, inline = false }: {
     <div
       role="radiogroup"
       aria-label="Speed"
-      className={`flex gap-0.5 rounded-md border border-line bg-bg p-0.5 ${inline ? "min-w-0 flex-1 max-w-[14rem]" : "w-full"}`}
+      className={`flex min-w-0 gap-0.5 rounded-md border border-line bg-bg p-0.5 ${inline ? "w-3/4" : "w-full"}`}
     >
       {options.map((o) => {
         const active = value === o.id;
@@ -237,9 +226,9 @@ export function SpeedSegmented({ options, value, onChange, inline = false }: {
             type="button"
             role="radio"
             aria-checked={active}
-            title={o.title}
+            title={o.title ?? o.label}
             onClick={() => onChange(o.id)}
-            className={`min-w-0 flex-1 truncate rounded-[4px] px-2 py-[3px] text-center text-[11px] font-medium transition-colors ${active ? "bg-raised text-fg shadow-xs" : "text-muted hover:text-fg"}`}
+            className={`min-w-0 flex-1 truncate rounded-[4px] px-1 py-0.5 text-center text-[11.5px] font-medium transition-colors ${active ? "bg-raised text-fg shadow-xs" : "text-muted hover:text-fg"}`}
           >
             {o.label}
           </button>
@@ -253,7 +242,7 @@ export function SpeedSegmented({ options, value, onChange, inline = false }: {
  * The collapsed tuning dock button shared by the chat's model selector (`AgentChip`) and Task models (`TaskModelPicker`).
  * Called as a function alongside `TuneDrawer` so the button element stays mounted across expand/collapse and keeps focus.
  */
-export function TuneSummaryButton({ label, efforts, dialEffort, effortSummary, effortTitle, speedOptions, speedSummary, onOpen }: {
+export function TuneSummaryButton({ label, efforts, dialEffort, effortSummary, effortTitle, speedOptions, speedSummary, isNonStandardSpeed, onOpen }: {
   label?: string;
   efforts: ModelOptions["efforts"];
   dialEffort?: ModelOptions["efforts"][number];
@@ -261,28 +250,32 @@ export function TuneSummaryButton({ label, efforts, dialEffort, effortSummary, e
   effortTitle: string;
   speedOptions: Array<{ id: string; label: string; title?: string }>;
   speedSummary: string;
+  isNonStandardSpeed: boolean;
   onOpen: () => void;
 }) {
+  const showSpeed = speedOptions.length > 0 && (!efforts.length || isNonStandardSpeed);
+  const description = [efforts.length && effortTitle, speedOptions.length && `Speed: ${speedSummary}`].filter(Boolean).join(" · ");
   return (
     <button
       type="button"
       aria-expanded={false}
       aria-label={`Tune ${label ?? "model"} options`}
-      title={efforts.length > 0 ? effortTitle : undefined}
+      aria-description={description}
+      title={description}
       onClick={onOpen}
-      className="group flex min-w-0 flex-1 items-center gap-1.5 px-3 py-2 text-left transition-colors hover:bg-raised/60"
+      className="group flex h-[38px] min-w-0 flex-1 items-center gap-1.5 pr-1 pl-[13px] text-left transition-colors hover:bg-raised/60"
     >
-      <span className="flex min-w-0 items-center gap-2 text-[12px]">
+      <span className="flex min-w-0 items-center gap-1.5 text-[12.5px]">
         {efforts.length > 0 && (
           <span className="inline-flex min-w-0 items-center gap-1.5 text-fg/90">
-            <EffortDial level={effortLevel(efforts, dialEffort?.id)} size={13} />
+            <EffortDial level={effortLevel(efforts, dialEffort?.id)} size={16} />
             <span className="truncate">{effortSummary}</span>
           </span>
         )}
-        {efforts.length > 0 && speedOptions.length > 0 && (
+        {efforts.length > 0 && showSpeed && (
           <span className="text-dim" aria-hidden>·</span>
         )}
-        {speedOptions.length > 0 && (
+        {showSpeed && (
           <span className="inline-flex min-w-0 items-center gap-1 text-muted">
             <BoltIcon />
             <span className="truncate">{speedSummary}</span>
@@ -290,7 +283,7 @@ export function TuneSummaryButton({ label, efforts, dialEffort, effortSummary, e
         )}
       </span>
       <span className="inline-flex shrink-0 items-center text-muted group-hover:text-fg">
-        <Icon name="down" size={10} />
+        <Icon name="down" size={12} />
       </span>
     </button>
   );
@@ -318,14 +311,14 @@ export function TuneDrawer({ efforts, dialEffort, effortSummary, effortValue, sp
         type="button"
         aria-expanded={true}
         onClick={onDone}
-        className="flex w-full items-center justify-between px-3 py-2 text-left transition-colors hover:bg-raised/40"
+        className="flex h-[38px] w-full items-center justify-between gap-2 px-[13px] text-left transition-colors hover:bg-raised/40"
       >
-        <span className="inline-flex items-center gap-1.5 eyebrow text-muted">
+        <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-muted">
           {efforts.length > 0 ? (
             <>
-              <EffortDial level={effortLevel(efforts, dialEffort?.id)} size={12} />
+              <EffortDial level={effortLevel(efforts, dialEffort?.id)} size={16} />
               Effort
-              <span className="font-sans text-[11.5px] font-semibold normal-case tracking-normal text-fg">
+              <span className="truncate text-[12.5px] text-fg">
                 · {effortSummary}
               </span>
             </>
@@ -336,14 +329,14 @@ export function TuneDrawer({ efforts, dialEffort, effortSummary, effortValue, sp
             </>
           )}
         </span>
-        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-fg">
+        <span className="inline-flex shrink-0 items-center gap-1.5 text-[12px] font-medium text-fg">
           Done
-          <span className="inline-flex rotate-180">
-            <Icon name="down" size={10} />
+          <span className="inline-flex rotate-180 text-muted">
+            <Icon name="down" size={12} />
           </span>
         </span>
       </button>
-      <div className="px-3 pb-2.5">
+      <div className="px-[13px] pb-3">
         {efforts.length > 0 && (
           <EffortSlider
             options={efforts.map(e => ({ id: e.id, label: optionLabel(e), title: e.description }))}
@@ -354,13 +347,10 @@ export function TuneDrawer({ efforts, dialEffort, effortSummary, effortValue, sp
         )}
         {speedOptions.length > 0 && (
           efforts.length > 0 ? (
-            <div className="mt-2.5 flex items-center justify-between gap-3 border-t border-line/60 pt-2.5">
-              <span className="inline-flex shrink-0 items-center gap-1 eyebrow text-muted">
-                <BoltIcon />
-                Speed
-              </span>
+            <div className="mt-3.5 flex flex-wrap items-center justify-between gap-1.5">
+              <span className="text-[12px] text-muted">Speed</span>
               <SpeedSegmented
-                inline
+                inline={speedOptions.length <= 2}
                 options={speedOptions}
                 value={activeSpeedId}
                 onChange={onSpeedChange}

@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ModelOptions } from "@scarlet/shared";
-import { EffortDial, EffortSlider, GaugeIcon, SpeedSegmented, TuneDrawer } from "./ModelControls";
+import { EffortDial, EffortSlider, GaugeIcon, SpeedSegmented, TuneDrawer, TuneSummaryButton } from "./ModelControls";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -169,6 +169,36 @@ it("switches speed from its segments", async () => {
 });
 
 const drawerEfforts: ModelOptions["efforts"] = [{ id: "low" }, { id: "high", description: "Thinks hard" }];
+
+it("keeps standard speed in the description and shows a changed speed beside the effort", async () => {
+  const onOpen = vi.fn();
+  const options = {
+    label: "Opus", efforts: drawerEfforts, dialEffort: drawerEfforts[1],
+    effortSummary: "High", effortTitle: "Thinking effort: High",
+    speedOptions: [{ id: "standard", label: "Standard" }, { id: "fast", label: "Fast" }],
+    speedSummary: "Standard", isNonStandardSpeed: false, onOpen,
+  };
+  await render(TuneSummaryButton(options));
+  const button = container.querySelector<HTMLButtonElement>('button[aria-label="Tune Opus options"]')!;
+  expect(button.textContent).toBe("High");
+  expect(button.getAttribute("aria-description")).toBe("Thinking effort: High · Speed: Standard");
+  expect(button.title).toContain("Speed: Standard");
+  await act(async () => button.click());
+  expect(onOpen).toHaveBeenCalledTimes(1);
+  await render(TuneSummaryButton({ ...options, speedSummary: "Fast", isNonStandardSpeed: true }));
+  expect(button.textContent).toBe("High·Fast");
+  expect(button.title).toContain("Speed: Fast");
+});
+
+it("keeps the speed visible when there is no effort setting", async () => {
+  await render(TuneSummaryButton({
+    efforts: [], effortSummary: "Default", effortTitle: "Thinking effort: Provider default",
+    speedOptions: [{ id: "", label: "Standard" }, { id: "fast", label: "Fast" }],
+    speedSummary: "Standard", isNonStandardSpeed: false, onOpen: vi.fn(),
+  }));
+  expect(container.querySelector("button")!.textContent).toBe("Standard");
+  expect(container.querySelector("button")!.title).toBe("Speed: Standard");
+});
 
 it("tunes effort and speed in the drawer, and folds it with Done", async () => {
   const onEffortChange = vi.fn();

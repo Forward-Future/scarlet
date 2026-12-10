@@ -244,16 +244,22 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   // Installed on this computer but not signed in yet: offer the one-click sign-in.
   const needsSignIn = localAgents.filter((a) => a.installed && canSignIn(a.id) && a.loggedIn === false && !agents.some((x) => x.id === a.id));
 
-  // A newer Claude Code, Codex or Gemini the app can update in place: the header's button carries the amber dot and the
-  // selector offers the update, as Settings does.
+  // Keep the per-provider controls together, out of the way until the editor asks for updates.
   const updates = localAgents.filter((a) => a.installed && a.latestVersion && canSignIn(a.id));
-  const updateNote = updates.length ? `A newer ${updates.map((a) => AGENT_LABEL[a.id]).join(" and ")} is available` : undefined;
-  const updateRows = updates.map((a) => (
-    <div key={a.id} className="px-3 py-2 grid grid-cols-[1fr_auto] items-center gap-x-2 gap-y-1 border-t border-line/60" data-agent-update={a.id}>
-      <span className="flex min-w-0 items-center gap-2 text-[13px] text-muted"><span className="truncate">{AGENT_LABEL[a.id]}</span><span className="menu-dot" aria-hidden /></span>
-      <AgentUpdate agent={a} compact />
-    </div>
-  ));
+  const updateNote = updates.length
+    ? `${updates.length === 1 ? "Update" : "Updates"} available for ${updates.map((a) => AGENT_LABEL[a.id]).join(", ")}`
+    : undefined;
+  const providerUpdates = open && updateNote ? {
+    title: updateNote,
+    rows: updates.map(a => (
+      <div key={a.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-t border-line/60 px-3.5 py-2" data-agent-update={a.id}>
+        <span className="truncate text-[12.5px] text-muted">{AGENT_LABEL[a.id]}</span>
+        <AgentUpdate agent={a} compact />
+      </div>
+    )),
+  } : undefined;
+  const helperNotice = open && !remote && modelReport.activeHelperIssues.length
+    ? describeHelperModels(effective, agents, modelSettings ?? {}, { hosts }) : undefined;
 
   const needsSetup = setupNeeded(hostsReady, localHost, hasConfiguredHost, discoveringHost, remote);
   const inMenu = variant === "menu";
@@ -355,7 +361,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   const linkedWarning = remote && !connecting && !linkedOffline && (linkedIssues.length > 0 || needsSetup || missing);
   const showRefresh = !choices.length || linkedWarning;
   const needsAttention = !connecting && (none || helperWarning);
-  const headerAttention = warning || helperWarning || updateNote;
+  const headerAttention = warning || helperWarning;
   const triggerTip = iconOnly || inHeader
     ? selected ? (helperWarning ? `Model: ${details} — ${helperWarning}` : `Model: ${details}`) : iconOnly ? "Choose model" : undefined
     : selected ? effortTitle : undefined;
@@ -368,7 +374,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={iconOnly ? "Choose model" : linkedState ?? (emptyCatalog ? "Refresh models" : `Model: ${details}. Change model, effort or speed`)}
-        aria-description={warning ?? (iconOnly && selected ? details : inHeader && emptyCatalog ? effectiveUnavailableReason : inHeader ? (helperWarning ?? updateNote) : undefined)}
+        aria-description={warning ?? (iconOnly && selected ? details : inHeader && emptyCatalog ? effectiveUnavailableReason : inHeader ? helperWarning : undefined)}
         title={warning ?? (emptyCatalog && !iconOnly ? effectiveUnavailableReason : triggerTip)}
         onClick={() => {
           if (!open) {
@@ -417,6 +423,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
               </span>
             </div>
           )}
+          updates={providerUpdates}
           toolbar={
             <Link
               to="/settings#models"
@@ -425,7 +432,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
               onClick={() => setOpen(false)}
               className="flex size-[26px] items-center justify-center rounded-md text-muted transition-colors hover:bg-raised hover:text-fg"
             >
-              <Icon name="settings" size={13} />
+              <Icon name="settings" size={15} />
             </Link>
           }
         >
@@ -433,32 +440,22 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
             !linkedWarning && <p className="px-3 py-3 text-[13px] text-muted">{unavailable}</p>
           ) : (
             <>
-              {!remote && (() => {
-                const helper = describeHelperModels(effective, agents, modelSettings ?? {}, { hosts });
-                if (!helper) return null;
-                const rowClass = `flex w-full items-center justify-between gap-2 border-t border-line/60 bg-bg/40 px-3 py-1.5 text-left text-[11.5px] transition-colors hover:bg-raised/60 ${helper.warn ? "text-warn" : "text-muted hover:text-fg"}`;
-                const inner = (
-                  <>
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      {helper.warn && <span className="size-1.5 shrink-0 rounded-full bg-warn" aria-hidden />}
-                      <span className="truncate">{helper.text}</span>
-                    </span>
-                    <span className="shrink-0 opacity-70"><Icon name="chevron" size={11} /></span>
-                  </>
-                );
-                return (
-                  <Link
-                    to="/settings#models"
-                    data-model-helpers
-                    data-helper-warn={helper.warn ? "true" : undefined}
-                    title={helper.title ?? "Change Hearing and Vision models in Settings"}
-                    onClick={() => setOpen(false)}
-                    className={rowClass}
-                  >
-                    {inner}
-                  </Link>
-                );
-              })()}
+              {helperNotice?.warn && (
+                <Link
+                  to="/settings#models"
+                  data-model-helpers
+                  data-helper-warn="true"
+                  title={helperNotice.title}
+                  onClick={() => setOpen(false)}
+                  className="flex w-full items-center justify-between gap-2 border-t border-line/60 bg-bg/40 px-3 py-1.5 text-left text-[11.5px] text-warn transition-colors hover:bg-raised/60"
+                >
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span className="size-1.5 shrink-0 rounded-full bg-warn" aria-hidden />
+                    <span className="truncate">{helperNotice.text}</span>
+                  </span>
+                  <span className="shrink-0 opacity-70"><Icon name="chevron" size={11} /></span>
+                </Link>
+              )}
 
               {!remote && taskModelIssues.map((issue) => (
                 <Link
@@ -479,7 +476,6 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
             </>
           )}
           <SignInRows agents={needsSignIn} />
-          {updateRows}
           {linkedWarning && (
             <div data-linked-warnings role="status" className="max-h-36 shrink-0 overflow-y-auto border-t border-line/60 px-3 py-2 text-[12px] text-warn break-words">
               {linkedIssues.map((line, index) => <p key={index}>{line}</p>)}

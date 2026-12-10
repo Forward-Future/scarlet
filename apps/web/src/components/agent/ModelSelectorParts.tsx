@@ -3,7 +3,7 @@
  * search field, and a model's row with what it can see and hear. The workspace model button (`AgentChip`) and every
  * field-based model picker (`ModelSelectorPicker`) draw the same selector from them.
  */
-import { useRef, useState, type Ref } from "react";
+import { useLayoutEffect, useRef, useState, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { chooseListener, chooseWatcher, inspectSelectedModels, modelAbilities, modelInputModalities, type AgentHost, type AgentId, type Listener, type MediaModelSetting, type ModelAbilities, type TaskModelType } from "@scarlet/shared";
 import { useFloatingPosition } from "../../lib/uiHooks";
@@ -11,59 +11,63 @@ import { AGENT_LABEL, type OnlineAgent } from "../../stores/hosts";
 import type { ModelChoice } from "../../stores/modelPicker";
 import { Icon } from "../ui/primitives";
 import { FavoriteButton } from "./FavoriteButton";
-import { ProviderIcon, type ModelScope } from "./ModelProviders";
-import { LOW_QUOTA_THRESHOLD, formatQuotaTooltip, isSubscriptionProvider, minRemainingPercent } from "./subscriptionQuota";
+import { ProviderIcon } from "./ModelProviders";
+import { formatQuotaTooltip, isSubscriptionProvider } from "./subscriptionQuota";
+
+export type PickerScope = "all" | AgentId;
 
 /** The rows a scope and a search show, favorites first. A search looks across every provider. */
-export function scopeModels(choices: ModelChoice[], favorites: readonly string[], search: string, active: ModelScope) {
+export function scopeModels(choices: ModelChoice[], favorites: readonly string[], search: string, active: PickerScope, openingKey?: string) {
   const query = search.trim().toLowerCase();
   const matches = choices.filter((m) => `${AGENT_LABEL[m.agent]} ${m.label} ${m.model ?? ""}`.toLowerCase().includes(query));
-  const scoped = query || active === "all" ? matches
-    : active === "favorites" ? matches.filter((m) => favorites.includes(m.key))
-    : matches.filter((m) => m.agent === active);
+  const scoped = query || active === "all" ? matches : matches.filter((m) => m.agent === active);
+  // Keep the opening choice near the top without moving a row out from under a click.
+  const first = scoped.findIndex(m => m.key === openingKey);
+  if (first > 0) scoped.unshift(...scoped.splice(first, 1));
   return {
     query,
     scoped,
     favRows: scoped.filter((m) => favorites.includes(m.key)),
     otherRows: scoped.filter((m) => !favorites.includes(m.key)),
-    multiProvider: Boolean(query) || active === "all" || active === "favorites",
+    multiProvider: Boolean(query) || active === "all",
   };
 }
 
-/** The selector's top bar: All, Favorites and a button for each provider, then search, then `children` (the chat's gear). */
+/** The selector's top bar: All, connected providers, search and optional settings. */
 export function ModelScopeBar({ providers, agents, active, onScope, onSearch, children }: {
   providers: AgentId[];
   agents: OnlineAgent[];
-  active: ModelScope;
-  onScope(scope: ModelScope): void;
+  active: PickerScope;
+  onScope(scope: PickerScope): void;
   onSearch(): void;
   children?: React.ReactNode;
 }) {
+  const rail = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    // A narrow picker may start on a provider beyond the visible end of the strip.
+    const strip = rail.current;
+    const tab = strip?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (strip && tab) {
+      const bounds = strip.getBoundingClientRect();
+      const button = tab.getBoundingClientRect();
+      if (button.right > bounds.right) strip.scrollLeft += button.right - bounds.right;
+      if (button.left < bounds.left) strip.scrollLeft -= bounds.left - button.left;
+    }
+  }, [active, providers.length]);
+
   return <>
-    <div role="group" aria-label="Providers" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+    <div ref={rail} role="group" aria-label="Providers" className="flex min-w-0 flex-1 items-center gap-2.5 overflow-x-auto">
       <button
         type="button"
         aria-pressed={active === "all"}
         onClick={() => onScope("all")}
-        className={`flex h-[26px] shrink-0 items-center rounded-md px-2 text-[11.5px] font-medium transition-colors ${active === "all" ? "bg-raised text-fg" : "text-muted hover:bg-raised/60 hover:text-fg"}`}
+        className={`flex h-[26px] shrink-0 items-center rounded-md px-2.5 text-[12.5px] font-medium transition-colors ${active === "all" ? "bg-raised text-fg" : "text-muted hover:bg-raised/60 hover:text-fg"}`}
       >
         All
-      </button>
-      <button
-        type="button"
-        aria-label="Favorites"
-        title="Favorites"
-        aria-pressed={active === "favorites"}
-        onClick={() => onScope("favorites")}
-        className={`flex size-[26px] shrink-0 items-center justify-center rounded-md transition-colors ${active === "favorites" ? "bg-raised text-fg" : "text-muted hover:bg-raised/60 hover:text-fg"}`}
-      >
-        <Icon name="star" size={12} />
       </button>
       {providers.map((id) => {
         const agentInfo = agents.find((a) => a.id === id);
         const quota = agentInfo && isSubscriptionProvider(agentInfo) ? agentInfo.quota : undefined;
-        const minPct = minRemainingPercent(quota, { agentId: id });
-        const isLow = minPct !== undefined && minPct < LOW_QUOTA_THRESHOLD;
         const pillTitle = formatQuotaTooltip(AGENT_LABEL[id], quota, { agentId: id });
         return (
           <button
@@ -73,27 +77,14 @@ export function ModelScopeBar({ providers, agents, active, onScope, onSearch, ch
             title={pillTitle}
             aria-pressed={active === id}
             onClick={() => onScope(id)}
-            className={`relative flex size-[26px] shrink-0 items-center justify-center rounded-md transition-colors ${active === id ? "bg-raised text-fg" : "text-muted opacity-75 hover:bg-raised/60 hover:opacity-100"}`}
+            className={`flex size-[26px] shrink-0 items-center justify-center rounded-md transition-colors ${active === id ? "bg-raised text-fg" : "text-muted hover:bg-raised/60"}`}
           >
-            <ProviderIcon id={id} size={14} />
-            {minPct !== undefined && (
-              <span
-                data-quota-bar={id}
-                data-low={isLow ? "true" : "false"}
-                className="pointer-events-none absolute bottom-[2px] left-[4px] right-[4px] h-[2px] overflow-hidden rounded-full bg-line/70"
-                aria-hidden="true"
-              >
-                <span
-                  className={`block h-full rounded-full ${isLow ? "bg-warn" : "bg-fg/55"}`}
-                  style={{ width: `${Math.max(4, Math.min(100, minPct))}%` }}
-                />
-              </span>
-            )}
+            <ProviderIcon id={id} size={15} />
           </button>
         );
       })}
     </div>
-    <div className="flex shrink-0 items-center gap-0.5 pl-1">
+    <div className="flex shrink-0 items-center gap-1.5 pl-1">
       <button
         type="button"
         aria-label="Search models"
@@ -101,7 +92,7 @@ export function ModelScopeBar({ providers, agents, active, onScope, onSearch, ch
         onClick={onSearch}
         className="flex size-[26px] items-center justify-center rounded-md text-muted hover:bg-raised hover:text-fg"
       >
-        <Icon name="search" size={13} />
+        <Icon name="search" size={15} />
       </button>
       {children}
     </div>
@@ -117,13 +108,13 @@ export function ModelSearch({ inputRef, value, onChange, onClose }: {
 }) {
   return (
     <label className="flex min-w-0 flex-1 items-center gap-2 pl-1 text-muted">
-      <Icon name="search" size={13} />
+      <Icon name="search" size={15} />
       <input
         type="search"
         ref={inputRef}
         aria-label="Search models"
         placeholder="Search models…"
-        className="min-w-0 flex-1 bg-transparent text-[13px] text-fg outline-none placeholder:text-dim"
+        className="min-w-0 flex-1 bg-transparent text-[13px] text-fg outline-none placeholder:text-dim [&::-webkit-search-cancel-button]:hidden"
         value={value}
         onChange={(e) => onChange(e.target.value)}
       />
@@ -290,7 +281,7 @@ function ModelAbilityIcons({ abilities }: { abilities: ModelAbilities }) {
   if (!shown) return null;
   return <>
     <span ref={ref} data-model-abilities aria-hidden
-      className="ml-auto flex shrink-0 items-center pl-2 text-dim transition-colors group-hover:text-muted"
+      className="ml-auto flex shrink-0 items-center text-muted opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
       onPointerEnter={e => { if (e.pointerType !== "touch") setOpen(true); }} onPointerLeave={() => setOpen(false)}>
       <Icon name={shown.icon} size={12} />
     </span>
@@ -327,12 +318,12 @@ export function ModelRow({ choice, selected, multiProvider, onPick, label, favor
         aria-label={`${AGENT_LABEL[choice.agent]} · ${label ?? choice.label}`}
         aria-description={abilities && abilitiesSentence(abilities)}
         onClick={onPick}
-        className={`flex min-w-0 flex-1 items-center gap-2 rounded-md py-1.5 pl-2.5 pr-1 text-left text-[13px] focus-visible:-outline-offset-2 ${selected ? "font-medium text-fg" : "text-muted group-hover:text-fg"}`}
+        className={`flex min-w-0 flex-1 items-center gap-2.5 rounded-md py-1.5 pl-2 pr-1 text-left text-[13.5px] leading-5 focus-visible:-outline-offset-2 ${selected ? "font-medium text-fg" : "text-muted group-hover:text-fg group-focus-within:text-fg"}`}
       >
         <span className="flex w-3 shrink-0 items-center justify-center">
           {selected && <Icon name="check" size={12} />}
         </span>
-        {multiProvider && <span className="shrink-0 opacity-85"><ProviderIcon id={choice.agent} size={13} /></span>}
+        {multiProvider && <span className="shrink-0 opacity-85"><ProviderIcon id={choice.agent} size={14} /></span>}
         <span className="truncate">{label ?? choice.label}</span>
         {abilities && <ModelAbilityIcons abilities={abilities} />}
       </button>
