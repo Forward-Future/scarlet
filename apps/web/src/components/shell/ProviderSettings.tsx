@@ -6,7 +6,7 @@ import { desktop, isDesktop, type ProviderSettingsView } from "../../lib/desktop
 import { isComposing } from "../../lib/hotkeys";
 import { isConfiguredAgent, useHostsStore } from "../../stores/hosts";
 import { ProviderIcon } from "../agent/ModelProviders";
-import { AgentSignIn, AgentUpdate, authLabel, canSignIn, SIGN_IN_ORDER, useLocalHost } from "./AgentSignIn";
+import { AgentSignIn, AgentUpdate, authLabel, canSignIn, SIGN_IN_ORDER, UpdateAllProviders, useLocalHost } from "./AgentSignIn";
 import { ConfirmDialog, InlineError, Loading, SectionTitle, Toggle } from "../ui/primitives";
 
 const ROWS: ExtraProvider[] = ["ollama", "lmstudio", "openrouter", "custom"];
@@ -165,10 +165,13 @@ export function ProviderSettings() {
   return (
     <section className="card p-5" id="hosts" aria-labelledby="providers-heading">
       <SectionTitle><span id="providers-heading">Providers</span></SectionTitle>
-      <p className="text-[13px] text-muted mb-4">Sign in or re-sign in to Claude Code, Codex or Gemini, or connect local and custom model servers. Each appears in the model selector once it’s ready.</p>
+      <p className="text-[13px] text-muted mb-4">Sign in with your subscription or connect a local or custom server. A green dot means you’re connected.</p>
       {showSignIn && (
         <div className="mb-5" data-provider-group="sign-in">
-          <h3 className="eyebrow border-b border-line py-2">Sign in</h3>
+          <div className="flex items-center justify-between gap-2 border-b border-line py-2">
+            <h3 className="eyebrow">Sign in</h3>
+            <UpdateAllProviders agents={signInAgents} />
+          </div>
           {host?.error && <div className="mt-2"><InlineError>{host.error}</InlineError></div>}
           {!host ? (
             <div className="py-3"><Loading /></div>

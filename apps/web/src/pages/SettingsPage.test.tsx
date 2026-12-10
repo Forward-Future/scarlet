@@ -675,7 +675,7 @@ it("says on Models what is true signed in or not: no models until Claude Code or
   }
 });
 
-it("shows disconnected provider sign-in and Sign in again right inside Settings → Models on desktop", async () => {
+it("shows disconnected provider sign-in and Switch account right inside Settings → Models on desktop", async () => {
   const prevHosts = useHostsStore.getState();
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
   const claude = { id: "claude" as const, installed: true, loggedIn: true, auth: "subscription" as const, plan: "max", models: ["opus"], modelLabels: { opus: "Opus 5.5" } };
@@ -706,6 +706,7 @@ it("shows disconnected provider sign-in and Sign in again right inside Settings 
     await open("/settings#models");
     await act(async () => {});
     expect(el.querySelector("#providers-heading")?.textContent).toBe("Providers");
+    expect(el.querySelector('[data-provider-group="sign-in"]')?.textContent).toContain("Switch account");
     const geminiRow = el.querySelector('[data-provider-group="sign-in"] [data-provider="gemini"]')!;
     expect(geminiRow.textContent).toContain("Not signed in");
     const signInBtn = [...geminiRow.querySelectorAll("button")].find(b => b.textContent?.trim() === "Sign in with Google")!;

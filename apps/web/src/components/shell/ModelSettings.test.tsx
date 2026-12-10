@@ -491,7 +491,7 @@ it("offers sign-in in the model selector only for disconnected providers", async
     expect(tabs.map(b => b.textContent?.trim())).toEqual(["Claude Code", "Gemini"]);
     expect(tabs[1]?.getAttribute("title")).toBe("Gemini · Not signed in");
     expect(tabs[1]?.getAttribute("aria-description")).toBe("Not signed in");
-    expect(button("Sign in again")).toBeUndefined();
+    expect(button("Switch account")).toBeUndefined();
     expect(button("Sign in with Claude")).toBeUndefined();
     expect(button("Sign in with Google")).toBeUndefined();
     // Selecting disconnected Gemini shows its disconnected panel with one-click Sign in with Google.
