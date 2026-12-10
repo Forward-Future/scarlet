@@ -6,9 +6,6 @@ on:
       release:
         required: true
         type: boolean
-      macos_signing:
-        required: true
-        type: boolean
       windows_signing:
         required: true
         type: boolean
@@ -58,12 +55,12 @@ jobs:
             arch: x64
           - name: macOS Apple Silicon
             os: macos-15
-            sign: ${{ inputs.macos_signing }}
+            sign: ${{ inputs.release }}
             triple: aarch64-apple-darwin
             arch: arm64
           - name: macOS Intel
             os: macos-15-intel
-            sign: ${{ inputs.macos_signing }}
+            sign: ${{ inputs.release }}
             triple: x86_64-apple-darwin
             arch: x86_64
     env:

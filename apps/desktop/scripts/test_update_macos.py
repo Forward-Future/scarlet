@@ -77,17 +77,132 @@ class UpdateTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
         replacements = patch.multiple(updater, APP=root / "Scarlet.app", PENDING=root / "pending", LOG=root, CACHE=root,
-                                      FAILED={})
+                                      AGENT=root / "agent.plist", HELPER=root / "helper.py", FAILED={})
         replacements.start()
         self.addCleanup(replacements.stop)
+        # Use a real signature and a test-only requirement for fixtures without the private release key.
+        self.release_requirement = updater.SIGNING_REQUIREMENT
+        requirement = patch.object(updater, "SIGNING_REQUIREMENT", 'identifier "com.forwardfuture.scarlet"')
+        requirement.start()
+        self.addCleanup(requirement.stop)
         for bundle, commit in [(updater.APP, "a" * 40), (updater.PENDING, "b" * 40)]:
             contents = bundle / "Contents"
             (contents / "MacOS").mkdir(parents=True)
             info = {"CFBundleIdentifier": "com.forwardfuture.scarlet", "CFBundleExecutable": "scarlet-desktop",
-                    "CFBundlePackageType": "APPL", "ScarletSourceRevision": commit}
+                    "CFBundlePackageType": "APPL", "ScarletSourceRevision": commit, "CFBundleShortVersionString": "0.1.1"}
             (contents / "Info.plist").write_bytes(plistlib.dumps(info))
             shutil.copy("/usr/bin/true", contents / "MacOS/scarlet-desktop")
             subprocess.run(["codesign", "--force", "--sign", "-", bundle], check=True, stderr=subprocess.DEVNULL)
+
+    def test_only_the_scarlet_developer_id_can_build_an_update(self):
+        identity = "Developer ID Application: Forward Future, Inc. (7QD2M4T98P)"
+        other = '  1) ' + 'A' * 40 + ' "Developer ID Application: Someone Else (ZZZZZZZZZZ)"'
+        development = '  2) ' + 'B' * 40 + ' "Apple Development: Local (7QD2M4T98P)"'
+        with patch.object(updater, "output", return_value=other + "\n" + development), \
+                patch.object(updater, "stop_service") as stop, self.assertRaisesRegex(ValueError, "Developer ID"):
+            updater.configure(True)
+        stop.assert_not_called()
+        with patch.object(updater, "output", return_value=other + '\n  3) ' + 'C' * 40 + f' "{identity}"'):
+            self.assertEqual(updater.signing_identity(), identity)
+
+    def test_ad_hoc_update_is_rejected_even_when_its_signature_is_intact(self):
+        with patch.object(updater, "SIGNING_REQUIREMENT", self.release_requirement), \
+                patch.object(updater, "busy", return_value=False), self.assertRaisesRegex(ValueError, "Developer ID"):
+            updater.install()
+        self.assertEqual(updater.revision(updater.APP), "a" * 40)
+        self.assertFalse(updater.PENDING.exists())
+
+    def test_an_untrusted_release_cannot_stop_the_old_updater(self):
+        with patch.object(updater, "SIGNING_REQUIREMENT", self.release_requirement), \
+                patch.object(updater, "stop_service") as stop, self.assertRaisesRegex(ValueError, "Developer ID"):
+            updater.configure(True, updater.PENDING)
+        stop.assert_not_called()
+        self.assertTrue(updater.PENDING.exists())
+
+    @staticmethod
+    def stamp_release(commit="b" * 40, version="0.1.2"):
+        info = updater.PENDING / "Contents/Info.plist"
+        info.write_bytes(plistlib.dumps(dict(plistlib.loads(info.read_bytes()), ScarletStableRelease=True,
+                                            ScarletSourceRevision=commit, CFBundleShortVersionString=version)))
+        subprocess.run(["codesign", "--force", "--sign", "-", updater.PENDING], check=True, stderr=subprocess.DEVNULL)
+
+    def release_commands(self, opened):
+        run = subprocess.run
+
+        def command(args, **kwargs):
+            if args[0] == "/usr/bin/open":
+                opened.append((updater.revision(updater.APP), updater.AGENT.exists()))
+            elif args[0] == "/usr/bin/lipo":
+                # The system fixture has an arm64e slice, while Scarlet ships plain arm64.
+                self.assertEqual(args[2:], ["-verify_arch", updater.platform.machine()])
+            elif args[0] not in ("/usr/sbin/spctl", "launchctl"):
+                return run(args, **kwargs)
+            return subprocess.CompletedProcess(args, 0)
+
+        return patch.object(subprocess, "run", side_effect=command)
+
+    def test_switch_on_quit_never_builds_and_removes_login_item(self):
+        self.stamp_release()
+        opened = []
+        with self.release_commands(opened), patch.object(updater, "stop_service"), patch.object(updater, "check") as check, \
+                patch.object(updater, "busy", return_value=False), patch.object(updater.signal, "signal"), patch.dict(os.environ):
+            updater.configure(True, updater.PENDING)
+            agent = plistlib.loads(updater.AGENT.read_bytes())
+            self.assertEqual(agent["KeepAlive"], {"SuccessfulExit": False})
+            self.assertEqual(agent["ProgramArguments"][-2:], ["watch", "b" * 40])
+            updater.watch("b" * 40)
+            check.assert_not_called()
+        self.assertTrue(updater.installed("b" * 40, True))
+        self.assertFalse(updater.AGENT.exists())
+        self.assertFalse(updater.PENDING.exists())
+        self.assertEqual(opened, [])
+
+    def test_switch_on_restart_even_at_the_same_revision(self):
+        commit = updater.revision(updater.APP)
+        self.stamp_release(commit, "0.1.1")
+        updater.AGENT.touch()
+        intent = updater.CACHE / "restart"
+        intent.write_text(commit)
+        opened = []
+        with self.release_commands(opened), patch.object(updater, "busy", return_value=False):
+            updater.handoff(updater.Attendant(), intent, commit)
+        self.assertTrue(updater.installed(commit, True))
+        self.assertFalse(intent.exists())
+        self.assertEqual(opened, [(commit, False)])
+
+    def test_switch_rejects_local_builds_and_rollbacks(self):
+        with self.release_commands([]), patch.object(updater, "stop_service") as stop:
+            with self.assertRaisesRegex(ValueError, "stable release"):
+                updater.configure(True, updater.PENDING)
+            self.stamp_release(version="0.1.0")
+            with self.assertRaisesRegex(ValueError, "older"):
+                updater.configure(True, updater.PENDING)
+            stop.assert_not_called()
+
+    def test_failed_handoff_retires_instead_of_restarting_forever(self):
+        updater.AGENT.touch()
+        with patch.object(updater.signal, "signal"), patch.dict(os.environ), patch.object(updater, "log") as log:
+            updater.watch("c" * 40)
+        self.assertFalse(updater.AGENT.exists())
+        self.assertIn("Stage a verified release again", log.call_args.args[0])
+        self.assertEqual(updater.revision(updater.APP), "a" * 40)
+
+    def test_same_revision_is_not_current_with_a_different_signer(self):
+        self.stamp_release()
+        shutil.rmtree(updater.APP)
+        shutil.copytree(updater.PENDING, updater.APP)
+        with patch.object(updater, "SIGNING_REQUIREMENT", self.release_requirement):
+            self.assertFalse(updater.installed("b" * 40, True))
+            self.assertFalse(updater.installed("b" * 40))
+
+    def test_release_is_verified_again_at_install(self):
+        self.stamp_release()
+        updater.AGENT.touch()
+        with patch.object(updater, "SIGNING_REQUIREMENT", self.release_requirement), \
+                patch.object(updater, "busy", return_value=False), self.assertRaisesRegex(ValueError, "Developer ID"):
+            updater.install("b" * 40)
+        self.assertEqual(updater.revision(updater.APP), "a" * 40)
+        self.assertTrue(updater.AGENT.exists())
 
     def watch(self):
         """The worker's loop, kept from taking over this process's signals and environment."""
@@ -491,7 +606,7 @@ class UpdateTest(unittest.TestCase):
 
         fixture_root = Path(__file__).resolve().parents[3]
         files = [".gitignore", "package.json", "apps/desktop/src-tauri/Cargo.toml", "apps/desktop/src-tauri/Cargo.lock",
-                 "apps/desktop/src-tauri/Info.plist", "apps/desktop/src-tauri/tauri.conf.json",
+                 "apps/desktop/src-tauri/Info.plist", "apps/desktop/src-tauri/tauri.conf.json", "apps/desktop/src-tauri/tauri.local-media.conf.json",
                  "apps/server/src/telemetry/config.ts", "apps/agent/src/modelCatalog.ts", "packages/mcp/src/server.ts",
                  updater.VERSION_SCRIPT]
         files += [str(pack.relative_to(fixture_root)) for scope in ("packages", "apps")
@@ -525,6 +640,9 @@ class UpdateTest(unittest.TestCase):
             if args[0] == "git" or args[:2] == ("node", updater.VERSION_SCRIPT):
                 subprocess.run(args, cwd=source, check=True, stdout=subprocess.DEVNULL)
             elif "tauri" in args:
+                config = json.loads(args[args.index("--config") + 1])
+                self.assertEqual(config["bundle"]["macOS"]["signingIdentity"], "Test Developer ID")
+                self.assertIn("binaries/ffmpeg", config["bundle"]["externalBin"])
                 self.assertEqual({f.name: f.read_text() for f in binaries.glob("*")}, {name: name for name in cached})
                 config = json.loads((source / "apps/desktop/src-tauri/tauri.conf.json").read_text())
                 self.assertEqual(config["version"], version)
@@ -534,6 +652,7 @@ class UpdateTest(unittest.TestCase):
                 (candidate / "Contents/Info.plist").write_bytes(plistlib.dumps(metadata))
 
         with patch.multiple(updater, SOURCE=source, node_bin=lambda: node.parent, compact_bundle=lambda run, app: None,
+                            signing_identity=lambda: "Test Developer ID", verify_signer=lambda app: None,
                             swap_in=lambda a, b: a.rename(root / "done.app")):
             updater.assemble(run, progress, rev, candidate)
             self.assertEqual(git("status", "--porcelain"), "")

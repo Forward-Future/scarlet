@@ -6,7 +6,7 @@ require "tmpdir"
 
 class DesktopPermissionsTest < Minitest::Test
   MAIN_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-  STABLE_RELEASE = "#{MAIN_PUSH} && (needs.version.outputs.signing == 'true' || needs.version.outputs.signing == 'updater-signed' || needs.version.outputs.signing == 'macos-signed')"
+  STABLE_RELEASE = "#{MAIN_PUSH} && (needs.version.outputs.signing == 'true' || needs.version.outputs.signing == 'macos-signed')"
 
   def setup
     workflows = File.expand_path("../workflows", __dir__)
@@ -170,10 +170,10 @@ class DesktopPermissionsTest < Minitest::Test
   end
 
   def test_stable_builds_serialize_in_one_slot_and_share_one_publish_queue
-    cancel_condition = "github.event_name == 'push' && github.run_attempt == '1' && vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed' && vars.SCARLET_STABLE_RELEASES != 'macos-signed'"
+    cancel_condition = "github.event_name == 'push' && github.run_attempt == '1' && vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'macos-signed'"
     group = @entry.dig("concurrency", "group")
     assert_includes group, "(github.event_name != 'push' || github.run_attempt != '1') && github.run_id"
-    assert_includes group, "(vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed' && vars.SCARLET_STABLE_RELEASES != 'macos-signed') && github.ref"
+    assert_includes group, "(vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'macos-signed') && github.ref"
     assert_includes group, "'stable'"
     assert_equal "${{ #{cancel_condition} }}", @entry.fetch("concurrency").fetch("cancel-in-progress")
     assert_equal({"group" => "publish-desktop-stable", "queue" => "max"}, @jobs.dig("publish", "concurrency"))
@@ -235,16 +235,35 @@ class DesktopPermissionsTest < Minitest::Test
 
   def test_mac_signing_can_publish_without_granting_windows_the_release_environment
     resolve = @jobs.fetch("version").fetch("steps").last
-    assert_includes resolve.fetch("run"), 'true|updater-signed|macos-signed) echo "signing=$SIGNING"'
-    assert_equal "${{ needs.version.outputs.signing == 'true' || needs.version.outputs.signing == 'macos-signed' }}",
-      @jobs.dig("build", "with", "macos_signing")
+    assert_includes resolve.fetch("run"), 'true|macos-signed) echo "signing=$SIGNING"'
+    refute_includes resolve.fetch("run"), "updater-signed"
     assert_equal "${{ needs.version.outputs.signing == 'true' }}", @jobs.dig("build", "with", "windows_signing")
     targets = @build.dig("strategy", "matrix", "include")
     targets.each do |target|
-      expected = target.fetch("triple").end_with?("-apple-darwin") ? "macos_signing" : "windows_signing"
+      expected = target.fetch("triple").end_with?("-apple-darwin") ? "release" : "windows_signing"
       assert_equal "${{ inputs.#{expected} }}", target.fetch("sign")
     end
     assert_equal "${{ needs.version.outputs.signing }}", @jobs.fetch("publish").fetch("steps").last.dig("env", "RELEASE_SIGNING")
+  end
+
+  def test_mac_releases_keep_the_same_identity_and_seal_the_main_revision
+    signer = File.expand_path("../scripts/sign-macos-release.sh", __dir__)
+    script = File.read(signer)
+    env = %w[APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD].to_h { |key| [key, "unused"] }
+    # No external command should run with a different Apple team.
+    env.merge!("PATH" => "", "APPLE_SIGNING_IDENTITY" => "Developer ID Application: Test",
+               "APPLE_TEAM_ID" => "OTHERTEAM1", "GITHUB_SHA" => "a" * 40)
+    out, _, status = Open3.capture3(env, "/bin/bash", signer)
+    refute status.success?
+    assert_includes out, "Apple team"
+    assert_includes script, '[[ "$APPLE_TEAM_ID" == "7QD2M4T98P" ]]'
+    assert_includes script, 'identifier "com.forwardfuture.scarlet"'
+    assert_includes script, 'certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+    assert_operator script.index('plutil -insert ScarletSourceRevision -string "$GITHUB_SHA"'), :<, script.index("tauri bundle")
+    assert_operator script.index('plutil -insert ScarletStableRelease -bool true'), :<, script.index("tauri bundle")
+    revision = '$(plutil -extract ScarletSourceRevision raw -o - "$app/Contents/Info.plist") == "$GITHUB_SHA"'
+    stable = '$(plutil -extract ScarletStableRelease raw -expect bool -o - "$app/Contents/Info.plist") == true'
+    [revision, stable].each { |check| assert_operator script.index("tauri bundle"), :<, script.index(check) }
   end
 
   def test_mac_signing_checks_native_libraries_in_every_runtime_before_bundling

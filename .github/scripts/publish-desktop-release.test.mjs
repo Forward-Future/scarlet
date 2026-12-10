@@ -117,28 +117,20 @@ test("drafts, previews and numerically older releases do not block a new stable 
   assert.deepEqual(remote.publication, { draft: false, make_latest: "true" });
 });
 
-test("the updater-signed release discloses OS signing and includes the same verified update feed", async t => {
-  const remote = await fixture(t);
-  await remote.publish({ signing: "updater-signed" });
-  assert.match(remote.release.body, /ad hoc signed and have not been notarized by Apple/);
-  assert.match(remote.release.body, /Both Windows installers are unsigned/);
-  assert.match(remote.release.body, /Restart to update/);
-  assert.match(remote.release.body, /0\.1\.20.*once/);
-  assert.ok(remote.assets.some(asset => asset.name === "latest.json"));
-});
-
 test("the macos-signed release warns only Windows users and includes the verified update feed", async t => {
   const remote = await fixture(t);
   await remote.publish({ signing: "macos-signed" });
   assert.match(remote.release.body, /signed with Developer ID and notarized by Apple/);
+  assert.match(remote.release.body, /Restart to update/);
+  assert.match(remote.release.body, /0\.1\.20.*once/);
   assert.match(remote.release.body, /Both Windows installers are unsigned\. Windows may display a publisher warning/);
   assert.doesNotMatch(remote.release.body, /ad hoc signed|not been notarized|Your operating system may display/);
   assert.ok(remote.assets.some(asset => asset.name === "latest.json"));
 });
 
-test("refuses to publish with a missing or unrecognized signing mode", async t => {
+test("refuses to publish without Mac signing or with an unrecognized signing mode", async t => {
   const remote = await fixture(t);
-  for (const signing of [undefined, "false", "unknown"]) {
+  for (const signing of [undefined, "false", "updater-signed", "unknown"]) {
     await assert.rejects(remote.publish({ signing }), /RELEASE_SIGNING/);
   }
   assert.deepEqual(remote.writes, []);
