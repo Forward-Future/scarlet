@@ -1,5 +1,5 @@
 import {
-  chooseImageGenerator, chooseListener, chooseWatcher, mediaModelProfiles, supportedOptions,
+  chooseImageGenerator, chooseListener, chooseWatcher, imageGeneratorForAgent, mediaModelProfiles, supportedOptions,
   type AgentAvailability, type Listener, type Task,
 } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
@@ -9,6 +9,7 @@ const selectors = { listening: chooseListener, watching: chooseWatcher, imageGen
 const onlineAgents = (ctx: Ctx) => hostsWithOnline(ctx).filter(h => h.online).flatMap(h => h.agents);
 
 function named(agents: AgentAvailability[], by: Listener): Listener {
+  if (by.label) return by;
   const label = by.model ? agents.find(a => a.id === by.agent && a.modelLabels?.[by.model!])?.modelLabels?.[by.model] : undefined;
   return label ? { ...by, label } : by;
 }
@@ -28,6 +29,8 @@ export function sameHelper(task: Task, by: Listener): boolean {
   return task.agent === by.agent && task.model === by.model && task.effort === by.effort && task.serviceTier === by.serviceTier;
 }
 
-export function helperUsed(ctx: Ctx, { agent, model, effort, serviceTier }: Task): Listener {
-  return named(onlineAgents(ctx), { agent, ...(model && { model }), ...(effort && { effort }), ...(serviceTier && { serviceTier }) });
+export function helperUsed(ctx: Ctx, { kind, agent, model, effort, serviceTier }: Task): Listener {
+  const by = { agent, ...(model && { model }), ...(effort && { effort }), ...(serviceTier && { serviceTier }) };
+  const generator = kind === "image_generate" ? imageGeneratorForAgent(agent) : undefined;
+  return generator ? { ...by, label: generator.label } : named(onlineAgents(ctx), by);
 }

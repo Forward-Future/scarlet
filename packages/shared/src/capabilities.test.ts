@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AGENT_LABEL, AgentAvailability } from "./agents.js";
-import { agentCapabilities, canHear, harnessGeneratesImages, harnessResumes, modelAbilities, modelInputModalities, modelSeesImages, chooseImageGenerator, chooseListener, chooseWatcher, hearingModels, imageGenerationModels, listenerAmong, modelHearsAudioFiles, modelWatchesVideoFiles, toolWait, watchingModels, workspaceCapabilities } from "./capabilities.js";
+import { listenerKey, agentCapabilities, canHear, harnessGeneratesImages, harnessResumes, modelAbilities, modelInputModalities, modelSeesImages, chooseImageGenerator, chooseListener, chooseWatcher, hearingModels, imageGenerationModels, listenerAmong, modelHearsAudioFiles, modelWatchesVideoFiles, toolWait, watchingModels, workspaceCapabilities } from "./capabilities.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -272,20 +272,25 @@ describe("image generation helper selection", () => {
     }
   });
 
-  it("lists only signed-in Gemini entries and respects auto, off, and explicit choices", () => {
+  it("lists the built-in generator once, keeping the session model separate", () => {
     const hosts = [
       { id: "claude", installed: true, loggedIn: true, models: ["editor-a"] },
       { id: "codex", installed: true, loggedIn: true, models: ["editor-b"] },
       { id: "gemini", installed: true, loggedIn: true, model: "helper-a", models: ["helper-a", "helper-b"] },
     ];
-    expect(imageGenerationModels(hosts)).toEqual([
-      { agent: "gemini", model: "helper-a" },
-      { agent: "gemini", model: "helper-b" },
-    ]);
-    expect(chooseImageGenerator(hosts, "auto")).toEqual({ agent: "gemini", model: "helper-a" });
-    expect(chooseImageGenerator([{ id: "gemini", installed: true, loggedIn: true }], "auto")).toEqual({ agent: "gemini" });
+    const generator = { agent: "gemini", label: "Nano Banana" };
+    expect(imageGenerationModels([...hosts, ...hosts])).toEqual([generator]);
+    const withoutCatalog = [{ id: "gemini", installed: true, loggedIn: true }];
+    expect(imageGenerationModels(withoutCatalog)).toEqual([generator]);
+    expect(chooseImageGenerator(withoutCatalog)).toEqual(generator);
+    expect(chooseImageGenerator(hosts, "auto")).toEqual({ ...generator, model: "helper-a" });
+    expect(chooseImageGenerator(hosts, listenerKey(generator))).toEqual({ ...generator, model: "helper-a" });
     expect(chooseImageGenerator(hosts, "off")).toBeUndefined();
-    expect(chooseImageGenerator(hosts, "gemini:helper-b")).toEqual({ agent: "gemini", model: "helper-b" });
+    expect(chooseImageGenerator(hosts, "gemini:helper-b")).toEqual({ ...generator, model: "helper-b" });
+    expect(chooseImageGenerator(hosts, { model: "gemini:helper-b", effort: "high", serviceTier: "fast" }))
+      .toEqual({ ...generator, model: "helper-b", effort: "high", serviceTier: "fast" });
+    expect(chooseImageGenerator(hosts, { model: "gemini:default", effort: "low" }))
+      .toEqual({ ...generator, model: "helper-a", effort: "low" });
     expect(chooseImageGenerator(hosts, "gemini:missing-helper")).toBeUndefined();
     expect(chooseImageGenerator(hosts, "claude:editor-a")).toBeUndefined();
 

@@ -411,7 +411,7 @@ it("lets the editor pick Hearing and Vision models inside Task models, or turn e
   }
 });
 
-it("lets the editor configure Image generation (Automatic, Off, or a signed-in helper)", async () => {
+it("shows only image generators, including when an earlier selection named a chat model", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const oldHosts = useHostsStore.getState();
   const host = buildDb().hosts[0]!;
@@ -439,23 +439,46 @@ it("lets the editor configure Image generation (Automatic, Off, or a signed-in h
   try {
     await show([claude]);
     expect(shown("image-generation-model")).toBe("None");
-    expect(status("image-generation-heading")).toContain("Sign in to Gemini so Scarlet can generate illustrations and props");
+    expect(status("image-generation-heading")).toContain("Sign in to Gemini to generate images with Nano Banana");
 
     await show([claude, gemini]);
-    expect(shown("image-generation-model")).toBe("Helper A");
+    expect(shown("image-generation-model")).toBe("Nano Banana");
     expect(status("image-generation-heading")).toContain("generates custom illustrations");
 
     await act(async () => container.querySelector<HTMLButtonElement>("#image-generation-model")!.click());
     const dialog = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Model selector"]')!;
     expect(dialog).not.toBeNull();
     const options = [...dialog.querySelectorAll<HTMLElement>('[aria-label="Models"] [role="radio"]')].map(o => o.getAttribute("aria-label") ?? o.textContent);
-    expect(options).toEqual(["AutomaticHelper A", "OffDon’t generate images", "Gemini · Helper A", "Gemini · Helper B"]);
+    expect(options).toEqual(["AutomaticNano Banana", "OffDon’t generate images", "Gemini · Nano Banana"]);
 
-    await act(async () => dialog.querySelector<HTMLElement>('[role="radio"][aria-label="Gemini · Helper B"]')!.click());
-    expect(update).toHaveBeenLastCalledWith({ imageGeneration: "gemini:helper-b" });
-    expect(status("image-generation-heading")).toContain("Helper B generates custom illustrations");
+    expect(dialog.querySelector("[data-model-abilities]")).toBeNull();
+    await act(async () => dialog.querySelector<HTMLElement>('[role="radio"][aria-label="Gemini · Nano Banana"]')!.click());
+    expect(update).toHaveBeenLastCalledWith({ imageGeneration: "gemini:default" });
+    expect(status("image-generation-heading")).toContain("Nano Banana generates custom illustrations");
+    expect(shown("image-generation-model")).toBe("Nano Banana");
 
-    const offOption = [...dialog.querySelectorAll<HTMLElement>('[aria-label="Models"] [role="radio"]')].find(o => o.textContent?.startsWith("Off"))!;
+    saved.imageGeneration = { model: "gemini:helper-b", effort: "high" };
+    const tuned = { ...gemini, modelOptions: {
+      "helper-b": { efforts: [{ id: "low" }, { id: "high" }], speeds: [], inputModalities: ["video", "audio"] },
+    } };
+    await show([claude, tuned]);
+    expect(shown("image-generation-model")).toContain("Nano Banana");
+    expect(shown("image-generation-model")).toContain("High");
+    await act(async () => container.querySelector<HTMLButtonElement>("#image-generation-model")!.click());
+    const reopened = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Model selector"]')!;
+    expect(reopened.querySelector('[role="radio"][aria-checked="true"]')?.textContent).toBe("Nano Banana");
+    expect(reopened.textContent).not.toContain("Helper B");
+    expect(reopened.querySelector("[data-model-abilities]")).toBeNull();
+    await act(async () => reopened.querySelector<HTMLButtonElement>('[aria-label^="Tune "]')!.click());
+    await act(async () => reopened.querySelector<HTMLButtonElement>('[aria-label="Effort"] [role="radio"]:first-child')!.click());
+    expect(update).toHaveBeenLastCalledWith({ imageGeneration: { model: "gemini:helper-b", effort: "low" } });
+    await show([claude]);
+    expect(shown("image-generation-model")).toBe("Nano Banana (not signed in)");
+    await show([claude, { ...gemini, models: ["helper-a"] }]);
+    expect(shown("image-generation-model")).toBe("Previous selection (unavailable)");
+
+    await act(async () => container.querySelector<HTMLButtonElement>("#image-generation-model")!.click());
+    const offOption = [...container.querySelectorAll<HTMLElement>('[aria-label="Models"] [role="radio"]')].find(o => o.textContent?.startsWith("Off"))!;
     await act(async () => offOption.click());
     expect(update).toHaveBeenLastCalledWith({ imageGeneration: "off" });
     expect(status("image-generation-heading")).toContain("Off: Scarlet only uses your footage, web captures, and drawn motion graphics.");
@@ -562,7 +585,7 @@ it.each(["listening", "watching", "imageGeneration"] as const)("saves and restor
     await click('[aria-label^="Tune "]');
     await click('[aria-label="Effort"] [role="radio"]:last-child');
     await click('[aria-label="Speed"] [role="radio"]:last-child');
-    expect(saved).toEqual({ ...original, [key]: { model: `${provider.id}:${model}`, effort: "second", serviceTier: "express" } });
+    expect(saved).toEqual({ ...original, [key]: { model: `${provider.id}:${key === "imageGeneration" ? "default" : model}`, effort: "second", serviceTier: "express" } });
     await mount(2);
     expect(field().textContent).toContain("Second");
     await act(async () => field().click());

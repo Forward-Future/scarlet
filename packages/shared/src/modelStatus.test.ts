@@ -199,6 +199,7 @@ describe("inspectSelectedModels", () => {
       role: "imageGeneration",
       agent: "gemini",
       model: "helper-a",
+      modelLabel: "Nano Banana",
       reason: "signed_out",
       explicit: true,
     }));

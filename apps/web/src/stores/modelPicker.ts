@@ -11,6 +11,7 @@ export interface ModelChoice {
   name: string;
   label: string;
   custom?: boolean;
+  imageGenerator?: boolean;
   defaultEffort?: string;
   profiles: ModelOptions[];
 }

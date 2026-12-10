@@ -310,7 +310,11 @@ export function mediaModelProfiles(agents: readonly AgentAvailability[], by: Lis
 function selectedHelper(models: Listener[], setting: MediaModelSetting): Listener | undefined {
   const key = mediaModelKey(setting);
   const chosen = models.find(l => listenerKey(l) === key);
-  if (!chosen || typeof setting === "string") return chosen;
+  return chosen && withTuning(chosen, setting);
+}
+
+function withTuning(chosen: Listener, setting: MediaModelSetting): Listener {
+  if (typeof setting === "string") return chosen;
   const { effort, serviceTier } = setting;
   return { ...chosen, ...(effort && { effort }), ...(serviceTier && { serviceTier }) };
 }
@@ -384,9 +388,17 @@ export function chooseWatcher(agents: ReadonlyArray<SignedInAgent>, setting: Med
   return selectedHelper(models, setting);
 }
 
-/** Whether a signed-in agent's harness provides built-in image generation. */
+/** These generators run inside the provider. Their names aren't session model IDs. */
+export const IMAGE_GENERATORS = [
+  { agent: "gemini", label: "Nano Banana" },
+] as const;
+
+export function imageGeneratorForAgent(agent: string | undefined) {
+  return IMAGE_GENERATORS.find(g => g.agent === agent);
+}
+
 export function harnessGeneratesImages(agent: string | undefined): boolean {
-  return agent === "gemini";
+  return !!imageGeneratorForAgent(agent);
 }
 
 /** One reference picture handed to `generateImage` from the project or the caller's folder. */
@@ -434,35 +446,24 @@ export type ImageGenerateResult =
   | { state: "failed"; error: string; by: Listener }
   | { state: "unavailable"; reason: string };
 
-/** Every signed-in entry whose harness supports built-in image generation, for the editor to pick from. */
-export function imageGenerationModels(agents: ReadonlyArray<SignedInAgent>): Listener[] {
-  const usable = agents.filter(a => a.installed && a.loggedIn !== false && harnessGeneratesImages(a.id));
-  const seen = new Set<string>();
-  const out: Listener[] = [];
-  for (const a of usable) {
-    const listed = [a.model, ...(a.models ?? [])].filter((m): m is string => !!m);
-    for (const model of listed) {
-      if (seen.has(`${a.id}:${model}`)) continue;
-      seen.add(`${a.id}:${model}`);
-      out.push({ agent: a.id, model });
-    }
-    if (!listed.length && !seen.has(`${a.id}:`)) {
-      seen.add(`${a.id}:`);
-      out.push({ agent: a.id });
-    }
-  }
-  return out;
+/** A generator appears once, even across several chat models or signed-in computers. */
+export function imageGenerationModels(agents: readonly SignedInAgent[]): Listener[] {
+  return IMAGE_GENERATORS.filter(g => agents.some(a => a.id === g.agent && a.installed && a.loggedIn !== false));
 }
 
-/**
- * The helper chosen for image generation under the editor's Image generation setting (`imageGeneration`).
- * A picked entry that isn't signed in now isn't silently swapped for another, and Settings says so.
- */
-export function chooseImageGenerator(agents: ReadonlyArray<SignedInAgent>, setting: MediaModelSetting = "auto"): Listener | undefined {
-  if (setting === "off") return undefined;
-  const models = imageGenerationModels(agents);
-  if (setting === "auto") return models[0];
-  return selectedHelper(models, setting);
+/** The session calls the built-in generator. Honor older settings that explicitly picked a session model. */
+export function chooseImageGenerator(agents: readonly SignedInAgent[], setting: MediaModelSetting = "auto"): Listener | undefined {
+  const key = mediaModelKey(setting);
+  if (key === "off") return undefined;
+  const generators = imageGenerationModels(agents);
+  const generator = key === "auto" ? generators[0] : generators.find(g => key.startsWith(g.agent + ":"));
+  if (!generator) return undefined;
+  const pinned = key === "auto" || key === listenerKey(generator) ? undefined : key.slice(generator.agent.length + 1);
+  const host = agents.find(a => a.id === generator.agent && a.installed && a.loggedIn !== false &&
+    (pinned === undefined || a.model === pinned || a.models?.includes(pinned)));
+  if (!host) return undefined;
+  const runner = pinned ?? host.model ?? host.models?.[0];
+  return withTuning(runner ? { ...generator, model: runner } : generator, setting);
 }
 
 export function agentCapabilities(agent: string | undefined, override?: Partial<AgentCapabilities> | string, model?: string, inputs?: readonly string[]): AgentCapabilities {

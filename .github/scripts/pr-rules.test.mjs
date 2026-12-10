@@ -1,36 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { changelogProblems, modelNames, modelPatterns, pullRequestProblems, toolCredits } from "./pr-rules.mjs";
+import { changelogProblems, codenameFingerprint, mentionsPrivateModel, pullRequestProblems, toolCredits } from "./pr-rules.mjs";
 
-// A made-up price list in the shape of the generated one: no real model is named in this file either.
-const PRICES = `export const MODEL_PRICES_SNAPSHOT = {
-  models: {
-    "maker-family-4-5": {"rates":[1,2]},
-    "maker-family-4-5-20260101": {"rates":[1,2]},
-    "zeta-9.1-quick": {"rates":[1,2]},
-    "q7": {"rates":[1,2]},
-    "plain-words-latest": {"rates":[1,2]},
-  },
-};`;
-const patterns = modelPatterns(PRICES);
-const PRICE_LIST = "apps/server/src/repo/modelPrices.generated.ts";
+const fingerprints = new Set([codenameFingerprint("fictional")]);
 
-test("finds a model by its id, its spoken name, another version, and its family alone", () => {
-  assert.deepEqual(modelNames("Run it with maker-family-4-5 at medium effort", patterns), ["maker-family-4-5"]);
-  assert.deepEqual(modelNames("Co-Authored-By: Maker Family 5.2 <noreply@example.com>", patterns), ["Maker Family 5.2"]);
-  assert.deepEqual(modelNames("Tested on Zeta 12", patterns), ["Zeta 12"]);
-  assert.deepEqual(modelNames("The Maker Family model said so", patterns), ["Maker Family"]);
-  assert.deepEqual(modelNames("Scored with q7", patterns), ["q7"]);
-});
-
-test("leaves ordinary words alone", () => {
-  for (const text of [
-    "Fix the plain words latest check",
-    "A maker of things and a family of four",
-    "Zeta the cat",
-    "Bump seq7 and q70",
-    "Sign in with the makers' own plan",
-  ]) assert.deepEqual(modelNames(text, patterns), [], text);
+test("protects known private names across case and version variations, without matching other words", () => {
+  for (const text of ["Fictional", "maker-FICTIONAL-alpha", "fictional2", "client_fictional_1.2", "useFictionalProvider", "FictionalClient"]) {
+    assert.equal(mentionsPrivateModel(text, fingerprints), true, text);
+  }
+  for (const text of ["nonfictional", "fictionally", "Maker Family 5.2", "zeta-9"]) {
+    assert.equal(mentionsPrivateModel(text, fingerprints), false, text);
+  }
 });
 
 test("finds a line that credits a tool, and leaves a person's co-author line", () => {
@@ -63,23 +43,32 @@ test("holds the changelog to one new, named, readable file a change", () => {
   assert.match(problems[4], /no "- " line/);
 });
 
-test("checks the branch, the title, the description and every commit", () => {
-  const clean = { title: "Make export faster", body: "Renders only what changed.", branch: "fix/faster-export",
-    commits: [{ sha: "a".repeat(40), message: "Make export faster\n\nRenders only what changed." }],
-    changes: [{ status: "M", path: "apps/server/src/export.ts" }], patterns };
-  assert.deepEqual(pullRequestProblems(clean), []);
-
-  const problems = pullRequestProblems({ ...clean, title: "Make export faster with zeta-9", branch: "fix/maker-family-export",
-    body: "Faster.\n\nGenerated with A Tool",
-    commits: [{ sha: "b".repeat(40), message: "Faster\n\nCo-Authored-By: Maker Family 4.5 <noreply@example.com>" }] });
-  assert.deepEqual(problems.map(problem => problem.split(" (")[0]), [
-    "The branch name names a model", "The title names a model", "The description credits a tool",
-    "Commit bbbbbbbbb names a model", "Commit bbbbbbbbb credits a tool",
-  ]);
+test("allows public names in code and pull requests, including price refreshes", () => {
+  const request = { title: "Support Maker Family 4.5", branch: "fix/maker-family-4-5", body: "Added zeta-9.",
+    commits: [{ sha: "a".repeat(40), message: "Add zeta-9" }], addedLines: "+Maker Family 4.5", fingerprints };
+  for (const path of ["apps/server/src/repo/modelPrices.generated.ts", "apps/web/src/settings.ts"]) {
+    assert.deepEqual(pullRequestProblems({ ...request, changes: [{ status: "M", path }] }), []);
+  }
 });
 
-test("lets the price list's own refresh name the models it priced", () => {
-  const refresh = { title: "Update model prices", body: "Added: maker-family-4-5", branch: "prices", commits: [], patterns };
-  assert.deepEqual(pullRequestProblems({ ...refresh, changes: [{ status: "M", path: PRICE_LIST }] }), []);
-  assert.equal(pullRequestProblems({ ...refresh, changes: [{ status: "M", path: PRICE_LIST }, { status: "M", path: "README.md" }] }).length, 1);
+test("lets a change remove a private name", () => {
+  assert.deepEqual(pullRequestProblems({ changes: [{ status: "D", path: "fictional.md" }], fingerprints }), []);
+});
+
+test("checks private names in paths, added lines, PR text and every commit without echoing them", () => {
+  const problems = pullRequestProblems({ title: "Support Fictional 9", branch: "fix/fictional-alpha",
+    body: "Generated with Fictional", addedLines: "+const label = 'Fictional';",
+    changes: [{ status: "A", path: "changelog/fictional.md" }],
+    commits: [{ sha: "a".repeat(40), message: "First change" },
+      { sha: "b".repeat(40), message: "Co-Authored-By: Fictional <noreply@example.com>" }], fingerprints });
+  assert.deepEqual(problems, [
+    "A file name mentions an early-access model.",
+    "The diff mentions an early-access model.",
+    "The branch name mentions an early-access model.",
+    "The title mentions an early-access model.",
+    "The description mentions an early-access model.",
+    "The description credits a tool. Remove the credit.",
+    "Commit bbbbbbbbb mentions an early-access model.",
+    "Commit bbbbbbbbb credits a tool. Remove the credit.",
+  ]);
 });

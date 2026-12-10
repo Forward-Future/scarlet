@@ -317,7 +317,7 @@ export function ModelRow({ choice, selected, multiProvider, onPick, label, favor
 }) {
   // A model that isn't signed in has no key, and isn't marked: what it could do there isn't known.
   const inputs = choice.profiles?.find(p => p.inputModalities?.length)?.inputModalities;
-  const abilities = choice.key ? modelAbilities(choice.agent, choice.model, inputs) : undefined;
+  const abilities = choice.key && !choice.imageGenerator ? modelAbilities(choice.agent, choice.model, inputs) : undefined;
   return (
     <div className="group flex items-center rounded-md pr-1 hover:bg-raised">
       <button
