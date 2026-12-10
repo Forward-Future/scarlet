@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import type { ConnectorStatus } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { badRequest, HttpError } from "../errors.js";
@@ -60,6 +60,22 @@ function client(ctx: Ctx) {
   if (DEFAULT_YOUTUBE_CLIENT_ID && bundledSecret) {
     return { client_id: DEFAULT_YOUTUBE_CLIENT_ID, client_secret: bundledSecret };
   }
+
+  // Locally built desktop apps can start outside a shell, without build-time credentials.
+  // Only use the downloaded desktop client. Never take endpoint URLs from the file.
+  if (!ctx.options.desktopPid || env.SCARLET_RELEASE_CHANNEL?.trim()) return;
+  const config = process.platform === "darwin" ? env.HOME && join(env.HOME, "Library", "Application Support")
+    : process.platform === "win32" ? env.APPDATA : env.XDG_CONFIG_HOME || (env.HOME && join(env.HOME, ".config"));
+  if (!config || !isAbsolute(config)) return;
+  try {
+    const raw = readPrivateFile(join(config, "Scarlet Development", "google-drive-desktop.json"));
+    const installed = raw && JSON.parse(raw)?.installed;
+    const id = installed?.client_id, secret = installed?.client_secret;
+    if (typeof id === "string" && /^[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$/.test(id) &&
+        typeof secret === "string" && secret.trim()) {
+      return { client_id: id, client_secret: secret.trim() };
+    }
+  } catch { /* Missing or invalid local setup leaves this build unconfigured. */ }
 }
 
 const authFile = (ctx: Ctx) => join(ctx.paths.root, "google-drive-auth.json");

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -79,6 +79,34 @@ it("uses only a complete Drive override or the packaged Google desktop app", asy
   delete ctx.options.env.SCARLET_GOOGLE_DRIVE_CLIENT_ID;
   expect((await connect()).params.get("client_id")).toBe("packaged-client");
   expect(requests[0]!.form.get("client_secret")).toBe("packaged-secret");
+});
+
+it("lets local desktop builds use a private Google desktop client without exposing it or changing release sign-in", async () => {
+  const { ctx } = app;
+  ctx.options.env = { HOME: directory, APPDATA: directory, XDG_CONFIG_HOME: directory };
+  const config = process.platform === "darwin" ? join(directory, "Library", "Application Support") : directory;
+  const folder = join(config, "Scarlet Development");
+  mkdirSync(folder, { recursive: true });
+  const path = join(folder, "google-drive-desktop.json");
+  const client = { client_id: "local-test.apps.googleusercontent.com", client_secret: "local-private", auth_uri: "https://example.invalid" };
+  writeFileSync(path, JSON.stringify({ installed: client }), { mode: 0o600 });
+  expect(googleDriveStatus(ctx).configured).toBe(false);
+  ctx.options.desktopPid = process.pid;
+  const session = await connect();
+  expect(session.params.get("client_id")).toBe(client.client_id);
+  expect(requests[0]!.form.get("client_secret")).toBe(client.client_secret);
+  expect(JSON.stringify(googleDriveStatus(ctx)) + logs.join("")).not.toContain(client.client_secret);
+  ctx.options.env.SCARLET_RELEASE_CHANNEL = "stable";
+  expect(googleDriveStatus(ctx).configured).toBe(false);
+  delete ctx.options.env.SCARLET_RELEASE_CHANNEL;
+  builtIn.secret = "built-in";
+  expect((await start()).params.get("client_id")).toBe("packaged-client");
+  cancelGoogleDriveAuth(ctx);
+  builtIn.secret = "";
+  for (const invalid of ["{", JSON.stringify({ web: client }), JSON.stringify({ installed: { ...client, client_secret: "" } })]) {
+    writeFileSync(path, invalid);
+    expect(googleDriveStatus(ctx).configured).toBe(false);
+  }
 });
 
 it("checks the real loopback callback and PKCE, then stores only encrypted owner-only credentials", async () => {
