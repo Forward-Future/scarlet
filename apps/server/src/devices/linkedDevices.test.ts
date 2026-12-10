@@ -2593,6 +2593,14 @@ it("automatically saves an onHost export on the host machine when its render fin
     };
     studio.ctx.repos.renders.put(render);
     const { saveOnDevice, wireHostExportCompletion } = await import("./export.js");
+    // A blocked destination must not send the host's private filesystem error to the other computer.
+    await writeFile(exportsDir, "This is a file, not a folder.");
+    const failed = await deviceRequest(laptop, "/exports/" + studio.links.id, "POST", { renderId: render.id, owner });
+    expect(failed.status).toBe(500);
+    expect(await failed.json()).toEqual({ error: {
+      code: "export_save_failed", message: "Couldn’t save the video. Check the Scarlet Exports folder on the project computer and try again.",
+    } });
+    await rm(exportsDir);
     wireHostExportCompletion(studio.ctx);
     await vi.waitFor(() => {
       const saved = studio.ctx.repos.renders.get("rnd_hostauto")?.export?.savedPath;
@@ -2600,6 +2608,7 @@ it("automatically saves an onHost export on the host machine when its render fin
     }, { timeout: 5_000 });
     const firstPath = studio.ctx.repos.renders.get("rnd_hostauto")!.export!.savedPath!;
     expect(await readFile(firstPath, "utf8")).toBe("rendered-mp4-bytes");
+    expect(studio.logs.filter(line => line.includes("[export]")).join("\n")).not.toContain(exportsDir);
 
     // Calling saveOnDevice a second time returns the exact same savedPath without writing a second copy.
     const second = await saveOnDevice(studio.ctx, laptop.links.id, { renderId: "rnd_hostauto", owner });

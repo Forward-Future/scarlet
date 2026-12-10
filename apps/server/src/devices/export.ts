@@ -7,9 +7,9 @@ import { fileInDirectoryAsync } from "@scarlet/render";
 import type { Render } from "@scarlet/shared";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
-import { notFound } from "../errors.js";
+import { HttpError, notFound } from "../errors.js";
 import { serveOpenVideo } from "../files.js";
-import { errorMessage } from "../util.js";
+import { isOutOfDiskError } from "../services/diskSpace.js";
 import { Id } from "./files.js";
 
 type Saved = { path: string; downloadId?: string };
@@ -121,7 +121,14 @@ export async function saveOnDevice(ctx: Ctx, peer: string, input: unknown, movie
     } finally {
       if (staged) await unlink(partial).catch(() => {});
     }
-  })().finally(() => {
+  })().catch(error => {
+    // File operations include private paths in their errors. Only send guidance across the link.
+    if (error instanceof HttpError) throw error;
+    if (isOutOfDiskError(error)) throw new HttpError(507, "insufficient_space",
+      "There isn’t enough free disk space on the project computer. Free up space there and try again.");
+    throw new HttpError(500, "export_save_failed",
+      "Couldn’t save the video. Check the Scarlet Exports folder on the project computer and try again.");
+  }).finally(() => {
     hostExportMap(ctx).delete(key);
   });
   hostExportMap(ctx).set(key, job);
@@ -134,8 +141,8 @@ export function autoSaveHostRender(ctx: Ctx, render: Render | null | undefined):
   const { deviceId, owner } = render.export;
   void ctx.track(
     saveOnDevice(ctx, deviceId, { renderId: id, owner }).then(
-      ({ path }) => { ctx.log(`[export] auto-saved host export ${id} to ${path}`); },
-      error => { if (!ctx.shutdown.aborted) ctx.log(`[export] auto-saving host export ${id} failed: ${errorMessage(error)}`); },
+      () => { ctx.log(`[export] auto-saved host export ${id}`); },
+      error => { if (!ctx.shutdown.aborted) ctx.log(`[export] auto-saving host export ${id} failed: ${error instanceof HttpError ? error.code : "unknown"}`); },
     ),
     projectId,
   );

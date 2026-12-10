@@ -474,8 +474,8 @@ export class RenderQueue {
     const existing = this.ctx.repos.renders.select("key = ? AND version = ? AND state IN ('queued','running','done')", [key, input.version], "created_at DESC");
     const found = existing.find(r =>
       (!r.demandPid || r.state === "done" || this.owners.has(r.id)) &&
-      // One row can resume only one save. Keep independent host destinations even for identical footage.
-      (!kept || !r.export || (!kept.onHost && !r.export.onHost) ||
+      // A linked editor needs its own recovery record even when saving to its own computer.
+      (!kept || !r.export || (!kept.deviceId && !r.export.deviceId) ||
         (r.export.owner === kept.owner && r.export.deviceId === kept.deviceId)) &&
       (r.previewContentKey === previewContentKey ||
         (r.state === "done" && r.previewContentKey?.startsWith("local-v1-") && previewContentKey?.startsWith("full-v1-") && this.isCurrent(r, project))) &&

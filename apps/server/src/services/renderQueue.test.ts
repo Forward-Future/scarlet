@@ -1574,6 +1574,26 @@ it.each([
   expect(lines.filter(line => line.startsWith(`[render] ${render.id} failed:`))).toEqual([`[render] ${render.id} failed: ${raw}`]);
 });
 
+it.each(["another linked computer", "the project computer"])("keeps a linked editor's local save recoverable when %s exports the same edit", async other => {
+  const { ctx } = workspace;
+  vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _cache, out) => {
+    writeFileSync(out, "shared video");
+  });
+  const input = { ...section(), kind: "full", range: null } as const;
+  const first = { owner: crypto.randomUUID(), deviceId: crypto.randomUUID(), ticket: 7, name: "First.mp4" };
+  const second = { owner: crypto.randomUUID(), ticket: 8, name: "Second.mp4",
+    ...(other === "another linked computer" && { deviceId: crypto.randomUUID() }) };
+  const a = ctx.renders.request(input, first.owner, first);
+  const b = ctx.renders.request(input, second.owner, second);
+  await settle();
+  expect(ctx.renders.exports()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: a.id, state: "done", export: first }),
+    expect.objectContaining({ id: b.id, state: "done", export: second }),
+  ]));
+  ctx.renders.release(b.id, second.owner);
+  expect(ctx.renders.exports()).toMatchObject([{ id: a.id, export: first }]);
+});
+
 it("keeps both host saves when two owners export the same edit before either save finishes", async () => {
   const { ctx } = workspace;
   ctx.options.env!.SCARLET_EXPORTS_DIR = directory;
@@ -1679,7 +1699,8 @@ it("records render.finished and export.finished telemetry for default video expo
   expect(exports).toEqual([["render", false]]);
 
   // Re-exporting the same already-finished render records the reuse too.
-  ctx.renders.request(base, "33333333-3333-4333-8333-333333333333", { name: "Cut 2.mp4", ticket: 4 });
+  const reused = ctx.renders.request(base, "33333333-3333-4333-8333-333333333333", { name: "Cut 2.mp4", ticket: 4 });
+  expect(reused.id).toBe(done.id);
   expect(events.filter(([e, p]) => e === "render.finished" && p.state === "done")).toHaveLength(2);
   expect(exports).toHaveLength(2);
   expect(renderSpy).toHaveBeenCalledTimes(3);
