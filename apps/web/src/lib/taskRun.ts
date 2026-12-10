@@ -115,7 +115,7 @@ const toolSteps: Record<string, StepSpec> = {
   } },
   music_beats: { group: "music", verb: "Found", doing: "Finding", detail: () => "the beat of the music", once: true },
   transcript_fix: { group: "transcript-fix", verb: "Corrected", doing: "Correcting", detail: () => "the transcript" },
-  media_profile: sound, waveform_get: sound, sound_picture: sound, source_audio: sound,
+  media_profile: sound, mix_loudness: sound, waveform_get: sound, sound_picture: sound, source_audio: sound,
   listen: { group: "listen", verb: "Heard", doing: "Hearing", detail: placesDetail("the sound"), once: true },
   watch: { group: "watch", verb: "Watched", doing: "Watching", detail: placesDetail("the video"), once: true },
   watch_video: { group: "watch", verb: "Watched", doing: "Watching", detail: placesDetail("the video"), once: true },

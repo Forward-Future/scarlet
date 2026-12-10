@@ -340,9 +340,9 @@ export class ScarletClient extends ClientTransport {
   setMediaVoiceRoles(mediaId: string, body: { roles: DialogueVoiceRoles; from: number; to: number }) {
     return this.put<{ media: MediaAsset }>(`/media/${encodeURIComponent(mediaId)}/voice-roles`, body);
   }
-  waveform(mediaId: string, from: number, to: number, points = 1000, cachedOnly = false, speechActivity = false) {
+  waveform(mediaId: string, from: number, to: number, points = 1000, cachedOnly = false, speechActivity = false, pauses?: { thresholdDb: number; minSilence: number }) {
     return this.withResource("media", mediaId, path => this.get<WaveformResponse>(withQuery(`${path}/waveform`, {
-      from, to, points, cachedOnly: cachedOnly ? "1" : undefined, speechActivity: speechActivity ? "1" : undefined,
+      from, to, points, cachedOnly: cachedOnly ? "1" : undefined, speechActivity: speechActivity ? "1" : undefined, ...pauses,
     })));
   }
   /** Prepared peaks for full-recording matching. An older engine returns its usual JSON waveform. */

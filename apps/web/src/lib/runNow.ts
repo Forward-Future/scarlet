@@ -220,6 +220,7 @@ function toolWords(name: string, raw: unknown, callTime?: CallTime): string | un
     case "captions_generate": return "Making captions";
     case "captions_import_srt": return "Importing captions";
     case "render_request": return "Rendering a preview";
+    case "mix_loudness": return `Measuring the final mix${span(input, "from", "to")}`;
     case "render_status": return "Waiting for the preview";
     case "skills_list": return "Reading the skills";
     default: return undefined;
