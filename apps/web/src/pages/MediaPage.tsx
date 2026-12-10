@@ -17,7 +17,8 @@ import { ImportProgress, preparationStep } from "../components/media/ImportProgr
 import { RemoteLibraryModal } from "../components/media/RemoteLibraryVideos";
 import { LinkedVideosModal } from "../components/media/LinkedVideos";
 import { SendProgress } from "../components/media/SendProgress";
-import { cachedComputer, useDeviceList, useFileSends } from "../lib/linkedDevices";
+import { useProjectTransfers } from "../components/media/useProjectTransfers";
+import { cachedComputer } from "../lib/linkedDevices";
 import { peerStatus } from "../lib/deviceScope";
 import { MediaStatusLine } from "../components/media/MediaStatusLine";
 import { cacheLabel, cachePercent, useSourceCaches } from "../components/media/sourceCaches";
@@ -187,13 +188,10 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
   // A file being copied in holds the picker until it is in. A link can download for minutes, and more files can wait behind it.
   const adding = picking || (!!localImport && !isLink(localImport.path));
   const remoteComputer = activeDevice ? { id: activeDevice, ...cachedComputer(activeDevice) } : undefined;
-  const { view: devices } = useDeviceList();
+  const { devices, sends } = useProjectTransfers();
   const onlinePeers = useMemo(() => devices?.state === "on"
     ? devices.peers.filter(peer => peer.id !== devices.device.id && peerStatus(peer) === "online")
     : [], [devices]);
-  // A project can share its ID with a copy on another computer. Match its home as well.
-  const sends = useFileSends(!!activeDevice || !!devices?.peers.length)
-    .filter(s => s.projectId === current?.id && (s.source ? !activeDevice : s.destination === activeDevice));
   const caches = useSourceCaches();
   const [cacheError, setCacheError] = useState("");
   const [relinkingId, setRelinkingId] = useState<string | null>(null);

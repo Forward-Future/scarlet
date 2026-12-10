@@ -350,6 +350,61 @@ export function useLocalComputer(): Pick<DeviceIdentity, "name" | "kind"> {
   }, []);
   return device;
 }
+
+// The workspace, header and drawer share one poll, including during a fast transfer.
+type SendReader = (sends: FileSend[], ended: boolean) => void;
+const sendReaders = new Set<SendReader>();
+let sendPoll: ReturnType<typeof pollFileSends> | undefined;
+
+function pollFileSends() {
+  let live = true, timer = 0, seq = 0, failures = 0, current: FileSend[] = [];
+  const apply = (next: FileSend[]) => {
+    failures = 0;
+    const ended = current.some(prev => !next.some(s => s.id === prev.id && s.source === prev.source));
+    current = unchanged(current, next);
+    for (const reader of sendReaders) reader(current, ended);
+  };
+  const schedule = () => {
+    clearTimeout(timer);
+    timer = window.setTimeout(() => void read(), pollDelay(current.length ? 600 : 5000, failures));
+  };
+  const read = async () => {
+    clearTimeout(timer);
+    const req = ++seq;
+    const next = await deviceCall<{ sends: FileSend[] }>("/sends").then(r => r?.sends, () => undefined);
+    if (!live || req !== seq) return;
+    if (Array.isArray(next)) apply(next);
+    else failures++;
+    schedule();
+  };
+  const onChange = (event: Event) => {
+    const detail = event instanceof CustomEvent && Array.isArray(event.detail) ? (event.detail as FileSend[]) : undefined;
+    if (detail) {
+      // Supersede any older poll in flight so it cannot overwrite the fresher list returned by POST/PUT/DELETE.
+      ++seq;
+      // Send mutations can return just outbound jobs. Keep the incoming jobs from the latest poll.
+      apply(detail.some(send => send.source) ? detail : [...detail, ...current.filter(send => send.source)]);
+      schedule();
+    } else {
+      void read();
+    }
+  };
+  void read();
+  const unsubscribe = onDeviceRefresh(automatic => {
+    if (!automatic || !failures) void read();
+  });
+  window.addEventListener("scarlet:file-sends", onChange);
+  return {
+    snapshot: () => current,
+    stop() {
+      live = false;
+      clearTimeout(timer);
+      window.removeEventListener("scarlet:file-sends", onChange);
+      unsubscribe();
+    },
+  };
+}
+
 /** Files in transit to or from this computer. `arrived` is called when a transfer ends or is cancelled. */
 export function useFileSends(on = true, arrived?: () => void) {
   const [sends, setSends] = useState<FileSend[]>([]);
@@ -360,48 +415,18 @@ export function useFileSends(on = true, arrived?: () => void) {
       setSends(prev => prev.length ? [] : prev);
       return;
     }
-    let live = true, timer = 0, seq = 0, failures = 0, current: FileSend[] = [];
-    const apply = (next: FileSend[]) => {
-      failures = 0;
+    const reader: SendReader = (next, ended) => {
       setSends(next);
-      if (current.some(prev => !next.some(s => s.id === prev.id && s.source === prev.source))) told.current?.();
-      current = next;
+      if (ended) told.current?.();
     };
-    const schedule = () => {
-      clearTimeout(timer);
-      timer = window.setTimeout(() => void read(), pollDelay(current.length ? 600 : 5000, failures));
-    };
-    const read = async () => {
-      clearTimeout(timer);
-      const req = ++seq;
-      const next = await deviceCall<{ sends: FileSend[] }>("/sends").then(r => r?.sends, () => undefined);
-      if (!live || req !== seq) return;
-      if (Array.isArray(next)) apply(next);
-      else failures++;
-      schedule();
-    };
-    const onChange = (event: Event) => {
-      const detail = event instanceof CustomEvent && Array.isArray(event.detail) ? (event.detail as FileSend[]) : undefined;
-      if (detail) {
-        // Supersede any older poll in flight so it cannot overwrite the fresher list returned by POST/PUT/DELETE.
-        ++seq;
-        // Send mutations can return just outbound jobs. Keep the incoming jobs from the latest poll.
-        apply(detail.some(send => send.source) ? detail : [...detail, ...current.filter(send => send.source)]);
-        schedule();
-      } else {
-        void read();
-      }
-    };
-    void read();
-    const unsubscribe = onDeviceRefresh(automatic => {
-      if (!automatic || !failures) void read();
-    });
-    window.addEventListener("scarlet:file-sends", onChange);
+    sendReaders.add(reader);
+    sendPoll ??= pollFileSends();
+    setSends(sendPoll.snapshot());
     return () => {
-      live = false;
-      clearTimeout(timer);
-      window.removeEventListener("scarlet:file-sends", onChange);
-      unsubscribe();
+      sendReaders.delete(reader);
+      if (sendReaders.size) return;
+      sendPoll?.stop();
+      sendPoll = undefined;
     };
   }, [on]);
   return sends;

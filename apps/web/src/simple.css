@@ -392,6 +392,54 @@
 :is(.simple-media, .simple-more).needs-you::after { content: ""; position: absolute; top: 4px; right: 2px; width: 5px; height: 5px; border-radius: 50%; background: var(--color-warn);
   box-shadow: 0 0 0 2px var(--color-panel); z-index: 1; }
 :is(.simple-media, .simple-more) .progress-line { left: 4px; right: 4px; bottom: 2px; }
+/* Keep simultaneous jobs on one line. Use the actual room beside the window controls. */
+.simple-header:has(.media-activities) { container: workspace-header / inline-size; }
+.simple-tools > .simple-media.is-busy { flex: 0 1 auto; min-width: 78px; width: auto;
+  gap: 7px; padding: 3px 8px; background: rgb(255 255 255 / 5%); }
+.simple-tools > .simple-media.is-busy:hover { background: var(--color-raised); }
+.simple-media.is-busy > svg { flex: none; }
+.media-activities { display: flex; container: media-activities / inline-size; width: 96px; min-width: 0; gap: 17px; font-size: 12px; line-height: 16px; font-weight: 500; }
+.media-activity { display: flex; align-items: center; justify-content: space-between; gap: 5px; position: relative;
+  flex: 1; min-width: 0; white-space: nowrap; padding-bottom: 3px; }
+.media-activities:has(> :nth-child(2)) { width: 209px; }
+.media-activity + .media-activity::before { content: ""; position: absolute; left: -9px; top: 2px;
+  width: 1px; height: 13px; background: var(--color-line); }
+.media-activity-label { overflow: hidden; text-overflow: ellipsis; }
+.media-activity > svg { display: none; }
+.media-activity-percent { color: var(--color-fg); font-variant-numeric: tabular-nums; flex: none; text-align: right; }
+.simple-media .media-activity .progress-line { inset: auto 0 0; }
+@container workspace-header (width < 365px) {
+  .media-activities:has(> :nth-child(2)) { width: 107px; }
+}
+@container media-activities (width < 201px) {
+  .media-activity:not(:only-child) .media-activity-label { display: none; }
+  .media-activity:not(:only-child) > svg { display: block; flex: none; }
+  .media-activity:not(:only-child) .media-activity-percent { font-size: 11px; }
+}
+@container media-activities (width < 102px) {
+  .media-activity { gap: 2px; }
+  .media-activity > svg { width: 11px; }
+}
+@container media-activities (width < 85px) {
+  .media-activity-label, .media-activity + .media-activity { display: none; }
+  .media-activity > svg { display: block; flex: none; }
+  .media-activity-percent { font-size: 11px; }
+}
+.simple-tools:has(.media-activities) > div:first-child { flex: none; }
+/* Give the update shortcut its icon width first, before abbreviating an activity. */
+.simple-tools:has(.media-activities) > .update-trigger { flex: 0 10 auto; min-width: 30px; overflow: hidden; }
+.simple-tools:has(.media-activities) .update-trigger > svg { flex: none; }
+.simple-tools:has(.media-activities) .update-trigger-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.simple-rail[data-narrow] .simple-header:has(.media-activities) { gap: 2px; }
+.simple-rail[data-narrow] .simple-tools:has(.media-activities) .simple-model { padding-inline: 4px; }
+.simple-rail[data-narrow] .simple-media.is-busy { min-width: 70px; }
+@container workspace-header (width < 320px) {
+  .media-activities { font-size: 11px; gap: 9px; }
+  .media-activity { gap: 2px; }
+  .media-activity + .media-activity::before { left: -5px; }
+  .simple-tools > .simple-media.is-busy { padding-inline: 3px; gap: 3px; }
+}
+
 .simple-menu-project { padding: 5px 10px 4px; font-size: 11.5px; font-weight: 500; color: var(--color-dim);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .simple-menu-device { display: flex; align-items: center; gap: 4px; margin-top: -3px; padding: 0 10px 4px; font-size: 11px; color: var(--color-muted);

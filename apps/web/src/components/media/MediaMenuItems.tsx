@@ -1,13 +1,17 @@
 import { useMemo } from "react";
-import { cachedShare } from "@scarlet/shared";
-import { plural } from "../../lib/format";
+import { cachedShare, type FileSend } from "@scarlet/shared";
+import { pct, plural } from "../../lib/format";
 import { blurOnPointerClick } from "../../lib/hotkeys";
+import { cachedComputer } from "../../lib/linkedDevices";
 import { isRunningTranscriptionTask, mediaProblems, mediaWarningLabel, transcriptionProgressLabel } from "../../lib/transcriptionProgress";
 import { useProjectStore } from "../../stores/project";
+import { useExportStatus } from "../review/ExportMenuItem";
 import { MenuItem } from "../shell/WorkspaceNavigation";
-import { Icon } from "../ui/primitives";
+import { Icon, type IconName } from "../ui/primitives";
 import { ProgressLine } from "../ui/ProgressLine";
 import { cachePercent, useSourceCaches, useSourceCachesValue } from "./sourceCaches";
+import { sendStatus } from "./SendProgress";
+import { useProjectTransfers } from "./useProjectTransfers";
 import { useMediaProcessing } from "./useMediaProcessing";
 
 /**
@@ -92,9 +96,55 @@ export function useTranscriptionStatus(): { active: boolean; queued: boolean; pr
   }, [tasks, media]);
 }
 
+interface MediaActivity {
+  icon: IconName;
+  label: string;
+  percent?: string;
+  progress?: number;
+  held?: boolean;
+}
+
+function transferActivity(send: FileSend) {
+  const computer = cachedComputer(send.source ?? send.destination).name;
+  const { phase, barValue, statusParts } = sendStatus(send, computer);
+  const verb = send.source ? "Receiving" : "Sending";
+  const label = send.state === "paused" ? "Paused"
+    : send.state === "waiting" || phase === "stalled" ? "Waiting"
+    : phase === "checking" ? "Checking"
+    : phase === "connecting" ? "Connecting"
+    : phase === "finishing" ? "Saving"
+    : phase === "downloading" ? "Downloading" : verb;
+  const progress = send.total > 0 && barValue != null ? Math.min(barValue, .99) : undefined;
+  const file = send.files > 1 ? `file ${send.file} of ${send.files}` : send.name;
+  const detail = [`${verb} ${file} ${send.source ? "from" : "to"} ${computer}`, ...statusParts].join(" · ");
+  const icon: IconName = send.state === "paused" ? "pause" : send.state === "waiting" || phase === "stalled" ? "clock"
+    : send.source ? "down" : "upload";
+  return { label, icon, progress, percent: progress == null ? undefined : pct(progress), detail,
+    held: send.state !== "sending" || phase === "stalled" };
+}
+
+/** Playback sections report in the player. Longer renders stay visible even with the export sheet closed. */
+function useRenderActivity() {
+  const job = useExportStatus();
+  const renders = useProjectStore(s => s.current?.renders);
+  const head = useProjectStore(s => s.current?.project.head);
+  const render = useMemo(() => renders?.find(r => r.state === "running" && r.version === head &&
+    (r.kind === "full" || r.kind === "preview" || r.kind === "export")), [renders, head]);
+  if (job.running) return { label: "Exporting", icon: "export" as const, progress: job.progress,
+    percent: job.progress == null ? undefined : pct(job.progress), detail: job.description };
+  if (!render) return;
+  const progress = render.progress > 0 ? Math.min(render.progress, .99) : undefined;
+  const percent = progress == null ? undefined : pct(progress);
+  return { label: "Rendering", icon: "monitor" as const, progress, percent, detail: percent ? `Rendering ${percent}` : "Rendering" };
+}
+
 /** Shared summary for the header's Media button: active work, progress, and anything needing the editor. */
 export function useMediaSummary(importing: number, importFailed = false) {
-  const warning = useMediaWarning(importFailed);
+  const { sends } = useProjectTransfers();
+  const send = sends.find(s => s.state === "sending") ?? sends.find(s => s.state !== "failed");
+  const transfer = send && transferActivity(send);
+  const rendering = useRenderActivity();
+  const warning = useMediaWarning(importFailed) ?? (sends.some(s => s.state === "failed") ? "Transfer failed" : undefined);
   const caching = useVideoCaching();
   const transcribing = useTranscriptionStatus();
   const adding = importing > 0 ? `Adding ${plural(importing, "file")}` : undefined;
@@ -103,37 +153,50 @@ export function useMediaSummary(importing: number, importFailed = false) {
   const transcriptionValue = !showTranscription ? undefined
     : transcribing.queued ? "Queued"
     : transcribing.percent ? `Transcribing ${transcribing.percent}` : "Transcribing";
-  const status = caching.paused ? "Paused" : adding ?? caching.label ?? transcriptionValue;
+  const activities: MediaActivity[] = [];
+  if (transfer) activities.push(transfer);
+  if (rendering) activities.push(rendering);
+  if (caching.active) activities.push({ label: "Caching", icon: "stack", percent: caching.percent, progress: caching.progress });
+  if (!transfer && adding && !caching.paused) activities.push({ label: adding, icon: "plus" });
+  const details = [warning, transfer?.detail, rendering?.detail];
   const description = [
-    warning,
+    ...details,
     caching.paused ? "Media processing is paused" : undefined,
-    !caching.paused ? (adding ?? caching.label) : undefined,
+    !caching.paused ? adding : undefined,
+    caching.label,
     transcription,
   ].filter(Boolean).join(". ") || undefined;
   const hoverParts = [
-    warning,
+    ...details,
     caching.paused ? "Paused" : undefined,
-    !caching.paused ? (adding ?? caching.label) : undefined,
+    !caching.paused ? adding : undefined,
+    caching.label,
     transcriptionValue,
   ].filter(Boolean) as string[];
   const title = hoverParts.length ? `Media · ${hoverParts.join(". ")}` : "Media";
-  return { warning, caching, transcribing, adding, status, description, title, active: caching.active, progress: caching.progress };
+  return { warning, description, title, activities: activities.slice(0, 2) };
 }
 
 /**
- * Compact header icon button that opens the Media drawer. Isolated so ticking cache progress only re-renders this
- * button, never the chat, player, or More menu.
+ * Media stays one button as work starts and finishes. Progress ticks stay local to the header.
  */
 export function MediaButton({ importing, importFailed, onOpen }: {
   importing: number;
   importFailed?: boolean;
   onOpen(): void;
 }) {
-  const { warning, description, title, active, progress } = useMediaSummary(importing, importFailed);
-  return <button type="button" data-media-toggle="" className={`btn-icon simple-media${warning ? " needs-you" : ""}`}
+  const { warning, description, title, activities } = useMediaSummary(importing, importFailed);
+  return <button type="button" data-media-toggle="" className={`btn-icon simple-media${activities.length ? " is-busy" : ""}${warning ? " needs-you" : ""}`}
     aria-label="Media" aria-haspopup="dialog" aria-description={description} title={title} onClick={e => { blurOnPointerClick(e); onOpen(); }}>
     <Icon name="film" size={14} />
-    {active && <ProgressLine progress={progress} />}
+    {activities.length > 0 && <span className="media-activities" aria-hidden="true">
+      {activities.map(({ label, icon, percent, progress, held }) => <span className="media-activity" key={label}>
+        <Icon name={icon} size={12} />
+        <span className="media-activity-label">{label}</span>
+        {percent && <span className="media-activity-percent">{percent}</span>}
+        {!held && <ProgressLine progress={progress} />}
+      </span>)}
+    </span>}
   </button>;
 }
 
