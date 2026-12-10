@@ -184,6 +184,33 @@ describe("an editing prompt", () => {
   const base = { project: { project, timeline: emptyTimeline(project.id) }, skills: [] };
   const task = (context: Record<string, unknown>) => ({ kind: "edit" as const, instruction: "  Tighten this.  ", agent: "claude", context });
 
+  it("carries Less through visual edits, multi-pass requests and their graphics hand-offs", () => {
+    const guide = skill({ content: "Flag every source found on the web for Check." });
+    const context = { dialogueOperation: "first-cut" as const, skillIds: [guide.id] };
+    const request = { ...task(context), instruction: "/house-style" };
+    for (const run of [
+      { task: { ...task({}), instruction: "Add photos." } },
+      { task: request },
+      { task: { ...request, kind: "hand_off" as const, instruction: "Place the photos." },
+        handOff: { name: "Graphics", request: request.instruction } },
+    ]) {
+      const input = { ...base, ...run, skills: [guide] };
+      const less = buildPromptParts({ ...input, checkIn: "less" });
+      expect(less.systemPrompt).toContain(guide.content);
+      expect(less.contextMessage).toContain("The editor chose Less");
+      expect(less.contextMessage).toContain("verified web visual");
+      expect(less.contextMessage).toContain("rights");
+      expect(less.contextMessage).toContain("once per source");
+      for (const checkIn of [undefined, "balanced", "more"] as const) {
+        const other = buildPromptParts({ ...input, checkIn });
+        expect(other.systemPrompt).toBe(less.systemPrompt);
+        expect(other.systemPrompt).toContain("On Balanced (the default) or More, flag each distinct source you found once for verification");
+        if (checkIn) expect(other.contextMessage).toContain(checkIn === "more" ? "More for web source review" : "Balanced for web source review");
+        expect(other.contextMessage).not.toContain("The editor chose Less");
+      }
+    }
+  });
+
   it("has a dialogue pass flag the kinds of cut the editor's setting names, never a number of them, and hear a sound doubt first", () => {
     const pass = (checkIn?: "less" | "balanced" | "more") => buildSystemPrompt({ ...base, checkIn,
       task: { kind: "edit" as const, instruction: "/dialogue-pass", agent: "claude", context: { dialogueOperation: "first-cut" as const } } });
@@ -634,6 +661,14 @@ describe("saying each thing once", () => {
     expect(prompt).toContain("the whole graphic or clip when the issue applies to all of it");
     for (const said of ["Punch in on every key point.", "Never use a split box.", "gfx_float", "Show the chart here", "Plays twice: “we strongly support”",
       "NSA advisory", "Use gfx_mb_split with Matt in the left 62%."]) expect(prompt).toContain(said);
+    const less = buildSystemPrompt({ project: "", skills: [], checkIn: "less", watchReviewCheck: {
+      asked: "Edit it", version: "v1", duration: 60, watches: [], appliedEdits: [], todos: [],
+      final: { ...final, skills: [{ name: "house", text: "Flag every web source." }] },
+    } });
+    expect(less).toContain("Flag every web source.");
+    expect(less).toContain("A verified web visual or routine layout choice needs no flag");
+    expect(less).toContain("Verify each problem");
+    expect(prompt).not.toContain("The editor chose Less");
     const watchPrompt = buildSystemPrompt({ project: "", skills: [], watchReviewCheck: { asked: "Edit it", version: "v1", duration: 60, watches: [], appliedEdits: [], todos: [] } });
     expect(watchPrompt).toContain("the whole graphic or clip when the problem applies to all of it");
   });

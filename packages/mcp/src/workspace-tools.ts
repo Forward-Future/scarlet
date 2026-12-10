@@ -1248,7 +1248,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
 
   tool(
     "settings_update",
-    "Change one of the editor's standing preferences for Scarlet when they ask, in every project: Talking to you (talkingToYou: how Scarlet writes to them in the chat and on its cards, in their words; addToTalkingToYou adds a line to what is there, talkingToYou replaces it whole), checkIn (how often a dialogue pass asks them about its cuts: less, balanced or more) and learningChecks (whether Scarlet reads each request for a rule to offer for their skills). Read the current values with scarlet_status sections [\"settings\"] first. Say in your closing words what you changed.",
+    "Change one of the editor's standing preferences for Scarlet when they ask, in every project: Talking to you (talkingToYou: how Scarlet writes to them in the chat and on its cards, in their words; addToTalkingToYou adds a line to what is there, talkingToYou replaces it whole), checkIn (which cuts, repeats and web visuals they want to check: less, balanced or more) and learningChecks (whether Scarlet reads each request for a rule to offer for their skills). Read the current values with scarlet_status sections [\"settings\"] first. Say in your closing words what you changed.",
     {
       talkingToYou: z.string().max(TALKING_TO_YOU_MAX).optional().describe("Replaces Talking to you whole; empty clears it"),
       addToTalkingToYou: z.string().trim().min(1).max(500).optional().describe("A line to add after what Talking to you already says"),
