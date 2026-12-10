@@ -357,7 +357,7 @@ describe("running through a provider", () => {
       CLAUDE_CODE_ATTRIBUTION_HEADER: "0",
       ANTHROPIC_CUSTOM_HEADERS: "HTTP-Referer: https://github.com/Forward-Future/scarlet\nX-Title: Scarlet",
     });
-    // The same but the token, for Claude Code's --settings flag, which outranks the user's own settings files.
+    // The token and any custom headers stay off the command line.
     expect("settingsEnv" in built && built.settingsEnv).toEqual({
       ANTHROPIC_BASE_URL: "https://openrouter.ai/api",
       ANTHROPIC_API_KEY: "",
@@ -369,7 +369,6 @@ describe("running through a provider", () => {
       CLAUDE_CODE_SUBAGENT_MODEL: "anthropic/claude-sonnet-4",
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
       CLAUDE_CODE_ATTRIBUTION_HEADER: "0",
-      ANTHROPIC_CUSTOM_HEADERS: "HTTP-Referer: https://github.com/Forward-Future/scarlet\nX-Title: Scarlet",
     });
     const local = providerRunEnv("ollama", "qwen3:8b", base, providers);
     expect("env" in local && local.env).toMatchObject({ ANTHROPIC_BASE_URL: OLLAMA, ANTHROPIC_AUTH_TOKEN: "ollama", ANTHROPIC_API_KEY: "" });
@@ -388,6 +387,18 @@ describe("running through a provider", () => {
     expect(JSON.stringify(custom.settingsEnv)).not.toContain("sk-gw-1");
     const keyless = providerRunEnv("custom", "qwen3-coder", base, resolveProviders({ custom: { url: CUSTOM } }, {}));
     expect("env" in keyless && keyless.env).toMatchObject({ ANTHROPIC_BASE_URL: CUSTOM, ANTHROPIC_AUTH_TOKEN: "custom" });
+  });
+
+  it("preserves unrelated OpenRouter headers only in the child environment", () => {
+    const headers = "X-Workspace: private:123\r\nhttp-REFERER: old\r\nX-Title: Other\nX-OpenRouter-Title: Old\nX-Extra: yes";
+    const inherited = { ...base, Anthropic_Custom_Headers: headers };
+    const built = providerRunEnv("openrouter", "m", inherited, providers);
+    if (!("env" in built)) throw new Error(built.error);
+    expect(built.env).not.toHaveProperty("Anthropic_Custom_Headers");
+    expect(built.env.ANTHROPIC_CUSTOM_HEADERS).toBe("X-Workspace: private:123\nX-Extra: yes\nHTTP-Referer: https://github.com/Forward-Future/scarlet\nX-Title: Scarlet");
+    expect(built.settingsEnv).not.toHaveProperty("ANTHROPIC_CUSTOM_HEADERS");
+    const local = providerRunEnv("ollama", "m", inherited, providers);
+    expect("env" in local && local.env.Anthropic_Custom_Headers).toBe(headers);
   });
 
   it("says what is missing: a model, or OpenRouter's key", () => {

@@ -20,9 +20,8 @@ pub const LMSTUDIO_DEFAULT_URL: &str = "http://127.0.0.1:1234";
 /// Claude Code adds `/v1/messages` itself.
 pub const OPENROUTER_URL: &str = "https://openrouter.ai/api";
 /// Attribution headers sent on OpenRouter requests so OpenRouter can track usage for Scarlet.
-pub const OPENROUTER_REFERER: &str = "https://github.com/Forward-Future/scarlet";
-pub const OPENROUTER_TITLE: &str = "Scarlet";
-const OPENROUTER_CUSTOM_HEADERS: &str = "HTTP-Referer: https://github.com/Forward-Future/scarlet\nX-Title: Scarlet";
+const OPENROUTER_REFERER: &str = "https://github.com/Forward-Future/scarlet";
+const OPENROUTER_TITLE: &str = "Scarlet";
 const OLLAMA_PORT: u16 = 11434;
 const LMSTUDIO_PORT: u16 = 1234;
 
@@ -512,6 +511,23 @@ impl HostRuntime {
 // A run
 // ---------------------------------------------------------------------------
 
+/// Custom headers may include secrets. Keep them in the child environment, off the --settings command line.
+fn openrouter_headers(env: &HashMap<String, String>) -> String {
+    let existing = env.get("ANTHROPIC_CUSTOM_HEADERS")
+        .or_else(|| env.iter().find(|(key, _)| key.eq_ignore_ascii_case("ANTHROPIC_CUSTOM_HEADERS")).map(|(_, value)| value));
+    let mut headers = String::new();
+    for line in existing.into_iter().flat_map(|value| value.lines()) {
+        let name = line.split_once(':').map_or("", |(key, _)| key.trim());
+        if line.trim().is_empty() || ["HTTP-Referer", "X-Title", "X-OpenRouter-Title"].iter().any(|key| name.eq_ignore_ascii_case(key)) {
+            continue;
+        }
+        headers.push_str(line);
+        headers.push('\n');
+    }
+    headers.push_str(&format!("HTTP-Referer: {OPENROUTER_REFERER}\nX-Title: {OPENROUTER_TITLE}"));
+    headers
+}
+
 /// Claude Code's environment for a run on `agent`: pointed at the provider, with its token and the chosen model for
 /// everything Claude Code does. A custom endpoint without a key gets a placeholder token, as a local server does.
 /// `env` still has Scarlet's own variables: a custom endpoint's address and key are among them.
@@ -537,7 +553,7 @@ pub fn run_env(agent: &str, model: Option<&str>, env: &HashMap<String, String>) 
     env_remove_ci(&mut out, &["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", KEY_SAVED, CUSTOM_KEY]);
     if agent == "openrouter" {
         env_remove_ci(&mut out, &["ANTHROPIC_CUSTOM_HEADERS"]);
-        out.insert("ANTHROPIC_CUSTOM_HEADERS".into(), OPENROUTER_CUSTOM_HEADERS.into());
+        out.insert("ANTHROPIC_CUSTOM_HEADERS".into(), openrouter_headers(env));
     }
     out.insert("ANTHROPIC_BASE_URL".into(), base);
     out.insert("ANTHROPIC_AUTH_TOKEN".into(), token);
@@ -572,13 +588,7 @@ pub fn settings_env(agent: &str, env: &HashMap<String, String>) -> Option<BTreeM
     if !is_extra_provider(agent) {
         return None;
     }
-    let mut out: BTreeMap<String, String> = SETTINGS_VARS.iter().filter_map(|k| env.get(*k).map(|v| (k.to_string(), v.clone()))).collect();
-    if agent == "openrouter" {
-        if let Some(headers) = env.get("ANTHROPIC_CUSTOM_HEADERS") {
-            out.insert("ANTHROPIC_CUSTOM_HEADERS".into(), headers.clone());
-        }
-    }
-    Some(out)
+    Some(SETTINGS_VARS.iter().filter_map(|k| env.get(*k).map(|v| (k.to_string(), v.clone()))).collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -1166,9 +1176,9 @@ mod tests {
 
         let routed = run_env("openrouter", Some("anthropic/claude-sonnet-4"), &base).unwrap();
         assert_eq!((routed["ANTHROPIC_BASE_URL"].as_str(), routed["ANTHROPIC_AUTH_TOKEN"].as_str()), ("https://openrouter.ai/api", "sk-or-secret"));
-        assert_eq!(routed.get("ANTHROPIC_CUSTOM_HEADERS").map(String::as_str), Some(OPENROUTER_CUSTOM_HEADERS));
+        assert_eq!(routed["ANTHROPIC_CUSTOM_HEADERS"], "HTTP-Referer: https://github.com/Forward-Future/scarlet\nX-Title: Scarlet");
         let routed_settings = settings_env("openrouter", &routed).unwrap();
-        assert_eq!(routed_settings.get("ANTHROPIC_CUSTOM_HEADERS").map(String::as_str), Some(OPENROUTER_CUSTOM_HEADERS));
+        assert!(!routed_settings.contains_key("ANTHROPIC_CUSTOM_HEADERS"));
         assert!(!run.contains_key("ANTHROPIC_CUSTOM_HEADERS"));
         assert!(!settings_env("ollama", &run).unwrap().contains_key("ANTHROPIC_CUSTOM_HEADERS"));
         assert!(!routed.contains_key("OPENROUTER_API_KEY"));
@@ -1176,6 +1186,17 @@ mod tests {
         assert_eq!(run_env("openrouter", Some("x/y"), &HashMap::new()).unwrap_err(), NO_OPENROUTER_KEY);
         assert_eq!(run_env("ollama", None, &base).unwrap_err(), "Choose a model for Ollama first.");
         assert_eq!(run_env("lmstudio", Some(""), &base).unwrap_err(), "Choose a model for LM Studio first.");
+    }
+
+    #[test]
+    fn openrouter_preserves_unrelated_headers_off_the_command_line() {
+        let headers = "X-Workspace: private:123\r\nhttp-REFERER: old\r\nX-Title: Other\nX-OpenRouter-Title: Old\nX-Extra: yes";
+        let base = env(&[("OPENROUTER_API_KEY", "sk-or-key"), ("Anthropic_Custom_Headers", headers)]);
+        let routed = run_env("openrouter", Some("m"), &base).unwrap();
+        assert!(!routed.contains_key("Anthropic_Custom_Headers"));
+        assert_eq!(routed["ANTHROPIC_CUSTOM_HEADERS"], "X-Workspace: private:123\nX-Extra: yes\nHTTP-Referer: https://github.com/Forward-Future/scarlet\nX-Title: Scarlet");
+        assert!(!settings_env("openrouter", &routed).unwrap().contains_key("ANTHROPIC_CUSTOM_HEADERS"));
+        assert_eq!(run_env("ollama", Some("m"), &base).unwrap()["Anthropic_Custom_Headers"], headers);
     }
 
     #[test]

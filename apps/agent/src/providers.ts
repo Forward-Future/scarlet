@@ -17,11 +17,17 @@ export type FetchFn = typeof fetch;
 export const PROBE_TIMEOUT_MS = 2500;
 
 /** Attribution headers sent on OpenRouter requests so OpenRouter can track usage for Scarlet. */
-export const OPENROUTER_HEADERS = {
+const OPENROUTER_HEADERS = {
   "HTTP-Referer": "https://github.com/Forward-Future/scarlet",
   "X-Title": "Scarlet",
 } as const;
-const OPENROUTER_CUSTOM_HEADERS = `HTTP-Referer: ${OPENROUTER_HEADERS["HTTP-Referer"]}\nX-Title: ${OPENROUTER_HEADERS["X-Title"]}`;
+
+// Inherited headers can include secrets. Keep them in the child environment, off the --settings command line.
+function openRouterHeaders(base: NodeJS.ProcessEnv): string {
+  const existing = base.ANTHROPIC_CUSTOM_HEADERS ?? Object.entries(base).find(([key]) => key.toUpperCase() === "ANTHROPIC_CUSTOM_HEADERS")?.[1];
+  const kept = (existing ?? "").split(/\r?\n/).filter(line => line.trim() && !/^\s*(?:http-referer|x-title|x-openrouter-title)\s*:/i.test(line));
+  return [...kept, ...Object.entries(OPENROUTER_HEADERS).map(([key, value]) => `${key}: ${value}`)].join("\n");
+}
 
 /** The two providers that run models on this computer. */
 export const LOCAL_PROVIDERS = ["ollama", "lmstudio"] as const satisfies readonly ExtraProvider[];
@@ -310,8 +316,8 @@ const MODEL_VARS = [
 /**
  * The environment that points Claude Code at a provider, built on the run's own: the provider's address and token,
  * an empty API key (so `--bare` stays off), no Anthropic sign-in or cloud, and the chosen model for every tier.
- * `settingsEnv` repeats all of it but the token for Claude Code's `--settings` flag, which outranks an `env` block in
- * the user's own settings; the token stays out of it, as the flag is on the command line.
+ * `settingsEnv` omits the token and custom headers from Claude Code's `--settings` flag, which outranks an `env` block in
+ * the user's own settings; both may carry secrets and the flag is on the command line.
  * An error in plain words when the run can't start: no model chosen, no OpenRouter key, or no custom endpoint address.
  * A custom endpoint without a key gets a placeholder token, as a local server does.
  */
@@ -335,10 +341,10 @@ export function providerRunEnv(
     ...Object.fromEntries(MODEL_VARS.map((name) => [name, model])),
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     CLAUDE_CODE_ATTRIBUTION_HEADER: "0",
-    ...(agent === "openrouter" ? { ANTHROPIC_CUSTOM_HEADERS: OPENROUTER_CUSTOM_HEADERS } : {}),
   };
   const drop = new Set([...ROUTING_VARS, ...MODEL_VARS, ...(agent === "openrouter" ? ["ANTHROPIC_CUSTOM_HEADERS"] : [])]);
   const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(base).filter(([k]) => !drop.has(k.toUpperCase())));
   Object.assign(env, settingsEnv, { ANTHROPIC_AUTH_TOKEN: token });
+  if (agent === "openrouter") env.ANTHROPIC_CUSTOM_HEADERS = openRouterHeaders(base);
   return { env, settingsEnv };
 }
