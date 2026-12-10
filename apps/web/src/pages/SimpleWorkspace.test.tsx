@@ -4926,7 +4926,7 @@ it("keeps Back, the model selector, a compact Media icon and ⋯ in the chat hea
   expect(header.querySelector("h1")).toBeNull();
   const tools = header.querySelector(".simple-tools")!;
   expect([...tools.querySelectorAll(":scope > button, :scope > div > button")].map(b => b.getAttribute("aria-label") || b.textContent?.trim()))
-    .toEqual([modelButton().getAttribute("aria-label") || modelButton().textContent?.trim(), "Media", "More"]);
+    .toEqual(["Project usage", modelButton().getAttribute("aria-label") || modelButton().textContent?.trim(), "Media", "More"]);
   expect(mediaButton().title).toBe("Media");
   expect(mediaButton().classList.contains("needs-you")).toBe(false);
   expect(mediaButton().getAttribute("aria-description")).toBeNull();
@@ -4963,6 +4963,45 @@ it("keeps Back, the model selector, a compact Media icon and ⋯ in the chat hea
   await click(menuItem("Project settings"));
   expect(useUiStore.getState().projectSettingsOpen).toBe(true);
   useUiStore.getState().setProjectSettingsOpen(false);
+});
+
+it("keeps project usage one icon wide after editing and updates the open breakdown as reports arrive", async () => {
+  const done = Task.parse({
+    id: "task_usage", projectId: PRJ, kind: "edit", agent: "codex", instruction: "Tighten the intro",
+    state: "done", createdBy: { type: "human", name: "Editor" }, createdAt: new Date().toISOString(), workedMs: 42000,
+  });
+  const usage = { runs: 1, inputTokens: 10000, outputTokens: 2000, cacheReadTokens: 0, cacheWriteTokens: 0,
+    reasoningTokens: 0, totalTokens: 12000, estimatedApiCostUsd: 0.14, firstAt: null, lastAt: null };
+  useProjectStore.setState({ current: { ...data, tasks: [done], changes: [], notes: [], taskUsage: { [done.id]: usage } } });
+  await show();
+  const button = container.querySelector<HTMLButtonElement>('.simple-tools button[aria-label="Project usage"]')!;
+  const dialog = () => container.querySelector<HTMLElement>('[role="dialog"][aria-label="Project usage"]');
+  expect(button.textContent).toBe("");
+  expect(button.querySelector("svg")).not.toBeNull();
+  const price = (0.14).toLocaleString(undefined, { style: "currency", currency: "USD" });
+  expect(button.title).toBe(`Project usage · 12K tokens · ${price} est.`);
+  expect(dialog()).toBeNull();
+  await click(button);
+  expect(document.activeElement).toBe(dialog());
+  expect([...dialog()!.querySelectorAll("dd")].map(el => el.textContent)).toEqual([(12000).toLocaleString(), "42s", price]);
+  expect(dialog()!.querySelector("tbody th")?.textContent).toBe("Tighten the intro");
+  if (process.platform === "darwin") {
+    const { checkUsageLayout } = await import("../../test/usageLayout");
+    checkUsageLayout(dialog()!.outerHTML);
+  }
+  await act(async () => useProjectStore.getState().applyEvent({
+    type: "task.usage", projectId: PRJ, taskId: done.id, usage: { ...usage, inputTokens: 11000, totalTokens: 13000, estimatedApiCostUsd: null },
+  }));
+  expect(button.title).toBe("Project usage · 13K tokens · Cost unavailable");
+  expect(dialog()!.querySelector("dd")?.textContent).toBe((13000).toLocaleString());
+  expect(dialog()!.textContent).toContain("Unavailable");
+  await act(async () => useProjectStore.setState(state => ({ current: { ...state.current!, taskUsageStatus: "error" } })));
+  expect(button.title).toBe("Project usage · History unavailable");
+  expect(dialog()!.textContent).toContain("These figures may be incomplete.");
+  expect(dialog()!.textContent).not.toContain("Total tokens");
+  await act(async () => { dialog()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(dialog()).toBeNull();
+  expect(document.activeElement).toBe(button);
 });
 
 const updateShortcut = () => container.querySelector<HTMLButtonElement>(".simple-tools button.update-trigger");

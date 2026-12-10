@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { modelDisplayName, type AgentHost, type Task, type TaskEvent, type UsageTotals } from "@scarlet/shared";
 import { useShallow } from "zustand/react/shallow";
-import { tokenBreakdown, tokenLabel } from "../../lib/format";
+import { formatEstimatedCost, tokenBreakdown, tokenLabel } from "../../lib/format";
 import { isWorkingTask, workTime, workTimeLabel } from "../../lib/taskRun";
 import { keyboardFocused } from "../../lib/focusRing";
 import { useFloatingPosition } from "../../lib/uiHooks";
@@ -14,15 +14,9 @@ import { useProjectStore } from "../../stores/project";
  * The note is placed against the window, so the pinned request's scrolling box doesn't clip it.
  */
 type RunUsage = Omit<UsageTotals, "firstAt" | "lastAt" | "models" | "reasoningTokens" | "runs">;
-const usd = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
 
 function listOf(items: string[]) {
   return items.length < 3 ? items.join(" or ") : `${items.slice(0, -1).join(", ")} or ${items.at(-1)}`;
-}
-
-function formatEstimatedCost(estimate: RunUsage["estimatedApiCostUsd"]) {
-  if (estimate == null) return "Unavailable";
-  return estimate > 0 && estimate < 0.01 ? `<${usd.format(0.01)}` : usd.format(estimate);
 }
 
 /** How long the pointer rests on a finished request's heading before its figures show. */

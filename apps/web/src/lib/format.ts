@@ -95,6 +95,13 @@ export function fmtRate(bytesPerSecond: number): string {
   return `${fmtBytes(Math.max(1, Math.round(bytesPerSecond)))}/s`;
 }
 
+const usd = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
+
+export function formatEstimatedCost(estimate: number | null | undefined) {
+  if (estimate == null) return "Unavailable";
+  return estimate > 0 && estimate < 0.01 ? `<${usd.format(0.01)}` : usd.format(estimate);
+}
+
 /** A token count at a glance: 850 tokens, 48.2K tokens, 312K tokens, 1.2M tokens, 1.2B tokens. */
 export function tokenLabel(n: number): string {
   if (n === 1) return "1 token";

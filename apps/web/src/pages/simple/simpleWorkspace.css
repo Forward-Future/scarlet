@@ -100,6 +100,30 @@
 [data-workspace] .req-say:not(.is-yours, .is-quiet, .is-note, .is-bad) { color: #c8c8c8; line-height: 1.6; }
 [data-workspace] .simple-header h1 { letter-spacing: -.01em; }
 
+/* Anchor to the header so the report fits even at the sidebar's minimum width. */
+[data-workspace] .simple-header:has(.project-usage) { z-index: 40; }
+[data-workspace] .project-usage {
+  position: absolute; top: calc(100% - 6px); right: 12px; width: min(372px, 100% - 24px);
+  display: flex; flex-direction: column; max-height: min(75dvh, 560px); outline: none;
+  padding: 15px 17px 14px; border-radius: 10px; border: 1px solid var(--color-line); background: var(--color-raised);
+  box-shadow: 0 12px 30px #0008, 0 2px 7px #0003; font-size: 12px; line-height: 18px; color: var(--color-muted);
+  font-variant-numeric: tabular-nums; text-align: left;
+}
+[data-workspace] .project-usage-title { display: flex; align-items: center; justify-content: space-between; }
+[data-workspace] .project-usage-title h2 { font-size: 14px; line-height: 20px; font-weight: 600; color: var(--color-fg); }
+[data-workspace] .project-usage dl { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; margin: 17px 0 16px; }
+[data-workspace] .project-usage dd { margin-top: 3px; color: var(--color-fg); font-size: 19px; line-height: 24px; font-weight: 550; letter-spacing: -.025em; }
+[data-workspace] .project-usage-requests { min-height: 0; overflow-y: auto; overscroll-behavior: contain; border-top: 1px solid var(--color-line); }
+[data-workspace] .project-usage table { width: 100%; text-align: right; }
+[data-workspace] .project-usage thead { position: sticky; top: 0; z-index: 1; background: var(--color-raised); }
+[data-workspace] .project-usage :is(th, td) { font-weight: 400; white-space: nowrap; padding: 6px 0 6px 14px; }
+[data-workspace] .project-usage th:first-child { width: 100%; max-width: 0; padding-left: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; }
+[data-workspace] .project-usage thead th { font-size: 11.5px; font-weight: 500; padding-top: 12px; }
+[data-workspace] .project-usage tbody { color: var(--color-fg); }
+[data-workspace] .project-usage-note { font-size: 11.5px; line-height: 16px; margin-top: 9px; padding-top: 11px; border-top: 1px solid var(--color-line); }
+[data-workspace] .simple-rail[data-narrow] .project-usage { padding: 13px 12px; }
+[data-workspace] .simple-rail[data-narrow] .project-usage dd { font-size: 16px; }
+
 /* Editor bubbles on the right, Scarlet's replies as plain text on the left. */
 [data-workspace] .unit > .unit-msg { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; min-width: 0; margin: 0; padding: 4px 0 0; border: 0; background: none; }
 [data-workspace] .unit-bubble,
