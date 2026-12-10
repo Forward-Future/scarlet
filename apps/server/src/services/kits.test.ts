@@ -217,6 +217,7 @@ it("includes the skill behind a built-in command when it goes by another name", 
 
 it("takes preferences only where asked, and suggests the ones the editor never set", async () => {
   const matt = await furnished(), there = library("sam");
+  expect((await request<KitChoices>(matt, "/kits/library")).defaultStyle).toBe(style(matt, "neon")!.id);
   matt.ctx.repos.settings.update({ talkingToYou: "Keep it short.", checkIn: "more", learningChecks: false });
   there.ctx.repos.settings.update({ talkingToYou: "Say times as 1:05." });
   const file = await save(matt, { preferences: ["defaultStyle", "talkingToYou", "checkIn", "learningChecks"] });

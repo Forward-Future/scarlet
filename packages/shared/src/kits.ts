@@ -55,6 +55,8 @@ export interface KitChoice {
 }
 export interface KitChoices {
   items: KitChoice[];
+  /** The default style preference can travel only with this look. */
+  defaultStyle?: string;
   preferences: Array<{ key: KitPreference; selected: boolean }>;
 }
 

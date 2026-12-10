@@ -123,6 +123,7 @@ function said(key: SettingKey, settings: KitSettings): string {
 export function kitChoices(ctx: Ctx): KitChoices {
   const skills = ctx.repos.skills.select("1=1", [], "name ASC");
   const styles = listStyleGuides(ctx);
+  const defaultStyle = styles.find(s => s.isDefault)?.id;
   // Unchanged built-ins start unchecked, but a workflow that calls one always carries its copy.
   const uses = (text: string) => {
     const named = kitReferences(text);
@@ -149,8 +150,9 @@ export function kitChoices(ctx: Ctx): KitChoices {
       ...listTransitionPacks(ctx).map(p => ({ id: p.id, kind: "transition" as const, name: p.name, selected: true, uses: [] })),
       ...listLuts(ctx).map(l => ({ id: l.id, kind: "lut" as const, name: l.name, selected: true, uses: [] })),
     ],
+    defaultStyle,
     preferences: [
-      ...(styles.some(s => s.isDefault) ? [{ key: "defaultStyle" as const, selected: true }] : []),
+      ...(defaultStyle ? [{ key: "defaultStyle" as const, selected: true }] : []),
       ...SETTINGS.map(key => ({ key, selected: !untouched(key, ctx.settings()[key]) })),
     ],
   };
