@@ -1723,6 +1723,29 @@ it("opens with the history marked unread when it can't be read, and fills in tok
   await vi.waitFor(() => expect(store().taskUsage).toEqual({ task_a: totals, task_live: { ...totals, runs: 9 } }));
 });
 
+it("marks partial usage after a failed read and recovers prices and hand-off links on reconnect", async () => {
+  const { db, project } = open();
+  const parent = db.tasks.find(t => t.kind === "edit")!;
+  const helper = { ...parent, id: "helper", kind: "hand_off" as const, context: { checksTaskId: parent.id } };
+  const totals = { runs: 1, inputTokens: 20, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0,
+    totalTokens: 20, firstAt: null, lastAt: null };
+  vi.spyOn(api, "workspace").mockResolvedValue({ project, timeline: null });
+  vi.spyOn(api, "changes").mockResolvedValue({ changes: [] });
+  vi.spyOn(api, "notes").mockResolvedValue({ notes: [] });
+  vi.spyOn(api, "tasks").mockResolvedValue({ tasks: [parent], handOffs: [helper] });
+  vi.mocked(api.projectUsage).mockRejectedValueOnce(new Error("History unavailable"));
+  await initial.load(PRJ);
+  initial.applyEvent({ type: "task.usage", projectId: PRJ, taskId: parent.id, usage: totals });
+  expect(store().taskUsageStatus).toBe("error");
+  vi.mocked(api.projectUsage).mockImplementationOnce(async () => {
+    expect(store().handOffs).toEqual([helper]);
+    return { by: "task", groups: [{ key: parent.id, ...totals, estimatedApiCostUsd: 0.01 }], total: totals };
+  });
+  await initial.load(PRJ);
+  await vi.waitFor(() => expect(store().taskUsageStatus).toBeUndefined());
+  expect(store().taskUsage?.[parent.id]?.estimatedApiCostUsd).toBe(0.01);
+});
+
 it("reads the versions once, and not into a project whose edit moved on meanwhile", async () => {
   const { project } = open();
   let answer!: (response: { versions: never[] }) => void;

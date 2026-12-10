@@ -370,9 +370,10 @@ function CloseIcon() {
 }
 
 export type IconName = "fullscreen" | "more" | "undo" | "reply" | "refresh" | "sync" | "update" | "play" | "pause" | "mic" | "stop" | "plus" | "chevron" | "check" | "checks" | "x" | "note" | "chat" | "diff" | "down" | "upload" | "export" | "link" | "trash" | "search" | "zoom" | "settings" | "help" | "warning" | "compare" | "film" | "folder" | "library" | "history" | "clock" | "stack" | "audio" | "sound" | "sound-off" | "image" | "arrow" | "monitor" | "review" | "star" | "star-filled" | "trim" | "captions" | "scissors" | "bulb" | "pencil" | "archive" | "box" | "point" | "file" | "paperclip" | "transitions"
-  | "laptop" | "desktop-pc" | "all-in-one" | "mac-mini" | "mac-studio" | "mac-pro" | "server" | "computer-chip";
+  | "usage" | "laptop" | "desktop-pc" | "all-in-one" | "mac-mini" | "mac-studio" | "mac-pro" | "server" | "computer-chip";
 
 const iconPaths: Record<IconName, ReactNode> = {
+  usage: <path d="M3 13V9.5M8 13V3M13 13V6.5" strokeWidth="1.8" />,
   scissors: <><circle cx="4" cy="4" r="2" /><circle cx="4" cy="12" r="2" /><path d="M5.4 5.4 8 8m5.3-5.3-7.9 7.9m4.4-.7 3.5 3.5" /></>,
   trim: <path d="M8 2v2m0 3v2m0 3v2M1 8h4L3 6m2 2-2 2m12-2h-4l2-2m-2 2 2 2" />,
   captions: <><rect x="1" y="3" width="14" height="10" rx="2" /><path d="M3.5 7h3m2 0h3.5m-8.5 3h5m2 0H13" /></>,

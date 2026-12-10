@@ -57,6 +57,8 @@ export interface ProjectData {
   taskEvents: Record<string, TaskEvent[]>;
   /** Token totals per task, across its runs. Tasks without a report are absent. */
   taskUsage?: Record<string, UsageTotals>;
+  /** Live reports can arrive before the saved project totals or after a failed read. */
+  taskUsageStatus?: "loading" | "error";
   speakerProgress?: Record<string, SpeakerProgress & { updatedAt?: number }>;
   taskEventScopes?: Record<string, "all" | "conversation">;
   versions?: VersionSummary[];
@@ -505,8 +507,9 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           current: {
             id, project, timeline: sameVersion(prev?.timeline, detail.timeline), media: detail.project.media, playbackWindows: detail.playbackWindows,
             changes: prev?.changes ?? [], notes: prev?.notes ?? [], learnings: prev?.learnings, tasks: prev?.tasks ?? [], renders: [],
-            // A reconnect keeps the token counts shown until the fresh read arrives: a total only climbs.
-            taskUsage: prev?.taskUsage,
+            // Keep the hand-off links with the held totals so a reconnect never counts a child twice.
+            handOffs: prev?.handOffs, taskUsage: prev?.taskUsage,
+            taskUsageStatus: prev?.taskUsage ? prev.taskUsageStatus : "loading",
             taskEvents: prev?.taskEvents ?? {}, loadRevision: request, historyRevision: (prev?.historyRevision ?? 0) + 1, reviewStatus: needsHistory ? "loading" : undefined,
           },
         });
@@ -522,11 +525,15 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           patch(id, d => {
             const taskUsage = { ...loaded };
             for (const [key, held] of Object.entries(d.taskUsage ?? {})) {
-              if (!taskUsage[key] || held.totalTokens >= taskUsage[key].totalTokens) taskUsage[key] = held;
+              const saved = taskUsage[key];
+              if (!saved || held.totalTokens > saved.totalTokens || (held.totalTokens === saved.totalTokens &&
+                (held.estimatedApiCostUsd != null || saved.estimatedApiCostUsd == null))) taskUsage[key] = held;
             }
-            return { taskUsage };
+            return { taskUsage, taskUsageStatus: undefined };
           });
-        }, () => undefined);
+        }, () => {
+          if (request === projectLoad) patch(id, () => ({ taskUsageStatus: "error" }));
+        });
 
         // What waits in Learnings is secondary too. The engine's list is what waits now: after a reconnect, a rule it
         // no longer lists was saved while the socket was down, and one it sent back says why. Kept from before, either

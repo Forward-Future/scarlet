@@ -1,0 +1,30 @@
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
+import { expect } from "vitest";
+import baseCss from "../src/index.css?inline";
+import workspaceCss from "../src/pages/simple/simpleWorkspace.css?inline";
+
+/** WebKit can measure sticky positioning and scrolling, which Happy DOM doesn't implement. */
+export function checkUsageLayout(markup: string) {
+  const html = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+    <style>${baseCss}\n${workspaceCss}</style>
+    <div data-workspace><div style="position:relative;width:320px;height:54px">${markup}</div></div>`;
+  const measure = `(() => {
+    const list = document.querySelector('[aria-label="Request history"]');
+    const body = list.querySelector('tbody');
+    while (body.rows.length < 100) body.append(body.rows[0].cloneNode(true));
+    const pinned = () => Array.from(document.querySelectorAll('dd, thead th'), el => el.getBoundingClientRect().top);
+    const before = pinned();
+    list.scrollTop = list.scrollHeight;
+    const last = body.rows[99].getBoundingClientRect();
+    return { before, after: pinned(), scroll: list.scrollTop, lastVisible: last.bottom <= list.getBoundingClientRect().bottom };
+  })()`;
+  const output = execFileSync("xcrun", ["swift", join(import.meta.dirname, "measureLayout.swift")], {
+    input: JSON.stringify({ html, measure }), encoding: "utf8", timeout: 60_000,
+  });
+  const result = JSON.parse(output);
+  expect(result.scroll).toBeGreaterThan(0);
+  expect(result.lastVisible).toBe(true);
+  expect(result.before).toHaveLength(6);
+  expect(result.after).toEqual(result.before);
+}
