@@ -1,4 +1,4 @@
-import { samplesDescription, visionSamples } from "./vision-samples.js";
+import { sampleFrames, sampleOptions, sampleSpeed, samplesDescription, visionSamples } from "./vision-samples.js";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod/v3";
@@ -559,15 +559,32 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       "Scarlet writes a small MP4 to your task folder and says where: open it with your own file viewer. Watch to judge what stills and a transcript can't: how a moment plays, whether a graphic lands with the words, what happens on screen in a demo, which take reads better. " +
       `Each picture shows its own time in its top-left corner, on the clock you asked for: give times from there. Your viewer gives you the clip as one picture a second, ${watchCost}, and what you watch stays in your context. ` +
       `Something on screen for under a second can fall between two pictures: \`slow\` (up to ${WATCH_SLOWEST}×) plays a short stretch that many times slower, without sound, for that many pictures of each second (e.g. slow ${WATCH_SLOWEST} over ~0.5–1 s shows every frame of a 30 fps cut). For one exact frame, or small text, use media_frame or frame_contact_sheet.`,
-    WatchOptions,
-    async ({ mediaId, version, from, to, slow }) => {
+    { ...WatchOptions, ...(samples && { ...sampleOptions, slow: sampleSpeed }) },
+    async ({ mediaId, version, from, to, slow, fps: rate }) => {
       const refusal = watchRefusal({ mediaId, version, from, to, slow });
       if (refusal) return text(refusal);
       const ask = { ...(mediaId && { mediaId }), ...(!mediaId && { version: version && version !== "head" ? version : (await getHeader()).project.head ?? undefined }), from, to, ...(slow && slow > 1 && { slow }) };
       if (samples) {
+        const fps = sampleOptions.fps.parse(rate);
         const target = mediaId ? { mediaId } : { version: ask.version };
-        return visionSamples(target, from, to, slow ?? 1, async (until, count) => {
-          const { windows, result } = await preparePictures({ ...target, from, to: until, count, mode: "uniform" });
+        const checkDuration = samples.to - samples.from;
+        const overview = fps === undefined && checkDuration > 2 && (slow ?? 1) === 1;
+        const sourceFps = overview ? undefined : mediaId
+          ? (await getProject()).project.media.find(m => m.id === mediaId)?.fps
+          : (await getHeader()).project.settings.fps;
+        return visionSamples(target, { from, to, slow, fps, sourceFps, checkDuration }, async (times, until) => {
+          if (!overview) {
+            if (mediaId) return sampleFrames(times, async t => (await sourceFrame(mediaId, t, 640)).data);
+            if (!ask.version) throw new Error("The timeline has no footage yet.");
+            const { pictures } = await client.timelinePictures(projectId, { version: ask.version, times, width: 640 });
+            return sampleFrames(times, async (t, i) => {
+              const picture = pictures[i];
+              if (!picture || picture.time !== t) throw new Error("Missing or misplaced edit frame.");
+              return picture.jpeg;
+            });
+          }
+          // Keep the inexpensive single-decode sheet for long overviews.
+          const { windows, result } = await preparePictures({ ...target, from, to: until, count: times.length, mode: "uniform" });
           if (!windows.length) return result;
           const [w] = windows;
           if (!w?.jpeg || !w.timestamps.length || w.id !== (mediaId ?? ask.version) || w.clock !== (mediaId ? "source" : "timeline")) {
@@ -619,21 +636,24 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
 
   // A request whose model can't watch has another model watch for it, when one that can is signed in.
   // Keep the tool description static (never interpolate the live model name) so tool schemas stay prompt-cached.
+  const watchSpeed = watcher?.sampledVision ? sampleSpeed : WatchOptions.slow;
   if (!watches && watcher && taskId && task && (isProjectEditTask(task) || isHandOff(task))) tool("watch",
     `Have Scarlet's vision model (a model that watches video) watch up to ${WATCH_MINUTES} minutes for you and answer your question about it in words: a recording in its own seconds (mediaId), or the edit as the viewer will see and hear it, in timeline seconds (version, default head). ` +
       "Ask about a short stretch, 30 seconds to 2 minutes round what you changed or want to judge: it comes back fastest. Have the whole edit watched only when the editor asks for all of it. " +
       (caps.images
         ? "You see stills and read a transcript, which miss how a moment plays: whether a graphic lands with the words, what happens on screen in a demo, whether a cut feels abrupt, whether visuals keep moving with varied layouts instead of repeating static slides, and which take reads better. Ask what you need to decide. "
         : "You can't see pictures or watch video, so ask it proactively whenever you need to see what's on screen, how a frame looks, or how a moment plays: whether a graphic lands with the words, what happens in a demo, whether layouts vary and keep the speaker visible, whether a cut feels abrupt, and which take reads better. Ask what you need to decide. ") +
-      `Ask an open question, such as what happens and whether anything plays wrong, and don't name the flaw you expect: a watcher told what to find tends to find it. It answers from what it watched, with times on the clock you asked for, and says what it is unsure of. It takes in one picture a second, so something on screen for under a second can fall between two: \`slow\` (up to ${WATCH_SLOWEST}×) has it watch a short stretch that many times slower, without sound (e.g. slow ${WATCH_SLOWEST} over ~0.5–1 s shows every frame of a 30 fps cut).` +
+      `Ask an open question, such as what happens and whether anything plays wrong, and don't name the flaw you expect: a watcher told what to find tends to find it. It answers from what it watched, with times on the clock you asked for, and says what it is unsure of.` +
+      (watcher.sampledVision ? " Ask for up to two seconds at a time to inspect motion at the source frame rate with sound. Longer stretches start with a sparse overview." :
+        ` It takes in one picture a second, so something on screen for under a second can fall between two: \`slow\` (up to ${WATCH_SLOWEST}×) has it watch a short stretch that many times slower, without sound (e.g. slow ${WATCH_SLOWEST} over ~0.5–1 s shows every frame of a 30 fps cut).`) +
       (caps.images ? " For one exact frame, or small text, use media_frame or frame_contact_sheet. " : " ") +
       "A watch takes a minute or two, longer for a long stretch, and several can run in parallel: call watch for independent stretches in parallel in the same turn, or pass `stretches` (up to 4) to check multiple stretches on the same recording/version in one call; asked again with the same stretch and question, it returns the answer already given. When that answer doesn't hold up, ask with `again` for a fresh watch. " +
       "Account for every real problem the watcher reports on the edit: fix what you are sure of and verify it, or bring anything left unfixed to the editor in Needs review with `edit_flag` (or a `todo` marker if no edit covers that spot).",
     { mediaId: WatchOptions.mediaId, version: WatchOptions.version,
-      from: WatchOptions.from.optional(), to: WatchOptions.to.optional(), slow: WatchOptions.slow,
+      from: WatchOptions.from.optional(), to: WatchOptions.to.optional(), slow: watchSpeed,
       question: z.string().trim().min(1).max(2000).optional().describe("What to watch for, in plain words (for a single stretch)"),
       stretches: z.array(z.object({
-        from: WatchOptions.from, to: WatchOptions.to, slow: WatchOptions.slow,
+        from: WatchOptions.from, to: WatchOptions.to, slow: watchSpeed,
         question: z.string().trim().min(1).max(2000).describe("What to watch for in this stretch, in plain words"),
       })).min(1).max(4).optional().describe("Watch up to 4 stretches on the same recording or edit version in parallel in one call, instead of from/to/question"),
       again: z.literal(true).optional().describe("Watch afresh instead of returning the answer already given") },
@@ -646,7 +666,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
         const by = seen.state === "unavailable" ? undefined : modelDisplayName(seen.by);
         if (by && (seen.state === "seen" || seen.state === "watching")) await noteHelper("Vision", by);
         const where = watchTarget(mediaId, pinned, s.from, s.to);
-        if (seen.state === "seen" && seen.heard && !mediaId && !(s.slow && s.slow > 1)) await noteHeard(pinned, s.from, s.to);
+        if (seen.state === "seen" && seen.heard && !mediaId && (watcher.sampledVision || !(s.slow && s.slow > 1))) await noteHeard(pinned, s.from, s.to);
         if (seen.state === "seen") return { from: s.from, to: s.to, ...(s.slow && s.slow > 1 && { slow: s.slow }), seenBy: by, seen: seen.answer };
         if (seen.state === "watching") return { from: s.from, to: s.to, watching: `${by} is still watching ${where}. Call watch again with the same stretch and question for its answer.` };
         if (seen.state === "failed") return { from: s.from, to: s.to, error: `${by} couldn't watch ${where}: ${seen.error} Ask again to have it watch afresh.` };

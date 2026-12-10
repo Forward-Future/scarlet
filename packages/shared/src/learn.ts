@@ -41,6 +41,7 @@ export const LearnVideo = z.object({
   source: z.enum(["upload", "url"]),
   sourceUrl: z.string().max(2048).optional(),
   duration: z.number().nonnegative().optional(),
+  fps: z.number().positive().optional(),
   width: z.number().int().positive().optional(),
   height: z.number().int().positive().optional(),
   hasAudio: z.boolean().optional(),

@@ -263,6 +263,11 @@ describe("watching", () => {
     expect(result()).toHaveProperty("error");
     deliver(helper, { ...watchAsk, frames: true, video: false, audio: true, from: 28 });
     expect(result()).toMatchObject({ heard: true, answer: expect.stringContaining("A title appears.") });
+    const dense = { ...watchAsk, slow: 4 };
+    const detail = { ...helper, summary: "SEEN AND HEARD\nThe title follows the beat.", context: { ...helper.context, watchCheck: dense } };
+    expect(helperAnswer(ctx, detail)).toHaveProperty("error");
+    deliver(helper, { ...dense, frames: true, video: false, audio: true });
+    expect(helperAnswer(ctx, detail)).toMatchObject({ heard: true });
   });
 
   it("keeps a video helper off a host offering only sound for the same choice", async () => {

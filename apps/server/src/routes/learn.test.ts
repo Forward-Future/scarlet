@@ -88,6 +88,7 @@ describe("Learn mode server routes", () => {
     const readyVideo = prepared.videos.find(v => v.id === video.id)!;
     expect(readyVideo.status).toBe("ready");
     expect(readyVideo.duration).toBeGreaterThan(2);
+    expect(readyVideo.fps).toBeCloseTo(24);
     expect(readyVideo.measurements?.cutsPerMinute).toBeGreaterThan(0);
     expect(readyVideo.measurements?.integratedLufs).toBeDefined();
     expect(readyVideo.measurements?.pausesPerMinute).toBeGreaterThan(0);
@@ -115,6 +116,12 @@ describe("Learn mode server routes", () => {
     expect(audioRes.status).toBe(200);
     expect(audioRes.headers.get("content-type")).toBe("audio/wav");
     expect((await audioRes.arrayBuffer()).byteLength).toBeGreaterThan(1000);
+
+    const short = await api("GET", `/learn/${created.id}/videos/${video.id}/audio?from=0.5&to=0.6`);
+    expect(short.status).toBe(200);
+    const bytes = (await short.arrayBuffer()).byteLength;
+    expect(bytes).toBeGreaterThan(3000);
+    expect(bytes).toBeLessThan(4000); // 100 ms of 16 kHz mono PCM plus the WAV header
 
     // 4. Direct learn_from_video task creation on project tasks is rejected
     const badDirect = await api("POST", `/projects/${project.id}/tasks`, {

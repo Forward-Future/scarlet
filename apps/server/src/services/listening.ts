@@ -55,7 +55,7 @@ export function helperAnswer(ctx: Ctx, task: Task): ReturnType<typeof heardAnswe
     const d = JSON.parse(row.data);
     if (d.mediaId !== ask.mediaId || d.version !== ask.version || d.learnSessionId !== ask.learnSessionId ||
         d.learnVideoId !== ask.learnVideoId || d.voice !== listen?.voice || (d.slow ?? 1) !== (watch?.slow ?? 1) ||
-        (watch && (sampled ? d.frames !== true : d.video !== true)) || ((!watch || answer.heard) && (d.audio !== true || (d.slow ?? 1) > 1))) return [];
+        (watch && (sampled ? d.frames !== true : d.video !== true)) || ((!watch || answer.heard) && (d.audio !== true || (!sampled && (d.slow ?? 1) > 1)))) return [];
     return Number.isFinite(d.from) && Number.isFinite(d.to) && d.to > d.from ? [{ start: d.from, end: d.to }] : [];
   });
   // The prompt gives inline audio calls in milliseconds.
