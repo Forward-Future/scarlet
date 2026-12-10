@@ -5,10 +5,10 @@ import { markedFramePicture } from "./markedFrame";
 
 /** A 2D context that records what was drawn, in order, with the style each call was made with. */
 function recordingContext() {
-  const calls: { name: string; args: unknown[]; strokeStyle?: unknown; fillStyle?: unknown; lineWidth?: unknown; font?: unknown; shadowBlur?: unknown }[] = [];
-  const g: Record<string, unknown> = { lineCap: "", lineJoin: "", shadowColor: "", shadowBlur: 0, strokeStyle: "", fillStyle: "", lineWidth: 1, font: "", textAlign: "", textBaseline: "" };
+  const calls: { name: string; args: unknown[]; strokeStyle?: unknown; fillStyle?: unknown; lineWidth?: unknown; shadowBlur?: unknown }[] = [];
+  const g: Record<string, unknown> = { lineCap: "", lineJoin: "", shadowColor: "", shadowBlur: 0, strokeStyle: "", fillStyle: "", lineWidth: 1 };
   for (const name of ["drawImage", "strokeRect", "beginPath", "moveTo", "lineTo", "stroke", "arc", "fill", "fillText"]) {
-    g[name] = (...args: unknown[]) => { calls.push({ name, args, strokeStyle: g.strokeStyle, fillStyle: g.fillStyle, lineWidth: g.lineWidth, font: g.font, shadowBlur: g.shadowBlur }); };
+    g[name] = (...args: unknown[]) => { calls.push({ name, args, strokeStyle: g.strokeStyle, fillStyle: g.fillStyle, lineWidth: g.lineWidth, shadowBlur: g.shadowBlur }); };
   }
   return { g, calls, named: (name: string) => calls.filter(c => c.name === name) };
 }
@@ -79,21 +79,17 @@ describe("markedFramePicture", () => {
     expect(ctx.named("arc")).toEqual([]);
   });
 
-  it("numbers every mark from one when there are several, in a dark bold figure on a larger dot", async () => {
+  it("keeps all marks unnumbered and draws a dot only for the point", async () => {
     bitmap = { width: 320, height: 320, close: vi.fn() };
     await markedFramePicture("/f.jpg", [
       { kind: "box", box: box(0.25, 0.25, 0.5, 0.5) },
       { kind: "point", box: box(0.5, 0.75) },
       { kind: "draw", box: box(0, 0, 1, 1), points: [[0, 0], [1, 1]] },
     ]);
-    const r = 1.5 * 3.4;
-    expect(ctx.named("arc").map(c => c.args)).toEqual([[80, 80, r, 0, Math.PI * 2], [160, 240, r, 0, Math.PI * 2], [0, 0, r, 0, Math.PI * 2]]);
-    expect(ctx.named("fillText").map(c => c.args)).toEqual([["1", 80, 80 + r * 0.06], ["2", 160, 240 + r * 0.06], ["3", 0, r * 0.06]]);
-    // The figure is drawn without a shadow, and each mark after it is back in white with its shadow.
-    expect(ctx.named("fillText").every(c => c.fillStyle === "#141312" && c.shadowBlur === 0 && c.font === `700 ${Math.round(r * 1.25)}px -apple-system, system-ui, sans-serif`)).toBe(true);
-    expect(ctx.named("arc").every(c => c.fillStyle === "#f4f1e9" && c.shadowBlur === 2.25)).toBe(true);
-    expect(ctx.g.textAlign).toBe("center");
-    expect(ctx.g.textBaseline).toBe("middle");
+    expect(ctx.named("strokeRect")).toHaveLength(1);
+    expect(ctx.named("stroke")).toHaveLength(1);
+    expect(ctx.named("arc").map(c => c.args)).toEqual([[160, 240, 1.5 * 2.2, 0, Math.PI * 2]]);
+    expect(ctx.named("fillText")).toEqual([]);
   });
 
   it("saves the bare frame when there are no marks", async () => {

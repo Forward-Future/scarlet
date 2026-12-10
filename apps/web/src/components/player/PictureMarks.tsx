@@ -19,9 +19,6 @@ export function MarksDrawing({ marks, live, active, onGrab, onHover }: {
   onHover?: (index: number | undefined, leaving?: number) => void;
 }) {
   const all = live ? [...marks, live] : marks;
-  // One mark needs no number. With several, each has its own, so the words can say which.
-  const numbered = all.length > 1;
-  // A placed mark is grabbed by its line or its number alike.
   const grabHandlers = (i: number, grab: NonNullable<typeof onGrab>) => ({
     onPointerDown: (e: ReactPointerEvent) => grab(i, e),
     onPointerEnter: () => onHover?.(i),
@@ -48,16 +45,14 @@ export function MarksDrawing({ marks, live, active, onGrab, onHover }: {
       })}
     </svg>
     {all.map((mark, i) => {
-      const grabbable = !!onGrab && i < marks.length;
-      const badgeProps = grabbable ? {
+      if (mark.kind !== "point") return null;
+      const pointProps = onGrab && i < marks.length ? {
         "data-mark-index": i,
         "data-grabbable": "",
         "data-active": active === i || undefined,
         ...grabHandlers(i, onGrab),
       } : {};
-      return mark.kind === "point"
-        ? <span key={i} className="picture-mark-point" {...badgeProps} style={{ left: `${mark.box.x * 100}%`, top: `${mark.box.y * 100}%` }}>{numbered ? i + 1 : ""}</span>
-        : numbered && <span key={i} className="picture-mark-number" {...badgeProps} style={{ left: `${mark.box.x * 100}%`, top: `${mark.box.y * 100}%` }}>{i + 1}</span>;
+      return <span key={i} className="picture-mark-point" {...pointProps} style={{ left: `${mark.box.x * 100}%`, top: `${mark.box.y * 100}%` }} />;
     })}
   </>;
 }
