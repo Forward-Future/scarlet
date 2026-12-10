@@ -115,3 +115,24 @@ it("records native event registration failures even when a consumer catches them
   expect(lines).toEqual(['[error] desktop-listen event=engine-status name=TypeError error="TypeError: Event bridge unavailable"']);
   expect(levels).toEqual(["warn"]);
 });
+
+it("asks for attention only when the export is interrupted in the background", async () => {
+  const attention = vi.fn().mockResolvedValue(undefined);
+  vi.doMock("@tauri-apps/api/window", () => ({
+    getCurrentWindow: () => ({ requestUserAttention: attention }),
+    UserAttentionType: { Informational: 2 },
+  }));
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  try {
+    await desktop.alertExportInterrupted();
+    expect(attention).not.toHaveBeenCalled();
+    focus.mockReturnValue(false);
+    await desktop.alertExportInterrupted();
+    expect(attention).toHaveBeenCalledExactlyOnceWith(2);
+  } finally {
+    focus.mockRestore();
+    vi.doUnmock("@tauri-apps/api/window");
+    vi.unstubAllGlobals();
+  }
+});

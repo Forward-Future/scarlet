@@ -2,7 +2,7 @@
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { fullRenderContext } from "@scarlet/shared";
+import { fullRenderContext, ScarletApiError } from "@scarlet/shared";
 import { snapToFrame, timelineDuration } from "@scarlet/timeline";
 import { api } from "../../lib/client";
 import { desktop } from "../../lib/desktop";
@@ -12,6 +12,8 @@ import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { forgetOnScreenErrors } from "../../lib/problemReportStore";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { ExportSheet } from "./ExportVideo";
+import { ExportMenuItem } from "./ExportMenuItem";
+import ExportInterruptions from "../shell/ExportInterruptions";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -170,4 +172,63 @@ it("opens on the whole video when the range asked for starts past the video's en
   await act(async () => root.render(<ExportSheet hasCut initialRange={{ start: 90_000, end: 99_999 }} onClose={() => {}} />));
   expect(container.ownerDocument.querySelector('#export-range [aria-pressed="true"]')?.textContent).toBe("Whole video");
   expect(container.ownerDocument.querySelector('[type="submit"]')?.hasAttribute("disabled")).toBe(false);
+});
+
+it("offers automatic recovery in the sheet without showing stale export progress", async () => {
+  const cancel = vi.fn(), resume = vi.fn(), close = vi.fn();
+  const job = {
+    file: { name: "Interview.mp4", format: "mp4" as const, video: { kind: "full" as const, quality: "delivery" as const } },
+    context: fullRenderContext(data.project), version: data.project.head!, phase: "interrupted" as const,
+    progress: 0.39, remainingSeconds: 245, cancel, resume,
+  };
+  useExports.setState({ jobs: { [PRJ]: job } });
+  await act(async () => root.render(<ExportSheet hasCut onClose={close} />));
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Export interrupted");
+  expect(container.textContent).toContain("Interview.mp4");
+  expect(container.textContent).not.toMatch(/39%|4 min left|continues in the background/);
+  expect(container.querySelector('[role="progressbar"], [role="tablist"]')).toBeNull();
+  await act(async () => button("Resume automatically")!.click());
+  expect(resume).toHaveBeenCalledOnce();
+  expect(cancel).not.toHaveBeenCalled();
+
+  await act(async () => useExports.setState({ jobs: { [PRJ]: { ...job, resume: undefined } } }));
+  expect(container.querySelector('[role="status"]')?.textContent).toContain("Waiting to reconnect");
+  expect(button("Resume automatically")).toBeUndefined();
+  await act(async () => button("Continue editing")!.click());
+  expect(close).toHaveBeenCalledOnce();
+  await act(async () => button("Cancel export")!.click());
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(api.recordCheckpoint).not.toHaveBeenCalled();
+});
+
+it("shows a dropped export outside the sheet and clears the menu warning when automatic recovery is chosen", async () => {
+  const offline = new ScarletApiError(503, "device_offline", "That computer isn’t reachable right now.");
+  vi.spyOn(desktop, "chooseVideoExport").mockResolvedValue({ path: "/Movies/Interview.mp4", ticket: 4 });
+  vi.spyOn(desktop, "keepVideoExport").mockResolvedValue();
+  vi.spyOn(desktop, "discardVideoExport").mockResolvedValue();
+  vi.spyOn(desktop, "alertExportInterrupted").mockResolvedValue();
+  vi.spyOn(api, "requestRender").mockRejectedValue(offline);
+  vi.spyOn(api, "exports").mockRejectedValue(offline);
+  await act(async () => root.render(<>
+    <ExportMenuItem ready onOpen={() => {}} close={() => {}} />
+    <ExportInterruptions />
+  </>));
+  let exporting!: Promise<void>;
+  await act(async () => {
+    exporting = exportFile(data, { name: "Interview.mp4", format: "mp4", video: { kind: "full", quality: "delivery" } });
+  });
+  const row = container.querySelector('[role="menuitem"]')!;
+  expect(row.querySelector(".menu-value")?.textContent).toBe("Interrupted");
+  expect(row.querySelector(".menu-dot")?.getAttribute("aria-label")).toBe("Export interrupted");
+  expect(desktop.alertExportInterrupted).toHaveBeenCalledOnce();
+  await act(async () => button("Resume automatically")!.click());
+  expect(row.querySelector(".menu-value")?.textContent).toBe("Waiting to reconnect");
+  expect(row.querySelector(".menu-dot")).toBeNull();
+  await act(async () => {
+    button("Cancel export")!.click();
+    await exporting;
+  });
+  expect(container.querySelector(".export-interruption-strip")).toBeNull();
+  expect(desktop.discardVideoExport).toHaveBeenCalledExactlyOnceWith(4);
+  localStorage.clear();
 });

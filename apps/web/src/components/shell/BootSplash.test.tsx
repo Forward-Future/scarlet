@@ -375,3 +375,60 @@ it("keeps a project on another computer open and connected through Settings", as
   expect(following).toBe(0);
   expect(useHostsStore.getState().hosts).toEqual(hosts);
 });
+
+it("keeps the interrupted export actionable outside the project until it resumes", async () => {
+  await engine("ready");
+  const { useExports } = await import("../../lib/exportJobs");
+  const { rememberDevice } = await import("../../lib/deviceScope");
+  const device = "11111111-1111-4111-8111-111111111111";
+  rememberDevice({ id: device, name: "Mac Studio" });
+  const cancel = vi.fn(), resume = vi.fn();
+  const job = {
+    file: { name: "Interview.mp4", format: "mp4" as const, video: { kind: "full" as const, quality: "delivery" as const } },
+    context: "context", version: "v1", device, phase: "interrupted" as const, progress: 0.42, cancel, resume,
+  };
+  await shell("/settings");
+  await act(async () => {
+    useExports.setState({ jobs: { prj_remote: job } });
+    await vi.dynamicImportSettled();
+  });
+  const strip = () => host.querySelector('aside[aria-label="Interrupted export"]');
+  const action = (label: string) => [...strip()!.querySelectorAll("button")].find(b => b.textContent === label);
+  expect(strip()?.querySelector('[role="alert"]')?.textContent).toContain("Mac Studio");
+  expect(strip()?.textContent).toContain("Interview.mp4");
+  await act(async () => action("Resume automatically")!.click());
+  expect(resume).toHaveBeenCalledOnce();
+  await act(async () => useExports.setState({ jobs: { prj_remote: { ...job, resume: undefined } } }));
+  expect(strip()?.querySelector('[role="status"]')?.textContent).toContain("resume automatically when Mac Studio reconnects");
+  expect(action("Resume automatically")).toBeUndefined();
+  await act(async () => action("Cancel export")!.click());
+  expect(cancel).toHaveBeenCalledOnce();
+  await act(async () => useExports.setState({ jobs: {} }));
+  expect(strip()).toBeNull();
+  localStorage.clear();
+});
+
+it("keeps a failed recovery visible until dismissed, without repeating ordinary export errors", async () => {
+  await engine("ready");
+  const { useExports } = await import("../../lib/exportJobs");
+  const failed = {
+    phase: "failed" as const, context: "context", error: "The video format changed. Open Export to choose the new settings.",
+    file: { name: "Interview.mp4", format: "mp4" as const, video: { kind: "full" as const, quality: "delivery" as const } },
+  };
+  await shell("/settings");
+  await act(async () => {
+    useExports.setState({ jobs: { prj_remote: { ...failed, recoveryFailed: true }, prj_other: failed } });
+    await vi.dynamicImportSettled();
+  });
+  const notices = () => host.querySelectorAll(".export-interruption-strip");
+  expect(notices()).toHaveLength(1);
+  const alert = notices()[0]!.querySelector('[role="alert"]')!;
+  expect(alert.textContent).toContain("Interview.mp4");
+  expect(alert.querySelector("p[data-log-private]")?.textContent).toBe(failed.error);
+  const dismiss = notices()[0]!.querySelector("button")!;
+  expect(dismiss.textContent).toBe("Dismiss");
+  await act(async () => dismiss.click());
+  expect(notices()).toHaveLength(0);
+  expect(useExports.getState().jobs.prj_remote).toMatchObject({ seen: true, error: failed.error });
+  expect(useExports.getState().jobs.prj_other).toBe(failed);
+});

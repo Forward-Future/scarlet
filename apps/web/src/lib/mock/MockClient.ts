@@ -126,6 +126,11 @@ export class MockClient implements ScarletApi {
     if (demo) return this.latency({ project: demo }, 250);
     return this.createProject({ name: "Sample project", ...body });
   }
+  async projectHeader(id: string) {
+    this.requireAuth();
+    const { head, settings } = this.store.projectById(id);
+    return { project: { id, head, settings } };
+  }
   async workspace(id: string) {
     this.requireAuth();
     const project = this.store.projectById(id);

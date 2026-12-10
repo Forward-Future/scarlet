@@ -6,13 +6,15 @@ import { MenuItem } from "../shell/WorkspaceNavigation";
 import { Icon } from "../ui/primitives";
 
 /**
- * A reason to open Export, or nothing: the project's export stopped and the Export sheet hasn't shown why yet. The
- * More menu and its Export row are marked for it.
+ * Mark the More menu and its Export row while a retry needs approval or a failure is still unseen.
  */
 export function useExportWarning(): string | undefined {
   const projectId = useProjectStore(s => s.current?.id);
-  const stopped = useExports(s => { const job = projectId ? s.jobs[projectId] : undefined; return job?.phase === "failed" && !job.seen; });
-  return stopped ? "The export didn’t finish" : undefined;
+  return useExports(s => {
+    const job = projectId ? s.jobs[projectId] : undefined;
+    if (job?.phase === "interrupted" && job.resume) return "Export interrupted";
+    return job?.phase === "failed" && !job.seen ? "The export didn’t finish" : undefined;
+  });
 }
 
 /** What the editor sees on Export while the video is ready for it and this version hasn't been exported. */
@@ -29,6 +31,7 @@ export function useExportStatus(): { status?: string; description?: string; file
   // A percent only while it moves, as in the sheet.
   if (job && "cancel" in job) {
     if (job.phase === "choosing") return { busy: true };
+    if (job.phase === "interrupted") return { busy: true, status: job.resume ? "Interrupted" : "Waiting to reconnect" };
     const progress = exportCounting(job) ? job.progress : undefined;
     const status = progress === undefined ? "Exporting" : `Exporting ${pct(progress)}`;
     const remaining = progress !== undefined && job.remainingSeconds !== undefined ? remainingTimeLabel(job.remainingSeconds) : "";
@@ -48,11 +51,10 @@ export function ExportMenuItem({ onOpen, close, ready = false }: { onOpen(): voi
   const warning = useExportWarning();
   const unexported = ready && !warning && !busy && !file;
   const description = warning ?? (running ? runningDescription ?? status : file ? `${status} · ${file}` : unexported ? NOT_EXPORTED : status);
-  const value = running || file ? status : undefined;
   return <MenuItem onClick={() => { close(); onOpen(); }} title={description} description={description}
     className={warning ? "needs-you" : unexported ? "ready" : undefined}>
     <Icon name="export" />Export
-    {value && <span className="menu-value">{value}</span>}
+    {status && <span className="menu-value">{status}</span>}
     {warning && <span className="menu-dot" role="img" aria-label={warning} />}
   </MenuItem>;
 }

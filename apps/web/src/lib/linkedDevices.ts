@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DeviceIdentity, DeviceProjects, FileSend, LinkedDevicesView, ProjectMove } from "@scarlet/shared";
+import { ScarletApiError } from "@scarlet/shared/clientTransport";
 import { errorMessage, IS_DESKTOP, IS_MOCK, localApi, loggedFetch } from "./client";
 import { clearRememberedLocalDevice, rememberDevice, rememberedDevice, rememberedLocalDevice, rememberLocalDevice } from "./deviceScope";
 
@@ -109,7 +110,7 @@ export async function deviceCall<T>(path:string, method="GET", body?:unknown):Pr
   const r=await loggedFetch(cx.url("/devices"+path), {method, headers:{
     authorization:"Bearer "+cx.token,...(body!==undefined&&{"content-type":"application/json"})},body:body===undefined?undefined:JSON.stringify(body)});
   const reply=r.status === 204 ? undefined : await r.json();
-  if (!r.ok) throw new Error(reply?.error?.message || "Couldn’t reach the device.");
+  if (!r.ok) throw new ScarletApiError(r.status, reply?.error?.code ?? "device_error", reply?.error?.message || "Couldn’t reach the device.");
   return reply as T;
 }
 export const devicesAvailable = IS_DESKTOP && !IS_MOCK;
