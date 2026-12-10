@@ -5,7 +5,7 @@
  */
 import { useRef, useState, type Ref } from "react";
 import { createPortal } from "react-dom";
-import { chooseListener, chooseWatcher, inspectSelectedModels, modelAbilities, modelInputModalities, type AgentHost, type AgentId, type Listener, type ModelAbilities, type TaskModelType } from "@scarlet/shared";
+import { chooseListener, chooseWatcher, inspectSelectedModels, modelAbilities, modelInputModalities, type AgentHost, type AgentId, type Listener, type MediaModelSetting, type ModelAbilities, type TaskModelType } from "@scarlet/shared";
 import { useFloatingPosition } from "../../lib/uiHooks";
 import { AGENT_LABEL, type OnlineAgent } from "../../stores/hosts";
 import type { ModelChoice } from "../../stores/modelPicker";
@@ -167,7 +167,7 @@ export function abilitiesSentence(abilities: ModelAbilities): string {
 export function helperModelsLine(
   selected: { agent: string; model?: string } | null | undefined,
   agents: readonly Pick<OnlineAgent, "id" | "models" | "defaultModel" | "modelLabels">[],
-  settings: { listening?: string; watching?: string } = {},
+  settings: { listening?: MediaModelSetting; watching?: MediaModelSetting } = {},
   hosts?: readonly AgentHost[],
 ): string | undefined {
   if (!selected) return undefined;
@@ -223,7 +223,7 @@ export function compactReasonLabel(reason: string): string {
 export function describeHelperModels(
   selected: { agent: AgentId; model?: string } | null | undefined,
   agents: readonly Pick<OnlineAgent, "id" | "models" | "defaultModel" | "modelLabels">[],
-  settings: { listening?: string; watching?: string; taskModels?: readonly TaskModelType[] } = {},
+  settings: { listening?: MediaModelSetting; watching?: MediaModelSetting; taskModels?: readonly TaskModelType[] } = {},
   opts: { hosts?: readonly AgentHost[]; computerName?: string; omitLocationInText?: boolean } = {},
 ): HelperModelsNotice | undefined {
   if (!selected) return undefined;

@@ -1,13 +1,6 @@
 import type { AgentId, ModelOptions } from "@scarlet/shared";
 
-// A provider on two hosts can offer different settings for the same model.
-export function supportedOptions(profiles: ModelOptions[], effort?: string, serviceTier?: string, preferSpeed = false) {
-  const withEffort = profiles.filter(p => p.efforts.some(o => o.id === effort));
-  const withSpeed = profiles.filter(p => p.speeds.some(o => o.id === serviceTier));
-  if (withEffort.some(p => withSpeed.includes(p))) return { effort, serviceTier };
-  if (withEffort.length && !(preferSpeed && withSpeed.length)) return { effort, serviceTier: undefined };
-  return { effort: undefined, serviceTier: withSpeed.length ? serviceTier : undefined };
-}
+export { supportedOptions } from "@scarlet/shared";
 
 export function pickerOptions(profiles: ModelOptions[], key: "efforts" | "speeds") {
   return [...new Map(profiles.flatMap(p => p[key]).map(o => [o.id, o])).values()];

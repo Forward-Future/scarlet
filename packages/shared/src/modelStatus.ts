@@ -1,6 +1,6 @@
 import { AGENT_LABEL, isExtraProvider, modelIdLabel, type AgentAvailability, type AgentHost, type AgentId } from "./agents.js";
 import { chooseImageGenerator, chooseListener, chooseWatcher, harnessGeneratesImages, modelAbilities, modelInputModalities, modelHearsAudioFiles, modelWatchesVideoFiles } from "./capabilities.js";
-import { taskModelChoice, type TaskModelType } from "./taskModels.js";
+import { mediaModelKey, type MediaModelSetting, taskModelChoice, type TaskModelType } from "./taskModels.js";
 
 /** Primary CLI subscription providers shown in a stable order on every computer. */
 export const PRIMARY_PROVIDERS = ["claude", "codex", "gemini"] as const satisfies readonly AgentId[];
@@ -319,7 +319,7 @@ function buildRoleMessage(
 export function inspectSelectedModels(params: {
   hosts: readonly AgentHost[];
   main?: { agent: AgentId; model?: string } | null;
-  settings?: { listening?: string; watching?: string; imageGeneration?: string; taskModels?: readonly TaskModelType[] } | null;
+  settings?: { listening?: MediaModelSetting; watching?: MediaModelSetting; imageGeneration?: MediaModelSetting; taskModels?: readonly TaskModelType[] } | null;
   computerName?: string;
 }): SelectedModelsReport {
   const { hosts, main, settings, computerName } = params;
@@ -362,10 +362,10 @@ export function inspectSelectedModels(params: {
   const checkMediaHelper = (
     role: "vision" | "hearing" | "imageGeneration",
     roleLabel: "Vision" | "Hearing" | "Image generation",
-    setting: string | undefined,
+    setting: MediaModelSetting | undefined,
     neededByMain: boolean,
   ) => {
-    const val = setting ?? "auto";
+    const val = mediaModelKey(setting ?? "auto");
     if (val === "off") return;
     const chosen = role === "vision"
       ? chooseWatcher(onlineAgents, val)

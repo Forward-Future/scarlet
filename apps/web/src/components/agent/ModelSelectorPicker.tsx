@@ -45,8 +45,6 @@ export interface ModelSelectorPickerProps {
   effort?: AgentEffort;
   /** Optional saved speed tier for the chosen model. */
   serviceTier?: AgentOptionId;
-  /** Whether this field saves effort and speed tuning alongside the chosen model. Defaults to true. */
-  allowTuning?: boolean;
   /** Available models shown in the selector. */
   choices: ModelChoice[];
   /** Online agents (for provider tabs, quota bars, and the subscription quota drawer). */
@@ -71,21 +69,19 @@ export interface ModelSelectorPickerProps {
   disabled?: boolean;
   /** Message shown when there are no models and no special options to list. */
   emptyMessage?: string;
+  /** One-shot actions wait for confirmation so choosing a model leaves room to tune it. */
+  confirmLabel?: string;
+  onConfirm?(selection: ModelPickerSelection): void;
   onChange(value: ModelPickerSelection): void;
 }
 
-/**
- * The full model selector shared by every field that chooses an AI model across Scarlet: the same provider tabs,
- * favorites, search, model rows with abilities and stars, effort/speed tuning dock, and subscription quota drawer
- * as the workspace model selector (`AgentChip`).
- */
+/** A settings field or one-request action that opens the same panel as the workspace button. */
 export function ModelSelectorPicker({
   id,
   label,
   value,
   effort,
   serviceTier,
-  allowTuning = true,
   choices,
   agents,
   missing,
@@ -98,37 +94,19 @@ export function ModelSelectorPicker({
   warn,
   disabled,
   emptyMessage,
+  confirmLabel,
+  onConfirm,
   onChange,
 }: ModelSelectorPickerProps) {
-  const favorites = useModelPreferences((s) => s.favorites);
-  const refreshingQuota = useHostsStore((s) => s.refreshingQuota);
-  const refreshQuota = useHostsStore((s) => s.refreshQuota);
   const [open, setOpen] = useState(false);
-  const [search, setSearch] = useState("");
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [drawer, setDrawer] = useState<"none" | "tune" | "quota">("none");
-  const [scope, setScope] = useState<ModelScope>();
-  const ref = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
-  const searchField = useRef<HTMLInputElement>(null);
 
   const activeSpecial = leadingOptions.find((o) => o.value === value);
   const chosen = activeSpecial ? undefined : choices.find((m) => m.key === value);
-  const rawTier = allowTuning && chosen ? normalizeSpeedTier(chosen.agent, chosen.profiles, serviceTier) : undefined;
-  const resolved = allowTuning && chosen ? supportedOptions(chosen.profiles, effort, rawTier) : { effort: undefined, serviceTier: undefined };
+  const rawTier = chosen ? normalizeSpeedTier(chosen.agent, chosen.profiles, serviceTier) : undefined;
+  const resolved = chosen ? supportedOptions(chosen.profiles, effort, rawTier) : { effort: undefined, serviceTier: undefined };
   const options = describeModelOptions(chosen, resolved);
-  const canTune = Boolean(allowTuning && chosen && options.hasOptions);
-
-  const providers = agents.filter((a) => choices.some((m) => m.agent === a.id)).map((a) => a.id);
-  const active: ModelScope = scope === "all" || scope === "favorites"
-    ? scope
-    : providers.find((p) => p === scope) ?? providers[0] ?? "all";
-  const { query, favRows, otherRows, scoped, multiProvider } = scopeModels(choices, favorites, search, active);
-  const selectedInView = Boolean(chosen && scoped.some((m) => m.key === chosen.key));
-
-  const { subscriptionAgents, quotaProviders, activeQuotaLow, activeQuotaTitle, quotaPillText } = summarizeQuota(agents, chosen);
-  const hasDock = Boolean(canTune || quotaPillText);
+  const canTune = Boolean(chosen && options.hasOptions);
 
   const missingLabel = missing ? `${missing.name} (${missing.status ?? "not signed in"})` : undefined;
   // While models are still being read, a saved model has no name to show yet: "…" stands in, never its internal key.
@@ -153,95 +131,16 @@ export function ModelSelectorPicker({
     if (disabled) setOpen(false);
   }, [disabled]);
 
-  useLayoutEffect(() => {
-    if (!open || !panel.current || !trigger.current) return;
-    const menu = panel.current, anchor = trigger.current;
-    const place = () => placeModelSelector(menu, anchor, "down", false);
-    place();
-    (searchField.current ?? menu).focus();
-    const observer = new ResizeObserver(place);
-    observer.observe(menu);
-    observer.observe(anchor);
-    window.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", place);
-      window.removeEventListener("scroll", place, true);
-    };
-  }, [open]);
-
-  useLayoutEffect(() => {
-    if (!open || !panel.current || !trigger.current) return;
-    placeModelSelector(panel.current, trigger.current, "down", false);
-  }, [open, drawer]);
-
-  useEffect(() => {
-    if (open && searchOpen) searchField.current?.focus();
-  }, [open, searchOpen]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onMouseDown = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
-    };
-    // Esc closes the search first, then the selector, and nothing behind it: Settings and modals stay open.
-    const esc = (e: KeyboardEvent) => {
-      // While an input method composes in the search, Esc is its own.
-      if (e.key !== "Escape" || isComposing(e)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (searchOpen) {
-        setSearch("");
-        setSearchOpen(false);
-        panel.current?.focus();
-      } else {
-        setOpen(false);
-        trigger.current?.focus();
-      }
-    };
-    document.addEventListener("mousedown", onMouseDown);
-    window.addEventListener("keydown", esc, true);
-    return () => {
-      document.removeEventListener("mousedown", onMouseDown);
-      window.removeEventListener("keydown", esc, true);
-    };
-  }, [open, searchOpen]);
-
   const close = () => {
     setOpen(false);
     trigger.current?.focus();
   };
 
   const pickSpecial = (nextValue: string) => {
-    setDrawer("none");
     close();
     if (value !== nextValue || effort !== undefined || serviceTier !== undefined) {
       onChange({ model: nextValue });
     }
-  };
-
-  const pickModel = (choice: ModelChoice) => {
-    if (choice.key === value) {
-      if (!allowTuning) close();
-      return;
-    }
-    onChange({ model: choice.key });
-    if (!allowTuning) close();
-  };
-
-  const tune = (next: { effort?: string; serviceTier?: string }, preferSpeed = false) => {
-    if (!allowTuning || !chosen) return;
-    const targetEffort = "effort" in next ? next.effort : resolved.effort;
-    const targetTier = "serviceTier" in next ? next.serviceTier : resolved.serviceTier;
-    const normalizedTier = normalizeSpeedTier(chosen.agent, chosen.profiles, targetTier);
-    const nextResolved = supportedOptions(chosen.profiles, targetEffort, normalizedTier, preferSpeed);
-    if (nextResolved.effort === resolved.effort && nextResolved.serviceTier === resolved.serviceTier) return;
-    onChange({
-      model: chosen.key,
-      ...(nextResolved.effort && { effort: nextResolved.effort }),
-      ...(nextResolved.serviceTier && { serviceTier: nextResolved.serviceTier }),
-    });
   };
 
   const renderSpecialRow = (option: ModelPickerSpecialOption) => {
@@ -293,26 +192,8 @@ export function ModelSelectorPicker({
     );
   };
 
-  const row = (m: ModelChoice) => (
-    <ModelRow key={m.key} choice={m} selected={m.key === value} multiProvider={multiProvider} onPick={() => pickModel(m)} />
-  );
-
-  // Special options and a saved unavailable model lead every list except an active search.
-  const lead = !query;
-  const hasLeading = lead && (leadingOptions.length > 0 || Boolean(missing));
-  const emptyText = !scoped.length
-    ? !query && active === "favorites"
-      ? "Star a model to find it here."
-      : query
-        ? "No matching models."
-        : !choices.length && !leadingOptions.length
-          ? (emptyMessage ?? "No models available.")
-          : undefined
-    : undefined;
-  const hasMiddle = scoped.length > 0 || Boolean(emptyText);
-
   return (
-    <div ref={ref} className="relative min-w-0" data-log-private>
+    <div className="relative min-w-0" data-log-private>
       <button
         id={id}
         type="button"
@@ -322,35 +203,21 @@ export function ModelSelectorPicker({
         aria-expanded={open}
         aria-label={actionClassName ? label : triggerAriaLabel}
         title={computedTitle}
-        onClick={() => {
-          if (!open) {
-            setScope(chosen?.agent ?? "all");
-            setSearch("");
-            setSearchOpen(false);
-            setDrawer("none");
-            if (subscriptionAgents.length > 0) {
-              const now = Date.now();
-              if (subscriptionAgents.some((a) => isQuotaStale(a.quota, now))) {
-                void refreshQuota({ force: false });
-              }
-            }
-          }
-          setOpen(!open);
-        }}
+        onClick={() => setOpen(!open)}
         className={actionClassName ?? `task-model-trigger${isMuted ? " is-muted" : ""}${isWarn ? " is-warn" : ""}`}
       >
         {actionClassName ? shown : <span className="task-model-trigger-value">
           {shownAgent && <span className="task-model-trigger-icon"><ProviderIcon id={shownAgent} size={13} /></span>}
           <span className="min-w-0 flex-1 truncate text-left">{shown}</span>
         </span>}
-        {allowTuning && chosen && options.efforts.length > 0 && (
+        {!actionClassName && chosen && options.efforts.length > 0 && (
           <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted" data-task-model-effort>
             <EffortDial level={options.dialLevel} size={13} />
             <span>{options.effortSummary}</span>
             {options.isNonStandardSpeed && <BoltIcon />}
           </span>
         )}
-        {allowTuning && chosen && options.efforts.length === 0 && options.isNonStandardSpeed && (
+        {!actionClassName && chosen && options.efforts.length === 0 && options.isNonStandardSpeed && (
           <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted" data-task-model-speed>
             <BoltIcon />
             <span>{options.speedSummary}</span>
@@ -359,109 +226,259 @@ export function ModelSelectorPicker({
         {!actionClassName && <span className={`task-model-trigger-chevron ${open ? "-rotate-90" : "rotate-90"}`}><Icon name="chevron" size={12} /></span>}
       </button>
       {open && (
-        <div
-          ref={panel}
-          role="dialog"
-          aria-label="Model selector"
-          data-shortcut-overlay
-          tabIndex={-1}
-          onKeyDown={(event) => {
-            const target = event.target as HTMLElement;
-            // Type to search, as in the workspace model selector.
-            if (
-              choices.length > 0 && !searchOpen &&
-              event.key.length === 1 && event.key !== " " &&
-              !event.ctrlKey && !event.metaKey && !event.altKey &&
-              target.tagName !== "INPUT" && target.tagName !== "TEXTAREA"
-            ) {
-              event.preventDefault();
-              setSearchOpen(true);
-              setSearch(event.key);
-              return;
-            }
-            moveSelectorFocus(event, panel.current, searchField.current);
-          }}
-          className="fixed z-50 flex w-[22rem] !max-w-[calc(100vw-16px)] flex-col overflow-y-auto card shadow-2xl outline-none"
-        >
-          {choices.length > 0 && (
-            <div className="flex h-[39px] shrink-0 items-center gap-1 border-b border-line/60 px-2">
-              {searchOpen
-                ? <ModelSearch inputRef={searchField} value={search} onChange={setSearch} onClose={() => { setSearch(""); setSearchOpen(false); panel.current?.focus(); }} />
-                : <ModelScopeBar providers={providers} agents={agents} active={active} onScope={setScope} onSearch={() => setSearchOpen(true)} />}
+        <ModelSelectorPanel trigger={trigger} setOpen={setOpen}
+          choices={choices} agents={agents} chosen={chosen} resolved={resolved}
+          leading={leadingOptions.length || missing ? <>{leadingOptions.map(renderSpecialRow)}{renderMissingRow()}</> : null}
+          emptyMessage={emptyMessage ?? "No models available."}
+          onPick={choice => onChange({ model: choice.key })}
+          onTune={tuning => onChange({ model: value, ...tuning })}>
+          {onConfirm && (
+            <div className="flex justify-end border-t border-line px-2 py-1.5">
+              <button type="button" className="btn-primary" disabled={!chosen} onClick={() => {
+                if (!chosen) return;
+                close();
+                onConfirm({ model: chosen.key, ...resolved });
+              }}>{confirmLabel}</button>
             </div>
           )}
-          <div role="radiogroup" aria-label="Models" className="min-h-0 flex-1 max-h-[min(40vh,17rem)] overflow-y-auto p-1.5">
-            {hasLeading && <>
-              {leadingOptions.map(renderSpecialRow)}
-              {renderMissingRow()}
-              {hasMiddle && <div className="mx-2 my-1 border-t border-line/50" aria-hidden />}
-            </>}
-            {favRows.map(row)}
-            {favRows.length > 0 && otherRows.length > 0 && <div className="mx-2 my-1 border-t border-line/50" aria-hidden />}
-            {otherRows.map(row)}
-            {emptyText && <p className="px-2.5 py-3 text-[13px] text-muted">{emptyText}</p>}
-          </div>
-          {hasDock && (
-            <div className="shrink-0 border-t border-line bg-bg/50">
-              {drawer !== "quota" && canTune && !selectedInView && chosen && (
-                <div className="flex items-center gap-1.5 px-3 pt-2 text-[11px] text-dim">
-                  <ProviderIcon id={chosen.agent} size={11} />
-                  <span className="truncate">{chosen.label}</span>
-                </div>
-              )}
-              {drawer === "tune" && canTune ? (
-                // Called, not mounted: keeps the toggle button mounted across expand/collapse so focus stays put.
-                TuneDrawer({
+        </ModelSelectorPanel>
+      )}
+    </div>
+  );
+}
+
+/** Mounted only while open. All entry points share navigation, selection, tuning and quota. */
+export function ModelSelectorPanel({
+  trigger, setOpen, direction = "down", besideMenu = false, choices, agents, chosen, resolved,
+  header, toolbar, leading, emptyMessage, onPick, onTune, children,
+}: {
+  trigger: React.RefObject<HTMLButtonElement | null>;
+  setOpen(open: boolean): void;
+  direction?: "up" | "down";
+  besideMenu?: boolean;
+  choices: ModelChoice[];
+  agents: OnlineAgent[];
+  chosen?: ModelChoice;
+  resolved: Pick<ModelPickerSelection, "effort" | "serviceTier">;
+  header?: React.ReactNode;
+  toolbar?: React.ReactNode;
+  leading?: React.ReactNode;
+  emptyMessage?: string;
+  onPick(choice: ModelChoice): void;
+  onTune(tuning: Pick<ModelPickerSelection, "effort" | "serviceTier">): void;
+  children?: React.ReactNode;
+}) {
+  const favorites = useModelPreferences((s) => s.favorites);
+  const refreshingQuota = useHostsStore((s) => s.refreshingQuota);
+  const refreshQuota = useHostsStore((s) => s.refreshQuota);
+  const [search, setSearch] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [drawer, setDrawer] = useState<"none" | "tune" | "quota">("none");
+  const [scope, setScope] = useState<ModelScope>(chosen?.agent ?? "all");
+  const panel = useRef<HTMLDivElement>(null);
+  const searchField = useRef<HTMLInputElement>(null);
+
+  const options = describeModelOptions(chosen, resolved);
+  const canTune = Boolean(chosen && options.hasOptions);
+
+  const providers = agents.filter((a) => choices.some((m) => m.agent === a.id)).map((a) => a.id);
+  const active: ModelScope = scope === "all" || scope === "favorites"
+    ? scope
+    : providers.find((p) => p === scope) ?? providers[0] ?? "all";
+  const { query, favRows, otherRows, scoped, multiProvider } = scopeModels(choices, favorites, search, active);
+  const selectedInView = Boolean(chosen && scoped.some((m) => m.key === chosen.key));
+
+  const { subscriptionAgents, quotaProviders, activeQuotaLow, activeQuotaTitle, quotaPillText } = summarizeQuota(agents, chosen);
+  const hasDock = Boolean(canTune || quotaPillText);
+
+  useEffect(() => {
+    const now = Date.now();
+    if (subscriptionAgents.some(a => isQuotaStale(a.quota, now))) void refreshQuota({ force: false });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!panel.current || !trigger.current) return;
+    const menu = panel.current, anchor = trigger.current;
+    const place = () => placeModelSelector(menu, anchor, direction, besideMenu);
+    place();
+    (searchField.current ?? menu).focus();
+    const observer = new ResizeObserver(place);
+    observer.observe(menu);
+    observer.observe(anchor);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [trigger, direction, besideMenu]);
+
+  useLayoutEffect(() => {
+    if (!panel.current || !trigger.current) return;
+    placeModelSelector(panel.current, trigger.current, direction, besideMenu);
+  }, [trigger, direction, besideMenu, drawer]);
+
+  useEffect(() => {
+    if (searchOpen) searchField.current?.focus();
+  }, [searchOpen]);
+
+  useEffect(() => {
+    const onMouseDown = (e: MouseEvent) => {
+      if (!panel.current?.contains(e.target as Node) && !trigger.current?.contains(e.target as Node)) setOpen(false);
+    };
+    // Esc closes the search first, then the selector, and nothing behind it: Settings and modals stay open.
+    const esc = (e: KeyboardEvent) => {
+      // While an input method composes in the search, Esc is its own.
+      if (e.key !== "Escape" || isComposing(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (searchOpen) {
+        setSearch("");
+        setSearchOpen(false);
+        panel.current?.focus();
+      } else {
+        setOpen(false);
+        trigger.current?.focus();
+      }
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", esc, true);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", esc, true);
+    };
+  }, [searchOpen, trigger, setOpen]);
+
+  const tune = (next: { effort?: string; serviceTier?: string }, preferSpeed = false) => {
+    if (!chosen) return;
+    const targetEffort = "effort" in next ? next.effort : resolved.effort;
+    const targetTier = "serviceTier" in next ? next.serviceTier : resolved.serviceTier;
+    const normalizedTier = normalizeSpeedTier(chosen.agent, chosen.profiles, targetTier);
+    const nextResolved = supportedOptions(chosen.profiles, targetEffort, normalizedTier, preferSpeed);
+    if (nextResolved.effort === resolved.effort && nextResolved.serviceTier === resolved.serviceTier) return;
+    onTune({
+      ...(nextResolved.effort && { effort: nextResolved.effort }),
+      ...(nextResolved.serviceTier && { serviceTier: nextResolved.serviceTier }),
+    });
+  };
+
+  const row = (m: ModelChoice) => (
+    <ModelRow key={m.key} choice={m} selected={m.key === chosen?.key} multiProvider={multiProvider}
+      onPick={() => { if (m.key !== chosen?.key) onPick(m); }} />
+  );
+
+  const hasLeading = !query && Boolean(leading);
+  const emptyText = scoped.length ? undefined
+    : !query && active === "favorites" ? "Star a model to find it here."
+    : query ? "No matching models."
+    : !choices.length && !hasLeading ? emptyMessage : undefined;
+
+  return (
+    <div
+      ref={panel}
+      role="dialog"
+      aria-label="Model selector"
+      data-shortcut-overlay
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        const target = event.target as HTMLElement;
+        // Type to search, as in the workspace model selector.
+        if (
+          choices.length > 0 && !searchOpen &&
+          event.key.length === 1 && event.key !== " " &&
+          !event.ctrlKey && !event.metaKey && !event.altKey &&
+          target.tagName !== "INPUT" && target.tagName !== "TEXTAREA"
+        ) {
+          event.preventDefault();
+          setSearchOpen(true);
+          setSearch(event.key);
+          return;
+        }
+        moveSelectorFocus(event, panel.current, searchField.current);
+      }}
+      className="fixed z-50 flex w-[22rem] !max-w-[calc(100vw-16px)] flex-col overflow-y-auto card shadow-2xl outline-none"
+    >
+      {header}
+      {choices.length > 0 && (
+        <div className="flex h-[39px] shrink-0 items-center gap-1 border-b border-line/60 px-2">
+          {searchOpen
+            ? <ModelSearch inputRef={searchField} value={search} onChange={setSearch} onClose={() => { setSearch(""); setSearchOpen(false); panel.current?.focus(); }} />
+            : <ModelScopeBar providers={providers} agents={agents} active={active} onScope={setScope} onSearch={() => setSearchOpen(true)}>{toolbar}</ModelScopeBar>}
+        </div>
+      )}
+      {(choices.length > 0 || hasLeading || emptyText) && (
+        <div role="radiogroup" aria-label="Models" className="min-h-0 flex-1 max-h-[min(40vh,17rem)] overflow-y-auto p-1.5">
+          {hasLeading && <>
+            {leading}
+            {scoped.length > 0 && <div className="mx-2 my-1 border-t border-line/50" aria-hidden />}
+          </>}
+          {favRows.map(row)}
+          {favRows.length > 0 && otherRows.length > 0 && <div className="mx-2 my-1 border-t border-line/50" aria-hidden />}
+          {otherRows.map(row)}
+          {emptyText && <p className="px-2.5 py-3 text-[13px] text-muted">{emptyText}</p>}
+        </div>
+      )}
+      {choices.length > 0 && hasDock && (
+        <div className="shrink-0 border-t border-line bg-bg/50">
+          {drawer !== "quota" && canTune && !selectedInView && chosen && (
+            <div className="flex items-center gap-1.5 px-3 pt-2 text-[11px] text-dim">
+              <ProviderIcon id={chosen.agent} size={11} />
+              <span className="truncate">{chosen.label}</span>
+            </div>
+          )}
+          {drawer === "tune" && canTune ? (
+            // Called, not mounted: keeps the toggle button mounted across expand/collapse so focus stays put.
+            TuneDrawer({
+              efforts: options.efforts,
+              dialEffort: options.dialEffort,
+              effortSummary: options.effortSummary,
+              effortValue: resolved.effort,
+              speedOptions: options.speedOptions,
+              activeSpeedId: options.activeSpeedId,
+              onEffortChange: (nextEffort) => tune({ effort: nextEffort }),
+              onSpeedChange: (v) => tune({ serviceTier: v || undefined }, true),
+              onDone: () => setDrawer("none"),
+            })
+          ) : drawer === "quota" && quotaProviders.length > 0 ? (
+            QuotaDetails({
+              quotaProviders,
+              refreshingQuota,
+              onRefresh: () => void refreshQuota({ force: true }),
+              onDone: () => setDrawer("none"),
+            })
+          ) : (
+            <div className="flex items-center">
+              {canTune ? (
+                TuneSummaryButton({
+                  label: chosen!.label,
                   efforts: options.efforts,
                   dialEffort: options.dialEffort,
                   effortSummary: options.effortSummary,
-                  effortValue: resolved.effort,
+                  effortTitle: options.effortTitle,
                   speedOptions: options.speedOptions,
-                  activeSpeedId: options.activeSpeedId,
-                  onEffortChange: (nextEffort) => tune({ effort: nextEffort }),
-                  onSpeedChange: (v) => tune({ serviceTier: v || undefined }, true),
-                  onDone: () => setDrawer("none"),
-                })
-              ) : drawer === "quota" && quotaProviders.length > 0 ? (
-                QuotaDetails({
-                  quotaProviders,
-                  refreshingQuota,
-                  onRefresh: () => void refreshQuota({ force: true }),
-                  onDone: () => setDrawer("none"),
+                  speedSummary: options.speedSummary,
+                  onOpen: () => setDrawer("tune"),
                 })
               ) : (
-                <div className="flex items-center">
-                  {canTune ? (
-                    TuneSummaryButton({
-                      label: chosen!.label,
-                      efforts: options.efforts,
-                      dialEffort: options.dialEffort,
-                      effortSummary: options.effortSummary,
-                      effortTitle: options.effortTitle,
-                      speedOptions: options.speedOptions,
-                      speedSummary: options.speedSummary,
-                      onOpen: () => setDrawer("tune"),
-                    })
-                  ) : (
-                    <span className="flex-1" />
-                  )}
-                  {canTune && quotaPillText && (
-                    <span className="my-1.5 w-px self-stretch bg-line/70" aria-hidden="true" />
-                  )}
-                  {quotaPillText && (
-                    QuotaSummaryButton({
-                      pillText: quotaPillText,
-                      low: activeQuotaLow,
-                      title: activeQuotaTitle,
-                      onOpen: () => setDrawer("quota"),
-                    })
-                  )}
-                </div>
+                <span className="flex-1" />
+              )}
+              {canTune && quotaPillText && (
+                <span className="my-1.5 w-px self-stretch bg-line/70" aria-hidden="true" />
+              )}
+              {quotaPillText && (
+                QuotaSummaryButton({
+                  pillText: quotaPillText,
+                  low: activeQuotaLow,
+                  title: activeQuotaTitle,
+                  onOpen: () => setDrawer("quota"),
+                })
               )}
             </div>
           )}
         </div>
       )}
+      {children}
     </div>
   );
 }

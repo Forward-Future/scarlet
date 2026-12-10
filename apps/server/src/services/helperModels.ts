@@ -1,0 +1,33 @@
+import {
+  chooseImageGenerator, chooseListener, chooseWatcher, mediaModelProfiles, supportedOptions,
+  type AgentAvailability, type Listener, type Task,
+} from "@scarlet/shared";
+import type { Ctx } from "../context.js";
+import { hostsWithOnline } from "./modelValidation.js";
+
+const selectors = { listening: chooseListener, watching: chooseWatcher, imageGeneration: chooseImageGenerator };
+const onlineAgents = (ctx: Ctx) => hostsWithOnline(ctx).filter(h => h.online).flatMap(h => h.agents);
+
+function named(agents: AgentAvailability[], by: Listener): Listener {
+  const label = by.model ? agents.find(a => a.id === by.agent && a.modelLabels?.[by.model!])?.modelLabels?.[by.model] : undefined;
+  return label ? { ...by, label } : by;
+}
+
+export function mediaHelperFor(ctx: Ctx, role: keyof typeof selectors): Listener | undefined {
+  const agents = onlineAgents(ctx);
+  const select = selectors[role];
+  const chosen = select(agents, ctx.settings()[role]);
+  if (!chosen) return undefined;
+  if (!chosen.effort && !chosen.serviceTier) return named(agents, chosen);
+  const profiles = mediaModelProfiles(agents, chosen, select);
+  const tuning = supportedOptions(profiles, chosen.effort, chosen.serviceTier);
+  return named(agents, { ...chosen, ...tuning });
+}
+
+export function sameHelper(task: Task, by: Listener): boolean {
+  return task.agent === by.agent && task.model === by.model && task.effort === by.effort && task.serviceTier === by.serviceTier;
+}
+
+export function helperUsed(ctx: Ctx, { agent, model, effort, serviceTier }: Task): Listener {
+  return named(onlineAgents(ctx), { agent, ...(model && { model }), ...(effort && { effort }), ...(serviceTier && { serviceTier }) });
+}

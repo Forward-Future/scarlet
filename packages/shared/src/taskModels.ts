@@ -3,7 +3,18 @@
  * request hands each piece of such work to that model (`hand_off`), and its edits join the request.
  */
 import { z } from "zod/v3";
-import { AgentEffort, AgentOptionId } from "./agents.js";
+import { AgentEffort, AgentOptionId, ModelTuning } from "./agents.js";
+
+/** Keep the original string form for automatic, disabled and untuned choices. */
+const mediaKey = z.string().regex(/^[a-z]+:[^\s]+$/);
+export const MediaModelSetting = z.union([
+  z.enum(["auto", "off"]), mediaKey, ModelTuning.extend({ model: mediaKey }),
+]);
+export type MediaModelSetting = z.infer<typeof MediaModelSetting>;
+
+export function mediaModelKey(setting: MediaModelSetting): string {
+  return typeof setting === "string" ? setting : setting.model;
+}
 
 /** A kind of work the editor named, what counts as it, and the model that does it. */
 export const TaskModelType = z.object({

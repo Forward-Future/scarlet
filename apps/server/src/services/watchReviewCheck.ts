@@ -299,7 +299,9 @@ function start(ctx: Ctx, task: Task, watchCheckIds: string[], again = false) {
     kind: "watch_review_check",
     agent: by.agent as AgentId,
     model: by.model,
-    fast: by.agent === task.agent && by.model === task.model ? task.fast : undefined,
+    effort: by.effort,
+    serviceTier: by.serviceTier,
+    fast: !by.serviceTier && by.agent === task.agent && by.model === task.model ? task.fast : undefined,
     instruction: "Review the finished edit using the available evidence against the editor’s request, replies, skills, style and notes. Return what plays wrong and isn't already flagged as JSON.",
     context: {
       checksTaskId: task.id,
