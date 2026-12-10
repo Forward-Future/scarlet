@@ -2,8 +2,10 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { SourceCacheStatus, Task } from "@scarlet/shared";
+import type { FileSend, SourceCacheStatus, Task } from "@scarlet/shared";
 import type { MediaAsset } from "@scarlet/timeline";
+import * as linkedDevices from "../../lib/linkedDevices";
+import * as client from "../../lib/client";
 import { api } from "../../lib/client";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { useProjectStore } from "../../stores/project";
@@ -312,4 +314,69 @@ it("reads the caches once at a time, and once more for a change that came meanwh
     await act(async () => root.render(null));
     vi.useRealTimers();
   }
+});
+
+const incoming: FileSend = { id: "in", projectId: PRJ, destination: "here", source: "studio", state: "sending",
+  name: "interview.mov", file: 1, files: 2, sent: 170, total: 1000, rate: 1 };
+
+it("shows the whole incoming batch beside a render, opens Media and collapses as each finishes", async () => {
+  vi.spyOn(linkedDevices, "cachedComputer").mockReturnValue({ name: "Studio" });
+  const sends = vi.spyOn(linkedDevices, "useFileSends").mockReturnValue([
+    { ...incoming, projectId: "other", sent: 10 }, { ...incoming, source: undefined, destination: "studio", sent: 40 }, incoming,
+  ]);
+  const open = vi.fn();
+  const btn = await show([], [], open);
+  expect(btn.textContent).toBe("Receiving17%");
+  expect(btn.title).toContain("Receiving file 1 of 2 from Studio · 17%");
+  expect(btn.title).toContain("About 14 min left");
+  const render = { ...db.renders.find(r => r.kind === "full")!, version: project.head!, state: "running" as const, progress: .42 };
+  await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, renders: [render] } })));
+  expect(btn.textContent).toBe("Receiving17%Rendering42%");
+  expect([...btn.querySelectorAll<HTMLElement>(".progress-line > span")].map(el => el.style.width)).toEqual(["17%", "42%"]);
+  expect(btn.getAttribute("aria-description")).toContain("Rendering 42%");
+  await act(async () => btn.click());
+  expect(open).toHaveBeenCalledOnce();
+  sends.mockReturnValue([]);
+  await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, media: [] } })));
+  expect(btn.textContent).toBe("Rendering42%");
+  await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, renders: [{ ...render, state: "done" }] } })));
+  expect(btn.textContent).toBe("");
+  expect(btn.title).toBe("Media");
+  expect(btn.querySelector(".progress-line")).toBeNull();
+});
+
+it("keeps a linked project's sending progress separate from paused caches, waits and failures", async () => {
+  vi.spyOn(client, "activeDevice", "get").mockReturnValue("studio");
+  const outgoing = { ...incoming, source: undefined, destination: "studio", sent: 350 };
+  const sends = vi.spyOn(linkedDevices, "useFileSends").mockReturnValue([incoming, outgoing]);
+  const btn = await show([], [], vi.fn(), true);
+  expect(btn.textContent).toBe("Sending35%");
+  for (const [state, label] of [["paused", "Paused"], ["waiting", "Waiting"]] as const) {
+    sends.mockReturnValue([{ ...outgoing, state }]);
+    await show([]);
+    expect(btn.textContent).toBe(label + "35%");
+    expect(btn.querySelector(".progress-line")).toBeNull();
+  }
+  sends.mockReturnValue([{ ...outgoing, sent: 1000 }]);
+  await show([]);
+  expect(btn.textContent).toBe("Saving");
+  expect(btn.querySelector(".progress-line.is-unknown")).not.toBeNull();
+  sends.mockReturnValue([{ ...outgoing, state: "failed" }]);
+  await show([]);
+  expect(btn.textContent).toBe("");
+  expect(marked(btn)).toBe(true);
+  expect(btn.title).toContain("Transfer failed");
+});
+
+it("ignores playback sections and old edits, and never shows 100% for a running render", async () => {
+  const btn = await show([]);
+  const render = { ...db.renders.find(r => r.kind === "full")!, version: project.head!, state: "running" as const, progress: .998 };
+  await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, renders: [
+    { ...render, kind: "playback" }, { ...render, version: "old" },
+  ] } })));
+  expect(btn.title).toBe("Media");
+  await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, renders: [render] } })));
+  expect(btn.textContent).toBe("Rendering99%");
+  await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, renders: [{ ...render, state: "cancelled" }] } })));
+  expect(btn.title).toBe("Media");
 });

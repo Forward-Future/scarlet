@@ -487,3 +487,23 @@ it("publishes linked computers from /devices immediately and processes device-ch
     vi.mocked(loggedFetch).mockImplementation(origImpl);
   }
 });
+
+it("shares a single transfer poll across the header and drawer until the last reader leaves", async () => {
+  vi.useFakeTimers();
+  fetchState.sends = [{ id: "in", projectId: PRJ, source: studio.id, destination: here.id, state: "sending",
+    name: "a.mov", file: 1, files: 1, sent: 17, total: 100 }];
+  function Reader() { return <span>{useFileSends()[0]?.sent}</span>; }
+  await act(async () => root.render(<><Reader /><Reader /></>));
+  expect(el.textContent).toBe("1717");
+  expect(reads("/api/devices/sends")).toBe(1);
+  fetchState.sends = [{ ...fetchState.sends[0]!, sent: 36 }];
+  await advance(600);
+  expect(el.textContent).toBe("3636");
+  expect(reads("/api/devices/sends")).toBe(2);
+  await act(async () => root.render(<><Reader /></>));
+  await advance(600);
+  expect(reads("/api/devices/sends")).toBe(3);
+  await act(async () => root.render(null));
+  await advance(1200);
+  expect(reads("/api/devices/sends")).toBe(3);
+});

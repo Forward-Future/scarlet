@@ -5107,15 +5107,15 @@ it("closes the Transcript on one Esc from its search field once the field is emp
   expect(transcript()).toBeNull();
 });
 
-it("caches the edit without a ring on the picture or a line on Media, which is about the videos", async () => {
+it("shows a full render on Media without a ring on the picture", async () => {
   const caching = { ...data.renders.find(r => r.kind === "full")!, id: "rnd_caching", state: "running" as const, progress: 0.42 };
-  vi.spyOn(api, "renders").mockResolvedValue({ renders: [caching], fullRenderKeys: data.fullRenderKeys });
+  useProjectStore.setState({ current: { ...data, renders: [caching] } });
   await show();
   await act(async () => {});
   expect(container.querySelector(".simple-cache")).toBeNull();
-  expect(mediaLine()).toBeNull();
+  expect(lineDrawn(mediaLine())).toBe(42);
   expect(moreLine()).toBeNull();
-  expect(mediaButton().getAttribute("aria-description")).toBeNull();
+  expect(mediaButton().getAttribute("aria-description")).toBe("Rendering 42%");
   expect(moreButton().getAttribute("aria-description")).toBeNull();
   await openMenu();
   expect(menuItems()).not.toContain("Pause media processing");
@@ -5330,6 +5330,7 @@ it("draws a line at the foot of Media only while videos cache, and shows its sta
   expect(mediaLine()!.classList.contains("is-unknown")).toBe(false);
   expect(lineDrawn(mediaLine())).toBe(71);
   expect(mediaButton().title).toBe("Media · Caching 71%");
+  expect(mediaButton().textContent).toBe("Caching71%");
   // A file that needs the editor marks Media, puts the warning first, and keeps the caching line.
   const broken = rest[0] ?? first!;
   await cachesBecome({ state: "caching", progress: 0.71 }, { media: data.media.map(m => m.id === broken.id ? { ...m, status: "failed" as const, error: "moov atom not found" } : m) });
@@ -5439,6 +5440,7 @@ it("says how an export is going on ⋯ and its Export row, and marks them for on
   // A percent while its count moves, and the word alone while it waits to start or finishes: no figure that sits still.
   await exports(running);
   expect(rowSays()).toEqual(["Exporting 42%", null]);
+  expect(mediaButton().textContent).toBe("Exporting42%");
   expect(menuRow("Export").querySelector(".menu-value")?.textContent).toBe("Exporting 42%");
   expect(moreButton().getAttribute("aria-description")).toBe("Exporting 42%");
   await exports({ ...running, waiting: true, progress: 0 });
