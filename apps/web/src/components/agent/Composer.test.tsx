@@ -2593,6 +2593,7 @@ it("shows a model status notice, blocks silent send when explicit Vision is sign
     expect(notice).not.toBeNull();
     expect(notice.textContent).toContain("Gemini is signed out on Mac Studio");
     expect(notice.textContent).toContain("Vision");
+    expect(notice.querySelector(".composer-model-notice-action")).toBeNull();
 
     // Trying to send does NOT silently send without Vision.
     await type("Watch the screen recording and tighten it");
@@ -2602,6 +2603,7 @@ it("shows a model status notice, blocks silent send when explicit Vision is sign
     expect(alert.textContent).toContain("Gemini is signed out on Mac Studio");
     const proceed = [...alert.querySelectorAll("button")].find(b => b.textContent?.includes("Edit without Vision"))!;
     expect(proceed).toBeDefined();
+    expect(alert.querySelectorAll("button")).toHaveLength(1);
 
     // Clicking "Edit without Vision" explicitly sends with allowUnavailableHelpers: true.
     await act(async () => proceed.click());

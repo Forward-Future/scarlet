@@ -1,5 +1,6 @@
 import { useId } from "react";
 import type { ModelAccessFailure, RunChoice, Task } from "@scarlet/shared";
+import { useActiveComputer } from "../../lib/activeComputer";
 import { useModelPreferences } from "../../stores/modelPicker";
 import { useUiStore } from "../../stores/ui";
 import { canSignIn } from "../shell/AgentSignIn";
@@ -16,6 +17,7 @@ export function ModelRecovery({ task, reason, label, onChoose }: {
   onChoose(choice: RunChoice): void;
 }) {
   const id = useId();
+  const computer = useActiveComputer();
   const { agents, choices } = useAgentAvailability("project");
   const credentials = reason === "agent_not_signed_in";
   const signIn = credentials && canSignIn(task.agent);
@@ -31,11 +33,13 @@ export function ModelRecovery({ task, reason, label, onChoose }: {
     return isQuotaStale(quota) || minRemainingPercent(quota, { agentId: agent, model }) !== 0;
   });
   return <>
-    {(credentials || !alternatives.length) && <button type="button" className="simple-link req-recover"
-      title={signIn ? "Manage sign-in for your model" : "Manage models and provider settings"}
-      onClick={() => useUiStore.getState().setAgentSetupOpen(signIn ? true : "models")}>
-      {signIn ? "Sign in" : "Manage models"}
-    </button>}
+    {(credentials || !alternatives.length) && (computer.remote
+      ? <span className="text-warn whitespace-normal">{signIn ? "Sign in" : "Check settings"} on {computer.name}</span>
+      : <button type="button" className="simple-link req-recover"
+          title={signIn ? "Manage sign-in for your model" : "Manage models and provider settings"}
+          onClick={() => useUiStore.getState().setAgentSetupOpen(signIn ? true : "models")}>
+          {signIn ? "Sign in" : "Manage models"}
+        </button>)}
     {alternatives.length > 0 && <ModelSelectorPicker id={id} label={`${label} with another model`} value=""
       actionClassName="simple-link req-recover" triggerLabel={`${label} with…`} allowTuning={false}
       triggerTitle={`${label} just this request with another model`} choices={alternatives}

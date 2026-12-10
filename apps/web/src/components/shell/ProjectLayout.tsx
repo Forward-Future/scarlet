@@ -22,7 +22,6 @@ import { BootSplash, startup } from "./BootSplash";
 import { DesktopAgents } from "./DesktopSettings";
 import { ModelSettings } from "./ModelSettings";
 import { ProviderSettings } from "./ProviderSettings";
-import { RemoteProvidersView } from "./RemoteProvidersView";
 import { ProjectSettingsDrawer } from "./ProjectSettingsDrawer";
 import { openExternal } from "./ReconnectButton";
 import { RemoteReconnectView, type RemoteReconnectStatus } from "./RemoteReconnectView";
@@ -481,20 +480,13 @@ export function ProjectLayout() {
       </Suspense>}
       <ProjectSettingsDrawer onDeleted={() => navigate("/")} />
       <Modal
-        open={!!setup}
+        open={!remoteDevice && !!setup}
         onClose={closeSetup}
-        title={remoteDevice
-          ? `${setup === "models" ? "Models" : "Providers"} on ${cachedComputer(remoteDevice).name || remoteReconnect.hostName || "other computer"}`
-          : setup === "models" ? "Choose models" : "Sign in"}
+        title={setup === "models" ? "Choose models" : "Sign in"}
         width={560}
         footer={<button className="btn-primary" onClick={closeSetup}>Back to project</button>}
       >
-        {remoteDevice ? (
-          <RemoteProvidersView
-            computerName={cachedComputer(remoteDevice).name || remoteReconnect.hostName || "other computer"}
-            device={cachedComputer(remoteDevice)}
-          />
-        ) : setup === "models" ? (
+        {setup === "models" ? (
           <div className="space-y-4">
             <ModelSettings onSignIn={() => useUiStore.getState().setAgentSetupOpen(true)} />
             <ProviderSettings />

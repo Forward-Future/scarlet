@@ -868,13 +868,13 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
         <div className="composer-model-notice" role="status" data-composer-model-notice title={modelNotice.title}>
           <span className="composer-ask-dot" aria-hidden />
           <span className="composer-model-notice-text">{modelNotice.text}</span>
-          <button
+          {!activeComputer.remote && <button
             type="button"
             className="simple-link composer-model-notice-action"
             onClick={() => useUiStore.getState().setAgentSetupOpen(true)}
           >
             Providers
-          </button>
+          </button>}
           {!modelNotice.blocking && (
             <button
               type="button"
@@ -1004,13 +1004,13 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
         <span data-log-private>{errorText}</span>
         {helperBlockedReason && !busy && !dictating && !transcribing && (
           <span className="composer-blocked-actions">
-            <button
+            {!activeComputer.remote && <button
               type="button"
               className="simple-link text-fg"
               onClick={() => useUiStore.getState().setAgentSetupOpen(true)}
             >
               Check providers
-            </button>
+            </button>}
             <button
               type="button"
               className="simple-link text-fg"
