@@ -78,6 +78,7 @@ interface ComposerProps {
   /** The thread panel sends a new message to this conversation, even if it contains a pending proposal. */
   conversation?: boolean;
   newRequestHint?: string;
+  transfer?: "pending" | "queued";
   /** What the message revises, as a tag inside the box before the text: "Cut at 2:05". Its × takes the target off. */
   targetTag?: string;
   /**
@@ -138,7 +139,7 @@ interface ComposerProps {
   fromNote?: Note;
   selectedEdit?: AgentContext; onClearSelectedEdit?(): void; thread?: Thread; onCreated?(task: Task): void; onSent?(): void; modelPicker?: boolean }
 
-function ComposerBox({ project, conversation, newRequestHint, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, onOpenMarked, pausedAt, targetTime, aimSlot, chipClock, onOpenAsked, askedSubject, askedTimeline, askedTask, onSendingAnswer, onSendingRevision, welcome, suggestSkills, promptSuggestion, dropTarget = true, notes, fromNote }: ComposerProps & { project: Project }) {
+function ComposerBox({ project, conversation, transfer, newRequestHint, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, onOpenMarked, pausedAt, targetTime, aimSlot, chipClock, onOpenAsked, askedSubject, askedTimeline, askedTask, onSendingAnswer, onSendingRevision, welcome, suggestSkills, promptSuggestion, dropTarget = true, notes, fromNote }: ComposerProps & { project: Project }) {
   const media = useProjectStore(s => s.current?.media);
   const createTask = useProjectStore((s) => s.createTask);
   const createNote = useProjectStore((s) => s.createNote);
@@ -819,6 +820,11 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
     : "";
   const errorText = error || (refused && unavailable && unavailableReason) || helperBlockedReason || "";
 
+  // In an open conversation the queued bubble already explains the wait.
+  const transferNotice = transfer && !noteMode && !rewording && !question && !displayAnchor?.changeId && !revising && (
+    hasDraft ? "Send now. Scarlet will start after the transfer finishes."
+      : !conversation && transfer === "queued" ? "Request queued until the transfer finishes." : undefined
+  );
   const editor = (
     <div className="composer-input">
       <div className="composer-context-row">
@@ -950,6 +956,9 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
         {/* The welcome glow: a soft light that drifts round the box's edge until the editor starts here. */}
         {firstEditHint && <ComposerHintGlow />}
         <label htmlFor={inputId} className="composer-destination sr-only">{rewording ? "Changing the words of a queued request" : <>{mode}{editTitle && ` ${editTitle}`}</>}</label>
+        {transferNotice && <div className="composer-transfer" role="status">
+          <Icon name="clock" size={13} />{transferNotice}
+        </div>}
         <div className="composer-row">
           {wordTag && <span className="composer-tag" title={tagAct}>
             <span className="composer-tag-name">{wordTag}</span>

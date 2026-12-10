@@ -2,6 +2,9 @@
    the other pages that share simple.css, such as the skill editor, stay as they are. */
 
 /* Workspace composer additions (single-line row-named aim line, timestamp chips, question panel over the box). */
+[data-workspace] .composer-transfer { display: flex; align-items: center; gap: 6px; padding: 3px 0 5px;
+  font-size: 12px; line-height: 1.4; color: var(--color-muted); }
+[data-workspace] .composer-transfer svg { flex: none; }
 [data-workspace] .composer-aim-name { display: flex; align-items: center; gap: 5px; flex: 1 1 auto; min-width: 0; }
 [data-workspace] .composer-aim-wrap { display: flex; align-items: center; gap: 7px; flex: 1 1 auto; min-width: 0; }
 [data-workspace] .composer-aim-badge { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 500; color: var(--color-muted); white-space: nowrap; }

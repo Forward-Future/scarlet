@@ -2947,8 +2947,9 @@ export function Workspace() {
   // have no row left whose press would take it away.
   const taskStates = tasks.map(t => `${t.id}:${t.state}`).join();
   useEffect(() => setMenuError(""), [taskStates]);
-  const { queued, byId: queue, nextQueuedId, queuedWord, queueStatusKey } = useWorkspaceQueue({
+  const { queued, byId: queue, transfer, nextQueuedId, queuedWord, queueStatusKey } = useWorkspaceQueue({
     projectId: current.id, tasks, changes, rootOf, mapSpot: queueMapSpot, paused: editingPaused,
+    drafting: written && (!notesMode || !!noteAsEdit) && !aimed?.changeId && !(conversation ? conversationQuestion || conversationTarget : activeAskedTask),
     pass: actions.pass, spots: pendingSpotTasks, cutName,
   });
   const queuedItems = useMemo((): QueuedRequest[] => queued.map(t => {
@@ -3593,6 +3594,7 @@ export function Workspace() {
   const sentOnAim = sentUnder(aims.current);
   const takingNotes = notesMode && !noteAsEdit && !!chosenSource;
   const composerProps = {
+    transfer,
     onOpenMarked: returnToMarked,
     onSendingAnswer: setSendingAnswer,
     onSendingRevision: (target?: AgentContext) => {
@@ -3879,7 +3881,7 @@ export function Workspace() {
                   Answer “{pendingQuestion.question}”
                 </button>}
               {conversation && <WorkspaceComposer key={draftThread} newEdit={false} conversation thread={conversation} selectedEdit={conversationTarget}
-                promptSuggestion={promptSuggestion}
+                promptSuggestion={promptSuggestion} transfer={transfer}
                 onOpenMarked={returnToMarked} onSendingAnswer={setSendingAnswer}
                 targetTag={conversationQuestion ? "Answer" : undefined} onClearTarget={clearTarget}
                 askedTask={conversationQuestion ?? null} rewording={composerProps.rewording}
