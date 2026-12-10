@@ -4,7 +4,7 @@
  * provides context (timestamps, clip ids, notes, the change being revised)
  * and includes the applicable skills verbatim.
  */
-import { BUILT_IN_COMMANDS, BUILT_IN_STYLE_SOUNDS, CLEAR_HEARD_MOST, FLAG_CHECK_MOST, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, builtInCommand, taskDialogueOperation, agentCapabilities, changeEdits, extractGraphicSlots, namedTimelineEdits, skillCommands, skillExtends, skillRuns, type ActiveStyleGuide, type AgentCapabilities, type CheckIn, type LearnSession, type Listener, type PictureMark, type Skill, type StyleGuideAsset, type StyleGuideColorLook, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task, type WorkspaceStateSummary } from "@scarlet/shared";
+import { BUILT_IN_COMMANDS, BUILT_IN_STYLE_SOUNDS, CLEAR_HEARD_MOST, FLAG_CHECK_MOST, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, builtInCommand, taskDialogueOperation, taskCapabilities, changeEdits, extractGraphicSlots, namedTimelineEdits, skillCommands, skillExtends, skillRuns, type ActiveStyleGuide, type AgentCapabilities, type CheckIn, type LearnSession, type Listener, type PictureMark, type Skill, type StyleGuideAsset, type StyleGuideColorLook, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task, type WorkspaceStateSummary } from "@scarlet/shared";
 import type { CaptionStyle, Change, Note, Project, Timeline, TimelineDiff } from "@scarlet/timeline";
 import { clipById, describeDiff, formatTimecode } from "@scarlet/timeline";
 import { summarizeProject } from "./analysis.js";
@@ -870,7 +870,7 @@ function buildImageGenerateParts(job: NonNullable<PromptContext["imageGenerate"]
 
 function buildLearnParts(ctx: PromptContext, learn: NonNullable<PromptContext["learnSession"]>): PromptParts {
   const { session, earlier, watcher, listener } = learn;
-  const caps = ctx.capabilities ?? agentCapabilities(ctx.task?.agent, undefined, ctx.task?.model);
+  const caps = ctx.capabilities ?? taskCapabilities(ctx.task);
   const canWatchDirect = Boolean(caps.videoFiles && caps.files);
   const canHearDirect = Boolean(caps.audio || (caps.audioFiles && caps.files));
   const starterSfxList = BUILT_IN_STYLE_SOUNDS
@@ -1083,11 +1083,11 @@ export function buildPromptParts(ctx: PromptContext): PromptParts {
   if (ctx.learnSession) return buildLearnParts(ctx, ctx.learnSession);
   if (ctx.learningCheck) return buildLearningCheckParts(ctx.learningCheck);
   if (ctx.instructionCheck) return buildInstructionCheckParts(ctx.instructionCheck);
-  if (ctx.watchReviewCheck) return buildWatchReviewCheckParts(ctx.watchReviewCheck, ctx.capabilities ?? agentCapabilities(ctx.task?.agent, undefined, ctx.task?.model));
+  if (ctx.watchReviewCheck) return buildWatchReviewCheckParts(ctx.watchReviewCheck, ctx.capabilities ?? taskCapabilities(ctx.task));
   if (ctx.layerCheck) return buildLayerCheckParts(ctx.layerCheck);
   if (ctx.areaCheck) return buildAreaCheckParts(ctx.areaCheck, ctx.capabilities?.toolPrefix ?? "");
   if (ctx.watchCheck) return buildWatchCheckParts(ctx.watchCheck, ctx.capabilities?.toolPrefix ?? "");
-  if (ctx.listenCheck) return buildListenCheckParts(ctx.listenCheck, ctx.capabilities ?? agentCapabilities(ctx.task?.agent, undefined, ctx.task?.model));
+  if (ctx.listenCheck) return buildListenCheckParts(ctx.listenCheck, ctx.capabilities ?? taskCapabilities(ctx.task));
   if (ctx.imageGenerate) return buildImageGenerateParts(ctx.imageGenerate, ctx.capabilities?.toolPrefix ?? "");
 
   // ---- Static / library-stable prefix (systemPrompt) ----
@@ -1095,7 +1095,7 @@ export function buildPromptParts(ctx: PromptContext): PromptParts {
   // Only a caller that says the run has the tool is asked: a harness's default says what it can do, not how this run was launched.
   if (ctx.capabilities?.plan) systemParts.push(PLAN_STEPS);
 
-  const caps = ctx.capabilities ?? agentCapabilities(ctx.task?.agent, undefined, ctx.task?.model);
+  const caps = ctx.capabilities ?? taskCapabilities(ctx.task);
   if (caps.toolPrefix) {
     systemParts.push(`This harness prefixes Scarlet’s tool names with \`${caps.toolPrefix}\`. For example, call \`${caps.toolPrefix}project_get\` when a skill names \`project_get\`.`);
   }

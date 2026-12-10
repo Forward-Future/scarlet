@@ -51,6 +51,49 @@ it("reads every Codex page, preserves CLI IDs and labels, and includes the ones 
   expect(requests.filter((r) => r.method === "model/list").map((r) => r.params.includeHidden)).toEqual([true, true]);
 });
 
+it("reads each entry's current input types on every refresh without inferring any from its name", async () => {
+  let inputs: unknown[] = ["text", " Image ", "image", "file", null];
+  const requests = peer(({ id, method }) => {
+    if (method === "initialized") return;
+    return { id, result: method === "initialize" ? {} : { data: [
+      { model: "first", displayName: "First", inputModalities: inputs },
+      { model: "second", displayName: "Second", inputModalities: [] },
+      { model: "third", displayName: "Audio and Video" },
+      { model: "fourth", displayName: "Fourth", inputModalities: null },
+    ] } };
+  });
+  const first = await discoverModels("codex", "codex", {});
+  expect(first?.modelOptions?.first?.inputModalities).toEqual(["text", "image"]);
+  expect(first?.modelOptions?.second).not.toHaveProperty("inputModalities");
+  expect(first?.modelOptions?.third).not.toHaveProperty("inputModalities");
+  expect(first?.modelOptions?.fourth).not.toHaveProperty("inputModalities");
+  inputs = ["text", "audio"];
+  const next = await discoverModels("codex", "codex", {});
+  expect(next?.modelOptions?.first?.inputModalities).toEqual(inputs);
+  expect(requests.filter(r => r.method === "model/list")).toHaveLength(2);
+});
+
+it("keeps input types specific to the advertised alias or session choice", async () => {
+  peer(r => ({ type: "control_response", response: { request_id: r.request_id, response: { models: [
+    { value: "default", displayName: "Default", inputModalities: ["text"] },
+    { value: "first", displayName: "First", inputModalities: ["image"] },
+  ] } } }));
+  const aliases = await discoverModels("claude", "claude", {});
+  expect(aliases?.modelOptions?.[""]?.inputModalities).toEqual(["text"]);
+  expect(aliases?.modelOptions?.first?.inputModalities).toEqual(["image"]);
+
+  peer(({ id, method }) => ({ id, result: method === "initialize" ? {} : {
+    configOptions: [{ id: "model", options: [{ value: "first", inputModalities: ["video"] }, { value: "second" }] }],
+    models: { availableModels: [
+      { modelId: "first", name: "First", inputModalities: ["text"] },
+      { modelId: "second", name: "Second", inputModalities: ["audio"] },
+    ] },
+  } }));
+  const choices = await discoverModels("gemini", "agy", {});
+  expect(choices?.modelOptions?.first?.inputModalities).toEqual(["video"]);
+  expect(choices?.modelOptions?.second?.inputModalities).toEqual(["audio"]);
+});
+
 it("reads Claude picker aliases from the initialization response", async () => {
   peer((r) => ({ type: "control_response", response: { request_id: r.request_id, response: {
     models: [{ value: "default", displayName: "Default", supportedEffortLevels: ["high"] },

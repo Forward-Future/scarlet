@@ -576,9 +576,46 @@ pub fn settings_env(agent: &str, env: &HashMap<String, String>) -> Option<BTreeM
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Found {
     pub models: Vec<(String, String)>,
+    pub inputs: BTreeMap<String, Vec<String>>,
     pub version: Option<String>,
     pub signed_in: bool,
     pub keyed: bool,
+}
+
+fn input_modalities(value: Option<&Value>, ollama: bool) -> Vec<String> {
+    let mut inputs = Vec::new();
+    for raw in value.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+        let kind = match raw.trim().to_ascii_lowercase().as_str() {
+            "completion" if ollama => "text".to_string(),
+            "vision" if ollama => "image".to_string(),
+            kind @ ("text" | "image" | "audio" | "video") => kind.to_string(),
+            _ => continue,
+        };
+        if !inputs.contains(&kind) {
+            inputs.push(kind);
+        }
+    }
+    inputs
+}
+
+fn listed_inputs(list: &Value, studio: bool) -> BTreeMap<String, Vec<String>> {
+    let mut result = BTreeMap::new();
+    for entry in list.get("data").and_then(Value::as_array).into_iter().flatten() {
+        let Some(id) = entry.get("id").and_then(Value::as_str) else { continue };
+        let mut inputs = input_modalities(entry.get("input_modalities"), false);
+        if inputs.is_empty() {
+            inputs = input_modalities(entry.pointer("/architecture/input_modalities"), false);
+        }
+        if studio && inputs.is_empty() {
+            match entry.get("type").and_then(Value::as_str) {
+                Some("vlm") => inputs = vec!["text".into(), "image".into()],
+                Some("llm") => inputs = vec!["text".into()],
+                _ => {}
+            }
+        }
+        result.entry(id.to_string()).or_insert(inputs);
+    }
+    result
 }
 
 /// The same check a run makes on its model (`run_agent`).
@@ -601,26 +638,21 @@ pub fn ollama_keeps(name: &str, show: Option<&Value>) -> bool {
     }
 }
 
-/// Whether each Ollama model was offered when its probe last answered, by address and name, for as long as this
-/// process runs.
-static OLLAMA_LAST_ANSWER: StdMutex<BTreeMap<(String, String), bool>> = StdMutex::new(BTreeMap::new());
+/// Entries offered at the last successful probe, keyed by address and name. An empty list means
+/// the server did not declare inputs. A timeout keeps the last answer for that entry.
+static OLLAMA_LAST_ANSWER: StdMutex<BTreeMap<(String, String), Vec<String>>> = StdMutex::new(BTreeMap::new());
 
-/// Whether to offer a model, from its `/api/show` probe: None when the server gave no answer, else what it said
-/// (None inside for a refusal or an answer that isn't JSON, as an Ollama from before `capabilities` may give). An
-/// answer decides (`ollama_keeps`) and is remembered. A probe that got no answer says nothing of the model, so the
-/// last answer this process got for it at that address stands, and a model never answered for is left out until a
-/// probe answers. The other host does the same (`ollamaOffers` in apps/agent/src/providers.ts).
-pub fn ollama_offers(url: &str, name: &str, show: Option<Option<&Value>>) -> bool {
+fn ollama_offers(url: &str, name: &str, show: Option<Option<&Value>>) -> Option<Vec<String>> {
     let key = (url.to_string(), name.to_string());
     let mut last = OLLAMA_LAST_ANSWER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    match show {
-        Some(answer) => {
-            let offered = ollama_keeps(name, answer);
-            last.insert(key, offered);
-            offered
-        }
-        None => last.get(&key).copied().unwrap_or(false),
+    let Some(answer) = show else { return last.get(&key).cloned() };
+    if !ollama_keeps(name, answer) {
+        last.remove(&key);
+        return None;
     }
+    let inputs = input_modalities(answer.and_then(|a| a.get("capabilities")), true);
+    last.insert(key, inputs.clone());
+    Some(inputs)
 }
 
 /// LM Studio's `/api/v0/models`: its language and vision models. None when the answer has no list.
@@ -680,7 +712,11 @@ pub fn availability(id: &str, found: Option<Found>, model: Option<&String>) -> A
             continue;
         }
         ids.push(m.clone());
-        options.insert(m.clone(), json!({ "efforts": [], "speeds": [] }));
+        let mut entry = json!({ "efforts": [], "speeds": [] });
+        if let Some(inputs) = found.inputs.get(&m).filter(|inputs| !inputs.is_empty()) {
+            entry["inputModalities"] = json!(inputs);
+        }
+        options.insert(m.clone(), entry);
         labels.insert(m, name);
     }
     AgentAvailability {
@@ -729,19 +765,29 @@ pub async fn probe_ollama(url: &str) -> Option<Found> {
     let (tags, version) = tokio::join!(fetch(client.get(format!("{url}/api/tags"))), fetch(client.get(format!("{url}/api/version"))));
     let names = ollama_names(&tags.ok()?);
     let shows = futures_util::future::join_all(names.iter().map(|name| show_answer(client.post(format!("{url}/api/show")).json(&json!({ "model": name }))))).await;
-    let models = names.into_iter().zip(shows).filter(|(name, show)| ollama_offers(url, name, show.as_ref().map(Option::as_ref))).map(|(name, _)| (name.clone(), name)).collect();
+    let mut models = Vec::new();
+    let mut inputs = BTreeMap::new();
+    for (name, show) in names.into_iter().zip(shows) {
+        if let Some(list) = ollama_offers(url, &name, show.as_ref().map(Option::as_ref)) {
+            inputs.insert(name.clone(), list);
+            models.push((name.clone(), name));
+        }
+    }
     let version = version.ok().and_then(|v| v.get("version").and_then(Value::as_str).map(str::to_string));
-    Some(Found { models, version, signed_in: true, keyed: false })
+    Some(Found { models, inputs, version, signed_in: true, keyed: false })
 }
 
 pub async fn probe_lmstudio(url: &str) -> Option<Found> {
     let client = client(true)?;
-    let native = fetch(client.get(format!("{url}/api/v0/models"))).await.ok().and_then(|v| lmstudio_models(&v));
-    let ids = match native {
-        Some(ids) => ids,
-        None => openai_models(&fetch(client.get(format!("{url}/v1/models"))).await.ok()?),
+    let native = fetch(client.get(format!("{url}/api/v0/models"))).await.ok();
+    let (ids, inputs) = match native.as_ref().and_then(|v| lmstudio_models(v).map(|ids| (ids, listed_inputs(v, true)))) {
+        Some(entries) => entries,
+        None => {
+            let list = fetch(client.get(format!("{url}/v1/models"))).await.ok()?;
+            (openai_models(&list), listed_inputs(&list, false))
+        }
     };
-    Some(Found { models: ids.into_iter().map(|id| (id.clone(), id)).collect(), version: None, signed_in: true, keyed: false })
+    Some(Found { models: ids.into_iter().map(|id| (id.clone(), id)).collect(), inputs, signed_in: true, ..Default::default() })
 }
 
 /// Whether an address is this computer, where a proxy set for the internet doesn't apply.
@@ -780,8 +826,8 @@ pub async fn probe_custom(url: &str, key: Option<&str>) -> Option<Found> {
     };
     let keyed = key.is_some();
     match fetch(request).await {
-        Ok(v) => Some(Found { models: custom_models(&v), version: None, signed_in: true, keyed }),
-        Err(Some(401 | 403)) => Some(Found { models: Vec::new(), version: None, signed_in: false, keyed }),
+        Ok(v) => Some(Found { models: custom_models(&v), inputs: listed_inputs(&v, false), version: None, signed_in: true, keyed }),
+        Err(Some(401 | 403)) => Some(Found { keyed, ..Default::default() }),
         Err(_) => None,
     }
 }
@@ -793,8 +839,11 @@ pub async fn probe_openrouter(base: &str, key: &str) -> Option<Found> {
         fetch(client.get(format!("{base}/v1/models?supported_parameters=tools"))),
         fetch(client.get(format!("{base}/v1/key")).bearer_auth(key)),
     );
-    let models = openrouter_models(&models.ok()?);
-    Some(Found { models, version: None, signed_in: !matches!(account, Err(Some(401 | 403))), keyed: true })
+    let list = models.ok()?;
+    Some(Found {
+        models: openrouter_models(&list), inputs: listed_inputs(&list, false),
+        version: None, signed_in: !matches!(account, Err(Some(401 | 403))), keyed: true,
+    })
 }
 
 /// One entry per provider, in the order Ollama, LM Studio, OpenRouter, custom endpoint. Each asks its server at once,
@@ -1131,6 +1180,7 @@ mod tests {
     #[test]
     fn an_entry_keeps_the_servers_order_and_only_ids_a_run_accepts() {
         let found = Found {
+            inputs: BTreeMap::new(),
             models: [("zeta:1b", "zeta:1b"), ("--bare", "--bare"), ("alpha:7b", "Alpha"), ("zeta:1b", "again"), ("has space", "x")]
                 .iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
             version: Some("0.12.3".into()),
@@ -1244,6 +1294,49 @@ mod tests {
             _ => None,
         }).await;
         assert_eq!(probe_ollama(&other).await.unwrap().models, []);
+    }
+
+    #[tokio::test]
+    async fn refreshes_inputs_alongside_the_list() {
+        let server = super::super::api::fake::engine(|route, _| match route {
+            "GET /api/v0/models" => (200, json!({ "data": [{ "id": "a", "type": "vlm" }, { "id": "b", "type": "llm" }] }).to_string()),
+            "GET /v1/models?supported_parameters=tools" | "GET /v1/models" => (200, json!({ "data": [
+                { "id": "a", "architecture": { "input_modalities": ["text", "audio", "video", "file", "audio"], "output_modalities": ["image"] } },
+                { "id": "b", "input_modalities": ["text"], "output_modalities": ["audio"] },
+                { "id": "c", "input_modalities": "image" }, { "id": "d", "input_modalities": ["file"] },
+            ] }).to_string()),
+            "GET /v1/key" => (200, "{}".into()),
+            _ => (404, "{}".into()),
+        }).await;
+        let local = availability("lmstudio", probe_lmstudio(&server.url).await, None);
+        assert_eq!(local.model_options["a"]["inputModalities"], json!(["text", "image"]));
+        assert_eq!(local.model_options["b"]["inputModalities"], json!(["text"]));
+        let routed = availability("openrouter", probe_openrouter(&server.url, "key").await, None);
+        let custom = availability("custom", probe_custom(&server.url, None).await, None);
+        for entry in [routed, custom] {
+            assert_eq!(entry.model_options["a"]["inputModalities"], json!(["text", "audio", "video"]));
+            assert_eq!(entry.model_options["b"]["inputModalities"], json!(["text"]));
+            assert!(entry.model_options["c"].get("inputModalities").is_none());
+            assert!(entry.model_options["d"].get("inputModalities").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_local_timeout_keeps_the_last_inputs_until_a_fresh_answer() {
+        let count = std::sync::atomic::AtomicUsize::new(0);
+        let url = ollama_that_may_not_answer(move |route, _| match route {
+            "GET /api/tags" => Some((200, json!({ "models": [{ "name": "sample" }] }).to_string())),
+            "POST /api/show" => match count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+                0 => Some((200, r#"{"capabilities":["tools","completion","vision"]}"#.into())),
+                1 => None,
+                _ => Some((200, r#"{"capabilities":["tools","completion"]}"#.into())),
+            },
+            _ => None,
+        }).await;
+        for expected in [json!(["text", "image"]), json!(["text", "image"]), json!(["text"])] {
+            let found = availability("ollama", probe_ollama(&url).await, None);
+            assert_eq!(found.model_options["sample"]["inputModalities"], expected);
+        }
     }
 
     #[tokio::test]

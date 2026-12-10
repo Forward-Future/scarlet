@@ -43,11 +43,48 @@ function request(agent: "claude" | "codex" | "gemini" = "claude", model?: string
   return createTask(ctx, { projectId: project.id, kind: "edit", agent, model, instruction: "Cut the dialogue", createdBy: by });
 }
 
+const source: AgentAvailability = { id: "codex", installed: true, model: "first", models: ["first", "second"],
+  modelOptions: { first: { efforts: [], speeds: [], inputModalities: ["text", "audio"] }, second: { efforts: [], speeds: [], inputModalities: ["text"] } } };
+
+it("takes the selected entry or the claiming host's default, and refreshes on a new claim", () => {
+  const capable = hostWith([source]);
+  const own = claimTask(ctx, capable, request("codex").id)!;
+  expect(own.inputModalities).toEqual(["text", "audio"]);
+  expect(listenerFor(ctx, own)).toBeUndefined();
+  const selected = claimTask(ctx, capable, request("codex", "second").id)!;
+  expect(selected.inputModalities).toEqual(["text"]);
+  expect(listenerFor(ctx, selected)).toMatchObject({ agent: source.id, model: "first" });
+  const updated = hostWith([{ ...source, modelOptions: undefined }]);
+  ctx.repos.tasks.put({ ...own, state: "queued", hostId: null });
+  expect(claimTask(ctx, updated, own.id)!.inputModalities).toBeUndefined();
+});
+
+it("uses the host's actual default when an older catalog omits inputs", () => {
+  const host = hostWith([{ id: "gemini", installed: true, model: "first" }, source]);
+  const own = claimTask(ctx, host, request("gemini").id)!;
+  expect(own.model).toBeUndefined();
+  expect(listenerFor(ctx, own)).toMatchObject({ agent: source.id, model: "first" });
+});
+
+it("runs a helper only on a host that can deliver the passage and keeps its inputs for that attempt", async () => {
+  const capable = hostWith([source]);
+  const other = hostWith([{ ...source, modelOptions: undefined }, { id: "claude", installed: true }]);
+  const elsewhere = claimTask(ctx, other, request("codex", "first").id)!;
+  expect(elsewhere.inputModalities).toBeUndefined();
+  expect(await listenFor(ctx, elsewhere.id, ask, 0)).toMatchObject({ state: "listening", by: { model: "first" } });
+  const [pending] = ctx.repos.tasks.select("kind = 'listen_check'");
+  expect(() => claimTask(ctx, other, pending!.id)).toThrow("host has no usable");
+  const helper = claimTask(ctx, capable, undefined, [], undefined, [source.id])!;
+  expect(helper).toMatchObject({ kind: "listen_check", model: "first", inputModalities: ["text", "audio"] });
+  hostWith([{ ...source, modelOptions: undefined }]);
+  expect(taskPrompt(ctx, ctx.repos.tasks.get(helper.id)!).instruction).toContain("each part comes back as audio");
+});
+
 it("picks a model that can hear for a request whose model can't, Gemini first, and none for one that hears itself", () => {
   const claude = request("claude");
   expect(listenerFor(ctx, claude)).toBeUndefined();
   hostWith([{ id: "claude", installed: true }, { id: "codex", installed: true, models: ["gpt-6.2-sol", "gpt-6-astra-audio"] }]);
-  // OpenAI refuses sound from Scarlet, so no Codex model listens.
+  // This host provided names alone.
   expect(listenerFor(ctx, claude)).toBeUndefined();
   hostWith([{ id: "gemini", installed: true }]);
   expect(listenerFor(ctx, claude)).toEqual({ agent: "gemini" });
@@ -151,6 +188,19 @@ describe("watching", () => {
     ctx.repos.projects.putMedia(task.projectId, { id: "cam", name: "Camera", path: "cam.mp4", kind: "video", duration: 60, hasAudio: true }, "ready");
     return task;
   }
+
+  it("keeps a video helper off a host offering only sound for the same choice", async () => {
+    const viewer: AgentAvailability = { id: "gemini", installed: true, model: "first",
+      modelOptions: { first: { efforts: [], speeds: [], inputModalities: ["text", "audio", "video"] } } };
+    const capable = hostWith([viewer]);
+    const limited = hostWith([{ ...viewer, modelOptions: source.modelOptions }, { id: "claude", installed: true }]);
+    const parent = claimTask(ctx, limited, videoRequest().id)!;
+    expect(await watchFor(ctx, parent.id, watchAsk, 0)).toMatchObject({ state: "watching", by: { model: "first" } });
+    expect(claimTask(ctx, limited, undefined, [], undefined, [viewer.id])).toBeNull();
+    expect(claimTask(ctx, capable, undefined, [], undefined, [viewer.id])).toMatchObject({
+      kind: "listen_check", model: "first", inputModalities: ["text", "audio", "video"],
+    });
+  });
 
   it("picks a Gemini model that watches video independently of Hearing, and none for one that watches itself", async () => {
     const claude = videoRequest("claude");

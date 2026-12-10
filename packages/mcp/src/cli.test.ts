@@ -175,6 +175,32 @@ describe("desktop session discovery", () => {
 });
 
 describe("main", () => {
+  it("delivers audio from the active assignment without a separate launch override", async () => {
+    const task = { id: "task", projectId: "project", kind: "listen_check", state: "running", startedAt: "2026-11-01T00:00:00.000Z",
+      agent: "codex", inputModalities: ["text", "audio"], context: { listenCheck: { mediaId: "mic", from: 0, to: 1, question: "What plays?" } } };
+    const wav = Buffer.from("fixture").toString("base64");
+    const fetched = vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = String(input);
+      if (url.endsWith("/settings")) return Response.json({ settings: {} });
+      if (url.endsWith("/source-audio")) return Response.json({ wav });
+      return Response.json({ task, events: [], checksTaskAttempts: true });
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "1" });
+    vi.stubEnv("SCARLET_TASK_STARTED_AT", task.startedAt);
+    vi.stubEnv("SCARLET_AGENT_CAPS", undefined);
+    try {
+      await main(["--server", "http://localhost:4000", "--project", task.projectId, "--task", task.id, "--agent", task.agent], serverTransport);
+      await client.connect(clientTransport);
+      const result = await client.callTool({ name: "source_audio", arguments: { mediaId: "mic", from: 0, to: 1 } });
+      expect(result.content).toContainEqual({ type: "audio", mimeType: "audio/wav", data: wav });
+    } finally {
+      await client.close();
+      fetched.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("requires the engine to fence task writes and preserves the original launch claim on reconnect", async () => {
     const active = { id: "task", projectId: "project", state: "running", startedAt: "2026-11-01T00:00:00.000Z" };
     let current = false;

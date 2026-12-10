@@ -56,7 +56,7 @@ impl McpLauncher {
     }
 
     /// Use the same provider catalog protocol as a standalone Scarlet agent host.
-    /// `extra_claude` and `extra_gemini` add model IDs the CLI accepts but does not list, with the default entry's options.
+    /// Unlisted entries can share the default tuning controls, but their input types are unknown.
     pub(super) async fn load_catalogs(&self, agents: &mut [AgentAvailability], env: &HashMap<String, String>, extra_claude: &[String], extra_gemini: &[String]) {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -128,11 +128,14 @@ impl McpLauncher {
                         "gemini" => extra_gemini,
                         _ => &[],
                     };
-                    let default_opts = catalog
+                    let mut default_opts = catalog
                         .model_options
                         .get("")
                         .or_else(|| catalog.model.as_ref().and_then(|m| catalog.model_options.get(m)))
                         .cloned();
+                    if let Some(Value::Object(options)) = &mut default_opts {
+                        options.remove("inputModalities");
+                    }
                     for m in extras.iter().filter(|m| !m.is_empty()) {
                         if catalog.models.contains(m) { continue; }
                         catalog.models.push(m.clone());

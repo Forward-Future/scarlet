@@ -5,7 +5,7 @@
  */
 import { useRef, useState, type Ref } from "react";
 import { createPortal } from "react-dom";
-import { chooseListener, chooseWatcher, inspectSelectedModels, modelAbilities, type AgentHost, type AgentId, type Listener, type ModelAbilities, type TaskModelType } from "@scarlet/shared";
+import { chooseListener, chooseWatcher, inspectSelectedModels, modelAbilities, modelInputModalities, type AgentHost, type AgentId, type Listener, type ModelAbilities, type TaskModelType } from "@scarlet/shared";
 import { useFloatingPosition } from "../../lib/uiHooks";
 import { AGENT_LABEL, type OnlineAgent } from "../../stores/hosts";
 import type { ModelChoice } from "../../stores/modelPicker";
@@ -167,15 +167,17 @@ export function helperModelsLine(
   selected: { agent: string; model?: string } | null | undefined,
   agents: readonly Pick<OnlineAgent, "id" | "models" | "defaultModel" | "modelLabels">[],
   settings: { listening?: string; watching?: string } = {},
+  hosts?: readonly AgentHost[],
 ): string | undefined {
   if (!selected) return undefined;
-  const own = modelAbilities(selected.agent, selected.model);
+  const signedIn = hosts?.length ? hosts.filter(h => h.online).flatMap(h => h.agents)
+    : agents.map(a => ({ id: a.id, installed: true, loggedIn: true, model: a.defaultModel, models: a.models }));
+  const own = modelAbilities(selected.agent, selected.model, modelInputModalities(signedIn, selected.agent, selected.model));
   const needsHearing = !own.audio;
   const needsVision = !own.video;
   if (!needsHearing && !needsVision) return undefined;
   const listening = settings.listening ?? "auto";
   const watching = settings.watching ?? "auto";
-  const signedIn = agents.map(a => ({ id: a.id, installed: true, loggedIn: true, model: a.defaultModel, models: a.models }));
   const nameOf = (l: Listener) => l.agent === "gemini" && !l.model ? "Gemini"
     : agents.find(a => a.id === l.agent)?.modelLabels?.[l.model ?? ""]?.name ?? l.model ?? AGENT_LABEL[l.agent as AgentId] ?? l.agent;
   const hearer = needsHearing ? chooseListener(signedIn, listening) : undefined;
@@ -224,7 +226,7 @@ export function describeHelperModels(
   opts: { hosts?: readonly AgentHost[]; computerName?: string; omitLocationInText?: boolean } = {},
 ): HelperModelsNotice | undefined {
   if (!selected) return undefined;
-  const baseText = helperModelsLine(selected, agents, settings);
+  const baseText = helperModelsLine(selected, agents, settings, opts.hosts);
   if (!baseText) return undefined;
   if (!opts.hosts?.length) return { text: baseText, warn: false };
 
@@ -313,7 +315,8 @@ export function ModelRow({ choice, selected, multiProvider, onPick, label, favor
   favorite?: boolean;
 }) {
   // A model that isn't signed in has no key, and isn't marked: what it could do there isn't known.
-  const abilities = choice.key ? modelAbilities(choice.agent, choice.model) : undefined;
+  const inputs = choice.profiles?.find(p => p.inputModalities?.length)?.inputModalities;
+  const abilities = choice.key ? modelAbilities(choice.agent, choice.model, inputs) : undefined;
   return (
     <div className="group flex items-center rounded-md pr-1 hover:bg-raised">
       <button

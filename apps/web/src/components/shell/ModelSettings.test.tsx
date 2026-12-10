@@ -330,7 +330,7 @@ it("lets the editor pick Hearing and Vision models inside Task models, or turn e
     expect(container.querySelectorAll("section.card")).toHaveLength(1);
     expect(shown("hearing-model")).toBe("None");
     expect(shown("vision-model")).toBe("None");
-    expect(status("hearing-heading")).toBe("No model here can hear. Sign in to Gemini so Scarlet hears cuts instead of only reading the transcript. Manage sign-in");
+    expect(status("hearing-heading")).toBe("No model here can hear. Refresh models or sign in to an account that supports audio. Manage sign-in");
     expect(status("vision-heading")).toBe("No model here watches video. Sign in to Gemini so Scarlet can watch how the edit plays. Manage sign-in");
     await show([claude, gemini, codex]);
     // Hearing defaults to Automatic (showing the active model name, Gemini); Vision shows Gemini 4 Neon.
@@ -340,8 +340,7 @@ it("lets the editor pick Hearing and Vision models inside Task models, or turn e
     expect(shown("vision-model")).toBe("Gemini 4 Neon");
     expect(container.querySelector("#vision-model")?.getAttribute("title")).toBe("Automatic · Gemini 4 Neon");
     expect(status("vision-heading")).toBe("Gemini 4 Neon watches video for models that can’t, so Scarlet sees how cuts, graphics and demos play with sound.");
-    // Hearing opens the full model selector listing all models that can hear (including Flash, and no Codex model),
-    // while Vision opens the same selector with only video-watching models.
+    // The two menus filter this catalog independently.
     await act(async () => container.querySelector<HTMLButtonElement>("#hearing-model")!.click());
     const hearingDialog = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Model selector"]')!;
     expect(hearingDialog).not.toBeNull();
@@ -368,6 +367,22 @@ it("lets the editor pick Hearing and Vision models inside Task models, or turn e
     expect(status("hearing-heading")).toBe("gpt-6-astra-audio isn’t available, so nothing hears for now. Sign in again or choose another model. Manage sign-in");
     expect(container.querySelector("#hearing-model")?.className).toContain("is-warn");
     expect(status("vision-heading")).toMatch(/^Gemini 4 Neon watches video/);
+    saved = { ...saved, listening: "codex:example" };
+    const refreshed = (inputModalities: string[]) => ({
+      ...codex, models: ["example"], modelLabels: { example: "Example" },
+      modelOptions: { example: { efforts: [], speeds: [], inputModalities } },
+    });
+    await show([refreshed(["audio"]), gemini]);
+    expect(status("hearing-heading")).toMatch(/^Example hears/);
+    const updateInputs = async (inputs: string[]) => {
+      await act(async () => useHostsStore.setState({ hosts: [{ ...host, online: true, agents: [refreshed(inputs), gemini] }] }));
+    };
+    await updateInputs(["image"]);
+    expect(shown("hearing-model")).toBe("Example (unavailable)");
+    expect(status("hearing-heading")).toContain("no longer available for Hearing");
+    await updateInputs(["audio"]);
+    expect(shown("hearing-model")).toBe("Example");
+    expect(saved.listening).toBe("codex:example");
     saved = { ...saved, listening: "off", watching: "off" };
     await show([claude, gemini]);
     expect(status("hearing-heading")).toBe("Off: models that can’t hear read the transcript and a picture of the sound instead.");
