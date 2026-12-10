@@ -415,12 +415,24 @@ input[type="range"] {
     color: color-mix(in srgb, var(--color-fg) 76%, var(--color-ok));
   }
   .export-notice-error {
-    @apply min-w-0 truncate text-bad;
+    @apply min-w-0 text-bad;
+    overflow-wrap: anywhere;
   }
   .export-notice-action {
     @apply inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium leading-none whitespace-nowrap text-fg transition-colors select-none;
+    min-inline-size: 108px;
     background: color-mix(in srgb, var(--color-ok) 22%, transparent);
     border: 1px solid color-mix(in srgb, var(--color-ok) 46%, transparent);
+  }
+  /* Keep the name and computer in place even when long labels need to truncate. */
+  .export-notice-progress {
+    flex: 0 0 min(40%, 450px);
+    margin-inline: 8px;
+    white-space: nowrap;
+  }
+  @container (width < 1000px) {
+    .export-notice-progress { flex-basis: 29%; }
+    .export-notice-progress .export-copy-bytes { display: none; }
   }
   .export-notice-action:hover {
     background: color-mix(in srgb, var(--color-ok) 34%, transparent);

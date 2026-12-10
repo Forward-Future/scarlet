@@ -11,8 +11,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { selectOption } from "../../../test/selectOption";
+import * as client from "../../lib/client";
 import { api } from "../../lib/client";
+import { setThisComputer } from "../../lib/computerApi";
 import { desktop } from "../../lib/desktop";
+import { rememberDevice } from "../../lib/deviceScope";
 import { buildDb } from "../../lib/mock/fixtures";
 import { dispatchWsEvent } from "../../lib/realtime";
 import { useProjectStore, type ProjectData } from "../../stores/project";
@@ -71,15 +74,16 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   el.remove();
+  localStorage.clear();
   useProjectStore.setState(useProjectStore.getInitialState());
   useYouTubeStore.setState({ status: null, loaded: false, uploads: {}, dismissed: {} });
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
-const mount = () => act(async () => root.render(
+const mount = (initialRange?: { start: number; end: number }) => act(async () => root.render(
   <MemoryRouter>
-    <ExportSheet hasCut onClose={() => {}} />
+    <ExportSheet hasCut initialRange={initialRange} onClose={() => {}} />
   </MemoryRouter>,
 ));
 const buttonByText = (text: string) => [...el.querySelectorAll("button")].find(b => b.textContent?.trim() === text);
@@ -88,6 +92,116 @@ const publishButton = () => [...el.querySelectorAll<HTMLButtonElement>("button:n
 const tabByText = (text: string) => [...el.querySelectorAll('[role="tab"]')].find(b => b.textContent?.trim() === text) as HTMLButtonElement | undefined;
 
 describe("ExportSheet — Publish to YouTube", () => {
+  it("shows where to publish a linked project without requesting the other computer's YouTube account or uploads", async () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    vi.spyOn(client, "activeDevice", "get").mockReturnValue(id);
+    rememberDevice({ id, name: "Mac Studio" });
+    useYouTubeStore.getState().applyStatus(connectedStatus);
+    const status = vi.spyOn(api, "youtubeStatus").mockResolvedValue({ status: connectedStatus });
+    const uploads = vi.spyOn(api, "youtubeUploads").mockResolvedValue({ uploads: [] });
+    const chapters = vi.spyOn(api, "youtubeChapters").mockResolvedValue(sampleChapters);
+    await mount();
+    await act(async () => tabByText("YouTube")!.click());
+    expect(status).not.toHaveBeenCalled();
+    expect(uploads).not.toHaveBeenCalled();
+    expect(chapters).not.toHaveBeenCalled();
+    expect(el.querySelector('[role="tabpanel"]')!.textContent).toContain("Mac Studio");
+    expect(el.textContent).not.toContain("Forward Future Studio");
+    expect(el.querySelector('[role="tabpanel"] button')).toBeNull();
+    expect(publishButton()).toBeUndefined();
+    expect(buttonByText("Close")).toBeDefined();
+    // A reconnect also refreshes these outside the tab. Settings still manages this computer's own account.
+    await act(async () => {
+      await useYouTubeStore.getState().loadStatus();
+      await useYouTubeStore.getState().loadProjectUploads(current.id);
+    });
+    expect(status).not.toHaveBeenCalled();
+    expect(uploads).not.toHaveBeenCalled();
+    setThisComputer(true);
+    try {
+      await act(async () => { await useYouTubeStore.getState().loadStatus(); });
+      expect(status).toHaveBeenCalledOnce();
+    } finally { setThisComputer(false); }
+  });
+
+  it.each([
+    { phase: "queued", visibility: "public", label: "Public", discovered: "before" },
+    { phase: "rendering", visibility: "unlisted", label: "Unlisted", discovered: "after" },
+    { phase: "uploading", visibility: "private", label: "Private (draft)", discovered: "before" },
+  ] as const)("focuses the $visibility upload found $discovered opening a requested range", async ({ phase, visibility, label, discovered }) => {
+    const upload: YouTubeUploadJob = {
+      id: "ytup_sent", projectId: current.id, version: current.project.head!, context: fullRenderContext(current.project),
+      phase, progress: 0.45, title: "The submitted title", visibility, createdAt: "2026-11-26T18:00:00.000Z",
+    };
+    if (discovered === "before") useYouTubeStore.getState().applyUpload(upload);
+    vi.spyOn(api, "youtubeStatus").mockResolvedValue({ status: connectedStatus });
+    vi.spyOn(api, "youtubeUploads").mockResolvedValue({ uploads: [upload] });
+    const chapters = vi.spyOn(api, "youtubeChapters").mockResolvedValue(sampleChapters);
+    await mount({ start: 1, end: 3 });
+    if (discovered === "after") {
+      expect(document.activeElement).toBe(tabByText("Video"));
+      await act(async () => dispatchWsEvent({ type: "youtube.upload.updated", projectId: current.id, upload }));
+    }
+    expect(document.activeElement).toBe(tabByText("YouTube"));
+    expect(tabByText("YouTube")!.getAttribute("aria-selected")).toBe("true");
+    expect(tabByText("Video")!.disabled).toBe(true);
+    const progress = el.querySelector('[data-testid="youtube-upload-progress"]')!;
+    expect(progress.textContent).toContain(upload.title);
+    expect(progress.textContent).toContain(label);
+    expect(el.querySelector("#yt-title, #yt-description, #yt-visibility")).toBeNull();
+    expect(buttonByText("Switch account")).toBeUndefined();
+    expect(buttonByText("Cancel upload")).toBeDefined();
+    expect(buttonByText("Continue editing")).toBeDefined();
+    expect(chapters).not.toHaveBeenCalled();
+    await act(async () => useYouTubeStore.getState().applyUpload({ ...upload, phase: "done", progress: 1 }));
+    await act(async () => tabByText("Video")!.click());
+    expect(document.activeElement).toBe(tabByText("Video"));
+    expect(el.querySelector<HTMLInputElement>("#export-start")!.value).toBe("0:01.000");
+    expect(el.querySelector<HTMLInputElement>("#export-end")!.value).toBe("0:03.000");
+  });
+
+  it("waits for an automatic description and locks the submitted details while YouTube is responding", async () => {
+    vi.spyOn(api, "youtubeStatus").mockResolvedValue({ status: connectedStatus });
+    vi.spyOn(api, "youtubeUploads").mockResolvedValue({ uploads: [] });
+    let chapters!: (value: YouTubeChaptersResponse) => void;
+    vi.spyOn(api, "youtubeChapters").mockReturnValue(new Promise(resolve => { chapters = resolve; }));
+    let fail!: (reason: Error) => void;
+    const publish = vi.spyOn(api, "youtubePublish").mockReturnValue(new Promise((_resolve, reject) => { fail = reject; }));
+    await mount();
+    await act(async () => tabByText("YouTube")!.click());
+    expect(publishButton()!.disabled).toBe(true);
+    await act(async () => publishButton()!.click());
+    expect(publish).not.toHaveBeenCalled();
+    await act(async () => chapters(sampleChapters));
+    expect(publishButton()!.disabled).toBe(false);
+    await act(async () => publishButton()!.click());
+    expect(publish).toHaveBeenCalledWith(current.id, expect.objectContaining({ description: sampleChapters.chaptersText }));
+    expect(el.querySelector("#yt-title")!.closest("fieldset")!.disabled).toBe(true);
+    expect(el.querySelector<HTMLButtonElement>("#yt-visibility")!.disabled).toBe(true);
+    expect(tabByText("Video")!.disabled).toBe(true);
+    expect(buttonByText("Switch account")).toBeUndefined();
+    await act(async () => fail(new Error("Try again")));
+    expect(el.querySelector("#yt-title")!.closest("fieldset")!.disabled).toBe(false);
+    expect(tabByText("Video")!.disabled).toBe(false);
+    expect(buttonByText("Switch account")).toBeDefined();
+  });
+
+  it("lets an editor publish their own description without waiting for chapters", async () => {
+    vi.spyOn(api, "youtubeStatus").mockResolvedValue({ status: connectedStatus });
+    vi.spyOn(api, "youtubeUploads").mockResolvedValue({ uploads: [] });
+    vi.spyOn(api, "youtubeChapters").mockReturnValue(new Promise(() => {}));
+    const publish = vi.spyOn(api, "youtubePublish").mockRejectedValue(new Error("Fixture upload"));
+    await mount();
+    await act(async () => tabByText("YouTube")!.click());
+    const field = el.querySelector<HTMLTextAreaElement>("#yt-description")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "Custom description");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => publishButton()!.click());
+    expect(publish).toHaveBeenCalledWith(current.id, expect.objectContaining({ description: "Custom description" }));
+  });
+
   it("keeps upload clean with project-name title, final-cut chapters only, visibility picker, live upload progress, and YouTube Studio link", async () => {
     vi.spyOn(api, "youtubeStatus").mockResolvedValue({ status: connectedStatus });
     vi.spyOn(api, "youtubeUploads").mockResolvedValue({ uploads: [] });

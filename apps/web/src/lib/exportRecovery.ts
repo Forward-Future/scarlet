@@ -46,7 +46,7 @@ export function pendingExports(): PendingExport[] {
             typeof raw.device !== "string" || (raw.device && !/^[a-f0-9-]{36}$/.test(raw.device)) ||
             (raw.renderId !== undefined && (typeof raw.renderId !== "string" || !/^[\w-]+$/.test(raw.renderId))) ||
             !["ask", "automatic", "cancelled"].includes(raw.mode) ||
-            (request.export.onHost && !raw.device) || request.export.deviceId || request.export.savedPath || request.export.path) continue;
+            (request.export.onHost && !raw.device) || request.export.deviceId || raw.request.export.savedPath || request.export.path) continue;
         records.push({ projectId: raw.projectId, device: raw.device, request, settings, mode: raw.mode,
           renderId: raw.renderId, progress: Number.isFinite(raw.progress) ? raw.progress : 0 });
       } catch { /* A damaged record must not hide the others. */ }

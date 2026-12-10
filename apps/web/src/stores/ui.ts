@@ -3,6 +3,7 @@ import { clipsAt, type Timeline } from "@scarlet/timeline";
 import { AgentId, DEFAULT_ALPHA_FEATURES, type AlphaFeatures, type EditRef } from "@scarlet/shared";
 import { desktop, isDesktop, type AgentPick } from "../lib/desktop";
 import { appLog, errorName } from "../lib/appLog";
+import type { ExportDownload } from "../lib/exportDownload";
 
 /** Playhead context the agent panel attaches to the next instruction. */
 export interface AgentContext {
@@ -166,7 +167,10 @@ function sameTarget(now: ComposerDraft["agentContext"], sent: ComposerDraft["age
 }
 
 export interface ExportNotice {
+  projectId?: string;
+  context?: string;
   device?: string;
+  download?: ExportDownload;
   path: string;
   format: "mp4" | "otio" | "srt" | "vtt" | "folder";
 }

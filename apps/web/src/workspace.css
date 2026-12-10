@@ -65,6 +65,8 @@
 /* Work an earlier render already did, at the bar's start: striped, so a head start doesn't read as fast work. */
 .activity-progress-track { position: relative; margin-top: 6px; }
 .activity-progress-track > .activity-progress { margin-top: 0; }
+.export-notice-progress .activity-progress-track { margin-top: 0; }
+.export-notice-progress .activity-progress::-webkit-progress-value { background: var(--color-ok); }
 .activity-progress-reused, .activity-progress-swatch {
   background: repeating-linear-gradient(135deg, var(--color-muted) 0 2px, transparent 2px 4px), var(--color-raised);
 }

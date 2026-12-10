@@ -8,6 +8,7 @@ import { DELIVERY_AUDIO_REVISION, FfmpegError, MissingFilterError, missingTextFi
 import { createProject, makeMediaClip, planTransitions, sha256, stableStringify, timelineFromKeepRanges, type Effect, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
+import { downloadHostExport } from "../devices/export.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
 import { editorFirst } from "./editorFirst.js";
 import * as machine from "./machine.js";
@@ -1573,6 +1574,90 @@ it.each([
   expect(lines.filter(line => line.startsWith(`[render] ${render.id} failed:`))).toEqual([`[render] ${render.id} failed: ${raw}`]);
 });
 
+it.each(["another linked computer", "the project computer"])("keeps a linked editor's local save recoverable when %s exports the same edit", async other => {
+  const { ctx } = workspace;
+  vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _cache, out) => {
+    writeFileSync(out, "shared video");
+  });
+  const input = { ...section(), kind: "full", range: null } as const;
+  const first = { owner: crypto.randomUUID(), deviceId: crypto.randomUUID(), ticket: 7, name: "First.mp4" };
+  const second = { owner: crypto.randomUUID(), ticket: 8, name: "Second.mp4",
+    ...(other === "another linked computer" && { deviceId: crypto.randomUUID() }) };
+  const a = ctx.renders.request(input, first.owner, first);
+  const b = ctx.renders.request(input, second.owner, second);
+  await settle();
+  expect(ctx.renders.exports()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: a.id, state: "done", export: first }),
+    expect.objectContaining({ id: b.id, state: "done", export: second }),
+  ]));
+  ctx.renders.release(b.id, second.owner);
+  expect(ctx.renders.exports()).toMatchObject([{ id: a.id, export: first }]);
+});
+
+it("keeps both host saves when two owners export the same edit before either save finishes", async () => {
+  const { ctx } = workspace;
+  ctx.options.env!.SCARLET_EXPORTS_DIR = directory;
+  vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _cache, out) => {
+    writeFileSync(out, "shared video");
+  });
+  const input = { ...section(), kind: "full", range: null } as const;
+  const deviceId = crypto.randomUUID();
+  const requests = ["First.mp4", "Second.mp4"].map(name => {
+    const owner = crypto.randomUUID();
+    const { id } = ctx.renders.request(input, owner, { name, ticket: 0, deviceId, onHost: true });
+    return { name, owner, id };
+  });
+  await settle();
+  for (const { name, owner, id } of requests) {
+    const savedPath = join(directory, "Scarlet Exports", name);
+    expect(ctx.repos.renders.get(id)?.export).toMatchObject({ owner, savedPath });
+    expect(readFileSync(savedPath, "utf8")).toBe("shared video");
+    ctx.renders.release(id, owner);
+  }
+  await ctx.close();
+  workspace = createApp({ dataDir: directory, env: { SCARLET_EXPORTS_DIR: directory }, log: () => {} });
+  for (const { owner } of requests) {
+    const response = await downloadHostExport(workspace.ctx, deviceId, owner, new Request("http://localhost/"));
+    expect(await response.text()).toBe("shared video");
+  }
+});
+
+it.each(["same version", "identical edit"] as const)("saves a cached export on the host without a second request from the linked computer (%s)", async reuse => {
+  const { ctx } = workspace;
+  ctx.options.env!.SCARLET_EXPORTS_DIR = directory;
+  ctx.paths.ensureProject(project.id);
+  writeFileSync(join(ctx.paths.media(project.id), "camera.mp4"), "camera");
+  const camera = ctx.repos.projects.get(project.id)!.media[0]!;
+  ctx.repos.projects.putMedia(project.id, { ...camera, hash: sha256("camera") }, "ready");
+  const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _cache, out) => {
+    writeFileSync(out, "cached video");
+  });
+  const input = { ...section(), kind: "full", range: null } as const;
+  const first = ctx.renders.request(input);
+  await settle();
+  const timeline = ctx.repos.versions.get(project.id, version)!.timeline;
+  const next = reuse === "same version" ? version : storeVersion(ctx, project.id, timeline, { parent: version, changeId: "another_edit" }).version;
+  const save = { name: "Interview.mp4", ticket: 0, deviceId: crypto.randomUUID(), onHost: true };
+  const owner = crypto.randomUUID();
+  const request = () => ctx.renders.request({ ...input, version: next }, owner, save);
+  const path = join(directory, "Scarlet Exports", save.name);
+  expect(ctx.db.transaction(() => { request(); throw new Error("rollback"); })).toThrow("rollback");
+  await settle();
+  expect(existsSync(path)).toBe(false);
+  const exported = request();
+  expect(exported.state).toBe("done");
+  expect(exported.id === first.id).toBe(reuse === "same version");
+  // The requesting computer has disconnected. Only work already scheduled on the host can save the file.
+  await settle();
+  expect(ctx.repos.renders.get(exported.id)?.export?.savedPath).toBe(path);
+  expect(readFileSync(path, "utf8")).toBe("cached video");
+  // Reconnecting and retrying the same request must preserve its saved destination.
+  expect(request().export?.savedPath).toBe(path);
+  await settle();
+  expect(existsSync(join(directory, "Scarlet Exports", "Interview (2).mp4"))).toBe(false);
+  expect(encode).toHaveBeenCalledOnce();
+});
+
 it("records render.finished and export.finished telemetry for default video exports on failure, cancel, done, and cached reuse", async () => {
   const { ctx } = workspace;
   const events: Array<[string, Record<string, unknown>]> = [];
@@ -1614,7 +1699,8 @@ it("records render.finished and export.finished telemetry for default video expo
   expect(exports).toEqual([["render", false]]);
 
   // Re-exporting the same already-finished render records the reuse too.
-  ctx.renders.request(base, "33333333-3333-4333-8333-333333333333", { name: "Cut 2.mp4", ticket: 4 });
+  const reused = ctx.renders.request(base, "33333333-3333-4333-8333-333333333333", { name: "Cut 2.mp4", ticket: 4 });
+  expect(reused.id).toBe(done.id);
   expect(events.filter(([e, p]) => e === "render.finished" && p.state === "done")).toHaveLength(2);
   expect(exports).toHaveLength(2);
   expect(renderSpy).toHaveBeenCalledTimes(3);

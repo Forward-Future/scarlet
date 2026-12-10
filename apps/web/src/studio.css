@@ -4120,9 +4120,6 @@
 .export-divider { border-top: 1px solid var(--color-line); padding-top: 14px; }
 
 .export-result {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   margin-bottom: 14px;
   padding: 7px 7px 7px 12px;
   border: 1px solid var(--color-line);

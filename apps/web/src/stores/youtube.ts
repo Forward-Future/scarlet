@@ -1,7 +1,7 @@
 import type { YouTubeConnectionStatus, YouTubeUploadJob } from "@scarlet/shared";
 import { create } from "zustand";
-import { api } from "../lib/client";
-import { computerApi } from "../lib/computerApi";
+import { activeDevice, api } from "../lib/client";
+import { computerApi, sameComputer, showsThisComputer } from "../lib/computerApi";
 
 interface YouTubeState {
   status: YouTubeConnectionStatus | null;
@@ -27,8 +27,12 @@ export const useYouTubeStore = create<YouTubeState>((set, get) => ({
   uploads: {},
   dismissed: {},
   async loadStatus() {
+    // A reconnect refreshes both lists, even outside Export. Only local Settings can read an account over a linked project.
+    if (activeDevice && !showsThisComputer()) return null;
+    const current = sameComputer();
     try {
       const { status } = await computerApi().youtubeStatus();
+      if (!current()) return null;
       set({ status, loaded: true });
       return status;
     } catch {
@@ -39,6 +43,7 @@ export const useYouTubeStore = create<YouTubeState>((set, get) => ({
     set({ status, loaded: true });
   },
   async loadProjectUploads(projectId) {
+    if (activeDevice) return [];
     const before = get().uploads[projectId];
     try {
       const { uploads } = await api.youtubeUploads(projectId);

@@ -1,4 +1,5 @@
 import { createReadStream, statSync } from "node:fs";
+import type { FileHandle } from "node:fs/promises";
 import type { SeekableGraphic } from "@scarlet/render";
 import { extname } from "node:path";
 import { Readable } from "node:stream";
@@ -192,6 +193,18 @@ function streamResponse(req: Request, stream: Readable, { status, headers, start
   logFileTransfer(req, stream, status, start, end, count, renderId);
   const body = Readable.toWeb(stream, { strategy: new ByteLengthQueuingStrategy({ highWaterMark: stream.readableHighWaterMark }) });
   return new Response(body as ReadableStream, { status, headers });
+}
+
+/** Stream the same descriptor the caller verified. Reopening the path could serve a replacement file. */
+export function serveOpenVideo(req: Request, file: FileHandle, size: number): Response {
+  const selection = fileRange(req, size, "video/mp4", "private, no-store");
+  if (selection instanceof Response) {
+    void file.close().catch(() => {});
+    return selection;
+  }
+  const { start, end } = selection;
+  const stream = file.createReadStream({ start, end, highWaterMark: 1024 * 1024, signal: req.signal });
+  return streamResponse(req, stream, selection, () => stream.bytesRead);
 }
 
 /** Byte ranges always address the original movie. The archive stays packed even on a full download. */

@@ -21,7 +21,7 @@ import { FileSends } from "./sends.js";
 import { VideoRequest, VideoRequests } from "./videoRequests.js";
 import { receiveMediaReuse } from "./mediaReuse.js";
 import { DeviceHandoffs } from "./handoff.js";
-import { saveOnDevice } from "./export.js";
+import { downloadHostExport, saveOnDevice } from "./export.js";
 import { SharedLibrary } from "./library.js";
 import { AppUpdates, RestartAsk } from "./appUpdates.js";
 
@@ -634,6 +634,7 @@ export class DeviceLinks {
       this.ctx.db.prepare("UPDATE device_link SET signed_in=0, id=?").run(nextId);
       // Signing out clears previously linked computers so signing back in on one device doesn't resurface them.
       this.ctx.db.prepare("DELETE FROM device_peers WHERE removed=0").run();
+      this.ctx.db.prepare("DELETE FROM linked_saved_exports").run();
       this.videoRequests.clear();
     })();
     this.deviceId = nextId;
@@ -659,6 +660,7 @@ export class DeviceLinks {
   private forget(node: string, removed = 1) {
     const peer = this.rowByNode(node);
     this.ctx.db.prepare("UPDATE device_peers SET removed=?, projects=NULL, update_request=NULL, installed_version=NULL WHERE node=? AND removed=0").run(removed, node);
+    if (peer) this.ctx.db.prepare("DELETE FROM linked_saved_exports WHERE peer=?").run(peer.id);
     if (peer) this.polling.delete(peer.id);
     this.greeting.delete(node);
     this.health.delete(node);
@@ -833,6 +835,8 @@ export class DeviceLinks {
       // Never let a different Tailscale node claim an existing or previously removed peer's device ID.
       const existingById = this.row(hello.id);
       if (existingById && (existingById.node !== node || existingById.removed === 1)) throw forbidden();
+      // A new pairing must never inherit a retired computer's downloads, even if it reuses its ID.
+      if (!existingById) db.prepare("DELETE FROM linked_saved_exports WHERE peer=?").run(hello.id);
       db.prepare("DELETE FROM device_peers WHERE node=? AND id<>?").run(node, hello.id);
       db.prepare(`INSERT INTO device_peers(id,node,name,kind,seen,requires_approval) VALUES(?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=coalesce(excluded.kind,device_peers.kind),
@@ -1141,6 +1145,7 @@ export class DeviceLinks {
     const peerId = row.id;
     if (url.pathname === "/unlink" && req.method === "POST") {
       this.ctx.db.prepare("UPDATE device_peers SET removed=1, projects=NULL, update_request=NULL, installed_version=NULL WHERE node=?").run(node);
+      this.ctx.db.prepare("DELETE FROM linked_saved_exports WHERE peer=?").run(peerId);
       this.health.delete(node);
       this.unreachable.delete(node);
       void this.incomingSends.dropForPeer(peerId).catch(() => {});
@@ -1194,6 +1199,8 @@ export class DeviceLinks {
     }
     if (url.pathname.startsWith("/handoff/") && req.method === "GET") return this.handoffs.read(peerId, url.pathname.slice(9));
     if (url.pathname === "/export/save" && req.method === "POST") return Response.json(await saveOnDevice(this.ctx, peerId, await smallJson(req)));
+    const download = /^\/api\/exports\/([\w-]+)\/file$/.exec(url.pathname);
+    if (download && (req.method === "GET" || req.method === "HEAD")) return downloadHostExport(this.ctx, peerId, download[1]!, req);
     if (url.pathname === "/api/exports" && req.method === "GET") return Response.json({ renders: this.ctx.renders.exports().filter(r => r.export?.deviceId === peerId) });
     if (url.pathname.startsWith("/library/")) return this.library.receive(url.pathname, req);
     // Updating this computer from another of the editor's: how its update stands, and restarting into it.

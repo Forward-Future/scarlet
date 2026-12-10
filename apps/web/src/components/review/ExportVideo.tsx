@@ -1,14 +1,12 @@
-import { activeDevice } from "../../lib/client";
 import { cachedComputer, useLocalComputer } from "../../lib/linkedDevices";
-import { computerChoice, ConnectedDot } from "../ui/ComputerIcon";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { computerChoice } from "../ui/ComputerIcon";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fullRenderContext, type RenderRequest } from "@scarlet/shared";
 import { captionExportHasCues, captionTracks, handoffLosses, NO_CAPTION_TRACK, NO_CAPTIONS_IN_RANGE, snapToFrame, timelineDuration, usedMedia, type TimeRange } from "@scarlet/timeline";
-import { errorMessage, IS_MOCK } from "../../lib/client";
-import { desktop } from "../../lib/desktop";
+import { activeDevice, IS_MOCK } from "../../lib/client";
 import { recordCheckpoint } from "../../lib/usageCheckpoints";
-import { exportCounting, exportFailureSeen, exportFile, exportRoute, PICTURE_DONE, useExports, type ExportFile, type ExportJob } from "../../lib/exportJobs";
-import { clock, fileBaseName, fmtBytes, lengthLabel, pct, playbackClock, remainingTimeLabel } from "../../lib/format";
+import { exportCounting, exportFailureSeen, exportFile, exportRoute, PICTURE_DONE, useExports, videoExport, type ExportFile, type ExportJob } from "../../lib/exportJobs";
+import { clock, fmtBytes, lengthLabel, pct, playbackClock, remainingTimeLabel } from "../../lib/format";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { useYouTubeStore } from "../../stores/youtube";
@@ -17,9 +15,15 @@ import { PreferenceSelect } from "../ui/PreferenceSelect";
 import { ReportLink } from "../shell/ReportLink";
 import { ExportInterruptionActions, ExportInterruptionMessage } from "../shell/ExportInterruptions";
 import { AspectGlyph, versionDisplayName } from "../shell/VersionSwitcher";
+import { ExportedFile } from "./ExportedFile";
 import { isYouTubeUploadActive, useYouTubePublish, YouTubePublishFooter, YouTubePublishView } from "./YouTubePublishView";
 
 type ExportTab = "video" | "captions" | "timeline" | "youtube";
+function fileTab(format: ExportFile["format"]): ExportTab {
+  if (format === "srt" || format === "vtt") return "captions";
+  return format === "mp4" ? "video" : "timeline";
+}
+
 type CaptionFormat = "srt" | "vtt";
 type ExportQuality = RenderRequest["quality"] | "best";
 
@@ -137,34 +141,37 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
   const context = fullRenderContext(project);
   const duration = useMemo(() => current.timeline ? snapToFrame(timelineDuration(current.timeline), fps) : 0, [current.timeline, fps]);
   const previous = busy?.file ?? (job?.phase === "failed" && job.context === context ? job.file : undefined);
-  const exported = job?.phase === "done" ? job : undefined;
-  const exportedCurrentEdit = exported?.context === context;
+  const completed = job?.phase === "done" ? job : undefined;
 
   // Close the sheet as soon as an export finishes while it is open. Re-opening Export later, or cancelling a new save
   // dialog that restores the previous done result, keeps the sheet open so its last exported file remains reachable.
-  const seenDone = useRef(exported);
+  const seenDone = useRef(completed);
   const closeRef = useRef(closeSheet);
   closeRef.current = closeSheet;
   useEffect(() => {
-    if (exported && exported !== seenDone.current) {
-      seenDone.current = exported;
+    if (completed && completed !== seenDone.current) {
+      seenDone.current = completed;
       closeRef.current();
     }
-  }, [exported]);
+  }, [completed]);
 
-  const activeYouTubeUpload = useYouTubeStore(s => s.uploads[current.id]);
-  const [tab, setTab] = useState<ExportTab>(() => {
+  const uploading = useYouTubeStore(s => !activeDevice && isYouTubeUploadActive(s.uploads[current.id]?.phase));
+  const [selectedTab, setTab] = useState<ExportTab>(() => {
     if (!busy && initialRange) return "video";
-    if (!busy && isYouTubeUploadActive(activeYouTubeUpload?.phase)) return "youtube";
-    if (previous?.format === "folder") return "timeline";
-    if (previous?.format === "srt" || previous?.format === "vtt") return "captions";
-    return "video";
+    if (job && job.phase !== "done") return fileTab(job.file.format);
+    return completed?.sidecar ?? "video";
   });
+  // Uploads can be restored after the sheet opens. Keep a requested range ready on Video.
+  const tab = !busy && uploading ? "youtube" : selectedTab;
+  useEffect(() => { if (!busy && uploading) setTab("youtube"); }, [busy, uploading]);
   const isYouTube = tab === "youtube";
+  const exported = tab === "video" ? videoExport(job)
+    : !isYouTube && job && "otherFiles" in job ? job.otherFiles?.[tab] : undefined;
+  const exportedCurrentEdit = exported?.context === context;
   // Reopening to check an active job is not another decision to export. Explicit dismissal is distinct
   // from closing after a successful save, continuing in the background, or cancelling the native chooser.
   const visit = useRef<"progress" | "new" | "open" | "submitted" | "dismissed">(
-    busy || isYouTubeUploadActive(activeYouTubeUpload?.phase) ? "progress" : "new");
+    busy || uploading ? "progress" : "new");
   useEffect(() => {
     if (visit.current !== "new") return;
     visit.current = "open";
@@ -220,19 +227,29 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
   }, [initialRange, duration, busy, youtubeCtrl.uploading]);
 
   const [targetHeight, setTargetHeight] = useState(previous?.video.exportOptions?.height ?? 0);
-  const [saveOn,setSaveOn]=useState("here");
+  const host = activeDevice ? cachedComputer(activeDevice) : undefined;
+  // A new video stays with its project. A retry keeps the editor's explicit destination.
+  const [saveOn, setSaveOn] = useState(() => {
+    const attempt = job && job.phase !== "done" ? job.file : undefined;
+    return host && (attempt?.format !== "mp4" || attempt.onHost) ? "host" : "here";
+  });
   // An export under way (or one that just failed) reopens on its own quality; otherwise the editor's last pick.
   const [quality, setQualityState] = useState<ExportQuality>(() => previous?.video.exportOptions?.bestQuality ? "best" : previous?.video.quality ?? savedQuality());
   const setQuality = (next: ExportQuality) => { setQualityState(next); saveQuality(next); };
-  const [revealError, setRevealError] = useState("");
   const tabRefs = useRef<Partial<Record<ExportTab, HTMLButtonElement | null>>>({});
+
+  const continueButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (showingJob) continueButton.current?.focus();
+    else tabRefs.current[tab]?.focus();
+  }, [showingJob, interrupted, tab]);
 
   // A percent shows only while it moves.
   const counting = !!busy && exportCounting(busy);
   // Sections an earlier render already encoded start the bar partway. That head start is shown as reused, not as speed.
   const reused = counting && busy.reused && Math.round(busy.reused.progress * 100) >= 1 ? busy.reused : undefined;
   // An export that stopped is explained here, so the menu's mark for it goes once this is open.
-  const failed = job?.phase === "failed";
+  const failed = job?.phase === "failed" && fileTab(job.file.format) === tab;
   useEffect(() => { if (failed) exportFailureSeen(current.id); }, [failed, current.id]);
 
   const shortSide = Math.min(width, height);
@@ -281,26 +298,31 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
     };
   }, [project, current.media, current.timeline]);
 
-  const invalid = noVideo || invalidRange || sampleOnly || timelineBehind || noCaptionTrack || noCaptionsInRange;
+  // The project supplies the suggested name. A local save lets the editor change it in the system dialog.
+  const baseStem = project.name.replace(/[\\/:*?"<>|]+/g, " ").trim() || "Scarlet";
+  const versionSuffix = project.branch && project.branch !== "main"
+    ? ` — ${versionDisplayName(project.branch).replace(/[\\/:*?"<>|]+/g, " ").trim()}`
+    : "";
+  const stem = `${baseStem}${versionSuffix}`;
+  const onHost = !!host && saveOn === "host" && tab === "video";
+  const [editedName, setEditedName] = useState(() => previous?.onHost ? previous.name.replace(/\.mp4$/i, "") : undefined);
+  const hostName = editedName ?? stem.slice(0, 156);
+  const fileStem = onHost ? hostName.trim().replace(/\.mp4$/i, "").trim() : stem;
+  const invalidName = onHost && (!fileStem || /[\\/:*?"<>|\x00-\x1f]/.test(fileStem) || /^\.+$/.test(fileStem));
+  const invalid = invalidName || noVideo || invalidRange || sampleOnly || timelineBehind || noCaptionTrack || noCaptionsInRange;
 
   const submit = () => {
-    if (busy || invalid) return;
+    if (busy || invalid || isYouTube || youtubeCtrl.submitBusy) return;
     visit.current = "submitted";
     const video: ExportFile["video"] = { kind: custom ? "export" : "full", quality: quality === "best" ? "delivery" : quality };
     if (range) video.range = range;
     if (chosenHeight || quality === "best") {
       video.exportOptions = { ...(chosenHeight ? { height: chosenHeight } : {}), ...(quality === "best" ? { bestQuality: true } : {}) };
     }
-    setRevealError("");
-    // The file is named once, in the system's Save dialog, which also picks its folder and asks before replacing a
-    // file. It opens on the project's name.
-    const baseStem = project.name.replace(/[\\/:*?"<>|]+/g, " ").trim() || "Scarlet";
-    const versionSuffix = project.branch && project.branch !== "main"
-      ? ` — ${versionDisplayName(project.branch).replace(/[\\/:*?"<>|]+/g, " ").trim()}`
-      : "";
-    const stem = `${baseStem}${versionSuffix}`;
-    const name = format === "folder" ? stem : `${stem}.${format}`;
-    void exportFile(current, { format, name, video, ...(activeDevice && saveOn==="host" && format==="mp4" && {onHost:true}), ...(captions && exportTrackId ? { trackId: exportTrackId } : {}) });
+    const name = format === "folder" ? stem : `${fileStem}.${format}`;
+    void exportFile(current, { format, name, video,
+      ...(onHost && { onHost: true }),
+      ...(captions && exportTrackId ? { trackId: exportTrackId } : {}) });
   };
 
   const outDuration = range ? (invalidRange ? undefined : range.end - range.start) : duration;
@@ -319,10 +341,11 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
   })();
 
   const retryLabel = failed && job.file.format === format ? "Retry" : "Export";
-  const tabDisabled = (id: ExportTab) => !!busy || (youtubeCtrl.uploading && id !== "youtube");
+  const publishing = youtubeCtrl.uploading || youtubeCtrl.submitBusy;
+  const tabDisabled = (id: ExportTab) => !!busy || (publishing && id !== "youtube");
 
   const onTabKeyDown = (event: React.KeyboardEvent, index: number) => {
-    if (busy || youtubeCtrl.uploading) return;
+    if (busy || publishing) return;
     let next: number | undefined;
     if (event.key === "ArrowRight") next = (index + 1) % TABS.length;
     else if (event.key === "ArrowLeft") next = (index - 1 + TABS.length) % TABS.length;
@@ -332,7 +355,6 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
     event.preventDefault();
     const target = TABS[next]!.id;
     setTab(target);
-    tabRefs.current[target]?.focus();
   };
 
   const tabs = !showingJob ? (
@@ -361,7 +383,8 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
   );
 
   const inlineError = !showingJob && !isYouTube && !timelineBehind && (
-    captions && noCaptionTrack ? ""
+    invalidName ? "Enter a file name without folder separators or special characters."
+      : captions && noCaptionTrack ? ""
       : captions && noCaptionsInRange ? NO_CAPTIONS_IN_RANGE
       : noVideo ? ""
       : invalidRange ? `Enter a range between 0:00 and ${playbackClock(duration)}, at least one frame long.`
@@ -369,12 +392,12 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
       : ""
   );
 
-  const showVersionBanner = (current.branches?.length ?? 0) > 1 || (!!project.branch && project.branch !== "main");
+  const showVersionBanner = (!busy || busy.context === context) && !publishing && ((current.branches?.length ?? 0) > 1 || (!!project.branch && project.branch !== "main"));
 
   const modalFooter = interrupted ? <ExportInterruptionActions job={busy} onClose={onClose} /> : showingJob ? (
     <>
       {busy.phase === "rendering" && <button type="button" className="btn-quiet" onClick={busy.cancel}>Cancel export</button>}
-      <button type="button" className="btn-primary" onClick={onClose}>Continue editing</button>
+      <button ref={continueButton} type="button" className="btn-primary" onClick={onClose}>Continue editing</button>
     </>
   ) : isYouTube ? (
     <YouTubePublishFooter ctrl={youtubeCtrl} onClose={onClose} />
@@ -402,6 +425,9 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
           <div className="min-w-0">
             <div className="export-progress-file truncate" title={busy.file.name} data-log-private>{busy.file.name}</div>
             <div className="export-progress-meta tnum"><DotList items={exportJobSummaryParts(busy, width, height, fps)} /></div>
+            {host && <div className="export-progress-meta truncate" data-log-private>
+              {busy.file.onHost ? `${host.name} · Scarlet Exports` : localDevice.name}
+            </div>}
           </div>
           {interrupted ? (
             <div className="export-interruption-in-sheet">
@@ -432,23 +458,37 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
         </div>
       ) : (
         <div role="tabpanel" id="export-panel" aria-labelledby={`export-tab-${tab}`}>
-          {activeDevice && tab==="video" && <div className="export-row">
-            <label className="export-row-label" htmlFor="export-device">Save on</label>
-            <PreferenceSelect id="export-device" value={saveOn} onChange={setSaveOn} options={[
-              computerChoice("here", localDevice, { label: "This device" }),
-              {...computerChoice("host", cachedComputer(activeDevice), { connected }), detail:"Movies or Videos / Scarlet Exports"}]} />
-          </div>}
-          {exported && (
-            <div className="export-result" role="status">
-              {exportedCurrentEdit && <span className="shrink-0 text-ok"><Icon name="check" /></span>}
-              <span className="min-w-0 flex-1 truncate" title={exported.path} data-log-private>{fileBaseName(exported.path)}</span>
-              {!exportedCurrentEdit && <span className="shrink-0 text-dim">Earlier version</span>}
-              {exported.device ? <small className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap"><span>{exported.device}</span>{connected && <ConnectedDot />}</small> : <button type="button" className="btn-quiet shrink-0 py-1 px-2 text-[12px]" data-log-control="reveal-export"
-                onClick={() => { setRevealError(""); void desktop.revealPath(exported.path).catch(e => setRevealError(errorMessage(e))); }}>
-                Show in folder
-              </button>}
+          {exported && <section aria-label="Last export">
+            <div className="mb-1.5 text-xs font-medium text-muted">Last export</div>
+            <div className="export-result">
+              <ExportedFile key={exported.path} {...exported} earlier={!exportedCurrentEdit} />
             </div>
-          )}
+          </section>}
+          {host && tab === "video" && <div className="export-row mb-3.5">
+            <label className="export-row-label" htmlFor="export-device">Save on</label>
+            <PreferenceSelect id="export-device" value={saveOn} onChange={setSaveOn}
+              title={saveOn === "host" ? `${host.name} · Scarlet Exports` : "Choose a folder on this device"}
+              options={[
+                { ...computerChoice("host", host, { connected }), detail: "Project computer · Scarlet Exports" },
+                { ...computerChoice("here", localDevice, { label: "This device" }), detail: localDevice.name === "This device" ? "Choose a folder" : localDevice.name },
+              ]} />
+            <span className="col-start-2 min-w-0 text-xs text-muted [overflow-wrap:anywhere]" data-log-private>
+              {saveOn === "host" ? "Folder · Scarlet Exports" : localDevice.name === "This device"
+                ? "Choose a folder when you export" : `Choose a folder on ${localDevice.name}`}
+            </span>
+          </div>}
+          {onHost && !noVideo && <div className="export-row mb-3.5">
+            <label className="export-row-label" htmlFor="export-name">File name</label>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <input id="export-name" form="export-working-cut" className="field min-w-0" maxLength={156}
+                value={hostName} disabled={!!busy} aria-invalid={invalidName} data-log-private
+                onChange={event => setEditedName(event.target.value)} />
+              {!/\.mp4$/i.test(hostName.trim()) && <span className="text-xs text-muted">.mp4</span>}
+            </div>
+          </div>}
+          {host && tab !== "video" && <p className="mb-3 text-xs text-muted [overflow-wrap:anywhere]" data-log-private>
+            {captions ? "Save captions" : "Save the timeline and footage"} on {localDevice.name === "This device" ? "this device" : localDevice.name}. Choose a folder when you export.
+          </p>}
           <form id="export-working-cut" onSubmit={event => { event.preventDefault(); submit(); }}>
             <fieldset disabled={!!busy} className="min-w-0">
               {tab === "video" && (
@@ -516,7 +556,7 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
           {timelineBehind && <p className="mt-3 text-xs text-muted" role="status">{LOADING_LATEST_EDIT}</p>}
           {busy?.phase === "choosing" && <p className="mt-3 text-xs text-muted" role="status">Choose a location…</p>}
           {inlineError && <div className="mt-2.5"><InlineError>{inlineError}</InlineError></div>}
-          {(failed || revealError) && <div className="mt-2.5"><InlineError><span data-log-private>{failed ? job.error : revealError}</span></InlineError></div>}
+          {failed && <div className="mt-2.5"><InlineError><span data-log-private>{job.error}</span></InlineError></div>}
           {failed && <ReportLink className="btn-quiet mt-1 -ml-3" label="Report this problem" about={`Export failed${job.reported ? `: ${job.reported}` : ""}`} />}
         </div>
       )}

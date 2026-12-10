@@ -32,6 +32,8 @@ pub struct ExportDestinations {
     paths: std::sync::Mutex<HashMap<u64, ExportDestination>>,
     /// Partial temp files preserved after a transient mid-stream interruption so the retry resumes via HTTP Range.
     resumable: std::sync::Mutex<HashMap<u64, (String, PathBuf)>>,
+    /// Get file copies live only until their picker ticket is discarded or the copy completes.
+    copies: std::sync::Mutex<HashMap<u64, tokio::sync::oneshot::Sender<()>>>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -225,7 +227,25 @@ impl ExportDestinations {
                 let _ = fs::remove_file(partial);
             }
         }
-        self.change(|paths| { let kept = paths.remove(&ticket).is_some_and(|d| d.kept); ((), kept) })
+        let result = self.change(|paths| { let kept = paths.remove(&ticket).is_some_and(|d| d.kept); ((), kept) });
+        // Dropping the sender interrupts the copy even if the other computer has gone quiet.
+        self.copies.lock().map_err(|_| "Export unavailable")?.remove(&ticket);
+        result
+    }
+
+    fn take_copy(&self, ticket: u64) -> Result<(PathBuf, tokio::sync::oneshot::Receiver<()>), String> {
+        // Register cancellation while taking the choice so a concurrent discard cannot miss it.
+        let mut copies = self.copies.lock().map_err(|_| "Export unavailable")?;
+        let path = self.change(|paths| {
+            let path = match paths.entry(ticket) {
+                std::collections::hash_map::Entry::Occupied(entry) if !entry.get().kept => Some(entry.remove().path),
+                _ => None,
+            };
+            (path, false)
+        })?.ok_or("Export destination expired")?;
+        let (cancel, cancelled) = tokio::sync::oneshot::channel();
+        copies.insert(ticket, cancel);
+        Ok((path, cancelled))
     }
 
     pub(crate) fn path_for(&self, ticket: u64) -> Result<PathBuf, String> {
@@ -480,9 +500,19 @@ async fn download_engine_file_resumed(
     Err(EXPORT_STOPPED_ARRIVING.to_string())
 }
 
+#[derive(serde::Serialize)]
+pub struct ExportCopyProgress {
+    bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total: Option<u64>,
+}
+
 /// Copy one file of the engine into `file`. A large export may take a long time to copy, while a stalled one never
 /// resumes, so each read has an idle limit and the copy has no total limit.
-async fn download_engine_file(source: url::Url, idle: Duration, file: &mut (impl tokio::io::AsyncWrite + Unpin), transfer: &mut ExportTransfer) -> Result<(), String> {
+async fn download_engine_file(
+    source: url::Url, idle: Duration, file: &mut (impl tokio::io::AsyncWrite + Unpin),
+    transfer: &mut ExportTransfer, mut progress: impl FnMut(ExportCopyProgress),
+) -> Result<(), String> {
     use tokio::io::AsyncWriteExt;
     // Only ever this computer's engine (`engine_file`), whose address carries the token: never through a proxy.
     let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
@@ -491,7 +521,8 @@ async fn download_engine_file(source: url::Url, idle: Duration, file: &mut (impl
         .send().await.map_err(|e| e.without_url().to_string())?;
     transfer.stage = "headers";
     transfer.status = res.status().as_u16();
-    if !res.status().is_success() {
+    // This request always asks for the whole file. Never publish an unsolicited partial response.
+    if res.status() != reqwest::StatusCode::OK {
         let status = res.status();
         // A file the engine won't make, such as a kit past 4 GB, is refused before any of it is sent, in words for the
         // editor: they are what the editor reads, not the status.
@@ -500,6 +531,9 @@ async fn download_engine_file(source: url::Url, idle: Duration, file: &mut (impl
         }
         return Err(format!("The engine could not deliver the file ({status})"));
     }
+    let total = res.content_length();
+    let mut last = None;
+    let mut reported = 0;
     loop {
         transfer.stage = "read";
         let Some(chunk) = res.chunk().await.map_err(|e| {
@@ -508,7 +542,14 @@ async fn download_engine_file(source: url::Url, idle: Duration, file: &mut (impl
         transfer.bytes += chunk.len() as u64;
         transfer.stage = "write";
         file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+        if last.is_none_or(|at: std::time::Instant| at.elapsed() >= Duration::from_millis(100)) {
+            progress(ExportCopyProgress { bytes: transfer.bytes, total });
+            reported = transfer.bytes;
+            last = Some(std::time::Instant::now());
+        }
     }
+    if transfer.bytes == 0 { return Err(EXPORT_STOPPED_ARRIVING.to_string()); }
+    if reported < transfer.bytes { progress(ExportCopyProgress { bytes: transfer.bytes, total }); }
     Ok(())
 }
 
@@ -609,6 +650,36 @@ fn export_temp_in(parent: &Path) -> io::Result<tempfile::NamedTempFile> {
     {
         tempfile::NamedTempFile::new_in(parent)
     }
+}
+
+/// A fresh Get file choice has no background job to recover. Dropping the transfer removes its temporary file.
+pub(crate) async fn get_video_export(
+    destinations: &ExportDestinations, ticket: u64, base: &str, url: &str, progress: impl FnMut(ExportCopyProgress),
+) -> Result<String, String> {
+    use tokio::io::AsyncWriteExt;
+    let source = engine_file(base, url)?;
+    let (path, cancelled) = destinations.take_copy(ticket)?;
+    let download = async {
+        let parent = path.parent().ok_or("Unsupported save destination")?;
+        let (std_file, temp) = export_temp_in(parent).map_err(|e| format!("Could not write to the chosen folder ({})", e.kind()))?.into_parts();
+        let mut file = tokio::io::BufWriter::with_capacity(1024 * 1024, tokio::fs::File::from_std(std_file));
+        let mut transfer = ExportTransfer { request: uuid::Uuid::new_v4(), stage: "connect", status: 0, bytes: 0, render: None };
+        download_engine_file(source, ENGINE_DOWNLOAD_IDLE_TIMEOUT, &mut file, &mut transfer, progress).await?;
+        file.flush().await.map_err(|e| e.to_string())?;
+        file.get_ref().sync_all().await.map_err(|e| e.to_string())?;
+        drop(file);
+        Ok::<_, String>(temp)
+    };
+    let copied = tokio::select! {
+        _ = cancelled => return Err("Copy cancelled".into()),
+        result = download => result,
+    };
+    // A discard that raced with the last write still wins until we take the ticket back to publish.
+    if destinations.copies.lock().map_err(|_| "Export unavailable")?.remove(&ticket).is_none() {
+        return Err("Copy cancelled".into());
+    }
+    copied?.persist(&path).map_err(|e| e.error.to_string())?;
+    Ok(path.to_string_lossy().into_owned())
 }
 
 pub(crate) async fn finish_video_export(app: &AppHandle, state: &AppState, destinations: &ExportDestinations, ticket: u64, url: &str) -> Result<String, String> {
@@ -1241,11 +1312,73 @@ mod tests {
         (url, server)
     }
 
+    #[tokio::test]
+    async fn get_file_reports_progress_cancels_a_blocked_read_and_only_replaces_on_success() {
+        use tokio::io::AsyncWriteExt;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("Cut.mp4");
+        fs::write(&path, "original").unwrap();
+        let destinations = ExportDestinations::default();
+        destinations.record_choice(1, path.clone()).unwrap();
+        let (url, server) = serve_export(8192, |mut socket| async move {
+            socket.write_all(&[7; 4096]).await.unwrap();
+            std::future::pending::<()>().await;
+        }).await;
+        let linked = url.replace("/api/renders/rnd_000000000001/file",
+            "/api/devices/to/11111111-1111-4111-8111-111111111111/api/exports/22222222-2222-4222-8222-222222222222/file");
+        let mut reports = Vec::new();
+        let copy = get_video_export(&destinations, 1, &url, &linked, |event| {
+            reports.push((event.bytes, event.total));
+            if event.bytes > 0 { destinations.discard(1).unwrap(); }
+        });
+        let result = tokio::time::timeout(Duration::from_secs(3), copy).await.expect("cancel must interrupt the read");
+        server.abort();
+        assert!(result.is_err());
+        assert!(reports.iter().any(|&(bytes, total)| bytes > 0 && bytes <= 4096 && total == Some(8192)));
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+        assert!(destinations.path_for(1).is_err());
+
+        destinations.record_choice(2, path.clone()).unwrap();
+        let (url, server) = serve_export(6, |mut socket| async move { socket.write_all(b"copied").await.unwrap(); }).await;
+        let saved = get_video_export(&destinations, 2, &url, &url, |ev| reports.push((ev.bytes, ev.total))).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(reports.last(), Some(&(6, Some(6))));
+        assert_eq!(saved, path.to_string_lossy());
+        assert_eq!(fs::read(&path).unwrap(), b"copied");
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+        assert!(destinations.path_for(2).is_err());
+    }
+
+    #[tokio::test]
+    async fn get_file_rejects_foreign_urls_kept_tickets_and_incomplete_transfers() {
+        use tokio::io::AsyncWriteExt;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("Final.mp4");
+        fs::write(&path, "original").unwrap();
+        let destinations = ExportDestinations::default();
+        destinations.record_choice(1, path.clone()).unwrap();
+        destinations.keep(1).unwrap();
+        let (url, server) = serve_export(12, |mut socket| async move { socket.write_all(b"short").await.unwrap(); }).await;
+        assert!(get_video_export(&destinations, 1, &url, &url, |_| {}).await.is_err());
+        assert_eq!(destinations.path_for(1).unwrap(), path);
+        destinations.record_choice(2, path.clone()).unwrap();
+        assert!(get_video_export(&destinations, 2, &url, "https://example.invalid/api/exports/foreign/file", |_| {}).await.is_err());
+        assert!(get_video_export(&destinations, 2, &url, &url, |_| {}).await.is_err());
+        server.await.unwrap();
+        destinations.record_choice(3, path.clone()).unwrap();
+        let (url, server) = serve_export(0, |_| async {}).await;
+        assert!(get_video_export(&destinations, 3, &url, &url, |_| {}).await.is_err());
+        server.await.unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
     /// What the save's download wrote, and where it stood when it ended.
     async fn download_export(url: &str, idle: Duration) -> (Result<(), String>, Vec<u8>, ExportTransfer) {
         let mut transfer = ExportTransfer { request: uuid::Uuid::nil(), stage: "connect", status: 0, bytes: 0, render: None };
         let mut body = Vec::new();
-        let saved = tokio::time::timeout(Duration::from_secs(5), download_engine_file(url.parse().unwrap(), idle, &mut body, &mut transfer))
+        let saved = tokio::time::timeout(Duration::from_secs(5), download_engine_file(url.parse().unwrap(), idle, &mut body, &mut transfer, |_| {}))
             .await.expect("export download hung past timeout");
         (saved, body, transfer)
     }

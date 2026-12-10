@@ -5407,9 +5407,9 @@ it("marks Export ready inside ⋯, with no amber dot, once the video has edits a
   await exports({ phase: "done", path: "/Users/me/Movies/Interview.mp4", context });
   expect(await exportState()).toEqual([false, "Exported · Interview.mp4", null]);
   // Captions saved since leave the video exported; captions alone don't make it so.
-  await exports({ phase: "done", path: "/Users/me/Movies/Interview.srt", context, sidecar: true, video: { path: "/Users/me/Movies/Interview.mp4", context } });
+  await exports({ phase: "done", path: "/Users/me/Movies/Interview.srt", context, sidecar: "captions", video: { path: "/Users/me/Movies/Interview.mp4", context } });
   expect(await exportState()).toEqual([false, "Exported · Interview.mp4", null]);
-  await exports({ phase: "done", path: "/Users/me/Movies/Interview.srt", context, sidecar: true });
+  await exports({ phase: "done", path: "/Users/me/Movies/Interview.srt", context, sidecar: "captions" });
   expect(await exportState()).toEqual([true, "Not exported since your last edit", null]);
   // A file exported from an earlier version of the video isn't this one's.
   await exports({ phase: "done", path: "/Users/me/Movies/Interview.mp4", context: "an earlier video" });

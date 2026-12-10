@@ -3,6 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { fullRenderContext, ScarletApiError, type Render } from "@scarlet/shared";
 import { flushAppLog, startAppLog, stopAppLog } from "./appLog";
 import { api, clientForDevice } from "./client";
+import { rememberDevice } from "./deviceScope";
+import { lastLinkedExport, rememberLinkedExport } from "./exportDownload";
 import { pendingExports, rememberExport, type PendingExport } from "./exportRecovery";
 import { desktop } from "./desktop";
 import { exportCounting, exportFailureSeen, exportFile, resumeExports, useExports, videoExport, type ExportFile, type ExportJob } from "./exportJobs";
@@ -71,7 +73,7 @@ it("saves a finished render to the place the editor picked and tells the engine 
     [{ event: "export.started", route: "render" }], [{ event: "export.saved", route: "render" }],
   ]);
   // The first video saved offers the star, once, and records the completion notice.
-  expect(useUiStore.getState().exportNotice).toEqual({ path: DESTINATION.path, format: "mp4" });
+  expect(useUiStore.getState().exportNotice).toEqual({ projectId: PRJ, context: fullRenderContext(project.project), path: DESTINATION.path, format: "mp4" });
   expect(useUiStore.getState().exportStarNotice).toBe("visible");
 });
 
@@ -104,7 +106,7 @@ it("saves a timeline file straight from the engine, with no render", async () =>
     [{ event: "export.started", route: "otio" }], [{ event: "export.saved", route: "otio" }],
   ]);
   expect(job()).toMatchObject({ phase: "done" });
-  expect(useUiStore.getState().exportNotice).toEqual({ path: DESTINATION.path, format: "otio" });
+  expect(useUiStore.getState().exportNotice).toEqual({ projectId: PRJ, context: fullRenderContext(project.project), path: DESTINATION.path, format: "otio" });
   // Only a video export offers the star.
   expect(useUiStore.getState().exportStarNotice).toBe("unseen");
 });
@@ -115,7 +117,7 @@ it("saves caption files from the caption URL, with the range, and does not start
   expect(asked.request).not.toHaveBeenCalled();
   expect(asked.save).toHaveBeenCalledExactlyOnceWith(13, api.srtUrl(PRJ, project.project.head!, { trackId: "c1", start: 1, end: 6 }));
   expect(job()).toMatchObject({ phase: "done" });
-  expect(useUiStore.getState().exportNotice).toEqual({ path: DESTINATION.path, format: "srt" });
+  expect(useUiStore.getState().exportNotice).toEqual({ projectId: PRJ, context: fullRenderContext(project.project), path: DESTINATION.path, format: "srt" });
   expect(useUiStore.getState().exportStarNotice).toBe("unseen");
 
   useExports.setState({ jobs: {} });
@@ -123,20 +125,20 @@ it("saves caption files from the caption URL, with the range, and does not start
   await exportFile(project, { name: "cut.vtt", format: "vtt", video: { kind: "full", quality: "delivery" } });
   expect(asked.request).not.toHaveBeenCalled();
   expect(asked.save).toHaveBeenLastCalledWith(14, api.vttUrl(PRJ, project.project.head!));
-  expect(useUiStore.getState().exportNotice).toEqual({ path: DESTINATION.path, format: "vtt" });
+  expect(useUiStore.getState().exportNotice).toEqual({ projectId: PRJ, context: fullRenderContext(project.project), path: DESTINATION.path, format: "vtt" });
 });
 
 it("doesn't count a caption or timeline file as the video's export, and keeps the video's own export through one", async () => {
   const context = fullRenderContext(project.project);
   vi.mocked(desktop.chooseVideoExport).mockResolvedValue({ ticket: 15, path: "/Users/me/cut.vtt" });
   await exportFile(project, { name: "cut.vtt", format: "vtt", video: { kind: "full", quality: "delivery" } });
-  expect(job()).toMatchObject({ phase: "done", context, sidecar: true });
+  expect(job()).toMatchObject({ phase: "done", context, sidecar: "captions" });
   expect(videoExport(job())).toBeUndefined();
   // Captions saved after the video leave the video exported.
   useExports.setState({ jobs: { [PRJ]: { phase: "done", path: "/Users/me/cut.mp4", context } } });
   vi.mocked(desktop.chooseVideoExport).mockResolvedValue({ ticket: 16, path: "/Users/me/cut.srt" });
   await exportFile(project, { name: "cut.srt", format: "srt", video: { kind: "full", quality: "delivery" } });
-  expect(job()).toMatchObject({ phase: "done", sidecar: true });
+  expect(job()).toMatchObject({ phase: "done", sidecar: "captions" });
   expect(videoExport(job())).toEqual({ path: "/Users/me/cut.mp4", context });
   vi.mocked(desktop.chooseVideoExport).mockResolvedValue({ ticket: 17, path: "/Users/me/cut.otio" });
   await exportFile(project, { name: "cut.otio", format: "otio", video: { kind: "export", quality: "delivery" } });
@@ -158,7 +160,7 @@ it("doesn't count the folder for another app as the video's export", async () =>
   vi.spyOn(desktop, "finishFolderExport").mockResolvedValue("/Users/me/Exports/Interview");
   vi.mocked(desktop.chooseVideoExport).mockResolvedValue({ ticket: 19, path: "/Users/me/Exports/Interview" });
   await exportFile(project, { name: "Interview", format: "folder", video: { kind: "export", quality: "delivery" } });
-  expect(job()).toMatchObject({ phase: "done", path: "/Users/me/Exports/Interview", sidecar: true });
+  expect(job()).toMatchObject({ phase: "done", path: "/Users/me/Exports/Interview", sidecar: "timeline" });
   expect(videoExport(job())).toBeUndefined();
   // Made after the video, it leaves the video exported.
   useExports.setState({ jobs: { [PRJ]: { phase: "done", path: "/Users/me/cut.mp4", context } } });
@@ -176,7 +178,7 @@ it("saves a folder for another app: asks the engine what goes in it, linked wher
   expect(handoff).toHaveBeenCalledExactlyOnceWith(PRJ, project.project.head!, "/Users/me/Exports/Interview");
   expect(write).toHaveBeenCalledExactlyOnceWith(14, files);
   expect(job()).toMatchObject({ phase: "done", path: "/Users/me/Exports/Interview" });
-  expect(useUiStore.getState().exportNotice).toEqual({ path: "/Users/me/Exports/Interview", format: "folder" });
+  expect(useUiStore.getState().exportNotice).toEqual({ projectId: PRJ, context: fullRenderContext(project.project), path: "/Users/me/Exports/Interview", format: "folder" });
   expect(useUiStore.getState().exportStarNotice).toBe("unseen");
 });
 
@@ -693,6 +695,7 @@ it("follows an approved retry on its own computer even when Scarlet restarts in 
   const device = "12345678-1234-4123-8123-123456789abc";
   const peer = clientForDevice(device);
   const pending = { ...leftOver("automatic"), device };
+  rememberLinkedExport(device, PRJ, { renderId: "rnd_previous", name: "Previous.mp4", context: fullRenderContext(project.project) });
   rememberExport(pending);
   vi.spyOn(api, "exports").mockResolvedValue({ renders: [] });
   vi.spyOn(peer, "exports").mockResolvedValue({ renders: [] });
@@ -704,11 +707,27 @@ it("follows an approved retry on its own computer even when Scarlet restarts in 
   expect(pendingExports()[0]).toMatchObject({ device, renderId: render.id, mode: "automatic" });
   expect(asked.request).not.toHaveBeenCalled();
   expect(remoteRequest).toHaveBeenCalledTimes(1);
+  expect(remoteRequest.mock.calls[0]![1].export).toEqual({ name: NAME, ticket: DESTINATION.ticket });
   initial.applyEvent({ type: "render.updated", projectId: PRJ, render: { ...render, state: "done", progress: 1 } });
   await vi.waitFor(() => expect(job()?.phase).toBe("done"));
   expect(asked.save).toHaveBeenCalledExactlyOnceWith(DESTINATION.ticket, peer.renderFileUrl(render.id));
+  expect(videoExport(job())).toEqual({ path: DESTINATION.path, context: fullRenderContext(project.project) });
+  expect(lastLinkedExport(device, PRJ)).toBeUndefined();
   expect(release).toHaveBeenCalledExactlyOnceWith(render.id, pending.request.owner);
   expect(pendingExports()).toEqual([]);
+});
+
+it("keeps the previous host download when a recovered export fails before the project opens", async () => {
+  const device = "12345678-1234-4123-8123-123456789abc";
+  const previous = { name: "Previous.mp4", context: "old edit", renderId: "rnd_previous", downloadId: crypto.randomUUID() };
+  rememberLinkedExport(device, PRJ, previous);
+  rememberExport({ ...leftOver("automatic"), device });
+  asked.keep.mockRejectedValueOnce("Export destination expired");
+  vi.spyOn(api, "exports").mockResolvedValue({ renders: [] });
+  await resumeExports();
+  await vi.waitFor(() => expect(job()).toMatchObject({ phase: "failed", recoveryFailed: true }));
+  expect(videoExport(job())).toMatchObject({ path: previous.name, context: previous.context, download: expect.anything() });
+  expect(lastLinkedExport(device, PRJ)).toEqual(previous);
 });
 
 it("stops an approved retry during the reconnect check without sending another request", async () => {
@@ -741,6 +760,7 @@ it("does not start a render for a destination already used in another window", a
 
 it("reconciles repeated lost host-save responses without rendering or choosing a destination again", async () => {
   const device = "12345678-1234-4123-8123-123456789abc";
+  rememberDevice({ id: device, name: "Studio" });
   const peer = clientForDevice(device);
   const pending = { ...leftOver("automatic"), device, renderId: render.id };
   pending.request.export = { name: NAME, ticket: 0, onHost: true };
@@ -755,7 +775,7 @@ it("reconciles repeated lost host-save responses without rendering or choosing a
     requests.push(String(url));
     return requests.length <= 4
       ? Response.json({ error: { code: "device_offline", message: "MacBook is offline." } }, { status: 503 })
-      : Response.json({ path: "Movies/Scarlet Exports/Interview.mp4" });
+      : Response.json({ path: "Movies/Scarlet Exports/Interview.mp4", downloadId: pending.request.owner });
   });
   vi.useFakeTimers();
   try {
@@ -773,4 +793,13 @@ it("reconciles repeated lost host-save responses without rendering or choosing a
   expect(asked.keep).not.toHaveBeenCalled();
   expect(release).toHaveBeenCalledExactlyOnceWith(render.id, pending.request.owner);
   expect(pendingExports()).toEqual([]);
+  const download = videoExport(job())?.download;
+  expect(download).toBeDefined();
+  expect(useUiStore.getState().exportNotice).toMatchObject({ device: "Studio", download });
+  expect(lastLinkedExport(device, PRJ)).toEqual({ name: "Interview.mp4", context: fullRenderContext(project.project),
+    renderId: render.id, downloadId: pending.request.owner });
+  expect(JSON.stringify(localStorage)).not.toContain("Movies/Scarlet Exports");
+  const copy = vi.spyOn(desktop, "getVideoExport").mockResolvedValue(DESTINATION.path);
+  await download!.getState().getFile();
+  expect(copy.mock.calls[0]![1]).toBe(peer.fileUrl(`/exports/${pending.request.owner}/file`));
 });

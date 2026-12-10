@@ -4,13 +4,19 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { fullRenderContext, ScarletApiError } from "@scarlet/shared";
 import { snapToFrame, timelineDuration } from "@scarlet/timeline";
+import { selectOption } from "../../../test/selectOption";
+import * as client from "../../lib/client";
 import { api } from "../../lib/client";
+import * as linkedDevices from "../../lib/linkedDevices";
+import { rememberDevice } from "../../lib/deviceScope";
 import { desktop } from "../../lib/desktop";
-import { exportFile, useExports } from "../../lib/exportJobs";
+import { exportFile, restoreLinkedExport, useExports } from "../../lib/exportJobs";
 import { playbackClock } from "../../lib/format";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { forgetOnScreenErrors } from "../../lib/problemReportStore";
 import { useProjectStore, type ProjectData } from "../../stores/project";
+import { useUiStore } from "../../stores/ui";
+import { ExportStarNotice } from "../shell/ExportStarNotice";
 import { ExportSheet } from "./ExportVideo";
 import { ExportMenuItem } from "./ExportMenuItem";
 import ExportInterruptions from "../shell/ExportInterruptions";
@@ -19,6 +25,21 @@ let root: Root;
 let container: HTMLDivElement;
 let data: ProjectData;
 const initialStore = useProjectStore.getState();
+const initialUi = useUiStore.getState();
+const studio = "11111111-1111-4111-8111-111111111111";
+const picker = () => container.querySelector<HTMLButtonElement>("#export-device")!;
+const submit = () => act(async () => container.querySelector<HTMLButtonElement>('[type="submit"]')!.click());
+
+function linkedProject() {
+  vi.spyOn(client, "activeDevice", "get").mockReturnValue(studio);
+  rememberDevice({ id: studio, name: "Mac Studio" });
+  const choose = vi.spyOn(desktop, "chooseVideoExport").mockResolvedValue(null);
+  const render = { ...buildDb().renders[0]!, id: "rnd_studio", projectId: PRJ, version: data.project.head!, kind: "full" as const, quality: "delivery" as const, range: null, state: "done" as const, progress: 1, projectSettings: data.project.settings };
+  const request = vi.spyOn(api, "requestRender").mockResolvedValue({ render });
+  const save = vi.spyOn(linkedDevices, "deviceCall").mockResolvedValue({ path: "/Movies/Scarlet Exports/Final (2).mp4" });
+  const release = vi.spyOn(api, "releaseRender").mockResolvedValue();
+  return { choose, request, save, render, release };
+}
 const button = (text: string) => [...container.querySelectorAll("button")].find(b => b.textContent?.includes(text));
 
 beforeEach(() => {
@@ -40,6 +61,8 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   useProjectStore.setState(initialStore, true);
+  useUiStore.setState(initialUi, true);
+  localStorage.clear();
   useExports.setState({ jobs: {} });
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   vi.restoreAllMocks();
@@ -57,6 +80,178 @@ it("records one open and one explicit dismissal, even with repeated renders and 
   expect(vi.mocked(api.recordCheckpoint).mock.calls).toEqual([
     [{ event: "export.opened" }], [{ event: "export.dismissed", route: "handoff" }],
   ]);
+});
+
+it("saves a linked video on its computer by default and gets that exact file here without rendering again", async () => {
+  const { choose, request, save, render, release } = linkedProject();
+  const copy = vi.spyOn(desktop, "getVideoExport").mockResolvedValue("/local/Cut.mp4");
+  const reveal = vi.spyOn(desktop, "revealPath").mockResolvedValue();
+  const open = (sheet: boolean) => act(async () => root.render(<>{sheet && <ExportSheet hasCut onClose={() => {}} />}<ExportStarNotice /></>));
+  await open(true);
+  expect(picker().textContent).toContain("Mac Studio");
+  expect(container.textContent).toContain("Folder · Scarlet Exports");
+  await submit();
+  expect(choose).not.toHaveBeenCalled();
+  expect(request.mock.calls[0]![1].export).toMatchObject({ onHost: true, ticket: 0 });
+  expect(save).toHaveBeenCalledWith(`/exports/${studio}`, "POST", { renderId: render.id, owner: request.mock.calls[0]![1].owner });
+  expect(release).toHaveBeenCalledOnce();
+  await open(false);
+  expect(container.textContent).toContain("Mac Studio");
+  expect(button("Show in folder")).toBeUndefined();
+
+  // Cancelling the first local dialog leaves the finished file available from Export.
+  await act(async () => button("Get file")!.click());
+  expect(choose).toHaveBeenCalledWith("Final (2).mp4");
+  expect(copy).not.toHaveBeenCalled();
+  await act(async () => useUiStore.getState().dismissExportNotice());
+  // Leaving a linked project reloads the window. Its last export belongs only to that computer and project.
+  useExports.setState({ jobs: {} });
+  restoreLinkedExport("prj_other");
+  expect(useExports.getState().jobs).toEqual({});
+  restoreLinkedExport(PRJ);
+  await open(true);
+  expect(container.textContent).not.toContain("Earlier version");
+  choose.mockResolvedValue({ ticket: 7, path: "/local/Cut.mp4" });
+  await act(async () => button("Get file")!.click());
+  expect(copy).toHaveBeenCalledExactlyOnceWith(7, client.clientForDevice(studio).renderFileUrl(render.id), expect.any(Function), expect.any(AbortSignal));
+  expect(request).toHaveBeenCalledOnce();
+  expect(save).toHaveBeenCalledOnce();
+  expect(container.querySelector('[aria-label="Last export"]')?.textContent).toContain("Final (2).mp4");
+  expect(container.textContent).toContain("Cut.mp4");
+  expect(container.textContent).toContain("This device · local");
+  reveal.mockRejectedValueOnce(new Error("Finder did not respond"));
+  await act(async () => button("Show in folder")!.click());
+  expect(container.textContent).toContain("Finder did not respond");
+  await act(async () => button("Show in folder")!.click());
+  expect(reveal).toHaveBeenLastCalledWith("/local/Cut.mp4");
+  expect(container.textContent).not.toContain("Finder did not respond");
+  expect(copy).toHaveBeenCalledOnce();
+});
+
+it("uses the published video after reopening, reports copy progress and cancels only the copy", async () => {
+  const { choose, request, save } = linkedProject();
+  const downloadId = "22222222-2222-4222-8222-222222222222";
+  save.mockResolvedValue({ path: "/Movies/Scarlet Exports/Final.mp4", downloadId });
+  const discard = vi.spyOn(desktop, "discardVideoExport").mockResolvedValue();
+  const copy = vi.spyOn(desktop, "getVideoExport").mockImplementationOnce(async (_ticket, _url, report, signal) => {
+    report({ bytes: 5, total: 10 });
+    return new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(new Error("Copy cancelled"))));
+  }).mockResolvedValue("/Desktop/My copy.mp4");
+  await act(async () => root.render(<ExportSheet hasCut onClose={() => {}} />));
+  await submit();
+  await act(async () => root.render(null));
+  useExports.setState({ jobs: {} });
+  restoreLinkedExport(PRJ);
+  await act(async () => root.render(<ExportSheet hasCut onClose={() => {}} />));
+  choose.mockResolvedValue({ ticket: 21, path: "/Desktop/My copy.mp4" });
+  await act(async () => button("Get file")!.click());
+  expect(copy.mock.calls[0]![1]).toBe(client.clientForDevice(studio).fileUrl(`/exports/${downloadId}/file`));
+  expect(container.textContent).toContain("50%");
+  await act(async () => button("Cancel copy")!.click());
+  expect(discard).toHaveBeenCalledWith(21);
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  choose.mockResolvedValue({ ticket: 22, path: "/Desktop/My copy.mp4" });
+  await act(async () => button("Get file")!.click());
+  expect(container.textContent).toContain("My copy.mp4");
+  expect(request).toHaveBeenCalledOnce();
+});
+
+it("keeps each tab's file, destination, and reveal action separate", async () => {
+  const { choose, request } = linkedProject();
+  const reveal = vi.spyOn(desktop, "revealPath").mockResolvedValue();
+  const switchTo = (name: string) => act(async () => container.querySelector<HTMLButtonElement>("#export-tab-" + name)!.click());
+  const result = () => container.querySelector(".export-result")?.textContent;
+  await act(async () => root.render(<ExportSheet hasCut onClose={() => {}} />));
+  const name = container.querySelector<HTMLInputElement>("#export-name")!;
+  const change = (value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, value);
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await change("../elsewhere");
+  await submit();
+  expect(request).not.toHaveBeenCalled();
+  await change("New cut.mp4");
+  await submit();
+  expect(request.mock.calls[0]![1].export?.name).toBe("New cut.mp4");
+  await switchTo("captions");
+  expect(result()).toBeUndefined();
+  expect(container.textContent).toContain("Save captions on this device");
+  choose.mockResolvedValue({ ticket: 23, path: "/Captions/Interview.srt" });
+  vi.spyOn(desktop, "finishVideoExport").mockResolvedValue("/Captions/Interview.srt");
+  await act(async () => exportFile(data, { name: "Interview.srt", format: "srt", video: { kind: "full", quality: "delivery" } }));
+  expect(result()).toContain("Interview.srt");
+  await switchTo("timeline");
+  expect(result()).toBeUndefined();
+  expect(container.textContent).toContain("Save the timeline and footage on this device");
+  choose.mockResolvedValue({ ticket: 24, path: "/Handoffs/Interview" });
+  vi.spyOn(api, "handoff").mockResolvedValue({ files: [], mediaBytes: 0 });
+  vi.spyOn(desktop, "finishFolderExport").mockResolvedValue("/Handoffs/Interview");
+  await submit();
+  expect(result()).toContain("Handoffs");
+  await switchTo("captions");
+  await act(async () => button("Show in folder")!.click());
+  expect(reveal).toHaveBeenCalledExactlyOnceWith("/Captions/Interview.srt");
+  await switchTo("video");
+  expect(result()).toContain("Final (2).mp4");
+  expect(button("Get file")).toBeDefined();
+  expect(button("Show in folder")).toBeUndefined();
+});
+
+it("shares one transfer across the notice and sheet, and retries a failed copy without another export", async () => {
+  const { choose, request } = linkedProject();
+  const discard = vi.spyOn(desktop, "discardVideoExport").mockResolvedValue();
+  const copy = vi.spyOn(desktop, "getVideoExport").mockRejectedValueOnce("The engine could not deliver the file (503 Service Unavailable)")
+    .mockResolvedValue("/local/Cut.mp4");
+  await act(async () => root.render(<><ExportSheet hasCut onClose={() => {}} /><ExportStarNotice /></>));
+  await submit();
+  const actions = () => [...container.querySelectorAll<HTMLButtonElement>('[data-log-control="get-export"]')];
+  expect(actions()).toHaveLength(2);
+  choose.mockResolvedValue({ ticket: 6, path: "/local/Cut.mp4" });
+  await act(async () => actions().forEach(action => action.click()));
+  expect(choose).toHaveBeenCalledOnce();
+  expect(discard).toHaveBeenCalledExactlyOnceWith(6);
+  expect(container.textContent).toContain("Reconnect and try again");
+  choose.mockResolvedValue({ ticket: 7, path: "/local/Cut.mp4" });
+  await act(async () => actions()[1]!.click());
+  expect(copy).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenCalledOnce();
+  expect(container.querySelectorAll('[data-log-control="reveal-export"]')).toHaveLength(2);
+  expect(container.textContent).not.toContain("Reconnect and try again");
+  const notice = () => container.querySelector(".export-notice")!.textContent;
+  expect(notice()).toContain("Copy saved");
+  expect(notice()).toContain("Cut.mp4");
+  expect(notice()).not.toContain("Final (2).mp4");
+  expect(notice()).not.toContain("Mac Studio");
+  await act(async () => useProjectStore.setState({ current: { ...data, project: { ...data.project, head: "ver_later" } } }));
+  expect(notice()).toContain("Earlier version");
+  expect(container.querySelectorAll(".export-result [role=status]")).toHaveLength(2);
+  for (const row of container.querySelectorAll(".export-result [role=status]")) expect(row.textContent).toContain("Earlier version");
+});
+
+it.each([true, false])("keeps the chosen computer when retrying a failed linked export after an edit (on host %s)", async onHost => {
+  const { choose, request, save, render } = linkedProject();
+  request.mockRejectedValueOnce(new Error("Render interrupted"));
+  choose.mockResolvedValue({ ticket: 8, path: "/local/Cut.mp4" });
+  vi.spyOn(desktop, "keepVideoExport").mockResolvedValue();
+  vi.spyOn(desktop, "discardVideoExport").mockResolvedValue();
+  const local = vi.spyOn(desktop, "finishVideoExport").mockResolvedValue("/local/Cut.mp4");
+  const open = () => act(async () => root.render(<ExportSheet hasCut onClose={() => {}} />));
+  await open();
+  await selectOption(picker(), onHost ? /Mac Studio/ : /This device/);
+  await submit();
+  expect(button("Retry")).toBeDefined();
+  await act(async () => root.render(null));
+  const version = "ver_new";
+  useProjectStore.setState({ current: { ...data, project: { ...data.project, head: version } } });
+  request.mockResolvedValue({ render: { ...render, version } });
+  await open();
+  expect(picker().textContent).toContain(onHost ? "Mac Studio" : "This device");
+  await submit();
+  expect(choose).toHaveBeenCalledTimes(onHost ? 0 : 2);
+  expect(request.mock.calls[1]![1].export).not.toHaveProperty("path");
+  expect(save).toHaveBeenCalledTimes(onHost ? 1 : 0);
+  expect(local).toHaveBeenCalledTimes(onHost ? 0 : 1);
+  expect(useExports.getState().jobs[PRJ]).toMatchObject({ phase: "done", path: onHost ? "/Movies/Scarlet Exports/Final (2).mp4" : "/local/Cut.mp4" });
 });
 
 it("keeps cancelling the system dialog separate from dismissing the sheet", async () => {
