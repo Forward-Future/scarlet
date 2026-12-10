@@ -3,7 +3,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
-use tokio::sync::Mutex;
+use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use super::detect::cli_binary;
@@ -80,8 +80,9 @@ fn verified_body(script: &InstallerScript) -> Option<&'static str> {
     (sha256_hex(script.body.as_bytes()) == script.sha256).then_some(script.body)
 }
 
-// Serialize assistant installs so shared directories/prefixes are never raced.
-pub(super) static INSTALL_LOCK: Mutex<()> = Mutex::const_new(());
+// A new install can fall back to npm and change shared paths. Keep it exclusive
+// while allowing updates to independent, already installed CLIs to overlap.
+pub(super) static INSTALL_LOCK: RwLock<()> = RwLock::const_new(());
 
 pub(super) fn npm_package(agent: &str) -> Option<&'static str> {
     match agent {
@@ -113,7 +114,7 @@ pub async fn install(agent: &str, home: &Path) -> Result<InstallResult, String> 
     if native_installer(agent).is_none() {
         return Err("This assistant cannot be installed by Scarlet.".into());
     }
-    let _guard = INSTALL_LOCK.lock().await;
+    let _guard = INSTALL_LOCK.write().await;
     let env = child_env(home);
     let binary = cli_binary(agent);
     if is_installed(binary, &env) {

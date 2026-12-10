@@ -191,23 +191,33 @@ function InstallAgent({ agent }: { agent: SignInAgent }) {
 type UpdateCandidate = AgentAvailability & { id: SignInAgent };
 type UpdateResult = { done?: string; error?: string };
 type UpdateQueue = {
+  individual: SignInAgent[];
   pending: SignInAgent[];
   total: number;
   results: Partial<Record<SignInAgent, UpdateResult>>;
 };
 
-// Settings and the picker share one queue, even if the editor leaves Settings during an update.
-const useUpdateQueue = create<UpdateQueue>(() => ({ pending: [], total: 0, results: {} }));
+// Individual updates run independently. Only “Update all” queues its offers in order.
+// Keep both across the picker and Settings, even when the editor closes either one.
+const useUpdateQueue = create<UpdateQueue>(() => ({ individual: [], pending: [], total: 0, results: {} }));
 
 function hasUpdate(agent: AgentAvailability): agent is UpdateCandidate {
   return agent.installed && !!agent.latestVersion && canSignIn(agent.id);
 }
 
 async function updateProviders(agents: UpdateCandidate[]) {
-  if (useUpdateQueue.getState().pending.length) return;
-  // Take the offers the editor saw. The desktop refreshes the list after each install.
-  useUpdateQueue.setState({ pending: agents.map(a => a.id), total: agents.length });
-  for (const { id, version } of agents) {
+  const { individual, pending } = useUpdateQueue.getState();
+  // Reserve the offers synchronously so a double click or another view can't start the same update.
+  const offers = agents.filter(a => !individual.includes(a.id) && !pending.includes(a.id));
+  if (!offers.length) return;
+  const batch = offers.length > 1;
+  if (batch) {
+    if (pending.length) return;
+    useUpdateQueue.setState({ pending: offers.map(a => a.id), total: offers.length });
+  } else {
+    useUpdateQueue.setState({ individual: [...individual, offers[0]!.id] });
+  }
+  for (const { id, version } of offers) {
     let result: UpdateResult;
     try {
       const after = await desktop.agentUpdate(id);
@@ -215,35 +225,36 @@ async function updateProviders(agents: UpdateCandidate[]) {
     } catch (e) {
       result = { error: errorMessage(e) };
     }
-    useUpdateQueue.setState(({ pending, results }) => ({
-      pending: pending.slice(1),
+    useUpdateQueue.setState(({ individual, pending, results }) => ({
+      individual: individual.filter(other => other !== id),
+      pending: pending.filter(other => other !== id),
       results: { ...results, [id]: result },
     }));
   }
 }
 
 export function UpdateAllProviders({ agents }: { agents: AgentAvailability[] }) {
-  const { pending, total } = useUpdateQueue();
-  const available = agents.filter(hasUpdate);
-  if (pending.length && total > 1) {
+  const { individual, pending, total } = useUpdateQueue();
+  const available = agents.filter(hasUpdate).filter(a => !individual.includes(a.id));
+  if (pending.length) {
     return <span className="px-3 text-[12px] text-muted" role="status">Updating {total - pending.length + 1} of {total}…</span>;
   }
   if (available.length < 2) return null;
   return (
-    <button type="button" className="btn-quiet py-0.5" disabled={pending.length > 0}
+    <button type="button" className="btn-quiet py-0.5"
       onClick={() => void updateProviders(available)}>Update all</button>
   );
 }
 
 /** Show the result on the row that received it, without replaying old messages when Settings reopens. */
 export function AgentUpdate({ agent, compact = false }: { agent: AgentAvailability; compact?: boolean }) {
-  const { pending, results } = useUpdateQueue();
+  const { individual, pending, results } = useUpdateQueue();
   const [previous] = useState(results);
   if (!isDesktop() || IS_MOCK || !agent.installed || !canSignIn(agent.id)) return null;
   const id = agent.id;
   const position = pending.indexOf(id);
   if (position > 0) return <span className="text-[12px] text-muted" role="status">Queued</span>;
-  const busy = position === 0;
+  const busy = position === 0 || individual.includes(id);
   const result = results[id];
   const { done, error } = !busy && result && result !== previous[id] ? result : {};
   const update = () => {
@@ -255,7 +266,7 @@ export function AgentUpdate({ agent, compact = false }: { agent: AgentAvailabili
     const control = busy
       ? <span className="flex items-center gap-1.5 text-[12px] text-muted" role="status"><Spinner className="size-3" /> Updating…</span>
       : agent.latestVersion
-        ? <button type="button" className="btn-quiet py-0.5" title={title} disabled={pending.length > 0} onClick={update}>Update to {agent.latestVersion}</button>
+        ? <button type="button" className="btn-quiet py-0.5" title={title} onClick={update}>Update to {agent.latestVersion}</button>
         : <span className="text-[12px] text-muted" role="status">{done}</span>;
     return <>{control}{error && <div className="col-span-full min-w-0 wrap-anywhere"><InlineError>{error}</InlineError></div>}</>;
   }
@@ -265,7 +276,7 @@ export function AgentUpdate({ agent, compact = false }: { agent: AgentAvailabili
       {agent.latestVersion ? (
         <div className="flex items-center gap-2">
           <span className="text-muted">Version {agent.latestVersion} is available</span>
-          <button type="button" className="btn-quiet py-0.5" title={title} disabled={pending.length > 0} onClick={update}>
+          <button type="button" className="btn-quiet py-0.5" title={title} onClick={update}>
             Update
           </button>
         </div>

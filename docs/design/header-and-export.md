@@ -20,4 +20,6 @@ The workspace ⋯ menu ends with **Report a problem** after Updates, with ⌘⇧
 
 On 2026-12-10 the editor updated the compact Media button described above. During transfers, renders, exports, imports and video caching it expands beside the filmstrip, then shrinks back when the work finishes. Transfers and renders sit side by side on one line, each with its own percentage and thin progress line. In tight spaces icons replace labels, with the transfer taking priority when only one fits. Hovering shows details and the estimated time left when known. Clicking still opens or closes Media. Brief playback sections stay in the player.
 
+You can start another provider’s update in the model selector while one is running (2026-12-10). Each row shows its own progress and any problem with that update.
+
 Project usage is a small chart icon beside the model picker (2026-12-10). Hovering shows the project’s reported tokens and estimated cost. A press shows the totals, active editing time and each request’s usage, newest first. The totals and column headings stay at the top while the requests scroll. Retries stay with the original request. The figures remain available after editing finishes and when the project reopens. Prices are estimates at standard API rates.

@@ -1257,6 +1257,32 @@ it("keeps Antigravity Claude/GPT limits from pulling down Gemini's pill, shows w
   }
 });
 
+it("updates Claude Code and Codex independently from the model selector", async () => {
+  const host = modelHost(["model"]);
+  host.agents = [
+    { id: "claude", installed: true, loggedIn: true, version: "1.0.0", latestVersion: "1.1.0" },
+    { ...host.agents[0]!, version: "2.0.0", latestVersion: "2.1.0" },
+  ];
+  const { container, root } = setupModelRefresh(host);
+  const finish = new Map<string, (version: string) => void>();
+  const update = vi.spyOn(desktop, "agentUpdate").mockImplementation(id => new Promise(resolve => finish.set(id, resolve)));
+  await act(async () => root.render(<MemoryRouter><AgentChip variant="header" /></MemoryRouter>));
+  await act(() => container.querySelector<HTMLButtonElement>(".simple-model")!.click());
+  const row = (id: string) => container.querySelector(`[data-agent-update="${id}"]`)!;
+  const button = (id: string) => row(id).querySelector("button")!;
+  const first = button("claude");
+  await act(() => { first.click(); first.click(); });
+  expect(row("claude").textContent).toContain("Updating…");
+  expect(button("codex").disabled).toBe(false);
+  await act(() => button("codex").click());
+  expect(update.mock.calls).toEqual([["claude"], ["codex"]]);
+  expect(row("claude").textContent).toContain("Updating…");
+  expect(row("codex").textContent).toContain("Updating…");
+  await act(async () => finish.get("codex")!("2.1.0"));
+  expect(row("claude").textContent).toContain("Updating…");
+  await act(async () => finish.get("claude")!("1.1.0"));
+});
+
 it("marks the header's model button when a newer Codex is out and updates it from the selector", async () => {
   const host = modelHost(["gpt-6.1-sol"]);
   host.agents = [{ ...host.agents[0]!, version: "0.50.0", latestVersion: "0.171.0" }];
