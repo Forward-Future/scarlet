@@ -182,19 +182,44 @@ it("updates the offered providers in order, keeps progress across refreshes and 
   expect(update).toHaveBeenCalledTimes(2);
 });
 
-it("prevents a second update if Settings reopens while a single update is running", async () => {
+it("keeps individual updates independent across Settings visits and retries only the failed one", async () => {
   vi.mocked(desktop.hostStatus).mockResolvedValue(host(updateOffers));
   let finish!: (version: string) => void;
-  const update = vi.spyOn(desktop, "agentUpdate").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  const update = vi.spyOn(desktop, "agentUpdate")
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockRejectedValueOnce(new Error("Still in use"))
+    .mockResolvedValueOnce("2");
   await show();
   await act(async () => button(row(first), "Update")!.click());
   await act(async () => root.render(null));
   await show();
-  expect(button(container, "Update all")?.disabled).toBe(true);
-  expect(button(row(second), "Update")?.disabled).toBe(true);
+  expect(button(row(first), "Update")).toBeUndefined();
+  expect(button(row(second), "Update")?.disabled).toBe(false);
+  await act(async () => button(row(second), "Update")!.click());
+  expect(row(second).querySelector('[role="alert"]')?.textContent).toBe("Still in use");
+  expect(row(first).textContent).toContain("Updating");
+  await act(async () => button(row(second), "Update")!.click());
+  expect(alert()).toBeUndefined();
+  expect(row(first).textContent).toContain("Updating");
   await act(async () => finish("2"));
-  expect(update.mock.calls).toEqual([[first]]);
-  expect(button(container, "Update all")?.disabled).toBe(false);
+  expect(update.mock.calls).toEqual([[first], [second], [second]]);
+});
+
+it("updates the remaining providers in order without restarting an individual update", async () => {
+  vi.mocked(desktop.hostStatus).mockResolvedValue(host(updateOffers));
+  const finish = new Map<string, (version: string) => void>();
+  const update = vi.spyOn(desktop, "agentUpdate").mockImplementation(id => new Promise(resolve => finish.set(id, resolve)));
+  await show();
+  await act(async () => button(row(first), "Update")!.click());
+  await act(async () => button(container, "Update all")!.click());
+  expect(update.mock.calls).toEqual([[first], [second]]);
+  expect(row(third).textContent).toContain("Queued");
+  await act(async () => finish.get(first)!("2"));
+  expect(container.textContent).toContain("Updating 1 of 2");
+  await act(async () => finish.get(second)!("2"));
+  expect(container.textContent).toContain("Updating 2 of 2");
+  await act(async () => finish.get(third)!("2"));
+  expect(update.mock.calls).toEqual([[first], [second], [third]]);
 });
 
 it("keeps a failed update on its own row, finishes the others and allows a single retry", async () => {

@@ -11,9 +11,12 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex as StdMutex};
 use std::time::{Duration, Instant};
+
+use tokio::sync::Mutex;
 
 use super::detect::cli_binary;
 use super::install::{install_env, install_failure_reason, install_spawn_options, npm_package, run_native_installer, INSTALL_LOCK};
@@ -53,6 +56,24 @@ impl Updater {
     }
 }
 
+fn from_homebrew(real: &Path) -> bool {
+    real.components().any(|c| matches!(c.as_os_str().to_str(), Some("Cellar" | "Caskroom")))
+}
+
+// A self-updater can use the same package manager as Codex. Keep writes to each
+// manager serialized, even when the request came from a second window.
+fn package_manager_lock(agent: &str, binary: &Path, updater: &Updater) -> Option<&'static Mutex<()>> {
+    static NPM: Mutex<()> = Mutex::const_new(());
+    static BREW: Mutex<()> = Mutex::const_new(());
+    match updater {
+        Updater::Npm { .. } => Some(&NPM),
+        Updater::Homebrew => Some(&BREW),
+        Updater::SelfUpdate if npm_package(agent).and_then(|p| npm_prefix(binary, p)).is_some() => Some(&NPM),
+        Updater::SelfUpdate if std::fs::canonicalize(binary).is_ok_and(|real| from_homebrew(&real)) => Some(&BREW),
+        _ => None,
+    }
+}
+
 /// How the CLI at `binary` can be updated, or None when Scarlet can't do it in place.
 pub fn updater_for(agent: &str, binary: &Path) -> Option<Updater> {
     match agent {
@@ -63,7 +84,7 @@ pub fn updater_for(agent: &str, binary: &Path) -> Option<Updater> {
                 return Some(Updater::Npm { prefix });
             }
             let real = std::fs::canonicalize(binary).ok()?;
-            if real.components().any(|c| matches!(c.as_os_str().to_str(), Some("Cellar" | "Caskroom"))) {
+            if from_homebrew(&real) {
                 return Some(Updater::Homebrew);
             }
             let parent_real = binary.parent().and_then(|p| std::fs::canonicalize(p).ok());
@@ -288,18 +309,31 @@ pub fn note_unchanged(agent: &str, installed: Option<&str>) {
 }
 
 /// Update the installed CLI for `agent` in place. The caller detects the CLIs again afterwards to read the new version.
-pub async fn update(agent: &str, home: &Path) -> Result<(), String> {
-    if !matches!(agent, "claude" | "codex" | "gemini") {
+pub async fn update(agent: &str, home: &Path, is_running: impl Future<Output = bool>) -> Result<(), String> {
+    update_in(agent, home, child_env(home), is_running).await
+}
+
+async fn update_in(agent: &str, home: &Path, env: HashMap<String, String>, is_running: impl Future<Output = bool>) -> Result<(), String> {
+    static UPDATING: [Mutex<()>; CLI_AGENTS.len()] = [const { Mutex::const_new(()) }; CLI_AGENTS.len()];
+    let Some(index) = CLI_AGENTS.iter().position(|id| *id == agent) else {
         return Err("Scarlet can't update this assistant.".into());
-    }
-    let _guard = INSTALL_LOCK.lock().await;
-    let env = child_env(home);
+    };
+    let _provider = UPDATING[index].try_lock().map_err(|_| "Scarlet is already updating it.")?;
+    let _install = INSTALL_LOCK.read().await;
     let Some(binary) = installed_cli(agent, &env) else {
         return Err("It isn't installed on this computer anymore. Install it again from Settings.".into());
     };
     let Some(updater) = updater_for(agent, Path::new(&binary)) else {
         return Err("Scarlet can't update this copy. Update it the way you installed it.".into());
     };
+    let _manager = match package_manager_lock(agent, Path::new(&binary), &updater) {
+        Some(lock) => Some(lock.lock().await),
+        None => None,
+    };
+    // Ask after any wait for another installer, just before starting the update.
+    if is_running.await {
+        return Err("Scarlet is editing with it right now. Update it once that edit is done.".into());
+    }
     log::info!("[update] cli-start provider={agent} via={}", updater.kind());
     log::info!("updating {agent} at {binary} ({updater:?})");
     let options = |cwd: PathBuf, env: HashMap<String, String>| -> SpawnLinesOptions { install_spawn_options(cwd, env, None) };
@@ -566,8 +600,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn independent_updates_overlap_but_shared_npm_and_duplicate_updates_do_not() {
+        use crate::host::runner::testing::shadowed_cli;
+        let dir = tempfile::tempdir().unwrap();
+        let (env, claude) = shadowed_cli(dir.path(), "claude");
+        let (_, codex) = shadowed_cli(dir.path(), "codex");
+        let modules = codex.parent().unwrap().join("node_modules");
+        let package = |name: &str| {
+            let path = modules.join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("package.json"), "{}").unwrap();
+        };
+        package("@openai/codex");
+
+        // Hold Codex at the last check before launch. Every other check reports an active edit,
+        // so this exercises the real reservations and never runs an installer.
+        let mut codex_update = Box::pin(update_in("codex", dir.path(), env.clone(), std::future::pending()));
+        assert!(futures_util::poll!(&mut codex_update).is_pending());
+        let check = |id| update_in(id, dir.path(), env.clone(), async { true });
+        let mut independent = std::pin::pin!(check("claude"));
+        let editing = Err("Scarlet is editing with it right now. Update it once that edit is done.".to_string());
+        assert_eq!(futures_util::poll!(&mut independent), std::task::Poll::Ready(editing.clone()));
+        assert!(INSTALL_LOCK.try_write().is_err(), "a fresh install must wait for updates");
+        let mut duplicate = std::pin::pin!(check("codex"));
+        assert!(matches!(futures_util::poll!(&mut duplicate), std::task::Poll::Ready(Err(e)) if e.contains("already updating")));
+        assert_eq!(claude.parent(), codex.parent());
+        package("@anthropic-ai/claude-code");
+        let mut shared = std::pin::pin!(check("claude"));
+        assert!(futures_util::poll!(&mut shared).is_pending(), "two npm updates must not race");
+        drop(codex_update);
+        assert_eq!(shared.await, editing);
+    }
+
+    #[tokio::test]
     async fn refuses_an_assistant_it_does_not_update() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(update("@openai/codex", dir.path()).await.err().as_deref(), Some("Scarlet can't update this assistant."));
+        assert_eq!(update_in("@openai/codex", dir.path(), HashMap::new(), async { false }).await.err().as_deref(), Some("Scarlet can't update this assistant."));
     }
 }
