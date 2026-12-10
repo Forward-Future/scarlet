@@ -33,13 +33,35 @@ const TABS: Array<{ id: ExportTab; label: string }> = [
 ];
 
 /** The export's quality levels, smallest first. Original quality encodes in software; High uses the computer's video encoder. */
-const QUALITY: Record<ExportQuality, { label: string; hint: string }> = {
-  preview: { label: "Compressed", hint: "A smaller file for sharing a draft. Softer picture." },
-  delivery: { label: "High", hint: "Looks the same as the original, in a smaller file." },
-  best: { label: "Original quality", hint: "Matches the original footage, for re-editing or grading. About the size of the original." },
+const QUALITY: Record<ExportQuality, { label: string; hint: string; video720Kbps: number; video4kKbps: number; audioKbps: number }> = {
+  preview: {
+    label: "Compressed", hint: "A smaller file for sharing a draft. Softer picture.",
+    video720Kbps: 1_700, video4kKbps: 3_400, audioKbps: 128,
+  },
+  delivery: {
+    label: "High", hint: "Looks the same as the original, in a smaller file.",
+    video720Kbps: 4_200, video4kKbps: 10_000, audioKbps: 256,
+  },
+  best: {
+    label: "Original quality", hint: "Matches the original footage, for re-editing or grading. About the size of the original.",
+    video720Kbps: 5_400, video4kKbps: 25_000, audioKbps: 320,
+  },
 };
 
-const QUALITY_OPTIONS = (Object.keys(QUALITY) as ExportQuality[]).map(value => ({ value, label: QUALITY[value].label }));
+// The video rate varies with the footage and encoder. Interpolate between the bundled 720p interview
+// and the 4K export measurements in fe7b3f7d3, treating both as 30 fps. Audio has its own fixed target.
+function qualityOptions(width: number, height: number, fps: number, seconds: number | undefined) {
+  const scale = Math.sqrt(width * height / (1280 * 720));
+  const fpsScale = Math.sqrt(fps / 30);
+  return (Object.keys(QUALITY) as ExportQuality[]).map(value => {
+    const { label, video720Kbps, video4kKbps, audioKbps } = QUALITY[value];
+    // At the same aspect ratio, 4K is three times as wide as 720p.
+    const videoKbps = scale <= 1 ? video720Kbps * scale : video720Kbps + (video4kKbps - video720Kbps) * (scale - 1) / 2;
+    const bytesPerSecond = (videoKbps * fpsScale + audioKbps) * 1000 / 8;
+    const detail = seconds ? `≈ ${fmtBytes(Math.round(bytesPerSecond * seconds))}` : "—";
+    return { value, label, detail };
+  });
+}
 
 /** The quality the editor last picked, kept on this computer so every export (in any project) opens on it. */
 const QUALITY_KEY = "scarlet.exportQuality";
@@ -427,7 +449,8 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
                   <div className="export-section">
                     <div>
                       <div className="export-row-label mb-2">Quality</div>
-                      <Segmented id="export-quality" label="Quality" disabled={!!busy} value={quality} onChange={setQuality} options={QUALITY_OPTIONS} />
+                      <Segmented id="export-quality" label="Quality" disabled={!!busy} value={quality} onChange={setQuality}
+                        options={qualityOptions(outWidth, outHeight, fps, outDuration)} />
                       <p className="mt-1.5 text-[12px] text-dim">{level.hint}</p>
                     </div>
                     <div className="export-divider export-section">
