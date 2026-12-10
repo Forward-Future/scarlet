@@ -118,13 +118,16 @@ export function isOpaqueAsset(asset: MediaAsset | undefined): asset is MediaAsse
 /** Whether `clip` fades in through alpha at its start, revealing whatever lies beneath as it enters. */
 function clipFadesIn(clip: PictureClip, asset: MediaAsset | undefined): boolean {
   if (clip.kind !== "media") return false;
-  return clip.videoFadeIn > 0 || (asset?.graphic?.fadesIn === true && clip.sourceIn <= 0.05);
+  return clip.videoFadeIn > 0 || (!clip.freezeFrame && asset?.graphic?.fadesIn === true && clip.sourceIn <= 0.05);
 }
 
 /** Whether `clip` fades out through alpha at its end, revealing whatever lies beneath as it leaves. */
 function clipFadesOut(clip: PictureClip, asset: MediaAsset | undefined): boolean {
-  if (clip.kind !== "media") return false;
-  return clip.videoFadeOut > 0 || (asset?.graphic?.fadesOut === true && (asset.duration === undefined || clip.sourceOut >= asset.duration - 0.05));
+  return clip.kind === "media" && (clip.videoFadeOut > 0 || playsGraphicExit(clip, asset));
+}
+
+function playsGraphicExit(clip: MediaClip, asset: MediaAsset | undefined) {
+  return !clip.freezeFrame && asset?.graphic?.fadesOut === true && (asset.duration === undefined || clip.sourceOut >= asset.duration - 0.05);
 }
 
 /**
@@ -896,7 +899,7 @@ function collectGraphicExitContext(
 ) {
   const assets = new Map(media.map(m => [m.id, m]));
   const opaqueLayers: Layer[] = [];
-  const graphics: Array<{ clip: MediaClip; order: number; asset: MediaAsset; end: number }> = [];
+  const graphics: Array<{ clip: MediaClip; order: number; asset: MediaAsset; start: number; end: number }> = [];
   let timelineEnd = 0;
 
   for (let order = 0; order < timeline.tracks.length; order++) {
@@ -913,7 +916,17 @@ function collectGraphicExitContext(
         opaqueLayers.push({ clip, order, source: { width: asset.width || canvas.width, height: asset.height || canvas.height } });
       }
       if (asset.kind === "graphic" || asset.kind === "image") {
-        graphics.push({ clip, order, asset, end: cEnd });
+        // A held tail carrying the same picture offscreen is one continuous
+        // appearance. Judge its exit on the tail, not at the internal split.
+        const prev = graphics.at(-1);
+        if (clip.freezeFrame && prev?.order === order && prev.clip.mediaId === clip.mediaId &&
+            !prev.clip.videoFadeOut && !clip.videoFadeIn && !clip.transitionIn &&
+            near(prev.end, clip.timelineIn, 1e-6) && near(prev.clip.sourceOut, clip.sourceIn, 1e-6)) {
+          prev.clip = clip;
+          prev.end = cEnd;
+        } else {
+          graphics.push({ clip, order, asset, start: clip.timelineIn, end: cEnd });
+        }
       }
     }
   }
@@ -958,20 +971,20 @@ function collectGraphicExitContext(
    * Detects when a transparent or partial-frame overlay (such as a 1/3 side-rail card or floating screenshot) ends
    * while the underlying camera smoothly animates back to full screen or away from a shifted/split layout.
    */
-  function findUnderlyingFramingExit(entry: { clip: MediaClip; order: number; asset: MediaAsset; end: number }): UnderlyingFramingExit | null {
+  function findUnderlyingFramingExit(entry: typeof graphics[number]): UnderlyingFramingExit | null {
     const { clip, order, asset, end: gEnd } = entry;
-    const clipDur = gEnd - clip.timelineIn;
+    const clipDur = gEnd - entry.start;
     if (clipDur <= STING_MAX_SECONDS || gEnd >= timelineEnd - 0.05) return null;
     if (isOpaqueAsset(asset)) {
       const src = { width: asset.width || canvas.width, height: asset.height || canvas.height };
-      const localEnd = Math.max(0, clipDur - 1e-3);
+      const localEnd = Math.max(0, gEnd - clip.timelineIn - 1e-3);
       const box = pictureBox(clip, localEnd, src, canvas);
       const mask = maskRectAt(clip, localEnd);
       if (!mask && fills({ clip, order, box })) return null;
     }
     if (isHardCutToIncomingOpaque(gEnd, clip, order)) return null;
 
-    const minMoveStart = clip.timelineIn + Math.min(0.25, clipDur * 0.25);
+    const minMoveStart = entry.start + Math.min(0.25, clipDur * 0.25);
     for (let i = 0; i < opaqueLayers.length; i++) {
       const l = opaqueLayers[i]!;
       if (l.order >= order) continue;
@@ -1095,10 +1108,10 @@ export function graphicEndsBeforeCut(
   for (const entry of graphics) {
     const { clip, order, asset, end: gEnd } = entry;
     if (gEnd >= timelineEnd - 0.05) continue;
-    const clipDur = gEnd - clip.timelineIn;
+    const clipDur = gEnd - entry.start;
     // Skip short transition stings (such as stepped wipes) centered across an underlying cut.
     if (clipDur <= STING_MAX_SECONDS && cutClusters.some(([first, last]) =>
-      first > clip.timelineIn + 0.02 && last < gEnd - 0.02 && isUnderlyingCut(first, last, order))) {
+      first > entry.start + 0.02 && last < gEnd - 0.02 && isUnderlyingCut(first, last, order))) {
       continue;
     }
     // When an overlay leaves during a smooth underlying camera transition back to full screen (removing a 1/3 or
@@ -1106,7 +1119,7 @@ export function graphicEndsBeforeCut(
     if (findUnderlyingFramingExit(entry)) continue;
 
     const hasClipFade = clip.videoFadeOut > 0;
-    const hasGraphicFade = asset.graphic?.fadesOut === true && (asset.duration === undefined || clip.sourceOut >= asset.duration - 0.05);
+    const hasGraphicFade = playsGraphicExit(clip, asset);
     const fades = hasClipFade || hasGraphicFade;
 
     let cutAt: number | undefined;
@@ -1174,9 +1187,18 @@ export function graphicHoldsDuringReturn(
     if (!move) continue;
     const moveDur = move.moveTo - move.moveFrom;
     const hasClipFade = clip.videoFadeOut >= Math.min(0.25, moveDur * 0.4);
-    const hasGraphicFade = asset.graphic?.fadesOut === true && (asset.duration === undefined || clip.sourceOut >= asset.duration - 0.05);
+    const hasGraphicFade = playsGraphicExit(clip, asset);
     const lingersPastReturn = gEnd > move.moveTo + 0.25;
-    if ((hasClipFade || hasGraphicFade) && !lingersPastReturn) continue;
+    // A keyframed slide can leave at full opacity. Compare positions inside
+    // the move so a hard step on the last frame still counts as a hold.
+    const source = { width: asset.width || canvas.width, height: asset.height || canvas.height };
+    const center = (time: number) => {
+      const box = pictureBox(clip, time - clip.timelineIn, source, canvas);
+      return (box[0] + box[2]) / 2;
+    };
+    const until = Math.min(gEnd, move.moveTo);
+    const slides = clip.keyframes?.length && Math.abs(center(until - 1e-4) - center(move.moveFrom)) >= 0.03;
+    if ((hasClipFade || hasGraphicFade || slides) && !lingersPastReturn) continue;
     found.push({
       clip: clip.id,
       mediaId: clip.mediaId,
@@ -1239,4 +1261,4 @@ export const GRAPHIC_ENDS_BEFORE_CUT_NEXT =
 
 export const GRAPHIC_HOLDS_DURING_RETURN_NEXT =
   "Each entry in graphicHoldsDuringReturn is an overlay graphic or image (`clip`, ending at `graphicEnd`) that either stays frozen at full opacity until its final frame or lingers past the end of the underlying camera's smooth return to full screen (`underClip`, `moveFrom`–`moveTo` s). " +
-  "Everything in that layout — the camera return, any backdrop/edge fade or surrounding graphics, and the screenshot/image itself — should exit seamlessly together all at once (never fading out the graphics first and waiting to fade out the image): align `graphicEnd` with `moveTo` and keep the saved template's unified exit animation (or pass `fields: { exitDuration }` matching `moveTo - moveFrom`), animate all layers out together in custom HTML with `basedOn`, or set matching `videoFadeOut` on a static image clip.";
+  "Everything in that layout — the camera return, any backdrop/edge fade or surrounding graphics, and the screenshot/image itself — should exit seamlessly together all at once (never fading out the graphics first and waiting to fade out the image): align `graphicEnd` with `moveTo`. For a sliding panel use matching position keyframes on the whole graphic (see slideExitOption when available). For a fade, match `fields: { exitDuration }` or a static image’s `videoFadeOut` to `moveTo - moveFrom`.";

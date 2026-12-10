@@ -1,13 +1,15 @@
-import { graphicEdgeMoves } from "@scarlet/shared";
+import { graphicEdgeMoves, type PanelExit } from "@scarlet/shared";
 import {
   clipEnd,
   makeTimeMap,
+  newId,
   timelineDuration,
   timelineToSource,
   type MediaAsset,
   type MediaClip,
   type TimeMap,
   type Timeline,
+  type TimelineOp,
   type TranscriptWord,
 } from "@scarlet/timeline";
 import { audibleMediaClips, round3 } from "./analysis.js";
@@ -212,11 +214,43 @@ export function changedInserts(before: Timeline | null, after: Timeline, media: 
   }).sort((a, b) => a.from - b.from);
 }
 
+/** A possible edit, never applied by the check. A rendered page may already fade
+ * within its own pixels. In that case slide its last steady picture as one layer
+ * without changing the design, its entrance or the clip's end. */
+function slideExitOption(clip: MediaClip, asset: MediaAsset, move: PanelExit, fps: number) {
+  if (clip.keyframes?.length || clip.mask || clip.reverse || clip.speed !== 1 ||
+      clip.speedKeyframes?.length || clip.freezeFrame || asset.hasAudio) return;
+  const local = move.start - clip.timelineIn;
+  if (local <= Math.max(clip.videoFadeIn, 1 / fps) || move.start >= clipEnd(clip)) return;
+  const x = clip.transform?.x ?? 0;
+  const ops: TimelineOp[] = [];
+  let clipId = clip.id, offset = local;
+  const baked = asset.graphic?.fadesOut && clip.sourceOut >= (asset.duration ?? clip.sourceOut) - 1 / fps;
+  if (baked) {
+    const source = clip.sourceIn + local;
+    if (!asset.graphic?.holds?.some(h => h.start <= source && h.end >= source)) return;
+    clipId = newId("clip");
+    ops.push({ op: "splitClip", clipId: clip.id, at: move.start, newClipId: clipId });
+    offset = 0;
+  }
+  ops.push({ op: "updateClip", clipId, patch: {
+    ...(baked && { freezeFrame: true }), videoFadeOut: 0,
+    keyframes: [
+      { time: offset, transform: { x }, ease: move.ease },
+      { time: offset + (move.end - move.start), transform: { x: x + move.dx }, ease: "linear" },
+    ],
+  } });
+  return { ops, note: baked
+    ? "Unsaved. Slide the steady frame at the start of the return with the panel, bypassing the rendered exit. Check it in timeline_frame before using these ops."
+    : "Unsaved. Slide the whole overlay with the panel edge without a clip fade. Check it in timeline_frame before using these ops." };
+}
+
 /** The saved edit owns the times. Snapping, a ripple and a speed change can all move the preview's cues. */
 export async function insertCues(before: Timeline | null, saved: Timeline, media: MediaAsset[], read: MediaSession["transcriptWords"], fps = 30) {
   const all = changedInserts(before, saved, media, fps);
   if (!all.length) return;
   const shown = spread(all, 20);
+  const clips = new Map(visible(saved).flat().map(c => [c.id, c]));
   const end = timelineDuration(saved);
   const words = await visualWords(saved, shown, read);
   // A synced screen is often parked at zero opacity under the finished insert. Give its real
@@ -229,12 +263,16 @@ export async function insertCues(before: Timeline | null, saved: Timeline, media
     inserts: shown.map(s => {
       const at = (s.from + s.to) / 2;
       const other = parked.find(c => c.mediaId !== s.mediaId && c.timelineIn <= at && clipEnd(c) > at);
-      const overlay = isOverlay(media.find(m => m.id === s.mediaId));
-      const { entry, exit } = overlay ? graphicEdgeMoves(saved, media, s.from, s.to, fps, s.clip) : {};
+      const asset = media.find(m => m.id === s.mediaId)!;
+      const overlay = isOverlay(asset);
+      const { entry, exit, panelExit } = overlay ? graphicEdgeMoves(saved, media, s.from, s.to, fps, s.clip) : {};
+      const slide = panelExit && slideExitOption(clips.get(s.clip)!, asset, panelExit, fps);
       return { clip: s.clip, kind: s.kind, name: s.name, from: round3(s.from), to: round3(s.to), ...cueWords(words, s),
         ...(overlay && { overlay: true }),
         ...(entry && { cameraEntry: { from: round3(Math.max(0, entry.start)), to: round3(Math.min(end, entry.end)) } }),
         ...(exit && { cameraExit: { from: round3(Math.max(0, exit.start)), to: round3(Math.min(end, exit.end)) } }),
+        ...(panelExit && { panelTravel: { frameWidths: panelExit.dx, ease: panelExit.ease } }),
+        ...(slide && { slideExitOption: slide }),
         ...(other && { hiddenRecording: { mediaId: other.mediaId, sourceTime: round3(timelineToSource(other, at)) } }) };
     }),
     ...(all.length > shown.length && { more: all.length - shown.length }),
