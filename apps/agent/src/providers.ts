@@ -16,6 +16,13 @@ export type FetchFn = typeof fetch;
 /** How long one probe of a provider may take, so a provider that is down never holds up the CLI checks. */
 export const PROBE_TIMEOUT_MS = 2500;
 
+/** Attribution headers sent on OpenRouter requests so OpenRouter can track usage for Scarlet. */
+export const OPENROUTER_HEADERS = {
+  "HTTP-Referer": "https://github.com/Forward-Future/scarlet",
+  "X-Title": "Scarlet",
+} as const;
+const OPENROUTER_CUSTOM_HEADERS = `HTTP-Referer: ${OPENROUTER_HEADERS["HTTP-Referer"]}\nX-Title: ${OPENROUTER_HEADERS["X-Title"]}`;
+
 /** The two providers that run models on this computer. */
 export const LOCAL_PROVIDERS = ["ollama", "lmstudio"] as const satisfies readonly ExtraProvider[];
 
@@ -209,8 +216,8 @@ export async function detectLmStudio(url: string, fetchFn: FetchFn): Promise<Age
 /** OpenRouter's models that can call tools, and whether it takes the key. The key goes only in the header. */
 export async function detectOpenRouter(apiKey: string, fetchFn: FetchFn): Promise<AgentAvailability> {
   const [models, key] = await Promise.all([
-    request(fetchFn, "https://openrouter.ai/api/v1/models?supported_parameters=tools"),
-    request(fetchFn, "https://openrouter.ai/api/v1/key", { headers: { authorization: `Bearer ${apiKey}` } }),
+    request(fetchFn, "https://openrouter.ai/api/v1/models?supported_parameters=tools", { headers: { ...OPENROUTER_HEADERS } }),
+    request(fetchFn, "https://openrouter.ai/api/v1/key", { headers: { authorization: `Bearer ${apiKey}`, ...OPENROUTER_HEADERS } }),
   ]);
   if (!models?.ok) return { id: "openrouter", installed: false };
   const entries = list(models.body, "data").flatMap((m) => {
@@ -328,8 +335,9 @@ export function providerRunEnv(
     ...Object.fromEntries(MODEL_VARS.map((name) => [name, model])),
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     CLAUDE_CODE_ATTRIBUTION_HEADER: "0",
+    ...(agent === "openrouter" ? { ANTHROPIC_CUSTOM_HEADERS: OPENROUTER_CUSTOM_HEADERS } : {}),
   };
-  const drop = new Set([...ROUTING_VARS, ...MODEL_VARS]);
+  const drop = new Set([...ROUTING_VARS, ...MODEL_VARS, ...(agent === "openrouter" ? ["ANTHROPIC_CUSTOM_HEADERS"] : [])]);
   const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(base).filter(([k]) => !drop.has(k.toUpperCase())));
   Object.assign(env, settingsEnv, { ANTHROPIC_AUTH_TOKEN: token });
   return { env, settingsEnv };

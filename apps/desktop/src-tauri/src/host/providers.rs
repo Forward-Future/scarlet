@@ -19,6 +19,10 @@ pub const OLLAMA_DEFAULT_URL: &str = "http://127.0.0.1:11434";
 pub const LMSTUDIO_DEFAULT_URL: &str = "http://127.0.0.1:1234";
 /// Claude Code adds `/v1/messages` itself.
 pub const OPENROUTER_URL: &str = "https://openrouter.ai/api";
+/// Attribution headers sent on OpenRouter requests so OpenRouter can track usage for Scarlet.
+pub const OPENROUTER_REFERER: &str = "https://github.com/Forward-Future/scarlet";
+pub const OPENROUTER_TITLE: &str = "Scarlet";
+const OPENROUTER_CUSTOM_HEADERS: &str = "HTTP-Referer: https://github.com/Forward-Future/scarlet\nX-Title: Scarlet";
 const OLLAMA_PORT: u16 = 11434;
 const LMSTUDIO_PORT: u16 = 1234;
 
@@ -531,6 +535,10 @@ pub fn run_env(agent: &str, model: Option<&str>, env: &HashMap<String, String>) 
     env_remove_ci(&mut out, &ELSEWHERE);
     env_remove_ci(&mut out, &MODEL_VARS);
     env_remove_ci(&mut out, &["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", KEY_SAVED, CUSTOM_KEY]);
+    if agent == "openrouter" {
+        env_remove_ci(&mut out, &["ANTHROPIC_CUSTOM_HEADERS"]);
+        out.insert("ANTHROPIC_CUSTOM_HEADERS".into(), OPENROUTER_CUSTOM_HEADERS.into());
+    }
     out.insert("ANTHROPIC_BASE_URL".into(), base);
     out.insert("ANTHROPIC_AUTH_TOKEN".into(), token);
     // There but empty, so Claude Code takes the token and no key of the editor's.
@@ -564,7 +572,13 @@ pub fn settings_env(agent: &str, env: &HashMap<String, String>) -> Option<BTreeM
     if !is_extra_provider(agent) {
         return None;
     }
-    Some(SETTINGS_VARS.iter().filter_map(|k| env.get(*k).map(|v| (k.to_string(), v.clone()))).collect())
+    let mut out: BTreeMap<String, String> = SETTINGS_VARS.iter().filter_map(|k| env.get(*k).map(|v| (k.to_string(), v.clone()))).collect();
+    if agent == "openrouter" {
+        if let Some(headers) = env.get("ANTHROPIC_CUSTOM_HEADERS") {
+            out.insert("ANTHROPIC_CUSTOM_HEADERS".into(), headers.clone());
+        }
+    }
+    Some(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -836,8 +850,19 @@ pub async fn probe_custom(url: &str, key: Option<&str>) -> Option<Found> {
 pub async fn probe_openrouter(base: &str, key: &str) -> Option<Found> {
     let client = if base == OPENROUTER_URL { client(false)? } else { client(true)? };
     let (models, account) = tokio::join!(
-        fetch(client.get(format!("{base}/v1/models?supported_parameters=tools"))),
-        fetch(client.get(format!("{base}/v1/key")).bearer_auth(key)),
+        fetch(
+            client
+                .get(format!("{base}/v1/models?supported_parameters=tools"))
+                .header("HTTP-Referer", OPENROUTER_REFERER)
+                .header("X-Title", OPENROUTER_TITLE),
+        ),
+        fetch(
+            client
+                .get(format!("{base}/v1/key"))
+                .bearer_auth(key)
+                .header("HTTP-Referer", OPENROUTER_REFERER)
+                .header("X-Title", OPENROUTER_TITLE),
+        ),
     );
     let list = models.ok()?;
     Some(Found {
@@ -1141,6 +1166,11 @@ mod tests {
 
         let routed = run_env("openrouter", Some("anthropic/claude-sonnet-4"), &base).unwrap();
         assert_eq!((routed["ANTHROPIC_BASE_URL"].as_str(), routed["ANTHROPIC_AUTH_TOKEN"].as_str()), ("https://openrouter.ai/api", "sk-or-secret"));
+        assert_eq!(routed.get("ANTHROPIC_CUSTOM_HEADERS").map(String::as_str), Some(OPENROUTER_CUSTOM_HEADERS));
+        let routed_settings = settings_env("openrouter", &routed).unwrap();
+        assert_eq!(routed_settings.get("ANTHROPIC_CUSTOM_HEADERS").map(String::as_str), Some(OPENROUTER_CUSTOM_HEADERS));
+        assert!(!run.contains_key("ANTHROPIC_CUSTOM_HEADERS"));
+        assert!(!settings_env("ollama", &run).unwrap().contains_key("ANTHROPIC_CUSTOM_HEADERS"));
         assert!(!routed.contains_key("OPENROUTER_API_KEY"));
         // Without a key or a model there is no run.
         assert_eq!(run_env("openrouter", Some("x/y"), &HashMap::new()).unwrap_err(), NO_OPENROUTER_KEY);
@@ -1362,6 +1392,52 @@ mod tests {
         }).await;
         let found = probe_openrouter(&server.url, "sk-or-bad").await.unwrap();
         assert_eq!((found.models.len(), found.signed_in), (1, false));
+    }
+
+    #[tokio::test]
+    async fn openrouter_probe_sends_attribution_headers() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen_heads = std::sync::Arc::new(StdMutex::new(Vec::<String>::new()));
+        let captured = seen_heads.clone();
+        let serve = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let head = loop {
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    if n == 0 {
+                        break String::from_utf8_lossy(&raw).into_owned();
+                    }
+                    raw.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&raw);
+                    if let Some((h, _)) = text.split_once("\r\n\r\n") {
+                        break h.to_string();
+                    }
+                };
+                let body = if head.contains("/v1/key") {
+                    "{}".to_string()
+                } else {
+                    json!({ "data": [{ "id": "vendor/model", "name": "Vendor Model" }] }).to_string()
+                };
+                captured.lock().unwrap().push(head);
+                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                socket.write_all(reply.as_bytes()).await.unwrap();
+                let _ = socket.shutdown().await;
+            }
+        });
+        let found = probe_openrouter(&url, "sk-or-test").await.unwrap();
+        serve.await.unwrap();
+        assert_eq!(found.models, vec![("vendor/model".to_string(), "Vendor Model".to_string())]);
+        let heads = seen_heads.lock().unwrap();
+        assert_eq!(heads.len(), 2);
+        for head in heads.iter() {
+            let lower = head.to_ascii_lowercase();
+            assert!(lower.contains(&format!("http-referer: {}", OPENROUTER_REFERER.to_ascii_lowercase())), "{head}");
+            assert!(lower.contains(&format!("x-title: {}", OPENROUTER_TITLE.to_ascii_lowercase())), "{head}");
+        }
     }
 
     #[tokio::test]
