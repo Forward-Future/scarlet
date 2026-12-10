@@ -5,6 +5,7 @@ import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { Paths } from "./paths.js";
 import { SCARLET_VERSION } from "./telemetry/config.js";
 
 // The engine's sub-commands hand over to workers that take over the process. Each is replaced by one that only records
@@ -101,12 +102,16 @@ it("refuses to serve the editor, which lives in the desktop app", async () => {
 });
 
 it("signals permanent library damage separately so the desktop can stop restarting", async () => {
-  const file = join(directory, "scarlet.db");
+  // Damage an existing private library. Windows refuses to take ownership of a shared
+  // folder containing an unrecognizable database before SQLite can check it.
+  const paths = new Paths(directory);
+  paths.ensureRoot();
+  const file = paths.db;
   const damaged = Buffer.alloc(4096, 42);
   fs.writeFileSync(file, damaged);
   await engine("serve", "--solo", "--port", "0", "--data", directory);
   await vi.waitFor(() => expect(exits).toHaveLength(1), { timeout: 10_000 });
-  expect(exits).toEqual([78]);
+  expect(exits, err.join("\n")).toEqual([78]);
   expect(err.join("\n")).toContain("SQLITE_CORRUPT");
   expect(out.some(line => line.startsWith("SCARLET_READY"))).toBe(false);
   expect(fs.readFileSync(file)).toEqual(damaged);

@@ -255,10 +255,11 @@ it("revokes a live tailnet peer, closes its sessions and rejects stale catalog a
   await linked(local.links, other.links);
   const { project } = await other.client.createProject({ name: "Private" });
   const catalog = () => local.links.catalogs({ allowStale: true });
+  // Let the initial project list arrive on the same schedule as the peer handshake.
   await vi.waitFor(async () => {
     const group = (await local.links.catalogs()).find(p => p.id === other.links.id);
     expect(group?.projects).toMatchObject([{ id: project.id }]);
-  });
+  }, { timeout: 5_000 });
   expect((await other.links.request(local.links.id, "/api/devices/tailnet-peers", {
     method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: there.node, approved: false }),
   })).status).toBe(403);
