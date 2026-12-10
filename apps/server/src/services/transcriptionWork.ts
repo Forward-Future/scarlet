@@ -1,3 +1,4 @@
+import { selectedElevenLabsModel } from "../transcribe/elevenlabsSetup.js";
 import { createHash } from "node:crypto";
 import { statSync, type Stats } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -36,6 +37,7 @@ export async function transcriptionIdentity(ctx: Ctx, asset: MediaAsset, source:
     file(adapter), file(runtime?.model), script,
     runtime && !runtime.model && !runtime.adapterOwnsModel ? bundledWhisperModel.sha256 : undefined,
     provider.name === "openai" ? settings.openaiModel : undefined,
+    ...provider.name === "elevenlabs" ? [selectedElevenLabsModel(ctx, settings)?.id, settings.elevenLabs] : [],
     ...heard === null ? [] : [heard]]);
 }
 
@@ -84,6 +86,8 @@ export function openTranscriptionWork(ctx: Ctx, task: Task, identity: string, ch
     fraction = item.fraction;
     result.language ??= chunk.language;
     result.modelLabel ??= chunk.modelLabel;
+    result.speakerSource ??= chunk.speakerSource;
+    if (chunk.audioEvents?.length) (result.audioEvents ??= []).push(...chunk.audioEvents);
     for (const segment of chunk.segments) result.segments.push(segment);
   }
   const recognition: NonNullable<TranscribeInput["checkpoint"]> = { through, result,

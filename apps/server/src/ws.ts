@@ -1,12 +1,13 @@
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
-import { WsClientMessage, type WsEvent } from "@scarlet/shared";
+import { LIVE_DICTATION_PATH, WsClientMessage, type WsEvent } from "@scarlet/shared";
 import { bearerToken, isEditorSession, resolveToken } from "./auth.js";
 import type { Ctx } from "./context.js";
 import { PEER_HEADER, peerMediaValue } from "./devices/origin.js";
 import { throttledLog } from "./logText.js";
 import { keepGraphicsReady } from "./services/graphicArchive.js";
+import { localDictationSocket } from "./transcribe/liveDictation.js";
 
 interface Client {
   ws: WebSocket;
@@ -33,12 +34,14 @@ const LOCAL_ONLY_WS_EVENTS = new Set<WsEvent["type"]>([
 export function attachWebSocket(server: Server, ctx: Ctx, otherUpgrade?: (req: IncomingMessage, socket: Duplex, head: Buffer) => void): WebSocketServer {
   const wss = new WebSocketServer({ noServer: true });
   const clients = new Set<Client>();
+  const dictation = localDictationSocket(ctx);
 
   // A flood of refused connections is one line a minute, with a count.
   const refused = throttledLog(line => ctx.log(line));
 
   function upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
     const url = new URL(req.url ?? "/", "http://localhost");
+    if (url.pathname === LIVE_DICTATION_PATH) return dictation.upgrade(req, socket, head, url);
     if (url.pathname !== "/ws") {
       if (otherUpgrade) otherUpgrade(req, socket, head);
       else socket.destroy();
@@ -147,6 +150,7 @@ export function attachWebSocket(server: Server, ctx: Ctx, otherUpgrade?: (req: I
   heartbeat.unref();
 
   wss.on("close", () => {
+    dictation.close();
     clearInterval(heartbeat);
     ctx.bus.off("ws", onEvent);
   });

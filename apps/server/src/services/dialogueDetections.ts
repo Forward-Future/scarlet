@@ -1,3 +1,4 @@
+import { selectedElevenLabsModel } from "../transcribe/elevenlabsSetup.js";
 import { labelTranscript, speakerAnalysisVersion, speakerTurnCacheVersion } from "../transcribe/speakerLabels.js";
 import { createHash, randomUUID } from "node:crypto";
 import { rm, stat } from "node:fs/promises";
@@ -9,7 +10,7 @@ import type { Ctx } from "../context.js";
 import { clip, humanDuration, logId, throttledLog } from "../logText.js";
 import { badRequest, conflict, notFound } from "../errors.js";
 import { UhmDetector } from "../transcribe/uhm.js";
-import { getTranscriptionProvider } from "../transcribe/index.js";
+import { elevenLabsTranscriptionIssue, getTranscriptionProvider } from "../transcribe/index.js";
 import { readAcousticWindow } from "../transcribe/acousticWords.js";
 import { alignmentVersion, readsEnglishSpeech, alignWords } from "../transcribe/wordAlign.js";
 import { BUNDLED_WHISPER_CPP, bundledWhisperModel } from "../transcribe/localModel.js";
@@ -172,7 +173,9 @@ export function dialogueDetector(ctx: Ctx) {
     const file = sourceFile(projectId, media, to);
     // Bump the format for changes to the bundled models, prompt, VAD or detection algorithm.
     const runtime = settings.provider === "whispercpp" ? resolveLocalRuntime(ctx, settings) : undefined;
-    const model = runtime ? await localModelIdentity(runtime) : ["openai", settings.openaiModel];
+    const model = settings.provider === "elevenlabs"
+      ? [settings.provider, selectedElevenLabsModel(ctx, settings)?.id, settings.elevenLabs?.secondaryLanguages, settings.elevenLabs?.keyterms]
+      : runtime ? await localModelIdentity(runtime) : ["openai", settings.openaiModel];
     const identity = [await fileStamp(file), ...model];
     const heard = heardAudioKey(heardAudio(media));
     // The file's path, size and times identify it. Its content hash is finished in the background after import, so a
@@ -217,12 +220,13 @@ export function dialogueDetector(ctx: Ctx) {
     }
     // A cancelled edit cannot authorize another edit's upload. Completed pages remain shared. A page an edit asked for
     // is kept apart from one nobody asked for, which the pause stops.
-    const key = JSON.stringify([...params, keptSide, ...(policy.settings.provider === "openai" ? [policy.revision, edit] : [!!edit])]);
+    const cloud = policy.settings.provider !== "whispercpp";
+    const key = JSON.stringify([...params, keptSide, ...(cloud ? [policy.revision, edit] : [!!edit])]);
     const existing = pending.get(key);
     if (existing) return existing;
     // A local page read ahead of any pass is the page the pass would read: the pass waits for that one, asking for the
     // recording's speakers as its own page would, and reads the page itself only if that one stops, as the pause stops it.
-    const ahead = edit && policy.settings.provider !== "openai" ? pending.get(JSON.stringify([...params, keptSide, false])) : undefined;
+    const ahead = edit && !cloud ? pending.get(JSON.stringify([...params, keptSide, false])) : undefined;
     if (ahead) {
       void ctx.track(ctx.speakers.turns(ctx, projectId, media, undefined, true).catch(error => {
         if (!ctx.mediaSignal(projectId).aborted) ctx.log(`[dialogue] speaker-turns-failed media=${logId(media.id)} project=${logId(projectId)} ${error instanceof Error ? error.message : String(error)}`);
@@ -231,8 +235,12 @@ export function dialogueDetector(ctx: Ctx) {
       return { analyzed: ready, ready, work: ahead.work };
     }
     const provider = getTranscriptionProvider(ctx, undefined, policy, runtime);
-    if (!provider) throw conflict("transcription_unavailable", policy.settings.provider === "openai"
-      ? "Set OPENAI_API_KEY to use OpenAI for dialogue scans." : "The local Whisper runtime is unavailable.");
+    if (!provider) {
+      const issue = policy.settings.provider === "elevenlabs" ? elevenLabsTranscriptionIssue(ctx)
+        : policy.settings.provider === "openai" ? "Set OPENAI_API_KEY to use OpenAI for dialogue scans."
+          : "The local transcription runtime is unavailable.";
+      throw conflict("transcription_unavailable", issue ?? "Transcription is unavailable.");
+    }
     function checkCloudAuthorization() {
       // Refresh durable state: another engine may have revoked consent, trashed or paused the project, or cancelled this attempt.
       ctx.settings();
@@ -242,7 +250,7 @@ export function dialogueDetector(ctx: Ctx) {
     }
     const transcribeWindow = async (wav: string, prompt?: string) => {
       const input = { path: wav, tmpDir: ctx.paths.tmp, dialogueWindow: { prompt }, signal };
-      if (provider.name !== "openai") return provider.transcribe(input);
+      if (!cloud) return provider.transcribe(input);
       const revoked = new AbortController();
       const timer = setInterval(() => {
         try { checkCloudAuthorization(); } catch (err) { revoked.abort(err); }
@@ -259,7 +267,7 @@ export function dialogueDetector(ctx: Ctx) {
     // between is no loss: it saves the emissions this page's alignment then reads.
     const work: AudioWork = { mediaId: media.id, kind: "page" };
     const lane = audioLane(ctx);
-    const local = provider.name !== "openai";
+    const local = !cloud;
     // Once the recording has its words, a page a pass asked for reads its minute beside the transcript's reread
     // (pageWhisperLane). Before then it waits for the transcript's Whisper, as a page read ahead of any pass always
     // does: read beside it, the first page came no sooner, and the words 2 to 3 s later.
@@ -392,7 +400,7 @@ export function dialogueDetector(ctx: Ctx) {
         result.speakerIssue = (err as Error).message;
       }
       signal.throwIfAborted();
-      if (provider.name === "openai") checkCloudAuthorization();
+      if (cloud) checkCloudAuthorization();
       // Unaligned pages are served but not saved, so a later scan retries alignment.
       if (!result.speakerIssue && !result.voiceRoleIssue && !unalignedPages.has(result)) {
         ctx.db.prepare("INSERT OR IGNORE INTO dialogue_scan_pages (media_id, fingerprint, start, end, result) VALUES (?, ?, ?, ?, ?)")

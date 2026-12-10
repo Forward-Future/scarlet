@@ -1,5 +1,6 @@
 import os from "node:os";
 import { RecordingSpeakers } from "./services/recordingSpeakers.js";
+import { elevenLabsBatchModels, liveDictationModel } from "./transcribe/elevenlabsSetup.js";
 import { audioWorker } from "./transcribe/audioWorker.js";
 import { editorFirst } from "./services/editorFirst.js";
 import { AnalysisCache } from "./services/analysisCache.js";
@@ -195,7 +196,8 @@ export interface Ctx {
   render: RenderAdapter;
   renders: RenderQueue;
   settings(): ServerSettings;
-  env: { openaiKey?: string; youtubeClientId?: string; youtubeClientSecret?: string };
+  env: { openaiKey?: string; elevenLabsKey?: string; elevenLabsLiveModel?: string; youtubeClientId?: string; youtubeClientSecret?: string };
+  elevenLabsModels: ReturnType<typeof elevenLabsBatchModels>;
   options: ServerOptions;
   log(message: string): void;
   /** Anonymous usage reports. See docs/telemetry.md. */
@@ -293,9 +295,12 @@ export function createContext(options: ServerOptions): Omit<Ctx, "renders"> {
     settings: () => repos.settings.get(),
     env: {
       openaiKey: env.OPENAI_API_KEY || undefined,
+      elevenLabsKey: env.ELEVENLABS_API_KEY?.trim() || undefined,
+      elevenLabsLiveModel: liveDictationModel(env),
       youtubeClientId: env.SCARLET_YOUTUBE_CLIENT_ID || undefined,
       youtubeClientSecret: env.SCARLET_YOUTUBE_CLIENT_SECRET || undefined,
     },
+    elevenLabsModels: elevenLabsBatchModels(env),
     options,
     log,
     telemetry: createTelemetry({

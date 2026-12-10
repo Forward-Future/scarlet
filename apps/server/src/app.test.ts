@@ -588,15 +588,16 @@ describe("scarlet server", () => {
   });
 
   it("transcribes speech for voice actions, and explains when transcription is off", async () => {
-    const missing = await api("POST", "/speech", { form: new FormData() });
+    const token = accessToken(scarlet.ctx);
+    const missing = await api("POST", "/speech", { token, form: new FormData() });
     expect(missing.status).toBe(400);
     const form = new FormData();
     form.append("audio", new Blob([testMp4], { type: "video/mp4" }), "clip.mp4");
-    const r = await api<{ error: { code: string; message: string } }>("POST", "/speech", { form });
-    // The test app has no OPENAI_API_KEY and settings say "none".
+    const r = await api<{ error: { code: string; message: string } }>("POST", "/speech", { token, form });
+    // Transcription is off in the test app.
     expect(r.status).toBe(400);
     expect(r.json.error.code).toBe("transcription_not_configured");
-    expect(r.json.error.message).toMatch(/OPENAI_API_KEY|whisper/);
+    expect(r.json.error.message).toBe("To use voice, set up speech transcription in Settings.");
   });
 
   it("lets an agent host register, claim the task, stream events and complete it", async () => {

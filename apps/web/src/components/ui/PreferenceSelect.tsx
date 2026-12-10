@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { mediaPlaying } from "../../lib/hotkeys";
 import { Icon } from "./primitives";
@@ -26,35 +26,49 @@ function layerOf(trigger: HTMLElement | null) {
   return trigger?.closest("dialog") ?? (full?.contains(trigger) ? full : document.body);
 }
 
+function searchText(text: string) {
+  return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim();
+}
+
 /**
  * `title` is what the field says on hover, such as its whole value where a narrow place cuts it short. `more` ends a
  * long list that shows only its latest choices: picking it shows the rest and leaves the list open.
  */
-export function PreferenceSelect<const T extends string | number>({ id, label, options, value, onChange, onClose, disabled, compact, valueLabel, valueIcon, className, title, more }: {
+export function PreferenceSelect<const T extends string | number>({ id, label, options, value, onChange, onClose, disabled, compact, valueLabel, valueIcon, className, title, more, searchable }: {
   id?: string; label?: string; options: Choice<T>[]; value: T; onChange(value: NoInfer<T>): void; onClose?(): void;
   disabled?: boolean; compact?: boolean; valueLabel?: string; valueIcon?: ReactNode; className?: string; title?: string; more?: { label: string; onPick(): void };
+  searchable?: boolean;
 }) {
   const generatedId = useId();
   const triggerId = id ?? generatedId;
   const list = triggerId + "-choices";
   const [active, setActive] = useState<number | null>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
+  const [query, setQuery] = useState("");
+  const trigger = useRef<HTMLButtonElement | HTMLInputElement>(null);
   const panel = useRef<HTMLUListElement>(null);
-  const selected = options.findIndex(option => option.value === value);
+  const needle = searchable ? searchText(query) : "";
+  const visibleOptions = needle ? options.filter(option => searchText(option.label).includes(needle)) : options;
+  const visibleMore = needle ? undefined : more;
+  const selected = visibleOptions.findIndex(option => option.value === value);
   const initialIndex = Math.max(0, selected);
   const unavailable = disabled || options.length === 0;
   const open = active !== null && !unavailable;
   // The rows the keys step through: every choice, then `more` when there is one.
-  const last = options.length - (more ? 0 : 1);
+  const last = visibleOptions.length - (visibleMore ? 0 : 1);
   const index = Math.min(active ?? 0, last);
 
-  useEffect(() => { if (unavailable) setActive(null); }, [unavailable]);
+  function dismiss() {
+    setActive(null);
+    setQuery("");
+  }
+
+  useEffect(() => { if (unavailable) dismiss(); }, [unavailable]);
 
   function choose(i: number) {
-    if (more && i === options.length) return more.onPick();
-    const option = options[i];
+    if (visibleMore && i === visibleOptions.length) return visibleMore.onPick();
+    const option = visibleOptions[i];
     if (option && option.value !== value && !trigger.current?.matches(":disabled")) onChange(option.value);
-    setActive(null);
+    dismiss();
     onClose?.();
   }
 
@@ -68,8 +82,9 @@ export function PreferenceSelect<const T extends string | number>({ id, label, o
       const below = window.innerHeight - box.bottom - 8;
       const above = box.top - 8;
       menu.style.minWidth = Math.min(box.width, window.innerWidth - 16) + "px";
-      const upwards = menu.scrollHeight + 2 > below && above > below;
-      menu.style.maxHeight = Math.max(0, upwards ? above : below) + "px";
+      const heightLimit = searchable ? 320 : Infinity;
+      const upwards = Math.min(menu.scrollHeight + 2, heightLimit) > below && above > below;
+      menu.style.maxHeight = Math.max(0, Math.min(upwards ? above : below, heightLimit)) + "px";
       menu.style.top = (upwards ? box.top - menu.offsetHeight - 4 : box.bottom + 4) + "px";
       menu.style.left = Math.max(8, Math.min(box.left, window.innerWidth - menu.offsetWidth - 8)) + "px";
     }
@@ -84,58 +99,75 @@ export function PreferenceSelect<const T extends string | number>({ id, label, o
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
-  }, [open, options.length]);
+  }, [open, searchable, visibleOptions.length]);
 
   useLayoutEffect(() => {
     if (open) document.getElementById(list + "-" + index)?.scrollIntoView({ block: "nearest" });
-  }, [open, index]);
+  }, [open, index, query]);
 
   useEffect(() => {
     if (!open) return;
-    const dismiss = (e: PointerEvent) => {
-      if (!trigger.current?.contains(e.target as Node) && !panel.current?.contains(e.target as Node)) setActive(null);
+    const dismissOutside = (e: PointerEvent) => {
+      if (!trigger.current?.contains(e.target as Node) && !panel.current?.contains(e.target as Node)) dismiss();
     };
-    document.addEventListener("pointerdown", dismiss);
-    return () => document.removeEventListener("pointerdown", dismiss);
+    document.addEventListener("pointerdown", dismissOutside);
+    return () => document.removeEventListener("pointerdown", dismissOutside);
   }, [open]);
 
-  const current = options[selected];
+  const current = options.find(option => option.value === value);
   const shownLabel = valueLabel ?? current?.label ?? value;
   const shownIcon = valueIcon !== undefined ? valueIcon : current?.icon;
   const triggerClass = [compact ? "preference-select compact" : "preference-select", className].filter(Boolean).join(" ");
+  function onKeyDown(e: KeyboardEvent) {
+    if (e.defaultPrevented || e.nativeEvent.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (searchable && (e.key === " " || e.key === "Home" || e.key === "End")) return;
+    // While something plays, Space pauses it, as it does from any button that keeps focus.
+    if (e.key === " " && !open && mediaPlaying()) return;
+    switch (e.key) {
+      case "ArrowDown": setActive(open ? Math.max(0, Math.min(last, index + 1)) : initialIndex); break;
+      case "ArrowUp": setActive(open ? Math.max(0, index - 1) : initialIndex); break;
+      case "Home": setActive(0); break;
+      case "End": setActive(last); break;
+      case "Enter": case " ":
+        if (!open) setActive(initialIndex);
+        else if (index >= 0) choose(index);
+        break;
+      case "Escape": if (!open) return; dismiss(); onClose?.(); break;
+      default: {
+        if (searchable || e.key.length !== 1) return;
+        const match = options.findIndex(option => option.label.toLowerCase().startsWith(e.key.toLowerCase()));
+        if (match < 0) return;
+        // On the closed field a letter only opens the list on its match: it never changes the value by itself.
+        setActive(match);
+      }
+    }
+    e.preventDefault();
+    e.stopPropagation();
+  }
+  const control = {
+    role: "combobox", id: triggerId, "aria-label": label, title, disabled: unavailable,
+    "aria-expanded": open, "aria-controls": open ? list : undefined,
+    "aria-activedescendant": open && index >= 0 ? list + "-" + index : undefined,
+    ref: (node: HTMLButtonElement | HTMLInputElement | null) => { trigger.current = node; },
+    onBlur: dismiss, onKeyDown,
+  };
 
   return <>
-    <button type="button" role="combobox" ref={trigger} id={triggerId} aria-label={label} title={title} disabled={unavailable}
-      aria-expanded={open} aria-controls={open ? list : undefined} aria-activedescendant={open ? list + "-" + index : undefined}
-      className={triggerClass} onBlur={() => setActive(null)}
+    {searchable ? (
+      <div className="relative">
+        <input {...control} type="text" className={`${triggerClass} preference-select-search`} aria-autocomplete="list" autoComplete="off" spellCheck={false}
+          placeholder={String(shownLabel)} value={query} onClick={() => { if (!open) setActive(initialIndex); }}
+          onChange={e => { setQuery(e.currentTarget.value); setActive(0); }} />
+        <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-muted" aria-hidden="true">
+          <Icon name="search" size={13} />
+        </span>
+      </div>
+    ) : <button {...control} type="button" className={triggerClass}
       onMouseDown={e => e.preventDefault()}
       onClick={e => {
         e.currentTarget.focus();
         setActive(open ? null : initialIndex);
         if (open) onClose?.();
-      }}
-      onKeyDown={e => {
-        // A key the page has already acted on, such as ↑ or ↓ stepping to another edit, doesn't also open the list.
-        if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
-        // While something plays, Space pauses it, as it does from any button that keeps focus. Enter and the arrows still open the list.
-        if (e.key === " " && !open && mediaPlaying()) return;
-        switch (e.key) {
-          case "ArrowDown": setActive(open ? Math.min(last, index + 1) : initialIndex); break;
-          case "ArrowUp": setActive(open ? Math.max(0, index - 1) : initialIndex); break;
-          case "Home": setActive(0); break;
-          case "End": setActive(last); break;
-          case "Enter": case " ": if (open) choose(index); else setActive(initialIndex); break;
-          case "Escape": if (!open) return; setActive(null); onClose?.(); break;
-          default: {
-            if (e.key.length !== 1) return;
-            const match = options.findIndex(option => option.label.toLowerCase().startsWith(e.key.toLowerCase()));
-            if (match < 0) return;
-            // On the closed field a letter only opens the list on its match: it never changes the value by itself.
-            setActive(match);
-          }
-        }
-        e.preventDefault();
-        e.stopPropagation();
       }}>
       <span className="preference-select-value">
         {shownIcon && <span className="preference-select-icon">{shownIcon}</span>}
@@ -143,12 +175,12 @@ export function PreferenceSelect<const T extends string | number>({ id, label, o
         {current?.status}
       </span>
       <span className={open ? "-rotate-90" : "rotate-90"}><Icon name="chevron" size={12} /></span>
-    </button>
+    </button>}
     {open && createPortal(<ul ref={panel} role="listbox" id={list} aria-labelledby={triggerId} data-shortcut-overlay className="preference-options"
       onMouseDown={e => e.preventDefault()}>
-      {options.map((option, i) => <Fragment key={option.value}>
+      {visibleOptions.map((option, i) => <Fragment key={option.value}>
         {option.divider && i > 0 && <li role="presentation" className="preference-divider" onMouseDown={e => e.preventDefault()} />}
-        {option.group && option.group !== options[i - 1]?.group && <li role="presentation" className="preference-group" onMouseDown={e => e.preventDefault()}>{option.group}</li>}
+        {option.group && option.group !== visibleOptions[i - 1]?.group && <li role="presentation" className="preference-group" onMouseDown={e => e.preventDefault()}>{option.group}</li>}
         <li id={list + "-" + i} role="option" aria-selected={i === selected} data-detailed={option.detail ? "" : undefined}
           data-active={i === index} onPointerMove={() => setActive(i)} onMouseDown={e => e.preventDefault()} onClick={() => choose(i)}>
           {option.icon && <span className="preference-option-icon">{option.icon}</span>}
@@ -170,8 +202,9 @@ export function PreferenceSelect<const T extends string | number>({ id, label, o
           {i === selected && <span className="preference-option-check"><Icon name="check" size={14} /></span>}
         </li>
       </Fragment>)}
-      {more && <li id={list + "-" + options.length} role="option" aria-selected={false} className="preference-more" data-active={index === options.length}
-        onPointerMove={() => setActive(options.length)} onMouseDown={e => e.preventDefault()} onClick={() => choose(options.length)}>{more.label}</li>}
+      {visibleMore && <li id={list + "-" + visibleOptions.length} role="option" aria-selected={false} className="preference-more" data-active={index === visibleOptions.length}
+        onPointerMove={() => setActive(visibleOptions.length)} onMouseDown={e => e.preventDefault()} onClick={() => choose(visibleOptions.length)}>{visibleMore.label}</li>}
+      {last < 0 && <li role="presentation" className="px-2 py-1.5 text-muted"><span role="status">No matches</span></li>}
     </ul>, layerOf(trigger.current))}
   </>;
 }

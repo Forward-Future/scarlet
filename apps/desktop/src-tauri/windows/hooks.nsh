@@ -2,7 +2,7 @@
 ;
 ; Tauri's default NSIS installer only closes scarlet-desktop.exe before overwriting files.
 ; Background helpers running from $INSTDIR (scarlet-engine.exe, whisper-cli.exe CPU/GPU,
-; ffmpeg.exe, ffprobe.exe, chrome-headless-shell.exe, scarlet-net.exe) can keep file locks
+; ffmpeg.exe, ffprobe.exe, chrome-headless-shell.exe, scarlet-net.exe, scarlet-elevenlabs.exe) can keep file locks
 ; open during an update or reinstall, stalling extraction on whisper-cli.exe or leaving an
 ; older scarlet-engine.exe behind.
 ;
@@ -29,7 +29,7 @@
     StrCpy $1 "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
   _scarlet_ps_ready_${_id}:
   System::Call 'Kernel32::SetEnvironmentVariable(t "SCARLET_INSTDIR", t "$INSTDIR")'
-  nsExec::ExecToLog `"$1" -NoProfile -NonInteractive -WindowStyle Hidden -Command "if (-not $$env:SCARLET_INSTDIR) { exit 0 }; $$dir = [IO.Path]::GetFullPath($$env:SCARLET_INSTDIR).TrimEnd('\','/'); $$own = @('${MAINBINARYNAME}.exe','scarlet-engine.exe','scarlet-net.exe','whisper-cli.exe','whisper-gpu\whisper-cli.exe','ffmpeg.exe','ffprobe.exe','chrome-headless-shell\chrome-headless-shell.exe') | % { $$dir + '\' + $$_ }; for ($$pass = 0; $$pass -lt 3; $$pass++) { $$hits = @(Get-Process -ErrorAction SilentlyContinue | ? { try { $$own -contains $$_.Path } catch { $$false } }); if (-not $$hits.Count) { break }; foreach ($$proc in $$hits) { try { Stop-Process -Id $$proc.Id -Force -ErrorAction SilentlyContinue; $$proc.WaitForExit(2000) | Out-Null } catch {} }; Start-Sleep -Milliseconds 200 }"`
+  nsExec::ExecToLog `"$1" -NoProfile -NonInteractive -WindowStyle Hidden -Command "if (-not $$env:SCARLET_INSTDIR) { exit 0 }; $$dir = [IO.Path]::GetFullPath($$env:SCARLET_INSTDIR).TrimEnd('\','/'); $$own = @('${MAINBINARYNAME}.exe','scarlet-engine.exe','scarlet-net.exe','scarlet-elevenlabs.exe','whisper-cli.exe','whisper-gpu\whisper-cli.exe','ffmpeg.exe','ffprobe.exe','chrome-headless-shell\chrome-headless-shell.exe') | % { $$dir + '\' + $$_ }; for ($$pass = 0; $$pass -lt 3; $$pass++) { $$hits = @(Get-Process -ErrorAction SilentlyContinue | ? { try { $$own -contains $$_.Path } catch { $$false } }); if (-not $$hits.Count) { break }; foreach ($$proc in $$hits) { try { Stop-Process -Id $$proc.Id -Force -ErrorAction SilentlyContinue; $$proc.WaitForExit(2000) | Out-Null } catch {} }; Start-Sleep -Milliseconds 200 }"`
   Pop $0
   System::Call 'Kernel32::SetEnvironmentVariable(t "SCARLET_INSTDIR", i 0)'
   Pop $1

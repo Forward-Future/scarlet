@@ -60,14 +60,14 @@ function isAllowedCandidatePath(
   candidateReal: string,
   opts: { inAllowedRoot: boolean; fromMediaRow?: boolean },
 ): boolean {
+  const top = relative(libraryReal, candidateReal).split(sep)[0] ?? "";
+  if (top === "elevenlabs.env" || top.startsWith(".elevenlabs-sign-in-")) return false;
   if (opts.inAllowedRoot) return true;
   if (!isInsideDir(libraryReal, candidateReal)) return true;
   if (isInsideProjectMediaDir(libraryReal, candidateReal)) return true;
   // A linked media row explicitly registered in SQLite may point anywhere readable,
   // except Scarlet's own database / token / transfer control files.
   if (opts.fromMediaRow) {
-    const rel = relative(libraryReal, candidateReal);
-    const top = rel.split(sep)[0] ?? "";
     if (!["scarlet.db", "scarlet.db-wal", "scarlet.db-shm", "access-token", "device-transfers", "tmp"].includes(top)) {
       return true;
     }

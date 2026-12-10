@@ -3,22 +3,37 @@ import { extname, join } from "node:path";
 import { isMultipartRequest, parseMultipartRequest } from "@remix-run/multipart-parser/future";
 import { Hono } from "hono";
 import { z } from "zod/v3";
-import { CreateNoteRequest, UpdateNoteRequest } from "@scarlet/shared";
+import { CreateNoteRequest, ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_RETRY_RECORDING, ELEVENLABS_SIGN_IN_REQUIRED,
+  LIVE_DICTATION_RECORD_AGAIN, LIVE_DICTATION_SETTINGS_CHANGED, UpdateNoteRequest } from "@scarlet/shared";
 import { Author, newId, Note } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
-import { badRequest, HttpError } from "../errors.js";
+import { badRequest, conflict, HttpError } from "../errors.js";
 import { actorFor } from "../services/activity.js";
 import { createNote } from "../services/notes.js";
 import { requestAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
 import { notify } from "../services/notify.js";
 import { readDictation } from "../transcribe/dictation.js";
+import { ElevenLabsAuthorizationError } from "../transcribe/elevenlabs.js";
+import { elevenLabsSetup, liveDictationRevision } from "../transcribe/elevenlabsSetup.js";
 import { getDictationProvider } from "../transcribe/index.js";
 import { jsonBody, multipartError, requireProjectHeader, requireScoped } from "./util.js";
 
 const NO_SPEECH = "Didn’t catch any words. Try again, or type it.";
-const NOT_CONFIGURED = "To use voice, select and configure OpenAI or local whisper.cpp transcription in Settings.";
+const NOT_CONFIGURED = "To use voice, set up speech transcription in Settings.";
+
+function liveDictationPolicy(ctx: Ctx, expected: string) {
+  const policy = ctx.repos.settings.transcriptionPolicy();
+  if (policy.settings.provider !== "elevenlabs" || !policy.settings.elevenLabs?.liveDictation ||
+    expected.split("/", 1)[0] !== String(policy.revision)) {
+    throw conflict(LIVE_DICTATION_SETTINGS_CHANGED, LIVE_DICTATION_RECORD_AGAIN);
+  }
+  if (expected !== liveDictationRevision(policy.revision, elevenLabsSetup(ctx, false))) {
+    throw conflict(ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_RETRY_RECORDING);
+  }
+  return policy;
+}
 
 /** Keep only the dictation audio, enforcing the upload limits even on fields we discard. */
 export async function readVoiceRecording(request: Request, maxBytes = 64 * 1024 * 1024) {
@@ -75,8 +90,11 @@ export function noteRoutes(ctx: Ctx) {
    * give an instruction). The audio is transcribed and discarded.
    */
   r.post("/speech", async (c) => {
+    const expectedConnection = c.req.query("elevenLabsConnection");
+    if (expectedConnection !== undefined) liveDictationPolicy(ctx, expectedConnection);
     const { audio, ext } = await readVoiceRecording(c.req.raw);
-    const provider = getDictationProvider(ctx);
+    const policy = expectedConnection === undefined ? undefined : liveDictationPolicy(ctx, expectedConnection);
+    const provider = getDictationProvider(ctx, policy);
     if (!provider) throw badRequest("transcription_not_configured", NOT_CONFIGURED);
     const abs = join(ctx.paths.tmp, `${newId("speech")}${ext}`);
     const wav = join(ctx.paths.tmp, `${newId("speech")}.wav`);
@@ -85,6 +103,12 @@ export function noteRoutes(ctx: Ctx) {
       const text = await readDictation(ctx, provider, { audioPath: abs, wavPath: wav, signal: c.req.raw.signal });
       if (!text) throw badRequest("no_speech", NO_SPEECH);
       return c.json({ text });
+    } catch (error) {
+      if (policy?.signal.aborted) throw conflict(LIVE_DICTATION_SETTINGS_CHANGED, LIVE_DICTATION_RECORD_AGAIN);
+      if (!(error instanceof ElevenLabsAuthorizationError)) throw error;
+      if (!error.browserSignIn) throw badRequest("elevenlabs_authorization_failed", error.message);
+      if (!c.var.editor) throw badRequest("elevenlabs_authorization_failed", "Sign in to ElevenLabs again on the computer that holds this project.");
+      throw badRequest(ELEVENLABS_SIGN_IN_REQUIRED, error.message);
     } finally {
       await rm(abs, { force: true });
       await rm(wav, { force: true });

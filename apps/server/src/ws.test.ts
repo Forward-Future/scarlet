@@ -88,6 +88,13 @@ it("refuses a connection with no token or a wrong one, and says so in the log", 
   expect(ws()).toEqual(["[ws] refused a connection: missing or invalid token"]);
 });
 
+it("allows live dictation only from the editor and only when enabled", async () => {
+  expect(await upgrade(`GET /ws/dictation?token=${accessToken(workspace.ctx)} HTTP/1.1`)).toBe("HTTP/1.1 401 Unauthorized");
+  const request = `GET /ws/dictation?token=${editorToken(workspace.ctx)} HTTP/1.1`;
+  expect(await upgrade(request, [`${PEER_HEADER}: 1`])).toBe("HTTP/1.1 401 Unauthorized");
+  expect(await upgrade(request)).toBe("HTTP/1.1 409 Conflict");
+});
+
 it("accepts the access token in the address or in an Authorization header", async () => {
   await client();
   await client("", { Authorization: `Bearer ${accessToken(workspace.ctx)}` });

@@ -57,11 +57,15 @@ export class SettingsRepo {
     const defaultProvider = typeof this.defaultProvider === "function" ? this.defaultProvider() : this.defaultProvider;
     if (this.cache && this.raw === row?.json && this.revision === revision && this.cachedDefault === defaultProvider) return this.cache;
     const defaults = { ...DEFAULT_SETTINGS_INPUT, transcription: { provider: defaultProvider } };
-    const settings = ServerSettings.parse(deepMerge(defaults, row ? JSON.parse(row.json) : {}));
+    const saved = row ? JSON.parse(row.json) : {};
+    if (saved.transcription?.elevenLabs === null) delete saved.transcription.elevenLabs;
+    const settings = ServerSettings.parse(deepMerge(defaults, saved));
     // Transcription can't be turned off any more: an "Off" saved before goes back to the engine Scarlet ships with.
     // "none" stays only for a build that has no engine to run, where it says transcription is unavailable.
     if (settings.transcription.provider === "none") settings.transcription.provider = defaultProvider;
-    const revoke = this.cache && (this.revision !== revision || settings.transcription.provider !== this.cache.transcription.provider);
+    const prior = this.cache?.transcription;
+    const transcription = settings.transcription;
+    const revoke = prior && (this.revision !== revision || transcription.provider !== prior.provider);
     this.cache = settings;
     this.cachedDefault = defaultProvider;
     this.raw = row?.json;
@@ -69,7 +73,11 @@ export class SettingsRepo {
     if (revoke) {
       const previous = this.transcriptionController;
       this.transcriptionController = new AbortController();
-      previous.abort(conflict("transcription_settings_changed", "Transcription stopped because the provider changed in Settings or a different local model was selected."));
+      const optionsChanged = prior.provider === "elevenlabs" && transcription.provider === prior.provider &&
+        (transcription.language !== prior.language || JSON.stringify(transcription.elevenLabs) !== JSON.stringify(prior.elevenLabs));
+      previous.abort(conflict("transcription_settings_changed", optionsChanged
+        ? "Transcription stopped because its settings changed."
+        : "Transcription stopped because the provider changed in Settings or a different local model was selected."));
     }
     return this.cache;
   }
@@ -85,9 +93,14 @@ export class SettingsRepo {
         patch = { ...patch, render: { ...render, concurrencyChosen: render.concurrency === null ? null : true } };
       }
       const merged = ServerSettings.parse(deepMerge(previous as unknown as Record<string, unknown>, patch));
+      // The settings trigger distinguishes an explicit clear from a field an older writer left out.
+      const transcription = patch.transcription as Record<string, unknown> | undefined;
+      const saved = transcription?.elevenLabs === null
+        ? { ...merged, transcription: { ...merged.transcription, elevenLabs: null } }
+        : merged;
       // A first save also passes through the policy revision trigger.
       if (this.raw === undefined) this.db.prepare("INSERT INTO settings (id, json) VALUES (1, ?)").run(JSON.stringify(previous));
-      this.db.prepare("UPDATE settings SET json = ? WHERE id = 1").run(JSON.stringify(merged));
+      this.db.prepare("UPDATE settings SET json = ? WHERE id = 1").run(JSON.stringify(saved));
     });
     return this.get();
   }
