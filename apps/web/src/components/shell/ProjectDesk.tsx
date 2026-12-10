@@ -7,6 +7,8 @@ import { blurOnPointerClick, useHotkeys } from "../../lib/hotkeys";
 import { useDeviceList } from "../../lib/linkedDevices";
 import { player } from "../../lib/player";
 import { captureProjectPlace } from "../../lib/updatePlace";
+import { useUiStore } from "../../stores/ui";
+import { BootSplash } from "./BootSplash";
 import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
 import {
@@ -56,8 +58,26 @@ function useCatalog() {
 
 type Command = { sequence: number; playing: boolean };
 
-/** The rail follows the route. The monitors live outside it so switching the rail keeps their streams and clocks. */
+/** Tabs belong to this window. Opening a linked project must not adopt that computer's preference. */
 export function ProjectDesk() {
+  const here = useUiStore(s => s.alphaFeaturesLoaded ? s.alphaFeatures.projectTabs : undefined);
+  const [localChoice, setLocalChoice] = useState<boolean>();
+  useEffect(() => {
+    if (!activeDevice) return;
+    let live = true;
+    void clientForDevice().settings().then(({ settings }) => {
+      if (live) setLocalChoice(settings.alphaFeatures?.projectTabs === true);
+    }).catch(() => { if (live) setLocalChoice(false); });
+    return () => { live = false; };
+  }, []);
+  const enabled = activeDevice ? localChoice : here;
+  // Resolve the layout before opening a project so a late settings response never opens it twice.
+  if (enabled === undefined) return <BootSplash />;
+  return enabled ? <TabbedProjects /> : <ProjectLayout />;
+}
+
+/** The rail follows the route. The monitors live outside it so switching the rail keeps their streams and clocks. */
+function TabbedProjects() {
   const { id = "" } = useParams();
   const navigate = useNavigate();
   const location = useLocation();

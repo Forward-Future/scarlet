@@ -57,6 +57,7 @@ it("opens Settings over a project on another computer, and goes back to it, with
   useAuthStore.setState({ status: "ready", bootstrap: async () => {} });
   const { useProjectStore } = await import("./stores/project");
   const db = buildDb(), project = db.projects.find(p => p.id === PRJ)!;
+  const localSettings = vi.spyOn(client.localApi(), "settings").mockResolvedValue({ settings: db.settings });
   useProjectStore.setState({ load: async () => {}, status: "ready", current: { id: PRJ, project, timeline: db.timelines[project.head!]!,
     media: project.media, changes: [], notes: [], renders: [], tasks: [], taskEvents: {} } });
 
@@ -66,9 +67,11 @@ it("opens Settings over a project on another computer, and goes back to it, with
   const root = createRoot(container);
   await act(async () => root.render(<App platform="macos" />));
   try {
-    await vi.waitFor(async () => { await act(async () => {}); expect(container.querySelector(".project-desk-editor")?.textContent).toBe("The project"); }, 20_000);
+    await vi.waitFor(async () => { await act(async () => {}); expect(container.textContent).toBe("The project"); }, 20_000);
+    expect(container.querySelector('[role="tablist"]')).toBeNull();
     await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: ",", metaKey: true, cancelable: true })); });
     await vi.waitFor(async () => { await act(async () => {}); expect(container.textContent).toBe("Back to project"); }, 20_000);
+    localSettings.mockResolvedValue({ settings: { ...db.settings, alphaFeatures: { ...db.settings.alphaFeatures, projectTabs: true } } });
     await act(async () => container.querySelector("a")!.click());
     await vi.waitFor(async () => { await act(async () => {}); expect(container.querySelector(".project-desk-editor")?.textContent).toBe("The project"); });
     expect(container.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("aria-label")).toBe(project.name);

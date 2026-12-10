@@ -174,7 +174,7 @@ it("loads cleanly and strips retired alpha feature switches saved by earlier bui
   const res = await app.app.request("/api/settings", { headers: { Authorization: `Bearer ${accessToken(app.ctx)}` } });
   expect(res.status).toBe(200);
   const body = (await res.json()) as { settings: ServerSettings };
-  expect(body.settings.alphaFeatures).toEqual({ learnFromVideos: false });
+  expect(body.settings.alphaFeatures).toEqual({ learnFromVideos: false, projectTabs: false });
 });
 
 it("enables prompt suggestions for new and existing libraries and remembers an explicit opt-out", async () => {
@@ -187,14 +187,17 @@ it("enables prompt suggestions for new and existing libraries and remembers an e
   expect((await save({ promptSuggestions: true })).settings.promptSuggestions).toBe(true);
 });
 
-it("defaults to Learn from videos off and preserves choices across settings changes", async () => {
-  expect(app.ctx.settings().alphaFeatures).toEqual({ learnFromVideos: false });
+it("defaults project tabs and learning to off and preserves independent alpha choices", async () => {
+  expect(app.ctx.settings().alphaFeatures).toEqual({ learnFromVideos: false, projectTabs: false });
   expect((await save({ alphaFeatures: { learnFromVideos: true } })).status).toBe(200);
   await save({ transcription: { language: "fr" } });
-  expect(app.ctx.settings().alphaFeatures).toEqual({ learnFromVideos: true });
-  expect((await save({ alphaFeatures: { learnFromVideos: false } })).settings.alphaFeatures).toEqual({
-    learnFromVideos: false,
-  });
+  expect(app.ctx.settings().alphaFeatures).toEqual({ learnFromVideos: true, projectTabs: false });
+  await save({ alphaFeatures: { projectTabs: true } });
+  expect(app.ctx.settings().alphaFeatures).toEqual({ learnFromVideos: true, projectTabs: true });
+  await save({ alphaFeatures: { learnFromVideos: false } });
+  expect(app.ctx.settings().alphaFeatures).toEqual({ learnFromVideos: false, projectTabs: true });
+  await save({ alphaFeatures: { projectTabs: false } });
+  expect(app.ctx.settings().alphaFeatures).toEqual({ learnFromVideos: false, projectTabs: false });
 });
 
 it("counts real human editing requests across projects, excluding pre-seeded sample and background tasks", async () => {

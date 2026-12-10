@@ -41,17 +41,19 @@ let root: ReturnType<typeof createRoot>;
 function Rail() {
   const current = useProjectStore(s => s.current!);
   const { search } = useLocation();
-  const { expandGrid: expand, reportStatus } = useContext(ProjectDeskContext)!;
+  const desk = useContext(ProjectDeskContext);
+  const expand = desk?.expandGrid;
   useLayoutEffect(() => useUiStore.getState().openDraft(current.id), [current.id]);
   return <>
     <output>{current.project.name}{search}</output>
-    <button onClick={() => reportStatus({ id: current.id, need: 12, working: true })}>Update review</button>
+    <button onClick={() => desk?.reportStatus({ id: current.id, need: 12, working: true })}>Update review</button>
     {expand && <button onClick={expand}>Review</button>}
   </>;
 }
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  useUiStore.getState().setAlphaFeatures({ projectTabs: true });
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -173,6 +175,9 @@ it("shows the live rail count in the active tab and monitor while another edit i
 
 it("leaves the linked computer when opening a local copy of the same project", async () => {
   computer.active = "11111111-2222-3333-4444-555555555555";
+  useUiStore.getState().setAlphaFeatures({ projectTabs: false });
+  const { settings } = await api.settings();
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: { ...settings, alphaFeatures: { ...settings.alphaFeatures, projectTabs: true } } });
   const move = vi.spyOn(window.location, "replace").mockImplementation(() => {});
   const [first] = await open();
   expect(tabs()).toHaveLength(2);
@@ -180,4 +185,22 @@ it("leaves the linked computer when opening a local copy of the same project", a
   await click(tabs()[0]);
   expect(move).toHaveBeenCalledWith("/p/" + first!.id);
   expect(loadTabs().tabs.map(t => t.device)).toEqual([undefined, computer.active]);
+});
+
+it("leaves the normal editor and saved session alone when the alpha is off", async () => {
+  useUiStore.getState().setAlphaFeatures({});
+  const [first] = await open(2);
+  expect(useProjectStore.getState().current?.id).toBe(first!.id);
+  expect(container.querySelector("output")).toBeTruthy();
+  expect(tabs()).toHaveLength(0);
+  expect(container.querySelector(".project-desk-body")).toBeNull();
+  expect(loadTabs().tabs.map(t => t.name)).toEqual(["First", "Second"]);
+});
+
+it("falls back to the normal editor if the linked project's local preference cannot be read", async () => {
+  computer.active = "11111111-2222-3333-4444-555555555555";
+  vi.spyOn(api, "settings").mockRejectedValue(new Error("Unavailable"));
+  await open();
+  expect(container.querySelector("output")).toBeTruthy();
+  expect(tabs()).toHaveLength(0);
 });
