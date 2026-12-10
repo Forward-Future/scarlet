@@ -26,8 +26,8 @@ let allowed: boolean;
 let fetchGoogle: ReturnType<typeof vi.fn<typeof fetch>>;
 const library = () => workspace.ctx.paths.media(projectId);
 const part = () => join(library(), `.drive-${first.importId}.part`);
-const open = () => {
-  workspace = createApp({ dataDir: folder, skillsSeedDir: join(folder, "empty"), env: {}, log: () => {} });
+const open = (env: NodeJS.ProcessEnv = {}) => {
+  workspace = createApp({ dataDir: folder, skillsSeedDir: join(folder, "empty"), env, log: () => {} });
   workspace.ctx.speakers.beside = false;
   vi.spyOn(workspace.ctx.render, "probeMedia").mockResolvedValue({ duration: 0, hasAudio: false, kind: "image" });
 };
@@ -139,6 +139,23 @@ it("pauses a running job, protects its partial from cleanup, and resumes it afte
   await vi.waitFor(async () => expect(await list()).toEqual([]));
   expect(new Headers(fetchGoogle.mock.calls.at(-1)![1]?.headers).get("Range")).toBe("bytes=4-");
   expect(workspace.ctx.repos.projects.listMedia(projectId)).toMatchObject([{ hash: checksum }]);
+});
+
+it("does not grant a replacement ElevenLabs workspace access to a queued Drive import", async () => {
+  await workspace.ctx.close();
+  open({ ELEVENLABS_API_KEY: "previous", ELEVENLABS_TRANSCRIPTION_MODEL: "recording" });
+  workspace.ctx.repos.settings.update({ transcription: { provider: "elevenlabs" } });
+  fetchGoogle.mockResolvedValueOnce(new Response(null, { status: 403 }));
+  await select();
+  await vi.waitFor(async () => expect(await list()).toMatchObject([{ state: "failed" }]));
+  await workspace.ctx.close();
+  open({ ELEVENLABS_API_KEY: "replacement", ELEVENLABS_TRANSCRIPTION_MODEL: "recording" });
+  fetchGoogle.mockResolvedValueOnce(metadata()).mockResolvedValueOnce(new Response(bytes));
+  await change("resume");
+  await vi.waitFor(async () => expect(await list()).toEqual([]));
+  const [media] = workspace.ctx.repos.projects.listMedia(projectId);
+  expect(media?.hash).toBe(checksum);
+  expect(media?.transcriptionOnImport).toBeUndefined();
 });
 
 it("lets the next file finish after a permissions failure and retries the failed selection", async () => {

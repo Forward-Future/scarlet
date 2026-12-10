@@ -149,6 +149,10 @@ export const Task = z.object({
       transcriptionProvider: z.string().max(40).optional(),
       /** The service a transcription ran with, so a run cut off by a quit starts again by itself only with that service. */
       transcribedWith: z.string().max(40).optional(),
+      /** The workspace authorized for this recording. A later sign-in cannot authorize a queued upload. */
+      transcriptionWorkspace: z.string().optional(),
+      /** Set durably before sending a billable recording. Recovery may reuse saved words but must not send it again. */
+      elevenLabsUploadStarted: z.boolean().optional(),
       /** The local engine that ran, when this was a configured local transcription. */
       localModel: LocalTranscriptionModel.optional(),
       noteIds: z.array(Id).optional(),

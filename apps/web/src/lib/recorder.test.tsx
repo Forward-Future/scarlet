@@ -557,6 +557,29 @@ function audioThatHears(initial = 0) {
   return { state, close, feed };
 }
 
+it.each(["blur", "pagehide", "visibilitychange"])("cancels a click to start live dictation if %s precedes microphone access", async event => {
+  audioThatHears(0.2);
+  const startStream = vi.fn<StartRecorderStream>();
+  const el = document.createElement("div");
+  await act(async () => root!.unmount());
+  root = createRoot(el);
+  await act(async () => root!.render(<MicButton startStream={startStream} onResult={result} />));
+  await act(async () => el.querySelector<HTMLButtonElement>("button[aria-pressed]")!.click());
+  expect(el.textContent).toContain("Starting microphone");
+  await act(async () => {
+    if (event === "visibilitychange") {
+      vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+      document.dispatchEvent(new Event(event));
+    } else window.dispatchEvent(new Event(event));
+  });
+  await act(async () => grant(stream));
+  expect(stopTrack).toHaveBeenCalledOnce();
+  expect(startRecording).not.toHaveBeenCalled();
+  expect(startStream).not.toHaveBeenCalled();
+  expect(result).not.toHaveBeenCalled();
+  expect(el.querySelector("button[aria-pressed=false]")).not.toBeNull();
+});
+
 it.each(["stop", "Escape", "Escape before stop completes"])("handles a live preview interruption followed by %s", async action => {
   const audio = audioThatHears(0.2);
   const now = vi.spyOn(performance, "now").mockReturnValue(1000);

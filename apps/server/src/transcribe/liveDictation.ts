@@ -7,17 +7,17 @@ import { bearerToken, isEditorSession, resolveToken } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { PEER_HEADER } from "../devices/origin.js";
 import { spokenTimesToClocks } from "./dictationHints.js";
-import { elevenLabsConnectionSignal, elevenLabsCredential, elevenLabsSetup, liveDictationRevision } from "./elevenlabsSetup.js";
+import { elevenLabsConnectionSignal, elevenLabsCredential, elevenLabsWorkspaceRevision, liveDictationRevision } from "./elevenlabsSetup.js";
 
 function liveOptions(ctx: Ctx) {
-  const policy = ctx.repos.settings.transcriptionPolicy();
+  const policy = ctx.repos.settings.liveDictationPolicy();
   const { provider, elevenLabs, language } = policy.settings;
   const modelId = ctx.env.elevenLabsLiveModel;
   if (provider !== "elevenlabs" || !elevenLabs?.liveDictation || !modelId) return;
-  const { key, source } = elevenLabsCredential(ctx);
+  const { key, source, workspaceRevision } = elevenLabsCredential(ctx);
   if (!key) return;
-  return { key, browserSignIn: source === "browser", modelId,
-    revision: liveDictationRevision(policy.revision, elevenLabsSetup(ctx, false)),
+  return { key, workspaceRevision, browserSignIn: source === "browser", modelId,
+    revision: liveDictationRevision(policy.revision, workspaceRevision),
     policySignal: policy.signal,
     connectionSignal: elevenLabsConnectionSignal(ctx),
     languageCode: language && language !== "auto" ? language : undefined, keyterms: elevenLabs.keyterms };
@@ -30,7 +30,7 @@ export function localDictationSocket(ctx: Ctx) {
     const token = url.searchParams.get("token") ?? bearerToken(request.headers.authorization);
     const editor = token && request.headers[PEER_HEADER] !== "1" && resolveToken(ctx, token) && isEditorSession(ctx, token);
     const options = editor && liveOptions(ctx);
-    if (!options || active || ctx.shutdown.aborted) {
+    if (!options || url.searchParams.get("elevenLabsConnection") !== options.revision || active || ctx.shutdown.aborted) {
       socket.end(`HTTP/1.1 ${editor ? "409 Conflict" : "401 Unauthorized"}\r\nConnection: close\r\n\r\n`);
       return;
     }
@@ -50,7 +50,7 @@ export function localDictationSocket(ctx: Ctx) {
 }
 
 function streamDictation(ctx: Ctx, ws: WebSocket,
-  { key, browserSignIn, revision, policySignal, connectionSignal, ...options }: NonNullable<ReturnType<typeof liveOptions>>) {
+  { key, workspaceRevision, browserSignIn, revision, policySignal, connectionSignal, ...options }: NonNullable<ReturnType<typeof liveOptions>>) {
   let source: RealtimeConnection | undefined;
   let ready = false;
   let finishing = false;
@@ -90,9 +90,9 @@ function streamDictation(ctx: Ctx, ws: WebSocket,
     if (closed) return false;
     // Another engine can change and restore consent between packets. Reading the durable revision
     // aborts this session's signal even when the current settings look the same.
-    ctx.repos.settings.transcriptionPolicy();
+    ctx.repos.settings.liveDictationPolicy();
     if (closed) return false;
-    if (elevenLabsCredential(ctx).key !== key) {
+    if (elevenLabsWorkspaceRevision(ctx) !== workspaceRevision) {
       connectionChanged();
       return false;
     }

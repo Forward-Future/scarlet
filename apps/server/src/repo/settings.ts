@@ -32,6 +32,8 @@ export class SettingsRepo {
   private cache: ServerSettings | null = null;
   private raw?: string;
   private revision = 0;
+  private liveRevision = 0;
+  private liveController = new AbortController();
   private cachedDefault?: LocalProvider;
   private transcriptionController = new AbortController();
 
@@ -42,6 +44,10 @@ export class SettingsRepo {
     const settings = this.get().transcription;
     return { settings, revision: this.revision, signal: this.transcriptionSignal };
   }
+  liveDictationPolicy(): ReturnType<SettingsRepo["transcriptionPolicy"]> {
+    const settings = this.get().transcription;
+    return { settings, revision: this.liveRevision, signal: this.liveController.signal };
+  }
   constructor(private readonly db: Db, private readonly defaultProvider: DefaultProvider = "none") {}
 
   telemetryPreference(): { enabled: boolean; revision: number } {
@@ -51,11 +57,13 @@ export class SettingsRepo {
   }
 
   get(): ServerSettings {
-    const row = this.db.prepare("SELECT json, transcription_revision FROM settings WHERE id = 1").get() as
-      { json: string; transcription_revision: number } | undefined;
+    const row = this.db.prepare("SELECT json, transcription_revision, live_dictation_revision FROM settings WHERE id = 1").get() as
+      { json: string; transcription_revision: number; live_dictation_revision: number } | undefined;
     const revision = row?.transcription_revision ?? 0;
+    // Both counters only increase. Live recordings depend on both file settings and microphone consent.
+    const liveRevision = revision + (row?.live_dictation_revision ?? 0);
     const defaultProvider = typeof this.defaultProvider === "function" ? this.defaultProvider() : this.defaultProvider;
-    if (this.cache && this.raw === row?.json && this.revision === revision && this.cachedDefault === defaultProvider) return this.cache;
+    if (this.cache && this.raw === row?.json && this.revision === revision && this.liveRevision === liveRevision && this.cachedDefault === defaultProvider) return this.cache;
     const defaults = { ...DEFAULT_SETTINGS_INPUT, transcription: { provider: defaultProvider } };
     const saved = row ? JSON.parse(row.json) : {};
     if (saved.transcription?.elevenLabs === null) delete saved.transcription.elevenLabs;
@@ -66,10 +74,17 @@ export class SettingsRepo {
     const prior = this.cache?.transcription;
     const transcription = settings.transcription;
     const revoke = prior && (this.revision !== revision || transcription.provider !== prior.provider);
+    const revokeLive = prior && (revoke || this.liveRevision !== liveRevision);
+    this.liveRevision = liveRevision;
     this.cache = settings;
     this.cachedDefault = defaultProvider;
     this.raw = row?.json;
     this.revision = revision;
+    if (revokeLive) {
+      const previous = this.liveController;
+      this.liveController = new AbortController();
+      previous.abort(conflict("transcription_settings_changed", "Dictation stopped because its settings changed."));
+    }
     if (revoke) {
       const previous = this.transcriptionController;
       this.transcriptionController = new AbortController();

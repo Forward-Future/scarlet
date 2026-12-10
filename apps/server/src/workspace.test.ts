@@ -26,6 +26,7 @@ import { previewPictures } from "./services/previewPictures.js";
 import { createTask, migrateDialogueOperations, appendTaskEvent, cancelTask, saveTask } from "./services/tasks.js";
 import { sharedDialogueDetector } from "./services/dialogueDetections.js";
 import { continueReadyRuns, continueWhenReady, recoverTasks } from "./services/taskRecovery.js";
+import { ElevenLabsProvider } from "./transcribe/elevenlabs.js";
 import { OpenAIProvider } from "./transcribe/openai.js";
 import { importTranscriptionPolicy } from "./transcribe/index.js";
 import { WhisperCppProvider } from "./transcribe/whispercpp.js";
@@ -229,6 +230,34 @@ it.each(["unchanged", "revoked", "legacy"])("recovers a paused import with %s tr
     expect(workspace.ctx.repos.projects.getMedia(media.id)?.status).toBe("ready");
     expect(cloud).toHaveBeenCalledTimes(consent === "unchanged" ? 1 : 0);
     expect(workspace.ctx.repos.tasks.count()).toBe(consent === "unchanged" ? 1 : 0);
+  } finally { cloud.mockRestore(); }
+});
+
+it.each(["unchanged", "changed", "legacy"])("resumes a paused import after restart with the ElevenLabs workspace %s", async condition => {
+  const env = { ELEVENLABS_API_KEY: "first-workspace", ELEVENLABS_TRANSCRIPTION_MODEL: "recording" };
+  await workspace.ctx.close();
+  workspace = openWorkspace({}, env);
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ transcription: { provider: "elevenlabs" } });
+  await api("PATCH", projectsPath(), { mediaPaused: true });
+  vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ duration: 1, hasAudio: true, kind: "audio" });
+  const source = join(directory, "interview.wav");
+  writeFileSync(source, "fixture");
+  const { media } = await (await api("POST", projectsPath() + "/media/import", { path: source })).json();
+  expect(media).toMatchObject({ status: "ingesting", transcriptionOnImport: "elevenlabs", transcriptionWorkspaceOnImport: expect.any(String) });
+  expect(JSON.stringify(media)).not.toContain(env.ELEVENLABS_API_KEY);
+  await Promise.all([...ctx.pending]);
+  if (condition === "legacy") ctx.db.prepare("UPDATE media SET json = json_remove(json, '$.transcriptionWorkspaceOnImport') WHERE id = ?").run(media.id);
+  await ctx.close();
+  if (condition === "changed") env.ELEVENLABS_API_KEY = "second-workspace";
+  const cloud = vi.spyOn(ElevenLabsProvider.prototype, "transcribe").mockResolvedValue({ segments: [] });
+  try {
+    workspace = openWorkspace({}, env);
+    await api("PATCH", projectsPath(), { mediaPaused: false });
+    await Promise.all([...workspace.ctx.pending]);
+    expect(workspace.ctx.repos.projects.getMedia(media.id)?.status).toBe("ready");
+    expect(cloud).toHaveBeenCalledTimes(condition === "unchanged" ? 1 : 0);
+    expect(workspace.ctx.repos.tasks.count()).toBe(condition === "unchanged" ? 1 : 0);
   } finally { cloud.mockRestore(); }
 });
 
@@ -2293,7 +2322,7 @@ it("resumes a legacy interruption from its saved edits, answers and scanned rang
   for (const { name } of ctx.db.prepare("SELECT name FROM sqlite_schema WHERE type='trigger' AND name GLOB 'review_revision_*'").all() as { name: string }[]) {
     ctx.db.exec(`DROP TRIGGER ${name}`);
   }
-  ctx.db.exec("DROP TABLE engines; DROP TABLE learnings; DROP TABLE task_usage; DROP TRIGGER transcription_provider_changed; DROP TRIGGER elevenlabs_transcription_policy; ALTER TABLE settings DROP COLUMN transcription_revision;");
+  ctx.db.exec("DROP TABLE engines; DROP TABLE learnings; DROP TABLE task_usage; DROP TRIGGER transcription_provider_changed; DROP TRIGGER elevenlabs_transcription_policy; ALTER TABLE settings DROP COLUMN live_dictation_revision; ALTER TABLE settings DROP COLUMN transcription_revision;");
   ctx.db.exec("ALTER TABLE projects DROP COLUMN completed_threads; DROP TABLE source_cache_requests; ALTER TABLE projects DROP COLUMN media_paused; DROP TABLE dialogue_scan_pages; DROP INDEX renders_pending; ALTER TABLE projects DROP COLUMN review_revision; DROP TABLE storage_purges;");
   ctx.db.exec("DROP TRIGGER telemetry_preference_changed; ALTER TABLE settings DROP COLUMN telemetry_revision;");
   ctx.db.pragma("user_version = 10");

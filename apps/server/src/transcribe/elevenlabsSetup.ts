@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
-import { accessSync, chmodSync, constants, readFileSync, statSync } from "node:fs";
-import { mkdtemp, rename, rm } from "node:fs/promises";
+import { createHmac, randomUUID } from "node:crypto";
+import { accessSync, chmodSync, closeSync, constants, fstatSync, openSync, readFileSync, statSync } from "node:fs";
+import { appendFile, mkdtemp, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { getAsset, isSea } from "node:sea";
 import { parseEnv, promisify } from "node:util";
 import { findOnPath } from "@scarlet/agent";
-import { elevenLabsConnectionRevision, ElevenLabsBatchModel, type ElevenLabsTranscriptionSetup } from "@scarlet/shared";
+import { ElevenLabsBatchModel, type ElevenLabsTranscriptionSetup } from "@scarlet/shared";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
 import { restrictWindowsAccess } from "../privateStorage.js";
@@ -34,15 +35,52 @@ function preparedCatalog() {
 
 const catalog = preparedCatalog();
 
-function readKey(path: string): string | undefined {
-  try { return parseEnv(readFileSync(path, "utf8")).ELEVENLABS_API_KEY?.trim() || undefined; }
-  catch { return undefined; }
+function savedCredential(path: string) {
+  // The sign-in helper installs each credential by rename. Read its key and metadata from the same file.
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const env = parseEnv(readFileSync(fd, "utf8"));
+    const suffix = env.SCARLET_ELEVENLABS_WORKSPACE_SUFFIX;
+    return {
+      key: env.ELEVENLABS_API_KEY?.trim() || undefined,
+      session: env.SCARLET_ELEVENLABS_SESSION,
+      workspaceName: suffix && /^[a-zA-Z0-9_-]{6}$/.test(suffix) ? `Workspace …${suffix}` : undefined,
+      browserConnectedAt: Math.trunc(fstatSync(fd).mtimeMs),
+    };
+  } catch (error) {
+    // Only an absent file means the editor intended to use the environment credential.
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return { key: undefined };
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 export function elevenLabsCredential(ctx: Ctx) {
-  const saved = readKey(credentialFile(ctx));
-  return saved ? { key: saved, source: "browser" as const }
-    : { key: ctx.env.elevenLabsKey, source: ctx.env.elevenLabsKey ? "environment" as const : "disconnected" as const };
+  const saved = savedCredential(credentialFile(ctx));
+  const key = saved ? saved.key : ctx.env.elevenLabsKey;
+  const source = !key ? "disconnected" : saved ? "browser" : "environment";
+  // A library-local reference can survive restarts without saving the credential in projects or tasks.
+  // A new browser sign-in retires old work even when the helper returns the same key.
+  const workspaceRevision = key && createHmac("sha256", key)
+    .update(JSON.stringify(["elevenlabs:v1", ctx.paths.root, source, saved?.session])).digest("hex");
+  return { key, source, workspaceRevision, workspaceName: saved?.workspaceName, browserConnectedAt: saved?.browserConnectedAt } as const;
+}
+
+export function elevenLabsWorkspaceRevision(ctx: Ctx) {
+  return elevenLabsCredential(ctx).workspaceRevision;
+}
+
+/** The onboard command returns no workspace name. Save just enough of the workspace ID to distinguish sign-ins. */
+async function workspaceSuffix(key: string, shutdown: AbortSignal) {
+  try {
+    const response = await fetch("https://api.elevenlabs.io/v1/user", {
+      headers: { "xi-api-key": key }, redirect: "error", signal: AbortSignal.any([shutdown, AbortSignal.timeout(3000)]),
+    });
+    if (!response.ok) return;
+    const id = z.object({ workspace_id: z.string().regex(/^[a-zA-Z0-9_-]{7,128}$/) }).safeParse(await response.json()).data?.workspace_id;
+    if (id && id !== key) return id.slice(-6);
+  } catch { /* Many restricted keys cannot read profile information. Sign-in still works. */ }
 }
 
 export function liveDictationModel(config: NodeJS.ProcessEnv) {
@@ -89,20 +127,19 @@ export function selectedElevenLabsModel(ctx: Ctx, settings = ctx.settings().tran
 }
 
 export function elevenLabsSetup(ctx: Ctx, canSignIn: boolean): ElevenLabsTranscriptionSetup {
-  const { source: connection } = elevenLabsCredential(ctx);
-  const saved = connection === "browser" ? statSync(credentialFile(ctx), { throwIfNoEntry: false }) : undefined;
-  const browserConnectedAt = saved && Math.trunc(saved.mtimeMs);
+  const { source: connection, browserConnectedAt, workspaceRevision, workspaceName } = elevenLabsCredential(ctx);
   const setup = { ...ctx.elevenLabsModels, connection, canSignIn, browserConnectedAt,
+    workspaceName: canSignIn ? workspaceName : undefined,
     liveDictationAvailable: canSignIn && connection !== "disconnected" && !!ctx.env.elevenLabsLiveModel };
   if (!setup.liveDictationAvailable) return setup;
-  const { settings, revision } = ctx.repos.settings.transcriptionPolicy();
+  const { settings, revision } = ctx.repos.settings.liveDictationPolicy();
   return settings.provider === "elevenlabs" && settings.elevenLabs?.liveDictation
-    ? { ...setup, liveDictationRevision: liveDictationRevision(revision, setup) }
+    ? { ...setup, liveDictationRevision: liveDictationRevision(revision, workspaceRevision) }
     : setup;
 }
 
-export function liveDictationRevision(revision: number, setup: Pick<ElevenLabsTranscriptionSetup, "connection" | "browserConnectedAt">) {
-  return `${revision}/${elevenLabsConnectionRevision(setup)}`;
+export function liveDictationRevision(revision: number, workspaceRevision?: string) {
+  return `${revision}/${workspaceRevision ?? "disconnected"}`;
 }
 
 export function connectElevenLabs(ctx: Ctx): Promise<void> {
@@ -112,7 +149,7 @@ export function connectElevenLabs(ctx: Ctx): Promise<void> {
 export function disconnectElevenLabs(ctx: Ctx): Promise<void> {
   return queueAccountAction(ctx, "disconnect", async () => {
     const file = credentialFile(ctx);
-    const hadSavedSignIn = !!readKey(file);
+    const hadSavedSignIn = !!savedCredential(file);
     await rm(file, { force: true });
     if (hadSavedSignIn) notifyConnectionChanged(ctx);
   });
@@ -165,9 +202,14 @@ async function authorize(ctx: Ctx) {
       throw new Error("ElevenLabs sign-in didn’t finish. Try again.");
     }
     abort.throwIfAborted();
-    if (!readKey(target)) throw new Error("ElevenLabs didn’t authorize a workspace. Try again.");
+    const key = savedCredential(target)?.key;
+    if (!key) throw new Error("ElevenLabs didn’t authorize a workspace. Try again.");
     if (process.platform === "win32") restrictWindowsAccess(target, "File");
     else chmodSync(target, 0o600);
+    const suffix = await workspaceSuffix(key, abort);
+    await appendFile(target, `\nSCARLET_ELEVENLABS_SESSION=${randomUUID()}\n`
+      + (suffix ? `SCARLET_ELEVENLABS_WORKSPACE_SUFFIX=${suffix}\n` : ""));
+    abort.throwIfAborted();
     // Keep any prior working key until the replacement is ready to use.
     await rename(target, credentialFile(ctx));
     notifyConnectionChanged(ctx);

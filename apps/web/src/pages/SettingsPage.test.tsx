@@ -514,7 +514,7 @@ it("keeps ElevenLabs settings below the cloud notice and reveals them after sign
     familyLabel: "Recording", canSignIn: true, connection: "disconnected" as const };
   vi.mocked(api.settings).mockResolvedValue({ settings, elevenLabsTranscription: setup, transcriptionAvailable: true });
   vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } }));
-  const connect = vi.spyOn(api, "connectElevenLabs").mockResolvedValue({ ...setup, connection: "browser", liveDictationAvailable: true });
+  const connect = vi.spyOn(api, "connectElevenLabs").mockResolvedValue({ ...setup, connection: "browser", workspaceName: "Workspace …abc123", liveDictationAvailable: true });
   const disconnect = vi.spyOn(api, "disconnectElevenLabs").mockResolvedValue({ ...setup, connection: "environment" });
   await open("/settings#media");
   const form = el.querySelector("form")!;
@@ -536,7 +536,7 @@ it("keeps ElevenLabs settings below the cloud notice and reveals them after sign
   expect(notice()?.nextElementSibling?.contains(form.querySelector("#tr-elevenlabs-model"))).toBe(true);
   expect(form.textContent).toContain("Infer speaker names");
   expect(form.textContent).toContain("Spelling hints");
-  expect(form.textContent).toContain("Connected. Transcription is billed to the workspace you authorized.");
+  expect(form.textContent).toContain("Transcription is billed to Workspace …abc123.");
   expect(form.querySelector('button[aria-label="Switch workspace"]')?.classList.contains("btn-quiet")).toBe(true);
   const live = form.querySelector<HTMLButtonElement>('[aria-label="Live dictation"]')!;
   expect(live.getAttribute("aria-checked")).toBe("false");

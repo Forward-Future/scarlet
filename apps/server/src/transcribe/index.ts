@@ -7,7 +7,7 @@ import { conflict } from "../errors.js";
 import { FfmpegError } from "../render/ffmpeg.js";
 import { dictationSpeed } from "./dictationSpeed.js";
 import { bundledWhisperModel } from "./localModel.js";
-import { elevenLabsConnectionSignal, elevenLabsCredential, selectedElevenLabsModel } from "./elevenlabsSetup.js";
+import { elevenLabsConnectionSignal, elevenLabsCredential, elevenLabsWorkspaceRevision, selectedElevenLabsModel } from "./elevenlabsSetup.js";
 import { ElevenLabsProvider } from "./elevenlabs.js";
 import { OpenAIProvider } from "./openai.js";
 import { hasCrisperWhisper, localRuntimeIssue, resolveLocalRuntime, type LocalRuntime } from "./localRuntime.js";
@@ -55,6 +55,7 @@ export interface TranscribeResult {
 export interface TranscriptionProvider {
   readonly name: Exclude<ProviderName, "none">;
   readonly localModel?: LocalTranscriptionModel;
+  readonly workspaceRevision?: string;
   /** Human-readable identity of the model or adapter selected for this run, without local directories. */
   readonly modelLabel?: string;
   /** Schedule recognition separately when the backend can share the machine with other audio work. */
@@ -121,7 +122,7 @@ export function getTranscriptionProvider(ctx: Ctx, override?: string, snapshot =
   let localModel: LocalTranscriptionModel | undefined;
   let modelLabel: string | undefined;
   let separateWhisperLane = false;
-  let elevenLabs: { signal: AbortSignal; assertCurrent(): void } | undefined;
+  let elevenLabs: { workspaceRevision: string; signal: AbortSignal; assertCurrent(): void } | undefined;
   switch (name) {
     case "openai":
       if (s.provider !== "openai" || !ctx.env.openaiKey) return null;
@@ -129,13 +130,12 @@ export function getTranscriptionProvider(ctx: Ctx, override?: string, snapshot =
       provider = new OpenAIProvider({ apiKey: ctx.env.openaiKey, model: s.openaiModel, language: s.language, log: message => ctx.log(message) });
       break;
     case "elevenlabs": {
-      const { key, source } = elevenLabsCredential(ctx);
+      const { key, source, workspaceRevision } = elevenLabsCredential(ctx);
       const model = selectedElevenLabsModel(ctx, s);
-      if (s.provider !== "elevenlabs" || !key || !model) return null;
+      if (s.provider !== "elevenlabs" || !key || !workspaceRevision || !model) return null;
       const connection = elevenLabsConnectionSignal(ctx);
-      elevenLabs = { signal: connection, assertCurrent() {
-        const current = elevenLabsCredential(ctx);
-        if (connection.aborted || current.key !== key || current.source !== source) {
+      elevenLabs = { workspaceRevision, signal: connection, assertCurrent() {
+        if (connection.aborted || elevenLabsWorkspaceRevision(ctx) !== workspaceRevision) {
           throw conflict(ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_RETRY_RECORDING);
         }
       } };
@@ -197,6 +197,7 @@ export function getTranscriptionProvider(ctx: Ctx, override?: string, snapshot =
   // Capture the setting at selection time, including while a voice file is being staged.
   return {
     name: provider.name,
+    workspaceRevision: elevenLabs?.workspaceRevision,
     localModel,
     modelLabel,
     separateWhisperLane,
@@ -225,6 +226,7 @@ export function getTranscriptionProvider(ctx: Ctx, override?: string, snapshot =
           ...input, signal,
           beforeUpload() {
             ctx.settings();
+            assertAuthorized();
             input.beforeUpload?.();
             assertAuthorized();
           },
@@ -302,6 +304,17 @@ export async function getReadBackProvider(ctx: Ctx): Promise<{ provider: Transcr
   return { provider: primary };
 }
 
+/** Downloads can sit in a queue or on another computer for days before the file arrives. */
+function cloudConsent(revision: number, selected: TranscriptionProvider | null) {
+  return selected && selected.name !== "whispercpp" ? JSON.stringify([revision, selected.name, selected.workspaceRevision]) : null;
+}
+
+export function queuedImportConsent(ctx: Ctx) {
+  const policy = ctx.repos.settings.transcriptionPolicy();
+  if (policy.settings.provider === "whispercpp" || policy.settings.provider === "none") return null;
+  return cloudConsent(policy.revision, getTranscriptionProvider(ctx, undefined, policy));
+}
+
 /**
  * Snapshot before reading the import request, which may stream footage for several minutes.
  * Every configured provider, bundled Whisper included, transcribes at import: a dialogue pass reads
@@ -309,10 +322,15 @@ export async function getReadBackProvider(ctx: Ctx): Promise<{ provider: Transcr
  * Import transcripts rank behind the recording a pass is reading, so a pass waits at most for the step
  * already running.
  */
-export async function importTranscriptionPolicy(ctx: Ctx) {
+export async function importTranscriptionPolicy(ctx: Ctx, queuedConsent?: string | null) {
   const policy = ctx.repos.settings.transcriptionPolicy();
   const { revision, signal } = policy;
-  return { provider: (await availableTranscriptionProvider(ctx, policy))?.name, revision, signal };
+  const selected = await availableTranscriptionProvider(ctx, policy);
+  const consent = cloudConsent(revision, selected);
+  // undefined is a new import. A queued job with no captured consent (including a legacy job) cannot authorize an upload.
+  if (consent && queuedConsent !== undefined && consent !== queuedConsent) return { provider: undefined, revision, signal };
+  return { provider: selected?.name, revision, signal, ...(consent && { cloudConsent: consent }),
+    ...(selected?.workspaceRevision && { workspaceRevision: selected.workspaceRevision }) };
 }
 
 // Whisper labels silence and sounds instead of words: "[BLANK_AUDIO]", "[ Silence ]", "(music)", "*coughs*".

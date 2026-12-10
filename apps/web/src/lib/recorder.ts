@@ -361,10 +361,10 @@ export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { pref
     if (pending.current || rec.current) { appLog("voice", "start-ignored", { reason: "busy" }); return; }
     if (state === "unsupported") { appLog("voice", "start-ignored", { reason: "unsupported" }); return; }
     const request = Symbol();
-    pending.current = request;
-    streamSession.current = request;
-    const deliver = onResultRef.current;
     const startStream = startStreamRef.current;
+    pending.current = request;
+    streamSession.current = startStream ? request : null;
+    const deliver = onResultRef.current;
     const pressedAt = performance.now();
     setError(null);
     setStreamUpdate(null);
@@ -381,6 +381,7 @@ export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { pref
             audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
           });
         } catch (constraintErr) {
+          if (pending.current !== request) return;
           const errName = constraintErr instanceof DOMException ? constraintErr.name : "";
           if (errName === "OverconstrainedError" || errName === "TypeError") {
             s = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -532,7 +533,10 @@ export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { pref
   }, [cleanup, state]);
 
   useEffect(() => {
-    const discardStream = () => { if (stream.current) stop(true); };
+    const discardStream = () => {
+      // A click can still be waiting for microphone access when the editor leaves the window.
+      if (stream.current || (pending.current && pending.current === streamSession.current)) stop(true);
+    };
     const onVisibility = () => { if (document.hidden) discardStream(); };
     window.addEventListener("blur", discardStream);
     window.addEventListener("pagehide", discardStream);

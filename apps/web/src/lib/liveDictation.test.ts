@@ -12,7 +12,7 @@ class TestSocket {
   onmessage?: (event: { data: string }) => void;
   onclose?: () => void;
   onerror?: () => void;
-  constructor() { socket = this; }
+  constructor(readonly url: string) { socket = this; }
   send = vi.fn<(data: string | ArrayBuffer) => void>();
   close = vi.fn(() => { this.readyState = TestSocket.CLOSING; });
   receive(data: LiveDictationEvent) { this.onmessage?.({ data: JSON.stringify(data) }); }
@@ -87,14 +87,15 @@ it("forwards a rejected account after stop instead of falling back as if the con
 });
 
 it("preserves the original connection for fallback and treats a workspace change as a retryable failure", async () => {
-  const stream = openLiveDictation("ws://127.0.0.1", 16_000, vi.fn(), "environment")!;
-  expect(stream.connection?.()).toBe("environment");
-  socket.receive({ type: "connection", revision: "browser:123" });
+  const stream = openLiveDictation("ws://127.0.0.1", 16_000, vi.fn(), "2/billing-session")!;
+  expect(new URL(socket.url).searchParams.get("elevenLabsConnection")).toBe("2/billing-session");
+  expect(stream.connection?.()).toBe("2/billing-session");
+  socket.receive({ type: "connection", revision: "2/billing-session" });
   socket.receive({ type: "ready" });
   stream.write(frame);
   socket.receive({ type: "connection-changed" });
   stream.write(frame);
-  expect(stream.connection?.()).toBe("browser:123");
+  expect(stream.connection?.()).toBe("2/billing-session");
   expect(socket.send).toHaveBeenCalledTimes(1);
   await expect(stream.finish(new AbortController().signal)).rejects.toMatchObject({ code: ELEVENLABS_CONNECTION_CHANGED });
 });

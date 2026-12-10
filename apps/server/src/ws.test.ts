@@ -14,6 +14,7 @@ import { accessToken, editorToken } from "./auth.js";
 import { projectRows } from "./devices/projectSnapshot.js";
 import { logActivity } from "./services/activity.js";
 import { attachWebSocket } from "./ws.js";
+import { elevenLabsSetup } from "./transcribe/elevenlabsSetup.js";
 
 let directory: string;
 let workspace: ScarletApp;
@@ -86,6 +87,17 @@ it("refuses a connection with no token or a wrong one, and says so in the log", 
   expect(await upgrade("GET /ws HTTP/1.1", ["Authorization: Bearer sct_wrong"])).toBe("HTTP/1.1 401 Unauthorized");
   // One line for the lot, and never what was sent as a token.
   expect(ws()).toEqual(["[ws] refused a connection: missing or invalid token"]);
+});
+
+it("refuses a stale workspace before opening a paid dictation session", async () => {
+  const { ctx } = workspace;
+  ctx.env.elevenLabsKey = "first-fixture";
+  ctx.env.elevenLabsLiveModel = "fixture";
+  ctx.repos.settings.update({ transcription: { provider: "elevenlabs", elevenLabs: { liveDictation: true } } });
+  const revision = elevenLabsSetup(ctx, true).liveDictationRevision!;
+  ctx.env.elevenLabsKey = "second-fixture";
+  const request = `GET /ws/dictation?token=${editorToken(ctx)}&elevenLabsConnection=${encodeURIComponent(revision)} HTTP/1.1`;
+  expect(await upgrade(request)).toBe("HTTP/1.1 409 Conflict");
 });
 
 it("allows live dictation only from the editor and only when enabled", async () => {

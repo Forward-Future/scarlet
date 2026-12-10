@@ -10,9 +10,11 @@ In **Media**, hover over the circular arrow beside **Transcribed**, or focus it 
 
 ## ElevenLabs cloud transcription
 
-Choose **ElevenLabs** under **Settings → Media → Speech transcription**, then **Sign in with ElevenLabs**. In your browser, choose the workspace that will pay for transcription. Installed copies of Scarlet include the sign-in tool and the recording choices. **Switch workspace** authorizes a different workspace. **Disconnect** removes the saved connection from this computer. If authorization expires, use **Sign in again**, then retry the recording.
+Choose **ElevenLabs** under **Settings → Media → Speech transcription**, then **Sign in with ElevenLabs**. In your browser, choose the workspace that will pay for transcription. When ElevenLabs supplies a workspace ID, Scarlet shows its last six characters beside the billing notice. Installed copies of Scarlet include the sign-in tool and the recording choices. **Switch workspace** authorizes a different workspace. **Disconnect** removes the saved connection from this computer. If authorization expires, use **Sign in again**, then retry the recording.
 
 **Label speakers** starts on for full recordings. Enable **Infer speaker names** to use names spoken in the recording. Unnamed speakers get numbered labels. For a recording with several languages, choose **Other languages in this recording** when available and search by language name.
+
+If an upload is interrupted before Scarlet can confirm the result, check your ElevenLabs usage before you retry. Scarlet won’t automatically repeat an upload that may have been billed. After switching workspaces, retry a waiting recording only if you want to send it to the new workspace.
 
 Turn on **Live dictation** to see your words in chat while speaking to Scarlet. Stop to review the final draft, or press Esc to discard it. If the live preview drops, keep speaking. Scarlet can transcribe the recording when you stop.
 

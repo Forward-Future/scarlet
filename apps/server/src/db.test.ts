@@ -293,6 +293,35 @@ it.each([false, true])("installs the ElevenLabs transcription policy by name in 
   }
 });
 
+it("revokes microphone consent across engines without cancelling file transcription", () => {
+  const file = join(directory, "dictation-consent.db");
+  const library = openDb(file);
+  const other = openDb(file);
+  try {
+    const { settings } = createRepos(library);
+    const writer = createRepos(other).settings;
+    settings.update({ transcription: { provider: "elevenlabs" } });
+    const batch = settings.transcriptionPolicy();
+    const toggle = (liveDictation: boolean) => writer.update({ transcription: { elevenLabs: { liveDictation } } });
+    toggle(true);
+    const mic = settings.liveDictationPolicy();
+    toggle(false);
+    toggle(true);
+    const resumed = settings.liveDictationPolicy();
+    expect(resumed.revision).toBe(mic.revision + 2);
+    expect(mic.signal.aborted).toBe(true);
+    expect(settings.transcriptionPolicy().revision).toBe(batch.revision);
+    expect(batch.signal.aborted).toBe(false);
+    writer.update({ transcription: { elevenLabs: { modelId: "another" } } });
+    settings.get();
+    expect(batch.signal.aborted).toBe(true);
+    expect(resumed.signal.aborted).toBe(true);
+  } finally {
+    other.close();
+    library.close();
+  }
+});
+
 it("preserves ElevenLabs preferences across older settings writes and allows an explicit clear", () => {
   const file = join(directory, "transcription-preferences.db");
   const library = openDb(file);

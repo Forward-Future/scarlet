@@ -9,7 +9,10 @@ export function openLiveDictation(url: string, sampleRate: number, onUpdate: (up
   initialConnection?: string): RecorderStream | undefined {
   let socket: WebSocket;
   try {
-    socket = new WebSocket(url);
+    // A different window can switch workspaces while microphone access is pending.
+    const endpoint = new URL(url);
+    if (initialConnection !== undefined) endpoint.searchParams.set("elevenLabsConnection", initialConnection);
+    socket = new WebSocket(endpoint.href);
   } catch {
     onUpdate({ type: "interrupted" });
     return {

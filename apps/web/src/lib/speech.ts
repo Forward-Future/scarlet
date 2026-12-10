@@ -66,9 +66,10 @@ export function useSpeech(onText: (text: string, recording: RecorderResult) => v
         if (code !== "no_speech" && code !== LIVE_DICTATION_SETTINGS_CHANGED) {
           const expired = code === ELEVENLABS_SIGN_IN_REQUIRED;
           const reconnecting = expired || code === ELEVENLABS_CONNECTION_CHANGED;
-          lastFailed.current = recording.liveText ? {
-            ...recording, liveText: undefined, ...(reconnecting && { liveConnection: undefined }),
-          } : recording;
+          // A later retry can discover the workspace changed after the live session was already dropped.
+          lastFailed.current = {
+            ...recording, liveText: undefined, liveConnection: reconnecting ? undefined : recording.liveConnection,
+          };
           setCanRetry(true);
           setSignInRequired(expired);
         }

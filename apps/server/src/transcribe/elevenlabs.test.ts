@@ -5,9 +5,12 @@ import { ELEVENLABS_CONNECTION_CHANGED } from "@scarlet/shared";
 import { createProject } from "@scarlet/timeline";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, type ScarletApp } from "../app.js";
+import { accessToken } from "../auth.js";
 import * as ffmpeg from "../render/ffmpeg.js";
 import { recoverTasks } from "../services/taskRecovery.js";
-import { startTranscription } from "../services/transcription.js";
+import { cancelTask } from "../services/tasks.js";
+import { startTranscription, transcribeForDialogue } from "../services/transcription.js";
+import { transcriptionIdentity } from "../services/transcriptionWork.js";
 import { ElevenLabsProvider } from "./elevenlabs.js";
 import { disconnectElevenLabs } from "./elevenlabsSetup.js";
 import { getTranscriptionProvider, type TranscribeInput, type TranscribeResult } from "./index.js";
@@ -229,13 +232,104 @@ describe("ElevenLabs transcription", () => {
     expect(save).not.toHaveBeenCalled();
   });
 
-  it.each(["timeout", "server error"])("waits for an explicit Retry after an ambiguous batch %s", async failure => {
-    const { ctx } = await configuredRecording();
+  it("keeps recording checkpoints valid when live dictation is the first and only ElevenLabs option", async () => {
+    const { ctx, transcriber } = await configuredRecording();
+    const media = { id: "recording", name: "Interview", path: "interview.wav", kind: "audio" as const };
+    const initial = await transcriptionIdentity(ctx, media, undefined, transcriber);
+    ctx.repos.settings.update({ transcription: { elevenLabs: { liveDictation: true } } });
+    expect(await transcriptionIdentity(ctx, media, undefined, getTranscriptionProvider(ctx)!)).toBe(initial);
+  });
+
+  async function batchRecording() {
+    const { ctx, credential } = await configuredRecording();
     ctx.repos.settings.update({ transcription: { provider: "elevenlabs", elevenLabs: { labelSpeakers: false } } });
     const project = ctx.repos.projects.insert(createProject("Interview"));
     const asset = ctx.repos.projects.putMedia(project.id, {
       id: "recording", name: "Interview", path: "interview.wav", kind: "audio", duration: 1,
     }, "ready");
+    return { ctx, project, asset, credential };
+  }
+
+  it.each(["pause", "lost worker", "cancellation"])("waits for the editor after a %s between upload and the first saved result", async stop => {
+    const { ctx, project, asset } = await batchRecording();
+    const sent = Promise.withResolvers<void>();
+    const send = vi.fn(async (url: string, init: RequestInit) => {
+      await new Request(url, { ...init, duplex: "half" } as RequestInit).formData();
+      sent.resolve();
+      return new Promise<Response>((_resolve, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true }));
+    });
+    vi.stubGlobal("fetch", send);
+    const job = startTranscription(ctx, project.id, asset);
+    await Promise.race([sent.promise, job.done]);
+    // Recovering an abandoned claim sees only the durable task, before the old engine can record an error.
+    if (stop === "lost worker") recoverTasks(ctx, true, true);
+    if (stop === "cancellation") cancelTask(ctx, ctx.repos.tasks.get(job.task.id)!);
+    else ctx.transcriptions.get(job.task.id)!.controller.abort();
+    await expect(job.done).rejects.toThrow();
+    recoverTasks(ctx);
+    const saved = ctx.repos.tasks.get(job.task.id)!;
+    expect(saved.interrupted).toBeUndefined();
+    if (stop === "cancellation") expect(saved.state).toBe("cancelled");
+    else expect(saved.error).toMatch(/charged.*Retry/);
+    expect(transcribeForDialogue(ctx, project.id, asset)).toBeNull();
+    expect(ctx.repos.tasks.count("kind = 'transcribe'")).toBe(1);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it.each(["same workspace", "different workspace"])("resumes before upload only in the authorized workspace (%s)", async choice => {
+    const { ctx, project, asset, credential } = await batchRecording();
+    const requests = endpoint({ language_code: "en", language_probability: 1, text: "", words: [] });
+    const job = startTranscription(ctx, project.id, asset);
+    ctx.transcriptions.get(job.task.id)!.controller.abort();
+    await expect(job.done).rejects.toThrow();
+    expect(ctx.repos.tasks.get(job.task.id)?.interrupted).toBe(true);
+    if (choice === "different workspace") await writeFile(credential, "ELEVENLABS_API_KEY=other-key\n");
+    recoverTasks(ctx);
+    await Promise.all([...ctx.transcriptions.values()].map(worker => worker.done));
+    if (choice === "different workspace") {
+      expect(ctx.repos.tasks.get(job.task.id)?.interrupted).toBeUndefined();
+      expect(transcribeForDialogue(ctx, project.id, asset)).toBeNull();
+      expect(ctx.repos.tasks.count("kind = 'transcribe'")).toBe(1);
+      expect(requests).toHaveLength(0);
+    } else {
+      expect(ctx.repos.projects.getMedia(asset.id)?.transcriptId).toBeTruthy();
+      expect(requests).toHaveLength(1);
+    }
+  });
+
+  it.each(["unchanged", "invalidated", "live dictation toggled"])("never resends a recording when resuming a saved recognition checkpoint (%s)", async checkpoint => {
+    const { ctx, project, asset } = await batchRecording();
+    const send = vi.fn();
+    vi.stubGlobal("fetch", send);
+    vi.spyOn(ElevenLabsProvider.prototype, "transcribe").mockImplementationOnce(async input => {
+      input.beforeUpload!();
+      input.checkpoint!.save(1, { language: "fr", speakerSource: "disabled", segments: [
+        { id: "segment", start: 0, end: 1, text: "Bonjour", words: [{ start: 0, end: 1, text: "Bonjour" }] },
+      ] }, 1);
+      ctx.transcriptions.get(job.task.id)!.controller.abort();
+      input.signal!.throwIfAborted();
+      throw new Error("The job did not stop");
+    });
+    const job = startTranscription(ctx, project.id, asset);
+    await expect(job.done).rejects.toThrow();
+    expect(ctx.repos.tasks.get(job.task.id)?.interrupted).toBe(true);
+    if (checkpoint === "invalidated") ctx.repos.settings.update({ transcription: { language: "es" } });
+    if (checkpoint === "live dictation toggled") ctx.repos.settings.update({ transcription: { elevenLabs: { liveDictation: true } } });
+    recoverTasks(ctx);
+    await Promise.allSettled([...ctx.transcriptions.values()].map(worker => worker.done));
+    expect(send).not.toHaveBeenCalled();
+    if (checkpoint === "invalidated") {
+      expect(ctx.repos.tasks.count("kind = 'transcribe' AND state = 'done'")).toBe(0);
+      expect(transcribeForDialogue(ctx, project.id, asset)).toBeNull();
+    } else {
+      const id = ctx.repos.projects.getMedia(asset.id)!.transcriptId!;
+      expect(ctx.repos.transcripts.get(id)?.segments[0]?.text).toBe("Bonjour");
+      expect(ffmpeg.extractWav).toHaveBeenCalledOnce();
+    }
+  });
+
+  it.each(["timeout", "server error"])("waits for an explicit Retry after an ambiguous batch %s", async failure => {
+    const { ctx, project, asset } = await batchRecording();
     let succeeded = false;
     const fetch = vi.fn(async (url: string, init: RequestInit) => {
       await new Request(url, { ...init, duplex: "half" } as RequestInit).formData();
@@ -252,6 +346,13 @@ describe("ElevenLabs transcription", () => {
     expect(saved.interrupted).toBeUndefined();
     expect(saved.retryAfter).toBeUndefined();
     recoverTasks(ctx);
+    expect(transcribeForDialogue(ctx, project.id, asset)).toBeNull();
+    const prepare = await app!.app.request(`/api/projects/${project.id}/media/${asset.id}/prepare`, {
+      method: "POST", headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "transcript" }),
+    });
+    expect(prepare.status).toBe(409);
+    expect((await prepare.json()).error.message).toMatch(/Retry in Media/);
     expect(ctx.repos.tasks.select("kind = 'transcribe'")).toHaveLength(1);
     expect(fetch).toHaveBeenCalledOnce();
 

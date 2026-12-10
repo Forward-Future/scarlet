@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { AGENT_LABEL, LIVE_DICTATION_PATH, LIVE_DICTATION_RECORD_AGAIN, agentTarget, expectedQuestionOf, inspectSelectedModels,
+import { AGENT_LABEL, ELEVENLABS_RETRY_RECORDING, LIVE_DICTATION_PATH, LIVE_DICTATION_RECORD_AGAIN, agentTarget, expectedQuestionOf, inspectSelectedModels,
   type PictureMarks, type SelectedModelIssue, type Task, type TaskAttachment } from "@scarlet/shared";
 import { canStartCutReview, cutSummary, type Note, type Project } from "@scarlet/timeline";
 import { recordEditReview, requestPosition } from "../../lib/editReviews";
@@ -191,18 +191,6 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   const hosts = useHostsStore((s) => s.hosts);
   const modelSettings = useHostsStore((s) => s.modelSettings);
   const activeComputer = useActiveComputer();
-  const [liveDictation, setLiveDictation] = useState<string>();
-  const dictationSettingsChanged = error === LIVE_DICTATION_RECORD_AGAIN;
-  useEffect(() => {
-    if (!IS_DESKTOP || activeComputer.remote) return;
-    let current = true;
-    void localApi().settings().then(({ settings, elevenLabsTranscription }) => {
-      const { provider, elevenLabs } = settings.transcription;
-      if (current) setLiveDictation(provider === "elevenlabs" && elevenLabs?.liveDictation && elevenLabsTranscription?.liveDictationAvailable
-        ? elevenLabsTranscription.liveDictationRevision : undefined);
-    }).catch(() => { if (current) setLiveDictation(undefined); });
-    return () => { current = false; };
-  }, [activeComputer.remote, dictationSettingsChanged]);
   const remoteComputerName = activeComputer.remote ? activeComputer.name : undefined;
   const modelReport = useMemo(
     () => inspectSelectedModels({
@@ -600,6 +588,18 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     caretToEnd.current = true;
     if (!dictate(owner, said, anchor ?? (replying ? "whole" : null))) caretToEnd.current = false;
   }, setError);
+  const [liveDictation, setLiveDictation] = useState<string>();
+  const dictationSettingsChanged = error === LIVE_DICTATION_RECORD_AGAIN || error === ELEVENLABS_RETRY_RECORDING;
+  useEffect(() => {
+    if (!IS_DESKTOP || activeComputer.remote || speech.signingIn) return;
+    let current = true;
+    void localApi().settings().then(({ settings, elevenLabsTranscription }) => {
+      const { provider, elevenLabs } = settings.transcription;
+      if (current) setLiveDictation(provider === "elevenlabs" && elevenLabs?.liveDictation && elevenLabsTranscription?.liveDictationAvailable
+        ? elevenLabsTranscription.liveDictationRevision : undefined);
+    }).catch(() => { if (current) setLiveDictation(undefined); });
+    return () => { current = false; };
+  }, [activeComputer.remote, dictationSettingsChanged, speech.signingIn]);
   // A spoken message is in the box from the moment the microphone is asked for until it lands in the draft or is dropped. The page
   // keeps the box aimed where it was meanwhile, as it does for typed words: aiming it elsewhere builds the box again,
   // which would drop the recording, or put the rest of what is said into whatever the box is aimed at then.

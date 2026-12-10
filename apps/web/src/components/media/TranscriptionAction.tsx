@@ -48,7 +48,7 @@ export function useImportTranscription() {
       // When a cloud service needs setup, local transcription is one click away.
       const fix: TranscriptionFix | undefined = !unavailable ? undefined
         : cloud ? { label: "Use local transcription", turnOnLocal: true }
-        : { label: "Set up transcription", to: tr.localModel === "custom" ? "/settings#advanced" : "/settings" };
+        : { label: "Set up transcription", to: tr.localModel === "custom" ? "/settings#advanced" : "/settings#media" };
       setPolicy({ notice, fix, cloud, elevenLabs: provider === "elevenlabs" ? elevenLabsTranscription : undefined,
         local: provider === "whispercpp" && transcriptionAvailable !== false,
         available: transcriptionAvailable ?? (provider === "none" ? false : null) });
@@ -230,7 +230,7 @@ export function TranscriptLine({ asset, available, cloud, elevenLabsRecovery, qu
   if (isPreparingMedia(asset) || (transcriptId && asset.status === "failed")) return transcriptId ? <MediaStatusLine name={name} status={savedStatus} /> : null;
   if (available === false) {
     return <MediaStatusLine name={name} status={savedStatus}>
-      <Link to="/settings" className="simple-link">Set up transcription</Link>
+      <Link to="/settings#media" className="simple-link">Set up transcription</Link>
     </MediaStatusLine>;
   }
   // The pause stopped this run and resume starts it again. It reads like Caching paused, with nothing to retry.

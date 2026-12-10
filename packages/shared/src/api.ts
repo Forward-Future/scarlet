@@ -604,10 +604,7 @@ export interface ElevenLabsTranscriptionSetup {
   connection: "browser" | "environment" | "disconnected";
   canSignIn: boolean;
   browserConnectedAt?: number;
-}
-
-export function elevenLabsConnectionRevision(setup: Pick<ElevenLabsTranscriptionSetup, "connection" | "browserConnectedAt">) {
-  return setup.connection === "browser" ? `browser:${setup.browserConnectedAt ?? ""}` : setup.connection;
+  workspaceName?: string;
 }
 
 export const ServerSettings = z.object({
