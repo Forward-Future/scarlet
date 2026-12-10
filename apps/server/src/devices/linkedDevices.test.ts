@@ -7,7 +7,7 @@ import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serve } from "@hono/node-server";
-import { ScarletClient, TASK_HEADER, type ComputerKind, type FileSend } from "@scarlet/shared";
+import { AgentId, ScarletClient, TASK_HEADER, UsageResponse, type ComputerKind, type FileSend } from "@scarlet/shared";
 import { createProject, timelineFromKeepRanges } from "@scarlet/timeline";
 import { WebSocket } from "ws";
 import { afterEach, expect, it, onTestFailed, vi } from "vitest";
@@ -1039,6 +1039,54 @@ it("carries preview seek parameters and the exact next keyframe across a device 
     expect(Buffer.from(await remote.arrayBuffer()).equals(Buffer.from(await local.arrayBuffer()))).toBe(true);
   } finally { draw.mockRestore(); }
 });
+
+it("identifies the same usage across a linked project move and a move back beside the original in Trash", async () => {
+  const { studio, laptop } = await paired();
+  const { client: api, ctx } = studio;
+  const { project } = await api.createProject({ name: "Interview" });
+  const startedAt = new Date().toISOString();
+  const task = ctx.repos.tasks.put({
+    id: "tsk_edit", projectId: project.id, kind: "edit", instruction: "First cut", agent: AgentId.options[0],
+    state: "done", createdAt: startedAt, startedAt, createdBy: { type: "human", name: "Editor" },
+    context: {}, hostId: null, changeIds: [], question: null, summary: null,
+  });
+  const counts = { inputTokens: 5, outputTokens: 4, cacheReadTokens: 3, cacheWriteTokens: 2, reasoningTokens: 1 };
+  await api.recordTaskUsage(task.id, { ...counts, startedAt });
+
+  expect(await api.usage()).not.toHaveProperty("entries");
+  expect(await api.usage("day", { includeRuns: true })).not.toHaveProperty("entries");
+  expect(await api.projectUsage(project.id)).not.toHaveProperty("entries");
+  const report = await api.usage("project", { includeRuns: true });
+  expect(UsageResponse.parse(report)).toEqual(report);
+  expect(report.entries).toEqual([{
+    id: expect.stringMatching(/^use_/), projectId: project.id, agent: task.agent, model: null, at: report.total.lastAt, ...counts,
+  }]);
+
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 10000 });
+  const remote = studio.remote(laptop.links);
+  expect((await remote.usage("project", { includeRuns: true })).entries).toEqual(report.entries);
+
+  await vi.waitFor(() => expect(laptop.ctx.projectWorkPending(project.id)).toBe(false), { timeout: 10000 });
+  const back = laptop.links.moves.start(project.id, studio.links.id);
+  await vi.waitFor(() => expect(back.state, back.error).toBe("done"), { timeout: 10000 });
+  const returned = await laptop.remote(studio.links).usage("project", { includeRuns: true });
+  const target = ctx.repos.projects.summaries()[0]!.id;
+  expect(target).not.toBe(project.id);
+  const original = report.entries![0]!;
+  expect(returned.entries).toHaveLength(2);
+  expect(returned.entries).toContainEqual(original);
+  const moved = returned.entries!.find(entry => entry.projectId === target)!;
+  expect(returned.previousIds?.[moved.id]).toBe(original.id);
+
+  // Only the studio saw the id change, even after the laptop gets the new copy alongside its old one.
+  await vi.waitFor(() => expect(ctx.projectWorkPending(target)).toBe(false), { timeout: 10000 });
+  const again = studio.links.moves.start(target, laptop.links.id);
+  await vi.waitFor(() => expect(again.state, again.error).toBe("done"), { timeout: 10000 });
+  const away = await remote.usage("project", { includeRuns: true });
+  expect(away.entries).toEqual(expect.arrayContaining([original, moved]));
+  expect(away.previousIds?.[moved.id]).toBeUndefined();
+}, 30000);
 
 it("moves project records and linked footage, retains a recoverable original, and can move back",async()=>{
   const {studio,laptop}=await paired();

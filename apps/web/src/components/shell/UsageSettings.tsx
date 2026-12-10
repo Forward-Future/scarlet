@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AgentId, isExtraProvider, modelIdLabel, providerOfModel, type UsageGroup, type UsageResponse } from "@scarlet/shared";
-import { errorMessage } from "../../lib/client";
-import { computerApi } from "../../lib/computerApi";
+import { AgentId, isExtraProvider, modelIdLabel, providerOfModel, type UsageGroup } from "@scarlet/shared";
+import { computerChoice } from "../ui/ComputerIcon";
+import { PreferenceSelect } from "../ui/PreferenceSelect";
+import { ReconnectButton } from "./ReconnectButton";
+import { usageDay, useComputerUsage } from "./computerUsage";
 import { plural, relTime, tokenBreakdown, tokenLabel } from "../../lib/format";
 import { AGENT_LABEL, onlineAgents, useHostsStore } from "../../stores/hosts";
 import { ProviderIcon } from "../agent/ModelProviders";
@@ -19,19 +21,6 @@ import {
 import { DotList, Icon, InlineError } from "../ui/primitives";
 
 type BreakdownTab = "project" | "agent" | "model";
-
-interface ProjectMeta {
-  name: string;
-  trashed: boolean;
-}
-
-interface UsageState {
-  byProject: UsageResponse;
-  byAgent: UsageResponse;
-  byModel: UsageResponse;
-  byDay: UsageResponse | null;
-  projects: Map<string, ProjectMeta>;
-}
 
 const INITIAL_ROWS = 6;
 const ACTIVITY_DAYS = 14;
@@ -91,8 +80,7 @@ function buildDailySeries(groups: UsageGroup[]) {
   const valid = groups.filter((g): g is UsageGroup & { key: string } => typeof g.key === "string" && DAY_KEY_RE.test(g.key));
   if (!valid.length) return null;
   const byKey = new Map(valid.map(g => [g.key, g]));
-  const now = new Date();
-  const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const todayKey = usageDay(new Date());
   const latestKey = valid.map(g => g.key).sort().at(-1)!;
   const endKey = latestKey > todayKey ? latestKey : todayKey;
   const [ey, em, ed] = endKey.split("-").map(Number) as [number, number, number];
@@ -229,11 +217,8 @@ function SubscriptionLimits() {
   );
 }
 
-/** Tokens the models reported using, across every project on this computer. */
 export function UsageSettings() {
-  const [usage, setUsage] = useState<UsageState | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const { usage, computers, scope, selected, setFilter, loading, refresh, deviceError } = useComputerUsage();
   const [tab, setTab] = useState<BreakdownTab>("project");
   const [expanded, setExpanded] = useState<Partial<Record<BreakdownTab, boolean>>>({});
   const [hoveredDay, setHoveredDay] = useState<string | null>(null);
@@ -257,31 +242,8 @@ export function UsageSettings() {
     return { labels, owners };
   }, [hosts]);
 
-  async function refresh() {
-    setLoading(true);
-    setError("");
-    try {
-      const [byProject, byAgent, byModel, byDay, projects, trash] = await Promise.all([
-        computerApi().usage("project"),
-        computerApi().usage("agent"),
-        computerApi().usage("model"),
-        computerApi().usage("day").catch(() => null),
-        computerApi().projects().catch(() => ({ projects: [] })),
-        computerApi().trash().catch(() => ({ projects: [] })),
-      ]);
-      const projectMap = new Map<string, ProjectMeta>();
-      for (const p of trash.projects) projectMap.set(p.id, { name: p.name, trashed: true });
-      for (const p of projects.projects) projectMap.set(p.id, { name: p.name, trashed: false });
-      setUsage({ byProject, byAgent, byModel, byDay, projects: projectMap });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setLoading(false);
-    }
-  }
-  useEffect(() => { void refresh(); }, []);
-
-  const total = usage?.byProject.total;
+  const incomplete = scope.some(c => c.status !== "online" || (c.read && "error" in c.read)) || !!deviceError;
+  const total = loading && !usage?.total.runs ? undefined : usage?.total;
   const heroLabel = total ? tokenLabel(total.totalTokens) : "";
   const [heroCount, heroUnit] = heroLabel ? heroLabel.split(" ") : ["—", ""];
   const since = total ? sinceDateLabel(total.firstAt) : "";
@@ -298,16 +260,16 @@ export function UsageSettings() {
   }, [total]);
 
   const daily = useMemo(
-    () => (usage?.byDay && total?.totalTokens ? buildDailySeries(usage.byDay.groups) : null),
+    () => (usage?.byDay && total?.totalTokens ? buildDailySeries(usage.byDay) : null),
     [usage?.byDay, total?.totalTokens],
   );
   const activeDay = daily && hoveredDay ? daily.days.find(d => d.key === hoveredDay) ?? null : null;
 
   const tabs: { id: BreakdownTab; label: string; title: string; empty: string; groups: UsageGroup[] }[] = usage
     ? [
-        { id: "project", label: "Projects", title: "By project", empty: "No projects have used tokens yet.", groups: usage.byProject.groups },
-        { id: "agent", label: "Providers", title: "By provider", empty: "No providers have used tokens yet.", groups: usage.byAgent.groups },
-        { id: "model", label: "Models", title: "By model", empty: "No models have used tokens yet.", groups: usage.byModel.groups },
+        { id: "project", label: "Projects", title: "By project", empty: "No projects have used tokens yet.", groups: usage.byProject },
+        { id: "agent", label: "Providers", title: "By provider", empty: "No providers have used tokens yet.", groups: usage.byAgent },
+        { id: "model", label: "Models", title: "By model", empty: "No models have used tokens yet.", groups: usage.byModel },
       ]
     : [];
 
@@ -327,9 +289,9 @@ export function UsageSettings() {
   const hasBreakdown = Boolean(
     usage && (
       (total?.runs ?? 0) > 0 ||
-      usage.byProject.groups.length > 0 ||
-      usage.byAgent.groups.length > 0 ||
-      usage.byModel.groups.length > 0
+      usage.byProject.length > 0 ||
+      usage.byAgent.length > 0 ||
+      usage.byModel.length > 0
     ),
   );
 
@@ -340,8 +302,19 @@ export function UsageSettings() {
       <section className="card usage-card" aria-label="Token usage">
         <div className="usage-band">
           <div className="usage-head">
-            <h3>Tokens</h3>
-            <button type="button" className="btn-quiet usage-refresh" disabled={loading} onClick={() => void refresh()}>
+            <div className="flex min-w-0 items-center gap-3">
+              <h3>Tokens</h3>
+              {computers.length > 1 && <PreferenceSelect compact label="Filter usage by computer" value={selected}
+                options={[
+                  { value: "all", label: "All computers" },
+                  ...computers.map(({ id, device, status }) => ({
+                    ...computerChoice(id, device, { connected: !!id && status === "online" }),
+                    tag: !id ? "This computer" : status === "offline" ? "Offline" : status === "reconnecting" ? "Reconnecting…" : undefined,
+                  })),
+                ]}
+                onChange={id => { setFilter(id); setExpanded({}); setHoveredDay(null); }} />}
+            </div>
+            <button type="button" className="btn-quiet usage-refresh" disabled={loading} onClick={refresh}>
               <span className={loading ? "inline-flex animate-spin" : "inline-flex"}>
                 <Icon name="refresh" size={13} />
               </span>
@@ -360,7 +333,7 @@ export function UsageSettings() {
                 <p className="usage-meta">
                   {total.runs
                     ? `${total.runs === 1 ? "1 run" : `${total.runs.toLocaleString()} runs`}${since ? ` since ${since}` : ""}`
-                    : "No runs have reported tokens yet."}
+                    : incomplete ? "No usage on the available computers." : "No runs have reported tokens yet."}
                 </p>
               ) : loading ? (
                 <p className="usage-meta">Reading token history…</p>
@@ -453,7 +426,21 @@ export function UsageSettings() {
             )}
           </div>
 
-          {error && <div className="mt-3"><InlineError>{error}</InlineError></div>}
+          {scope.map(({ id, device, status, read }) => {
+            if (status === "online" && read && !("error" in read)) return null;
+            if (status === "online" && !read && !total) return null;
+            return <div key={id} className="mt-2 text-[12px] text-muted" role="status">
+              {status === "offline" ? <>
+                {device.name} is offline. Its usage is unavailable.{" "}
+                <ReconnectButton device={id} name={device.name} />
+              </> : status === "reconnecting" ? `Reconnecting to ${device.name}…`
+                : read && "error" in read ? <InlineError>Couldn’t read usage from {device.name}. {read.error}</InlineError>
+                : `Reading usage from ${device.name}…`}
+            </div>;
+          })}
+          {deviceError && <div className="mt-2"><InlineError>Couldn’t check linked computers. {deviceError}</InlineError></div>}
+          {usage?.mixed && <p className="mt-2 text-[12px] text-muted">Update Scarlet on all computers to avoid counting moved projects twice.</p>}
+          {usage?.byDay === null && <p className="mt-2 text-[12px] text-muted">Daily activity is unavailable.</p>}
         </div>
 
         {hasBreakdown && usage && activeTab && (
@@ -499,12 +486,14 @@ export function UsageSettings() {
                     let primary = "";
                     let secondaryCode = "";
                     let tag = "";
+                    let computer: string | undefined;
                     let mutedTitle = false;
                     let providerIconId: AgentId | null = null;
 
                     if (activeTab.id === "project") {
                       const meta = g.key ? usage.projects.get(g.key) : undefined;
                       primary = meta?.name || "Deleted project";
+                      computer = meta?.computer;
                       mutedTitle = !meta;
                       if (meta?.trashed) tag = "Trash";
                     } else if (activeTab.id === "agent") {
@@ -535,6 +524,7 @@ export function UsageSettings() {
                           <div className="min-w-0 flex-1">
                             <div className="usage-row-title">
                               <span className={`truncate font-medium ${mutedTitle ? "text-muted" : "text-fg"}`}>{primary}</span>
+                              {computer && <span className="max-w-[48%] truncate text-[12px] text-dim" title={computer}>{computer}</span>}
                               {tag && <span className="usage-pill">{tag}</span>}
                               {secondaryCode && <span className="usage-row-code">{secondaryCode}</span>}
                             </div>
