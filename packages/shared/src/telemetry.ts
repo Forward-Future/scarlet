@@ -128,6 +128,7 @@ const FEATURES = [
 
   ["POST", "/skills", "skill.create"],
   ["PUT", "/skills/:skillId", "skill.update"],
+  ["PATCH", "/skills/:skillId", "skill.update"],
   ["POST", "/skills/:skillId/edit", "skill.edit"],
   ["DELETE", "/skills/:skillId", "skill.delete"],
   ["POST", "/skills/from-change", "skill.from_change"],

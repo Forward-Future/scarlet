@@ -13,7 +13,10 @@ import {
   DEFAULT_RESULT_CHARS,
   EXPORT_OFFER,
   findBuiltInStyleSound,
+  SkillAppendRequest,
+  SkillPatchRequest,
   SkillSlug,
+  SkillTextEditRequest,
   StyleGuideColorLook,
   StyleGuideGraphic,
   StyleGuideSlug,
@@ -37,6 +40,7 @@ import { errorText, json, text, type ToolRegistrar } from "./tool-result.js";
 import { readArtifact, sanitize, writeArtifact } from "./workspace-files.js";
 
 export interface WorkspaceToolsDeps {
+  standalone?: boolean;
   tool: ToolRegistrar;
   client: ScarletClient;
   projectId: string;
@@ -895,12 +899,23 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
     },
   );
 
+  const skillActions = ["create", "update", "toggle", "delete", "edit_with_agent", "from_change"] as const;
   tool(
     "skill_manage",
-    "Create, update, toggle, delete, revise, or draft a skill when asked. Actions: create, update, toggle, delete, edit_with_agent, or from_change. Use skills_list (with includeDisabled: true if needed) to inspect existing skills first. To save something from this request into a skill, read the skill, then update it with its whole content and your addition where it belongs, the exact settings you used included; Scarlet keeps the earlier version in the skill's history. A look, a transition, a sound or a caption style the editor wants across videos belongs in a style guide (style_guide_manage) when they name one.",
+    deps.standalone
+      ? "Manage skills when asked. Read an existing skill with skills_list (skillId, includeVersion: true). Use patch for exact, non-overlapping replacements in the original content or append to add instructions. Both take skillId and optional baseVersion and save one version or none. Use update for whole content or metadata."
+      : "Create, update, toggle, delete, revise, or draft a skill when asked. Actions: create, update, toggle, delete, edit_with_agent, or from_change. Use skills_list (with includeDisabled: true if needed) to inspect existing skills first. To save something from this request into a skill, read the skill, then update it with its whole content and your addition where it belongs, the exact settings you used included; Scarlet keeps the earlier version in the skill's history. A look, a transition, a sound or a caption style the editor wants across videos belongs in a style guide (style_guide_manage) when they name one.",
     {
-      action: z.enum(["create", "update", "toggle", "delete", "edit_with_agent", "from_change"]),
-      skillId: z.string().min(1).optional().describe("Skill id or exact name (for update, toggle, delete, edit_with_agent)"),
+      action: deps.standalone ? z.enum([...skillActions, "patch", "append"]) : z.enum(skillActions),
+      ...(deps.standalone && {
+        baseVersion: SkillPatchRequest.shape.baseVersion.describe("For patch or append, refuse to save if the skill has changed since this version."),
+        text: SkillAppendRequest.shape.text.optional().describe("For append, text to add at the end of the skill or section."),
+        afterHeading: SkillAppendRequest.shape.afterHeading.describe("For append, the exact title of one Markdown heading, optionally with its # marks."),
+        edits: SkillPatchRequest.shape.edits.optional().describe("For patch, each oldText must appear exactly once. Empty newText deletes it."),
+      }),
+      skillId: z.string().min(1).optional().describe(deps.standalone
+        ? "Skill id or exact name for changes to an existing skill"
+        : "Skill id or exact name (for update, toggle, delete, edit_with_agent)"),
       name: z.string().trim().min(1).max(80).optional().describe("Lowercase hyphenated slug (e.g. \"podcast-clean\") for create, from_change, or renaming in update"),
       description: z.string().trim().min(1).max(300).optional().describe("One-line skill summary for create or update"),
       content: z.string().min(1).max(60000).optional().describe("Markdown instructions (with or without YAML frontmatter) for create or update"),
@@ -910,12 +925,25 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
       changeId: z.string().min(1).optional().describe("For from_change: approved change id to learn the skill from"),
     },
     async (args) => {
+      if (args.action !== "patch" && args.action !== "append" &&
+        [args.baseVersion, args.edits, args.text, args.afterHeading].some(value => value !== undefined)) {
+        return errorText("Use baseVersion, edits, text or afterHeading only with patch or append.");
+      }
       const wrapContent = (name: string, description: string | undefined, content: string) =>
         /^---\r?\n[\s\S]*?\r?\n---/.test(content)
           ? content
           : `---\nname: ${name}\ndescription: ${JSON.stringify(description ?? "")}\n---\n\n${content.trim()}\n`;
 
       switch (args.action) {
+        case "patch":
+        case "append": {
+          const { skillId, ...request } = args;
+          if (!skillId) return errorText("Provide the skillId or exact name of the skill to change.");
+          const body = SkillTextEditRequest.parse(request);
+          const existing = await findSkill(client, projectId, skillId);
+          const { skill } = await client.editSkillText(existing.id, body);
+          return json({ action: args.action, skill: { id: skill.id, name: skill.name, version: skill.version } });
+        }
         case "create": {
           if (!args.name || !args.content) return errorText("Provide `name` (lowercase slug) and `content` for skill_manage create.");
           const slug = SkillSlug.safeParse(args.name);

@@ -27,7 +27,7 @@ import type { ApproveLearningRequest, ReviseLearningRequest, Learning, SuggestLe
 import type { RecordTaskUsageRequest, UsageGroupBy, UsageResponse } from "./usage.js";
 import type { GraphicRenderPending, GraphicRenderResponse, SaveStyleGuideRequest } from "./graphics.js";
 import type { ImportKitRequest, ImportKitResult, KitChoices, KitImport, KitPlan, KitPreference, UndoKitImportRequest } from "./kits.js";
-import type { Skill, SkillVersion, EditSkillRequest, SettleSkillConflictRequest, UpsertSkillRequest } from "./skills.js";
+import type { Skill, SkillVersion, SkillTextEditRequest, EditSkillRequest, SettleSkillConflictRequest, UpsertSkillRequest } from "./skills.js";
 import type {
   ActiveStyleGuide,
   CreateStyleGuideRequest,
@@ -874,6 +874,9 @@ export class ScarletClient extends ClientTransport {
   }
   updateSkill(skillId: string, body: Partial<UpsertSkillRequest>) {
     return this.put<{ skill: Skill }>(`/skills/${skillId}`, body);
+  }
+  editSkillText(skillId: string, body: SkillTextEditRequest) {
+    return this.patch<{ skill: Skill }>(`/skills/${apiPathId(skillId)}`, body);
   }
   deleteSkill(skillId: string) {
     return this.delete<Record<string, never>>(`/skills/${skillId}`);

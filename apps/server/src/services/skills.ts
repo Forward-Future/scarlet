@@ -247,6 +247,12 @@ export function updateSkill(ctx: Ctx, user: User | null, existing: Skill, body: 
   return saved;
 }
 
+/** A summary that came from the header follows its edits. Keep a separately customized summary. */
+export function saveSkillText(ctx: Ctx, user: User | null, skill: Skill, content: string): Skill {
+  const followsHeader = skill.description === parseFrontmatter(skill.content).description;
+  return updateSkill(ctx, user, skill, { content, ...(followsHeader && { description: parseFrontmatter(content).description }) });
+}
+
 /** The editor's choice between two wordings of the same lines, edited on two computers. */
 export function settleConflict(ctx: Ctx, user: User | null, skill: Skill, { createdAt, use, change }: SettleSkillConflictRequest): Skill {
   const asked = skill.conflicts?.find(c => c.createdAt === createdAt);
@@ -261,8 +267,7 @@ export function settleConflict(ctx: Ctx, user: User | null, skill: Skill, { crea
   // Nothing but empty lines left to choose between is nothing to ask.
   const asks = content.replace(/\s+/g, "") !== left.replace(/\s+/g, "");
   const conflicts = skill.conflicts!.filter(c => asks || c !== asked);
-  const saved = updateSkill(ctx, user, { ...skill, conflicts: conflicts.length ? conflicts : undefined }, {
-    content, ...(skill.description === parseFrontmatter(skill.content).description && { description: parseFrontmatter(content).description }) });
+  const saved = saveSkillText(ctx, user, { ...skill, conflicts: conflicts.length ? conflicts : undefined }, content);
   if (!asks) return saved;
   const beside = ctx.repos.skillVersions.list(skill.id).at(-1)?.createdAt;
   const next = ctx.repos.skills.put({ ...saved, conflicts: conflicts.map(c => c === asked ? { ...asked, content: left, beside } : c) });
