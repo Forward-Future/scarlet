@@ -357,14 +357,14 @@ export function mediaRoutes(ctx: Ctx) {
 
   // Expand dropped folders into the video files inside them; individual files and URLs pass through unchanged.
   r.post("/media/expand-paths", async (c) => {
-    if (c.var.standalone) throw forbidden("Choose individual files with media_import.");
+    if (c.var.standalone || requestAttempt(c.req.raw)) throw forbidden("Use Scarlet’s local media tools to request files.");
     const { paths } = await jsonBody(c, z.object({ paths: z.array(z.string().min(1).max(4096)).max(1000) }));
     return c.json(await expandMediaPaths(paths, { signal: c.req.raw.signal, log: line => ctx.log(line) }));
   });
 
   // Show the first frame while a large original is still being copied into the project.
   r.post("/projects/:id/media/import-frame", async c => {
-    if (c.var.standalone) throw forbidden("Use media_import before requesting a frame.");
+    if (c.var.standalone || requestAttempt(c.req.raw)) throw forbidden("Use media_import before requesting a frame.");
     const project = requireProjectHeader(ctx, c.req.param("id"));
     const { path } = await jsonBody(c, z.object({ path: z.string() }));
     if (!isAbsolute(path) || !(await stat(path).catch(() => null))?.isFile()) throw notFound("source file");
@@ -436,7 +436,7 @@ export function mediaRoutes(ctx: Ctx) {
     requireProjectLocalPauseTarget(ctx, attempt, project.id);
     const transcription = await importTranscriptionPolicy(ctx);
     const body = await jsonBody(c, ImportRequest);
-    if (c.var.standalone && (body.path || body.folderVideoId)) throw forbidden("Use media_import to request local files in Scarlet.");
+    if ((c.var.standalone || attempt) && (body.path || body.folderVideoId)) throw forbidden("Use media_import to request local files in Scarlet.");
     // A renderer can reopen while its original HTTP request is still copying, or just after it saved the asset.
     const { importId } = body;
     const key = JSON.stringify([project.id, importId]);

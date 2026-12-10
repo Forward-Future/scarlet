@@ -1,3 +1,15 @@
+import type { Task } from "./tasks.js";
+import { taskDialogueOperation } from "./skillCommands.js";
+
+/** Only a local editor's own active chat request can ask for media outside the project.
+ * The engine also checks the project and attempt on every call, including after consent. */
+export function canImportRequestedMedia(task: Pick<Task, "kind" | "context" | "instruction"> & Partial<Task>): boolean {
+  return task.kind === "edit" && task.createdBy?.type === "human" && !!task.id && !!task.startedAt &&
+    (task.state === "claimed" || task.state === "running") && !task.pendingHandOffs && !task.stagedCutRevision &&
+    !task.context.spawnedFromTaskId && !task.context.fromLinkedComputer && !task.context.changeId &&
+    taskDialogueOperation(task) !== "local-pauses";
+}
+
 /** One inventory for Settings and MCP registration. A session is offered the tools its harness can use (its
  * capabilities) and its request calls for: a skill edit or a side check gets only its own few
  * (`tool` in packages/mcp/src/server.ts). */
@@ -23,7 +35,7 @@ export const EDITING_TOOL_GROUPS = [
   { title: "Caption generation", description: "Build captions from the transcript or import timed SubRip text.",
     tools: ["captions_generate", "captions_import_srt"] },
   { title: "Asset import and timeline export", description: "Bring in new assets and export a timeline to another editor.",
-    tools: ["asset_add", "lut_create", "export_otio"] },
+    tools: ["media_find", "media_import", "media_wait", "asset_add", "lut_create", "export_otio"] },
 ] as const satisfies ReadonlyArray<{ title: string; description: string; tools: readonly string[] }>;
 
 export type ScarletToolName = typeof EDITING_TOOL_GROUPS[number]["tools"][number];

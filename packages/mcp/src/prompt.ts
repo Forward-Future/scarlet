@@ -5,7 +5,7 @@
  * and includes the applicable skills verbatim.
  */
 import { BUILT_IN_COMMANDS, BUILT_IN_STYLE_SOUNDS, CLEAR_HEARD_MOST, FLAG_CHECK_MOST, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, builtInCommand, canHear, taskDialogueOperation, taskCapabilities, changeEdits, extractGraphicSlots, namedTimelineEdits, skillCommands, skillExtends, skillRuns, type ActiveStyleGuide, type AgentCapabilities, type CheckIn, type LearnSession, type Listener, type PictureMark, type Skill, type StyleGuideAsset, type StyleGuideColorLook, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task, type WorkspaceStateSummary } from "@scarlet/shared";
-import { PROMPT_SUGGESTION_MAX, PROMPT_SUGGESTION_PREFIX } from "@scarlet/shared";
+import { canImportRequestedMedia, PROMPT_SUGGESTION_MAX, PROMPT_SUGGESTION_PREFIX } from "@scarlet/shared";
 import type { CaptionStyle, Change, Note, Project, Timeline, TimelineDiff } from "@scarlet/timeline";
 import { clipById, describeDiff, formatTimecode } from "@scarlet/timeline";
 import { summarizeProject } from "./analysis.js";
@@ -1167,12 +1167,15 @@ export function buildPromptParts(ctx: PromptContext): PromptParts {
   }
 
   // Project summary. A long timeline lists only the clips near where the request points, if it points anywhere.
-  const summary = typeof ctx.project === "string" ? ctx.project : summarizeProject(ctx.project.project, ctx.project.timeline, { most: PROMPT_CLIPS, near: requestRange(ctx.task), requestedAt: ctx.task?.createdAt });
+  const summary = typeof ctx.project === "string" ? ctx.project : summarizeProject(ctx.project.project, ctx.project.timeline, { most: PROMPT_CLIPS, near: requestRange(ctx.task), requestedAt: ctx.task?.createdAt, taskId: ctx.task?.id });
   const otherVersionsHint = ctx.otherVersions?.count
     ? `Mix "${ctx.otherVersions.current}" (${ctx.otherVersions.count} other ${ctx.otherVersions.count === 1 ? "mix" : "mixes"} in this project${ctx.otherVersions.editing ? `, ${ctx.otherVersions.editing} currently being edited` : ""}; \`project_get\` lists ${ctx.otherVersions.count === 1 ? "it" : "them"}).`
     : "";
   const workspaceHint = ctx.workspace ? formatWorkspaceStatus(ctx.workspace) : "";
-  const projectBlock = [summary, otherVersionsHint, workspaceHint].filter(Boolean).join("\n\n");
+  const importHint = typeof ctx.project !== "string" && !ctx.project.project.media.length && ctx.task && canImportRequestedMedia(ctx.task)
+    ? "This project is empty. If the editor asked for local files, media_find and media_import can bring them into this project so you can continue the edit."
+    : "";
+  const projectBlock = [summary, importHint, otherVersionsHint, workspaceHint].filter(Boolean).join("\n\n");
   if (projectBlock) contextParts.push(`# Project\n\n${projectBlock}`);
 
   if (ctx.styleGuide) contextParts.push(styleGuideSection(ctx.styleGuide));

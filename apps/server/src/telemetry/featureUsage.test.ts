@@ -119,7 +119,8 @@ const NOT_FEATURES = new Set([
   "POST /projects/:x/tasks", "POST /tasks/:x/complete", "POST /projects/:x/renders", "DELETE /renders/:x/owners/:x",
   "POST /projects/:x/renders/priority",
   "POST /usage-checkpoints", "POST /projects/:x/edit-reviews", "POST /projects/:x/thread-edits",
-  // Standalone imports record media.added. Keep permission choices and grant revocations private.
+  // Local imports record media.added. Keep permission choices and grant revocations private.
+  "POST /projects/:x/media/find-local", "POST /projects/:x/media/import-match",
   "POST /projects/:x/media/import-local", "POST /media-import-access/requests/:x", "DELETE /media-import-access/grants/:x",
   "POST /media/expand-paths", "POST /kits/inspect", "POST /projects/:x/media/import-frame", "POST /projects/:x/media/:x/prepare",
   "POST /speech/warm",

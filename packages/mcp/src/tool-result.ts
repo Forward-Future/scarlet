@@ -11,8 +11,8 @@ import { OpError } from "@scarlet/timeline";
 
 export type ToolResult = CallToolResult;
 
-/** Standalone session tools stay out of the editing task inventory. */
-export type McpToolName = ScarletToolName | "media_import" | "media_wait" | "media_replace";
+/** Replacing a take by path is available only to standalone clients. */
+export type McpToolName = ScarletToolName | "media_replace";
 
 export type ToolRegistrar = <Shape extends z.ZodRawShape>(
   name: McpToolName,

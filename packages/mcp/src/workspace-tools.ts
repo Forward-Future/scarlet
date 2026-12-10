@@ -754,19 +754,15 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
     },
   );
 
+  // A chat task must never be able to replace a source by passing an arbitrary local path.
+  const canRelink = !taskId && !task;
+  const mediaActions = ["transcribe", "set_audio_track", "set_voice_roles", "remove", "pause_processing", "resume_processing"] as const;
   tool(
     "media_manage",
-    "Transcribe, set audio track or voice roles, relink, remove, or pause media. Actions: transcribe, set_audio_track (\"all\" or 0-based index), set_voice_roles (inputs 1..3 over source from–to), relink (local path), remove (unused unreadable file), pause_processing, or resume_processing.",
+    'Transcribe, set audio track or voice roles, remove, or pause media. Actions: transcribe, set_audio_track ("all" or 0-based index), set_voice_roles (inputs 1..3 over source from–to), remove (unused unreadable file), pause_processing, or resume_processing.' +
+      (canRelink ? " Use relink to locate an original by local path." : ""),
     {
-      action: z.enum([
-        "transcribe",
-        "set_audio_track",
-        "set_voice_roles",
-        "relink",
-        "remove",
-        "pause_processing",
-        "resume_processing",
-      ]),
+      action: canRelink ? z.enum([...mediaActions, "relink"]) : z.enum(mediaActions),
       mediaId: z.string().min(1).optional().describe("Media asset id (required except for pause_processing / resume_processing)"),
       provider: z.string().trim().min(1).max(80).optional().describe("For transcribe: optional transcription provider override"),
       audioTrack: z.string().trim().min(1).max(16).optional().describe("For set_audio_track: \"all\" or 0-based audio track index such as \"0\" or \"1\""),
@@ -774,7 +770,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
       otherInput: z.number().int().min(1).max(3).optional().describe("For set_voice_roles: 1-based input index for the other speaker's voice (1..3)"),
       from: z.number().min(0).optional().describe("For set_voice_roles: reference range start in source seconds"),
       to: z.number().positive().optional().describe("For set_voice_roles: reference range end in source seconds (up to 60 s window)"),
-      path: z.string().min(1).max(4096).optional().describe("For relink: absolute local file path"),
+      ...(canRelink && { path: z.string().min(1).max(4096).optional().describe("For relink: absolute local file path") }),
     },
     async (args) => {
       switch (args.action) {
@@ -815,7 +811,8 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
           return json({ action: "set_voice_roles", mediaId: media.id, voiceRoles: media.voiceRoles });
         }
         case "relink": {
-          if (!args.mediaId || !args.path) return errorText("Provide `mediaId` and `path` for relink.");
+          if (!canRelink) return errorText("Only the editor or an approved external client can relink a local file.");
+          if (!args.mediaId || typeof args.path !== "string" || !args.path) return errorText("Provide `mediaId` and `path` for relink.");
           const { media } = await client.relinkMedia(projectId, args.mediaId, args.path);
           return json({ action: "relink", mediaId: media.id, name: media.name, status: media.status, missing: Boolean(media.missing) });
         }
