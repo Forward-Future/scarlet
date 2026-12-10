@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { execFileSync } from "node:child_process";
-import { appendFile, mkdir, mkdtemp, open, readdir, readFile, rm, stat, truncate, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -2489,6 +2489,82 @@ it("resumes an interrupted project move from already-transferred files when the 
   expect(imported.media).toHaveLength(2);
   expect(await readFile(join(laptop.ctx.paths.media(project.id), imported.media.find(m => m.id === "med_b")!.path))).toEqual(clipB);
 }, 30_000);
+
+it.each(["host", "laptop"])("honors a linked export to the %s and keeps the rendered bytes available after release", async destination => {
+  const { studio, laptop, account } = await paired();
+  const remote = laptop.remote(studio.links);
+  const movies = join(studio.root, "Movies");
+  studio.ctx.options.env = { ...studio.ctx.options.env, SCARLET_EXPORTS_DIR: movies };
+  const folder = join(movies, "Scarlet Exports");
+  await mkdir(folder, { recursive: true });
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  studio.ctx.repos.projects.putMedia(project.id, {
+    id: "camera", kind: "video", name: "Camera", path: "camera.mp4", duration: 2, hasAudio: true,
+  }, "ready");
+  const { version } = storeVersion(studio.ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 2 }]), { parent: null });
+  const bytes = await readFile(new URL("../../../web/public/sample.mp4", import.meta.url));
+  vi.spyOn(studio.ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _cache, out) => writeFile(out, bytes));
+
+  const owner = crypto.randomUUID(), name = "Final Cut.mp4";
+  const onHost = destination === "host", ticket = onHost ? 0 : 42;
+  const { render } = await remote.requestRender(project.id, {
+    kind: "full", quality: "delivery", version, owner, export: { name, ticket, onHost },
+  });
+  await vi.waitFor(async () => expect((await remote.render(render.id)).render.state).toBe("done"), { timeout: 5_000 });
+  // Let the host's automatic save finish before asking it to confirm the destination.
+  await Promise.allSettled([...studio.ctx.pending]);
+  expect((await remote.exports()).renders).toMatchObject([{ id: render.id, export: { owner, ticket, onHost, deviceId: laptop.links.id } }]);
+  expect((await studio.client.exports()).renders).toEqual([]);
+  if (onHost) {
+    const path = join(folder, name);
+    expect((await readFile(path)).equals(bytes)).toBe(true);
+    const saved = await deviceRequest(laptop, "/exports/" + studio.links.id, "POST", { renderId: render.id, owner });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toEqual({ path, downloadId: owner });
+  }
+  expect(await readdir(folder)).toEqual(onHost ? [name] : []);
+
+  await remote.releaseRender(render.id, owner);
+  expect((await remote.exports()).renders).toEqual([]);
+  const download = await fetch(remote.renderFileUrl(render.id));
+  expect(download.status).toBe(200);
+  expect(Buffer.from(await download.arrayBuffer()).equals(bytes)).toBe(true);
+
+  // The render cache is disposable. Only the peer that requested a host save can still get that export.
+  await rm(studio.ctx.paths.renders(project.id), { recursive: true, force: true });
+  const resource = `/exports/${owner}/file`;
+  const url = remote.fileUrl(resource);
+  if (!onHost) {
+    expect((await fetch(url)).status).toBe(404);
+    return;
+  }
+  const other = await machine("Other laptop", account);
+  await other.links.signIn();
+  await linked(other.links, studio.links);
+  expect((await fetch(other.remote(studio.links).fileUrl(resource))).status).toBe(404);
+  const head = await fetch(url, { method: "HEAD" });
+  expect(head.status).toBe(200);
+  expect(head.headers.get("content-length")).toBe(String(bytes.length));
+  const file = await fetch(url);
+  expect(file.status).toBe(200);
+  expect(file.headers.get("content-length")).toBe(String(bytes.length));
+  expect(Buffer.from(await file.arrayBuffer()).equals(bytes)).toBe(true);
+  const range = await fetch(url, { headers: { Range: "bytes=10-29" } });
+  expect(range.status).toBe(206);
+  expect(range.headers.get("content-range")).toBe(`bytes 10-29/${bytes.length}`);
+  expect(Buffer.from(await range.arrayBuffer())).toEqual(bytes.subarray(10, 30));
+  expect((await fetch(url, { headers: { Range: `bytes=${bytes.length}-` } })).status).toBe(416);
+
+  const path = join(folder, name), original = join(folder, "original.mp4");
+  await rename(path, original);
+  await writeFile(path, Buffer.alloc(bytes.length, 1));
+  expect((await fetch(url)).status).toBe(404);
+  await rm(path);
+  if (process.platform !== "win32") {
+    await symlink(original, path);
+    expect((await fetch(url)).status).toBe(404);
+  }
+}, 15_000);
 
 it("automatically saves an onHost export on the host machine when its render finishes and keeps saveOnDevice idempotent", async () => {
   const { studio, laptop } = await paired();

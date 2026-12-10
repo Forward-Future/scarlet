@@ -194,6 +194,7 @@ pub fn run() {
             commands::keep_video_export,
             commands::discard_video_export,
             commands::finish_video_export,
+            commands::get_video_export,
             commands::finish_folder_export,
             commands::finish_text_export,
             commands::reveal_path,

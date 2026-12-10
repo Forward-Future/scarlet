@@ -5,7 +5,10 @@ import { desktop, isDesktop, markDesktop } from "./desktop";
 
 const eventListen = vi.hoisted(() => vi.fn());
 const command = vi.hoisted(() => vi.fn<(cmd: string, args?: Record<string, unknown>) => Promise<unknown>>());
-vi.mock("@tauri-apps/api/core", () => ({ invoke: command }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: command,
+  Channel: class { constructor(public onmessage: (value: unknown) => void) {} },
+}));
 vi.mock("@tauri-apps/api/event", () => ({ listen: eventListen }));
 
 let lines: string[], levels: string[];
@@ -27,6 +30,38 @@ it("passes a command to the desktop with its arguments and hands back the answer
   await expect(desktop.chooseVideoExport("Cut.mp4")).resolves.toEqual({ ticket: 7, path: "/Users/me/Movies/Cut.mp4" });
   expect(command).toHaveBeenCalledExactlyOnceWith("choose_video_export", { fileName: "Cut.mp4" });
   vi.advanceTimersByTime(300);
+  expect(lines).toEqual([]);
+});
+
+it("reports bytes only for the current Get file and stops listening after the copy", async () => {
+  const controller = new AbortController();
+  const update = vi.fn();
+  const url = "http://127.0.0.1:4100/api/exports/abc/file";
+  command.mockImplementation(async (_cmd, args) => {
+    const progress = args?.progress as { onmessage(value: unknown): void };
+    progress.onmessage({ bytes: 10 });
+    progress.onmessage({ bytes: 20, total: 20 });
+    return "/Movies/Cut.mp4";
+  });
+  await expect(desktop.getVideoExport(7, url, update, controller.signal)).resolves.toBe("/Movies/Cut.mp4");
+  controller.abort();
+  expect(command).toHaveBeenCalledExactlyOnceWith("get_video_export", { ticket: 7, url, progress: expect.anything() });
+  expect(update.mock.calls).toEqual([[{ bytes: 10 }], [{ bytes: 20, total: 20 }]]);
+});
+
+it("discards only the chosen copy's ticket on cancellation and skips an already cancelled copy", async () => {
+  const controller = new AbortController();
+  const update = vi.fn();
+  let stop!: () => void;
+  command.mockImplementationOnce(() => new Promise((_resolve, reject) => { stop = () => reject("Copy cancelled"); }));
+  const copy = desktop.getVideoExport(8, "/api/exports/abc/file", update, controller.signal);
+  controller.abort();
+  expect(command).toHaveBeenLastCalledWith("discard_video_export", { ticket: 8 });
+  stop();
+  await expect(copy).rejects.toMatchObject({ name: "AbortError" });
+  await expect(desktop.getVideoExport(9, "/api/exports/abc/file", update, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+  expect(command).toHaveBeenCalledTimes(2);
+  expect(update).not.toHaveBeenCalled();
   expect(lines).toEqual([]);
 });
 

@@ -8,9 +8,10 @@ import {
   type YouTubeVisibility,
 } from "@scarlet/shared";
 import { appLog, errorName } from "../../lib/appLog";
-import { api, errorMessage } from "../../lib/client";
+import { activeDevice, api, errorMessage } from "../../lib/client";
 import { desktop, isDesktop } from "../../lib/desktop";
 import { fmtBytes, pct, remainingTimeLabel } from "../../lib/format";
+import { cachedComputer } from "../../lib/linkedDevices";
 import type { ProjectData } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { useYouTubeStore } from "../../stores/youtube";
@@ -61,11 +62,17 @@ function SettingsLinkButton({ className, children, onBeforeNavigate }: { classNa
 
 export function useYouTubePublish(current: ProjectData, active: boolean, hasCut: boolean, duration: number, onSubmit: () => void) {
   const { project } = current;
+  const version = project.head;
   const context = fullRenderContext(project);
-  const status = useYouTubeStore(s => s.status);
+  // YouTube belongs to the desktop where the project lives. Its account and uploads never cross a link.
+  const linkedHost = activeDevice ? cachedComputer(activeDevice) : undefined;
+  const local = active && !linkedHost;
+  const status = useYouTubeStore(s => linkedHost ? null : s.status);
   const loadStatus = useYouTubeStore(s => s.loadStatus);
   const applyStatus = useYouTubeStore(s => s.applyStatus);
-  const upload = useYouTubeStore(s => s.uploads[current.id]);
+  const upload = useYouTubeStore(s => linkedHost ? undefined : s.uploads[current.id]);
+  const uploading = isYouTubeUploadActive(upload?.phase);
+  const doneCurrent = upload?.phase === "done" && upload.context === context;
   const loadProjectUploads = useYouTubeStore(s => s.loadProjectUploads);
   const applyUpload = useYouTubeStore(s => s.applyUpload);
   const clearUpload = useYouTubeStore(s => s.clearUpload);
@@ -75,12 +82,13 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
   }>();
   const [editedDescription, setEditedDescription] = useState<{ projectId: string; text: string }>();
   const [title, setTitle] = useState(() => project.name.trim().slice(0, 100));
-  const forVersion = chapterResult?.projectId === current.id && chapterResult.version === project.head ? chapterResult : undefined;
+  const forVersion = chapterResult?.projectId === current.id && chapterResult.version === version ? chapterResult : undefined;
   const chapters = forVersion?.response?.chapters ?? [];
   const chaptersText = forVersion?.response?.chaptersText ?? "";
   const chaptersError = forVersion?.error ?? "";
-  const description = editedDescription?.projectId === current.id ? editedDescription.text : chaptersText;
-  const loadChapters = active && hasCut && duration > 0 && !!project.head && !forVersion?.response;
+  const manualDescription = editedDescription?.projectId === current.id;
+  const description = manualDescription ? editedDescription.text : chaptersText;
+  const loadChapters = local && !uploading && !doneCurrent && hasCut && duration > 0 && !!version && !forVersion?.response;
   const loadingChapters = loadChapters && !chaptersError;
   const [visibility, setVisibility] = useState<YouTubeVisibility>("private");
   const [connectBusy, setConnectBusy] = useState(false);
@@ -89,27 +97,26 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
   const [copiedChapters, setCopiedChapters] = useState(false);
 
   useEffect(() => {
-    if (!loadChapters || !project.head) return;
+    if (!loadChapters || !version) return;
     const controller = new AbortController();
-    const projectId = current.id, version = project.head;
+    const projectId = current.id;
     void api.youtubeChapters(projectId, version, controller.signal).then(response => {
       if (!controller.signal.aborted) setChapterResult({ projectId, version, response });
     }, err => {
       if (!controller.signal.aborted) setChapterResult({ projectId, version, error: errorMessage(err) });
     });
     return () => controller.abort();
-  }, [loadChapters, current.id, project.head]);
+  }, [loadChapters, current.id, version]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!local) return;
     void loadStatus();
     void loadProjectUploads(current.id);
-  }, [active, current.id, loadStatus, loadProjectUploads]);
+  }, [local, current.id, loadStatus, loadProjectUploads]);
 
   // Poll gently while OAuth sign-in is waiting or an upload is active (backs up WS events).
-  const uploading = isYouTubeUploadActive(upload?.phase);
   useEffect(() => {
-    if (!active) return;
+    if (!local) return;
     if (status?.state !== "connecting" && !uploading) return;
     const timer = window.setInterval(() => {
       if (status?.state === "connecting") void loadStatus();
@@ -121,17 +128,19 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
       }
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [active, status?.state, uploading, upload?.id, current.id, loadStatus, applyUpload, loadProjectUploads]);
+  }, [local, status?.state, uploading, upload?.id, current.id, loadStatus, applyUpload, loadProjectUploads]);
 
   const connected = status?.state === "connected" && !status.needsReconnect;
-  const doneCurrent = upload?.phase === "done" && upload.context === context;
   const failed = upload?.phase === "failed";
+  const ready = local && hasCut && duration > 0 && !!version && connected && !uploading && !submitBusy
+    && (!loadingChapters || manualDescription);
 
   const onDescriptionChange = (value: string) => {
     setEditedDescription({ projectId: current.id, text: value });
   };
 
   const connectYouTube = async () => {
+    if (!local || uploading || submitBusy) return;
     setConnectBusy(true);
     setSubmitError("");
     try {
@@ -158,7 +167,7 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
   };
 
   const publish = async () => {
-    if (!hasCut || !project.head || !duration || !connected || uploading || submitBusy) return;
+    if (!ready) return;
     const cleanTitle = title.trim();
     if (!cleanTitle) {
       setSubmitError("Enter a video title.");
@@ -169,7 +178,7 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
     setSubmitError("");
     try {
       const { upload: job } = await api.youtubePublish(current.id, {
-        version: project.head,
+        version,
         expectedChannelId: status.channel?.id,
         title: cleanTitle,
         description,
@@ -210,6 +219,7 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
   };
 
   return {
+    linkedHost,
     status,
     connected,
     chapters,
@@ -230,7 +240,7 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
     uploading,
     doneCurrent,
     failed,
-    canPublish: hasCut && duration > 0 && connected && !uploading && !submitBusy && title.trim().length > 0,
+    canPublish: ready && title.trim().length > 0,
     connectYouTube,
     copyChapters,
     publish,
@@ -253,8 +263,17 @@ export function YouTubePublishView({
 }) {
   const {
     status, connected, chapters, loadingChapters, chaptersError, title, setTitle, description, setDescription,
-    visibility, setVisibility, connectBusy, submitError, copiedChapters, upload, uploading, doneCurrent, failed,
+    visibility, setVisibility, connectBusy, submitBusy, submitError, copiedChapters, upload, uploading, doneCurrent, failed,
   } = ctrl;
+
+  if (ctrl.linkedHost) return (
+    <div className="export-empty" role="status" data-testid="youtube-publish-view">
+      <Icon name="computer-chip" size={16} />
+      <span className="min-w-0 [overflow-wrap:anywhere]">
+        To publish to YouTube, open this project in Scarlet on <strong className="font-medium text-fg">{ctrl.linkedHost.name}</strong>.
+      </span>
+    </div>
+  );
 
   const progressContent = () => {
     if (!upload) return null;
@@ -276,6 +295,31 @@ export function YouTubePublishView({
     return null;
   };
 
+  // A reopened sheet has fresh form defaults. Only the submitted job describes what is going live.
+  if (uploading && upload) return (
+    <div data-testid="youtube-publish-view">
+      <div className="export-progress-card" data-testid="youtube-upload-progress">
+        <div className="flex min-w-0 items-start gap-3">
+          <span className="export-progress-file min-w-0 flex-1 [overflow-wrap:anywhere]" data-log-private>{upload.title}</span>
+          <span className="chip shrink-0 bg-raised text-fg">
+            {VISIBILITY_OPTIONS.find(option => option.value === upload.visibility)?.label}
+          </span>
+        </div>
+        <div>
+          <ActivityProgress label={`YouTube upload progress for ${upload.title}`}
+            value={upload.phase === "queued" ? undefined : upload.progress}>
+            {progressContent()}
+          </ActivityProgress>
+          {upload.reusedRender && upload.phase === "uploading" && (
+            <p className="mt-1 text-[11px] text-dim">Reused your last export.</p>
+          )}
+        </div>
+        <p className="text-xs text-muted">Your upload continues in the background while you edit.</p>
+        {submitError && <InlineError>{submitError}</InlineError>}
+      </div>
+    </div>
+  );
+
   return (
     <div className="space-y-3" data-testid="youtube-publish-view">
       {/* Account status bar */}
@@ -287,9 +331,9 @@ export function YouTubePublishView({
               <span className="text-fg font-medium truncate">{status.channel.title}</span>
               {status.channel.handle && <span className="text-dim truncate">{status.channel.handle}</span>}
             </div>
-            <SettingsLinkButton className="btn-quiet text-[11.5px] py-0.5 px-2 shrink-0" onBeforeNavigate={onClose}>
+            {!submitBusy && <SettingsLinkButton className="btn-quiet text-[11.5px] py-0.5 px-2 shrink-0" onBeforeNavigate={onClose}>
               Switch account
-            </SettingsLinkButton>
+            </SettingsLinkButton>}
           </>
         ) : status?.state === "connecting" ? (
           <div className="flex items-center gap-2 text-muted">
@@ -339,7 +383,7 @@ export function YouTubePublishView({
           </div>
         </div>
       ) : (
-        <fieldset disabled={uploading} className="min-w-0 space-y-3">
+        <fieldset disabled={submitBusy} className="min-w-0 space-y-3">
           {/* Title */}
           <div>
             <div className="flex items-center justify-between gap-2 mb-1">
@@ -362,7 +406,7 @@ export function YouTubePublishView({
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
                 <label className="label mb-0 whitespace-nowrap" htmlFor="yt-description">Description</label>
                 {loadingChapters ? (
-                  <span className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] text-dim">
+                  <span role="status" className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] text-dim">
                     <Spinner className="size-3" /> Loading chapters…
                   </span>
                 ) : chapters.length > 0 ? (
@@ -403,7 +447,7 @@ export function YouTubePublishView({
               id="yt-visibility"
               value={visibility}
               onChange={setVisibility}
-              disabled={uploading}
+              disabled={submitBusy}
               options={VISIBILITY_OPTIONS}
             />
             <p className="mt-1.5 text-[11.5px] text-muted">
@@ -415,22 +459,6 @@ export function YouTubePublishView({
             </p>
           </div>
         </fieldset>
-      )}
-
-      {/* Live render + upload progress */}
-      {uploading && upload && (
-        <div className="rounded-lg border border-line bg-bg/60 p-3" data-testid="youtube-upload-progress">
-          <ActivityProgress
-            label={`YouTube upload progress for ${upload.title}`}
-            value={upload.phase === "queued" ? undefined : upload.progress}
-          >
-            {progressContent()}
-          </ActivityProgress>
-          {upload.reusedRender && upload.phase === "uploading" && (
-            <p className="mt-1 text-[11px] text-dim">Reused your last export.</p>
-          )}
-          <p className="mt-1.5 text-[11.5px] text-muted">Your upload continues in the background while you edit.</p>
-        </div>
       )}
 
       {/* Upload or submission errors */}
@@ -465,6 +493,8 @@ export function YouTubePublishFooter({
   onClose(): void;
 }) {
   const { uploading, doneCurrent, failed, canPublish, submitBusy, upload } = ctrl;
+
+  if (ctrl.linkedHost) return <button type="button" className="btn-primary" onClick={onClose}>Close</button>;
 
   if (uploading) {
     return (

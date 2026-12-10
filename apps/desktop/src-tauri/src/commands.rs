@@ -201,6 +201,15 @@ pub async fn finish_video_export(app: AppHandle, state: State<'_, AppState>, des
     crate::export::finish_video_export(&app, &state, &destinations, ticket, &url).await
 }
 
+#[tauri::command]
+pub async fn get_video_export(
+    state: State<'_, AppState>, destinations: State<'_, ExportDestinations>, ticket: u64, url: String,
+    progress: tauri::ipc::Channel<crate::export::ExportCopyProgress>,
+) -> Result<String, String> {
+    let base = state.engine.status().url.ok_or("Not connected to the engine")?;
+    crate::export::get_video_export(&destinations, ticket, &base, &url, |event| { let _ = progress.send(event); }).await
+}
+
 /// Save the folder for finishing the edit in another app where the editor chose, then forget the destination.
 #[tauri::command]
 pub async fn finish_folder_export(app: AppHandle, state: State<'_, AppState>, destinations: State<'_, ExportDestinations>, ticket: u64, files: Vec<HandoffFile>) -> Result<String, String> {

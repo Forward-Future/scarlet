@@ -1,11 +1,23 @@
 import { describe, expect, it } from "vitest";
-import { reviewItemPath } from "./api.js";
+import { Render, RenderRequest, reviewItemPath } from "./api.js";
 import { agentTarget, splitAgentTarget } from "./agents.js";
 import { KeepEditsRequest } from "./changes.js";
 import { canRetryTask, isSkillEdit, skillEditTarget, skillTaskTarget, taskNeedsTranscripts, taskRecoveryAction, taskWasStopped, Task } from "./tasks.js";
 
 const task = (fields: Record<string, unknown> = {}): Task => Task.parse({ id: "t1", projectId: "p1", kind: "edit", agent: "claude", instruction: "Tighten the intro",
   state: "failed", createdBy: { type: "human", name: "Editor" }, ...fields });
+
+it("only accepts a completed host save on the recorded render", () => {
+  const owner = "11111111-1111-4111-8111-111111111111";
+  const destination = { onHost: true, name: "Interview.mp4", ticket: 0 };
+  const saved = { ...destination, savedPath: "/Movies/Scarlet Exports/Interview.mp4" };
+  expect(RenderRequest.parse({ owner, export: saved }).export).toEqual(destination);
+  const render = Render.parse({
+    id: "rnd_1", projectId: "prj_1", version: "ver_1", key: "finished", kind: "full", state: "done",
+    export: { ...saved, owner },
+  });
+  expect(render.export).toEqual({ ...saved, owner });
+});
 
 describe("an agent target", () => {
   it("is an agent alone or an agent and a model, split at the first colon or slash", () => {

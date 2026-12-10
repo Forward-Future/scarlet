@@ -1,7 +1,8 @@
 import { fullRenderContext, ScarletApiError, type Render, type RenderRequest } from "@scarlet/shared";
 import { create } from "zustand";
-import { deviceCall } from "./linkedDevices";
-import { deviceName } from "./deviceScope";
+import { cachedComputer, deviceCall } from "./linkedDevices";
+import { exportDownload, lastLinkedExport, rememberLinkedExport, type ExportDownload, type LinkedVideo } from "./exportDownload";
+import { fileBaseName } from "./fileName";
 import { api, activeDevice, clientForDevice, errorMessage } from "./client";
 import { connectionLost, forgetExport, matchingExport, pendingExports, rememberExport, recoverRender, waitForReconnect, type PendingExport } from "./exportRecovery";
 import { appLog, withoutAddresses } from "./appLog";
@@ -42,18 +43,29 @@ export function exportCounting(job: ExportJob): boolean {
   return job.phase === "rendering" && !job.waiting && percent > 0 && percent < PICTURE_DONE;
 }
 
+type SidecarTab = "captions" | "timeline";
+
+interface SavedFile {
+  path: string;
+  context: string;
+  device?: string;
+  download?: ExportDownload;
+}
+
 /**
  * How the last export ended. `context` is the video it was for: a saved file is the video's export only until the video
  * changes. `sidecar`: the file was the video's captions or timeline, or the folder for another app, not the video, so
  * it doesn't make the video exported; `video` is then the video's own last export, which still is. An export that
  * stopped keeps it the same way.
  */
-export type ExportResult = { phase: "done"; path: string; context: string; device?: string; sidecar?: true; video?: { path: string; context: string; device?: string } }
+export type ExportResult = { otherFiles?: Partial<Record<SidecarTab, SavedFile>> } & (
+  | (SavedFile & { phase: "done"; sidecar?: SidecarTab; video?: SavedFile })
   /**
    * `seen`: the editor has had the reason in front of them, in the Export sheet. Until then the menu is marked for it.
    * `reported`: the reason as a problem report carries it, without the file's name, its folder or the engine's address.
    */
-  | { phase: "failed"; error: string; reported?: string; recoveryFailed?: true; file: ExportFile; context: string; seen?: boolean; video?: { path: string; context: string; device?: string } };
+  | { phase: "failed"; error: string; reported?: string; recoveryFailed?: true; file: ExportFile; context: string; seen?: boolean; video?: SavedFile }
+);
 export type ExportState = ExportJob | ExportResult;
 
 /**
@@ -61,14 +73,33 @@ export type ExportState = ExportJob | ExportResult;
  * its place: Export said "Exported · Interview.vtt" and stopped saying the video hadn't been exported (2026-11-26).
  * Nor does the folder for another app, or an export that stopped: the file saved before is still the video's.
  */
-export function videoExport(state: ExportState | undefined): { path: string; context: string; device?: string } | undefined {
+export function videoExport(state: ExportState | undefined): SavedFile | undefined {
   if (state?.phase === "failed") return state.video;
   if (state?.phase !== "done") return undefined;
-  return state.sidecar ? state.video : { path: state.path, context: state.context, ...(state.device && {device:state.device}) };
+  if (state.sidecar) return state.video;
+  const { path, context, device, download } = state;
+  return { path, context, ...(device && { device }), ...(download && { download }) };
 }
 
 // Keep a requested export alive if the editor opens a different project during the render.
 export const useExports = create<{ jobs: Record<string, ExportState | undefined> }>(() => ({ jobs: {} }));
+
+function linkedResult(host: string, video: LinkedVideo, path = video.name): ExportResult {
+  return { phase: "done", path, context: video.context,
+    device: cachedComputer(host).name, download: exportDownload(host, video) };
+}
+
+function previousLinkedResult(host: string, projectId: string) {
+  if (!host) return;
+  const video = lastLinkedExport(host, projectId);
+  if (video) return linkedResult(host, video);
+}
+
+export function restoreLinkedExport(projectId: string) {
+  if (useExports.getState().jobs[projectId]) return;
+  const prior = previousLinkedResult(activeDevice, projectId);
+  if (prior) useExports.setState(s => ({ jobs: { ...s.jobs, [projectId]: prior } }));
+}
 
 /** The Export sheet is showing why a project's export stopped. */
 export function exportFailureSeen(projectId: string) {
@@ -162,7 +193,8 @@ async function run(projectId: string, file: ExportFile, context: string, version
   const device = restored?.device ?? activeDevice;
   // A reload can return to the library or a different computer. Never send a retry there.
   const engine = () => device === activeDevice ? api : clientForDevice(device);
-  const prior = useExports.getState().jobs[projectId];
+  // Recovery can start in the library, before opening the project restores its last saved video.
+  const prior = useExports.getState().jobs[projectId] ?? previousLinkedResult(device, projectId);
   // How it ended, without where it went: the project, the kind of file, a left-over one, and how long it took.
   const began = performance.now();
   const said = (event: string, level?: "warn") =>
@@ -170,6 +202,8 @@ async function run(projectId: string, file: ExportFile, context: string, version
   if (prior && "cancel" in prior) { said("ignored"); return; }
   // The video's own export before this one: a file that isn't the video, or an export that stops, leaves it standing.
   const exported = videoExport(prior);
+  const otherFiles = prior?.otherFiles;
+  let linkedVideo: LinkedVideo | undefined;
   const route = exportRoute(file.format);
   let result: ExportResult | undefined;
   let ticket: number | null = restored?.request.export.ticket ?? resumed?.export?.ticket ?? null;
@@ -192,10 +226,15 @@ async function run(projectId: string, file: ExportFile, context: string, version
   function finish(outcome?: ExportResult) {
     useExports.setState(s => {
       if (s.jobs[projectId] !== job) return s;
-      if (outcome) return { jobs: { ...s.jobs, [projectId]: outcome } };
+      if (outcome) {
+        const saved = outcome.phase === "done" && outcome.sidecar
+          ? { ...otherFiles, [outcome.sidecar]: { path: outcome.path, context: outcome.context } }
+          : otherFiles;
+        return { jobs: { ...s.jobs, [projectId]: saved ? { ...outcome, otherFiles: saved } : outcome } };
+      }
       if (prior?.phase === "done") return { jobs: { ...s.jobs, [projectId]: prior } };
       // An export given up after one that stopped leaves the video's own export, if it had one, as it was.
-      if (exported) return { jobs: { ...s.jobs, [projectId]: { phase: "done", ...exported } } };
+      if (exported) return { jobs: { ...s.jobs, [projectId]: { phase: "done", ...exported, ...(otherFiles && { otherFiles }) } } };
       const jobs = { ...s.jobs };
       delete jobs[projectId];
       return { jobs };
@@ -257,7 +296,7 @@ async function run(projectId: string, file: ExportFile, context: string, version
   try {
     if (!resumed && !restored) {
       // The native Save dialog asks for the file's name and its folder. The ticket is the app's permission to write it.
-      const choice = onHost ? { ticket:0, path:file.name } : await desktop.chooseVideoExport(file.name);
+      const choice = onHost ? { ticket: 0, path: file.name } : await desktop.chooseVideoExport(file.name);
       if (!choice) {
         recordCheckpoint({ event: "export.destination_cancelled", route });
         said("dialog-cancelled");
@@ -287,7 +326,7 @@ async function run(projectId: string, file: ExportFile, context: string, version
       if (cancelled) return;
       const saved = await desktop.finishFolderExport(ticket, files);
       ticket = null;
-      result = { phase: "done", path: saved, context: job.context, sidecar: true, ...(exported && { video: exported }) };
+      result = { phase: "done", path: saved, context: job.context, sidecar: "timeline", ...(exported && { video: exported }) };
       return;
     }
     let url: () => string;
@@ -309,7 +348,9 @@ async function run(projectId: string, file: ExportFile, context: string, version
       if (!restored && !resumed) update({ phase: "rendering", waiting: true });
       if (!restored && !resumed && !onHost) await desktop.keepVideoExport(ticket);
       if (cancelled) return;
-      const request = { ...file.video, version, owner, export: { name: file.name, ticket, path, ...(onHost && { onHost: true }) } };
+      // The linked computer needs the name and ticket, never the local folder, even on a retry.
+      const destination = { name: file.name, ticket, ...(!device && { path }), ...(onHost && { onHost: true }) };
+      const request = { ...file.video, version, owner, export: destination };
       pending ??= { projectId, device, request, settings: job.projectSettings!, mode: "ask", progress: job.progress };
       let render = resumed;
       if (restored) {
@@ -387,8 +428,13 @@ async function run(projectId: string, file: ExportFile, context: string, version
     let saved: string;
     for (let attempt = 1; ; attempt++) {
       try {
-        saved = onHost ? (await deviceCall<{path:string}>("/exports/"+device,"POST",{renderId:ownedId,owner})).path
-          : await desktop.finishVideoExport(ticket, url());
+        if (onHost) {
+          const response = await deviceCall<{ path: string; downloadId?: string }>(`/exports/${device}`, "POST", { renderId: ownedId, owner });
+          saved = response.path;
+          linkedVideo = { name: fileBaseName(saved), context: job.context, renderId: ownedId!, downloadId: response.downloadId };
+        } else {
+          saved = await desktop.finishVideoExport(ticket, url());
+        }
         break;
       } catch (err) {
         if (cancelled) return;
@@ -414,9 +460,10 @@ async function run(projectId: string, file: ExportFile, context: string, version
       }
     }
     ticket = null;
-    const sidecar = file.format === "srt" || file.format === "vtt" || file.format === "otio";
-    result = sidecar ? { phase: "done", path: saved, context: job.context, sidecar: true, ...(exported && { video: exported }) }
-      : { phase: "done", path: saved, context: job.context, ...(onHost && {device:deviceName(device)}) };
+    if (linkedVideo) result = linkedResult(device, linkedVideo, saved);
+    else if (file.format === "mp4") result = { phase: "done", path: saved, context: job.context };
+    else result = { phase: "done", path: saved, context: job.context,
+      sidecar: file.format === "otio" ? "timeline" : "captions", ...(exported && { video: exported }) };
   } catch (err) {
     const message = errorMessage(err);
     // Another window is saving the file: it resumed this export, whichever window started it, and it settles it.
@@ -452,7 +499,9 @@ async function run(projectId: string, file: ExportFile, context: string, version
     }
     finish(result);
     if (result?.phase === "done") {
-      useUiStore.getState().showExportNotice({ path: result.path, format: file.format, ...(result.device && {device:result.device}) });
+      if (device && file.format === "mp4") rememberLinkedExport(device, projectId, linkedVideo);
+      const { path, device: computerName, download } = result;
+      useUiStore.getState().showExportNotice({ path, format: file.format, context: job.context, projectId, ...(computerName && { device: computerName, download }) });
       if (file.format === "mp4") useUiStore.getState().offerExportStar();
     }
     // Tell the engine the export is settled. If it can't hear, leave the destination for the next launch to finish.

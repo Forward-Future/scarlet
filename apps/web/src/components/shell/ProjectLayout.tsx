@@ -6,6 +6,7 @@ import { activeDevice, api, errorMessage } from "../../lib/client";
 import { deviceName, projectDevice, rememberDevice } from "../../lib/deviceScope";
 import { cachedComputer, deviceCall, devicesAvailable, reconnectDevice, useFileSends } from "../../lib/linkedDevices";
 import { loadRemoteSnapshot } from "../../lib/remoteSnapshot";
+import { restoreLinkedExport } from "../../lib/exportJobs";
 import { useHotkeys } from "../../lib/hotkeys";
 import { matchesShortcut, matchesShortcutRelease } from "../../stores/shortcuts";
 import { player } from "../../lib/player";
@@ -377,6 +378,7 @@ export function ProjectLayout() {
     if (!opened || !id) return;
     rememberProject(id);
     rememberPlace();
+    restoreLinkedExport(id);
     void resumeImports(id, useProjectStore.getState().current?.media ?? []);
   }, [opened, id, projectLoad]);
 

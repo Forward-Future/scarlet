@@ -1,5 +1,5 @@
-import { constants, existsSync } from "node:fs";
-import { copyFile, link, mkdir, unlink } from "node:fs/promises";
+import { constants, existsSync, type BigIntStats } from "node:fs";
+import { copyFile, link, lstat, mkdir, open, unlink, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -8,10 +8,13 @@ import type { Render } from "@scarlet/shared";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
 import { notFound } from "../errors.js";
+import { serveOpenVideo } from "../files.js";
 import { errorMessage } from "../util.js";
 import { Id } from "./files.js";
 
-const savingHostExports = new WeakMap<Ctx, Map<string, Promise<{ path: string }>>>();
+type Saved = { path: string; downloadId?: string };
+const savingHostExports = new WeakMap<Ctx, Map<string, Promise<Saved>>>();
+const readFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
 function defaultMoviesDir(ctx: Ctx): string {
   const env = ctx.options.env ?? process.env;
@@ -20,7 +23,7 @@ function defaultMoviesDir(ctx: Ctx): string {
   return join(home, process.platform === "darwin" ? "Movies" : "Videos");
 }
 
-function hostExportMap(ctx: Ctx): Map<string, Promise<{ path: string }>> {
+function hostExportMap(ctx: Ctx): Map<string, Promise<Saved>> {
   let map = savingHostExports.get(ctx);
   if (!map) {
     map = new Map();
@@ -29,47 +32,99 @@ function hostExportMap(ctx: Ctx): Map<string, Promise<{ path: string }>> {
   return map;
 }
 
-export async function saveOnDevice(ctx: Ctx, peer: string, input: unknown, movies = defaultMoviesDir(ctx)): Promise<{ path: string }> {
+function stamp(info: BigIntStats) {
+  return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":");
+}
+
+function savedExport(ctx: Ctx, peer: string, owner: string) {
+  return ctx.db.prepare(`SELECT e.render_id, e.name, e.stamp FROM linked_saved_exports e
+    JOIN projects p ON p.id = e.project_id WHERE e.peer = ? AND e.owner = ? AND p.deleted_at IS NULL`)
+    .get(peer, owner) as { render_id: string; name: string; stamp: string } | undefined;
+}
+
+/** Only the computer that requested this export may read the original published file. */
+export async function downloadHostExport(ctx: Ctx, peer: string, owner: string, req: Request): Promise<Response> {
+  const saved = savedExport(ctx, peer, owner);
+  if (!saved || !/^[^/\\:]+\.mp4$/i.test(saved.name)) throw notFound("Exported video");
+  const path = join(defaultMoviesDir(ctx), "Scarlet Exports", saved.name);
+  let file: FileHandle | undefined;
+  try {
+    if (!(await lstat(path)).isFile()) throw notFound("Exported video");
+    file = await open(path, readFlags);
+    const info = await file.stat({ bigint: true });
+    if (!info.isFile() || stamp(info) !== saved.stamp) throw notFound("Exported video");
+    return serveOpenVideo(req, file, Number(info.size));
+  } catch {
+    await file?.close().catch(() => {});
+    throw notFound("Exported video");
+  }
+}
+
+export async function saveOnDevice(ctx: Ctx, peer: string, input: unknown, movies = defaultMoviesDir(ctx)): Promise<Saved> {
   const body = z.object({ renderId: Id, owner: z.string().uuid() }).parse(input);
+  // Different computers (or two exports) may share one cached render. Each gets its own saved copy.
+  const key = JSON.stringify([peer, body.owner, body.renderId]);
+  const inflight = hostExportMap(ctx).get(key);
+  if (inflight) return inflight;
+  const folder = join(movies, "Scarlet Exports");
+  const saved = savedExport(ctx, peer, body.owner);
+  if (saved) {
+    if (saved.render_id !== body.renderId) throw notFound("Finished device export");
+    const path = join(folder, saved.name);
+    const info = await lstat(path, { bigint: true }).catch(() => undefined);
+    if (!info?.isFile() || stamp(info) !== saved.stamp) throw notFound("Exported video");
+    return { path, downloadId: body.owner };
+  }
   const render = ctx.repos.renders.get(body.renderId);
   if (!render || render.state !== "done" || !render.path || render.export?.owner !== body.owner
       || render.export.deviceId !== peer || !render.export.onHost) throw notFound("Finished device export");
-  // Idempotent: if a previous attempt (or automatic host-side save) already saved this export, return its path.
+  // Older hosts recorded the path without the file's identity. Never grant new access based on that alone.
   if (render.export.savedPath && existsSync(render.export.savedPath)) {
     return { path: render.export.savedPath };
   }
-  const inflight = hostExportMap(ctx).get(render.id);
-  if (inflight) return inflight;
-
   const job = (async () => {
     const source = await fileInDirectoryAsync(ctx.paths.renders(render.projectId), render.path!);
     if (!source) throw notFound("Rendered video");
-    const folder = join(movies, "Scarlet Exports");
     await mkdir(folder, { recursive: true });
     const name = basename(render.export!.name).replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").slice(0, 160).replace(/\.mp4$/i, "") || "Scarlet";
     const partial = join(folder, "." + randomUUID() + ".partial");
+    let staged = false;
     try {
       await copyFile(source, partial, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+      staged = true;
+      const original = await lstat(partial, { bigint: true });
+      if (!original.isFile() || original.nlink !== 1n) throw notFound("Exported video");
       for (let n = 1; ; n++) {
         const path = join(folder, name + (n === 1 ? "" : " (" + n + ")") + ".mp4");
         try {
           await link(partial, path);
-          const current = ctx.repos.renders.get(render.id);
-          if (current?.export && current.export.owner === body.owner) {
-            ctx.repos.renders.put({ ...current, export: { ...current.export, savedPath: path } });
-          }
-          return { path };
         } catch (e) {
           if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+          continue;
         }
+        // Removing the staging link changes ctime. Check the original file survived publication first.
+        await unlink(partial);
+        staged = false;
+        const info = await lstat(path, { bigint: true });
+        if (!info.isFile() || info.nlink !== 1n || info.dev !== original.dev || info.ino !== original.ino ||
+            info.size !== original.size || info.mtimeNs !== original.mtimeNs) throw notFound("Exported video");
+        ctx.db.transaction(() => {
+          ctx.db.prepare(`INSERT INTO linked_saved_exports(peer, owner, project_id, render_id, name, stamp)
+            VALUES (?, ?, ?, ?, ?, ?)`).run(peer, body.owner, render.projectId, render.id, basename(path), stamp(info));
+          const current = ctx.repos.renders.get(render.id);
+          if (current?.export?.owner === body.owner && current.export.deviceId === peer) {
+            ctx.repos.renders.put({ ...current, export: { ...current.export, savedPath: path } });
+          }
+        }, "immediate")();
+        return { path, downloadId: body.owner };
       }
     } finally {
-      await unlink(partial).catch(() => {});
+      if (staged) await unlink(partial).catch(() => {});
     }
   })().finally(() => {
-    hostExportMap(ctx).delete(render.id);
+    hostExportMap(ctx).delete(key);
   });
-  hostExportMap(ctx).set(render.id, job);
+  hostExportMap(ctx).set(key, job);
   return job;
 }
 
@@ -92,6 +147,11 @@ export function autoSaveHostRender(ctx: Ctx, render: Render | null | undefined):
  * Live completions are dispatched directly by `RenderQueue.finish()` without adding a bus listener.
  */
 export function wireHostExportCompletion(ctx: Ctx): void {
+  // Private to this host. Releasing the render or clearing its cache leaves the saved video available.
+  ctx.db.exec(`CREATE TABLE IF NOT EXISTS linked_saved_exports (
+    peer TEXT NOT NULL, owner TEXT NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    render_id TEXT NOT NULL, name TEXT NOT NULL, stamp TEXT NOT NULL, PRIMARY KEY(peer, owner)
+  ) WITHOUT ROWID`);
   for (const render of ctx.repos.renders.select(
     "state = 'done' AND json_extract(json, '$.export.onHost') = 1 AND json_extract(json, '$.export.savedPath') IS NULL",
   )) {

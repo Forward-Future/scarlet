@@ -6,7 +6,7 @@
  */
 import type { AgentAvailability, HandoffFile, UpdateBuild } from "@scarlet/shared";
 import type { ChatModel as AgentPick } from "@scarlet/timeline";
-import { invoke as nativeInvoke } from "@tauri-apps/api/core";
+import { Channel, invoke as nativeInvoke } from "@tauri-apps/api/core";
 import { appLog, errorName, withoutAddresses } from "./appLog";
 
 export function isDesktop(): boolean {
@@ -125,12 +125,13 @@ function failureReason(error: unknown, args?: Record<string, unknown>) {
   return withoutAddresses(reason).slice(0, 200);
 }
 
-async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+async function invoke<T>(cmd: string, args?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
   try {
     const result = await nativeInvoke<T>(cmd, args);
     failures.delete(cmd);
     return result;
   } catch (error) {
+    signal?.throwIfAborted();
     // Most callers show a failed command as nothing happening. The log's own command can't report itself.
     if (cmd !== "desktop_log") {
       const reason = failureReason(error, args), now = Date.now(), last = failures.get(cmd);
@@ -201,6 +202,8 @@ export interface FfmpegStatus {
   ffprobePath: string | null;
 }
 
+export interface ExportCopyProgress { bytes: number; total?: number }
+
 export const desktop = {
   async onDropFiles(cb: (event: import("@tauri-apps/api/webview").DragDropEvent) => void): Promise<Unlisten> {
     return registerListener("file-drop", async () => {
@@ -243,6 +246,19 @@ export const desktop = {
   keepVideoExport: (ticket: number) => invoke<void>("keep_video_export", { ticket }),
   discardVideoExport: (ticket: number) => invoke<void>("discard_video_export", { ticket }),
   finishVideoExport: (ticket: number, url: string) => invoke<string>("finish_video_export", { ticket, url }),
+  /** Get file uses its own short-lived Save dialog ticket. Discarding it interrupts even a stalled read. */
+  async getVideoExport(ticket: number, url: string, onProgress: (progress: ExportCopyProgress) => void, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const progress = new Channel<ExportCopyProgress>(value => { if (!signal.aborted) onProgress(value); });
+    const cancel = () => { void desktop.discardVideoExport(ticket).catch(() => {}); };
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      return await invoke<string>("get_video_export", { ticket, url, progress }, signal);
+    } finally {
+      progress.onmessage = () => {};
+      signal.removeEventListener("abort", cancel);
+    }
+  },
   /** Write the folder for finishing the edit in another app at the chosen destination. Returns its path. */
   finishFolderExport: (ticket: number, files: HandoffFile[]) => invoke<string>("finish_folder_export", { ticket, files }),
   /** Write a file whose text the window made (a style guide's file) at the chosen destination. Returns its path. */

@@ -10,6 +10,7 @@ import workspaceCss from "../../workspace.css?inline";
 import { ComputerUpdates } from "../shell/ComputerUpdates";
 import { ShortcutsSettings } from "../shell/ShortcutsSettings";
 import { ExportStarNotice } from "../shell/ExportStarNotice";
+import { exportDownload } from "../../lib/exportDownload";
 import { ComputerIcon, ConnectedDot } from "./ComputerIcon";
 import { resetShortcutsStore, useShortcutsStore } from "../../stores/shortcuts";
 import { useUiStore } from "../../stores/ui";
@@ -43,8 +44,9 @@ it("keeps icons, labels, and version lines vertically aligned across status dots
 
   // Customize one shortcut so ShortcutsSettings renders both unmodified and modified sibling rows.
   useShortcutsStore.getState().setBinding("reject", "Q");
+  const download = exportDownload("studio", { renderId: "rnd_export", name: "Final.mp4", context: "cut" });
   useUiStore.setState({
-    exportNotice: { path: "/Users/me/Movies/Final.mp4", format: "mp4", device: studio.name },
+    exportNotice: { path: "Final.mp4", format: "mp4", device: studio.name, download },
     exportStarNotice: "seen",
     wsStatus: "open",
   });
@@ -161,6 +163,17 @@ it("keeps icons, labels, and version lines vertically aligned across status dots
 
   // DOM invariants: never nest connected dot inside computer-icon.
   expect(el.querySelector(".computer-icon .computer-connected")).toBeNull();
+  const notice = el.querySelector("#export-notice-fixture")!;
+  const ready = notice.innerHTML;
+  const action = () => notice.querySelector(".export-notice-action")!;
+  expect(action().textContent).toBe("Get file");
+  await act(async () => download.setState({ busy: true, cancel: vi.fn(), progress: { bytes: 0 } }));
+  expect(notice.querySelector("progress")?.hasAttribute("value")).toBe(false);
+  await act(async () => download.setState({ progress: { bytes: 1, total: 5 } }));
+  expect(action().textContent).toBe("Cancel copy");
+  expect(action().parentElement?.querySelector("progress")?.value).toBe(1);
+  expect(notice.textContent).toContain("Copying to this device");
+  expect(notice.textContent).toContain("20%");
 
   if (process.platform !== "darwin") return;
 
@@ -171,8 +184,8 @@ it("keeps icons, labels, and version lines vertically aligned across status dots
       #pills-fixture, #menu-device-fixture { width: 280px; }
       #project-info-fixture { width: 310px; }
       #shortcuts-fixture { width: 700px; }
-      #export-notice-fixture { width: 640px; }
-    </style>${el.innerHTML}`;
+      #export-notice-fixture, #export-ready { width: 1100px; }
+    </style>${el.innerHTML}<div id="export-ready">${ready}</div>`;
 
   const measure = `(() => {
     const mid = r => (r.top + r.bottom) / 2;
@@ -244,6 +257,14 @@ it("keeps icons, labels, and version lines vertically aligned across status dots
 
     const exportDot = document.querySelector("#export-notice-fixture .computer-connected").getBoundingClientRect();
     const exportName = textRect(document.querySelector("#export-notice-fixture .computer-connected").parentElement);
+    const noticeLayout = id => {
+      const strip = document.querySelector(id + " .export-notice");
+      const box = strip.getBoundingClientRect();
+      return [box.height, ...[".export-notice-badge", "[data-log-private]", ".computer-connected", ".export-notice-action", ".export-notice-dismiss"].flatMap(selector => {
+        const r = strip.querySelector(selector).getBoundingClientRect();
+        return [r.left, r.top - box.top, r.width, r.height];
+      })];
+    };
 
     return {
       updateRows,
@@ -259,6 +280,8 @@ it("keeps icons, labels, and version lines vertically aligned across status dots
         dotMid: mid(rejectDot),
       },
       exportNotice: {
+        ready: noticeLayout("#export-ready"),
+        copying: noticeLayout("#export-notice-fixture"),
         nameRight: exportName.right,
         nameMid: mid(exportName),
         dotLeft: exportDot.left,
@@ -280,7 +303,7 @@ it("keeps icons, labels, and version lines vertically aligned across status dots
     menuDevices: PillRow[];
     projectInfoRows: InfoRow[];
     shortcuts: { keepLeft: number; rejectLeft: number; rejectRight: number; rejectMid: number; dotLeft: number; dotMid: number };
-    exportNotice: { nameRight: number; nameMid: number; dotLeft: number; dotMid: number };
+    exportNotice: { nameRight: number; nameMid: number; dotLeft: number; dotMid: number; ready: number[]; copying: number[] };
   };
 
   // 1. ComputerUpdates: all rows share identical flush-left icon, name, and info columns; green dot sits after the name.
@@ -323,5 +346,6 @@ it("keeps icons, labels, and version lines vertically aligned across status dots
 
   // 6. ExportStarNotice: connected dot sits after the computer name, centered vertically.
   expect(m.exportNotice.dotLeft).toBeGreaterThan(m.exportNotice.nameRight);
+  expect(m.exportNotice.copying).toEqual(m.exportNotice.ready);
   expect(Math.abs(m.exportNotice.dotMid - m.exportNotice.nameMid), "export-notice: dot vs name midpoint").toBeLessThanOrEqual(1);
 }, 120_000);

@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { errorMessage } from "../../lib/client";
+import { fullRenderContext } from "@scarlet/shared";
 import { desktop } from "../../lib/desktop";
-import { fileBaseName } from "../../lib/format";
+import { useProjectStore } from "../../stores/project";
 import { useUiStore, type ExportNotice } from "../../stores/ui";
-import { ConnectedDot } from "../ui/ComputerIcon";
+import { ExportedFile } from "../review/ExportedFile";
 import { Icon } from "../ui/primitives";
 
 function exportLabel(format?: ExportNotice["format"]) {
@@ -15,7 +15,8 @@ function exportLabel(format?: ExportNotice["format"]) {
 
 export function ExportStarNotice() {
   const notice = useUiStore(s => s.exportNotice);
-  const connected = useUiStore(s => s.wsStatus === "open");
+  const earlier = useProjectStore(s => !!notice?.context && !!s.current && s.current.id === notice.projectId
+    && fullRenderContext(s.current.project) !== notice.context);
   const starVisible = useUiStore(s => s.exportStarNotice === "visible");
   const dismissNotice = useUiStore(s => s.dismissExportNotice);
   const dismissStar = useUiStore(s => s.dismissExportStar);
@@ -31,16 +32,6 @@ export function ExportStarNotice() {
     if (starVisible) dismissStar();
   }
 
-  async function reveal() {
-    if (!notice) return;
-    setActionError("");
-    try {
-      await desktop.revealPath(notice.path);
-    } catch (err) {
-      setActionError(errorMessage(err));
-    }
-  }
-
   async function openRepository() {
     setActionError("");
     try {
@@ -53,21 +44,9 @@ export function ExportStarNotice() {
 
   if (!notice && !starVisible) return null;
   return <aside aria-label="Export complete" className="export-notice">
-    <span role="status" className="mr-auto flex min-w-0 items-center gap-2 font-medium">
-      <span className="inline-flex shrink-0 items-center gap-2">
-        <span className="export-notice-badge" aria-hidden>
-          <Icon name="check" size={12} />
-        </span>
-        {exportLabel(notice?.format)}
-      </span>
-      {notice && <>
-        <span className="export-notice-meta shrink-0 font-normal" aria-hidden>·</span>
-        <span className="export-notice-meta truncate font-normal" title={notice.path} data-log-private>{fileBaseName(notice.path)}</span>
-      </>}
-    </span>
-    {actionError && <span className="export-notice-error" data-log-private>{actionError}</span>}
-    {notice?.device && <span className="export-notice-meta inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap"><span>{notice.device}</span>{connected && <ConnectedDot />}</span>}
-    {notice && !notice.device && <button type="button" className="export-notice-action" data-log-control="reveal-export" onClick={reveal}>Show in folder</button>}
+    <ExportedFile key={notice?.path} path={notice?.path ?? ""} device={notice?.device} download={notice?.download}
+      earlier={earlier} noticeLabel={exportLabel(notice?.format)} />
+    {actionError && <span className="export-notice-error" role="alert" data-log-private>{actionError}</span>}
     {starVisible && <button type="button" className="export-notice-secondary" onClick={openRepository}><Icon name="star" /> Star on GitHub</button>}
     <button
       type="button"

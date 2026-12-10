@@ -474,19 +474,23 @@ export class RenderQueue {
     const existing = this.ctx.repos.renders.select("key = ? AND version = ? AND state IN ('queued','running','done')", [key, input.version], "created_at DESC");
     const found = existing.find(r =>
       (!r.demandPid || r.state === "done" || this.owners.has(r.id)) &&
+      // One row can resume only one save. Keep independent host destinations even for identical footage.
+      (!kept || !r.export || (!kept.onHost && !r.export.onHost) ||
+        (r.export.owner === kept.owner && r.export.deviceId === kept.deviceId)) &&
       (r.previewContentKey === previewContentKey ||
         (r.state === "done" && r.previewContentKey?.startsWith("local-v1-") && previewContentKey?.startsWith("full-v1-") && this.isCurrent(r, project))) &&
       (r.state !== "done" || this.available(r))
     );
     if (found) {
       // The export follows whichever render supplies its file, including one already finished.
-      const newExport = Boolean(kept) && !(found.export?.owner === kept!.owner && found.export?.ticket === kept!.ticket);
+      // A retry of the same export must keep the path the host already saved.
+      const newExport = kept && (found.export?.owner !== kept.owner || found.export.ticket !== kept.ticket || found.export.deviceId !== kept.deviceId);
       const patched = {
         ...found,
-        ...(kept && { export: kept }),
+        ...(newExport && { export: kept }),
         ...(youtubeUploadId && { youtubeUploadId }),
       };
-      const same = kept || (youtubeUploadId && found.youtubeUploadId !== youtubeUploadId)
+      const same = newExport || (youtubeUploadId && found.youtubeUploadId !== youtubeUploadId)
         ? this.ctx.repos.renders.put(patched)
         : found;
       // A finished local export can acquire a verified hash after the import completes.
@@ -495,7 +499,7 @@ export class RenderQueue {
         : same;
       if (newExport && updated.state === "done") {
         recordRenderFinished(this.ctx, updated);
-        this.recordExportActivity(updated);
+        this.completeVideoExport(updated);
       }
       if (same.previewContentKey !== previewContentKey) return updated;
       if (updated.state !== "done" && !workerAlive(this.ctx, workerPid(updated))) this.ctx.db.afterCommit(() => this.recover());
@@ -558,7 +562,7 @@ export class RenderQueue {
     if (cached) {
       if (kept) {
         recordRenderFinished(this.ctx, render);
-        this.recordExportActivity(render);
+        this.completeVideoExport(render);
       }
       return render;
     }
@@ -712,15 +716,13 @@ export class RenderQueue {
     this.ctx.bus.publish({ type: "render.updated", projectId: saved.projectId, render: saved });
     this.ctx.bus.renderFinished({ renderId: saved.id, projectId: saved.projectId, state: outcome.state });
     recordRenderFinished(this.ctx, saved, { exported: hadExport });
-    if (outcome.state === "done" && saved.export) {
-      this.recordExportActivity(saved);
-      if (saved.export.onHost) autoSaveHostRender(this.ctx, saved);
-    }
+    if (outcome.state === "done" && saved.export) this.completeVideoExport(saved);
     return saved;
   }
 
-  /** Record a completed video export in the permanent project log without storing local file paths or names. */
-  private recordExportActivity(render: Render) {
+  /** A cached export needs the same host save as a freshly encoded one, even if the requesting computer drops out. */
+  private completeVideoExport(render: Render) {
+    if (render.export?.onHost) this.ctx.db.afterCommit(() => autoSaveHostRender(this.ctx, render));
     logActivity(this.ctx, {
       projectId: render.projectId,
       actor: { type: "scarlet", name: "Scarlet" },
