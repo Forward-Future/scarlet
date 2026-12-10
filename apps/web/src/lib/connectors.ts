@@ -30,7 +30,8 @@ export function connectors(device?: string | null, provider = "google-drive") {
     status: (): Promise<ConnectorStatus> => IS_MOCK
       ? Promise.resolve({ configured: false, connected: false, connecting: false, allowLinked: false })
       : call("/status"),
-    connect: () => call<{ authUrl: string }>("/connect", {}),
+    connect: (link?: string) => call<{ authUrl: string }>("/connect", { link }),
+    picked: (pickedIds: string[]) => call<{ files: ConnectorFile[] }>("/search", { pickedIds }),
     cancel: () => call<ConnectorStatus>("/cancel", {}),
     disconnect: () => call<ConnectorStatus>("/disconnect", {}),
     allowLinked: (allow: boolean) => call<ConnectorStatus>("/linked", { allow }),

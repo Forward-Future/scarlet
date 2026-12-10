@@ -4,10 +4,13 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DrivePicker } from "./DrivePicker";
 
-const { status, search } = vi.hoisted(() => ({ status: vi.fn(), search: vi.fn() }));
-vi.mock("../../lib/connectors", () => ({ connectors: () => ({ status, search }) }));
+const { status, search, picked } = vi.hoisted(() => ({ status: vi.fn(), search: vi.fn(), picked: vi.fn() }));
+vi.mock("../../lib/connectors", () => ({ connectors: () => ({ status, search, picked }) }));
 vi.mock("./DriveConnection", () => ({
-  DriveConnection: ({ onConnected }: { onConnected(): void }) => <button onClick={onConnected}>Connect Google Drive</button>,
+  DriveConnection: ({ onConnected, chooseMore }: { onConnected(value: unknown): void; chooseMore?: boolean }) =>
+    <button onClick={() => onConnected({ connected: true, pickedIds: chooseMore ? ["b"] : undefined })}>
+      {chooseMore ? "Choose in Google Drive" : "Connect Google Drive"}
+    </button>,
 }));
 
 const camera = { id: "a", name: "Camera.mp4", size: 3 * 1024 ** 3 };
@@ -97,4 +100,19 @@ it("requires permission from the project computer instead of connecting a local 
   expect(search).not.toHaveBeenCalled();
   await act(async () => button("Check again").click());
   expect(boxes()).toHaveLength(1);
+});
+
+it("preselects files returned by Google alongside earlier choices and waits for Add", async () => {
+  const choose = vi.fn();
+  const close = vi.fn();
+  picked.mockReset().mockResolvedValue({ files: [screen] });
+  await act(async () => root.render(<DrivePicker initial={[camera]} onClose={close} onChoose={choose} />));
+  await act(async () => button("Choose in Google Drive").click());
+  expect(picked).toHaveBeenCalledWith(["b"]);
+  expect(boxes().map(b => b.checked)).toEqual([true, true]);
+  expect(container.textContent).toContain("Screen.mp4");
+  expect(choose).not.toHaveBeenCalled();
+  await act(async () => button("Add 2 files").click());
+  expect(choose).toHaveBeenCalledExactlyOnceWith([camera, screen]);
+  expect(close).toHaveBeenCalledOnce();
 });

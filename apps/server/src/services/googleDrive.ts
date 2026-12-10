@@ -34,7 +34,7 @@ function validateRef(file: GoogleDriveFileRef) {
 }
 
 /** A pasted link provides identifiers only. Never fetch it or send a token to its host. */
-function pastedFile(query: string): GoogleDriveFileRef | undefined {
+export function pastedFile(query: string): GoogleDriveFileRef | undefined {
   if (!/^https?:\/\//i.test(query)) return;
   let link: URL;
   try { link = new URL(query); } catch { throw invalidLink(); }
@@ -130,13 +130,28 @@ export async function resolveGoogleDriveFile(ctx: Ctx, ref: GoogleDriveFileRef, 
   };
 }
 
-export async function searchGoogleDrive(ctx: Ctx, { query, pageToken }: { query?: string; pageToken?: string }, signal?: AbortSignal):
+async function selectedFile(ctx: Ctx, ref: GoogleDriveFileRef, signal?: AbortSignal): Promise<ConnectorFile> {
+  const { id, name, size, resourceKey } = await resolveGoogleDriveFile(ctx, ref, signal);
+  return { id, name, size, ...(resourceKey && { resourceKey }) };
+}
+
+export async function searchGoogleDrive(ctx: Ctx, { query, pageToken, pickedIds }: {
+  query?: string; pageToken?: string; pickedIds?: string[];
+}, signal?: AbortSignal):
   Promise<{ files: ConnectorFile[]; nextPageToken?: string }> {
+  if (pickedIds) {
+    // A selection can contain older files outside the first page. Recheck permission,
+    // media type and downloadability with Google before showing any as selected.
+    const files: ConnectorFile[] = [];
+    for (let index = 0; index < pickedIds.length; index += 4) {
+      files.push(...await Promise.all(pickedIds.slice(index, index + 4).map(id => selectedFile(ctx, { id }, signal))));
+    }
+    return { files };
+  }
   const text = query?.trim() ?? "";
   const ref = pastedFile(text);
   if (ref) {
-    const { id, name, size, resourceKey } = await resolveGoogleDriveFile(ctx, ref, signal);
-    return { files: [{ id, name, size, ...(resourceKey && { resourceKey }) }] };
+    return { files: [await selectedFile(ctx, ref, signal)] };
   }
   const escaped = text.replaceAll("\\", "\\\\").replaceAll("'", "\\'");
   const filter = "trashed = false and (mimeType contains 'video/' or mimeType contains 'audio/' or mimeType contains 'image/')";

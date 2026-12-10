@@ -14,7 +14,10 @@ const Selection = z.object({
   importId: z.string().uuid(), id: key, resourceKey: key.optional(),
   name: z.string().min(1).max(2048), size: z.number().int().nonnegative().safe(),
 }).strict();
-const Search = z.object({ query: z.string().max(4096).optional(), pageToken: z.string().max(8192).optional() }).strict();
+const Search = z.union([
+  z.object({ query: z.string().max(4096).optional(), pageToken: z.string().max(8192).optional() }).strict(),
+  z.object({ pickedIds: z.array(key).min(1).max(100) }).strict(),
+]);
 
 export function connectorRoutes(ctx: Ctx, downloads: ConnectorImports) {
   const r = new Hono<AppEnv>();
@@ -33,7 +36,10 @@ export function connectorRoutes(ctx: Ctx, downloads: ConnectorImports) {
     const allowed = status.connected && status.allowLinked;
     return c.json({ configured: allowed, connected: allowed, allowLinked: allowed, connecting: false });
   });
-  r.post(`${root}/connect`, async c => c.json(await connector(c.req.param("provider")).connect(ctx)));
+  r.post(`${root}/connect`, async c => {
+    const { link } = await jsonBody(c, z.object({ link: z.string().max(4096).optional() }).strict());
+    return c.json(await connector(c.req.param("provider")).connect(ctx, link));
+  });
   r.post(`${root}/cancel`, c => c.json(connector(c.req.param("provider")).cancel(ctx)));
   r.post(`${root}/disconnect`, async c => {
     const provider = c.req.param("provider");
@@ -52,7 +58,12 @@ export function connectorRoutes(ctx: Ctx, downloads: ConnectorImports) {
     const request = await jsonBody(c, Search);
     const service = connector(c.req.param("provider"));
     const linked = fromLinkedComputer();
-    checkConnectorAccess(service.status(ctx), linked);
+    const status = service.status(ctx);
+    checkConnectorAccess(status, linked);
+    if ("pickedIds" in request) {
+      const picked = new Set(status.pickedIds);
+      if (linked || request.pickedIds.some(id => !picked.has(id))) throw forbidden("Choose files in Google Drive first.");
+    }
     const results = await service.search(ctx, request, c.req.raw.signal);
     checkConnectorAccess(service.status(ctx), linked);
     return c.json(results);

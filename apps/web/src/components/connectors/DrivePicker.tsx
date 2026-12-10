@@ -26,6 +26,8 @@ export function DrivePicker({ device, deviceName, initial = [], onChoose, onClos
   const [selected, setSelected] = useState(initial);
   const [selectedOnly, setSelectedOnly] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const [pickedIds, setPickedIds] = useState<string[]>();
   const [submitError, setSubmitError] = useState("");
   const available = status?.connected && (!device || status.allowLinked);
 
@@ -38,6 +40,38 @@ export function DrivePicker({ device, deviceName, initial = [], onChoose, onClos
     });
     return () => { live = false; };
   }, [drive, reload]);
+
+  const chosen = (next: ConnectorStatus) => {
+    setPicking(false);
+    setSubmitError("");
+    setQuery("");
+    setPage(undefined);
+    setSelectedOnly(false);
+    setStatus(next);
+    setPickedIds(next.pickedIds);
+    setRetry(n => n + 1);
+  };
+
+  useEffect(() => {
+    if (!available || !pickedIds?.length || device) return;
+    let live = true;
+    void drive.picked(pickedIds).then(({ files }) => {
+      if (!live) return;
+      const combined = new Map(selected.map(file => [file.id, file]));
+      for (const file of files) combined.set(file.id, file);
+      if (combined.size > 100) setSubmitError("You can add up to 100 files at a time. Choose fewer files.");
+      else {
+        setSelected([...combined.values()]);
+        setSelectedOnly(true);
+      }
+      setPickedIds(undefined);
+    }, e => {
+      if (!live) return;
+      setSubmitError(errorMessage(e));
+      setPickedIds(undefined);
+    });
+    return () => { live = false; };
+  }, [available, device, drive, pickedIds, selected]);
 
   const search = query.trim();
   useEffect(() => {
@@ -76,7 +110,8 @@ export function DrivePicker({ device, deviceName, initial = [], onChoose, onClos
     if (checked && selected.length === 1) setSelectedOnly(false);
     setSelected(checked ? selected.filter(item => item.id !== file.id) : [...selected, file]);
   };
-  const canSubmit = !!(selected.length || initial.length) && available && !busy;
+  const waiting = busy || picking || !!pickedIds?.length;
+  const canSubmit = !!(selected.length || initial.length) && available && !waiting;
   const submit = async () => {
     if (!canSubmit) return;
     setBusy(true);
@@ -92,11 +127,16 @@ export function DrivePicker({ device, deviceName, initial = [], onChoose, onClos
   const checkAgain = <button type="button" className="btn-quiet mt-2" onClick={() => setReload(n => n + 1)}>Check again</button>;
   const visible = selectedOnly ? selected : results.files;
   const ids = new Set(selected.map(file => file.id));
-  return <Modal open width={510} title="Google Drive" onClose={() => { if (!busy) onClose(); }} footer={available && <>
+  const close = () => {
+    if (busy) return;
+    if (!device && picking) void drive.cancel().catch(() => {});
+    onClose();
+  };
+  return <Modal open width={510} title="Google Drive" onClose={close} footer={available && <>
     {selected.length > 0 && <span className="mr-auto text-xs text-muted tnum">
       {fmtBytes(selected.reduce((total, file) => total + file.size, 0))}
     </span>}
-    <button type="button" className="btn-ghost" disabled={busy} onClick={onClose}>Cancel</button>
+    <button type="button" className="btn-ghost" disabled={busy} onClick={close}>Cancel</button>
     <button type="button" className="btn-primary" disabled={!canSubmit} onClick={() => void submit()}>
       {busy && <Spinner className="size-3" />}{selected.length ? `Add ${plural(selected.length, "file")}` : initial.length ? "Clear selection" : "Add files"}
     </button>
@@ -107,22 +147,26 @@ export function DrivePicker({ device, deviceName, initial = [], onChoose, onClos
       device ? <>
         <p className="text-muted">On {deviceName}, open Settings › Connectors, connect Google Drive and turn on “Allow imports from linked computers”.</p>
         {checkAgain}
-      </> : <DriveConnection onConnected={() => setReload(n => n + 1)} />
+      </> : <DriveConnection onConnected={chosen} onPicking={setPicking} />
     ) : <>
       <p className="mb-3 break-words text-xs text-muted">
         Files download directly to {deviceName || "this computer"}.{status.account && <span className="block text-dim mt-1">{status.account}</span>}
       </p>
+      {!device ? <DriveConnection chooseMore onConnected={chosen} onPicking={setPicking}
+        disabled={busy || !!pickedIds?.length} link={/^https?:\/\//i.test(search) ? search : undefined} />
+        : <p className="mb-3 text-xs text-muted">Choose new files in Google Drive on {deviceName || "the project computer"} first.</p>}
+      {!!pickedIds?.length && <div role="status" className="flex items-center gap-2"><Spinner className="size-3" />Checking selected files…</div>}
       <div className="remote-library-picker is-modal">
         <div className="remote-library-search">
           <Icon name="search" size={13} />
-          <input type="search" autoFocus value={query} disabled={busy} placeholder="Search files or paste a Google Drive link…"
+          <input type="search" autoFocus value={query} disabled={busy} placeholder="Search shared files or paste a Google Drive link…"
             aria-label="Search files or paste a Google Drive link" onChange={event => changeQuery(event.target.value)} />
           {query && <button type="button" className="btn-icon" aria-label="Clear search" title="Clear search" disabled={busy} onClick={() => changeQuery("")}>
             <Icon name="x" size={11} />
           </button>}
         </div>
         <div className="remote-library-head">
-          <span>{selectedOnly ? "Selected files" : search ? "Search results" : "Recent files"}</span>
+          <span>{selectedOnly ? "Selected files" : search ? "Search results" : "Files shared with Scarlet"}</span>
           {selected.length > 0 && <button type="button" className="btn-quiet remote-library-clear" disabled={busy}
             onClick={() => setSelectedOnly(show => !show)}>{selectedOnly ? "Back to results" : `Show selected (${selected.length})`}</button>}
         </div>
@@ -131,7 +175,7 @@ export function DrivePicker({ device, deviceName, initial = [], onChoose, onClos
             const checked = ids.has(file.id);
             return <li key={file.id} className={`remote-video-row${checked ? " is-selected" : ""}`}>
               <label>
-                <input type="checkbox" checked={checked} disabled={busy || (!checked && selected.length >= 100)}
+                <input type="checkbox" checked={checked} disabled={waiting || (!checked && selected.length >= 100)}
                   onChange={() => toggle(file, checked)} />
                 <span className="remote-video-info"><span className="remote-video-name" title={file.name}>{file.name}</span></span>
                 <span className="remote-video-meta">{fmtBytes(file.size)}</span>
@@ -143,7 +187,7 @@ export function DrivePicker({ device, deviceName, initial = [], onChoose, onClos
           : searchError ? <div className="remote-library-state is-error"><InlineError>{searchError}</InlineError>
             <button type="button" className="btn-quiet remote-library-retry" onClick={() => setRetry(n => n + 1)}>Try again</button></div>
           : results.nextPageToken ? <button type="button" className="btn-quiet" disabled={busy} onClick={() => setPage(results.nextPageToken)}>Load more</button>
-          : !visible.length && <p className="remote-library-state">{search ? "No matching media files." : "No recent media files."}</p>)}
+          : !visible.length && <p className="remote-library-state">{search ? "No matching media files shared with Scarlet." : "No media shared with Scarlet yet."}</p>)}
       </div>
       {selected.length >= 100 && <p className="text-xs text-muted mt-2">You can add up to 100 files at a time.</p>}
       <InlineError>{submitError}</InlineError>
