@@ -128,7 +128,7 @@ Rerun the enable command after changing the helper script so the installed copy 
 
 ## Diagnose a problem
 
-**Settings → Advanced → Share logs → Export logs…** saves a ZIP with operational events and `system.json` for the app version, OS, engine, assistant status and desktop settings. The ZIP retains timings, status and error codes, generated IDs and route names. Free-form error text stays in the local log. The ZIP excludes media files, projects, transcript files, the database and sign-in tokens. For a bug report, note the time of the problem and review the bundle before sharing it. **Settings → About → Report a problem…** sends the same system report and cleaned log straight to the Scarlet team with your description. [What a problem report sends](telemetry.md#problem-reports)
+**Settings → Advanced → Share logs → Export logs…** saves a ZIP with operational events and `system.json` for the app version, OS, engine, assistant status and desktop settings. The ZIP retains timings, status and error codes, generated IDs and route names. Free-form error text stays in the local log. The ZIP excludes media files, projects, transcript files, the database and sign-in tokens. For a bug report, note the time of the problem and review the bundle before sharing it. Open **Settings → About → Report a problem…** or press **⌘⇧B** on Mac or **Ctrl+Shift+B** on Windows and Linux. Clear **Include diagnostic logs** to leave out the cleaned log and system report. [What a problem report sends](telemetry.md#problem-reports)
 
 | Platform | Desktop log |
 | --- | --- |

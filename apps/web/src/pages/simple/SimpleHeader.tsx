@@ -1,4 +1,7 @@
 import { activeDevice } from "../../lib/client";
+import { isDesktop } from "../../lib/desktop";
+import { useProblemReport } from "../../lib/problemReportStore";
+import { REPORT_PROBLEM_BINDING, shortKeyLabel } from "../../stores/shortcuts";
 import { cachedComputer } from "../../lib/linkedDevices";
 import { ComputerIcon, ConnectedDot } from "../../components/ui/ComputerIcon";
 import { useState, type Dispatch, type SetStateAction } from "react";
@@ -73,6 +76,7 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, s
   const computer = activeDevice && cachedComputer(activeDevice);
   const connected = useUiStore(s => s.wsStatus === "open");
   const lineProgress = exportStatus.progress;
+  const reportShortcut = isDesktop() ? shortKeyLabel(REPORT_PROBLEM_BINDING) : undefined;
 
   function openUpdates() {
     void updates.refresh?.();
@@ -113,6 +117,11 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, s
         {updates.tone === "ok" && <span className="menu-dot is-ok" role="img" aria-label={updates.title} />}
         {updates.tone === "warn" && <span className="menu-dot" role="img" aria-label={updates.title} />}
       </MenuItem>
+      {reportShortcut && <MenuItem aria-label="Report a problem" description={reportShortcut}
+        onClick={() => { close(); useProblemReport.getState().show(); }}>
+        <Icon name="help" />Report a problem
+        <span className="menu-value pl-0! text-[11px]" aria-hidden>{reportShortcut}</span>
+      </MenuItem>}
     </>}
   </Dropdown>;
 

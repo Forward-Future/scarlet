@@ -15,3 +15,5 @@ On 2026-12-09 the editor approved a review of the whole export experience. A vid
 YouTube publishing is available on the project computer. In a linked project the tab names that computer and explains where to open the project. While an upload is in progress the tab shows the submitted title, visibility and progress. A supplied range is still available on Video when the upload finishes.
 
 The editor asked for the finished export and the copy in progress to look consistent on 2026-12-09. Both use one green strip. The filename and computer stay together on the left. **Get file** becomes **Cancel copy** in place, with **Copying to this device** and progress beside it. When space is tight the percentage stays visible and the transfer size is available on hover.
+
+The workspace ⋯ menu ends with **Report a problem** after Updates, with ⌘⇧B on Mac or Ctrl+Shift+B on Windows and Linux beside it. An export or YouTube upload that stops advancing offers the [report form](report-a-problem.md) below its progress bar. Waiting for a render to start and the final mix stay quiet.

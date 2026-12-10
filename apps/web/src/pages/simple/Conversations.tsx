@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { isAddRequest, isProjectEditTask, isRejectRequest, requestTargetKey, requestText, taskSpotRange, type Task, type Thread } from "@scarlet/shared";
+import { useProgressDelay } from "../../components/shell/SlowProgressReport";
 import { useWorkingProgress } from "../../components/review/RunBundle";
 import { useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
@@ -343,11 +344,12 @@ export interface ConversationList {
   callTime?(changeId: string, cutIndex: number): number | undefined;
 }
 
-export function WorkingStep({ task, thread, callTime }: {
-  task: Task; thread: Thread; callTime: ConversationList["callTime"];
+export function WorkingStep({ task, thread, callTime, onDelay }: {
+  task: Task; thread: Thread; callTime: ConversationList["callTime"]; onDelay?: () => () => void;
 }) {
   const events = useProjectStore(s => s.current?.taskEvents[task.id]);
-  const { words } = useWorkingProgress({ task, events: events ?? [], attempts: thread.tasks, changes: thread.changes, callTime });
+  const { words, activity } = useWorkingProgress({ task, events: events ?? [], attempts: thread.tasks, changes: thread.changes, callTime });
+  useProgressDelay(activity, onDelay);
   return <>{words}</>;
 }
 

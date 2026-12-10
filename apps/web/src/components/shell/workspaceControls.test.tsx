@@ -24,6 +24,7 @@ import { ProjectSettingsDrawer } from "./ProjectSettingsDrawer";
 import { useState } from "react";
 import type { DeviceIdentity } from "@scarlet/shared";
 import { TrashView, useTrash } from "./TrashView";
+import { ReportProblemDialog } from "./ReportProblem";
 import { ShortcutsModal } from "./ShortcutsModal";
 
 let el: HTMLDivElement;
@@ -102,6 +103,16 @@ it("opens the shortcut list with ? and closes it with ? again, once however long
   expect(el.querySelector("dialog")).not.toBeNull();
 });
 
+it("lets the editor type a question in a report opened over keyboard help", async () => {
+  useUiStore.setState({ shortcutsOpen: true });
+  await mount(<><ShortcutsModal /><ReportProblemDialog open onClose={() => {}} /></>);
+  const field = el.querySelector("dialog[open] textarea")!;
+  const question = new KeyboardEvent("keydown", { key: "?", shiftKey: true, bubbles: true, cancelable: true });
+  await act(async () => { field.dispatchEvent(question); });
+  expect(question.defaultPrevented).toBe(false);
+  expect(el.querySelectorAll("dialog[open]")).toHaveLength(2);
+});
+
 it("lists Settings once, with the key of the computer it is on, and the keys of the project library", async () => {
   const keysFor = (what: string) => [...el.querySelectorAll("dialog tr")].filter(row => row.children[1]!.textContent === what)
     .map(row => [...row.querySelectorAll("kbd")].map(key => key.textContent).join(" "));
@@ -109,6 +120,7 @@ it("lists Settings once, with the key of the computer it is on, and the keys of 
   useUiStore.setState({ shortcutsOpen: true });
   await mount(<ShortcutsModal />);
   expect(keysFor("Open Settings")).toEqual(["Ctrl ,"]);
+  expect(keysFor("Report a problem")).toEqual(["Ctrl Shift B"]);
   expect(keysFor("Select all projects")).toEqual(["Ctrl A"]);
   expect(keysFor("Clear the marked range (also Esc or Delete)")).toEqual(["Alt X"]);
   expect(keysFor("Clear the selection")).toEqual(["Esc"]);
@@ -117,6 +129,7 @@ it("lists Settings once, with the key of the computer it is on, and the keys of 
   await act(async () => useUiStore.setState({ shortcutsOpen: false }));
   await act(async () => useUiStore.setState({ shortcutsOpen: true }));
   expect(keysFor("Open Settings")).toEqual(["⌘ ,"]);
+  expect(keysFor("Report a problem")).toEqual(["⌘ ⇧ B"]);
   expect(keysFor("Select all projects")).toEqual(["⌘ A"]);
   expect(keysFor("Clear the marked range (also Esc or Delete)")).toEqual(["⌥ X"]);
   // No row is for another computer.

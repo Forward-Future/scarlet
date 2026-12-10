@@ -103,9 +103,11 @@ The ingest host sees the source IP when it receives a request. Scarlet disables 
 
 ## Problem reports
 
-A problem report is separate from usage reports. Scarlet sends one only when the editor asks: one press on a Report beside an error (or Report this problem on the screen a crash leaves) sends it at once, and **Send report** in the Report a problem form, from Help › Report a Problem… or Settings › About, sends one with the editor's words. It is sent whether or not usage reports are on, because the editor asked to send it. The desktop app sends it straight away, itself, so a report still goes when the engine has stopped.
+Scarlet sends a problem report only when the editor asks, even if usage reporting is turned off or the engine has stopped. **Report this problem** below an error sends it immediately. To describe a problem, press **⌘⇧B** on Mac or **Ctrl+Shift+B** on Windows and Linux. The workspace ⋯ menu, a prompt when progress stalls, the Mac Help menu and Settings › About also open the form. The form waits for **Send report**.
 
-It goes to the same PostHog project and host as usage reports (`SCARLET_POSTHOG_KEY` and `SCARLET_POSTHOG_HOST` apply) as one `bug.reported` event with:
+**Include diagnostic logs** starts checked for each report. Beside an error the checkbox reads **Include logs**. With it off, Scarlet omits the page, recent on-screen errors, system report, recent warnings, logs and installation ID. The report keeps the description, selected error, reference, timestamp, report ID, app version, channel, platform and processor architecture. Follow-up details use the same report ID and omit the installation ID too. A ZIP saved after a failed send then contains only `report.txt` with the redacted words, selected error, app version and platform.
+
+Reports go to the same PostHog project and host as usage reports (`SCARLET_POSTHOG_KEY` and `SCARLET_POSTHOG_HOST` apply). With logs enabled, the `bug.reported` event includes the following fields.
 
 | Property | What it is |
 | --- | --- |
@@ -120,7 +122,7 @@ It goes to the same PostHog project and host as usage reports (`SCARLET_POSTHOG_
 
 Words the editor adds afterwards with **Add details** go as a `bug.details` event with the report's `reportId` and `reference` and their `description`, and nothing else beyond the fields every report has.
 
-Plus `installId` (only while usage reports are on, so a report can be read beside usage), `platform`, `arch`, `scarletVersion` and `channel`. The log is the one Export logs saves: the same allowlist of operations and fields, with keys and tokens removed. Everything in a report, the words and the page included, goes through that cleaning, and a home folder reads as `~`. The log names the computer's processor and graphics chips as their makers do, how much room the library's disk has, the FFmpeg build and the decoding and transcription settings in use, and says how busy the computer was beside something slow. For each imported file it gives the format (codec, profile, pixel format, size, frame rate, bitrate, length, sound codec and container), never its name or contents. Unlike usage reports, a problem report can carry the editor's own words, the error text on screen and the raw IDs in the log. It never carries media, frames, audio, transcripts, prompts or sign-ins. If it can't be sent, the editor can save the same report as a `.zip` in Downloads.
+Scarlet includes `installId` only with logs enabled and an available usage ID. The log is the one Export logs saves, with the same allowlist of operations and fields, with keys and tokens removed. Everything in a report, the words and the page included, goes through that cleaning, and a home folder reads as `~`. The log names the computer's processor and graphics chips as their makers do, how much room the library's disk has, the FFmpeg build and the decoding and transcription settings in use, and says how busy the computer was beside something slow. For each imported file it gives the format (codec, profile, pixel format, size, frame rate, bitrate, length, sound codec and container), never its name or contents. Unlike usage reports, a problem report can carry the editor's own words, the error text on screen and the raw IDs in the log. It never carries media, frames, audio, transcripts, prompts or sign-ins. If it can't be sent, the editor can save the same report as a `.zip` in Downloads.
 
 ## Identity
 

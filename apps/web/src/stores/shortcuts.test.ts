@@ -61,7 +61,7 @@ it("detects conflicts within the same scope, blocks reserved keys, and requires 
   expect(conflict.conflictId).toBe("keep");
 
   // Reserved system keys stay locked.
-  for (const reserved of ["Escape", "/", "Enter", "Tab", "?", "Mod+,", "Mod+Z"]) {
+  for (const reserved of ["Escape", "/", "Enter", "Tab", "?", "Mod+,", "Mod+Shift+B", "Mod+Z"]) {
     const res = validateBinding(bindings, "keep", reserved, true);
     expect(res.ok).toBe(false);
     expect(res.conflictId).toBeUndefined();
@@ -76,6 +76,11 @@ it("detects conflicts within the same scope, blocks reserved keys, and requires 
   const arrowChat = validateBinding(bindings, "chatBack", "Mod+ArrowLeft", true);
   expect(arrowChat.ok).toBe(true);
   expect(arrowChat.warning).toMatch(/start or end of a line/);
+});
+
+it("leaves the report shortcut available when restoring older custom shortcuts", () => {
+  restoreShortcuts({ preset: "default", overrides: { revise: "Mod+Shift+B", keep: "G" } });
+  expect(useShortcutsStore.getState().bindings).toMatchObject({ revise: "R", keep: "G" });
 });
 
 it("supports swapping, replacing, single-row reset, and resetting all overrides", () => {

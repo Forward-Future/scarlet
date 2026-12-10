@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { SlowProgressReport } from "./SlowProgressReport";
 import "./boot-splash.css";
 
 /**
@@ -73,6 +74,7 @@ export function BootSplash({ line = OPENING }: { line?: string }) {
         <p role="status" className="boot-line">
           <span key={line} className={`boot-line-text${continued ? " is-held" : ""}`}>{line}</span>
         </p>
+        <SlowProgressReport progress={line} />
       </section>
     </main>
   );

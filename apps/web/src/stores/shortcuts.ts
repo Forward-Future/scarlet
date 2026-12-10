@@ -1,5 +1,7 @@
 import { create } from "zustand";
 import { desktop, isDesktop, type SavedShortcuts } from "../lib/desktop";
+import { bindingTokens, isMacPlatform, parseBinding, REPORT_PROBLEM_BINDING } from "../lib/shortcutLabels";
+export { bindingTokens, isMacPlatform, REPORT_PROBLEM_BINDING, shortKeyLabel } from "../lib/shortcutLabels";
 
 export type ShortcutPresetId = "default" | "jkl";
 
@@ -139,6 +141,7 @@ export function shortcutLabel(id: ShortcutActionId, stepBackMs: number) {
 
 export const FIXED_SHORTCUTS: FixedShortcut[] = [
   { id: "openSettings", keys: ["Mod", ","], what: "Open Settings", where: "Everywhere", inModal: true },
+  { id: "reportProblem", keys: REPORT_PROBLEM_BINDING.split("+"), what: "Report a problem", where: "Everywhere", inModal: true },
   { id: "selectAll", keys: ["Mod", "A"], what: "Select all projects", where: "Projects", inModal: true },
   { id: "findInSkill", keys: ["Mod", "F"], what: "Find in skill", where: "Skill Editor", inModal: true },
   { id: "clearSelection", keys: ["Esc"], what: "Clear the selection", where: "Projects", inModal: true },
@@ -156,6 +159,7 @@ export const RESERVED_BINDINGS = new Set([
   "Tab",
   "?",
   "Mod+,",
+  REPORT_PROBLEM_BINDING,
   "Mod+A",
   "Mod+C",
   "Mod+V",
@@ -282,6 +286,8 @@ function readBindings(saved: unknown): Partial<BindingMap> {
   for (const { id } of SHORTCUT_ACTIONS) {
     const val = (saved as Record<string, unknown>)[id];
     if (id === "chatSend" && val !== "Enter" && val !== "Mod+Enter") continue;
+    // Earlier versions let the editor assign the now app-wide reporting shortcut.
+    if (val === REPORT_PROBLEM_BINDING) continue;
     if (val === null || (typeof val === "string" && val.length > 0)) out[id] = val;
   }
   return out;
@@ -363,36 +369,6 @@ const withBindings = (choices: ShortcutChoices) => ({
   bindings: layBindings(presetBase(choices.preset, choices.customPresets).bindings, choices.overrides),
 });
 
-/** True on macOS browsers and webviews. */
-export function isMacPlatform(): boolean {
-  return typeof navigator !== "undefined" && navigator.userAgent.includes("Macintosh");
-}
-
-/** Split a canonical binding into its modifier names and main key, keeping "+" intact as a key. */
-function parseBinding(binding: string): { mods: string[]; main: string } {
-  if (binding.endsWith("+")) return { mods: binding.slice(0, -1).split("+").filter(Boolean), main: "+" };
-  const mods = binding.split("+");
-  return { mods, main: mods.pop()! };
-}
-
-/** Split a canonical binding ("Mod+Shift+L") into OS-friendly keycap labels (["⌘", "⇧", "L"] or ["Ctrl", "Shift", "L"]). */
-export function bindingTokens(binding: string | null | undefined, mac = isMacPlatform()): string[] {
-  if (!binding) return [];
-  const { mods, main } = parseBinding(binding);
-  return [...mods, main].map(part => {
-    if (part === "Mod") return mac ? "⌘" : "Ctrl";
-    if (part === "Alt") return mac ? "⌥" : "Alt";
-    if (part === "Shift") return mac ? "⇧" : "Shift";
-    if (part === "ArrowLeft") return "←";
-    if (part === "ArrowRight") return "→";
-    if (part === "ArrowUp") return "↑";
-    if (part === "ArrowDown") return "↓";
-    if (part === "Escape") return "Esc";
-    if (part === "-") return "−";
-    return part;
-  });
-}
-
 /** Keycap tokens for a timeline scroll-wheel action (for the ? reference sheet). */
 export function wheelZoomTokens(binding: WheelZoomBinding, mac = isMacPlatform()): string[] {
   if (binding === "off") return ["Pinch"];
@@ -441,13 +417,6 @@ export function formatBinding(binding: string | null | undefined, mac = isMacPla
   if (!binding) return "";
   const tokens = bindingTokens(binding, mac);
   return tokens.join(mac ? " " : "+");
-}
-
-/** Compact single-key / short label for review pills (`data-key` and tooltip). */
-export function shortKeyLabel(binding: string | null | undefined, mac = isMacPlatform()): string {
-  if (!binding) return "";
-  if (binding === "Shift+L" && !mac) return "Shift L";
-  return bindingTokens(binding, mac).join(mac ? "" : "+");
 }
 
 /** Standard ARIA `aria-keyshortcuts` value (e.g. "K", "Shift+L", "Meta+J Control+J"). */

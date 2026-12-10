@@ -298,6 +298,35 @@ it("never falls back to the reason as it came: a failure with nothing prepared f
   expect(send.mock.calls[0]![0].about).toBe("Export failed");
 });
 
+it("offers reporting for a stalled export until progress resumes, excluding the queue and final mix", async () => {
+  vi.useFakeTimers();
+  try {
+    const job = {
+      file: { name: "Interview.mp4", format: "mp4" as const, video: { kind: "export" as const, quality: "delivery" as const } },
+      context: fullRenderContext(data.project), version: data.project.head!, phase: "rendering" as const, cancel: vi.fn(),
+    };
+    const update = (progress: number, waiting = false) => act(() => {
+      useExports.setState({ jobs: { [PRJ]: { ...job, progress, waiting } } });
+    });
+    const minute = () => act(() => { vi.advanceTimersByTime(60_000); });
+    update(0.4, true);
+    await act(async () => root.render(<ExportSheet hasCut onClose={() => {}} />));
+    minute();
+    expect(button("Report a problem")).toBeUndefined();
+    update(0.4);
+    minute();
+    expect(button("Report a problem")).toBeDefined();
+    update(0.401);
+    expect(button("Report a problem")).toBeUndefined();
+    update(0.97);
+    minute();
+    expect(button("Report a problem")).toBeUndefined();
+    expect(job.cancel).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("shows rounded remaining render time beside the percentage and drops it when finishing", async () => {
   const baseJob = {
     file: { name: "cracked 3.mp4", format: "mp4" as const, video: { kind: "export" as const, quality: "delivery" as const, exportOptions: { bestQuality: true } } },

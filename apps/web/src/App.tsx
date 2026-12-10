@@ -7,7 +7,6 @@ import { useReleaseFieldOnOutsidePress } from "./lib/uiHooks";
 import { createBrowserRouter, createRoutesFromElements, Navigate, Route, RouterProvider, useLocation, useParams } from "react-router-dom";
 import { AppShell } from "./components/shell/AppShell";
 import { BootSplash } from "./components/shell/BootSplash";
-import { ReportProblemHost } from "./components/shell/ReportProblem";
 import { RouteErrorScreen } from "./components/shell/RouteErrorScreen";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import { useUiStore } from "./stores/ui";
@@ -94,8 +93,5 @@ export function App({ platform }: { platform: DesktopPlatform }) {
     window.addEventListener("keydown", openSettings, true);
     return () => window.removeEventListener("keydown", openSettings, true);
   }, [platform]);
-  return <>
-    <RouterProvider router={router} />
-    <ReportProblemHost />
-  </>;
+  return <RouterProvider router={router} />;
 }

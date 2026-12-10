@@ -3,6 +3,8 @@ import type { FileSend, FileSendItem, FileSendPhase, FileSendRoute } from "@scar
 import { errorMessage } from "../../lib/client";
 import { fmtBytes, fmtRate, pct, plural, remainingTimeLabel } from "../../lib/format";
 import { cachedComputer, changeFileSend } from "../../lib/linkedDevices";
+import { ReportLink } from "../shell/ReportLink";
+import { SlowProgressReport } from "../shell/SlowProgressReport";
 import { ActivityProgress, DotList, Icon, InlineError } from "../ui/primitives";
 
 const COLLAPSE_LIMIT = 5;
@@ -145,6 +147,8 @@ export function SendProgress({ send, detailed = false }: { send: FileSend; detai
       : `Some files weren’t ${send.source ? "received" : "sent"}`
     : detailed ? `${verb} ${file} ${direction}` : `${verb} ${file}${send.files > 1 ? " · " + send.name : ""}`;
 
+  // The combined transfer error prefixes each reason with a file name. Use the reason alone.
+  const reason = state === "failed" && send.items?.find(item => item.error)?.error;
   const items = detailed && send.items && send.items.length > 1 ? send.items : undefined;
   const collapsible = !!items && items.length > COLLAPSE_LIMIT;
   const visibleItems = items
@@ -173,6 +177,9 @@ export function SendProgress({ send, detailed = false }: { send: FileSend; detai
         route && <span key="route" className={`file-send-route${route.relay ? " is-relay" : ""}`} title={route.tip}>{route.label}</span>,
       ]} />
     </ActivityProgress>
+    {(phase === "sending" || phase === "stalled") && send.sent < send.total && (
+      <SlowProgressReport key={send.file} progress={send.sent} />
+    )}
     {visibleItems && (
       <div className="file-send-files">
         <ul className={`file-send-list${expanded ? " is-expanded" : ""}`}>
@@ -195,5 +202,6 @@ export function SendProgress({ send, detailed = false }: { send: FileSend; detai
       </div>
     )}
     <InlineError>{error || send.error}</InlineError>
+    {state === "failed" && <ReportLink className="btn-quiet" about={`${send.source ? "Receiving" : "Sending"} files failed${reason ? `: ${reason}` : ""}`} />}
   </div>;
 }

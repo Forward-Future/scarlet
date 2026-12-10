@@ -159,7 +159,8 @@ export function ShortcutsSettings({ revealAction }: { revealAction?: string }) {
   useEffect(() => {
     if (!recordingId) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isComposing(e)) return;
+      // A report can open while the editor is recording a new shortcut. Its text belongs to the dialog.
+      if (isComposing(e) || (e.target instanceof Element && e.target.closest("dialog[open]"))) return;
       e.preventDefault();
       e.stopPropagation();
       if (e.key === "Escape") {
@@ -222,7 +223,7 @@ export function ShortcutsSettings({ revealAction }: { revealAction?: string }) {
   const filteredFixed = showFixed
     ? FIXED_SHORTCUTS.filter(item => {
         if (!search) return true;
-        const keyText = item.keys.map(k => (k === "Mod" ? (mac ? "⌘" : "Ctrl") : k)).join(" ").toLowerCase();
+        const keyText = bindingTokens(item.keys.join("+"), mac).join(" ").toLowerCase();
         return item.what.toLowerCase().includes(search) || item.where.toLowerCase().includes(search) || keyText.includes(search);
       })
     : [];
@@ -526,8 +527,8 @@ export function ShortcutsSettings({ revealAction }: { revealAction?: string }) {
                     <div className="shortcuts-row-keys">
                       <span className="shortcuts-fixed-tag">Fixed</span>
                       <span className="shortcuts-key-static inline-flex gap-1">
-                        {item.keys.map((k, i) => (
-                          <Kbd key={`${k}-${i}`}>{k === "Mod" ? (mac ? "⌘" : "Ctrl") : k}</Kbd>
+                        {bindingTokens(item.keys.join("+"), mac).map((k, i) => (
+                          <Kbd key={`${k}-${i}`}>{k}</Kbd>
                         ))}
                       </span>
                     </div>
