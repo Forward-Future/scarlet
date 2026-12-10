@@ -7,6 +7,12 @@ for var in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY A
   [[ -n "${!var:-}" ]] || { echo "::error::Set $var in the release environment to publish macOS installers."; exit 1; }
 done
 [[ "$APPLE_SIGNING_IDENTITY" == "Developer ID Application: "* ]] || { echo "::error::A Developer ID Application identity is required."; exit 1; }
+# A different team or bundle ID would make macOS ask again for previously granted permissions.
+[[ "$APPLE_TEAM_ID" == "7QD2M4T98P" ]] || { echo "::error::Unexpected Apple team for Scarlet."; exit 1; }
+[[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Missing or invalid release revision."; exit 1; }
+plutil -insert ScarletSourceRevision -string "$GITHUB_SHA" apps/desktop/src-tauri/Info.plist
+plutil -insert ScarletStableRelease -bool true apps/desktop/src-tauri/Info.plist
+
 work=$(mktemp -d)
 keychain="$work/release.keychain-db"
 keypass=$(openssl rand -hex 32)
@@ -47,16 +53,21 @@ mkdir "$work/tools"
 install -m 700 .github/scripts/notarize.py "$work/tools/xcrun"
 PATH="$work/tools:$PATH" pnpm --filter @scarlet/desktop exec tauri bundle --target "$1" --bundles app,dmg --config '{"build":{"beforeBundleCommand":""}}'
 app="$BUNDLE/macos/Scarlet.app"
+[[ $(plutil -extract ScarletSourceRevision raw -o - "$app/Contents/Info.plist") == "$GITHUB_SHA" &&
+   $(plutil -extract ScarletStableRelease raw -expect bool -o - "$app/Contents/Info.plist") == true ]] || {
+  echo "::error::The signed app does not identify this stable release."; exit 1;
+}
 codesign --verify --deep --strict --verbose=2 "$app"
 codesign --verify --strict -R="anchor apple generic and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\"" "$app/Contents/Resources/scarlet-browser/chrome-headless-shell"
-codesign --verify -R="anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\"" "$app"
+developer_id="anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\""
+codesign --verify -R='identifier "com.forwardfuture.scarlet" and '"$developer_id" "$app"
 xcrun stapler validate "$app"
 spctl --assess --type execute --verbose=2 "$app"
 
 images=("$BUNDLE"/dmg/*.dmg)
 [[ ${#images[@]} -eq 1 && -f "${images[0]}" ]]
 dmg="${images[0]}"
-codesign --verify --strict -R="anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists" "$dmg"
+codesign --verify --strict -R="$developer_id" "$dmg"
 "$work/tools/xcrun" notarytool submit "$dmg" --output-format json --wait --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID"
 xcrun stapler staple "$dmg"
 xcrun stapler validate "$dmg"

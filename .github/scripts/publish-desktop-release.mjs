@@ -19,12 +19,10 @@ function retryDelayMs(attempt, baseDelayMs, retryAfterHeader) {
 
 function releaseNotes(repository, sha, signing) {
   const notes = ["Download the DMG for your Mac’s chip (Apple Silicon or Intel), the Setup EXE or MSI for Windows x64, or the DEB for Ubuntu 24.04 x86-64."];
-  if (signing === "updater-signed") {
-    notes.push("The macOS apps are ad hoc signed and have not been notarized by Apple. Both Windows installers are unsigned. Your operating system may display a publisher warning when you open the download.");
-  } else if (signing === "macos-signed") {
+  if (signing === "macos-signed") {
     notes.push("The macOS apps are signed with Developer ID and notarized by Apple. Both Windows installers are unsigned. Windows may display a publisher warning when you open either installer.");
   } else if (signing !== "true") {
-    throw new Error("Expected RELEASE_SIGNING to be updater-signed, macos-signed or true");
+    throw new Error("Expected RELEASE_SIGNING to be macos-signed or true");
   }
   notes.push(
     "If you’re using stable Scarlet 0.1.20 or earlier, quit Scarlet and install the download for your computer over your existing copy once. Your stable project library stays in place.",

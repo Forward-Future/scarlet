@@ -22,6 +22,12 @@ from pathlib import Path
 
 
 APP_ID = "com.forwardfuture.scarlet"
+TEAM_ID = "7QD2M4T98P"
+# Match the release app's designated requirement, including after a certificate renewal.
+SIGNING_REQUIREMENT = (
+    f'identifier "{APP_ID}" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists '
+    f'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "{TEAM_ID}"'
+)
 LABEL = APP_ID + ".main-updater"
 REPO = "https://github.com/Forward-Future/scarlet.git"
 VERSION_SCRIPT = "apps/desktop/scripts/release-version.mjs"
@@ -67,7 +73,22 @@ def output(*args, cwd=None, attend=None):
         return reply.read().decode().strip()
 
 
-def revision(bundle):
+def signing_identity():
+    identities = output("/usr/bin/security", "find-identity", "-v", "-p", "codesigning")
+    for line in identities.splitlines():
+        match = re.search(r'"(Developer ID Application: [^"]+ \(' + TEAM_ID + r'\))"', line)
+        if match:
+            return match[1]
+    raise ValueError("No valid Scarlet Developer ID Application identity. Use a signed release on this Mac.")
+
+
+def verify_signer(bundle):
+    # Apply the app identifier to the outer app only. Its nested helpers have their own identifiers.
+    if subprocess.run(["/usr/bin/codesign", "--verify", "-R=" + SIGNING_REQUIREMENT, bundle]).returncode:
+        raise ValueError("The update does not have Scarlet’s Developer ID.")
+
+
+def bundle_info(bundle):
     if bundle.is_symlink():
         raise ValueError(f"Unexpected application symlink at {bundle}")
     if not bundle.exists():
@@ -76,7 +97,32 @@ def revision(bundle):
         info = plistlib.load(stream)
     if info.get("CFBundleIdentifier") != APP_ID:
         raise ValueError(f"Unexpected application at {bundle}")
-    return info.get("ScarletSourceRevision")
+    return info
+
+
+def revision(bundle):
+    return (bundle_info(bundle) or {}).get("ScarletSourceRevision")
+
+
+def verify_release(bundle):
+    """A signed, notarized release can take over updates on a Mac without a signing key."""
+    verify_signer(bundle)
+    subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", bundle], check=True)
+    subprocess.run(["/usr/sbin/spctl", "--assess", "--type", "execute", bundle], check=True)
+    info = bundle_info(bundle)
+    if info.get("ScarletStableRelease") is not True or not re.fullmatch("[0-9a-f]{40}", revision(bundle) or ""):
+        raise ValueError("Expected a signed Scarlet stable release with a source revision")
+
+    def version(metadata):
+        value = metadata.get("CFBundleShortVersionString", "")
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value):
+            raise ValueError("Missing Scarlet version")
+        return tuple(map(int, value.split(".")))
+
+    current = bundle_info(APP)
+    if current and version(info) < version(current):
+        raise ValueError("Refusing to install an older Scarlet release")
+    subprocess.run(["/usr/bin/lipo", bundle / "Contents/MacOS/scarlet-desktop", "-verify_arch", platform.machine()], check=True)
 
 
 def app_processes():
@@ -394,7 +440,9 @@ def build_app(run, progress, commit, candidate, native, version):
     run("pnpm", "desktop:ffmpeg")
     run("pnpm", "desktop:chrome")
     progress.start("app")
-    run("pnpm", "--filter", "@scarlet/desktop", "exec", "tauri", "build", "--bundles", "app", "--config", "src-tauri/tauri.local-media.conf.json")
+    config = json.loads((native / "tauri.local-media.conf.json").read_text())
+    config["bundle"]["macOS"]["signingIdentity"] = signing_identity()
+    run("pnpm", "--filter", "@scarlet/desktop", "exec", "tauri", "build", "--bundles", "app", "--config", json.dumps(config))
     progress.start("verify")
     if revision(candidate) != commit:
         raise ValueError("The finished app does not identify the requested main commit")
@@ -402,6 +450,7 @@ def build_app(run, progress, commit, candidate, native, version):
     if packaged.get("CFBundleShortVersionString") != version:
         raise ValueError(f"The finished app does not identify the requested release {version}")
     compact_bundle(run, candidate)
+    verify_signer(candidate)
     run("node", "apps/desktop/scripts/smoke-engine.mjs", candidate / "Contents/MacOS")
 
 
@@ -410,12 +459,12 @@ def check(attend):
     head = output("git", "ls-remote", "--exit-code", REPO, "refs/heads/main", attend=attend.answer).split()[0]
     if not re.fullmatch("[0-9a-f]{40}", head):
         raise ValueError("Unexpected main revision")
-    current = revision(APP)
-    if PENDING.exists() and current == head:
+    current = installed(head)
+    if PENDING.exists() and current:
         attend.close()
         shutil.rmtree(PENDING)
     # A verified build that main has moved past stays installable until the newer one is verified.
-    if current != head and not (PENDING.exists() and revision(PENDING) == head):
+    if not current and not (PENDING.exists() and revision(PENDING) == head):
         # A head that fails to build would otherwise be built every five minutes for as long as main stays on it.
         if FAILED.get("head") == head and time.monotonic() < FAILED["due"]:
             if not FAILED["said"]:
@@ -442,20 +491,43 @@ def check(attend):
     return False
 
 
-def install():
+def installed(commit, release=False):
+    info = bundle_info(APP) or {}
+    if info.get("ScarletSourceRevision") != commit or (release and info.get("ScarletStableRelease") is not True):
+        return False
+    try:
+        verify_signer(APP)
+    except ValueError:
+        return False
+    return True
+
+
+def install(release_commit=None):
     commit = revision(PENDING)
     if not commit or not re.fullmatch("[0-9a-f]{40}", commit):
         raise ValueError("Pending build has no main revision")
-    if revision(APP) == commit:  # A previous installation finished before cleanup.
+    if release_commit and commit != release_commit:
+        raise ValueError("The staged release changed")
+    if installed(commit, bool(release_commit)):  # A previous installation finished before cleanup.
         shutil.rmtree(PENDING)
         return
     # Stage on the destination volume, including when the home is on another disk.
     with tempfile.TemporaryDirectory(prefix=".scarlet-update-", dir=APP.parent) as folder:
-        staged = Path(folder) / "candidate"
+        staged = Path(folder) / "Scarlet.app"
         subprocess.run(["/usr/bin/ditto", PENDING, staged], check=True)
-        if subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", staged]).returncode:
+        if not release_commit and subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", staged]).returncode:
             shutil.rmtree(PENDING)
             raise ValueError("Discarded a damaged update. The next check will rebuild it.")
+        try:
+            if release_commit:
+                verify_release(staged)
+            else:
+                verify_signer(staged)
+            if revision(staged) != commit:
+                raise ValueError("The update changed during installation")
+        except ValueError:
+            shutil.rmtree(PENDING)
+            raise
         if busy():
             return
         swap_in(staged, APP)
@@ -606,23 +678,25 @@ def offer_update(attend, deadline):
         pass  # The worker's loop finds the accepted restart and finishes it.
 
 
-def finish_restart(intent):
+def finish_restart(intent, release_commit=None):
     """Resume the accepted handoff even if launchd restarted the worker."""
     commit = intent.read_text()
     age = time.time() - intent.stat().st_mtime
-    if age > 600 or not re.fullmatch("[0-9a-f]{40}", commit):
+    if age > 600 or not re.fullmatch("[0-9a-f]{40}", commit) or (release_commit and commit != release_commit):
         intent.unlink(missing_ok=True)
         return
-    if revision(APP) != commit and busy() and age < 90:
+    if not installed(commit, bool(release_commit)) and busy() and age < 90:
         time.sleep(1)
         return
     try:
-        if not busy() and revision(APP) != commit and revision(PENDING) == commit:
-            install()
-        if revision(APP) != commit:
+        if not busy() and not installed(commit, bool(release_commit)) and revision(PENDING) == commit:
+            install(release_commit)
+        if not installed(commit, bool(release_commit)):
             log("Restart handoff could not install the requested build. Reopening the current installation.")
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         log(f"Restart handoff failed: {exc}")
+    if release_commit and installed(commit, True):
+        AGENT.unlink(missing_ok=True)  # The release checks for this login item when it opens.
     # A failed swap still leaves the previous application available to reopen.
     if APP.exists() and subprocess.run(["/usr/bin/open", str(APP)]).returncode == 0:
         intent.unlink(missing_ok=True)
@@ -630,7 +704,25 @@ def finish_restart(intent):
         time.sleep(3)
 
 
-def watch():
+def handoff(attend, intent, commit):
+    """Offer the signed release until Scarlet quits or the editor requests a restart, then retire this login item."""
+    while intent.exists() or not installed(commit, True):
+        if intent.exists():
+            attend.close()
+            finish_restart(intent, commit)
+        elif revision(PENDING) != commit:
+            raise ValueError("The staged release changed. Stage a verified release again.")
+        elif busy():
+            attend.check_requested = False
+            offer_update(attend, time.monotonic() + INTERVAL)
+        else:
+            attend.close()
+            install(commit)
+    AGENT.unlink(missing_ok=True)
+    log("Scarlet will now get signed updates from the release feed.")
+
+
+def watch(release_commit=None):
     CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)
     # The version changes on every update. Skip the costly link-time optimization
     # pass for these frequent local rebuilds. Published installers keep their profile.
@@ -645,6 +737,20 @@ def watch():
         write_status(None)
         next_check = 0
         intent = CACHE / "restart"
+        if release_commit:
+            try:
+                handoff(attend, intent, release_commit)
+            except (ValueError, subprocess.CalledProcessError) as exc:
+                # Never strand a signed app behind a broken login item that keeps restarting.
+                AGENT.unlink(missing_ok=True)
+                log(f"Could not switch to the release. Stage a verified release again. {exc}")
+            return
+        if PENDING.exists():
+            try:
+                verify_signer(PENDING)
+            except ValueError as exc:
+                log(f"Discarding an update left by an older helper. {exc}")
+                shutil.rmtree(PENDING)
         while True:
             if intent.exists():
                 attend.close()
@@ -695,12 +801,16 @@ def stop_service():
         subprocess.run(["launchctl", "bootout", service], check=True)
 
 
-def configure(enable):
+def configure(enable, release=None):
     if not enable:
         stop_service()
         AGENT.unlink(missing_ok=True)
         log("Automatic main updates are disabled.")
         return
+    if release is None:
+        signing_identity()  # Never replace a working updater if this Mac cannot sign.
+    else:
+        verify_release(release)
     HELPER.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     AGENT.parent.mkdir(parents=True, exist_ok=True)
     LOG.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -708,25 +818,47 @@ def configure(enable):
         shutil.copyfile(__file__, HELPER.with_suffix(".tmp"))
         HELPER.with_suffix(".tmp").replace(HELPER)
     # A GUI login has a minimal PATH. Record the build tools selected at enrollment.
-    paths = [str(Path(shutil.which(tool) or sys.exit(f"Missing required tool: {tool}")).parent)
-             for tool in ("node", "pnpm", "cargo", "rustc", "cmake", "git")]
+    tools = () if release else ("node", "pnpm", "cargo", "rustc", "cmake", "git")
+    paths = [str(Path(shutil.which(tool) or sys.exit(f"Missing required tool: {tool}")).parent) for tool in tools]
     paths.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"])
-    plist = {"Label": LABEL, "ProgramArguments": ["/usr/bin/python3", "-u", str(HELPER), "watch"],
-             "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 60, "ProcessType": "Background",
+    args = ["/usr/bin/python3", "-u", str(HELPER), "watch"]
+    if release:
+        args.append(revision(release))
+    plist = {"Label": LABEL, "ProgramArguments": args,
+             "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False} if release else True, "ThrottleInterval": 60, "ProcessType": "Background",
              "EnvironmentVariables": {"PATH": ":".join(dict.fromkeys(paths))},
              "StandardOutPath": str(LOG / "updater.log"), "StandardErrorPath": str(LOG / "updater.log")}
     AGENT.with_suffix(".tmp").write_bytes(plistlib.dumps(plist))
-    AGENT.with_suffix(".tmp").replace(AGENT)
-    stop_service()
+    CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=CACHE) as folder:
+        if release:
+            copy = Path(folder) / "Scarlet.app"
+            subprocess.run(["/usr/bin/ditto", release, copy], check=True)
+            verify_release(copy)
+            if revision(copy) != args[-1]:
+                raise ValueError("The release changed while staging")
+        stop_service()
+        if release:
+            swap_in(copy, PENDING)
+        AGENT.with_suffix(".tmp").replace(AGENT)
     subprocess.run(["launchctl", "bootstrap", GUI, AGENT], check=True)
-    log(f"Automatic main updates enabled. Log: {LOG / 'updater.log'}")
+    log("Signed release staged for the next quit or restart." if release else f"Automatic main updates enabled. Log: {LOG / 'updater.log'}")
 
 
 if __name__ == "__main__":
-    if sys.platform != "darwin" or sys.argv[1:] not in (["enable"], ["disable"], ["watch"]):
-        sys.exit("Usage on macOS: update-macos.py enable | disable | watch")
+    usage = "Usage on macOS: update-macos.py enable | disable | use-release <Scarlet.app>"
+    if sys.platform != "darwin":
+        sys.exit(usage)
     os.umask(0o022)
-    if sys.argv[1] == "watch":
-        watch()
-    else:
-        configure(sys.argv[1] == "enable")
+    args = sys.argv[1:]
+    try:
+        if args in (["enable"], ["disable"]):
+            configure(args[0] == "enable")
+        elif len(args) == 2 and args[0] == "use-release":
+            configure(True, Path(args[1]))
+        elif args == ["watch"] or (len(args) == 2 and args[0] == "watch" and re.fullmatch("[0-9a-f]{40}", args[1])):
+            watch(args[1] if len(args) == 2 else None)
+        else:
+            sys.exit(usage)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        sys.exit(str(exc))

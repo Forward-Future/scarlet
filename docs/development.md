@@ -99,11 +99,10 @@ Set the encrypted `TAURI_SIGNING_PRIVATE_KEY` secret in the GitHub `release` env
 The repository Actions variable `SCARLET_STABLE_RELEASES` controls what a successful push to `main` publishes.
 
 - `false` or unset runs CI and builds installers for testing.
-- `updater-signed` publishes verified updates while OS publisher accounts are being set up. The first download has an ad hoc Mac signature or an unsigned Windows installer. The release page discloses the publisher warnings.
 - `macos-signed` signs both Mac apps and disk images with Apple Developer ID and requires successful notarization before publishing. Windows installers stay unsigned and the release page warns Windows users. The updater still verifies every platform.
 - `true` also signs the Windows packages with Azure Artifact Signing. Both platforms must pass signing before publication.
 
-For `macos-signed` and `true`, add these secrets to the main-only `release` environment before switching modes. Set `APPLE_CERTIFICATE` (base64-encoded Developer ID Application P12), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` (app-specific) and `APPLE_TEAM_ID`.
+Both publishing modes require Scarlet’s Developer ID Application identity from Apple team `7QD2M4T98P`. A different team or an ad hoc signature would break continuity of Mac privacy permissions. Add these secrets to the main-only `release` environment before switching modes. Set `APPLE_CERTIFICATE` (base64-encoded Developer ID Application P12), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` (app-specific) and `APPLE_TEAM_ID`.
 
 For `true`, also provision an Azure Artifact Signing public-trust profile, grant its app registration the Certificate Profile Signer role, and set the `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET` secrets. Set `WINDOWS_SIGNING_ENDPOINT`, `WINDOWS_SIGNING_ACCOUNT` and `WINDOWS_SIGNING_PROFILE` as environment variables. A manual Desktop run on a branch checks packaging. [Desktop workflow](../.github/workflows/desktop.yml)
 
@@ -119,7 +118,9 @@ Once the package is listed, close Scarlet and run `winget install --id ForwardFu
 
 ### Follow `main` on macOS
 
-To have `/Applications/Scarlet.app` follow `main`, run `/usr/bin/python3 apps/desktop/scripts/update-macos.py enable` from a checkout with Git access and the build tools on `PATH`. While you’re logged in, the helper checks GitHub every five minutes, builds in its own checkout, verifies the signature and runs the engine smoke test.
+Most Macs should use the signed stable app, which updates itself. To switch from a local build without interrupting an edit, download a current signed Mac release for your chip. Run `/usr/bin/python3 apps/desktop/scripts/update-macos.py use-release /path/to/Scarlet.app` with the app from the mounted disk image. The helper checks the signing team, notarization, chip, release stamp and version, then offers the switch on restart or quit. It removes its login item when the signed release takes over. macOS may ask once when moving from an ad hoc signature. The stable app uses separately installed FFmpeg and FFprobe.
+
+Local builds of `/Applications/Scarlet.app` require Scarlet’s Developer ID Application certificate and private key in the login keychain. The helper refuses to enroll without that identity and verifies it again before every installation. To follow `main` on a signing Mac, run `/usr/bin/python3 apps/desktop/scripts/update-macos.py enable` from a checkout with Git access and the build tools on `PATH`. While you’re logged in, the helper checks GitHub every five minutes, builds in its own checkout, verifies the signature and runs the engine smoke test.
 
 The window shows **Updating** during a build and **Restart to update** when it’s verified. Restarting installs the update and reopens your current project. If a newer commit arrives while an update is ready, Scarlet shows progress on the newer build. If that build fails, Scarlet offers the previous verified update again. Quitting normally lets the helper install a verified update, including while a newer one builds, and leaves Scarlet closed.
 
