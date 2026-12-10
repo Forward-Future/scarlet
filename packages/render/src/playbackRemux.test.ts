@@ -197,9 +197,10 @@ it("reuses the remaining delivery pictures after trimming the beginning and matc
   await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30:duration=31",
     "-f", "lavfi", "-i", "sine=frequency=440:duration=31", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", source]);
   const long = { ...project, media: [{ ...project.media[0]!, path: source, duration: 31, hash: "long-recording" }] };
+  // Compare decoded frames exactly across independent encodes, even when the encoder thread count changes.
   const render = (start: number, cache: string, name: string) => renderFullCached(long,
     timelineFromKeepRanges(project.id, "camera", [{ start, end: 30 }]), path.join(dir, cache), path.join(dir, name),
-    { ...opts(), quality: "delivery" });
+    { ...opts(), quality: "delivery", extraArgs: ["-crf", "0"] });
   const before = await render(0, "export", "original.mp4");
   const after = await render(1, "export", "trimmed.mp4");
   expect(after.segments.map(s => s.range)).toEqual([{ start: 0, end: 9 }, { start: 9, end: 19 }, { start: 19, end: 29 }]);
