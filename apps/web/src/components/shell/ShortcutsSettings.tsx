@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { isComposing } from "../../lib/hotkeys";
+import { isComposing, isTextEntry } from "../../lib/hotkeys";
 import {
   bindingTokens,
   eventToBinding,
@@ -99,7 +99,7 @@ function StepBackField({ ms, onFocus }: { ms: number; onFocus(): void }) {
   );
 }
 
-export function ShortcutsSettings() {
+export function ShortcutsSettings({ revealAction }: { revealAction?: string }) {
   const preset = useShortcutsStore(s => s.preset);
   const overrides = useShortcutsStore(s => s.overrides);
   const bindings = useShortcutsStore(s => s.bindings);
@@ -122,6 +122,13 @@ export function ShortcutsSettings() {
 
   const [category, setCategory] = useState<CategoryFilter>("all");
   const [query, setQuery] = useState("");
+  // An existing filter may hide a shortcut chosen in the Settings sidebar.
+  useEffect(() => {
+    if (revealAction) {
+      setCategory("all");
+      setQuery("");
+    }
+  }, [revealAction]);
   const [recordingId, setRecordingId] = useState<ShortcutActionId | null>(null);
   const [notice, setNotice] = useState<RowNotice | null>(null);
   /** The name being typed for a new preset, and why the last one was refused. */
@@ -196,8 +203,16 @@ export function ShortcutsSettings() {
       setRecordingId(null);
       setNotice(check.warning ? { actionId: recordingId, kind: "warning", binding: combo, message: check.warning } : null);
     };
+    // Typing in either search field must never assign a key to the last shortcut clicked.
+    const stopOnTextEntry = (e: FocusEvent) => {
+      if (isTextEntry(e.target)) setRecordingId(null);
+    };
+    window.addEventListener("focusin", stopOnTextEntry);
     window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("focusin", stopOnTextEntry);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
   }, [recordingId, mac, setBinding]);
 
   const search = query.trim().toLowerCase();

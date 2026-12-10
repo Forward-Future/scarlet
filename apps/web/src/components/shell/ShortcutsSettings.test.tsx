@@ -377,3 +377,14 @@ it("keeps the send and playback shortcuts from taking each other’s keys", asyn
   expect(el.querySelector('[role="alert"]')?.textContent).not.toContain("Swap keys");
   expect(useShortcutsStore.getState().bindings).toMatchObject({ chatBack: "Mod+J", chatSend: "Mod+Enter" });
 });
+
+it("stops recording a shortcut when the editor starts a settings search", async () => {
+  await mount();
+  const change = el.querySelector<HTMLButtonElement>('[data-shortcut-id="revise"] .shortcuts-key-btn')!;
+  await click(change);
+  const field = el.querySelector<HTMLInputElement>('[aria-label="Search settings"]')!;
+  await act(async () => field.focus());
+  expect(change.getAttribute("aria-pressed")).toBe("false");
+  await act(async () => field.dispatchEvent(new KeyboardEvent("keydown", { key: "q", bubbles: true, cancelable: true })));
+  expect(useShortcutsStore.getState().bindings.revise).toBe("R");
+});

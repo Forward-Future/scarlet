@@ -917,3 +917,88 @@ it("shows the Update pill and About green dot on other tabs, and hides the dupli
   expect(headerPill()).toBeNull();
   expect(el.querySelector(".about-updates")?.textContent).toContain("→ v1.5.0");
 });
+
+const settingsSearch = () => el.querySelector<HTMLInputElement>('input[aria-label="Search settings"]')!;
+const results = () => [...el.querySelectorAll<HTMLElement>('.settings-sidebar [role="option"]')];
+const searchKey = (key: string, options?: KeyboardEventInit) => act(async () => {
+  settingsSearch().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options }));
+});
+
+it("searches across sections without leaving the open page, then reveals the selected setting as it loads", async () => {
+  await open();
+  await searchKey("f", { metaKey: true });
+  expect(document.activeElement).toBe(settingsSearch());
+  await typeInto(settingsSearch(), "  TRANSCRIPtion  ");
+  expect(results().map(row => row.textContent)).toEqual(["Speech transcriptionMedia", "Transcription languageAdvanced"]);
+  expect(el.querySelector(".settings-section-title")?.textContent).toBe("General");
+  expect(el.querySelector("#tr-lang")).toBeNull();
+  await searchKey("ArrowDown");
+  expect(settingsSearch().getAttribute("aria-activedescendant")).toBe(results()[1]!.id);
+  await searchKey("Enter", { isComposing: true });
+  expect(el.querySelector(".settings-section-title")?.textContent).toBe("General");
+  const reveal = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+  await searchKey("Enter");
+  expect(el.querySelector('a[aria-current="page"]')?.textContent).toBe("Advanced");
+  expect(settingsSearch().value).toBe("");
+  await vi.waitFor(() => expect(el.querySelector("[data-settings-match]")?.contains(languageSelect())).toBe(true));
+  expect(reveal.mock.instances).toContain(document.activeElement);
+});
+
+it("clears unsuccessful searches with Escape or the clear button and restores the same page", async () => {
+  await open("/settings#media");
+  const original = transcribeWith();
+  await searchKey("f", { ctrlKey: true });
+  await typeInto(settingsSearch(), "nothing matches this");
+  expect(el.querySelector(".settings-sidebar [role=status]")?.textContent).toBe("No settings found");
+  await esc();
+  expect(settingsSearch().value).toBe("");
+  expect(el.querySelector('a[aria-current="page"]')?.textContent).toBe("Media");
+  await typeInto(settingsSearch(), "  GPU advanced");
+  expect(results()[0]?.textContent).toBe("Hardware accelerationAdvanced");
+  await act(async () => el.querySelector<HTMLButtonElement>('button[aria-label="Clear search"]')!.click());
+  expect(settingsSearch().value).toBe("");
+  expect(document.activeElement).toBe(settingsSearch());
+  expect(transcribeWith()).toBe(original);
+  await typeInto(settingsSearch(), "Spanish");
+  expect(results()[0]?.textContent).toBe("Transcription languageAdvanced");
+  el.querySelector<HTMLButtonElement>('button[aria-label="Clear search"]')!.focus();
+  await esc();
+  expect(document.activeElement).toBe(settingsSearch());
+  expect(settingsSearch().value).toBe("");
+});
+
+it("honors hidden sections and still finds the setting that enables Learn", async () => {
+  await open();
+  await typeInto(settingsSearch(), "tailscale");
+  expect(results()).toHaveLength(0);
+  await typeInto(settingsSearch(), "learn");
+  expect(results().map(row => row.textContent)).toEqual(["LearningsGeneral", "Alpha featuresAdvanced"]);
+  await act(async () => useUiStore.getState().setAlphaFeatures({ learnFromVideos: true }));
+  expect(results()[0]?.textContent).toBe("Learn");
+});
+
+it("shows a shortcut even if the previous shortcut filter hid it", async () => {
+  await open("/settings#shortcuts");
+  await typeInto(el.querySelector<HTMLInputElement>('[aria-label="Filter shortcuts"]')!, "rewind");
+  expect(el.querySelector('[data-shortcut-id="chatSend"]')).toBeNull();
+  await typeInto(settingsSearch(), "send message");
+  await act(async () => results()[0]!.click());
+  await vi.waitFor(() => expect(el.querySelector("[data-settings-match]")?.getAttribute("data-shortcut-id")).toBe("chatSend"));
+});
+
+it("asks before leaving unsaved settings for a search result and keeps the draft on Stay", async () => {
+  vi.mocked(api.settings).mockResolvedValue({ settings: customLocalSettings, transcriptionAvailable: true });
+  await open("/settings#advanced");
+  const field = el.querySelector<HTMLInputElement>("#tr-modelpath")!;
+  await typeInto(field, "/unsaved.bin");
+  await typeInto(settingsSearch(), "privacy");
+  await act(async () => results()[0]!.click());
+  expect(asking()).toContain("Save your settings?");
+  await press("Stay");
+  expect(field.value).toBe("/unsaved.bin");
+  expect(settingsSearch().value).toBe("privacy");
+  await searchKey("Enter");
+  await press("Discard changes");
+  expect(el.querySelector("[data-settings-match]")?.contains(el.querySelector("#telemetry-heading"))).toBe(true);
+  expect(settingsSearch().value).toBe("");
+});
