@@ -44,12 +44,17 @@ impl HostRuntime {
     /// Startup, sign-in and the picker can all request a fresh snapshot. `env` is the host's (`agent_env`): Ollama,
     /// LM Studio and OpenRouter are asked about beside the CLIs, and come after them.
     pub(super) async fn detect_agents(&self, env: &HashMap<String, String>) -> Option<String> {
-        self.detect_agents_then(env, None).await
+        self.detect_agents_then(env, None, |_| {}).await
     }
 
     /// `detect_agents`, telling `detected` as soon as the CLIs and the other providers have answered, while the CLIs'
     /// model lists are still being read. At launch the host registers then, and the lists follow (`detect_at_launch`).
-    pub(super) async fn detect_agents_then(&self, env: &HashMap<String, String>, detected: Option<oneshot::Sender<()>>) -> Option<String> {
+    pub(super) async fn detect_agents_then(
+        &self,
+        env: &HashMap<String, String>,
+        detected: Option<oneshot::Sender<()>>,
+        check_fresh: impl FnOnce(&[AgentAvailability]) + Send,
+    ) -> Option<String> {
         let _detecting = self.detecting.lock().await;
         let cli_env = providers::cli_env(env);
         let (clis_found, clis_heard) = oneshot::channel::<()>();
@@ -74,6 +79,8 @@ impl HostRuntime {
         let (mut found, extra, ()) = tokio::join!(clis, extra, tell);
         let claude = found.iter().any(|a| a.id == "claude" && a.installed);
         found.extend(providers::through_claude(extra, claude));
+        // A previous login can keep working through an outage, but cannot prove a new sign-in.
+        check_fresh(&found);
         log::info!("assistants: {}", describe_agents(&found));
         let mut agents = self.agents.write().await;
         let mut failed = Vec::new();
@@ -315,7 +322,7 @@ impl HostRuntime {
         let (detected, heard) = oneshot::channel();
         let handle = tauri::async_runtime::spawn(async move {
             let started = Instant::now();
-            let _ = self.detect_agents_then(&env, Some(detected)).await;
+            let _ = self.detect_agents_then(&env, Some(detected), |_| {}).await;
             if self.cancel.is_cancelled() {
                 return;
             }
@@ -335,12 +342,13 @@ impl HostRuntime {
         if asked.is_empty() {
             return false;
         }
+        let before = asked.clone();
         self.mcp.load_catalogs(&mut asked, &child_env(&self.paths.home), &self.paths.custom_claude_models(), &self.paths.custom_gemini_models()).await;
         let (read, resolved_signed_out, left, assistants) = {
             let mut agents = self.agents.write().await;
             let mut read = false;
             let mut resolved_signed_out = false;
-            for found in asked {
+            for (probed, found) in before.iter().zip(asked) {
                 if found.models.is_some() {
                     // A refresh or a sign-in that finished meanwhile has the newer answer. Only an assistant still
                     // without a list takes this one.
@@ -357,7 +365,9 @@ impl HostRuntime {
                     take_catalog(agent, found.model, found.model_options, found.models, found.model_labels);
                     read = true;
                 } else if found.logged_in == Some(false) {
-                    let Some(agent) = agents.iter_mut().find(|a| a.id == found.id && a.logged_in.is_none() && a.models.is_none()) else { continue };
+                    // A rejection also supersedes a positive models probe, unless the account
+                    // has changed during the retry (for example, a new sign-in just finished).
+                    let Some(agent) = agents.iter_mut().find(|a| *a == probed) else { continue };
                     agent.logged_in = Some(false);
                     agent.auth = None;
                     agent.quota = None;

@@ -129,6 +129,118 @@ it("installs what a plan needs and signs in with one press, and says when Node.j
   expect(steps().at(-1)).toEqual({ event: "onboarding.progress", step: "needs_node" });
 });
 
+function googleLogin(installed = true, acceptsCode = true) {
+  let hostReport!: (host: HostStatus) => void;
+  vi.mocked(desktop.onHostStatus).mockImplementation(async on => { hostReport = on; return () => {}; });
+  vi.spyOn(desktop, "hostStatus").mockResolvedValue(localHost([agent("gemini", { installed })]));
+  const listeners = new Set<(s: AgentLoginStatus) => void>();
+  vi.mocked(desktop.onAgentLogin).mockImplementation(async on => {
+    listeners.add(on);
+    return () => { listeners.delete(on); };
+  });
+  const waiting: AgentLoginStatus = { agent: "gemini", state: "waiting", acceptsCode };
+  vi.spyOn(desktop, "agentLoginStart").mockResolvedValue(waiting);
+  const submit = vi.spyOn(desktop, "agentLoginCode").mockResolvedValue(undefined);
+  const refresh = (extra: Partial<AgentAvailability>) => {
+    const agents = [agent("gemini", extra)];
+    hostReport(localHost(agents));
+    useHostsStore.setState({ hosts: [{ ...buildDb().hosts[0]!, online: true, agents }] });
+  };
+  const finish = (state: "done" | "failed" | "cancelled") => {
+    for (const on of listeners) on({ ...waiting, state, message: state === "failed" ? "Sign-in failed. Try again." : undefined });
+  };
+  return { refresh, finish, submit };
+}
+
+it("keeps Google code entry open through an inconclusive install check and waits for confirmed sign-in", async () => {
+  const { refresh, finish, submit } = googleLogin(false);
+  // Installation publishes its new host status before the desktop starts the browser sign-in.
+  vi.spyOn(desktop, "agentInstall").mockImplementation(async () => {
+    refresh({ loggedIn: undefined });
+    return "installed";
+  });
+  await show();
+  await act(async () => button("Sign in with Google")!.click());
+  expect(container.textContent).not.toContain("✓ Signed in with Google");
+  const field = container.querySelector<HTMLInputElement>(".first-sign-in input")!;
+  expect(field).not.toBeNull();
+  expect(button("Submit")?.disabled).toBe(true);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "fixture-code");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => refresh({ loggedIn: undefined }));
+  expect(container.querySelector(".first-sign-in input")).toBe(field);
+  await act(async () => refresh({ loggedIn: true, auth: "api_key", models: ["model-a"] }));
+  expect(container.querySelector(".first-sign-in input")).toBe(field);
+  await act(async () => button("Submit")!.click());
+  expect(submit).toHaveBeenCalledWith("gemini", "fixture-code");
+  expect(container.textContent).not.toContain("✓ Signed in with Google");
+  await act(async () => {
+    refresh({ loggedIn: true, auth: "subscription" });
+    finish("done");
+  });
+  expect(container.querySelector(".first-signed-in")?.textContent).toContain("✓ Signed in with Google");
+  expect(steps().at(-1)).toMatchObject({ step: "signed_in" });
+});
+
+it("keeps a failed Google sign-in retryable and clears code entry on cancel", async () => {
+  const { refresh, finish } = googleLogin();
+  await show();
+  await act(async () => button("Sign in with Google")!.click());
+  await act(async () => {
+    refresh({ loggedIn: false });
+    finish("failed");
+  });
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe("Sign-in failed. Try again.");
+  expect(steps().at(-1)).toMatchObject({ step: "sign_in_failed" });
+  expect(container.textContent).not.toContain("✓ Signed in with Google");
+  await act(async () => button("Sign in with Google")!.click());
+  expect(container.querySelector(".first-sign-in input")).not.toBeNull();
+  await act(async () => finish("cancelled"));
+  expect(container.querySelector(".first-sign-in input")).toBeNull();
+  expect(button("Sign in with Google")).toBeDefined();
+});
+
+it.each([false, true])("allows automatic Google sign-in without submitting a code (acceptsCode=%s)", async acceptsCode => {
+  const { refresh, finish, submit } = googleLogin(true, acceptsCode);
+  await show();
+  await act(async () => button("Sign in with Google")!.click());
+  expect(!!container.querySelector(".first-sign-in input")).toBe(acceptsCode);
+  await act(async () => {
+    refresh({ loggedIn: true, auth: "subscription" });
+    finish("done");
+  });
+  expect(submit).not.toHaveBeenCalled();
+  expect(container.querySelector(".first-signed-in")?.textContent).toContain("✓ Signed in with Google");
+});
+
+it("opens the library with a working Gemini key without claiming Google sign-in", async () => {
+  const gemini = agent("gemini", { loggedIn: true, auth: "api_key", models: ["model-a"] });
+  vi.spyOn(desktop, "hostStatus").mockResolvedValue(localHost([gemini]));
+  useHostsStore.setState({ hosts: [{ ...buildDb().hosts[0]!, online: true, agents: [gemini] }] });
+  await show();
+  expect(container.querySelector(".library-first-edit h2")?.textContent).toBe("Make your first edit");
+  expect(container.textContent).not.toContain("✓ Signed in with Google");
+  await act(async () => button("Sign in")!.click());
+  expect(button("Sign in with Google")).toBeDefined();
+});
+
+it.each([
+  { loggedIn: undefined },
+  { loggedIn: true, auth: "api_key" as const },
+])("doesn't show an unconfirmed Google account as signed in when adding another plan (%o)", async extra => {
+  const claude = agent("claude", { loggedIn: true });
+  const agents = [claude, agent("gemini", extra)];
+  vi.spyOn(desktop, "hostStatus").mockResolvedValue(localHost(agents));
+  useHostsStore.setState({ hosts: [{ ...buildDb().hosts[0]!, online: true, agents }] });
+  await show();
+  expect(container.querySelector(".first-signed-in")?.textContent).toBe("✓ Signed in with Claude · Add another");
+  await act(async () => button("Add another")!.click());
+  expect(button("Sign in with Google")).toBeDefined();
+  expect(container.textContent).not.toContain("✓ Signed in with Google");
+});
+
 it("opens on the library once a model is ready, and says who is signed in", async () => {
   vi.spyOn(desktop, "hostStatus").mockResolvedValue(localHost([agent("claude", { loggedIn: true, auth: "subscription" })]));
   useHostsStore.setState({ hosts: [{ id: "h", agents: [agent("claude", { loggedIn: true, auth: "subscription" })] } as unknown as AgentHost] });

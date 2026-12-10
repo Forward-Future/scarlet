@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { AGENT_LABEL, agentCapabilities, CUSTOM_MODEL_HARNESS, isExtraProvider, type AgentAvailability, type AgentHost, type AgentId, type ModelOptions, type ServerSettings, type SubscriptionQuota } from "@scarlet/shared";
+import { AGENT_LABEL, agentCapabilities, CUSTOM_MODEL_HARNESS, isAgentConfiguredOnHost, type AgentAvailability, type AgentHost, type AgentId, type ModelOptions, type ServerSettings, type SubscriptionQuota } from "@scarlet/shared";
 import { activeDevice, errorMessage, IS_MOCK } from "../lib/client";
 import { computerApi, sameComputer, showsThisComputer } from "../lib/computerApi";
 import { desktop, isDesktop } from "../lib/desktop";
@@ -220,8 +220,10 @@ export interface OnlineAgent {
   quota?: SubscriptionQuota;
 }
 
+// Gemini can be installed while its sign-in check is still inconclusive. That status
+// must leave the Google button (and any code entry in progress) in place.
 export const isConfiguredAgent = (agent: AgentAvailability) =>
-  agent.id !== "api" && agent.installed && agent.loggedIn !== false && (!isExtraProvider(agent.id) || (agent.models?.length ?? 0) > 0);
+  isAgentConfiguredOnHost(agent) && (agent.id !== "gemini" || agent.loggedIn === true);
 
 function isNewerQuota(next: SubscriptionQuota, prev?: SubscriptionQuota): boolean {
   if (!prev) return true;
@@ -245,7 +247,9 @@ export function onlineAgents(
   for (const h of hosts) {
     if (!h.online) continue;
     for (const a of h.agents) {
-      if (!isConfiguredAgent(a)) continue;
+      // Hosts can advertise models without a login flag. Keep those models selectable,
+      // but don't use an advertised catalog as confirmation of a new Google sign-in.
+      if (!isAgentConfiguredOnHost(a)) continue;
       const cur: OnlineAgent = map.get(a.id) ?? { id: a.id, models: [], modelLabels: Object.create(null), modelOptions: Object.create(null), hostNames: [] };
       for (const id of a.models ?? []) {
         const label = a.modelLabels?.[id] ?? id;

@@ -7,6 +7,11 @@ import { InlineError, Loading, Spinner } from "../../components/ui/primitives";
 
 export const SIGN_IN_ORDER = ["claude", "codex", "gemini"];
 
+/** A configured API key doesn't confirm the browser's Google sign-in. */
+export function signedInForOnboarding(agent: AgentAvailability): boolean {
+  return isConfiguredAgent(agent) && !(agent.id === "gemini" && agent.auth === "api_key");
+}
+
 /** "Claude", "Claude and ChatGPT", "Claude, ChatGPT and Google": the plans signed in, as their buttons name them. */
 export function providerList(ids: string[]): string {
   const names = SIGN_IN_ORDER.filter(id => ids.includes(id)).map(id => signInProvider(id)!);
@@ -25,7 +30,7 @@ export function FirstSignIn({ later, laterLabel, laterBusy = false, adding = fal
   const agents = (host?.agents ?? []).filter(a => canSignIn(a.id))
     .sort((a, b) => SIGN_IN_ORDER.indexOf(a.id) - SIGN_IN_ORDER.indexOf(b.id)) as AgentAvailability[];
   // Signed in here: read the models now, so the screen gives way at once instead of on the next report.
-  const signedIn = agents.some(isConfiguredAgent);
+  const signedIn = agents.some(signedInForOnboarding);
   useEffect(() => { if (signedIn) void useHostsStore.getState().load(); }, [signedIn]);
   return (
     <section className="library-first-edit first-sign-in" aria-labelledby="first-sign-in-title">
@@ -33,7 +38,7 @@ export function FirstSignIn({ later, laterLabel, laterBusy = false, adding = fal
       <p>{adding ? "Scarlet can use more than one, and you pick the model for each edit." : "Scarlet edits with your own Claude, ChatGPT or Google plan."} Signing in opens your browser.</p>
       {host?.error && <InlineError>{host.error}</InlineError>}
       <div className="first-sign-in-list">
-        {!host ? <Loading /> : agents.length ? agents.map(a => isConfiguredAgent(a)
+        {!host ? <Loading /> : agents.length ? agents.map(a => signedInForOnboarding(a)
           ? <p key={a.id} className="first-sign-in-done">✓ Signed in with {signInProvider(a.id)}</p>
           : <SignInWith key={a.id} agent={a} progress={progress} />)
           : <p className="text-muted text-[13px]">Looking for Claude Code, Codex and Gemini on this computer…</p>}

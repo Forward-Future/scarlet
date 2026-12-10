@@ -48,7 +48,8 @@ it("says what an agent is signed in with", () => {
   expect(authLabel({ id: "claude", installed: true, auth: "subscription", plan: "max" })).toBe("Max subscription");
   expect(authLabel({ id: "codex", installed: true, auth: "subscription" })).toBe("Subscription");
   expect(authLabel({ id: "claude", installed: true, auth: "api_key" })).toBe("API key (pay per use)");
-  expect(authLabel({ id: "gemini", installed: true })).toBe("Signed in");
+  expect(authLabel({ id: "gemini", installed: true })).toBe("Not signed in");
+  expect(authLabel({ id: "gemini", installed: true, loggedIn: true })).toBe("Signed in");
   expect([canSignIn("claude"), canSignIn("codex"), canSignIn("gemini")]).toEqual([true, true, true]);
 });
 

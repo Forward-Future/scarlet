@@ -1099,6 +1099,48 @@ async fn resolves_timed_out_startup_sign_in_status_during_catalog_retries() {
     assert_eq!(heartbeats().len(), 2);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn gemini_session_rejection_overrides_an_apparently_successful_model_probe() {
+    let engine = api::fake::engine(|_, _| (200, r#"{"cancelled":[]}"#.into())).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rt, _) = runtime(&engine.url, dir.path());
+    let script = catalog_script(&mut rt);
+    std::fs::write(format!("{}.gemini.err", script.display()), "[models] gemini: auth_required\n").unwrap();
+    *rt.agents.write().await = vec![AgentAvailability {
+        id: "gemini".into(), installed: true, logged_in: Some(true), auth: Some("subscription".into()), ..Default::default()
+    }];
+    assert!(!rt.load_missing_catalogs().await);
+    let agents = rt.agents.read().await;
+    assert_eq!((agents[0].logged_in, &agents[0].auth), (Some(false), &None));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn gemini_keeps_a_cached_login_offline_but_does_not_confirm_a_new_attempt_with_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rt, _) = runtime("http://127.0.0.1:1", dir.path());
+    Arc::get_mut(&mut rt).unwrap().mcp = McpLauncher {
+        program: "/bin/sh".into(), prefix_args: vec!["-c".into(), "exit 1".into()],
+    };
+    let cli = dir.path().join("agy");
+    std::fs::write(&cli, "#!/bin/sh\necho 'network is unreachable' >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let env = HashMap::from([("PATH".into(), dir.path().to_string_lossy().into_owned())]);
+    *rt.agents.write().await = vec![AgentAvailability {
+        id: "gemini".into(), installed: true, logged_in: Some(true), auth: Some("subscription".into()), ..Default::default()
+    }];
+    rt.detect_agents_then(&env, None, |fresh| {
+        let google = fresh.iter().find(|a| a.id == "gemini").unwrap();
+        assert!(google.installed);
+        assert_eq!((google.logged_in, &google.auth), (None, &None));
+    }).await;
+    let agents = rt.agents.read().await;
+    let google = agents.iter().find(|a| a.id == "gemini").unwrap();
+    assert_eq!((google.logged_in, google.auth.as_deref()), (Some(true), Some("subscription")));
+}
+
 /// What a launch finds: Claude Code and Codex in `dir`, signed in with their plans, and the engine as a script
 /// whose `model-catalog` gives each its list in `<script>.<assistant>.json`. A list waits while `<script>.hold` is
 /// there, and then for the seconds in `<script>.delay`; each one given is noted in `<script>.asked`. Anything else

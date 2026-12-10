@@ -26,8 +26,8 @@ import { FfmpegSetupBanner, useFfmpegMissing } from "../components/shell/FfmpegS
 import { EmptyState, ErrorState, Icon, InlineError, Loading, Spinner } from "../components/ui/primitives";
 import { ProjectCard } from "./projects/ProjectCard";
 import { NewProjectModal } from "./projects/NewProjectModal";
-import { FirstSignIn, providerList, SIGN_IN_ORDER } from "./projects/FirstSignIn";
-import { isConfiguredAgent, useHostsStore } from "../stores/hosts";
+import { FirstSignIn, providerList, signedInForOnboarding, SIGN_IN_ORDER } from "./projects/FirstSignIn";
+import { useHostsStore } from "../stores/hosts";
 import { useUiStore } from "../stores/ui";
 
 // The header precedes the collection. Only the grid's two controls need a second
@@ -293,8 +293,11 @@ export function ProjectsPage() {
   // Nothing can be edited without a model, so while none is ready the first screen is signing in to one.
   const hostsStatus = useHostsStore(s => s.status);
   // The plans signed in, as one string so the store's answer only changes when they do.
-  const signedInIds = useHostsStore(s => [...new Set(s.hosts.flatMap(h => h.agents).filter(isConfiguredAgent).map(a => a.id))].join(","));
+  const signedInIds = useHostsStore(s => [...new Set(s.hosts.flatMap(h => h.agents).filter(signedInForOnboarding).map(a => a.id))].join(","));
   const signedIn = signedInIds ? signedInIds.split(",") : [];
+  // A working Gemini key can already edit, but doesn't sign the editor in with Google.
+  const hasGeminiKey = useHostsStore(s => s.hosts.some(h => h.online && h.agents.some(a =>
+    a.id === "gemini" && a.installed && a.loggedIn && a.auth === "api_key" && a.models?.length)));
   const signInLater = useUiStore(s => s.signInLater);
   const setSignInLater = useUiStore(s => s.setSignInLater);
   // Opened from the empty library before any plan is signed in ("first"), or to add another plan once one is ("add").
@@ -303,7 +306,7 @@ export function ProjectsPage() {
   const needsSignIn = canSignInHere && !signedIn.length;
   const hostsKnown = hostsStatus === "ready" || hostsStatus === "error";
   const adding = canSignInHere && signInAsked === "add";
-  const signIn = hostsKnown && (adding || (needsSignIn && (signInAsked === "first" || (empty && !signInLater))));
+  const signIn = hostsKnown && (adding || (needsSignIn && (signInAsked === "first" || (empty && !signInLater && !hasGeminiKey))));
   const firstSignIn = signIn && empty && !adding;
   const wasShown = useRef(false);
   useEffect(() => {
@@ -402,7 +405,11 @@ export function ProjectsPage() {
             <FfmpegSetupBanner onboarding={empty && !adding} />
             <InlineError>{dropError}</InlineError>
             {signIn ? (
-              <FirstSignIn adding={adding} progress={firstSignIn ? recordOnboarding : undefined} later={() => {
+              <FirstSignIn adding={adding} progress={firstSignIn ? step => {
+                // A key discovered during installation must not dismiss an active browser sign-in.
+                if (step === "sign_in_started") setSignInAsked("first");
+                recordOnboarding(step);
+              } : undefined} later={() => {
                 if (firstSignIn) recordOnboarding(firstLook ? "sample" : "look_around");
                 if (firstLook) void openSampleProject(true);
                 else lookAround();

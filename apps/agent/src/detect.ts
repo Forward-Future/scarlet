@@ -1,12 +1,12 @@
 /**
  * Detect installed AI CLIs (Claude Code, Codex, Gemini) and whether they look
- * logged in. Heuristics only: a CLI is reported as loggedIn=true when it is
- * installed and we cannot tell otherwise. The extra model providers (Ollama,
- * LM Studio, OpenRouter, a custom endpoint) are asked over the network (`providers.ts`).
+ * logged in. Gemini can stay unconfirmed until catalog discovery opens a
+ * session. The extra model providers (Ollama, LM Studio, OpenRouter, a custom
+ * endpoint) are asked over the network (`providers.ts`).
  */
 import type { ProvidersConfig } from "./config.js";
 import { acquireGeminiAuthGate } from "./geminiAuthGate.js";
-import { discoverModels, ModelCatalogError, type CliAgent } from "./modelCatalog.js";
+import { discoverModels, MODEL_ID, ModelCatalogError, type CliAgent } from "./modelCatalog.js";
 import { detectProviders, resolveProviders, type FetchFn } from "./providers.js";
 import { stopCliTree } from "./processTree.js";
 import { agyLogShowsAuthenticated, agyLogShowsNetworkError, captureLogSnapshot, isNetworkError } from "./runners/geminiOffline.js";
@@ -293,37 +293,22 @@ export async function detectGemini(o: DetectCtx): Promise<AgentAvailability> {
     modelsProbe(),
   ]);
   const version = parseVersion(v.stdout + v.stderr);
-  let loggedIn: boolean | undefined;
-  let auth: AgentAvailability["auth"];
-  // `agy models` runs without API-key vars, so a successful list reflects a signed-in Google account / ADC session.
+  const agent = { id: "gemini", installed: true, version } as const;
   const timedOut = Boolean(st?.timedOut) || (st !== null && st.code === null && st.stderr.trim().toLowerCase() === "timed out");
   const out = st ? `${st.stdout}\n${st.stderr}`.toLowerCase() : "";
   const authPrompt = /not logged in|authentication required|unauthenticated|not authenticated|sign in|please login|run agy/.test(out);
-  if (st && st.code === 0 && st.stdout.trim().length > 0 && !authPrompt) {
-    loggedIn = true;
-    auth = SUBSCRIPTION;
-  } else if (isNetworkError(out) || logOffline || (timedOut && !authPrompt && logAuthed)) {
-    // Offline while a saved token exists, or a slow startup after keyring auth already succeeded:
-    // keep Gemini marked signed in so model discovery retries once it answers.
-    loggedIn = true;
-    auth = SUBSCRIPTION;
-  } else if (authPrompt || (!timedOut && st && st.code !== null && st.code !== 0)) {
-    loggedIn = false;
+  // A clean exit can also print a login link or a code prompt. Only a list of model IDs
+  // from this key-free probe, or a fresh authentication confirmation, proves a subscription.
+  const offline = logOffline || isNetworkError(out);
+  const output = st?.stdout.trim() ?? "";
+  const listed = st?.code === 0 && output.length > 0 && output.split(/\r?\n/).every(line => !line.includes("://") && MODEL_ID.test(line.trim()));
+  if (!authPrompt && ((listed && !offline) || (logAuthed && (st?.code === 0 || timedOut || offline)))) {
+    return { ...agent, loggedIn: true, auth: SUBSCRIPTION };
   }
-  if (loggedIn !== true && hasApiKey("gemini", o.env)) {
-    loggedIn = true;
-    auth = API_KEY;
-  }
-  // When `agy models` timed out without an auth error, sign-in status is unknown rather than signed out:
-  // omitting `loggedIn` lets model discovery confirm it instead of stranding the provider signed out.
-  const finalLoggedIn = loggedIn === undefined && timedOut && !authPrompt ? undefined : (loggedIn ?? false);
-  return {
-    id: "gemini",
-    installed: true,
-    version,
-    ...(finalLoggedIn !== undefined ? { loggedIn: finalLoggedIn } : {}),
-    ...(auth ? { auth } : {}),
-  };
+  if (hasApiKey("gemini", o.env)) return { ...agent, loggedIn: true, auth: API_KEY };
+  if (!offline && (authPrompt || (!timedOut && (st?.code !== 0 || !output)))) return { ...agent, loggedIn: false };
+  // Let session discovery resolve network failures, timeouts and unexpected output.
+  return agent;
 }
 
 /** Detect the three CLIs and the four extra providers in parallel. Always one entry each: claude, codex, gemini, ollama, lmstudio, openrouter, custom. */
@@ -348,7 +333,7 @@ export async function detect(opts: DetectOptions = {}): Promise<AgentAvailabilit
     const catalog = path ? await (opts.catalog ?? discoverModels)(r.id as CliAgent, path, runnerEnv(r.id, results, env)).catch((err) => {
       if (err instanceof ModelCatalogError) {
         log(`[host] model-catalog provider=${r.id} reason=${err.reason}${err.detail ? ` detail=${JSON.stringify(err.detail)}` : ""}`);
-        if (err.reason === "auth_required" && r.loggedIn === undefined) {
+        if (err.reason === "auth_required" && (r.id === "gemini" || r.loggedIn === undefined)) {
           resolved = { loggedIn: false, auth: undefined };
         }
       } else {
