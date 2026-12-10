@@ -2368,6 +2368,44 @@ describe("the workspace and its column of edits", () => {
     }
   });
 
+  it.runIf(process.platform === "darwin")("keeps all three edit scrollbars clear of the sidebar resize handle", async () => {
+    setupReview();
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const { execFileSync } = await import("node:child_process");
+    const { join } = await import("node:path");
+    const styles = await Promise.all([
+      import("../../index.css?inline"), import("../../workspace.css?inline"), import("../../simple.css?inline"),
+      import("./conversations.css?inline"), import("./simpleWorkspace.css?inline"),
+    ]);
+    // Measure the actual sidebar in WebKit. Happy DOM has no scrollbar geometry or hit testing.
+    const html = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+      <style>${styles.map(s => s.default).join("\n")} .simple-rail { height: 760px; }</style>
+      <div data-workspace>${container.querySelector("#simple-chat")!.outerHTML}</div>`;
+    const measure = `(() => {
+      const divider = document.querySelector(".chat-divider");
+      const seam = document.querySelector("#simple-chat").getBoundingClientRect().right - 1;
+      const lists = [...document.querySelectorAll(".review-rail-scroll, .review-sec-body")];
+      for (const list of lists) {
+        list.hidden = false;
+        list.insertAdjacentHTML("beforeend", '<div style="height:1200px"></div>');
+      }
+      return lists.map(list => {
+        list.scrollTop = 50;
+        const rect = list.getBoundingClientRect();
+        const y = rect.top + rect.height / 2;
+        return {
+          scrolled: list.scrollTop > 0,
+          edgeResizes: document.elementFromPoint(rect.right - 2, y) === divider,
+          seamResizes: document.elementFromPoint(seam, y) === divider,
+        };
+      });
+    })()`;
+    const output = execFileSync("xcrun", ["swift", join(import.meta.dirname, "../../../test/measureLayout.swift")], {
+      input: JSON.stringify({ html, measure }), encoding: "utf8", timeout: 60_000,
+    });
+    expect(JSON.parse(output)).toEqual(Array(3).fill({ scrolled: true, edgeResizes: false, seamResizes: true }));
+  }, 65_000);
+
   it("aligns version numbers into one vertical column across rows in the edits lists", async () => {
     const { readFileSync } = await import("node:fs");
     const simpleCss = readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8");
