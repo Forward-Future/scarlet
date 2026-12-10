@@ -52,16 +52,19 @@ export function helperAnswer(ctx: Ctx, task: Task): ReturnType<typeof heardAnswe
   if (!ask || task.kind !== "listen_check") return { error: "No playback was requested." };
   const rows = ctx.db.prepare(`SELECT json_extract(json, '$.data') AS data FROM task_events
     WHERE task_id = ? AND json_extract(json, '$.data.kind') = 'helper_delivery'`).all(task.id) as { data: string }[];
+  const sampled = watch && taskCapabilities(task).sampledVision;
   const parts = rows.flatMap(row => {
     const d = JSON.parse(row.data);
     if (d.mediaId !== ask.mediaId || d.version !== ask.version || d.learnSessionId !== ask.learnSessionId ||
         d.learnVideoId !== ask.learnVideoId || d.voice !== listen?.voice || (d.slow ?? 1) !== (watch?.slow ?? 1) ||
-        (watch && d.video !== true) || ((!watch || answer.heard) && (d.audio !== true || (d.slow ?? 1) > 1))) return [];
+        (watch && (sampled ? d.frames !== true : d.video !== true)) || ((!watch || answer.heard) && (d.audio !== true || (d.slow ?? 1) > 1))) return [];
     return Number.isFinite(d.from) && Number.isFinite(d.to) && d.to > d.from ? [{ start: d.from, end: d.to }] : [];
   });
   // The prompt gives inline audio calls in milliseconds.
-  return mergeRanges(parts).some(r => r.start <= ask.from + 0.0005 && r.end >= ask.to - 0.0005)
-    ? answer : { error: "The helper did not receive the whole requested passage." };
+  if (!mergeRanges(parts).some(r => r.start <= ask.from + 0.0005 && r.end >= ask.to - 0.0005)) {
+    return { error: "The helper did not receive the whole requested passage." };
+  }
+  return sampled ? { ...answer, answer: `From timestamped frames (motion between frames is unverified): ${answer.answer}` } : answer;
 }
 
 /** Online agents on hosts seen recently. */

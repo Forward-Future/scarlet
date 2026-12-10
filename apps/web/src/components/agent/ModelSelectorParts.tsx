@@ -153,6 +153,7 @@ const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** One plain sentence on what a model takes in of the footage: "Sees pictures and hears sound. Can't watch video." */
 export function abilitiesSentence(abilities: ModelAbilities): string {
+  if (abilities.sampledVision) return "Sees pictures and hears sound. Reviews video using timestamped frames.";
   const can = ABILITIES.filter(a => abilities[a.key]).map(a => a.can);
   const cannot = ABILITIES.filter(a => !abilities[a.key]).map(a => a.cannot);
   if (!can.length) return `Reads text only: can’t ${listed(cannot, "or")}.`;

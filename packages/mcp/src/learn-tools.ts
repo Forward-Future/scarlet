@@ -1,3 +1,4 @@
+import { samplesDescription, visionSamples } from "./vision-samples.js";
 import { z } from "zod/v3";
 import {
   canHear,
@@ -229,7 +230,7 @@ export function registerLearnTools(deps: LearnToolsDeps) {
     const sid = target?.learnSessionId ?? watchLearnSessionId!;
     tool(
       "learn_video_clip",
-      "Save a short MP4 clip (up to 120s, 360p with audio unless slowed) of a reference video to your task folder so you can watch its motion, transitions, timing, and delivery directly.",
+      caps.sampledVision ? samplesDescription : "Save a short MP4 clip (up to 120s, 360p with audio unless slowed) of a reference video to your task folder so you can watch its motion, transitions, timing, and delivery directly.",
       {
         videoId: z.string().min(1).describe("Reference video id"),
         from: z.number().nonnegative().describe("Start second"),
@@ -237,6 +238,23 @@ export function registerLearnTools(deps: LearnToolsDeps) {
         slow: z.number().int().min(1).max(4).optional().describe("Slow down 2x–4x (mutes audio)"),
       },
       async ({ videoId, from, to, slow }) => {
+        if (caps.sampledVision) {
+          return visionSamples({ learnSessionId: sid, learnVideoId: videoId }, from, to, slow ?? 1, async (until, count) => {
+            const timestamps = Array.from({ length: count }, (_, i) => from + i * (until - from) / count);
+            const content = json({ timestamps }).content;
+            for (const t of timestamps) {
+              const bytes = await fetchBytes(fetchImpl, client.learnVideoFrameUrl(sid, videoId, t, 640));
+              if (!bytes.length) throw new Error("No frame at the requested time.");
+              content.push({ type: "image", mimeType: "image/jpeg", data: bytes.toString("base64") });
+            }
+            return { content };
+          }, async until => {
+            const { learnSession } = await client.learnSession(sid);
+            const video = learnSession.videos.find(v => v.id === videoId);
+            if (video?.hasAudio === false) return undefined;
+            return (await fetchBytes(fetchImpl, client.learnVideoAudioUrl(sid, videoId, from, until))).toString("base64");
+          }, deps.helperDelivery);
+        }
         const url = client.learnVideoClipUrl(sid, videoId, from, to, { ...(slow && { slow }) });
         const bytes = await fetchBytes(fetchImpl, url);
         const fileName = `learn-${videoId}-${Math.round(from)}-${Math.round(to)}${slow && slow > 1 ? `-${slow}x` : ""}.mp4`;
