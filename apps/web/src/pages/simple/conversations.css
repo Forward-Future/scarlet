@@ -318,10 +318,6 @@
 .request-stages .completed-result {
   display: block; margin-top: 2px; color: #a8a8a8; font-size: 12.5px; line-height: 1.45;
 }
-.request-stages .stage-result {
-  margin: 4px 0 0; color: #c8c8c8; font-size: 12.5px; line-height: 1.45;
-}
-.request-stages .stage-result.working-text { width: fit-content; max-width: 100%; }
 .request-stages .stage-live { margin-top: 6px; }
 .request-stages .stage-live.has-milestones {
   display: grid; grid-template-columns: 12px minmax(0, 1fr); column-gap: 7px; align-items: start;
@@ -339,7 +335,7 @@
   @keyframes stage-live-pulse { 0%, 100% { opacity: 0.4; } 50% { opacity: 1; } }
 }
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  .request-stages :is(.req-now-text, .stage-result).working-text {
+  .request-stages .req-now-text.working-text {
     background-image: linear-gradient(90deg, #b8b8b8 calc(50% - 5ch), #ffffff 50%, #b8b8b8 calc(50% + 5ch));
   }
 }
@@ -360,7 +356,6 @@
   display: grid; grid-template-columns: 12px minmax(0, 1fr); column-gap: 7px; align-items: start;
   font-size: 12px; line-height: 1.45; color: #8c8c8c;
 }
-.stage-milestones li[data-kind="edit"] { color: #b4b4b4; }
 .stage-milestones .milestone-mark {
   display: grid; place-items: center; width: 12px; height: 17px; color: #787878;
 }

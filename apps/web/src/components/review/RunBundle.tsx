@@ -62,11 +62,11 @@ export interface RunRecovery {
 /**
  * One request in the chat, under its heading. A long pass and a one-line revision use the same rows:
  *
- * - In an open edit conversation, named stages keep the results so far, with one live line under the current stage.
+ * - In an open edit conversation, named stages list recent activity, with one live line under the current stage.
  *   Until the first stage arrives, and in the regular chat, show the one sentence Scarlet said on what the whole
  *   request will come to. It is written once and stays as it is; a run that said none has none. Then one line, with a
  *   turning ring before it, that says what Scarlet is doing this moment (`runNow`): the latest call it made, in plain
- *   words, or its own latest sentence. Only transcription shows a percentage. Stop stays beside the live step.
+ *   words, or the activity it reported. Only transcription shows a percentage. Stop stays beside the live step.
  * - When Scarlet asks something, or a request waits its turn: one row saying so, with its one action. A block whose
  *   heading already says where it stands (`banded`) leaves a question to the heading's dot: the question itself sits on
  *   top of the message box.
@@ -207,12 +207,12 @@ export function useWorkingProgress({ task, events: all, attempts, changes, callT
     return timeOf.current?.(String(changeId), Number(index))
       ?? (pass && callNumbers(pass, 0, false).has(index) ? stagedCuts(pass)[index]?.start : undefined);
   }, [changes]);
-  const doing = useMemo(() => runNow(events, aim?.note, resolveCallTime), [events, aim, resolveCallTime]);
+  const doing = useMemo(() => runNow(events, resolveCallTime), [events, resolveCallTime]);
   const activeHandOff = useMemo(() => handOffs.filter(h => isWorkingTask(h.task.state)).at(-1), [handOffs]);
   const handOffWords = useMemo(() => {
     if (!activeHandOff) return undefined;
     const kind = activeHandOff.task.context.handOff?.name?.trim().toLowerCase() || "handed-off edit";
-    return runNow(activeHandOff.events, undefined, resolveCallTime)
+    return runNow(activeHandOff.events, resolveCallTime)
       ?? (activeHandOff.task.state === "claimed" ? STARTING : `Working on ${kind}`);
   }, [activeHandOff, resolveCallTime]);
   const preferHandOff = !!activeHandOff && !!handOffWords && (
@@ -267,7 +267,7 @@ function WorkingRun(props: RunBundleProps) {
     {progress?.stages.length ? <ProgressStages progress={progress} words={words} controls={controls} /> : <>
       {aim && !under && <div className="req-said req-lead"><Said className="req-say" text={aim.text} /></div>}
       {progress && progress.looseMilestones.length > 0 && <div className="request-milestones-lead">
-        <MilestoneList milestones={progress.looseMilestones} liveText={words} />
+        <MilestoneList milestones={progress.looseMilestones} />
       </div>}
       <div className="req-row req-now">
         <StepMark state="working" />
@@ -284,41 +284,24 @@ function WorkingRun(props: RunBundleProps) {
 const VISIBLE_STAGES = 4;
 const ACTIVE_MILESTONES = 3;
 
-function milestoneKey(text: string) {
-  return text.trim().replace(/\s+/g, " ").replace(/[.!?…]+$/, "").toLowerCase();
-}
-
-function filterMilestones(milestones: readonly ProgressMilestone[], liveText?: string): readonly ProgressMilestone[] {
-  const liveKey = liveText ? milestoneKey(liveText) : "";
-  if (!liveKey) return milestones;
-  return milestones.filter(m => {
-    const mk = milestoneKey(m.text);
-    return mk !== liveKey && liveKey !== `saving “${mk}”` && liveKey !== `drawing “${mk}”`;
-  });
-}
-
-function MilestoneList({ milestones, liveText, showAll = false }: {
+function MilestoneList({ milestones, showAll = false }: {
   milestones: readonly ProgressMilestone[];
-  liveText?: string;
   showAll?: boolean;
 }) {
   const [expanded, setExpanded] = useState(showAll);
-  const filtered = useMemo(() => filterMilestones(milestones, liveText), [milestones, liveText]);
-  if (!filtered.length) return null;
-  const hiddenCount = !showAll && !expanded ? Math.max(0, filtered.length - ACTIVE_MILESTONES) : 0;
-  const visible = hiddenCount > 0 ? filtered.slice(-ACTIVE_MILESTONES) : filtered;
+  if (!milestones.length) return null;
+  const hiddenCount = !showAll && !expanded ? Math.max(0, milestones.length - ACTIVE_MILESTONES) : 0;
+  const visible = hiddenCount > 0 ? milestones.slice(-ACTIVE_MILESTONES) : milestones;
   return <div className={`stage-milestones${showAll ? " is-history" : expanded ? " is-live is-expanded" : " is-live"}`}>
-    {!showAll && filtered.length > ACTIVE_MILESTONES && <button type="button" className="stage-more-updates" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+    {!showAll && milestones.length > ACTIVE_MILESTONES && <button type="button" className="stage-more-updates" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
       <Icon name="chevron" size={10} />
       <span>{expanded ? "Show fewer updates" : `+${hiddenCount} earlier update${hiddenCount === 1 ? "" : "s"}`}</span>
     </button>}
     <ul>
-      {visible.map(item => <li key={item.id} data-kind={item.kind}>
-        <span className="milestone-mark" aria-hidden>
-          {item.kind === "edit" ? <Icon name="check" size={10} /> : <span className="milestone-dot" />}
-        </span>
+      {visible.map(item => <li key={item.id}>
+        <span className="milestone-mark" aria-hidden><span className="milestone-dot" /></span>
         <span className="milestone-text" title={item.text}>
-          {item.text}{item.count && item.count > 1 ? <span className="milestone-count">×{item.count}</span> : null}
+          {item.text}{item.count > 1 ? <span className="milestone-count">×{item.count}</span> : null}
         </span>
       </li>)}
     </ul>
@@ -352,8 +335,7 @@ function ProgressStages({ progress, words, controls, history = false }: {
       {visible.map(item => {
         const active = item.state === "working";
         const stageLive = active ? stageActivity(item, item.live ?? words) : undefined;
-        const showResult = !!item.stageResult && (!active || !stageLive || milestoneKey(item.stageResult) !== milestoneKey(stageLive));
-        const hasVisibleMilestones = active && filterMilestones(item.milestones, stageLive).length > 0;
+        const hasVisibleMilestones = active && item.milestones.length > 0;
         const stageOpen = !!openStages[item.key];
         const showControls = active && item === primaryActive && !progress.parentFinishing;
         return <li key={item.key} data-stage-state={item.state} aria-current={active ? "step" : undefined}>
@@ -368,10 +350,8 @@ function ProgressStages({ progress, words, controls, history = false }: {
               </button>}
               {showControls && controls}
             </div>
-            {showResult && (active
-              ? <WorkingText as="p" active={!stageLive} className="stage-result" title={item.stageResult}>{item.stageResult}</WorkingText>
-              : <span className="completed-result" title={item.stageResult}>{item.stageResult}</span>)}
-            {active && <MilestoneList milestones={item.milestones} liveText={stageLive} />}
+            {!active && item.stageResult && <span className="completed-result" title={item.stageResult}>{item.stageResult}</span>}
+            {active && <MilestoneList milestones={item.milestones} />}
             {!active && stageOpen && <MilestoneList milestones={item.milestones} showAll />}
             {active && stageLive && <div className={`stage-live${hasVisibleMilestones ? " has-milestones" : ""}`}>
               {hasVisibleMilestones && <span className="stage-live-dot" aria-hidden />}

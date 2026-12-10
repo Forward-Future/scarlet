@@ -147,18 +147,18 @@ describe("a redraw of the workspace that has nothing to do with the requests", (
       instruction: "Tighten the interview", state: "running", createdBy: { type: "human", name: "Editor" },
       createdAt: "2026-11-24T11:00:00.000Z" });
     await act(async () => useProjectStore.getState().applyEvent({ type: "task.updated", projectId: PRJ, task }));
-    const progress = (text: string) => act(async () => useProjectStore.getState().applyEvent({
+    const progress = (text: string, activity?: string) => act(async () => useProjectStore.getState().applyEvent({
       type: "task.event", projectId: PRJ, taskId: task.id,
-      event: { type: "log", text, data: { kind: "editor_progress" }, at: "2026-11-24T11:01:00.000Z" },
+      event: { type: "log", text, data: { kind: "editor_progress", activity }, at: "2026-11-24T11:01:00.000Z" },
     }));
     const step = () => container.querySelector(".review-work-step")?.textContent;
     await progress("I will tighten the interview.");
-    await progress("Checking the opening");
-    expect(step()).toContain("Checking the opening");
+    await progress("Kept the first take.", "Checking opening");
+    expect(step()).toContain("Checking opening");
     const before = views.size;
-    await progress("Checking the ending");
-    expect(step()).toContain("Checking the ending");
-    expect(step()).not.toContain("Checking the opening");
+    await progress("Removed the pause.", "Checking ending");
+    expect(step()).toContain("Checking ending");
+    expect(step()).not.toContain("Checking opening");
     expect(views.size).toBe(before);
   });
 

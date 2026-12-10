@@ -57,6 +57,8 @@ it("takes what the request will come to from the agent's first words, only when 
   expect(runAim([...host, tool(2, "project_get"), log(9, "The intro is mapped out.")])).toBeUndefined();
   expect(runAim([...host, log(3, "", { kind: "editor_progress", scanPage: { mediaId: "med", from: 0, to: 600, end: 3467.597 } }), log(9, aim)])).toBeUndefined();
   expect(runAim([...host, { at: at(2), type: "change", text: "Proposed change chg_assembly", data: { changeId: "chg_assembly" } }, log(9, aim)])).toBeUndefined();
+  expect(runAim([log(2, "Kept the second take.", { kind: "editor_progress", edits: [{ changeId: "saved" }] })])).toBeUndefined();
+  expect(runAim([log(2, "Reviewing retakes", { kind: "editor_progress", activity: "Reviewing retakes" })])).toBeUndefined();
   expect(runAim(host)).toBeUndefined();
 });
 

@@ -14,7 +14,7 @@ it("says every call on the project that has words of its own", () => {
   ].map(name => said(name))).toEqual([
     "Looking at the project", "Looking through your footage", "Reading your notes", "Measuring the sound", "Checking the original sound",
     "Checking the lip sync", "Checking how the joins sound", "Saving the calls on the flagged cuts", "Moving the cut",
-    "Looking at the timeline", "Looking at the timeline", "Looking at the timeline", "Making the edit", "Syncing cameras and audio",
+    "Looking at the timeline", "Looking at the timeline", "Looking at the timeline", "Saving the edit", "Syncing cameras and audio",
     "Switching camera angles", "Matching speakers to cameras", "Rendering a preview", "Waiting for the preview", "Reading the skills",
   ]);
 });
@@ -35,13 +35,13 @@ it("says where in the recording a call looks, as a span when it covers a second 
   expect(said("dialogue_scan", { from: "12" })).toBe("Reading the dialogue from the start");
 });
 
-it("quotes what Scarlet searches for or writes, trimmed and cut short, and says the plain work without it", () => {
+it("keeps search terms and transcript corrections out of the live action", () => {
   expect(said("transcript_search", { query: "   " })).toBe("Searching the transcript");
-  expect(said("transcript_search", { query: `  ${"a".repeat(50)}  ` })).toBe(`Searching the transcript for “${"a".repeat(40)}”`);
-  expect(said("transcript_fix", { replace: " Kubernetes " })).toBe("Writing “Kubernetes” in the transcript");
+  expect(said("transcript_search", { query: `  ${"a".repeat(50)}  ` })).toBe("Searching the transcript");
+  expect(said("transcript_fix", { replace: " Kubernetes " })).toBe("Correcting the transcript");
   expect(said("transcript_fix", { replace: "" })).toBe("Correcting the transcript");
   expect(said("transcript_fix", { replace: 4 })).toBe("Correcting the transcript");
-  expect(said("screen_text", { query: "Pricing" })).toBe("Searching the screen for “Pricing”");
+  expect(said("screen_text", { query: "Pricing" })).toBe("Reading the text on screen");
   expect(said("screen_text", { query: " ", from: 10, to: 20 })).toBe("Reading the text on screen 0:10–0:20");
   expect(said("screen_text")).toBe("Reading the text on screen");
 });
@@ -59,20 +59,20 @@ it("listens to a flagged cut by its time only when the call has one", () => {
   expect(said("dialogue_review_inspect", {})).toBe("Listening to a flagged cut");
   expect(said("dialogue_review_inspect", { index: -1 })).toBe("Listening to a flagged cut");
   expect(said("dialogue_review_inspect", { index: 2 })).toBe("Listening to a flagged cut");
-  expect(runNow([tool("dialogue_review_inspect", { index: 2, count: 1 })], undefined, () => undefined)).toBe("Listening to a flagged cut");
-  expect(runNow([tool("dialogue_review_inspect", { index: 0, changeId: "chg" })], undefined, (id, index) => id === "chg" && index === 0 ? 5 : undefined)).toBe("Listening to the cut at 0:05");
+  expect(runNow([tool("dialogue_review_inspect", { index: 2, count: 1 })], () => undefined)).toBe("Listening to a flagged cut");
+  expect(runNow([tool("dialogue_review_inspect", { index: 0, changeId: "chg" })], (id, index) => id === "chg" && index === 0 ? 5 : undefined)).toBe("Listening to the cut at 0:05");
 });
 
 it("walks back past Scarlet's empty or opening notes and log lines with no words to the last thing it said or did", () => {
   const aim = "I’ll tighten the takes.";
-  expect(runNow([tool("project_get"), tool("task_log", { text: aim })], aim)).toBe("Looking at the project");
+  expect(runNow([tool("project_get"), tool("task_log", { text: aim })])).toBe("Looking at the project");
   expect(runNow([tool("media_list"), tool("task_log", { text: 7 })])).toBe("Looking through your footage");
   expect(runNow([tool("media_list"), tool("task_log")])).toBe("Looking through your footage");
   expect(runNow([tool("media_list"), tool("task_log", "text")])).toBe("Looking through your footage");
   expect(runNow([tool("notes_list"), log("   ")])).toBe("Reading your notes");
   expect(runNow([tool("notes_list"), log("Review 3 of 9", { kind: "editor_progress", reviewCounter: "3/9" })])).toBe("Reading your notes");
   expect(runNow([tool("notes_list"), log("Here is something", { kind: "usage" })])).toBe("Reading your notes");
-  expect(runNow([tool("notes_list"), log("Trimmed the slow open.", { kind: "editor_progress" })])).toBe("Trimmed the slow open.");
+  expect(runNow([tool("notes_list"), log("Trimmed the slow open.", { kind: "editor_progress" })])).toBe("Reading your notes");
   expect(runNow([tool("notes_list"), { type: "plan", text: "" }])).toBe("Reading your notes");
 });
 
@@ -92,10 +92,16 @@ it("names hand-offs, graphics, and edits clearly instead of falling back to Thin
   expect(said("hand_off", { type: "Motion graphics" })).toBe("Working on motion graphics");
   expect(said("hand_off", { handoffId: "tsk_ho_1" })).toBe("Working on handed-off edit");
   expect(runNow([log("(thinking)", { kind: "reasoning" }), tool("hand_off", { handoffId: "tsk_ho_1" })])).toBe("Working on handed-off edit");
-  expect(said("graphic_render", { name: "Google DeepMind working paper" })).toBe("Drawing “Google DeepMind working paper”");
-  expect(said("graphic_render", { name: "Nadim Kobeissi Tweet Side-Rail (Smooth Slide)" })).toBe("Drawing “Nadim Kobeissi Tweet Side-Rail…”");
+  expect(said("graphic_render", { name: "Guest title" })).toBe("Drawing a graphic");
   expect(said("graphic_render", {})).toBe("Drawing a graphic");
-  expect(said("timeline_propose", { description: "Placed Anthropic lattice paper" })).toBe("Saving “Placed Anthropic lattice paper”");
+  expect(said("timeline_propose", { description: "Placed the title under the guest" })).toBe("Saving the edit");
   expect(waitingOnHandOff([log("(thinking)", { kind: "reasoning" }), tool("hand_off", { handoffId: "tsk_ho_1" })])).toBe(true);
   expect(waitingOnHandOff([tool("hand_off", { handoffId: "tsk_ho_1" }), tool("dialogue_scan", { from: 10 })])).toBe(false);
+});
+
+it("retains the latest activity within a stage and never borrows one from an earlier stage", () => {
+  const stage = (name: string, stageResult?: string) => log("The retake was shorter.", { kind: "editor_progress", stage: name, stageResult });
+  const events = [stage("Sync and dialogue"), tool("lip_sync"), stage("Sync  and dialogue")];
+  expect(runNow(events)).toBe("Checking the lip sync");
+  expect(runNow([...events, stage("Captions", "Added names.")])).toBeUndefined();
 });
