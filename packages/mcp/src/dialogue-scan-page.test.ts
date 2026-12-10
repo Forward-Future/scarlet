@@ -85,11 +85,18 @@ describe("DialogueScanBatch.checkpointShown", () => {
     const first = batch.checkpointShown()!;
     expect(first).toEqual(batch.checkpoint);
     expect(first.next).toContain("continueFrom");
+    expect(first.next).toContain("retake open");
     const again = batch.checkpointShown()!;
     expect(again.through).toBe(118);
     expect(again.next).toContain("noCutsReadyThrough: 118");
     expect(again.next.length).toBeLessThan(first.next.length / 2);
-    // A read past the checkpoint without a save is still refused with the whole sentence.
-    expect(() => batch.startRead(116, 176)).toThrow(first.next);
+    // Speculative reads and stale acknowledgements must leave the same checkpoint in place.
+    for (const [from, through] of [[174, 60], [116, undefined], [232, 176]] as const) {
+      expect(() => batch.startRead(from, from + 60, through)).toThrow(/No page read.*dialogue_apply_cuts.*if none are ready.*dialogue_scan.*noCutsReadyThrough: 118/);
+    }
+    batch.startRead(58, 118, first.through); // A reread does not acknowledge a new section.
+    expect(batch.checkpoint).toEqual(first);
+    batch.startRead(116, 176, first.through);
+    expect(batch.checkpoint).toBeUndefined();
   });
 });

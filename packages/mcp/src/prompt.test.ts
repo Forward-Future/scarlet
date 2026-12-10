@@ -545,6 +545,46 @@ describe("saying each thing once", () => {
     }
   });
 
+  it("keeps the editor’s directions, permissions and verification rules in both editing roles", () => {
+    const guide = skill({ id: "skl_frame", name: "frame-demo", source: "bundled", content: "Keep the entire pane visible." });
+    const workflow = skill({ content: "Use /frame-demo for the examples." });
+    const context = { project: "", skills: [guide, workflow], task };
+    const main = buildPromptParts(context).systemPrompt;
+    const delegated = buildPromptParts({ ...context, handOff: { name: "Framing", request: "Frame the examples" } }).systemPrompt;
+    for (const prompt of [main, delegated]) {
+      expect(prompt).toContain("Keep the entire pane visible.");
+      expect(prompt).toContain("Use /frame-demo for the examples.");
+      expect(prompt).toContain("`screen_text` and `standing`. Follow the editor’s directions");
+      expect(prompt).toMatch(/Manage the workspace .*notes,.*styles.*only when the editor asks/);
+      expect(prompt).toContain("selected scope, protected material, and intended sync");
+      expect(prompt).toContain("Save as you go.");
+      expect(prompt).toContain("the result lists each adjustment with its evidence");
+      expect(prompt).toContain("rejecting the graphic also removes the move");
+      expect(prompt).toContain("Move or remove them together");
+      expect(prompt).toContain("`render_request` only for short, private quality checks");
+      expect(prompt).not.toMatch(/`(?:transcript_search|timeline_diff|change_list|edits_list|mix_list|tasks_list|scarlet_status)`/);
+    }
+  });
+
+  it("directs questions and export offers to the main request and keeps unavailable controls out of hand-offs", () => {
+    const context = { project: "", skills: [], task };
+    const staged = buildPromptParts({ ...context, progressStages: true }).systemPrompt;
+    expect(staged).toContain("as you start each meaningful part of this request");
+    expect(SCARLET_INTRO).toContain("Before your first tool call");
+    for (const prompt of [SCARLET_INTRO, staged]) {
+      expect(prompt).toContain("offer it with `task_question`");
+      expect(prompt).toContain("Words that ask for a change, even as a question");
+      expect(prompt).toContain("`export_manage` with `open_export`");
+      expect(prompt).toContain("`start` and `end` for a range");
+      expect(prompt).toContain("Open Export button");
+    }
+    const delegated = buildPromptParts({ ...context, handOff: { name: "Titles", request: "Add titles" } }).systemPrompt;
+    for (const name of ["edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage",
+      "learning_manage", "skill_manage", "style_guide_manage", "settings_update", "export_manage", "task_question"]) {
+      expect(delegated).not.toContain(name);
+    }
+  });
+
   it("gives a hand-off the reasons the editor reads, not how to write its closing words to the editor", () => {
     const handOff = buildSystemPrompt({ project: "", skills: [], task, handOff: { name: "Motion graphics", request: "Tighten it and add a lower third" } });
     expect(handOff).not.toContain("## Writing for the editor");

@@ -10,7 +10,7 @@ import {
   type ScarletClient,
   type Task,
 } from "@scarlet/shared";
-import type { TimeRange, TranscriptWord } from "@scarlet/timeline";
+import type { MediaAsset, TimeRange, TranscriptWord } from "@scarlet/timeline";
 import {
   dbfs,
   detectSilences,
@@ -362,13 +362,14 @@ export function registerMediaReadTools(deps: MediaReadToolsDeps) {
     },
   );
 
-  tool("audio_sync", "Measure the sync offset between two recordings of the same event from their shared audio: the seconds the secondary starts after the reference (negative = earlier). Placed from source zero at normal speed, the secondary's timelineIn is the reference's timelineIn plus this offset. No offset means no one offset fits the whole recording: then \`fit\` follows the shared sound through it, with \`points\` (secondary seconds and the offset there). constant gives the offset; drift is a clock that runs at another rate (msPerMinute), which secondarySpeed on every secondary clip cancels; steps are steady parts with a jump between them (a dropout or a paused recording), each part placed at its own offset; unclear says why it couldn't tell. When one of the two is transcribed and the other is a video, `saidOnScreen` lists where the words said are found, in the same order, in the text on that video's picture as they are said, whether or not its picture is in the edit yet: `from`-`to` in the speech recording's seconds, `pictureAt` the video's, `said` the words. It is what the two recordings share, not a choice of what to show. A video whose text is still being read says how far it has got (`textRead`).",
+  tool("audio_sync", "Measure sync from shared audio or, for a silent screen recording, estimate it from a visible camera preview. The offset is how many seconds the secondary starts after the reference (negative = earlier). Placed from source zero at normal speed, the secondary's timelineIn is the reference's timelineIn plus this offset. Without a clear offset, \`fit\` can follow shared sound through the recording, with \`points\` (secondary seconds and the offset there). constant gives the offset; drift is a clock that runs at another rate (msPerMinute), which secondarySpeed on every secondary clip cancels; steps are steady parts with a jump between them (a dropout or a paused recording), each part placed at its own offset; unclear says why it couldn't tell. When one of the two is transcribed and the other is a video, `saidOnScreen` lists where the words said are found, in the same order, in the text on that video's picture as they are said, whether or not its picture is in the edit yet: `from`-`to` in the speech recording's seconds, `pictureAt` the video's, `said` the words. It is what the two recordings share, not a choice of what to show. A video whose text is still being read says how far it has got (`textRead`).",
     { referenceId: z.string(), secondaryId: z.string() },
     async ({ referenceId, secondaryId }) => {
       if (referenceId === secondaryId) throw new Error("referenceId and secondaryId are the same recording. Choose two different recordings.");
       const { project } = await getProject();
-      async function envelope(id: string) {
-        const media = requireMediaAsset(project, id);
+      const first = requireMediaAsset(project, referenceId), second = requireMediaAsset(project, secondaryId);
+      async function envelope(media: MediaAsset) {
+        const { id } = media;
         const count = Math.floor((media.duration ?? 0) * syncRate);
         if (media.hasAudio === false || !(count > 0)) return new Float64Array();
         const values = new Float64Array(count);
@@ -382,9 +383,27 @@ export function registerMediaReadTools(deps: MediaReadToolsDeps) {
         }
         return values;
       }
-      const [reference, secondary] = await Promise.all([envelope(referenceId), envelope(secondaryId)]);
+      const [reference, secondary] = await Promise.all([envelope(first), envelope(second)]);
       const match = matchAudio(reference, secondary);
       if (match) return json({ ...match, ...await onScreen(project, referenceId, secondaryId, { kind: "match", offset: match.secondaryStartRelativeToReference }) });
+      // A missing duration also yields an empty envelope. Only a missing track or measured silence qualifies.
+      if (first.kind === "video" && second.kind === "video" &&
+          (first.hasAudio === false || reference.length > 0) && (second.hasAudio === false || secondary.length > 0)) {
+        const reversed = reference.every(peak => peak === 0);
+        if (reversed !== secondary.every(peak => peak === 0)) {
+          const [camera, screen] = reversed ? [second, first] : [first, second];
+          const preview = await client.get<{ match: { offset: number; matchedWindows: number; support: number; uncertainty: number } | null }>(
+            `/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(camera.id)}/preview-sync/${encodeURIComponent(screen.id)}`)
+            .catch(withoutOnce("failed to measure camera preview sync", null));
+          if (preview?.match) {
+            const { offset, matchedWindows, support, uncertainty } = preview.match;
+            const relative = reversed ? -offset : offset;
+            return json({ secondaryStartRelativeToReference: relative, method: "visual", matchedWindows, support, uncertaintySeconds: uncertainty,
+              note: "Estimated from the camera preview in the screen recording. Display lag can shift this offset.",
+              ...await onScreen(project, referenceId, secondaryId, { kind: "match", offset: relative }) });
+          }
+        }
+      }
       if (!reference.length || !secondary.length) return json({ matchedWindows: 0, reason: "No unambiguous constant offset from shared audio." });
       // No one offset fits the whole recording. Follow it through the recording to say how it changes.
       const points = syncPoints(reference, secondary);

@@ -42,7 +42,7 @@ export class DialogueScanBatch {
   get checkpoint() {
     if (this.pages < PAGES_PER_BATCH) return;
     const through = Math.max(...this.pending.map(r => r.end));
-    return { through, next: `Save the settled cuts in this section with dialogue_apply_cuts so the editor can review them now. Continue editing on its continueFrom version. If nothing is ready to save, pass noCutsReadyThrough: ${through} on your next dialogue_scan. You can leave a retake open for more context.` };
+    return { through, next: `Save this section's settled cuts with dialogue_apply_cuts and continue on its continueFrom version. If none are ready, pass noCutsReadyThrough: ${through} on the next scan only. You can leave a retake open for more context.` };
   }
 
   /** The checkpoint a scan result carries: the whole sentence the first time on this recording, then a short one. */
@@ -67,7 +67,9 @@ export class DialogueScanBatch {
   startRead(from: number, to: number, noCutsReadyThrough?: number) {
     const checkpoint = this.checkpoint;
     if (!checkpoint || !this.isNewPage(from, to)) return;
-    if (noCutsReadyThrough !== checkpoint.through) throw new Error(checkpoint.next);
+    if (noCutsReadyThrough !== checkpoint.through) {
+      throw new Error(`No page read. Save this section's cuts with dialogue_apply_cuts or, if none are ready, retry dialogue_scan once with noCutsReadyThrough: ${checkpoint.through}.`);
+    }
     this.closeSection();
   }
 

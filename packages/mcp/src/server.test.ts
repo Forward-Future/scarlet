@@ -3052,6 +3052,7 @@ describe("first-cut dialogue save checkpoints", () => {
     cached = [0, 58, 116, 174, 232].map(start => ({ start, end: start + 60 }));
     const first = JSON.parse(textOf(await scan(0)));
     expect(first).toMatchObject({ nextFrom: 116, restoredPages: [{ from: 58 }], saveCheckpoint: { through: 118 } });
+    expect(Object.keys(first).slice(0, 2)).toEqual(["saveCheckpoint", "nextFrom"]);
     expect((await scan(116)).isError).toBe(true);
     expect((await scan(116, 60)).isError).toBe(true);
     const next = JSON.parse(textOf(await scan(116, first.saveCheckpoint.through)));
@@ -3061,7 +3062,17 @@ describe("first-cut dialogue save checkpoints", () => {
     expect(next.restoredPages[0]).not.toHaveProperty("detectors");
     expect(next.saveCheckpoint.next).toBe("Save this section's settled cuts, or pass noCutsReadyThrough: 234 on your next dialogue_scan.");
     expect(first.saveCheckpoint.next).toContain("continueFrom");
-    expect((await scan(232, 118)).isError).toBe(true);
+    const stale = await scan(next.nextFrom, first.saveCheckpoint.through);
+    expect(stale.isError).toBe(true);
+    const message = textOf(stale);
+    expect(message).toMatch(/No page read.*dialogue_apply_cuts.*noCutsReadyThrough: 234/);
+    expect(message.length).toBeLessThan(first.saveCheckpoint.next.length);
+    // The refusal alone supplies the corrected value, even when the checkpoint was in a bundled page.
+    const through = /noCutsReadyThrough: (\d+(?:\.\d+)?)/.exec(message)?.[1];
+    const last = JSON.parse(textOf(await scan(next.nextFrom, Number(through))));
+    expect(last).toMatchObject({ from: 232, nextFrom: 290 });
+    expect(Object.keys(last)[0]).toBe("nextFrom");
+    expect(last).not.toHaveProperty("saveCheckpoint");
     expect(mock.requests.some(r => r.path.endsWith("/dialogue-cuts"))).toBe(false);
   });
 

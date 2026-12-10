@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { contentHash, emptyTimeline, sameContent, stableStringify, Id, WritableTimeline, type Author, type Project, type Timeline } from "@scarlet/timeline";
+import { AddMarkerOp, contentHash, emptyTimeline, sameContent, stableStringify, Id, WritableTimeline, type Author, type Marker, type Project, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, notFound } from "../errors.js";
@@ -57,6 +57,34 @@ export function resolveTimeline(ctx: Ctx, project: Pick<Project, "id" | "head">,
   const row = ctx.repos.versions.get(project.id, v);
   if (!row) throw notFound(`version ${v}`);
   return row.timeline;
+}
+
+/**
+ * The two checks on a finished request run together. Each can add To dos to the request while
+ * the other is reading it. Only accept a chain of those additions, with all earlier content intact.
+ * Undefined means the caller needs a fresh check.
+ */
+export function reviewTodosSince(ctx: Ctx, task: { id: string; projectId: string }, reviewed: string | undefined, head: string) {
+  if (!reviewed) return;
+  const added: (Marker & { changeId: string })[] = [];
+  for (let version = head; version !== reviewed;) {
+    const row = ctx.repos.versions.get(task.projectId, version);
+    if (!row?.parent || !row.changeId) return;
+    const change = ctx.repos.changes.get(row.changeId);
+    if (!change?.autoApplied || change.state !== "approved" || change.author.type !== "agent" ||
+        change.taskId !== task.id || change.projectId !== task.projectId ||
+        change.fromVersion !== row.parent || change.toVersion !== version || !change.ops?.length) return;
+    const ops = AddMarkerOp.array().safeParse(change.ops);
+    if (!ops.success || ops.data.some(({ marker }) => marker.kind !== "todo" || marker.resolved)) return;
+    const parent = ctx.repos.versions.get(task.projectId, row.parent)?.timeline;
+    if (!parent || row.timeline.name !== parent.name) return;
+    const todos = ops.data.map(op => op.marker);
+    const markers = [...parent.markers, ...todos].sort((a, b) => a.time - b.time);
+    if (!sameContent(row.timeline, { ...parent, markers })) return;
+    added.push(...todos.map(m => ({ ...m, changeId: change.id })));
+    version = row.parent;
+  }
+  return added;
 }
 
 /** A note, branch switch or proposal needs the current version id even on a new project. */

@@ -15,6 +15,7 @@ import { lipSync } from "../services/lipSync.js";
 import { MOUTH_MAX_STRETCHES, MOUTH_MAX_STRETCH_SECONDS, MOUTH_MAX_TOTAL_SECONDS, mouthActivity } from "../services/mouthActivity.js";
 import { musicBeats } from "../services/musicBeats.js";
 import { pictureCuts } from "../services/pictureCuts.js";
+import { readPreviewSync } from "../services/readPreviewSync.js";
 import { screenMotion } from "../services/screenMotion.js";
 import { screenText } from "../services/screenText.js";
 import { listenFor, watchFor } from "../services/listening.js";
@@ -92,6 +93,15 @@ export function perceptionRoutes(ctx: Ctx) {
 
   r.get("/projects/:projectId/media/:mediaId/screen-text", readPicture("screen text", (media, range, opts, c) =>
     screenText(ctx, media, range, { ...opts, query: c.req.query("q") || undefined })));
+
+  r.get("/projects/:projectId/media/:mediaId/preview-sync/:screenId", async c => {
+    const projectId = c.req.param("projectId");
+    const camera = requireMedia(ctx, c.req.param("mediaId"), projectId);
+    const screen = requireMedia(ctx, c.req.param("screenId"), projectId);
+    if (camera.kind !== "video" || screen.kind !== "video" || camera.id === screen.id)
+      throw badRequest("bad_pair", "Choose two different video recordings.");
+    return c.json({ match: await ctx.track(readPreviewSync(ctx, camera, screen, c.req.raw.signal), projectId) });
+  });
 
   // Where a video's picture changes in a range, second by second, read once and kept as screen text is.
   r.get("/projects/:projectId/media/:mediaId/screen-motion", readPicture("screen motion", (media, range, opts) => screenMotion(ctx, media, range, opts)));
