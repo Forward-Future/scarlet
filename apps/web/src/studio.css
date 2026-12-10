@@ -793,10 +793,50 @@
    scrolling on its own. The column has room for many more sections than fit across a heading. */
 .settings-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 212px minmax(0, 1fr); }
 .settings-sidebar { min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--color-seam); }
-.settings-sidebar-body { flex: 1; min-height: 0; overflow-y: auto; padding: clamp(22px, 3.4vw, 48px) 12px 24px; }
+.settings-sidebar-body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: clamp(22px, 3.4vw, 48px) 12px 24px; }
 .settings-sidebar-head { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 0 8px 18px; }
 .settings-sidebar-head .settings-back { margin-left: -12px; }
 .settings-sidebar-head h1 { font-size: 20px; line-height: 1.2; font-weight: 600; letter-spacing: -.035em; }
+.settings-search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  padding: 0 8px;
+  height: 32px;
+  margin-bottom: 12px;
+  background: var(--color-panel);
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  color: var(--color-dim);
+}
+.settings-search:focus-within { border-color: var(--color-focus); }
+.settings-search label { cursor: text; }
+.settings-search input { flex: 1; min-width: 0; color: var(--color-fg); font-size: 12.5px; }
+.settings-search input::placeholder { color: var(--color-dim); }
+.settings-search input::-webkit-search-cancel-button { display: none; }
+.settings-search kbd { font: inherit; font-size: 11px; }
+.settings-search button { display: grid; place-items: center; width: 22px; height: 22px; margin-right: -4px; border-radius: 5px; }
+.settings-search button:hover { background: var(--color-hi-dim); color: var(--color-fg); }
+.settings-search-results, .settings-nav { overflow-y: auto; }
+.settings-search-results button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 7px;
+  line-height: 1.35;
+}
+.settings-search-results small { display: block; color: var(--color-dim); font-size: 11px; margin-top: 2px; }
+.settings-search-results button:hover { background: var(--color-hi-dim); }
+.settings-search-results button[aria-selected="true"] { background: var(--color-raised); }
+.settings-search-empty { padding: 5px 10px; color: var(--color-muted); }
+.settings-page [data-settings-match] { outline: 1px solid rgb(255 255 255 / 45%); outline-offset: 4px; scroll-margin-block: 12px; }
+.settings-page [data-settings-match]:not(.card) { border-radius: 6px; }
+@media (prefers-reduced-motion: no-preference) {
+  .settings-page [data-settings-match] { animation: settings-match 1.8s ease-out forwards; }
+  @keyframes settings-match { 55% { outline-color: rgb(255 255 255 / 45%); } to { outline-color: transparent; } }
+}
 .settings-nav { display: flex; flex-direction: column; gap: 14px; }
 .settings-nav-group { display: flex; flex-direction: column; gap: 1px; }
 .settings-nav-group + .settings-nav-group { padding-top: 14px; border-top: 1px solid var(--color-seam); }

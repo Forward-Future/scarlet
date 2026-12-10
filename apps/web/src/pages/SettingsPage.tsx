@@ -1,3 +1,4 @@
+import { SettingsSearch } from "./SettingsSearch";
 import { ImportExportSettings } from "./ImportExportSettings";
 import { SettingsRevision } from "../components/shell/useServerSetting";
 import { AboutSettings } from "../components/shell/AboutSettings";
@@ -70,6 +71,11 @@ const transcriptionLanguages: { value: string; label: string }[] = [
   { value: "tr", label: "Turkish" },
   { value: "sv", label: "Swedish" },
 ];
+
+const transcriptionOptions = {
+  speech: transcriptionModels.map(option => option.label).join(" "),
+  language: transcriptionLanguages.map(option => option.label).join(" "),
+};
 
 function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
   const [saveError, setSaveError] = useState("");
@@ -221,7 +227,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
       ) : (
       <fieldset disabled={busy} className="min-w-0">
         <div className="divide-y divide-line/60">
-          <div className="flex flex-col gap-3 pb-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+          <div id="transcription-language" className="flex flex-col gap-3 pb-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
             <div className="min-w-0">
               <label className="block text-[13px] font-medium text-fg" htmlFor="tr-lang">Transcription language</label>
               <p className="mt-0.5 text-[12px] text-muted">Auto-detect works for most videos. Pick a language if transcription guesses wrong.</p>
@@ -240,7 +246,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-4 pt-3.5">
+          <div id="hardware-acceleration" className="flex items-center justify-between gap-4 pt-3.5">
             <div className="min-w-0">
               <div className="text-[13px] font-medium text-fg">Hardware acceleration</div>
               <p className="mt-0.5 text-[12px] text-muted">Use graphics hardware for faster previews and exports. Turn off if video looks glitchy.</p>
@@ -305,12 +311,11 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
   );
 }
 
-type SettingsTab = { id: string; label: string; to: string };
 /**
  * The sections down the left of Settings, in groups: what Scarlet is and connects to, how editing works, then the
  * workings. A new setting goes in the section it's about, and a new section in the group it belongs with.
  */
-const tabGroups: SettingsTab[][] = [
+const tabGroups = [
   [
     { id: "general", label: "General", to: "/settings" },
     { id: "models", label: "Models & accounts", to: "/settings#models" },
@@ -328,8 +333,9 @@ const tabGroups: SettingsTab[][] = [
     { id: "advanced", label: "Advanced", to: "/settings#advanced" },
     { id: "about", label: "About", to: "/settings#about" },
   ],
-];
+] as const;
 const tabs = tabGroups.flat();
+export type SettingsTab = (typeof tabs)[number];
 // Old links to tabs that were folded into another one.
 const movedTabs: Record<string, string> = { "#tools": "/settings/skills", "#storage": "/settings#usage", "#actions": "/settings/skills", "#accounts": "/settings#models" };
 // Links to one card keep their hash, so the card can scroll itself into view, and open the section it's in.
@@ -337,7 +343,9 @@ const cardTabs: Record<string, string> = { "#hosts": "models", "#youtube": "mode
 
 export function SettingsPage() {
   const returnTo = useUiStore(s => s.settingsReturnTo);
-  const { hash } = useLocation();
+  const { hash, key, state } = useLocation();
+  const page = useRef<HTMLDivElement>(null);
+  const target: string | undefined = state?.settingsTarget;
   const navigate = useNavigate();
   const skills = useMatch("/settings/skills");
   const stylesMatch = useMatch("/settings/styles");
@@ -346,22 +354,49 @@ export function SettingsPage() {
   const learn = useMatch("/settings/learn");
   const [revision, setRevision] = useState(0);
   useEffect(() => {
-    if (hash !== "#import-export" && hash !== "#hosts") return;
-    const card = document.getElementById(hash.slice(1));
-    if (!card?.parentElement) return;
-    // The cards above arrive as their settings load. Keep the old link in view until the editor takes over.
-    const reveal = () => card.scrollIntoView({ block: "nearest" });
+    const selector = target ?? (hash === "#import-export" || hash === "#hosts" ? hash : null);
+    const container = page.current;
+    if (!container || !selector) return;
+    // The destination and cards above it can arrive later. Follow the layout until the editor takes over.
+    let match: HTMLElement | null = null;
+    let timer: number | undefined;
+    const reveal = () => {
+      const card = container.querySelector<HTMLElement>(selector);
+      if (!card) return;
+      if (target && !match) {
+        match = card;
+        card.tabIndex = -1;
+        card.focus({ preventScroll: true });
+        card.dataset.settingsMatch = "";
+        timer = window.setTimeout(() => { delete card.dataset.settingsMatch; }, 1800);
+      }
+      const tall = card.offsetHeight >= container.parentElement!.clientHeight;
+      card.scrollIntoView({ block: target ? (tall ? "start" : "center") : "nearest" });
+    };
     const observer = new ResizeObserver(reveal);
+    const waiting = new MutationObserver(() => {
+      reveal();
+      if (match) waiting.disconnect();
+    });
     const events = ["wheel", "pointerdown", "keydown"] as const;
     const stop = () => {
       observer.disconnect();
+      waiting.disconnect();
       for (const event of events) window.removeEventListener(event, stop, true);
     };
-    observer.observe(card.parentElement);
+    observer.observe(container);
     for (const event of events) window.addEventListener(event, stop, { capture: true, passive: true });
     reveal();
-    return stop;
-  }, [hash]);
+    if (target && !match) waiting.observe(container, { childList: true, subtree: true });
+    return () => {
+      stop();
+      window.clearTimeout(timer);
+      if (match) {
+        delete match.dataset.settingsMatch;
+        match.removeAttribute("tabindex");
+      }
+    };
+  }, [hash, key, target]);
   // A section with something for the editor to do carries a dot, as the menus do.
   const ffmpegMissing = useFfmpegMissing();
   const skillConflict = useSkillConflict();
@@ -403,25 +438,27 @@ export function SettingsPage() {
             </Link>
             <h1>Settings</h1>
           </div>
-          <nav className="settings-nav" aria-label="Settings sections">
-            {tabGroups.map((group, i) => (
-              <div key={i} className="settings-nav-group">
-                {group.filter(listed).map(t => (
-                  <Link key={t.id} to={t.to} aria-current={tab === t.id ? "page" : undefined} aria-description={attention[t.id]?.label} title={attention[t.id]?.label}>
-                    {t.label}
-                    {attention[t.id] && <span className={`settings-nav-dot${attention[t.id]!.ok ? " is-ok" : ""}`} aria-hidden />}
-                  </Link>
-                ))}
-              </div>
-            ))}
-          </nav>
+          <SettingsSearch tabs={tabs.filter(listed)} options={transcriptionOptions}>
+            <nav className="settings-nav" aria-label="Settings sections">
+              {tabGroups.map((group, i) => (
+                <div key={i} className="settings-nav-group">
+                  {group.filter(listed).map(t => (
+                    <Link key={t.id} to={t.to} aria-current={tab === t.id ? "page" : undefined} aria-description={attention[t.id]?.label} title={attention[t.id]?.label}>
+                      {t.label}
+                      {attention[t.id] && <span className={`settings-nav-dot${attention[t.id]!.ok ? " is-ok" : ""}`} aria-hidden />}
+                    </Link>
+                  ))}
+                </div>
+              ))}
+            </nav>
+          </SettingsSearch>
         </div>
       </aside>
       <div className="settings-main">
         {/* The window moves by its top edge here too, however far the page under it has scrolled. */}
         <div className="window-drag-strip" data-tauri-drag-region="deep" aria-hidden />
         <div className="settings-scroll">
-          <div className="page-wrap settings-page space-y-5">
+          <div ref={page} className="page-wrap settings-page space-y-5">
             <header className="page-heading" data-tauri-drag-region="deep">
               <h2 className="settings-section-title">{current.label}</h2>
               <WindowActions inSettings hideUpdates={tab === "about"} />
@@ -463,7 +500,7 @@ export function SettingsPage() {
               </>
             )}
             {(tab === "style-guides" || tab === "learn") && <Outlet />}
-            {tab === "shortcuts" && <ShortcutsSettings />}
+            {tab === "shortcuts" && <ShortcutsSettings revealAction={target?.startsWith("[data-shortcut-id=") ? key : undefined} />}
             {tab === "usage" && (
               <div className="usage-page">
                 <UsageSettings />

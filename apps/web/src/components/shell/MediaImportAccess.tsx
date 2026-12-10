@@ -125,12 +125,21 @@ function ImportPermission({ request, decide }: {
   </DialogSurface>;
 }
 
+function useImportFolders() {
+  const access = useContext(Folders);
+  return access && (access.grants.length || access.error) ? access : null;
+}
+
+export function useHasImportFolders() {
+  return !!useImportFolders();
+}
+
 /** These permissions are local to this computer, independent of shared video folders and the open project. */
 export function MediaImportFolders() {
-  const access = useContext(Folders);
+  const access = useImportFolders();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  if (!access || (!access.grants.length && !access.error)) return null;
+  if (!access) return null;
   const revoke = async (id: string) => {
     setBusy(true);
     setError("");

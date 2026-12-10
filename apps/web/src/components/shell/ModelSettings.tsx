@@ -185,7 +185,7 @@ export function ModelSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
   const scrollCueLabel = formatScrollCue(scrollCue.activeBelow, scrollCue.hiddenBelow, hiddenRows.length);
 
   return (
-    <section className="card p-5">
+    <section id="model-selector" className="card p-5">
       <SectionTitle right={<ModelRefreshButton action={refresh} />}>Model selector</SectionTitle>
       <ModelRefreshFeedback action={refresh} loadError={error} />
       {(startingModel || selectable.length > 0) && (
