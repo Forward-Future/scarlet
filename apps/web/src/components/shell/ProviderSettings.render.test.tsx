@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentAvailability } from "@scarlet/shared";
 import { desktop, type HostStatus, type ProviderSettingsChange, type ProviderSettingsView } from "../../lib/desktop";
 import { useHostsStore } from "../../stores/hosts";
+import { SIGN_IN_ORDER } from "./AgentSignIn";
 import { ProviderSettings } from "./ProviderSettings";
 
 let root: Root;
@@ -20,6 +21,8 @@ const inDesktop = (on: boolean) => {
   else delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
 };
 const claude: AgentAvailability = { id: "claude", installed: true, loggedIn: true };
+const updateOffers = SIGN_IN_ORDER.map(id => ({ id, installed: true, loggedIn: true, version: "1", latestVersion: "2" }));
+const first = SIGN_IN_ORDER[0]!, second = SIGN_IN_ORDER[1]!, third = SIGN_IN_ORDER[2]!;
 const host = (agents: AgentAvailability[]): HostStatus => ({
   hostId: "host_1", agents, running: [], connected: true, serverUrl: null, name: "Studio Mac", error: null, mcpCommand: null, configured: true,
 });
@@ -114,7 +117,7 @@ it("lists sign-in providers alongside Ollama, LM Studio, OpenRouter and a custom
     .toEqual([["true", false], ["true", false], ["false", true], ["false", true]]);
 });
 
-it("lets you sign in to a disconnected provider or sign in again right from Providers", async () => {
+it("lets you sign in to a disconnected provider or switch accounts right from Providers", async () => {
   vi.mocked(desktop.hostStatus).mockResolvedValue(host([
     { id: "claude", installed: true, loggedIn: true, auth: "subscription", plan: "max" },
     { id: "codex", installed: true, loggedIn: false },
@@ -125,15 +128,94 @@ it("lets you sign in to a disconnected provider or sign in again right from Prov
   expect([...container.querySelectorAll('[data-provider-group="sign-in"] [data-provider]')].map(r => r.getAttribute("data-provider")))
     .toEqual(["claude", "codex", "gemini"]);
   expect(row("claude").textContent).toContain("Max subscription");
-  expect(button(row("claude"), "Sign in again")).toBeDefined();
+  expect(button(row(first), "Switch account")).toBeDefined();
   expect(row("codex").textContent).toContain("Not signed in");
   expect(button(row("codex"), "Sign in with ChatGPT")).toBeDefined();
   expect(row("gemini").textContent).toContain("Not installed on this computer");
   expect(button(row("gemini"), "Install Gemini")).toBeDefined();
   await act(async () => button(row("codex"), "Sign in with ChatGPT")!.click());
   expect(start).toHaveBeenCalledWith("codex");
-  await act(async () => button(row("claude"), "Sign in again")!.click());
+  await act(async () => button(row(first), "Switch account")!.click());
   expect(start).toHaveBeenCalledWith("claude");
+});
+
+it("offers Update all only for multiple available updates on this computer", async () => {
+  await show();
+  expect(button(container, "Update all")).toBeUndefined();
+  await act(async () => report(host([
+    updateOffers[0]!,
+    { ...updateOffers[1]!, installed: false },
+    { ...updateOffers[2]!, latestVersion: undefined },
+    { id: "custom", installed: true, latestVersion: "2" },
+  ])));
+  expect(button(container, "Update all")).toBeUndefined();
+  expect(button(row(first), "Update")).toBeDefined();
+  expect(button(row(second), "Update")).toBeUndefined();
+  expect(button(row(third), "Update")).toBeUndefined();
+  await act(async () => report(host(updateOffers)));
+  expect(button(container, "Update all")?.disabled).toBe(false);
+});
+
+it("updates the offered providers in order, keeps progress across refreshes and skips current providers", async () => {
+  let agents: AgentAvailability[] = [updateOffers[0]!, { ...updateOffers[1]!, loggedIn: false }, { ...updateOffers[2]!, latestVersion: undefined }];
+  vi.mocked(desktop.hostStatus).mockResolvedValue(host(agents));
+  let finish!: (version: string) => void;
+  const update = vi.spyOn(desktop, "agentUpdate").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  await show();
+  const all = button(container, "Update all")!;
+  await act(async () => { all.click(); all.click(); });
+  expect(update.mock.calls).toEqual([[first]]);
+  expect(container.textContent).toContain("Updating 1 of 2");
+  expect(row(second).textContent).toContain("Queued");
+  expect(button(row(second), "Update")).toBeUndefined();
+  const refresh = (id: string) => {
+    agents = agents.map(a => a.id === id ? { ...a, version: a.latestVersion, latestVersion: undefined } : a);
+    report(host(agents));
+  };
+  await act(async () => { refresh(first); finish("2"); });
+  expect(update.mock.calls).toEqual([[first], [second]]);
+  expect(container.textContent).toContain("Updating 2 of 2");
+  expect(row(first).textContent).toContain("Updated to 2");
+  await act(async () => { refresh(second); finish("2"); });
+  expect(row(second).textContent).toContain("Updated to 2");
+  expect(button(container, "Update all")).toBeUndefined();
+  expect(update).toHaveBeenCalledTimes(2);
+});
+
+it("prevents a second update if Settings reopens while a single update is running", async () => {
+  vi.mocked(desktop.hostStatus).mockResolvedValue(host(updateOffers));
+  let finish!: (version: string) => void;
+  const update = vi.spyOn(desktop, "agentUpdate").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  await show();
+  await act(async () => button(row(first), "Update")!.click());
+  await act(async () => root.render(null));
+  await show();
+  expect(button(container, "Update all")?.disabled).toBe(true);
+  expect(button(row(second), "Update")?.disabled).toBe(true);
+  await act(async () => finish("2"));
+  expect(update.mock.calls).toEqual([[first]]);
+  expect(button(container, "Update all")?.disabled).toBe(false);
+});
+
+it("keeps a failed update on its own row, finishes the others and allows a single retry", async () => {
+  const agents = updateOffers.slice(0, 2);
+  vi.mocked(desktop.hostStatus).mockResolvedValue(host(agents));
+  const update = vi.spyOn(desktop, "agentUpdate")
+    .mockRejectedValueOnce(new Error("Still in use"))
+    .mockImplementationOnce(async () => {
+      report(host([agents[0]!, { ...agents[1]!, version: "2", latestVersion: undefined }]));
+      return "2";
+    });
+  await show();
+  await act(async () => button(container, "Update all")!.click());
+  expect(update.mock.calls).toEqual([[first], [second]]);
+  expect(row(first).querySelector('[role="alert"]')?.textContent).toBe("Still in use");
+  expect(row(second).textContent).toContain("Updated to 2");
+  expect(button(container, "Update all")).toBeUndefined();
+  update.mockResolvedValueOnce("2");
+  await act(async () => button(row(first), "Update")!.click());
+  expect(update.mock.calls).toEqual([[first], [second], [first]]);
+  expect(alert()).toBeUndefined();
 });
 
 it("disables switches on local servers that aren't running and have no custom address", async () => {

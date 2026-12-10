@@ -208,10 +208,10 @@ it("takes a pasted code when the browser showed one, and says when the app refus
 it("offers what fits how the agent is signed in, and only the button in a menu", async () => {
   vi.spyOn(desktop, "agentLoginStart").mockResolvedValue({ agent: "claude", state: "waiting", acceptsCode: true });
   await show({ id: "claude", installed: true, auth: "subscription", plan: "max" });
-  expect([...container.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Sign in again"]);
-  expect(button("Sign in again")?.title).toBe("Sign in again or switch account");
+  expect([...container.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Switch account"]);
+  expect(button("Switch account")?.title).toBe("Open your browser to switch accounts or sign in again");
   await show({ id: "gemini", installed: true, loggedIn: true });
-  expect([...container.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Sign in again"]);
+  expect([...container.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Switch account"]);
   await show({ id: "claude", installed: true, auth: "subscription" }, true);
   expect(container.textContent).toBe("");
   await show({ id: "claude", installed: true, auth: "api_key" });
