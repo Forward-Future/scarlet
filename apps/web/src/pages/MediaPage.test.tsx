@@ -26,12 +26,12 @@ it.each(["macos", "windows"] as const)("routes a %s file drop to the innermost t
   const off = vi.fn();
   vi.spyOn(desktop, "onDropFiles").mockImplementation(async cb => { deliver = cb; return off; });
   const stop = listenForFileDrops(platform);
-  const library = vi.fn(), card = vi.fn(), upload = vi.fn();
+  const library = vi.fn(), card = vi.fn();
   const container = document.createElement("div");
   const root = createRoot(container);
   try {
-    await act(async () => root.render(<Dropzone onPaths={library} onFiles={upload}>
-      <Dropzone onPaths={card} onFiles={upload}><span>Project</span></Dropzone>
+    await act(async () => root.render(<Dropzone onPaths={library}>
+      <Dropzone onPaths={card}><span>Project</span></Dropzone>
     </Dropzone>));
     const hit = vi.spyOn(document, "elementFromPoint").mockReturnValue(container.querySelector("span"));
     const position = platform === "windows" ? new PhysicalPosition(200, 120) : new PhysicalPosition(100, 60);
@@ -40,7 +40,6 @@ it.each(["macos", "windows"] as const)("routes a %s file drop to the innermost t
     expect(hit).toHaveBeenCalledWith(100, 60);
     expect(card).toHaveBeenCalledExactlyOnceWith(["/Volumes/Media/interview.mov"]);
     expect(library).not.toHaveBeenCalled();
-    expect(upload).not.toHaveBeenCalled();
   } finally {
     stop();
     await act(() => root.unmount());
@@ -62,29 +61,25 @@ it("accepts dropped files throughout the empty and populated Media drawer", asyn
   useProjectStore.setState({ current });
   vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
   vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-  const start = vi.fn(), startPaths = vi.fn();
+  const startPaths = vi.fn();
   let deliver!: Parameters<typeof desktop.onDropFiles>[0];
   vi.spyOn(desktop, "onDropFiles").mockImplementation(async cb => { deliver = cb; return () => {}; });
   const stop = listenForFileDrops("macos");
   const container = document.createElement("div");
   const root = createRoot(container);
   try {
-    await act(async () => root.render(<MemoryRouter><MediaDrawer onClose={vi.fn()} onPlay={vi.fn()} uploads={{ items: [], start, dismiss: vi.fn(), localImport: null, startPaths }} /></MemoryRouter>));
+    await act(async () => root.render(<MemoryRouter><MediaDrawer onClose={vi.fn()} onPlay={vi.fn()} uploads={{ items: [], dismiss: vi.fn(), localImport: null, startPaths }} /></MemoryRouter>));
     await act(async () => { await vi.dynamicImportSettled(); });
-    const drop = new DataTransfer();
-    drop.items.add(new File(["one"], "first.mp4"));
-    drop.items.add(new File(["two"], "second.mp4"));
     // A hit below a short file list lands on the drawer's scrolling body itself.
     const target = container.querySelector<HTMLDivElement>("dialog .overflow-y-auto")!;
-    const event = new Event("drop", { bubbles: true, cancelable: true });
-    Object.defineProperty(event, "dataTransfer", { value: drop });
-    await act(() => { target.dispatchEvent(event); });
-    expect(start).toHaveBeenCalledTimes(1);
-    expect(Array.from(start.mock.calls[0]![0] as FileList).map((f) => f.name)).toEqual(["first.mp4", "second.mp4"]);
-
-    await act(() => useProjectStore.setState({ current: { ...current, media: db.media[PRJ]! } }));
     const hit = vi.spyOn(document, "elementFromPoint").mockReturnValue(target);
     const position = new PhysicalPosition(10, 10);
+    const first = ["/footage/first.mp4", "/footage/second.mp4"];
+    await act(() => deliver({ type: "drop", paths: first, position }));
+    expect(startPaths).toHaveBeenCalledExactlyOnceWith(first);
+    startPaths.mockClear();
+
+    await act(() => useProjectStore.setState({ current: { ...current, media: db.media[PRJ]! } }));
     const paths = ["/footage/new clip.mov"];
     await act(() => deliver({ type: "enter", paths, position }));
     expect(container.textContent).toContain("Drop to add files");
@@ -92,12 +87,12 @@ it("accepts dropped files throughout the empty and populated Media drawer", asyn
     await act(() => deliver({ type: "drop", paths, position }));
     expect(startPaths).toHaveBeenCalledExactlyOnceWith(paths);
     expect(container.textContent).not.toContain("Drop to add files");
-    const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
-    const pick = vi.spyOn(input, "click");
+    const pick = vi.spyOn(desktop, "pickFiles").mockResolvedValue(["/footage/new.mov"]);
     const add = [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Add files")!;
     expect(add.tabIndex).toBe(0);
-    await act(() => add.click());
+    await act(async () => add.click());
     expect(pick).toHaveBeenCalledTimes(1);
+    expect(startPaths).toHaveBeenLastCalledWith(["/footage/new.mov"], { expand: false });
 
   } finally {
     stop();
@@ -185,7 +180,7 @@ it("shows a video's cache and its transcription the same way, at the right of it
   const container = document.createElement("div");
   const root = createRoot(container);
   try {
-    await act(async () => root.render(<MemoryRouter><MediaPage onPlay={vi.fn()} uploads={{ items: [], start: vi.fn(), dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} /></MemoryRouter>));
+    await act(async () => root.render(<MemoryRouter><MediaPage onPlay={vi.fn()} uploads={{ items: [], dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} /></MemoryRouter>));
     await act(async () => {});
     const [first, second] = [...container.querySelectorAll(".media-row")];
     // A job's line is its word, then its bar, then its percent, drawn by the same element for both jobs.
@@ -292,7 +287,7 @@ it("shows each video's playback cache and starts one on request", async () => {
   const container = document.createElement("div");
   const root = createRoot(container);
   try {
-    await act(async () => root.render(<MemoryRouter><MediaPage onPlay={vi.fn()} uploads={{ items: [], start: vi.fn(), dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} /></MemoryRouter>));
+    await act(async () => root.render(<MemoryRouter><MediaPage onPlay={vi.fn()} uploads={{ items: [], dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} /></MemoryRouter>));
     await act(async () => {});
     const status = (name: string) => container.querySelector(`[aria-label^="${name}:"]`)?.textContent;
     // Finished jobs stay on the row, each a gray tick and its word.
@@ -334,7 +329,7 @@ async function showMedia(setup: { media: MediaAsset[]; tasks?: Task[]; caches?: 
   const container = document.createElement("div");
   const root = createRoot(container);
   try {
-    await act(async () => root.render(<MemoryRouter><MediaPage onPlay={vi.fn()} uploads={{ items: [], start: vi.fn(), dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} /></MemoryRouter>));
+    await act(async () => root.render(<MemoryRouter><MediaPage onPlay={vi.fn()} uploads={{ items: [], dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} /></MemoryRouter>));
     await act(async () => {});
     await check(container);
   } finally {
@@ -765,7 +760,7 @@ it("offers only Choose files in an empty Media drawer, with no Skip for now", as
   const root = createRoot(container);
   try {
     await act(async () => root.render(<MemoryRouter>
-      <MediaPage uploads={{ items: [], start: vi.fn(), dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} onPlay={vi.fn()} />
+      <MediaPage uploads={{ items: [], dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} onPlay={vi.fn()} />
     </MemoryRouter>));
     const labels = [...container.querySelectorAll("button")].map(b => b.textContent?.trim());
     expect(labels).toContain("Choose files");
@@ -833,7 +828,7 @@ it("shows linked status, flags missing linked media, relinks via native file pic
   document.body.append(container);
   const root = createRoot(container);
   try {
-    await act(async () => root.render(<MemoryRouter><MediaPage uploads={{ items: [], start: vi.fn(), dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} onPlay={vi.fn()} /></MemoryRouter>));
+    await act(async () => root.render(<MemoryRouter><MediaPage uploads={{ items: [], dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} onPlay={vi.fn()} /></MemoryRouter>));
     const rows = [...container.querySelectorAll(".media-row")];
     expect(rows).toHaveLength(3);
 
@@ -907,7 +902,7 @@ it("groups Raw files and Images, omits the Your edit strip, and lets the whole r
   try {
     await act(async () => root.render(<MemoryRouter>
       <MediaDrawer openId="v1" onPlay={onPlay} onClose={vi.fn()}
-        uploads={{ items: [], start: vi.fn(), dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} />
+        uploads={{ items: [], dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} />
     </MemoryRouter>));
     await act(async () => { await vi.dynamicImportSettled(); });
 
@@ -1058,7 +1053,7 @@ it("offers adding videos already on the remote computer from Media and marks one
   try {
     await act(async () => root.render(
       <MemoryRouter>
-        <MediaPage uploads={{ items: [], start: vi.fn(), dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} onPlay={vi.fn()} />
+        <MediaPage uploads={{ items: [], dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} onPlay={vi.fn()} />
       </MemoryRouter>,
     ));
     const fromStudio = [...container.querySelectorAll("button")].find(b => b.textContent?.includes("From Mac Studio"))!;
@@ -1122,7 +1117,7 @@ it("offers From <computer> in an empty remote Media drawer and matches format on
   try {
     await act(async () => root.render(
       <MemoryRouter>
-        <MediaPage uploads={{ items: [], start: vi.fn(), dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} onPlay={vi.fn()} />
+        <MediaPage uploads={{ items: [], dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} onPlay={vi.fn()} />
       </MemoryRouter>,
     ));
     const labels = [...container.querySelectorAll("button")].map(b => b.textContent?.trim());

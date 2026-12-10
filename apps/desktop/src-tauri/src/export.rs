@@ -165,11 +165,7 @@ impl ExportDestinations {
         Err(EXPORT_ALREADY_SAVING.to_owned())
     }
 
-    pub(crate) fn finish_save(&self, ticket: u64, temp: &Path, kept: bool, saved: bool) -> Result<(), String> {
-        self.finish_save_inner(ticket, temp, kept, saved, None)
-    }
-
-    fn finish_save_inner(&self, ticket: u64, temp: &Path, kept: bool, saved: bool, keep_resumable: Option<String>) -> Result<(), String> {
+    fn finish_save(&self, ticket: u64, temp: &Path, kept: bool, saved: bool, keep_resumable: Option<String>) -> Result<(), String> {
         if let Ok(mut map) = self.resumable.lock() {
             if let Some(source_key) = keep_resumable.as_ref().filter(|_| kept && !saved) {
                 map.insert(ticket, (source_key.clone(), temp.to_path_buf()));
@@ -735,7 +731,7 @@ pub(crate) async fn finish_video_export(app: &AppHandle, state: &AppState, desti
         }
         // A failed save keeps the ticket available for retry. A ledger error is separate from the file outcome.
         let keep_key = preserve_partial.then_some(source_key);
-        if destinations.finish_save_inner(ticket, &partial, kept, saved.is_ok(), keep_key).is_err() {
+        if destinations.finish_save(ticket, &partial, kept, saved.is_ok(), keep_key).is_err() {
             log::warn!("[export] ledger-failed request={} stage=finish", transfer.request);
         }
         saved
@@ -1037,11 +1033,11 @@ mod tests {
         let saver = crate::host::spawn::this_scarlet();
         assert!(first.start_save(1, a.path(), saver.clone()).unwrap());
         assert_eq!(second.start_save(1, b.path(), saver.clone()).unwrap_err(), EXPORT_ALREADY_SAVING);
-        second.finish_save(1, b.path(), true, true).unwrap();
+        second.finish_save(1, b.path(), true, true, None).unwrap();
         assert!(a.path().exists());
-        first.finish_save(1, a.path(), true, false).unwrap();
+        first.finish_save(1, a.path(), true, false, None).unwrap();
         assert!(second.start_save(1, b.path(), saver).unwrap());
-        second.finish_save(1, b.path(), true, true).unwrap();
+        second.finish_save(1, b.path(), true, true, None).unwrap();
         assert_eq!(first.change(|paths| (paths.contains_key(&1), false)), Ok(false));
     }
 
@@ -1056,12 +1052,12 @@ mod tests {
         let saver = crate::host::spawn::this_scarlet();
         let first = dir.path().join(".tmpFirst");
         assert!(!app.start_save(1, &first, saver.clone()).unwrap());
-        app.finish_save(1, &first, false, false).unwrap();
+        app.finish_save(1, &first, false, false, None).unwrap();
         assert_eq!(app.path_for(1), Ok(dir.path().join("Cut.otio")));
         // The retry saves, and then the ticket is spent.
         let second = dir.path().join(".tmpSecond");
         assert!(!app.start_save(1, &second, saver).unwrap());
-        app.finish_save(1, &second, false, true).unwrap();
+        app.finish_save(1, &second, false, true, None).unwrap();
         assert_eq!(app.path_for(1).unwrap_err(), "Export destination expired");
     }
 

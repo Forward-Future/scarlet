@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
-import { createProject, ProjectSettings, type MediaAsset, type Project } from "@scarlet/timeline";
+import { createProject, type MediaAsset, type Project } from "@scarlet/timeline";
 
 const importLocalFile = vi.hoisted(() => vi.fn(async (_projectId: string, path: string) => ({ id: `med_${path.length}`, name: path.split("/").pop()!, kind: "video", path } as unknown as MediaAsset)));
 const store = vi.hoisted(() => ({ upsertMedia: vi.fn(), updateProject: vi.fn(async () => {}), current: null as { id: string; project: Project } | null }));
-vi.mock("../../lib/upload", () => ({ importLocalFile, uploadMedia: vi.fn() }));
+vi.mock("../../lib/upload", () => ({ importLocalFile }));
 vi.mock("../../stores/project", () => ({ useProjectStore: { getState: () => store } }));
 
 const SAVED = "scarlet.imports.v1";

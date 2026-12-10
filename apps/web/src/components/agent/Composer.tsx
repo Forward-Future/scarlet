@@ -219,8 +219,7 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
   // unless an enclosing chat drop zone already owns file drops for the whole chat column.
   const { over: dropping, dropProps } = useFileDropTarget(
     paths => attach(project.id, paths.map(path => ({ path }))),
-    files => attach(project.id, Array.from(files)),
-    { ignoreChildLeave: true, enabled: dropTarget },
+    dropTarget,
   );
 
   // A key that gives the box the cursor (N, R) may still be held as it arrives. Its repeats are that same press, not
@@ -985,7 +984,7 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
             // Pause active playback so speaker audio doesn't bleed into the mic, and pre-warm local Whisper while speaking.
             if (usePlayerStore.getState().playing) player.pause();
             void api.warmSpeech?.()?.catch(() => {});
-          }} onRecording={setRecording} onState={setMicState} onError={setError} transcribing={transcribing} onCancelTranscribe={speech.cancel} preferWav={!activeDevice} followHold review disabled={unavailable || busy || speech.busy} disabledReason={unavailable ? unavailableReason : undefined} label={noteMode ? "Say a note" : "Talk to Scarlet"} />
+          }} onRecording={setRecording} onState={setMicState} onError={setError} transcribing={transcribing} onCancelTranscribe={speech.cancel} preferWav={!activeDevice} followHold disabled={unavailable || busy || speech.busy} disabledReason={unavailable ? unavailableReason : undefined} label={noteMode ? "Say a note" : "Talk to Scarlet"} />
           {busy && !transcribing && <Spinner className="size-3.5 shrink-0 self-center" />}
           {/* Shown once there's something to send (Enter sends too), hidden while recording or transcribing to prevent partial sends. */}
           {hasDraft && !onlyTime && !dictating && !transcribing && <button type="button" className={rewording ? "btn-primary composer-send is-save shrink-0" : "btn-primary composer-send shrink-0"} data-log-control={rewording ? "save-queued-request" : "send-request"} aria-label={saveLabel} title={saveLabel}

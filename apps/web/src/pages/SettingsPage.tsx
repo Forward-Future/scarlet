@@ -23,14 +23,14 @@ import { selectedLocalModel, type LocalTranscriptionModel, type ServerSettings }
 import { errorMessage } from "../lib/client";
 import { devicesAvailable, useDeviceList } from "../lib/linkedDevices";
 import { computerApi } from "../lib/computerApi";
-import { desktop, isDesktop } from "../lib/desktop";
+import { desktop } from "../lib/desktop";
 import { useBeforeUnloadGuard, useEscapeToLeave } from "../lib/uiHooks";
 import { Link, Navigate, Outlet, useBlocker, useLocation, useMatch, useNavigate } from "react-router-dom";
 import { ModelSettings } from "../components/shell/ModelSettings";
 import { ProviderSettings } from "../components/shell/ProviderSettings";
 import { ShortcutsSettings } from "../components/shell/ShortcutsSettings";
 import { TaskModelsSettings } from "../components/shell/TaskModelsSettings";
-import { DesktopAgents, DesktopDiagnostics, ExportLogs } from "../components/shell/DesktopSettings";
+import { DesktopDiagnostics, ExportLogs } from "../components/shell/DesktopSettings";
 import { FfmpegSetupCard, useFfmpegMissing } from "../components/shell/FfmpegSetup";
 import { YouTubeSettings } from "../components/shell/YouTubeSettings";
 import { EditingToolsSettings } from "../components/shell/EditingToolsSettings";
@@ -442,7 +442,7 @@ export function SettingsPage() {
               <>
                 <ModelSettings />
                 <TaskModelsSettings />
-                {isDesktop() ? <ProviderSettings /> : <DesktopAgents />}
+                <ProviderSettings />
                 <YouTubeSettings />
               </>
             )}

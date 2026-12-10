@@ -25,9 +25,9 @@ const task = (id: string) => ({ id }) as Task;
 it("shows Scarlet is editing without trailing text and goes on to the next request in the chat with each press", async () => {
   const chat = document.createElement("aside");
   chat.id = "simple-chat";
-  // A pass at work with a revision under one of its rows, each with its own working line.
-  chat.innerHTML = `<div class="unit" data-run="a"><div class="req"><div class="req-now" id="a-now"></div></div>
-    <div class="subunit" data-run="b"><div class="req"><div class="req-now" id="b-now"></div></div></div></div>`;
+  // Both the original request and its revision have their own working line.
+  chat.innerHTML = `<div class="unit" data-run="a"><div class="req"><div class="req-now" id="a-now"></div></div></div>
+    <div class="unit" data-run="b"><div class="req"><div class="req-now" id="b-now"></div></div></div>`;
   document.body.append(chat);
   const scrolled: string[] = [];
   Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value(this: HTMLElement) { scrolled.push(this.id); } });
@@ -38,12 +38,12 @@ it("shows Scarlet is editing without trailing text and goes on to the next reque
     expect(status().getAttribute("aria-label")).toBe("Scarlet is editing. Show in the chat");
     await act(async () => root.render(<TimelineWorking tasks={[task("a"), task("b")]} />));
     expect(status().textContent).toBe("Scarlet is editing");
-    // The pass's own line, not the one of the request drawn inside it; then the revision, lit whole; then round again.
+    // Cycle through the two working lines.
     await act(async () => status().click());
     await act(async () => status().click());
     await act(async () => status().click());
     expect(scrolled).toEqual(["a-now", "b-now", "a-now"]);
-    expect(chat.querySelector(".subunit")!.hasAttribute("data-flash")).toBe(true);
+    expect(chat.querySelector("#b-now")!.hasAttribute("data-flash")).toBe(true);
     // Nothing at work, nothing under the timeline.
     await act(async () => root.render(<TimelineWorking tasks={[]} />));
     expect(container.querySelector(".timeline-working")).toBeNull();
@@ -86,7 +86,7 @@ it("finds and lights revisions inside the edits column, open or folded, and drop
   layout.innerHTML = `<aside id="simple-review-rail" class="review-rail">
     <button type="button" class="review-sec" id="working-head">Working</button>
     <div class="review-sec-body" id="working-body">
-      <ol class="simple-edits"><li id="rev-row"><div class="subunit" data-run="rev"><div class="req"><div class="req-now" id="rev-now"></div></div></div></li></ol>
+      <ol class="simple-edits"><li id="rev-row" data-run="rev"><button>Revise the opening</button></li></ol>
     </div>
   </aside>`;
   document.body.append(layout);
@@ -95,7 +95,7 @@ it("finds and lights revisions inside the edits column, open or folded, and drop
   try {
     await act(async () => root.render(<TimelineWorking tasks={[task("rev")]} />));
     const status = container.querySelector<HTMLButtonElement>(".timeline-working")!;
-    // Open in the one-row style: scrolls and flashes the visible <li>, not the visually hidden .req-now.
+    // An open Working section highlights the revision row itself.
     status.focus();
     await act(async () => status.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })));
     expect(scrolled.at(-1)).toBe("rev-row");

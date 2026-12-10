@@ -240,7 +240,9 @@ it("shows the desktop build version and telemetry disclosure under About", async
 it("lists Scarlet's tools under the skills, with nothing to switch off", async () => {
   await mount(<SettingsPage />, "/settings#tools");
   const tools = el.querySelector('[aria-label="Editing tools"]')!;
-  expect(tools.querySelector("p")?.textContent).toBe("Scarlet can use all of these on every request.");
+  expect(tools.querySelector("p")?.textContent).toBe("The tools Scarlet can use depend on your request and setup.");
+  expect(tools.textContent).toContain("Needs review, Working and Done");
+  expect(tools.textContent).not.toContain("Safe edits");
   expect(tools.textContent).toContain("Frame inspection");
   expect(tools.querySelector('[role="switch"]')).toBeNull();
   expect(el.textContent).not.toMatch(/Optional tools|Restore tool defaults/);

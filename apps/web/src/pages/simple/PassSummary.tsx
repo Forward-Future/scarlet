@@ -1,19 +1,19 @@
 import { useEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
 import { clipRange, type Change, type Clip, type TimeRange, type Timeline, type Track } from "@scarlet/timeline";
 import { brollSectionForEdit, continuousBrollSections, editVersion, isAddRequest, isRejectRequest, matchesEdit, REVISED_CHECK, type ThreadEdit, type KeptCallRanges } from "@scarlet/shared";
-import { ThreadAction } from "../../components/review/ThreadEdits";
+import { ThreadStatus } from "../../components/review/ThreadEdits";
 import { asksEditor, revisionWord } from "../../components/review/threadEditState";
 import { editTransitionWord } from "../../lib/editDetail";
 import { editRowTitle, editRowWord } from "../../lib/editKind";
 import { changeForEdit, editRowTooltip } from "../../lib/editRowTooltip";
 import { lengthLabel } from "../../lib/format";
 import { editKey } from "../../lib/keptEdits";
-import { inListOrder, tabShown, type ListOrder, type RowPlace } from "../../lib/reviewTabs";
+import { tabShown, type RowPlace } from "../../lib/reviewTabs";
 import { type Thread } from "../../lib/threads";
 import { useProjectStore } from "../../stores/project";
 import { useHandedOffModel, useWorkingModel } from "../../lib/workingModel";
 import { useShownCut } from "../../stores/shownCut";
-import { EditResultLink, entryKeys, nestsUnder, passEntries, usePassFacts, useThreadFacts, threadRowPlaces, type Entry } from "./passRows";
+import { EditResultLink, nestsUnder, passEntries, usePassFacts, useThreadFacts, threadRowPlaces, type Entry } from "./passRows";
 import { useReviewRailReporter, type RailEditMember, type RailRow, type RailSubRow } from "./railStore";
 import { isWorking, noNests, noRejected, noSpent, type ChatActions, type Nest, type PassList, type Spent } from "./types";
 
@@ -131,10 +131,7 @@ function editClipIdsBySpot(changes: readonly Change[], edits: readonly Omit<Thre
 }
 
 /**
- * What a dialogue pass made, as its block in the chat. Its rows are drawn in the column of edits beside the chat
- * (`useReviewRail`), every list at once: Needs review with open calls and flagged edits, the edits Scarlet didn't flag
- * under Safe edits, Working with the rows Scarlet has, and Done every decided row, each by its time, edits that play as
- * one change on one row. A row opens its edit or call in the card on the timeline. `aside` is what the run used, when that shows.
+ * A dialogue pass reports all its rows to the edits column. A row opens its edit or call on the timeline.
  */
 export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejected = noRejected, keptCalls, actions, aside, list: listState, listedNeed, working, nests = noNests, spent = noSpent, lastOpen: heldOpen, listLoaded, askingRowKey, replyHasPill, fallbackPill }: { projectId: string; thread: Thread; threadOrder?: number; edits: Omit<ThreadEdit, "at">[];
   /** Edits the editor rejected: out of the video, each keeps a row in Done, with a × and "Rejected". */
@@ -173,14 +170,9 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
   const { entries } = passEntries(facts, { projectId, thread, edits, rejected, actions, nests },
     { rail: { timeline, media, fps } });
   const inPlace = (place: RowPlace) => entries.filter(e => e.place === place);
-  // Every list goes by time, as its rows lead with their times.
-  const order: ListOrder = { numbers: false };
   const optional = inPlace("optional");
-  // The column's lists, top to bottom.
-  const drawn = (["you", "optional", "working", "done"] as const).map(id => ({ id, rows: inListOrder(inPlace(id), order) }));
-  for (const list of drawn) if (list.id === "you") for (const { row } of list.rows) if (row.forYou) listedNeed.current.add(row.key);
-  // An edit or a call opened from somewhere else (the timeline, ⌘Z) shows the list that holds it: Working or Done, as
-  // Needs review and Safe edits are always on screen.
+  for (const { row } of inPlace("you")) if (row.forYou) listedNeed.current.add(row.key);
+  // Keep the active section in sync when the editor opens an edit or call from the timeline or with ⌘Z.
   const onEntry = entries.find(e => e.row.on || e.members?.some(m => m.on));
   const ownOpen = useRef<string>(undefined);
   const lastOpen = heldOpen ?? ownOpen;
@@ -192,7 +184,7 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
     lastOpen.current = openId;
     if (!onEntry) return;
     if (openId === was) {
-      // If an open edit returned from Working or Done to Needs review (e.g. a revision landed or Unkeep),
+      // If an open edit returned from Working or Done to Needs review (e.g. a revision landed or Keep was undone),
       // keep the request's active section in sync so Revise and ↑ ↓ treat it as Needs review again.
       if (tab !== "you" && (openPlace === "you" || openPlace === "optional")) setOpen(undefined);
       return;
@@ -226,14 +218,12 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
     // A row whose request has stopped to ask the editor counts, flagged or not, as `waitingPassRows` and `ThreadResult` count it.
     const countsAsNeed = row.needs || row.asks;
     const hasNeedNest = rowNests.some(n => !!n.needs);
-    const tipText = row.tip?.tip ?? (momentKey && row.title ? row.title : row.label);
     const tipMeta = row.tip?.meta;
     const tipDetail = row.tip ? row.tip.detail : (!momentKey && row.title && row.title !== row.label ? row.title : undefined);
     const subRows: RailSubRow[] | undefined = more && momentKey && entryMembers ? entryMembers.map(m => ({
-      key: m.key, label: m.label, title: m.title, tipMeta: m.tip?.meta, tipDetail: m.tip?.detail, value: m.value, word: m.word, decided: m.decided, needs: m.needs,
+      key: m.key, label: m.label, value: m.value, word: m.word, decided: m.decided, needs: m.needs,
       asks: m.asks, busy: m.busy, revised: m.revised, version: m.version, spent: spent.get(m.key), on: m.on,
       mark: m.mark, hover: m.hover, open: m.open,
-      nests: nests.filter(nest => nest.key === m.key && m.key !== row.key),
     })) : undefined;
     const hadCheck = rowEdits.some(e => !!e.check);
     const fromPassReview = isCall || row.onlyForYou
@@ -282,7 +272,6 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
       version: row.version,
       fresh: row.fresh,
       spent: spent.get(row.key),
-      tipText,
       tipMeta,
       tipDetail,
       logControl: "open-pass-item",
@@ -305,16 +294,11 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
   });
   useEffect(() => () => { rail.report(thread.id); }, [rail, thread.id]);
   if (empty) return null;
-  // A request whose row is under a list is drawn there, under that row, and nowhere else. One about a cut or edit with
-  // no row at all still shows, under what the pass made.
-  const placed = new Set(entries.flatMap(entryKeys));
   // When Scarlet's reply carries the inline jump pill, skip repeating See edit here; otherwise show the pill or See edit.
   const seeEvery = replyHasPill ? null : (fallbackPill ?? (single && edits.length > 0 ? <EditResultLink thread={thread} actions={actions} single={single} list={listState} /> : null));
   // The column lists and counts what the pass made, so the chat adds no line of counts under Scarlet's reply (the
   // editor took it out on 2026-11-28); a request's one edit keeps its See edit link.
   return <div className="simple-pass" role="group" aria-label="Dialogue pass" data-thread={thread.id}>
-    {/* A request about a cut or edit that has no row still shows, under what the pass made. */}
-    {nests.filter(nest => !placed.has(nest.key)).map(nest => nest.node)}
     <div className="simple-pass-line req-row">
       {seeEvery}
       {/* The pass goes in once its calls are decided and Scarlet finishes checking. */}
@@ -328,10 +312,7 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
 }
 
 /**
- * What any other request made, as its block in the chat: See edit when it made one with no reply pill, and a request
- * about an edit with no row (`nests`). Its rows are in the column of edits, as a pass's are: Needs review lists the
- * flagged edits not yet decided, Safe edits the ones Scarlet didn't flag, Working the ones sent back and Done the ones
- * kept or rejected. Edits of one name that overlap exactly are one row.
+ * A request's reply and jump link. Its edits appear in Needs review, Working or Done.
  */
 export function ThreadResult({ projectId, thread, threadOrder = 0, edits, rejected, actions, aside, working, nests = noNests, spent = noSpent, list, listedNeed, lastOpen: heldOpen, listLoaded, askingRowKey, replyHasPill, fallbackPill }: { projectId: string; thread: Thread; threadOrder?: number; edits: Omit<ThreadEdit, "at">[]; rejected?: Omit<ThreadEdit, "at">[]; actions: ChatActions;
   aside?: ReactNode; working?: boolean; nests?: readonly Nest[]; spent?: Spent;
@@ -389,13 +370,12 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
     if (shown) { if (at === "you") setOpen(o => o ?? "need"); }
     else if (at) setOpen(at === "you" ? "need" : at === "optional" ? undefined : at);
   }, [openId, openPlace]); // eslint-disable-line react-hooks/exhaustive-deps
-  // There is no list of every edit to open: one left over from storage lets go, as they are listed under Safe edits.
+  // Forget a retired list selection still in storage.
   if (tab === "you") {
     for (const edit of edits) if (place(edit) === "you") listedNeed.current.add(editKey(edit));
     for (const edit of gone) if (place(edit) === "you") listedNeed.current.add(editKey(edit));
   }
   // A request about an edit with a row is drawn under that row in the column and nowhere else.
-  const listed = new Set(rowOf.keys());
   const seeEvery = replyHasPill ? null : (fallbackPill ?? (single && edits.length > 0 ? <EditResultLink thread={thread} actions={actions} single={single} list={list} /> : null));
   const optional = countOf("optional");
   const railRows: RailRow[] | undefined = !edits.length && !gone.length ? undefined : [
@@ -526,7 +506,6 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
         on,
         version,
         spent: spentText,
-        tipText: rowTip.tip,
         tipMeta: brollTipMeta ?? rowTip.meta,
         tipDetail: brollTipDetail ?? rowTip.detail ?? checkTitle,
         logControl: "open-edit",
@@ -572,7 +551,6 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
         hasNeedNest: rowNests.some(n => !!n.needs),
         on,
         version: 0,
-        tipText: goneTip.tip,
         tipMeta: goneTip.meta,
         tipDetail: goneTip.detail,
         logControl: "open-edit",
@@ -595,10 +573,7 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
   return <div className="simple-pass" role="group" aria-label="Edits" data-thread={thread.id}>
     <div className="simple-pass-line req-row">
       {seeEvery}
-      <span className="req-right">{aside}
-        {/* Undo these edits and File this thread have no place in the chat for now. What they reported still shows. */}
-        <ThreadAction projectId={projectId} thread={thread} edits={edits} onPlay={ref => actions.openEdit(thread, ref)} menuOnly menu={false} /></span>
+      <span className="req-right">{aside}<ThreadStatus thread={thread} hasEdits={edits.length > 0} /></span>
     </div>
-    {nests.filter(nest => !listed.has(nest.key)).map(nest => nest.node)}
   </div>;
 }

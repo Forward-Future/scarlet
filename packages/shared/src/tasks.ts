@@ -133,7 +133,7 @@ export const Task = z.object({
   /** Fast mode: quicker output, uses more of the plan (Claude fast mode, Codex fast tier). */
   fast: z.boolean().optional(),
   serviceTier: AgentOptionId.optional(),
-  /** Plain-language instruction, already cleaned up from voice. */
+  /** Plain-language instruction. Dictated requests keep the words the editor sent. */
   instruction: z.string(),
   /** Extra structured context the host passes to the agent. */
   context: z

@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import type { SourceCacheStatus } from "@scarlet/shared";
 import type { AudioStreamInfo, AudioTrackSelection, MediaAsset } from "@scarlet/timeline";
-import { activeDevice, api, errorMessage, IS_DESKTOP } from "../lib/client";
+import { activeDevice, api, errorMessage } from "../lib/client";
 import { failureReason } from "../lib/threads";
 import { desktop } from "../lib/desktop";
-import { ACCEPTED_MEDIA, canPreviewMedia, isPreparingMedia, MEDIA_FORMAT_HINT, MEDIA_FORMATS } from "../lib/upload";
+import { canPreviewMedia, isPreparingMedia, MEDIA_FORMAT_HINT, MEDIA_FORMATS } from "../lib/upload";
 import { clock, plural } from "../lib/format";
 import { notesByFile } from "./simple/NotesMode";
 import { isLink } from "../lib/pendingImports";
@@ -181,10 +181,9 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
   const [pickerError, setPickerError] = useState("");
   // The unreadable file the editor is asked about before it is taken out.
   const [removal, setRemoval] = useState<MediaAsset | null>(null);
-  const { items, start, startPaths, localImport, dismiss } = uploads;
+  const { items, startPaths, localImport, dismiss } = uploads;
   const [picking, setPicking] = useState(false);
   const [remotePickerOpen, setRemotePickerOpen] = useState(false);
-  const fileInput = useRef<HTMLInputElement>(null);
   // A file being copied in holds the picker until it is in. A link can download for minutes, and more files can wait behind it.
   const adding = picking || (!!localImport && !isLink(localImport.path));
   const remoteComputer = activeDevice ? { id: activeDevice, ...cachedComputer(activeDevice) } : undefined;
@@ -205,7 +204,6 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
   if (!current) return null;
   const paused = !!current.project.mediaPaused;
   const locateFile = async (m: MediaAsset) => {
-    if (!IS_DESKTOP) return;
     // One line shows the first of these errors, so an older one would stand in front of why this file couldn't be located.
     setPickerError("");
     setCacheError("");
@@ -222,10 +220,6 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
     }
   };
   const addFiles = async () => {
-    if (!IS_DESKTOP) {
-      fileInput.current?.click();
-      return;
-    }
     setPickerError("");
     setPicking(true);
     try {
@@ -350,12 +344,10 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
           {m.missing ? (
             <div className="media-card-foot">
               <span className="media-meta text-warn" title={m.path}>File missing</span>
-              {IS_DESKTOP && (
-                <button type="button" className="media-locate-btn" disabled={relinkingId === m.id}
-                  onClick={e => { e.stopPropagation(); void locateFile(m); }}>
-                  {relinkingId === m.id ? "Locating…" : "Locate file…"}
-                </button>
-              )}
+              <button type="button" className="media-locate-btn" disabled={relinkingId === m.id}
+                onClick={e => { e.stopPropagation(); void locateFile(m); }}>
+                {relinkingId === m.id ? "Locating…" : "Locate file…"}
+              </button>
             </div>
           ) : m.status === "failed" ? (
             <div className="media-card-foot">
@@ -426,7 +418,7 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
           <button type="button" className="edit-card-icon media-remove shrink-0" aria-label={`Remove ${m.name}`} title="Remove"
             onClick={e => { e.stopPropagation(); setRemoval(m); }}><Icon name="x" size={12} /></button>
         )}
-        {m.missing && IS_DESKTOP && (
+        {m.missing && (
           <div className="media-still-foot">
             <button type="button" className="media-locate-btn shrink-0" disabled={relinkingId === m.id}
               onClick={e => { e.stopPropagation(); void locateFile(m); }}>
@@ -453,10 +445,6 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
       {inDrawer ? (headerSlot && headerControls ? createPortal(headerControls, headerSlot) : null) : (
         headerControls && <div className="mb-2 flex flex-wrap items-center justify-end gap-2">{headerControls}</div>
       )}
-      <input ref={fileInput} type="file" multiple accept={ACCEPTED_MEDIA} hidden onChange={(e) => {
-        if (e.target.files?.length) start(e.target.files);
-        e.target.value = "";
-      }} />
       <p id="media-file-types" className="sr-only">{MEDIA_FORMAT_HINT}</p>
       {notice && <ImportTranscriptionNotice policy={importTranscription} />}
       {localImport && (

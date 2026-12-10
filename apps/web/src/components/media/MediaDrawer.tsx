@@ -20,7 +20,7 @@ export function MediaDrawer({ uploads, notice, openId, onPlay, onClose }: {
       headerAction={<div ref={setHeaderSlot} className="drawer-head-actions flex items-center gap-2" />}
       wrapContents={contents => (
         <Dropzone className="flex flex-1 min-h-0 flex-col" label="Drop to add files" notice={notice}
-          onFiles={uploads.start} onPaths={uploads.startPaths}>
+          onPaths={uploads.startPaths}>
           {contents}
         </Dropzone>
       )}>

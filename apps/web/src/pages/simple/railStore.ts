@@ -4,10 +4,10 @@ import { createContext, useContext } from "react";
 import { editRowTitle } from "../../lib/editKind";
 import { editKey } from "../../lib/editMoments";
 import { lengthLabel } from "../../lib/format";
-import { ReviewLinger, type HeldFrom, type RowPlace } from "../../lib/reviewTabs";
+import { ReviewLinger, type RowPlace } from "../../lib/reviewTabs";
 import type { HoveredReviewRow, Nest } from "./types";
 
-/** How long a row that just finished lingering stays flagged as freshly arrived in Working or Done for its glide-in animation. */
+/** How long a row that just finished lingering keeps its arrival animation. */
 export const ARRIVE_MS = 320;
 
 /** The lists of the column of edits: what waits on the editor, the edits Scarlet didn't flag (Low risk), what is with Scarlet, what is decided. */
@@ -23,9 +23,6 @@ export interface RailEditMember {
 export interface RailSubRow {
   key: string;
   label: string;
-  title?: string;
-  tipMeta?: string;
-  tipDetail?: string;
   value?: string;
   word?: string;
   decided: boolean;
@@ -39,7 +36,6 @@ export interface RailSubRow {
   mark?: number;
   hover?: HoveredReviewRow;
   open?: () => void;
-  nests?: readonly Nest[];
 }
 
 /** One row reported by a single request thread to the unified edits column. */
@@ -116,7 +112,6 @@ export interface RailRow {
   version: number;
   fresh?: boolean;
   spent?: string;
-  tipText?: string;
   tipMeta?: string;
   tipDetail?: string;
   ariaLabel?: string;
@@ -125,7 +120,7 @@ export interface RailRow {
   open?: () => void;
   /** Shows the row's request in the chat, for a row with no edit to open. ↑ and ↓ don't stop on it. */
   showInChat?: () => void;
-  /** Every applied edit this row represents, used for Keep and Keep all. */
+  /** Every applied edit this row represents, used for Keep. */
   members: readonly RailEditMember[];
   /** True when every edit backing this row was auto-applied as safe (not flagged, a call, a marker, or approved from review). */
   safeEdit?: boolean;
@@ -158,11 +153,11 @@ export interface UnifiedRailRow extends RailRow {
   rows: readonly RailRow[];
   /** Thread-qualified earlier keys carried for `ReviewLinger` when a row changes key across rejection/re-synthesis. */
   was?: readonly string[];
-  /** Set when this row is briefly held in the section it just left before moving to Working or Done. */
-  lingerFrom?: HeldFrom;
+  /** True while a decided row still appears in Needs review. */
+  lingering?: boolean;
   /** True while the row is fading and collapsing out at the end of its linger window. */
   leaving?: boolean;
-  /** True briefly right after a row finishes lingering and arrives in Working or Done. */
+  /** True briefly after a row finishes lingering and arrives in Done. */
   arriving?: boolean;
 }
 
@@ -614,15 +609,15 @@ function synthesizeUnifiedRows(infos: ReadonlyMap<string, RailInfo>): UnifiedRai
 }
 
 export interface RailLingerLookup {
-  of(key: string): { from: HeldFrom; leaving: boolean } | undefined;
+  of(key: string): { leaving: boolean } | undefined;
   arrived?: ReadonlySet<string>;
 }
 
 /**
  * Combine cross-request edits that modify the same clip/stretch and sort every section of the edits column into
  * one unified timeline-ordered list (never stacked by chat request). `sections` holds pure logical placement (used for
- * keyboard stepping and Keep-next); `display` holds the visual lists where rows briefly pause and fade out
- * in their previous section before moving cleanly into Working or Done without appearing twice.
+ * keyboard stepping and Keep-next); `display` holds the visual lists where decided rows briefly pause and fade out
+ * in Needs review before moving into Done without appearing twice.
  */
 export function buildUnifiedRail(
   infos: ReadonlyMap<string, RailInfo>,
@@ -669,15 +664,11 @@ export function buildUnifiedRail(
     sections[unified.section].push(unified);
     if (Math.floor(Math.max(0, unified.displayAt)) >= 3600) pastHour = true;
 
-    const held = lingerState?.of(unified.key);
-    const heldIn: RailSection | undefined = !held ? undefined
-      : held.from === "done" ? (unified.place === "working" ? "done" : undefined)
-      : (unified.place === "working" || unified.place === "done") ? (held.from === "optional" ? "low" : "you")
-      : undefined;
-    const dispSec = heldIn ?? unified.section;
-    const arriving = !heldIn && (dispSec === "working" || dispSec === "done") && !!lingerState?.arrived?.has(unified.key);
-    const dispRow: UnifiedRailRow = heldIn
-      ? { ...unified, lingerFrom: held!.from, leaving: held!.leaving }
+    const held = unified.place === "done" ? lingerState?.of(unified.key) : undefined;
+    const dispSec = held ? "you" : unified.section;
+    const arriving = (dispSec === "working" || dispSec === "done") && !!lingerState?.arrived?.has(unified.key);
+    const dispRow: UnifiedRailRow = held
+      ? { ...unified, lingering: true, leaving: held.leaving }
       : arriving ? { ...unified, arriving: true } : unified;
     dispRaw[dispSec].push(dispRow);
     sectionByKey.set(unified.key, dispSec);
@@ -763,18 +754,17 @@ function rowSignature(row: RailRow): string {
     row.needs, row.asks, row.isAskingCurrent, row.pending, row.busy, row.revised,
     row.decided, row.rejected, row.skipped, row.countsAsNeed, row.hasNeedNest,
     !!row.isCall, !!row.isMarker, row.on, row.version, !!row.fresh,
-    row.spent ?? null, row.tipText ?? null, row.tipMeta ?? null, row.tipDetail ?? null, row.ariaLabel ?? null,
+    row.spent ?? null, row.tipMeta ?? null, row.tipDetail ?? null, row.ariaLabel ?? null,
     row.logControl, row.logLabel, !!row.open, !!row.showInChat, !!row.safeEdit,
     row.callIndex ?? null, row.conversationCut ?? null,
     row.members.map(m => [m.threadId, editKey(m.edit), m.edit.check ?? null, m.edit.checks?.length ?? 0]),
-    row.nests.map(n => [n.key, !!n.needs, n.version ?? ""]),
+    row.nests.map(n => [n.key, !!n.needs, n.interruption ?? null]),
     row.moment ? [
       row.moment.key, row.moment.more, row.moment.unfolded,
       row.moment.subRows.map(s => [
-        s.key, s.label, s.title ?? null, s.tipMeta ?? null, s.tipDetail ?? null, s.value ?? null, s.word ?? null,
+        s.key, s.label, s.value ?? null, s.word ?? null,
         s.decided, s.needs, s.asks, s.busy, s.revised, s.version, s.spent ?? null,
         s.on, s.mark ?? null, !!s.open,
-        s.nests?.map(n => [n.key, !!n.needs, n.version ?? ""]) ?? null,
       ]),
     ] : null,
   ]);
@@ -811,43 +801,21 @@ function viewSignature(info: RailInfo): string {
 }
 
 /**
- * Nested requests under a row as the column holds them: each draws the node at its place in the request's latest
- * report (the signature keeps their keys and order), so the column never shows a stale nested request.
- */
-function reachingNests(nests: readonly Nest[], fresh: () => readonly Nest[] | undefined): readonly Nest[] {
-  if (!nests.length) return nests;
-  return nests.map((nest, i) => ({
-    ...nest,
-    get node() {
-      const now = fresh()?.[i];
-      return now && now.key === nest.key ? now.node : nest.node;
-    },
-  }));
-}
-
-/**
  * The column of edits beside the chat is one unified list per section for the whole video: each request reports its
  * rows (`report`), and the store combines overlapping cross-request edits, sorts every section by video time, and holds
- * recently acted-on rows briefly in place before smoothly moving them to Working or Done without duplicates.
+ * newly decided rows in Needs review briefly before moving them to Done.
  */
 export class RailStore {
-  private hosts = new Map<string, HTMLElement>();
-  private refs = new Map<string, (el: HTMLElement | null) => void>();
-  /**
-   * What each request reported last, as it reported it: its closures and nested nodes are the ones a press or a draw
-   * of the column reaches through the rows the column holds (`infos`).
-   */
+  /** The most recent callbacks for each request. */
   private latest = new Map<string, RailInfo>();
   /**
    * What the column is built from: each request's rows as of the last report that changed what the column shows,
-   * with their callbacks and nested nodes reading `latest` when called or drawn, so a cached view never acts on an old
-   * closure.
+   * with callbacks reading the latest report when invoked.
    */
   private infos = new Map<string, RailInfo>();
   private signatures = new Map<string, string>();
   private viewSignatures = new Map<string, string>();
   private linger = new ReviewLinger();
-  private doneShown = false;
   private sendingRevision?: string;
   private sendingSince?: string;
   private prevHeldKeys = new Set<string>();
@@ -866,13 +834,6 @@ export class RailStore {
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   snapshot = () => this.version;
   private changed() { this.cachedView = undefined; this.version++; for (const listener of this.listeners) listener(); }
-
-  /** Whether the Done section at the foot of the rail is currently expanded. */
-  setDoneOpen(open: boolean) {
-    if (this.doneShown === open) return;
-    this.doneShown = open;
-    this.cachedView = undefined;
-  }
 
   /** A submitted revision moves to Working immediately, even while queued. */
   setRevisionDisplay(sending?: string) {
@@ -913,10 +874,8 @@ export class RailStore {
       const sep = key.indexOf(":");
       return sep > 0 && this.infos.get(key.slice(0, sep))?.listLoaded === false;
     };
-    const tracked = unifiedRows
-      .filter(u => u.isCall || u.rows.some(r => this.infos.get(r.threadId)?.listLoaded !== false))
-      .map(u => ({ key: u.key, place: u.place, was: u.was, busy: u.busy }));
-    this.linger.track(tracked, false, this.doneShown, reloading, true);
+    const tracked = unifiedRows.filter(u => u.isCall || u.rows.some(r => this.infos.get(r.threadId)?.listLoaded !== false));
+    this.linger.track(tracked, reloading);
     const nextHeld = new Set<string>();
     for (const row of tracked) if (this.linger.of(row.key)) nextHeld.add(row.key);
     for (const key of this.prevHeldKeys) if (this.linger.of(key)) nextHeld.add(key);
@@ -955,23 +914,6 @@ export class RailStore {
     this.prevHeldKeys.clear();
   }
 
-  /** Legacy portal host lookup kept for backwards compatibility. */
-  host(section: RailSection, threadId: string) { return this.hosts.get(`${section}/${threadId}`) ?? null; }
-  /** Legacy portal slot ref kept for backwards compatibility. */
-  ref(section: RailSection, threadId: string) {
-    const key = `${section}/${threadId}`;
-    let ref = this.refs.get(key);
-    if (!ref) {
-      ref = el => {
-        if (el ? this.hosts.get(key) === el : !this.hosts.has(key)) return;
-        if (el) this.hosts.set(key, el); else this.hosts.delete(key);
-        this.changed();
-      };
-      this.refs.set(key, ref);
-    }
-    return ref;
-  }
-
   /** A request reports its rows and edits. With nothing, it has left. */
   report(threadId: string, info?: RailInfo) {
     if (!info) {
@@ -985,7 +927,7 @@ export class RailStore {
       }
       return;
     }
-    // The latest callbacks and nested nodes are always the ones reached, through `latest`.
+    // Keep callbacks fresh even when the displayed data is unchanged.
     this.latest.set(threadId, info);
     const nextSig = infoSignature(info);
     const nextViewSig = viewSignature(info);
@@ -1020,8 +962,7 @@ export class RailStore {
   }
 
   /**
-   * A request's rows as the column holds them: the same data, with each callback and nested node looked up in the
-   * request's latest report when it is called or drawn (falling back to the one reported with the row).
+   * Look up callbacks in the latest report when used, falling back to the original callback.
    */
   private reaching(threadId: string, info: RailInfo): RailInfo {
     if (!info.rows) return info;
@@ -1035,7 +976,6 @@ export class RailStore {
     return {
       ...row,
       ...(open && { open: () => (fresh()?.open ?? open)() }),
-      nests: reachingNests(row.nests, () => fresh()?.nests),
       ...(moment && {
         moment: {
           ...moment,
@@ -1045,7 +985,6 @@ export class RailStore {
             return {
               ...sub,
               ...(subOpen && { open: () => (freshSub(sub.key)?.open ?? subOpen)() }),
-              ...(sub.nests && { nests: reachingNests(sub.nests, () => freshSub(sub.key)?.nests) }),
             };
           }),
         },
@@ -1066,14 +1005,7 @@ export class RailStore {
       decided: false, decision: undefined, needs: false, asks: false, workingTaskIds: undefined,
     }) : rows;
     return (this.cachedView = buildUnifiedRail(this.infos, {
-      of: key => {
-        if (key === sending) return undefined;
-        const held = this.linger.of(key);
-        if (!held) return undefined;
-        if (held.from === "optional") return undefined;
-        if (held.from === "done" && !this.doneShown) return undefined;
-        return held;
-      },
+      of: key => key === sending ? undefined : this.linger.of(key),
       arrived: this.arrived.size ? new Set(this.arrived.keys()) : undefined,
     }, displayed));
   }

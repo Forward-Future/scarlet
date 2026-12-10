@@ -14,6 +14,11 @@ import { useUiStore } from "../stores/ui";
 import { StyleGuideEditorPage } from "./StyleGuideEditorPage";
 import { StyleGuidesPage } from "./StyleGuidesPage";
 
+async function attachFile(el: HTMLElement, name: string) {
+  vi.spyOn(desktop, "pickFile").mockResolvedValueOnce("/styles/" + name);
+  await act(async () => el.querySelector<HTMLButtonElement>('button[aria-label^="Attach style file"]')!.click());
+}
+
 it("leaves Enter to an input method that is composing the style guide's name", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const now = "2026-11-24T12:00:00.000Z";
@@ -96,12 +101,7 @@ it("reuses the created style guide and uploaded asset when retrying a failed sen
 
   try {
     await act(async () => root.render(<RouterProvider router={router} />));
-    const fileInput = el.querySelector<HTMLInputElement>('input[type="file"]')!;
-    const file = new File(["png"], "logo.png", { type: "image/png" });
-    await act(async () => {
-      Object.defineProperty(fileInput, "files", { value: [file], configurable: true });
-      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await attachFile(el, "logo.png");
     const box = el.querySelector<HTMLTextAreaElement>("textarea")!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "Bold editorial captions");
@@ -195,12 +195,7 @@ it("sends attached files without requiring a typed message, derives a slug from 
     expect(el.querySelector('button[aria-label="Send"]')).toBeNull();
 
     // Stage a file without typing any message.
-    const fileInput = el.querySelector<HTMLInputElement>('input[type="file"]')!;
-    const file = new File(["# Brand guide"], "forward_future_brand_guide.md", { type: "text/markdown" });
-    await act(async () => {
-      Object.defineProperty(fileInput, "files", { value: [file], configurable: true });
-      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await attachFile(el, "forward_future_brand_guide.md");
 
     // Send button appears immediately and Esc moves focus to Send.
     const sendBtn = el.querySelector<HTMLButtonElement>('button[aria-label="Send"]');
@@ -387,13 +382,10 @@ it("imports a dropped structured .style.json file defining all settings directly
 
   try {
     await act(async () => root.render(<RouterProvider router={router} />));
-    const fileInput = el.querySelector<HTMLInputElement>('input[type="file"]')!;
-    const styleJson = new File([JSON.stringify({ description: "Imported full studio kit" })], "studio.style.json", { type: "application/json" });
-    await act(async () => {
-      Object.defineProperty(fileInput, "files", { value: [styleJson], configurable: true });
-      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    expect(importFile).toHaveBeenCalledWith(styleJson, { styleGuideId: "sg_drop", name: "studio.style.json" });
+    const zone = el.querySelector<HTMLElement>(".skill-editor-body[data-file-drop]")!;
+    const path = "/styles/studio.style.json";
+    await act(async () => dropTargets.get(zone)!.drop([path]));
+    expect(importFile).toHaveBeenCalledWith({ path }, { styleGuideId: "sg_drop", name: "studio.style.json" });
     expect(el.textContent).toContain("Imported settings from studio.style.json.");
     // The list fills at once with the imported transitions, sounds, and color look
     expect([...el.querySelectorAll(".sg-item-list .sg-item-name")].map(n => n.textContent)).toEqual(["Section push", "Soft whoosh", "Warm Studio"]);
@@ -472,13 +464,13 @@ it("takes a removed starter sound off the transition paired with it, so its row 
   });
 });
 
-/** A saved style guide's page with Export in its header, in the desktop app or outside it. */
-async function withExport(inDesktop: boolean, check: (el: HTMLDivElement, press: () => Promise<void>, guide: StyleGuideRecord) => Promise<void>) {
+/** A saved style guide's page with Export in its header. */
+async function withExport(check: (el: HTMLDivElement, press: () => Promise<void>, guide: StyleGuideRecord) => Promise<void>) {
   const now = "2026-11-28T10:00:00.000Z";
   const guide: StyleGuideRecord = { id: "sg_kit", name: "studio-kit", description: "", instructions: "Keep titles small.", isDefault: false, assets: [], transitions: [], graphics: [], sounds: [], createdAt: now, updatedAt: now };
   useStyleGuidesStore.setState({ styleGuides: [guide], status: "ready", error: null });
   vi.spyOn(api, "styleGuide").mockImplementation(async () => ({ styleGuide: guide, edits: [] }));
-  if (inDesktop) (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+  (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
   try {
     await showEditor(`/settings/style-guides/${guide.id}`, async el => {
       const exportButton = () => [...el.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === "Export")!;
@@ -499,7 +491,7 @@ it("saves an exported style guide where a native Save dialog says in the desktop
   const saved = downloads();
   const choose = vi.spyOn(desktop, "chooseVideoExport").mockResolvedValue({ ticket: 7, path: "/Users/me/Desktop/studio-kit.style.json" });
   const finish = vi.spyOn(desktop, "finishTextExport").mockResolvedValue("/Users/me/Desktop/studio-kit.style.json");
-  await withExport(true, async (el, press) => {
+  await withExport(async (el, press) => {
     await press();
     expect(choose).toHaveBeenCalledExactlyOnceWith("studio-kit.style.json");
     expect(finish).toHaveBeenCalledTimes(1);
@@ -515,7 +507,7 @@ it("says nothing when the Save dialog for a style guide is cancelled", async () 
   const saved = downloads();
   vi.spyOn(desktop, "chooseVideoExport").mockResolvedValue(null);
   const finish = vi.spyOn(desktop, "finishTextExport");
-  await withExport(true, async (el, press) => {
+  await withExport(async (el, press) => {
     await press();
     expect([finish.mock.calls.length, saved, el.querySelector('[role="alert"]')]).toEqual([0, [], null]);
   });
@@ -525,23 +517,13 @@ it("says why an exported style guide couldn't be saved", async () => {
   downloads();
   vi.spyOn(desktop, "chooseVideoExport").mockResolvedValue({ ticket: 7, path: "/Volumes/Locked/studio-kit.style.json" });
   vi.spyOn(desktop, "finishTextExport").mockRejectedValue("Could not write to the chosen folder (permission denied)");
-  await withExport(true, async (el, press) => {
+  await withExport(async (el, press) => {
     await press();
     expect(el.querySelector('[role="alert"]')?.textContent).toBe("Could not write to the chosen folder (permission denied)");
     // The next export that works clears it.
     vi.mocked(desktop.finishTextExport).mockResolvedValue("/Users/me/Desktop/studio-kit.style.json");
     await press();
     expect(el.querySelector('[role="alert"]')).toBeNull();
-  });
-});
-
-it("downloads an exported style guide outside the desktop app", async () => {
-  const saved = downloads();
-  const choose = vi.spyOn(desktop, "chooseVideoExport");
-  vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: vi.fn(() => "blob:style"), revokeObjectURL: vi.fn() }));
-  await withExport(false, async (_el, press) => {
-    await press();
-    expect([saved, choose.mock.calls.length]).toEqual([["studio-kit.style.json"], 0]);
   });
 });
 
@@ -646,13 +628,9 @@ it("shows import confirmation, parsed rules preview, full rules modal, and Rende
 
   try {
     await act(async () => root.render(<RouterProvider router={router} />));
-    const fileInput = el.querySelector<HTMLInputElement>('input[type="file"]')!;
-    const file = new File([JSON.stringify({ version: 1, name: "ff-style", description: imported.description, instructions: imported.instructions, transitions: [], sounds: [] })], "ff-style.style.json", { type: "application/json" });
-    await act(async () => {
-      Object.defineProperty(fileInput, "files", { value: [file], configurable: true });
-      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    await act(async () => {});
+    vi.spyOn(desktop, "pickFile").mockResolvedValue("/styles/ff-style.style.json");
+    const pick = [...el.querySelectorAll("button")].find(b => b.textContent?.trim() === "Import file")!;
+    await act(async () => pick.click());
 
     expect(router.state.location.pathname).toBe("/settings/styles/sg_ff");
     expect(el.textContent).toContain("Imported settings from ff-style.style.json.");

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { errorMessage } from "../../lib/client";
 import { computerApi } from "../../lib/computerApi";
-import { desktop, isDesktop } from "../../lib/desktop";
+import { desktop } from "../../lib/desktop";
 import { initials } from "../../lib/format";
 import { useYouTubeStore } from "../../stores/youtube";
 import { ConfirmDialog, InlineError, Spinner } from "../ui/primitives";
@@ -14,14 +14,6 @@ function YouTubeMark({ size = 20 }: { size?: number }) {
       <path d="M10 9.25 15.25 12 10 14.75V9.25Z" fill="currentColor" />
     </svg>
   );
-}
-
-async function openExternal(url: string) {
-  if (isDesktop()) {
-    await desktop.openUrl(url);
-  } else {
-    window.open(url, "_blank", "noopener,noreferrer");
-  }
 }
 
 /**
@@ -78,7 +70,7 @@ export function YouTubeSettings() {
       const res = await computerApi().youtubeConnect();
       applyStatus(res.status);
       if (res.authUrl) {
-        await openExternal(res.authUrl);
+        await desktop.openUrl(res.authUrl);
       }
     } catch (err) {
       setActionError(errorMessage(err));
@@ -191,7 +183,7 @@ export function YouTubeSettings() {
                 <button
                   type="button"
                   className="btn-quiet text-[12px]"
-                  onClick={() => void openExternal(status.authUrl!).catch(err => setActionError(errorMessage(err)))}
+                  onClick={() => void desktop.openUrl(status.authUrl!).catch(err => setActionError(errorMessage(err)))}
                 >
                   Open browser again
                 </button>

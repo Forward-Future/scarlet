@@ -17,7 +17,7 @@ import { recoverOrphanedLearnings, skillEditEnded, startLearningCheck } from "./
 import { runAttempts, runRoot } from "./runAttempts.js";
 import { recoveryInstruction, savedChanges } from "./taskRecap.js";
 import { assertSelectedModelsAvailable } from "./modelValidation.js";
-import { appendTaskEvent, cancelTask, completeTask, createTask, dropOrphanedChecks, dropWaitingLooks, editsDialogue, FINISHED_TASK, hasTranscript, PROJECT_EDIT_KINDS, recordWorkThrough, returnRulesLeftWithQuestions, saveTask, settleHandOffs } from "./tasks.js";
+import { appendTaskEvent, cancelTask, completeTask, createTask, dropOrphanedChecks, dropWaitingLooks, FINISHED_TASK, hasTranscript, PROJECT_EDIT_KINDS, recordWorkThrough, returnRulesLeftWithQuestions, saveTask, settleHandOffs } from "./tasks.js";
 
 /** A run that keeps losing its worker stops carrying on by itself after this many attempts, and waits for the editor. */
 const LOST_WORKER_ATTEMPTS = 3;

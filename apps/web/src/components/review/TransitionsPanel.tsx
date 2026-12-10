@@ -51,8 +51,6 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
   // file dropped on it becomes a pack here and not footage in the project or a file on the next message.
   const { over: dragging, dropProps } = useFileDropTarget(
     paths => void importFiles(paths.map(path => ({ path }))),
-    files => void importFiles(files),
-    { ignoreChildLeave: true },
   );
   const panel = dropProps.ref;
   const fileInput = useRef<HTMLInputElement>(null);

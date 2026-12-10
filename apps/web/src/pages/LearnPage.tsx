@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import type { LearnSession } from "@scarlet/shared";
-import { errorMessage } from "../lib/client";
 import { computerApi } from "../lib/computerApi";
 import { relTime } from "../lib/format";
 import { isActiveTask } from "../lib/taskRun";
@@ -68,15 +67,13 @@ export function LearnPage() {
     if (status === "idle") void load();
   }, [status, load]);
 
-  const handleFiles = (items: Array<File | { path: string }>) => {
+  const handleFiles = (items: Array<{ path: string }>) => {
     if (!items.length) return;
     navigate("/settings/learn/new", { state: { initialFiles: items } });
   };
 
   const { over: dropping, dropProps } = useFileDropTarget(
     paths => handleFiles(paths.map(path => ({ path }))),
-    files => handleFiles(Array.from(files)),
-    { ignoreChildLeave: true },
   );
 
   if (status === "loading" && !sessions.length) return <Loading label="Loading Learn studies…" />;

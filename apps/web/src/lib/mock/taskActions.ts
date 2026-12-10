@@ -1,4 +1,4 @@
-import { dialogueCommand, AGENT_LABEL, ScarletApiError, isProjectEditTask, sameRun, matchesExpectedQuestion, type AnswerOptions, type RunChoice, type CreateTaskRequest, type Task } from "@scarlet/shared";
+import { dialogueCommand, ScarletApiError, isProjectEditTask, sameRun, matchesExpectedQuestion, type AnswerOptions, type RunChoice, type CreateTaskRequest, type Task } from "@scarlet/shared";
 import type { Project } from "@scarlet/timeline";
 import { markRenderDone } from "./renders";
 import { runTask, retryAttempt, runRetry, stopTask } from "./runs";

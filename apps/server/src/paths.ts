@@ -192,6 +192,7 @@ export class Paths {
   styleGuides(projectId: string) {
     return join(this.project(projectId), "style-guide");
   }
+  /** Older projects can contain recordings saved with their notes. */
   notes(projectId: string) {
     return join(this.project(projectId), "notes");
   }
@@ -205,7 +206,6 @@ export class Paths {
       this.waveforms(projectId),
       this.renders(projectId),
       this.segments(projectId),
-      this.notes(projectId),
     ]) {
       ensureDirectory(d, this.root);
     }

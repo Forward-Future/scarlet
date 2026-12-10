@@ -12,9 +12,9 @@ import { Linked, linkedText } from "../../components/ui/Linked";
 import { Icon } from "../../components/ui/primitives";
 import { useProjectStore } from "../../stores/project";
 import { checkBody, editCardContent, editNote, editRowTitle } from "../../lib/editKind";
-import { clock as clockLabel, lengthLabel } from "../../lib/format";
+import { lengthLabel } from "../../lib/format";
 import { blurOnPointerClick, useHotkeys } from "../../lib/hotkeys";
-import { ariaKeyShortcut, matchesBinding, matchesShortcut, shortKeyLabel, useShortcutsStore } from "../../stores/shortcuts";
+import { ariaKeyShortcut, matchesShortcut, shortKeyLabel, useShortcutsStore } from "../../stores/shortcuts";
 import { editKey } from "../../lib/keptEdits";
 import type { Call, CutChoice, Revision } from "../../lib/passCalls";
 import { isRecheck, type Thread } from "../../lib/threads";
@@ -141,8 +141,7 @@ const UNDO_NOTICE_FADE_MS = 220;
 
 /**
  * Over the picture, from the moment ⌘Z is pressed: "Undoing reject…" while the step is taken back, then "Undid reject"
- * with the cut or edit it was about, which fades a moment later. Each kind of step has its own words (`undoPhrases`):
- * an Unkeep taken back says "Kept again". Nothing of it is in the timeline's bottom row.
+ * with the cut or edit it was about. The notice fades a moment later.
  */
 export function UndoNotice({ projectId }: { projectId: string }) {
   const branch = useProjectStore(s => s.current?.project.branch ?? "main");

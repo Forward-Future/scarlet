@@ -23,7 +23,7 @@ import { DesktopAgents } from "./DesktopSettings";
 import { ModelSettings } from "./ModelSettings";
 import { ProviderSettings } from "./ProviderSettings";
 import { ProjectSettingsDrawer } from "./ProjectSettingsDrawer";
-import { openExternal } from "./ReconnectButton";
+import { desktop } from "../../lib/desktop";
 import { RemoteReconnectView, type RemoteReconnectStatus } from "./RemoteReconnectView";
 import { SendingProjectView } from "./SendingProjectView";
 
@@ -235,7 +235,7 @@ function useRemoteReconnect(args: {
       const view = await reconnectDevice(deviceId);
       if (view.state === "signingIn" && view.authURL) {
         applyView(view);
-        await openExternal(view.authURL);
+        await desktop.openUrl(view.authURL);
         setFeedback("Finish signing in in your browser.");
         return;
       }
@@ -259,13 +259,13 @@ function useRemoteReconnect(args: {
     setFeedback("");
     try {
       if (authURL) {
-        await openExternal(authURL);
+        await desktop.openUrl(authURL);
         setFeedback("Finish signing in in your browser.");
       } else {
         const view = await reconnectDevice(deviceId);
         applyView(view);
         if (view.authURL) {
-          await openExternal(view.authURL);
+          await desktop.openUrl(view.authURL);
           setFeedback("Finish signing in in your browser.");
         }
       }

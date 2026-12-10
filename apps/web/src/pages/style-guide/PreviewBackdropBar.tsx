@@ -3,11 +3,9 @@ import type { StyleGuideRecord } from "@scarlet/shared";
 import { Icon, InlineError, Spinner } from "../../components/ui/primitives";
 import { errorMessage } from "../../lib/client";
 import { computerApi } from "../../lib/computerApi";
-import { desktop, isDesktop } from "../../lib/desktop";
+import { desktop } from "../../lib/desktop";
 import { ExistingVideoBackdropModal } from "./ExistingVideoBackdropModal";
 import { formatPreviewTime } from "./PreviewBackdropMedia";
-
-const ACCEPT_PREVIEW_MEDIA = "image/*,video/*,.mp4,.mov,.webm,.mkv,.m4v,.png,.jpg,.jpeg,.webp,.heic";
 
 /**
  * Quiet monochrome bar beneath the design preview stage letting the editor upload their own
@@ -27,15 +25,11 @@ export function PreviewBackdropBar({
   const [pickerOpen, setPickerOpen] = useState(false);
   const backdrop = guide.previewBackdrop;
 
-  const uploadSource = async (source: File | { path: string }) => {
+  const uploadSource = async (path: string) => {
     setBusy(true);
     setErr(null);
     try {
-      const res = await computerApi().setStyleGuidePreviewBackdrop(
-        guide.id,
-        source,
-        source instanceof File ? source.name : undefined,
-      );
+      const res = await computerApi().setStyleGuidePreviewBackdrop(guide.id, { path });
       onBackdropChanged(res.styleGuide, "set");
     } catch (e) {
       setErr(errorMessage(e));
@@ -47,19 +41,8 @@ export function PreviewBackdropBar({
   const pickUpload = async () => {
     if (disabled || busy) return;
     setErr(null);
-    if (isDesktop()) {
-      const picked = await desktop.pickFile("Choose an image or video for the design preview").catch(() => null);
-      if (picked) void uploadSource({ path: picked });
-      return;
-    }
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept = ACCEPT_PREVIEW_MEDIA;
-    input.addEventListener("change", () => {
-      const file = input.files?.[0];
-      if (file) void uploadSource(file);
-    }, { once: true });
-    input.click();
+    const picked = await desktop.pickFile("Choose an image or video for the design preview").catch(() => null);
+    if (picked) void uploadSource(picked);
   };
 
   const resetBackdrop = async () => {

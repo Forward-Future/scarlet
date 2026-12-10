@@ -2,7 +2,6 @@ import { deviceCall } from "../../lib/linkedDevices";
 import { projectAddress } from "../../lib/deviceScope";
 import { seedRemoteProjectHint } from "../../lib/remoteSnapshot";
 import { addDeviceFiles, libraryKey, type LibraryProject } from "./deviceProjects";
-import type { ImportSource } from "../../components/media/importQueue";
 import { memo, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { Link } from "react-router-dom";
 import type { DeviceIdentity, FileSend, ProjectMove, ProjectActivity, ProjectSummary } from "@scarlet/shared";
@@ -243,13 +242,13 @@ export const ProjectCard = memo(function ProjectCard({ p, lastEdited = relTime(p
   move?: ProjectMove & {source:string};
   p: LibraryProject; lastEdited?: string; notice: string; selected: boolean; selecting: boolean; onSelect: (id: string, range: boolean) => void;
 }) {
-  const { items, start, startPaths, dismiss } = useUploader(p.id, p);
+  const { items, startPaths, dismiss } = useUploader(p.id, p);
   const pending = useImportCount(p.id);
   const unavailable = !!p.offline || !!p.reconnecting;
   const projectPoster = usePoster(p.id, unavailable ? 0 : p.mediaCount, unavailable ? null : p.poster, p.device?.id);
   const sendPosters = useMemo(() => sendPosterUrls(sends, 480), [sends]);
   const [drop,setDrop]=useState("");
-  async function addRemote(sources:ImportSource[]) {
+  async function addRemote(sources:string[]) {
     if (!p.device || unavailable) return;
     try { setDrop("Adding files…"); await addDeviceFiles(p.device.id,p.id,sources); setDrop(""); refresh?.(); }
     catch(e) { setDrop(errorMessage(e)); }
@@ -331,7 +330,7 @@ export const ProjectCard = memo(function ProjectCard({ p, lastEdited = relTime(p
     `project-review-${p.id}`,
   ].filter(Boolean).join(" ");
   return (
-    <Dropzone onFiles={p.device ? fs=>void addRemote(Array.from(fs)) : start} onPaths={p.device ? paths=>void addRemote(paths) : startPaths} label={`Add files to ${p.name}`} notice={notice} className={`project-card${p.offline ? " device-offline" : p.reconnecting ? " device-reconnecting-card" : ""}${selected ? " is-selected" : ""}`}>
+    <Dropzone onPaths={p.device ? paths=>void addRemote(paths) : startPaths} label={`Add files to ${p.name}`} notice={notice} className={`project-card${p.offline ? " device-offline" : p.reconnecting ? " device-reconnecting-card" : ""}${selected ? " is-selected" : ""}`}>
       <div className="project-entry" {...flip}>
         <label className="project-selector" title={`Select ${p.name} · Shift-click to select a range`}>
           <input ref={checkbox} id={checkboxId} type="checkbox" aria-label={`Select ${p.name}`} checked={selected}

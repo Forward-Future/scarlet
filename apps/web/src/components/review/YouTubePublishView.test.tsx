@@ -223,8 +223,7 @@ describe("ExportSheet — Publish to YouTube", () => {
     };
     const publishSpy = vi.spyOn(api, "youtubePublish").mockResolvedValue({ upload: uploadingJob });
     vi.spyOn(api, "youtubeUpload").mockResolvedValue({ upload: uploadingJob });
-    const openWin = vi.spyOn(window, "open").mockReturnValue(null);
-    vi.spyOn(desktop, "openUrl").mockResolvedValue();
+    const open = vi.spyOn(desktop, "openUrl").mockResolvedValue();
 
     await mount();
 
@@ -288,7 +287,7 @@ describe("ExportSheet — Publish to YouTube", () => {
     const studioBtn = buttonByText("Open in YouTube Studio")!;
     expect(studioBtn).toBeDefined();
     await act(async () => studioBtn.click());
-    expect(openWin).toHaveBeenCalledWith("https://studio.youtube.com/video/abc123XYZ/edit", "_blank", "noopener,noreferrer");
+    expect(open).toHaveBeenCalledWith("https://studio.youtube.com/video/abc123XYZ/edit");
   });
 
   it("shows plain-English upload failure with Reconnect action when auth expired and disables upload while disconnected", async () => {

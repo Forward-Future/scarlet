@@ -284,7 +284,6 @@ it("always leaves dictated words in the box, after the draft and focused, and se
   useProjectStore.setState({ createTask });
   vi.spyOn(api, "speechToText").mockResolvedValue({ text: "Add a title at the start" });
   await show();
-  expect(micProps.review).toBe(true);
   const input = () => container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input(), "Make it punchy.");

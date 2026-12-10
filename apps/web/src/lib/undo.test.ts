@@ -177,9 +177,11 @@ it("says on the picture that it is taking a step back from the press, then that 
   finishUndoNotice(step!.id);
   expect(useUndoStore.getState().notice).toMatchObject({ phase: "done", word: "reject", restored: "chg/1" });
   // A step that opens nothing says it is done as soon as it is.
-  recordUndo({ kind: "unkeep", word: "Unkeep", projectId: "prj", name: "Trim intro", threadId: "thr", refs: [{ changeId: "chg", spot: 0 }] });
-  await undoLast("prj", { changes: [], tasks: [] }, revert);
-  expect(useUndoStore.getState().notice).toMatchObject({ phase: "done", word: "unkeep", name: "Trim intro" });
+  recordUndo({ kind: "revision", word: "Adjust", projectId: "prj", name: "Trim intro", version: "ver_adjust" });
+  const putBack = vi.fn(async () => {});
+  await undoLast("prj", { changes: [], tasks: [] }, putBack);
+  expect(putBack).toHaveBeenCalledWith("ver_adjust");
+  expect(useUndoStore.getState().notice).toMatchObject({ phase: "done", word: "adjust", name: "Trim intro" });
 });
 
 it("takes back a Reject still on its way when ⌘Z is pressed before it is in, never the step before it", async () => {
@@ -294,7 +296,6 @@ it("says each kind of step in its own words, while it is taken back and once it 
   const said = (word: string) => [undoPhrases(word).doing, undoPhrases(word).done];
   expect(said("Keep")).toEqual(["Undoing keep…", "Undid keep"]);
   expect(said("Reject")).toEqual(["Undoing reject…", "Undid reject"]);
-  expect(said("Unkeep")).toEqual(["Keeping again…", "Kept again"]);
   expect(said("Done")).toEqual(["Undoing done…", "Undid done"]);
   expect(said("Adjust")).toEqual(["Putting the edge back…", "Put the edge back"]);
   expect(said("Add")).toEqual(["Taking back Add…", "Took back Add"]);

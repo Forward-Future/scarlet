@@ -101,7 +101,7 @@ class DesktopPermissionsTest < Minitest::Test
     job = ci.fetch("jobs").fetch("build-and-test")
     rust = job.dig("strategy", "matrix", "include").to_h { |entry| [entry.fetch("name"), entry["rust"]] }
     assert_equal({"Linux" => nil, "macOS" => "always", "Windows" => "always"}, rust)
-    assert_equal "${{ matrix.rust == 'always' || (matrix.rust == 'push' && github.event_name == 'push') }}",
+    assert_equal "${{ matrix.rust == 'always' }}",
       job.dig("env", "RUST_TESTS")
     setup = job.fetch("steps").find { |step| step["uses"] == "./.github/actions/setup" }
     assert_equal "${{ env.RUST_TESTS }}", setup.dig("with", "rust")

@@ -1,15 +1,12 @@
 import { useEffect, useState } from "react";
 import { historyLineage } from "@scarlet/timeline";
-import { threadRevision, isThreadDone, ADD_MESSAGE, REJECT_MESSAGE, ScarletApiError, type EditRef, type Task, type Thread, type ThreadEdit, type VersionSummary } from "@scarlet/shared";
+import { isThreadDone, ADD_MESSAGE, REJECT_MESSAGE, ScarletApiError, type Task, type Thread, type ThreadEdit, type VersionSummary } from "@scarlet/shared";
 import { recordEditReview, requestPosition } from "../../lib/editReviews";
 import { api, errorMessage } from "../../lib/client";
-import { pressAdd, useReviewed, useRevising, type ListedEdit } from "./threadEditState";
+import { pressAdd } from "./threadEditState";
 import { clock as clockLabel } from "../../lib/format";
-import { keepEdits } from "../../lib/keptEdits";
 import { beginPendingUndo } from "../../lib/undo";
 import { useProjectStore } from "../../stores/project";
-import { Dropdown, MenuItem } from "../shell/WorkspaceNavigation";
-import { Icon } from "../ui/primitives";
 import { blurOnPointerClick, useHotkeys } from "../../lib/hotkeys";
 import { ariaKeyShortcut, matchesShortcut, shortKeyLabel, useShortcutsStore } from "../../stores/shortcuts";
 import { useAgentAvailability } from "../agent/AgentChip";
@@ -251,25 +248,13 @@ function sharedLineage(versions: VersionSummary[], head: string | null) {
 }
 
 /**
- * The thread's one action: review the edits Scarlet flagged that haven't been kept. Unflagged edits are done, so
- * there's nothing to press once the flagged ones are reviewed. Undo and filing the thread live in its menu.
+ * Older projects can still have filed requests. An undone request stays marked until its edits return.
  */
-export function ThreadAction({ projectId, thread, edits, onPlay, menuOnly, menu = true }: { projectId: string; thread: Thread; edits: ListedEdit[]; onPlay(ref: EditRef): void;
-  /** Just the menu and what it reports, for a card whose row already counts what needs the editor. */
-  menuOnly?: boolean;
-  /** Without the menu, only what it reports is left: Filed, Undone. */
-  menu?: boolean }) {
-  const reviewed = useReviewed(projectId, thread);
-  const revising = useRevising(thread);
+export function ThreadStatus({ thread, hasEdits }: { thread: Thread; hasEdits: boolean }) {
   const completed = useProjectStore(s => s.current?.project.completedThreads);
-  const setThreadDone = useProjectStore(s => s.setThreadDone);
-  const historyEdit = useProjectStore(s => s.historyEdit);
   const head = useProjectStore(s => s.current?.project.head ?? null);
   const versions = useProjectStore(s => s.current?.versions);
   const historyRevision = useProjectStore(s => s.current?.historyRevision);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [undoing, setUndoing] = useState(false);
   const applied = thread.changes.filter(c => c.state === "approved").map(c => c.appliedVersion ?? c.toVersion);
   // The store drops a list that was on its way when the head moved, as it does after an undo, and leaves the list
   // unset as it was. The history's revision is what changes then, so the list is asked for again.
@@ -277,35 +262,10 @@ export function ThreadAction({ projectId, thread, edits, onPlay, menuOnly, menu 
     if (applied.length && !versions) void useProjectStore.getState().loadVersions().catch(() => {});
   }, [applied.length, versions, historyRevision]);
   const lineage = versions && sharedLineage(versions, head);
-  // Every applied change in the thread that the working cut still contains, newest first.
-  const undoable = lineage ? applied.filter(v => lineage.lineage.has(v) && !lineage.undone.has(v)).reverse() : [];
+  if (thread.status === "working" || thread.active || thread.question) return null;
   const undone = !!lineage && applied.length > 0 && applied.every(v => lineage.undone.has(v));
-  if ((!edits.length && !undoable.length && !undone) || thread.status === "working" || thread.active || thread.question) return null;
-  if (isThreadDone(thread, completed)) return <div className="simple-action is-done">{menuOnly ? "Filed" : "Filed."}</div>;
-  if (!menu && !undoing && !undone && !error) return null;
-  const left = edits.filter(e => e.check && !reviewed(e) && !revising(e));
-  async function run(task: () => Promise<void>) {
-    setBusy(true);
-    setError("");
-    try { await task(); } catch (e) { setError(errorMessage(e)); } finally { setBusy(false); }
+  if (isThreadDone(thread, completed) && (hasEdits || undone || applied.some(v => lineage?.lineage.has(v) && !lineage.undone.has(v)))) {
+    return <div className="simple-action is-done">Filed</div>;
   }
-  const done = () => run(() => setThreadDone(thread.id, true, threadRevision(thread)));
-  const undoAll = () => run(async () => {
-    setUndoing(true);
-    try { for (const version of undoable) await historyEdit(version, "revert"); } finally { setUndoing(false); }
-  });
-  return <div className={menuOnly ? "simple-action is-menu" : "simple-action"}>
-    {!menuOnly && left.length > 0 && <button type="button" className="simple-action-main" disabled={busy} onClick={() => onPlay(left[0]!)}>
-      <Icon name="play" size={11} />{`Review ${left.length} flagged`}</button>}
-    {menu && <Dropdown label="More for this thread" above width={210}
-      button={<span className="simple-action-more" title="More"><Icon name="more" size={14} /></span>}>
-      {close => <>
-        {undoable.length > 0 && <MenuItem disabled={busy} onClick={() => { close(); void undoAll(); }}>Undo these edits</MenuItem>}
-        <MenuItem onClick={() => { close(); if (left.length) keepEdits(projectId, thread.id, left); void done(); }}>File this thread</MenuItem>
-      </>}
-    </Dropdown>}
-    {undoing && <span className="simple-link-quiet" role="status">Working…</span>}
-    {undone && <span className="simple-link-quiet">Undone</span>}
-    {error && <span className="simple-error" role="alert">{error}</span>}
-  </div>;
+  return undone ? <div className="simple-action is-undone"><span className="simple-link-quiet">Undone</span></div> : null;
 }

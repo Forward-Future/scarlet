@@ -21,13 +21,8 @@ function chatRowOf(taskId: string): { scroll: HTMLElement; flash: HTMLElement } 
   if (foldedSection?.previousElementSibling instanceof HTMLElement) {
     return { scroll: foldedSection.previousElementSibling, flash: foldedSection.previousElementSibling };
   }
-  // In the one-row revision style, `.subunit > .req` is visually hidden while the parent `<li>` holds the row.
-  if (run.classList.contains("subunit") && run.parentElement?.tagName === "LI") {
-    return { scroll: run.parentElement, flash: run.parentElement };
-  }
   const now = [...run.querySelectorAll<HTMLElement>(".req-now")].find(row => row.closest("[data-run]") === run);
-  // A request under a cut's or an edit's row is small enough to light whole; a request's block lights its working line.
-  return { scroll: now ?? run, flash: run.classList.contains("subunit") ? run : now ?? run };
+  return { scroll: now ?? run, flash: now ?? run };
 }
 
 /** Bring a request into the middle of the chat and light it for a moment. `runId` is its first attempt's. */

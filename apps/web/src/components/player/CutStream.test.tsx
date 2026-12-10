@@ -45,7 +45,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-const show = (draft = false) => act(async () => root.render(<CutStream project={project} timeline={timeline} version={project.head!} onStart={onStart} draft={draft} />));
+const show = (proposed = false) => act(async () => root.render(<CutStream project={project} timeline={timeline} version={project.head!} onStart={onStart} proposed={proposed} />));
 const video = () => container.querySelector("video")!;
 const alert = () => container.querySelector('[role="alert"]')?.textContent;
 /** Whether the player marks its video as waiting for a section. The monitor's play button shows that, in place of its icon. */
@@ -175,13 +175,17 @@ it("says why a stream that failed part-way did, without logging what the stream 
   expect(alert()).toBeUndefined();
 });
 
-it("starts a proposed draft by itself, from its top, wherever the editor was in the edit", async () => {
+it("waits for play before opening a suggested video at the current time", async () => {
   const { opened } = streams();
   usePlayerStore.setState({ time: 7 });
   await show(true);
   expect(video().getAttribute("aria-label")).toBe("Suggested video");
+  expect(onStart).not.toHaveBeenCalled();
+  expect(opened).toEqual([]);
+  expect(usePlayerStore.getState().time).toBe(7);
+  await act(async () => player.play());
   expect(onStart).toHaveBeenCalledTimes(1);
-  expect(opened.map(o => o.start)).toEqual([0]);
+  expect(opened.map(o => o.start)).toEqual([7]);
   expect(waiting()).toBe(true);
   await act(async () => { video().dispatchEvent(new Event("loadeddata")); });
   expect([waiting(), button()]).toEqual([false, null]);

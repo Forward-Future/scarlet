@@ -7,7 +7,6 @@ import { createProject, type MediaAsset, type Project } from "@scarlet/timeline"
 import { api } from "../../lib/client";
 
 const importLocalFile = vi.hoisted(() => vi.fn());
-const uploadMedia = vi.hoisted(() => vi.fn());
 const changeFileSend = vi.hoisted(() => vi.fn(async () => {}));
 const remote = vi.hoisted(() => ({ activeDevice: "" }));
 const store = vi.hoisted(() => ({
@@ -19,7 +18,7 @@ vi.mock("../../lib/client", async (original) => {
   return { ...mod, get activeDevice() { return remote.activeDevice; } };
 });
 vi.mock("../../lib/linkedDevices", () => ({ changeFileSend }));
-vi.mock("../../lib/upload", () => ({ importLocalFile, uploadMedia }));
+vi.mock("../../lib/upload", () => ({ importLocalFile }));
 vi.mock("../../stores/project", () => ({ useProjectStore: { getState: () => store } }));
 
 let expandMediaPaths: ReturnType<typeof vi.spyOn>;
@@ -28,7 +27,6 @@ beforeEach(() => {
   localStorage.clear();
   remote.activeDevice = "";
   importLocalFile.mockReset();
-  uploadMedia.mockReset();
   changeFileSend.mockReset().mockResolvedValue(undefined);
   store.updateProject.mockClear();
   store.current = null;
@@ -153,7 +151,6 @@ it("reports a clear error when a dropped folder contains no video files", async 
   expect(importLocalFile).not.toHaveBeenCalled();
   expect(latest.items).toEqual([expect.objectContaining({
     name: "docs",
-    state: "error",
     error: "No video files found in “docs”.",
   })]);
   await act(async () => root.unmount());
@@ -219,7 +216,6 @@ it("reports remote FileSends errors in the upload list cleanly", async () => {
   await act(async () => { await latest.startPaths(["/clips/locked.mov"], { expand: false }); });
   expect(latest.items).toEqual([expect.objectContaining({
     name: "locked.mov",
-    state: "error",
     error: "“locked.mov” can’t be read on this computer.",
   })]);
   await act(async () => root.unmount());

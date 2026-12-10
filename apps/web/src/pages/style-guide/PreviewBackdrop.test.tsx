@@ -258,7 +258,7 @@ it("lets the editor upload footage, pick from an existing video, and reset in St
   const uploadBtn = [...container.querySelectorAll<HTMLButtonElement>(".sg-backdrop-btn")].find(b => b.textContent?.includes("Upload"))!;
   await act(async () => { uploadBtn.click(); });
   await act(async () => { await Promise.resolve(); });
-  expect(setSpy).toHaveBeenLastCalledWith("sg_brand", { path: "/Users/editor/studio-frame.jpg" }, undefined);
+  expect(setSpy).toHaveBeenLastCalledWith("sg_brand", { path: "/Users/editor/studio-frame.jpg" });
   delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
 
   await renderStage();

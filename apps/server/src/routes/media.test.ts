@@ -318,7 +318,6 @@ it("has background work yield while the editor looks at a source's frames, not w
 });
 
 it("shows a still's picture at any time in its clip, whatever its file is called", async () => {
-  const { ctx } = workspace;
   // A JPEG saved as .jfif is imported under that name: it is a still by what it holds, not by how it is spelled.
   const source = join(directory, "Chart.jfif");
   await ffmpeg(["-f", "lavfi", "-i", "color=red:size=160x90", "-frames:v", "1", "-f", "image2", "-c:v", "mjpeg", "-y", source]);

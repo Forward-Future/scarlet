@@ -734,7 +734,6 @@ it("dictates into the box aimed at the explicitly attached moment or open thread
   await act(async () => { micProps.onStart?.(); });
   await act(async () => usePlayerStore.getState().setTime(8));
   await act(async () => { finishRecording(recording); });
-  expect(micProps.review).toBe(true);
   expect(input().value).toBe("Keep the last word");
   expect(useUiStore.getState().agentContext).toMatchObject({ time: 3.5 });
   expect(useProjectStore.getState().createNote).not.toHaveBeenCalled();
@@ -766,7 +765,6 @@ it("leaves what was said in the box after the draft, aimed where it was, and sen
   const input = () => container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!;
   await show();
   // The red button says what a press does now.
-  expect(micProps.review).toBe(true);
   const point = { time: 3.5, clipIds: [] };
   await selectPoint(point);
   await type("Tighten this,");

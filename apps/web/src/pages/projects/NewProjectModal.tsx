@@ -6,31 +6,29 @@ import { PreferenceSelect } from "../../components/ui/PreferenceSelect";
 import { computerChoice } from "../../components/ui/ComputerIcon";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { activeDevice, clientForDevice, errorMessage, IS_DESKTOP } from "../../lib/client";
+import { activeDevice, clientForDevice, errorMessage } from "../../lib/client";
 import { cachedComputer } from "../../lib/linkedDevices";
 import { desktop } from "../../lib/desktop";
 import { emptyFolderMessage, expandDroppedPaths } from "../../lib/expandMediaPaths";
 import { bestVideoFormat, matchFirstClip } from "../../lib/firstClipFormat";
-import { ACCEPTED_MEDIA, MEDIA_FORMAT_HINT } from "../../lib/upload";
+import { MEDIA_FORMAT_HINT } from "../../lib/upload";
 import { newProjectDefaults, useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
-import { Dropzone, enqueueImports, filename, type ImportSource } from "../../components/media/UploadDropzone";
+import { Dropzone, enqueueImports, filename } from "../../components/media/UploadDropzone";
 import { importRemoteVideos } from "../../components/media/RemoteLibraryVideos";
 import { LinkedVideos, receiveLinkedVideos, unavailableVideoSource, type LinkedVideo } from "../../components/media/LinkedVideos";
 import { Field, Icon, InlineError, Modal, Spinner } from "../../components/ui/primitives";
 
-/** One file chosen twice is listed once: a path is itself, a browser file its name, size and date. */
-const sourceKey = (source: ImportSource) => typeof source === "string" ? source : `${source.name}:${source.size}:${source.lastModified}`;
 /** A project is named for its first video until the editor names it. */
 const nameStem = (fileName: string) => fileName.replace(/\.[^.]+$/, "") || "Untitled project";
-const nameFrom = (sources: ImportSource[], remote: readonly LinkedVideo[] = []) =>
+const nameFrom = (sources: string[], remote: readonly LinkedVideo[] = []) =>
   sources.length ? nameStem(filename(sources[0]!)) : remote.length ? nameStem(remote[0]!.name) : "";
 
 export function NewProjectModal({ initialFiles, initialError, empty, notice, local, onClose, homes = [], here, connecting = false }: {
   homes?: DeviceIdentity[];
   here?: DeviceIdentity;
   connecting?: boolean;
-  initialFiles: ImportSource[]; initialError?: string; empty: boolean; notice: string; local?: boolean; onClose(): void;
+  initialFiles: string[]; initialError?: string; empty: boolean; notice: string; local?: boolean; onClose(): void;
 }) {
   const peers = homes.slice(1);
   const localDevice = homes[0] ?? here;
@@ -50,11 +48,10 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
   const navigate = useNavigate();
   const initialName = initialFiles.length ? nameFrom(initialFiles) : "";
   const [name, setName] = useState(initialName);
-  const [files, setFiles] = useState<ImportSource[]>(initialFiles);
+  const [files, setFiles] = useState<string[]>(initialFiles);
   const [remoteFiles, setRemoteFiles] = useState<LinkedVideo[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(initialError ?? null);
-  const fileInput = useRef<HTMLInputElement>(null);
   const filesRef = useRef(files);
   filesRef.current = files;
   const remoteFilesRef = useRef(remoteFiles);
@@ -64,14 +61,14 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
   // The name the first video last gave, so another selection renames a project the editor hasn't named themselves.
   const given = useRef(initialName);
 
-  const syncGivenName = (localSources: ImportSource[], remoteSources: readonly LinkedVideo[]) => {
+  const syncGivenName = (localSources: string[], remoteSources: readonly LinkedVideo[]) => {
     // Videos chosen in the dialog name the project as videos dropped on the library do. A name the editor typed stays.
     const was = given.current, next = nameFrom(localSources, remoteSources);
     given.current = next;
     if (!localProject) setName(typed => !typed.trim() || typed === was ? next : typed);
   };
 
-  const selectFootage = (sources: ImportSource[]) => {
+  const selectFootage = (sources: string[]) => {
     filesRef.current = sources;
     setFiles(sources);
     syncGivenName(sources, remoteFilesRef.current);
@@ -109,11 +106,10 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
   };
 
   /** Videos chosen or dropped on the open dialog join the ones already there, once each. */
-  const addFootage = (sources: ImportSource[]) => {
+  const addFootage = (sources: string[]) => {
     if (busyRef.current || !sources.length) return;
     const current = filesRef.current;
-    const has = new Set(current.map(sourceKey));
-    selectFootage([...current, ...sources.filter(source => !has.has(sourceKey(source)))]);
+    selectFootage([...new Set([...current, ...sources])]);
   };
 
   const addDroppedPaths = async (paths: string[]) => {
@@ -135,10 +131,6 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
   };
 
   const pick = async () => {
-    if (!IS_DESKTOP) {
-      fileInput.current?.click();
-      return;
-    }
     setErr(null);
     try {
       addFootage(await desktop.pickFiles());
@@ -218,7 +210,7 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
       }
     >
       <form id="new-project" onSubmit={e => { e.preventDefault(); void create(); }}>
-        <Dropzone onFiles={sources => addFootage(Array.from(sources))} onPaths={paths => { void addDroppedPaths(paths); }} label="Drop to add files" notice={notice}>
+        <Dropzone onPaths={paths => { void addDroppedPaths(paths); }} label="Drop to add files" notice={notice}>
           <Field label="Project name" htmlFor="np-name">
             <input id="np-name" className="field" value={name} disabled={busy || !!localProject} onChange={e => setName(e.target.value)} placeholder="Untitled project" />
           </Field>
@@ -231,10 +223,6 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
           </Field>}
           <fieldset>
             <legend className="label">Files</legend>
-            <input ref={fileInput} type="file" hidden multiple accept={ACCEPTED_MEDIA} onChange={e => {
-              if (e.target.files) addFootage(Array.from(e.target.files));
-              e.target.value = "";
-            }} />
             <div className="flex flex-wrap items-center gap-2">
               <button type="button" className="btn-ghost" aria-describedby="np-file-types" disabled={busy} onClick={() => void pick()}>
                 {remoteHome
@@ -253,7 +241,7 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
           </fieldset>
           {files.length > 0 && (
             <ul aria-label="Selected files" className="new-project-files">
-              {files.map((file, index) => <li key={sourceKey(file)}>
+              {files.map((file, index) => <li key={file}>
                 <span>{filename(file)}</span>
                 <button type="button" className="new-project-file-remove" aria-label={`Remove ${filename(file)}`} title="Remove" disabled={busy}
                   onClick={() => removeFootage(index)}><Icon name="x" size={11} /></button>

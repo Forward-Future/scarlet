@@ -6,7 +6,6 @@
  */
 import { previewPictures, previewSound } from "../services/previewPictures.js";
 import { copyFile, stat } from "node:fs/promises";
-import { join } from "node:path";
 import * as R from "@scarlet/render";
 import { originalPlaybackType } from "../files.js";
 import { clipRange, rangesOverlap, sha256, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";

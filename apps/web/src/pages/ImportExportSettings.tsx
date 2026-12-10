@@ -43,8 +43,7 @@ export function ImportExportSettings({ onChanged }: { onChanged(): void }) {
       setOpening(false);
     }
   };
-  const { over, dropProps } = useFileDropTarget(paths => { if (paths[0]) void open(paths[0]); }, () => undefined,
-    { ignoreChildLeave: true, enabled: !opening && !review && !exporting });
+  const { over, dropProps } = useFileDropTarget(paths => { if (paths[0]) void open(paths[0]); }, !opening && !review && !exporting);
 
   return (
     <section id="import-export" className={`card transcription-preferences${over ? " is-dropping" : ""}`} aria-labelledby="import-export-heading">

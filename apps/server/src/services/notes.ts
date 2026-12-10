@@ -21,7 +21,6 @@ export interface CreateNoteInput {
   skillIds?: string[];
   text: string;
   voiceTranscript?: string;
-  audioPath?: string;
   assignTo?: string;
   effort?: string;
   serviceTier?: string;
@@ -67,7 +66,6 @@ export async function createNote(ctx: Ctx, user: User, projectId: string, input:
       clipIds: input.clipIds ?? [],
       text,
       voiceTranscript: input.voiceTranscript,
-      audioPath: input.audioPath,
       author: actorFor(user),
       assignedTo: target ? agentTarget(target.agent, target.model) : undefined,
       changeId: input.changeId,

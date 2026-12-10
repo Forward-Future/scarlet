@@ -77,9 +77,6 @@ fn platform_string() -> String {
     format!("{} {} (Scarlet desktop)", std::env::consts::OS, std::env::consts::ARCH)
 }
 
-/// Persists the host id the server assigned for a given server URL.
-pub type HostIdSink = Arc<dyn Fn(&str, &str) + Send + Sync>;
-
 /// Completions a stopping host couldn't give the engine because the engine had gone. A crashed engine is started
 /// again, and the host started for it sends them once it has registered, so a run the crash cut short carries on at
 /// once. Left unsent, the engine takes the run for still under way until its worker has been silent for 90 seconds.
@@ -206,7 +203,6 @@ pub struct HostRuntime {
     /// How many requests each agent runtime may run at once. Settings changes it while runs go on (`set_max_parallel`).
     max_parallel: AtomicUsize,
     last_error: StdMutex<Option<String>>,
-    on_host_id: HostIdSink,
     /// Shared by every runtime the manager starts: one stopping hands its completions to the next.
     undelivered: Arc<Undelivered>,
     /// Delayed CLI session cleanup tasks for warm follow-up folders, keyed by folder path.
@@ -261,7 +257,6 @@ impl HostRuntime {
         let agents = self.agents.read().await.clone();
         let host = self.api.register_host(&self.name, &platform_string(), &agents).await?;
         *self.host_id.lock().unwrap() = Some(host.id.clone());
-        (self.on_host_id)(&self.server, &host.id);
         self.connected.store(true, Ordering::SeqCst);
         log::info!(
             "host registered as {} ({}); agents: {}",

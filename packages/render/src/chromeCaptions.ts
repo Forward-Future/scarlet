@@ -21,7 +21,7 @@ import { pathToFileURL } from "node:url";
 import { parseColor } from "@scarlet/timeline";
 import type { CaptionClip, CaptionStyle, CaptionWord, ProjectSettings, Timeline, TimeRange } from "@scarlet/timeline";
 import { Browser, ChromeNotFound, evaluate, findChrome, openPage, within, type CdpPage } from "./chromeCdp.js";
-import { AbortError, fnum } from "./exec.js";
+import { AbortError } from "./exec.js";
 import { resolveWebFontFile, type FontOptions } from "./fonts.js";
 import { mergeCaptionStyle } from "./graphCaptions.js";
 import { FRAME_SLACK, clipPlacement, holdsFrame, type Placement } from "./graphTransform.js";

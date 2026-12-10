@@ -105,11 +105,3 @@ export function numberParam(value: string | undefined, name: string, fallback?: 
 export function optionalNumberParam(value: string | undefined, name: string): number | undefined {
   return value === undefined ? undefined : numberParam(value, name);
 }
-
-export function formString(v: string | File | undefined): string | undefined {
-  return typeof v === "string" ? v : undefined;
-}
-
-export function formFile(v: string | File | undefined): File | undefined {
-  return v instanceof File ? v : undefined;
-}

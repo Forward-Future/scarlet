@@ -207,7 +207,7 @@ it("keeps Working timestamps and status visible and gives Stop and Remove their 
   }
 });
 
-it("always renders a thumbnail swirl and shimmer on busy Working rows, survives reduced-motion and nested subunits, and stops hidden ::after animations", async () => {
+it("always renders a thumbnail swirl and shimmer on busy Working rows, respects reduced motion, and stops hidden ::after animations", async () => {
   const { readFileSync } = await import("node:fs");
   const conversationsCss = readFileSync(`${import.meta.dirname}/conversations.css`, "utf8");
   const simpleCss = readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8");
@@ -229,16 +229,10 @@ it("always renders a thumbnail swirl and shimmer on busy Working rows, survives 
           place: "working", pending: true, busy: true, word: undefined, workingStatus: undefined, value: undefined,
           workingTaskIds: ["task_1"], workingRunId: "task_1",
         }),
-        graphic(2, 200, "Nested busy row", {
+        graphic(2, 200, "Revision in progress", {
           place: "working", pending: true, busy: true, word: "Revising…", workingStatus: "Revising…",
           workingTaskIds: ["task_2"], workingRunId: "task_2",
-          nests: [{
-            key: "chg/2",
-            node: <div key="nest" className="subunit">
-              <div className="subunit-msg"><p>Fix it</p></div>
-              <div className="req" data-state="working"><div className="req-row req-now"><span className="req-mark" data-state="working" /></div></div>
-            </div>,
-          }],
+          nests: [{ key: "chg/2" }],
         }),
       ],
     });
@@ -258,12 +252,11 @@ it("always renders a thumbnail swirl and shimmer on busy Working rows, survives 
     expect(rows[1]!.querySelector(".review-poster-shimmer .review-poster-shimmer-counter")).not.toBeNull();
     expect(rows[1]!.querySelector(".review-poster-shimmer .review-poster-shimmer-rim")).not.toBeNull();
 
-    // Nested subunit does not stretch the title across column 3 or expose a duplicate subunit-msg Stop overlay.
-    const nestedRow = rows[2]!;
-    const nestedLabel = nestedRow.querySelector<HTMLElement>(".simple-pass-label")!;
-    const nestedSubMsg = nestedRow.querySelector<HTMLElement>(".subunit-msg")!;
-    expect(getComputedStyle(nestedLabel).gridColumn).not.toBe("2 / -1");
-    expect(getComputedStyle(nestedSubMsg).display).toBe("none");
+    // A revision keeps its own visible status and a single Stop control.
+    const revision = rows[2]!;
+    expect(revision.dataset.run).toBe("task_2");
+    expect(revision.querySelector(".review-work-step")?.textContent).toBe("Revising…");
+    expect(revision.querySelectorAll(".simple-row-stop")).toHaveLength(1);
 
     // Swirl keyframes animate GPU transform, reduced motion keeps a breathing glow with !important while
     // hiding moving layers, and no legacy ::after spinner animation exists on time slots.
@@ -708,10 +701,10 @@ it("omits hover and focus tooltips on edit and conversation cards in Edits and c
       you: 1, optional: 0, working: 0, done: 1, threadOrder: 0, listLoaded: true,
       rows: [
         graphic(0, 12, "Trim awkward pause", {
-          place: "you", needs: true, tipText: "Trim awkward pause", tipMeta: "Cut 0:12 – 0:14 · 2 s", tipDetail: "Check the join.",
+          place: "you", needs: true, tipMeta: "Cut 0:12 – 0:14 · 2 s", tipDetail: "Check the join.",
         }),
         graphic(1, 30, "Punch in on reveal", {
-          place: "done", decided: true, decision: "Kept", tipText: "Punch in on reveal", tipMeta: "Zoom · 120% · Kept",
+          place: "done", decided: true, decision: "Kept", tipMeta: "Zoom · 120% · Kept",
         }),
       ],
     });

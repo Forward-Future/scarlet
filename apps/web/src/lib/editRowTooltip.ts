@@ -36,7 +36,6 @@ const QUOTE_MOST = 64;
 const SETTLED_OR_QUEUED_STATUS = new Set(["Kept", "Done", "Rejected", "Up next", "Queued"]);
 
 const percent = (value: number) => `${Math.round(value * 100)}%`;
-const seconds = (value: number) => `${Math.round(value * 10) / 10} s`;
 const quote = (text: string) => {
   const flat = text.replace(/\s+/g, " ").trim();
   return flat ? `“${flat.length > QUOTE_MOST ? `${flat.slice(0, QUOTE_MOST - 1).trimEnd()}…` : flat}”` : undefined;

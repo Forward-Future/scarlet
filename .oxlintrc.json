@@ -3,10 +3,11 @@
   // Every rule in the linter's "correctness" set is an error, except the ones below.
   "categories": { "correctness": "error" },
   "rules": {
+    // Check imports and locals. Allow callback arguments, catch bindings, discarded fields and the loop placeholder.
+    "no-unused-vars": ["error", { "args": "none", "caughtErrors": "none", "ignoreRestSiblings": true, "varsIgnorePattern": "^_$" }],
     // Off because code on main breaks them today (the count beside each, 2026-12-08). To turn one on, fix what it
     // finds and delete its line: nothing else in this file needs to change.
     "unicorn/no-useless-spread": "off", // 125
-    "no-unused-vars": "off", // 76
     "unicorn/no-new-array": "off", // 30
     "no-useless-escape": "off", // 14
     "no-control-regex": "off", // 12

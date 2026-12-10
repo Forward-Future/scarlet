@@ -1,10 +1,9 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ChromeNotFound } from "@scarlet/render";
-import { createProject, type MediaAsset, type Project } from "@scarlet/timeline";
+import { createProject, type Project } from "@scarlet/timeline";
 import { StyleGuideRecord, type Skill, type Task, type User } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { actorFor } from "./activity.js";
@@ -398,7 +397,7 @@ describe("which style guides a request uses", () => {
 
   it("gives a hand-off the guides its request named, by @mention or by id", () => {
     guide("default-look", { isDefault: true });
-    const named = guide("named-look");
+    guide("named-look");
     const byId = guide("by-id-look");
     const parent = baseTask({ instruction: "Titles in @named-look", context: { styleGuideIds: [byId.id] } } as Partial<Task>);
     const handOff = { ...parent, id: "tsk_hand", kind: "hand_off", instruction: "Make the titles", context: { checksTaskId: parent.id } } as Task;

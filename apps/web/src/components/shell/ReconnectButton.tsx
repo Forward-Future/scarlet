@@ -1,12 +1,7 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { errorMessage } from "../../lib/client";
-import { desktop, isDesktop } from "../../lib/desktop";
+import { desktop } from "../../lib/desktop";
 import { reconnectDevice } from "../../lib/linkedDevices";
-
-export async function openExternal(url: string) {
-  if (isDesktop()) await desktop.openUrl(url);
-  else window.open(url, "_blank", "noopener,noreferrer");
-}
 
 /**
  * Reconnect, wherever something of another computer shows while that computer is offline: its projects in the list, its
@@ -36,7 +31,7 @@ export function ReconnectButton({ device, name, className = "btn-quiet text-[12p
     setBusy(true); setNote("");
     try {
       const view = await reconnectDevice(device);
-      if (view.state === "signingIn" && view.authURL) { await openExternal(view.authURL); setNote("Sign in again in your browser"); }
+      if (view.state === "signingIn" && view.authURL) { await desktop.openUrl(view.authURL); setNote("Sign in again in your browser"); }
       else if (view.peers.find(p => p.id === device)?.online) onReconnected?.();
       else setNote("Still offline");
     } catch (err) { setNote(errorMessage(err)); }

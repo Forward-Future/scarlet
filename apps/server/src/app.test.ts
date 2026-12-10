@@ -991,6 +991,7 @@ describe("scarlet server", () => {
     const first = (await api<{ task: Task }>("POST", `/projects/${project.id}/tasks`, { body: { agent: "claude", instruction: "Add 3 model titles." } })).json.task;
     const second = (await api<{ task: Task }>("POST", `/projects/${project.id}/tasks`, { body: { agent: "claude", instruction: "Move titles to bottom left." } })).json.task;
     const [firstCheck, secondCheck] = checks().slice(-2);
+    expect([firstCheck?.context.checksTaskId, secondCheck?.context.checksTaskId]).toEqual([first.id, second.id]);
 
     // Learning checks run one at a time, so the second waits until the first finishes and then sees its rules.
     expect((await api<{ task: Task | null }>("POST", `/hosts/${host.id}/claim`, { body: { taskId: firstCheck!.id } })).json.task?.id).toBe(firstCheck!.id);

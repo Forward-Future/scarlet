@@ -41,7 +41,7 @@ import { appLog } from "../../lib/appLog";
 import { clock as clockLabel, compactClockRange, lengthLabel, parseTimestamp, plural, preciseRange, distinctClock } from "../../lib/format";
 import { buildDisplayClock, formatDisplayRange } from "../../lib/timelineDisplayClock";
 import { listMoments, momentRange } from "../../lib/editMoments";
-import { inListOrder, reviewStops, rowAfter, rowBeside, rowPlace, rowsOfTab, sectionStops, stopsShown, tabShown, type ListOrder, type ReviewStop } from "../../lib/reviewTabs";
+import { reviewStops, rowAfter, rowBeside, rowPlace, rowsOfTab, tabShown, type ListOrder, type ReviewStop } from "../../lib/reviewTabs";
 import { editFocus, editKindWord, editRowTitle } from "../../lib/editKind";
 import { player } from "../../lib/player";
 import { expandCut } from "../../lib/expandedCut";
@@ -146,17 +146,13 @@ export function Workspace() {
   const dragActive = useFileDragActive();
   const { over: chatDropping, dropProps: chatDropProps } = useFileDropTarget(
     paths => attachFiles(current.id, paths.map(path => ({ path }))),
-    files => attachFiles(current.id, Array.from(files)),
-    { ignoreChildLeave: true },
   );
   const addPathsToMedia = (paths: string[]) => { void uploads.startPaths(paths); setPanel("media"); };
-  const addFilesToMedia = (files: FileList) => { uploads.start(files); setPanel("media"); };
   // Files let go anywhere else in the workspace (the edits column, the Transcript, the chat's heading) are footage for
   // Media, as on the player: only the chat itself attaches them to the next message.
-  const { over: workspaceDropping, dropProps: workspaceDropProps } = useFileDropTarget(
-    paths => addPathsToMedia(paths), files => addFilesToMedia(files), { ignoreChildLeave: true });
+  const { over: workspaceDropping, dropProps: workspaceDropProps } = useFileDropTarget(addPathsToMedia);
   const importing = useImportCount(current.id);
-  const importFailed = uploads.items.some(item => item.state === "error");
+  const importFailed = uploads.items.length > 0;
   // What the menu is marked for from Learnings; Media and Export bubble their own marks onto ⋯ inside SimpleHeader.
   const toLearn = useProjectStore(s => learningsToReview(s.current?.learnings));
   const { notice, local } = useImportTranscription();
@@ -294,7 +290,6 @@ export function Workspace() {
       || (item.task.resumeRootId && item.task.resumeRootId === selectedPendingSpot.taskId));
     if (!inList) setSelectedPendingSpot(undefined);
   }, [selectedPendingSpot, pendingRequests]);
-  rail.setDoneOpen(railOpen.done);
   rail.setRevisionDisplay(sendingRevision);
   const railView = rail.view();
   const rootOf = useMemo(() => requestRoots(tasks), [tasks]);
@@ -840,7 +835,7 @@ export function Workspace() {
       await approveReview(pass, decidedNow, false);
       return;
     }
-    // Keeping goes on down Needs review's waiting rows, closing once none remain without opening Safe edits.
+    // Keeping goes on down Needs review's waiting rows, closing once none remain.
     const view = rail.view();
     const currentCallRow = passThread ? view.findForCall(passThread.id, listening.index) : undefined;
     const waits = view.sections.you.filter(r => isSteppableRailRow(r) && (r.needs || r.asks));
@@ -1349,18 +1344,6 @@ export function Workspace() {
   } else if (openRailRow?.section && (openRailRow.section !== "working" || !openSectionBeforeWork.current.section)) {
     openSectionBeforeWork.current = { key: openItemRootKey, section: openRailRow.section };
   }
-  // The safe edit after the open one, kept through its revision: by the time `onSent` calls `moveOnFromRevised` the edit is
-  // Working's (as `openSectionBeforeWork`). Once the edit is Working's it has no
-  // place in Safe edits, and going on from nowhere went up to what needs review (2026-11-29, the editor found it jarring).
-  const nextSafeBeforeWork = useRef<{ key?: string; railKey?: string; open?: () => void }>({});
-  if (openItemRootKey && openRailRow?.section === "low" && reviewingEdit && !revisingEdit(reviewingEdit)) {
-    const safe = railView.sections.low.filter(r => !!r.open && !r.rejected && !r.skipped);
-    const at = safe.findIndex(r => r.key === openRailRow.key);
-    const next = at >= 0 ? safe[at + 1] : undefined;
-    nextSafeBeforeWork.current = { key: openItemRootKey, railKey: next?.key, open: next?.open };
-  } else if (!openItemRootKey || openItemRootKey !== nextSafeBeforeWork.current.key || !reviewingEdit || !revisingEdit(reviewingEdit)) {
-    nextSafeBeforeWork.current = {};
-  }
   // When the open edit belongs to a continuous B-roll section (multiple contiguous B-roll clips treated as one line item),
   // expose its full section range, members, and earliest originating change for timeline highlight, playback, Before, Revise, and Reject.
   const openContinuousBroll = useMemo(() => {
@@ -1796,11 +1779,10 @@ export function Workspace() {
   // The waiting pass's calls and flagged edits together, in the order Needs review lists them: by time, as its rows lead
   // with their times (the editor's call, 2026-11-24).
   const passForYouItems = pass && passThread ? passForYouOrder(
-    allCalls.map(call => ({ call, at: listedAt.get(call.index) ?? call.start, num: callNo.get(call.index), waiting: waiting(call) })),
+    allCalls.map(call => ({ call, at: listedAt.get(call.index) ?? call.start, waiting: waiting(call) })),
     passEditList.filter(e => !!e.check).map(edit => ({
-      edit, at: (edit as ThreadEdit).at ?? edit.range.start, num: passEditNum(edit), waiting: !passReviewed(edit) && !passRevising(edit),
+      edit, at: (edit as ThreadEdit).at ?? edit.range.start, waiting: !passReviewed(edit) && !passRevising(edit),
     })),
-    false,
   ) : [];
   const { decidedCallEditKeys } = useMemo(
     () => decidedPassCalls(pass && passThread?.id === focusThread?.id ? undefined : focusThread, threadEdits, threadTimeline.rejected, threadTimeline.keptCalls),
@@ -1819,33 +1801,29 @@ export function Workspace() {
   const passEditRows = useMemo(() => passThread?.id === focusThread?.id && threadTimeline.edits.length > 0 && threadTimeline.moments
     ? threadTimeline.moments.map(m => m.edits) : listMoments(passEdits).map(m => m.edits) as ThreadEdit[][],
   [passThread?.id, focusThread?.id, threadTimeline.edits.length, threadTimeline.moments, passEdits]);
-  const callStops = () => allCalls.map(call => ({ call, at: listedAt.get(call.index) ?? call.start, num: callNo.get(call.index),
+  const callStops = () => allCalls.map(call => ({ call, at: listedAt.get(call.index) ?? call.start,
     place: waiting(call) ? "you" as const : !sentBack(call.index) ? "done" as const : asksEditor(cutRuns.get(call.index)) ? "you" as const : "working" as const }));
   type Stop = ReviewStop<ThreadEdit, Call>;
-  /** The focused request's stops: its rows of edits, the pass's calls when it is the pass's, and what was rejected. */
+  /** The focused request's stops: its rows of edits and any calls from the waiting pass. */
   const focusStopsNow = (): Stop[] => reviewStops({
     rows: editsByRow,
     place: row => rowPlace(row, { waits: waitsOrAsks, sent: e => !!revisingEdit(e),
       kept: e => reviewed(e) || decidedCallEditKeys.has(editKey(e)) }),
-    num: passIsFocus ? passEditNum : undefined,
     calls: passIsFocus ? callStops() : [],
-    gone: threadTimeline.rejected.map(e => ({ at: e.range.start, num: passIsFocus ? passEditNum(e) : undefined })),
   });
   /** The waiting pass's stops, also while the timeline is on another request. */
   const passStopsNow = (): Stop[] => passIsFocus ? focusStopsNow() : reviewStops({
     rows: passEditRows,
     place: row => rowPlace(row, { waits: passWaitsOrAsks, sent: e => !!passRevising(e), kept: e => passReviewed(e) }),
-    num: passEditNum, calls: callStops(),
-    gone: (passThread ? rejectedPassEdits : noEdits).map(e => ({ at: e.range.start, num: passEditNum(e) })),
+    calls: callStops(),
   });
   // A pass's lists go by time, the order their rows are drawn in, so ↑ ↓ and Keep step down the list; any other
   // request's keep the order its edits are listed in.
-  const focusOrder: ListOrder = threadTimeline.moments ? { numbers: false } : undefined;
-  const passOrder: ListOrder = { numbers: false };
+  const focusOrder: ListOrder = threadTimeline.moments ? "time" : "listed";
   // Every request's rows are in the column of edits, each under one of its parts.
   const focusStops = reviewingEdit ? focusStopsNow() : [];
   const hereStop = reviewingEdit ? focusStops.find(stop => stop.row?.includes(reviewingEdit)) : undefined;
-  const here = reviewingEdit ? { at: reviewingEdit.at ?? reviewingEdit.range.start, num: passIsFocus ? passEditNum(reviewingEdit) : undefined } : undefined;
+  const here = reviewingEdit ? { at: reviewingEdit.at ?? reviewingEdit.range.start } : undefined;
   // The edit open is a low-risk row of the column: one Scarlet didn't flag that the editor hasn't decided. One just
   // rejected is no row any more: it is low risk if Scarlet hadn't flagged it, unless Working or Done is the list shown.
   const onLowRisk = openRailRow ? openRailRow.section === "low"
@@ -1864,7 +1842,7 @@ export function Workspace() {
   function editBeside(delta: number): { edit: ThreadEdit } | { call: Call } | undefined {
     if (!reviewingEdit) return undefined;
     // ↑ and ↓ step through the part of the column the open row is in.
-    return stopTarget(rowBeside(sectionStops(focusStops, focusList, onLowRisk, focusOrder), hereStop, here!, delta, focusOrder),
+    return stopTarget(rowBeside(rowsOfTab(focusStops, onLowRisk ? "optional" : tabShown(focusList), focusOrder), hereStop, here!, delta),
       row => row.find(waitsOrAsks) ?? row[0]!);
   }
   function stepInRail(delta: 1 | -1) {
@@ -1912,9 +1890,9 @@ export function Workspace() {
     if (!pass || !passThread) return undefined;
     // The rows of the tab the pass's block shows, a call or an edit. From nothing, ↓ starts on its first row and ↑ on its last.
     const stops = passStopsNow();
-    const list = stopsShown(stops, passList, passOrder);
+    const list = rowsOfTab(stops, tabShown(passList), "time");
     const next = openCall
-      ? rowBeside(list, stops.find(stop => stop.call?.index === openCall.index), { at: listedAt.get(openCall.index) ?? openCall.start, num: callNo.get(openCall.index) }, delta, passOrder)
+      ? rowBeside(list, stops.find(stop => stop.call?.index === openCall.index), { at: listedAt.get(openCall.index) ?? openCall.start }, delta)
       : delta > 0 ? list[0] : list.at(-1);
     return stopTarget(next, row => row.find(passWaitsOrAsks) ?? row[0]!);
   }
@@ -1923,9 +1901,9 @@ export function Workspace() {
   const waitingStops = rowsOfTab(focusStops, "you", focusOrder).filter(stillWaits(waitsOrAsks));
   // Keep on a low-risk row goes to the next low-risk row, wrapping to the earlier ones; on any other
   // row to the next one that waits, wrapping to the earlier ones.
-  const lowStops = inListOrder(focusStops.filter(stop => stop.place === "optional" && !!stop.row), focusOrder);
+  const lowStops = rowsOfTab(focusStops, "optional", focusOrder);
   const afterKeep = !reviewingEdit ? undefined
-    : rowAfter(onLowRisk ? lowStops : waitingStops, hereStop, here!, focusOrder);
+    : rowAfter(onLowRisk ? lowStops : waitingStops, hereStop, here!);
   // Keep reaches a moment as ↑ ↓ do: whole, at the edit it is named for, however much of it is kept already. The
   // first of its edits still to keep would open alone and unfold the moment.
   const momentLead = (edit: ThreadEdit) => threadTimeline.moments ? editsByRow.find(row => row.includes(edit))?.[0] ?? edit : edit;
@@ -1935,9 +1913,9 @@ export function Workspace() {
   // Keep or Reject edit on a call goes on the same way: to the next row in Needs review's list.
   const openStops = listening && pass ? passStopsNow() : [];
   const callHereStop = listening ? openStops.find(stop => stop.call?.index === listening.index) : undefined;
-  const callHere = listening ? { at: listedAt.get(listening.index) ?? listening.cut.start, num: callNo.get(listening.index) } : undefined;
-  const passWaitingStops = rowsOfTab(openStops, "you", passOrder).filter(stillWaits(passWaitsOrAsks));
-  const afterCallDecision = !listening || !pass ? undefined : rowAfter(passWaitingStops, callHereStop, callHere!, passOrder);
+  const callHere = listening ? { at: listedAt.get(listening.index) ?? listening.cut.start } : undefined;
+  const passWaitingStops = rowsOfTab(openStops, "you", "time").filter(stillWaits(passWaitsOrAsks));
+  const afterCallDecision = !listening || !pass ? undefined : rowAfter(passWaitingStops, callHereStop, callHere!);
   const nextAfterCallDecision = stopTarget(afterCallDecision, row => row.find(passWaitsOrAsks) ?? row[0]!);
   const onCall = !!openCall && !openCallBack && !reviewingEdit;
   const upcomingCall = onCall ? (nextAfterCallDecision && "call" in nextAfterCallDecision ? nextAfterCallDecision.call : undefined) : nextCallAfterKeep;
@@ -2016,7 +1994,7 @@ export function Workspace() {
     // An editor can open a cold card before its row is reached. Finish that audition file while its stream plays.
     if (openCall && (!openCallBack || returningCall) && !conflict) addCall(openCall);
     if (reviewingEdit) addEdit(reviewingEdit, focusThread, threadEdits);
-    // Follow the same cross-request order as the review column, including folded Safe edits.
+    // Follow the same cross-request order as the review column, respecting whether Done is folded.
     // Only calls and removals need a separate Before/After plan. Other rows share the working stream.
     const byThread = new Map(threads.map(thread => [thread.id, thread]));
     const rows = [...railView.sections.you, ...railView.sections.low].filter(isSteppableRailRow);
@@ -2155,9 +2133,8 @@ export function Workspace() {
     if (next) { next.open?.(); return; }
     closeEdit();
   }
-  // Sending a revision from Needs review or Safe edits closes the card and keeps you at
-  // that spot on the timeline instead of jumping across the video to a different edit. From Done or Working it stays
-  // linked until you scrub away, so v2 pops back if you wait there and lands quietly if you moved on.
+  // Revising a waiting or auto-applied edit closes its card at the current timeline position.
+  // A kept or working edit stays linked until the editor scrubs away.
   function moveOnFromRevised() {
     openingPaused.current = !player.isPlaying();
     try {
@@ -3113,7 +3090,6 @@ export function Workspace() {
         isMarker: false,
         on: activePendingSpot?.task.id === task.id,
         version: 0,
-        tipText: fullText || label,
         tipMeta: noTime?.full ?? (display.end > display.start ? `${preciseRange(display.start, display.end)} · ${lengthLabel(display.end - display.start)}` : clockLabel(display.start)),
         logControl: "open-edit",
         logLabel: "Working edit",
@@ -3926,7 +3902,7 @@ export function Workspace() {
           </div>
         </ChatRail>
         <Dropzone className="workspace-stage simple-stage" label="Add to project media" notice={notice} hint="Drop here to add to media"
-          lit={workspaceDropping} onPaths={addPathsToMedia} onFiles={addFilesToMedia}>
+          lit={workspaceDropping} onPaths={addPathsToMedia}>
           {notesMode && <NotesModeHeader name={chosenSource!.name} notes={fileNotes.get(chosenSource!.id)?.length ?? 0} onBack={backToVideo} />}
           {/* An applied cut plays on the version before it, where the working cut's times don't hold, and a suggestion's
               dots are all its own: neither has dots beside its band. */}

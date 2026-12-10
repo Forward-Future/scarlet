@@ -436,22 +436,6 @@ export function timelineZoomWheelHint(binding: WheelZoomBinding, mac = isMacPlat
   return `${formatWheelZoom(binding, mac)} or pinch over the timeline to zoom`;
 }
 
-/** Plain-English summary shown under the Timeline scrolling controls in Settings. */
-export function timelineScrollSummary(wheelZoom: WheelZoomBinding, wheelPan: WheelPanBinding, mac = isMacPlatform()): string {
-  const panPhrase = wheelPan === "scroll"
-    ? "Normal scroll moves along the timeline"
-    : wheelPan === "sideways"
-      ? "Sideways scroll moves along the timeline"
-      : `${formatWheelPan(wheelPan, mac)} moves along the timeline`;
-  const zoomPhrase = wheelZoom === "scroll"
-    ? "normal scroll zooms"
-    : wheelZoom === "off"
-      ? "trackpad pinch zooms"
-      : `${formatWheelZoom(wheelZoom, mac)} zooms`;
-  const pinchSuffix = wheelZoom === "off" ? "" : " Trackpad pinch always zooms.";
-  return `${panPhrase}, and ${zoomPhrase}.${pinchSuffix}`;
-}
-
 /** Human-readable label for tooltips and badges (e.g. "K", "Shift L", "⌘ J", "Ctrl+J"). */
 export function formatBinding(binding: string | null | undefined, mac = isMacPlatform()): string {
   if (!binding) return "";

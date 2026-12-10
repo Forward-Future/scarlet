@@ -22,10 +22,9 @@ jobs:
           # several times as long there as anywhere else. They run sharded beside the rest.
           - name: Windows
             os: windows-latest
-            part: rest
             rust: always
     env:
-      RUST_TESTS: ${{ matrix.rust == 'always' || (matrix.rust == 'push' && github.event_name == 'push') }}
+      RUST_TESTS: ${{ matrix.rust == 'always' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
