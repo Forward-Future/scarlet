@@ -1,24 +1,50 @@
 import { createdMixOf, offersExport, type TaskEvent } from "@scarlet/shared";
 import { clock } from "./format";
 import { pendingMediaWaits, readsPlain, taskActivityLabel, TIDYING, toolName, waitingFor } from "./taskActivity";
-import { noteText } from "./taskRun";
+
+export const activityKey = (text: string) => text.trim().replace(/\s+/g, " ").replace(/[.!?…]+$/, "").toLowerCase();
 
 const DIALOGUE_APPLY_PROGRESS = /^(?:I[’']m applying the dialogue decisions to the timeline|Applying the dialogue cuts)\.?$/i;
 
-/**
- * What Scarlet is doing this moment, in a few plain words: the one line a working request shows under its heading.
- *
- * It is the latest thing the run did, so it changes every few seconds while Scarlet works: a call on the project said
- * as the work it is ("Reading the dialogue at 12:34", "Checking how 4 joins sound", "Listening to the cut at 2:47"), or Scarlet's
- * own latest sentence when that came after. Counts the engine keeps in the background, such as the pages of a scan or
- * how far the checked joins reach, say nothing Scarlet is doing and are passed over, and so is a saved edit: it is a
- * result, and the call that made it said what Scarlet was doing. `aim` is what Scarlet opened with (`runAim`'s `note`), which
- * reads once above this line and is not repeated on it.
- *
- * On 2026-11-10 a dialogue pass made over 100 calls in its first 9 minutes and wrote 4 sentences, so its stages read
- * as stuck between them. This line changed about every 15 seconds there.
- */
-export function runNow(events: readonly TaskEvent[], aim?: string, callTime?: CallTime): string | undefined {
+/** The activity field is a short action. A progress message can also carry a decision or a final reply. */
+function reportedActivity(value: unknown) {
+  if (typeof value !== "string") return;
+  const label = value.trim();
+  if (label === "Handing off" || label.length > 48 || !/^[\p{L}][\p{L}’-]*(?: [\p{L}][\p{L}’-]*)?$/u.test(label)) return;
+  return label;
+}
+
+/** The same work labels feed the live line and the list of earlier activities. */
+export function workActivity(event: TaskEvent, callTime?: CallTime): string | undefined {
+  if (event.type === "log" && event.data?.kind === "editor_progress") {
+    if (event.data.scanPage || event.data.reviewCounter || offersExport(event) || createdMixOf(event)) return;
+    return reportedActivity(event.data.activity);
+  }
+  if (event.type !== "tool") return;
+  const name = toolName(event);
+  if (name === "learning_suggest") return;
+  if (name === "task_log") {
+    const input = event.data?.input;
+    return input && typeof input === "object" && "activity" in input ? reportedActivity(input.activity) : undefined;
+  }
+  return toolWords(name, event.data?.input, callTime) ?? taskActivityLabel(event);
+}
+
+/** A heading can recur with a new result. Only crossing into a different stage ends the previous action. */
+function startsStage(events: readonly TaskEvent[], index: number) {
+  const stage = events[index]?.data?.stage;
+  if (typeof stage !== "string") return false;
+  for (let i = index - 1; i >= 0; i--) {
+    const previous = events[i]!;
+    if (previous.type === "log" && previous.data?.kind === "editor_progress" && typeof previous.data.stage === "string") {
+      return activityKey(previous.data.stage) !== activityKey(stage);
+    }
+  }
+  return true;
+}
+
+/** Keep the current action through commentary, save receipts and background counters. */
+export function runNow(events: readonly TaskEvent[], callTime?: CallTime): string | undefined {
   const waits = pendingMediaWaits(events);
   // Waits that ended after the moment the walk back has reached: a wait that began before them is over.
   const ended = new Set<string>();
@@ -28,18 +54,8 @@ export function runNow(events: readonly TaskEvent[], aim?: string, callTime?: Ca
     switch (event.type) {
       case "answer": return "Reading your answer";
       case "tool": {
-        const name = toolName(event);
-        if (name === "task_log") {
-          const input = event.data?.input;
-          const said = input && typeof input === "object" && "text" in input && typeof input.text === "string" ? spoken(input.text, aim) : undefined;
-          if (said) return said;
-          continue;
-        }
-        // A rule Scarlet picked up is offered in Learnings, and nothing about it is in the chat.
-        if (name === "learning_suggest") continue;
-        const wait = waitingFor(event, waits);
-        if (wait) return taskActivityLabel(event, waits);
-        const words = toolWords(name, event.data?.input, callTime) ?? taskActivityLabel(event);
+        if (waitingFor(event, waits)) return taskActivityLabel(event, waits);
+        const words = workActivity(event, callTime);
         if (words) return words;
         continue;
       }
@@ -59,7 +75,7 @@ export function runNow(events: readonly TaskEvent[], aim?: string, callTime?: Ca
           if (event.data?.done || ended.has(key)) continue;
           return taskActivityLabel(event);
         }
-        if (kind && kind !== "editor_progress") continue;
+        if (kind !== "editor_progress") continue;
         if (event.data?.scanPage || typeof event.data?.reviewCounter === "string" || offersExport(event) || createdMixOf(event)) continue;
         if (DIALOGUE_APPLY_PROGRESS.test(event.text.trim())) {
           // dialogue_apply_cuts has a richer tool label ("Saving 8 cuts in 23:05–26:40");
@@ -67,8 +83,9 @@ export function runNow(events: readonly TaskEvent[], aim?: string, callTime?: Ca
           if (events.slice(0, i).some(prev => prev.type === "tool" && toolName(prev) === "dialogue_apply_cuts")) continue;
           return "Applying the dialogue cuts";
         }
-        const said = spoken(event.text, aim);
-        if (said) return said;
+        const activity = workActivity(event);
+        if (activity) return activity;
+        if (startsStage(events, i)) return;
         continue;
       }
       default: continue;
@@ -100,32 +117,12 @@ export function waitingOnHandOff(events: readonly TaskEvent[]): boolean {
   return false;
 }
 
-/** The number of the call Scarlet made about a pass's cut, when it has asked the editor about that cut. */
 /** Where a call of the waiting pass is in the video, as its row and its tag say it. A cut Scarlet hasn't asked about has none. */
 export type CallTime = (changeId: unknown, index: number) => number | undefined;
-
-/** Scarlet's own words, unless they are what it opened with, which reads above this line (`runAim`'s `note`). */
-function spoken(text: string, aim?: string) {
-  const said = noteText(text);
-  return said && said !== aim ? said : undefined;
-}
 
 const num = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 const field = (input: object, key: string) => key in input ? (input as Record<string, unknown>)[key] : undefined;
 const count = (value: unknown) => Array.isArray(value) ? value.length : undefined;
-
-/** Clip a quoted title cleanly at a word boundary so live status never cuts off mid-word. */
-function clipQuoted(text: string, max: number): string {
-  const clean = text.replace(/\s+/g, " ").trim();
-  if (clean.length <= max) return clean;
-  const cut = clean.slice(0, max - 1);
-  const space = cut.lastIndexOf(" ");
-  let clipped = space > max * 0.5 ? cut.slice(0, space) : cut;
-  const openParen = clipped.lastIndexOf("(");
-  if (openParen > max * 0.4 && clipped.lastIndexOf(")") < openParen) clipped = clipped.slice(0, openParen);
-  clipped = clipped.replace(/[\s([,;:\-–—]+$/, "");
-  return `${clipped || cut.trim()}…`;
-}
 
 /** A span of the recording, "1:02–1:10", or the moment it starts at. */
 function span(input: object, from = "start", to = "end") {
@@ -150,20 +147,11 @@ function toolWords(name: string, raw: unknown, callTime?: CallTime): string | un
       return !from ? "Reading the dialogue from the start" : `Reading the dialogue at ${clock(from)}`;
     }
     case "transcript_get": return `Reading the transcript${span(input, "from", "to")}`;
-    case "transcript_search": {
-      const query = field(input, "query");
-      return typeof query === "string" && query.trim() ? `Searching the transcript for “${query.trim().slice(0, 40)}”` : "Searching the transcript";
-    }
-    case "transcript_fix": {
-      const replace = field(input, "replace");
-      return typeof replace === "string" && replace.trim() ? `Writing “${replace.trim().slice(0, 40)}” in the transcript` : "Correcting the transcript";
-    }
+    case "transcript_search": return "Searching the transcript";
+    case "transcript_fix": return "Correcting the transcript";
     case "media_frame": return `Looking at the picture${span(input, "t")}`;
     case "timeline_frame": return "Looking at the edit";
-    case "screen_text": {
-      const query = field(input, "query");
-      return typeof query === "string" && query.trim() ? `Searching the screen for “${query.trim().slice(0, 40)}”` : `Reading the text on screen${span(input, "from", "to")}`;
-    }
+    case "screen_text": return `Reading the text on screen${span(input, "from", "to")}`;
     case "screen_motion": return `Watching where the screen changes${span(input, "from", "to")}`;
     case "screen_reading": return `Finding where the screen is read aloud${span(input, "from", "to")}`;
     case "faces": return `Finding where the faces are${span(input, "from", "to")}`;
@@ -199,18 +187,8 @@ function toolWords(name: string, raw: unknown, callTime?: CallTime): string | un
     case "dialogue_revise_cut": return "Moving the cut";
     case "timeline_get": case "timeline_summary": case "timeline_at": return "Looking at the timeline";
     case "timeline_transcript": return "Reading the video’s words";
-    case "timeline_propose": {
-      const label = field(input, "description");
-      return typeof label === "string" && label.trim() && readsPlain(label)
-        ? `Saving “${clipQuoted(label, 48)}”`
-        : "Making the edit";
-    }
-    case "graphic_render": {
-      const label = field(input, "name");
-      return typeof label === "string" && label.trim() && readsPlain(label)
-        ? `Drawing “${clipQuoted(label, 40)}”`
-        : "Drawing a graphic";
-    }
+    case "timeline_propose": return "Saving the edit";
+    case "graphic_render": return "Drawing a graphic";
     case "hand_off": {
       const kind = field(input, "type");
       return typeof kind === "string" && kind.trim() && readsPlain(kind)
@@ -221,10 +199,7 @@ function toolWords(name: string, raw: unknown, callTime?: CallTime): string | un
     case "timeline_switch_cameras": return "Switching camera angles";
     case "multicam_analyze": return "Matching speakers to cameras";
     case "timeline_framing": return field(input, "preview") === true ? "Trying a framing" : "Framing the picture";
-    case "version_create": {
-      const label = field(input, "name");
-      return typeof label === "string" && label.trim() ? `Creating mix “${label.trim().slice(0, 40)}”` : "Creating a new mix";
-    }
+    case "version_create": return "Creating a new mix";
     case "edits_list": return "Checking your edits";
     case "edit_manage": return "Updating an edit";
     case "mix_list": return "Checking your mixes";

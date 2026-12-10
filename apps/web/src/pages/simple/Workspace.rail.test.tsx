@@ -357,15 +357,15 @@ describe("the workspace and its column of edits", () => {
     expect(resumeEditing).toHaveBeenCalledExactlyOnceWith(PRJ);
   });
 
-  it("keeps results with their own open edit and shares its live step with the Working list", async () => {
+  it("keeps activities with their own open edit and shares its live step with the Working list", async () => {
     const { db, data } = setupReview();
     const task = { ...db.tasks.find(t => t.id === "task_running")!, instruction: "Join the two recordings." };
     const other = { ...task, id: "captions", instruction: "Caption the interview." };
-    const progress = (stage: string, stageResult: string, text: string) =>
-      ({ type: "log" as const, text, data: { kind: "editor_progress", stage, stageResult } });
-    const sync = progress("Camera and screen", "Synced both pairs.", "Checking both cameras.");
-    const join = progress("At the cutoff", "Joined the recordings.", "Checking for repeated lines.");
-    const captions = progress("Guest names", "Added both names.", "Checking the spelling.");
+    const progress = (stage: string, stageResult: string, activity: string) =>
+      ({ type: "log" as const, text: stageResult, data: { kind: "editor_progress", stage, stageResult, activity } });
+    const sync = progress("Camera and screen", "Synced both pairs.", "Checking cameras");
+    const join = progress("At the cutoff", "Joined the recordings.", "Checking repeats");
+    const captions = progress("Guest names", "Added both names.", "Checking spelling");
     useProjectStore.setState({ current: { ...data, tasks: [task, other], changes: [], notes: [],
       taskEvents: { [task.id]: [sync], [other.id]: [captions] } } });
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
@@ -374,19 +374,19 @@ describe("the workspace and its column of edits", () => {
     const shown = () => container.querySelector("#conversation-panel .request-stages")!;
     expect(shown()).toBeNull();
     await click(row(task.id));
-    expect(shown().textContent).toContain(sync.text);
+    expect(shown().textContent).toContain(sync.data.activity);
     await act(async () => useProjectStore.getState().applyEvent({ type: "task.event", taskId: task.id, projectId: PRJ, event: join }));
-    expect(shown().textContent).toContain(sync.data.stageResult);
+    expect(shown().textContent).not.toContain(sync.data.stageResult);
     expect(shown().textContent).toContain(sync.data.stage);
-    expect(shown().textContent).toContain(join.data.stageResult);
-    expect(shown().textContent).not.toContain(sync.text);
+    expect(shown().textContent).not.toContain(join.data.stageResult);
+    expect(shown().textContent).not.toContain(sync.data.activity);
     expect(shown().textContent).not.toContain(captions.data.stage);
-    expect(shown().querySelector("[role=status]")?.textContent).toBe(join.text);
+    expect(shown().querySelector("[role=status]")?.textContent).toBe(join.data.activity);
     // Expanding a completed stage reveals its concise update history.
     await act(async () => shown().querySelector<HTMLButtonElement>(".stage-updates-toggle")!.click());
-    expect(shown().textContent).toContain("Checking both cameras");
+    expect(shown().textContent).toContain(sync.data.activity);
     await click('[aria-label="Back to Edits"]');
-    expect(container.querySelector(row(task.id))?.textContent).toContain(join.text);
+    expect(container.querySelector(row(task.id))?.textContent).toContain(join.data.activity);
     await click(row(other.id));
     expect(shown().textContent).toContain(captions.data.stage);
     expect(shown().textContent).not.toContain(sync.data.stageResult);
@@ -895,7 +895,7 @@ describe("the workspace and its column of edits", () => {
     const task = Task.parse({ id: "batch", projectId: PRJ, kind: "edit", agent: "claude", state: "running",
       instruction: "Edit the interview", createdBy: { type: "human", name: "Editor" }, changeIds: changes.map(c => c.id),
       createdAt: "2026-11-24T10:00:00.000Z" });
-    const step = { type: "log" as const, text: "Looking up sources", data: { kind: "editor_progress", stage: "Illustrations" } };
+    const step = { type: "log" as const, text: "Selected the first source.", data: { kind: "editor_progress", stage: "Illustrations", activity: "Checking sources" } };
     vi.mocked(api.threadEdits).mockResolvedValue({ version: data.project.head!, edits: changes.map((c, i) => ({
       changeId: source === "separate saves" ? c.id : "earlier-" + i, spot: 0, label: i ? "Title" : "Cut", range: { start: i * 4, end: i * 4 + 2 },
       previous: [], reason: i ? "Name the speaker." : "Removed a false start.", check: i ? undefined : "Check the join.",
@@ -909,7 +909,7 @@ describe("the workspace and its column of edits", () => {
     expect(panel.textContent).not.toContain(task.instruction);
     expect(panel.querySelector(".request-stages")).toBeNull();
     await click(".original-request");
-    expect(panel.querySelector(".request-stages")?.textContent).toContain(step.text);
+    expect(panel.querySelector(".request-stages")?.textContent).toContain(step.data.activity);
     await click(".original-request");
     const asking = { ...task, state: "waiting_for_user" as const, question: "What style should the graphics use?" };
     await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, tasks: [asking] } })));

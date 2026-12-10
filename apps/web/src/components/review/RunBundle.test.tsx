@@ -103,34 +103,30 @@ it("offers a report after a quiet minute, resetting on new activity or a retry a
   }
 });
 
-it("shows concise stages with titles, results, expandable history, and Stop only in an open conversation", () => {
+it("keeps results in finished history and shows only activities and Stop while working", () => {
   const onStop = vi.fn();
   const onExpandHistory = vi.fn();
   const headings = ["Cold open", "Voice level", "Guest names", "Theme music", "End credits"];
   const events: TaskEvent[] = headings.map(stage => ({
-    type: "log", text: "Checking the guest spelling.", data: { kind: "editor_progress", stage, stageResult: `Finished the ${stage.toLowerCase()}.` },
+    type: "log", text: "I corrected the guest name.", data: { kind: "editor_progress", stage, activity: "Checking spelling", stageResult: `Finished the ${stage.toLowerCase()}.` },
   }));
   const props = { task: { ...task, state: "running" as const }, events, changes: [], onStop, onExpandHistory };
   const view = render(<RunBundle {...props} showStages />);
-  const results = headings.slice(0, -1).map(stage => `Finished the ${stage.toLowerCase()}.`);
-  const stages = () => [...view.host.querySelectorAll(".completed-result")].map(n => n.textContent);
-  expect(stages()).toEqual(results.slice(1));
+  const stages = () => [...view.host.querySelectorAll(".stage-title")].map(n => n.textContent);
   // Completed stages keep their title quietly while only the active stage has a bold heading and Stop.
-  expect([...view.host.querySelectorAll(".stage-title")].map(n => n.textContent)).toEqual(headings.slice(1, -1));
+  expect(stages()).toEqual(headings.slice(1, -1));
   expect(view.host.querySelectorAll(".stage-heading strong")).toHaveLength(1);
   expect(view.host.querySelector(".stage-heading strong")?.textContent).toBe("End credits");
-  expect(view.host.querySelector(".completed-result")?.getAttribute("title")).toBe(results[1]);
-  // The active stage preserves its reported result alongside the live step.
-  expect(view.host.querySelector("[aria-current=step] .stage-result")?.textContent).toBe("Finished the end credits.");
-  expect(view.host.querySelector("[aria-current=step] [role=status]")?.textContent).toBe("Checking the guest spelling.");
+  expect(view.host.textContent).not.toMatch(/Finished the|corrected the guest/);
+  expect(view.host.querySelector("[aria-current=step] [role=status]")?.textContent).toBe("Checking spelling");
   expect(view.host.querySelectorAll(".req-mark[data-state=working]")).toHaveLength(1);
   const more = view.host.querySelector<HTMLButtonElement>(".request-stages > button[aria-expanded]")!;
   expect(more.textContent).toBe("1 earlier stage");
   act(() => more.click());
-  expect(stages()).toEqual(results);
+  expect(stages()).toEqual(headings.slice(0, -1));
   expect(view.host.querySelectorAll(".stage-heading strong")).toHaveLength(1);
   act(() => more.click());
-  expect(stages()).toEqual(results.slice(1));
+  expect(stages()).toEqual(headings.slice(1, -1));
   expect(view.host.querySelectorAll(".run-stop")).toHaveLength(1);
   act(() => view.host.querySelector<HTMLButtonElement>(".run-stop")!.click());
   expect(onStop).toHaveBeenCalledOnce();
@@ -145,6 +141,8 @@ it("shows concise stages with titles, results, expandable history, and Stop only
   act(() => historyToggle.click());
   expect(onExpandHistory).toHaveBeenCalledOnce();
   expect(view.host.querySelectorAll(".request-stages.is-history ol > li")).toHaveLength(5);
+  expect([...view.host.querySelectorAll(".completed-result")].map(n => n.textContent))
+    .toEqual(headings.map(stage => `Finished the ${stage.toLowerCase()}.`));
   view.unmount();
 });
 
@@ -156,10 +154,11 @@ it("surfaces handed-off work as an active stage with live steps and capped recen
     createdAt: "2026-12-05T23:06:31.424Z", startedAt: "2026-12-05T23:06:31.424Z",
   };
   const handOffEvents: TaskEvent[] = [
-    { id: "h1", type: "change", at: "2026-12-05T23:11:00.000Z", text: "Applied change chg_1: Placed NSA advisory" },
-    { id: "h2", type: "change", at: "2026-12-05T23:12:00.000Z", text: "Applied change chg_2: Placed Anthropic lattice paper" },
-    { id: "h3", type: "change", at: "2026-12-05T23:13:00.000Z", text: "Applied change chg_3: Framed Matt beside the DeepMind paper" },
-    { id: "h4", type: "change", at: "2026-12-05T23:14:00.000Z", text: "Applied change chg_4: Placed Google DeepMind working paper" },
+    { type: "tool", text: "timeline_get" },
+    { type: "tool", text: "media_list" },
+    { type: "tool", text: "graphic_get" },
+    { type: "change", text: "Applied change chg_3: Framed the speaker beside the paper" },
+    { type: "tool", text: "timeline_frame" },
     { id: "h5", type: "tool", at: "2026-12-05T23:15:00.000Z", text: "scarlet.graphic_render", data: { tool: "scarlet.graphic_render", input: { name: "CIRG" } } },
   ];
   const parentEvents: TaskEvent[] = [
@@ -176,24 +175,22 @@ it("surfaces handed-off work as an active stage with live steps and capped recen
   expect(view.host.querySelector("[aria-current=step] .stage-heading strong")?.textContent).toBe("Motion graphics");
   expect(view.host.querySelector("[aria-current=step] .stage-model")?.textContent).toBe("· gpt-6.2-sol");
   // Live step shows the handed-off model's actual work, never stuck on Thinking.
-  expect(view.host.querySelector("[aria-current=step] [role=status]")?.textContent).toBe("Drawing “CIRG”");
+  expect(view.host.querySelector("[aria-current=step] [role=status]")?.textContent).toBe("Drawing a graphic");
   // Active stage shows latest 3 milestones with a toggle for earlier ones.
   const shownMilestones = () => [...view.host.querySelectorAll("[aria-current=step] .milestone-text")].map(n => n.textContent);
-  expect(shownMilestones()).toEqual([
-    "Placed Anthropic lattice paper",
-    "Framed Matt beside the DeepMind paper",
-    "Placed Google DeepMind working paper",
-  ]);
+  expect(shownMilestones()).toEqual(["Looking through your footage", "Reading a graphic", "Looking at the edit"]);
+  expect(view.host.textContent).not.toMatch(/Framed the speaker|CIRG/);
   const expandBtn = view.host.querySelector<HTMLButtonElement>(".stage-more-updates")!;
   expect(expandBtn.textContent).toBe("+1 earlier update");
   expect(expandBtn.querySelector("svg")).not.toBeNull();
   expect(view.host.querySelector("[aria-current=step] .stage-live.has-milestones .stage-live-dot")).not.toBeNull();
-  expect(view.host.querySelectorAll("[aria-current=step] li[data-kind=edit] .milestone-mark svg")).toHaveLength(3);
+  expect(view.host.querySelectorAll("[aria-current=step] li .milestone-dot")).toHaveLength(3);
   act(() => expandBtn.click());
   expect(shownMilestones()).toHaveLength(4);
-  // Doesn't duplicate an edit milestone immediately above an identical Saving “...” live line.
+  expect(shownMilestones()[0]).toBe("Looking at the timeline");
+  // The saved change and the call that saved it both carry the decision.
   const savingEvents: TaskEvent[] = [
-    { id: "s1", type: "log", at: "2026-12-05T23:05:00.000Z", text: "Matching visuals.", data: { kind: "editor_progress", stage: "Sources and graphics" } },
+    { id: "s1", type: "log", at: "2026-12-05T23:05:00.000Z", text: "Matching visuals.", data: { kind: "editor_progress", stage: "Sources and graphics", activity: "Matching visuals" } },
     { id: "s2", type: "change", at: "2026-12-05T23:06:00.000Z", text: "Applied change chg_w: What to update", data: { changeId: "chg_w" } },
     { id: "s3", type: "tool", at: "2026-12-05T23:06:01.000Z", text: "scarlet.timeline_propose", data: { tool: "scarlet.timeline_propose", input: { description: "What to update" } } },
   ];
@@ -201,9 +198,10 @@ it("surfaces handed-off work as an active stage with live steps and capped recen
     useProjectStore.setState({ current: { id: "prj_1", tasks: [running], handOffs: [], taskEvents: { [running.id]: savingEvents } } as unknown as ProjectData });
   });
   view.rerender(<RunBundle task={running} events={savingEvents} changes={[]} showStages onStop={() => {}} />);
-  expect(view.host.querySelector("[aria-current=step] [role=status]")?.textContent).toBe("Saving “What to update”");
-  expect(shownMilestones()).not.toContain("What to update");
-  expect(view.host.querySelectorAll("[aria-current=step] li[data-kind=update] .milestone-dot")).toHaveLength(1);
+  expect(view.host.querySelector("[aria-current=step] [role=status]")?.textContent).toBe("Saving the edit");
+  expect(view.host.textContent).not.toContain("What to update");
+  expect(shownMilestones()).toEqual(["Matching visuals"]);
+  expect(view.host.querySelectorAll("[aria-current=step] li .milestone-dot")).toHaveLength(1);
   view.unmount();
 });
 
@@ -373,13 +371,13 @@ it("says what Scarlet is doing this moment on one line under its opening sentenc
   const counting = [...reading, scanPage(754, 812), { type: "log" as const, at: at(41), text: "", data: { kind: "join_progress", mediaId: "med_1", through: 90 } }];
   view.rerender(<RunBundle task={running} events={counting} changes={[]} banded />);
   expect(now(view.host)).toBe("Reading the dialogue at 12:34");
-  // Each call takes the line as it comes, and so does Scarlet's own sentence when it comes after.
+  // The last activity stays on screen through commentary about specific decisions.
   const joins = [...counting, tool("dialogue_check_join", 50, { cuts: [{}, {}, {}, {}] })];
   view.rerender(<RunBundle task={running} events={joins} changes={[]} banded />);
   expect(now(view.host)).toBe("Checking how 4 joins sound");
   const spoken = [...joins, said("The opening is saved, and I’ve found the retake of the letter.", 60)];
   view.rerender(<RunBundle task={running} events={spoken} changes={[]} banded />);
-  expect(now(view.host)).toBe("The opening is saved, and I’ve found the retake of the letter.");
+  expect(now(view.host)).toBe("Checking how 4 joins sound");
   // A cut Scarlet asked about is named by its time, never by a number. One it hasn't asked about is a flagged cut.
   const asked = [{ id: "chg", cutReasons: [{ start: 10, end: 11 }, { start: 167, end: 168 }, { start: 200, end: 201 }, { start: 300, end: 301 }],
     cutAssessments: [{ index: 1, verdict: "ask", askOrder: 1 }, { index: 7, verdict: "ask", askOrder: 0 }] }] as never;
@@ -420,11 +418,11 @@ it("restores the request's stages on resume and starts clean for a separate clos
   expect(view.host.querySelector(".stage-heading strong")?.textContent).toBe("Camera and screen");
   expect(view.host.querySelector(".completed-result")).toBeNull();
   expect(view.host.textContent).toContain("Picking up where it left off");
-  const next: TaskEvent = { type: "log", text: "Checking where you picked up.", data: { kind: "editor_progress", stage: "At the cutoff" } };
+  const next: TaskEvent = { type: "log", text: "Checking where you picked up.", data: { kind: "editor_progress", stage: "At the cutoff", activity: "Checking continuity" } };
   view.rerender(<RunBundle {...props} events={[next]} />);
   expect(view.host.querySelectorAll(".request-stages li")).toHaveLength(2);
-  expect(view.host.querySelector(".completed-result")?.textContent).toBe("Synced both pairs.");
-  expect(view.host.querySelector("[role=status]")?.textContent).toBe(next.text);
+  expect(view.host.textContent).not.toContain("Synced both pairs.");
+  expect(view.host.querySelector("[role=status]")?.textContent).toBe("Checking continuity");
   view.rerender(<RunBundle {...props} task={{ ...again, repeatAudit: { version: "v2", returns: 1 } }} events={[]} />);
   expect(view.host.querySelector(".request-stages")).toBeNull();
   expect(view.host.textContent).toContain("Closing check for repeats");
@@ -1030,28 +1028,31 @@ it("stays stable when a matching hand-off has no loaded events yet", () => {
   view.unmount();
 });
 
-it("shimmers an active stage summary when it stands in for the live step and sizes req-now-text to its words", async () => {
+it("keeps the live step and earlier updates about the work through saves and a spoken recap", async () => {
   const { readFileSync } = await import("node:fs");
   const simpleCss = readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8");
   expect(simpleCss).toMatch(/\.req-now-text\s*\{\s*flex:\s*0 1 auto;/);
 
   const running: Task = { ...task, state: "running", summary: null, finishedAt: undefined };
-  // When the latest note matches the stage summary, stageLive is suppressed and the summary itself shimmers.
-  const sameAsSummary: TaskEvent[] = [
-    { type: "log", text: "Checking pauses in the intro.", data: { kind: "editor_progress", stage: "Dialogue", stageResult: "Checking pauses in the intro." } },
+  const stage = "Sync and dialogue";
+  const recap = "The camera lagged by five frames. I corrected that and tightened the retakes.";
+  const events: TaskEvent[] = [
+    { type: "log", text: "Checking the audio.", data: { kind: "editor_progress", stage } },
+    { type: "tool", text: "audio_sync" },
+    { type: "tool", text: "lip_sync" },
+    { type: "change", text: "Rejoined the words after “on the clock”" },
+    { type: "tool", text: "dialogue_check_join" },
+    { type: "change", text: "Trimmed the extra “your” with the hesitation" },
+    { type: "tool", text: "dialogue_check_repeats" },
+    { type: "log", text: recap, data: { kind: "editor_progress", stage, stageResult: "Corrected the five-frame lag." } },
+    { type: "log", text: recap },
   ];
-  const view = render(<RunBundle task={running} events={sameAsSummary} changes={[]} showStages onStop={() => {}} />);
-  expect(view.host.querySelector("[aria-current=step] .stage-live")).toBeNull();
-  expect(view.host.querySelector("[aria-current=step] .stage-result.working-text")?.textContent).toBe("Checking pauses in the intro.");
-
-  // Once a distinct live step arrives underneath, the live step shimmers and the stage summary stays still.
-  const withLiveStep: TaskEvent[] = [
-    ...sameAsSummary,
-    { type: "log", text: "", data: { kind: "reasoning" } },
-  ];
-  view.rerender(<RunBundle task={running} events={withLiveStep} changes={[]} showStages onStop={() => {}} />);
-  expect(view.host.querySelector("[aria-current=step] .stage-result.working-text")).toBeNull();
-  expect(view.host.querySelector("[aria-current=step] .stage-result")?.textContent).toBe("Checking pauses in the intro.");
-  expect(view.host.querySelector("[aria-current=step] .req-now-text.working-text")?.textContent).toBe("Thinking");
+  const view = render(<RunBundle task={running} events={events} changes={[]} showStages onStop={() => {}} />);
+  expect([...view.host.querySelectorAll(".milestone-text")].map(n => n.textContent)).toEqual([
+    "Lining up the recordings", "Checking the lip sync", "Checking how the join sounds",
+  ]);
+  expect(view.host.querySelector("[aria-current=step] .req-now-text.working-text")?.textContent).toBe("Checking the video for repeats");
+  expect(view.host.innerHTML).not.toMatch(/clock|hesitation|five.frame|lagged|retakes/i);
+  expect(view.host.querySelector(".run-stop")).not.toBeNull();
   view.unmount();
 });

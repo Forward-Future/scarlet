@@ -7,8 +7,8 @@ const log = (stage: string, stageResult?: string, text = "Checking the opening."
   type: "log", ...(at && { at }), text, data: { kind: "editor_progress", stage, stageResult },
 });
 
-function stageSummaries(events: TaskEvent[], earlier: TaskEvent[][] = []) {
-  return requestProgress({ events, earlier, working: true }).stages.map(({ stage, stageResult }) => ({ stage, stageResult }));
+function stageSummaries(events: TaskEvent[], earlier: TaskEvent[][] = [], working = false) {
+  return requestProgress({ events, earlier, working }).stages.map(({ stage, stageResult }) => ({ stage, stageResult }));
 }
 
 it("keeps the latest result for each part of a request across resumes and revisits", () => {
@@ -17,7 +17,6 @@ it("keeps the latest result for each part of a request across resumes and revisi
   expect(stageSummaries(current, [earlier])).toEqual([
     { stage: "Camera and screen", stageResult: "Synced both pairs." },
     { stage: "At the cutoff", stageResult: "Joined the recordings." },
-    { stage: "Dialogue cleanup" },
   ]);
   expect(stageSummaries([...current, log(" Camera  and screen ")], [earlier])).toEqual([
     { stage: "At the cutoff", stageResult: "Joined the recordings." },
@@ -34,7 +33,7 @@ it("never checks off a heading without a result or turns plans, tools or old upd
     log("More than five words for this title"), log("Music", "x".repeat(121)), log("Closing credits"),
   ];
   expect(stageSummaries(events.slice(0, 3))).toEqual([]);
-  expect(stageSummaries(events)).toEqual([{ stage: "Closing credits" }]);
+  expect(stageSummaries(events, [], true)).toEqual([{ stage: "Closing credits" }]);
 });
 
 it("keeps numbers in real headings and results but skips formatted lists", () => {
@@ -50,7 +49,7 @@ it("shows new live words only once", () => {
   expect(stageActivity(current, "Checking the spelling.")).toBe("Checking the spelling.");
 });
 
-it("interleaves handed-off work as its own stage, cleans change milestones, and collapses duplicates", () => {
+it("interleaves handed-off activity and collapses repeated actions without listing decisions", () => {
   const handOffTask: Task = {
     id: "tsk_ho_1", projectId: "prj_1", kind: "hand_off", agent: "codex", model: "gpt-6.2-sol",
     instruction: "Build motion graphics",
@@ -60,6 +59,7 @@ it("interleaves handed-off work as its own stage, cleans change milestones, and 
   };
   const parentEvents: TaskEvent[] = [
     log("Sync and dialogue cut", undefined, "Checking the two recordings to align sync.", "2026-12-05T22:54:12.000Z"),
+    { type: "tool", text: "audio_sync" },
     { id: "e1", type: "log", at: "2026-12-05T22:57:00.000Z", text: "I’m applying the dialogue decisions to the timeline.", data: { kind: "editor_progress" } },
     { id: "e2", type: "change", at: "2026-12-05T22:57:01.000Z", text: "Applied change chg_1: Sync camera and screen onto aligned tracks", data: { changeId: "chg_1" } },
     { id: "e3", type: "change", at: "2026-12-05T22:57:02.000Z", text: "Review 1 optional dialogue cut", data: { changeId: "chg_opt" } },
@@ -71,6 +71,8 @@ it("interleaves handed-off work as its own stage, cleans change milestones, and 
     { id: "e7", type: "tool", at: "2026-12-05T23:16:07.000Z", text: "scarlet.hand_off", data: { tool: "scarlet.hand_off", input: { handoffId: "tsk_ho_1" } } },
   ];
   const handOffEvents: TaskEvent[] = [
+    { type: "tool", text: "timeline_frame" },
+    { type: "tool", text: "timeline_frame" },
     { id: "h1", type: "change", at: "2026-12-05T23:11:19.000Z", text: "Applied change chg_g1: Placed NSA advisory", data: { changeId: "chg_g1" } },
     { id: "h2", type: "change", at: "2026-12-05T23:12:13.000Z", text: "Applied change chg_g2: Framed Matt beside the sources", data: { changeId: "chg_g2" } },
     { id: "h3", type: "change", at: "2026-12-05T23:15:38.000Z", text: "Applied change chg_g3: Framed Matt beside the sources", data: { changeId: "chg_g3" } },
@@ -78,29 +80,23 @@ it("interleaves handed-off work as its own stage, cleans change milestones, and 
   ];
   const progress = requestProgress({
     events: parentEvents,
-    handOffs: [{ task: handOffTask, model: "GPT-6.2-Sol", events: handOffEvents }],
+    handOffs: [{ task: handOffTask, model: handOffTask.model ?? undefined, events: handOffEvents }],
     working: true,
   });
   expect(progress.stages.map(s => ({ stage: s.stage, state: s.state, model: s.model, result: s.stageResult, live: s.live }))).toEqual([
-    { stage: "Sync and dialogue cut", state: "done", model: undefined, result: "Cut the 41-minute recording down to 12 minutes.", live: undefined },
-    { stage: "Sponsor segue and sound", state: "done", model: undefined, result: "Placed the sponsor segue and leveled mic to -14 LUFS.", live: undefined },
-    { stage: "Motion graphics", state: "working", model: "GPT-6.2-Sol", result: undefined, live: "Drawing “CIRG”" },
+    { stage: "Sync and dialogue cut", state: "done", model: undefined, result: undefined, live: undefined },
+    { stage: "Sponsor segue and sound", state: "done", model: undefined, result: undefined, live: undefined },
+    { stage: "Motion graphics", state: "working", model: handOffTask.model, result: undefined, live: "Drawing a graphic" },
   ]);
-  // Boilerplate dialogue apply & optional-cut noise are omitted from milestones.
-  expect(progress.stages[0]!.milestones.map(m => m.text)).toEqual([
-    "Checking the two recordings to align sync",
-    "Sync camera and screen onto aligned tracks",
-    "Finished the dialogue cut",
-  ]);
-  // Hand-off duplicates are collapsed with a repeat count.
-  expect(progress.stages[2]!.milestones.map(m => [m.text, m.count ?? 1])).toEqual([
-    ["Placed NSA advisory", 1],
-    ["Framed Matt beside the sources", 2],
+  expect(progress.stages[0]!.milestones.map(m => m.text)).toEqual(["Lining up the recordings"]);
+  expect(progress.stages[1]!.milestones).toEqual([]);
+  expect(progress.stages[2]!.milestones.map(m => [m.text, m.count])).toEqual([
+    ["Looking at the edit", 2],
   ]);
   expect(progress.parentFinishing).toBe(false);
 });
 
-it("summarizes a completed hand-off from its saved changes even before hand-off events are loaded", () => {
+it("never falls back to saved edit names while handed-off activity is loading", () => {
   const doneHandOff: Task = {
     id: "tsk_ho_done", projectId: "prj_1", kind: "hand_off", agent: "codex", model: "gpt-6.2-sol",
     instruction: "Build motion graphics",
@@ -122,53 +118,60 @@ it("summarizes a completed hand-off from its saved changes even before hand-off 
     stage: "Motion graphics",
     model: "GPT-6.2-Sol",
     state: "done",
-    stageResult: "Saved 2 motion graphics edits.",
+    milestones: [],
   });
-  expect(progress.stages[1]!.milestones.map(m => m.text)).toEqual(["Placed NSA advisory", "Placed DeepMind paper"]);
+  expect(progress.stages[1]!.stageResult).toBeUndefined();
   expect(progress.parentFinishing).toBe(true);
+  const reported = log("Graphics", "Finished the illustrations.");
+  const history = requestProgress({ events: [], working: false, changes, handOffs: [{ task: doneHandOff, events: [reported] }] });
+  expect(history.stages[0]).toMatchObject({ stageResult: "Finished the illustrations.", milestones: [] });
 });
 
-it("filters internal Vision/Hearing pings and rolls dialogue cut batches into one concise milestone", () => {
+it("uses the same activities before and after a heading, with no change labels or mirrored log calls", () => {
+  const result = "Removed the second take.";
+  const note = { kind: "editor_progress", activity: "Reviewing retakes", stage: "Dialogue", stageResult: result };
   const events: TaskEvent[] = [
-    log("Tighten the dialogue", undefined, "Keeping the finished lines.", "2026-12-05T04:20:00.000Z"),
-    { id: "v1", type: "log", at: "2026-12-05T04:21:00.000Z", text: "Vision · Gemini 4 Neon.", data: { kind: "editor_progress" } },
-    { id: "h1", type: "log", at: "2026-12-05T04:22:00.000Z", text: "Hearing · Gemini 4 Neon.", data: { kind: "editor_progress" } },
-    { id: "c1", type: "change", at: "2026-12-05T04:23:00.000Z", text: "Cut 73.04 s across 11 cuts.", data: { changeId: "chg_1" } },
-    { id: "c2", type: "change", at: "2026-12-05T04:24:00.000Z", text: "Cut 99.1 s across 11 cuts.", data: { changeId: "chg_2" } },
-    log("Tighten the dialogue", "Cut retries and dead air.", "Done cutting.", "2026-12-05T04:25:00.000Z"),
+    { type: "tool", text: "project_get" },
+    { type: "change", text: "Cut 4.23 s at 2:05." },
+    { type: "tool", text: "task_log", data: { input: { ...note, text: result } } },
+    { type: "log", text: result, data: note },
+    { type: "tool", text: "dialogue_check_join" },
+    { type: "change", text: "Cut 73.04 s across 11 cuts." },
+    { type: "log", text: "Helper details", data: { kind: "editor_progress", activity: "Hearing · helper" } },
+    { type: "log", text: result, data: { kind: "editor_progress", edits: [{ phrase: result }] } },
   ];
-  const progress = requestProgress({ events, working: false });
-  expect(progress.stages[0]!.milestones.map(m => m.text)).toEqual([
-    "Keeping the finished lines",
-    "Removed 2:52 in 22 cuts",
-    "Done cutting",
-  ]);
+  for (const working of [true, false]) {
+    const progress = requestProgress({ events, working });
+    expect(progress.looseMilestones.map(m => m.text)).toEqual(["Looking at the project"]);
+    const activities = progress.stages[0]!.milestones.map(m => [m.text, m.count]);
+    expect(activities).toEqual(working
+      ? [["Reviewing retakes", 1]]
+      : [["Reviewing retakes", 1], ["Checking how the join sounds", 1]]);
+    expect(progress.totalUpdates).toBe(working ? 2 : 3);
+    expect(progress.stages[0]!.stageResult).toBe(working ? undefined : result);
+  }
 });
 
-it("prefers batchTitle on split dialogue batches, formats single-cut fallbacks, and normalizes bullet periods", () => {
-  const changes = [
-    { id: "chg_named", description: "Cut 64.2 s across 8 cuts.", batchTitle: "Cut stumbles in the intro", state: "approved" },
-  ] as unknown as Change[];
-  const events: TaskEvent[] = [
-    log("Dialogue pass", undefined, "Checking U.S. pricing slide.", "2026-12-05T04:20:00.000Z"),
-    { id: "b1", type: "log", at: "2026-12-05T04:20:30.000Z", text: "Applying the dialogue cuts", data: { kind: "editor_progress" } },
-    { id: "c1", type: "change", at: "2026-12-05T04:21:00.000Z", text: "Cut 64.2 s across 8 cuts.", data: { changeId: "chg_named" } },
-    { id: "c2", type: "change", at: "2026-12-05T04:22:00.000Z", text: "Cut 4.23 s at 2:05.", data: { changeId: "chg_single" } },
+it("uses a saved edit as completion evidence only, even on a resumed stage with no explicit result", () => {
+  const earlier: TaskEvent[] = [
+    log("Sync and dialogue"),
+    { type: "tool", text: "audio_sync" },
+    { type: "change", text: "Rejoined the words after the clock", data: { changeId: "chg_1" } },
   ];
-  const single = requestProgress({ events, changes, working: true });
-  expect(single.stages[0]!.milestones.map(m => m.text)).toEqual([
-    "Checking U.S. pricing slide",
-    "Cut stumbles in the intro",
-    "Removed 4.2 s at 2:05",
-  ]);
-  const rolled = requestProgress({
-    events: [...events, { id: "c3", type: "change", at: "2026-12-05T04:23:00.000Z", text: "Cut 60 s across 7 cuts.", data: { changeId: "chg_batch" } }],
-    changes,
-    working: true,
-  });
-  expect(rolled.stages[0]!.milestones.map(m => m.text)).toEqual([
-    "Checking U.S. pricing slide",
-    "Cut stumbles in the intro",
-    "Removed 1:04 in 8 cuts",
-  ]);
+  const events = [log("Titles")];
+  const progress = requestProgress({ events, earlier: [earlier], working: true });
+  expect(progress.stages.map(s => s.state)).toEqual(["done", "working"]);
+  expect(progress.stages[0]!.milestones.map(m => m.text)).toEqual(["Lining up the recordings"]);
+  expect(progress.stages[0]!.stageResult).toBeUndefined();
+  expect(requestProgress({ events: earlier, working: false }).stages[0]!.stageResult).toBeUndefined();
+});
+
+it("groups earlier inspections without looking up every cut on a long timeline", () => {
+  const events: TaskEvent[] = [log("Dialogue"), ...Array.from({ length: 100 }, (_, index) => ({
+    type: "tool" as const, text: "dialogue_review_inspect", data: { input: { changeId: "pass", index } },
+  }))];
+  const callTime = () => { throw new Error("Only the live step needs a timeline lookup"); };
+  expect(requestProgress({ events, working: true, callTime }).stages[0]!.milestones).toEqual([]);
+  const next = requestProgress({ events: [...events, { type: "tool", text: "timeline_frame" }], working: true, callTime });
+  expect(next.stages[0]!.milestones).toMatchObject([{ text: "Listening to a flagged cut", count: 100 }]);
 });
