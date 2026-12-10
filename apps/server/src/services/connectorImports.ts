@@ -100,6 +100,8 @@ export class ConnectorImports {
   private pump() {
     const { ctx } = this;
     if (this.active || ctx.shutdown.aborted) return;
+    // Idle recovery must not wait for a database write lock. The update still claims a job atomically.
+    if (!ctx.db.prepare("SELECT 1 FROM connector_imports WHERE state = 'queued' AND worker_pid IS NULL LIMIT 1").get()) return;
     const job = ctx.db.prepare(`UPDATE connector_imports SET state = 'downloading', worker_pid = ?
       WHERE id = (SELECT id FROM connector_imports WHERE state = 'queued' AND worker_pid IS NULL ORDER BY rowid LIMIT 1)
       RETURNING *`).get(process.pid) as Job | undefined;
