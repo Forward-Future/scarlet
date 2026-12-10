@@ -1502,6 +1502,61 @@ it("shows the current audio track in the timeline export summary when a recordin
   expect(container.textContent).toContain("Scarlet uses Track 2.");
 });
 
+it("offers processed WAV files only in the Timeline tab’s folded audio options", async () => {
+  vi.spyOn(desktop, "chooseVideoExport").mockResolvedValue({ ticket: 7, path: "/Exports/Interview" });
+  const handoff = vi.spyOn(api, "handoff").mockResolvedValue({ files: [], mediaBytes: 0 });
+  vi.spyOn(desktop, "finishFolderExport").mockResolvedValue("/Exports/Interview");
+  const audio = () => container.querySelector<HTMLInputElement>("#export-processed-audio");
+  await show(<ExportSheet hasCut onClose={() => {}} />);
+  expect(audio()).toBeNull();
+  await click(buttonByText("Timeline")!);
+  expect(audio()?.checked).toBe(false);
+  const options = audio()!.closest("details")!;
+  expect(options.open).toBe(false);
+  await click(options.querySelector("summary")!);
+  await click(audio()!);
+  expect(audio()?.checked).toBe(true);
+  await click(buttonByText("Captions")!);
+  expect(audio()).toBeNull();
+  await click(buttonByText("Video")!);
+  expect(audio()).toBeNull();
+  await click(buttonByText("Timeline")!);
+  expect(audio()?.checked).toBe(true);
+  expect(container.textContent).toContain("WAV");
+  await click(exportButton()!);
+  expect(handoff).toHaveBeenCalledExactlyOnceWith(PRJ, data.project.head, "/Exports/Interview", true, expect.any(AbortSignal));
+});
+
+it("leaves audio options out of a silent timeline", async () => {
+  const timeline = { ...data.timeline!, tracks: data.timeline!.tracks.map(track => ({ ...track, muted: true })) };
+  useProjectStore.setState({ current: { ...data, timeline } });
+  await show(<ExportSheet hasCut onClose={() => {}} />);
+  await click(buttonByText("Timeline")!);
+  expect(container.textContent).toContain("A copy of the footage");
+  expect(container.textContent).not.toContain("Audio options");
+  expect(container.querySelector("#export-processed-audio")).toBeNull();
+});
+
+it("can cancel audio preparation before Scarlet starts writing the folder", async () => {
+  vi.spyOn(desktop, "chooseVideoExport").mockResolvedValue({ ticket: 7, path: "/Exports/Interview" });
+  const discard = vi.spyOn(desktop, "discardVideoExport").mockResolvedValue();
+  const save = vi.spyOn(desktop, "finishFolderExport");
+  const handoff = vi.spyOn(api, "handoff").mockImplementation((_id, _version, _folder, _audio, signal) =>
+    new Promise((_resolve, reject) => signal!.addEventListener("abort", () => reject(signal!.reason), { once: true })));
+  await show(<ExportSheet hasCut onClose={() => {}} />);
+  await click(buttonByText("Timeline")!);
+  const box = container.querySelector<HTMLInputElement>("#export-processed-audio")!;
+  await click(box.closest("details")!.querySelector("summary")!);
+  await click(box);
+  await click(exportButton()!);
+  expect(container.textContent).toContain("Preparing audio…");
+  await click(buttonByText("Cancel export")!);
+  expect(handoff.mock.calls[0]![4]?.aborted).toBe(true);
+  expect(discard).toHaveBeenCalledExactlyOnceWith(7);
+  expect(save).not.toHaveBeenCalled();
+  expect(useExports.getState().jobs[PRJ]).toBeUndefined();
+});
+
 it("offers a folder for another app under Timeline, saying what it holds and what doesn't carry over", async () => {
   const choose = vi.spyOn(desktop, "chooseVideoExport").mockResolvedValue({ ticket: 7, path: "/Users/me/Exports/Interview" });
   const handoff = vi.spyOn(api, "handoff").mockResolvedValue({ files: [{ path: "Interview.fcpxml", text: "<fcpxml/>" }], mediaBytes: 0 });

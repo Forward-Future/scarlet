@@ -788,6 +788,82 @@ it("says when this build can't link computers",async()=>{
   expect(links.keepAwake()).toBe(false);
 });
 
+it("transfers processed handoff WAVs and removes the temporary copies from both computers", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Linked soundtrack" });
+  const ctx = studio.ctx;
+  ctx.paths.ensureProject(project.id);
+  const source = join(ctx.paths.media(project.id), "dialogue.wav");
+  execFileSync(FFMPEG, ["-v", "error", "-f", "lavfi", "-i", "sine=d=1", source]);
+  ctx.repos.projects.putMedia(project.id, {
+    id: "voice", name: "dialogue.wav", kind: "audio", path: "dialogue.wav", duration: 1, hasAudio: true,
+  }, "ready");
+  const { version } = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "voice", [{ start: 0, end: 1 }]), { parent: null });
+  const handoff = await laptop.remote(studio.links).handoff(project.id, version, join(laptop.root, "Transfer"), true);
+  expect(handoff.processedAudio).toBe(true);
+  const waves = handoff.files.filter(file => file.path.startsWith("Processed audio/"));
+  expect(waves).toHaveLength(2);
+  for (const file of waves) {
+    if (!("source" in file)) throw new Error("Missing WAV");
+    const data = await readFile(file.source);
+    expect(data.length).toBe(file.size);
+    expect(data.toString("ascii", 8, 12)).toBe("WAVE");
+  }
+  expect(await readdir(join(ctx.paths.tmp, "linked-handoffs"))).toEqual([]);
+  expect(await readdir(join(laptop.ctx.paths.tmp, "linked-handoffs"))).toEqual([handoff.staging]);
+  await laptop.client.delete("/devices/handoffs/" + handoff.staging);
+  expect(await readdir(join(laptop.ctx.paths.tmp, "linked-handoffs"))).toEqual([]);
+});
+
+it("discards the local download if cancelled while releasing processed audio on the other computer", async () => {
+  const local = await machine("Desktop", new Account());
+  const stop = new AbortController();
+  const staging = crypto.randomUUID();
+  const request = vi.spyOn(local.links, "request").mockImplementationOnce(async () => {
+    stop.abort();
+    return new Response(null, { status: 204 });
+  });
+  await expect(local.links.handoffs.stage(local.links, "peer", { staging, files: [], mediaBytes: 0 }, stop.signal))
+    .rejects.toMatchObject({ name: "AbortError" });
+  expect(request).toHaveBeenCalledWith("peer", "/handoff/" + staging, expect.objectContaining({ method: "DELETE" }), expect.anything());
+  expect(await readdir(join(local.ctx.paths.tmp, "linked-handoffs"))).toEqual([]);
+});
+
+it("stops a processed handoff when the editor cancels the HTTP request and removes unfinished WAVs", async () => {
+  const studio = await machine("Desktop", new Account());
+  const { project } = await studio.client.createProject({ name: "Interrupted soundtrack" });
+  const { ctx } = studio;
+  ctx.paths.ensureProject(project.id);
+  execFileSync(FFMPEG, ["-v", "error", "-f", "lavfi", "-i", "sine=d=1", join(ctx.paths.media(project.id), "voice.wav")]);
+  ctx.repos.projects.putMedia(project.id,
+    { id: "voice", name: "voice.wav", kind: "audio", path: "voice.wav", duration: 1, hasAudio: true }, "ready");
+  const { version } = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "voice", [{ start: 0, end: 1 }]), { parent: null });
+  const controller = new AbortController();
+  const render = await import("@scarlet/render");
+  let stopped = false;
+  vi.spyOn(render, "renderProgramAudio").mockImplementationOnce(async (_project, _timeline, _cache, { signal, wavDirectory }) => {
+    await writeFile(join(wavDirectory!, "unfinished.wav"), "incomplete");
+    controller.abort();
+    await once(signal!, "abort", { signal: AbortSignal.timeout(5000) });
+    stopped = true;
+    throw signal!.reason;
+  });
+  await expect(studio.client.handoff(project.id, version, join(studio.root, "Transfer"), true, controller.signal))
+    .rejects.toMatchObject({ name: "AbortError" });
+  await vi.waitFor(async () => {
+    expect(stopped).toBe(true);
+    expect(await readdir(join(ctx.paths.tmp, "linked-handoffs"))).toEqual([]);
+  }, { timeout: 5000 });
+});
+
+it("refuses a linked timeline folder when the project computer quietly ignores the request for WAV files", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Old engine" });
+  vi.spyOn(studio.links.handoffs, "offer").mockImplementation(async () => Response.json({ files: [], mediaBytes: 0 }));
+  await expect(laptop.remote(studio.links).handoff(project.id, "head", join(laptop.root, "Transfer"), true))
+    .rejects.toMatchObject({ status: 409, code: "handoff_update_needed" });
+});
+
 it("promotes a playback request on a linked computer without opening a second render", async () => {
   const { studio, laptop } = await paired();
   const { project } = await studio.client.createProject({ name: "Interview" });

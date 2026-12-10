@@ -1214,8 +1214,9 @@ export class ScarletClient extends ClientTransport {
     return this.post<{ project: Project }>(`/projects/${projectId}/restore`);
   }
   /** What the folder for finishing the edit in another app holds, linked as it will sit at `folder`. */
-  handoff(projectId: string, version: string, folder: string) {
-    return this.post<HandoffResponse>(`/projects/${projectId}/versions/${version}/handoff`, { folder });
+  handoff(projectId: string, version: string, folder: string, includeProcessedAudio?: boolean, signal?: AbortSignal) {
+    return this.request<HandoffResponse>("POST", `/projects/${projectId}/versions/${version}/handoff`,
+      { folder, ...(includeProcessedAudio && { includeProcessedAudio }) }, { signal });
   }
 
   storage() {

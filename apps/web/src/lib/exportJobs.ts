@@ -117,6 +117,8 @@ export interface ExportFile {
   video: Pick<RenderRequest, "kind" | "quality" | "range" | "exportOptions">;
   /** Caption track to write. Omitted for video and timeline files. */
   trackId?: string;
+  /** Add aligned WAV files to a timeline folder only. */
+  includeProcessedAudio?: boolean;
   onHost?: boolean;
 }
 
@@ -319,11 +321,14 @@ async function run(projectId: string, file: ExportFile, context: string, version
     ui.dismissExportNotice();
     if (ui.exportStarNotice === "visible") ui.dismissExportStar();
     if (file.format === "folder") {
-      update({ phase: "saving", remainingSeconds: undefined });
+      update({ phase: file.includeProcessedAudio ? "rendering" : "saving", remainingSeconds: undefined });
       // The timeline files link the copies where the folder will be, so the engine is told where that is.
-      const { files, staging } = await api.handoff(projectId, version, path!);
+      const { files, staging } = file.includeProcessedAudio
+        ? await api.handoff(projectId, version, path!, true, wait.signal)
+        : await api.handoff(projectId, version, path!);
       handoffStaging = staging;
       if (cancelled) return;
+      if (file.includeProcessedAudio) update({ phase: "saving" });
       const saved = await desktop.finishFolderExport(ticket, files);
       ticket = null;
       result = { phase: "done", path: saved, context: job.context, sidecar: "timeline", ...(exported && { video: exported }) };

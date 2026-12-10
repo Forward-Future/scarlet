@@ -127,6 +127,19 @@ export function usedMedia(project: Project, timeline: Timeline): MediaAsset[] {
   return [...seen.values()];
 }
 
+/** Tracks worth offering as WAVs. At export, the files' measured audio streams take precedence over missing metadata. */
+export function handoffAudioTracks(project: Project, timeline: Timeline, sources?: ReadonlyMap<string, HandoffSource>): Track[] {
+  const media = new Map(project.media.map(asset => [asset.id, asset]));
+  return timeline.tracks.filter(track => track.clips.some(clip => {
+    if (clip.kind !== "media" || !plays(track, clip)) return false;
+    const asset = media.get(clip.mediaId);
+    if (!asset || asset.kind === "image" || asset.hasAudio === false) return false;
+    const source = sources?.get(clip.mediaId);
+    if (source?.still || source?.audioStreams === 0) return false;
+    return asset.kind !== "graphic" || !!asset.hasAudio || !!source?.audioStreams;
+  }));
+}
+
 /** Caption tracks with something to say, as the editor sees them. */
 export function captionTracks(timeline: Timeline): Array<{ track: Track; cues: CaptionClip[] }> {
   return timeline.tracks.filter(t => t.kind === "caption" && !t.hidden).map(track => ({
@@ -278,6 +291,8 @@ export interface ReadMeInput {
   timelineFiles: { fcpxml: string; otio: string };
   captionFiles: string[];
   styledFiles?: string[];
+  /** The final mix first and then the audible tracks. Empty when requested for a silent edit. */
+  processedAudio?: string[];
   losses: HandoffLoss[];
   warnings: string[];
 }
@@ -306,9 +321,17 @@ export function handoffReadMe(input: ReadMeInput): string {
   if (input.captionFiles.length) lines.push("", `Captions: ${input.captionFiles.join(", ")}`);
   if (input.styledFiles?.length) lines.push("", "Styled subtitles (.ass)",
     ...input.styledFiles, "Open these in a subtitle editor such as Aegisub to keep caption fonts, colours and positions. Install the same fonts on the receiving machine. Word-by-word highlighting is omitted.");
+  if (input.processedAudio?.length) {
+    lines.push("", "Processed audio", ...input.processedAudio.map(file => `  ${file}`),
+      "  Place the WAV files at the start of the timeline and mute the original sound.",
+      "  Use the final mix for Scarlet’s finished sound, or the separate tracks to mix it yourself.",
+      "  Only the final mix includes master effects. Audio effects are baked into the WAV files.");
+  } else if (input.processedAudio) {
+    lines.push("", "No WAV files were made because the timeline has no audible tracks.");
+  }
   if (input.warnings.length) lines.push("", "Check", ...input.warnings.map(w => `  ${w}`));
   if (input.losses.length) {
-    lines.push("", "What doesn't carry over", ...input.losses.map(l => `  ${l.at !== undefined ? `${clock(l.at)}  ` : ""}${l.what}`));
+    lines.push("", input.processedAudio?.length ? "What doesn't carry over as editable timeline settings" : "What doesn't carry over", ...input.losses.map(l => `  ${l.at !== undefined ? `${clock(l.at)}  ` : ""}${l.what}`));
   }
   return `${lines.join("\n")}\n`;
 }

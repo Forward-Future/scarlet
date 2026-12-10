@@ -2,7 +2,7 @@ import { cachedComputer, useLocalComputer } from "../../lib/linkedDevices";
 import { computerChoice } from "../ui/ComputerIcon";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fullRenderContext, type RenderRequest } from "@scarlet/shared";
-import { captionExportHasCues, captionTracks, handoffLosses, NO_CAPTION_TRACK, NO_CAPTIONS_IN_RANGE, snapToFrame, timelineDuration, usedMedia, type TimeRange } from "@scarlet/timeline";
+import { captionExportHasCues, captionTracks, handoffAudioTracks, handoffLosses, NO_CAPTION_TRACK, NO_CAPTIONS_IN_RANGE, snapToFrame, timelineDuration, usedMedia, type TimeRange } from "@scarlet/timeline";
 import { activeDevice, IS_MOCK } from "../../lib/client";
 import { recordCheckpoint } from "../../lib/usageCheckpoints";
 import { exportCounting, exportFailureSeen, exportFile, exportRoute, PICTURE_DONE, useExports, videoExport, type ExportFile, type ExportJob } from "../../lib/exportJobs";
@@ -106,7 +106,7 @@ function widthForHeight(width: number, height: number, targetHeight: number): nu
 function exportJobSummaryParts(job: ExportJob, width: number, height: number, fps: number): string[] {
   const { file } = job;
   const rangeText = file.video.range ? `${playbackClock(file.video.range.start)} – ${playbackClock(file.video.range.end)}` : undefined;
-  if (file.format === "folder") return ["Timeline folder"];
+  if (file.format === "folder") return file.includeProcessedAudio ? ["Timeline folder", "Processed audio (WAV)"] : ["Timeline folder"];
   if (file.format === "srt" || file.format === "vtt") {
     const label = file.format === "srt" ? "SubRip (.srt)" : "WebVTT (.vtt)";
     return rangeText ? [label, rangeText] : [label];
@@ -182,6 +182,7 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
     recordCheckpoint({ event: "export.started", route: "youtube" });
   });
 
+  const [includeProcessedAudio, setIncludeProcessedAudio] = useState(previous?.includeProcessedAudio ?? false);
   const [captionFormat, setCaptionFormat] = useState<CaptionFormat>(
     previous?.format === "srt" || previous?.format === "vtt" ? previous.format : "srt",
   );
@@ -293,10 +294,13 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
     return {
       bytes: sizes.every(size => size !== undefined) ? sizes.reduce((a, b) => a + b!, 0) : undefined,
       files: used.length,
+      hasAudio: !IS_MOCK && handoffAudioTracks(live, current.timeline).length > 0,
       captions: captionTracks(current.timeline).length > 0,
       losses: handoffLosses(live, current.timeline),
     };
   }, [project, current.media, current.timeline]);
+
+  const withAudio = format === "folder" && !!handoff?.hasAudio && includeProcessedAudio;
 
   // The project supplies the suggested name. A local save lets the editor change it in the system dialog.
   const baseStem = project.name.replace(/[\\/:*?"<>|]+/g, " ").trim() || "Scarlet";
@@ -321,6 +325,7 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
     }
     const name = format === "folder" ? stem : `${fileStem}.${format}`;
     void exportFile(current, { format, name, video,
+      ...(withAudio && { includeProcessedAudio: true }),
       ...(onHost && { onHost: true }),
       ...(captions && exportTrackId ? { trackId: exportTrackId } : {}) });
   };
@@ -337,7 +342,7 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
       return [captionFormat.toUpperCase(), outDuration ? lengthLabel(outDuration) : undefined].filter(Boolean).join(" · ");
     }
     if (!handoff) return undefined;
-    return ["FCPXML", "OTIO", handoff.bytes !== undefined ? fmtBytes(handoff.bytes) : undefined].filter(Boolean).join(" · ");
+    return ["FCPXML", "OTIO", withAudio ? "WAV" : handoff.bytes !== undefined ? fmtBytes(handoff.bytes) : undefined].filter(Boolean).join(" · ");
   })();
 
   const retryLabel = failed && job.file.format === format ? "Retry" : "Export";
@@ -373,6 +378,7 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
   const remaining = counting && busy?.remainingSeconds !== undefined ? remainingTimeLabel(busy.remainingSeconds) : "";
   const progressContent = busy && (
     busy.phase === "saving" ? (busy.file.format === "folder" ? "Saving the folder…" : "Saving file…")
+      : busy.file.includeProcessedAudio ? "Preparing audio…"
       : busy.waiting ? "Waiting to start"
       : Math.round(busy.progress * 100) >= PICTURE_DONE ? "Finishing…"
       : <DotList items={[
@@ -548,7 +554,7 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
                     <span>There’s no video to export yet.</span>
                   </div>
                 ) : (
-                  <HandoffSummary summary={handoff} />
+                  <HandoffSummary summary={handoff} audio={withAudio} onAudioChange={setIncludeProcessedAudio} />
                 )
               )}
             </fieldset>
@@ -594,7 +600,11 @@ function RangeRow({ customRange, onCustomChange, start, end, onStartChange, onEn
 const SHOWN_LOSSES = 4;
 
 /** What the folder holds and what another app won't show as Scarlet does. */
-function HandoffSummary({ summary }: { summary?: { bytes?: number; files: number; captions: boolean; losses: Array<{ at?: number; what: string }> } }) {
+function HandoffSummary({ summary, audio, onAudioChange }: {
+  summary?: { bytes?: number; files: number; hasAudio: boolean; captions: boolean; losses: Array<{ at?: number; what: string }> };
+  audio: boolean;
+  onAudioChange: (enabled: boolean) => void;
+}) {
   if (!summary) return null;
   const { losses } = summary;
   return (
@@ -606,9 +616,22 @@ function HandoffSummary({ summary }: { summary?: { bytes?: number; files: number
         {summary.captions && <li>The captions, as a SubRip file</li>}
         <li>A Read me with how to open it in each app</li>
       </ul>
+      {summary.hasAudio && (
+        <details className="export-divider">
+          <summary className="cursor-pointer text-fg">Audio options{audio && <span className="text-muted"> · WAV included</span>}</summary>
+          <label className="mt-2 flex cursor-pointer items-center gap-2 text-fg">
+            <input id="export-processed-audio" type="checkbox" checked={audio}
+              onChange={event => onAudioChange(event.currentTarget.checked)} aria-describedby="export-audio-description" />
+            Include processed audio
+          </label>
+          <p id="export-audio-description" className="mt-1 pl-5 text-muted text-pretty">
+            Save the final mix and each audible track as separate WAV files, all starting at the beginning of the timeline.
+          </p>
+        </details>
+      )}
       {losses.length > 0 && (
         <div className="export-divider">
-          <p className="mb-1.5 text-[12px] font-medium text-warn">Doesn’t carry over</p>
+          <p className="mb-1.5 text-[12px] font-medium text-warn">{audio ? "Doesn’t carry over as editable settings" : "Doesn’t carry over"}</p>
           <ul className="list-disc space-y-1 pl-4 text-muted">
             {losses.slice(0, SHOWN_LOSSES).map((loss, i) => (
               <li key={i}>{loss.at !== undefined && <span className="tnum text-dim">{clock(loss.at)} </span>}{loss.what}</li>

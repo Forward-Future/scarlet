@@ -478,6 +478,27 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     expect(level(exported, 0.5 * SR, 2.5 * SR) - level(exported, 3.5 * SR, 5.5 * SR)).toBeCloseTo(20 * Math.log10(0.8 / 0.05), 0);
   }, 60_000);
 
+  it("hands off a continuous 24-bit WAV with the same master loudness as a video with many cuts", async () => {
+    const timeline = withMaster([
+      { type: "loudnorm", params: { i: -19 }, enabled: true },
+      { type: "limiter", params: { limitDb: -1 }, enabled: true },
+    ]);
+    timeline.tracks[1]!.clips = Array.from({ length: 22 }, (_, i) => makeMediaClip("tone", 0, 0.5, i * 0.5));
+    const cache = await fs.mkdtemp(path.join(dir, "wave-cache-"));
+    const wavDirectory = await fs.mkdtemp(path.join(dir, "handoff-"));
+    const wav = await renderProgramAudio(project, timeline, cache, { mediaRoot: dir, wavDirectory });
+    const delivered = await renderProgramAudio(project, timeline, cache, { mediaRoot: dir });
+    expect(path.dirname(wav)).toBe(wavDirectory);
+    expect(path.dirname(delivered)).toBe(cache);
+    const { stdout } = await runCapture(resolveFfprobe(), ["-v", "error", "-show_entries", "stream=codec_name,duration_ts", "-of", "json", wav]);
+    expect(JSON.parse(stdout.toString()).streams[0]).toMatchObject({ codec_name: "pcm_s24le", duration_ts: 11 * SR });
+    const [pcm, aac] = await Promise.all([samples(wav), samples(delivered)]);
+    for (const start of [0.5, 9.9, 10.5]) {
+      const a = Math.round(start * SR), b = a + SR / 5;
+      expect(Math.abs(level(pcm, a, b) - level(aac, a, b))).toBeLessThan(0.25);
+    }
+  }, 60_000);
+
   it("does not blast quiet crossfade slivers at jump-cut segment boundaries with track loudnorm", async () => {
     // Each 1 s clip has -60 dB room-tone noise on its first/last 0.12 s and a -16 dB speech-level tone in the middle.
     // Twenty clips with 2-frame (66.7 ms) overlapping crossfades force sectionMixes (>16 clips) to split right through

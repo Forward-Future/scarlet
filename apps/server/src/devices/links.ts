@@ -1198,6 +1198,10 @@ export class DeviceLinks {
       return peerJson(await receiveMediaReuse(this.ctx, await readBoundedJson(req, 64 * 1024), req.signal));
     }
     if (url.pathname.startsWith("/handoff/") && req.method === "GET") return this.handoffs.read(peerId, url.pathname.slice(9));
+    if (url.pathname.startsWith("/handoff/") && req.method === "DELETE") {
+      await this.handoffs.releaseOffer(peerId, DeviceId.parse(url.pathname.slice(9)));
+      return new Response(null, { status: 204 });
+    }
     if (url.pathname === "/export/save" && req.method === "POST") return Response.json(await saveOnDevice(this.ctx, peerId, await smallJson(req)));
     const download = /^\/api\/exports\/([\w-]+)\/file$/.exec(url.pathname);
     if (download && (req.method === "GET" || req.method === "HEAD")) return downloadHostExport(this.ctx, peerId, download[1]!, req);

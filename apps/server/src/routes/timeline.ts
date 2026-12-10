@@ -15,7 +15,7 @@ import { jsonBody, optionalNumberParam, requireProject, requireProjectHeader } f
 import { actorFor, logActivity } from "../services/activity.js";
 import { applyChoicesWhenDone } from "../services/changes.js";
 import { PROJECT_EDIT_KINDS } from "../services/tasks.js";
-import { buildHandoff } from "../services/handoff.js";
+import { buildHandoff, HandoffRequest } from "../services/handoff.js";
 import { keepGraphicsReady, warmProjectGraphics } from "../services/graphicArchive.js";
 import { recordExportFinished } from "../telemetry/events.js";
 
@@ -389,11 +389,12 @@ export function timelineRoutes(ctx: Ctx) {
   }
   r.post("/projects/:id/versions/:v/handoff", async (c) => {
     requireProjectEditAttempt(ctx, requestAttempt(c.req.raw), c.req.param("id"));
-    const body = await jsonBody(c, z.object({ folder: z.string().min(1).max(4096) }));
+    const body = await jsonBody(c, HandoffRequest);
     const project = requireProject(ctx, c.req.param("id"));
     const timeline = resolveTimeline(ctx, project, c.req.param("v"));
     keepGraphicsReady(ctx, project.id);
-    const result = await buildHandoff(ctx, project, timeline, body.folder, c.req.raw.signal);
+    const signal = AbortSignal.any([c.req.raw.signal, ctx.shutdown]);
+    const result = await buildHandoff(ctx, project, timeline, body.folder, signal, body.includeProcessedAudio);
     recordExportFinished(ctx, "handoff");
     logActivity(ctx, {
       projectId: project.id,
