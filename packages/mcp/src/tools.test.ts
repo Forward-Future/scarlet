@@ -2285,7 +2285,7 @@ describe("watch_video and watch", () => {
 
   it("delivers timestamped pictures and matching sound to an inline Vision helper in bounded pages", async () => {
     mock.state.extra = (req, res) => {
-      const { from, to, mediaId } = req.body as { from: number; to: number; mediaId: string };
+      const { from, to, mediaId } = (req.body ?? {}) as { from: number; to: number; mediaId: string };
       if (req.path.endsWith("/contact-sheet")) return reply(res, { state: "ready", windows: [
         { id: mediaId, clock: "source", range: { start: from, end: to }, timestamps: [from, to - 0.1], jpeg: "/9j/" },
       ] });
@@ -2295,7 +2295,7 @@ describe("watch_video and watch", () => {
     const check = Task.parse({ ...base, id: "samples", agent: "codex", model: "sample-review", kind: "listen_check",
       inputModalities: ["text", "image", "audio"], instruction: "Review m2",
       context: { checksTaskId: "edit-task", watchCheck: { mediaId: "m2", from: 20, to: 32, question: "What happens?" } } });
-    const c = await connect({ agent: "codex", taskId: check.id, task: check });
+    const c = await connect({ agent: "codex", taskId: check.id, task: check, fetch: async () => new Response("jpeg") });
     try {
       expect((await c.listTools()).tools.map(t => t.name)).toEqual(["watch_video"]);
       const page = await ok(c, "watch_video", { mediaId: "m2", from: 20, to: 32 });
@@ -2306,18 +2306,23 @@ describe("watch_video and watch", () => {
         data: { kind: "helper_delivery", mediaId: "m2", from: 20, to: 28, frames: true, video: false, audio: true },
       });
       const slow = await ok(c, "watch_video", { mediaId: "m2", from: 28, to: 29, slow: 4 });
-      expect(slow.content.some(b => b.type === "audio")).toBe(false);
+      expect(slow.content.some(b => b.type === "audio")).toBe(true);
+      expect(slow.content.filter(b => b.type === "image")).toHaveLength(4);
+      const look = await ok(c, "watch_video", { mediaId: "m1", from: 1, to: 2, fps: "source" });
+      expect(look.content.filter(b => b.type === "image")).toHaveLength(12);
+      expect(sent("/projects/prj_test/source-audio").at(-1)?.body).toMatchObject({ mediaId: "m1", from: 1, to: 1.4 });
       expect(sent("/projects/prj_test/watch-clip")).toHaveLength(0);
     } finally { await c.close(); }
   });
 
   it("pins inline pictures and mixed sound to the same edit and handles silent references", async () => {
     mock.state.extra = (req, res) => {
-      if (req.path.endsWith("/contact-sheet")) return reply(res, { state: "ready", windows: [
-        { id: "v5", clock: "timeline", range: { start: 1, end: 3 }, timestamps: [1, 2], jpeg: "/9j/" },
-      ] });
-      if (req.path.endsWith("/edit-audio")) return reply(res, { state: "ready", version: "v5", from: 1, to: 3, wav: "UklGRg==" });
-      if (req.path === "/learn/study") return reply(res, { learnSession: { videos: [{ id: "ref", hasAudio: false }] } });
+      if (req.path.endsWith("/timeline-pictures")) {
+        const { times } = req.body as { times: number[] };
+        return reply(res, { pictures: times.map(time => ({ time, jpeg: "/9j/" })) });
+      }
+      if (req.path.endsWith("/edit-audio")) return reply(res, { state: "ready", version: "v5", from: 1, to: 1.4, wav: "UklGRg==" });
+      if (req.path === "/learn/study") return reply(res, { learnSession: { videos: [{ id: "ref", hasAudio: false, fps: 24 }] } });
       return false;
     };
     for (const reference of [false, true]) {
@@ -2329,14 +2334,15 @@ describe("watch_video and watch", () => {
       try {
         const page = reference ? await ok(c, "learn_video_clip", { videoId: "ref", from: 1, to: 3 })
           : await ok(c, "watch_video", { version: "v5", from: 1, to: 3 });
-        expect(page.content.some(b => b.type === "image")).toBe(true);
+        expect(page.content.filter(b => b.type === "image")).toHaveLength(12);
+        expect(textOf(page)).toContain(reference ? '"nextFrom":1.5' : '"nextFrom":1.4');
         expect(page.content.some(b => b.type === "audio")).toBe(!reference);
         expect(sent("/projects/prj_test/tasks/vision/events").at(-1)?.body).toMatchObject({
           data: { kind: "helper_delivery", ...target, frames: true, video: false, audio: !reference },
         });
       } finally { await c.close(); }
     }
-    expect(sent("/projects/prj_test/edit-audio")[0]!.body).toEqual({ version: "v5", from: 1, to: 3 });
+    expect(sent("/projects/prj_test/edit-audio")[0]!.body).toEqual({ version: "v5", from: 1, to: 1.4 });
   });
 
   it("gives the run that watches the stretch as a file and nothing else", async () => {

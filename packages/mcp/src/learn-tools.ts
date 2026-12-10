@@ -1,4 +1,4 @@
-import { samplesDescription, visionSamples } from "./vision-samples.js";
+import { sampleFrames, sampleOptions, sampleSpeed, samplesDescription, visionSamples } from "./vision-samples.js";
 import { z } from "zod/v3";
 import {
   canHear,
@@ -118,7 +118,7 @@ export function registerLearnTools(deps: LearnToolsDeps) {
           videoId: z.string().min(1).describe("Reference video id"),
           from: z.number().nonnegative().describe("Start second"),
           to: z.number().positive().describe("End second (up to 120s per clip)"),
-          slow: z.number().int().min(1).max(4).optional().describe("Slow down 2x–4x to inspect fast transitions or motion curves"),
+          slow: z.number().int().min(1).max(4).optional().describe(deps.watcher.sampledVision ? "Increase the picture density with sound" : "Slow down 2x–4x to inspect fast transitions or motion curves"),
           question: z.string().min(1).max(2000).describe("Open, specific question about what happens on screen"),
           again: z.boolean().optional().describe("Ask again even if this stretch was already watched"),
         },
@@ -235,25 +235,22 @@ export function registerLearnTools(deps: LearnToolsDeps) {
         videoId: z.string().min(1).describe("Reference video id"),
         from: z.number().nonnegative().describe("Start second"),
         to: z.number().positive().describe("End second"),
-        slow: z.number().int().min(1).max(4).optional().describe("Slow down 2x–4x (mutes audio)"),
+        slow: caps.sampledVision ? sampleSpeed : z.number().int().min(1).max(4).optional().describe("Slow down 2x–4x (mutes audio)"),
+        ...(caps.sampledVision && sampleOptions),
       },
-      async ({ videoId, from, to, slow }) => {
+      async ({ videoId, from, to, slow, fps: rate }) => {
         if (caps.sampledVision) {
-          return visionSamples({ learnSessionId: sid, learnVideoId: videoId }, from, to, slow ?? 1, async (until, count) => {
-            const timestamps = Array.from({ length: count }, (_, i) => from + i * (until - from) / count);
-            const content = json({ timestamps }).content;
-            for (const t of timestamps) {
-              const bytes = await fetchBytes(fetchImpl, client.learnVideoFrameUrl(sid, videoId, t, 640));
-              if (!bytes.length) throw new Error("No frame at the requested time.");
-              content.push({ type: "image", mimeType: "image/jpeg", data: bytes.toString("base64") });
-            }
-            return { content };
-          }, async until => {
-            const { learnSession } = await client.learnSession(sid);
-            const video = learnSession.videos.find(v => v.id === videoId);
-            if (video?.hasAudio === false) return undefined;
-            return (await fetchBytes(fetchImpl, client.learnVideoAudioUrl(sid, videoId, from, until))).toString("base64");
-          }, deps.helperDelivery);
+          const fps = sampleOptions.fps.parse(rate);
+          const { learnSession } = await client.learnSession(sid);
+          const video = learnSession.videos.find(v => v.id === videoId);
+          const check = deps.task?.context.watchCheck;
+          const checkDuration = check ? check.to - check.from : to - from;
+          return visionSamples({ learnSessionId: sid, learnVideoId: videoId }, { from, to, slow, fps, sourceFps: video?.fps, checkDuration },
+            times => sampleFrames(times, async t => (await fetchBytes(fetchImpl, client.learnVideoFrameUrl(sid, videoId, t, 640))).toString("base64")),
+            async until => {
+              if (video?.hasAudio === false) return undefined;
+              return (await fetchBytes(fetchImpl, client.learnVideoAudioUrl(sid, videoId, from, until))).toString("base64");
+            }, deps.helperDelivery);
         }
         const url = client.learnVideoClipUrl(sid, videoId, from, to, { ...(slow && { slow }) });
         const bytes = await fetchBytes(fetchImpl, url);

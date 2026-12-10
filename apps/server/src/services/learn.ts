@@ -523,6 +523,7 @@ async function prepareLearnVideo(ctx: Ctx, learnId: string, videoId: string, fil
     updateVideoInSession(ctx, learnId, videoId, v => ({
       ...v,
       duration,
+      fps: probed.fps || undefined,
       width: probed.width,
       height: probed.height,
       hasAudio,
@@ -878,7 +879,9 @@ export async function extractLearnVideoAudio(
 ): Promise<Buffer> {
   const file = await resolveLearnVideoSource(ctx, learnId, videoId);
   const start = Math.max(0, from);
-  const len = Math.min(MAX_CLIP_SECONDS, Math.max(0.25, to - start));
+  // At 60 fps a page is only 200 ms. Extending its sound would overlap the next page.
+  const len = Math.min(MAX_CLIP_SECONDS, to - start);
+  if (!(len > 0)) throw badRequest("bad_range", "Choose a positive audio window.");
   const dir = join(ctx.paths.tmp, `learn-audio-${randomUUID()}`);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const out = join(dir, "audio.wav");
