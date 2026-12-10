@@ -38,7 +38,7 @@ const args = process.argv.slice(2);
 const target = option(args, "--target") ?? process.env.TAURI_ENV_TARGET_TRIPLE ?? hostTriple();
 const force = args.includes("--force");
 const build = BUILDS[target];
-const linux = target === "x86_64-unknown-linux-gnu";
+const linux = target.endsWith("-unknown-linux-gnu");
 if (!build && !linux) {
   console.error(`[ffmpeg] unsupported target ${target}`);
   process.exit(1);
@@ -59,7 +59,7 @@ if (linux) {
     try {
       execFileSync(tool, ["-version"], { stdio: "ignore" });
     } catch (error) {
-      throw new Error(`Could not run ${tool}. Install the Ubuntu ffmpeg package with 'sudo apt install ffmpeg'.`, { cause: error });
+      throw new Error(`Could not run ${tool}. Install your distribution's ffmpeg package (for example 'sudo apt install ffmpeg' or 'sudo pacman -S ffmpeg').`, { cause: error });
     }
   }
   console.log("[ffmpeg] using ffmpeg and ffprobe from PATH");
