@@ -25,6 +25,8 @@ import { Hello, readReply } from "./transport.js";
 import type { LinkNet, NetFactory, NetOptions, NetStatus } from "./net.js";
 import { importLut, listLuts } from "../services/luts.js";
 import { importTransitionPack, listTransitionPacks } from "../services/transitions.js";
+import { connector } from "../services/connectors.js";
+import * as driveAuth from "../services/googleDriveAuth.js";
 import { claimTask } from "../services/taskQueue.js";
 import { createTask } from "../services/tasks.js";
 import { storeVersion } from "../services/timeline.js";
@@ -315,6 +317,115 @@ it("supports reapproval by stable node ID and purges an offline peer when its gr
   expect(await view()).toMatchObject({ peers: [], tailnetPeers: [{ approved: false }] });
   expect(await local.links.catalogs({ allowStale: true })).toEqual([]);
   expect((await fromOther("/api/projects")).status).toBe(403);
+});
+
+const drivePath = "/api/connectors/google-drive";
+const studioDrive = { configured: true, connected: true, connecting: false, allowLinked: true, account: "studio-private@example.com" };
+function driveRequest(base: string, token: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
+  return fetch(base + drivePath + path, {
+    headers: { authorization: "Bearer " + token, "content-type": "application/json", ...headers },
+    ...(body !== undefined && { method: "POST", body: JSON.stringify(body) }),
+  });
+}
+
+it("blocks workspace tokens and spoofed peer headers from Connectors locally and through the editor proxy", async () => {
+  const { studio, laptop } = await paired();
+  const status = vi.spyOn(connector("google-drive"), "status").mockReturnValue(studioDrive);
+  const proxy = laptop.baseUrl + "/api/devices/to/" + studio.links.id;
+  const forged = { "x-scarlet-peer": "1", "x-scarlet-connector-peer": "1" };
+  for (const [base, token] of [[studio.baseUrl, studio.token], [proxy, laptop.token]] as const) {
+    expect((await driveRequest(base, token, "/status")).status).toBe(403);
+    expect((await driveRequest(base, token, "/search", {}, forged)).status).toBe(403);
+    expect((await driveRequest(base, token, "/projects/prj_test/imports", undefined, forged)).status).toBe(403);
+  }
+  expect((await driveRequest(studio.baseUrl, editorToken(studio.ctx), "/status", undefined, forged)).status).toBe(403);
+  expect((await fetch(proxy + drivePath + "/status?token=" + editorToken(laptop.ctx))).status).toBe(403);
+  expect(status).not.toHaveBeenCalled();
+});
+
+it("keeps Connectors private from another account even after both computers approve project access", async () => {
+  const { local, other, here, change, view, fromOther } = await discovered();
+  const status = vi.spyOn(connector("google-drive"), "status").mockReturnValue(studioDrive);
+  expect((await fromOther(drivePath + "/status")).status).toBe(403);
+  await other.links.refresh();
+  await other.links.setApproval(here.node, true);
+  await view();
+  expect((await change(true)).ok).toBe(true);
+  await linked(local.links, other.links);
+  const proxy = other.baseUrl + "/api/devices/to/" + local.links.id;
+  const editor = editorToken(other.ctx);
+  expect((await fromOther("/api/projects")).ok).toBe(true);
+  expect((await driveRequest(proxy, editor, "/status")).status).toBe(403);
+  expect((await driveRequest(proxy, editor, "/search", {})).status).toBe(403);
+  expect((await fromOther(drivePath + "/projects/prj_test/imports")).status).toBe(403);
+  expect(status).not.toHaveBeenCalled();
+});
+
+it("lets a same-account editor import from Drive directly on the Studio only after opt-in, without exposing account controls", async () => {
+  const { studio, laptop } = await paired();
+  const remote = laptop.remote(studio.links);
+  const { project } = await remote.createProject({ name: "Drive interview" });
+  const proxy = laptop.baseUrl + "/api/devices/to/" + studio.links.id;
+  const editor = editorToken(laptop.ctx);
+  const drive = connector("google-drive");
+  const status = vi.spyOn(drive, "status").mockReturnValue({ ...studioDrive, allowLinked: false });
+  const credential = vi.spyOn(driveAuth, "googleDriveToken").mockResolvedValue("studio-access");
+  const imports = `/projects/${project.id}/imports`;
+  const bytes = execFileSync(FFMPEG, ["-v", "error", "-f", "lavfi", "-i", "color=blue:size=320x180:d=1",
+    "-c:v", "libx264", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1"]);
+  const sha256Checksum = createHash("sha256").update(bytes).digest("hex");
+  const file = { id: "drive-123", name: "Camera.mp4", size: bytes.length, resourceKey: "0-k" };
+  const meta = { ...file, size: String(file.size), mimeType: "video/mp4", capabilities: { canDownload: true }, sha256Checksum };
+  const importId = crypto.randomUUID();
+  const selection = { files: [{ ...file, importId }] };
+  const originalFetch = globalThis.fetch;
+  const googleRequests: string[] = [];
+  // Keep both engines and the link real. Only the final hop to Google returns fixture bytes.
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.hostname !== "www.googleapis.com") return originalFetch(input, init);
+    googleRequests.push(url.pathname + (url.searchParams.get("alt") === "media" ? "?alt=media" : ""));
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer studio-access");
+    if (url.pathname.endsWith("/files")) return Response.json({ files: [meta] });
+    expect(new Headers(init?.headers).get("X-Goog-Drive-Resource-Keys")).toBe(file.id + "/" + file.resourceKey);
+    return url.searchParams.get("alt") === "media" ? new Response(bytes) : Response.json(meta);
+  });
+
+  expect(await (await driveRequest(proxy, editor, "/status")).json()).toEqual({
+    configured: false, connected: false, connecting: false, allowLinked: false,
+  });
+  expect((await driveRequest(proxy, editor, "/search", {})).status).toBe(403);
+  expect((await driveRequest(proxy, editor, imports, selection)).status).toBe(403);
+  expect(credential).not.toHaveBeenCalled();
+
+  status.mockReturnValue(studioDrive);
+  expect(await (await driveRequest(proxy, editor, "/status")).json()).toEqual({
+    configured: true, connected: true, connecting: false, allowLinked: true,
+  });
+  const controls = [
+    vi.spyOn(drive, "connect").mockResolvedValue({ authUrl: "https://example.test" }),
+    vi.spyOn(drive, "cancel").mockReturnValue(studioDrive),
+    vi.spyOn(drive, "disconnect").mockReturnValue(studioDrive),
+    vi.spyOn(drive, "setLinked").mockReturnValue(studioDrive),
+  ];
+  for (const path of ["/connect", "/cancel", "/disconnect", "/linked"]) {
+    expect((await driveRequest(proxy, editor, path, { allow: false })).status).toBe(403);
+  }
+  for (const control of controls) expect(control).not.toHaveBeenCalled();
+  expect(await (await driveRequest(proxy, editor, "/search", { query: "Camera" })).json()).toEqual({ files: [file] });
+  expect((await driveRequest(proxy, editor, imports, selection)).status).toBe(202);
+  await vi.waitFor(() => {
+    expect(studio.ctx.repos.projects.importedMedia(project.id, importId)).toMatchObject({
+      name: file.name, kind: "video", width: 320, height: 180, hash: sha256Checksum,
+    });
+  }, { timeout: 6_000 });
+  const clip = studio.ctx.repos.projects.importedMedia(project.id, importId)!;
+  expect(await readFile(join(studio.ctx.paths.media(project.id), clip.path))).toEqual(bytes);
+  expect(await (await driveRequest(proxy, editor, imports)).json()).toEqual([]);
+  expect(googleRequests).toEqual(["/drive/v3/files", "/drive/v3/files/drive-123", "/drive/v3/files/drive-123?alt=media"]);
+  expect(credential.mock.calls.map(([ctx]) => ctx === studio.ctx)).toEqual([true, true, true]);
+  expect(laptop.ctx.repos.projects.importedMedia(project.id, importId)).toBeFalsy();
+  expect(laptop.links.sends.list()).toEqual([]);
 });
 
 it("keeps linked footage paths here while sharing the project, edits and original bytes", async () => {

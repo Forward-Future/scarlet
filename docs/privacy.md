@@ -2,6 +2,14 @@
 
 Scarlet is a desktop video editor. Your projects, recordings, transcripts and edits stay on your computer. Scarlet has no account and no servers of its own that store your work.
 
+## Google Drive
+
+Connecting Google Drive gives Scarlet read-only access to your Drive files (`drive.readonly`). Scarlet uses it to show your account email, list recent media, search by name, open file links and download the files you select. It cannot change or delete your originals. The computer with your project talks directly to Google. It stores the sign-in keys encrypted under your user account and keeps unfinished download details locally so it can resume them.
+
+If you turn on **Allow imports from linked computers**, your other computers on the same account can browse media names and sizes and request imports into projects on this computer. Google sign-in keys stay here. Imported files become project media, with the same access and processing as other footage you add.
+
+**Disconnect** in **Settings → Connectors** removes the saved Drive sign-in on this computer and cancels unfinished imports. Files already added to projects stay in them. You can also [remove Scarlet’s access at Google](https://myaccount.google.com/permissions). When Drive and YouTube share the same Google app, revoking access with Google for either service can require reconnecting both.
+
 ## YouTube
 
 If you press **Connect YouTube**, Scarlet asks Google for permission to:

@@ -6,6 +6,7 @@ import { expect, it, vi } from "vitest";
 import type { SourceCacheStatus, Task } from "@scarlet/shared";
 import { createProject, type MediaAsset } from "@scarlet/timeline";
 import * as client from "../lib/client";
+import * as drive from "../lib/connectors";
 import * as linkedDevices from "../lib/linkedDevices";
 import { desktop } from "../lib/desktop";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
@@ -747,7 +748,7 @@ it("says why imports won't be transcribed and offers the one fix", async () => {
   });
 });
 
-it("offers only Choose files in an empty Media drawer, with no Skip for now", async () => {
+it("offers Choose files in an empty Media drawer, with no Skip for now", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const previous = useProjectStore.getState();
   const db = buildDb();
@@ -1145,4 +1146,44 @@ it("offers From <computer> in an empty remote Media drawer and matches format on
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }
+});
+
+it.each(["empty", "populated"])("adds Drive files from the %s Media drawer on the project computer", async state => {
+  const host = "11111111-1111-4111-8111-111111111111";
+  vi.spyOn(client, "activeDevice", "get").mockReturnValue(host);
+  vi.spyOn(linkedDevices, "cachedComputer").mockReturnValue({ name: "Mac Studio" });
+  const file = { id: "clip", name: "Camera.mov", size: 3_600_000_000 };
+  const importFiles = vi.fn().mockResolvedValue(undefined);
+  const source = vi.spyOn(drive, "connectors").mockReturnValue({
+    ...drive.connectors(),
+    status: vi.fn().mockResolvedValue({ connected: true, allowLinked: true }),
+    search: vi.fn().mockResolvedValue({ files: [file] }),
+    list: vi.fn().mockResolvedValue([]),
+    importFiles,
+  });
+  await showMedia({ media: state === "empty" ? [] : [fixtureVideo({})] }, async container => {
+    const button = (label: string) => [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === label)!;
+    const open = button("Google Drive");
+    expect(!!open.closest(".media-empty")).toBe(state === "empty");
+    await act(async () => open.click());
+    expect(container.textContent).toContain("Files download directly to Mac Studio");
+    await act(async () => container.querySelector<HTMLInputElement>('[aria-label="Google Drive files"] input')!.click());
+    await act(async () => button("Add 1 file").click());
+    expect(source).toHaveBeenLastCalledWith(host);
+    expect(importFiles).toHaveBeenCalledExactlyOnceWith(PRJ, [file]);
+    expect(container.querySelector("dialog[open]")).toBeNull();
+  });
+});
+
+it("keeps file controls available while Drive is downloading the first clip", async () => {
+  vi.spyOn(drive, "connectors").mockReturnValue({
+    ...drive.connectors(),
+    list: vi.fn().mockResolvedValue([{ id: "transfer", name: "Take.mp4", size: 1024, received: 512, state: "downloading" }]),
+  });
+  await showMedia({ media: [] }, async container => {
+    expect(container.querySelector(".media-empty")).toBeNull();
+    expect(container.querySelector('progress[aria-label="Take.mp4"]')?.getAttribute("value")).toBe("512");
+    expect(container.textContent).toContain("Add files");
+    expect(container.querySelector('button[title="Add files from Google Drive"]')).not.toBeNull();
+  });
 });

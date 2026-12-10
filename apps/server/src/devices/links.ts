@@ -12,6 +12,7 @@ import { ensureColumn } from "../db.js";
 import { conflict, forbidden, HttpError, notFound } from "../errors.js";
 import { detectComputerKind } from "./computerKind.js";
 import { DeviceId, Hello, PeerAgent, forwardHeaders, isClientAbort, readBoundedJson, readReply, send, sendOverAgent } from "./transport.js";
+import { linkedConnectorRoute, markConnectorPeer } from "./connectorAccess.js";
 import { PEER_HEADER, peerJson } from "./origin.js";
 import { computerName, netBinary, netHostname, TailnetNet, type LinkNet, type NetFactory, type NetPeer, type NetStatus } from "./net.js";
 import { ProjectMoves } from "./moves.js";
@@ -1213,7 +1214,8 @@ export class DeviceLinks {
     if (url.pathname === "/app-update/restart" && req.method === "POST") {
       return Response.json(this.updates.ask(RestartAsk.parse(await smallJson(req)).ready), { status: 202 });
     }
-    if (!workspaceRoute(url.pathname, req.method)) throw forbidden(`Do this on ${this.name}.`);
+    const connector = linkedConnectorRoute(url.pathname, req.method) && !row.requires_approval;
+    if (!connector && !workspaceRoute(url.pathname, req.method)) throw forbidden(`Do this on ${this.name}.`);
     if (/\/attachments$/.test(url.pathname) && req.method === "POST" && !req.headers.get("content-type")?.startsWith("multipart/form-data")) throw forbidden();
     url.searchParams.delete("token");
     let body: RequestInit["body"] = req.body;
@@ -1234,6 +1236,7 @@ export class DeviceLinks {
     }
     headers.authorization = "Bearer " + accessToken(this.ctx);
     headers[PEER_HEADER] = "1";
+    if (connector) markConnectorPeer(headers);
     const response = await fetch("http://127.0.0.1:" + this.localPort + url.pathname + url.search, {
       method: req.method, headers, body, duplex: "half", signal: req.signal, redirect: "error",
     } as RequestInit);

@@ -118,7 +118,7 @@ function protectPrivateFile(file: string, fd: number) {
   restrictedOnWindows.add(file);
 }
 
-function writePrivateFile(file: string, content: string): void {
+export function writePrivateFile(file: string, content: string): void {
   const tmp = `${file}.${randomUUID()}`;
   const fd = openSync(tmp, "wx", 0o600);
   try {
@@ -140,7 +140,7 @@ function writePrivateFile(file: string, content: string): void {
   }
 }
 
-function readPrivateFile(file: string): string | null {
+export function readPrivateFile(file: string): string | null {
   if (!existsSync(file)) {
     // Whatever turns up here later is another file.
     restrictedOnWindows.delete(file);
@@ -156,18 +156,18 @@ function readPrivateFile(file: string): string | null {
   }
 }
 
-function ensureKey(ctx: Ctx): Buffer {
-  const existing = readPrivateFile(ctx.paths.youtubeKey)?.trim();
+function ensureKey(keyFile: string): Buffer {
+  const existing = readPrivateFile(keyFile)?.trim();
   if (existing && /^[a-f0-9]{64}$/i.test(existing)) {
     return Buffer.from(existing, "hex");
   }
   const key = randomBytes(32);
-  writePrivateFile(ctx.paths.youtubeKey, key.toString("hex") + "\n");
+  writePrivateFile(keyFile, key.toString("hex") + "\n");
   return key;
 }
 
-function encryptPayload(ctx: Ctx, payload: StoredYouTubeAuth): string {
-  const key = ensureKey(ctx);
+export function encryptPayload(keyFile: string, payload: object): string {
+  const key = ensureKey(keyFile);
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
   const plaintext = Buffer.from(JSON.stringify(payload), "utf8");
@@ -179,6 +179,13 @@ function encryptPayload(ctx: Ctx, payload: StoredYouTubeAuth): string {
     data: encrypted.toString("base64"),
   };
   return JSON.stringify(envelope) + "\n";
+}
+
+export function decryptPayload(keyText: string, obj: Pick<EncryptedEnvelope, "iv" | "tag" | "data">): unknown {
+  const decipher = createDecipheriv("aes-256-gcm", Buffer.from(keyText, "hex"), Buffer.from(obj.iv, "base64"));
+  decipher.setAuthTag(Buffer.from(obj.tag, "base64"));
+  const decrypted = Buffer.concat([decipher.update(Buffer.from(obj.data, "base64")), decipher.final()]).toString("utf8");
+  return JSON.parse(decrypted);
 }
 
 function readStore(ctx: Ctx): StoredYouTubeAuth {
@@ -201,10 +208,7 @@ function readStore(ctx: Ctx): StoredYouTubeAuth {
       return {};
     }
     try {
-      const decipher = createDecipheriv("aes-256-gcm", Buffer.from(keyText, "hex"), Buffer.from(obj.iv, "base64"));
-      decipher.setAuthTag(Buffer.from(obj.tag, "base64"));
-      const decrypted = Buffer.concat([decipher.update(Buffer.from(obj.data, "base64")), decipher.final()]).toString("utf8");
-      const data = JSON.parse(decrypted);
+      const data = decryptPayload(keyText, { iv: obj.iv, tag: obj.tag, data: obj.data });
       return data && typeof data === "object" ? (data as StoredYouTubeAuth) : {};
     } catch {
       storeFailures(ctx)("decrypt", "[youtube] the saved YouTube sign-in couldn’t be decrypted with its key: it reads as disconnected");
@@ -235,7 +239,7 @@ function writeStore(ctx: Ctx, store: StoredYouTubeAuth): void {
     }
     return;
   }
-  writePrivateFile(ctx.paths.youtubeAuth, encryptPayload(ctx, store));
+  writePrivateFile(ctx.paths.youtubeAuth, encryptPayload(ctx.paths.youtubeKey, store));
 }
 
 // ---------------------------------------------------------------------------
@@ -318,7 +322,7 @@ function closePendingSession(state: ContextState, opts: { forceSockets?: boolean
   return pending.server;
 }
 
-function finishCallbackResponse(res: ServerResponse, statusCode: number, html: string, server?: Server): void {
+export function finishCallbackResponse(res: ServerResponse, statusCode: number, html: string, server?: Server): void {
   res.writeHead(statusCode, {
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": "no-store",
@@ -340,7 +344,7 @@ function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-function callbackHtml(title: string, body: string, ok: boolean): string {
+export function callbackHtml(title: string, body: string, ok: boolean): string {
   const dot = ok ? "#7ed4b3" : "#ffa09c";
   return `<!doctype html>
 <html lang="en">

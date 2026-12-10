@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject, type MediaAsset } from "@scarlet/timeline";
 import type { LibraryMediaProject } from "@scarlet/shared";
 import * as client from "../../lib/client";
+import * as drive from "../../lib/connectors";
 import * as linkedDevices from "../../lib/linkedDevices";
 import * as imports from "../../components/media/UploadDropzone";
 import { useProjectStore } from "../../stores/project";
@@ -494,4 +495,90 @@ it("does not switch Work from after the editor already started creating a local 
   const project = createProject("Quick Local");
   await act(async () => { resolveCreate(project); });
   expect(container.textContent).toBe(`/p/${project.id}`);
+});
+
+const recording = { id: "drive-id", name: "Recording.mp4", size: 4_000_000_000 };
+function mockDrive() {
+  const importFiles = vi.fn().mockResolvedValue(undefined);
+  const source = vi.spyOn(drive, "connectors").mockReturnValue({
+    ...drive.connectors(),
+    status: vi.fn().mockResolvedValue({ connected: true, allowLinked: true }),
+    search: vi.fn().mockResolvedValue({ files: [recording] }),
+    importFiles,
+  });
+  return { source, importFiles };
+}
+async function chooseRecording() {
+  await act(async () => localButton("Google Drive").click());
+  await act(async () => container.querySelector<HTMLInputElement>('[aria-label="Google Drive files"] input')!.click());
+  await act(async () => localButton("Add 1 file").click());
+}
+
+it("keeps a native file and a Drive selection in the same local project", async () => {
+  const { importFiles } = mockDrive();
+  const project = createProject("Interview");
+  const make = vi.spyOn(useProjectStore.getState(), "createProject").mockResolvedValue(project);
+  const enqueue = vi.spyOn(imports, "enqueueImports").mockResolvedValue(undefined);
+  const localFiles = ["/local/Interview.mov"];
+  await showLocalProject([], localFiles);
+  await chooseRecording();
+  expect(container.querySelector<HTMLInputElement>("#np-name")!.value).toBe("Interview");
+  expect(container.querySelector('[aria-label="Selected Google Drive files"]')?.textContent).toContain(recording.name);
+  await act(async () => localButton("Create project").click());
+  expect(make).toHaveBeenCalledExactlyOnceWith({ name: "Interview" });
+  expect(importFiles).toHaveBeenCalledExactlyOnceWith(project.id, [recording]);
+  expect(enqueue).toHaveBeenCalledExactlyOnceWith(project.id, localFiles, expect.anything());
+  expect(container.textContent).toBe(`/p/${project.id}?panel=media`);
+});
+
+it("clears Drive selections and their suggested name when Work from changes, then downloads directly on the chosen host", async () => {
+  const { source, importFiles } = mockDrive();
+  const project = createProject("Recording");
+  const studio = mockPeerClient({ createProject: vi.fn().mockResolvedValue({ project }) });
+  vi.spyOn(client, "clientForDevice").mockReturnValue(studio);
+  const send = vi.spyOn(deviceProjects, "addDeviceFiles");
+  const assign = vi.fn();
+  const previous = window.location;
+  Object.defineProperty(window, "location", { value: { ...previous, assign }, configurable: true });
+  try {
+    await showLocalProject();
+    await chooseRecording();
+    const name = container.querySelector<HTMLInputElement>("#np-name")!;
+    expect(name.value).toBe("Recording");
+    expect(importFiles).not.toHaveBeenCalled();
+    await act(async () => container.querySelector<HTMLButtonElement>("#np-home")!.click());
+    await act(async () => [...container.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "Mac Studio")!.click());
+    expect(name.value).toBe("");
+    expect(container.querySelector('[aria-label="Selected Google Drive files"]')).toBeNull();
+    await chooseRecording();
+    expect(source).toHaveBeenLastCalledWith("studio");
+    await act(async () => localButton("Create project").click());
+    expect(source).toHaveBeenLastCalledWith("studio");
+    expect(importFiles).toHaveBeenCalledExactlyOnceWith(project.id, [recording]);
+    expect(send).not.toHaveBeenCalled();
+    expect(assign).toHaveBeenCalledWith(`/p/${project.id}?device=studio&panel=media`);
+  } finally {
+    Object.defineProperty(window, "location", { value: previous, configurable: true });
+  }
+});
+
+it("retries a Drive handoff without creating another project or sending a linked batch again", async () => {
+  const { importFiles } = mockDrive();
+  importFiles.mockRejectedValueOnce(new Error("Please reconnect Google Drive."));
+  const project = createProject("Interview");
+  const make = vi.spyOn(useProjectStore.getState(), "createProject").mockResolvedValue(project);
+  vi.spyOn(client, "clientForDevice").mockReturnValue(mockPeerClient({ libraryMedia: vi.fn().mockResolvedValue(studioLibrary) }));
+  const receive = vi.spyOn(linkedDevices, "deviceCall").mockResolvedValue({ ok: true });
+  await showLocalProject(computers.slice(0, 2));
+  await act(async () => localButton("From another computer").click());
+  await act(async () => firstVideo().click());
+  await chooseRecording();
+  await act(async () => localButton("Create project").click());
+  expect(container.textContent).toContain("Your project was created. Please reconnect Google Drive.");
+  await act(async () => localButton("Continue").click());
+  expect(make).toHaveBeenCalledExactlyOnceWith({ name: "Interview" });
+  expect(receive).toHaveBeenCalledOnce();
+  expect(importFiles).toHaveBeenCalledTimes(2);
+  expect(importFiles.mock.calls[0]![1][0]).toBe(importFiles.mock.calls[1]![1][0]);
+  expect(container.textContent).toBe(`/p/${project.id}?panel=media`);
 });

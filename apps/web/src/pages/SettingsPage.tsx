@@ -1,4 +1,5 @@
 import { SettingsSearch } from "./SettingsSearch";
+import { DriveConnection } from "../components/connectors/DriveConnection";
 import { ImportExportSettings } from "./ImportExportSettings";
 import { SettingsRevision } from "../components/shell/useServerSetting";
 import { AboutSettings } from "../components/shell/AboutSettings";
@@ -320,6 +321,7 @@ const tabGroups = [
     { id: "general", label: "General", to: "/settings" },
     { id: "models", label: "Models & accounts", to: "/settings#models" },
     { id: "connections", label: "Connections", to: "/settings#connections" },
+    { id: "connectors", label: "Connectors", to: "/settings#connectors" },
     { id: "media", label: "Media", to: "/settings#media" },
   ],
   [
@@ -483,6 +485,7 @@ export function SettingsPage() {
                 <YouTubeSettings />
               </>
             )}
+            {tab === "connectors" && <DriveConnection />}
             {tab === "media" && (
               <>
                 <FfmpegSetupCard />

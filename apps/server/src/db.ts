@@ -207,6 +207,15 @@ export function openDb(path: string, log: (line: string) => void = () => {}): Db
     since TEXT NOT NULL, sent INTEGER NOT NULL, total INTEGER NOT NULL, imports TEXT NOT NULL
   ) WITHOUT ROWID;`);
   ensureColumn(db, "files_on_the_way", "match_format", "ALTER TABLE files_on_the_way ADD COLUMN match_format INTEGER NOT NULL DEFAULT 0;");
+  // Connector downloads run on the project computer. Their credentials are never part of a job.
+  db.exec(`CREATE TABLE IF NOT EXISTS connector_imports (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL, file_id TEXT NOT NULL, resource_key TEXT, name TEXT NOT NULL,
+    size INTEGER NOT NULL, received INTEGER NOT NULL DEFAULT 0, since TEXT NOT NULL,
+    linked INTEGER NOT NULL, state TEXT NOT NULL, worker_pid INTEGER, error TEXT,
+    UNIQUE(project_id, provider, file_id)
+  );
+  CREATE INDEX IF NOT EXISTS connector_imports_state ON connector_imports(state);`);
   // YouTube publish jobs persisted across restarts so rendering and resumable uploads continue automatically (services/youtubePublish.ts).
   db.exec(`CREATE TABLE IF NOT EXISTS youtube_uploads (
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,

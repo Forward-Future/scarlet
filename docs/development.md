@@ -38,6 +38,12 @@ Set `wait` to `none` to return after registration, `ready` (default) to wait for
 
 The desktop engine gives the native editor a separate, temporary credential at startup. YouTube sign-in, channel details and upload controls require that credential. Agent tools can compute chapters, report the number of active uploads and direct the editor to **Export → YouTube**.
 
+### Google Drive connector
+
+Packaged builds can use Scarlet’s existing Google desktop app. Enable the [Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com) in that project and configure the consent screen for [read-only Drive access](https://developers.google.com/workspace/drive/api/guides/api-specific-auth). This restricted scope supports the native file search and private links. Use a test account while the app is in testing and complete Google's verification before public distribution. For a separate desktop client in a development build, supply both `SCARLET_GOOGLE_DRIVE_CLIENT_ID` and `SCARLET_GOOGLE_DRIVE_CLIENT_SECRET` to the engine. Keep credentials outside the checkout. The desktop sign-in opens Google in the default browser and returns to a temporary loopback port.
+
+Test with a private video accessible to the signed-in account. In **Settings → Connectors** on the project computer, connect Drive. In **New project** or **Media**, select Google Drive, search for the video or paste its file link, and add it. Pause and resume the download and confirm playback. To repeat from a linked computer, first enable **Allow imports from linked computers** on the project computer, then choose it under **Work from**. No Drive desktop installation is needed. Disconnecting should leave the imported video playable.
+
 ### Ubuntu 24.04 x86-64
 
 Install the native build dependencies and the codecs used for H.264/AAC playback in the editor.
