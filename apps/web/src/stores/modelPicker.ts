@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
-import { OPT_IN_PROVIDERS, RECOMMENDED_MODELS, type AgentEffort, type AgentId, type ModelOptions } from "@scarlet/shared";
+import { isExtraProvider, OPT_IN_PROVIDERS, RECOMMENDED_MODELS, type AgentEffort, type AgentId, type ModelOptions } from "@scarlet/shared";
 import type { AgentPick } from "../lib/desktop";
 import type { OnlineAgent } from "./hosts";
 
@@ -168,23 +168,34 @@ export const useModelPreferences = create<ModelPreferences>()(persist((set) => (
   }),
 }), { name: "scarlet.modelPicker.v1", storage: createJSONStorage(() => safeStorage) }));
 
-export function selectVisibleModel(choices: ModelChoice[], pick: { agent: AgentId; model?: string }, agents: OnlineAgent[]) {
+/** Keep a previous pick that only the recommended list filters out. Hiding it or opting out still wins. */
+export function visibleModelChoices(
+  available: ModelChoice[], pick: AgentPick, prefs: Pick<ModelPreferences, "hidden" | "shown" | "favorites">,
+) {
+  return available.filter(m => !isChoiceHidden(prefs, m, available) ||
+    (m.agent === pick.agent && m.model === pick.model && !prefs.hidden.includes(m.key) && !OPT_IN_PROVIDERS.includes(m.agent)));
+}
+
+export function selectVisibleModel(choices: ModelChoice[], pick: AgentPick, agents: OnlineAgent[], favorites: readonly string[] = []) {
   const forAgent = choices.filter((m) => m.agent === pick.agent);
   const pool = forAgent.length ? forAgent : choices;
   const preferredDefault = agents.find((a) => a.id === pool[0]?.agent)?.defaultModel;
   return forAgent.find((m) => m.model === pick.model)
+    ?? pool.find(m => favorites.includes(m.key))
     ?? pool.find((m) => m.agent === pool[0]?.agent && m.model === preferredDefault)
     ?? pool[0];
 }
 
-/** Keep an explicit choice even while offline. Before the first pick, use the model the chat would show. */
+/** Only an explicit new-project default is a pin. Resolve an inherited app choice just as unpinned chat does. */
 export function newProjectModel(appModel: AgentPick, agents: OnlineAgent[], prefs: ModelPreferences): AgentPick | undefined {
   if (prefs.defaultProjectModel) return prefs.defaultProjectModel;
-  if (appModel.model) return appModel;
-  const choices = modelChoices(agents);
-  const selected = selectVisibleModel(choices.filter(m => !isChoiceHidden(prefs, m, choices)), appModel, agents);
+  const choices = visibleModelChoices(modelChoices(agents), appModel, prefs);
+  const selected = selectVisibleModel(choices, appModel, agents, prefs.favorites);
+  // Keep a saved local or private endpoint offline rather than switching its projects to a cloud provider.
+  if (appModel.model && isExtraProvider(appModel.agent) && !OPT_IN_PROVIDERS.includes(appModel.agent)
+    && selected?.agent !== appModel.agent) return appModel;
   // A sample opened before sign-in should work with whichever model the editor signs in with later.
   if (!selected) return undefined;
-  if (selected.agent === appModel.agent && !selected.model) return appModel;
+  if (selected.agent === appModel.agent && selected.model === appModel.model) return appModel;
   return { agent: selected.agent, model: selected.model, ...prefs.tuningByModel[selected.key] };
 }

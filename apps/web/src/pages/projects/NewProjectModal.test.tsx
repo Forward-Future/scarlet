@@ -10,6 +10,9 @@ import * as drive from "../../lib/connectors";
 import * as linkedDevices from "../../lib/linkedDevices";
 import * as imports from "../../components/media/UploadDropzone";
 import { useProjectStore } from "../../stores/project";
+import { useUiStore } from "../../stores/ui";
+import { useHostsStore } from "../../stores/hosts";
+import { buildDb } from "../../lib/mock/fixtures";
 import type { ScarletApi } from "../../lib/api";
 import { useModelPreferences } from "../../stores/modelPicker";
 import * as deviceProjects from "./deviceProjects";
@@ -20,6 +23,7 @@ let root: ReturnType<typeof createRoot>;
 
 function mockPeerClient(overrides: Partial<ScarletApi> = {}): ScarletApi {
   return {
+    hosts: vi.fn().mockResolvedValue({ hosts: [] }),
     libraryMedia: vi.fn().mockResolvedValue({ projects: [], folderVideos: [] }),
     frameUrl: vi.fn((id: string) => `http://peer.test/media/${id}/frame`),
     folderVideoFrameUrl: vi.fn((id: string) => `http://peer.test/folder-videos/${id}/frame`),
@@ -185,6 +189,7 @@ it("shows videos available on another computer, auto-names from selection, clear
     await act(async () => submit.click());
     await flush();
 
+    expect(studioClient.hosts).not.toHaveBeenCalled();
     expect(studioClient.createProject).toHaveBeenCalledWith({ name: "Screen Vertical", chatModel });
     expect(studioClient.importMedia).toHaveBeenCalledTimes(2);
     expect(studioClient.importMedia).toHaveBeenNthCalledWith(1, created.id, expect.objectContaining({ mediaId: "med_b", deferFormat: true }));
@@ -198,6 +203,32 @@ it("shows videos available on another computer, auto-names from selection, clear
   } finally {
     useModelPreferences.setState(prefs, true);
     Object.defineProperty(window, "location", { value: prevLocation, configurable: true });
+  }
+});
+
+it("checks a linked computer’s own models before copying an inherited choice into a new project", async () => {
+  const ui = useUiStore.getState(), local = useHostsStore.getState();
+  const host = { ...buildDb().hosts[0]!, online: true };
+  useUiStore.setState({ agent: { agent: "codex", model: "gpt" } });
+  useHostsStore.setState({ hosts: [{ ...host, agents: [{ id: "codex", installed: true, loggedIn: true, models: ["gpt"] }] }] });
+  const peer = mockPeerClient({ hosts: vi.fn().mockResolvedValue({ hosts: [{ ...host, agents: [
+    { id: "codex", installed: true, loggedIn: false, models: ["gpt"] },
+    { id: "gemini", installed: true, loggedIn: true, models: ["video"] },
+  ] }] }) });
+  vi.spyOn(client, "clientForDevice").mockReturnValue(peer);
+  const previous = window.location;
+  Object.defineProperty(window, "location", { value: { ...previous, assign: vi.fn() }, configurable: true });
+  try {
+    localStorage.setItem("scarlet.newProjectDevice", "studio");
+    await showLocalProject();
+    await act(async () => localButton("Create project").click());
+    expect(peer.createProject).toHaveBeenCalledExactlyOnceWith({
+      name: "Untitled project", chatModel: { agent: "gemini", model: "video" },
+    });
+  } finally {
+    Object.defineProperty(window, "location", { value: previous, configurable: true });
+    useUiStore.setState(ui, true);
+    useHostsStore.setState(local, true);
   }
 });
 

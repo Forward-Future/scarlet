@@ -10,7 +10,7 @@ import * as usage from "../../lib/usageCheckpoints";
 import { SIGN_IN_ORDER } from "./FirstSignIn";
 import { buildDb } from "../../lib/mock/fixtures";
 import { useHostsStore } from "../../stores/hosts";
-import { useProjectStore } from "../../stores/project";
+import { newProjectDefaults, useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { ProjectsPage } from "../ProjectsPage";
 
@@ -20,6 +20,7 @@ let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 const previousProjects = useProjectStore.getState();
 const previousHosts = useHostsStore.getState();
+const previousUi = useUiStore.getState();
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -45,6 +46,7 @@ afterEach(async () => {
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   useProjectStore.setState(previousProjects, true);
   useHostsStore.setState(previousHosts, true);
+  useUiStore.setState(previousUi, true);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -59,7 +61,8 @@ const button = (text: string) => [...container.querySelectorAll("button")].find(
 const steps = () => vi.mocked(usage.recordCheckpoint).mock.calls.map(([event]) => event);
 
 it.each(["done", "failed", "cancelled"] as const)("tracks only the original sign-in through %s even after leaving the screen", async state => {
-  const id = SIGN_IN_ORDER[0]!;
+  const id = "gemini";
+  const save = vi.spyOn(desktop, "saveEditorModel").mockResolvedValue(undefined);
   vi.spyOn(desktop, "hostStatus").mockResolvedValue(localHost([agent(id, { installed: false })]));
   vi.spyOn(desktop, "agentInstall").mockResolvedValue("installed");
   const waiting: AgentLoginStatus = { agent: id, state: "waiting", acceptsCode: true };
@@ -82,9 +85,37 @@ it.each(["done", "failed", "cancelled"] as const)("tracks only the original sign
     }
   });
   expect(listeners.size).toBe(0);
+  if (state === "done") {
+    expect(save).toHaveBeenCalledExactlyOnceWith({ agent: id });
+    // The first plan stays selected even after adding others or reloading the engine's default.
+    useUiStore.getState().setDefaultAgent("codex");
+    useHostsStore.setState({ hosts: [{ ...buildDb().hosts[0]!, online: true, agents: [
+      agent("codex", { loggedIn: true, models: ["gpt"] }),
+      agent("claude", { loggedIn: true, models: ["opus"] }),
+      agent(id, { loggedIn: true, models: ["video"] }),
+    ] }] });
+    expect(newProjectDefaults()).toEqual({ chatModel: { agent: id, model: "video" } });
+  } else {
+    expect(save).not.toHaveBeenCalled();
+    expect(useUiStore.getState().agentSelected).toBe(false);
+  }
   expect(steps()).toEqual(["shown", "sign_in_started", "install_started", "sign_in_waiting",
     state === "done" ? "signed_in" : state === "failed" ? "sign_in_failed" : "cancelled"]
     .map(step => ({ event: "onboarding.progress", step })));
+});
+
+it("leaves the editor’s saved choice alone when the first sign-in finishes", async () => {
+  const previous = { agent: "claude", model: "opus" } as const;
+  useUiStore.setState({ agent: previous, agentSelected: true });
+  const save = vi.spyOn(desktop, "saveEditorModel").mockResolvedValue(undefined);
+  vi.spyOn(desktop, "hostStatus").mockResolvedValue(localHost([agent("gemini")]));
+  vi.spyOn(desktop, "agentLoginStart").mockResolvedValue({ agent: "gemini", state: "waiting", acceptsCode: false });
+  await show();
+  vi.mocked(desktop.agentLoginStatus).mockResolvedValue({ agent: "gemini", state: "done", acceptsCode: false });
+  await act(async () => button("Sign in with Google")!.click());
+  expect(steps().at(-1)).toEqual({ event: "onboarding.progress", step: "signed_in" });
+  expect(useUiStore.getState().agent).toEqual(previous);
+  expect(save).not.toHaveBeenCalled();
 });
 
 it("opens on signing in while no model is ready, and lets the editor try a sample project first", async () => {

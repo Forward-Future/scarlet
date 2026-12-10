@@ -32,7 +32,7 @@ import { createHeldProjectController, mergeSinceLoad, READ_AGAIN_AFTER_MS, sameV
 import { moveUndoHistory } from "../lib/undo";
 import { beginBranchCreate, beginBranchDelete, beginBranchRename, clearVersionPlaces, deleteVersionPlace, renameVersionPlace } from "./versionPlaces";
 import { useUiStore } from "./ui";
-import { onlineAgents, useHostsStore } from "./hosts";
+import { onlineAgents, useHostsStore, type OnlineAgent } from "./hosts";
 import { newProjectModel, useModelPreferences } from "./modelPicker";
 
 type Status = "idle" | "loading" | "ready" | "error";
@@ -154,12 +154,24 @@ interface ProjectState {
   setMediaAudioTrack(mediaId: string, audioTrack: AudioTrackSelection): Promise<void>;
 }
 
-/** Read once when the editor creates the project, including on a linked computer. */
-export function newProjectDefaults() {
+function currentAgents() {
   const { hosts, customOpenaiModels, customClaudeModels, customGeminiModels } = useHostsStore.getState();
-  const agents = onlineAgents(hosts, customOpenaiModels, customClaudeModels, customGeminiModels);
+  return onlineAgents(hosts, customOpenaiModels, customClaudeModels, customGeminiModels);
+}
+
+/** Read once when the editor creates the project. */
+export function newProjectDefaults(agents: OnlineAgent[] = currentAgents()) {
   const chatModel = newProjectModel(useUiStore.getState().agent, agents, useModelPreferences.getState());
   return chatModel ? { chatModel } : {};
+}
+
+/** Work from can point at a different computer from the one whose models the library has loaded. */
+export async function linkedProjectDefaults(client: Pick<typeof api, "hosts">) {
+  const { defaultProjectModel } = useModelPreferences.getState();
+  if (defaultProjectModel) return { chatModel: defaultProjectModel };
+  // On a failed lookup, leave automatic selection to the workspace once the computer connects.
+  const report = await client.hosts().catch(() => null);
+  return newProjectDefaults(onlineAgents(report?.hosts ?? []));
 }
 
 /** Only the media list and workspace reads check disk. Clear just the flag on links untouched since that read began. */
