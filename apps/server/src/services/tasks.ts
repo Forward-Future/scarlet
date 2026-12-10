@@ -435,6 +435,34 @@ export function areaCheckSaved(ctx: Ctx, task: Task): boolean {
     .get(check.mediaId, check.at, task.id);
 }
 
+// A queue of short edits can run through every request in seconds when the model fails on launch.
+// Hold only waiting work for this selection. Existing claims can still finish, and Resume keeps queue order.
+const FAST_FAILURE_MS = 2_000;
+const FAILURE_WINDOW_MS = 10_000;
+const FAILURE_COUNT = 3;
+
+function fastEditFailure(task: Task): boolean {
+  return task.state === "failed" && !task.interrupted && !!task.startedAt && !task.changeIds.length
+    && (task.workedMs ?? Infinity) <= FAST_FAILURE_MS;
+}
+
+function holdFailingQueue(ctx: Ctx, task: Task) {
+  if (!isProjectEditTask(task) || !fastEditFailure(task)) return;
+  const selection = `project_id = ? AND agent = ? AND kind IN ${PROJECT_EDIT_KINDS} AND json_extract(json, '$.model') IS ?`;
+  const args = [task.projectId, task.agent, task.model];
+  const waiting = ctx.repos.tasks.select(`state = 'queued' AND ${selection}
+    AND json_extract(json, '$.startedAt') IS NULL AND json_extract(json, '$.heldAfterFailures') IS NULL`, args);
+  if (!waiting.length) return;
+  // Completion and the hold share the claim lock. Read finish order, since parallel requests can end out of order.
+  const since = new Date(Date.parse(task.finishedAt!) - FAILURE_WINDOW_MS).toISOString();
+  const recent = ctx.repos.tasks.select(`state IN ('failed', 'done', 'cancelled') AND ${selection}
+    AND json_extract(json, '$.finishedAt') >= ?`, [...args, since],
+    `json_extract(json, '$.finishedAt') DESC, rowid DESC LIMIT ${FAILURE_COUNT}`);
+  if (recent.length !== FAILURE_COUNT || !recent.every(fastEditFailure)) return;
+  for (const queued of waiting) saveTask(ctx, { ...queued, heldAfterFailures: true });
+  ctx.db.afterCommit(() => ctx.log(`[task] queue_paused project=${logId(task.projectId)} reason=rapid_failures count=${waiting.length}`));
+}
+
 export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, deferredSuggestion?: string): Task {
   if (FINISHED_TASK.has(task.state)) {
     throw conflict("task_finished", `task is already ${task.state}`);
@@ -539,6 +567,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   // cancel its sibling learning check AND any other queued learning/listen checks waiting on the same failing assistant
   // so a burst of queued checks doesn't fail one by one with the same error.
   if (saved.state === "failed") {
+    holdFailingQueue(ctx, saved);
     const reason = taskFailureReason(saved);
     if (reason === "agent_not_signed_in" && saved.hostId && CLI_AGENT_IDS.has(saved.agent)) {
       const host = ctx.repos.hosts.get(saved.hostId);

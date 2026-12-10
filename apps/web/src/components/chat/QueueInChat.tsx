@@ -47,11 +47,11 @@ export interface QueuedRequest {
  * first spots and how many more ("Edit at 8:53, 9:26 +11"); a press on the tag shows each, with Show as one under them,
  * and its × takes them all out of the queue (the editor asked for it on 2026-11-26).
  */
-export function QueueInChat({ projectId, items, hint, waits, onWaits, rewording, onRemove, onReword, onStart, startHint = "Start now, before your calls", paused: isPaused, onContinue }: {
+export function QueueInChat({ projectId, items, hint, waits, onWaits, rewording, onRemove, onReword, onStart, startHint = "Start now, before your calls", paused: isPaused, heldAfterFailures, onContinue }: {
   projectId?: string; items: readonly QueuedRequest[]; hint?: string; waits?: string; rewording?: string; onRemove(id: string): void; onReword?(id: string): void;
   /** Go to what the first request waits for: the question Scarlet asked. Given only while that is what holds it. */
   onWaits?(): void;
-  onStart?(id: string): void; startHint?: string; paused?: boolean; onContinue?(): Promise<void>;
+  onStart?(id: string): void; startHint?: string; paused?: boolean; heldAfterFailures?: boolean; onContinue?(): Promise<void>;
 }) {
   const [pending, setPending] = useState(false);
   // The runs of the same request the editor has opened back into their own bubbles, by every request in them: a run
@@ -122,9 +122,9 @@ export function QueueInChat({ projectId, items, hint, waits, onWaits, rewording,
           Show as one</button>,
       ] : batch(run, index === 0))}
     {(isPaused || onContinue) && <div className="queue-footer">
-      <span className="queue-paused">Editing paused</span>
+      <span className="queue-paused">{heldAfterFailures ? "Edits held after repeated failures" : "Editing paused"}</span>
       {onContinue && <button type="button" className="queue-editing-action" aria-disabled={pending || undefined}
-        title="Resume editing. Paused work picks up first, where it left off."
+        title={heldAfterFailures ? "Resume queued edits with the selected model. You can switch models first." : "Resume editing. Paused work picks up first, where it left off."}
         onClick={async () => {
           if (pending) return;
           setPending(true);

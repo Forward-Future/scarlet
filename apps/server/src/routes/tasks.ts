@@ -459,7 +459,7 @@ export function taskRoutes(ctx: Ctx) {
     // A learning check isn't run again, and the request it reads is counted already.
     const runs = `kind IN ('edit','note','revise','skill_edit','style_guide_edit','learn_from_video','skill_from_change') AND ${live}`;
     // A request held for Continue, an answer or calls will wait for the editor after a quit too.
-    const queued = ctx.repos.tasks.select(`state = 'queued' AND ${requests}`);
+    const queued = ctx.repos.tasks.select(`state = 'queued' AND ${requests}`).filter(task => !task.heldAfterFailures);
     let waiting = 0;
     for (const projectId of new Set(queued.map(t => t.projectId))) {
       const tasks = ctx.repos.tasks.select("project_id = ?", [projectId], "created_at, rowid");

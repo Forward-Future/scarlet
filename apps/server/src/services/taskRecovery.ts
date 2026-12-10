@@ -273,24 +273,24 @@ export function resumeProjectEditing(ctx: Ctx, projectId: string, choice: RunCho
     if (!previous) throw notFound("project");
     ctx.repos.projects.setEditingPaused(projectId, false);
     const project = ctx.repos.projects.get(projectId)!;
-    if (!previous.editingPaused) return { project, tasks: [] };
-    ctx.bus.publish({ type: "project.updated", projectId, project });
-    const waiting = ctx.repos.tasks.select(`project_id = ? AND state = 'queued' AND kind IN ${PROJECT_EDIT_KINDS}`, [projectId]);
+    if (previous.editingPaused) ctx.bus.publish({ type: "project.updated", projectId, project });
+    const waiting = ctx.repos.tasks.select(`project_id = ? AND state = 'queued' AND kind IN ${PROJECT_EDIT_KINDS}`, [projectId], "created_at, rowid");
+    if (!previous.editingPaused && !waiting.some(task => task.heldAfterFailures)) return { project, tasks: [] };
     // The editor may have made decisions while editing was stopped, or switched models before clicking Resume.
     // Each attempt put back in line is told where its run stands as it starts (`taskPrompt`), so it reads them.
     const tasks = waiting
-      .filter(task => task.resumesAfterProjectStop && !task.startedAt)
+      .filter(task => task.heldAfterFailures || (previous.editingPaused && task.resumesAfterProjectStop && !task.startedAt))
       .map(task => {
-        if (!choice.agent) return task;
-        const switched = choice.agent !== task.agent || choice.model !== task.model;
-        const tuned = switched || choice.effort !== task.effort || choice.fast !== task.fast || choice.serviceTier !== task.serviceTier;
-        if (!tuned) return task;
+        const switched = choice.agent && (choice.agent !== task.agent || choice.model !== task.model);
+        const tuned = choice.agent && (switched || choice.effort !== task.effort || choice.fast !== task.fast || choice.serviceTier !== task.serviceTier);
+        if (!tuned && !task.heldAfterFailures) return task;
         const updated = saveTask(ctx, {
           ...task,
+          heldAfterFailures: undefined,
           ...runChoiceOverride(choice),
           ...(switched && { session: undefined, sessionWorkspaceId: undefined }),
         });
-        if (switched) {
+        if (switched && task.resumeRootId) {
           // The prior attempt's CLI session belonged to the old model and won't be resumed.
           const prior = ctx.repos.tasks.select("project_id = ? AND json_extract(json, '$.retryTaskId') = ?", [projectId, task.id])[0];
           if (prior?.sessionCarriesOn) saveTask(ctx, { ...prior, sessionCarriesOn: undefined });

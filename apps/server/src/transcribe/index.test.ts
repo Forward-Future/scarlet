@@ -5,6 +5,7 @@ import type { ServerSettings } from "@scarlet/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Ctx } from "../context.js";
 import * as ffmpeg from "../render/ffmpeg.js";
+import { whisperWorker } from "./whisperWorker.js";
 import { crisperWorker } from "./crisperWorker.js";
 import { dictationSpeed, SLOW_MS } from "./dictationSpeed.js";
 import { effectiveProviderName, getDictationProvider, getTranscriptionProvider, importTranscriptionPolicy, spokenText } from "./index.js";
@@ -125,6 +126,81 @@ describe("choosing a transcription provider", () => {
     expect(windows.separateWhisperLane).toBe(false);
     await windows.transcribe({ path: window, tmpDir: dir, dialogueWindow: {} });
     expect(runs.at(-1)!.binary).toBe("C:/app/whisper-gpu/whisper-cli.exe");
+  });
+
+  it.each(["x64", "arm64"])("recovers a crashed bundled Mac worker on CPU and keeps using it for the batch (%s)", async arch => {
+    onMachine("darwin", arch);
+    const binary = join(dir, "whisper-cli");
+    const { ctx } = engine({ provider: "whispercpp" }, { whisperCli: binary });
+    const modes: string[] = [];
+    const serve = vi.spyOn(whisperWorker, "transcribe").mockImplementation(async ({ args, out }) => {
+      modes.push(args.includes("--no-gpu") ? "cpu" : "default");
+      if (!args.includes("--no-gpu")) throw new ffmpeg.FfmpegError("whisper-cli exited with code null", args, "");
+      await writeFile(out + ".json", JSON.stringify({ result: { language: "en" }, transcription: [
+        { text: " Hello", offsets: { from: 100, to: 600 }, tokens: [{ text: " Hello", offsets: { from: 120, to: 550 } }] },
+      ] }));
+    });
+    const run = vi.spyOn(ffmpeg, "run").mockRejectedValue(new ffmpeg.FfmpegError("whisper-cli exited with code null", [], "ggml_metal: device lost"));
+    for (let n = 0; n < 4; n++) {
+      const provider = getTranscriptionProvider(ctx)!;
+      const result = await provider.transcribe({ path: window, tmpDir: dir, dialogueWindow: {} });
+      expect(result.segments[0]?.words).toEqual([{ text: "Hello", start: 0.12, end: 0.55 }]);
+      if (n) expect(provider.separateWhisperLane).toBe(false);
+    }
+    expect(modes).toEqual(["default", "cpu", "cpu", "cpu", "cpu"]);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(serve.mock.calls.every(([request]) => request.binary === binary && request.args.includes("bundled-model.bin"))).toBe(true);
+    const warm = vi.spyOn(whisperWorker, "warm").mockReturnValue(true);
+    ctx.whisperModel.status = vi.fn(async () => ({ state: "ready" as const }));
+    await getTranscriptionProvider(ctx)!.warm!();
+    expect(warm.mock.calls[0]?.[0].args).toContain("--no-gpu");
+  });
+
+  it("tries CPU when a Metal allocation fails during model load, without switching permanently if both fail", async () => {
+    onMachine("darwin", "x64");
+    const binary = join(dir, "whisper-cli");
+    const { ctx } = engine({ provider: "whispercpp" }, { whisperCli: binary });
+    const crash = new ffmpeg.FfmpegError("whisper-cli exited with code 1", [], "ggml_metal: failed to allocate buffer\nfailed to load model");
+    const modes: boolean[] = [];
+    const serve = vi.spyOn(whisperWorker, "transcribe").mockImplementation(async ({ args, out }) => {
+      modes.push(args.includes("--no-gpu"));
+      if (modes.length < 3) throw crash;
+      await writeFile(out + ".json", JSON.stringify({ transcription: [] }));
+    });
+    const run = vi.spyOn(ffmpeg, "run").mockRejectedValue(crash);
+    const read = () => getTranscriptionProvider(ctx)!.transcribe({ path: window, tmpDir: dir, dialogueWindow: {} });
+    await expect(read()).rejects.toThrow("couldn’t transcribe");
+    expect(modes).toEqual([false, true]);
+    expect(run).toHaveBeenCalledTimes(2);
+    await expect(read()).resolves.toMatchObject({ segments: [] });
+    expect(modes).toEqual([false, true, false]);
+    serve.mockRejectedValue(new Error("helper exited"));
+    run.mockRejectedValue(new ffmpeg.FfmpegError("whisper-cli exited with code 1", [], "failed to open model"));
+    await expect(read()).rejects.toThrow("couldn’t transcribe");
+    expect(run).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not treat input errors, cancellation or a custom adapter crash as a Metal failure", async () => {
+    onMachine("darwin", "x64");
+    const binary = join(dir, "whisper-cli");
+    const { ctx } = engine({ provider: "whispercpp" }, { whisperCli: binary });
+    const serve = vi.spyOn(whisperWorker, "transcribe").mockRejectedValue(new Error("helper exited"));
+    const run = vi.spyOn(ffmpeg, "run").mockRejectedValue(new ffmpeg.FfmpegError("whisper-cli exited with code 11", [], "failed to read audio file"));
+    const read = (signal?: AbortSignal) => getTranscriptionProvider(ctx)!.transcribe({ path: window, tmpDir: dir, dialogueWindow: {}, signal });
+    await expect(read()).rejects.toThrow("couldn’t transcribe");
+    expect(serve).toHaveBeenCalledTimes(1);
+    const stop = new AbortController();
+    run.mockImplementationOnce(async () => {
+      stop.abort(new Error("cancelled"));
+      throw new ffmpeg.FfmpegError("whisper-cli exited with code null", [], "");
+    });
+    await expect(read(stop.signal)).rejects.toThrow("cancelled");
+    expect(serve).toHaveBeenCalledTimes(2);
+    const custom = engine({ provider: "whispercpp", whisperCppPath: "/opt/custom", whisperModelPath: "/opt/model" }, { whisperCli: binary });
+    run.mockRejectedValue(new ffmpeg.FfmpegError("custom exited with code null", [], ""));
+    await expect(getTranscriptionProvider(custom.ctx)!.transcribe({ path: window, tmpDir: dir, dialogueWindow: {} })).rejects.toThrow("couldn’t transcribe");
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(serve.mock.calls.every(([request]) => !request.args.includes("--no-gpu"))).toBe(true);
   });
 
   it("reads a dictation with the smaller model where the bundled whisper runs on the CPU, without making anyone wait on its download", async () => {

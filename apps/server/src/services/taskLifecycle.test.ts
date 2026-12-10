@@ -618,6 +618,71 @@ it("does not give a waiting host another edit on a sign-in that failed during th
 /** The host's report that a run ended. */
 const end = (task: Task, body: object) => api<{ task: Task }>("POST", `/tasks/${task.id}/complete`, { ifStartedAt: task.startedAt, ...body });
 
+it("holds the remaining edits after a burst of immediate failures and resumes them on the chosen model", async () => {
+  const queue = (n: number, agent: Task["agent"] = "claude", projectId = project.id) => createTask(app.ctx, {
+    projectId, kind: "edit", agent, instruction: `Edit ${n}`, createdBy: editor, wordsRead: true,
+  });
+  const edits = Array.from({ length: 6 }, (_, i) => queue(i));
+  const otherModel = queue(8, "codex");
+  const otherProject = queue(9, "claude", app.ctx.repos.projects.insert(createProject("Elsewhere")).id);
+  for (const task of edits.slice(0, 3)) {
+    const active = (await claim(task.id))!;
+    expect(active.state).toBe("claimed");
+    expect((await end(active, { state: "failed", error: "Couldn’t finish." })).status).toBe(200);
+  }
+  for (const task of edits.slice(3)) {
+    expect(await claim(task.id)).toBeNull();
+    expect(get(task.id)).toMatchObject({ state: "queued", heldAfterFailures: true, instruction: task.instruction, changeIds: [] });
+  }
+  expect(get(otherModel.id).heldAfterFailures).toBeUndefined();
+  expect((await claim(otherProject.id))?.state).toBe("claimed");
+  const resume = () => api<{ tasks: Task[] }>("POST", `/projects/${project.id}/resume-editing`, { agent: "gemini" });
+  expect((await resume()).body.tasks.map(t => t.id)).toEqual(edits.slice(3).map(t => t.id));
+  expect((await resume()).body.tasks).toEqual([]);
+  expect(get(otherModel.id).agent).toBe("codex");
+  for (const task of edits.slice(3)) {
+    const active = (await claim(task.id))!;
+    expect(active.heldAfterFailures).toBeUndefined();
+    expect(active.agent).toBe("gemini");
+    await end(active, { state: "done" });
+  }
+  expect((await claim(otherModel.id))?.agent).toBe("codex");
+});
+
+it("keeps a hold across restart, leaves other model choices alone and resumes the original queue without a switch", async () => {
+  const queue = (model?: string) => createTask(app.ctx, {
+    projectId: project.id, kind: "edit", agent: "claude", model, instruction: "Trim this clip", createdBy: editor, wordsRead: true,
+  });
+  const edits = Array.from({ length: 4 }, () => queue("first"));
+  const other = queue("second");
+  for (const edit of edits.slice(0, 3)) await end((await claim(edit.id))!, { state: "failed", error: "Couldn’t start." });
+  const last = edits.at(-1)!;
+  expect(get(other.id).heldAfterFailures).toBeUndefined();
+  expect((await api("POST", `/tasks/${other.id}/cancel`)).status).toBe(200);
+  expect((await api("GET", "/under-way")).body).toMatchObject({ queued: 0 });
+  await app.ctx.close();
+  app = createApp({ dataDir, env: {}, log: () => {} });
+  expect(get(last.id).heldAfterFailures).toBe(true);
+  expect(await claim(last.id)).toBeNull();
+  const result = await api<{ tasks: Task[] }>("POST", `/projects/${project.id}/resume-editing`, {});
+  expect(result.body.tasks).toEqual([last]);
+  expect((await claim(last.id))?.model).toBe("first");
+});
+
+it("does not hold edits after unrelated failures, slow runs, saved work or a success", async () => {
+  const queue = (agent: Task["agent"] = "claude") => createTask(app.ctx, {
+    projectId: project.id, kind: "edit", agent, instruction: "Try this edit", createdBy: editor, wordsRead: true,
+  });
+  const edits = [queue(), queue("codex"), queue(), queue(), queue(), queue(), queue(), queue(), queue(), queue(), queue()];
+  for (const [i, task] of edits.entries()) {
+    const active = (await claim(task.id))!;
+    expect(active?.state).toBe("claimed");
+    if (i === 3) saveTask(app.ctx, { ...active, workedMs: 60_000 });
+    if (i === 6) saveTask(app.ctx, { ...active, changeIds: ["saved-change"] });
+    await end(active, i === 9 ? { state: "done" } : { state: "failed", error: "Couldn’t finish." });
+  }
+});
+
 it("resumes a limited request once on the chosen provider and carries its saved work forward", async () => {
   const task = await request("Tighten this section", undefined, { time: 12, end: 24 });
   const at = new Date().toISOString();

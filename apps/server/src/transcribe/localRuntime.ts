@@ -91,7 +91,7 @@ export function resolveLocalRuntime(ctx: Pick<Ctx, "paths" | "whisperCli" | "whi
   const bundledBinary = !customBinary && binary === ctx.whisperCli && ctx.whisperCliBundled !== false;
   return { selected, active: selected === "custom" ? "custom" : "whispercpp", binary, model,
     adapterOwnsModel: settings.localModel === "custom" && !!customBinary && !model,
-    separateWhisperLane: bundledBinary && bundledWhisperOnGpu(), gpuBinary: bundledBinary ? ctx.whisperGpu : undefined,
+    separateWhisperLane: bundledBinary && bundledWhisperOnGpu(process.platform, process.arch, binary), gpuBinary: bundledBinary ? ctx.whisperGpu : undefined,
     ...(bundledBinary && { bundled: true }),
     reason: presetIssue ? presetIssue + "Scarlet is using bundled Whisper." : undefined };
 }

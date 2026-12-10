@@ -134,7 +134,7 @@ export function getTranscriptionProvider(ctx: Ctx, override?: string, snapshot =
       const model = runtime.model || (runtime.adapterOwnsModel ? undefined
         : (signal?: AbortSignal) => ctx.whisperModel.get(signal ?? background));
       // Scarlet's own weights, read on the CPU: the editor's words go to the smaller model (dictationWhisperModel).
-      const quick = !runtime.model && !runtime.adapterOwnsModel && !runtime.script && !bundledWhisperOnGpu();
+      const quick = !runtime.model && !runtime.adapterOwnsModel && !runtime.script && !bundledWhisperOnGpu(process.platform, process.arch, runtime.binary);
       const readyModel = async (target: Ctx["whisperModel"]) =>
         (await target.status()).state === "ready" ? await target.get(background) : undefined;
       const warmModel = runtime.bundled && !runtime.script ? async (useGpu: boolean) => {

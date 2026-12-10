@@ -77,7 +77,7 @@ pub(super) fn classify_startup_stderr(line: &str) -> Option<&'static str> {
         ("TYPEERROR", "TypeError"),
     ];
     let upper = line.to_ascii_uppercase();
-    CODES.iter().find_map(|(needle, code)| upper.contains(needle).then_some(*code))
+    CODES.iter().find_map(|(needle, code)| crate::logs::contains_diagnostic(&upper, needle).then_some(*code))
 }
 
 /// The level one line of the engine's output is logged at. The engine writes its log to stdout. What reaches stderr
@@ -411,6 +411,18 @@ mod tests {
         assert!(stale.contains("0.1.576") && stale.contains("0.1.700"), "{stale}");
         let missing = check_sidecar_version("sidecar", "0.1.700", None).unwrap_err();
         assert!(missing.contains("0.1.700"), "{missing}");
+    }
+
+    #[test]
+    fn startup_access_diagnostics_ignore_the_windows_check_and_its_call_stack() {
+        for line in ["$same=$current.AreAccessRulesProtected -and $actual.Owner", "    at startupFileAccess (paths.js:4:3)"] {
+            assert_eq!(classify_startup_stderr(line), None, "{line}");
+            assert_eq!(crate::logs::safe_error_code(line), None, "{line}");
+        }
+        for line in ["Error: EACCES: permission denied", "code='EACCES'", "eacces"] {
+            assert_eq!(classify_startup_stderr(line), Some("EACCES"));
+            assert_eq!(crate::logs::safe_error_code(line).as_deref(), Some("EACCES"));
+        }
     }
 
     #[test]

@@ -8,6 +8,7 @@ import { extractWav, FfmpegError, run } from "../render/ffmpeg.js";
 import { decodedRecording } from "../services/recordingAudio.js";
 import { isPcmMonoWav, readWavDataLayout } from "../util.js";
 import { SAMPLE_RATE } from "./ctcAlign.js";
+import { localWorkerCrash } from "./workerFailure.js";
 import { clip } from "../logText.js";
 import { crisperWorker } from "./crisperWorker.js";
 import { dictationPrompt } from "./dictationHints.js";
@@ -65,8 +66,8 @@ export function whisperThreads(cores = availableParallelism()) {
  * Apple silicon build, which uses Metal; ONNX Runtime has no GPU path for these models there. On Windows the GPU
  * build shares the GPU with DirectML, so Whisper keeps its turn among the other models.
  */
-export function bundledWhisperOnGpu(platform: string = process.platform, arch: string = process.arch) {
-  return platform === "darwin" && arch === "arm64";
+export function bundledWhisperOnGpu(platform: string = process.platform, arch: string = process.arch, binary?: string) {
+  return platform === "darwin" && arch === "arm64" && !(binary && failedGpu.has(binary));
 }
 
 /** GPU builds that failed a run the CPU build then finished. Each falls back to the CPU build until the engine restarts. */
@@ -163,6 +164,7 @@ export class WhisperCppProvider implements TranscriptionProvider {
       : typeof this.opts.model === "string" ? this.opts.model : undefined;
     if (!model || signal?.aborted) return;
     const args = ["--serve", "-m", model, "-ojf", "-np", "-t", String(whisperThreads())];
+    if (this.usesMetal() && failedGpu.has(binary)) args.push("--no-gpu");
     whisperWorker.warm({ binary, args, log: this.opts.log });
   }
 
@@ -295,8 +297,35 @@ export class WhisperCppProvider implements TranscriptionProvider {
     return { result: await this.runWhisper(this.opts.binary, model, wav, tmpDir, signal, language, prompt, onProgress), ...(gpu && { build: "CPU" as const }) };
   }
 
+  // On both kinds of Mac, one executable contains both backends. Running the
+  // same executable again without --no-gpu just selects Metal a second time.
+  private usesMetal() {
+    return this.opts.serve && !this.opts.crisperScript && !this.opts.gpuBinary && process.platform === "darwin";
+  }
+
   private async runWhisper(binary: string, model: string | undefined, wav: string, tmpDir: string, signal?: AbortSignal, language?: string, prompt?: string,
     onProgress?: (fraction: number) => void) {
+    const metal = this.usesMetal();
+    const read = (cpu: boolean) => this.readOnDevice(binary, cpu, model, wav, tmpDir, signal, language, prompt, onProgress);
+    if (!metal) return read(false);
+    if (failedGpu.has(binary)) return read(true);
+    try {
+      return await read(false);
+    } catch (error) {
+      signal?.throwIfAborted();
+      // A broken input, a missing model, or a full disk won't improve on CPU.
+      if (!localWorkerCrash(error)) throw error;
+      this.opts.log?.("[whisper] The Mac transcription worker stopped. Trying this audio on the CPU.");
+      const result = await read(true);
+      signal?.throwIfAborted();
+      failedGpu.add(binary);
+      this.opts.log?.("[whisper] The CPU finished the reading. Using it until Scarlet restarts.");
+      return result;
+    }
+  }
+
+  private async readOnDevice(binary: string, cpu: boolean, model: string | undefined, wav: string, tmpDir: string, signal?: AbortSignal, language?: string,
+    prompt?: string, onProgress?: (fraction: number) => void) {
     const base = join(tmpDir, newId("wcpp"));
     try {
       const onStderrLine = (line: string) => {
@@ -322,6 +351,7 @@ export class WhisperCppProvider implements TranscriptionProvider {
       }
       const args = script ? ["-I", "-B", script] : [];
       if (model) args.push("-m", model);
+      if (cpu) args.push("--no-gpu");
       const selected = language || this.opts.language || "auto";
       let helperFailed = false;
       if (this.opts.serve && !script && !oneShotHelpers.has(binary) && helperCanRead(wav, base, selected, prompt)) {

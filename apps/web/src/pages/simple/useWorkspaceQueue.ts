@@ -104,10 +104,10 @@ export function useWorkspaceQueue({ projectId, tasks, changes, rootOf, mapSpot, 
   }])), [tasks, queue, answeredPassId]);
 
   const first = queued[0];
-  const nextQueuedId = !paused && first && !blockers.get(first.id)?.wait?.words ? first.id : undefined;
+  const nextQueuedId = !paused && first && !first.heldAfterFailures && !blockers.get(first.id)?.wait?.words ? first.id : undefined;
   const unblocked = paused ? [] : queued.filter(task => {
     const reason = blockers.get(task.id);
-    return !reason?.hold && !reason?.wait;
+    return !task.heldAfterFailures && !reason?.hold && !reason?.wait;
   });
   const files = useFilesOnTheWay(projectId, drafting || unblocked.some(task => heldForFiles(task, [{ since: "" }]).length));
 
@@ -127,6 +127,10 @@ export function useWorkspaceQueue({ projectId, tasks, changes, rootOf, mapSpot, 
   const times = useMemo(() => new Map(spots.map(s => [s.task.id, (s.range ?? s.original).start])), [spots]);
   const byId = new Map<string, { wait?: Wait; status?: Status; waitingForFiles: boolean }>();
   if (!paused) for (const { task, hold, wait } of blockers.values()) {
+    if (task.heldAfterFailures) {
+      byId.set(task.id, { status: { word: "On hold", short: "On hold", line: "On hold after repeated failures. Resume when you’re ready." }, waitingForFiles: false });
+      continue;
+    }
     const awaited = hold || wait ? [] : heldForFiles(task, files);
     const status = hold
       ? afterRequest(hold, nextQueuedId === task.id, times.get(hold.task.id) ?? locatedSpot(hold.task)?.start, cutName)

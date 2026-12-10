@@ -60,8 +60,7 @@ function windowsFixture(path: string, command: string) {
 
 function windowsAccessFailure(paths: Paths) {
   try { paths.ensureRoot(); } catch (error) {
-    // execFileSync's message includes the whole PowerShell source, including error messages for branches it never took.
-    return (error as { stderr?: Buffer }).stderr?.toString().trimStart();
+    return (error as Error).message;
   }
 }
 

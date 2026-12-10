@@ -2926,6 +2926,7 @@ export function Workspace() {
     });
   }, [openItemInWorking, openWorkingRange?.start, openWorkingRange?.end]); // eslint-disable-line react-hooks/exhaustive-deps
   const editingPaused = current.project.editingPaused;
+  const heldAfterFailures = current.tasks.some(t => t.state === "queued" && t.heldAfterFailures);
   // A request in line again after its question was answered is still the one Scarlet is on: it holds its place for the
   // moment before Scarlet picks it back up, instead of dropping into the conversation and coming back.
   const front = tasks.find(t => t.kind !== "transcribe" && (t.state === "claimed" || t.state === "running" || t.state === "waiting_for_user"))
@@ -3512,7 +3513,7 @@ export function Workspace() {
   const continueEditing = async () => {
     const model = currentRunChoice();
     // Resume releases every mix, including ones outside the active timeline.
-    if (!model && current.project.chatModel && current.tasks.some(t => t.state === "queued" && t.resumesAfterProjectStop && !t.startedAt)) {
+    if (!model && current.project.chatModel && (heldAfterFailures || current.tasks.some(t => t.state === "queued" && t.resumesAfterProjectStop && !t.startedAt))) {
       return setMenuError(PROJECT_MODEL_UNAVAILABLE);
     }
     const choice = resumeRunChoice(current.tasks, model);
@@ -3559,11 +3560,12 @@ export function Workspace() {
     return threads.find(t => t.tasks.some(x => x.id === chatQueueAskedTask.id));
   }, [chatQueueAskedTask, threads]);
   // Requests waiting their turn are the editor's messages too: bubbles in the chat, right at the end of the conversation.
-  const queueRows = (chatQueueItems.length > 0 || editingPaused) ? <QueueInChat projectId={current.id} items={chatQueueItems} hint={firstQueued?.wait?.hint} waits={firstQueued?.wait?.words} rewording={rewordingItem?.id}
+  const queueRows = (chatQueueItems.length > 0 || editingPaused || heldAfterFailures) ? <QueueInChat projectId={current.id} items={chatQueueItems} hint={firstQueued?.wait?.hint} waits={firstQueued?.wait?.words} rewording={rewordingItem?.id}
       onWaits={chatQueueAsked ? () => replyToThread(chatQueueAsked, chatQueueAskedTask) : undefined}
       onRemove={id => void removeQueued(id)}
       paused={editingPaused}
-      onContinue={editingPaused ? continueEditing : undefined}
+      heldAfterFailures={heldAfterFailures && !editingPaused}
+      onContinue={editingPaused || heldAfterFailures ? continueEditing : undefined}
       // The editor's calls are theirs to put off: the request they hold back can start without them, or without files on their way.
       startHint={firstQueued?.waitingForFiles ? "Start now, without waiting for the files" : undefined}
       onStart={firstQueued?.wait?.review || firstQueued?.waitingForFiles ? id => void queueAction(startBeforeCalls(id)).catch(() => {}) : undefined}

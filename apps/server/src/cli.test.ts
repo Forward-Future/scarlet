@@ -101,6 +101,18 @@ it("refuses to serve the editor, which lives in the desktop app", async () => {
   expect(added("SIGTERM")).toEqual([]);
 });
 
+it("stops with a safe, distinct exit code when Windows refuses the library privacy check", async ({ onTestFinished }) => {
+  vi.doMock("./app.js", async () => {
+    const { WindowsPrivacyError } = await import("./privateStorage.js");
+    return { createApp() { throw new WindowsPrivacyError(82); } };
+  });
+  onTestFinished(() => vi.doUnmock("./app.js"));
+  await engine("serve", "--solo", "--data", directory);
+  await vi.waitFor(() => expect(exits).toEqual([82]), { timeout: 10_000 });
+  expect(err).toEqual(["[lifecycle] startup-access stage=library operation=privacy code=82"]);
+  expect(out.some(line => line.startsWith("SCARLET_READY"))).toBe(false);
+});
+
 it("signals permanent library damage separately so the desktop can stop restarting", async () => {
   // Damage an existing private library. Windows refuses to take ownership of a shared
   // folder containing an unrecognizable database before SQLite can check it.
@@ -117,7 +129,7 @@ it("signals permanent library damage separately so the desktop can stop restarti
   expect(fs.readFileSync(file)).toEqual(damaged);
 });
 
-it("also stops on damage found while the socket is opening, before the desktop handshake", async ({ onTestFinished }) => {
+it.for([78, 80])("stops on unsafe storage while the socket is opening, before the desktop handshake (code %i)", async (code, { onTestFinished }) => {
   // Hold the listening callback to exercise the error handler after serve() has returned.
   vi.doMock("@hono/node-server", async original => {
     const actual = await original<typeof import("@hono/node-server")>();
@@ -128,8 +140,10 @@ it("also stops on damage found while the socket is opening, before the desktop h
   await vi.waitFor(() => expect(added("SIGTERM")).toHaveLength(1), { timeout: 10_000 });
   try {
     const [uncaught] = added("uncaughtException") as Array<(e: unknown) => void>;
-    uncaught!(Object.assign(new Error("database disk image is malformed"), { code: "ERR_SQLITE_ERROR", errcode: 11 }));
-    expect(exits).toEqual([78]);
+    const { WindowsPrivacyError } = await import("./privateStorage.js");
+    uncaught!(code === 80 ? new WindowsPrivacyError(80) : Object.assign(new Error("database disk image is malformed"), { code: "ERR_SQLITE_ERROR", errcode: 11 }));
+    expect(exits).toEqual([code]);
+    if (code === 80) expect(err).toEqual(["[lifecycle] startup-access stage=session operation=privacy code=80"]);
     expect(out.some(line => line.startsWith("SCARLET_READY"))).toBe(false);
   } finally {
     await (added("SIGTERM")[0] as () => Promise<void>)();

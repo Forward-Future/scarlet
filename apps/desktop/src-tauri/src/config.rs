@@ -250,6 +250,15 @@ pub struct ShortcutSettings {
 
 const MAX_SHORTCUTS_BYTES: usize = 512 * 1024;
 
+/// An allowlisted folder role for startup reports. Never send the folder name.
+#[derive(Debug)]
+pub(crate) struct WorkspaceStage(pub &'static str);
+impl std::fmt::Display for WorkspaceStage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "preparing the {} folder", self.0)
+    }
+}
+
 impl Paths {
     pub fn new(
         config_file: PathBuf,
@@ -413,7 +422,7 @@ impl Paths {
 
     pub fn ensure(&self) -> Result<()> {
         // This also protects runner configs left by older versions.
-        private_directory(&self.work_dir)?;
+        private_directory(&self.work_dir).context(WorkspaceStage("workspace"))?;
         let data_dir = self.data_dir();
         if data_dir != self.default_data_dir {
             // Settings creates the folder before saving its location. Opening a new one here would hide a missing library.
@@ -425,9 +434,9 @@ impl Paths {
         } else {
             std::fs::create_dir_all(&data_dir).with_context(|| format!("create {}", data_dir.display()))?;
         }
-        std::fs::create_dir_all(&self.log_dir).with_context(|| format!("create {}", self.log_dir.display()))?;
+        std::fs::create_dir_all(&self.log_dir).with_context(|| format!("create {}", self.log_dir.display())).context(WorkspaceStage("logs"))?;
         if let Some(p) = self.config_file.parent() {
-            std::fs::create_dir_all(p)?;
+            std::fs::create_dir_all(p).context(WorkspaceStage("settings"))?;
         }
         Ok(())
     }
@@ -683,7 +692,8 @@ mod tests {
         std::fs::write(&file, "").unwrap();
         assert!(private_directory(&file).is_err());
         assert!(private_directory(&file.join("under-a-file")).is_err());
-        assert!(Paths { work_dir: file, ..paths }.ensure().is_err());
+        let error = Paths { work_dir: file, ..paths }.ensure().unwrap_err();
+        assert_eq!(error.downcast_ref::<WorkspaceStage>().unwrap().0, "workspace");
     }
 
     #[test]

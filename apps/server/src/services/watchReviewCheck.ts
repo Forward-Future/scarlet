@@ -6,7 +6,7 @@ import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
 import { HttpError } from "../errors.js";
 import { resolveBranchHeader, resolveBranchProject } from "./branches.js";
-import { flagEdit } from "./changes/editReviews.js";
+import { flagsForReview } from "./changes/editReviews.js";
 import { persistProposal } from "./changes/propose.js";
 import { helperAnswer, reviewerFor, watcherFor } from "./listening.js";
 import { computerNameForModelStatus, hostsWithOnline, recordHelperUnavailable } from "./modelValidation.js";
@@ -574,6 +574,7 @@ function bringToEditor(ctx: Ctx, task: Task, by: Pick<Task, "agent" | "model">, 
   ctx.db.savepoint(() => {
     const current = resolveBranchHeader(ctx, task.projectId, branch.branch, branch.branchId);
     if (current.head !== project.head) return retry();
+    const flag = flagsForReview(ctx, task.projectId, task, excludeFromRange);
     for (const item of items) {
       const check = fitCheck(item.check);
       const startTime = Math.max(0, Math.min(duration, item.start));
@@ -586,7 +587,7 @@ function bringToEditor(ctx: Ctx, task: Task, by: Pick<Task, "agent" | "model">, 
       let done = false;
       for (const named of tries) {
         try {
-          flagEdit(ctx, task.projectId, task, FlagEditRequest.parse({ ...named, range, version: project.head, check }), excludeFromRange);
+          flag(FlagEditRequest.parse({ ...named, range, version: project.head, check }));
           done = true;
           flagged++;
           break;

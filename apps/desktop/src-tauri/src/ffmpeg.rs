@@ -296,6 +296,91 @@ async fn status_off_runtime(home: &Path, resources: Option<&Path>) -> FfmpegStat
         })
 }
 
+fn download_client(idle: Duration) -> reqwest::ClientBuilder {
+    // The Windows archive can take more than five minutes on a healthy connection.
+    // Only time out a stalled transfer. Each successful read starts a fresh interval.
+    reqwest::Client::builder().connect_timeout(Duration::from_secs(30)).read_timeout(idle)
+}
+
+/// Only append a response to the exact prefix we have. A mirror that ignores Range
+/// sends a fresh 200 instead. The pinned hash still authenticates the entire archive.
+fn resumes_at(response: &reqwest::Response, offset: usize) -> bool {
+    response.headers().get(reqwest::header::CONTENT_RANGE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("bytes "))
+        .and_then(|range| range.split_once('-'))
+        .and_then(|(start, _)| start.parse::<usize>().ok()) == Some(offset)
+}
+
+async fn download_archive(client: &reqwest::Client, url: &str, expected: &str) -> Result<Vec<u8>, String> {
+    use reqwest::StatusCode;
+    const MAX_BYTES: usize = 256 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    for delay in [0, 1, 3] {
+        if delay > 0 {
+            tokio::time::sleep(Duration::from_secs(delay)).await;
+        }
+        let mut request = client.get(url);
+        if !bytes.is_empty() {
+            request = request.header(reqwest::header::RANGE, format!("bytes={}-", bytes.len()));
+        }
+        let mut response = match request.send().await {
+            Ok(response) => response,
+            Err(e) => {
+                log::warn!("FFmpeg download connection failed: {e}");
+                continue;
+            }
+        };
+        match response.status() {
+            StatusCode::OK => bytes.clear(),
+            StatusCode::PARTIAL_CONTENT if !bytes.is_empty() && resumes_at(&response, bytes.len()) => {}
+            StatusCode::PARTIAL_CONTENT | StatusCode::RANGE_NOT_SATISFIABLE => {
+                bytes.clear();
+                continue;
+            }
+            status if status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT || status == StatusCode::TOO_MANY_REQUESTS => {
+                log::warn!("FFmpeg download returned HTTP {status}");
+                continue;
+            }
+            status => {
+                log::warn!("FFmpeg download returned HTTP {status}");
+                return Err("Could not download FFmpeg. Check your internet connection and try again.".into());
+            }
+        }
+        let resumed = !bytes.is_empty();
+        if let Some(size) = response.content_length() {
+            if size > (MAX_BYTES - bytes.len()) as u64 {
+                return Err("FFmpeg download was larger than expected.".into());
+            }
+            bytes.try_reserve_exact(size as usize).map_err(|_| "Not enough memory to download FFmpeg.")?;
+        }
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    if chunk.len() > MAX_BYTES - bytes.len() {
+                        return Err("FFmpeg download was larger than expected.".into());
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+                Err(e) => {
+                    log::warn!("FFmpeg download interrupted after {} bytes: {e}", bytes.len());
+                    break;
+                }
+                Ok(None) => match verify_sha256(&bytes, expected) {
+                    Ok(()) => return Ok(bytes),
+                    Err(_) if resumed => {
+                        // A damaged prefix or mismatched mirror must not poison the next attempt.
+                        bytes.clear();
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                },
+            }
+        }
+    }
+    Err("FFmpeg download was interrupted. Check your connection and try again.".into())
+}
+
 /// Download, verify, unpack, and install FFmpeg and FFprobe into `~/.local/bin`.
 pub async fn install(home: &Path, resources: Option<&Path>) -> Result<FfmpegStatus, String> {
     let _guard = INSTALL_LOCK.lock().await;
@@ -309,9 +394,8 @@ pub async fn install(home: &Path, resources: Option<&Path>) -> Result<FfmpegStat
     })?;
     let started = std::time::Instant::now();
 
-    let client = reqwest::Client::builder()
+    let client = download_client(Duration::from_secs(60))
         .https_only(true)
-        .timeout(Duration::from_secs(300))
         .build()
         .map_err(|e| {
             log::warn!("cannot install ffmpeg: HTTP client error: {e}");
@@ -325,19 +409,7 @@ pub async fn install(home: &Path, resources: Option<&Path>) -> Result<FfmpegStat
 
     for (idx, archive) in archives.iter().enumerate() {
         log::info!("downloading FFmpeg archive from {}", archive.url);
-        let response = client.get(archive.url).send().await.map_err(|e| {
-            log::warn!("cannot download {}: {e}", archive.url);
-            "Could not download FFmpeg. Check your internet connection and try again.".to_string()
-        })?;
-        if !response.status().is_success() {
-            log::warn!("FFmpeg download returned HTTP {}", response.status());
-            return Err("Could not download FFmpeg. Check your internet connection and try again.".into());
-        }
-        let bytes = response.bytes().await.map_err(|e| {
-            log::warn!("failed reading FFmpeg response body: {e}");
-            "FFmpeg download was interrupted. Check your connection and try again.".to_string()
-        })?;
-        verify_sha256(&bytes, archive.sha256).inspect_err(|_| log::warn!("FFmpeg archive from {} failed its checksum ({} bytes)", archive.url, bytes.len()))?;
+        let bytes = download_archive(&client, archive.url, archive.sha256).await?;
 
         let zip_path = work.path().join(format!("archive-{idx}.zip"));
         let mut f = std::fs::File::create(&zip_path)
@@ -390,6 +462,67 @@ pub async fn install(home: &Path, resources: Option<&Path>) -> Result<FfmpegStat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Real HTTP responses exercise both slow, continuous progress and a connection cut mid-archive.
+    fn server(replies: Vec<(&'static str, &'static [u8])>, drip: Duration) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{BufRead, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for (header, data) in replies {
+                let (mut socket, _) = listener.accept().unwrap();
+                let lines = BufReader::new(&socket).lines().map(Result::unwrap).take_while(|line| !line.is_empty());
+                requests.push(lines.collect::<Vec<_>>().join("\n").to_ascii_lowercase());
+                write!(socket, "HTTP/1.1 {header}\r\nConnection: close\r\n\r\n").unwrap();
+                for byte in data {
+                    if socket.write_all(&[*byte]).is_err() { break; }
+                    std::thread::sleep(drip);
+                }
+            }
+            requests
+        });
+        (format!("http://{addr}/test.zip"), handle)
+    }
+
+    #[tokio::test]
+    async fn a_download_making_progress_can_outlast_its_read_timeout() {
+        let data = b"abcdefghij";
+        let (url, server) = server(vec![("200 OK\r\nContent-Length: 10", data)], Duration::from_millis(80));
+        let client = download_client(Duration::from_millis(500)).no_proxy().build().unwrap();
+        let bytes = download_archive(&client, &url, &sha256_hex(data)).await.unwrap();
+        assert_eq!(bytes, data);
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn interrupted_download_resumes_or_restarts_when_ranges_are_ignored() {
+        for reply in [
+            ("206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 3-5/6", &b"def"[..]),
+            ("200 OK\r\nContent-Length: 6", &b"abcdef"[..]),
+        ] {
+            let (url, server) = server(vec![("200 OK\r\nContent-Length: 6", b"abc"), reply], Duration::ZERO);
+            let client = download_client(Duration::from_secs(2)).no_proxy().build().unwrap();
+            let bytes = download_archive(&client, &url, &sha256_hex(b"abcdef")).await.unwrap();
+            assert_eq!(bytes, b"abcdef");
+            assert!(server.join().unwrap()[1].contains("range: bytes=3-"));
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_bad_downloads_before_extraction() {
+        let client = download_client(Duration::from_secs(2)).no_proxy().build().unwrap();
+        for (header, message) in [
+            ("200 OK\r\nContent-Length: 3", "checksum"),
+            ("200 OK\r\nContent-Length: 999999999", "larger"),
+            ("404 Not Found\r\nContent-Length: 3", "Could not download"),
+        ] {
+            let (url, server) = server(vec![(header, b"bad")], Duration::ZERO);
+            let error = download_archive(&client, &url, &sha256_hex(b"good")).await.unwrap_err();
+            assert!(error.contains(message), "{error}");
+            assert_eq!(server.join().unwrap().len(), 1);
+        }
+    }
 
     #[test]
     fn pinned_archives_use_https_and_valid_sha256_digests() {

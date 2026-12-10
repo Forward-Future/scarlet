@@ -296,6 +296,18 @@ fn support_field(key: &str, value: &str) -> Option<String> {
     safe.then(|| value.to_owned())
 }
 
+/// A stack frame such as startupFileAccess and PowerShell's AreAccessRulesProtected
+/// both contain the letters EACCES. Only an actual code belongs in the diagnosis.
+pub(crate) fn contains_diagnostic(upper: &str, needle: &str) -> bool {
+    if needle.contains(' ') { return upper.contains(needle); }
+    upper.match_indices(needle).any(|(i, _)| {
+        let before = &upper[..i];
+        let after = &upper[i + needle.len()..];
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        !before.ends_with(word) && (!after.starts_with(word) || (needle.starts_with("SQLITE_") && after.starts_with('_')))
+    })
+}
+
 /// Extract a strictly allowlisted error code or failure category from a diagnostic line, never returning
 /// paths, filenames, project names, or free-form user text.
 pub(crate) fn safe_error_code(detail: &str) -> Option<String> {
@@ -344,7 +356,7 @@ pub(crate) fn safe_error_code(detail: &str) -> Option<String> {
     ];
     let upper = detail.to_ascii_uppercase();
     for (needle, code) in CODES {
-        if upper.contains(needle) {
+        if contains_diagnostic(&upper, needle) {
             return Some((*code).to_string());
         }
     }
@@ -929,6 +941,8 @@ mod tests {
         let raw = [
             "[engine] [http] GET /api/style-guides → 404 in 2ms route=unmatched",
             "[engine] [lifecycle] startup-access stage=library operation=open code=EACCES delayMs=50",
+            "[engine] [lifecycle] startup-access stage=session operation=privacy code=80",
+            "[desktop] workspace-prepare-failed stage=workspace code=5",
             "[engine] [render] rnd_123456789abc failed: ffmpeg exited with code 1: No space left on device at C:\\Users\\ana\\export.mp4",
             "[engine] [render] rnd_123456789abc failed: ffmpeg exited with code 234: C:\\Users\\ana\\clip.mp4: Invalid data found when processing input",
             "[engine] [error] POST /api/projects/prj_123456789abc/rejected-edits: SqliteError: SQLITE_BUSY: database is locked",
@@ -948,6 +962,8 @@ mod tests {
         for expected in [
             "[http] GET 404 in 2ms route=unmatched path=/api/style-guides",
             "[lifecycle] startup-access stage=library operation=open code=EACCES delayMs=50",
+            "[lifecycle] startup-access stage=session operation=privacy code=80",
+            "[desktop] workspace-prepare-failed stage=workspace code=5",
             "[render] rnd_123456789abc failed code=out-of-disk",
             "[render] rnd_123456789abc failed code=media-unreadable",
             "[error] POST path=/api/projects/prj_123456789abc/rejected-edits code=SQLITE_BUSY",

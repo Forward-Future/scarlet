@@ -185,7 +185,11 @@ async function listEntries(dir: string | undefined, matchFile: (name: string) =>
  * User-imported media (which has no `graphic.source`) and linked files are never included.
  */
 export function unusedGraphics(ctx: Ctx, id: string, opts?: { olderThanMs?: number; nowMs?: number }): UnusedGraphicFile[] {
-  return graphicCandidates(ctx, id, opts, mediaId => timelineMentions(ctx, id, mediaId));
+  // Explicit cleanup already holds the write lock. Check all candidates in a single pass without releasing it.
+  const pages = draftPages(ctx, id, opts);
+  let page = pages.next();
+  while (!page.done) page = pages.next();
+  return page.value;
 }
 
 function timelineMentions(ctx: Ctx, id: string, mediaId: string) {
@@ -276,7 +280,7 @@ export async function storageProjects(ctx: Ctx): Promise<StorageProject[]> {
       listEntries(checkedSubdir(ctx, row.id, "renders"), name => renderFileName.test(name) && !protectedRenders.has(name)),
       listEntries(checkedSubdir(ctx, row.id, "proxies"), name => proxyFileName.test(name), name => proxyDirName.test(name)),
     ]);
-    const drafts = unusedGraphics(ctx, row.id);
+    const drafts = (await scanDrafts(ctx, row.id))?.files ?? [];
     const hasRebuildable = segments.length > 0 || renders.length > 0 || proxies.length > 0;
     return {
       ...row,
@@ -610,17 +614,15 @@ function databaseRevision(ctx: Ctx) {
   return (ctx.db.prepare("SELECT total_changes() || ':' || data_version AS revision FROM pragma_data_version").get() as { revision: string }).revision;
 }
 
-/** Scan history once for all remaining drafts, releasing the read lock between small pages. */
-async function oldDrafts(ctx: Ctx, id: string, age: { olderThanMs: number; nowMs: number }) {
-  const revision = databaseRevision(ctx);
+/** One pass over saved timelines for all candidate graphics, in small pages. */
+function* draftPages(ctx: Ctx, id: string, age?: { olderThanMs?: number; nowMs?: number }): Generator<void, UnusedGraphicFile[]> {
   // Older, nonstandard IDs keep the original query. The common generated IDs share one scan.
   const generated = /^med_[a-z0-9]+$/i;
   const drafts = graphicCandidates(ctx, id, age, key => !generated.test(key) && timelineMentions(ctx, id, key));
-  if (!drafts.length) return;
+  if (!drafts.length) return [];
   const remaining = new Set(drafts.filter(d => generated.test(d.mediaId)).map(d => d.mediaId.toLowerCase()));
   let cursor = "";
   while (remaining.size) {
-    if (ctx.shutdown.aborted || databaseRevision(ctx) !== revision) return;
     // The extra row is the first key of the next page. The composite primary key serves both bounds.
     const page = ctx.db.prepare(`SELECT version, json FROM timeline_versions
       WHERE project_id = ? AND version >= ? ORDER BY version LIMIT 17`).all(id, cursor) as { version: string; json: string }[];
@@ -632,10 +634,20 @@ async function oldDrafts(ctx: Ctx, id: string, age: { olderThanMs: number; nowMs
     }
     if (!next || !remaining.size) break;
     cursor = next.version;
+    yield;
+  }
+  return drafts.filter(d => !generated.test(d.mediaId) || remaining.has(d.mediaId.toLowerCase()));
+}
+
+/** Inventory and background pruning release the read lock between pages. Discard a scan interrupted by edits. */
+async function scanDrafts(ctx: Ctx, id: string, age?: { olderThanMs: number; nowMs: number }) {
+  const revision = databaseRevision(ctx);
+  const pages = draftPages(ctx, id, age);
+  while (!ctx.shutdown.aborted && databaseRevision(ctx) === revision) {
+    const page = pages.next();
+    if (page.done) return page.value.length ? { revision, files: page.value } : undefined;
     await yieldToEditor();
   }
-  const ids = new Set(drafts.map(d => d.mediaId).filter(key => !generated.test(key) || remaining.has(key.toLowerCase())));
-  return ids.size ? { revision, ids } : undefined;
 }
 
 /** Discover old files off the engine thread. Never walk the directory inside a write transaction. */
@@ -828,7 +840,7 @@ export async function pruneCaches(ctx: Ctx, opts: PruneOptions = {}): Promise<Pr
         const old = await oldRenders(ctx, p.id, nowMs);
         if (ctx.shutdown.aborted || busy(ctx, p.id)) continue;
         const draftAge = { olderThanMs: HOUR, nowMs };
-        const drafts = await oldDrafts(ctx, p.id, draftAge);
+        const drafts = await scanDrafts(ctx, p.id, draftAge);
         let revision = databaseRevision(ctx);
         const project = liveProject.get(p.id) as { head: string | null } | undefined;
         if (!project) continue;
@@ -867,7 +879,8 @@ export async function pruneCaches(ctx: Ctx, opts: PruneOptions = {}): Promise<Pr
             // Never trust a scan across a write by either engine. Recheck the surviving files and
             // ownership under lock, and leave changed history for the next cleanup.
             if (i === 0 && drafts && drafts.revision === databaseRevision(ctx)) {
-              const verified = graphicCandidates(ctx, p.id, draftAge, key => !drafts.ids.has(key));
+              const ids = new Set(drafts.files.map(file => file.mediaId));
+              const verified = graphicCandidates(ctx, p.id, draftAge, key => !ids.has(key));
               if (verified.length) paths.push(...claimUnusedGraphics(ctx, p.id, verified));
             }
             return paths;

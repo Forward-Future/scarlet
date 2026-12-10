@@ -16,6 +16,7 @@ import { readCachedAcousticWords } from "../transcribe/acousticWords.js";
 import { FRAME_SECONDS } from "../transcribe/ctcAlign.js";
 import { EmissionFile } from "../transcribe/emissions.js";
 import { availableTranscriptionProvider, effectiveProviderName, getTranscriptionProvider, type TranscriptionProvider } from "../transcribe/index.js";
+import { localWorkerCrash } from "../transcribe/workerFailure.js";
 import { putBackTidiedWords, type SaidPage } from "../transcribe/saidWords.js";
 
 /** Backoff before automatically resuming a transcription interrupted by a transient network or provider drop. */
@@ -25,6 +26,7 @@ import { alignmentVersion, alignsLanguage, alignTranscript, measureInTurn, reads
 import { errorMessage } from "../util.js";
 import { audioLane, whisperLane, type AudioLane, type AudioWork } from "./audioWork.js";
 import { scanAheadOfPasses } from "./dialoguePrefetch.js";
+import { runLocalRecognition } from "./localRecognition.js";
 import { quietProgress } from "./progressSave.js";
 import { emissionStore } from "./recordingAudio.js";
 import { matchesSpeakerStream } from "./recordingSpeakers.js";
@@ -138,7 +140,7 @@ export function transcribeForDialogue(ctx: Ctx, projectId: string, media: MediaA
 function startWithProvider(ctx: Ctx, projectId: string, asset: MediaAsset, provider: TranscriptionProvider | null, name: string, chosen?: string,
   whilePaused: "interrupt" | "refuse" = "interrupt", resume?: TranscriptionResume | "missing") {
   const claim = ctx.db.transaction(() => claimTranscription(ctx, projectId, asset, provider, name, chosen, whilePaused, resume), "immediate")();
-  return runClaimedTranscription(ctx, projectId, asset, claim);
+  return runClaimedTranscription(ctx, projectId, asset, claim, whilePaused === "refuse");
 }
 
 /** Claim the new track before the old track's cancellation reaches waiting edits. Start work only after commit. */
@@ -167,6 +169,13 @@ function claimTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, prov
     const latest = latestTranscription(ctx, projectId, asset.id);
     if (inherit?.interrupted && latest && latest.id !== inherit.interrupted.id) return { task: latest, started: false };
     if (resume === "missing" && latest?.state === "done" && hasTranscript(ctx, asset.id)) return { task: latest, started: false };
+    // Dialogue and status reads can ask for a missing transcript on every tool call. After a local crash,
+    // leave it for Retry in Media or a change of model, even if another engine is doing the asking.
+    if (resume === "missing" && latest?.state === "failed" && !latest.interrupted && provider?.name === "whispercpp"
+      && latest.context.transcribedWith === provider.name && latest.context.localModel === provider.localModel
+      && latest.transcriptionCrashRevision === ctx.repos.settings.transcriptionPolicy().revision) {
+      return { task: latest, started: false };
+    }
     // A resumed pass can ask for its missing transcript while caching is paused, before the recovery sweep runs.
     // Its preparation is the same interrupted job, including when a pause stops it again before its first chunk.
     if (resume === "missing" && latest?.state === "failed" && latest.interrupted) {
@@ -194,7 +203,7 @@ function claimTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, prov
   return { task, started: true, provider, name };
 }
 
-function runClaimedTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, { task, started, provider, name }: ReturnType<typeof claimTranscription>) {
+function runClaimedTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, { task, started, provider, name }: ReturnType<typeof claimTranscription>, manual = false) {
   if (!started) return { task, done: ctx.transcriptions.get(task.id)?.done ?? Promise.resolve(null) };
   if (!provider) {
     const failed = saveTask(ctx, {
@@ -208,7 +217,7 @@ function runClaimedTranscription(ctx: Ctx, projectId: string, asset: MediaAsset,
     return { task: failed, done: Promise.resolve(null) };
   }
   const controller = new AbortController();
-  const done = runTranscription(ctx, projectId, asset, provider, task, controller).finally(() => ctx.transcriptions.delete(task.id));
+  const done = runTranscription(ctx, projectId, asset, provider, task, controller, manual).finally(() => ctx.transcriptions.delete(task.id));
   ctx.transcriptions.set(task.id, { controller, done });
   return { task, done };
 }
@@ -362,11 +371,12 @@ async function restoreTidiedWords(
   }
 }
 
-async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, provider: TranscriptionProvider, task: Task, controller: AbortController): Promise<Transcript | null> {
+async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, provider: TranscriptionProvider, task: Task, controller: AbortController, manual: boolean): Promise<Transcript | null> {
   // Trash and a quit stop it. So does `controller`: its task was cancelled, or a pause holds the project's transcriptions.
   const interrupted = AbortSignal.any([ctx.projectSignal(projectId), controller.signal]);
   // A local model can be changed while its audio is queued or while the old model's first words are being aligned.
-  const signal = AbortSignal.any([interrupted, ctx.repos.settings.transcriptionSignal]);
+  const policy = ctx.repos.settings.transcriptionSignal;
+  const signal = AbortSignal.any([interrupted, policy]);
   if (transcriptionHeld(ctx, projectId)) controller.abort(new Error("Project media processing stopped."));
   let wav: string | undefined;
   const work: AudioWork = { mediaId: asset.id, kind: "transcript" };
@@ -430,7 +440,9 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     // Word alignment follows. In the same lane, the lane waits for it rather than starting another recording.
     if (saved.aligned) ctx.log(`[transcribe] recognition_reused ${target} provider=${provider.name}`);
     else if (provider.name === "whispercpp") ctx.log(`[transcribe] recognition_queued ${target} provider=${provider.name}`);
-    const result = saved.aligned ?? (provider.name === "whispercpp" ? await lane.run(work, signal, transcribe, { more: lane === audioLane(ctx) }) : await transcribe());
+    const result = saved.aligned ?? (provider.name === "whispercpp" ? await runLocalRecognition({
+      lane, work, signal, policy, projectId, model: provider.localModel, manual, more: lane === audioLane(ctx), log: line => ctx.log(line),
+    }, transcribe) : await transcribe());
     // When recognition was reused from a checkpoint, work starts here for alignment / post-processing.
     markStarted();
     const configuredLanguage = ctx.settings().transcription.language;
@@ -558,6 +570,8 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
           : e instanceof FfmpegError
             ? e.stderr || undefined
             : undefined;
+      const crashRevision = provider.name === "whispercpp" && !recoverable && localWorkerCrash(e)
+        ? ctx.repos.settings.transcriptionPolicy().revision : undefined;
       const retryAfter = retryWait !== undefined ? new Date(Date.now() + retryWait).toISOString() : undefined;
       if (retryAfter) {
         ctx.log(`[transcribe] ${asset.id} hit a temporary ${reason} error; resuming in ${retryWait! / 1000} s (${drops + 1} of ${TRANSCRIBE_RETRY_MS.length})`);
@@ -566,6 +580,8 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
         ...currentTask,
         state: "failed",
         interrupted: recoverable || undefined,
+        // Reading the policy can discover a change by a peer. Never attach the old crash to the new settings.
+        ...(!signal.aborted && crashRevision !== undefined && { transcriptionCrashRevision: crashRevision }),
         ...(retryAfter && { connectionLost: true, reconnects: drops + 1, retryAfter }),
         error: interrupted.aborted ? "Transcription was interrupted." : message,
         finishedAt: now(),
