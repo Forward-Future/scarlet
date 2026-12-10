@@ -12,7 +12,7 @@ import { OpError } from "@scarlet/timeline";
 export type ToolResult = CallToolResult;
 
 /** Standalone session tools stay out of the editing task inventory. */
-export type McpToolName = ScarletToolName | "media_import" | "media_wait";
+export type McpToolName = ScarletToolName | "media_import" | "media_wait" | "media_replace";
 
 export type ToolRegistrar = <Shape extends z.ZodRawShape>(
   name: McpToolName,

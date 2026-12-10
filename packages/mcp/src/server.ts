@@ -39,6 +39,7 @@ import { keptEditsNote } from "./editor-kept.js";
 import { registerGraphics } from "./graphics-tools.js";
 import { listening, registerInspectionTools, watching } from "./inspection-tools.js";
 import { unsharedShape, watchRefusedArguments } from "./mcp-schema.js";
+import { registerMediaReplace } from "./media-replace-tools.js";
 import { registerMediaImportTools } from "./media-import-tools.js";
 import { registerMediaReadTools } from "./media-read-tools.js";
 import { createMediaSession } from "./media-session.js";
@@ -604,6 +605,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     });
 
     const imports = allowProjectSwitch ? registerMediaImportTools(tool, client, projectId, waitLeft) : undefined;
+    if (imports) registerMediaReplace(tool, session, imports, client, ctx.author, caps.resultChars);
     return {
       projectId,
       handlers,
