@@ -1790,6 +1790,7 @@ export async function setStyleGuidePreviewBackdrop(
         : suggestedPreviewTime(duration);
     const color = probed.color ?? knownColor;
     const hdr = color?.hdr;
+    const sdrLook = color?.sdrLook;
     const log = still ? undefined : logConversionOf(color);
 
     const backdropDir = ctx.paths.styleGuideBackdrop(guideId);
@@ -1802,6 +1803,7 @@ export async function setStyleGuidePreviewBackdrop(
       const posterJpeg = await ctx.render.extractFrame(sourcePath, startTime, {
         width: posterWidth,
         hdr,
+        sdrLook,
         log,
         still,
         signal,

@@ -372,7 +372,7 @@ export function mediaRoutes(ctx: Ctx) {
       return undefined;
     });
     const indexedMp4 = probed && await indexedFrameInput(path, probed, c.req.raw.signal);
-    const jpeg = await ctx.render.extractFrame(path, 0, { width: 960, signal: c.req.raw.signal, hdr: probed?.color?.hdr, log: logConversionOf(probed?.color), indexedMp4, fps: probed?.fps });
+    const jpeg = await ctx.render.extractFrame(path, 0, { width: 960, signal: c.req.raw.signal, hdr: probed?.color?.hdr, sdrLook: probed?.color?.sdrLook, log: logConversionOf(probed?.color), indexedMp4, fps: probed?.fps });
     return new Response(new Uint8Array(jpeg), { headers: { "Content-Type": "image/jpeg", "Cache-Control": "no-store" } });
   });
 
@@ -836,6 +836,7 @@ export function mediaRoutes(ctx: Ctx) {
       return undefined;
     }))?.color;
     const hdr = color?.hdr;
+    const sdrLook = color?.sdrLook;
     const log = still ? undefined : logConversionOf(color);
     // A LUT drawn on the frame, to see a look before it goes on the clips: the project's own, or one the editor saved
     // for every project. Its name says its contents.
@@ -843,7 +844,7 @@ export function mediaRoutes(ctx: Ctx) {
     const lut = lutName ? await fileInDirectoryAsync(ctx.paths.media(media.projectId), lutName)
       ?? resolveLutFile(lutName, ctx.paths.media(media.projectId), ctx.paths.lutRoots) : undefined;
     if (lutName && (!lut || !/\.(cube|3dl)$/i.test(lut))) throw badRequest("bad_lut", "lut is a .cube or .3dl file of this project's or a saved LUT's, as lut_create, asset_add or the LUT list gave it.");
-    const key = JSON.stringify([file, media.hash, source.size, source.mtimeMs, source.ctimeMs, t, native ? "source" : w, format, preview, area, !!grid, hdr,
+    const key = JSON.stringify([file, media.hash, source.size, source.mtimeMs, source.ctimeMs, t, native ? "source" : w, format, preview, area, !!grid, hdr, ...sdrLook ? [sdrLook] : [],
       ...log ? [log, LOG_CONVERSION_REVISION] : [], ...lut ? [lut] : []]);
     const frame = async (signal: AbortSignal, priority: PicturePriority) => {
       if (preview && !area && !grid && media.fps && media.width && media.height) {
@@ -861,7 +862,7 @@ export function mediaRoutes(ctx: Ctx) {
       const indexedMp4 = await indexedFrameInput(file, media, signal);
       // The original decodes on an NVIDIA GPU when there is one, and an agent's video frame on a Mac's while the editor looks.
       const decoder = await frameDecoder(ctx.settings().render.hwaccel, priority, pictureLane(ctx), cpuOnly);
-      return ctx.render.extractFrame(file, t, { width: w, native, format, signal, indexedMp4, decoder, area, grid, fps: media.fps, hdr, log, lut, still });
+      return ctx.render.extractFrame(file, t, { width: w, native, format, signal, indexedMp4, decoder, area, grid, fps: media.fps, hdr, sdrLook, log, lut, still });
     };
     // Frames share the engine’s picture lane with contact sheets. The editor’s own requests go first, then the timeline’s.
     const priority = framePriority(c.req.query("priority"));

@@ -3,7 +3,8 @@
  * Log, which Scarlet converts to ordinary colour with the camera maker's published curve when it knows it
  * (`logConversion.ts`). The look on top of that is taste, so it stays the model's choice.
  */
-import { convertTransfer } from "./hdrConversion.js";
+import { convertTransfer, hlgToSdr, type SdrLook } from "./hdrConversion.js";
+export type { SdrLook } from "./hdrConversion.js";
 import { ffmpegFilters } from "./exec.js";
 
 /** HDR transfers: HLG (iPhone, most phones and broadcast) and PQ (HDR10, Dolby Vision's base layer). */
@@ -13,6 +14,11 @@ export type HdrTransfer = "hlg" | "pq";
 export interface PictureColor {
   /** An HDR transfer. Scarlet tone-maps it to BT.709 SDR except in Original quality exports. */
   hdr?: HdrTransfer;
+  /**
+   * HLG recorded by a phone whose own screen shows it its own way, which its SDR pictures follow (`hlgToSdr`): "samsung",
+   * from the keys a Samsung phone writes into the file. Absent: BT.2408's SDR, as for a camera, a drone or an edited copy.
+   */
+  sdrLook?: SdrLook;
   /** A camera Log curve the file names, as named ("Apple Log", "S-Log3"). The picture is flat until a look is applied. */
   log?: string;
   /** The camera's colour gamut, when its own metadata names it ("S-Gamut3.Cine"). */
@@ -78,6 +84,7 @@ export function pictureColorOf(stream: ColorStream | undefined, formatTags?: Rec
   const bits = Number(stream.bits_per_raw_sample) || Number(/p(\d{2})(?:le|be)$/.exec(stream.pix_fmt ?? "")?.[1]) || 8;
   const color: PictureColor = {
     ...(hdr && { hdr }),
+    ...(hdr === "hlg" && fromSamsung({ ...stream.tags, ...formatTags }) && { sdrLook: "samsung" as const }),
     ...(log && { log }),
     ...(!PLAIN.has(primaries) && { primaries }),
     ...(!PLAIN.has(transfer) && { transfer }),
@@ -86,34 +93,46 @@ export function pictureColorOf(stream: ColorStream | undefined, formatTags?: Rec
   return Object.keys(color).length ? color : undefined;
 }
 
-/** Bumped when the tone-mapping changes, so pictures cached from an HDR file are made again. */
-export const TONE_MAP_REVISION = 2;
+/**
+ * Whether a file's metadata says a Samsung phone recorded it: its camera writes keys of its own ("com.samsung.android.
+ * utc_offset"), and an Android phone may name its maker ("com.android.manufacturer"). A copy another app re-encoded
+ * usually keeps neither.
+ */
+function fromSamsung(tags: Record<string, string | undefined>) {
+  return Object.entries(tags).some(([key, value]) =>
+    /^com\.samsung\.android\./i.test(key) || (/^com\.android\.manufacturer$/i.test(key) && value?.trim().toLowerCase() === "samsung"));
+}
+
+/** Only invalidate cached pictures for the transfer whose conversion changed. */
+export function toneMapRevision(hdr: HdrTransfer): number {
+  return hdr === "hlg" ? 6 : 2;
+}
 
 /**
- * Filters that turn an HDR picture into BT.709 SDR for a normal screen: to linear light with SDR's 100-nit white at 1.0,
- * onto BT.709 primaries, Möbius tone-mapping, which keeps the picture's middle as it is and rolls everything brighter
- * (HDR's 203-nit reference white and the highlights above it) into range, then BT.709's curve in limited-range 4:2:0.
- * On test footage it came closest to the SDR picture the HDR was made from, of Hable, Reinhard and Möbius at 100 and
- * 203 nits: average and peak levels within 4%, where the untreated HLG read as BT.709 kept a third of the saturation.
+ * Filters that turn an HDR picture into BT.709 SDR for a normal screen: to linear light, onto BT.709 primaries,
+ * tone-mapping, then BT.709's curve in limited-range 4:2:0. PQ reads with SDR's 100-nit white at 1.0 and Möbius keeps the
+ * picture's middle as it is while rolling the highlights into range. HLG follows BT.2408, or the phone that recorded it
+ * (`PictureColor.sdrLook`, `hlgToSdr`).
  * zimg (`zscale`) does the colour maths on the CPU. The bundled builds have no GPU tone-mapper (no libplacebo, and no
  * VideoToolbox or CUDA one), so hardware decoding still runs first where it is in use and hands the frames over. A
  * build without zscale uses a generated 3D LUT for the same transfer, gamut and highlight conversion.
  */
-export async function toneMapFilters(hdr: HdrTransfer | undefined, ffmpegPath?: string): Promise<string[]> {
+export async function toneMapFilters(hdr: HdrTransfer | undefined, ffmpegPath?: string, look?: SdrLook): Promise<string[]> {
   if (!hdr) return [];
-  return toneMapChain(hdr, await canZscale(ffmpegPath));
+  return toneMapChain(hdr, await canZscale(ffmpegPath), look);
 }
 
 /** `toneMapFilters` once it is known whether this build has zscale and tonemap. */
-export function toneMapChain(hdr: HdrTransfer | undefined, zscale: boolean): string[] {
+export function toneMapChain(hdr: HdrTransfer | undefined, zscale: boolean, look?: SdrLook): string[] {
   if (!hdr) return [];
-  if (!zscale) return convertTransfer(hdr, "sdr");
-  const transfer = hdr === "hlg" ? "arib-std-b67" : "smpte2084";
+  if (!zscale) return convertTransfer(hdr, "sdr", false, look);
+  const hlg = hdr === "hlg" && hlgToSdr(look);
   return [
-    `zscale=tin=${transfer}:pin=bt2020:min=bt2020nc:t=linear:npl=100`,
+    `zscale=tin=${hlg ? "arib-std-b67" : "smpte2084"}:pin=bt2020:min=bt2020nc:t=linear:npl=${hlg ? hlg.white : 100}`,
     "format=gbrpf32le",
     "zscale=p=bt709",
-    "tonemap=tonemap=mobius:desat=0",
+    !hlg ? "tonemap=tonemap=mobius:desat=0"
+      : `tonemap=tonemap=${hlg.knee === undefined ? "hable" : `mobius:param=${hlg.knee}`}:desat=0:peak=${hlg.peak.toFixed(4)}`,
     "zscale=t=bt709:m=bt709:r=tv",
     "format=yuv420p",
   ];

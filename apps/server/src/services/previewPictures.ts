@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { graphicFileStamp, heardAudio, heardAudioKey, mediaFilePath, probeMedia, proxyCheckpoint, TONE_MAP_REVISION } from "@scarlet/render";
+import { graphicFileStamp, heardAudio, heardAudioKey, mediaFilePath, probeMedia, proxyCheckpoint, toneMapRevision } from "@scarlet/render";
 import {
   previewPixelHeight,
   sha256,
@@ -30,7 +30,7 @@ export async function previewIdentity(mediaRoot: string, asset: MediaAsset) {
   // track's previews keep the names they always had.
   const heard = heardAudioKey(heardAudio(asset));
   const clock = (asset.kind === "video" && (asset.duration ?? 0) > 30 && !asset.previewClock ? "proxy-clock-v3:" : "proxy-clock-v2:") +
-    (asset.color?.hdr ? `sdr-v${TONE_MAP_REVISION}:` : "") + (heard === null ? "" : `audio-${heard}:`);
+    (asset.color?.hdr ? `sdr-v${toneMapRevision(asset.color.hdr)}${asset.color.sdrLook ? "-" + asset.color.sdrLook : ""}:` : "") + (heard === null ? "" : `audio-${heard}:`);
   return { file, missingMovie, local: sha256(clock + local), shared: shared && sha256(clock + shared),
     legacyKeys: asset.color?.hdr || heard !== null ? [] : shared ? [shared, local] : [local], present: !!stamp, async check() {
     if ((await sourceStamp(file, asset)).stamp !== stamp) throw new Error("Source changed while preparing its preview.");

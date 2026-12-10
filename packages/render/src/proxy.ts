@@ -160,7 +160,7 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
         ],
       }
     : hasVideo
-      ? videoArgs(probe, height, encoding!, opts, hardwareDecode, await toneMapFilters(probe.color?.hdr, opts.ffmpegPath), chip)
+      ? videoArgs(probe, height, encoding!, opts, hardwareDecode, await toneMapFilters(probe.color?.hdr, opts.ffmpegPath, probe.color?.sdrLook), chip)
       : undefined;
 
   async function retry(error: unknown): Promise<ProxyResult> {

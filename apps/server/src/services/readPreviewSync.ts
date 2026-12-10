@@ -44,7 +44,7 @@ export async function readPreviewSync(ctx: Ctx, camera: VideoMedia, screen: Vide
       const frames: Uint8Array[] = [];
       const onFallback = (reason: string) => ctx.log(`[preview sync] ${media.id}: ${reason}`);
       await pictureLane(ctx).run(() => screenFrames(file, { start, end: start + span },
-        { width, height, fps, decoder, hdr: media.color?.hdr, signal, onFallback },
+        { width, height, fps, decoder, hdr: media.color?.hdr, sdrLook: media.color?.sdrLook, signal, onFallback },
         (_, rgb) => { frames.push(previewGray(rgb)); }), { signal, priority: false });
       return { width, height, start, fps, frames };
     };

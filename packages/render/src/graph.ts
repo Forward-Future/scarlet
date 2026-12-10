@@ -44,7 +44,7 @@ import { packedGraphicPath, restoreGraphicFile } from "./graphicRestore.js";
 import { checkedGraphicFile } from "./graphicKey.js";
 import { audioEffectDelay, effectFilters, effectKind, hasAlphaVaryingEffect, hasSdrGrade, logConversionFilters, staticOnStill } from "./effects.js";
 import { convertTransfer, transferTag } from "./hdrConversion.js";
-import { canZscale, toneMapChain, type HdrTransfer } from "./hdr.js";
+import { canZscale, toneMapChain, type HdrTransfer, type SdrLook } from "./hdr.js";
 import { clipSoundContext, masterSoundEffects, samplePlacement, sectionMixSpan, sourceSampleOverride, usesRampAudio } from "./masterSound.js";
 import { clipLogConversion } from "./logConversion.js";
 import type { FontOptions } from "./fonts.js";
@@ -875,13 +875,13 @@ async function writeFilterGraph(
     const probe = await verifiedProbe(asset);
     return !!probe && storedAsShown(probe) && cudaDecodes(probe);
   };
-  // The HDR transfer of a moving picture: from its import, or read from the file for one imported before colour was.
-  const hdrOf = async (asset: MediaAsset) => asset.color ? asset.color.hdr : (await verifiedProbe(asset))?.color?.hdr;
+  // Older imports may predate colour detection.
   const colorOf = async (asset: MediaAsset) => asset.color ?? (await verifiedProbe(asset))?.color;
   let hasHdrSource = false;
   let zscale: Promise<boolean> | undefined;
   let perspectiveOk: Promise<boolean> | undefined;
-  const toneMapFor = async (hdr: HdrTransfer | undefined) => hdr ? toneMapChain(hdr, await (zscale ??= canZscale(opts.ffmpegPath))) : [];
+  const toneMapFor = async (hdr: HdrTransfer | undefined, look: SdrLook | undefined) =>
+    hdr ? toneMapChain(hdr, await (zscale ??= canZscale(opts.ffmpegPath)), look) : [];
   const coverChecks = new Map<MediaClip, ReturnType<typeof checkCoverEdges>>();
   const covers = opts.audioOnly
     ? []
@@ -971,12 +971,13 @@ async function writeFilterGraph(
         : srcStart;
       const seek = opts.singleFrame && asset.fps && singleTarget >= firstPicture
         ? firstPicture + Math.floor((singleTarget - firstPicture) * asset.fps + 1e-7) / asset.fps : singleTarget;
-      const hdr = wantVideo && !still ? await hdrOf(asset) : undefined;
+      const color = wantVideo && !still ? await colorOf(asset) : undefined;
+      const hdr = color?.hdr;
       if (hdr) hasHdrSource = true;
       // Camera Log converted to ordinary colour before the clip's own effects: the file's curve, or the clip's own
       // `fromLog` (`clipLogConversion`). The effect itself is taken out of the list, so it isn't drawn twice.
       const ownLog = clipEffects.find(e => e.type === "fromLog");
-      const logConversion = wantVideo && !still && !hdr ? clipLogConversion(await colorOf(asset), clipEffects) : undefined;
+      const logConversion = wantVideo && !still && !hdr ? clipLogConversion(color, clipEffects) : undefined;
       if (wantVideo && ownLog && ownLog.enabled !== false && !logConversion && !still && !hdr) {
         warn(`clip ${clip.id}: fromLog with a curve or gamut Scarlet doesn't know, or on a file that names none, ignored`);
       }
@@ -1112,7 +1113,7 @@ async function writeFilterGraph(
           countsFrames: !proxy && FRAME_CLOCKED.test(file),
           // A preview copy of an HDR file is SDR already. One of a Log file is as shot, as the file is.
           sourceHdr: sdrGraded ? undefined : hdr,
-          toneMap: [...(proxy || (hdrOutput && !sdrGraded) ? [] : await toneMapFor(hdr)), ...logConversionFilters(logConversion)],
+          toneMap: [...(proxy || (hdrOutput && !sdrGraded) ? [] : await toneMapFor(hdr, color?.sdrLook)), ...logConversionFilters(logConversion)],
           tf,
           smooth,
           source: { width: asset.width, height: asset.height, hasAlpha: asset.hasAlpha, sar: smooth && !still ? sampleAspectRatio(await verifiedProbe(asset)) : 1 },

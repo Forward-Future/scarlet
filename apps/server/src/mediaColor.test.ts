@@ -21,11 +21,12 @@ beforeEach(() => {
       ...scarletRenderAdapter,
       async probeMedia(path) {
         probed.push(path);
-        const hdr = path.endsWith("hlg.mov");
+        const samsung = path.endsWith("samsung.mov");
+        const hdr = path.endsWith("hlg.mov") || samsung;
         // The Sony clip's curve is in its own metadata, which an earlier read didn't look at.
         const sony = path.endsWith("older.mp4");
         return { duration: 1, hasAudio: false, kind: "video",
-          color: hdr ? { hdr: "hlg", primaries: "bt2020", transfer: "arib-std-b67" } : sony ? { log: "S-Log3", gamut: "S-Gamut3.Cine" } : {} };
+          color: hdr ? { hdr: "hlg", ...(samsung && { sdrLook: "samsung" as const }), primaries: "bt2020", transfer: "arib-std-b67" } : sony ? { log: "S-Log3", gamut: "S-Gamut3.Cine" } : {} };
       },
     },
   });
@@ -39,13 +40,16 @@ afterEach(async () => {
 it("reads the colour of videos imported before Scarlet read it, once each, and tells the open project", async () => {
   const { ctx } = workspace;
   ctx.paths.ensureProject(project.id);
-  for (const name of ["hlg.mov", "sdr.mp4", "known.mov", "older.mp4", "slog.mp4"]) writeFileSync(join(ctx.paths.media(project.id), name), "video");
+  for (const name of ["hlg.mov", "sdr.mp4", "known.mov", "older.mp4", "slog.mp4", "samsung.mov", "hdr10.mov"]) writeFileSync(join(ctx.paths.media(project.id), name), "video");
   ctx.repos.projects.putMedia(project.id, { id: "hlg", kind: "video", name: "Phone", path: "hlg.mov", duration: 1 }, "ready");
   ctx.repos.projects.putMedia(project.id, { id: "sdr", kind: "video", name: "Camera", path: "sdr.mp4", duration: 1 }, "ready");
   ctx.repos.projects.putMedia(project.id, { id: "known", kind: "video", name: "Read", path: "known.mov", duration: 1, color: { read: 2 } }, "ready");
   // Read before Scarlet read a camera's own metadata: read again once, unless it was found HDR or Log then.
   ctx.repos.projects.putMedia(project.id, { id: "older", kind: "video", name: "Sony", path: "older.mp4", duration: 1, color: {} }, "ready");
   ctx.repos.projects.putMedia(project.id, { id: "slog", kind: "video", name: "Log", path: "slog.mp4", duration: 1, color: { log: "S-Log3" } }, "ready");
+  // HLG read before Scarlet read the phone that recorded it: read again once. Other HDR isn't.
+  ctx.repos.projects.putMedia(project.id, { id: "samsung", kind: "video", name: "Samsung", path: "samsung.mov", duration: 1, color: { hdr: "hlg", read: 2 } }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "hdr10", kind: "video", name: "HDR10", path: "hdr10.mov", duration: 1, color: { hdr: "pq", read: 2 } }, "ready");
   ctx.repos.projects.putMedia(project.id, { id: "voice", kind: "audio", name: "Voice", path: "voice.wav", duration: 1 }, "ready");
   const updated: string[] = [];
   const listen = (event: Parameters<typeof ctx.bus.publish>[0]) => { if (event.type === "media.updated") updated.push(event.media.id); };
@@ -53,13 +57,15 @@ it("reads the colour of videos imported before Scarlet read it, once each, and t
 
   await readMissingColors(ctx);
   ctx.bus.off("ws", listen);
-  expect(probed.map(path => path.split(/[\\/]/).pop())).toEqual(["hlg.mov", "sdr.mp4", "older.mp4"]);
-  expect(ctx.repos.projects.getMedia("hlg")?.color).toEqual({ hdr: "hlg", primaries: "bt2020", transfer: "arib-std-b67", read: 2 });
-  expect(ctx.repos.projects.getMedia("sdr")?.color).toEqual({ read: 2 });
-  expect(ctx.repos.projects.getMedia("older")?.color).toEqual({ log: "S-Log3", gamut: "S-Gamut3.Cine", read: 2 });
+  expect(probed.map(path => path.split(/[\\/]/).pop())).toEqual(["hlg.mov", "sdr.mp4", "older.mp4", "samsung.mov"]);
+  expect(ctx.repos.projects.getMedia("hlg")?.color).toEqual({ hdr: "hlg", primaries: "bt2020", transfer: "arib-std-b67", read: 3 });
+  expect(ctx.repos.projects.getMedia("samsung")?.color).toEqual({ hdr: "hlg", sdrLook: "samsung", primaries: "bt2020", transfer: "arib-std-b67", read: 3 });
+  expect(ctx.repos.projects.getMedia("hdr10")?.color).toEqual({ hdr: "pq", read: 2 });
+  expect(ctx.repos.projects.getMedia("sdr")?.color).toEqual({ read: 3 });
+  expect(ctx.repos.projects.getMedia("older")?.color).toEqual({ log: "S-Log3", gamut: "S-Gamut3.Cine", read: 3 });
   expect(ctx.repos.projects.getMedia("voice")?.color).toBeUndefined();
-  expect(updated.sort()).toEqual(["hlg", "older", "sdr"]);
+  expect(updated.sort()).toEqual(["hlg", "older", "samsung", "sdr"]);
 
   await readMissingColors(ctx);
-  expect(probed).toHaveLength(3);
+  expect(probed).toHaveLength(4);
 });
