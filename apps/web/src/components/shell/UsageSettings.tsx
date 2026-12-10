@@ -439,6 +439,7 @@ export function UsageSettings() {
             </div>;
           })}
           {deviceError && <div className="mt-2"><InlineError>Couldn’t check linked computers. {deviceError}</InlineError></div>}
+          {usage?.mixed && <p className="mt-2 text-[12px] text-muted">Update Scarlet on all computers to avoid counting moved projects twice.</p>}
           {usage?.byDay === null && <p className="mt-2 text-[12px] text-muted">Daily activity is unavailable.</p>}
         </div>
 

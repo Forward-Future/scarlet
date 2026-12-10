@@ -12,7 +12,7 @@ interface ProjectMeta {
 
 async function readSummary(client: ReturnType<typeof clientForDevice>, includeRuns: boolean) {
   const byProject = await client.usage("project", { includeRuns });
-  if (byProject.entries) return { entries: byProject.entries };
+  if (byProject.entries) return { entries: byProject.entries, previousIds: byProject.previousIds };
   const [byAgent, byModel, byDay] = await Promise.all([
     client.usage("agent"), client.usage("model"), client.usage("day").catch(() => null),
   ]);
@@ -61,16 +61,20 @@ type Source = { id: string; device: DeviceIdentity; read: Report };
 /** Moving a project leaves its history in Trash on the sender. Prefer its active copy, even when filtering. */
 function uniqueRuns(sources: Source[]) {
   const owners = new Map<string, { source: Source; entry: UsageEntry }>();
+  const previous = new Map(sources.flatMap(s => Object.entries(s.read.summary.previousIds ?? {})));
   for (const source of sources) {
     for (const entry of source.read.summary.entries ?? []) {
-      const prev = owners.get(entry.id);
+      // Each computer knows the ids it replaced. A project can travel back and forth more than once.
+      let id = entry.id;
+      for (let i = 0; i < previous.size && previous.has(id); i++) id = previous.get(id)!;
+      const prev = owners.get(id);
       if (prev) {
         const active = source.read.names.get(entry.projectId)?.trashed === false;
         const wasActive = prev.source.read.names.get(prev.entry.projectId)?.trashed === false;
         // Break ties the same way on both computers, independent of response order.
         if (active === wasActive ? source.device.id >= prev.source.device.id : wasActive) continue;
       }
-      owners.set(entry.id, { source, entry });
+      owners.set(id, { source, entry });
     }
   }
   return owners.values();
@@ -121,7 +125,9 @@ function combine(sources: Source[], selected: string, labelComputers: boolean) {
     if (!summary.byDay && summary.byProject.total.runs) daysComplete = false;
     for (const row of summary.byDay?.groups ?? []) count(byDay, row.key, row);
   }
-  return { total, projects, byProject: [...byProject.values()], byAgent: [...byAgent.values()],
+  const legacy = sources.filter(s => !s.read.summary.entries && s.read.summary.byProject.total.runs);
+  const mixed = labelComputers && legacy.length > 0 && sources.filter(s => s.read.summary.entries?.length || s.read.summary.byProject?.total.runs).length > 1;
+  return { total, projects, mixed, byProject: [...byProject.values()], byAgent: [...byAgent.values()],
     byModel: [...byModel.values()], byDay: daysComplete ? [...byDay.values()] : null };
 }
 

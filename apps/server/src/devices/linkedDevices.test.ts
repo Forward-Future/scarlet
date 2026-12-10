@@ -1075,7 +1075,17 @@ it("identifies the same usage across a linked project move and a move back besid
   expect(target).not.toBe(project.id);
   const original = report.entries![0]!;
   expect(returned.entries).toHaveLength(2);
-  expect(returned.entries).toEqual(expect.arrayContaining([original, { ...original, projectId: target }]));
+  expect(returned.entries).toContainEqual(original);
+  const moved = returned.entries!.find(entry => entry.projectId === target)!;
+  expect(returned.previousIds?.[moved.id]).toBe(original.id);
+
+  // Only the studio saw the id change, even after the laptop gets the new copy alongside its old one.
+  await vi.waitFor(() => expect(ctx.projectWorkPending(target)).toBe(false), { timeout: 10000 });
+  const again = studio.links.moves.start(target, laptop.links.id);
+  await vi.waitFor(() => expect(again.state, again.error).toBe("done"), { timeout: 10000 });
+  const away = await remote.usage("project", { includeRuns: true });
+  expect(away.entries).toEqual(expect.arrayContaining([original, moved]));
+  expect(away.previousIds?.[moved.id]).toBeUndefined();
 }, 30000);
 
 it("moves project records and linked footage, retains a recoverable original, and can move back",async()=>{

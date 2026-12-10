@@ -193,3 +193,20 @@ it("counts a moved run once across every breakdown and keeps later runs on eithe
   await select(device.name);
   expect(figure()).toBe("200 tokens");
 });
+
+it("follows a run through repeated moves even when only the other computer knows its earlier id", async () => {
+  const success = read.getMockImplementation()!;
+  await read.withImplementation(async (id, by) => ({
+    ...await success(id, by),
+    entries: (id ? ["first", "current"] : ["second"]).map(key => ({
+      id: key, projectId: "prj_same", agent: "test", model: null, at: new Date().toISOString(),
+      inputTokens: 100, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0,
+    })),
+    previousIds: { [id ? "second" : "current"]: id ? "first" : "second" },
+  }), async () => { await render(); });
+  expect(figure()).toBe("100 tokens");
+  expect(rows()).toHaveLength(1);
+  expect(rows()[0]).toContain("Interview");
+  await select(laptop.name);
+  expect(figure()).toBe("0 tokens");
+});

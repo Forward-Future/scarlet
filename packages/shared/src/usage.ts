@@ -63,5 +63,7 @@ export type UsageEntry = z.infer<typeof UsageEntry>;
 
 export const UsageResponse = z.object({
   by: UsageGroupBy, total: UsageTotals, groups: z.array(UsageGroup), entries: z.array(UsageEntry).optional(),
+  /** Replacement run ids mapped to their predecessors when a project came back to this computer. */
+  previousIds: z.record(z.string()).optional(),
 });
 export type UsageResponse = z.infer<typeof UsageResponse>;

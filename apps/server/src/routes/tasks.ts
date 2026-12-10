@@ -439,7 +439,7 @@ export function taskRoutes(ctx: Ctx) {
   r.get("/usage", (c) => {
     const by = usageGroupBy(c.req.query("by"), "project");
     const summary = ctx.repos.usage.summary(by);
-    if (by === "project" && c.req.query("includeRuns") === "1") summary.entries = ctx.repos.usage.entries();
+    if (by === "project" && c.req.query("includeRuns") === "1") return c.json({ ...summary, ...ctx.repos.usage.entries() });
     return c.json(summary);
   });
 

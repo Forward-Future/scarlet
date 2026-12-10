@@ -119,27 +119,18 @@ export class UsageRepo {
   }
 
   /** The minimum needed to count a run once across libraries, even if the source project is still in Trash. */
-  entries(): UsageEntry[] {
-    const rows = this.db.prepare(`SELECT id, project_id AS projectId, agent, model, at,
+  entries(): Pick<UsageResponse, "entries" | "previousIds"> {
+    const entries = this.db.prepare(`SELECT id, project_id AS projectId, agent, model, at,
       input_tokens AS inputTokens, output_tokens AS outputTokens, cache_read_tokens AS cacheReadTokens,
       cache_write_tokens AS cacheWriteTokens, reasoning_tokens AS reasoningTokens FROM task_usage`).all() as UsageEntry[];
-    // A returning project gets fresh ids where it collides with the copy in Trash. Follow completed moves
-    // backwards, including earlier returns. Libraries that have never linked need no transfer journal.
-    if (!rows.length || !this.db.prepare("SELECT 1 FROM pragma_table_info('linked_incoming') WHERE name='names'").get()) return rows;
-    const previous = new Map<string, string>();
-    for (const { original, replacement } of this.db.prepare(`SELECT j.key AS original, j.value AS replacement
+    // A returning project gets fresh ids where it collides with a copy in Trash. Only this library knows
+    // that part of the chain, even after the project moves on. Share just the run id changes.
+    if (!this.db.prepare("SELECT 1 FROM pragma_table_info('linked_incoming') WHERE name='names'").get()) return { entries };
+    const changes = this.db.prepare(`SELECT j.key AS original, j.value AS replacement
       FROM linked_incoming m, json_each(m.names) j
-      WHERE m.state='done' AND json_valid(m.names) AND j.key GLOB 'use_*' AND j.value GLOB 'use_*'`).all() as { original: string; replacement: string }[]) {
-      previous.set(replacement, original);
-    }
-    for (const row of rows) {
-      for (let i = 0; i < previous.size; i++) {
-        const original = previous.get(row.id);
-        if (!original) break;
-        row.id = original;
-      }
-    }
-    return rows;
+      WHERE m.state='done' AND json_valid(m.names) AND j.key GLOB 'use_*' AND j.value GLOB 'use_*'`).all() as { original: string; replacement: string }[];
+    const previousIds = Object.fromEntries(changes.map(({ replacement, original }) => [replacement, original]));
+    return { entries, previousIds };
   }
 
   /** Totals and groups, most recently used first. Omit `projectId` for every project. */
