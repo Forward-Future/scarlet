@@ -112,7 +112,7 @@ async function settle(client: ScarletClient, projectId: string, rows: FileResult
     const result = row.mediaId && results.get(row.mediaId);
     return result ? { ...result, deduplicatedFrom: row.deduplicatedFrom } : row;
   });
-  return json({ projectId, timedOut: media.some(row => row.timedOut), media });
+  return { projectId, timedOut: media.some(row => row.timedOut), media };
 }
 
 export function registerMediaImportTools(tool: ToolRegistrar, client: ScarletClient, projectId: string, waitLeft: (margin: number) => number) {
@@ -157,7 +157,7 @@ export function registerMediaImportTools(tool: ToolRegistrar, client: ScarletCli
         files.set(path, row);
         rows.push(row);
       }
-      return settle(client, projectId, rows, wait, signal);
+      return json(await settle(client, projectId, rows, wait, signal));
     });
 
   tool("media_wait",
@@ -168,7 +168,15 @@ export function registerMediaImportTools(tool: ToolRegistrar, client: ScarletCli
       timeoutSeconds,
     },
     async ({ mediaIds, until = "ready", timeoutSeconds }, call) =>
-      settle(client, projectId, mediaIds.map(mediaId => ({ mediaId, status: "unknown" })), until, deadline(timeoutSeconds, call)));
+      json(await settle(client, projectId, mediaIds.map(mediaId => ({ mediaId, status: "unknown" })), until, deadline(timeoutSeconds, call))));
 
-  return { close: () => session.abort() };
+  return {
+    close: () => session.abort(),
+    deadline,
+    async replacement(id: string | undefined, path: string | undefined, until: Wait, signal: AbortSignal) {
+      const row: FileResult = path ? summarize((await client.importLocalMedia(projectId, path, signal)).media)
+        : { mediaId: id, status: "unknown" };
+      return (await settle(client, projectId, [row], until, signal)).media[0]!;
+    },
+  };
 }

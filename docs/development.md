@@ -36,6 +36,8 @@ Standalone clients can call `media_import` with up to 100 absolute local file pa
 
 Set `wait` to `none` to return after registration, `ready` (default) to wait for import, or `transcribed` to wait for words. Results follow input order and include each available media ID, status, duration in seconds, and any failure reason. A repeated file reports `deduplicatedFrom`. Use `timeoutSeconds` for a shorter batch deadline. Continue unfinished items with `media_wait`, passing `mediaIds` and `until` set to `ready` or `transcribed`. Waiting never starts or retries transcription.
 
+Use `media_replace` to propose swapping every clip of a take. Give `mediaId` and either an existing `newMediaId` or an absolute local `path` with the same access rules as `media_import`. Use `align: "none"` for identical timing, or `align: "transcript"` to match words and adjust playback speed to fit the existing cuts. Both takes need final word timings for transcript matching. It can follow a one-word correction between unique phrases. Repeated or missing lines and unsupported trims stay on the original. Check `matched` for new ranges and speeds and `unmatched` for clip IDs and reasons. For long reports, pass back `nextCursor` as `reportCursor` with the same `mediaId` and `align` to read the next page without saving again. Only a match creates a proposal. Rejecting it leaves the timeline untouched and keeps any imported file in Media.
+
 The desktop engine gives the native editor a separate, temporary credential at startup. YouTube sign-in, channel details and upload controls require that credential. Agent tools can compute chapters, report the number of active uploads and direct the editor to **Export → YouTube**.
 
 ### Google Drive connector
