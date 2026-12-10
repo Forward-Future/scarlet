@@ -7,13 +7,14 @@ import { waitFor } from "../events.js";
 
 export async function waitForPlayback(ctx: Ctx, render: Render, signal: AbortSignal) {
   while (!signal.aborted && (render.state === "queued" || render.state === "running")) {
+    // A fast render can finish between enqueueing it and this reader subscribing. Read before
+    // waiting so that a missed notification never adds the one-second cross-process poll delay.
+    const latest = ctx.repos.renders.get(render.id);
+    if (!latest) throw notFound(`render ${render.id}`);
+    render = latest;
+    if (render.state !== "queued" && render.state !== "running") break;
     // Other engine processes can publish into the same database without firing our bus.
     await waitFor(ctx.bus, "render.finished", 1000, e => e.renderId === render.id, signal);
-    if (!signal.aborted) {
-      const latest = ctx.repos.renders.get(render.id);
-      if (!latest) throw notFound(`render ${render.id}`);
-      render = latest;
-    }
   }
   if (signal.aborted) return;
   if (render.state !== "done" || !render.path) throw conflict("playback_unavailable", render.error || "Couldn’t prepare this section.");

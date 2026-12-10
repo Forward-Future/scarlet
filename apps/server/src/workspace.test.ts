@@ -1237,11 +1237,12 @@ it("validates successive playback windows from one plan and replans after a fram
   expect((await request(4, 8)).status).toBe(201);
   expect((await request(10, 20)).status).toBe(201);
   expect((await request(4, 9)).status).toBe(400);
-  // Once for the plan, and once for the render queue's own copy of the version, which looks up its linked files.
-  expect(read).toHaveBeenCalledTimes(2);
+  // Request validation and linked-file checks share the same immutable version.
+  expect(read).toHaveBeenCalledOnce();
   ctx.repos.projects.update(project.id, { settings: { fps: 29.97 } });
   expect((await request(0, 4)).status).toBe(400);
-  expect(read).toHaveBeenCalledTimes(3);
+  // Replan at the new frame rate without reading the timeline again.
+  expect(read).toHaveBeenCalledOnce();
 });
 
 it("serves a waiting playback file on completion and releases abandoned readers", async () => {

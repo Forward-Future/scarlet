@@ -2,7 +2,7 @@ import { join, resolve } from "node:path";
 import { stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { TRANSITION_RENDER_REVISION, effectKind, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, graphicFileStamp, lutFileStamps, mediaFilePath, nativePictureKey, parseRate, probeMedia, renderTimelineFrame, timelinePreviewDecoder, type CaptionFonts } from "@scarlet/render";
-import { clipEnd, intervalCandidates, isPlaybackWindow, previewPixelHeight, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planPlaybackSegments, planSegments, planTransitions, snapToFrame, timelineDuration, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { clipEnd, intervalCandidates, isPlaybackWindow, previewPixelHeight, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planTransitions, snapToFrame, timelineDuration, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { Hono } from "hono";
 import { z } from "zod/v3";
 import { fullRenderContext, RenderKind, RenderRequest, type Render } from "@scarlet/shared";
@@ -138,24 +138,6 @@ export function renderRoutes(ctx: Ctx) {
     const paths = new Map(project.media.map(asset => [asset.id, resolve(mediaFilePath(ctx.paths.media(id), asset))]));
     return sampledProject = { revision, project, inputs, paths };
   }
-  let playbackPlan: { projectId: string; version: string; fps: number; timeline: Timeline; ranges: TimeRange[]; legacy?: TimeRange[] } | undefined;
-  function playbackRangeAt(project: Pick<Project, "id" | "settings">, version: string, time: number, legacy = false) {
-    const fps = project.settings.fps;
-    if (!playbackPlan || playbackPlan.projectId !== project.id || playbackPlan.version !== version || playbackPlan.fps !== fps) {
-      const timeline = sampledTimeline?.projectId === project.id && sampledTimeline.version === version
-        ? sampledTimeline : ctx.repos.versions.get(project.id, version)?.timeline;
-      if (!timeline) throw notFound(`version ${version}`);
-      playbackPlan = { projectId: project.id, version, fps, timeline, ranges: planPlaybackSegments(project, timeline) };
-    }
-    const ranges = legacy ? playbackPlan.legacy ??= planSegments(project, playbackPlan.timeline) : playbackPlan.ranges;
-    let lo = 0, hi = ranges.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if (time >= ranges[mid]!.end) lo = mid + 1;
-      else hi = mid;
-    }
-    return ranges[lo];
-  }
   r.get("/projects/:id/versions/:version/frame", async c => {
     const { project, inputs, paths } = frameProject(c.req.param("id"));
     const version = c.req.param("version");
@@ -259,7 +241,7 @@ export function renderRoutes(ctx: Ctx) {
     if (!ctx.repos.versions.exists(project.id, version)) throw notFound(`version ${version}`);
     if (project.mediaPaused) return c.body(null, 204);
     const ranges = new Set(times.map(time => {
-      const range = playbackRangeAt(project, version, time);
+      const range = ctx.renders.playbackRangeAt(project, version, time);
       if (!range) throw badRequest("outside_timeline", "Choose a position within the timeline.");
       return range;
     }));
@@ -364,11 +346,11 @@ export function renderRoutes(ctx: Ctx) {
     let playbackSection: TimeRange | undefined;
     if (body.kind === "playback") {
       const requested = body.range!;
-      const section = playbackRangeAt(project, version, requested.start);
+      const section = ctx.renders.playbackRangeAt(project, version, requested.start);
       const matches = (range?: TimeRange) => range?.start === requested.start && range.end === requested.end;
       // Only the current plan can be subdivided. Older desktops can still ask for a complete ten-second section.
       const valid = window ? section && isPlaybackWindow(section, requested, project.settings.fps)
-        : matches(section) || matches(playbackRangeAt(project, version, requested.start, true));
+        : matches(section) || matches(ctx.renders.playbackRangeAt(project, version, requested.start, true));
       if (body.quality !== "preview" || !valid) throw badRequest("invalid_playback_range", "Choose a playback segment from this edit");
       if (window) playbackSection = section;
     }

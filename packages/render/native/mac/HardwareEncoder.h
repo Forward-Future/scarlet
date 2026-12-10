@@ -1,6 +1,7 @@
 // One hardware session can feed several independent cached sections. Send
 // ordered H.264 access units to the existing muxer on the same picture clock.
 #import <VideoToolbox/VideoToolbox.h>
+#include <map>
 #include <mutex>
 #include <vector>
 #include "SmartCopy.h"
@@ -8,6 +9,7 @@
 class HardwareEncoder {
     VTCompressionSessionRef session = nullptr;
     std::mutex gate;
+    std::map<size_t, id> pending;
     size_t submitted = 0, written = 0;
     bool failed = false;
     bool copyMode = false, compatible = false, lastIDR = false;
@@ -23,8 +25,6 @@ class HardwareEncoder {
     }
 
     void picture(CMSampleBufferRef sample) {
-        require(CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(sample),
-                              CMTimeMultiply(duration, (int32_t)written)) == 0, @"An encoded frame arrived out of order");
         auto desc = CMSampleBufferGetFormatDescription(sample);
         auto data = CMSampleBufferGetDataBuffer(sample);
         require(desc && data, @"Missing AVC picture");
@@ -101,13 +101,35 @@ class HardwareEncoder {
         fflush(stdout);
         ++written;
     }
-    static void output(void *context, void *, OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef sample) {
+    // Reordering is disabled in the bitstream. If callbacks reach the gate
+    // out of order, hold only a small window of verified samples under ARC.
+    // A missing or mistimed picture must still fail the whole session.
+    void receive(size_t frame, CMSampleBufferRef sample) {
+        require(frame >= written && frame - written <= 16, @"Unexpected AVC frame number");
+        require(CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(sample),
+                              CMTimeMultiply(duration, (int32_t)frame)) == 0, @"Incorrect AVC frame time");
+        if (frame != written || !pending.empty()) {
+            const auto decode = CMSampleBufferGetDecodeTimeStamp(sample);
+            require(!CMTIME_IS_VALID(decode) || !CMTimeCompare(decode, CMSampleBufferGetPresentationTimeStamp(sample)),
+                    @"Cannot reorder AVC pictures with a different decode clock");
+        }
+        if (frame != written) {
+            require(pending.emplace(frame, (__bridge id)sample).second, @"Duplicate AVC frame");
+            return;
+        }
+        picture(sample);
+        while (!pending.empty() && pending.begin()->first == written) {
+            picture((__bridge CMSampleBufferRef)pending.begin()->second);
+            pending.erase(pending.begin());
+        }
+    }
+    static void output(void *context, void *frame, OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef sample) {
         @autoreleasepool {
             auto &writer = *static_cast<HardwareEncoder *>(context);
             std::lock_guard<std::mutex> lock(writer.gate);
             if (writer.failed) return;
             if (status || !sample || (flags & kVTEncodeInfo_FrameDropped)) { writer.failed = true; return; }
-            @try { writer.picture(sample); }
+            @try { writer.receive(reinterpret_cast<uintptr_t>(frame), sample); }
             @catch (NSException *error) {
                 fprintf(stderr, "%s\n", error.reason.UTF8String);
                 writer.failed = true;
@@ -169,7 +191,8 @@ public:
     void encode(CVPixelBufferRef pixel) {
         auto pts = CMTimeMultiply(duration, (int32_t)submitted);
         NSDictionary *options = boundary(submitted) ? @{(id)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES} : nil;
-        require(!VTCompressionSessionEncodeFrame(session, pixel, pts, duration, (__bridge CFDictionaryRef)options, nullptr, nullptr),
+        require(!VTCompressionSessionEncodeFrame(session, pixel, pts, duration, (__bridge CFDictionaryRef)options,
+                reinterpret_cast<void *>(submitted), nullptr),
                 @"The AVC encoder refused a frame");
         ++submitted;
     }
@@ -198,6 +221,6 @@ public:
     void finish() {
         require(!VTCompressionSessionCompleteFrames(session, kCMTimeInvalid), @"Cannot drain the AVC encoder");
         std::lock_guard<std::mutex> lock(gate);
-        require(!failed && written == submitted, @"The AVC encoder dropped a frame");
+        require(!failed && pending.empty() && written == submitted, @"The AVC encoder dropped a frame");
     }
 };

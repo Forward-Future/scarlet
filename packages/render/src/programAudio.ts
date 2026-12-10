@@ -79,17 +79,21 @@ async function checkProgramLength(staged: string, sampleRate: number, samples: n
 
 const mixing = new Map<string, SharedAudio<string[]>>();
 
-async function mixAudio(project: Project, plan: ReturnType<typeof audioMixPlan>, opts: ProgramAudioOptions) {
-  const warnings = await shareAudio(mixing, plan.file, opts.signal, signal => writeMix(project, plan, { ...opts, signal }));
+/** Share the writer and its warnings. Readers can stop independently, even during the final audio encode. */
+async function cachedMix(file: string, opts: ProgramAudioOptions, write: (signal: AbortSignal) => Promise<string[]>) {
+  const warnings = await shareAudio(mixing, file, opts.signal, async signal => await fileHasContent(file) ? [] : write(signal));
   for (const warning of warnings) opts.onMixWarning?.(warning);
-  return plan.file;
+  return file;
+}
+
+async function mixAudio(project: Project, plan: ReturnType<typeof audioMixPlan>, opts: ProgramAudioOptions) {
+  return cachedMix(plan.file, opts, signal => writeMix(project, plan, { ...opts, signal }));
 }
 
 /** Render original samples. AAC encoder priming belongs to the complete program, never to an interior edit. */
 async function writeMix(project: Project, plan: ReturnType<typeof audioMixPlan>, opts: RenderOptions) {
   const { timeline, range, samples, codec, file, trim } = plan;
   const { sampleRate, audioChannels } = project.settings;
-  if (await fileHasContent(file)) return [];
   return withStagedFile(file, "part.m4a", async temp => {
     const clock = plan.output === "program" ? sampleClock : "asetpts=N/SR/TB";
     const audioFilter = trim ? `atrim=start_sample=${trim.skip}:end_sample=${trim.skip + trim.samples},${clock}`
@@ -215,29 +219,31 @@ async function mixProgram(project: Project, timeline: Timeline, cacheDir: string
     ...(trim ? [{ trim }] : []),
   ]));
   const file = path.join(cacheDir, "program-" + key + ".m4a");
-  if (await fileHasContent(file)) return file;
-  await mixSections(project, mixes, opts);
-  // Another export may have finished the program while its sections were being mixed.
-  if (await fileHasContent(file)) return file;
-  return withTempDir(opts.tempDir, "scarlet-sound-", temp => withStagedFile(file, "part.m4a", async staged => {
-    const list = path.join(temp, "sound.txt");
-    await fs.writeFile(list, files.map(concatFile).join("\n") + "\n");
-    const chain = masterChain(masterEffects, project, opts);
-    const totalSamples = mixes.reduce((n, m) => n + m.samples, 0);
-    const afChain = chain.length || trim
-      ? [
-          ...chain,
-          ...(skip > 0 ? [`atrim=start_sample=${skip}`, sampleClock] : []),
-          `apad,atrim=end_sample=${trim?.samples ?? totalSamples},${sampleClock}`,
-        ].join(",")
-      : sampleClock;
-    await runFfmpeg(["-y", "-xerror", "-f", "concat", "-safe", "0", "-i", list, "-map", "0:a:0", "-map_chapters", "-1",
-      "-af", afChain, "-c:a", "aac", "-b:a", bitrate, "-ar", String(sampleRate), "-ac", String(audioChannels), "-movie_timescale", String(sampleRate), staged],
-      { ffmpegPath: opts.ffmpegPath, signal: opts.signal });
-    await checkProgramLength(staged, sampleRate, trim?.samples ?? totalSamples, opts);
-    await publishRenderFile(staged, file, "cache", opts.signal);
-    return file;
-  }));
+  return cachedMix(file, opts, async signal => {
+    const warnings: string[] = [];
+    await mixSections(project, mixes, { ...opts, signal, onMixWarning: warning => warnings.push(warning) });
+    // Another process may have finished the program while its sections were being mixed.
+    if (await fileHasContent(file)) return warnings;
+    await withTempDir(opts.tempDir, "scarlet-sound-", temp => withStagedFile(file, "part.m4a", async staged => {
+      const list = path.join(temp, "sound.txt");
+      await fs.writeFile(list, files.map(concatFile).join("\n") + "\n");
+      const chain = masterChain(masterEffects, project, opts);
+      const totalSamples = mixes.reduce((n, m) => n + m.samples, 0);
+      const afChain = chain.length || trim
+        ? [
+            ...chain,
+            ...(skip > 0 ? [`atrim=start_sample=${skip}`, sampleClock] : []),
+            `apad,atrim=end_sample=${trim?.samples ?? totalSamples},${sampleClock}`,
+          ].join(",")
+        : sampleClock;
+      await runFfmpeg(["-y", "-xerror", "-f", "concat", "-safe", "0", "-i", list, "-map", "0:a:0", "-map_chapters", "-1",
+        "-af", afChain, "-c:a", "aac", "-b:a", bitrate, "-ar", String(sampleRate), "-ac", String(audioChannels), "-movie_timescale", String(sampleRate), staged],
+        { ffmpegPath: opts.ffmpegPath, signal });
+      await checkProgramLength(staged, sampleRate, trim?.samples ?? totalSamples, { ...opts, signal });
+      await publishRenderFile(staged, file, "cache", signal);
+    }));
+    return warnings;
+  });
 }
 
 /** The independent lossless soundtrack for a playback section. Give the whole mix its surrounding
