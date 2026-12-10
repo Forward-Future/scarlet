@@ -65,6 +65,8 @@ pub struct HostStatus {
     pub host_id: Option<String>,
     pub agents: Vec<AgentAvailability>,
     pub running: Vec<String>,
+    /// Per assistant, the request limit reached across projects, only when it can be raised.
+    pub request_limits_reached: HashMap<String, usize>,
     pub connected: bool,
     pub server_url: Option<String>,
     pub name: Option<String>,
@@ -160,6 +162,14 @@ fn side_check_slots(max_parallel: usize) -> usize {
 
 type RunningTasks = Arc<StdMutex<HashMap<String, Arc<RunningTask>>>>;
 
+fn slot_counts(runs: &HashMap<String, Arc<RunningTask>>, side_check: bool) -> HashMap<String, usize> {
+    let mut counts = HashMap::new();
+    for run in runs.values().filter(|run| run.side_check == side_check) {
+        *counts.entry(run.agent.clone()).or_default() += 1;
+    }
+    counts
+}
+
 async fn heartbeat_workers(api: &Api, host_id: &str, agents: &[AgentAvailability], running: &StdMutex<HashMap<String, Arc<RunningTask>>>) -> Result<(), api::ApiError> {
     let ids: Vec<_> = running.lock().unwrap().keys().cloned().collect();
     let cancelled = api.heartbeat(host_id, agents, &ids).await?;
@@ -211,10 +221,20 @@ pub struct HostRuntime {
 
 impl HostRuntime {
     fn status(&self) -> HostStatus {
+        let limit = self.max_parallel();
+        let (running, request_limits_reached) = {
+            let runs = self.running.lock().unwrap();
+            let reached = slot_counts(&runs, false).into_iter()
+                .filter(|(agent, count)| limit < MAX_PARALLEL_LIMIT && *count >= limit && !providers::is_local(agent))
+                .map(|(agent, _)| (agent, limit))
+                .collect();
+            (runs.keys().cloned().collect(), reached)
+        };
         HostStatus {
             host_id: self.host_id.lock().unwrap().clone(),
             agents: self.agents.try_read().map(|a| a.clone()).unwrap_or_default(),
-            running: self.running.lock().unwrap().keys().cloned().collect(),
+            running,
+            request_limits_reached,
             connected: self.connected.load(Ordering::SeqCst),
             server_url: Some(self.server.clone()),
             name: Some(self.name.clone()),
@@ -480,14 +500,12 @@ impl HostRuntime {
     /// just claims no more until fewer are running. Raised, the claim loop wakes to take the extra work at once.
     pub fn set_max_parallel(&self, n: usize) {
         self.max_parallel.store(n.clamp(1, MAX_PARALLEL_LIMIT), Ordering::Relaxed);
+        self.emit_status();
         self.wake.notify_one();
     }
 
     async fn free_slots(&self, side_check: bool, limit: usize) -> (Vec<String>, bool) {
-        let mut running: HashMap<String, usize> = HashMap::new();
-        for r in self.running.lock().unwrap().values().filter(|r| r.side_check == side_check) {
-            *running.entry(r.agent.clone()).or_default() += 1;
-        }
+        let running = slot_counts(&self.running.lock().unwrap(), side_check);
         let agents = self.agents.read().await;
         let mut idle = Vec::new();
         let mut saturated = false;

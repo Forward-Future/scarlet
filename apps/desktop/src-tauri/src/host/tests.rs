@@ -840,6 +840,34 @@ fn requests_at_once_defaults_to_four_and_stays_within_one_to_the_limit() {
     assert_eq!(requests_at_once(Some(MAX_PARALLEL_LIMIT + 5)), MAX_PARALLEL_LIMIT);
 }
 
+#[test]
+fn reports_only_adjustable_request_limits_across_projects() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, events) = runtime("http://127.0.0.1:1", dir.path());
+    let add = |project: &str, agent: &str, check: bool| {
+        let run = RunningTask::new(project.into(), agent.into(), CancellationToken::new(), PathBuf::new());
+        let mut runs = rt.running.lock().unwrap();
+        let id = format!("request_{}", runs.len());
+        runs.insert(id, Arc::new(run.side_check(check)));
+    };
+    rt.set_max_parallel(2);
+    add("first", "a", false);
+    add("first", "a", true);
+    add("first", "b", false);
+    assert!(rt.status().request_limits_reached.is_empty());
+    add("second", "a", false);
+    assert_eq!(rt.status().request_limits_reached, HashMap::from([("a".into(), 2)]));
+    rt.set_max_parallel(3);
+    assert_eq!(events.lock().unwrap().last().unwrap().1["requestLimitsReached"], json!({}));
+    rt.set_max_parallel(1);
+    assert_eq!(rt.status().request_limits_reached, HashMap::from([("a".into(), 1), ("b".into(), 1)]));
+    rt.set_max_parallel(MAX_PARALLEL_LIMIT);
+    for _ in 2..MAX_PARALLEL_LIMIT {
+        add("second", "a", false);
+    }
+    assert!(rt.status().request_limits_reached.is_empty());
+}
+
 #[tokio::test]
 async fn requests_at_once_changes_while_runs_go_on() {
     let dir = tempfile::tempdir().unwrap();
@@ -885,6 +913,9 @@ async fn a_local_model_server_runs_one_request_and_one_check_at_a_time() {
     let run = |agent: &str, check: bool| Arc::new(RunningTask::new("prj_1".into(), agent.into(), CancellationToken::new(), PathBuf::new()).side_check(check));
     // One request on Ollama fills it: the computer has one GPU. OpenRouter takes four as the CLIs do.
     rt.running.lock().unwrap().insert("tsk_1".into(), run("ollama", false));
+    rt.set_max_parallel(1);
+    assert!(rt.status().request_limits_reached.is_empty());
+    rt.set_max_parallel(4);
     rt.running.lock().unwrap().insert("tsk_2".into(), run("openrouter", false));
     assert_eq!(rt.idle_agents().await, (vec!["openrouter".to_string()], true));
     // Its own side check still has a slot, so the request never waits behind itself. A second doesn't.

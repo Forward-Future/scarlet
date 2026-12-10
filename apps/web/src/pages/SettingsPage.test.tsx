@@ -870,6 +870,17 @@ it("marks Skills while Learn changed lines the editor changed in a skill", async
   useSkillsStore.setState(useSkillsStore.getInitialState());
 });
 
+it("opens Advanced at Requests at once from the limit suggestion", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  vi.spyOn(desktop, "requestsAtOnce").mockResolvedValue({ value: 4, default: 4, max: 12 });
+  const reveal = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+  await open("/settings#parallel");
+  expect(el.querySelector('nav a[aria-current="page"]')?.textContent).toBe("Advanced");
+  expect(el.querySelector("#requests-at-once")?.textContent).toContain("4");
+  expect(el.querySelector("#parallel strong")?.textContent).toBe("More at once uses your plan’s limits faster.");
+  expect(reveal.mock.instances).toContain(el.querySelector("#parallel"));
+});
+
 it("keeps the old import link in view as General loads and stops following it on user input", async () => {
   let resize = () => {};
   const disconnect = vi.fn();
