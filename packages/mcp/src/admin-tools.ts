@@ -417,7 +417,7 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
         }
         if (result.state === "done") return json({ handoffId: result.handoffId, by, saved: result.changeIds, said: result.summary,
           next: result.changeIds.length
-            ? "Read the timeline again before your next save: these edits changed it. If `said` mentions any fallback, substitution, unverified source, or judgment call the editor should weigh and the hand-off didn't already flag it, flag that edit with `edit_flag` (or leave a `todo` marker)."
+            ? "Read the timeline again before your next save: these edits changed it. Apply the editor's check-in preference to `said`. Use `edit_flag` for an unresolved issue that still needs the editor and isn't already flagged."
             : undefined });
         if (result.state === "working") return text(`${by} is still working on it (handoffId ${result.handoffId}). Carry on with the rest of the request, then call hand_off again with this handoffId for what it saved.`);
         return text(`${by} couldn't finish it (handoffId ${result.handoffId}): ${result.error} Do that part yourself.`);

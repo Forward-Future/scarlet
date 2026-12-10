@@ -172,6 +172,15 @@ async function handOffWithLook() {
   return { host, claude, run, look };
 }
 
+it("applies the saved check-in choice to the request and its graphics work", async () => {
+  expect((await api("PATCH", "/settings", { checkIn: "less" }, {})).status).toBe(200);
+  const { run } = await handOffWithLook();
+  const parent = ctx.repos.tasks.get(run.context.checksTaskId!)!;
+  for (const task of [parent, run]) {
+    expect(taskPrompt(ctx, task).instruction).toContain("A verified web visual or routine layout choice needs no flag");
+  }
+});
+
 it("uses the latest answer for a repeated brief without duplicating work or changing an explicit poll", async () => {
   const { host, claude, run } = await handOffWithLook();
   const ask = (brief: string) => handOff(ctx, claude.id, { type: "Motion graphics", brief }, 0);

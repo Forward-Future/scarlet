@@ -387,6 +387,13 @@ describe("the skills Scarlet comes with", () => {
     }
   });
 
+  it("leaves routine web source checks to the editor’s preference across the shipped skills", () => {
+    seedSkillList(app.ctx, BUNDLED_SKILLS);
+    for (const skill of app.ctx.repos.skills.select()) {
+      expect(skill.content, skill.name).not.toMatch(/flag(?:ging)? (?:every |all )?(?:live-)?web-(?:discovered|found) (?:visual|source)/i);
+    }
+  });
+
   it("installs find-sources as an opt-in Picture and graphics skill without chaining it into default workflows", () => {
     seedSkillList(app.ctx, BUNDLED_SKILLS);
     const library = app.ctx.repos.skills.select();

@@ -1,6 +1,6 @@
 ---
 name: find-sources
-description: "Opt-in pass: find and place the actual posts, tweets, articles, papers, or charts behind specific claims the speaker cites — using supplied links first without searching, only searching the live web for unlinked attributed claims, and flagging web-found sources for the editor to verify."
+description: "Opt-in pass: find and place the actual posts, tweets, articles, papers, or charts behind specific claims the speaker cites — using supplied links first without searching, only searching the live web for unlinked attributed claims, and verifying each source before placing it."
 category: Picture and graphics
 ---
 
@@ -38,7 +38,7 @@ Do not search the web for every person, company, or topic mentioned. Only look u
 ## Let the editor decide
 
 - **If the editor asked to plan or list first**, leave ranged To dos naming each unlinked attributed claim (and the beat it covers) without searching or building yet, so the editor picks which ones to fetch.
-- **Flag every live-web-discovered source for review.** Whenever an edit uses a source you found through live web search (rather than a link the editor supplied), mark it with `check` (or `edit_flag`) so it lands in Needs review. Name the author or publication, date, and URL in the edit's reason so the editor can verify it is the exact source they meant before keeping it.
+- **Follow the editor’s preference for web source review.** Keep the author or publication, date and source URL with the material you found. If you can’t verify the match, tell the editor exactly what remains uncertain.
 - Edits built directly from links the editor explicitly provided do not need an unverified-source check unless another judgment call (such as tight text or framing) warrants review.
 - Inspect placed frames (`timeline_frame`) at normal viewing size across the opening, highlight cue, and hold to confirm legibility, visible highlights, and clean timing with the spoken words.
 
