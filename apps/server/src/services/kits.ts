@@ -10,7 +10,7 @@ import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { resolveFontFile, resolveWebFontFile } from "@scarlet/render";
 import {
-  BUILT_IN_COMMANDS, type ImportKitRequest, KitManifest, KitPreference, kitReferences, renameReferences, ServerSettings, skillRuns, slugifyStyleGuideName, StyleGuideRecord,
+  BUILT_IN_COMMANDS, commandGuides, type ImportKitRequest, KitManifest, KitPreference, kitReferences, renameReferences, ServerSettings, skillRuns, slugifyStyleGuideName, StyleGuideRecord,
   TALKING_TO_YOU_MAX, taskModelChoice, withNeeded,
   type ImportKitResult, type KitAction, type KitChoices, type KitFile, type KitKind, type KitPlan, type KitPlanItem, type KitSettings, type User,
 } from "@scarlet/shared";
@@ -123,16 +123,25 @@ function said(key: SettingKey, settings: KitSettings): string {
 export function kitChoices(ctx: Ctx): KitChoices {
   const skills = ctx.repos.skills.select("1=1", [], "name ASC");
   const styles = listStyleGuides(ctx);
-  // One Scarlet came with is in every library. Switched on or off from how it came, it is part of how they edit.
-  const everywhere = new Set(skills.filter(s => outOfBoxSkill(s) && s.enabled !== exampleSkill(s.content)).map(s => s.id));
+  const defaultStyle = styles.find(s => s.isDefault)?.id;
+  // Unchanged built-ins start unchecked, but a workflow that calls one always carries its copy.
   const uses = (text: string) => {
     const named = kitReferences(text);
-    return [...skills.filter(s => named.skills.includes(s.name) && !everywhere.has(s.id)), ...styles.filter(s => named.styles.includes(s.name.toLowerCase()))].map(item => item.id);
+    const called = new Set(named.skills);
+    // As when editing, a built-in command without an enabled namesake brings the skills that guide it.
+    for (const { name } of BUILT_IN_COMMANDS) {
+      if (!named.skills.includes(name) || skills.some(s => s.name === name && s.enabled)) continue;
+      for (const guide of commandGuides(name, skills)) called.add(guide.name);
+    }
+    return [...skills.filter(s => called.has(s.name)), ...styles.filter(s => named.styles.includes(s.name.toLowerCase()))].map(item => item.id);
   };
   return {
     items: [
-      ...skills.map(s => ({ id: s.id, kind: "skill" as const, name: s.name, description: s.description, selected: outOfBoxSkill(s) ? !everywhere.has(s.id) : s.enabled,
-        uses: uses(s.content).filter(id => id !== s.id), ...(/(?:\/Users\/|\/home\/|\/Volumes\/|\b[A-Z]:\\)\S/.test(s.content) && { localFiles: true }) })),
+      ...skills.map(s => {
+        const enabledByDefault = !exampleSkill(s.content);
+        return { id: s.id, kind: "skill" as const, name: s.name, description: s.description, selected: outOfBoxSkill(s) ? s.enabled !== enabledByDefault : s.enabled,
+          uses: uses(s.content).filter(id => id !== s.id), ...(/(?:\/Users\/|\/home\/|\/Volumes\/|\b[A-Z]:\\)\S/.test(s.content) && { localFiles: true }) };
+      }),
       ...styles.map(s => {
         const fonts = fontsNeeded(ctx, s).filter(font => !comesWithSystem(font));
         return { id: s.id, kind: "style" as const, name: s.name, description: s.description, selected: true,
@@ -141,8 +150,9 @@ export function kitChoices(ctx: Ctx): KitChoices {
       ...listTransitionPacks(ctx).map(p => ({ id: p.id, kind: "transition" as const, name: p.name, selected: true, uses: [] })),
       ...listLuts(ctx).map(l => ({ id: l.id, kind: "lut" as const, name: l.name, selected: true, uses: [] })),
     ],
+    defaultStyle,
     preferences: [
-      ...(styles.some(s => s.isDefault) ? [{ key: "defaultStyle" as const, selected: true }] : []),
+      ...(defaultStyle ? [{ key: "defaultStyle" as const, selected: true }] : []),
       ...SETTINGS.map(key => ({ key, selected: !untouched(key, ctx.settings()[key]) })),
     ],
   };
