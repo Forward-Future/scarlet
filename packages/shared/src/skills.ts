@@ -95,6 +95,24 @@ export const UpsertSkillRequest = Skill.pick({
 }).partial({ scope: true, projectId: true, agents: true, enabled: true, favorite: true, description: true });
 export type UpsertSkillRequest = z.infer<typeof UpsertSkillRequest>;
 
+/** Partial changes are checked against one saved version before anything is written. */
+export const SkillPatchRequest = z.object({
+  action: z.literal("patch"),
+  baseVersion: z.number().int().positive().optional(),
+  edits: z.array(z.object({
+    oldText: z.string().min(1).max(60000),
+    newText: z.string().max(60000),
+  }).strict()).min(1).max(50),
+}).strict();
+export const SkillAppendRequest = z.object({
+  action: z.literal("append"),
+  baseVersion: SkillPatchRequest.shape.baseVersion,
+  text: z.string().max(60000).regex(/\S/, "Provide text to append."),
+  afterHeading: z.string().trim().min(1).max(60000).optional(),
+}).strict();
+export const SkillTextEditRequest = z.discriminatedUnion("action", [SkillPatchRequest, SkillAppendRequest]);
+export type SkillTextEditRequest = z.infer<typeof SkillTextEditRequest>;
+
 /** What the editor wants changed in a skill, in their words, and the model they chose to do it. */
 export const EditSkillRequest = RunChoice.extend({
   prompt: z.string().trim().min(1).max(8000),

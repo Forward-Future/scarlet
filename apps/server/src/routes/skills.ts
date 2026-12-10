@@ -1,12 +1,13 @@
 import { Hono } from "hono";
 import { z } from "zod/v3";
-import { AgentId, ApproveLearningRequest, EditSkillRequest, ReviseLearningRequest, SettleSkillConflictRequest, SkillSlug, SuggestLearningRequest, TaskSkillDraft, UpsertSkillRequest, savedLearningIds, skillEditTarget, skillTaskTarget, type Learning, type Skill } from "@scarlet/shared";
+import { AgentId, ApproveLearningRequest, EditSkillRequest, ReviseLearningRequest, SettleSkillConflictRequest, SkillTextEditRequest, SkillSlug, SuggestLearningRequest, TaskSkillDraft, UpsertSkillRequest, savedLearningIds, skillEditTarget, skillTaskTarget, type Learning, type Skill } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
+import { editSkillText } from "../services/skillTextEdits.js";
 import { linkedDevices } from "../devices/links.js";
 import { requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js";
 import { conflict, forbidden, notFound } from "../errors.js";
-import { assistantSkills, taskSkills, createSkill, deleteSkill, latestSkillEdit, reviseSkillContent, skillEdits, settleConflict, skillHistory, updateSkill } from "../services/skills.js";
+import { assistantSkills, taskSkills, createSkill, deleteSkill, latestSkillEdit, reviseSkillContent, saveSkillText, skillEdits, settleConflict, skillHistory, updateSkill } from "../services/skills.js";
 import { createTask, FINISHED_TASK, saveTask } from "../services/tasks.js";
 import { approveLearning, declineLearning, openLearnings, requireApprovedLearningEdit, reviseLearning, suggestLearning } from "../services/learnings.js";
 import { actorFor, agentName, logActivity, quote } from "../services/activity.js";
@@ -47,6 +48,17 @@ export function skillRoutes(ctx: Ctx) {
     const body = await jsonBody(c, UpsertSkillRequest.partial());
     // Reread after the body arrives: an overlapping save would otherwise be overwritten and reuse its version number.
     return c.json({ skill: ctx.db.transaction(() => updateSkill(ctx, c.var.user, requireSkill(c.req.param("skillId")), body), "immediate")() });
+  });
+
+  r.patch("/skills/:skillId", async (c) => {
+    const body = await jsonBody(c, SkillTextEditRequest);
+    // Match and save within the same write transaction, including when no base version was supplied.
+    const skill = ctx.db.transaction(() => {
+      const current = requireSkill(c.req.param("skillId"));
+      const content = editSkillText(current, body);
+      return content === current.content ? current : saveSkillText(ctx, c.var.user, current, content);
+    }, "immediate")();
+    return c.json({ skill });
   });
 
   r.post("/skills/:skillId/conflict", async (c) => {

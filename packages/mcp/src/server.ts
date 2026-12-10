@@ -594,12 +594,14 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     });
 
     registerExportAndTaskTools({
+      standalone: allowProjectSwitch,
       tool, client, projectId, taskId: ctx.taskId, startedAt, task: ctx.task,
       agent: ctx.agent, getHeader: session.getHeader, artifactDir, postEvent, taskModels: ctx.taskModels, waitLeft,
       exported: path => { if (!ctx.workDir) keptExports.add(path); },
     });
 
     registerWorkspaceTools({
+      standalone: allowProjectSwitch,
       tool, client, projectId, taskId: ctx.taskId, task: ctx.task, caps, session, artifactDir, postEvent,
       exported: path => { if (!ctx.workDir) keptExports.add(path); },
     });

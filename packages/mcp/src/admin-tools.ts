@@ -300,6 +300,7 @@ export function registerChangeAndAssetTools(deps: ChangeAndAssetToolsDeps) {
 }
 
 export interface ExportAndTaskToolsDeps {
+  standalone?: boolean;
   tool: ToolRegistrar;
   client: ScarletClient;
   projectId: string;
@@ -433,14 +434,18 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
     {
       skillId: z.string().min(1).optional(),
       includeDisabled: z.boolean().optional().describe("Include disabled skills in the list or lookup (default false)"),
+      ...(deps.standalone && { includeVersion: z.boolean().optional().describe("With skillId, return the content and version together for a guarded edit.") }),
     },
-    async ({ skillId, includeDisabled }) => {
+    async ({ skillId, includeDisabled, includeVersion }) => {
+      const read = (skill: Skill) => includeVersion
+        ? json({ id: skill.id, name: skill.name, content: skill.content, version: skill.version })
+        : text(skill.content);
       if (includeDisabled) {
         const { skills } = await client.skills({ projectId });
         if (skillId) {
           const skill = skills.find(s => s.id === skillId) ?? skills.find(s => s.name === skillId);
           if (!skill) throw new Error("This skill was not found. Use skills_list with includeDisabled: true to list all skills.");
-          return text(skill.content);
+          return read(skill);
         }
         return text(skills.length
           ? skills.map((s) => `${s.id} ${s.name} (${s.scope}${s.enabled ? "" : ", disabled"}): ${s.description}`).join("\n")
@@ -452,7 +457,7 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
       if (skillId) {
         const skill = applicable.find(s => s.id === skillId) ?? applicable.find(s => s.name === skillId);
         if (!skill) throw new Error("This skill is unavailable for this request. Use skills_list to find an available workflow.");
-        return text(skill.content);
+        return read(skill);
       }
       return text(applicable.length ? applicable.map((s) => `${s.id} ${s.name} (${s.scope}): ${s.description}`).join("\n") : "No skills enabled.");
     },
