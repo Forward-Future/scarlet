@@ -7,7 +7,7 @@
       "linux/bin/scarlet-engine": "scarlet-engine",
       "linux/bin/whisper-cli": "whisper-cli",
       "linux/bin/scarlet-net": "scarlet-net",
-      "linux/bin/whisper-cpu/": "whisper-cpu/"
+      "linux/bin/whisper-cpu/whisper-cli": "whisper-cpu/whisper-cli"
     },
     "linux": {
       "deb": {

@@ -65,17 +65,13 @@ fn stage_linux_sidecars(manifest: &Path, target: &str) {
     for name in ["scarlet-engine", "whisper-cli", "scarlet-net"] {
         link(format!("../../binaries/{name}-{target}"), staged.join(name));
     }
-    // Only the x86-64 package carries a second, AVX2 whisper-cli; on other CPUs the folder holds a note.
-    let (avx2, note) = (staged.join("whisper-cpu/whisper-cli"), staged.join("whisper-cpu/README.txt"));
-    if target == "x86_64-unknown-linux-gnu" {
-        let _ = std::fs::remove_file(note);
-        link("../../../binaries/whisper-cpu/whisper-cli".into(), avx2);
-    } else {
-        let _ = std::fs::remove_file(avx2);
-        if !note.exists() {
-            std::fs::write(note, "Only the x86-64 package has an AVX2 whisper-cli.\n").expect("write the staged Whisper note");
-        }
+    let cpu = if target == "aarch64-unknown-linux-gnu" { "whisper-cli-arm64" } else { "whisper-cli" };
+    let program = manifest.join("binaries/whisper-cpu").join(cpu);
+    if !program.exists() {
+        std::fs::create_dir_all(program.parent().unwrap()).expect("create optimized runtime directory");
+        std::fs::write(&program, b"").expect("create development placeholder");
     }
+    link(format!("../../../binaries/whisper-cpu/{cpu}"), staged.join("whisper-cpu/whisper-cli"));
 }
 
 #[cfg(not(unix))]
@@ -108,14 +104,6 @@ fn main() {
     std::fs::create_dir_all(&chrome).expect("create headless browser directory");
     if std::fs::read_dir(&chrome).map(|mut entries| entries.next().is_none()).unwrap_or(true) {
         let _ = std::fs::write(chrome.join("README.txt"), "Run pnpm desktop:chrome to fetch the headless browser Scarlet renders motion graphics with.\n");
-    }
-    if target == "x86_64-unknown-linux-gnu" {
-        let cpu = dir.join("whisper-cpu");
-        std::fs::create_dir_all(&cpu).expect("create optimized Whisper runtime directory");
-        let program = cpu.join("whisper-cli");
-        if !program.exists() {
-            std::fs::write(program, b"").expect("create development Whisper placeholder");
-        }
     }
     // Windows bundles the GPU builds of whisper-cli and the speaker runtime from these folders (tauri.windows.conf.json),
     // so they are never empty, with or without the GPU builds.

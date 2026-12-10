@@ -26,8 +26,9 @@ if (!target || (process.env.TAURI_ENV_TARGET_TRIPLE && process.env.TAURI_ENV_TAR
 }
 const windows = process.platform === "win32";
 const linux = process.platform === "linux";
-// The x86-64 Linux build ships a baseline whisper-cli plus an AVX2 one; other Linux CPUs build one for this machine.
+// Linux builds a portable executable and a second one for CPUs with all the required extensions.
 const linuxX64 = linux && process.arch === "x64";
+const linuxArm = linux && process.arch === "arm64";
 const platformFlags = {
   win32: ["-A", "x64", "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW", "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"],
   darwin: ["-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0", "-DGGML_METAL_EMBED_LIBRARY=ON"],
@@ -125,11 +126,12 @@ const verified = ({ output }) => {
   return existsSync(receipt) && existsSync(output) && readFileSync(receipt, "utf8") === `${recipe} ${sha(readFileSync(output))}`;
 };
 
-// ARMv8.2 with dot product and half-precision math covers Apple silicon (Asahi), Graviton 2+, Ampere and Raspberry Pi 5;
-// without it ggml falls back to plain ARMv8.0 and transcribes several times slower.
-const armFlags = linux && process.arch === "arm64" ? ["-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16"] : [];
-const variants = [{ name: "CPU", output: join(bin, `whisper-cli-${target}${windows ? ".exe" : ""}`), flags: linuxX64 ? x64Flags("OFF") : armFlags }];
+// Keep both builds on ARMv8-A. Only the second may use the extra instructions checked in localModel.ts.
+const armFlags = extensions => ["-DGGML_CPU_ARM_ARCH=armv8-a" + extensions];
+const baseline = linuxX64 ? x64Flags("OFF") : linuxArm ? armFlags("") : [];
+const variants = [{ name: "CPU", output: join(bin, `whisper-cli-${target}${windows ? ".exe" : ""}`), flags: baseline }];
 if (linuxX64) variants.push({ name: "Haswell", output: join(bin, "whisper-cpu", "whisper-cli"), flags: x64Flags("ON") });
+if (linuxArm) variants.push({ name: "ARM dot product", output: join(bin, "whisper-cpu", "whisper-cli-arm64"), flags: armFlags("+dotprod+fp16") });
 const gpu = windows && { name: "Vulkan", output: join(bin, "whisper-gpu", "whisper-cli.exe"), flags: ["-DGGML_VULKAN=ON"], optional: !gpuRequired };
 if (gpu) {
   if (process.env.VULKAN_SDK) variants.push(gpu);
@@ -169,7 +171,7 @@ if (pending.length) {
       mkdirSync(dirname(output), { recursive: true });
       copyFileSync(windows ? join(build, "bin/Release/whisper-cli.exe") : join(build, "bin/whisper-cli"), output);
       if (!windows) chmodSync(output, 0o755);
-      // Older x64 builders can produce the Haswell executable. The installed Linux smoke test exercises it on a capable runner.
+      // A Linux builder may lack the extensions used by the optimized executable.
       // A Windows runner can lack the Vulkan loader needed to start the GPU program.
       if (name === "CPU" || (name === "Vulkan" && existsSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "vulkan-1.dll")))) {
         execFileSync(output, ["--help"], { stdio: "ignore" });

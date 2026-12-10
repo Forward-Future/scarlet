@@ -56,15 +56,16 @@ Download the `.deb` from the [latest release](https://github.com/Forward-Future/
 
 ### Arch Linux (x86-64 and aarch64)
 
-Arch and Arch-based systems such as Omarchy build Scarlet from source with the PKGBUILD in `apps/desktop/src-tauri/linux/arch`. It runs the same scripts as the Ubuntu package and installs that package's files, so pacman installs, updates and removes Scarlet. The app's own updater installs only `.deb` packages and stays off on systems without apt.
+Arch and ARM64 Linux builds are community supported. Ubuntu 24.04 x86-64 remains the only official Linux installer. On Arch and Arch-based systems such as Omarchy, build Scarlet from source with the PKGBUILD in `apps/desktop/src-tauri/linux/arch`. It runs the same scripts as the Ubuntu package and installs that package's files, so pacman installs, updates and removes Scarlet. The app's own updater installs only `.deb` packages and stays off on systems without apt.
 
 ```sh
 sudo pacman -S --needed base-devel git nodejs-lts-jod pnpm rustup cmake
 rustup default stable
+rustup component add rust-docs
 cd apps/desktop/src-tauri/linux/arch && makepkg -si
 ```
 
-The same package builds on aarch64, including Apple silicon under Asahi Linux. Whisper's CPU build there targets ARMv8.2 with dot product and half-precision math. Chrome for Testing has no aarch64 Linux build, so on aarch64 the package depends on `chromium` and motion graphics render in it.
+The same package builds on aarch64, including Apple silicon under Asahi Linux. Transcription runs on ARMv8-A and uses the faster build only when every CPU core supports dot product and half-precision math. Chrome for Testing has no aarch64 Linux build, so on aarch64 the package depends on `chromium` and motion graphics render in it.
 
 ## Transcription
 

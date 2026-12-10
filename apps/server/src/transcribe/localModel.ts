@@ -63,14 +63,23 @@ export function supportsWhisperAvx2(cpuInfo: string): boolean {
   });
 }
 
-function canRunWhisperAvx2() {
-  if (process.platform !== "linux" || process.arch !== "x64") return false;
-  try { return supportsWhisperAvx2(readFileSync("/proc/cpuinfo", "utf8")); } catch { return false; }
+export function supportsWhisperArm(cpuInfo: string): boolean {
+  const cores = cpuInfo.trim().split(/\n\s*\n/);
+  return cores.every(core => {
+    const features = new Set(/^Features[ \t]*:(.*)$/m.exec(core)?.[1]?.split(/\s+/));
+    return ["asimddp", "fphp", "asimdhp"].every(flag => features.has(flag));
+  });
 }
 
-export function bundledWhisperCli(env: NodeJS.ProcessEnv, avx2 = canRunWhisperAvx2()): string | undefined {
+function canRunOptimizedWhisper() {
+  if (process.platform !== "linux") return false;
+  const supports = process.arch === "x64" ? supportsWhisperAvx2 : process.arch === "arm64" ? supportsWhisperArm : undefined;
+  try { return supports?.(readFileSync("/proc/cpuinfo", "utf8")) ?? false; } catch { return false; }
+}
+
+export function bundledWhisperCli(env: NodeJS.ProcessEnv, optimized = canRunOptimizedWhisper()): string | undefined {
   const name = process.platform === "win32" ? "whisper-cli.exe" : "whisper-cli";
-  const names = avx2 ? [join("whisper-cpu", name), name] : [name];
+  const names = optimized ? [join("whisper-cpu", name), name] : [name];
   for (const dir of [env.SCARLET_BIN_DIR, dirname(process.execPath)]) {
     if (!dir) continue;
     for (const candidate of names) {
