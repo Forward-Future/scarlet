@@ -1,9 +1,10 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AGENT_LABEL, agentTarget, expectedQuestionOf, inspectSelectedModels, type PictureMarks, type SelectedModelIssue, type Task, type TaskAttachment } from "@scarlet/shared";
+import { AGENT_LABEL, LIVE_DICTATION_PATH, LIVE_DICTATION_RECORD_AGAIN, agentTarget, expectedQuestionOf, inspectSelectedModels,
+  type PictureMarks, type SelectedModelIssue, type Task, type TaskAttachment } from "@scarlet/shared";
 import { canStartCutReview, cutSummary, type Note, type Project } from "@scarlet/timeline";
 import { recordEditReview, requestPosition } from "../../lib/editReviews";
 import { recordUndo } from "../../lib/undo";
-import { activeDevice, api, errorMessage } from "../../lib/client";
+import { IS_DESKTOP, activeDevice, api, errorMessage, localApi } from "../../lib/client";
 import { useActiveComputer } from "../../lib/activeComputer";
 import { useHostsStore } from "../../stores/hosts";
 import { player } from "../../lib/player";
@@ -19,6 +20,7 @@ import { blurOnPointerClick, isComposing, matchesClearRangeKey } from "../../lib
 import { clock, clockRange, playbackClock, preciseRange } from "../../lib/format";
 import type { RecorderResult } from "../../lib/recorder";
 import { useSpeech } from "../../lib/speech";
+import { openLiveDictation } from "../../lib/liveDictation";
 import type { Thread } from "../../lib/threads";
 import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
@@ -171,6 +173,18 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   const hosts = useHostsStore((s) => s.hosts);
   const modelSettings = useHostsStore((s) => s.modelSettings);
   const activeComputer = useActiveComputer();
+  const [liveDictation, setLiveDictation] = useState<string>();
+  const dictationSettingsChanged = error === LIVE_DICTATION_RECORD_AGAIN;
+  useEffect(() => {
+    if (!IS_DESKTOP || activeComputer.remote) return;
+    let current = true;
+    void localApi().settings().then(({ settings, elevenLabsTranscription }) => {
+      const { provider, elevenLabs } = settings.transcription;
+      if (current) setLiveDictation(provider === "elevenlabs" && elevenLabs?.liveDictation && elevenLabsTranscription?.liveDictationAvailable
+        ? elevenLabsTranscription.liveDictationRevision : undefined);
+    }).catch(() => { if (current) setLiveDictation(undefined); });
+    return () => { current = false; };
+  }, [activeComputer.remote, dictationSettingsChanged]);
   const remoteComputerName = activeComputer.remote ? activeComputer.name : undefined;
   const modelReport = useMemo(
     () => inspectSelectedModels({
@@ -973,7 +987,11 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
             placeholder={rewording ? "What should it ask instead?" : noteMode ? "Add a note…" : choices ? "Or type your own answer…" : question ? "Answer Scarlet…" : displayAnchor?.changeId && context ? (placeTag ? "What should change here?" : "What should change?") : conversation ? "Ask a follow-up…" : replying ? "Write a follow-up…" : newRequestHint ?? NEW_EDIT_HINT}
             timestamps={sameClock ? times : undefined} onTimestamp={inputClock?.seek ?? chipClock?.seek} onChange={changeText} onSubmit={() => void submitText()} />
           {/* The reason is only for a mic with no agent to talk to. While transcribing, the bar shows Transcribing… and Cancel. */}
-          <MicButton onResult={(r) => void onVoice(r)} onStart={() => {
+          <MicButton
+            startStream={liveDictation && !activeComputer.remote
+              ? (sampleRate, onUpdate) => openLiveDictation(localApi().wsUrl(LIVE_DICTATION_PATH), sampleRate, onUpdate, liveDictation)
+              : undefined}
+            onResult={(r) => void onVoice(r)} onStart={() => {
             dismissFirstEditHint();
             setError("");
             speech.clearRetry();
@@ -993,7 +1011,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
             // Pause active playback so speaker audio doesn't bleed into the mic, and pre-warm local Whisper while speaking.
             if (usePlayerStore.getState().playing) player.pause();
             void api.warmSpeech?.()?.catch(() => {});
-          }} onRecording={setRecording} onState={setMicState} onError={setError} transcribing={transcribing} onCancelTranscribe={speech.cancel} preferWav={!activeDevice} followHold disabled={unavailable || busy || speech.busy} disabledReason={unavailable ? unavailableReason : undefined} label={noteMode ? "Say a note" : "Talk to Scarlet"} />
+          }} onRecording={setRecording} onState={setMicState} onError={setError} transcribing={transcribing} onCancelTranscribe={speech.cancel} preferWav={!activeDevice} followHold disabled={unavailable || busy || speech.busy || speech.signingIn} disabledReason={unavailable ? unavailableReason : undefined} label={noteMode ? "Say a note" : "Talk to Scarlet"} />
           {busy && !transcribing && <Spinner className="size-3.5 shrink-0 self-center" />}
           {/* Shown once there's something to send (Enter sends too), hidden while recording or transcribing to prevent partial sends. */}
           {hasDraft && !onlyTime && !dictating && !transcribing && <button type="button" className={rewording ? "btn-primary composer-send is-save shrink-0" : "btn-primary composer-send shrink-0"} data-log-control={rewording ? "save-queued-request" : "send-request"} aria-label={saveLabel} title={saveLabel}
@@ -1039,7 +1057,10 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
           </span>
         )}
         {error && speech.canRetry && !busy && !dictating && !transcribing && (
-          <button type="button" className="simple-link composer-retry" onClick={() => void retryVoice()}>Retry</button>
+          speech.signInRequired
+            ? <button type="button" className="simple-link composer-retry" disabled={speech.signingIn}
+                onClick={() => void speech.signInAgain()}>{speech.signingIn ? "Waiting for sign-in…" : "Sign in again"}</button>
+            : <button type="button" className="simple-link composer-retry" onClick={() => void retryVoice()}>Retry</button>
         )}
       </> : null}
     </InlineError>

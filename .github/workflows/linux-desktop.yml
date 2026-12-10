@@ -92,6 +92,9 @@ jobs:
         with:
           target: ${{ env.TARGET }}
 
+      - name: Stage the ElevenLabs sign-in helper
+        run: node apps/desktop/scripts/stage-elevenlabs-cli.mjs --target "$TARGET"
+
       - name: Test the native shell
         working-directory: apps/desktop/src-tauri
         run: cargo test --locked --target "$TARGET"
@@ -120,12 +123,14 @@ jobs:
           resources=$(dirname "$engine")
           [[ "$resources" == /usr/lib/* ]]
           for executable in "$engine" "$resources/whisper-cli" "$resources/whisper-cpu/whisper-cli" "$resources/scarlet-net" \
-              "$resources/chrome-headless-shell/chrome-headless-shell" /usr/bin/scarlet-desktop; do
+              "$resources/scarlet-elevenlabs" "$resources/chrome-headless-shell/chrome-headless-shell" /usr/bin/scarlet-desktop; do
             test -s "$executable" && test -x "$executable"
           done
+          "$resources/scarlet-elevenlabs" onboard init --help
           for license in scarlet.txt uhm.txt uhm-model-license.txt runtime/node.txt runtime/rust.txt runtime/javascript.txt \
               runtime/rust-standard-library.html runtime/whisper-audio-dependencies.txt runtime/sherpa-dependencies.txt runtime/rnnoise-models.txt \
-              runtime/speaker-onnxruntime-1.28.2-third-party.txt runtime/chrome-headless-shell.txt runtime/scarlet-net.txt; do
+              runtime/speaker-onnxruntime-1.28.2-third-party.txt runtime/chrome-headless-shell.txt runtime/scarlet-net.txt \
+              elevenlabs/elevenlabs-cli.txt; do
             test -s "$resources/licenses/$license"
           done
           if grep -Eq '/(ffmpeg|ffprobe)$' <<< "$payload"; then exit 1; fi

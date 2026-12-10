@@ -2293,7 +2293,7 @@ it("resumes a legacy interruption from its saved edits, answers and scanned rang
   for (const { name } of ctx.db.prepare("SELECT name FROM sqlite_schema WHERE type='trigger' AND name GLOB 'review_revision_*'").all() as { name: string }[]) {
     ctx.db.exec(`DROP TRIGGER ${name}`);
   }
-  ctx.db.exec("DROP TABLE engines; DROP TABLE learnings; DROP TABLE task_usage; DROP TRIGGER transcription_provider_changed; ALTER TABLE settings DROP COLUMN transcription_revision;");
+  ctx.db.exec("DROP TABLE engines; DROP TABLE learnings; DROP TABLE task_usage; DROP TRIGGER transcription_provider_changed; DROP TRIGGER elevenlabs_transcription_policy; ALTER TABLE settings DROP COLUMN transcription_revision;");
   ctx.db.exec("ALTER TABLE projects DROP COLUMN completed_threads; DROP TABLE source_cache_requests; ALTER TABLE projects DROP COLUMN media_paused; DROP TABLE dialogue_scan_pages; DROP INDEX renders_pending; ALTER TABLE projects DROP COLUMN review_revision; DROP TABLE storage_purges;");
   ctx.db.exec("DROP TRIGGER telemetry_preference_changed; ALTER TABLE settings DROP COLUMN telemetry_revision;");
   ctx.db.pragma("user_version = 10");
@@ -2657,7 +2657,7 @@ it("keeps a resumed import's identity through an older engine updating the recor
   // The first request-id migration (version 23) already recorded this import.
   const old = new Db(join(directory, "scarlet.db"));
   try {
-    old.exec("DROP TRIGGER IF EXISTS media_keep_import_request");
+    old.exec("DROP TRIGGER media_keep_import_request; DROP TRIGGER media_keep_transcription_history; DROP TRIGGER elevenlabs_transcription_policy;");
     old.exec("DROP TRIGGER telemetry_preference_changed; ALTER TABLE settings DROP COLUMN telemetry_revision;");
     old.pragma("user_version = 23");
     workspace = openWorkspace({ probeMedia: probe });

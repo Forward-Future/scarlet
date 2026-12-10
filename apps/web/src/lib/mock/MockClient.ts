@@ -1319,6 +1319,14 @@ export class MockClient implements ScarletApi {
     return this.fileUrl(`/style-guides/${encodeURIComponent(styleGuideId)}/preview-backdrop?${params.toString()}`);
   }
   async localModelStatus() { return { state: "ready" as const }; }
+  async connectElevenLabs(): ReturnType<ScarletApi["connectElevenLabs"]> {
+    throw new Error("ElevenLabs sign-in is available in the connected Scarlet app.");
+  }
+
+  async disconnectElevenLabs(): ReturnType<ScarletApi["disconnectElevenLabs"]> {
+    throw new Error("ElevenLabs account settings are available in the connected Scarlet app.");
+  }
+
   async settings(): Promise<{ settings: ServerSettings; transcriptionAvailable: boolean; transcriptionIssue?: string; editorRequests?: number; sampleThreadId?: string }> {
     this.requireAuth();
     const editorRequests = Math.min(

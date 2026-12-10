@@ -192,6 +192,9 @@ jobs:
         with:
           target: ${{ matrix.triple }}
 
+      - name: Stage the ElevenLabs sign-in helper
+        run: node apps/desktop/scripts/stage-elevenlabs-cli.mjs --target ${{ matrix.triple }}
+
       # Windows only: sherpa-onnx built against ONNX Runtime DirectML for speaker analysis on the GPU.
       - name: Build the GPU speaker runtime
         run: node apps/desktop/scripts/build-speaker-gpu.mjs

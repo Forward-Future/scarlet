@@ -12,6 +12,7 @@ import { useHostsStore } from "../stores/hosts";
 import { useSkillsStore } from "../stores/skills";
 import { useUiStore } from "../stores/ui";
 import { SettingsPage } from "./SettingsPage";
+import elevenLabsWordmark from "../assets/providers/elevenlabs-wordmark.svg";
 
 const linked = vi.hoisted(() => ({ available: false, view: null as LinkedDevicesView | null }));
 vi.mock("../lib/linkedDevices", async original => ({
@@ -206,7 +207,9 @@ it("leaves Esc to an open list, which closes without leaving Settings", async ()
   await act(async () => transcribeWith().click());
   expect(document.querySelector('[role="listbox"]')).not.toBeNull();
   // Transcription can't be turned off: the list offers only the ways to run it.
-  expect([...document.querySelectorAll('[role="option"]')].map(o => o.textContent))
+  const providers = [...document.querySelectorAll('[role="option"]')].map(o => o.textContent);
+  expect(providers.at(-1)).toBe("ElevenLabs (cloud)");
+  expect(providers.slice(0, -1))
     .toEqual(["Whisper large-v3-turbo (default)", "CrisperWhisper 2.0", "Custom local model", "OpenAI Whisper (cloud)"]);
   await esc();
   expect(document.querySelector('[role="listbox"]')).toBeNull();
@@ -506,8 +509,172 @@ it("shows where audio goes when switching between cloud, bundled and custom tran
   expect(form.textContent).not.toContain(local);
 });
 
+it("keeps ElevenLabs settings below the cloud notice and reveals them after sign-in", async () => {
+  const setup = { models: [{ id: "recording", label: "Recording", numberFormat: true }], defaultModel: "recording",
+    familyLabel: "Recording", canSignIn: true, connection: "disconnected" as const };
+  vi.mocked(api.settings).mockResolvedValue({ settings, elevenLabsTranscription: setup, transcriptionAvailable: true });
+  vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } }));
+  const connect = vi.spyOn(api, "connectElevenLabs").mockResolvedValue({ ...setup, connection: "browser", liveDictationAvailable: true });
+  const disconnect = vi.spyOn(api, "disconnectElevenLabs").mockResolvedValue({ ...setup, connection: "environment" });
+  await open("/settings#media");
+  const form = el.querySelector("form")!;
+  const notice = () => form.querySelector(".transcription-status");
+  expect(notice()?.textContent).toContain("Audio is sent to OpenAI for transcription.");
+  await selectOption(transcribeWith(), "ElevenLabs Recording (cloud)");
+  expect(transcribeWith().textContent).toBe("ElevenLabs Recording (cloud)");
+  expect(notice()?.textContent).toContain("Audio is sent to ElevenLabs for transcription.");
+  const signIn = notice()?.nextElementSibling?.querySelector<HTMLButtonElement>('button[aria-label="Sign in with ElevenLabs"]');
+  expect(signIn?.textContent).toBe("Sign in with");
+  expect(signIn?.querySelector("img")?.getAttribute("src")).toBe(elevenLabsWordmark);
+  expect(form.querySelector("#tr-elevenlabs-model")).toBeNull();
+  expect(form.querySelector('[aria-label="Live dictation"]')).toBeNull();
+  expect(form.textContent).not.toContain("Infer speaker names");
+  expect(form.textContent).not.toContain("Spelling hints");
+
+  await act(async () => signIn!.click());
+  expect(connect).toHaveBeenCalledOnce();
+  expect(notice()?.nextElementSibling?.contains(form.querySelector("#tr-elevenlabs-model"))).toBe(true);
+  expect(form.textContent).toContain("Infer speaker names");
+  expect(form.textContent).toContain("Spelling hints");
+  expect(form.textContent).toContain("Connected. Transcription is billed to the workspace you authorized.");
+  expect(form.querySelector('button[aria-label="Switch workspace"]')?.classList.contains("btn-quiet")).toBe(true);
+  const live = form.querySelector<HTMLButtonElement>('[aria-label="Live dictation"]')!;
+  expect(live.getAttribute("aria-checked")).toBe("false");
+  await act(async () => live.click());
+  expect(api.updateSettings).toHaveBeenLastCalledWith({
+    transcription: expect.objectContaining({ provider: "elevenlabs", elevenLabs: { liveDictation: true } }),
+  });
+  const disconnectButton = () => [...form.querySelectorAll("button")].find(button => button.textContent === "Disconnect");
+  expect(disconnectButton()?.classList.contains("btn-quiet")).toBe(true);
+  await act(async () => disconnectButton()!.click());
+  expect(disconnect).toHaveBeenCalledOnce();
+  expect(form.textContent).toContain("Connected using local credentials.");
+  expect(disconnectButton()).toBeUndefined();
+});
+
+const extraLanguages = () => el.querySelector<HTMLInputElement>("#tr-other-languages")!;
+const languageChip = (name: string) => el.querySelector<HTMLButtonElement>(`[aria-label="Remove ${name}"]`)!;
+
+function useRecordingLanguages(secondaryLanguages: string[], language = "eng") {
+  let saved: ServerSettings = { ...settings, transcription: { ...settings.transcription, provider: "elevenlabs",
+    language, elevenLabs: { secondaryLanguages, numbersFormat: "digits" } } };
+  vi.mocked(api.settings).mockImplementation(async () => ({ settings: saved, transcriptionAvailable: true,
+    elevenLabsTranscription: { defaultModel: "recording", connection: "environment", canSignIn: true,
+      models: [{ id: "recording", label: "Recording", languageHints: true }, { id: "basic", label: "Basic" }] } }));
+  return vi.spyOn(api, "updateSettings").mockImplementation(async patch => {
+    saved = { ...saved, ...patch };
+    return { settings: saved };
+  });
+}
+
+it("searches for languages by name and saves the selections alongside legacy language codes", async () => {
+  const save = useRecordingLanguages(["spa", "es", "en", "zzz"]);
+  await open("/settings#media");
+  const field = extraLanguages();
+  const matches = () => Array.from(document.querySelectorAll('[role="option"]'), el => el.textContent);
+  const search = (text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const key = (key: string) => act(async () => field.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
+  expect(field.labels?.[0]?.textContent).toBe("Other languages in this recording");
+  expect(languageChip("Spanish")).toBeTruthy();
+  expect(languageChip("English")).toBeNull();
+  expect(languageChip("Unknown language (zzz)")).toBeTruthy();
+  await act(async () => field.focus());
+  await key("ArrowDown");
+  expect(matches()).toContain("French");
+  expect(matches()).not.toContain("Spanish");
+  expect(matches()).not.toContain("English");
+
+  await search("nonsense");
+  expect(matches()).toEqual([]);
+  expect(field.getAttribute("aria-activedescendant")).toBeNull();
+  await key("Enter");
+  expect(save).not.toHaveBeenCalled();
+  await esc();
+  expect(field.value).toBe("");
+  expect(field.getAttribute("aria-expanded")).toBe("false");
+
+  await search("maori");
+  expect(matches()).toEqual(["Māori"]);
+  await key("Enter");
+  expect(languageChip("Māori")).toBeTruthy();
+  expect(document.activeElement).toBe(field);
+  expect(save).toHaveBeenLastCalledWith({ transcription: expect.objectContaining({
+    elevenLabs: { secondaryLanguages: ["spa", "zzz", "mi"], numbersFormat: "digits" },
+  }) });
+
+  await search("Cantonese");
+  await act(async () => document.querySelector<HTMLElement>('[role="option"]')!.click());
+  expect(languageChip("Cantonese")).toBeTruthy();
+  const remove = languageChip("Spanish");
+  await act(async () => { remove.focus(); remove.click(); });
+  expect(languageChip("Spanish")).toBeNull();
+  expect(document.activeElement).toBe(field);
+  expect(save).toHaveBeenLastCalledWith({ transcription: expect.objectContaining({
+    elevenLabs: { secondaryLanguages: ["zzz", "mi", "yue"], numbersFormat: "digits" },
+  }) });
+});
+
+it("removes both saved forms of a language when it becomes the primary language in Advanced", async () => {
+  const save = useRecordingLanguages(["eng", "en", "spa", "fra"], "deu");
+  await open("/settings#advanced");
+  expect(languageSelect().textContent).toBe("German");
+  await selectOption(languageSelect(), "English");
+  expect(save).toHaveBeenCalledExactlyOnceWith({ transcription: expect.objectContaining({
+    language: "en", elevenLabs: { secondaryLanguages: ["spa", "fra"], numbersFormat: "digits" },
+  }) });
+  await press("Media");
+  expect(languageChip("English")).toBeNull();
+  expect(languageChip("Spanish")).toBeTruthy();
+  expect(languageChip("French")).toBeTruthy();
+});
+
+it("keeps the language cap and only shows the picker for compatible transcription", async () => {
+  const atLimit = ["es", "fr", "de", "it", "ja", "ko", "sw", "nl", "zh", "hi"];
+  const save = useRecordingLanguages(atLimit);
+  await open("/settings#media");
+  expect(extraLanguages().disabled).toBe(true);
+  expect(extraLanguages().placeholder).toBe("10 languages maximum");
+  expect(save).not.toHaveBeenCalled();
+  await act(async () => languageChip("French").click());
+  expect(extraLanguages().disabled).toBe(false);
+  await selectOption(el.querySelector<HTMLButtonElement>("#tr-elevenlabs-model")!, "Basic");
+  expect(extraLanguages()).toBeNull();
+  expect(save).toHaveBeenLastCalledWith({ transcription: expect.objectContaining({
+    elevenLabs: { modelId: "basic", secondaryLanguages: atLimit.filter(code => code !== "fr"), numbersFormat: "digits" },
+  }) });
+});
+
 const setupButton = (label: string) => [...el.querySelectorAll<HTMLButtonElement>("form details button")]
   .find(button => button.textContent?.trim() === label)!;
+
+it("defaults to labeling speakers and restores the saved name preference when labels are turned back on", async () => {
+  const transcription = { ...settings.transcription, provider: "elevenlabs" as const, elevenLabs: { inferSpeakerNames: true } };
+  vi.mocked(api.settings).mockResolvedValue({
+    settings: { ...settings, transcription },
+    elevenLabsTranscription: { models: [], canSignIn: true, connection: "browser" },
+  });
+  const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } }));
+  await open("/settings#media");
+  const toggle = (label: string) => el.querySelector<HTMLButtonElement>(`form [role="switch"][aria-label="${label}"]`);
+
+  expect(toggle("Label speakers")?.getAttribute("aria-checked")).toBe("true");
+  expect(toggle("Infer speaker names")?.getAttribute("aria-checked")).toBe("true");
+  await act(async () => toggle("Label speakers")!.click());
+  expect(toggle("Label speakers")?.getAttribute("aria-checked")).toBe("false");
+  expect(toggle("Infer speaker names")).toBeNull();
+  expect(save).toHaveBeenLastCalledWith({
+    transcription: { ...transcription, elevenLabs: { labelSpeakers: false, inferSpeakerNames: true } },
+  });
+
+  await act(async () => toggle("Label speakers")!.click());
+  expect(toggle("Infer speaker names")?.getAttribute("aria-checked")).toBe("true");
+  expect(save).toHaveBeenLastCalledWith({
+    transcription: { ...transcription, elevenLabs: { labelSpeakers: true, inferSpeakerNames: true } },
+  });
+});
 
 it("cancels the native folder picker without starting or saving an installation", async () => {
   vi.mocked(api.settings).mockResolvedValue({ settings: crisperLocalSettings, transcriptionAvailable: true });
@@ -928,6 +1095,8 @@ it("searches across sections without leaving the open page, then reveals the sel
   await open();
   await searchKey("f", { metaKey: true });
   expect(document.activeElement).toBe(settingsSearch());
+  await typeInto(settingsSearch(), "live dictation");
+  expect(results().map(row => row.textContent)).toEqual(["Speech transcriptionMedia"]);
   await typeInto(settingsSearch(), "  TRANSCRIPtion  ");
   expect(results().map(row => row.textContent)).toEqual(["Speech transcriptionMedia", "Transcription languageAdvanced"]);
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("General");

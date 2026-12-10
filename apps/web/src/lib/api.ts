@@ -159,6 +159,8 @@ export type ScarletApi = Pick<
   | "reviseLearning"
   | "declineLearning"
   | "localModelStatus"
+  | "connectElevenLabs"
+  | "disconnectElevenLabs"
   | "settings"
   | "updateSettings"
   | "youtubeStatus"

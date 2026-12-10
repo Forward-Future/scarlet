@@ -58,7 +58,10 @@ for (const windows of [false, true]) {
     const licenses = join(resources, "licenses");
     mkdirSync(dir, { recursive: true });
     mkdirSync(join(licenses, "runtime"), { recursive: true });
+    mkdirSync(join(licenses, "elevenlabs"));
     writeFileSync(join(dir, windows ? "scarlet-engine.exe" : "scarlet-engine"), "engine");
+    writeFileSync(join(dir, windows ? "scarlet-elevenlabs.exe" : "scarlet-elevenlabs"), "helper");
+    writeFileSync(join(licenses, "elevenlabs", "elevenlabs-cli.txt"), "notice");
     copyFileSync(new URL("../../../LICENSE", import.meta.url), join(licenses, "scarlet.txt"));
     for (const name of ["node.txt", "javascript.txt", "rust.txt"]) writeFileSync(join(licenses, "runtime", name), "notice");
     if (windows) {

@@ -66,6 +66,8 @@ it.each([
   ["GET", "/projects"],
   ["GET", "/projects/p1"],
   ["GET", "/settings"],
+  ["POST", "/settings/elevenlabs/connect"],
+  ["POST", "/settings/elevenlabs/disconnect"],
   ["POST", "/projects/p1/tasks"],
   ["POST", "/tasks/t1/complete"],
   ["POST", "/projects/p1/renders"],
@@ -110,8 +112,8 @@ it("names each feature once, as area.action", () => {
 });
 
 /**
- * Requests that change something but aren't an editor's choice: agent tooling, host housekeeping, playback and preview
- * work, and requests with an event of their own (tasks, renders, edit reviews). Everything else that writes is counted.
+ * Requests left out on purpose: agent tooling, host housekeeping, playback and preview work, private account or
+ * permission choices, and requests with an event of their own (tasks, renders, edit reviews).
  */
 const NOT_FEATURES = new Set([
   "POST /hosts/register", "POST /hosts/:x/heartbeat", "POST /hosts/:x/claim", "POST /hosts/quota/refresh",
@@ -122,6 +124,8 @@ const NOT_FEATURES = new Set([
   "POST /projects/:x/media/import-local", "POST /media-import-access/requests/:x", "DELETE /media-import-access/grants/:x",
   "POST /media/expand-paths", "POST /kits/inspect", "POST /projects/:x/media/import-frame", "POST /projects/:x/media/:x/prepare",
   "POST /speech/warm",
+  // Keep speech transcription account actions on this computer.
+  "POST /settings/elevenlabs/connect", "POST /settings/elevenlabs/disconnect",
   "POST /projects/:x/versions/:x/cut-playback-file", "POST /projects/:x/versions/:x/prepare-playback",
   "POST /projects/:x/hand-off", "POST /projects/:x/tasks/:x/learnings", "POST /projects/:x/tasks/:x/style-guide-edit",
   "POST /projects/:x/tasks/:x/style-guide-preview-backdrop",
@@ -155,7 +159,7 @@ const NOT_FEATURES = new Set([
   "PUT /app-update", "POST /updates/check", "POST /updates/restart",
 ]);
 
-it("counts every request that changes something, unless it is listed as not an editor's choice", () => {
+it("classifies every request that changes something", () => {
   const routes = new Set<string>();
   const dir = join(import.meta.dirname, "..", "routes");
   for (const file of readdirSync(dir).filter(name => name.endsWith(".ts") && !name.endsWith(".test.ts"))) {

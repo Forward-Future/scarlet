@@ -3,7 +3,7 @@
     "beforeBundleCommand": "node scripts/fetch-ffmpeg.mjs --verify-only && node scripts/fetch-chrome.mjs"
   },
   "bundle": {
-    "externalBin": ["binaries/scarlet-engine", "binaries/ffmpeg", "binaries/ffprobe", "binaries/whisper-cli", "binaries/scarlet-net"],
+    "externalBin": ["binaries/scarlet-engine", "binaries/ffmpeg", "binaries/ffprobe", "binaries/whisper-cli", "binaries/scarlet-net", "binaries/scarlet-elevenlabs"],
     "macOS": {
       "files": { "MacOS/scarlet-frames": "binaries/scarlet-frames" }
     }
