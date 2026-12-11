@@ -535,7 +535,7 @@ it("lists what Scarlet is doing in each project: a request it is on, then files 
     ctx.repos.projects.putMedia(project.id, { id, name: id, path: id + ".mov", kind: "video", duration: 60, previewMode: "on-demand" }, "ready");
   }
   vi.spyOn(sourcePreviews, "full").mockImplementation(async (_, media) => ({ status: { state: media.id === "camera" ? "ready" : "uncached" } }));
-  ctx.db.prepare("INSERT INTO source_cache_requests VALUES ('screen', NULL)").run();
+  ctx.db.prepare("INSERT INTO source_cache_requests (media_id, worker_pid) VALUES ('screen', NULL)").run();
 
   expect(await activity()).toEqual({
     [project.id]: [

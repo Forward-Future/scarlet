@@ -332,6 +332,8 @@ export interface PlaybackCacheStatus {
 /** One video's full-length playback cache, as listed for a whole project. */
 export interface SourceCacheStatus extends PlaybackCacheStatus {
   mediaId: string;
+  /** The first playback copy requested when adding this video, while queued or in progress. */
+  initial?: boolean;
   /** Waiting its turn, or held while the project's media processing is paused. */
   queued?: boolean;
 }

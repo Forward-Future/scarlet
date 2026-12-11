@@ -15,7 +15,7 @@ import { effectiveRenderLimits, type RenderLimits } from "./machine.js";
 
 type SourceMedia = MediaWithStatus & { projectId: string };
 type SourcePlaybackCache = PlaybackCacheStatus & Pick<SourceCacheStatus, "queued">;
-type CacheRequest = { worker_pid: number | null };
+type CacheRequest = { worker_pid: number | null; initial_import?: number };
 interface CachePoll {
   requests: Map<string, CacheRequest>;
   previewHeight: number;
@@ -367,10 +367,11 @@ const proxyFallbacks = new WeakMap<Ctx, ReturnType<typeof throttledLog>>();
  * Prepare complete proxies at the editing resolution, one source at a time, when the GPU can encode them.
  * Cut previews then decode small pictures with frequent keyframes instead of the originals.
  */
-export function prepareSourceProxies(ctx: Ctx, mediaIds: Iterable<string>, requested = false): void {
-  if (ctx.shutdown.aborted || (!requested && !ctx.options.prepareSourceProxies)) return;
-  const ids = [...new Set(mediaIds)].filter(id => !proxyQueue.get(ctx)?.queued.has(id));
-  if (requested) return queueSourceProxies(ctx, ids);
+export function prepareSourceProxies(ctx: Ctx, mediaIds: Iterable<string>, request: boolean | "import" = false): void {
+  if (ctx.shutdown.aborted || (request !== true && !ctx.options.prepareSourceProxies)) return;
+  const initial = request === "import";
+  const ids = [...new Set(mediaIds)].filter(id => initial || !proxyQueue.get(ctx)?.queued.has(id));
+  if (request === true) return queueSourceProxies(ctx, ids);
   if (!ids.length) return;
   const previewHeight = ctx.settings().render.previewHeight;
   const videos: string[] = [];
@@ -386,7 +387,7 @@ export function prepareSourceProxies(ctx: Ctx, mediaIds: Iterable<string>, reque
     // on-disk file as the player before writing a durable request. Limit parallel reads on linked media.
     for (let i = 0; i < batch.length && !ctx.shutdown.aborted; i += 8) {
       const missing = await Promise.all(batch.slice(i, i + 8).map(async id => {
-        if (proxyQueue.get(ctx)?.queued.has(id)) return;
+        if (!initial && proxyQueue.get(ctx)?.queued.has(id)) return;
         try {
           const media = ctx.repos.projects.getMedia(id);
           if (!isCacheableSource(media, ctx.settings().render.previewHeight)) return;
@@ -397,7 +398,7 @@ export function prepareSourceProxies(ctx: Ctx, mediaIds: Iterable<string>, reque
         }
       }));
       const pending = missing.filter((id): id is string => id !== undefined);
-      if (pending.length) queueSourceProxies(ctx, pending);
+      if (pending.length) queueSourceProxies(ctx, pending, initial);
     }
   };
   // Moving graphics taller than the editing preview are always worth shrinking once (even without a GPU encoder).
@@ -414,16 +415,23 @@ export function prepareSourceProxies(ctx: Ctx, mediaIds: Iterable<string>, reque
  * Each video waits its turn. Its request is written down as it joins, with no worker yet, so one still waiting when
  * the project pauses or Scarlet quits reads as held and is cached after resume or the next launch.
  */
-function queueSourceProxies(ctx: Ctx, mediaIds: string[]): void {
+function queueSourceProxies(ctx: Ctx, mediaIds: string[], initial = false): void {
   if (ctx.shutdown.aborted) return;
   let queue = proxyQueue.get(ctx);
   if (!queue) proxyQueue.set(ctx, queue = { queued: new Set(), waiting: [] });
   const q = queue;
   const pending = [...new Set(mediaIds)].filter(id => !q.queued.has(id));
+  if (!pending.length && !initial) return;
+  const added = ctx.db.prepare(`INSERT OR IGNORE INTO source_cache_requests (media_id, worker_pid, initial_import)
+    SELECT m.id, NULL, ? FROM json_each(?) AS j JOIN media m ON m.id = j.value ORDER BY j.key
+    RETURNING media_id`).all(initial, JSON.stringify(pending)) as { media_id: string }[];
+  // Playback may already have claimed this video's first copy while the import checked GPU support.
+  // Keep that worker and its place in the queue. The flag expires with the request when the copy finishes.
+  if (initial && added.length < mediaIds.length) {
+    ctx.db.prepare("UPDATE source_cache_requests SET initial_import = 1 WHERE media_id IN (SELECT value FROM json_each(?))")
+      .run(JSON.stringify(mediaIds));
+  }
   if (!pending.length) return;
-  const added = ctx.db.prepare(`INSERT OR IGNORE INTO source_cache_requests (media_id, worker_pid)
-    SELECT m.id, NULL FROM json_each(?) AS j JOIN media m ON m.id = j.value ORDER BY j.key
-    RETURNING media_id`).all(JSON.stringify(pending)) as { media_id: string }[];
   const registered = new Set(added.map(row => row.media_id));
   for (const id of pending) {
     if (registered.has(id)) ctx.log(`[media] proxy_queued media=${logId(id)}`);
@@ -511,7 +519,7 @@ export async function sourceCacheStatuses(ctx: Ctx, projectId: string): Promise<
   const queue = proxyQueue.get(ctx)?.queued;
   const videos = ctx.repos.projects.listMedia(projectId).filter(m => m.kind === "video" && m.status === "ready" && m.duration);
   if (!videos.length) return [];
-  const requests = ctx.db.prepare(`SELECT r.media_id, r.worker_pid FROM source_cache_requests r JOIN media m ON m.id = r.media_id
+  const requests = ctx.db.prepare(`SELECT r.media_id, r.worker_pid, r.initial_import FROM source_cache_requests r JOIN media m ON m.id = r.media_id
     WHERE m.project_id = ?`).all(projectId) as Array<CacheRequest & { media_id: string }>;
   const poll: CachePoll = { requests: new Map(requests.map(row => [row.media_id, row])), previewHeight: ctx.settings().render.previewHeight };
   // All resolutions and legacy encodes live in one directory. Check the sizes of
@@ -528,6 +536,7 @@ export async function sourceCacheStatuses(ctx: Ctx, projectId: string): Promise<
       });
     const { fileKey: _fileKey, ...rest } = status;
     const queued = rest.state === "uncached" && (queue?.has(media.id) || poll.requests.has(media.id));
-    return { mediaId: media.id, ...rest, ...(queued ? { queued } : {}) };
+    const initial = (queued || rest.state === "caching") && poll.requests.get(media.id)?.initial_import;
+    return { mediaId: media.id, ...rest, ...(queued ? { queued } : {}), ...(initial ? { initial: true } : {}) };
   }));
 }

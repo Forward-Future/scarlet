@@ -96,6 +96,49 @@ it("prepares a missing file by itself after a moment, and gives the render up if
   expect(release).toHaveBeenCalledWith("rnd_cache", owner);
 });
 
+it("keeps progress while claiming a running preview and clears it immediately if that preview stops", async () => {
+  listed(render("running", { progress: 0.35 }));
+  const request = vi.spyOn(api, "requestRender").mockImplementation(() => new Promise(() => {}));
+  await show({ version, automatic: true });
+  await after(750);
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(state()).toBe("caching 0.35");
+
+  await show({ version, automatic: true, settingsRevision: 1 });
+  await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, renders: [render("cancelled")] } })));
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(state()).toBe("caching");
+});
+
+it("follows a preview during a slow claim without rolling progress back when the reply arrives", async () => {
+  const preview = render("running", { progress: 0.35 });
+  listed(preview);
+  let answer!: () => void;
+  vi.spyOn(api, "requestRender").mockImplementation(() => new Promise(resolve => { answer = () => resolve({ render: preview }); }));
+  vi.spyOn(api, "releaseRender").mockResolvedValue();
+  const update = (next: Render) => act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, renders: [next] } })));
+  await show({ version, automatic: true });
+  await after(750);
+  await update(render("running", { progress: 0.7 }));
+  expect(state()).toBe("caching 0.7");
+  await act(async () => answer());
+  expect(state()).toBe("caching 0.7");
+  await update(render("done"));
+  expect(state()).toBe(`ready ${api.renderFileUrl(preview.id)}`);
+});
+
+it("keeps a preview that finished during a slow claim even if the claim fails", async () => {
+  listed(render("running", { progress: 0.35 }));
+  let fail!: () => void;
+  vi.spyOn(api, "requestRender").mockImplementation(() => new Promise((_, reject) => { fail = () => reject(new TypeError("Disconnected")); }));
+  await show({ version, automatic: true });
+  await after(750);
+  await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, renders: [render("done")] } })));
+  expect(state()).toBe(`ready ${api.renderFileUrl("rnd_cache")}`);
+  await act(async () => fail());
+  expect(state()).toBe(`ready ${api.renderFileUrl("rnd_cache")}`);
+});
+
 it("keeps a render it started once the file is done, and doesn't start one while media processing is paused", async () => {
   listed();
   const request = vi.spyOn(api, "requestRender").mockResolvedValue({ render: render("running") });

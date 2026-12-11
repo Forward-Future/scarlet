@@ -261,7 +261,10 @@ export async function recoverIngest(ctx: Ctx, projectId?: string) {
     if (asset.kind === "video" && asset.duration && asset.preparation?.stage !== "waveform") {
       asset.previewMode = "on-demand";
     }
-    await ctx.track(backgroundIngest(ctx, projectId, asset), projectId);
+    // Locate can also leave an unfinished fingerprint. Its relink was recorded alongside the new path.
+    const relinked = asset.kind === "video" && !!ctx.db.prepare(`SELECT 1 FROM activity
+      WHERE project_id = ? AND type = 'media.relinked' AND json_extract(json, '$.data.mediaId') = ? LIMIT 1`).get(projectId, id);
+    await ctx.track(backgroundIngest(ctx, projectId, asset, !relinked), projectId);
   }
 }
 
@@ -765,7 +768,7 @@ export async function ingestMedia(
   }
   if (linked) syncLinkedMediaAllowlist(ctx);
   ctx.bus.publish({ type: "media.updated", projectId: project.id, media: stored });
-  void ctx.track(backgroundIngest(ctx, project.id, asset).catch(error => {
+  void ctx.track(backgroundIngest(ctx, project.id, asset, true).catch(error => {
     // It keeps this engine's claim, so it is picked up again when Scarlet next starts.
     if (!ctx.shutdown.aborted) ctx.log(`[ingest] ${asset.id} stopped part-way and stays unfinished until Scarlet restarts: ${errorMessage(error)}`);
   }), project.id);
@@ -950,7 +953,7 @@ export async function relinkMedia(
   syncLinkedMediaAllowlist(ctx);
   if (refresh) await ctx.track(refresh(), projectId);
   if (deferHash) {
-    void ctx.track(backgroundIngest(ctx, projectId, updatedAsset).catch(error => {
+    void ctx.track(backgroundIngest(ctx, projectId, updatedAsset, false).catch(error => {
       if (!ctx.shutdown.aborted) ctx.log(`[ingest] ${updatedAsset.id} stopped part-way after relink: ${errorMessage(error)}`);
     }), projectId);
   }
@@ -959,11 +962,11 @@ export async function relinkMedia(
 }
 
 /** An import's proxy and transcript are nobody's to wait for until a pass reads the recording (editorFirst.ts). */
-function backgroundIngest(ctx: Ctx, projectId: string, asset: MediaAsset) {
-  return editorFirst.run(() => !audioLane(ctx).focusedOn(asset.id), () => ingestInBackground(ctx, projectId, asset));
+function backgroundIngest(ctx: Ctx, projectId: string, asset: MediaAsset, initial: boolean) {
+  return editorFirst.run(() => !audioLane(ctx).focusedOn(asset.id), () => ingestInBackground(ctx, projectId, asset, initial));
 }
 
-async function ingestInBackground(ctx: Ctx, projectId: string, asset: MediaAsset) {
+async function ingestInBackground(ctx: Ctx, projectId: string, asset: MediaAsset, initial: boolean) {
   const signal = ctx.mediaSignal(projectId);
   const src = mediaFilePath(ctx.paths.media(projectId), asset);
   const proxy = join(ctx.paths.proxies(projectId), `${asset.id}.mp4`);
@@ -1045,7 +1048,9 @@ async function ingestInBackground(ctx: Ctx, projectId: string, asset: MediaAsset
     asset = ready;
     // Picked while the preview was made, another track's preview is made once the recording is ready.
     if (previewTrack && !hearsSameTrack(previewTrack, asset)) void ctx.track(remakeTrackPreview(ctx, { ...asset, status: "ready", projectId }), projectId);
-    if (asset.kind === "video" || (asset.kind === "graphic" && asset.duration && asset.fps)) prepareSourceProxies(ctx, [asset.id]);
+    if (asset.kind === "video" || (asset.kind === "graphic" && asset.duration && asset.fps)) {
+      prepareSourceProxies(ctx, [asset.id], initial && asset.kind === "video" ? "import" : false);
+    }
     logActivity(ctx, { projectId, actor: { type: "scarlet", name: "Scarlet" }, type: "media.added", summary: `${quote(asset.name)} was added${asset.duration ? ` (${Math.round(asset.duration)} s)` : ""}`, data: { mediaId: asset.id } });
     if (asset.transcriptId) return;
   } catch (e) {
