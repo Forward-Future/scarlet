@@ -144,6 +144,7 @@ describe("the × on a queued request", () => {
     const request = (id: string, state: "running" | "queued", minute: number, words: string, context = {}, changeIds: string[] = []) => Task.parse({
       id, projectId: PRJ, kind: "edit", agent: "claude", instruction: words, state, createdBy: { type: "human", name: "Editor" },
       changeIds, createdAt: `2026-12-03T10:0${minute}:00.000Z`, context: { message: words, ...context },
+      startedAt: state === "running" ? `2026-12-03T10:0${minute}:05.000Z` : undefined,
     });
     const data: ProjectData = {
       id: PRJ, project: { ...project, editingPaused: false }, timeline: db.timelines[project.head!]!, media: project.media, changes: [], notes: [], renders: db.renders,
@@ -178,7 +179,7 @@ describe("the × on a queued request", () => {
       "Cut this",
     ]);
     expect(rows().map(r => r.querySelector(".review-work-step")?.textContent)).toEqual(["Working on your edit", "Up next", "Queued", "Working on your edit"]);
-    expect(rows().every(r => !!r.querySelector(".review-work-elapsed-time")?.textContent)).toBe(true);
+    expect(rows().map(r => !!r.querySelector(".review-work-elapsed-time")?.textContent)).toEqual([true, false, false, true]);
     // A press opens the request's conversation: its block while Scarlet is on it, its bubble while it waits.
     await act(async () => rows()[0]!.click());
     expect(container.querySelector('#conversation-panel [data-run="task_all"]')).not.toBeNull();

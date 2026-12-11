@@ -12,12 +12,11 @@ function parseMs(iso?: string): number | undefined {
 }
 
 /**
- * Live elapsed time for every row in the Working section:
+ * Elapsed work in the Working section:
  * - Active task runs sum `workTime` across all attempts (matching `RequestMetrics` inside the conversation).
  * - Working changes with no active task (e.g. rendering or proposed) continue seamlessly from any linked task work
  *   or fall back to the change's own timestamp.
- * - Queued tasks show prior accumulated work when paused/resumed, or time waiting since submission (`createdAt`).
- * - Optimistically sending rows count from when they were submitted (`since`).
+ * - Queued tasks keep any previous work frozen. A request still waiting to start has no timer.
  */
 export function WorkingElapsed({
   taskIds,
@@ -25,7 +24,6 @@ export function WorkingElapsed({
   tasks: threadTasks,
   change,
   since,
-  paused = false,
   active = true,
   trailingDot = false,
 }: {
@@ -34,7 +32,6 @@ export function WorkingElapsed({
   tasks?: readonly Task[];
   change?: Change;
   since?: string;
-  paused?: boolean;
   active?: boolean;
   trailingDot?: boolean;
 }) {
@@ -67,10 +64,9 @@ export function WorkingElapsed({
   }, [pool, taskIds, runId, change?.taskId]);
 
   const hasWorkingTask = attempts.some(task => isWorkingTask(task.state));
-  const hasQueuedWait = !hasWorkingTask && attempts.length > 0 && attempts.every(task => task.state === "queued")
-    && attempts.every(task => task.workedMs === undefined && !task.startedAt);
-  const hasWorkingChange = !hasWorkingTask && !attempts.some(task => task.state === "queued") && !!(change || since);
-  const ticking = hasWorkingTask || hasWorkingChange || (hasQueuedWait && !paused);
+  const hasQueuedTask = attempts.some(task => task.state === "queued");
+  const hasWorkingChange = !hasWorkingTask && !hasQueuedTask && !!(change || since);
+  const ticking = hasWorkingTask || hasWorkingChange;
 
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -80,49 +76,18 @@ export function WorkingElapsed({
     return () => window.clearInterval(tick);
   }, [ticking, active]);
 
+  // Submission can precede a claim by minutes. Only recorded work counts, even while the start time is in flight.
+  const durations = attempts.flatMap(task => workTime(task, taskEvents?.[task.id] ?? [], now) ?? []);
+  const workedMs = durations.reduce((sum, ms) => sum + ms, 0);
   let totalMs: number | undefined;
   let live = false;
-
-  if (hasWorkingTask) {
-    const durations = attempts.flatMap(task => {
-      const ms = workTime(task, taskEvents?.[task.id] ?? [], now);
-      if (ms !== undefined) return [ms];
-      if (isWorkingTask(task.state)) {
-        const created = parseMs(task.createdAt);
-        if (created !== undefined) return [Math.max(0, now - created)];
-      }
-      return [];
-    });
-    if (durations.length) {
-      totalMs = durations.reduce((sum, ms) => sum + ms, 0);
-      live = true;
-    }
-  } else if (attempts.length > 0 && attempts.some(task => task.state === "queued")) {
-    const prior = attempts.flatMap(task => {
-      const ms = workTime(task, taskEvents?.[task.id] ?? [], now);
-      return ms !== undefined ? [ms] : [];
-    });
-    const priorMs = prior.reduce((sum, ms) => sum + ms, 0);
-    if (prior.length && priorMs > 0) {
-      totalMs = priorMs;
-      live = false;
-    } else {
-      const queuedStarts = attempts.flatMap(task => {
-        const created = parseMs(task.createdAt);
-        return created !== undefined ? [created] : [];
-      });
-      if (queuedStarts.length) {
-        totalMs = Math.max(0, now - Math.min(...queuedStarts));
-        live = !paused;
-      }
-    }
+  if (hasWorkingTask && durations.length) {
+    totalMs = workedMs;
+    live = true;
+  } else if (hasQueuedTask && workedMs > 0) {
+    totalMs = workedMs;
   } else if (hasWorkingChange) {
-    const prior = attempts.flatMap(task => {
-      const ms = workTime(task, taskEvents?.[task.id] ?? [], now);
-      return ms !== undefined ? [ms] : [];
-    });
-    const baseMs = prior.reduce((sum, ms) => sum + ms, 0);
-    const finishedAnchor = prior.length
+    const finishedAnchor = durations.length
       ? attempts.flatMap(task => {
         const finished = parseMs(task.finishedAt);
         return finished !== undefined ? [finished] : [];
@@ -130,11 +95,10 @@ export function WorkingElapsed({
       : undefined;
     const startMs = finishedAnchor ?? parseMs(change?.updatedAt) ?? parseMs(change?.createdAt) ?? parseMs(since);
     if (startMs !== undefined) {
-      totalMs = baseMs + Math.max(0, now - startMs);
+      totalMs = workedMs + Math.max(0, now - startMs);
       live = true;
-    } else if (prior.length) {
-      totalMs = baseMs;
-      live = false;
+    } else if (durations.length) {
+      totalMs = workedMs;
     }
   }
 

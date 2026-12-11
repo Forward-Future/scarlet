@@ -3,10 +3,11 @@
  * playback order, a deterministic audit of each join, version diffs and a per-media profile.
  */
 import { z } from "zod/v3";
-import { DEFAULT_RESULT_CHARS, ScarletApiError, type ProjectDetail, type ScarletClient, type WaveformResponse } from "@scarlet/shared";
+import { DEFAULT_RESULT_CHARS, ScarletApiError, type ProjectDetail, type ScarletClient, type SoundLevels, type WaveformResponse } from "@scarlet/shared";
 import { sourceAt, timelineDuration, type MediaClip, type Project, type Timeline, type TimeRange, type TranscriptWord } from "@scarlet/timeline";
 import { auditJoin, formatTimelineTranscript, heardOnlyVerbatim, joinTook, newJoins, timelineJoins, timelineWords, type HeardOnly, type JoinAudit, type TimelineJoin, type TimelineWord } from "./timeline-perception.js";
 import { pictureEntranceReader } from "./picture-entrance.js";
+import { measuredDenoise, noiseReductionOptions } from "./noise-reduction.js";
 import { levelProfile, pauseStats, retakeGroups } from "./media-profile.js";
 import { json, noteEvidenceMiss, text, type ToolRegistrar } from "./tool-result.js";
 import { requireMediaAsset } from "./media-state.js";
@@ -365,9 +366,10 @@ export function registerPerception(deps: PerceptionDeps) {
     });
 
   tool("media_profile",
-    "Whole-recording measurements of one media asset, optionally for a source range: roomToneDbfs (the room floor between words), speechDbfs, snrDb (speech-to-room gap in dB), integrated loudness (EBU R128: LUFS, loudness range LU, true peak dBTP), pause statistics per speaker (median and 90th percentile of pauses from 0.15 to 3 s, and how many run longer), and retake candidates: nearby clauses whose words closely repeat, with a 0..1 similarity score and transcript_get word ranges. Retake groups are evidence only; deliberate repetition looks the same.",
-    { mediaId: z.string(), from: z.number().min(0).optional(), to: z.number().min(0).optional() },
-    async ({ mediaId, from, to }) => {
+    "Whole-recording measurements of one media asset, optionally for a source range: roomToneDbfs (the room floor between words), speechDbfs, snrDb (speech-to-room gap in dB), integrated loudness (EBU R128: LUFS, loudness range LU, true peak dBTP), pause statistics per speaker (median and 90th percentile of pauses from 0.15 to 3 s, and how many run longer), and retake candidates: nearby clauses whose words closely repeat, with a 0..1 similarity score and transcript_get word ranges. Retake groups are evidence only; deliberate repetition looks the same. Optional noiseReduction fits a denoise effect to steady hiss or white noise under voice.",
+    { mediaId: z.string(), from: z.number().min(0).optional(), to: z.number().min(0).optional(), noiseReduction: noiseReductionOptions.optional() },
+    async ({ mediaId, from, to, noiseReduction }) => {
+      if (noiseReduction?.gainDb !== undefined && noiseReduction.targetLufs !== undefined) throw new Error("Specify either gainDb or targetLufs for noise reduction.");
       const { project } = await deps.getProject();
       const asset = requireMediaAsset(project, mediaId);
       if (asset.kind !== "audio" && !asset.hasAudio) throw new Error(`Media ${mediaId} has no audio to profile.`);
@@ -375,7 +377,7 @@ export function registerPerception(deps: PerceptionDeps) {
       const lo = from ?? 0, hi = Math.min(to ?? asset.duration, asset.duration);
       if (hi <= lo) throw new Error(`Choose from < to inside 0–${asset.duration.toFixed(2)} s.`);
       const points = Math.min(20000, Math.max(10, Math.ceil((hi - lo) * 10)));
-      const qs = new URLSearchParams({ ...(from !== undefined && { from: String(lo) }), ...(to !== undefined && { to: String(hi) }) }).toString();
+      const qs = new URLSearchParams({ ...(noiseReduction && { soundLevels: "true" }), ...(from !== undefined && { from: String(lo) }), ...(to !== undefined && { to: String(hi) }) }).toString();
       const [wf, all, loudness] = await Promise.all([
         deps.readWaveform(mediaId, lo, hi, points),
         deps.transcriptWords(mediaId, false, hi).catch(without(`failed to read the words of ${mediaId} for its profile`, null)),
@@ -389,9 +391,12 @@ export function registerPerception(deps: PerceptionDeps) {
       // A transcript saved and still being aligned has its words, but pauses and retakes are measured from their times,
       // which are final only so far. That is not a recording without a transcript, and the profile says which it is.
       const settled = Math.floor(deps.settledThrough(mediaId));
-      const { mediaId: _id, from: _f, to: _t, ...measuredLoudness } = loudness as Record<string, unknown>;
+      const { mediaId: _id, from: _f, to: _t, soundLevels, ...measuredLoudness } = loudness as Record<string, unknown> & {
+        soundLevels?: SoundLevels; integratedLufs?: number | null;
+      };
       return json({ mediaId, range: [lo, hi], ...levelProfile({ from: wf.from, to: wf.to, rms: wf.rms ?? wf.peaks }, words),
         loudness: measuredLoudness,
+        ...(noiseReduction && { noiseReduction: measuredDenoise(soundLevels, measuredLoudness.integratedLufs, noiseReduction) }),
         ...(words ? { words: words.length, pauses: pauseStats(words),
           // retakeGroups numbers words within this range; report transcript_get indices.
           retakes: retakeGroups(words).map(g => ({ ...g, takes: g.takes.map(t => ({ ...t, words: t.words.map(p => words[p]!.index) })) })) }

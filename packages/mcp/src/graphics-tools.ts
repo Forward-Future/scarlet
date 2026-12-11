@@ -3,6 +3,7 @@
  * guide and the files the editor attached. Scarlet draws the page (packages/render/src/graphic.ts); these tools carry
  * the page and its files there and report what the drawing measured.
  */
+import { randomUUID } from "node:crypto";
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { z } from "zod/v3";
@@ -434,11 +435,34 @@ export function registerGraphics(deps: GraphicsDeps) {
     },
   );
 
+  // Embedded fonts and images can dwarf the rest of a page. A template render
+  // reads the original in the engine. Source edits can use a lossless task copy.
+  const sourceOptions = {
+    includeHtml: z.boolean().optional().describe("Return exact HTML inline, including embedded assets. Use only to read source."),
+    ...(deps.caps.files && {
+      saveHtml: z.boolean().optional().describe("Copy one graphic’s exact HTML to htmlPath in the task folder for local inspection or editing. Linked files stay with the original."),
+    }),
+  };
+  const sourceFile = async (html: string) => deps.writeArtifact(`graphic-${randomUUID()}.html`, Buffer.from(html));
+
   tool(
     "graphic_get",
-    "Read a graphic Scarlet drew: its page as it was drawn, where the page is, the files kept beside it (linked by those relative paths), and the size its page is laid out at, fps and duration. Use graphic_render with basedOn to revise its fields or text, or the full page for a custom graphic.",
-    { mediaId: z.string().min(1) },
-    async ({ mediaId }) => json(await client.graphic(deps.projectId, mediaId)),
+    "Read a drawn graphic’s source location, linked files, dimensions, fps and duration. Large pages return editable slots instead of raw HTML by default. Use graphic_render with basedOn and fields or replacements to revise the original. For custom source edits request the HTML.",
+    { mediaId: z.string().min(1), ...sourceOptions },
+    async ({ mediaId, includeHtml, saveHtml }) => {
+      const graphic = await client.graphic(deps.projectId, mediaId);
+      const { html, ...rest } = graphic;
+      if (typeof html !== "string" || !html.trim()) {
+        return saveHtml ? errorText("This graphic has no HTML source to copy.") : json(graphic);
+      }
+      const inline = includeHtml ?? (!saveHtml && html.length <= 8000);
+      if (inline && !saveHtml) return json(graphic);
+      return json({
+        ...rest, hasHtml: true, htmlChars: html.length, slots: extractGraphicSlots(html),
+        ...(inline && { html }),
+        ...(saveHtml === true && { htmlPath: await sourceFile(html) }),
+      });
+    },
   );
 
   // Public image search (Wikipedia + Wikimedia Commons) and verified image download into the task folder.
@@ -821,14 +845,15 @@ export function registerGraphics(deps: GraphicsDeps) {
 
   tool(
     "style_guide_get",
-    "Read the editor's library style guides (visual graphics rules, caption style, preferred transitions, reusable graphics with their editable slots, sound effects with mix levels, and saved camera color look / LUT) plus the built-in starter sound effects catalog. Pass styleGuideId or name (without @) to inspect one guide (omitting raw graphic HTML by default so the response stays compact — render saved HTML graphics directly with graphic_render using styleGuideId, graphicId, and fields), pass graphicId as well to inspect one graphic's raw html in full, or omit all arguments to list all guides and starter sounds.",
+    "List library styles and starter sounds, or pass styleGuideId or name for the rules, graphics, captions, transitions and sounds. Add graphicId to inspect one template’s settings and editable slots. Render directly with graphic_render using styleGuideId, graphicId and fields. HTML is omitted unless requested.",
     {
       styleGuideId: z.string().optional().describe("Style guide id to read"),
       name: z.string().optional().describe("Style guide slug (with or without leading @) to read"),
-      graphicId: z.string().optional().describe("Optional graphic id (or name) inside styleGuideId/name to inspect its raw html and slots in full"),
-      includeHtml: z.boolean().optional().describe("Include raw html on every graphic in the guide (default false — keeps tool output compact)"),
+      graphicId: z.string().optional().describe("Graphic id or name inside the style. Select a single template to copy its source."),
+      ...sourceOptions,
     },
-    async ({ styleGuideId, name, graphicId, includeHtml }) => {
+    async ({ styleGuideId, name, graphicId, includeHtml, saveHtml }) => {
+      if (saveHtml && !graphicId) return errorText("Pass graphicId to copy a single graphic’s HTML.");
       const formatGraphicSummary = (gr: StyleGuideRecord["graphics"][number], withHtml: boolean) => {
         const { html, ...rest } = gr;
         const hasHtml = Boolean(html?.trim());
@@ -891,10 +916,14 @@ export function registerGraphics(deps: GraphicsDeps) {
             const known = found.graphics.map(item => `${item.id} ("${item.name}")`).join(", ");
             return errorText(`No graphic "${graphicId}" was found in @${found.name}.${known ? ` Available: ${known}.` : ""}`);
           }
+          if (saveHtml && !gr.html?.trim()) return errorText("This style graphic has no HTML source to copy.");
           return json({
             styleGuideId: found.id,
             styleGuideName: found.name,
-            graphic: formatGraphicSummary(gr, true),
+            graphic: {
+              ...formatGraphicSummary(gr, Boolean(includeHtml)),
+              ...(saveHtml === true && gr.html && { htmlPath: await sourceFile(gr.html) }),
+            },
           });
         }
         return json({ styleGuide: formatGuide(found), builtInSounds: BUILT_IN_STYLE_SOUNDS.map(({ waveform: _w, ...s }) => s) });

@@ -553,12 +553,27 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
   };
   /** A picture laid over part of the recording: an inset. */
   const isInset = (l: VideoLayer) => l.track > baseTrack && !seeThrough.has(l.clip.mediaId) && area(meet(boxOf(l.clip), WHOLE)) < COVERS_ALL && area(meet(boxOf(l.clip), WHOLE)) > 0.001;
-  const movesInset = snapped.some(f => f.inset);
+  // A previous corner move leaves position keys on every clip it crossed. A later
+  // corner request replaces those keys, but must not erase an animated crop or mask.
+  const movableInset = (l: VideoLayer) => {
+    if (!isInset(l)) return false;
+    const base = baseTransform(l.clip.transform);
+    return !l.clip.keyframes?.some(k => k.mask || Object.entries(k.transform).some(([key, value]) =>
+      key !== "x" && key !== "y" && value !== base[key as keyof Transform]));
+  };
+  const insetFrom = snapped.find(f => f.inset)?.at;
+  const insetStart = (clip: MediaClip) => clip.keyframes?.length ? insetFrom ?? from : from;
+  const insetHome = (clip: MediaClip) => boxOf({ ...clip, keyframes: undefined });
 
   const splits: TimelineOp[] = [];
   let made = timeline;
-  for (const at of [from, to]) {
-    const under = [playing(made, at), ...(movesInset ? videoLayers(made).filter(l => isInset(l) && l.clip.timelineIn <= at && at < clipEnd(l.clip)) : [])];
+  for (const at of new Set([from, to, insetFrom])) {
+    if (at === undefined) continue;
+    // Leave the old path intact before the first explicit corner request, even
+    // when the screen framing itself starts earlier in the same clip.
+    const under = [at === from || at === to ? playing(made, at) : undefined,
+      ...(insetFrom !== undefined ? videoLayers(made).filter(l => movableInset(l) &&
+        (at === insetStart(l.clip) || at === to) && l.clip.timelineIn <= at && at < clipEnd(l.clip)) : [])];
     for (const layer of under) {
       if (!layer || at <= layer.clip.timelineIn + frameSec || at >= clipEnd(layer.clip) - frameSec) continue;
       const op: TimelineOp = { op: "splitClip", clipId: layer.clip.id, at, newClipId: newId("clip") };
@@ -574,7 +589,7 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
     .filter(l => l.track > track && l.clip.timelineIn < end - 1e-6 && clipEnd(l.clip) > start + 1e-6)
     .map(l => {
       const placed = boxOf(l.clip, Math.max(0, start - l.clip.timelineIn));
-      return { box: meet(corner && isInset(l) ? boxInCorner(placed, corner) : placed, WHOLE), atStart: l.clip.timelineIn <= start + 1e-6 };
+      return { box: meet(corner && movableInset(l) ? boxInCorner(insetHome(l.clip), corner) : placed, WHOLE), atStart: l.clip.timelineIn <= start + 1e-6 };
     })
     .filter(c => area(c.box) > 0.001)
     // An inset cut into clips with the footage under it is one cover, not one per clip.
@@ -648,20 +663,36 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
     };
   });
   // The inset's clips through the stretch follow it from corner to corner, each from where it already sits.
-  const insets = !movesInset ? [] : videoLayers(made).filter(l => isInset(l) && !l.clip.keyframes?.length && l.clip.timelineIn >= from - frameSec - 1e-6 && clipEnd(l.clip) <= to + frameSec + 1e-6 && clipEnd(l.clip) > from + 1e-3 && l.clip.timelineIn < to - 1e-3);
-  const moved: TimelineOp[] = insets.flatMap(({ clip }) => {
+  const insets = insetFrom === undefined ? [] : videoLayers(made).filter(l => movableInset(l) &&
+    l.clip.timelineIn >= insetStart(l.clip) - frameSec - 1e-6 && clipEnd(l.clip) <= to + frameSec + 1e-6 &&
+    clipEnd(l.clip) > insetFrom + 1e-3 && l.clip.timelineIn < to - 1e-3)
+    .sort((a, b) => a.clip.timelineIn - b.clip.timelineIn);
+  const starts = new Map<string, { x: number; y: number }>();
+  const moved: TimelineOp[] = insets.flatMap(({ clip, track }) => {
     const points = pointsOver(insetPath, clip.timelineIn, clipEnd(clip), (a, b) => a.corner === b.corner, frameSec);
     if (points.every(p => p.corner === null)) return [];
-    const own = Transform.parse(clip.transform ?? {}), placed = boxOf(clip);
+    const own = Transform.parse(clip.transform ?? {}), placed = insetHome(clip);
+    // A glide spanning several cuts has one starting position. The clip under
+    // its middle might itself be halfway through an earlier move.
     const at = (c: Corner | null) => {
-      if (!c) return { x: own.x, y: own.y };
+      if (!c) {
+        const key = `${track}:${clip.mediaId}`;
+        if (!starts.has(key)) {
+          const { x, y } = motionAt(clip, Math.max(0, insetFrom! - clip.timelineIn));
+          starts.set(key, { x, y });
+        }
+        return starts.get(key)!;
+      }
       const box = boxInCorner(placed, c);
       return { x: r4((box[0] + box[2]) / 2 - 0.5), y: r4((box[1] + box[3]) / 2 - 0.5) };
     };
     const keyframes = points.length > 1
       ? points.map((p, i) => ({ time: i > 0 && points[i - 1]!.ease === "hold" ? floor4(p.time - clip.timelineIn) : r4(p.time - clip.timelineIn), transform: at(p.corner), ease: p.ease }))
       : [];
-    return [{ op: "updateClip" as const, clipId: clip.id, patch: { transform: { ...own, ...at(points[0]!.corner) }, keyframes } }];
+    // Every position key supplies both coordinates. Keep the corner margins
+    // in the base transform even when the glide starts between corners.
+    const transform = keyframes.length ? own : { ...own, ...at(points[0]!.corner) };
+    return [{ op: "updateClip" as const, clipId: clip.id, patch: { transform, keyframes } }];
   });
   return { ops: [...splits, ...holdCropsAcrossCuts(inRange, updates, source, canvas), ...moved], frames, clips: inRange.length, insetClips: moved.length, snappedEdges };
 }

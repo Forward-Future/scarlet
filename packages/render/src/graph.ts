@@ -66,6 +66,7 @@ import {
   isAnimatedTransform,
   keyframeExpr,
   needsPerspectiveStage,
+  needsTrimTail,
   opaqueCanvasWindow,
   overlayPosition,
   previewCopyHeight,
@@ -669,6 +670,12 @@ async function writeFilterGraph(
     if (clock) {
       if ("shift" in clock && clock.shift !== undefined) chain.push(`setpts=PTS${signed(clock.shift)}`);
       chain.push("trim=start_pts=0");
+    }
+    // The trim can run out before the last tick owned by this layer. Repeat
+    // only its final in-range picture, after all timing and motion filters.
+    // The overlay window still ends it exactly at the cut, including on a gap.
+    if (!opts.singleFrame && sourceWindow && needsTrimTail(clip, media.get(clip.mediaId), p, sourceWindow, fps)) {
+      chain.push("tpad=stop_mode=clone:stop=2");
     }
     const check = onCanvasFrames ? coverChecks.get(clip) : undefined;
     const rawLbl = label("v");

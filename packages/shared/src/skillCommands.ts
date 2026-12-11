@@ -65,6 +65,11 @@ export function commandGuides(command: string, library: readonly Skill[]): Skill
   return library.filter(skill => skill.enabled && skillRuns(skill).includes(command));
 }
 
+/** Explicit inheritance is unconditional. A call in the body can apply to just one part of the job. */
+export function skillInherits(skill: Pick<Skill, "content">): string[] {
+  return headerList(skill.content, "extends");
+}
+
 /**
  * The guides a skill builds on, in the order it names them. It names one by calling it in its text, `/name`, at the
  * place it applies, with what it changes written beside the call; or in its header, `extends: name`, several with
@@ -74,7 +79,7 @@ export function commandGuides(command: string, library: readonly Skill[]): Skill
  */
 export function skillExtends(skill: Pick<Skill, "content"> & Partial<Pick<Skill, "name">>): string[] {
   const front = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(skill.content);
-  const header = headerList(skill.content, "extends");
+  const header = skillInherits(skill);
   const body = skill.content.slice(front?.[0].length ?? 0);
   const called = skillCommands(body).map(command => command.name).filter(Boolean);
   const own = skill.name ?? (front && /^name:[ \t]*(.*)$/m.exec(front[1]!)?.[1]?.trim());

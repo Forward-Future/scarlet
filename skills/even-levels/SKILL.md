@@ -26,6 +26,4 @@ A viewer should never reach for the volume. Every speaker and every recording si
 
 ## Check it
 
-Hear the edit itself at the loudest and the quietest moments, and across each cut between recordings. Measure the finished mix's loudness, true peak, and post-leveling `soundLevels` (`roomToneDbfs`, `hissDbfs`, `snrDb`), and check them against what you were aiming for. Whenever leveling adds large gain (more than ~10 dB on a quiet recording), verify that `soundLevels` stayed clean rather than dragging room hiss up into audible range — if the floor rose, tighten the voice cleanup before finishing.
-
-`media_profile` measures each recording's speech level, room floor, SNR and loudness, and `render_status` with `inspectFile` measures a render of the finished mix (loudness and `soundLevels`). `timeline_propose` (`volume`, `volumeKeyframes`, track `effects` via `updateTrack`, master `audioEffects` via `setTimeline`, and `compressor`, `limiter` or `loudnorm` effects) sets the levels.
+Hear the loudest and quietest moments, and check each cut between recordings. Use `mix_loudness` to check the finished mix against the intended loudness and peak. On a quiet mic, a boost of 10 dB or more can bring room hiss back. Check the leveled voice in a passage with pauses and no music. If the noise distracts, revisit the mic cleanup.
