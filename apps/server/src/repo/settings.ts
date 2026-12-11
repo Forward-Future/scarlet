@@ -76,6 +76,12 @@ export class SettingsRepo {
   }
   constructor(private readonly db: Db, private readonly defaultProvider: DefaultProvider = "none") {}
 
+  /** An environment override can retire an old identity without changing the editor's saved switch. */
+  retireTelemetryIdentity(): void {
+    this.db.prepare(`INSERT INTO settings (id, json, telemetry_revision) VALUES (1, '{}', 1)
+      ON CONFLICT(id) DO UPDATE SET telemetry_revision = telemetry_revision + 1`).run();
+  }
+
   telemetryPreference(): { enabled: boolean; revision: number } {
     const row = this.db.prepare("SELECT json_extract(json, '$.telemetryEnabled') AS enabled, telemetry_revision AS revision FROM settings WHERE id = 1")
       .get() as { enabled: number | null; revision: number } | undefined;

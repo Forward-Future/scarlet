@@ -5,10 +5,9 @@
 //! cleaned log (the same allowlist and redaction as Export logs). It is sent only when the editor asks, whether or not
 //! usage reports are on. docs/telemetry.md says what is in it.
 
-use std::path::Path;
 use std::time::Duration;
 
-use sha2::{Digest, Sha256};
+use crate::host::api::Api;
 use tauri::State;
 
 use super::{cleaned_logs, clip, recent_problems, redact, ReportWords};
@@ -42,13 +41,16 @@ fn destination(env: impl Fn(&str) -> Option<String>, release_build: bool) -> Des
     }
 }
 
-/// The install id usage reports carry: the SHA-256 of the random id in `telemetry-id`, so a report can be read beside
-/// what that install did. None when the engine never made one (usage reports off from the start).
-fn install_id(data_dir: &Path) -> Option<String> {
-    let id = std::fs::read_to_string(data_dir.join("telemetry-id")).ok()?;
-    let id = id.trim();
-    let uuid = id.len() == 36 && id.bytes().enumerate().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == b'-' } else { c.is_ascii_hexdigit() && !c.is_ascii_uppercase() });
-    uuid.then(|| Sha256::digest(id.as_bytes()).iter().map(|b| format!("{b:02x}")).collect())
+/// The engine checks the live reporting preference. A leftover file is never evidence of consent.
+/// If the engine is unavailable, the report can still go under its own reference.
+async fn install_id(url: Option<&str>, token: Option<&str>) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Usage { install_id: Option<String> }
+
+    let api = Api::new(url?, Some(token?));
+    let usage = tokio::time::timeout(Duration::from_millis(750), api.get::<Usage>("/usage-report-id")).await.ok()?.ok()?;
+    usage.install_id.filter(|id| id.len() == 64 && id.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()))
 }
 
 /// The newest part of the cleaned logs, starting on a whole line, and whether anything older was left out.
@@ -106,8 +108,8 @@ fn payload(to: &Destination, report: &Report, token: Option<&str>) -> serde_json
     if report.words.include_logs {
         if let Some(install) = &report.install {
             distinct_id = install.clone();
+            properties["installId"] = serde_json::json!(install);
         }
-        properties["installId"] = serde_json::json!(report.install);
         properties["page"] = serde_json::json!(report.words.page.as_deref().map(|p| clean(clip(p, 200))));
         properties["onScreen"] = serde_json::json!(report.words.on_screen().into_iter().map(clean).collect::<Vec<_>>());
         properties["system"] = report.system.clone();
@@ -150,14 +152,6 @@ pub struct SentReport {
 pub struct ReportDetails {
     report_id: String,
     description: String,
-    #[serde(default = "super::include_logs_by_default")]
-    include_logs: bool,
-}
-
-impl ReportDetails {
-    fn install_id(&self, data_dir: &Path) -> Option<String> {
-        if self.include_logs { install_id(data_dir) } else { None }
-    }
 }
 
 /// Send a problem report now. Fails with a plain reason when it can't go, and the window offers to save it instead.
@@ -171,17 +165,23 @@ async fn send(state: &AppState, to: &Destination, words: ReportWords) -> Result<
     let at = crate::util::now_iso();
     let (system, token) = words.context(state, &at).await;
     let system = serde_json::from_str(&redact(&system.to_string(), token.as_deref())).unwrap_or(serde_json::Value::Null);
-    let (recent, log, install) = if words.include_logs {
-        let (log_dir, data_dir) = (state.paths.log_dir.clone(), state.paths.data_dir());
+    let (recent, log) = if words.include_logs {
+        let log_dir = state.paths.log_dir.clone();
         let read_token = token.clone();
         tauri::async_runtime::spawn_blocking(move || {
             let logs = cleaned_logs(&log_dir, read_token.as_deref());
-            (recent_problems(&logs), log_tail(&logs, LOG_TAIL_BYTES), install_id(&data_dir))
+            (recent_problems(&logs), log_tail(&logs, LOG_TAIL_BYTES))
         })
         .await
         .map_err(|e| e.to_string())?
     } else {
         Default::default()
+    };
+    let install = if words.include_logs {
+        let engine = state.engine.status();
+        install_id(engine.url.as_deref(), engine.token.as_deref()).await
+    } else {
+        None
     };
     let report = Report { id: uuid::Uuid::new_v4(), at, install, words: &words, system, recent, log };
     let reference = reference(&report.id);
@@ -199,14 +199,15 @@ async fn send(state: &AppState, to: &Destination, words: ReportWords) -> Result<
     }
 }
 
-fn details_payload(to: &Destination, report: &uuid::Uuid, description: &str, install: Option<String>, token: Option<&str>) -> serde_json::Value {
+fn details_payload(to: &Destination, report: &uuid::Uuid, description: &str, token: Option<&str>) -> serde_json::Value {
     let id = report.to_string();
-    let mut body = serde_json::json!({
+    // A later note may be sent in a different consent period. Only the report ID connects it to the original.
+    serde_json::json!({
         "api_key": to.key,
         "batch": [{
             "uuid": uuid::Uuid::new_v4().to_string(),
             "event": "bug.details",
-            "distinct_id": install.clone().unwrap_or_else(|| format!("report-{id}")),
+            "distinct_id": format!("report-{id}"),
             "timestamp": crate::util::now_iso(),
             "properties": {
                 "reportId": id,
@@ -220,11 +221,7 @@ fn details_payload(to: &Destination, report: &uuid::Uuid, description: &str, ins
                 "$geoip_disable": true,
             },
         }],
-    });
-    if let Some(install) = install {
-        body["batch"][0]["properties"]["installId"] = serde_json::Value::String(install);
-    }
-    body
+    })
 }
 
 /// Send what the editor added to a report already sent, tied to it by its id.
@@ -236,10 +233,9 @@ pub async fn send_problem_details(state: State<'_, AppState>, details: ReportDet
         return Err("Write what happened first.".into());
     }
     let token = state.engine.status().token;
-    let install = details.install_id(&state.paths.data_dir());
     let reference = reference(&report);
     log::info!("sending details for problem report {reference} ({} characters written)", details.description.trim().chars().count());
-    let sent = deliver(&to, &details_payload(&to, &report, &details.description, install, token.as_deref())).await;
+    let sent = deliver(&to, &details_payload(&to, &report, &details.description, token.as_deref())).await;
     match &sent {
         Ok(()) => log::info!("details for problem report {reference} sent"),
         Err(e) => log::warn!("details for problem report {reference} couldn't be sent: {e}"),
@@ -250,6 +246,7 @@ pub async fn send_problem_details(state: State<'_, AppState>, details: ReportDet
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use crate::host::api::fake;
 
     fn words() -> ReportWords {
@@ -296,17 +293,19 @@ mod tests {
         assert_eq!(destination(team, true).channel, "dev");
     }
 
-    #[test]
-    fn carries_the_install_id_usage_reports_use_and_none_without_one() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(install_id(dir.path()), None);
-        std::fs::write(dir.path().join("telemetry-id"), "0f8fad5b-d9cb-469f-a165-70867728950e\n").unwrap();
-        // The engine's installId: SHA-256 of the id, in hex.
-        let id = install_id(dir.path()).unwrap();
-        assert_eq!(id.len(), 64);
-        assert_eq!(id, Sha256::digest(b"0f8fad5b-d9cb-469f-a165-70867728950e").iter().map(|b| format!("{b:02x}")).collect::<String>());
-        std::fs::write(dir.path().join("telemetry-id"), "not an id").unwrap();
-        assert_eq!(install_id(dir.path()), None);
+    #[tokio::test]
+    async fn requires_a_current_usage_id_from_the_running_engine() {
+        let on = fake::engine(|route, _| match route {
+            "GET /api/usage-report-id" => (200, serde_json::json!({"installId": "ab".repeat(32)}).to_string()),
+            _ => (404, String::new()),
+        }).await;
+        assert_eq!(install_id(Some(&on.url), Some("editor")).await, Some("ab".repeat(32)));
+        assert_eq!(install_id(Some(&on.url), None).await, None);
+        assert_eq!(install_id(None, Some("editor")).await, None);
+        for (code, body) in [(200, r#"{"installId":null}"#), (200, r#"{"installId":"bad"}"#), (403, "{}"), (503, "")] {
+            let other = fake::engine(move |_, _| (code, body.into())).await;
+            assert_eq!(install_id(Some(&other.url), Some("editor")).await, None);
+        }
     }
 
     #[test]
@@ -341,7 +340,9 @@ mod tests {
         // Without a usage id, the report has an id of its own.
         let mut alone = report(&words);
         alone.install = None;
-        assert_eq!(payload(&to, &alone, None)["batch"][0]["distinct_id"], "report-3f2a91bc-0000-4000-8000-000000000000");
+        let event = &payload(&to, &alone, None)["batch"][0];
+        assert_eq!(event["distinct_id"], "report-3f2a91bc-0000-4000-8000-000000000000");
+        assert!(event["properties"].get("installId").is_none());
     }
 
     #[test]
@@ -367,22 +368,22 @@ mod tests {
     }
 
     #[test]
-    fn earlier_clients_still_include_logs_and_follow_ups_respect_the_choice() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("telemetry-id"), "0f8fad5b-d9cb-469f-a165-70867728950e\n").unwrap();
+    fn follow_ups_never_bridge_usage_ids_even_for_earlier_clients() {
         let words: ReportWords = serde_json::from_value(serde_json::json!({"description": "Export froze"})).unwrap();
         assert!(words.include_logs);
         let id = uuid::Uuid::new_v4();
         let mut request = serde_json::json!({"reportId": id.to_string(), "description": "On the last frame"});
-        let legacy: ReportDetails = serde_json::from_value(request.clone()).unwrap();
-        assert!(legacy.install_id(dir.path()).is_some());
-        request["includeLogs"] = false.into();
-        let details: ReportDetails = serde_json::from_value(request).unwrap();
-        let body = details_payload(&destination(|_| None, true), &id, &details.description, details.install_id(dir.path()), None);
-        let event = &body["batch"][0];
-        assert_eq!(event["distinct_id"], format!("report-{id}"));
-        assert_eq!(event["properties"]["reportId"], id.to_string());
-        assert!(event["properties"].get("installId").is_none());
+        for choice in [None, Some(true), Some(false)] {
+            if let Some(logs) = choice {
+                request["includeLogs"] = logs.into();
+            }
+            let details: ReportDetails = serde_json::from_value(request.clone()).unwrap();
+            let body = details_payload(&destination(|_| None, true), &id, &details.description, None);
+            let event = &body["batch"][0];
+            assert_eq!(event["distinct_id"], format!("report-{id}"));
+            assert_eq!(event["properties"]["reportId"], id.to_string());
+            assert!(event["properties"].get("installId").is_none());
+        }
     }
 
     /// The error beside a Report can be a CLI's last words, with files in the editor's home folder and whatever key it
@@ -404,7 +405,7 @@ mod tests {
         assert_eq!(p["onScreen"], serde_json::json!(["Couldn’t read ~/Movies/take.mov", "401 with [redacted]"]));
         // What the editor adds later is cleaned the same way.
         let id = uuid::Uuid::parse_str("3f2a91bc-0000-4000-8000-000000000000").unwrap();
-        let details = details_payload(&destination(|_| None, false), &id, "It was /Users/ana/Movies/take.mov", None, None);
+        let details = details_payload(&destination(|_| None, false), &id, "It was /Users/ana/Movies/take.mov", None);
         assert_eq!(details["batch"][0]["properties"]["description"], "It was ~/Movies/take.mov");
     }
 
@@ -412,7 +413,7 @@ mod tests {
     fn details_are_tied_to_the_report_they_add_to() {
         let to = destination(|_| None, false);
         let id = uuid::Uuid::parse_str("3f2a91bc-0000-4000-8000-000000000000").unwrap();
-        let body = details_payload(&to, &id, "  I pressed Export twice. key sk-ant-api03-AbCdEfGh1234 ", None, None);
+        let body = details_payload(&to, &id, "  I pressed Export twice. key sk-ant-api03-AbCdEfGh1234 ", None);
         let event = &body["batch"][0];
         assert_eq!(event["event"], "bug.details");
         assert_ne!(event["uuid"], "3f2a91bc-0000-4000-8000-000000000000");

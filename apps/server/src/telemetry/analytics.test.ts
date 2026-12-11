@@ -156,6 +156,26 @@ describe("when telemetry is off", () => {
     expect(sent[1]!.body.batch[0]!.distinct_id).not.toBe(before);
   });
 
+  it("rotates both install and edit identifiers even if an older file comes back", async () => {
+    let preference = { enabled: true, revision: 0 };
+    const t = telemetry({ preference: () => preference });
+    const review = { changeId: "chg_test", spot: 0, decision: "keep" as const };
+    t.recordEditReview("project", review);
+    await t.flush();
+    const oldFile = readFileSync(idFile);
+    preference = { enabled: false, revision: 1 };
+    t.refreshPreference();
+    writeFileSync(idFile, oldFile);
+    t.record("off");
+    preference = { enabled: true, revision: 2 };
+    t.recordEditReview("project", review);
+    await t.close();
+    expect(sent.map(names)).toEqual([["edit.reviewed"], ["edit.reviewed"]]);
+    const [before, after] = sent.map(request => request.body.batch[0]!.properties);
+    expect(after!.installId).not.toBe(before!.installId);
+    expect(after!.editId).not.toBe(before!.editId);
+  });
+
   it("removes an id an earlier launch left when the environment turns reports off", () => {
     writeFileSync(idFile, "123e4567-e89b-42d3-a456-426614174000\n");
     telemetry({ env: { SCARLET_TELEMETRY_ENABLED: "false" } });
@@ -196,6 +216,7 @@ describe("when telemetry is off", () => {
     } });
     t.record("queued");
     available = false;
+    expect(t.installId).toBeUndefined();
     t.record("unavailable");
     await t.flush();
     available = true;

@@ -96,6 +96,11 @@ test("publishes one verified stable release and leaves a subsequent rerun read-o
   assert.doesNotMatch(remote.release.body, /are unsigned|ad hoc signed/);
   assert.match(remote.release.body, /DEB for Ubuntu 24\.04/);
   assert.match(remote.release.body, /Ubuntu Preview, install this DEB over it once/);
+  const downloads = "https://github.com/Forward-Future/scarlet/releases/download/" + tag;
+  assert.ok(remote.release.body.includes(`${downloads}/Scarlet-${version}-Ubuntu-24.04-amd64.deb`));
+  assert.ok(remote.release.body.includes(`${downloads}/latest.json`));
+  assert.ok(remote.release.body.includes(`/blob/${sha}/docs/development.md#verify-and-install-scarlet-on-ubuntu`));
+  assert.ok(!remote.release.body.includes("Scarlet-*-Ubuntu"));
   remote.writes.length = 0;
   await remote.publish();
   assert.deepEqual(remote.writes, []);

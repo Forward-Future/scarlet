@@ -96,6 +96,16 @@ class DesktopPermissionsTest < Minitest::Test
     workflow.fetch("jobs").each_value { |job| assert_equal "github.event.action != 'closed'", job.fetch("if") }
   end
 
+  def test_reusable_ci_does_not_leave_checkout_credentials_for_builds_or_tests
+    ci = YAML.safe_load(File.read(File.expand_path("../workflows/ci.yml", __dir__)))
+    %w[build-and-test windows-engine-shard].each do |name|
+      steps = ci.fetch("jobs").fetch(name).fetch("steps")
+      checkouts = steps.select { |step| step["uses"].to_s.start_with?("actions/checkout@") }
+      refute_empty checkouts, name
+      checkouts.each { |step| assert_equal false, step.dig("with", "persist-credentials"), name }
+    end
+  end
+
   def test_prs_compile_and_test_the_desktop_shell
     ci = YAML.safe_load(File.read(File.expand_path("../workflows/ci.yml", __dir__)))
     job = ci.fetch("jobs").fetch("build-and-test")

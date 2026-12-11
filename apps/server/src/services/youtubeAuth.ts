@@ -12,7 +12,7 @@
  *   completion, cancellation, timeout, or engine shutdown.
  */
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { YouTubeChannel, YouTubeConfigRequest, YouTubeConnectionStatus } from "@scarlet/shared";
@@ -234,9 +234,8 @@ function readStore(ctx: Ctx): StoredYouTubeAuth {
 function writeStore(ctx: Ctx, store: StoredYouTubeAuth): void {
   const empty = !store.customClientId && !store.customClientSecret && !store.tokens;
   if (empty) {
-    if (existsSync(ctx.paths.youtubeAuth)) {
-      try { unlinkSync(ctx.paths.youtubeAuth); } catch { /* ignore */ }
-    }
+    rmSync(ctx.paths.youtubeAuth, { force: true });
+    restrictedOnWindows.delete(ctx.paths.youtubeAuth);
     return;
   }
   writePrivateFile(ctx.paths.youtubeAuth, encryptPayload(ctx.paths.youtubeKey, store));
@@ -719,26 +718,49 @@ export function cancelYouTubeConnect(ctx: Ctx): YouTubeConnectionStatus {
   return publishStatus(ctx);
 }
 
-export async function disconnectYouTube(ctx: Ctx): Promise<YouTubeConnectionStatus> {
+/** Revoke only with Google. A timeout or rejected request leaves the editor to check the grant there. */
+async function revokeYouTubeToken(ctx: Ctx, token: string): Promise<boolean> {
+  try {
+    const response = await fetchImpl(ctx)(ctx.options.youtube?.revokeUrl ?? DEFAULT_REVOKE_URL, {
+      method: "POST",
+      redirect: "error",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token }).toString(),
+      signal: AbortSignal.any([AbortSignal.timeout(4000), ctx.shutdown]),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function disconnectYouTube(ctx: Ctx): Promise<{ status: YouTubeConnectionStatus; revocationUnconfirmed?: boolean }> {
   const state = stateFor(ctx);
   closePendingSession(state);
   state.lastError = undefined;
-  const store = readStore(ctx);
-  const revokeToken = store.tokens?.refreshToken ?? store.tokens?.accessToken;
-  delete store.tokens;
-  writeStore(ctx, store);
-  ctx.log("[youtube] disconnected YouTube account");
-
-  if (revokeToken) {
-    const revokeUrl = ctx.options.youtube?.revokeUrl ?? DEFAULT_REVOKE_URL;
-    await fetchImpl(ctx)(revokeUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ token: revokeToken }).toString(),
-      signal: AbortSignal.any([AbortSignal.timeout(4000), ctx.shutdown]),
-    }).catch(() => undefined);
+  state.refreshing = undefined;
+  let revokeToken: string | undefined;
+  let removed = false;
+  try {
+    const store = readStore(ctx);
+    revokeToken = store.tokens?.refreshToken ?? store.tokens?.accessToken;
+    delete store.tokens;
+    writeStore(ctx, store);
+    removed = true;
+  } catch {
+    // Still ask Google to revoke access if we could read the sign-in but couldn't remove it.
+    ctx.log("[youtube] couldn't remove the saved YouTube sign-in");
   }
-  return publishStatus(ctx);
+
+  const revoked = !!revokeToken && await revokeYouTubeToken(ctx, revokeToken);
+  if (!removed) {
+    const access = revoked ? "Google confirmed access was revoked." : "Check Scarlet’s access in your Google Account under Third-party connections.";
+    throw new HttpError(500, "youtube_storage", `Couldn’t remove your YouTube sign-in on this computer. Try Disconnect again. ${access}`);
+  }
+  ctx.log("[youtube] disconnected YouTube account on this computer");
+  // A failed remote revoke is a warning for this action only. Never change a newer sign-in's status.
+  const status = publishStatus(ctx);
+  return { status, ...(!revoked && status.state === "disconnected" && { revocationUnconfirmed: true }) };
 }
 
 /**
@@ -761,6 +783,8 @@ export async function getValidYouTubeAccessToken(ctx: Ctx, opts: { forceRefresh?
   const state = stateFor(ctx);
   if (state.refreshing) return state.refreshing;
 
+  // Disconnect invalidates an in-flight refresh even when the old credentials could not be removed.
+  const stillRefreshing = (): boolean => state.refreshing === run;
   const run = (async (): Promise<string> => {
     const latest = readStore(ctx);
     const cur = latest.tokens;
@@ -802,7 +826,7 @@ export async function getValidYouTubeAccessToken(ctx: Ctx, opts: { forceRefresh?
     // that has gone stays gone, and one that replaced it keeps its own tokens.
     const stored = readStore(ctx);
     const now = stored.tokens;
-    if (!now?.accessToken) {
+    if (!stillRefreshing() || !now?.accessToken) {
       throw new HttpError(401, "youtube_not_connected", "Connect your YouTube account in Settings before uploading.");
     }
     if (now.refreshToken !== cur.refreshToken || now.accessToken !== cur.accessToken) return now.accessToken;

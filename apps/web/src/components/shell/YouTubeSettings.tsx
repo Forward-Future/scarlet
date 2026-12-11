@@ -99,6 +99,9 @@ export function YouTubeSettings() {
     try {
       const res = await trackSave(computerApi().youtubeDisconnect());
       applyStatus(res.status);
+      if (res.revocationUnconfirmed) {
+        setActionError("Signed out on this computer. Google didn’t confirm that access was revoked. Check Scarlet’s access in your Google Account under Third-party connections.");
+      }
     } catch (err) {
       setActionError(errorMessage(err));
     } finally {

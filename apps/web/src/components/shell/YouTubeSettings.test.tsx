@@ -79,6 +79,29 @@ describe("YouTubeSettings", () => {
     expect(el.textContent).toContain("Not connected");
   });
 
+  it("distinguishes a failed local sign-out from one that only needs a Google permissions check", async () => {
+    const connected: YouTubeConnectionStatus = {
+      state: "connected", configured: true, configSource: "env", channel: { id: "UC_1", title: "Studio" },
+    };
+    vi.spyOn(api, "youtubeStatus").mockResolvedValue({ status: connected });
+    vi.spyOn(api, "youtubeDisconnect")
+      .mockRejectedValueOnce(new Error("Couldn’t remove your YouTube sign-in on this computer. Try Disconnect again."))
+      .mockResolvedValueOnce({ status: { state: "disconnected", configured: true, configSource: "env" }, revocationUnconfirmed: true });
+    const confirm = async () => {
+      await act(async () => buttonByText("Disconnect")!.click());
+      await act(async () => [...document.querySelectorAll<HTMLButtonElement>("dialog button")].find(b => b.textContent?.trim() === "Disconnect")!.click());
+    };
+    await mount();
+    await confirm();
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain("Try Disconnect again");
+    expect(buttonByText("Disconnect")).toBeDefined();
+    await confirm();
+    expect(el.textContent).toContain("Not connected");
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain("Signed out on this computer");
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain("Google Account under Third-party connections");
+    expect(el.textContent).not.toContain("Try Disconnect again");
+  });
+
   it("asks for the editor's own Google app when the build has none, then connects, and asks before removing it", async () => {
     const unconfigured: YouTubeConnectionStatus = {
       state: "disconnected",

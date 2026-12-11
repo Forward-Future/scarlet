@@ -1324,7 +1324,7 @@ export class ScarletClient extends ClientTransport {
     return this.post<{ status: YouTubeConnectionStatus }>("/settings/youtube/cancel", {});
   }
   youtubeDisconnect() {
-    return this.post<{ status: YouTubeConnectionStatus }>("/settings/youtube/disconnect", {});
+    return this.post<{ status: YouTubeConnectionStatus; revocationUnconfirmed?: boolean }>("/settings/youtube/disconnect", {});
   }
   youtubeChapters(projectId: string, version?: string, signal?: AbortSignal) {
     return this.request<YouTubeChaptersResponse>(

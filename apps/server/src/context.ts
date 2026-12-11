@@ -308,6 +308,7 @@ export function createContext(options: ServerOptions): Omit<Ctx, "renders"> {
       idFile: paths.telemetryId,
       exportedFile: paths.telemetryExported,
       preference: () => repos.settings.telemetryPreference(),
+      retireIdentity: () => repos.settings.retireTelemetryIdentity(),
       log,
       fetch: options.telemetry?.fetch,
       now: options.telemetry?.now,

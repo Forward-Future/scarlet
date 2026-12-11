@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -62,4 +62,46 @@ test("verifies all five signed payloads and their versions before producing the 
   const withFragments = prepareDesktopUpdates(directory, version, repo, readFileSync(pub).toString("base64"), repoDir);
   assert.match(withFragments.notes, /## December 5, 2026\n\n- Fragment note\./);
   assert.match(withFragments.notes, /## December 4, 2026\n\n- Base note\./);
+});
+
+test("Ubuntu first-install instructions check the signed bytes, filename and version before apt", t => {
+  const guide = readFileSync(new URL("../../docs/development.md", import.meta.url), "utf8");
+  const section = guide.split("#### Verify and install Scarlet on Ubuntu")[1];
+  const recipe = section.split("```bash\n")[1].split("```")[0];
+  const config = JSON.parse(readFileSync(new URL("../../apps/desktop/src-tauri/tauri.stable.conf.json", import.meta.url)));
+  const pinned = Buffer.from(config.plugins.updater.pubkey, "base64").toString().trim().split("\n")[1];
+  assert.ok(recipe.includes(`key='${pinned}'`));
+
+  const cwd = mkdtempSync(join(tmpdir(), "scarlet-ubuntu-install-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const run = args => execFileSync("minisign", args, { cwd, stdio: "ignore" });
+  run(["-G", "-W", "-p", "fixture.pub", "-s", "fixture.key"]);
+  const fixture = readFileSync(join(cwd, "fixture.pub"), "utf8").trim().split("\n")[1];
+  const version = "0.2.0";
+  const deb = `Scarlet-${version}-Ubuntu-24.04-amd64.deb`;
+  const signed = (file, release) => {
+    run(["-S", "-s", "fixture.key", "-m", deb, "-t", `timestamp:1\tfile:${file}\tversion:${release}`]);
+    const signature = readFileSync(join(cwd, deb + ".minisig")).toString("base64");
+    writeFileSync(join(cwd, "latest.json"), JSON.stringify({ version, platforms: { "linux-x86_64-deb": { signature } } }));
+  };
+  // Exercise the pasted instructions with a disposable key. The only installer is a shell stub.
+  const check = (accepted, key = fixture) => {
+    const stub = 'sudo() { echo called; test "$#" = 3 && test "$1 $2" = "apt install" && cat "$3"; }';
+    const result = spawnSync("bash", ["-c", stub + "\n" + recipe.replace(pinned, key)], { cwd, input: version + "\n", encoding: "utf8" });
+    assert.equal(result.status === 0, accepted, result.stderr);
+    if (accepted) assert.match(result.stdout, /called\nverified package$/);
+    else assert.doesNotMatch(result.stdout, /called/);
+  };
+  writeFileSync(join(cwd, deb), "verified package");
+  signed(deb, version);
+  check(true);
+  writeFileSync(join(cwd, "Scarlet-0.1.0-Ubuntu-24.04-amd64.deb"), "older download");
+  check(true);
+  check(false, pinned);
+  writeFileSync(join(cwd, deb), "changed");
+  check(false);
+  signed("other.deb", version);
+  check(false);
+  signed(deb, "0.1.0");
+  check(false);
 });

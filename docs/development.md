@@ -74,7 +74,34 @@ sudo apt install build-essential cmake curl file libssl-dev libwebkit2gtk-4.1-de
 
 Then follow [Run from source](../README.md#run-from-source). Scarlet uses Ubuntu’s FFmpeg and FFprobe. The package includes its engine and CPU builds of Whisper for baseline x86-64 and processors with AVX2, FMA, F16C, BMI2 and SSE4.2.
 
-Download the `.deb` from the [latest release](https://github.com/Forward-Future/scarlet/releases/latest). From the download directory, run `sudo apt install ./Scarlet-*-Ubuntu-24.04-amd64.deb`, then open **Scarlet** from the applications menu. For a development build, download and unzip the `scarlet-desktop-x86_64-unknown-linux-gnu` artifact from a successful [Desktop run](https://github.com/Forward-Future/scarlet/actions/workflows/desktop.yml).
+For a development build, download and unzip the `scarlet-desktop-x86_64-unknown-linux-gnu` artifact from a successful [Desktop run](https://github.com/Forward-Future/scarlet/actions/workflows/desktop.yml).
+
+#### Verify and install Scarlet on Ubuntu
+
+For a first install, open the [stable releases](https://github.com/Forward-Future/scarlet/releases). Choose a version and download its Ubuntu `.deb` and `latest.json` into the same empty folder. Keep both filenames unchanged. The manifest contains the package signature. The verification key below comes from [Scarlet’s stable updater configuration](../apps/desktop/src-tauri/tauri.stable.conf.json).
+
+Install the verification tools with `sudo apt install minisign jq`. Open a Bash terminal in the download folder, paste this block and enter the version shown on the release page without the leading `v`. It checks a private copy of the package, including its signed filename and version, before asking Ubuntu to install that copy.
+
+```bash
+(
+  set -euo pipefail
+  read -rp 'Scarlet version (without v): ' version
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+  deb="Scarlet-$version-Ubuntu-24.04-amd64.deb"
+  key='RWQ43lfPxiy22w8s+3qyaYL09V7X53892/Bw9LCwdM54ZWRR/NUKNsMW'
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  cp "$deb" "$work/$deb"
+  jq -er --arg v "$version" 'select(.version == $v) | .platforms["linux-x86_64-deb"].signature' latest.json \
+    | base64 -d > "$work/signature"
+  signed=$(minisign -V -Q -P "$key" -m "$work/$deb" -x "$work/signature")
+  printf '%s\n' "$signed" | tr '\t' '\n' | grep -Fx "file:$deb"
+  printf '%s\n' "$signed" | tr '\t' '\n' | grep -Fx "version:$version"
+  sudo apt install "$work/$deb"
+)
+```
+
+If a check fails, stop and download both files again from the same release. After installation, open **Scarlet** from the applications menu. Scarlet verifies subsequent updates automatically.
 
 ### Arch Linux (x86-64 and aarch64)
 
