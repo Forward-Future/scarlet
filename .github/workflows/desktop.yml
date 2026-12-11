@@ -47,6 +47,7 @@ jobs:
         run: |
           .github/scripts/apt-install.sh minisign
           node --test .github/scripts/changelog.test.mjs .github/scripts/prepare-desktop-updates.test.mjs
+          node --test apps/server/scripts/prepare-elevenlabs-catalog.test.mjs
           ruby .github/tests/desktop_permissions_test.rb
           python3 -B .github/tests/notarization_test.py
           node --test .github/scripts/prepare-desktop-build.test.mjs apps/desktop/scripts/build-net.test.mjs apps/desktop/scripts/release-version.test.mjs apps/desktop/scripts/verify-desktop-package.test.mjs apps/desktop/scripts/fetch-chrome.test.mjs apps/desktop/scripts/targets.test.mjs .github/scripts/publish-desktop-release.test.mjs .github/scripts/release-watchdog.test.mjs

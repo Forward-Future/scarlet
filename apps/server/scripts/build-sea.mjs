@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { bundleSpeakerRuntime } from "./bundle-speaker-runtime.mjs";
 import { bundleUhmRuntime } from "./bundle-uhm-runtime.mjs";
+import { prepareElevenLabsCatalog } from "./prepare-elevenlabs-catalog.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pkgDir = resolve(here, "..");
@@ -69,9 +70,11 @@ bundleSpeakerRuntime(resolve(dirname(outPath), "speaker-runtime"));
 // 2. Blob.
 const seaConfig = resolve(buildDir, "sea-config.json");
 const blob = resolve(buildDir, "engine.blob");
+const catalog = await prepareElevenLabsCatalog();
 writeFileSync(
   seaConfig,
-  JSON.stringify({ main: bundle, output: blob, disableExperimentalSEAWarning: true, useCodeCache: true }, null, 2),
+  JSON.stringify({ main: bundle, output: blob, disableExperimentalSEAWarning: true, useCodeCache: true,
+    assets: { "elevenlabs-transcription.json": catalog } }, null, 2),
 );
 execFileSync(process.execPath, ["--experimental-sea-config", seaConfig], { stdio: "inherit" });
 

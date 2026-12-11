@@ -4,10 +4,11 @@ import { basename, join } from "node:path";
 import { z } from "zod/v3";
 import { localUser } from "../auth.js";
 import { now } from "../db.js";
+import { ensureColumn } from "../dbMigrations.js";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.js";
 import { assertDiskSpace, isOutOfDiskError, outOfDiskError } from "../services/diskSpace.js";
 import { ingestMedia } from "../services/ingest.js";
-import { importTranscriptionPolicy } from "../transcribe/index.js";
+import { importTranscriptionPolicy, queuedImportConsent } from "../transcribe/index.js";
 import { Id } from "./files.js";
 import type { DeviceLinks } from "./links.js";
 import { askedFrom, peerJson } from "./origin.js";
@@ -38,6 +39,7 @@ interface IncomingSendRow {
   name: string;
   size: number;
   head_hash: string;
+  cloud_consent: string | null;
   received: number;
   updated: number;
 }
@@ -109,6 +111,7 @@ export class IncomingSends {
       received INTEGER NOT NULL,
       updated INTEGER NOT NULL
     )`);
+    ensureColumn(db, "linked_incoming_sends", "cloud_consent", "ALTER TABLE linked_incoming_sends ADD COLUMN cloud_consent TEXT;");
     const initial = setTimeout(() => { void this.sweepStale().catch(() => {}); }, 30_000);
     initial.unref();
     const timer = setInterval(() => { void this.sweepStale().catch(() => {}); }, SWEEP_INTERVAL_MS);
@@ -247,6 +250,7 @@ export class IncomingSends {
     }
 
     if (action === "open" && req.method === "POST") {
+      const consent = queuedImportConsent(this.ctx);
       const body = OpenBody.parse(await readBoundedJson(req, 64 * 1024));
       const cleanName = basename(body.name).trim() || "upload";
       return this.withLock(id, peer, "write", req.signal, !!body.reset, async (signal) => {
@@ -298,8 +302,9 @@ export class IncomingSends {
         await mkdir(this.dir(), { recursive: true, mode: 0o700 });
         try {
           await writeFile(file, new Uint8Array(0), { mode: 0o600 });
-          this.db.prepare(`INSERT INTO linked_incoming_sends(id,peer,project_id,name,size,head_hash,received,updated)
-            VALUES(?,?,?,?,?,?,0,?)`).run(id, peer, project.id, cleanName, body.size, body.headHash, Date.now());
+          this.db.prepare(`INSERT INTO linked_incoming_sends(id,peer,project_id,name,size,head_hash,received,updated,cloud_consent)
+            VALUES(?,?,?,?,?,?,0,?,?)`).run(id, peer, project.id, cleanName, body.size, body.headHash, Date.now(),
+              existing?.project_id === project.id ? existing.cloud_consent : consent);
         } catch (err) {
           await rm(file, { force: true }).catch(() => {});
           if (isOutOfDiskError(err)) throw outOfDiskError("receive this file");
@@ -455,7 +460,7 @@ export class IncomingSends {
           }
         }
         try {
-          const transcription = await importTranscriptionPolicy(this.ctx);
+          const transcription = await importTranscriptionPolicy(this.ctx, existing.cloud_consent);
           const user = localUser(this.ctx);
           const media = await askedFrom(true, () => ingestMedia(
             this.ctx,

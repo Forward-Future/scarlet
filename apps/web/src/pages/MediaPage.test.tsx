@@ -557,6 +557,7 @@ it("explains a paused or unavailable replacement and never offers it for a silen
     const job = container.querySelector(".media-row .media-status:last-child")!;
     expect(job.textContent).toContain("Transcribed");
     expect(job.querySelector("a")?.textContent).toBe("Set up transcription");
+    expect(job.querySelector("a")?.getAttribute("href")).toBe("/settings#media");
     expect(job.querySelector("button")).toBeNull();
   });
 });
@@ -748,7 +749,7 @@ it("says why imports won't be transcribed and offers the one fix", async () => {
     const notice = container.querySelector(".import-transcription-notice")!;
     expect(notice.textContent).toContain("CrisperWhisper is not installed.");
     expect(notice.querySelector("a")?.textContent).toBe("Set up transcription");
-    expect(notice.querySelector("a")?.getAttribute("href")).toBe("/settings");
+    expect(notice.querySelector("a")?.getAttribute("href")).toBe("/settings#media");
   });
 });
 

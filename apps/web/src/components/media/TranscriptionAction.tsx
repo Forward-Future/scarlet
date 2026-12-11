@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { Link } from "react-router-dom";
+import { ELEVENLABS_SIGN_IN_REQUIRED, type ElevenLabsTranscriptionSetup } from "@scarlet/shared";
 import type { MediaAsset } from "@scarlet/timeline";
 import { api, errorMessage } from "../../lib/client";
 import { readSettings, saveSettings } from "../../lib/settingsSaves";
@@ -12,33 +13,45 @@ import { useProjectStore } from "../../stores/project";
 import { ConfirmDialog, Icon } from "../ui/primitives";
 import { MediaStatusLine } from "./MediaStatusLine";
 
-const unknownNotice = "Audio may be sent to OpenAI, depending on your transcription settings.";
+const unknownNotice = "Audio may be sent to a cloud service, depending on your transcription settings.";
+type CloudService = "OpenAI" | "ElevenLabs";
 
 /** What fixes transcription that can't run: a setting Scarlet can change at once, or the Settings page that holds the choice. */
 type TranscriptionFix = { label: string; to: string } | { label: string; turnOnLocal: true };
+type ElevenLabsRecovery = {
+  setup: ElevenLabsTranscriptionSetup;
+  signingIn: boolean;
+  error: string;
+  signInAgain: () => Promise<void>;
+};
 
 export function useImportTranscription() {
   // `local`: the notice only says transcription runs on this computer, which Media leaves out.
-  // No notice until the settings answer: the OpenAI one would flash each time Media opens, also where audio stays here.
-  const [policy, setPolicy] = useState<{ available?: boolean | null; notice: string; local?: boolean; fix?: TranscriptionFix }>({ notice: "" });
+  // No notice until the settings answer: the cloud notice would flash each time Media opens, also where audio stays here.
+  const [policy, setPolicy] = useState<{ available?: boolean | null; notice: string; local?: boolean; cloud?: CloudService; fix?: TranscriptionFix;
+    elevenLabs?: ElevenLabsTranscriptionSetup }>({ notice: "" });
   const [revision, setRevision] = useState(0);
   const [fixing, setFixing] = useState(false);
   const [fixError, setFixError] = useState("");
+  const [signingIn, setSigningIn] = useState(false);
+  const [signInError, setSignInError] = useState("");
   useEffect(() => {
     let live = true;
-    void readSettings(api).then(({ settings, transcriptionAvailable, transcriptionIssue }) => {
+    void readSettings(api).then(({ settings, transcriptionAvailable, transcriptionIssue, elevenLabsTranscription }) => {
       if (!live) return;
       const tr = settings.transcription;
       const provider = tr.provider;
+      const cloud = provider === "openai" ? "OpenAI" : provider === "elevenlabs" ? "ElevenLabs" : undefined;
       const unavailable = provider === "none" || transcriptionAvailable === false;
       const notice = unavailable ? `${transcriptionIssue ?? "Transcription is unavailable."} Audio will be imported without a transcript.`
-        : provider === "whispercpp" ? "Scarlet transcribes imported audio on this computer."
-        : "Audio from imported files is sent to OpenAI for transcription.";
-      // OpenAI with no key: local transcription is one click away. A local runtime that can't run is set up in Settings.
+        : cloud ? `Audio from imported files is sent to ${cloud} for transcription.`
+        : "Scarlet transcribes imported audio on this computer.";
+      // When a cloud service needs setup, local transcription is one click away.
       const fix: TranscriptionFix | undefined = !unavailable ? undefined
-        : provider === "openai" ? { label: "Use local transcription", turnOnLocal: true }
-        : { label: "Set up transcription", to: tr.localModel === "custom" ? "/settings#advanced" : "/settings" };
-      setPolicy({ notice, fix, local: provider === "whispercpp" && transcriptionAvailable !== false,
+        : cloud ? { label: "Use local transcription", turnOnLocal: true }
+        : { label: "Set up transcription", to: tr.localModel === "custom" ? "/settings#advanced" : "/settings#media" };
+      setPolicy({ notice, fix, cloud, elevenLabs: provider === "elevenlabs" ? elevenLabsTranscription : undefined,
+        local: provider === "whispercpp" && transcriptionAvailable !== false,
         available: transcriptionAvailable ?? (provider === "none" ? false : null) });
     }).catch(() => { if (live) setPolicy({ available: null, notice: unknownNotice }); });
     return () => { live = false; };
@@ -55,7 +68,20 @@ export function useImportTranscription() {
       setFixing(false);
     }
   };
-  return { ...policy, fixing, fixError, turnOnLocal };
+  const signInAgain = async () => {
+    setSigningIn(true);
+    setSignInError("");
+    try {
+      const setup = await api.connectElevenLabs();
+      setPolicy(current => ({ ...current, elevenLabs: setup }));
+    } catch (error) {
+      setSignInError(errorMessage(error));
+    } finally {
+      setSigningIn(false);
+    }
+  };
+  const elevenLabsRecovery = policy.elevenLabs && { setup: policy.elevenLabs, signingIn, error: signInError, signInAgain };
+  return { ...policy, fixing, fixError, turnOnLocal, elevenLabsRecovery };
 }
 
 /** The import notice, with the one action that lets imports be transcribed when they can't be. */
@@ -108,13 +134,13 @@ function RetranscribeIcon({ asset, onClick, blockedReason }: { asset: MediaAsset
   </span>;
 }
 
-function ReplaceTranscript({ asset, retry, cloud, start }: { asset: MediaAsset; retry: boolean; cloud: boolean; start: () => Promise<void> }) {
+function ReplaceTranscript({ asset, retry, cloud, start }: { asset: MediaAsset; retry: boolean; cloud?: CloudService; start: () => Promise<void> }) {
   const [confirming, setConfirming] = useState(false);
   return <>
     {retry ? <button type="button" className="simple-link" onClick={() => setConfirming(true)}>Retry</button>
       : <RetranscribeIcon asset={asset} onClick={() => setConfirming(true)} />}
     {confirming && <ConfirmDialog open onClose={() => setConfirming(false)} title={`Re-transcribe “${asset.name}”?`} confirmLabel="Re-transcribe"
-      body={`Scarlet will use your transcription settings and replace this file’s saved words and timings when the new transcript is ready.${cloud ? " Its audio will be sent to OpenAI." : ""}`}
+      body={`Scarlet will use your transcription settings and replace this file’s saved words and timings when the new transcript is ready.${cloud ? ` Its audio will be sent to ${cloud}.` : ""}`}
       onConfirm={start} />}
   </>;
 }
@@ -163,7 +189,9 @@ function replaceBlocked(available: boolean | null | undefined, mediaPaused: bool
  * Transcribed in gray, so the line that showed its progress doesn't just go. With `quietDone`, a finished healthy one
  * is tucked away and its ↻ is the card's (`RetranscribeCorner`), beside the Transcribed mark on the poster.
  */
-export function TranscriptLine({ asset, available, cloud = false, quietDone = false }: { asset: MediaAsset; available?: boolean | null; cloud?: boolean; quietDone?: boolean }) {
+export function TranscriptLine({ asset, available, cloud, elevenLabsRecovery, quietDone = false }: {
+  asset: MediaAsset; available?: boolean | null; cloud?: CloudService; elevenLabsRecovery?: ElevenLabsRecovery; quietDone?: boolean;
+}) {
   const cancelTask = useProjectStore((s) => s.cancelTask);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const { starting, error } = useStart(asset.id);
@@ -202,11 +230,23 @@ export function TranscriptLine({ asset, available, cloud = false, quietDone = fa
   if (isPreparingMedia(asset) || (transcriptId && asset.status === "failed")) return transcriptId ? <MediaStatusLine name={name} status={savedStatus} /> : null;
   if (available === false) {
     return <MediaStatusLine name={name} status={savedStatus}>
-      <Link to="/settings" className="simple-link">Set up transcription</Link>
+      <Link to="/settings#media" className="simple-link">Set up transcription</Link>
     </MediaStatusLine>;
   }
   // The pause stopped this run and resume starts it again. It reads like Caching paused, with nothing to retry.
   if (paused) return <MediaStatusLine name={name} status={{ text: "Transcription paused", tone: "idle" }} />;
+  if (elevenLabsRecovery && latest?.state === "failed" && latest.errorCode === ELEVENLABS_SIGN_IN_REQUIRED &&
+    elevenLabsRecovery.setup.connection === "browser" &&
+    (!latest.createdAt || (elevenLabsRecovery.setup.browserConnectedAt ?? 0) <= Date.parse(latest.createdAt))) {
+    const { setup, signingIn, error: signInError, signInAgain } = elevenLabsRecovery;
+    const text = signingIn ? "Finish signing in in your browser."
+      : signInError || (setup.canSignIn ? "ElevenLabs needs you to sign in again."
+        : "Sign in to ElevenLabs again on the computer that holds this project.");
+    return <MediaStatusLine name={name} status={{ text, tone: signingIn ? "busy" : "bad" }}>
+      {setup.canSignIn && <button type="button" className="simple-link shrink-0" disabled={signingIn}
+        onClick={() => void signInAgain()}>{signingIn ? "Waiting for sign-in…" : "Sign in again"}</button>}
+    </MediaStatusLine>;
+  }
   const start = () => startTranscription(asset.id);
   const failure = error || (latest?.state === "failed" ? failureReason(latest.error) ?? "Transcription failed." : "");
   const blocked = available === undefined || mediaPaused;
@@ -225,7 +265,7 @@ export function TranscriptLine({ asset, available, cloud = false, quietDone = fa
  * under the name is tucked away (`TranscriptLine` with `quietDone`): it fades in as the card is pointed at or reached
  * by the keyboard. A run, a pause, a failure or transcription that isn't set up take it off, and the line says so.
  */
-export function RetranscribeCorner({ asset, available, cloud = false }: { asset: MediaAsset; available?: boolean | null; cloud?: boolean }) {
+export function RetranscribeCorner({ asset, available, cloud }: { asset: MediaAsset; available?: boolean | null; cloud?: CloudService }) {
   const { starting, error } = useStart(asset.id);
   const { running, latest, paused, mediaPaused } = useTranscriptionRun(asset);
   if (!asset.transcriptId || asset.hasAudio === false || running || starting || paused || mediaPaused || available === false) return null;

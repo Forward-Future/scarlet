@@ -46,6 +46,7 @@ export async function receiveMediaReuse(
       if (existing) return { status: "reused", media: existing };
     }
 
+    const transcription = await importTranscriptionPolicy(ctx);
     const [match] = await findLocalMatches(
       ctx,
       [{ size: body.size, quickHash: body.quickHash, sha256: body.sha256, name: body.name }],
@@ -54,7 +55,6 @@ export async function receiveMediaReuse(
     if (!match || match.status === "missing") return { status: "missing" };
     if (match.status === "need_hash") return { status: "need_hash" };
 
-    const transcription = await importTranscriptionPolicy(ctx);
     const user = localUser(ctx);
     try {
       const media = await ingestMedia(

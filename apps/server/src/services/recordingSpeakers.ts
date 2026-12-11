@@ -328,8 +328,13 @@ export class RecordingSpeakers {
    * A transcript still being aligned is rewritten in place each turn, so its labelled copy waits for the last.
    * `held`: a pause of the project's media work holds the project's transcripts (`transcriptionHeld`), and their
    * labels with them. Paused but not held, a request under way reads these labels, so they are made as a pass's are. */
-  ensure(ctx: Ctx, projectId: string, media: MediaAsset, t: Pick<Transcript, "id" | "speakerAnalysis" | "aligning">, decoded: DecodedRecording | undefined, held: boolean): Promise<void> {
-    if (t.aligning || t.speakerAnalysis?.version === speakerAnalysisVersion || ctx.settings().transcription.provider === "none" ||
+  ensure(ctx: Ctx, projectId: string, media: MediaAsset, t: Pick<Transcript, "id" | "provider" | "speakerAnalysis" | "speakerSource" | "aligning">, decoded: DecodedRecording | undefined, held: boolean): Promise<void> {
+    const canLabel = (transcript: typeof t) => {
+      const { provider, elevenLabs } = ctx.settings().transcription;
+      return !transcript.aligning && !transcript.speakerSource && transcript.speakerAnalysis?.version !== speakerAnalysisVersion &&
+        provider !== "none" && (transcript.provider !== "elevenlabs" || elevenLabs?.labelSpeakers !== false);
+    };
+    if (!canLabel(t) ||
         (!media.hasAudio && media.kind !== "audio") || held || ctx.projectSignal(projectId).aborted) return Promise.resolve();
     const key = JSON.stringify([projectId, media.id, t.id, speakerKey(media)]);
     const running = this.revisions.get(key);
@@ -344,7 +349,7 @@ export class RecordingSpeakers {
         if (!current || current.projectId !== projectId || current.path !== media.path || speakerKey(current) !== speakerKey(media)) return;
         if (linkedTranscriptId(ctx, projectId, media.id, current.transcriptId) !== t.id) return;
         const original = ctx.repos.transcripts.get(t.id);
-        if (!original || original.aligning || original.speakerAnalysis?.version === speakerAnalysisVersion) return;
+        if (!original || !canLabel(original)) return;
         const annotated = labelTranscript(original, turns);
         const id = newId("trs");
         ctx.repos.transcripts.put({ ...annotated, id, projectId, createdAt: new Date().toISOString() });

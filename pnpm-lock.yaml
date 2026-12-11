@@ -221,6 +221,9 @@ importers:
 
   apps/server:
     dependencies:
+      '@elevenlabs/elevenlabs-js':
+        specifier: ^2.82.0
+        version: 2.82.0
       '@hono/node-server':
         specifier: ^2.1.6
         version: 2.1.8(hono@4.13.18)
@@ -460,6 +463,10 @@ packages:
   '@bcoe/v8-coverage@1.0.2':
     resolution: {integrity: sha512-6zABk/ECA/QYSCQ1NGiVwwbQerUCZ+TQbp64Q3AgmfNvurHH0j8TtXa1qbShXA6qqkpAj4V5W8pP6mLe1mcMqA==}
     engines: {node: '>=18'}
+
+  '@elevenlabs/elevenlabs-js@2.82.0':
+    resolution: {integrity: sha512-dK5uWXE3wYot4nQ2LR1cPJsqNYRVeCzdqSzJ1S25PXUW+cplrt3rTknN6RHwXQRyQQjauTTeOdxYdG3ajWAbQw==}
+    engines: {node: '>=18.0.0'}
 
   '@esbuild/aix-ppc64@0.28.2':
     resolution: {integrity: sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==}
@@ -2294,6 +2301,13 @@ snapshots:
       '@babel/helper-validator-identifier': 7.29.7
 
   '@bcoe/v8-coverage@1.0.2': {}
+
+  '@elevenlabs/elevenlabs-js@2.82.0':
+    dependencies:
+      ws: 8.23.1
+    transitivePeerDependencies:
+      - bufferutil
+      - utf-8-validate
 
   '@esbuild/aix-ppc64@0.28.2':
     optional: true

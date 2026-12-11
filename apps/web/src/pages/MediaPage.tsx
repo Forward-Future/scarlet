@@ -180,9 +180,9 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
       document.removeEventListener("visibilitychange", check);
     };
   }, [current?.id, current?.loadRevision]);
-  // Media leaves out the note that transcription runs on this computer; the OpenAI and off notices stay.
+  // Media leaves out the note that transcription runs on this computer; cloud and unavailable notices stay.
   const importTranscription = useImportTranscription();
-  const { available: transcriptionAvailable, notice: importNotice, local } = importTranscription;
+  const { available: transcriptionAvailable, notice: importNotice, local, cloud, elevenLabsRecovery } = importTranscription;
   const notice = local ? "" : importNotice;
   const [pickerError, setPickerError] = useState("");
   // The unreadable file the editor is asked about before it is taken out.
@@ -339,7 +339,7 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
               {/* ↻ Re-transcribe sits just before the Transcribed mark, fading in as the card is pointed at or focused. */}
               {/* Its confirmation is drawn inside the card, so a press there mustn't open the file as the card's own does. */}
               <span className="contents" onClick={e => e.stopPropagation()}>
-                <RetranscribeCorner asset={m} available={transcriptionAvailable} cloud={local === false} />
+                <RetranscribeCorner asset={m} available={transcriptionAvailable} cloud={cloud} />
               </span>
               <div className="media-meta media-card-dur">
                 {/* A file with saved words wears a small captions mark beside its length, named Transcribed on hover. */}
@@ -382,7 +382,7 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
                   onCache={() => { setCacheError(""); caches.start(m.id).catch(e => setCacheError(errorMessage(e))); }} />
                 {/* A file with no audio track has nothing to transcribe. */}
                 {m.hasAudio !== false && (
-                  <TranscriptLine asset={m} available={transcriptionAvailable} cloud={local === false} quietDone />
+                  <TranscriptLine asset={m} available={transcriptionAvailable} cloud={cloud} elevenLabsRecovery={elevenLabsRecovery} quietDone />
                 )}
               </div>
               <AudioTrackPicker media={m} onError={setCacheError} />

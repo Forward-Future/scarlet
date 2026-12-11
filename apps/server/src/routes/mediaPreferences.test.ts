@@ -118,6 +118,20 @@ it("respects cancellation, refusal and changes to the editor’s choices or conn
   expect(await pending()).toEqual([]);
 });
 
+it("names ElevenLabs as the current cloud provider without exposing transcription hints", async () => {
+  app.ctx.env.openaiKey = "test-only";
+  app.ctx.repos.settings.update({ transcription: { provider: "elevenlabs", elevenLabs: { keyterms: ["Private name"] } } });
+  const result = update({ transcriptionProvider: "openai" });
+  const request = await prompt();
+  expect(request).toMatchObject({ preferences: { cloudTranscription: true, changes: [
+    { label: "Speech transcription", before: "ElevenLabs (cloud)", after: "OpenAI Whisper (cloud)" },
+  ] } });
+  expect(JSON.stringify(request)).not.toContain("Private name");
+  await answer(request.id, "deny");
+  await expect(result).rejects.toMatchObject({ status: 403 });
+  expect(app.ctx.settings().transcription.provider).toBe("elevenlabs");
+});
+
 it("discloses cloud transcription and preserves local configuration without exposing it", async () => {
   app.ctx.env.openaiKey = "test-only";
   app.ctx.repos.settings.update({ transcription: { provider: "whispercpp", language: "en", whisperModelPath: root } });

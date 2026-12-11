@@ -19,7 +19,7 @@ import type { AudioTrackSelection, Author, Change, CutAssessment, CutReview, Dia
 import type { EditActionRequest, EditActionResponse, WorkspaceEditSection, WorkspaceStateResponse } from "./workspaceState.js";
 import type { TransitionPack } from "./transitions.js";
 import type { SavedLut } from "./luts.js";
-import type { ActivityEntry, ExpandMediaPathsResponse, MusicReading, TrashedProject, FullRenderKeys, PlaybackCacheStatus, SourceCacheStatus, ProjectDetail, ProjectSummary, CreateProjectRequest, UpdateProjectRequest, Render, RenderFileInfo, RenderRequest, ServerSettings, User, WaveformResponse, RetakeGroup, LocalModelStatus, TelemetryUnavailable, HandoffResponse } from "./api.js";
+import type { ActivityEntry, ExpandMediaPathsResponse, MusicReading, TrashedProject, FullRenderKeys, PlaybackCacheStatus, SourceCacheStatus, ProjectDetail, ProjectSummary, CreateProjectRequest, UpdateProjectRequest, Render, RenderFileInfo, RenderRequest, ServerSettings, User, WaveformResponse, RetakeGroup, LocalModelStatus, ElevenLabsTranscriptionSetup, TelemetryUnavailable, HandoffResponse } from "./api.js";
 import type { AgentHost, RunChoice } from "./agents.js";
 import type { AnswerOptions, CompleteTaskRequest, CreateTaskRequest, RewordTaskRequest, TaskAttachment, Task, TaskEvent, TaskPrompt, TaskSkillDraft } from "./tasks.js";
 import type { KeepEditsRequest, UnkeepEditsRequest, KeptEdit, ApproveResponse, CreateNoteRequest, ProposeChangeRequest, ReviseRequest, UpdateNoteRequest, VersionSummary, DialogueCutsRequest, JoinCrossfades, FlagEditRequest, CutChoicesRequest, StagedCutRevision } from "./changes.js";
@@ -645,10 +645,11 @@ export class ScarletClient extends ClientTransport {
     return this.post<{ note: Note; task?: Task }>(`/projects/${projectId}/notes`, body);
   }
   /** Transcribe a short voice clip (push-to-talk) to text. */
-  speechToText(audio: Blob, opts?: { signal?: AbortSignal }) {
+  speechToText(audio: Blob, opts?: { signal?: AbortSignal; elevenLabsConnection?: string }) {
     const fd = new FormData();
     fd.append("audio", audio, `speech${audioExt(audio)}`);
-    return this.request<{ text: string }>("POST", "/speech", fd, opts?.signal ? { signal: opts.signal } : undefined);
+    return this.request<{ text: string }>("POST", withQuery("/speech", { elevenLabsConnection: opts?.elevenLabsConnection }),
+      fd, opts?.signal ? { signal: opts.signal } : undefined);
   }
   /** Pre-warm the local dictation runtime while the editor speaks. */
   warmSpeech(opts?: { signal?: AbortSignal }) {
@@ -1281,6 +1282,7 @@ export class ScarletClient extends ClientTransport {
       settings: ServerSettings;
       transcriptionAvailable?: boolean;
       transcriptionIssue?: string;
+      elevenLabsTranscription?: ElevenLabsTranscriptionSetup;
       telemetryUnavailable?: TelemetryUnavailable;
       /** Count of real human editing requests across the library (capped at 3), excluding the pre-seeded sample task. */
       editorRequests?: number;
@@ -1298,6 +1300,14 @@ export class ScarletClient extends ClientTransport {
     );
     this.settingsBatch = undefined;
     return result;
+  }
+
+  connectElevenLabs() {
+    return this.post<ElevenLabsTranscriptionSetup>("/settings/elevenlabs/connect", {});
+  }
+
+  disconnectElevenLabs() {
+    return this.post<ElevenLabsTranscriptionSetup>("/settings/elevenlabs/disconnect", {});
   }
 
   // YouTube connection, final-cut chapters & direct upload

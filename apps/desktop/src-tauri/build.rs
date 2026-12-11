@@ -62,7 +62,7 @@ fn stage_linux_sidecars(manifest: &Path, target: &str) {
         let _ = std::fs::remove_file(&to);
         std::os::unix::fs::symlink(from, to).expect("link a staged Linux program");
     };
-    for name in ["scarlet-engine", "whisper-cli", "scarlet-net"] {
+    for name in ["scarlet-engine", "whisper-cli", "scarlet-net", "scarlet-elevenlabs"] {
         link(format!("../../binaries/{name}-{target}"), staged.join(name));
     }
     let cpu = if target == "aarch64-unknown-linux-gnu" { "whisper-cli-arm64" } else { "whisper-cli" };
@@ -98,6 +98,7 @@ fn main() {
     let _ = std::fs::create_dir_all(&dir);
     std::fs::create_dir_all(dir.join("uhm-runtime")).expect("create runtime resources directory");
     std::fs::create_dir_all(dir.join("speaker-runtime")).expect("create speaker runtime directory");
+    std::fs::create_dir_all(dir.join("elevenlabs-notices")).expect("create ElevenLabs notices directory");
     // Motion graphics render in the headless shell that `pnpm desktop:chrome` fetches here. Until then the folder holds a
     // note, the app leaves SCARLET_CHROME unset and the engine looks for an installed Chrome.
     let chrome = dir.join("chrome-headless-shell");
@@ -115,7 +116,7 @@ fn main() {
         }
     }
     build_frames(&manifest, &target);
-    for name in ["scarlet-engine", "ffmpeg", "ffprobe", "whisper-cli", "scarlet-net"] {
+    for name in ["scarlet-engine", "ffmpeg", "ffprobe", "whisper-cli", "scarlet-net", "scarlet-elevenlabs"] {
         let sidecar = dir.join(format!("{name}-{target}{ext}"));
         if !sidecar.exists() {
             println!("cargo:warning=sidecar {} not found; writing an empty placeholder (README.md, Desktop app: `pnpm desktop:ffmpeg` and `build:sea`)", sidecar.display());

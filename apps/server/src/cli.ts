@@ -50,7 +50,7 @@ const HELP = `scarlet-engine <command> [options]
 
 Environment: SCARLET_PORT, SCARLET_DATA, SCARLET_SKILLS_SEED,
              SCARLET_HOST (bind address, default 127.0.0.1),
-             OPENAI_API_KEY (transcription),
+             OPENAI_API_KEY, ELEVENLABS_API_KEY, ELEVENLABS_TRANSCRIPTION_MODEL (transcription),
              FFMPEG_PATH / FFPROBE_PATH,
              YT_DLP_PATH (a yt-dlp to read videos on the web with, in place of the one Scarlet fetches),
              SCARLET_TELEMETRY_ENABLED (false turns off anonymous usage reports; see docs/telemetry.md)`;

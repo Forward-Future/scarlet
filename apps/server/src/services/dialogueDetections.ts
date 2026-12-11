@@ -1,15 +1,16 @@
+import { elevenLabsWorkspaceRevision, selectedElevenLabsModel } from "../transcribe/elevenlabsSetup.js";
 import { labelTranscript, speakerAnalysisVersion, speakerTurnCacheVersion } from "../transcribe/speakerLabels.js";
 import { createHash, randomUUID } from "node:crypto";
 import { rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { heardAudio, heardAudioKey, mediaFilePath, resolveMediaFile, speechActivityOf, speechActivityStart, type HeardAudio } from "@scarlet/render";
-import { isHandOff, type DialogueDetections, type ServerSettings } from "@scarlet/shared";
+import { ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_RETRY_RECORDING, isHandOff, type DialogueDetections, type ServerSettings } from "@scarlet/shared";
 import type { MediaAsset, TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { clip, humanDuration, logId, throttledLog } from "../logText.js";
 import { badRequest, conflict, notFound } from "../errors.js";
 import { UhmDetector } from "../transcribe/uhm.js";
-import { getTranscriptionProvider } from "../transcribe/index.js";
+import { elevenLabsTranscriptionIssue, getTranscriptionProvider } from "../transcribe/index.js";
 import { readAcousticWindow } from "../transcribe/acousticWords.js";
 import { alignmentVersion, readsEnglishSpeech, alignWords } from "../transcribe/wordAlign.js";
 import { BUNDLED_WHISPER_CPP, bundledWhisperModel } from "../transcribe/localModel.js";
@@ -172,7 +173,9 @@ export function dialogueDetector(ctx: Ctx) {
     const file = sourceFile(projectId, media, to);
     // Bump the format for changes to the bundled models, prompt, VAD or detection algorithm.
     const runtime = settings.provider === "whispercpp" ? resolveLocalRuntime(ctx, settings) : undefined;
-    const model = runtime ? await localModelIdentity(runtime) : ["openai", settings.openaiModel];
+    const model = settings.provider === "elevenlabs"
+      ? [settings.provider, selectedElevenLabsModel(ctx, settings)?.id, settings.elevenLabs?.secondaryLanguages, settings.elevenLabs?.keyterms]
+      : runtime ? await localModelIdentity(runtime) : ["openai", settings.openaiModel];
     const identity = [await fileStamp(file), ...model];
     const heard = heardAudioKey(heardAudio(media));
     // The file's path, size and times identify it. Its content hash is finished in the background after import, so a
@@ -194,8 +197,15 @@ export function dialogueDetector(ctx: Ctx) {
       .all(media.id, fingerprint, legacy, from, to) as TimeRange[];
   }
 
+  // Bind every page of a scan to the sign-in that authorized its first page. A sign-in can change
+  // in another engine without a settings update, including while this engine is reading from disk.
+  function scanPolicy() {
+    const policy = ctx.repos.settings.transcriptionPolicy();
+    return { ...policy, workspaceRevision: policy.settings.provider === "elevenlabs" ? elevenLabsWorkspaceRevision(ctx) : undefined };
+  }
+
   async function openPage(projectId: string, media: MediaAsset, from: number, to: number, edit?: ScanEdit,
-    policy = ctx.repos.settings.transcriptionPolicy(), keptSide?: { audioStream?: number; cachedOnly?: true }): Promise<Page> {
+    policy = scanPolicy(), keptSide?: { audioStream?: number; cachedOnly?: true }): Promise<Page> {
     const signal = AbortSignal.any([stops(projectId, edit), policy.signal]);
     signal.throwIfAborted();
     if (edit && !activeEdit(edit)) throw conflict("edit_inactive", "This edit is no longer running.");
@@ -217,12 +227,13 @@ export function dialogueDetector(ctx: Ctx) {
     }
     // A cancelled edit cannot authorize another edit's upload. Completed pages remain shared. A page an edit asked for
     // is kept apart from one nobody asked for, which the pause stops.
-    const key = JSON.stringify([...params, keptSide, ...(policy.settings.provider === "openai" ? [policy.revision, edit] : [!!edit])]);
+    const cloud = policy.settings.provider !== "whispercpp";
+    const key = JSON.stringify([...params, keptSide, ...(cloud ? [policy.revision, policy.workspaceRevision, edit] : [!!edit])]);
     const existing = pending.get(key);
     if (existing) return existing;
     // A local page read ahead of any pass is the page the pass would read: the pass waits for that one, asking for the
     // recording's speakers as its own page would, and reads the page itself only if that one stops, as the pause stops it.
-    const ahead = edit && policy.settings.provider !== "openai" ? pending.get(JSON.stringify([...params, keptSide, false])) : undefined;
+    const ahead = edit && !cloud ? pending.get(JSON.stringify([...params, keptSide, false])) : undefined;
     if (ahead) {
       void ctx.track(ctx.speakers.turns(ctx, projectId, media, undefined, true).catch(error => {
         if (!ctx.mediaSignal(projectId).aborted) ctx.log(`[dialogue] speaker-turns-failed media=${logId(media.id)} project=${logId(projectId)} ${error instanceof Error ? error.message : String(error)}`);
@@ -231,18 +242,38 @@ export function dialogueDetector(ctx: Ctx) {
       return { analyzed: ready, ready, work: ahead.work };
     }
     const provider = getTranscriptionProvider(ctx, undefined, policy, runtime);
-    if (!provider) throw conflict("transcription_unavailable", policy.settings.provider === "openai"
-      ? "Set OPENAI_API_KEY to use OpenAI for dialogue scans." : "The local Whisper runtime is unavailable.");
+    if (provider && provider.workspaceRevision !== policy.workspaceRevision) {
+      throw conflict(ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_RETRY_RECORDING);
+    }
+    if (!provider) {
+      const issue = policy.settings.provider === "elevenlabs" ? elevenLabsTranscriptionIssue(ctx)
+        : policy.settings.provider === "openai" ? "Set OPENAI_API_KEY to use OpenAI for dialogue scans."
+          : "The local transcription runtime is unavailable.";
+      throw conflict("transcription_unavailable", issue ?? "Transcription is unavailable.");
+    }
+    if (edit && policy.workspaceRevision) {
+      // The edit may request the next page through a different engine, separately from its original scan.
+      const attempt = [edit.taskId, edit.startedAt ?? ""];
+      const bound = ctx.db.prepare("SELECT workspace FROM dialogue_scan_workspaces WHERE task_id=? AND started_at=?");
+      const workspace = () => (bound.get(...attempt) as { workspace: string } | undefined)?.workspace;
+      const original = workspace();
+      if (!original) ctx.db.prepare("INSERT OR IGNORE INTO dialogue_scan_workspaces (task_id, started_at, workspace) VALUES (?, ?, ?)")
+        .run(...attempt, policy.workspaceRevision);
+      if ((original ?? workspace()) !== policy.workspaceRevision) throw conflict(ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_RETRY_RECORDING);
+    }
     function checkCloudAuthorization() {
       // Refresh durable state: another engine may have revoked consent, trashed or paused the project, or cancelled this attempt.
       ctx.settings();
       signal.throwIfAborted();
       stops(projectId, edit).throwIfAborted();
+      if (policy.workspaceRevision && elevenLabsWorkspaceRevision(ctx) !== policy.workspaceRevision) {
+        throw conflict(ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_RETRY_RECORDING);
+      }
       if (edit && !activeEdit(edit)) throw conflict("edit_inactive", "This edit is no longer running.");
     }
     const transcribeWindow = async (wav: string, prompt?: string) => {
       const input = { path: wav, tmpDir: ctx.paths.tmp, dialogueWindow: { prompt }, signal };
-      if (provider.name !== "openai") return provider.transcribe(input);
+      if (!cloud) return provider.transcribe(input);
       const revoked = new AbortController();
       const timer = setInterval(() => {
         try { checkCloudAuthorization(); } catch (err) { revoked.abort(err); }
@@ -259,7 +290,7 @@ export function dialogueDetector(ctx: Ctx) {
     // between is no loss: it saves the emissions this page's alignment then reads.
     const work: AudioWork = { mediaId: media.id, kind: "page" };
     const lane = audioLane(ctx);
-    const local = provider.name !== "openai";
+    const local = !cloud;
     // Once the recording has its words, a page a pass asked for reads its minute beside the transcript's reread
     // (pageWhisperLane). Before then it waits for the transcript's Whisper, as a page read ahead of any pass always
     // does: read beside it, the first page came no sooner, and the words 2 to 3 s later.
@@ -392,7 +423,7 @@ export function dialogueDetector(ctx: Ctx) {
         result.speakerIssue = (err as Error).message;
       }
       signal.throwIfAborted();
-      if (provider.name === "openai") checkCloudAuthorization();
+      if (cloud) checkCloudAuthorization();
       // Unaligned pages are served but not saved, so a later scan retries alignment.
       if (!result.speakerIssue && !result.voiceRoleIssue && !unalignedPages.has(result)) {
         ctx.db.prepare("INSERT OR IGNORE INTO dialogue_scan_pages (media_id, fingerprint, start, end, result) VALUES (?, ?, ?, ?, ?)")
@@ -443,9 +474,8 @@ export function dialogueDetector(ctx: Ctx) {
    * the pass asks for the same range, and then reports what it has read so far: what the pass doesn't read isn't shown
    * as read.
    */
-  async function scanRange(projectId: string, media: MediaAsset, from: number, end: number, taskId: string, startedAt: string | undefined, announced: boolean) {
+  async function scanRange(projectId: string, media: MediaAsset, from: number, end: number, taskId: string, startedAt: string | undefined, announced: boolean, policy = scanPolicy()) {
     const edit = scanEdit(projectId, taskId, startedAt);
-    const policy = ctx.repos.settings.transcriptionPolicy();
     const signal = AbortSignal.any([stops(projectId, edit), policy.signal]);
     function currentEdit() {
       if (signal.aborted) return;
@@ -453,7 +483,7 @@ export function dialogueDetector(ctx: Ctx) {
     }
     if (!currentEdit()) throw conflict("edit_inactive", "This edit is no longer running.");
     const saved = await checkpoints(projectId, media, from, end, policy.settings);
-    const key = JSON.stringify([taskId, edit.startedAt, media.id, from, end, policy.revision]);
+    const key = JSON.stringify([taskId, edit.startedAt, media.id, from, end, policy.revision, policy.workspaceRevision]);
     const active = activeScans.get(key);
     if (active) {
       if (announced) active.announce();
@@ -547,9 +577,10 @@ export function dialogueDetector(ctx: Ctx) {
    * pass reads a recording some other way than from its start, it reads by a plan of its own, and the rest wait for it.
    */
   async function prefetch(projectId: string, recordings: MediaAsset[], taskId: string, startedAt?: string) {
+    const policy = scanPolicy();
     for (const media of recordings) {
       if (!media.duration) continue;
-      const { done, dropped } = await scanRange(projectId, media, 0, media.duration, taskId, startedAt, false);
+      const { done, dropped } = await scanRange(projectId, media, 0, media.duration, taskId, startedAt, false, policy);
       await done;
       if (dropped()) return;
     }
@@ -576,7 +607,7 @@ export function dialogueDetector(ctx: Ctx) {
    * over. Only a local reading is made unasked: one sent to a cloud service is paid for by the minute.
    */
   async function scanAhead(projectId: string, media: MediaAsset) {
-    const policy = ctx.repos.settings.transcriptionPolicy();
+    const policy = scanPolicy();
     if (policy.settings.provider !== "whispercpp" || !media.duration || (media.kind !== "audio" && !media.hasAudio)) return;
     const key = `${projectId}/${media.id}`;
     if (readingAhead.has(key)) return;

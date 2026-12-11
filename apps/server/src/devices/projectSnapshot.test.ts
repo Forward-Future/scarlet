@@ -83,7 +83,7 @@ async function recording() {
     await writeFile(join(ctx.paths.media(projectId), "clip.wav"), "fixture");
   }
   source.ctx.repos.projects.putMedia(projectId, { id: "med_audio", kind: "audio", path: "clip.wav", name: "Recording",
-    duration: 1, hasAudio: true, transcriptionOnImport: "openai", transcriptionRevisionOnImport: revision }, "ready");
+    duration: 1, hasAudio: true, transcriptionOnImport: "openai", transcriptionRevisionOnImport: revision, transcriptionWorkspaceOnImport: "old-session" }, "ready");
   return (await snapshot(source.ctx, projectId)).manifest;
 }
 
@@ -97,6 +97,7 @@ it("requires a new transcription request even when the receiver uses the same pr
   const received = ctx.repos.projects.getMedia("med_audio")!;
   expect(received.transcriptionOnImport).toBeUndefined();
   expect(received.transcriptionRevisionOnImport).toBeUndefined();
+  expect(received.transcriptionWorkspaceOnImport).toBeUndefined();
   expect(provider).not.toHaveBeenCalled();
   await transcribeMedia(ctx, task.projectId, received);
   expect(provider).toHaveBeenCalledTimes(1);
@@ -116,11 +117,12 @@ it("rejects active imports and accepts a paused recording left without a worker"
   expect(received.status).toBe("ingesting");
   expect(received.transcriptionOnImport).toBeUndefined();
   expect(received.transcriptionRevisionOnImport).toBeUndefined();
+  expect(received.transcriptionWorkspaceOnImport).toBeUndefined();
 });
 
 it("keeps moved history inert across startup and resumes only the local request automatically", async () => {
   source.ctx.repos.tasks.put({ ...task, id: "tsk_transcribe", kind: "transcribe", agent: "api", state: "failed",
-    context: { mediaId: "med_camera" }, interrupted: true, retryAfter: new Date().toISOString() });
+    context: { mediaId: "med_camera", transcriptionWorkspace: "old-session" }, interrupted: true, retryAfter: new Date().toISOString() });
   const { manifest } = await snapshot(source.ctx, task.projectId);
   const moved = install(manifest, { [task.projectId]: "prj_returned", [task.id]: "tsk_returned" });
   for (const [app, projectId] of [[source, task.projectId], [receiver, moved]] as const) {
@@ -138,6 +140,7 @@ it("keeps moved history inert across startup and resumes only the local request 
     expect(received).not.toHaveProperty(key);
   }
   const transcription = ctx.repos.tasks.get("tsk_transcribe")!;
+  expect(transcription.context.transcriptionWorkspace).toBeUndefined();
   expect(transcription.interrupted).toBeUndefined();
   expect(transcription.retryAfter).toBeUndefined();
   const retry = retryTask(ctx, received.id);

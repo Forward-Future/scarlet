@@ -8,8 +8,9 @@ import { fileInDirectory, heardAudioKey } from "@scarlet/render";
 import { createProject } from "@scarlet/timeline";
 import { createApp } from "../app.js";
 import { createTask, cancelTask } from "./tasks.js";
-import { wordsFromPages } from "./dialogueDetections.js";
+import { sharedDialogueDetector, wordsFromPages } from "./dialogueDetections.js";
 import { accessToken } from "../auth.js";
+import { ElevenLabsProvider } from "../transcribe/elevenlabs.js";
 import { WhisperCppProvider } from "../transcribe/whispercpp.js";
 import { UhmDetector } from "../transcribe/uhm.js";
 import { EmissionFile } from "../transcribe/emissions.js";
@@ -262,6 +263,30 @@ it("rechecks another engine's settings after extraction and before sending audio
   });
   expect((await request("detections", 0)).ok).toBe(false);
   expect(upload).not.toHaveBeenCalled();
+});
+
+it("does not send the next dialogue page to a workspace another engine connected between pages", async () => {
+  const { ctx, peer, project, media } = await cloudScanFixture({ ELEVENLABS_API_KEY: "first", ELEVENLABS_TRANSCRIPTION_MODEL: "recording" });
+  ctx.repos.settings.update({ transcription: { provider: "elevenlabs", language: "en" } });
+  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "api", instruction: "First cut",
+    state: "running", createdBy: { type: "scarlet", name: "Scarlet" } });
+  const upload = vi.spyOn(ElevenLabsProvider.prototype, "transcribe").mockResolvedValue({ segments: [] });
+  ctx.speakers.beside = true;
+  const switchWorkspace = vi.spyOn(ctx.speakers, "awaitedByPass").mockImplementationOnce(async () => {
+    await writeFile(join(peer.paths.root, "elevenlabs.env"), "ELEVENLABS_API_KEY=second\n");
+  });
+  const detector = sharedDialogueDetector(ctx);
+  await detector.prefetch(project.id, [media], task.id);
+  expect(switchWorkspace).toHaveBeenCalledOnce();
+  expect(upload).toHaveBeenCalledOnce();
+  expect(await detector.checkpoints(project.id, media, 0, 180)).toEqual([{ start: 0, end: 60 }]);
+  await expect(sharedDialogueDetector(peer).detect(project.id, media, 58, 118, task.id))
+    .rejects.toMatchObject({ code: "elevenlabs_connection_changed" });
+  expect(upload).toHaveBeenCalledOnce();
+  const fresh = createTask(ctx, { projectId: project.id, kind: "edit", agent: "api", instruction: "New request",
+    state: "running", createdBy: { type: "scarlet", name: "Scarlet" } });
+  await detector.detect(project.id, media, 58, 118, fresh.id);
+  expect(upload).toHaveBeenCalledTimes(2);
 });
 
 it.each(["cancel", "provider"] as const)("aborts an in-flight upload after a peer changes %s", async action => {

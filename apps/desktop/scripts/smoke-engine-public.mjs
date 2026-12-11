@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 const script = fileURLToPath(import.meta.url);
 const mit = readFileSync(new URL("../../../LICENSE", import.meta.url));
+const signInHelper = windows => windows ? "scarlet-elevenlabs.exe" : "scarlet-elevenlabs";
 
 export function inspectPublicPayload(root, windows) {
   const engines = [];
@@ -24,6 +25,7 @@ export function inspectPublicPayload(root, windows) {
   if (engines.length !== 1) throw new Error(`Expected one packaged engine in ${root}, found ${engines.length}`);
   const dir = engines[0];
   if (!windows && dir !== join(root, "Scarlet.app", "Contents", "MacOS")) throw new Error("Missing engine in Scarlet.app/Contents/MacOS");
+  if (!statSync(join(dir, signInHelper(windows))).size) throw new Error("Empty ElevenLabs sign-in helper");
   const resources = windows ? dir : join(root, "Scarlet.app", "Contents", "Resources");
   if (!windows) {
     const helper = "Install-Scarlet-FFmpeg-macOS.sh";
@@ -33,6 +35,7 @@ export function inspectPublicPayload(root, windows) {
   }
   const licenses = join(resources, "licenses");
   if (!readFileSync(join(licenses, "scarlet.txt")).equals(mit)) throw new Error("Packaged Scarlet license differs from the source license");
+  if (!statSync(join(licenses, "elevenlabs", "elevenlabs-cli.txt")).size) throw new Error("Empty ElevenLabs notice");
   const platformNotices = windows ? ["DirectML/LICENSE.txt", "DirectML/LICENSE-CODE.txt", "DirectML/ThirdPartyNotices.txt",
     "Vulkan-Headers/MIT.txt", "Vulkan-Headers/NOTICE.txt"] : [];
   for (const file of ["node.txt", "javascript.txt", "rust.txt", ...platformNotices]) {
@@ -67,6 +70,7 @@ function checkInstallers(installers, tools) {
         run("7z", ["x", "-y", "-bso0", `-o${payload}`, installer]);
       }
       const engineDir = inspectPublicPayload(payload, windows);
+      run(join(engineDir, signInHelper(windows)), ["onboard", "init", "--help"]);
       console.log(`Verified notices and absence of media tools in ${matches[0]}`);
       // Use the MSI's real installation layout to exercise the Windows engine once.
       if (!windows || suffix === ".msi") run(process.execPath, [join(dirname(script), "smoke-engine.mjs"), engineDir, tools]);
