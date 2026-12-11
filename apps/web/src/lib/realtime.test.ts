@@ -475,3 +475,15 @@ it("distinguishes automatic device updates from a manual refresh", () => {
   dispatchWsEvent({ type: "devices.updated" });
   expect(refresh).toHaveBeenCalledWith(expect.objectContaining({ detail: "devices.updated" }));
 });
+
+it("refreshes local settings only after media preference approval, not on every prompt", () => {
+  const refresh = vi.fn();
+  const load = vi.spyOn(useHostsStore.getState(), "load").mockResolvedValue();
+  window.addEventListener("scarlet:media-preferences", refresh);
+  onTestFinished(() => window.removeEventListener("scarlet:media-preferences", refresh));
+  dispatchWsEvent({ type: "media_import_access.updated" });
+  expect(refresh).not.toHaveBeenCalled();
+  dispatchWsEvent({ type: "media_import_access.updated", preferencesChanged: true });
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(load).toHaveBeenCalledOnce();
+});

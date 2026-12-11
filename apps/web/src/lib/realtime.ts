@@ -72,6 +72,10 @@ export function dispatchWsEvent(ev: WsEvent) {
   switch (ev.type) {
     case "media_import_access.updated":
       window.dispatchEvent(new Event("scarlet:media-import-access"));
+      if (ev.preferencesChanged && (!activeDevice || showsThisComputer())) {
+        void useHostsStore.getState().load();
+        window.dispatchEvent(new Event("scarlet:media-preferences"));
+      }
       return;
     case "media.import.checking":
       reportImportCheck(ev.importId, ev.fraction);

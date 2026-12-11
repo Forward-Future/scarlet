@@ -24,6 +24,8 @@ Settings → Models & accounts (combined from Accounts and Models on 2026-12-07;
 
 Image generation lists each available image generator once. Automatic shows the generator it will use. The chat models that can ask it to make an image stay out of this list.
 
+An external tool can request changes to Hearing, Vision, Image generation and Speech transcription. A local permission dialog shows the project, each current and requested choice, and the effect on all projects on this computer. Cloud transcription warns that audio goes to OpenAI. Apply changes approves only the displayed request. Deny, dismissal and expiration leave the settings unchanged.
+
 The `Providers` card (`ProviderSettings`, `#hosts`, added 2026-12-07) lists subscription providers under `Sign in` above `Other providers`. A green dot means the provider is connected. The button for a connected subscription says `Switch account` (2026-12-10). When two or more providers still have updates to start, `Update all` appears beside `Sign in`. It updates them one at a time and shows any problem on that provider’s row. Each provider keeps its own `Update` button. You can start individual updates together here or in the model selector. Both places show the same progress for each provider.
 
 Settings › Usage › Tokens opens on “All computers” when computers are linked (the editor’s choice on 2026-12-10). The computer picker filters the total, daily chart and breakdowns together. In the combined view each project names its computer. A moved run counts once, on the computer with the active project when both copies are available. Offline computers stay in the picker with a Reconnect option in the report, and only available reports count toward the total. Plan limits stay separate.

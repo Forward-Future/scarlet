@@ -102,7 +102,12 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
       .then((r) => show(r.settings))
       .catch((e) => setError(errorMessage(e)));
   };
-  useEffect(() => void load(), []);
+  useEffect(() => {
+    const refresh = () => void load();
+    refresh();
+    window.addEventListener("scarlet:media-preferences", refresh);
+    return () => window.removeEventListener("scarlet:media-preferences", refresh);
+  }, []);
 
   const tr = settings?.transcription;
   const localModel = tr ? (tr.localModel ?? localStatus?.selected ?? selectedLocalModel(tr)) : "whispercpp";
@@ -357,6 +362,11 @@ export function SettingsPage() {
   const learn = useMatch("/settings/learn");
   const [revision, setRevision] = useState(0);
   useEffect(() => {
+    const refresh = () => setRevision(n => n + 1);
+    window.addEventListener("scarlet:media-preferences", refresh);
+    return () => window.removeEventListener("scarlet:media-preferences", refresh);
+  }, []);
+  useEffect(() => {
     const selector = target ?? (hash === "#import-export" || hash === "#hosts" || hash === "#parallel" ? hash : null);
     const container = page.current;
     if (!container || !selector) return;
@@ -481,7 +491,7 @@ export function SettingsPage() {
             {tab === "models" && (
               <>
                 <ModelSettings />
-                <TaskModelsSettings />
+                <SettingsRevision.Provider value={revision}><TaskModelsSettings /></SettingsRevision.Provider>
                 <ProviderSettings />
                 <YouTubeSettings />
               </>
