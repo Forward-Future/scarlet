@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Stats } from "node:fs";
+import type { BigIntStats } from "node:fs";
 import { lstat, opendir, realpath } from "node:fs/promises";
 import { basename, join, parse, relative, resolve } from "node:path";
 import type { WatchedFileResult, WatchedFolder } from "@scarlet/shared";
@@ -23,17 +23,18 @@ type Entry = { name: string; identity: string; version: string };
 type Scan = { pending: Map<string, number>; nextCheck: number; directoryStamp?: string; fullScanAt?: number };
 
 // Remember a file even after its project media is removed. A replacement at the same path is a new arrival.
-// Filesystems without inode numbers use the name and birth time instead.
-function identity(info: Stats, name: string) {
-  return JSON.stringify([info.dev, info.ino || name, info.birthtimeMs]);
+// NTFS can assign adjacent file IDs above Number.MAX_SAFE_INTEGER in the same clock tick.
+// Keep all 64 bits through every check. Filesystems without inode numbers fall back to the name.
+function identity(info: BigIntStats, name: string) {
+  return JSON.stringify([String(info.dev), info.ino ? String(info.ino) : name, String(info.birthtimeNs)]);
 }
-function version(info: Stats, name: string) {
-  return JSON.stringify([name, info.size, info.mtimeMs, info.ctimeMs]);
+function version(info: BigIntStats, name: string) {
+  return JSON.stringify([name, String(info.size), String(info.mtimeNs), String(info.ctimeNs)]);
 }
 
 async function inspect(folder: string, expected?: string) {
   const canonical = await realpath(folder);
-  const info = await lstat(folder);
+  const info = await lstat(folder, { bigint: true });
   const key = identity(info, folder);
   if (!info.isDirectory() || relative(folder, canonical) !== "" || (expected && key !== expected)) throw forbidden(REPLACED);
   return { key, stamp: version(info, folder) };
@@ -48,11 +49,11 @@ async function children(folder: string, signal: AbortSignal) {
     const name = entry.name;
     if (!entry.isFile() || /^[.~]/.test(name) || !isLocalMediaName(name) ||
         /[._-](?:part|partial|tmp|temp|crdownload|download|filepart|uploading|incomplete)\.[^.]+$/i.test(name)) continue;
-    const info = await lstat(join(folder, name)).catch(error => {
+    const info = await lstat(join(folder, name), { bigint: true }).catch(error => {
       if (error.code !== "ENOENT") throw error;
     });
     // A hard link can also refer to a file the editor never put in this folder.
-    if (info?.isFile() && info.nlink === 1) files.push({ name, identity: identity(info, name), version: version(info, name) });
+    if (info?.isFile() && info.nlink === 1n) files.push({ name, identity: identity(info, name), version: version(info, name) });
   }
   return files;
 }
@@ -233,17 +234,22 @@ class WatchedFolders {
   private async import(watch: Row, entry: Entry, signal: AbortSignal, check: () => void) {
     const { ctx } = this;
     const path = join(watch.folder, entry.name);
-    const same = (info: Stats) => info.isFile() && info.nlink === 1 &&
-      identity(info, entry.name) === entry.identity && version(info, entry.name) === entry.version;
+    const unchanged = async () => {
+      const info = await lstat(path, { bigint: true }).catch(() => undefined);
+      return info?.isFile() && info.nlink === 1n &&
+        identity(info, entry.name) === entry.identity && version(info, entry.name) === entry.version;
+    };
     let result: WatchedFileResult;
     try {
       const original = await fileIdentity(path);
-      if (!same(original.info)) return;
+      if (!await unchanged()) return;
       const file = checkedFile(path, original, check);
       const verify = async (linkedPath?: string) => {
         check();
         await inspect(watch.folder, watch.identity);
         await file.verify(linkedPath);
+        if (!await unchanged()) throw forbidden("The file changed during import.");
+        check();
       };
       const user = localUser(ctx);
       const { media } = await importApprovedMedia(ctx, { id: watch.project_id }, { ...file, verify }, user.id,
@@ -253,8 +259,7 @@ class WatchedFolders {
       check();
       await inspect(watch.folder, watch.identity);
       // The exporter resumed writing or replaced the file during ingest. Let the next poll start the quiet interval again.
-      const info = await lstat(path).catch(() => undefined);
-      if (!info || !same(info)) return;
+      if (!await unchanged()) return;
       result = { name: entry.name, at: Date.now(), error: FAILED };
     }
     ctx.db.transaction(() => {
