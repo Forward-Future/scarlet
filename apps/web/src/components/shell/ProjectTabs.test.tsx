@@ -30,9 +30,9 @@ afterEach(async () => {
 });
 
 async function render(props: Partial<ComponentProps<typeof ProjectTabs>> = {}) {
-  const callbacks = { onSelect: vi.fn(), onClose: vi.fn(), onReorder: vi.fn(), onGrid: vi.fn(), onPlayAll: vi.fn(), onProjects: vi.fn() };
+  const callbacks = { onSelect: vi.fn(), onClose: vi.fn(), onReorder: vi.fn(), onGrid: vi.fn(), onProjects: vi.fn() };
   await act(async () => root.render(<>
-    <ProjectTabs tabs={[first, second]} activeKey="a" grid={false} allPlaying={false}
+    <ProjectTabs tabs={[first, second]} activeKey="a" grid={false}
       available={[first, second, offline, paused]} {...callbacks} {...props} />
     <InstantTips within="body" />
   </>));
@@ -192,18 +192,20 @@ it("keeps a long project menu outside the tab strip, inside the viewport and rea
   expect(document.activeElement).toBe(open);
 });
 
-it("offers the grid and controls playback together only with multiple grid panes", async () => {
-  const actions = () => Array.from(container.querySelectorAll<HTMLButtonElement>(".project-tabs-actions button"));
+it("keeps the plus menu without a tab row for one project or in grid mode", async () => {
+  const actions = () => Array.from(container.querySelectorAll<HTMLButtonElement>(".project-grid-controls button"));
   const { onGrid } = await render({ tabs: [first] });
-  expect(actions().map(button => button.textContent)).toEqual(["Grid"]);
-  await act(async () => actions()[0]!.click());
+  expect(container.querySelector("header, [role=tablist]")).toBeNull();
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Open project in a tab"]')!.click());
+  const grid = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(b => b.textContent === "Grid");
+  await act(async () => grid!.click());
   expect(onGrid).toHaveBeenCalledOnce();
   await render({ grid: true, tabs: [first] });
-  expect(actions().map(button => button.textContent)).toEqual(["Tabs"]);
-  const { onPlayAll } = await render({ grid: true });
-  expect(actions().map(button => button.textContent)).toEqual(["Play all", "Tabs"]);
+  expect(actions().map(button => button.textContent || button.getAttribute("aria-label"))).toEqual(["Back to editor", "Add project to grid"]);
+  const multi = await render({ grid: true });
+  expect(container.querySelector('.project-tabs, [role="tablist"]')).toBeNull();
+  expect(container.querySelector('header.project-grid-controls [aria-label="Add project to grid"]')).toBeTruthy();
+  expect(actions().map(button => button.textContent || button.getAttribute("aria-label"))).toEqual(["Back to editor", "Add project to grid"]);
   await act(async () => actions()[0]!.click());
-  expect(onPlayAll).toHaveBeenCalledOnce();
-  await render({ grid: true, allPlaying: true });
-  expect(actions()[0]!.textContent).toBe("Pause all");
+  expect(multi.onGrid).toHaveBeenCalledOnce();
 });

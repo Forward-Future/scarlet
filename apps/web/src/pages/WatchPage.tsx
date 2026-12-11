@@ -538,7 +538,8 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   useLayoutEffect(() => { if (!selectedEdit) setReach(undefined); }, [selectedEdit]);
   const playingBefore = before && !framing;
   const [expanded, setExpanded] = useState(false);
-  const returnToGrid = useContext(ProjectDeskContext)?.returnToGrid;
+  const desk = useContext(ProjectDeskContext);
+  const returnToGrid = desk?.returnToGrid;
   // Marks drawn on the picture for the message in the box. M, or a tool over the picture, marks the frame under the
   // playhead.
   const canMark = !!simple.onPick && playable && !playingBefore && !framing && !expanded;
@@ -812,6 +813,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
 
   const showMarkTools = !expanded && !!simple.onPick && (source || cut || change || draftVersion);
   const showVersionSwitcher = !expanded && (simple.versions ?? (!source && !!current.project.head));
+  const projectMenu = !expanded && desk?.singleProjectMenu;
   const showProjectInfo = !expanded && !simple.hasTopHeader && !!current.project.name;
   const topDrag = !expanded && !simple.hasTopHeader;
   const mockCanvasAspect = IS_MOCK && !source ? settings.width / settings.height : undefined;
@@ -971,7 +973,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
       data-idle={(expanded && controlsIdle) || undefined}
       onPointerMove={expanded ? wakeFullscreenControls : undefined}
       onPointerDown={expanded ? wakeFullscreenControls : undefined}>
-      {(showMarkTools || showVersionSwitcher || showProjectInfo) ? (
+      {(showMarkTools || showVersionSwitcher || showProjectInfo || projectMenu) ? (
         <div className="stage-topbar" data-tauri-drag-region={topDrag ? "deep" : undefined}>
           <span className="stage-topbar-start">
             {showMarkTools && <PictureMarkTools projectId={current.id} enabled={canMark} onStart={markFrame} />}
@@ -983,6 +985,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
           )}
           <span className="stage-topbar-end">
             {showVersionSwitcher && <VersionSwitcher onSwitched={simple.onVersionSwitched} />}
+            {projectMenu}
           </span>
         </div>
       ) : topDrag && (

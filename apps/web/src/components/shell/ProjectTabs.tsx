@@ -12,14 +12,12 @@ interface ProjectTabsProps {
   tabs: ProjectTab[];
   activeKey: string;
   grid: boolean;
-  allPlaying: boolean;
   fromGrid?: boolean;
   available: ProjectTab[];
   onSelect: (tab: ProjectTab) => void;
   onClose: (tab: ProjectTab) => void;
   onReorder: (from: string, to: string) => void;
   onGrid: () => void;
-  onPlayAll: () => void;
   onProjects: () => void;
 }
 
@@ -47,11 +45,13 @@ function Status({ tab }: { tab: ProjectTab }) {
   </>;
 }
 
-function OpenProjectMenu({ tabs, available, onSelect, onProjects }: Pick<ProjectTabsProps, "tabs" | "available" | "onSelect" | "onProjects">) {
+function OpenProjectMenu({ tabs, grid, fromGrid, available, onSelect, onProjects, onGrid, onClose }: ProjectTabsProps) {
   const open = new Set(tabs.map(tab => tab.key));
   const choices = available.filter(tab => !open.has(tab.key));
-  return <Dropdown label="Open project in a tab" align="right" floating width={290}
-    button={<span className="btn-icon" title="Open project in a tab"><Icon name="plus" size={16} /></span>}>
+  const single = !grid && tabs.length === 1 ? tabs[0] : undefined;
+  const label = grid ? "Add project to grid" : "Open project in a tab";
+  return <Dropdown label={label} align="right" floating width={290}
+    button={<span className="btn-icon project-add" title={label}><Icon name="plus" size={16} /></span>}>
     {close => <>
       <MenuItem onClick={() => { close(); onProjects(); }}><Icon name="folder" size={16} />All projects</MenuItem>
       {choices.length > 0 && <div className="my-1 border-t border-line" />}
@@ -64,11 +64,16 @@ function OpenProjectMenu({ tabs, available, onSelect, onProjects }: Pick<Project
         </span>
         <Status tab={tab} />
       </MenuItem>)}
+      {single && <>
+        <div role="separator" className="my-1 border-t border-line" />
+        <MenuItem onClick={() => { close(); onGrid(); }}><Icon name="library" size={16} />{fromGrid ? "Back to grid" : "Grid"}</MenuItem>
+        <MenuItem onClick={() => { close(); onClose(single); }}><Icon name="x" size={16} />Close project</MenuItem>
+      </>}
     </>}
   </Dropdown>;
 }
 
-export function ProjectTabs({ tabs, activeKey, grid, allPlaying, fromGrid, available, onSelect, onClose, onReorder, onGrid, onPlayAll, onProjects }: ProjectTabsProps) {
+function TabList({ tabs, activeKey, onSelect, onClose, onReorder }: ProjectTabsProps) {
   const strip = useRef<HTMLDivElement>(null);
   const activeIndex = tabs.findIndex(tab => tab.key === activeKey);
   const drag = useRef<{ start: number; from: string; target?: string } | null>(null);
@@ -93,7 +98,7 @@ export function ProjectTabs({ tabs, activeKey, grid, allPlaying, fromGrid, avail
       row.removeEventListener("wheel", scroll);
       observer.disconnect();
     };
-  }, [activeIndex, activeKey, grid, tabs.length]);
+  }, [activeIndex, activeKey, tabs.length]);
 
   function focusTab(index: number) {
     strip.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[index]?.focus();
@@ -145,48 +150,60 @@ export function ProjectTabs({ tabs, activeKey, grid, allPlaying, fromGrid, avail
     if (drop && moving?.target && moving.target !== moving.from) onReorder(moving.from, moving.target);
   }
 
+  return <div className="project-tabs-scroll" role="tablist" aria-label="Open projects" ref={strip}>
+    {tabs.map((tab, index) => {
+      const active = tab.key === activeKey;
+      const status = [tab.device && deviceName(tab.device), tabStatus(tab)].filter(Boolean).join(" · ");
+      return <div key={tab.key} className="project-tab" data-project-tab={tab.key} data-active={active}
+        data-insert={insertion?.key === tab.key ? insertion.after ? "after" : "before" : undefined}
+        data-tauri-drag-region="false">
+        <button type="button" role="tab" aria-label={tab.name} aria-description={status || undefined}
+          title={[tab.name, status].filter(Boolean).join(" · ")} aria-selected={active} tabIndex={active ? 0 : -1}
+          onKeyDown={event => navigate(event, index)}
+          onPointerDown={event => {
+            dragged.current = false;
+            if (event.button !== 0 || event.pointerType === "touch") return;
+            drag.current = { start: event.clientX, from: tab.key };
+            event.currentTarget.setPointerCapture?.(event.pointerId);
+          }}
+          onPointerMove={move} onPointerUp={() => endDrag(true)}
+          onPointerCancel={() => endDrag(false)} onLostPointerCapture={() => endDrag(false)}
+          onClick={event => {
+            blurOnPointerClick(event);
+            if (!dragged.current || !event.detail) onSelect(tab);
+          }}>
+          <Poster tab={tab} /><span className="project-tab-name">{tab.name}</span><Status tab={tab} />
+        </button>
+        <button type="button" className="project-tab-close" aria-label={`Close ${tab.name} tab`} title={`Close ${tab.name} tab`}
+          onClick={event => {
+            if (!event.detail) focusAfterClose(index);
+            onClose(tab);
+          }}><Icon name="x" size={12} /></button>
+      </div>;
+    })}
+  </div>;
+}
+
+export function ProjectTabs(props: ProjectTabsProps) {
+  const { tabs, grid, fromGrid, onGrid } = props;
+  const menu = <OpenProjectMenu {...props} />;
+  function toggleGrid(event: React.MouseEvent<HTMLButtonElement>) {
+    blurOnPointerClick(event);
+    onGrid();
+  }
+  if (grid) return <header className="project-grid-controls" data-tauri-drag-region="deep">
+    <button type="button" className="project-grid-back" title="Back to editor" onClick={toggleGrid}>
+      <Icon name="chevron" size={15} />Back to editor
+    </button>
+    {menu}
+  </header>;
+  if (tabs.length <= 1) return menu;
   return <header className="project-tabs" data-tauri-drag-region="deep">
-    <div className="project-tabs-scroll" role="tablist" aria-label="Open projects" ref={strip}>
-      {tabs.map((tab, index) => {
-        const active = tab.key === activeKey;
-        const status = [tab.device && deviceName(tab.device), tabStatus(tab)].filter(Boolean).join(" · ");
-        return <div key={tab.key} className="project-tab" data-project-tab={tab.key} data-active={active}
-          data-insert={insertion?.key === tab.key ? insertion.after ? "after" : "before" : undefined}
-          data-tauri-drag-region="false">
-          <button type="button" role="tab" aria-label={tab.name} aria-description={status || undefined}
-            title={[tab.name, status].filter(Boolean).join(" · ")} aria-selected={active} tabIndex={active ? 0 : -1}
-            onKeyDown={event => navigate(event, index)}
-            onPointerDown={event => {
-              dragged.current = false;
-              if (event.button !== 0 || event.pointerType === "touch") return;
-              drag.current = { start: event.clientX, from: tab.key };
-              event.currentTarget.setPointerCapture?.(event.pointerId);
-            }}
-            onPointerMove={move} onPointerUp={() => endDrag(true)}
-            onPointerCancel={() => endDrag(false)} onLostPointerCapture={() => endDrag(false)}
-            onClick={event => {
-              blurOnPointerClick(event);
-              if (!dragged.current || !event.detail) onSelect(tab);
-            }}>
-            <Poster tab={tab} /><span className="project-tab-name">{tab.name}</span><Status tab={tab} />
-          </button>
-          <button type="button" className="project-tab-close" aria-label={`Close ${tab.name} tab`} title={`Close ${tab.name} tab`}
-            onClick={event => {
-              if (!event.detail) focusAfterClose(index);
-              onClose(tab);
-            }}><Icon name="x" size={12} /></button>
-        </div>;
-      })}
-    </div>
-    <OpenProjectMenu tabs={tabs} available={available} onSelect={onSelect} onProjects={onProjects} />
+    <TabList {...props} />
+    {menu}
     <div className="project-tabs-actions">
-      {grid && tabs.length > 1 && <button type="button" className="project-play-all" title={allPlaying ? "Pause all visible projects" : "Play all visible projects"}
-        onClick={event => { blurOnPointerClick(event); onPlayAll(); }}>
-        <Icon name={allPlaying ? "pause" : "play"} size={13} />{allPlaying ? "Pause all" : "Play all"}
-      </button>}
-      <button type="button" title={grid ? "Return to tabs" : fromGrid ? "Back to grid" : "Show up to four projects in a grid"} aria-pressed={grid}
-        onClick={event => { blurOnPointerClick(event); onGrid(); }}>
-        <Icon name={grid ? "stack" : "library"} size={15} />{grid ? "Tabs" : fromGrid ? "Back to grid" : "Grid"}
+      <button type="button" title={fromGrid ? "Back to grid" : "Show up to four projects in a grid"} onClick={toggleGrid}>
+        <Icon name="library" size={15} />{fromGrid ? "Back to grid" : "Grid"}
       </button>
     </div>
   </header>;

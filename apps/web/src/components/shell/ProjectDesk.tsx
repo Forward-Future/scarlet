@@ -127,7 +127,6 @@ function TabbedProjects() {
   const visibleKeys = visible.map(t => t.key);
   const session = { tabs, places, grid: saved.grid, fromGrid: saved.fromGrid, visible: visibleKeys };
   const active = tabs.find(t => t.key === key);
-  const anyPlaying = visible.some(t => playing.has(t.key));
 
   // A project opened from the library joins the existing row. Switching computers reloads the window.
   useLayoutEffect(() => {
@@ -217,44 +216,44 @@ function TabbedProjects() {
     }
   }
 
-  function play(targets: ProjectTab[], start: boolean) {
+  function playSelected(start: boolean) {
     const command = { sequence: ++sequence.current, playing: start };
-    setCommands(prev => {
-      const next = new Map(prev);
-      for (const tab of targets) next.set(tab.key, command);
-      return next;
-    });
+    setCommands(prev => new Map(prev).set(key, command));
   }
+
   // Selecting a project on another computer reloads the window. Carry that click across once.
   useEffect(() => {
     try {
       const target = sessionStorage.getItem(playAfterSwitch);
       if (!target) return;
       sessionStorage.removeItem(playAfterSwitch);
-      if (grid && active && target === key) play([active], true);
+      if (grid && active && target === key) playSelected(true);
     } catch { /* Session storage is optional. */ }
   }, []);
 
   useHotkeys(event => {
     if (!grid || !active || !matchesShortcut(event, "playPause")) return;
     event.preventDefault();
-    if (!event.repeat) play([active], !playing.has(key));
+    if (!event.repeat) playSelected(!playing.has(key));
   });
 
+  const showTabs = !grid && tabs.length > 1;
+  const controls = <ProjectTabs tabs={tabs} activeKey={key} grid={grid} fromGrid={saved.fromGrid}
+    available={[...catalog.values()]}
+    onSelect={tab => select(tab, grid)}
+    onClose={close}
+    onReorder={(from, to) => {
+      const ordered = reorderTabs(tabs, from, to);
+      change({ ...session, tabs: ordered, visible: gridTabs(ordered, key, []).map(t => t.key) });
+    }}
+    onGrid={() => active && select(active, !grid)}
+    onProjects={() => { leavingForLibrary(); void navigate("/"); }} />;
   return <>
-    <ProjectTabs tabs={tabs} activeKey={key} grid={grid} fromGrid={saved.fromGrid} allPlaying={anyPlaying}
-      available={[...catalog.values()]}
-      onSelect={tab => select(tab, grid && !tabs.some(t => t.key === tab.key))}
-      onClose={close}
-      onReorder={(from, to) => {
-        const ordered = reorderTabs(tabs, from, to);
-        change({ ...session, tabs: ordered, visible: gridTabs(ordered, key, []).map(t => t.key) });
-      }}
-      onGrid={() => active && select(active, !grid)} onPlayAll={() => play(visible, !anyPlaying)}
-      onProjects={() => { leavingForLibrary(); void navigate("/"); }} />
+    {showTabs && controls}
     <div className="project-desk-body" data-grid={grid || undefined}>
       <div className="project-desk-editor">
         <ProjectDeskContext.Provider value={{
+          singleProjectMenu: !grid && !showTabs && controls,
           expandGrid: grid ? () => change({ ...session, grid: false, fromGrid: true }) : undefined,
           returnToGrid: !grid && saved.fromGrid && active ? () => select(active, true) : undefined,
           leavingForLibrary, reportStatus,
@@ -262,47 +261,52 @@ function TabbedProjects() {
           <ProjectLayout tabbed />
         </ProjectDeskContext.Provider>
       </div>
-      {grid && <div className="project-grid" data-count={visible.length} role="group" aria-label="Project previews">
-        {visible.map(tab => {
-          const selected = tab.key === key;
-          const choose = () => select(tab, true);
-          return <section key={tab.key} className="project-monitor" data-selected={selected} aria-label={tab.name}>
-            <header>
-              <button className="project-monitor-name" type="button" onClick={e => { blurOnPointerClick(e); choose(); }} aria-pressed={selected}
-                title={'Edit ' + tab.name + (tab.device ? ' · ' + deviceName(tab.device) : '')}>
-                <span>{tab.name}</span>
-                {tab.offline ? <small>Offline</small> : <>
-                  {tab.activity?.some(a => !a.paused) && <span className="project-activity-mark" data-state="working" aria-label="Working" />}
-                  {!!tab.pendingChanges && <small>{tab.pendingChanges} to review</small>}
-                </>}
-              </button>
-              <button type="button" className="btn-icon" title={'Expand ' + tab.name} aria-label={'Expand ' + tab.name}
-                onClick={e => { blurOnPointerClick(e); select(tab, false); }}><Icon name="fullscreen" /></button>
-            </header>
-            <GridPreview cache={previews.current} projectId={tab.id} device={tab.device} revision={tab.head ?? tab.updatedAt}
-              name={tab.name} initialTime={places.get(tab.key)?.time ?? 0} speed={places.get(tab.key)?.speed}
-              onSelect={start => {
-                if (tab.device === device) return choose();
-                if (start) {
-                  try { sessionStorage.setItem(playAfterSwitch, tab.key); }
-                  catch { /* Still open the project if storage is unavailable. */ }
-                }
-                choose();
-                return "reloading";
-              }} playback={commands.get(tab.key)}
-              onTime={time => {
-                places.set(tab.key, { time, speed: places.get(tab.key)?.speed });
-                if (selected && useProjectStore.getState().current?.id === id) usePlayerStore.getState().setTime(time);
-              }}
-              onPlaying={value => setPlaying(prev => {
-                if (prev.has(tab.key) === value) return prev;
-                const next = new Set(prev);
-                if (value) next.add(tab.key);
-                else next.delete(tab.key);
-                return next;
-              })} />
-          </section>;
-        })}
+      {grid && <div className="project-grid-stage" data-tauri-drag-region>
+        {controls}
+        <div className="project-grid" data-count={visible.length} role="group" aria-label="Project previews" data-tauri-drag-region>
+          {visible.map(tab => {
+            const selected = tab.key === key;
+            const choose = () => select(tab, true);
+            return <section key={tab.key} className="project-monitor" data-selected={selected} aria-label={tab.name}>
+              <header>
+                <button className="project-monitor-name" type="button" onClick={e => { blurOnPointerClick(e); choose(); }} aria-pressed={selected}
+                  title={'Edit ' + tab.name + (tab.device ? ' · ' + deviceName(tab.device) : '')}>
+                  <span>{tab.name}</span>
+                  {tab.offline ? <small>Offline</small> : <>
+                    {tab.activity?.some(a => !a.paused) && <span className="project-activity-mark" data-state="working" aria-label="Working" />}
+                    {!!tab.pendingChanges && <small>{tab.pendingChanges} to review</small>}
+                  </>}
+                </button>
+                <button type="button" className="btn-icon" title={'Expand ' + tab.name} aria-label={'Expand ' + tab.name}
+                  onClick={e => { blurOnPointerClick(e); select(tab, false); }}><Icon name="fullscreen" /></button>
+                <button type="button" className="project-tab-close" title={`Close ${tab.name}`} aria-label={`Close ${tab.name}`}
+                  onClick={() => close(tab)}><Icon name="x" size={12} /></button>
+              </header>
+              <GridPreview cache={previews.current} projectId={tab.id} device={tab.device} revision={tab.head ?? tab.updatedAt}
+                name={tab.name} initialTime={places.get(tab.key)?.time ?? 0} speed={places.get(tab.key)?.speed}
+                onSelect={start => {
+                  if (tab.device === device) return choose();
+                  if (start) {
+                    try { sessionStorage.setItem(playAfterSwitch, tab.key); }
+                    catch { /* Still open the project if storage is unavailable. */ }
+                  }
+                  choose();
+                  return "reloading";
+                }} playback={commands.get(tab.key)}
+                onTime={time => {
+                  places.set(tab.key, { time, speed: places.get(tab.key)?.speed });
+                  if (selected && useProjectStore.getState().current?.id === id) usePlayerStore.getState().setTime(time);
+                }}
+                onPlaying={value => setPlaying(prev => {
+                  if (prev.has(tab.key) === value) return prev;
+                  const next = new Set(prev);
+                  if (value) next.add(tab.key);
+                  else next.delete(tab.key);
+                  return next;
+                })} />
+            </section>;
+          })}
+        </div>
       </div>}
     </div>
   </>;

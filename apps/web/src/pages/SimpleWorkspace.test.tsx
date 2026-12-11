@@ -5409,6 +5409,15 @@ it("says in an empty chat that editing can start while the video caches, and sto
   expect(composer.props?.welcome).toBe(true);
 });
 
+it("keeps the single project's add button at the right end of the player controls", async () => {
+  const desk = { singleProjectMenu: <button className="project-add">+</button>, leavingForLibrary: vi.fn(), reportStatus: vi.fn() };
+  await act(async () => root.render(<MemoryRouter><ProjectDeskContext.Provider value={desk}>
+    <SimpleWorkspace />
+  </ProjectDeskContext.Provider></MemoryRouter>));
+  expect(container.querySelector(".simple-header .project-add")).toBeNull();
+  expect(container.querySelector(".stage-topbar-end > .project-add:last-child")).toBeTruthy();
+});
+
 it("offers Versions over the footage as soon as a video has loaded, before any edit", async () => {
   vi.spyOn(api, "branches").mockResolvedValue({ branches: [{ name: "main", head: null, settings: data.project.settings }] });
   const loading = data.media.map(m => m.kind === "video" ? { ...m, status: "ingesting" as const } : m);
