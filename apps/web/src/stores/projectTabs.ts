@@ -2,7 +2,7 @@ import { fullRenderContext, type ProjectSummary } from "@scarlet/shared";
 import { projectAddress } from "../lib/deviceScope";
 
 export type ProjectTab = Pick<ProjectSummary, "id" | "name" | "poster" | "activity" | "updatedAt"> &
-  Partial<Pick<ProjectSummary, "pendingChanges" | "head" | "settings">> & {
+  Partial<Pick<ProjectSummary, "pendingChanges" | "head" | "settings" | "duration">> & {
     key: string;
     device?: string;
     offline?: boolean;
@@ -13,8 +13,8 @@ export function tabKey(id: string, device?: string) {
 }
 
 export function projectTab(project: ProjectSummary, device?: string, offline = false): ProjectTab {
-  const { id, name, poster, activity, updatedAt, pendingChanges, head, settings } = project;
-  return { key: tabKey(id, device), id, device, name, poster, activity, updatedAt, pendingChanges, head, settings, offline };
+  const { id, name, poster, activity, updatedAt, pendingChanges, head, settings, duration } = project;
+  return { key: tabKey(id, device), id, device, name, poster, activity, updatedAt, pendingChanges, head, settings, duration, offline };
 }
 
 /** Two mixes can share a timeline head while rendering at different sizes or frame rates. */

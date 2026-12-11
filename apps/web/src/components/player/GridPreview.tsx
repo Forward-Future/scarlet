@@ -14,6 +14,8 @@ type PreviewProps = {
   projectId: string;
   device?: string;
   revision?: string;
+  /** A blank or offline project has no picture (null). Restored tabs may still be waiting for the catalog. */
+  previewAspect?: number | null;
   name: string;
   initialTime: number;
   cache?: Map<string, Workspace>;
@@ -90,10 +92,15 @@ export function GridPreview(props: PreviewProps) {
   const select = `Select ${name}`;
   if (!data || !timeline || !playable) {
     const empty = !data?.project.media.length ? "Blank project" : "No edit yet";
-    return <div className="grid-preview">
-      <button type="button" className="grid-preview-picture" title={select} aria-label={select} onClick={event => { blurOnPointerClick(event); onSelect(); }}>
+    // Fit the loading picture and reserve the scrubber before the cut arrives.
+    const aspect = read ? null : props.previewAspect;
+    return <div className="grid-preview" data-unsized={aspect === undefined ? "" : undefined}>
+      <button type="button" className="grid-preview-picture" title={select} aria-label={select}
+        style={aspect ? { "--picture-aspect": aspect } as CSSProperties : undefined}
+        onClick={event => { blurOnPointerClick(event); onSelect(); }}>
         {!read ? <Spinner /> : data ? empty : "Preview unavailable"}
       </button>
+      {aspect && <div className="grid-preview-controls" aria-hidden="true" />}
       {read && !data && <button type="button" className="grid-preview-retry" title={`Retry ${name}`}
         onClick={() => setRead(undefined)}>Try again</button>}
     </div>;
