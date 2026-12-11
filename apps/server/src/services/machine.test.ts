@@ -89,6 +89,7 @@ it("holds recovered work for the first Mac reading, then keeps checking even if 
     .mockRejectedValueOnce(new Error("vm_stat failed"))
     .mockResolvedValueOnce("Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 32768.")
     .mockResolvedValueOnce("unreadable")
+    .mockRejectedValueOnce(new Error("vm_stat failed"))
     .mockRejectedValueOnce(new Error("vm_stat failed"));
   const notify = vi.fn();
   try {
@@ -106,12 +107,96 @@ it("holds recovered work for the first Mac reading, then keeps checking even if 
     expect(limits().criticalMemory).toBe(true);
     await vi.advanceTimersByTimeAsync(2_000);
     expect(notify).toHaveBeenCalledTimes(4);
+    expect(limits().criticalMemory).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
     expect(limits().lowMemory).toBe(false);
   } finally {
     shutdown.abort();
     vi.useRealTimers();
   }
   expect(availableMemory("darwin")).toBeUndefined();
+});
+
+it("holds new work after a stall, including when an earlier Mac probe finally returns", async () => {
+  vi.useFakeTimers();
+  const shutdown = new AbortController();
+  const settings = ServerSettings.parse({ transcription: {}, render: {} });
+  const limits = () => effectiveRenderLimits(settings, { system: "darwin", memory: 16 * 1024 ** 3 });
+  const healthy = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 524288.";
+  const delayed = Promise.withResolvers<string>();
+  const run = vi.fn(async () => healthy).mockResolvedValueOnce(healthy).mockReturnValueOnce(delayed.promise);
+  const notify = vi.fn(limits);
+  try {
+    await watchMachine(shutdown.signal, notify, { system: "darwin", run });
+    expect(limits().lowMemory).toBe(false);
+    await vi.advanceTimersByTimeAsync(2_000);
+    // The engine was blocked. Admission can run before the first timer has had a chance to fire.
+    vi.setSystemTime(Date.now() + 57_000);
+    expect(limits()).toMatchObject({ criticalMemory: true, concurrency: 1, burst: 0 });
+    delayed.resolve(healthy);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(notify.mock.results.at(-1)?.value.criticalMemory).toBe(true);
+    expect(availableMemory("darwin")).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(notify.mock.results.at(-1)?.value.lowMemory).toBe(false);
+    expect(limits().lowMemory).toBe(false);
+  } finally {
+    shutdown.abort();
+    vi.useRealTimers();
+  }
+});
+
+it("alerts running work while a Mac probe is still pending, without piling up more probes", async () => {
+  vi.useFakeTimers();
+  const shutdown = new AbortController();
+  const delayed = Promise.withResolvers<string>();
+  const healthy = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 524288.";
+  const run = vi.fn(() => delayed.promise).mockResolvedValueOnce(healthy);
+  const readings: (number | undefined)[] = [];
+  try {
+    await watchMachine(shutdown.signal, () => readings.push(availableMemory("darwin")), { system: "darwin", run });
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(readings).toEqual([8 * 1024 ** 3, undefined]);
+  } finally {
+    shutdown.abort();
+    delayed.resolve(healthy);
+    vi.useRealTimers();
+  }
+});
+
+it("times out a stuck Mac probe soon enough to use a fresh fallback and retry", async () => {
+  vi.useFakeTimers();
+  const shutdown = new AbortController();
+  const run = vi.fn((_file: string, _args: string[], _signal?: AbortSignal, timeout = 15_000) =>
+    new Promise<string>((_, reject) => setTimeout(() => reject(new Error("timed out")), timeout)));
+  try {
+    watchMachine(shutdown.signal, undefined, { system: "darwin", run, fallback: () => 8 * 1024 ** 3 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(availableMemory("darwin")).toBe(8 * 1024 ** 3);
+    expect(run.mock.calls.length).toBeGreaterThan(1);
+  } finally {
+    shutdown.abort();
+    vi.useRealTimers();
+  }
+});
+
+it("treats a Mac probe that ran out of memory as pressure despite a generous OS estimate", async () => {
+  vi.useFakeTimers();
+  const shutdown = new AbortController();
+  const settings = ServerSettings.parse({ transcription: {}, render: {} });
+  const limits = () => effectiveRenderLimits(settings, { system: "darwin", memory: 16 * 1024 ** 3 });
+  const run = vi.fn(async () => "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 524288.")
+    .mockRejectedValueOnce(Object.assign(new Error("out of memory"), { code: "ENOMEM" }));
+  try {
+    await watchMachine(shutdown.signal, undefined, { system: "darwin", run, fallback: () => 8 * 1024 ** 3 });
+    expect(limits().criticalMemory).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(limits().lowMemory).toBe(false);
+  } finally {
+    shutdown.abort();
+    vi.useRealTimers();
+  }
 });
 
 it("does not let a Mac reading from a stopped engine wake its queue or change the next engine's limits", async () => {

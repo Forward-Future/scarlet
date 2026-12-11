@@ -41,12 +41,14 @@ export async function readPreviewSync(ctx: Ctx, camera: VideoMedia, screen: Vide
     const span = Math.min(duration / 2, seconds);
     return async (last: boolean): Promise<PreviewWindow> => {
       const start = last ? duration - span : 0, fps = 15;
-      const frames: Uint8Array[] = [];
       const onFallback = (reason: string) => ctx.log(`[preview sync] ${media.id}: ${reason}`);
-      await pictureLane(ctx).run(() => screenFrames(file, { start, end: start + span },
-        { width, height, fps, decoder, hdr: media.color?.hdr, sdrLook: media.color?.sdrLook, signal, onFallback },
-        (_, rgb) => { frames.push(previewGray(rgb)); }), { signal, priority: false });
-      return { width, height, start, fps, frames };
+      return pictureLane(ctx).run(async signal => {
+        const frames: Uint8Array[] = [];
+        await screenFrames(file, { start, end: start + span },
+          { width, height, fps, decoder, hdr: media.color?.hdr, sdrLook: media.color?.sdrLook, signal, onFallback },
+          (_, rgb) => { frames.push(previewGray(rgb)); });
+        return { width, height, start, fps, frames };
+      }, { signal });
     };
   }
   const readCamera = await source(camera, cameraFile.file, camera.duration, 10, 160);

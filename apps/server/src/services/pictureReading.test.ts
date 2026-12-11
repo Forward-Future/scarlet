@@ -10,6 +10,8 @@ import { LocalWhisperModel } from "../transcribe/localModel.js";
 import { rememberLast } from "../util.js";
 import { faces, faceSamples } from "./faces.js";
 import { pictureReader, readingIdentity, withFrames, type VideoMedia } from "./pictureReading.js";
+import { pictureLane } from "./pictureWork.js";
+import * as machine from "./machine.js";
 import { fullProxyVariants, previewIdentity } from "./previewPictures.js";
 
 let root: string;
@@ -188,6 +190,37 @@ describe("reading faces across detector batches", () => {
 });
 
 describe("decoding frames for a reading", () => {
+  it("interrupts a background scan mid-batch without handing over the same frames twice", async () => {
+    const clip = join(root, "media", "bars.mp4");
+    await ffmpeg(["-f", "lavfi", "-i", "testsrc2=size=160x90:rate=8:duration=2", "-threads", "1", "-c:v", "libx264", "-y", clip]);
+    const context = ctx(), lane = pictureLane(context);
+    const healthy = { concurrency: 3, burst: 1, lowMemory: false };
+    const low = { concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true };
+    const limits = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue(healthy);
+    const seen: number[] = [];
+    const read = withFrames(context, video({ path: "bars.mp4" }), clip, "test-frames",
+      { start: 0, end: 2, fps: 4, width: 160, height: 90, signal: live.signal, batch: 3, background: true },
+      at => {
+        seen.push(at);
+        if (seen.length === 5) {
+          limits.mockReturnValue(low);
+          lane.memoryChanged(low);
+        }
+        return true;
+      }, async (_, times) => times);
+    try {
+      await vi.waitFor(() => expect(lane.queued).toBe(1));
+      expect(seen).toHaveLength(5);
+    } finally {
+      limits.mockReturnValue(healthy);
+      lane.memoryChanged(healthy);
+      limits.mockRestore();
+    }
+    expect((await read).flat()).toEqual([0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75]);
+    expect(seen).toHaveLength(8);
+    expect(readdirSync(join(root, "tmp"))).toEqual([]);
+  });
+
   it("decodes a range in one pass and hands its frames over a batch at a time, with their seconds, then removes them", async () => {
     const clip = join(root, "media", "bars.mp4");
     await ffmpeg(["-f", "lavfi", "-i", "testsrc=size=320x180:rate=25:duration=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "250", "-y", clip]);

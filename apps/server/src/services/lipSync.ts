@@ -249,7 +249,7 @@ export async function lipSync(ctx: Ctx, media: VideoMedia, range: { from?: numbe
           result = { ...stretch, ...(face && { face }), unmeasured: face ? `A face is in frame for only ${face.seconds.toFixed(1)} of ${length.toFixed(0)} s.` : "No face is in frame." };
         } else {
           const decoder = await pictureDecoder(ctx.settings().render.hwaccel);
-          const reading = await pictureLane(ctx).run(() => lipSyncStretch(file, { start: stretch.from, end: stretch.to },
+          const reading = await pictureLane(ctx).run(signal => lipSyncStretch(file, { start: stretch.from, end: stretch.to },
             { box: face.mouth satisfies CropBox, width, height, fps, maxShift: MAX_SHIFT, decoder, signal, audio: heardAudio(media) }), { signal });
           const { curve, usableSpeech, ...measured } = reading;
           result = !usableSpeech

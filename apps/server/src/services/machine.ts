@@ -150,7 +150,7 @@ export function availableMemory(system: string = platform(), fallback: () => num
       if (m) return Number(m[1]) * 1024;
     } catch { /* Fall back to os.freemem(). */ }
   }
-  if (system === "darwin") return recent?.available;
+  if (system === "darwin") return currentMacReading(recent?.sampledAt) ? recent?.available : undefined;
   return fallback();
 }
 
@@ -179,8 +179,8 @@ export function effectiveRenderLimits(
   const floor = memory >= 8 * GB ? Math.min(8 * GB, Math.max(2 * GB, Math.round(memory * 0.1))) : 1 * GB;
   // Even a smaller laptop needs room for the operating system alongside a single decoder.
   const criticalFloor = Math.max(memory >= 8 * GB ? GB : GB / 2, Math.round(floor * 0.35));
-  // The desktop starts recovery before the Mac's first asynchronous reading can arrive. Keep that work queued
-  // until we have a reading. With no watch running there is no such wake-up to wait for.
+  // Queue recovery and background work until the Mac's first reading, and again after a stall until a fresh
+  // reading arrives. With no watch running there is no such wake-up to wait for.
   const awaitingMac = system === "darwin" && recent !== undefined && available === undefined;
   const criticalMemory = awaitingMac || (available !== undefined && available < criticalFloor) || (compressorRatio !== undefined && compressorRatio >= 0.45);
   const lowMemory = criticalMemory || (available !== undefined && available < floor) || (compressorRatio !== undefined && compressorRatio >= 0.35);
@@ -218,7 +218,14 @@ export function loadText(busy: number | undefined, free = freemem()): string {
 
 const RECENT_MS = 5_000;
 const DARWIN_MEM_MS = 2_000;
-type Reading = { ticks: CpuTicks; busy?: number; available?: number; compressorRatio?: number };
+// Allow two missed polls. Check on admission too, since requests may run before the timer after a stall.
+function currentMacReading(start: number | undefined): boolean {
+  if (start === undefined) return false;
+  const age = Date.now() - start;
+  return age >= 0 && age < 3 * DARWIN_MEM_MS;
+}
+
+type Reading = { ticks: CpuTicks; busy?: number; sampledAt?: number; available?: number; compressorRatio?: number };
 let recent: Reading | undefined;
 
 /**
@@ -232,25 +239,39 @@ export function watchMachine(shutdown: AbortSignal, onMemorySample?: () => void,
   const reading: Reading = { ticks: cpuTicks() };
   recent = reading;
   let sampling = false;
-  let hadSnapshot = false;
+  let guardFallbackSince: number | undefined;
   const hostMemory = totalmem();
   const sampleDarwinMem = () => {
-    if (system !== "darwin" || sampling || shutdown.aborted) return;
+    if (system !== "darwin" || shutdown.aborted) return;
+    // An outstanding probe can outlive our last usable reading. Tell running work to yield, even then.
+    if (reading.available !== undefined && !currentMacReading(reading.sampledAt)) {
+      reading.available = undefined;
+      onMemorySample?.();
+    }
+    if (sampling) return;
     sampling = true;
-    return run("/usr/bin/vm_stat", [], shutdown).catch(() => "").then(out => {
+    const started = Date.now();
+    // Time out before the reading expires, or a broken vm_stat could keep even fresh fallback checks on hold.
+    const probe = run("/usr/bin/vm_stat", [], shutdown, DARWIN_MEM_MS);
+    return probe.catch((error: NodeJS.ErrnoException) => error?.code === "ENOMEM" ? null : "").then(out => {
       sampling = false;
       if (shutdown.aborted) return;
-      // Disk recovery needs this wake-up too. Fall back to the OS if vm_stat fails. Its free count can include
-      // dirty inactive pages, so one missed reading mustn't erase a warning from the compressor. A second miss
-      // retires that warning, so an unavailable vm_stat can't strand the queues on an old reading.
-      const snap = parseVmStatSnapshot(out, hostMemory);
-      if (!snap && hadSnapshot && reading.available !== undefined) {
-        reading.available = Math.min(reading.available, fallback());
+      // A result collected before the engine stalled can arrive long afterwards. Neither that result nor a
+      // failure to allocate memory for the probe is evidence that the Mac has room to start work.
+      const snap = out === null ? undefined : parseVmStatSnapshot(out, hostMemory);
+      if (out === null || !currentMacReading(started)) {
+        reading.available = undefined;
+        guardFallbackSince = Date.now();
+      } else if (!snap && currentMacReading(guardFallbackSince)) {
+        // The OS fallback can count dirty inactive pages. Keep a recent compressor warning through transient
+        // failures, but let a persistently unavailable vm_stat fall back without stranding the queue.
+        if (reading.available !== undefined) reading.available = Math.min(reading.available, fallback());
       } else {
         reading.available = snap?.available ?? fallback();
         reading.compressorRatio = snap?.compressorBytes !== undefined && hostMemory > 0 ? snap.compressorBytes / hostMemory : undefined;
+        if (snap) guardFallbackSince = started;
       }
-      hadSnapshot = !!snap;
+      reading.sampledAt = started;
       recent = reading;
       onMemorySample?.();
     });
@@ -278,10 +299,10 @@ export function recentLoad(): string {
   return loadText(recent?.busy, availableMemory() ?? freemem());
 }
 
-type Exec = (file: string, args: string[], signal?: AbortSignal) => Promise<string>;
+type Exec = (file: string, args: string[], signal?: AbortSignal, timeout?: number) => Promise<string>;
 
-const exec: Exec = (file, args, signal) => new Promise((resolve, reject) =>
-  execFile(file, args, { signal, timeout: 15_000, windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout) => error ? reject(error) : resolve(stdout)));
+const exec: Exec = (file, args, signal, timeout = 15_000) => new Promise((resolve, reject) =>
+  execFile(file, args, { signal, timeout, windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout) => error ? reject(error) : resolve(stdout)));
 
 const lines = (text: string) => text.split(/\r?\n/).map(line => line.replace(/\s+/g, " ").trim()).filter(Boolean);
 

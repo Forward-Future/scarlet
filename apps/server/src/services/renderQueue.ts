@@ -16,6 +16,7 @@ import { autoSaveHostRender } from "../devices/export.js";
 import { editorFirst } from "./editorFirst.js";
 import { effectiveRenderLimits, renderConcurrency } from "./machine.js";
 import { PlaybackLevels } from "./playbackLevels.js";
+import { pictureLane } from "./pictureWork.js";
 import { quietProgress } from "./progressSave.js";
 import {
   ASSEMBLY_REVISION,
@@ -285,11 +286,14 @@ export class RenderQueue {
           }
         }
         const owner = render.demandPid ? render.export?.owner ?? render.youtubeUploadId : undefined;
+        // A lost engine can leave an encoder running or already requeued under memory pressure.
+        // As with a preempted worker, wait for a full recovery. An orderly shutdown cleared its claim.
+        const waitForMemory = render.state === "running" || render.queuePid !== undefined;
         const queued = this.ctx.repos.renders.put({ ...render, state: "queued", progress: 0, queuePid: process.pid, ...(owner && { demandPid: process.pid }) });
         this.ctx.db.afterCommit(() => {
           this.ctx.log(`[render] recovered render=${logId(queued.id)} project=${logId(queued.projectId)} outcome=queued reason=worker_gone`);
           if (owner) this.owners.set(queued.id, new Map([[owner, Priority.Requested]]));
-          this.queue.push(jobFor(queued));
+          this.queue.push({ ...jobFor(queued), waitForMemory });
         });
       }
     }, "immediate")();
@@ -967,6 +971,7 @@ export class RenderQueue {
       if (this.pressure.signal.aborted) this.pressure = new AbortController();
       for (const wake of this.mediaWaiters) wake();
     }
+    pictureLane(this.ctx).memoryChanged(limits);
     sourcePreviewMemoryChanged(this.ctx, limits);
     this.levels.pauseForMemory(limits.lowMemory, disk, limits.criticalMemory);
     if (!limits.lowMemory && !disk) return;

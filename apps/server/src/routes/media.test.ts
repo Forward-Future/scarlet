@@ -20,6 +20,7 @@ import * as diskSpace from "../services/diskSpace.js";
 import { createTask, saveTask } from "../services/tasks.js";
 import { editorFirst } from "../services/editorFirst.js";
 import { FrameCache, pictureLane } from "../services/pictureWork.js";
+import * as machine from "../services/machine.js";
 import { ingestMedia, recoverIngest } from "../services/ingest.js";
 import { buildHandoff } from "../services/handoff.js";
 import { storageProjects } from "../services/storage.js";
@@ -354,6 +355,121 @@ it("uses a verified QuickTime index for raw review pictures and rechecks a repla
   expect(decode.mock.calls.at(-1)?.[2]?.indexedMp4).toBe(false);
 });
 
+it("pauses background pictures, including the extra GPU slot, and keeps a turn for the monitor", async () => {
+  const { ctx, app } = workspace;
+  const limits = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ lowMemory: true, burst: 0, concurrency: 2 });
+  const lane = pictureLane(ctx), cache = new FrameCache();
+  const started: string[] = [];
+  const hold = Promise.withResolvers<void>();
+  const away = new AbortController();
+  const read = (key: string, priority: "monitor" | "timeline" | true) =>
+    cache.get(ctx, project.id, key, priority, ctx.shutdown, async (_, actual) => {
+      started.push(key + "/" + actual);
+      if (key === "scrub") await hold.promise;
+      return Buffer.from(key);
+    });
+  const timeline = read("same", "timeline");
+  const scrub = read("scrub", true);
+  const gpu = lane.run(async () => started.push("gpu"), { gpu: true });
+  const cancelled = lane.run(async () => started.push("obsolete"), { priority: "background", signal: away.signal });
+  const monitor = read("same", "monitor");
+  try {
+    expect(started).toEqual(["scrub/true"]);
+    expect((await app.request("/health")).status).toBe(200);
+    away.abort();
+    await expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
+    hold.resolve();
+    await Promise.all([scrub, monitor, timeline]);
+    expect(started).toEqual(["scrub/true", "same/monitor"]);
+    expect(lane.queued).toBe(1);
+  } finally {
+    hold.resolve();
+    limits.mockReturnValue({ lowMemory: false, burst: 1, concurrency: 3 });
+    ctx.renders.onMemoryChange();
+    await Promise.allSettled([gpu, scrub, monitor, timeline, cancelled]);
+  }
+  expect(started).toEqual(["scrub/true", "same/monitor", "gpu"]);
+  expect(lane.queued).toBe(0);
+});
+
+it("stops a running frame at critical pressure and retries it only for readers still waiting", async () => {
+  const { ctx } = workspace;
+  const limits = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ lowMemory: false, burst: 1, concurrency: 3 });
+  const cache = new FrameCache(), lane = pictureLane(ctx);
+  const away = new AbortController();
+  const decode = vi.fn(async (signal: AbortSignal) => {
+    if (decode.mock.calls.length <= 2) await new Promise<void>((_, reject) =>
+      signal.addEventListener("abort", () => reject(new Error("decoder stopped")), { once: true }));
+    return Buffer.from("frame");
+  });
+  const first = cache.get(ctx, project.id, "wanted", "timeline", ctx.shutdown, decode);
+  const second = cache.get(ctx, project.id, "left", "timeline", away.signal, decode);
+  expect(decode).toHaveBeenCalledTimes(2);
+  limits.mockReturnValue({ lowMemory: true, criticalMemory: true, concurrency: 1, burst: 0 });
+  ctx.renders.onMemoryChange();
+  try {
+    expect(decode.mock.calls.every(([signal]) => signal.aborted)).toBe(true);
+    await vi.waitFor(() => expect(lane.queued).toBe(2));
+    away.abort();
+    await expect(second).rejects.toMatchObject({ name: "AbortError" });
+    limits.mockReturnValue({ lowMemory: true, burst: 0, concurrency: 2 });
+    ctx.renders.onMemoryChange();
+    expect(lane.queued).toBe(1);
+    expect(decode).toHaveBeenCalledTimes(2);
+    await expect(lane.run(async () => "live", { priority: "monitor" })).resolves.toBe("live");
+  } finally {
+    limits.mockReturnValue({ lowMemory: false, burst: 1, concurrency: 3 });
+    ctx.renders.onMemoryChange();
+  }
+  expect((await first).toString()).toBe("frame");
+  expect(decode).toHaveBeenCalledTimes(3);
+  expect(lane.queued).toBe(0);
+});
+
+it("bounds ordinary thumbnail waits, preserves cache hits and resumes import pictures after recovery", async () => {
+  await settle();
+  const { ctx } = workspace;
+  const limits = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ lowMemory: false, burst: 1, concurrency: 3 });
+  const lane = pictureLane(ctx);
+  const path = join(directory, "new.mp4");
+  writeFileSync(path, "fixture");
+  const probe = vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ kind: "video", duration: 4, hasAudio: false });
+  const decode = vi.spyOn(ctx.render, "extractFrame").mockResolvedValue(Buffer.from("picture"));
+  const cache = new FrameCache();
+  const read = (key: string) => cache.get(ctx, project.id, key, false, ctx.shutdown, async () => Buffer.from(key));
+  await read("already here");
+  limits.mockReturnValue({ lowMemory: true, burst: 0, concurrency: 2 });
+  ctx.renders.onMemoryChange();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    expect((await read("already here")).toString()).toBe("already here");
+    const waiting = Promise.allSettled(Array.from({ length: 6 }, (_, i) => read(String(i))));
+    expect(lane.queued).toBe(6);
+    await vi.advanceTimersByTimeAsync(3_000);
+    for (const result of await waiting) expect(result).toMatchObject({ status: "rejected", reason: { status: 503, code: "low_memory" } });
+    expect(lane.queued).toBe(0);
+    // Review cards also use timeline priority. Only the first two stills can wait indefinitely.
+    const cards = Array.from({ length: 8 }, (_, i) => cache.get(ctx, project.id, String(i), "timeline", ctx.shutdown, async () => Buffer.from("ok")));
+    const excess = Promise.allSettled(cards.slice(2));
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(lane.queued).toBe(2);
+    for (const result of await excess) expect(result).toMatchObject({ status: "rejected", reason: { status: 503 } });
+    limits.mockReturnValue({ lowMemory: false, burst: 1, concurrency: 3 });
+    ctx.renders.onMemoryChange();
+    expect((await Promise.all(cards.slice(0, 2))).map(b => b.toString())).toEqual(["ok", "ok"]);
+    limits.mockReturnValue({ lowMemory: true, burst: 0, concurrency: 2 });
+    ctx.renders.onMemoryChange();
+  } finally { vi.useRealTimers(); }
+  const picture = api("POST", `/projects/${project.id}/media/import-frame`, { path });
+  await vi.waitFor(() => expect(lane.queued).toBe(1));
+  expect(probe).not.toHaveBeenCalled();
+  expect(decode).not.toHaveBeenCalled();
+  limits.mockReturnValue({ lowMemory: false, burst: 1, concurrency: 3 });
+  ctx.renders.onMemoryChange();
+  expect(await (await picture).text()).toBe("picture");
+  expect(decode).toHaveBeenCalledOnce();
+});
+
 it("lets a scrub take over a queued timeline thumbnail before any background decoder finishes", async () => {
   const { ctx } = workspace;
   ctx.paths.ensureProject(project.id);
@@ -380,6 +496,7 @@ it("lets a scrub take over a queued timeline thumbnail before any background dec
 
 it("puts the monitor ahead of hovers and returns a shared frame to the timeline when its hover leaves", async () => {
   const { ctx } = workspace;
+  await settle(); // The first Mac memory reading opens the background slots.
   const lane = pictureLane(ctx), cache = new FrameCache();
   let release!: () => void, releaseEditor!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });

@@ -17,6 +17,7 @@ import { badRequest, forbidden, HttpError, notFound } from "../errors.js";
 import { AnalysisCache } from "../services/analysisCache.js";
 import { HandoffRequest } from "../services/handoff.js";
 import { requestAttempt } from "../services/taskAttempt.js";
+import { pictureLane } from "../services/pictureWork.js";
 import { jsonBody, optionalNumberParam } from "./util.js";
 
 export function deviceRoutes(ctx:Ctx) {
@@ -132,22 +133,22 @@ export function deviceRoutes(ctx:Ctx) {
     const info = await stat(file).catch(() => null);
     if (!info?.isFile()) throw notFound("source file");
     const w = Math.max(40, Math.min(960, Math.round(optionalNumberParam(c.req.query("w"), "w") ?? 480)));
-    const probed = await ctx.render.probeMedia(file, c.req.raw.signal).catch(() => undefined);
-    if (c.req.raw.signal.aborted) return new Response(null, { status: 499 });
-    if (probed && probed.kind !== "video" && probed.kind !== "image") throw notFound("Transfer frame");
-    const still = probed?.kind === "image";
-    const t = still || !probed ? 0 : Math.min(2, (probed.duration ?? 4) / 2);
-    const hdr = probed?.color?.hdr;
-    const sdrLook = probed?.color?.sdrLook;
-    const log = still ? undefined : logConversionOf(probed?.color);
-    const key = JSON.stringify([file, info.size, info.mtimeMs, w, t, hdr ?? null, log ?? null, still, ...sdrLook ? [sdrLook] : []]);
+    const key = JSON.stringify([file, info.size, info.mtimeMs, info.ctimeMs, w]);
     try {
       const bytes = await sendThumbs.get(
         key,
-        async signal => {
+        shared => pictureLane(ctx).run(async signal => {
+          const probed = await ctx.render.probeMedia(file, signal).catch(() => undefined);
+          signal.throwIfAborted();
+          if (probed && probed.kind !== "video" && probed.kind !== "image") throw notFound("Transfer frame");
+          const still = probed?.kind === "image";
+          const t = still || !probed ? 0 : Math.min(2, (probed.duration ?? 4) / 2);
+          const hdr = probed?.color?.hdr;
+          const sdrLook = probed?.color?.sdrLook;
+          const log = still ? undefined : logConversionOf(probed?.color);
           const indexedMp4 = probed && !still ? await indexedFrameInput(file, probed, signal) : undefined;
           return ctx.render.extractFrame(file, t, { width: w, format: "jpeg", signal, hdr, sdrLook, log, indexedMp4, fps: probed?.fps, still });
-        },
+        }, { signal: shared, thumbnail: true }),
         { signal: c.req.raw.signal },
       );
       return new Response(new Uint8Array(bytes), {
@@ -155,6 +156,7 @@ export function deviceRoutes(ctx:Ctx) {
       });
     } catch (error) {
       if (c.req.raw.signal.aborted) return new Response(null, { status: 499 });
+      if (error instanceof HttpError) throw error;
       throw notFound("Transfer frame");
     }
   });
