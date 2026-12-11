@@ -40,10 +40,36 @@
 .project-tab .project-activity-mark { margin-top: 0; }
 .project-tab-close { display: grid; place-items: center; flex: none; width: 21px; height: 21px; border-radius: 5px; color: var(--color-muted); }
 .project-tabs-actions { display: flex; align-items: center; gap: 5px; border-left: 1px solid var(--color-seam); padding-left: 8px; }
+.project-grid-controls {
+  display: flex; flex: none; align-items: center; justify-content: space-between;
+  height: 48px; padding: 0 13px 0 7px; font-size: 13px; font-weight: 500; user-select: none;
+}
+.project-grid-back {
+  display: flex; align-items: center; gap: 5px; height: 32px; padding: 0 9px;
+  color: #c7c7c7; border-radius: 7px;
+}
+.project-grid-back svg { transform: rotate(180deg); }
+.project-grid-back:hover { color: var(--color-fg); background: #242424; }
+.project-grid-controls .project-add {
+  width: 30px; height: 30px; border-radius: 50%; border: 1px solid #383838;
+  background: #161616; color: #e6e6e6;
+}
+.project-grid-controls .project-add:hover { background: #292929; }
+@media (max-width: 767px) {
+  :root[data-title-bar="overlay"]:not([data-fullscreen]) .project-grid-controls { padding-left: 92px; }
+}
+.stage-topbar-end .project-add { width: 36px; height: 36px; border: 1px solid rgb(255 255 255 / 12%); border-radius: 50%; }
+.stage-topbar-end :has(> .project-add) { border-radius: 50%; }
+.stage-topbar:has(.project-add) { container: project-heading / inline-size; }
+@container project-heading (width < 560px) {
+  .stage-topbar-start, .stage-topbar-end { flex: 1 0 auto; }
+  .stage-topbar-end .version-pill { max-width: 126px; }
+}
+@container project-heading (width < 440px) {
+  .stage-topbar-end .version-pill { width: 36px; padding: 0; justify-content: center; }
+  .stage-topbar-end .version-pill > :not(.version-pill-icon) { display: none; }
+}
 .project-tabs-actions button { display: flex; align-items: center; gap: 7px; height: 29px; border-radius: 6px; padding: 0 10px; color: #d5d5d5; }
-/* Keep the tab strip still when Play all becomes Pause all. */
-.project-tabs-actions .project-play-all { min-width: 96px; justify-content: center; }
-.project-tabs-actions button[aria-pressed] { background-color: #292929; }
 .project-tab-close:hover, .project-tabs-actions button:hover { background-color: #414141; color: var(--color-fg); }
 @media (max-width: 850px) {
   .project-tab { flex-basis: 130px; }

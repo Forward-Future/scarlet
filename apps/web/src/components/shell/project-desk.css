@@ -4,30 +4,44 @@
 .project-desk-editor { flex-direction: column; }
 .project-desk-body[data-grid] .project-desk-editor { flex: 0 0 auto; }
 .project-desk-body[data-grid] .project-desk-editor:not(:has(.simple-rail)) { width: max(35%, 320px); }
+.project-grid-stage {
+  display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; background: #0b0b0b;
+}
 .project-grid {
-  display: grid; flex: 1; min-height: 0; min-width: 0; gap: 8px; padding: 8px;
+  display: grid; flex: 1; min-height: 0; min-width: 0; gap: 8px; padding: 2px 8px 8px;
   grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr));
-  background: #0b0b0b;
 }
 .project-grid[data-count="1"], .project-grid[data-count="2"] { grid-template-rows: minmax(0, 1fr); }
 .project-grid[data-count="1"] { grid-template-columns: minmax(0, 1fr); }
 .project-grid[data-count="3"] > :first-child { grid-row: span 2; }
 .project-monitor {
-  display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0;
   border: 1px solid var(--color-line); border-radius: 8px; overflow: hidden;
 }
 /* Center the whole preview in its cell. Only shrink the picture when height runs out. */
 .project-monitor:has(.grid-preview-frame) { align-self: center; max-height: 100%; }
 .project-monitor[data-selected="true"] { border-color: #b5b5b5; }
 .project-monitor > header {
-  display: flex; flex: none; align-items: center; padding: 0 5px 0 12px; height: 36px;
-  gap: 8px; color: #bdbdbd; background: #171717; border-bottom: 1px solid var(--color-seam);
+  position: absolute; z-index: 1; inset: 9px 9px auto;
+  display: flex; align-items: center; gap: 5px; pointer-events: none;
 }
-.project-monitor[data-selected="true"] > header { background: #262626; color: var(--color-fg); }
+.project-monitor > header button { pointer-events: auto; }
+.project-monitor > header > :is(.btn-icon, .project-tab-close) {
+  flex: none; width: 28px; height: 28px; border-radius: 50%; background: rgb(19 19 19 / 86%);
+  color: #e4e4e4;
+}
+@media (hover: hover) {
+  .project-monitor:not(:hover, :focus-within) > header > :is(.btn-icon, .project-tab-close) {
+    opacity: 0; pointer-events: none;
+  }
+}
+.project-monitor > header > :is(.btn-icon, .project-tab-close):hover { background: #414141; }
 .project-monitor-name {
-  display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; height: 100%;
-  font-size: 12.5px; font-weight: 550; white-space: nowrap;
+  display: flex; align-items: center; gap: 8px; min-width: 0; margin-right: auto;
+  height: 28px; padding: 0 10px; border-radius: 7px; background: rgb(29 29 29 / 82%);
+  backdrop-filter: blur(14px); color: #e4e4e4; font-size: 12.5px; font-weight: 550; white-space: nowrap;
 }
+.project-monitor[data-selected="true"] .project-monitor-name { background: rgb(49 49 49 / 89%); color: var(--color-fg); }
 .project-monitor-name > span:first-child { text-overflow: ellipsis; overflow: hidden; }
 .project-monitor-name > small { font-size: 11px; font-weight: 500; color: var(--color-warn); }
 .project-monitor-name:hover { color: var(--color-fg); }

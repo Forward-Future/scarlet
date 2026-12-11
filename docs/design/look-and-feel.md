@@ -2,7 +2,7 @@
 
 Part of Scarlet's interface design record, which [AGENTS.md](../../AGENTS.md) lists. The editor chose what is written here: get their approval before changing a layout, a label or a shortcut it records, and when a design changes, change this file with it.
 
-With the Project tabs and grid alpha enabled (2026-12-10), the single row of project tabs is the window's top drag area. On macOS it leaves room for the window buttons outside full screen. The heading below it starts at its ordinary left margin. The grid uses the same dark player background and square footage as the full editor, with a light outline on the selected project.
+With the Project tabs and grid alpha enabled (2026-12-10), the row of project tabs is the window's top drag area when visible. On macOS it leaves room for the window buttons outside full screen. The heading below it starts at its ordinary left margin. In Grid and with a single project, the tab row disappears and the chat heading makes room for the window buttons again. The grid uses the same dark player background and square footage as the full editor, with a light outline on the selected project.
 
 In the editor, review and Notes mode, the playback controls sit 8px below the picture, with another 8px before the review card or timeline. The picture, controls and timeline stay centered together in the available space. In full screen, the controls sit at the bottom corners of the picture, even when black bars surround it (2026-12-10).
 

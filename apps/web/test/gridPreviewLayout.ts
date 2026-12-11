@@ -25,12 +25,14 @@ export function checkGridPreviewLayout(examples: { aspect: number; markup: strin
   expect(layouts).toHaveLength(examples.length * 3);
   for (const { aspect, header, cell, picture, bar, track } of layouts) {
     const context = `${aspect} in a ${cell.width}×${cell.height} grid cell`;
-    const height = Math.min(header.width / aspect, cell.bottom - 1 - header.bottom - bar.height);
+    const height = Math.min((cell.width - 2) / aspect, cell.height - 2 - bar.height);
     expect(Math.abs(picture.height - height), context).toBeLessThanOrEqual(2);
     expect(Math.abs(picture.width - height * aspect), context).toBeLessThanOrEqual(2);
     expect(Math.abs(bar.top - picture.bottom), context).toBeLessThanOrEqual(1);
     expect(picture.height, context).toBeGreaterThan(0);
-    expect(Math.abs(picture.top - header.bottom), context).toBeLessThanOrEqual(1);
+    expect(Math.abs(picture.top - cell.top - 1), context).toBeLessThanOrEqual(1);
+    expect(header.top, context).toBeGreaterThan(picture.top);
+    expect(header.bottom, context).toBeLessThan(picture.bottom);
     expect(bar.bottom, context).toBeLessThanOrEqual(cell.bottom);
     expect(track.width, context).toBeGreaterThan(0);
     for (const box of [picture, bar, track]) {
