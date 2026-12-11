@@ -8,6 +8,7 @@ import type { Change } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { localUser } from "../auth.js";
 import { flagEdit, keepEdits, proposeChange, rejectChange } from "./changes.js";
+import * as pictureCuts from "./pictureCuts.js";
 import { taskPrompt } from "./taskPrompts.js";
 import { appendTaskEvent, completeTask, createTask, saveTask } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
@@ -24,6 +25,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await app.ctx.close();
   rmSync(directory, { recursive: true, force: true });
 });
@@ -526,6 +528,79 @@ it("honors disabled playback tools and records a review that never returned a re
   expect(checks()).toHaveLength(2);
   done(checks()[1]!, "still invalid");
   expect(app.ctx.repos.tasks.get(task.id)?.reviewPlayback?.status).toBe("unverified");
+});
+
+function editScreenWithCuts(times: number[]) {
+  const { ctx } = app;
+  const task = makeEdit();
+  ctx.repos.settings.update({ checkIn: "less" });
+  ctx.repos.projects.putMedia(projectId, { id: "screen", name: "screen.mp4", path: "screen.mp4", kind: "video",
+    width: 1920, height: 1080, duration: 90, hasAudio: true }, "ready");
+  const cells = Buffer.alloc(64 * 36 / 8, 255).toString("base64");
+  vi.spyOn(pictureCuts, "cachedPictureCuts").mockImplementation((_ctx, media) =>
+    media.id === "screen" ? times.map(at => ({ at, share: 1, cells })) : undefined);
+  proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: task.id, intent: "requested", description: "Add the screen recording", skipRender: true,
+    ops: [{ op: "addClip", trackId: "v1", clip: { id: "screen-1", kind: "media", mediaId: "screen", sourceIn: 0, sourceOut: 60, timelineIn: 0 } }],
+    timelineEdits: [{ label: "Screen recording", range: { start: 0, end: 60 } }],
+  });
+  done(task, "Done");
+  return task;
+}
+
+it("on Less, a lost reviewer and its interrupted retry do not turn a recording's own changes into flags", () => {
+  const { ctx } = app;
+  const task = editScreenWithCuts(Array.from({ length: 75 }, (_, i) => [1 + i * 0.7, 1.1 + i * 0.7]).flat());
+  const fail = (review: Task) => ctx.db.transaction(() => completeTask(ctx, review,
+    { state: "failed", interrupted: true, error: "Worker lost" }), "immediate")();
+  expect(watchReviewCheckContext(ctx, checks()[0]!).final!.closingCheckLeft).toHaveLength(75);
+  fail(checks()[0]!);
+  expect(checks()).toHaveLength(2);
+  fail(checks()[1]!);
+  expect(ctx.repos.tasks.get(task.id)?.reviewPlayback?.status).toBe("unverified");
+  expect(reviewNotes()).toEqual([]);
+});
+
+it("on Less, a real flash inside a recording can be reported, and an edit that ends a beat late still gets a check", () => {
+  editScreenWithCuts([1, 1.1, 4, 4.1, 59.9]);
+  const review = checks()[0]!;
+  const left = watchReviewCheckContext(app.ctx, review).final!.closingCheckLeft;
+  expect(left.map(l => l.start)).toEqual([1, 4, 59.9]);
+  done(review, JSON.stringify([{ left: left[0]!.id, start: 1, end: 1.1, check: "The recording flashes to a different window." }]));
+  expect(reviewNotes().sort()).toEqual([left[2]!.what, "The recording flashes to a different window."].sort());
+});
+
+it.each(["volume", "split", "ripple"] as const)("on Less, a %s edit leaves an accepted flash settled while a new use still gets checked", kind => {
+  const { ctx } = app;
+  ctx.repos.settings.update({ checkIn: "less" });
+  const { task } = setupEditWithWatch("none");
+  ctx.repos.projects.putMedia(projectId, { id: "b", name: "shot.mp4", path: "shot.mp4", kind: "video",
+    width: 1920, height: 1080, duration: 10, hasAudio: false, hasAlpha: false }, "ready");
+  const add = (owner: Task, t: number) => proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: owner.id, intent: "requested", description: "Insert a shot", skipRender: true,
+    ops: [{ op: "addClip", trackId: "v2", clip: { id: `b-${t}`, kind: "media", mediaId: "b", sourceIn: 0, sourceOut: 0.25, timelineIn: t, volume: 0 } }],
+    timelineEdits: [{ label: "Insert", range: { start: t, end: t + 0.25 } }],
+  }).change;
+  const first = add(task, 25);
+  done(task, "Done");
+  done(checks()[0]!, "[]");
+  const flag = ctx.repos.changes.get(first.id)!.flags![0]!;
+  keepEdits(ctx, projectId, { threadId: task.id, edits: [{ changeId: first.id, spot: flag.spot, recheck: flag.at }] });
+  const next = makeEdit();
+  proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: next.id, intent: "requested", description: "Adjust the camera clip", skipRender: true,
+    ops: kind === "volume" ? [{ op: "updateClip", clipId: "raw", patch: { volume: 0.5 } }]
+      : kind === "split" ? [{ op: "splitClip", clipId: "raw", at: 23, newClipId: "tail" }]
+        : [{ op: "rippleDelete", start: 22, end: 23 }],
+    timelineEdits: [{ label: "Camera", range: { start: 0, end: 60 } }],
+  });
+  const second = add(next, 35);
+  done(next, "Done");
+  expect(watchReviewCheckContext(ctx, checks()[1]!).final!.closingCheckLeft).toHaveLength(2);
+  done(checks()[1]!, "[]");
+  expect(ctx.repos.changes.get(first.id)!.flags).toHaveLength(1);
+  expect(ctx.repos.changes.get(second.id)!.flags).toHaveLength(1);
+  expect(reviewNotes()).toHaveLength(2);
 });
 
 it.each(["balanced", "less"] as const)("preserves a measured quick scene switch on %s", checkIn => {
