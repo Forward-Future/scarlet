@@ -123,6 +123,11 @@ export function notifyFastStreamScrubStart(video: HTMLVideoElement | null | unde
   controllers.get(video)?.noteScrubStart();
 }
 
+/** The final drag position is known. Do not switch sources while the pointer is moving. */
+export function notifyFastStreamScrubResume(video: HTMLVideoElement, time: number) {
+  controllers.get(video)?.noteScrubResume(time);
+}
+
 /** Inform the controller that an explicit seek happened, even while `src` is mid-swap. */
 export function notifyFastStreamSeek(video: HTMLVideoElement | null | undefined, time: number) {
   if (!video || !Number.isFinite(time)) return;
@@ -621,6 +626,15 @@ class FastFileStreamController {
     if (this.disposed || this.parked || this.preview || this.state !== "mse") return;
     if (this.video.paused) {
       void this.restoreDirect(this.video.currentTime, false);
+    }
+  }
+
+  noteScrubResume(time: number) {
+    // A buffered WebKit seek to zero can report ready and still lose the
+    // opening sound on a quick restart. At the file boundary let the native
+    // file decoder read the AAC lead-in afresh. Above 2× it drops frames.
+    if (time === 0 && this.preview && this.video.paused && this.video.playbackRate <= 2) {
+      void this.restoreDirect(0, false);
     }
   }
 
