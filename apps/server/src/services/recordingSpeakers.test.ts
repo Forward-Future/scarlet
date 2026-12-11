@@ -38,7 +38,7 @@ async function speakerFixture() {
     return Buffer.from("[]");
   });
   return {
-    ctx, failing, workers,
+    ctx, project, failing, workers,
     said: () => logs.filter(line => line.startsWith("[speakers]")),
     /** Speaker turns for a new recording. */
     async analyse(name: string) {
@@ -260,6 +260,40 @@ it("labels a transcript while the project's media work is paused only when the p
   await ctx.speakers.ensure(ctx, project.id, media, transcript, undefined, false);
   expect(linked()).not.toBe("trs_camera");
   expect(ctx.repos.transcripts.get(linked())?.speakerAnalysis?.version).toBe(speakerAnalysisVersion);
+});
+
+it("skips local labels for a transcript transcribed with labeling disabled, even after turning it back on", async () => {
+  const { ctx, project } = await speakerFixture();
+  ctx.repos.settings.update({ transcription: { provider: "elevenlabs", elevenLabs: { labelSpeakers: true } } });
+  const media = ctx.repos.projects.putMedia(project.id, { id: "camera", name: "camera", path: "camera.wav", kind: "audio", transcriptId: "trs_camera" }, "ready");
+  ctx.repos.transcripts.put({
+    id: "trs_camera", projectId: project.id, mediaId: media.id, provider: "elevenlabs", speakerSource: "disabled", segments: [],
+  });
+  const transcript = ctx.repos.transcripts.get("trs_camera")!;
+  const turns = vi.spyOn(ctx.speakers, "turns");
+
+  await ctx.speakers.ensure(ctx, project.id, media, transcript, undefined, false);
+  expect(turns).not.toHaveBeenCalled();
+  expect(ctx.repos.projects.getMedia(media.id)?.transcriptId).toBe(transcript.id);
+});
+
+it("honors turning off labels before starting or publishing local fallback labels for an older transcript", async () => {
+  const { ctx, project } = await speakerFixture();
+  const setLabels = (labelSpeakers: boolean) => ctx.repos.settings.update({ transcription: { provider: "elevenlabs", elevenLabs: { labelSpeakers } } });
+  setLabels(false);
+  const media = ctx.repos.projects.putMedia(project.id, { id: "camera", name: "camera", path: "camera.wav", kind: "audio", transcriptId: "trs_camera" }, "ready");
+  ctx.repos.transcripts.put({ id: "trs_camera", projectId: project.id, mediaId: media.id, provider: "elevenlabs", segments: [] });
+  const transcript = ctx.repos.transcripts.get("trs_camera")!;
+  const turns = vi.spyOn(ctx.speakers, "turns").mockResolvedValue([{ start: 0, end: 1, speaker: 1 }]);
+
+  await ctx.speakers.ensure(ctx, project.id, media, transcript, undefined, false);
+  expect(turns).not.toHaveBeenCalled();
+  setLabels(true);
+  const labeling = ctx.speakers.ensure(ctx, project.id, media, transcript, undefined, false);
+  expect(turns).toHaveBeenCalledOnce();
+  setLabels(false);
+  await labeling;
+  expect(ctx.repos.projects.getMedia(media.id)?.transcriptId).toBe(transcript.id);
 });
 
 it("starts the next analysis when one stops before its recording is looked up", async () => {

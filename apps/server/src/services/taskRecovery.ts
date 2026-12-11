@@ -10,6 +10,7 @@ import { taskFailureReason } from "../telemetry/failureReason.js";
 import { getTranscriptionProvider, presetLabel } from "../transcribe/index.js";
 import { errorMessage } from "../util.js";
 import { latestTranscription, startTranscription, transcribeForDialogue } from "./transcription.js";
+import { transcriptionInterruption } from "./transcriptionWork.js";
 import { checkSpokenInstructions } from "./instructionCheck.js";
 import { checkWatchReviews } from "./watchReviewCheck.js";
 import { saveLayers } from "./layerCheck.js";
@@ -327,7 +328,7 @@ function settleTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, las
         return finish({ state: "done", summary: `${transcript.segments.length} segments` });
       }
     }
-    return finish({ state: "failed", interrupted: true, error: "Transcription was interrupted." });
+    return finish({ state: "failed", ...transcriptionInterruption(ctx, task) });
   }
 
   const changeIds = savedChanges(ctx, [task]).map(c => c.id);
@@ -536,7 +537,7 @@ function resumeTranscriptions(ctx: Ctx, projectId?: string, mediaId?: string): v
       const { task: restarted, done } = startTranscription(ctx, task.projectId, media, chosen, "interrupt", { interrupted: task });
       // The restarted run logs its own failure ("[transcribe] … failed"); this only keeps the rejection from going unhandled.
       ctx.track(done.catch(() => null), task.projectId);
-      ctx.log(`[task] ${task.id} was interrupted; continuing transcription of ${media.id} as ${restarted.id}`);
+      if (restarted.state === "running") ctx.log(`[task] ${task.id} was interrupted; continuing transcription of ${media.id} as ${restarted.id}`);
     } catch (err) {
       ctx.log(`[task] ${task.id} couldn’t restart its transcription: ${errorMessage(err)}`);
     }

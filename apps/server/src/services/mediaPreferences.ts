@@ -13,6 +13,7 @@ const helperKeys = ["listening", "watching", "imageGeneration"] as const;
 
 function transcriptionLabel(settings: ServerSettings["transcription"]) {
   if (settings.provider === "openai") return "OpenAI Whisper (cloud)";
+  if (settings.provider === "elevenlabs") return "ElevenLabs (cloud)";
   if (settings.provider === "none") return "Unavailable";
   return "Local transcription";
 }

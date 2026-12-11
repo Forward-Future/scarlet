@@ -5,14 +5,14 @@ import { localUser } from "../auth.js";
 import { engineIsAlive, type Ctx } from "../context.js";
 import { now } from "../db.js";
 import { forbidden, HttpError, notFound } from "../errors.js";
-import { importTranscriptionPolicy } from "../transcribe/index.js";
+import { importTranscriptionPolicy, queuedImportConsent } from "../transcribe/index.js";
 import { connector } from "./connectors.js";
 import { ingestMedia } from "./ingest.js";
 
 type Selection = ConnectorFile & { importId: string };
 type Job = ConnectorImport & {
   provider: string; project_id: string; file_id: string; resource_key: string | null;
-  since: string; linked: number; worker_pid: number | null;
+  since: string; linked: number; worker_pid: number | null; cloud_consent: string | null;
 };
 
 export function checkConnectorAccess(status: ConnectorStatus, linked: boolean) {
@@ -40,15 +40,16 @@ export class ConnectorImports {
   add(projectId: string, provider: string, files: Selection[], linked: boolean) {
     const { db, repos } = this.ctx;
     const insert = db.prepare(`INSERT OR IGNORE INTO connector_imports
-      (id, project_id, provider, file_id, resource_key, name, size, since, linked, state)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued')`);
+      (id, project_id, provider, file_id, resource_key, name, size, since, linked, cloud_consent, state)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued')`);
+    const consent = queuedImportConsent(this.ctx);
     const since = now();
     db.transaction(() => {
       if (!repos.projects.header(projectId)) throw notFound("Project");
       for (const file of files) {
         // The same selection can be submitted again if an acknowledgement was lost.
         if (repos.projects.importedMedia(projectId, file.importId)) continue;
-        insert.run(file.importId, projectId, provider, file.id, file.resourceKey ?? null, file.name, file.size, since, Number(linked));
+        insert.run(file.importId, projectId, provider, file.id, file.resourceKey ?? null, file.name, file.size, since, Number(linked), consent);
       }
     }, "immediate")();
     this.pump();
@@ -137,7 +138,7 @@ export class ConnectorImports {
         const { file } = source;
         ctx.db.prepare("UPDATE connector_imports SET name = ?, size = ? WHERE id = ?").run(file.name, file.size, id);
         const user = localUser(ctx);
-        const transcription = await importTranscriptionPolicy(ctx);
+        const transcription = await importTranscriptionPolicy(ctx, job.cloud_consent);
         await ingestMedia(ctx, { id: projectId }, source, {
           transcription, by: { by: "human", name: user.name, createdAt: job.since }, uploadedBy: user.id,
           checkAttempt: () => {

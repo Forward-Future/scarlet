@@ -558,6 +558,16 @@
 .mic-root.is-bar { display: flex; flex: 1; min-width: 0; }
 .mic-bar { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 32px; }
 .mic-bar-status { order: 1; display: inline-flex; align-items: center; gap: 8px; flex: 1; min-width: 0; color: var(--color-muted); font-size: 12.5px; }
+.mic-live-preview {
+  align-self: stretch;
+  max-height: 4.2em;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  padding-top: 4px;
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
 .mic-bar-label { color: var(--color-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mic-bar-title { font-weight: 500; color: var(--color-fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mic-discard { order: 2; }
@@ -3605,6 +3615,8 @@
   transition: background .1s ease, border-color .1s ease;
 }
 .preference-select.compact { width: auto; max-width: 100%; min-height: 26px; padding: 3px 8px; gap: 8px; font-size: 12px; }
+.preference-select-search { cursor: text; padding-inline-end: 32px; }
+.preference-select-search::placeholder { color: var(--color-muted); }
 .preference-select-value { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
 .preference-select.compact .preference-select-value { gap: 6px; }
 .preference-select-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 16px; height: 16px; color: var(--color-muted); transition: color .1s ease; }

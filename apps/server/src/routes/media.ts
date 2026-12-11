@@ -9,7 +9,7 @@ import { MultipartParseError, parseMultipartRequest } from "@remix-run/multipart
 import { embedMediaMeta, openSeekableGraphic, packedGraphicPath, fileInDirectoryAsync, graphicFileStamp, indexedFrameInput, heardAudio, heardAudioKey, isStillAsset, LOG_CONVERSION_REVISION, logConversionFromParams, logConversionOf, lookLutText, lutProblem, resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
 import { Hono } from "hono";
 import { z } from "zod/v3";
-import { AudioTrackSelection, DialogueVoiceRoles, isPlayableMedia, MediaKind, Provenance, WebSource } from "@scarlet/timeline";
+import { TranscriptionService, AudioTrackSelection, DialogueVoiceRoles, isPlayableMedia, MediaKind, Provenance, WebSource } from "@scarlet/timeline";
 import { flattenWords, SEARCH_CONTEXT_WORDS_MOST } from "@scarlet/shared";
 import { retakeGroups } from "@scarlet/mcp/media-profile";
 import type { AppEnv } from "../auth.js";
@@ -495,6 +495,7 @@ export function mediaRoutes(ctx: Ctx) {
     const persistUrl = source.type === "url" && !!importId && !attempt;
     if (persistUrl) {
       persistUrlImport(ctx, {
+        cloudConsent: transcription.cloudConsent,
         importId,
         projectId: project.id,
         url: body.url!,
@@ -605,6 +606,9 @@ export function mediaRoutes(ctx: Ctx) {
     }
     const { task, done } = startTranscription(ctx, project.id, media, undefined, "interrupt", "missing");
     if (task.state === "done") return c.json({ state: "ready" });
+    if ((task.state === "failed" || task.state === "cancelled") && task.context.transcribedWith === "elevenlabs") {
+      throw conflict("transcription_unavailable", "ElevenLabs transcription stopped. Choose Retry in Media to send this recording again.");
+    }
     if (task.state === "failed" && task.transcriptionCrashRevision !== undefined) throw conflict("transcription_unavailable",
       "Local transcription stopped unexpectedly. Choose Retry in Media to try this recording again.");
     if (task.state === "failed" && task.interrupted) throw conflict("transcription_unavailable",
@@ -812,7 +816,7 @@ export function mediaRoutes(ctx: Ctx) {
 
   r.post("/media/:mediaId/transcribe", async (c) => {
     const media = requireMedia(ctx, c.req.param("mediaId"));
-    const body = await jsonBody(c, z.object({ provider: z.enum(["openai", "whispercpp"]).optional() }));
+    const body = await jsonBody(c, z.object({ provider: TranscriptionService.optional() }));
     requireAudio(media);
     const { status: _s, error: _e, projectId, ...asset } = media;
     // Runs in the background; the task is returned immediately and updated over WS. It logs its own outcome ([transcribe]).

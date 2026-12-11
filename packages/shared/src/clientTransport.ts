@@ -119,11 +119,11 @@ export class ClientTransport {
     return withQuery(`${this.url(path)}${t ? `?token=${encodeURIComponent(t)}` : ""}`, params ?? {});
   }
 
-  wsUrl(): string {
+  wsUrl(path = "/ws"): string {
     const http = new URL(this.baseUrl);
     http.protocol = http.protocol === "https:" ? "wss:" : "ws:";
     const t = this.token;
-    return `${http.origin}${http.pathname.replace(/\/+$/, "")}/ws${t ? `?token=${encodeURIComponent(t)}` : ""}`;
+    return `${http.origin}${http.pathname.replace(/\/+$/, "")}${path}${t ? `?token=${encodeURIComponent(t)}` : ""}`;
   }
 
   async request<T>(method: string, path: string, body?: unknown, init: RequestInit = {},

@@ -23,3 +23,5 @@ A failed request has **Report this problem** under its explanation. While a requ
 After repeated quick failures that save nothing, the remaining requests for that model in the project stay in order and say “On hold” in the chat and Working. The queue says “Edits held after repeated failures” with Resume. The editor can choose a different model before resuming. Pausing the whole project still shows “Editing paused”.
 
 Unsent messages, their targets, marked frames and references to attached files stay with their computer and conversation across launches. Opening a project never sends a draft. Scarlet waits for a send, attachment copy or dictation to finish before quitting. A live microphone recording stays in memory and needs a decision before quitting.
+
+With ElevenLabs Live dictation enabled in Media, the message box previews words as the editor speaks. Stopping leaves a draft for review. Esc discards the recording. After a workspace switch, only an explicit Retry can send a waiting recording to the new workspace. Turning off Live dictation prevents retrying that recording even if the editor turns it back on.

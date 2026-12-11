@@ -585,11 +585,74 @@ export type TelemetryUnavailable = "environment" | "unconfigured";
 export const MediaStorageMode = z.enum(["auto", "link", "copy"]);
 export type MediaStorageMode = z.infer<typeof MediaStorageMode>;
 
+export const ElevenLabsBatchModel = z.object({
+  id: z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/),
+  label: z.string().min(1).max(100),
+  description: z.string().max(200).optional(),
+  numberFormat: z.boolean().optional(),
+  languageHints: z.boolean().optional(),
+});
+export type ElevenLabsBatchModel = z.infer<typeof ElevenLabsBatchModel>;
+
+export const MAX_SECONDARY_TRANSCRIPTION_LANGUAGES = 10;
+
+export function canonicalTranscriptionLanguage(code: string) {
+  return /^[a-z]{2,3}$/i.test(code) ? new Intl.Locale(code).language : code;
+}
+
+/** Compare aliases while preserving the first saved code for each additional language. */
+export function otherTranscriptionLanguages(languages: readonly string[] = [], primaryLanguage = "") {
+  const seen = new Set([canonicalTranscriptionLanguage(primaryLanguage)]);
+  return languages.filter(code => {
+    const language = canonicalTranscriptionLanguage(code);
+    if (seen.has(language)) return false;
+    seen.add(language);
+    return true;
+  });
+}
+
+export const LIVE_DICTATION_PATH = "/ws/dictation";
+
+export type LiveDictationEvent =
+  | { type: "ready" }
+  | { type: "sign-in-required" }
+  | { type: "connection"; revision: string }
+  | { type: "connection-changed" }
+  | { type: "settings-changed" }
+  | { type: "preview" | "done"; text: string };
+
+export const ELEVENLABS_CONNECTION_CHANGED = "elevenlabs_connection_changed";
+export const ELEVENLABS_RETRY_RECORDING = "The ElevenLabs connection changed. Retry to transcribe your recording.";
+export const LIVE_DICTATION_SETTINGS_CHANGED = "live_dictation_settings_changed";
+export const LIVE_DICTATION_RECORD_AGAIN = "Dictation settings changed. Start a new recording.";
+
+export interface ElevenLabsTranscriptionSetup {
+  models: ElevenLabsBatchModel[];
+  liveDictationAvailable?: boolean;
+  liveDictationRevision?: string;
+  familyLabel?: string;
+  defaultModel?: string;
+  connection: "browser" | "environment" | "disconnected";
+  canSignIn: boolean;
+  browserConnectedAt?: number;
+  workspaceName?: string;
+}
+
 export const ServerSettings = z.object({
   telemetryEnabled: z.boolean().default(true),
-  /** Transcription provider: "openai" (API key), "whispercpp" (local binary), "none" (no engine in this build: not a choice the editor can make). */
+  /** The engine used for transcription. "none" is only for builds where transcription is unavailable. */
   transcription: z.object({
-    provider: z.enum(["openai", "whispercpp", "none"]).default("none"),
+    provider: z.enum(["openai", "whispercpp", "elevenlabs", "none"]).default("none"),
+    elevenLabs: z.object({
+      modelId: ElevenLabsBatchModel.shape.id.optional(),
+      labelSpeakers: z.boolean().optional(),
+      inferSpeakerNames: z.boolean().optional(),
+      liveDictation: z.boolean().optional(),
+      secondaryLanguages: z.array(z.string().regex(/^[a-z]{2,3}$/)).max(MAX_SECONDARY_TRANSCRIPTION_LANGUAGES).optional(),
+      keyterms: z.array(z.string().trim().min(1).max(50).regex(/^[^<>{}\[\]\\]+$/)
+        .refine(value => value.split(/\s+/).length <= 5)).max(100).optional(),
+      numbersFormat: z.enum(["auto", "digits", "words"]).optional(),
+    }).optional(),
     /** Omitted by older releases, which selected a custom model by saving its paths. */
     localModel: LocalTranscriptionModel.optional(),
     openaiModel: z.string().default("whisper-1"),
