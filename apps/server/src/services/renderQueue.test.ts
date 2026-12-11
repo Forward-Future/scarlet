@@ -72,7 +72,13 @@ afterEach(async () => {
   rmSync(directory, { recursive: true, force: true });
 });
 
-const settle = async () => { while (workspace.ctx.pending.size) await Promise.allSettled([...workspace.ctx.pending]); };
+const settle = async (held?: ReadonlySet<Promise<unknown>>) => {
+  for (;;) {
+    const tasks = [...workspace.ctx.pending].filter(task => !held?.has(task));
+    if (!tasks.length) return;
+    await Promise.allSettled(tasks);
+  }
+};
 const section = () => ({ projectId: project.id, version, kind: "segment", quality: "delivery", range: { start: 1, end: 3 } }) as const;
 
 it("shares an audition only with listeners, then reuses the finished picture for the same sound", async () => {
@@ -414,6 +420,9 @@ it.each(["guess", "standby", "busy"] as const)("shares one free encoder in arriv
     });
     ctx.renders.request(section());
   }
+  // The busy encoder stays occupied until the ordering check. Wait for the other
+  // encoder to drain the backlog, even when file writes take longer than a second.
+  const held = new Set(ctx.pending);
   const { order, first } = previewOrder(ctx);
   const input = { projectId: project.id, version, quality: "preview" } as const;
   const read = (start: number) => ctx.renders.request({ ...input, kind: "playback", range: { start, end: start + 1 },
@@ -426,7 +435,8 @@ it.each(["guess", "standby", "busy"] as const)("shares one free encoder in arriv
   }
   first.resolve();
   try {
-    await vi.waitFor(() => expect(order).toHaveLength(11));
+    await settle(held);
+    expect(order).toHaveLength(11);
     expect(order).toEqual(["0", "cache", "1", "cache", "2", "cache", "3", "cache", "4", "cache", "5"]);
   } finally { release.resolve(); await settle(); }
   expect(lines.some(line => line.includes("preempted"))).toBe(false);
