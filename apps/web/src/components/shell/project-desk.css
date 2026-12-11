@@ -19,8 +19,11 @@
   border: 1px solid var(--color-line); border-radius: 8px; overflow: hidden;
 }
 /* Center the whole preview in its cell. Only shrink the picture when height runs out. */
-.project-monitor:has(.grid-preview-frame) { align-self: center; max-height: 100%; }
+.project-monitor:has(.grid-preview-controls) { align-self: center; max-height: 100%; }
 .project-monitor[data-selected="true"] { border-color: #b5b5b5; }
+/* A restored tab may have only its name until the project list arrives. Keep just the centered spinner then. */
+.project-monitor:has(.grid-preview[data-unsized]) { border-color: transparent; }
+.project-monitor:has(.grid-preview[data-unsized]) > header { visibility: hidden; }
 .project-monitor > header {
   position: absolute; z-index: 1; inset: 9px 9px auto; container: monitor-heading / inline-size;
   display: flex; align-items: center; gap: 5px; pointer-events: none;

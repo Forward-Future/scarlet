@@ -27,7 +27,7 @@ vi.mock("../player/GridPreview", () => ({
     useLayoutEffect(() => {
       if (props.playback) props.onPlaying(props.playback.playing);
     }, [props.playback]);
-    return <div className="grid-preview-test" data-playing={props.playback?.playing}>
+    return <div className="grid-preview-test" data-playing={props.playback?.playing} data-aspect={props.previewAspect}>
       <button onClick={() => props.onSelect(true)}>Pick {props.name}</button>
       <button onClick={() => props.onTime(18)}>Scrub {props.name}</button>
     </div>;
@@ -139,6 +139,14 @@ it("opens a second tab, preserves drafts and clocks, closes its neighbor and ret
   await click(byText("Close project"));
   expect(container.textContent).toBe("Library");
   expect(loadTabs().tabs).toEqual([]);
+});
+
+it("sizes each preview from its own project before loading the cut", async () => {
+  const [first, second, third] = await open(3);
+  await act(async () => useProjectStore.setState({ list: [first!, second!, { ...third!, duration: 0 }] }));
+  await click(byText("Grid"));
+  const aspects = Array.from(container.querySelectorAll<HTMLElement>(".grid-preview-test"), el => el.dataset.aspect);
+  expect(aspects).toEqual([String(16 / 9), String(9 / 16), undefined]);
 });
 
 it("keeps at most four previews mounted as the rail changes and returns to the selected time", async () => {

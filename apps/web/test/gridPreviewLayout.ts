@@ -5,31 +5,34 @@ import baseCss from "../src/index.css?inline";
 import deskCss from "../src/components/shell/project-desk.css?inline";
 import gridCss from "../src/components/player/GridPreview.css?inline";
 
-export function checkGridPreviewLayout(examples: { aspect: number; markup: string }[]) {
+export function checkGridPreviewLayout(examples: { aspect: number; loading: string; markup: string }[]) {
   // A three-project grid puts a tall cell next to two short ones.
   const widths = [940, 360];
-  const grids = examples.flatMap(({ aspect, markup }) => {
+  const grids = examples.flatMap(({ aspect, loading, markup }) => {
     const cell = `<section class="project-monitor" data-aspect="${aspect}"><header>
       <button class="project-monitor-name"><span>Weekly interview</span><span class="project-activity-mark"></span><small>12 to review</small></button>
       <button class="btn-icon">↗</button><button class="project-tab-close">×</button>
-    </header>${markup}</section>`;
+    </header>${loading}<template>${markup}</template></section>`;
     return widths.map(width => `<div class="project-grid" data-count="3" style="width:${width}px;height:640px">${cell.repeat(3)}</div>`);
   });
   const html = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
     <style>${baseCss}\n${deskCss}\n${gridCss}</style>${grids.join("")}`;
   const measure = `Array.from(document.querySelectorAll(".project-monitor"), cell => {
+    const loading = cell.getBoundingClientRect().toJSON();
+    cell.querySelector(".grid-preview").replaceWith(cell.querySelector("template").content);
     const rect = selector => cell.querySelector(selector).getBoundingClientRect().toJSON();
-    return { aspect: Number(cell.dataset.aspect), header: rect("header"), cell: cell.getBoundingClientRect().toJSON(),
+    return { loading, aspect: Number(cell.dataset.aspect), header: rect("header"), cell: cell.getBoundingClientRect().toJSON(),
       name: rect(".project-monitor-name > span"), expand: rect(".btn-icon"),
       picture: rect("video"), bar: rect(".grid-preview-controls"), track: rect("input") };
   })`;
   const output = execFileSync("xcrun", ["swift", join(import.meta.dirname, "measureLayout.swift")], {
     input: JSON.stringify({ html, measure }), encoding: "utf8", timeout: 90_000,
   });
-  const layouts: { aspect: number; header: DOMRect; name: DOMRect; expand: DOMRect; cell: DOMRect; picture: DOMRect; bar: DOMRect; track: DOMRect }[] = JSON.parse(output);
+  const layouts: { loading: DOMRect; aspect: number; header: DOMRect; name: DOMRect; expand: DOMRect; cell: DOMRect; picture: DOMRect; bar: DOMRect; track: DOMRect }[] = JSON.parse(output);
   expect(layouts).toHaveLength(examples.length * widths.length * 3);
-  for (const { aspect, header, name, expand, cell, picture, bar, track } of layouts) {
+  for (const { loading, aspect, header, name, expand, cell, picture, bar, track } of layouts) {
     const context = `${aspect} in a ${cell.width}×${cell.height} grid cell`;
+    expect(loading, context).toEqual(cell);
     const height = Math.min((cell.width - 2) / aspect, cell.height - 2 - bar.height);
     expect(Math.abs(picture.height - height), context).toBeLessThanOrEqual(2);
     expect(Math.abs(picture.width - height * aspect), context).toBeLessThanOrEqual(2);

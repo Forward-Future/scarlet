@@ -60,13 +60,19 @@ const scrub = (time: number) => act(async () => {
   range.dispatchEvent(new Event("pointerup", { bubbles: true }));
 });
 
-it.runIf(process.platform === "darwin")("keeps the scrubber directly below the fitted video in tall and short grid cells", async () => {
+it.runIf(process.platform === "darwin")("keeps grid tiles steady while loading and the scrubber directly below the fitted video", async () => {
   const examples = [];
   for (const [width, height] of [[1920, 1080], [1080, 1920], [1080, 1080]] as const) {
     const settings = { ...project.settings, width, height };
-    vi.mocked(api.workspace).mockResolvedValue({ ...cut, project: { ...project, settings } });
-    await show({ revision: `${width}x${height}` });
-    examples.push({ aspect: width / height, markup: host.innerHTML });
+    let finish!: () => void;
+    vi.mocked(api.workspace).mockReturnValueOnce(new Promise(resolve => {
+      finish = () => resolve({ ...cut, project: { ...project, settings } });
+    }));
+    await act(async () => root.render(null));
+    await show({ previewAspect: width / height });
+    const loading = host.innerHTML;
+    await act(async () => finish());
+    examples.push({ aspect: width / height, loading, markup: host.innerHTML });
   }
   const { checkGridPreviewLayout } = await import("../../../test/gridPreviewLayout");
   checkGridPreviewLayout(examples);
@@ -181,6 +187,17 @@ it("takes a group command once and lets either tile play or pause independently"
   await act(async () => root.render(null));
   expect(sessions.get(first!)!.dispose).toHaveBeenCalledOnce();
   expect(sessions.get(second!)!.dispose).toHaveBeenCalledOnce();
+});
+
+it("fits a restored preview as soon as its dimensions arrive without restarting the pending read", async () => {
+  vi.mocked(api.workspace).mockReturnValueOnce(new Promise(() => {}));
+  await show();
+  expect(host.querySelector(".grid-preview[data-unsized]")).toBeTruthy();
+  await show({ previewAspect: 9 / 16 });
+  expect(host.querySelector("[data-unsized]")).toBeNull();
+  expect(host.querySelector<HTMLElement>(".grid-preview-picture")?.style.getPropertyValue("--picture-aspect")).toBe(String(9 / 16));
+  expect(host.querySelector(".grid-preview-controls input")).toBeNull();
+  expect(api.workspace).toHaveBeenCalledOnce();
 });
 
 it("shows a returning grid picture immediately while rechecking the same cut, never across versions", async () => {

@@ -283,6 +283,8 @@ function TabbedProjects() {
           {visible.map(tab => {
             const selected = tab.key === key;
             const choose = () => select(tab, true);
+            const previewAspect = tab.offline || tab.head === null || tab.duration === 0 ? null
+              : tab.settings && tab.settings.width / tab.settings.height;
             return <section key={tab.key} className="project-monitor" data-selected={selected} aria-label={tab.name}>
               <header>
                 <button className="project-monitor-name" type="button" onClick={e => { blurOnPointerClick(e); choose(); }} aria-pressed={selected}
@@ -298,7 +300,7 @@ function TabbedProjects() {
                 <button type="button" className="project-tab-close" title={`Close ${tab.name}`} aria-label={`Close ${tab.name}`}
                   onClick={() => close(tab)}><Icon name="x" size={12} /></button>
               </header>
-              <GridPreview cache={previews.current} projectId={tab.id} device={tab.device} revision={previewRevision(tab)}
+              <GridPreview previewAspect={previewAspect} cache={previews.current} projectId={tab.id} device={tab.device} revision={previewRevision(tab)}
                 name={tab.name} initialTime={places.get(tab.key)?.time ?? 0} speed={places.get(tab.key)?.speed}
                 onSelect={start => {
                   if (tab.device === device) return choose();
