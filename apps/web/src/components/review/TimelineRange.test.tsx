@@ -75,6 +75,47 @@ it("marks a stretch with a drag along the ruler, and lands its end on a cut it c
   expect(marked).toHaveBeenLastCalledWith({ start: 300, end: 450 });
 });
 
+it("scrubs from the playhead cap or its time on the ruler, including past the start", async () => {
+  await show();
+  const slider = container.querySelector<HTMLElement>(".timeline-slider")!;
+  Object.defineProperty(slider.querySelector(".timeline-lanes")!, "offsetTop", { value: 30 });
+  // This layer is as wide as the slider. Its right edge is the playhead, about 33 px in.
+  slider.querySelector<HTMLElement>(".timeline-playhead")!.getBoundingClientRect = () => new DOMRect(100 / 3 - 1000, 18, 1000, 24);
+  slider.querySelector<HTMLElement>(".timeline-playhead-label")!.getBoundingClientRect = () => new DOMRect(31, 1, 60, 16);
+  const drag = async (x: number, y: number, to: number) => {
+    const pointer = (type: string, clientX: number) => new PointerEvent(type, {
+      pointerId: 1, button: 0, isPrimary: true, clientX, clientY: y, bubbles: true,
+    });
+    await act(async () => {
+      slider.querySelector(".timeline-range-zone")!.dispatchEvent(pointer("pointerdown", x));
+      slider.dispatchEvent(pointer("pointermove", to));
+      slider.dispatchEvent(pointer("pointerup", to));
+    });
+  };
+  await drag(38, 23, -40);
+  await drag(71, 9, 125);
+  expect(marked).not.toHaveBeenCalled();
+  expect(picks).toEqual([0, 375]);
+  expect(container.querySelector(".timeline-range")).toBeNull();
+});
+
+it("still marks to the first frame from the ruler, or from the playhead with the range modifier", async () => {
+  await act(async () => root.render(
+    <TimelineScrubber duration={3000} playhead={100} frameAt={() => undefined} onSeek={t => seeks.push(t)}
+      onSelectTime={t => picks.push(t)} onRange={marked} onAddTime={() => {}} />));
+  const ruler = container.querySelector<HTMLElement>(".timeline-range-zone")!;
+  container.querySelector<HTMLElement>(".timeline-playhead")!.getBoundingClientRect = () => new DOMRect(100 / 3 - 1000, 18, 1000, 24);
+  for (const [x, shiftKey] of [[120, false], [34, true]] as const) {
+    await act(async () => {
+      ruler.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, button: 0, isPrimary: true, clientX: x, clientY: 23, shiftKey, bubbles: true }));
+    });
+    await move(-20);
+    await release(-20);
+    expect(marked).toHaveBeenLastCalledWith({ start: 0, end: x * 3 });
+  }
+  expect(picks).toEqual([]);
+});
+
 it("tells the player a drag marked a range, so a paused video stays paused, and a press that it didn't", async () => {
   const released = vi.fn();
   await act(async () => root.render(

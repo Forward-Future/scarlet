@@ -9837,8 +9837,10 @@ it("clears a marked stretch via its timeline × pill, ruler double-click, right-
   await markOnRuler(11, 16);
   expect(marked()).toBeDefined();
   expect(container.querySelector(".timeline-range-pill")).not.toBeNull();
+  expect(container.querySelector(".timeline-message-time")).not.toBeNull();
   await act(async () => { container.querySelector<HTMLButtonElement>(".timeline-range-clear")!.click(); });
   expect(marked()).toBeUndefined();
+  expect(container.querySelector(".timeline-message-time")).toBeNull();
   expect(useUiStore.getState().agentContext).toMatchObject({ changeId: edit.changeId });
   expect(openTitle()).toBe("captions");
 
@@ -10581,6 +10583,31 @@ it("merges review items from multiple requests in timeline order in the fixed bo
   await press("ArrowUp");
   await act(async () => {});
   expect(openTitle()).toBe("wrap");
+});
+
+it("clears an untouched range from an otherwise empty draft so its times leave the timeline", async () => {
+  idle();
+  await show();
+  await markOnRuler(11, 16);
+  expect(useUiStore.getState().agentDraft.trim()).toBe("0:11 – 0:16");
+  await markOnRuler(10, 15);
+  expect(useUiStore.getState().agentDraft.trim()).toBe("0:10 – 0:15");
+  await act(async () => { container.querySelector<HTMLButtonElement>(".timeline-range-clear")!.click(); });
+  expect(useUiStore.getState().agentDraft).toBe("");
+  expect(useUiStore.getState().agentContext).toBeNull();
+  expect(container.querySelector(".timeline-range, .timeline-range-handle, .timeline-message-time")).toBeNull();
+});
+
+it("preserves an editor's own timestamps even if they match a cleared range", async () => {
+  idle();
+  await show();
+  await markOnRuler(11, 16);
+  const words = useUiStore.getState().agentDraft;
+  await act(async () => useUiStore.getState().setAgentDraft("Keep " + words));
+  await act(async () => useUiStore.getState().setAgentDraft(words));
+  await act(async () => { container.querySelector<HTMLButtonElement>(".timeline-range-clear")!.click(); });
+  expect(useUiStore.getState().agentDraft).toBe(words);
+  expect(container.querySelector(".timeline-range")).toBeNull();
 });
 
 it("leaves the times a marked stretch wrote into the message when the stretch is taken off", async () => {

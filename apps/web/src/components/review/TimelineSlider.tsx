@@ -20,6 +20,16 @@ export function playheadTransforms(percent: number, width: number, zoomSpace: nu
   };
 }
 
+/** The cap and time are painted over the ruler with pointer events off. Check where they are on screen
+ *  at the press, including during a glide. The cap sits at the right edge of the timeline-wide layer. */
+export function grabsPlayhead(slider: HTMLElement, x: number, y: number) {
+  const head = slider.querySelector(".timeline-playhead")?.getBoundingClientRect();
+  if (!head?.width) return false;
+  if (y >= head.top) return Math.abs(x - head.right) <= 6;
+  const label = slider.querySelector(".timeline-playhead-label")?.getBoundingClientRect();
+  return !!label && x >= label.left && x <= label.right && y >= label.top && y <= label.bottom;
+}
+
 /**
  * The slider's value, the playhead and its time follow the video straight from the player store: a playback tick
  * moves two layers and writes the time without drawing this component again. It is drawn again only when the playhead

@@ -3363,6 +3363,13 @@ export function Workspace() {
   const [aimHost, setAimHost] = useState<HTMLElement | null>(null);
 
 
+  // Only the untouched times Scarlet put into an empty box belong to the range. After any typing
+  // they belong to the editor, even if the text later matches those same times again.
+  const rangeOnlyDraft = useRef<MarkedRange>(undefined);
+  useEffect(() => useUiStore.subscribe((next, previous) => {
+    if (next.agentDraft !== previous.agentDraft || next.draftOwner !== previous.draftOwner) rangeOnlyDraft.current = undefined;
+  }), []);
+
   /**
    * A stretch marked on the timeline's ruler, or taken off there. It goes on the message as it is aimed: a cut or an
    * edit the box talks to stays its target, and Scarlet is told both. With nothing aimed it is a new edit about that
@@ -3383,13 +3390,16 @@ export function Workspace() {
     const next = withMarkedRange(box.agentContext, marked);
     if (was && was === wordsInCall.current && next) wordsInCall.current = next;
     box.setAgentContext(next, next && was?.changeId ? was : undefined);
-    // The stretch is in the words themselves, where the cursor is; an end that moves changes them in
-    // place, and a stretch taken off leaves them as the editor wrote them.
+    const old = was?.markedRange;
+    const untouched = old && old === rangeOnlyDraft.current;
     if (marked) {
       const words = marked.display?.words ?? preciseRange(marked.start, marked.end);
-      const old = was?.markedRange;
       const wasWords = old && (old.display?.words ?? preciseRange(old.start, old.end));
       if (words !== wasWords) insertInDraft(words, wasWords, byKey);
+      if ((!box.agentDraft || untouched) && useUiStore.getState().agentDraft.trim() === words) rangeOnlyDraft.current = marked;
+    } else if (untouched) {
+      // Otherwise the two times in the box would draw new markers as soon as the range disappears.
+      box.setAgentDraft("");
     }
     // A handle stepped a frame by ← or → keeps the keys, so the next press steps it again.
     if (marked && !byKey) box.focusComposer();
