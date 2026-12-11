@@ -476,6 +476,17 @@ it("distinguishes automatic device updates from a manual refresh", () => {
   expect(refresh).toHaveBeenCalledWith(expect.objectContaining({ detail: "devices.updated" }));
 });
 
+it("refreshes watched folders for just the affected project without broadcasting file paths", () => {
+  const refresh = vi.fn();
+  window.addEventListener("scarlet:watched-folders", refresh);
+  onTestFinished(() => window.removeEventListener("scarlet:watched-folders", refresh));
+  stop = startRealtime();
+  latest().open();
+  latest().hear({ type: "watched_folders.updated", projectId: PRJ, folder: "/local/private" });
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(refresh.mock.calls[0]![0].detail).toEqual({ projectId: PRJ });
+});
+
 it("refreshes local settings only after media preference approval, not on every prompt", () => {
   const refresh = vi.fn();
   const load = vi.spyOn(useHostsStore.getState(), "load").mockResolvedValue();

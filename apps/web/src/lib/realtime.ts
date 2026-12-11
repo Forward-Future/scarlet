@@ -70,6 +70,9 @@ function logEvent(ev: WsEvent) {
 export function dispatchWsEvent(ev: WsEvent) {
   logEvent(ev);
   switch (ev.type) {
+    case "watched_folders.updated":
+      window.dispatchEvent(new CustomEvent("scarlet:watched-folders", { detail: { projectId: ev.projectId } }));
+      return;
     case "media_import_access.updated":
       window.dispatchEvent(new Event("scarlet:media-import-access"));
       if (ev.preferencesChanged && (!activeDevice || showsThisComputer())) {
@@ -232,7 +235,7 @@ function connect() {
       if (type !== "pong") unreadable({ type: typeof type === "string" ? type.slice(0, 40) : undefined, at: parsed.error.issues[0]?.path.join(".") || undefined });
       return;
     }
-    if (activeDevice && parsed.data.type === "media_import_access.updated") return;
+    if (activeDevice && (parsed.data.type === "media_import_access.updated" || parsed.data.type === "watched_folders.updated")) return;
     if (parsed.data.type === "project.subscribed") {
       if (parsed.data.projectId === currentProjectId) {
         if (!parsed.data.found) appLog("realtime", "project-unknown", { project: parsed.data.projectId }, { level: "warn" });

@@ -176,13 +176,13 @@ export function registerChangeAndAssetTools(deps: ChangeAndAssetToolsDeps) {
     "narration_options",
     "List voices and models. Returns the requested ElevenLabs voices, speech models or dictionaries with IDs, names, editor defaults and nextCursor when there are more.",
     NarrationOptions.shape,
-    async args => json(await client.post(`/projects/${apiPathId(projectId)}/narration/options`, args)),
+    async (args, signal) => json(await client.request("POST", `/projects/${apiPathId(projectId)}/narration/options`, args, { signal })),
   );
   tool(
     "narration_generate",
     "Make a paid take. Only when the editor requests generated narration. Sends the script to ElevenLabs and spends credits on every call. Imports a separate 48 kHz recording and returns mediaId, name, transcription status and dictionary versions. Use narration_options for IDs. Never ask for a key in chat.",
     NarrationRequest.shape,
-    async args => json(await client.post(`/projects/${apiPathId(projectId)}/narration/generate`, args)),
+    async (args, signal) => json(await client.request("POST", `/projects/${apiPathId(projectId)}/narration/generate`, args, { signal })),
   );
 
   // -- renders --------------------------------------------------------------
