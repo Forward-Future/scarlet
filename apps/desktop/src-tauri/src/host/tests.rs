@@ -101,6 +101,42 @@ async fn refreshes_model_catalogs_and_keeps_only_the_catalogs_that_failed() {
     assert!(!removed.installed && removed.models.is_none());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn switching_opencode_off_drops_cached_models_and_skips_probes_until_reenabled() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rt, _) = runtime("http://127.0.0.1:1", dir.path());
+    let bin = dir.path().join("opencode");
+    let probe = dir.path().join("opencode.probed");
+    std::fs::write(&bin, "#!/bin/sh\necho version >> \"$0.probed\"\necho 1.2.3\n").unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+    Arc::get_mut(&mut rt).unwrap().mcp = McpLauncher {
+        program: "/bin/sh".into(),
+        prefix_args: vec!["-c".into(), r#"echo models >> "$2.probed"; echo '{"models":["local/demo"],"modelLabels":{},"modelOptions":{}}'"#.into()],
+    };
+    let base = HashMap::from([("PATH".to_string(), dir.path().to_string_lossy().into_owned())]);
+    let mut settings = providers::ProviderSettings::default();
+    for off in [false, true, false] {
+        settings.opencode.disabled = off;
+        let env = providers::with_settings(base.clone(), &settings);
+        assert_eq!(rt.detect_agents(&env).await, None);
+        let agents = rt.agents.read().await;
+        let oc = agents.iter().find(|a| a.id == "opencode").unwrap();
+        assert_eq!(oc.installed, !off);
+        if off {
+            assert!(oc.models.is_none() && !catalog::lacks_models(oc));
+            assert!(!probe.exists());
+        } else {
+            assert_eq!(oc.models.as_ref().unwrap(), &["local/demo"]);
+            assert_eq!(std::fs::read_to_string(&probe).unwrap(), "version\nmodels\n");
+            std::fs::remove_file(&probe).unwrap();
+        }
+        drop(agents);
+        assert_eq!(rt.idle_agents().await.0.contains(&"opencode".into()), !off);
+    }
+}
+
 #[tokio::test]
 async fn a_heartbeat_that_gets_through_clears_the_error_a_failed_call_left() {
     let engine = api::fake::engine(|_, _| (200, r#"{"cancelled":[]}"#.into())).await;

@@ -1,7 +1,7 @@
 //! Ollama, LM Studio, OpenRouter and a custom endpoint (any server or proxy the editor names that speaks Anthropic's
 //! API): model servers the editor's runs reach through Claude Code, pointed at each one's Anthropic-compatible address.
 //! Their settings (Settings › Models, kept in `providers.json`), finding them and their models, and the environment a
-//! run on one of them gets.
+//! run on one of them gets. OpenCode shares the on/off setting but runs directly.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex as StdMutex;
@@ -26,6 +26,7 @@ const OLLAMA_PORT: u16 = 11434;
 const LMSTUDIO_PORT: u16 = 1234;
 
 /// Set in the host's environment when the editor turned a provider off in Settings.
+const OPENCODE_OFF: &str = "SCARLET_OPENCODE_DISABLED";
 const OLLAMA_OFF: &str = "SCARLET_OLLAMA_DISABLED";
 const LMSTUDIO_OFF: &str = "SCARLET_LMSTUDIO_DISABLED";
 const OPENROUTER_OFF: &str = "SCARLET_OPENROUTER_DISABLED";
@@ -96,10 +97,17 @@ pub fn label(id: &str) -> &str {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProviderSettings {
+    pub opencode: SwitchSettings,
     pub ollama: LocalSettings,
     pub lmstudio: LocalSettings,
     pub openrouter: KeySettings,
     pub custom: CustomSettings,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SwitchSettings {
+    pub disabled: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -157,6 +165,7 @@ pub static SAVING: StdMutex<()> = StdMutex::new(());
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsView {
+    pub opencode: SwitchSettings,
     pub ollama: LocalView,
     pub lmstudio: LocalView,
     pub openrouter: KeyView,
@@ -229,6 +238,7 @@ pub fn view(s: &ProviderSettings, env: &HashMap<String, String>) -> SettingsView
     let env_key = env_get(env, "OPENROUTER_API_KEY").is_some_and(|k| !k.trim().is_empty());
     let local = |l: &LocalSettings| LocalView { url: l.url.clone(), disabled: l.disabled };
     SettingsView {
+        opencode: s.opencode.clone(),
         ollama: local(&s.ollama),
         lmstudio: local(&s.lmstudio),
         openrouter: KeyView { has_key: saved_key || env_key, key_from_env: !saved_key && env_key, disabled: s.openrouter.disabled },
@@ -257,7 +267,7 @@ pub struct SettingsPatch {
 impl SettingsPatch {
     /// Read the arguments the window sent, as they came: whether a field is there at all matters.
     pub fn from_args(args: &Value) -> Result<Self, String> {
-        let provider = args.get("provider").and_then(Value::as_str).filter(|p| is_extra_provider(p)).ok_or("Unknown provider.")?;
+        let provider = args.get("provider").and_then(Value::as_str).filter(|p| *p == "opencode" || is_extra_provider(p)).ok_or("Unknown provider.")?;
         let text = |key: &str| -> Result<Change<String>, String> {
             match args.get(key) {
                 None => Ok(Change::Keep),
@@ -284,8 +294,8 @@ impl SettingsPatch {
             Some(Value::Bool(b)) => Some(*b),
             Some(_) => return Err("disabled must be true or false.".into()),
         };
-        if provider == "openrouter" && url != Change::Keep {
-            return Err("OpenRouter's address can't be changed.".into());
+        if matches!(provider, "opencode" | "openrouter") && url != Change::Keep {
+            return Err(format!("{}'s address can't be changed.", label(provider)));
         }
         if !matches!(provider, "openrouter" | "custom") && api_key != Change::Keep {
             return Err(format!("{} takes no key.", label(provider)));
@@ -309,6 +319,11 @@ impl SettingsPatch {
             }
         }
         match self.provider.as_str() {
+            "opencode" => {
+                if let Some(d) = self.disabled {
+                    s.opencode.disabled = d;
+                }
+            }
             "ollama" | "lmstudio" => {
                 let local = if self.provider == "ollama" { &mut s.ollama } else { &mut s.lmstudio };
                 change(&mut local.url, &self.url);
@@ -436,7 +451,7 @@ pub struct Resolved {
 }
 
 pub fn resolve(env: &HashMap<String, String>) -> Resolved {
-    let off = |k: &str| env_get(env, k).is_some_and(|v| !v.is_empty() && v != "0");
+    let off = |k: &str| disabled(env, k);
     let host = |var: &str, port: u16, default: &str| env_get(env, var).and_then(|v| normalize_host(v, port)).unwrap_or_else(|| default.to_string());
     let key = |var: &str| env_get(env, var).map(str::trim).filter(|k| !k.is_empty()).map(str::to_string);
     Resolved {
@@ -447,6 +462,14 @@ pub fn resolve(env: &HashMap<String, String>) -> Resolved {
     }
 }
 
+fn disabled(env: &HashMap<String, String>, key: &str) -> bool {
+    env_get(env, key).is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+pub(super) fn opencode_disabled(env: &HashMap<String, String>) -> bool {
+    disabled(env, OPENCODE_OFF)
+}
+
 fn set_var(env: &mut HashMap<String, String>, key: &str, value: &str) {
     env_remove_ci(env, &[key]);
     env.insert(key.to_string(), value.to_string());
@@ -454,6 +477,9 @@ fn set_var(env: &mut HashMap<String, String>, key: &str, value: &str) {
 
 /// The environment with the saved settings in it. They win over the editor's own variables.
 pub fn with_settings(mut env: HashMap<String, String>, s: &ProviderSettings) -> HashMap<String, String> {
+    if s.opencode.disabled {
+        set_var(&mut env, OPENCODE_OFF, "1");
+    }
     for (host, off, local) in [("OLLAMA_HOST", OLLAMA_OFF, &s.ollama), ("LMSTUDIO_HOST", LMSTUDIO_OFF, &s.lmstudio)] {
         if let Some(url) = local.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
             set_var(&mut env, host, url);
@@ -977,7 +1003,7 @@ mod tests {
             ollama: LocalSettings { url: Some("http://gpu:11434".into()), disabled: false },
             lmstudio: LocalSettings { url: None, disabled: true },
             openrouter: KeySettings { api_key: Some("sk-or-saved".into()), disabled: true },
-            custom: CustomSettings::default(),
+            ..Default::default()
         };
         let merged = with_settings(base, &saved);
         let r = resolve(&merged);
@@ -997,6 +1023,7 @@ mod tests {
         let saved = ProviderSettings { openrouter: KeySettings { api_key: Some("sk-or-saved".into()), disabled: false }, ..Default::default() };
         let shown = serde_json::to_value(view(&saved, &env(&[("OPENROUTER_API_KEY", "sk-or-env")]))).unwrap();
         assert_eq!(shown, json!({
+            "opencode": { "disabled": false },
             "ollama": { "url": null, "disabled": false },
             "lmstudio": { "url": null, "disabled": false },
             "openrouter": { "hasKey": true, "keyFromEnv": false, "disabled": false },
@@ -1106,6 +1133,23 @@ mod tests {
         }
         let lan = env(&[(CUSTOM_URL, "http://gpu-box")]);
         assert_eq!(run_env("custom", Some("m"), &lan).unwrap()["ANTHROPIC_AUTH_TOKEN"], "custom");
+    }
+
+    #[test]
+    fn opencode_defaults_on_and_only_accepts_a_switch() {
+        let mut settings: ProviderSettings = serde_json::from_value(json!({ "ollama": { "disabled": true } })).unwrap();
+        assert!(!is_extra_provider("opencode"));
+        assert!(!view(&settings, &HashMap::new()).opencode.disabled);
+        for disabled in [true, false] {
+            SettingsPatch::from_args(&json!({ "provider": "opencode", "disabled": disabled })).unwrap().apply(&mut settings);
+            let displayed = serde_json::to_value(view(&settings, &HashMap::new())).unwrap();
+            assert_eq!(displayed["opencode"], json!({ "disabled": disabled }));
+            assert_eq!(opencode_disabled(&cli_env(&with_settings(HashMap::new(), &settings))), disabled);
+            assert!(settings.ollama.disabled);
+        }
+        for field in ["url", "apiKey"] {
+            assert!(SettingsPatch::from_args(&json!({ "provider": "opencode", (field): null })).is_err());
+        }
     }
 
     #[test]
