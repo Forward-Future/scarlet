@@ -6,7 +6,7 @@ import { flushSaves, trackSave } from "./pendingSaves";
 // temporary grants, paths queued for import, access tokens or commands waiting to run.
 const exact = new Set([
   "captionFormat", "conversationsWidth", "exportQuality", "exportStarShown", "firstEditHint",
-  "lastPlace", "lastProject", "modelPicker.v1", "newProjectDevice", "playerMuted",
+  "interfaceZoom", "lastPlace", "lastProject", "modelPicker.v1", "newProjectDevice", "playerMuted",
   "projectDeviceFilter", "projectTabs", "projectView", "reviewBarAssetColor", "revisionNotices.v1",
   "sdrPreview", "showReviewBar",
   "signInLater", "simpleTranscriptWidth", "skillSuggestionsDismissed", "speedUpRate",

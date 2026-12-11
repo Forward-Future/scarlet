@@ -6,9 +6,8 @@ import {
   ACTION_BY_ID,
   bindingTokens,
   DEFAULT_STEP_BACK_MS,
+  FIXED_APP_SHORTCUTS,
   isMacPlatform,
-  OPEN_SETTINGS_BINDING,
-  REPORT_PROBLEM_BINDING,
   stepBackLabel,
   useShortcutsStore,
   wheelPanTokens,
@@ -101,8 +100,9 @@ function buildRows(
   };
 
   return [
-    { key: "settings", tokens: bindingTokens(OPEN_SETTINGS_BINDING, mac), what: "Open Settings", where: "Everywhere" },
-    { key: "reportProblem", tokens: bindingTokens(REPORT_PROBLEM_BINDING, mac), what: "Report a problem", where: "Everywhere" },
+    ...FIXED_APP_SHORTCUTS.map(({ id, keys, what, where }) => ({
+      key: id, tokens: bindingTokens(keys.join("+"), mac), what, where,
+    })),
     { key: "select-all", tokens: [platformKey, "A"], what: "Select all projects", where: "Projects" },
     { key: "find-skill", tokens: [platformKey, "F"], what: "Find in skill", where: "Skill Editor" },
     { key: "clear-sel", tokens: ["Esc"], what: "Clear the selection", where: "Projects" },

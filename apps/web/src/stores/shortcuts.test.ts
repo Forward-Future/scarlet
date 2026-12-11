@@ -9,6 +9,7 @@ import {
   eventToBinding,
   formatBinding,
   holdsModifier,
+  interfaceZoomShortcut,
   modifierLabel,
   matchesBinding,
   matchesShortcut,
@@ -64,7 +65,7 @@ it("detects conflicts within the same scope, blocks reserved keys, and requires 
   expect(conflict.conflictId).toBe("keep");
 
   // Reserved system keys stay locked.
-  for (const reserved of ["Escape", "/", "Enter", "Tab", "?", "Mod+,", "Mod+Shift+B", "Mod+Z"]) {
+  for (const reserved of ["Escape", "/", "Enter", "Tab", "?", "Mod+,", "Mod+Shift+B", "Mod++", "Mod+=", "Mod+-", "Mod+0", "Mod+Z"]) {
     const res = validateBinding(bindings, "keep", reserved, true);
     expect(res.ok).toBe(false);
     expect(res.conflictId).toBeUndefined();
@@ -81,9 +82,40 @@ it("detects conflicts within the same scope, blocks reserved keys, and requires 
   expect(arrowChat.warning).toMatch(/start or end of a line/);
 });
 
-it("leaves the report shortcut available when restoring older custom shortcuts", () => {
-  restoreShortcuts({ preset: "default", overrides: { revise: "Mod+Shift+B", keep: "G" } });
-  expect(useShortcutsStore.getState().bindings).toMatchObject({ revise: "R", keep: "G" });
+it("keeps app-wide shortcuts available when restoring older presets and overrides", () => {
+  restoreShortcuts({
+    preset: "mine",
+    customPresets: [{ id: "mine", name: "Mine", bindings: { zoomIn: "Mod++", zoomOut: "Mod+-", zoomFit: "Mod+0" } }],
+    overrides: { revise: "Mod+Shift+B", keep: "G", chatBack: "Mod+=" },
+  });
+  expect(useShortcutsStore.getState().bindings).toMatchObject({
+    revise: "R", keep: "G", chatBack: "Mod+J", zoomIn: "+", zoomOut: "-", zoomFit: "0",
+  });
+});
+
+it.each([true, false])("keeps interface zoom and timeline zoom separate (mac=%s)", mac => {
+  const mod = { metaKey: mac, ctrlKey: !mac };
+  for (const [key, action, timeline] of [
+    ["+", "in", "zoomIn"], ["=", "in", "zoomIn"], ["-", "out", "zoomOut"], ["0", "reset", "zoomFit"],
+  ] as const) {
+    const plain = new KeyboardEvent("keydown", { key, shiftKey: key === "+" });
+    expect(interfaceZoomShortcut(plain, mac)).toBeUndefined();
+    expect(matchesZoomShortcut(plain, timeline)).toBe(true);
+    const modified = new KeyboardEvent("keydown", { key, shiftKey: key === "+", ...mod });
+    expect(interfaceZoomShortcut(modified, mac)).toBe(action);
+    expect(matchesZoomShortcut(modified, timeline)).toBe(false);
+    expect(interfaceZoomShortcut(modified, !mac)).toBeUndefined();
+  }
+  const key = (options: KeyboardEventInit) => new KeyboardEvent("keydown", { key: "+", ...mod, ...options });
+  expect(interfaceZoomShortcut(key({ code: "NumpadAdd" }), mac)).toBe("in");
+  expect(interfaceZoomShortcut(key({ key: "0", code: "Digit0", shiftKey: true }), mac)).toBe("reset");
+  expect(interfaceZoomShortcut(key({ key: ")", code: "Digit0", shiftKey: true }), mac)).toBeUndefined();
+  expect(interfaceZoomShortcut(key({ altKey: true }), mac)).toBeUndefined();
+  expect(interfaceZoomShortcut(key({ ctrlKey: true, metaKey: true }), mac)).toBeUndefined();
+  expect(interfaceZoomShortcut(key({ isComposing: true }), mac)).toBeUndefined();
+  const claimed = key({ cancelable: true });
+  claimed.preventDefault();
+  expect(interfaceZoomShortcut(claimed, mac)).toBeUndefined();
 });
 
 it("supports swapping, replacing, single-row reset, and resetting all overrides", () => {

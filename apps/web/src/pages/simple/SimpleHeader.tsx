@@ -10,6 +10,7 @@ import { UpdateShortcut, useUpdateMenu } from "../../components/shell/UpdateButt
 import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
 import { ConnectionStatus } from "../../components/shell/StatusIndicators";
 import { Dropdown, MenuItem } from "../../components/shell/WorkspaceNavigation";
+import { InterfaceZoomMenu } from "../../components/shell/InterfaceZoomSettings";
 import { AgentChip } from "../../components/agent/AgentChip";
 import { CachingMenuItem, MediaButton } from "../../components/media/MediaMenuItems";
 import { ExportMenuItem, useExportStatus, useExportWarning } from "../../components/review/ExportMenuItem";
@@ -122,6 +123,7 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, escClosesTranscr
         <MenuShortcut label={settingsShortcut} />
         {skillConflict && <span className="menu-dot" role="img" aria-label={skillConflict} />}
       </MenuItem>
+      <InterfaceZoomMenu />
       <MenuItem to="/settings#updates" onClick={close} title={updates.title} description={updates.title}>
         <Icon name="update" />Updates
         {updates.menuValue && <span className={`menu-value${updates.tone === "ok" ? " is-ok" : updates.tone === "warn" ? " is-warn" : ""}`}>{updates.menuValue}</span>}

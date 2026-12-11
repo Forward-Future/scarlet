@@ -6,7 +6,50 @@ import { expect, it, vi } from "vitest";
 import { ReportProblemHost } from "../../components/shell/ReportProblem";
 import { desktop } from "../../lib/desktop";
 import { useProblemReport } from "../../lib/problemReportStore";
+import { useInterfaceZoom } from "../../stores/interfaceZoom";
 import { SimpleHeader } from "./SimpleHeader";
+
+it("resizes the interface repeatedly in More and resets it from the percentage", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const zoom = vi.spyOn(desktop, "setInterfaceZoom").mockResolvedValue();
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<MemoryRouter>
+      <SimpleHeader projectName="Interview" importing={0} importFailed={false} threadInput={undefined}
+        menuSays="" toLearn={0} transcript={false} escClosesTranscript={false} setTranscript={vi.fn()} setPanel={vi.fn()}
+        openLearnings={vi.fn()} exportReady={false} />
+    </MemoryRouter>));
+    const more = container.querySelector<HTMLButtonElement>('[aria-label="More"]')!;
+    await act(async () => more.click());
+    const [minus, reset, plus] = container.querySelectorAll<HTMLButtonElement>('[aria-label="Interface zoom"] [role="menuitem"]');
+    plus!.focus();
+    for (let i = 0; i < 5; i++) await act(async () => plus!.click());
+    expect(plus!.getAttribute("aria-disabled")).toBe("true");
+    expect(reset!.textContent).toBe("140%");
+    expect(document.activeElement).toBe(plus);
+    await act(async () => { plus!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); });
+    expect(document.activeElement).toBe(reset);
+    await act(async () => reset!.click());
+    expect(reset!.textContent).toBe("100%");
+    await act(async () => minus!.click());
+    expect(reset!.textContent).toBe("90%");
+    expect(zoom.mock.calls).toEqual([[1.1], [1.2], [1.3], [1.4], [1], [0.9]]);
+    expect(more.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+    expect(document.activeElement).toBe(more);
+    expect(container.querySelector('[role="menu"]')).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    useInterfaceZoom.setState(useInterfaceZoom.getInitialState());
+    localStorage.removeItem("scarlet.interfaceZoom");
+    document.documentElement.style.removeProperty("--interface-zoom");
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
 
 it.each([
   ["Macintosh", "⌘,", "⌘⇧B"],

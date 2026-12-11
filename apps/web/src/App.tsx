@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect } from "react";
 import { listenForFileDrops } from "./lib/dropTargets";
 import type { DesktopPlatform } from "./lib/desktop";
 import { changesComputer, projectDevice } from "./lib/deviceScope";
@@ -12,6 +12,7 @@ import { RouteErrorScreen } from "./components/shell/RouteErrorScreen";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import { learnNavigation, skillNavigation, styleNavigation } from "./pages/settingsEditorNavigation";
 import { useUiStore } from "./stores/ui";
+import { startInterfaceZoom } from "./stores/interfaceZoom";
 
 /** An older link to a page inside a project opens the project, with what the link carried. */
 export function ProjectHome() {
@@ -80,6 +81,7 @@ router.subscribe(({ location }) => {
 });
 
 export function App({ platform }: { platform: DesktopPlatform }) {
+  useLayoutEffect(() => startInterfaceZoom(platform), [platform]);
   useEffect(() => listenForFileDrops(platform), [platform]);
   useReleaseFieldOnOutsidePress();
   useEffect(() => {

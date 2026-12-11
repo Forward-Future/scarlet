@@ -996,9 +996,9 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
 /* Above the picture, in a row of its own: nothing of it covers the video. Outside Notes mode this top row moves the
    window as the columns beside it do: flush with the top edge (54px) while keeping its controls in the same spot. */
 .stage-topbar { position: relative; z-index: 6; flex: none; display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; margin-bottom: 8px; }
-.stage-topbar-start { flex: 1 1 0; min-width: 0; display: flex; align-items: center; justify-content: flex-start; }
+.stage-topbar-start { flex: 1 1 0; min-width: min-content; display: flex; align-items: center; justify-content: flex-start; }
 .stage-topbar-center { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; justify-content: center; }
-.stage-topbar-end { flex: 1 1 0; min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.stage-topbar-end { flex: 1 1 0; min-width: min-content; display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .stage-topbar .picture-mark-anchor { margin-bottom: 0; }
 .simple-stage:not(:has(> .notes-mode-head)) .cut-preview:not([data-expanded="true"]):has(> .stage-topbar) { padding-top: 0; }
 .simple-stage:not(:has(> .notes-mode-head)) .cut-preview:not([data-expanded="true"]) > .stage-topbar {
@@ -1022,6 +1022,34 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
 /* After Clear: the marked frame's time and how many marks it holds. */
 .picture-mark-status { padding: 0 9px 0 6px; color: var(--color-dim); font-size: 12px; line-height: 1; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .picture-mark-time { font-family: var(--font-time); }
+/* Zoom and the transcript can narrow the player even without project tabs. Keep its tools clear
+   of the project name. Relative breakpoints track the zoomed type in WebKit. */
+.cut-preview:has(> .stage-topbar) { container: project-heading / inline-size; }
+@container project-heading (width < 35rem) {
+  .stage-topbar-start, .stage-topbar-end { flex: 1 0 auto; }
+  .stage-topbar-end .version-pill { max-width: 126px; }
+}
+@container project-heading (width < 27.5rem) {
+  .stage-topbar-end .version-pill { width: 36px; padding: 0; justify-content: center; }
+  .stage-topbar-end .version-pill > :not(.version-pill-icon) { display: none; }
+  .stage-topbar { flex-wrap: wrap; row-gap: 3px; }
+  .stage-topbar-start { flex: none; min-width: 0; justify-content: center; }
+  .stage-topbar-start:has(.picture-mark-status) { flex-basis: 100%; }
+  .stage-topbar-center { flex: 1 1 0; }
+  .stage-topbar-end { flex: none; }
+  /* Anchor both menus to the full heading when the buttons move off center. */
+  .stage-topbar :is(.project-info, .version-switcher) { position: static; }
+  .stage-topbar :is(.project-info-menu, .version-menu) {
+    inset-inline: 6px; width: auto; min-width: 0; max-width: 320px; margin-inline: auto; transform: none;
+    max-height: 65dvh; overflow-y: auto;
+  }
+}
+@container project-heading (width < 20rem) {
+  .stage-topbar-start { flex-basis: 100%; }
+  .picture-mark-anchor { max-width: 100%; }
+  .picture-mark-tools { flex-wrap: wrap; justify-content: center; border-radius: 14px; }
+  .timeline-foot { flex-wrap: wrap; height: auto; row-gap: 4px; }
+}
 .picture-mark-tip { position: absolute; top: calc(100% + 6px); left: 0; pointer-events: none; width: max-content; max-width: 245px;
   padding: 6px 10px; border-radius: 6px; display: flex; flex-direction: column; gap: 2px;
   background: var(--color-panel); border: 1px solid var(--color-line); color: var(--color-muted);

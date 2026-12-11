@@ -19,7 +19,7 @@
 }
 
 :root[data-title-bar="overlay"]:not([data-fullscreen]) .sending-project-head {
-  padding-left: 100px;
+  padding-left: calc(var(--window-buttons-inset) + 8px);
 }
 
 .sending-project-back {

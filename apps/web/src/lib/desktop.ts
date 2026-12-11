@@ -206,6 +206,10 @@ export interface FfmpegStatus {
 export interface ExportCopyProgress { bytes: number; total?: number }
 
 export const desktop = {
+  async setInterfaceZoom(factor: number) {
+    const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+    await getCurrentWebview().setZoom(factor);
+  },
   async onDropFiles(cb: (event: import("@tauri-apps/api/webview").DragDropEvent) => void): Promise<Unlisten> {
     return registerListener("file-drop", async () => {
       const { getCurrentWindow } = await import("@tauri-apps/api/window");
