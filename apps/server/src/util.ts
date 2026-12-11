@@ -72,48 +72,57 @@ export function atomicWriteFileSync(
   }
 }
 
-/**
- * Walk RIFF chunks of an open 16-bit mono PCM WAV handle to locate `"data"` and sample count.
- * FFmpeg may emit `LIST` chunks before `"data"`. When `requireSampleRate` is given, also verifies
- * the `"fmt "` chunk is 16-bit mono PCM at that exact sample rate.
- */
+// FFmpeg may emit LIST and other chunks before the audio. Keep declared and available
+// lengths separate so callers can distinguish a truncated file from a streaming WAV.
+async function wavChunks(handle: FileHandle, requireHeader: boolean) {
+  const head = Buffer.alloc(64 * 1024);
+  const { bytesRead } = await handle.read(head, 0, head.length, 0);
+  if (requireHeader && (bytesRead < 44 || head.toString("latin1", 0, 4) !== "RIFF" || head.toString("latin1", 8, 12) !== "WAVE")) return;
+  const size = (await handle.stat()).size;
+  let format: Buffer | undefined;
+  for (let at = 12; at + 8 <= bytesRead;) {
+    const id = head.toString("latin1", at, at + 4);
+    const bytes = head.readUInt32LE(at + 4);
+    const start = at + 8;
+    if (id === "fmt ") format = head.subarray(start, Math.min(start + bytes, bytesRead));
+    if (id === "data") return { data: start, format, bytes, available: size - start };
+    at = start + bytes + (bytes % 2);
+  }
+}
+
+/** A complete PCM or IEEE float WAV can be imported as-is, preserving its channels and bit depth. */
+export async function isCompleteUncompressedWav(handle: FileHandle, sampleRate: number): Promise<boolean> {
+  const chunks = await wavChunks(handle, true);
+  const format = chunks?.format;
+  if (!chunks || !format || format.length < 16 || format.readUInt32LE(4) !== sampleRate) return false;
+  let tag = format.readUInt16LE(0);
+  if (tag === 0xfffe) {
+    // WAVE_FORMAT_EXTENSIBLE stores the actual encoding in the subformat GUID.
+    if (format.length < 40 || format.readUInt16LE(16) < 22 || format.toString("hex", 28, 40) !== "00001000800000aa00389b71") return false;
+    tag = format.readUInt32LE(24);
+  }
+  const bits = format.readUInt16LE(14);
+  const pcm = tag === 1 && [8, 16, 24, 32, 64].includes(bits);
+  const float = tag === 3 && (bits === 32 || bits === 64);
+  if (!pcm && !float) return false;
+  const frameBytes = format.readUInt16LE(2) * bits / 8;
+  const bytes = chunks.bytes === 0xffffffff ? chunks.available : chunks.bytes;
+  return frameBytes > 0 && frameBytes === format.readUInt16LE(12) && bytes > 0 && bytes <= chunks.available && bytes % frameBytes === 0;
+}
+
+/** Locate 16-bit mono samples for transcription. With requireSampleRate, verify the exact PCM format too. */
 export async function readWavDataLayout(
   handle: FileHandle,
   opts?: { requireSampleRate?: number },
 ): Promise<{ data: number; samples: number } | undefined> {
-  const head = Buffer.alloc(64 * 1024);
-  const { bytesRead } = await handle.read(head, 0, head.length, 0);
-  if (
-    opts?.requireSampleRate !== undefined &&
-    (bytesRead < 44 || head.toString("ascii", 0, 4) !== "RIFF" || head.toString("ascii", 8, 12) !== "WAVE")
-  ) {
-    return undefined;
-  }
-  const size = (await handle.stat()).size;
-  let format: Buffer | undefined;
-  for (let at = 12; at + 8 <= bytesRead;) {
-    const id = head.toString("ascii", at, at + 4);
-    const bytes = head.readUInt32LE(at + 4);
-    const start = at + 8;
-    if (id === "fmt ") format = head.subarray(start, start + 16);
-    if (id === "data") {
-      if (opts?.requireSampleRate !== undefined) {
-        if (
-          !format ||
-          format.length < 16 ||
-          format.readUInt16LE(0) !== 1 ||
-          format.readUInt16LE(2) !== 1 ||
-          format.readUInt32LE(4) !== opts.requireSampleRate ||
-          format.readUInt16LE(14) !== 16
-        ) {
-          return undefined;
-        }
-      }
-      return { data: start, samples: Math.floor(Math.min(bytes, size - start) / 2) };
-    }
-    at = start + bytes + (bytes % 2);
-  }
-  return undefined;
+  const chunks = await wavChunks(handle, opts?.requireSampleRate !== undefined);
+  if (!chunks) return;
+  const { data, format, bytes, available } = chunks;
+  if (opts?.requireSampleRate !== undefined && (
+    !format || format.length < 16 || format.readUInt16LE(0) !== 1 || format.readUInt16LE(2) !== 1 ||
+    format.readUInt32LE(4) !== opts.requireSampleRate || format.readUInt16LE(14) !== 16
+  )) return;
+  return { data, samples: Math.floor(Math.min(bytes, available) / 2) };
 }
 
 /** True when `path` is already a valid 16-bit mono PCM WAV at `sampleRate` (default 16 kHz) with a `data` chunk. */

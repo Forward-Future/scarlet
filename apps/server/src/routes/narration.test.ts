@@ -10,6 +10,7 @@ import { createProject } from "@scarlet/timeline";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, editorToken, publishDesktopSession } from "../auth.js";
+import { ffmpeg } from "../render/ffmpeg.js";
 import { createTask, saveTask } from "../services/tasks.js";
 import { OpenAIProvider } from "../transcribe/openai.js";
 import { isPcmMonoWav } from "../util.js";
@@ -180,9 +181,31 @@ it("lists only narration models, pages voices and resolves the latest dictionary
   expect(await readFile(originalPath)).toEqual(Buffer.from(wave()));
 });
 
+async function stereoTake(codec: string) {
+  const file = join(root, "stereo.wav");
+  await ffmpeg(["-f", "lavfi", "-i", "sine=frequency=480:sample_rate=48000:duration=1", "-ac", "2", "-c:a", codec, file]);
+  const source = await readFile(file);
+  generate = () => new Response(new Uint8Array(source));
+  return source;
+}
+
+it.each(["pcm_s16le", "pcm_s24le", "pcm_f32le"])("keeps a stereo %s take intact after a single paid request", async codec => {
+  await enableExternal();
+  const source = await stereoTake(codec);
+  const take = await external.post<{ mediaId: string; sampleRate: number; duration: number }>(scope() + "generate", request);
+  expect(take.sampleRate).toBe(48000);
+  expect(take.duration).toBeCloseTo(1);
+  const media = app.ctx.repos.projects.getMedia(take.mediaId)!;
+  const saved = join(app.ctx.paths.media(project), media.path);
+  expect((await readFile(saved)).equals(source)).toBe(true);
+  expect(await isPcmMonoWav(saved, 48000)).toBe(false);
+  expect(sent).toHaveLength(1);
+});
+
 it("imports a local editing request’s take and starts its configured transcription", async () => {
   const { ctx } = app;
   await connect();
+  await stereoTake("pcm_s24le");
   ctx.repos.settings.update({ transcription: { provider: "openai" } });
   vi.spyOn(ctx.speakers, "begin").mockImplementation(() => {});
   vi.spyOn(ctx.speakers, "ensure").mockResolvedValue();
@@ -211,6 +234,14 @@ it("refuses invalid settings and malformed audio, cleans partial files and never
   generate = () => new Response(apiKey, { status: 403 });
   await expect(external.post(url, request)).rejects.toMatchObject({ code: "narration_refused" });
   generate = () => new Response(wave().slice(0, 2048));
+  await expect(external.post(url, request)).rejects.toMatchObject({ code: "narration_invalid" });
+  const wrongRate = wave();
+  Buffer.from(wrongRate.buffer).writeUInt32LE(44100, 24);
+  generate = () => new Response(wrongRate);
+  await expect(external.post(url, request)).rejects.toMatchObject({ code: "narration_invalid" });
+  const partialFrame = wave().slice(0, -1);
+  Buffer.from(partialFrame.buffer).writeUInt32LE(0xffffffff, 40);
+  generate = () => new Response(partialFrame);
   await expect(external.post(url, request)).rejects.toMatchObject({ code: "narration_invalid" });
   generate = () => new Response("invalid");
   await expect(external.post(url, request)).rejects.toMatchObject({ code: "narration_invalid" });

@@ -8,7 +8,7 @@ import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, conflict, forbidden, HttpError } from "../errors.js";
 import { importTranscriptionPolicy } from "../transcribe/index.js";
-import { readWavDataLayout } from "../util.js";
+import { isCompleteUncompressedWav } from "../util.js";
 import { assertDiskSpace, isOutOfDiskError, outOfDiskError } from "./diskSpace.js";
 import { safeFileName } from "./fileName.js";
 import { ingestMedia, writeHashedFile } from "./ingest.js";
@@ -186,12 +186,7 @@ export async function generateNarration(ctx: Ctx, account: Account, projectId: s
     const hash = await writeHashedFile(staged, audioChunks(res), signal);
     const handle = await open(staged, "r");
     try {
-      const layout = await readWavDataLayout(handle, { requireSampleRate: 48000 });
-      if (!layout?.samples) throw invalid();
-      const length = Buffer.alloc(4);
-      await handle.read(length, 0, 4, layout.data - 4);
-      const bytes = length.readUInt32LE();
-      if (bytes !== 0xffffffff && bytes !== layout.samples * 2) throw invalid();
+      if (!await isCompleteUncompressedWav(handle, 48000)) throw invalid();
     } finally { await handle.close(); }
     check();
     const title = safeFileName(body.name ?? "").replace(/\.wav$/i, "").trim() || "Narration";
