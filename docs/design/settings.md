@@ -2,6 +2,8 @@
 
 Part of Scarlet's interface design record, which [AGENTS.md](../../AGENTS.md) lists. The editor chose what is written here: get their approval before changing a layout, a label or a shortcut it records, and when a design changes, change this file with it.
 
+Settings → Updates is the one page for Scarlet updates (2026-12-10). It sits just above About in the sidebar and carries the ready or issue dot. **Updates** in ⋯, the header shortcut in the editor, Projects and Settings, and **View updates** in About all open this page. The shortcut stays out of the page’s own heading. The computer list shows versions, status and the actions to check or install updates on one or all computers. **In this update** lists changes in a pending update when available. **What’s new** shows the installed release history. Back and Esc return to the project or Projects.
+
 Settings → Advanced → Alpha features includes **Project tabs and grid** (2026-12-10). It starts off. This computer’s choice applies to the window even when the project is on a linked computer.
 
 Search settings sits under the Settings title in the sidebar. ⌘F on Mac or Ctrl+F focuses it. As the editor types, matches and their sections take the place of the section list. A click or ↑/↓ and Enter opens the section and briefly outlines the match. Esc clears the search and restores the list without leaving Settings.

@@ -4,7 +4,7 @@ import { useProblemReport } from "../../lib/problemReportStore";
 import { OPEN_SETTINGS_BINDING, REPORT_PROBLEM_BINDING, shortKeyLabel } from "../../stores/shortcuts";
 import { cachedComputer } from "../../lib/linkedDevices";
 import { ComputerIcon, ConnectedDot } from "../../components/ui/ComputerIcon";
-import { useContext, useState, type Dispatch, type SetStateAction } from "react";
+import { useContext, type Dispatch, type SetStateAction } from "react";
 import { Link } from "react-router-dom";
 import { UpdateShortcut, useUpdateMenu } from "../../components/shell/UpdateButton";
 import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
@@ -74,9 +74,8 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, escClosesTranscr
   const skillConflict = useSkillConflict();
 
   const updates = useUpdateMenu();
-  const [updatesPopoverOpen, setUpdatesPopoverOpen] = useState(false);
   // Only an update ready to install steps out beside ⋯; downloading stays quietly in ⋯, while update errors flag ⋯.
-  const updateWarning = !updatesPopoverOpen && updates.tone === "warn" ? updates.error : undefined;
+  const updateWarning = updates.tone === "warn" ? updates.error : undefined;
   const warnings = [menuSays, exportWarning, skillConflict, updateWarning].filter(Boolean) as string[];
   const needsYou = warnings.length > 0;
   const activity = [exportStatus.running ? exportStatus.description ?? exportStatus.status : undefined].filter(Boolean) as string[];
@@ -88,11 +87,6 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, escClosesTranscr
   const transcriptShortcut = escClosesTranscript ? shortKeyLabel("Escape") : undefined;
   const settingsShortcut = shortKeyLabel(OPEN_SETTINGS_BINDING);
   const reportShortcut = isDesktop() ? shortKeyLabel(REPORT_PROBLEM_BINDING) : undefined;
-
-  function openUpdates() {
-    void updates.refresh?.();
-    setPanel("updates");
-  }
 
   const menu = <Dropdown label="More" align="right" width={240} description={summary}
     button={<span className={`btn-icon simple-more${needsYou ? " needs-you" : ""}`} title={summary || "More"}>
@@ -128,7 +122,7 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, escClosesTranscr
         <MenuShortcut label={settingsShortcut} />
         {skillConflict && <span className="menu-dot" role="img" aria-label={skillConflict} />}
       </MenuItem>
-      <MenuItem onClick={() => { close(); openUpdates(); }} title={updates.title} description={updates.title}>
+      <MenuItem to="/settings#updates" onClick={close} title={updates.title} description={updates.title}>
         <Icon name="update" />Updates
         {updates.menuValue && <span className={`menu-value${updates.tone === "ok" ? " is-ok" : updates.tone === "warn" ? " is-warn" : ""}`}>{updates.menuValue}</span>}
         {updates.tone === "ok" && <span className="menu-dot is-ok" role="img" aria-label={updates.title} />}
@@ -143,7 +137,7 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, escClosesTranscr
   </Dropdown>;
 
   return <>
-    <UpdateShortcut updates={updates} readyOnly onOpenChange={setUpdatesPopoverOpen} />
+    <UpdateShortcut updates={updates} readyOnly />
     {menu}
   </>;
 }

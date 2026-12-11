@@ -2,11 +2,20 @@
 import { readFileSync } from "node:fs";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { expect, it, vi } from "vitest";
 import { desktop } from "../../lib/desktop";
 import { buildPercent, enableUpdateStatus } from "../../lib/updateStatus";
 import { UpdateButton, UpdateShortcut, useUpdateMenu } from "./UpdateButton";
+import { UpdateSettings } from "./UpdateSettings";
 import CHANGELOG_SOURCE from "../../../../../CHANGELOG.md?raw";
+
+function updateRouter(shortcut = <UpdateButton />) {
+  return createMemoryRouter([
+    { path: "/", element: shortcut },
+    { path: "/settings", element: <UpdateSettings /> },
+  ]);
+}
 
 it("hides a readyOnly shortcut while preparing and shows it once an update is ready to install", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -19,9 +28,10 @@ it("hides a readyOnly shortcut while preparing and shows it once an update is re
   const root = createRoot(container);
   const poll = () => act(async () => vi.advanceTimersByTimeAsync(5000).then(() => undefined));
   const ReadyOnly = () => <UpdateShortcut updates={useUpdateMenu()} readyOnly />;
+  const router = updateRouter(<ReadyOnly />);
   enableUpdateStatus();
   try {
-    await act(async () => root.render(<ReadyOnly />));
+    await act(async () => root.render(<RouterProvider router={router} />));
     await poll();
     expect(container.querySelector("button.update-trigger")).toBeNull();
 
@@ -31,19 +41,18 @@ it("hides a readyOnly shortcut while preparing and shows it once an update is re
     expect(trigger()?.textContent).toBe("Update Scarlet");
     expect(trigger()?.classList.contains("is-ready")).toBe(true);
 
-    // While the popover is open, a newer build starting keeps the popover intact until it closes.
+    // A new build can begin while Updates is open. Keep its status visible there.
     await act(async () => trigger()!.click());
-    expect(document.querySelector('.update-popover[role="dialog"]')).not.toBeNull();
+    expect(router.state.location).toMatchObject({ pathname: "/settings", hash: "#updates" });
     const newer = { revision: "f".repeat(40), done: 0.1, step: 0, stepStarted: 0, stepSeconds: 0 };
     status.mockResolvedValue({ ready: commit, building: newer });
     await poll();
-    expect(document.querySelector('.update-popover[role="dialog"]')).not.toBeNull();
-    expect(trigger()?.textContent).toBe("Updating 10%");
-    await act(async () => document.querySelector<HTMLButtonElement>('.update-popover [data-close]')!.click());
-    expect(document.querySelector('.update-popover[role="dialog"]')).toBeNull();
+    expect(container.querySelector(".computer-update-info")?.textContent).toContain("Preparing 10%");
+    await act(async () => router.navigate(-1));
     expect(trigger()).toBeNull();
   } finally {
     await act(async () => root.unmount());
+    router.dispose();
     container.remove();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -61,31 +70,28 @@ it("tracks build progress on the shortcut and waits for an explicit update befor
   const restart = vi.spyOn(desktop, "restartForUpdate").mockRejectedValueOnce("An edit is running.").mockResolvedValue();
   const container = document.createElement("div");
   const root = createRoot(container);
+  const router = updateRouter();
   const dirty = (event: Event) => event.preventDefault();
   const poll = () => act(async () => vi.advanceTimersByTimeAsync(5000).then(() => undefined));
   enableUpdateStatus();
   try {
-    await act(async () => root.render(<UpdateButton />));
+    await act(async () => root.render(<RouterProvider router={router} />));
     expect(container.querySelector("button")).toBeNull();
     status.mockResolvedValue({ ready: null, building });
     await poll();
     const button = () => container.querySelector<HTMLButtonElement>("button.update-trigger")!;
-    const popover = () => document.querySelector<HTMLElement>('.update-popover[role="dialog"]');
+    const page = () => container.querySelector<HTMLElement>(".computer-updates")!;
     expect(button().textContent).toBe("Updating 20%");
     expect(button().querySelector(".update-trigger-label")?.textContent).toBe("Updating");
     expect(button().querySelector(".update-trigger-pct")?.textContent).toBe("20%");
     expect(button().title).toBe("");
     expect(button().getAttribute("aria-description")).toBe("Preparing Scarlet update · 20%");
     expect(button().querySelector(".update-button-ring")).not.toBeNull();
-    // Hovering stays quiet; clicking opens the single updates popover.
-    await act(async () => { button().dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
-    expect(document.querySelector(".update-hover-card")).toBeNull();
-    expect(popover()).toBeNull();
     await act(async () => button().click());
-    expect(popover()?.textContent).toContain("Preparing 20%");
-    expect(popover()?.querySelector<HTMLElement>('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("20");
-    await act(async () => button().click());
-    expect(popover()).toBeNull();
+    expect(router.state.location).toMatchObject({ pathname: "/settings", hash: "#updates" });
+    expect(page().textContent).toContain("Preparing 20%");
+    expect(page().querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("20");
+    await act(async () => router.navigate(-1));
     await act(async () => vi.advanceTimersByTimeAsync(120_000).then(() => undefined));
     expect(button().textContent).toBe("Updating 50%");
     expect(button().getAttribute("aria-description")).toBe("Preparing Scarlet update · 50%");
@@ -121,33 +127,26 @@ it("tracks build progress on the shortcut and waits for an explicit update befor
     await poll();
     await act(async () => button().click());
     expect(restart).not.toHaveBeenCalled();
-    expect(popover()).not.toBeNull();
-    expect(document.querySelector("dialog[open]")).toBeNull();
-    expect(button().getAttribute("aria-expanded")).toBe("true");
-    // Clicking the trigger a second time toggles the popover closed; clicking again reopens it.
-    await act(async () => button().click());
-    expect(popover()).toBeNull();
-    await act(async () => button().click());
-    const install = popover()!.querySelector<HTMLButtonElement>('button[aria-label="Update this computer"]')!;
+    expect(router.state.location).toMatchObject({ pathname: "/settings", hash: "#updates" });
+    expect(container.querySelector('dialog, [role="dialog"]')).toBeNull();
+    const install = page().querySelector<HTMLButtonElement>('button[aria-label="Update this computer"]')!;
     window.addEventListener("beforeunload", dirty);
     await act(async () => install.click());
     expect(restart).not.toHaveBeenCalled();
-    expect(button().classList.contains("is-warn")).toBe(true);
-    expect(button().textContent).toBe("Update issue");
-    expect(button().getAttribute("aria-description")).toBe("Save your changes before restarting.");
-    expect(popover()!.textContent).toContain("Save your changes before restarting.");
+    expect(page().textContent).toContain("Save your changes before restarting.");
     window.removeEventListener("beforeunload", dirty);
     await act(async () => install.click());
-    expect(button().classList.contains("is-warn")).toBe(true);
-    expect(button().getAttribute("aria-description")).toBe("An edit is running.");
-    await act(async () => popover()!.querySelector<HTMLButtonElement>('[data-close]')!.click());
-    expect(popover()).toBeNull();
+    expect(page().textContent).toContain("An edit is running.");
+    // Leaving the page clears the refusal so the shortcut can offer a retry.
+    await act(async () => router.navigate(-1));
     expect(button().classList.contains("is-ready")).toBe(true);
     expect(button().textContent).toBe("Update Scarlet");
     expect(button().getAttribute("aria-description")).toBe("Scarlet update is ready to install");
     await act(async () => button().click());
-    await act(async () => popover()!.querySelector<HTMLButtonElement>('button[aria-label="Update this computer"]')!.click());
+    await act(async () => page().querySelector<HTMLButtonElement>('button[aria-label="Update this computer"]')!.click());
     expect(restart).toHaveBeenLastCalledWith(newer.revision);
+    expect(page().textContent).toContain("Restarting Scarlet…");
+    await act(async () => router.navigate(-1));
     expect(button().classList.contains("is-busy")).toBe(true);
     expect(button().textContent).toBe("Restarting…");
     expect(button().querySelector(".update-trigger-spinner")).not.toBeNull();
@@ -156,6 +155,7 @@ it("tracks build progress on the shortcut and waits for an explicit update befor
   } finally {
     window.removeEventListener("beforeunload", dirty);
     await act(async () => root.unmount());
+    router.dispose();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.useRealTimers();
@@ -219,7 +219,7 @@ it("reopens the project that was on screen, forgets it at the library, and never
   }
 });
 
-it("lists what a waiting build adds to this one's changelog when the Updates popover opens", async () => {
+it("fetches pending changes only when Updates opens and lets the editor expand the whole list", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useRealTimers();
   const commit = "d".repeat(40);
@@ -228,29 +228,32 @@ it("lists what a waiting build adds to this one's changelog when the Updates pop
   const read = vi.spyOn(desktop, "updateChangelog").mockResolvedValue(`# Changelog\n\n## Tomorrow\n\n${news}\n- Uses \`code\`.\n\n${CHANGELOG_SOURCE}`);
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
+  const router = updateRouter();
   enableUpdateStatus();
   try {
-    await act(async () => root.render(<UpdateButton />));
+    await act(async () => root.render(<RouterProvider router={router} />));
     const trigger = container.querySelector<HTMLButtonElement>("button.update-trigger")!;
-    // Hovering stays quiet without fetching the changelog or opening a preview card.
     await act(async () => { trigger.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
-    expect(document.querySelector(".update-hover-card")).toBeNull();
     expect(read).not.toHaveBeenCalled();
-    // Clicking opens the anchored popover with the 6-item What's new list.
     await act(async () => trigger.click());
-    await vi.waitFor(() => expect(document.querySelector(".update-popover .update-hint-news")).not.toBeNull());
+    await vi.waitFor(() => expect(container.querySelector(".update-hint-news")).not.toBeNull());
     expect(read).toHaveBeenCalledWith(commit);
-    const items = [...document.querySelectorAll(".update-popover .update-hint-news li")].map(li => li.textContent);
-    expect(items).toEqual(["New change 1.", "New change 2.", "New change 3.", "New change 4.", "New change 5.", "New change 6."]);
-    expect(document.querySelector(".update-popover .update-hint-news-more")?.textContent).toBe("And 3 more in Settings › About once it’s installed.");
-    // Pressing Escape dismisses the popover cleanly.
-    await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
-    expect(document.querySelector(".update-popover")).toBeNull();
-    expect(document.querySelector(".update-hover-card")).toBeNull();
+    const pending = container.querySelector(".update-hint-news")!;
+    expect(pending.textContent).toContain("In this update");
+    const items = () => [...pending.querySelectorAll("li")].map(li => li.textContent);
+    expect(items()).toEqual(["New change 1.", "New change 2.", "New change 3.", "New change 4.", "New change 5.", "New change 6."]);
+    const expand = pending.querySelector("button")!;
+    expect(expand.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => expand.click());
+    expect(expand.getAttribute("aria-expanded")).toBe("true");
+    expect(items()).toHaveLength(9);
+    expect(items().slice(-3)).toEqual(["New change 7.", "New change 8.", "Uses code."]);
   } finally {
     await act(async () => root.unmount());
+    router.dispose();
     container.remove();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   }
 });
 

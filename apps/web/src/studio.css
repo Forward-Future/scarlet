@@ -380,7 +380,6 @@
 .studio-drawer .drawer-head h2 { font-size: 13px; font-weight: 600; letter-spacing: -.01em; }
 .studio-dialog > div { padding-left: 20px; padding-right: 20px; }
 .studio-dialog > div:first-child { min-height: 57px; }
-.studio-dialog > div:has(> .computer-updates) { padding-block: 4px; }
 .page-wrap { max-width: 1100px; margin: auto; padding: clamp(22px, 3.4vw, 48px) clamp(16px, 4.2vw, 58px) 40px; }
 .page-heading {
   display: flex;
@@ -1089,14 +1088,6 @@
 .about-identity dt { color: var(--color-dim); }
 .about-identity dd { font-variant-numeric: tabular-nums; }
 .about-identity code { font-size: 12px; }
-.about-updates { width: 380px; max-width: 100%; }
-.about-content {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(235px, 31%);
-  gap: 20px;
-  align-items: start;
-}
-.about-sidebar { display: grid; gap: 16px; min-width: 0; }
 .about-changelog, .about-telemetry { min-width: 0; padding: 20px; }
 .about-changelog h2, .about-telemetry h2 { font-size: 15px; line-height: 1.25; font-weight: 600; letter-spacing: -.02em; }
 .about-changelog-head {
@@ -1208,9 +1199,6 @@
 .about-credits > p { margin-top: 6px; }
 .about-credits a { color: var(--color-muted); text-underline-offset: 2px; }
 .about-credits a:hover { color: var(--color-fg); }
-@media (max-width: 680px) {
-  .about-content { grid-template-columns: minmax(0, 1fr); }
-}
 @media (max-width: 480px) {
   .about-build { padding: 16px; }
 }

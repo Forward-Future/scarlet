@@ -796,7 +796,7 @@ it("lists the sections down the left in groups, with the open one named over its
   await open("/settings");
   const nav = el.querySelector('aside nav[aria-label="Settings sections"]')!;
   expect([...nav.querySelectorAll(".settings-nav-group")].map(group => [...group.querySelectorAll("a")].map(a => a.textContent)))
-    .toEqual([["General", "Models & accounts", "Connectors", "Media"], ["Skills", "Styles", "Shortcuts"], ["Usage", "Advanced", "About"]]);
+    .toEqual([["General", "Models & accounts", "Connectors", "Media"], ["Skills", "Styles", "Shortcuts"], ["Usage", "Advanced", "Updates", "About"]]);
   expect(heading()).toBe("Settings");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("General");
   // General is how Scarlet works with the editor; models/accounts and footage have sections of their own.
@@ -939,7 +939,7 @@ it("shows imported preferences immediately in General and refreshes them again a
   expect(field.value).toBe("");
 });
 
-it("shows the Update pill and About green dot on other tabs, and hides the duplicate header pill on About", async () => {
+it("marks Updates in the sidebar and hides the header shortcut on its destination", async () => {
   const updateStatus = await import("../lib/updateStatus");
   vi.spyOn(updateStatus, "useUpdateStatus").mockReturnValue({ ready: "1.5.0", building: null, source: "release" });
   vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
@@ -947,12 +947,13 @@ it("shows the Update pill and About green dot on other tabs, and hides the dupli
   const headerPill = () => el.querySelector<HTMLButtonElement>(".page-heading button.update-trigger");
   expect(headerPill()?.textContent).toBe("Update Scarlet");
   expect(headerPill()?.classList.contains("is-ready")).toBe(true);
-  const aboutLink = [...el.querySelectorAll(".settings-nav a")].find(a => a.textContent === "About")!;
-  expect(aboutLink.querySelector(".settings-nav-dot.is-ok")).not.toBeNull();
-  expect(aboutLink.getAttribute("title")).toBe("Scarlet v1.5.0 is ready to install");
-  await press("About");
+  const updatesLink = [...el.querySelectorAll(".settings-nav a")].find(a => a.textContent === "Updates")!;
+  expect(updatesLink.querySelector(".settings-nav-dot.is-ok")).not.toBeNull();
+  expect(updatesLink.getAttribute("title")).toBe("Scarlet v1.5.0 is ready to install");
+  await act(async () => headerPill()!.click());
+  expect(updatesLink.getAttribute("aria-current")).toBe("page");
   expect(headerPill()).toBeNull();
-  expect(el.querySelector(".about-updates")?.textContent).toContain("→ v1.5.0");
+  expect(el.querySelector(".computer-updates")?.textContent).toContain("→ v1.5.0");
 });
 
 const settingsSearch = () => el.querySelector<HTMLInputElement>('input[aria-label="Search settings"]')!;
@@ -960,6 +961,17 @@ const results = () => [...el.querySelectorAll<HTMLElement>('.settings-sidebar [r
 const searchKey = (key: string, options?: KeyboardEventInit) => act(async () => {
   settingsSearch().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options }));
 });
+
+it.each([["Scarlet updates", ".settings-section-title"], ["release notes", ".about-changelog"]])(
+  "finds %s on the Updates page", async (query, selector) => {
+    await open("/settings#about");
+    await typeInto(settingsSearch(), query);
+    expect(results()).toHaveLength(1);
+    await searchKey("Enter");
+    expect(el.querySelector(".settings-section-title")?.textContent).toBe("Updates");
+    expect(el.querySelector(selector)?.hasAttribute("data-settings-match")).toBe(true);
+  },
+);
 
 it("searches across sections without leaving the open page, then reveals the selected setting as it loads", async () => {
   await open();

@@ -34,7 +34,9 @@ async function install(ready: string | null, updatePeers?: () => Promise<boolean
       }
       if (!canRestartForUpdate()) throw new Error("Save your changes before restarting.");
     }
-    saveUpdatePlace();
+    // Settings already bookmarked the project before it unmounted. Keep the editor store out of startup.
+    const settings = window.location.pathname === "/settings" ? await import("../stores/ui") : null;
+    saveUpdatePlace(settings?.useUiStore.getState().settingsReturnTo);
     await desktop.restartForUpdate(ready);
   } catch (err) {
     clearUpdatePlace();
@@ -48,7 +50,7 @@ function clearRefusal() {
 }
 
 /**
- * The update as the editor sees it, the same at the top right of the window and in Settings › About. A newer build
+ * The update as the editor sees it, shared by the header and Settings › Updates. A newer build
  * takes over from the one that's ready while it is under way.
  */
 export function useAppUpdate() {

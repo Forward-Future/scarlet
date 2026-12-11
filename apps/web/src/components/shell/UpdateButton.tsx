@@ -1,93 +1,16 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { createPortal } from "react-dom";
-import { isComposing } from "../../lib/hotkeys";
-import { useLocalUpdateCheck } from "../../lib/localUpdateCheck";
-import { Icon, Modal } from "../ui/primitives";
-import { UpdateActions, ComputerUpdates, readyCount, type UpdateTargets } from "./ComputerUpdates";
+import { useNavigate } from "react-router-dom";
+import { Icon } from "../ui/primitives";
 import { useAppUpdate } from "../../lib/appUpdate";
 import { useOtherComputersUpdate } from "../../lib/otherComputersUpdate";
-import { desktop } from "../../lib/desktop";
 import { updateSource } from "../../lib/updateStatus";
 import { usePublishedUpdate, useReleaseChecks } from "../../lib/publishedUpdate";
 
 const RING_R = 5.25;
 const RING = 2 * Math.PI * RING_R;
-const MOST_CHANGES = 6;
-
-// What each build's changelog adds to this one's, read once per build from the updater's checkout.
-const changes = new Map<string, Promise<string[]>>();
-function changesIn(revision: string) {
-  let read = changes.get(revision);
-  if (!read) {
-    // Nothing read is not kept: the updater can name a build before its checkout has fetched it.
-    // Leave the bundled release history out of startup until there's an update to compare.
-    read = desktop.updateChangelog(revision).then(async text => {
-      if (!text) return;
-      const { changesSince, parseChangelog, plainChange } = await import("../../lib/changelog");
-      return changesSince(parseChangelog(text)).map(plainChange);
-    }).catch(() => undefined)
-      .then(list => { if (!list) changes.delete(revision); return list ?? []; });
-    changes.set(revision, read);
-  }
-  return read;
-}
-/** How long the panel waits before reading again a build's changelog that wasn't there yet, and how many times. */
-const REREAD_MS = 15_000, REREADS = 8;
-
-function useChanges(revision: string) {
-  const [found, setFound] = useState<{ revision: string; changes: string[] } | null>(null);
-  const [reread, setReread] = useState(0);
-  useEffect(() => setReread(0), [revision]);
-  useEffect(() => {
-    let current = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    void changesIn(revision).then(list => {
-      if (!current) return;
-      setFound({ revision, changes: list });
-      if (!changes.has(revision) && reread < REREADS) timer = setTimeout(() => setReread(n => n + 1), REREAD_MS);
-    });
-    return () => { current = false; clearTimeout(timer); };
-  }, [revision, reread]);
-  return found?.revision === revision ? found.changes : [];
-}
-
-function UpdateNews({ revision }: { revision: string }) {
-  const news = useChanges(revision);
-  if (!news.length) return null;
-  const more = news.length - MOST_CHANGES;
-  return <div className="update-hint-news">
-    <span className="update-hint-news-title">What’s new</span>
-    <ul>{news.slice(0, MOST_CHANGES).map((change, i) => <li key={i}>{change}</li>)}</ul>
-    {more > 0 && <span className="update-hint-news-more">
-      {`And ${more} more in Settings › About once it’s installed.`}
-    </span>}
-  </div>;
-}
-
-function UpdateFooterNote({ local, others }: UpdateTargets) {
-  const peersPreparing = others.computers.some(
-    c => !c.ready && !c.restarting && !c.blocked && !c.unavailable && !c.error && c.preparingPercent != null,
-  );
-  if (local.restarting) {
-    return <p className="update-panel-note">Installing the update and reopening right where you left off.</p>;
-  }
-  if (local.updating) {
-    return <p className="update-panel-note">
-      {local.release ? "Downloading" : "Preparing"} in the background — keep editing, then restart when ready.
-    </p>;
-  }
-  if (local.canInstall && !local.error) {
-    return <p className="update-panel-note">Restarting installs the update and brings you right back here.</p>;
-  }
-  if (peersPreparing) {
-    return <p className="update-panel-note">Updates prepare in the background and reopen each computer when you install them.</p>;
-  }
-  return null;
-}
 
 export type UpdateTone = "ok" | "warn" | "busy" | "idle";
 
-/** The header and editor menu keep checking even with the popover or dialog closed. */
+/** The header, editor menu and Settings sidebar all reflect the same update status. */
 export function useUpdateMenu() {
   const local = useAppUpdate();
   const others = useOtherComputersUpdate();
@@ -96,7 +19,6 @@ export function useUpdateMenu() {
 
   const localReady = local.canInstall;
   const publishedReady = !localReady && !local.updating && !local.restarting && !!published;
-  const count = readyCount({ local, others });
   const readyTotal = others.ready.length + Number(localReady || publishedReady);
   const available = readyTotal > 0;
   const error = local.error || others.error || others.computers.find(c => c.error)?.error || undefined;
@@ -181,13 +103,9 @@ export function useUpdateMenu() {
     menuValue,
     ariaLabel,
     title,
-    available,
     error,
-    count,
-    readyTotal,
     progress,
     showSpinner,
-    refresh: others.visible ? others.refresh : undefined,
   };
 }
 
@@ -209,211 +127,37 @@ function UpdateProgressRing({ percent }: { percent: number }) {
   </svg>;
 }
 
-/** Positions the portaled updates popover directly below its header indicator, clamped inside the viewport. */
-function useAnchorPosition(
-  open: boolean,
-  anchorRef: RefObject<HTMLElement | null>,
-  panelRef: RefObject<HTMLElement | null>,
-  lastBoxRef: RefObject<DOMRect | null>,
-  gap = 8,
-) {
-  useLayoutEffect(() => {
-    if (!open) return;
-    let frame = 0;
-    const place = () => {
-      const anchor = anchorRef.current;
-      const panel = panelRef.current;
-      const liveBox = anchor?.isConnected ? anchor.getBoundingClientRect() : null;
-      if (liveBox && (liveBox.width > 0 || liveBox.height > 0)) lastBoxRef.current = liveBox;
-      const box = liveBox ?? lastBoxRef.current;
-      if (!box || !panel) return;
-      const inset = 8;
-      const width = panel.offsetWidth;
-      const height = panel.offsetHeight;
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      const roomBelow = vh - box.bottom - gap - inset;
-      const roomAbove = box.top - gap - inset;
-      const flip = height > roomBelow && roomAbove > roomBelow;
-      const rawTop = flip ? box.top - gap - height : box.bottom + gap;
-      const maxTop = Math.max(inset, vh - height - inset);
-      const top = Math.max(inset, Math.min(rawTop, maxTop));
-      const maxLeft = Math.max(inset, vw - width - inset);
-      const left = Math.max(inset, Math.min(box.right - width, maxLeft));
-      panel.style.top = `${top}px`;
-      panel.style.left = `${left}px`;
-      frame = requestAnimationFrame(place);
-    };
-    place();
-    return () => cancelAnimationFrame(frame);
-  }, [open, anchorRef, panelRef, lastBoxRef, gap]);
-}
-
-function UpdatePopover({ id, anchorRef, lastBoxRef, onClose }: {
-  id: string;
-  anchorRef: RefObject<HTMLButtonElement | null>;
-  lastBoxRef: RefObject<DOMRect | null>;
-  onClose: () => void;
-}) {
-  const local = useAppUpdate();
-  const others = useOtherComputersUpdate();
-  const check = useLocalUpdateCheck(local);
-  const revision = local.updating?.revision ?? local.ready ?? others.ready[0]?.ready;
-  const headingId = useId();
-  const panelRef = useRef<HTMLDivElement>(null);
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
-
-  useEffect(() => local.clearRefusal, [local.clearRefusal]);
-  useAnchorPosition(true, anchorRef, panelRef, lastBoxRef, 8);
-
-  useEffect(() => {
-    panelRef.current?.focus({ preventScroll: true });
-  }, []);
-
-  useEffect(() => {
-    const inside = (target: Node | null) =>
-      !!target && (anchorRef.current?.contains(target) || panelRef.current?.contains(target));
-    const onOutside = (event: Event) => {
-      if (event.type === "focusin" && (event.target === document.body || event.target === document.documentElement)) return;
-      if (!inside(event.target as Node | null)) closeRef.current();
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || isComposing(event)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      closeRef.current();
-      anchorRef.current?.focus({ preventScroll: true });
-    };
-    document.addEventListener("pointerdown", onOutside, true);
-    document.addEventListener("focusin", onOutside);
-    document.addEventListener("keydown", onKey, true);
-    return () => {
-      document.removeEventListener("pointerdown", onOutside, true);
-      document.removeEventListener("focusin", onOutside);
-      document.removeEventListener("keydown", onKey, true);
-    };
-  }, [anchorRef]);
-
-  const note = <UpdateFooterNote local={local} others={others} />;
-  return createPortal(
-    <div
-      ref={panelRef}
-      id={id}
-      role="dialog"
-      aria-labelledby={headingId}
-      tabIndex={-1}
-      data-escape-owner=""
-      data-shortcut-overlay=""
-      className="update-popover card shadow-2xl"
-    >
-      <div className="update-popover-head">
-        <h2 id={headingId} className="update-popover-title">Scarlet updates</h2>
-        <div className="update-popover-head-actions">
-          <UpdateActions local={local} others={others} check={check} />
-          <button type="button" data-close="" className="btn-icon update-popover-close" aria-label="Close" title="Close (Esc)" onClick={onClose}>
-            <Icon name="x" size={13} />
-          </button>
-        </div>
-      </div>
-      <div className="update-popover-body">
-        <ComputerUpdates local={local} others={others} check={check} showHeading={false} />
-        {revision && <UpdateNews revision={revision} />}
-      </div>
-      {note}
-    </div>,
-    document.body,
-  );
-}
-
-export function UpdateShortcut({
-  updates,
-  onClick,
-  readyOnly = false,
-  onOpenChange,
-}: {
+export function UpdateShortcut({ updates, readyOnly = false }: {
   updates: ReturnType<typeof useUpdateMenu>;
-  onClick?: () => void;
   readyOnly?: boolean;
-  onOpenChange?: (open: boolean) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const lastBoxRef = useRef<DOMRect | null>(null);
-  const popoverId = useId();
-  const closePopover = useCallback(() => setOpen(false), []);
-  useEffect(() => { onOpenChange?.(open); }, [open, onOpenChange]);
-
-  const showTrigger = readyOnly ? updates.tone === "ok" || (open && updates.visible) : updates.visible;
-  if (!showTrigger && !open) return null;
+  const navigate = useNavigate();
+  if (!updates.visible || (readyOnly && updates.tone !== "ok")) return null;
   const { tone, label, ariaLabel, title, progress, showSpinner } = updates;
-  const toneClass = tone === "ok" ? " is-ready" : tone === "warn" ? " is-warn" : " is-busy";
+  const toneClass = tone === "ok" ? "is-ready" : tone === "warn" ? "is-warn" : "is-busy";
   const busyPercent = tone === "busy" && !showSpinner && progress != null;
 
-  function handleClick() {
-    if (onClick) {
-      onClick();
-      return;
-    }
-    if (!open) void updates.refresh?.();
-    setOpen(prev => !prev);
-  }
-
-  return <>
-    {showTrigger && (
-      <button
-        ref={triggerRef}
-        type="button"
-        className={`update-trigger${toneClass}`}
-        data-tauri-drag-region="false"
-        aria-haspopup="dialog"
-        aria-expanded={onClick ? undefined : open}
-        aria-controls={open ? popoverId : undefined}
-        aria-label={ariaLabel}
-        aria-description={title !== ariaLabel ? title : undefined}
-        onClick={handleClick}
-      >
-        {showSpinner ? <span className="update-trigger-spinner" aria-hidden="true" />
-          : busyPercent ? <UpdateProgressRing percent={progress} />
-          : <Icon name="update" size={14} />}
-        {busyPercent ? (
-          <span className="update-trigger-text">
-            <span className="update-trigger-label">Updating</span>
-            {" "}
-            <span className="update-trigger-pct">{progress}%</span>
-          </span>
-        ) : <span className="update-trigger-text">{label}</span>}
-      </button>
-    )}
-    {open && !onClick && (
-      <UpdatePopover
-        id={popoverId}
-        anchorRef={triggerRef}
-        lastBoxRef={lastBoxRef}
-        onClose={closePopover}
-      />
-    )}
-  </>;
+  return <button
+    type="button"
+    className={`update-trigger ${toneClass}`}
+    data-tauri-drag-region="false"
+    aria-label={ariaLabel}
+    aria-description={title !== ariaLabel ? title : undefined}
+    onClick={() => void navigate("/settings#updates")}
+  >
+    {showSpinner ? <span className="update-trigger-spinner" aria-hidden="true" />
+      : busyPercent ? <UpdateProgressRing percent={progress} />
+      : <Icon name="update" size={14} />}
+    {busyPercent ? (
+      <span className="update-trigger-text">
+        <span className="update-trigger-label">Updating</span>
+        {" "}
+        <span className="update-trigger-pct">{progress}%</span>
+      </span>
+    ) : <span className="update-trigger-text">{label}</span>}
+  </button>;
 }
 
-export function UpdatesDialog({ onClose }: { onClose: () => void }) {
-  const local = useAppUpdate();
-  const others = useOtherComputersUpdate();
-  const check = useLocalUpdateCheck(local);
-  const revision = local.updating?.revision ?? local.ready ?? others.ready[0]?.ready;
-  useEffect(() => local.clearRefusal, [local.clearRefusal]);
-  return <Modal open title="Scarlet updates"
-    headerAction={<UpdateActions local={local} others={others} check={check} />}
-    onClose={() => { local.clearRefusal(); onClose(); }} focusSelf>
-    <ComputerUpdates local={local} others={others} check={check} showHeading={false} />
-    {revision && <UpdateNews revision={revision} />}
-    <UpdateFooterNote local={local} others={others} />
-  </Modal>;
-}
-
-/** Outside the editor the header owns the update indicator and popover. Opening it only reads update status. */
-export function UpdateButton({ hidden = false }: { hidden?: boolean }) {
-  const updates = useUpdateMenu();
-  if (hidden) return null;
-  return <UpdateShortcut updates={updates} />;
+export function UpdateButton() {
+  return <UpdateShortcut updates={useUpdateMenu()} />;
 }

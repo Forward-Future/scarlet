@@ -92,10 +92,8 @@ it("keeps icons, labels, and version lines vertically aligned across status dots
   } as unknown as Parameters<typeof ComputerUpdates>[0]["check"];
 
   await act(async () => root.render(<>
-    <div id="updates-fixture" className="update-popover card">
-      <div className="update-popover-body">
-        <ComputerUpdates local={localUpdate} others={othersUpdate} check={check} showHeading={false} />
-      </div>
+    <div id="updates-fixture" className="card update-settings">
+      <ComputerUpdates local={localUpdate} others={othersUpdate} check={check} />
     </div>
     <div id="pills-fixture">
       <div className="pill-row">

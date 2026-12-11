@@ -36,7 +36,7 @@ function schedule() {
   timer = setTimeout(poll, checking ? CHECKING_POLL_MS : active ? ACTIVE_POLL_MS : POLL_MS);
 }
 
-// Opening the panel only reads status. Only a deliberate Check asks each app to contact its updater.
+// Opening Updates only reads status. Only a deliberate Check asks each app to contact its updater.
 const poll = () => readComputers(false);
 async function readComputers(check: boolean) {
   if (!devicesAvailable || state.pending.length || state.requestingCheck) return;

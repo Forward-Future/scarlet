@@ -797,7 +797,7 @@ it("shows Format and Size columns with cache breakdown and graceful fallbacks", 
   }
 });
 
-it("opens the editor’s Updates dialog beside Settings on Projects without restarting", async () => {
+it("opens the Updates page from Projects without restarting", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const previous = useProjectStore.getState();
   const db = buildDb();
@@ -816,7 +816,13 @@ it("opens the editor’s Updates dialog beside Settings on Projects without rest
   vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
   enableUpdateStatus();
   try {
-    await act(async () => root.render(<MemoryRouter><ProjectsPage /></MemoryRouter>));
+    function Destination() {
+      const { pathname, hash } = useLocation();
+      return <output>{pathname}{hash}</output>;
+    }
+    await act(async () => root.render(<MemoryRouter><Routes>
+      <Route path="/" element={<ProjectsPage />} /><Route path="/settings" element={<Destination />} />
+    </Routes></MemoryRouter>));
     expect(container.querySelector(".library-heading .update-trigger")).toBeNull();
 
     const revision = "d".repeat(40);
@@ -824,7 +830,7 @@ it("opens the editor’s Updates dialog beside Settings on Projects without rest
     await act(async () => refreshUpdateStatus());
     const shortcut = () => container.querySelector<HTMLButtonElement>(".library-heading button.update-trigger")!;
     expect(shortcut().nextElementSibling?.getAttribute("aria-label")).toBe("Settings");
-    expect(shortcut().getAttribute("aria-haspopup")).toBe("dialog");
+    expect(shortcut().hasAttribute("aria-haspopup")).toBe(false);
     expect(shortcut().textContent).toBe("Updating 60%");
     expect(shortcut().getAttribute("aria-description")).toBe("Preparing Scarlet update · 60%");
     expect(shortcut().querySelector(".update-button-ring")).not.toBeNull();
@@ -836,8 +842,8 @@ it("opens the editor’s Updates dialog beside Settings on Projects without rest
     expect(shortcut().classList.contains("is-ready")).toBe(true);
     expect(shortcut().querySelector(".update-button-ring")).toBeNull();
     await act(async () => shortcut().click());
-    expect(document.querySelector('.update-popover[role="dialog"] h2')?.textContent).toBe("Scarlet updates");
-    expect(document.querySelector('.update-popover[role="dialog"] button[aria-label="Update this computer"]')).not.toBeNull();
+    expect(container.querySelector("output")?.textContent).toBe("/settings#updates");
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(restart).not.toHaveBeenCalled();
   } finally {
     await act(() => root.unmount());

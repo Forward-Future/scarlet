@@ -261,16 +261,10 @@ input[type="range"] {
     background: rgb(255 255 255 / 4.5%);
     color: var(--color-fg);
   }
-  .update-trigger.is-busy[aria-expanded="true"] {
-    background: rgb(255 255 255 / 7.5%);
-    color: var(--color-fg);
-  }
-  .update-trigger.is-busy:hover .update-trigger-label,
-  .update-trigger.is-busy[aria-expanded="true"] .update-trigger-label {
+  .update-trigger.is-busy:hover .update-trigger-label {
     color: var(--color-muted);
   }
-  .update-trigger.is-busy:hover .update-trigger-pct,
-  .update-trigger.is-busy[aria-expanded="true"] .update-trigger-pct {
+  .update-trigger.is-busy:hover .update-trigger-pct {
     color: var(--color-fg);
   }
   .update-trigger.is-ready {
@@ -280,9 +274,6 @@ input[type="range"] {
   .update-trigger.is-ready:hover {
     background: color-mix(in srgb, var(--color-ok) 12%, transparent);
   }
-  .update-trigger.is-ready[aria-expanded="true"] {
-    background: color-mix(in srgb, var(--color-ok) 16%, transparent);
-  }
   .update-trigger.is-warn {
     color: var(--color-warn);
     font-weight: 500;
@@ -290,17 +281,12 @@ input[type="range"] {
   .update-trigger.is-warn:hover {
     background: color-mix(in srgb, var(--color-warn) 12%, transparent);
   }
-  .update-trigger.is-warn[aria-expanded="true"] {
-    background: color-mix(in srgb, var(--color-warn) 16%, transparent);
-  }
   .update-trigger-spinner { @apply size-3 shrink-0 rounded-full border-[1.5px] border-current/20 border-t-current motion-safe:animate-spin; }
   .update-button-ring { @apply size-3.5 shrink-0; transform: rotate(-90deg); }
   .update-button-ring-track { fill: none; stroke: rgb(255 255 255 / 13%); stroke-width: 1.5; transition: stroke 120ms ease; }
   .update-button-ring-arc { fill: none; stroke: rgb(255 255 255 / 78%); stroke-width: 1.5; stroke-linecap: round; transition: stroke-dashoffset 450ms ease-out, stroke 120ms ease, opacity 180ms ease; }
-  .update-trigger:hover .update-button-ring-track,
-  .update-trigger[aria-expanded="true"] .update-button-ring-track { stroke: rgb(255 255 255 / 20%); }
-  .update-trigger:hover .update-button-ring-arc,
-  .update-trigger[aria-expanded="true"] .update-button-ring-arc { stroke: var(--color-fg); }
+  .update-trigger:hover .update-button-ring-track { stroke: rgb(255 255 255 / 20%); }
+  .update-trigger:hover .update-button-ring-arc { stroke: var(--color-fg); }
   @media (prefers-reduced-motion: reduce) {
     .update-trigger,
     .update-trigger .update-trigger-label,
@@ -311,53 +297,27 @@ input[type="range"] {
       transition: none;
     }
   }
-  .update-popover {
-    position: fixed;
-    z-index: 50;
-    width: min(400px, calc(100vw - 16px));
-    max-height: min(520px, calc(100dvh - 76px));
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    border-radius: 12px;
-    box-shadow: 0 18px 44px rgb(0 0 0 / 54%), inset 0 1px 0 rgb(255 255 255 / 4%);
-    outline: none;
-  }
-  .update-popover-head { @apply flex items-center justify-between gap-3 border-b border-line px-3.5 py-2.5; }
-  .update-popover-title { @apply text-[13px] font-semibold text-fg; }
-  .update-popover-head-actions { @apply flex items-center gap-1.5; }
-  .update-popover-close { @apply size-7; }
-  .update-popover-body { @apply overflow-y-auto px-3.5; }
-  .update-panel-note { @apply border-t border-white/[0.06] px-3.5 py-2.5 text-[11px] leading-snug text-dim; }
-  dialog .update-panel-note { @apply mt-1 border-t border-line px-0 pb-0 pt-2.5; }
   @media (prefers-reduced-motion: no-preference) {
     .update-trigger {
       animation: update-trigger-in 140ms ease-out;
-    }
-    .update-popover {
-      animation: update-panel-in 130ms ease-out;
     }
     @keyframes update-trigger-in {
       from { opacity: 0; }
       to { opacity: 1; }
     }
-    @keyframes update-panel-in {
-      from { opacity: 0; transform: translateY(-3px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
   }
-  .update-hint-news { @apply flex flex-col gap-1 border-t border-line py-2.5 text-[12px] leading-relaxed text-muted; }
-  .update-hint-news-title { @apply text-[11.5px] font-medium text-fg; }
-  .update-hint-news ul { @apply flex list-disc flex-col gap-1 pl-4; }
-  .update-hint-news-more { @apply text-[11px] text-dim; }
+  .update-settings { @apply px-5 py-2; }
+  .update-panel-note { @apply border-t border-line py-3 text-[12px] leading-normal text-muted; }
+  .update-hint-news { @apply border-t border-line py-3; }
+  .update-hint-news h2 { @apply mb-3 text-[14px] font-semibold; }
   .computer-updates { @apply w-full text-left text-[13px] leading-snug text-fg; overflow-wrap: anywhere; }
-  .computer-updates-header { @apply flex items-center justify-between gap-3 border-b border-line py-2; }
-  .computer-updates-header h2 { @apply text-[14px] font-semibold; }
-  .computer-update-row { @apply flex items-center gap-2.5 py-2.5 text-[11.5px] text-muted; }
+  .computer-updates-header { @apply flex flex-wrap items-center justify-between gap-3 border-b border-line py-2.5; }
+  .computer-updates-header h2 { @apply text-[15px] font-semibold tracking-[-0.02em]; }
+  .computer-update-row { @apply flex items-center gap-3 py-3.5 text-[12px] text-muted; }
   .computer-update-row + .computer-update-row { @apply border-t border-line; }
   .computer-update-row > .computer-icon { margin: 0; }
   .computer-update-details { @apply min-w-0 flex-1; }
-  .computer-update-name { @apply flex items-center gap-1.5 text-[12.5px] font-medium leading-tight text-fg; }
+  .computer-update-name { @apply flex items-center gap-1.5 text-[13px] font-medium leading-tight text-fg; }
   .computer-update-next { @apply font-medium text-ok; }
   .computer-update-status.is-warn { @apply text-warn; }
   /* Keep the separator in the gap, so a wrapped line never starts with a dot. */
@@ -374,7 +334,7 @@ input[type="range"] {
     transition: width 350ms ease-out;
   }
   .computer-update-actions { @apply flex items-center gap-2; }
-  .computer-update-actions button, .computer-update-row button { @apply min-h-[26px] min-w-[58px] shrink-0 rounded-md px-2.5 text-[11.5px]; }
+  .computer-update-actions button, .computer-update-row button { @apply min-h-7 min-w-[58px] shrink-0 rounded-md px-2.5 text-[12px]; }
   .computer-update-spinner { @apply mx-1 size-3.5 shrink-0 rounded-full border-2 border-line border-t-fg motion-safe:animate-spin; }
   .computer-updates-error { @apply mt-2 flex items-center justify-between gap-2 rounded-lg border border-bad/30 bg-bad/5 px-3 py-2 text-[12px] text-bad; }
   .computer-updates-error button { @apply shrink-0 px-2 py-1 text-[12px]; }

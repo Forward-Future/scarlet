@@ -7,20 +7,32 @@ const INITIAL_CHANGES = 5;
 
 /** Show the latest changes up front without letting a busy day take over the page, and keep older days collapsible. */
 export function Changelog({ days = CHANGELOG }: { days?: ChangelogDay[] }) {
-  const [expanded, setExpanded] = useState(false);
   const [latest, ...earlier] = days;
   if (!latest) return null;
-
-  // Don't hide a lone extra line behind a toggle; show all when at most one would fold.
-  const canFold = latest.changes.length > INITIAL_CHANGES + 1;
-  const visible = canFold && !expanded ? latest.changes.slice(0, INITIAL_CHANGES) : latest.changes;
-  const hiddenCount = latest.changes.length - INITIAL_CHANGES;
 
   return <section className="card about-changelog" aria-labelledby="changelog-heading">
     <div className="about-changelog-head">
       <h2 id="changelog-heading">What’s new</h2>
       <span className="about-changelog-date">{latest.date}</span>
     </div>
+    <ExpandableChanges changes={latest.changes} limit={INITIAL_CHANGES} />
+    {earlier.length > 0 && <details className="about-disclosure">
+      <summary>Earlier changes<Icon name="chevron" size={12} /></summary>
+      <div className="about-earlier-days">
+        {earlier.map(day => <EarlierDay key={day.date} {...day} />)}
+      </div>
+    </details>}
+  </section>;
+}
+
+export function ExpandableChanges({ changes, limit }: { changes: string[]; limit: number }) {
+  const [expanded, setExpanded] = useState(false);
+  // Don't hide a lone extra line behind a toggle; show all when at most one would fold.
+  const canFold = changes.length > limit + 1;
+  const visible = canFold && !expanded ? changes.slice(0, limit) : changes;
+  const hiddenCount = changes.length - limit;
+
+  return <>
     <ChangeList changes={visible} />
     {canFold && (
       <button
@@ -32,13 +44,7 @@ export function Changelog({ days = CHANGELOG }: { days?: ChangelogDay[] }) {
         {expanded ? "Show fewer" : `Show ${hiddenCount} more`}
       </button>
     )}
-    {earlier.length > 0 && <details className="about-disclosure">
-      <summary>Earlier changes<Icon name="chevron" size={12} /></summary>
-      <div className="about-earlier-days">
-        {earlier.map(day => <EarlierDay key={day.date} {...day} />)}
-      </div>
-    </details>}
-  </section>;
+  </>;
 }
 
 function EarlierDay({ date, changes }: ChangelogDay) {

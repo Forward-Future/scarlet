@@ -39,7 +39,7 @@ window.scarletPlaybackBench = {
     const tabs = {
       General: "Ask me to check", "Models & accounts": "YouTube", "Linked computers": "Your other computers", Connectors: "Google Drive",
       Media: "All media", Skills: "Getting started", Styles: "Built-in styles", Shortcuts: "Keyboard shortcuts",
-      Usage: "Cached files", Advanced: "Requests at once", About: "What’s new",
+      Usage: "Cached files", Advanced: "Requests at once", Updates: "What’s new", About: "Usage telemetry",
     };
     // WebKit limits history writes in a short interval. Pace whole rounds outside
     // the measured clicks or rapid navigation can force a document reload.

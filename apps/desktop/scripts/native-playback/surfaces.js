@@ -32,7 +32,6 @@
     ["Learnings", ".learn-panel", () => has(".learn-empty,.learn-rule")],
     ["Project settings", "#ps-name", () => !!one("#ps-name")?.value],
     ["Export", "#export-panel", () => has(".export-tabs") && has(".export-section")],
-    ["Updates", ".update-popover-close,dialog", () => document.body.innerText.includes("Scarlet updates") && !has('dialog [aria-label="Loading"]')],
   ];
   // Each editor tab also supplies its saved item link and a ready marker shared by new and saved items.
   const tabs = [
@@ -47,6 +46,7 @@
     ["Shortcuts", "/settings#shortcuts", () => has(".shortcuts-row-label") && has("#shortcuts-preset-heading")],
     ["Usage", "/settings#usage", () => all(".usage-refresh").length >= 2 && !one(".usage-refresh:disabled") && has('[aria-label="Token usage"]')],
     ["Advanced", "/settings#advanced", () => has("#desktop") && has("#alpha") && !one("#desktop").textContent.includes("Loading diagnostics")],
+    ["Updates", "/settings#updates", () => has(".computer-update-row") && has("#changelog-heading")],
     ["About", "/settings#about", () => has(".about-telemetry-toggle") && has(".about-settings h2")],
   ];
 
@@ -100,6 +100,10 @@
           () => has(selector) && ready());
         await close(name, selector);
       }
+      await timed("", () => click(".simple-more"), () => has('[role="menuitem"][href="/settings#updates"]'));
+      await timed("Updates from project", () => click('[role="menuitem"][href="/settings#updates"]'),
+        () => has(".computer-update-row") && has("#changelog-heading"));
+      await timed("Back from updates", escape, workspace);
     }
 
     async function visitLibrary() {
