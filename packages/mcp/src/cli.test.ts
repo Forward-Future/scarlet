@@ -236,7 +236,7 @@ describe("main", () => {
       await main(["--help"]);
       await main(["--server", "http://127.0.0.1:1", "-h"]);
       expect(stderr.mock.calls.map(args => args.join(" "))).toEqual(Array(2).fill(
-        "usage: scarlet-mcp [--server URL] [--token-file PATH] [--project ID|latest] [--data DIR] [--task ID] [--agent claude|codex|gemini] [--model M] [--workdir DIR]"));
+        "usage: scarlet-mcp [--server URL] [--token-file PATH] [--project ID|latest] [--data DIR] [--task ID] [--agent claude|codex|gemini|opencode] [--model M] [--workdir DIR]"));
       expect(fetched).not.toHaveBeenCalled();
     } finally {
       stderr.mockRestore();

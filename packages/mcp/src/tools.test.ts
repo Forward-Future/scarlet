@@ -2504,7 +2504,7 @@ describe("tool annotations", () => {
     } finally { await c.close(); }
   });
 
-  it.each(["claude", "codex", "gemini"])("lists every parameter %s's model is shown with its own type: no $ref, no untyped branch", async agent => {
+  it.each(["claude", "codex", "gemini", "opencode"])("lists every parameter %s's model is shown with its own type: no $ref, no untyped branch", async agent => {
     // A run's session, which has the tools only a request has.
     const task = Task.parse({ id: "typed-task", state: "running", projectId: "prj_test", kind: "edit", agent, instruction: "/first-cut-dialogue",
       context: {}, createdBy: { type: "human", name: "Editor" } });
