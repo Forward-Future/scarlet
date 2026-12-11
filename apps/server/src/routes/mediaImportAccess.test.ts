@@ -148,6 +148,25 @@ it("keeps the desktop session on the approval route even with legacy path reques
   expect((await call(`/projects/${project}/media/import`, "POST", { path: file })).status).toBe(201);
 });
 
+it("makes one private copy in headless mode even if the desktop already linked that file", async () => {
+  app.ctx.repos.settings.update({ mediaStorage: "link" });
+  const first = add(file);
+  await respond(await requestId(), "folder");
+  expect((await first).status).toBe(201);
+  const [linked] = app.ctx.repos.projects.listMedia(project);
+  expect(linked?.storage).toBe("linked");
+  await app.ctx.close();
+
+  app = createApp({ dataDir: join(root, "library"), env: {}, log() {}, headless: { importDir: root } });
+  expect((await add(file)).status).toBe(201);
+  expect((await add(file)).status).toBe(200);
+  const media = app.ctx.repos.projects.listMedia(project);
+  expect(media).toHaveLength(2);
+  const copy = media.find(m => m.id !== linked!.id)!;
+  expect(copy.storage).not.toBe("linked");
+  expect(readFileSync(join(app.ctx.paths.media(project), copy.path))).toEqual(readFileSync(file));
+});
+
 it("never hands back a previous take's metadata for a changed file with the same path", async () => {
   app.ctx.repos.settings.update({ mediaStorage: "link" });
   const first = add(file);

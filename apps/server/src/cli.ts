@@ -2,7 +2,7 @@
 /**
  * scarlet-engine — one executable for everything that is not the UI:
  *
- *   scarlet-engine serve [--port 4000] [--data ./data] [--solo]
+ *   scarlet-engine serve [--port 4000] [--data ./data] [--solo | --headless [--import-dir DIR]]
  *   scarlet-engine mcp [--server URL] [--token-file PATH] [--project ID|latest] [--data DIR] [...]
  *
  * `serve` is the default when no subcommand is given (so `scarlet-server` keeps
@@ -42,13 +42,16 @@ function parseArgs(argv: string[]) {
 
 const HELP = `scarlet-engine <command> [options]
 
-  serve   [--port 4000] [--data ./data] [--solo]
+  serve   [--port 4000] [--data ./data] [--solo | --headless [--import-dir DIR]]
           Run the headless Scarlet engine (default command).
           --solo   loopback only, print SCARLET_READY {...} when up (the desktop app).
+          --headless  run with no desktop app on 127.0.0.1 only: clients use the access token,
+                      and import only files inside --import-dir DIR (none without it).
   mcp     [--server URL] [--token-file PATH] [--project ID|latest] [--data DIR] [--task ID] [--agent X] [--model M] [--workdir DIR]
           Run the Scarlet MCP server over stdio (what AI CLIs connect to). Defaults to the running Scarlet desktop app and its latest project.
 
 Environment: SCARLET_PORT, SCARLET_DATA, SCARLET_SKILLS_SEED,
+             SCARLET_HEADLESS=1 and SCARLET_IMPORT_DIR (the same as --headless and --import-dir),
              SCARLET_HOST (bind address, default 127.0.0.1),
              OPENAI_API_KEY, ELEVENLABS_API_KEY, ELEVENLABS_TRANSCRIPTION_MODEL (transcription),
              FFMPEG_PATH / FFPROBE_PATH,
@@ -93,12 +96,28 @@ async function runServe(argv: string[]) {
   const [
     { DeviceLinks, devices }, { logMachine, settingsLine }, { serve }, { createApp },
     { accessToken, editorToken, localUser, publishDesktopSession }, { attachWebSocket }, { DEFAULT_POSTHOG_KEY, SCARLET_VERSION }, { humanDuration }, { libraryDamaged }, { windowsStartupAccess },
+    { importFolder },
   ] = await Promise.all([
     import("./devices/links.js"), import("./services/machine.js"),
     import("@hono/node-server"), import("./app.js"), import("./auth.js"), import("./ws.js"),
     import("./telemetry/config.js"), import("./logText.js"), import("./libraryRecovery.js"), import("./privateStorage.js"),
+    import("./headless.js"),
   ]);
   const solo = args.solo === true;
+  const headless = args.headless === true || process.env.SCARLET_HEADLESS === "1";
+  let importDir: string | undefined;
+  try {
+    if (args.headless !== undefined && args.headless !== true) throw new Error("--headless takes no value. Use --import-dir DIR to choose a folder.");
+    if (headless && solo) throw new Error("--headless runs the engine without the desktop app. Leave out --solo.");
+    if (args["import-dir"] !== undefined && !headless) throw new Error("--import-dir is for a headless engine. Add --headless.");
+    const folder = headless ? args["import-dir"] ?? process.env.SCARLET_IMPORT_DIR : undefined;
+    if (folder === true || folder === "") throw new Error("--import-dir needs a folder.");
+    if (folder) importDir = importFolder(folder);
+  } catch (err) {
+    console.error((err as Error).message);
+    process.exitCode = 2;
+    return;
+  }
   const port = Number(args.port ?? process.env.SCARLET_PORT ?? (solo ? 0 : 4000));
   const dataDir = resolve(String(args.data ?? process.env.SCARLET_DATA ?? "./data"));
   // When running from source the repo's skills/ dir is preferred; the compiled
@@ -133,13 +152,15 @@ async function runServe(argv: string[]) {
     skillsSeedDir,
     sampleDir,
     desktopPid: solo ? process.ppid : undefined,
+    headless: headless ? { importDir } : undefined,
     prepareSourceProxies: true,
     backgroundCheckpoints: true,
     telemetry: { posthogKey: isSea() ? DEFAULT_POSTHOG_KEY : undefined },
     modelPrices: { fetch },
   });
 
-  const hostname = solo ? "127.0.0.1" : (process.env.SCARLET_HOST ?? "127.0.0.1");
+  // A headless engine answers only this computer until remote access gets its own option.
+  const hostname = solo || headless ? "127.0.0.1" : (process.env.SCARLET_HOST ?? "127.0.0.1");
   // One line saying what this engine is and how it is set up, so a log read later knows what it came from.
   const logReady = (boundPort: number) => {
     let transcription = "unknown";
@@ -154,7 +175,7 @@ async function runServe(argv: string[]) {
     try { ctx.log(`[lifecycle] settings ${settingsLine(ctx.settings())}`); } catch { /* Unreadable settings are said in the ready line. */ }
   };
   const server = serve({ fetch: app.fetch, port, hostname }, (info: AddressInfo) => {
-    new DeviceLinks(ctx, info.port);
+    if (!headless) new DeviceLinks(ctx, info.port);
     const user = localUser(ctx);
     const token = accessToken(ctx);
     if (solo) {
@@ -171,6 +192,8 @@ async function runServe(argv: string[]) {
     console.log(`  data:          ${dataDir}`);
     console.log(`  transcription: ${settings.transcription.provider}`);
     console.log(`  access token:  ${ctx.paths.accessToken} (agent host / MCP: --token-file)`);
+    if (headless) console.log(`  import folder: ${importDir ?? "none, so imports are refused"}`);
+    if (headless && process.env.SCARLET_HOST) console.log(`  SCARLET_HOST ${process.env.SCARLET_HOST} is ignored: a headless engine listens on 127.0.0.1 only.`);
     logReady(info.port);
   }) as Server;
 
@@ -181,7 +204,7 @@ async function runServe(argv: string[]) {
   // seven times in a week of logs). The engine keeps a connection longer than any of its clients does.
   server.keepAliveTimeout = 120_000;
   server.headersTimeout = 125_000;
-  attachWebSocket(server, ctx, (req,socket,head) => { void devices(ctx).websocket(req,socket,head); });
+  attachWebSocket(server, ctx, headless ? undefined : (req,socket,head) => { void devices(ctx).websocket(req,socket,head); });
 
   let stopping = false;
   const shutdown = async (via: string) => {

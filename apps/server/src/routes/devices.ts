@@ -21,6 +21,11 @@ import { jsonBody, optionalNumberParam } from "./util.js";
 
 export function deviceRoutes(ctx:Ctx) {
   const r = new Hono<AppEnv>();
+  // Linking computers is the desktop's. A headless engine starts no links and opens none of their paths.
+  r.use("*", async (_c, next) => {
+    if (ctx.options.headless) throw forbidden("A headless engine doesn't link computers.");
+    await next();
+  });
   const progress = new Map<string,number>();
   const sendThumbs = new AnalysisCache<Buffer>(buf => buf.length, 16 * 1024 * 1024, 3);
   // Only the native editor receives the discovery list, including computers with no link yet.

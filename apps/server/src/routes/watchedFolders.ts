@@ -12,6 +12,11 @@ const add = z.object({ folder: z.string().min(1).max(32767) }).strict();
 
 export function watchedFolderRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
+  // A library can have saved desktop watches outside the operator's import folder. Leave them dormant.
+  if (ctx.options.headless) {
+    r.use("/projects/:id/watched-folders/*", () => { throw forbidden("Watching folders requires the desktop editor."); });
+    return r;
+  }
   const watches = watchedFolders(ctx);
   r.get("/projects/:id/watched-folders", c => {
     if ((!c.var.editor && !c.var.standalone) || fromLinkedComputer() || requestAttempt(c.req.raw)) {

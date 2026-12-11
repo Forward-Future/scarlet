@@ -12,6 +12,7 @@ import { startWalCheckpointer } from "./walCheckpointer.js";
 import { Bus } from "./events.js";
 import { humanDuration, logId } from "./logText.js";
 import { Paths, startupFileAccess } from "./paths.js";
+import type { HeadlessOptions } from "./headless.js";
 import { createRepos, type Repos } from "./repo/index.js";
 import type { RenderAdapter, WaveformCache } from "./render/adapter.js";
 import { closeCaptionBrowsers } from "@scarlet/render";
@@ -151,6 +152,8 @@ export interface ServerOptions {
   videoDir?: string;
   /** The in-process agent host that launched this solo engine. */
   desktopPid?: number;
+  /** Run with no desktop app: clients import only from the operator's folder (`scarlet-engine serve --headless`). */
+  headless?: HeadlessOptions;
   /** Directory of `<name>/SKILL.md` folders to seed on first run. */
   skillsSeedDir?: string;
   /** The folder holding the sample project's sample.json and video, shipped with the desktop app. */

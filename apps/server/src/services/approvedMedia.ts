@@ -1,11 +1,12 @@
-import { relative } from "node:path";
+import { basename, relative } from "node:path";
 import type { Project, Provenance } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { forbidden, HttpError } from "../errors.js";
 import { sameStamp } from "../util.js";
 import { importTranscriptionPolicy } from "../transcribe/index.js";
 import { activeImportMap, ingestMedia } from "./ingest.js";
-import { fileIdentity } from "./requestedMedia.js";
+import { openCheckedFile } from "../headless.js";
+import { fileIdentity, fileImportId } from "./requestedMedia.js";
 
 /** All approved local imports check the same file and permission again before the library write. */
 export function checkedFile(path: string, identity: Awaited<ReturnType<typeof fileIdentity>>, check: () => void) {
@@ -21,7 +22,10 @@ export function checkedFile(path: string, identity: Awaited<ReturnType<typeof fi
 }
 
 export async function importApprovedMedia(ctx: Ctx, project: Pick<Project, "id">, file: ReturnType<typeof checkedFile>, uploadedBy: string, by: Provenance, signal?: AbortSignal) {
-  const { path, importId, info, verify, check } = file;
+  const { path, info, verify, check } = file;
+  // A desktop import may link the original in place. A headless retry must always find a library copy.
+  const copy = !!ctx.options.headless;
+  const importId = copy ? fileImportId("headless:" + file.importId) : file.importId;
   const imports = activeImportMap(ctx);
   const key = JSON.stringify([project.id, importId]);
   // A timed-out caller can still be unwinding its copy when a retry arrives.
@@ -36,15 +40,21 @@ export async function importApprovedMedia(ctx: Ctx, project: Pick<Project, "id">
     }
   }
   const existing = ctx.repos.projects.importedMedia(project.id, importId) ??
-    ctx.repos.projects.listMedia(project.id).find(m => m.storage === "linked" && m.path === path && m.status !== "failed" &&
-      m.fingerprintStamp && sameStamp(m.fingerprintStamp, info));
+    (copy ? undefined : ctx.repos.projects.listMedia(project.id).find(m => m.storage === "linked" && m.path === path && m.status !== "failed" &&
+      m.fingerprintStamp && sameStamp(m.fingerprintStamp, info)));
   if (existing) return { media: existing, deduplicatedFrom: existing.id };
   const importing = (async () => {
     const transcription = await importTranscriptionPolicy(ctx);
     await verify();
-    return ingestMedia(ctx, project, { type: "path", path, importId, verify, signal }, {
-      transcription, checkAttempt: check, hideSourcePath: true, uploadedBy, by,
-    });
+    const opened = copy ? await openCheckedFile(path, info) : undefined;
+    try {
+      return await ingestMedia(ctx, project, { type: "path", path: opened?.path ?? path, importId, verify, signal }, {
+        transcription, checkAttempt: check, hideSourcePath: true, uploadedBy, by,
+        ...(copy && { forceLibraryCopy: true, name: basename(path) }),
+      });
+    } finally {
+      await opened?.handle.close();
+    }
   })();
   imports.set(key, importing);
   try {

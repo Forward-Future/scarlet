@@ -81,7 +81,7 @@ async function ready() {
 
 it("prints its usage for help, and refuses a command it doesn't have", async () => {
   await engine("help");
-  expect(out.join("\n")).toMatch(/^scarlet-engine <command> \[options\]\n\n {2}serve {3}\[--port 4000\] \[--data \.\/data\] \[--solo\]/);
+  expect(out.join("\n")).toMatch(/^scarlet-engine <command> \[options\]\n\n {2}serve {3}\[--port 4000\] \[--data \.\/data\] \[--solo \| --headless \[--import-dir DIR\]\]/);
   expect(exits).toEqual([]);
   vi.resetModules();
   out.length = 0;
@@ -228,6 +228,58 @@ it("serves on its own from the environment's port and library, says where, and s
   await Promise.all([interrupt!(), terminate!()]);
   expect(out.filter(line => line === "shutting down...")).toHaveLength(1);
   expect(exits).toEqual([0]);
+});
+
+it("serves headless on loopback: a local client with the token on disk imports from the operator's folder and nowhere else", async () => {
+  const folder = join(fs.realpathSync.native(directory), "approved"), library = join(directory, "library");
+  fs.mkdirSync(folder);
+  const inside = join(folder, "Take 1.wav"), outside = join(fs.realpathSync.native(directory), "Secret.wav");
+  const { ffmpeg } = await import("./render/ffmpeg.js");
+  await ffmpeg(["-f", "lavfi", "-i", "sine=d=0.3", "-y", outside]);
+  fs.copyFileSync(outside, inside);
+  // Only this computer reaches a headless engine, whatever bind address the environment asks for.
+  process.env.SCARLET_HOST = "0.0.0.0";
+  await engine("serve", "--headless", "--import-dir", folder, "--port", "0", "--data", library);
+  await vi.waitFor(() => expect(out.some(line => line.startsWith("Scarlet engine listening on 127.0.0.1:"))).toBe(true), { timeout: 20_000 });
+  expect(out).toContain(`  import folder: ${fs.realpathSync.native(folder)}`);
+  expect(out).toContain("  SCARLET_HOST 0.0.0.0 is ignored: a headless engine listens on 127.0.0.1 only.");
+  const port = Number(/:(\d+)$/.exec(out.find(line => line.startsWith("Scarlet engine listening on"))!)![1]);
+  const tokenFile = join(library, "access-token");
+  if (process.platform !== "win32") expect(fs.statSync(tokenFile).mode & 0o777).toBe(0o600);
+  const token = fs.readFileSync(tokenFile, "utf8").trim();
+  const api = (path: string, method: string, body: unknown, bearer = token) => fetch(`http://127.0.0.1:${port}/api${path}`, {
+    method, body: JSON.stringify(body), headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
+  });
+  expect((await api("/settings", "PATCH", { transcription: { provider: "none" } })).status).toBe(403);
+  expect((await api("/settings", "PATCH", { talkingToYou: "Keep it brief." })).status).toBe(200);
+  const created = await api("/projects", "POST", { name: "Interview" });
+  expect(created.status).toBe(201);
+  const { project } = await created.json() as { project: { id: string } };
+  const add = (path: string, bearer?: string) => api(`/projects/${project.id}/media/import-local`, "POST", { path }, bearer);
+  expect((await add(inside, "sct_" + "0".repeat(64))).status).toBe(401);
+  // No linked computers in a headless engine.
+  expect((await fetch(`http://127.0.0.1:${port}/api/devices`, { headers: { Authorization: `Bearer ${token}` } })).status).toBe(403);
+  expect((await add(inside)).status).toBe(201);
+  expect((await add(outside)).status).toBe(403);
+  if (process.platform !== "win32") {
+    fs.symlinkSync(outside, join(folder, "link.wav"));
+    expect((await add(join(folder, "link.wav"))).status).toBe(403);
+  }
+  await (added("SIGTERM")[0] as () => Promise<void>)();
+  expect(exits).toEqual([0]);
+});
+
+it("refuses a headless start it can't keep to the operator's folder", async () => {
+  for (const args of [["--headless", "--solo"], ["--headless", directory], ["--headless", "--import-dir"], ["--import-dir", directory], ["--headless", "--import-dir", join(directory, "missing")]]) {
+    vi.resetModules();
+    err.length = 0;
+    process.exitCode = undefined;
+    await engine("serve", "--port", "0", "--data", join(directory, "library"), ...args);
+    await vi.waitFor(() => expect(process.exitCode).toBe(2));
+    expect(err).toHaveLength(1);
+    expect(out.some(line => line.startsWith("Scarlet engine listening") || line.startsWith("SCARLET_READY"))).toBe(false);
+    expect(added("SIGTERM")).toEqual([]);
+  }
 });
 
 it("says what stopped it, in the log's form, when an error nothing caught ends the engine", async () => {

@@ -21,6 +21,7 @@ import { fileInDirectoryAsync, resolveLutFile, resolveMediaFileAsync } from "@sc
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.js";
+import { refuseHeadlessPath } from "../headless.js";
 import { contentTypeFor, serveOriginal } from "../files.js";
 import { actorFor, agentName, logActivity, quote } from "../services/activity.js";
 import { findAttachment, MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_PAGES, mimeFor } from "../services/graphics.js";
@@ -93,6 +94,7 @@ export function styleGuideRoutes(ctx: Ctx) {
     let styleGuideId = queryStyleGuideId;
 
     if (c.req.header("content-type")?.startsWith("application/json")) {
+      refuseHeadlessPath(ctx);
       const body = await jsonBody(c, z.object({
         path: z.string().min(1).max(4096),
         styleGuideId: z.string().min(1).max(120).optional(),

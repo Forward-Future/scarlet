@@ -9,6 +9,7 @@ import type { Ctx } from "../context.js";
 import { requestAttempt, requireProjectEditAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
 import { now } from "../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
+import { refuseHeadlessPath } from "../headless.js";
 import { branchForAttempt, createVersionBranch, ensureBranchHead, listBranches, moveBranchHistory, publishBranches, resolveBranchHeader, resolveBranchSettings, saveBranchSettings } from "../services/branches.js";
 import { ensureProjectHead, resolveTimeline } from "../services/timeline.js";
 import { jsonBody, optionalNumberParam, requireProject, requireProjectHeader } from "./util.js";
@@ -388,6 +389,7 @@ export function timelineRoutes(ctx: Ctx) {
     });
   }
   r.post("/projects/:id/versions/:v/handoff", async (c) => {
+    refuseHeadlessPath(ctx);
     requireProjectEditAttempt(ctx, requestAttempt(c.req.raw), c.req.param("id"));
     const body = await jsonBody(c, HandoffRequest);
     const project = requireProject(ctx, c.req.param("id"));

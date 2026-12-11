@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { Db, openDb } from "../db.js";
 import { migrate, retireDefaultCuttingTask } from "../dbMigrations.js";
 import { createRepos } from "./index.js";
+import { deepMerge } from "./settings.js";
 
 it("reads an Off saved before as the engine Scarlet ships with, since transcription can't be turned off", () => {
   const repos = createRepos(openDb(":memory:"), "whispercpp");
@@ -104,4 +105,25 @@ it("keeps another release's fields on disk without accepting unknown patches or 
     expect(stored.transcription).not.toHaveProperty("injected");
     expect(createRepos(db, "none").settings.get()).toEqual(updated);
   } finally { db.close(); }
+});
+
+it("merges no key that would reach an object's prototype, as JSON.parse can spell them", () => {
+  const patch = JSON.parse(`{"transcription":{"localModel":"custom","__proto__":{"whisperCppPath":"/tmp/x"},
+    "constructor":{"prototype":{"whisperModelPath":"/etc/hostname"}}},"prototype":{"a":1}}`) as Record<string, unknown>;
+  const merged = deepMerge({ transcription: { provider: "none" } }, patch) as { transcription: Record<string, unknown> };
+  expect(merged).toEqual({ transcription: { provider: "none", localModel: "custom" } });
+  expect(Object.getPrototypeOf(merged.transcription)).toBe(Object.prototype);
+  expect(merged.transcription.whisperCppPath).toBeUndefined();
+  const repos = createRepos(openDb(":memory:"), "none");
+  repos.settings.update(patch);
+  expect(repos.settings.get().transcription).not.toHaveProperty("whisperCppPath");
+  expect(repos.settings.get().transcription).not.toHaveProperty("whisperModelPath");
+});
+
+it("saves nothing when the check refuses the settings a patch would make", () => {
+  const repos = createRepos(openDb(":memory:"), "none");
+  expect(() => repos.settings.update({ promptSuggestions: false }, next => {
+    if (!next.promptSuggestions) throw new Error("refused");
+  })).toThrow("refused");
+  expect(repos.settings.get().promptSuggestions).toBe(true);
 });
