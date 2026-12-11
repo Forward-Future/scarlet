@@ -9,6 +9,7 @@ import type { MediaClip, Project, Timeline } from "@scarlet/timeline";
 import * as ffmpeg from "./exec.js";
 import * as programAudio from "./programAudio.js";
 import { pictureTimeline } from "./segmentKey.js";
+import { nativePictureKey } from "./nativeMovie.js";
 import { publishRenderFile, withStagedFile } from "./segmentUtils.js";
 import { resolveFfmpeg, resolveFfprobe } from "./exec.js";
 import {
@@ -2672,7 +2673,7 @@ describe("render", () => {
     expect(first.rendered).toBe(2);
     expect(first.reused).toBe(0);
     for (const segment of first.segments) {
-      expect(segment.key).toBe(segmentKey(project, pictureTimeline(project, timeline), segment.range, { quality: "preview", height: 180, encoder: first.encoder, pictureOnly: true }));
+      expect(segment.key).toBe(segmentKey(project, pictureTimeline(project, timeline), segment.range, { quality: "preview", height: 180, encoder: nativePictureKey(first.encoder, {}), pictureOnly: true }));
     }
 
     const before = spawnStats.ffmpeg;
