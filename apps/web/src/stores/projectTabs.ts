@@ -110,6 +110,20 @@ export function loadTabs(): TabSession {
   return session;
 }
 
+export const PROJECT_TRASHED = "scarlet:project-trashed";
+
+/** Projects is outside the tab strip. A slow move can also finish after the editor reopens. */
+export function closeTrashedTab(key: string) {
+  const session = loadTabs();
+  const tabs = session.tabs.filter(tab => tab.key !== key);
+  if (tabs.length !== session.tabs.length) {
+    saveTabs(tabs.length
+      ? { ...session, tabs, visible: session.visible.filter(k => k !== key) }
+      : { tabs: [], places: new Map(), grid: false, visible: [] });
+  }
+  window.dispatchEvent(new CustomEvent(PROJECT_TRASHED, { detail: key }));
+}
+
 export function tabAddress(tab: ProjectTab, place?: TabPlace) {
   const address = projectAddress(tab.id, tab.device);
   if (!place) return address;
