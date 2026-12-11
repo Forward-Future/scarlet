@@ -252,6 +252,26 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     const cur = get().current;
     if (cur?.id === projectId) set({ current: { ...cur, ...fn(cur) } });
   };
+  // A track change or relink can leave the timeline version untouched. Invalidate
+  // the open comparisons as well as the working cut, once per actual source change
+  // (the same update can arrive over both the socket and the save response).
+  const updateMedia = (projectId: string, media: MediaAsset) => {
+    const cur = get().current;
+    if (cur?.id !== projectId) return;
+    const prior = cur.media.find(m => m.id === media.id);
+    const changed = prior && ((prior.audioTrack ?? 0) !== (media.audioTrack ?? 0) ||
+      prior.path !== media.path || (prior.hash && media.hash && prior.hash !== media.hash) ||
+      (prior.fingerprintStamp && media.fingerprintStamp && (
+        prior.fingerprintStamp.size !== media.fingerprintStamp.size ||
+        prior.fingerprintStamp.mtimeMs !== media.fingerprintStamp.mtimeMs ||
+        prior.fingerprintStamp.ctimeMs !== media.fingerprintStamp.ctimeMs)));
+    patch(projectId, d => ({
+      media: upsert(d.media, media),
+      ...(changed && { fullRenderKeys: undefined, renderSettingsRevision: (d.renderSettingsRevision ?? 0) + 1,
+        sourcePreviewRevisions: { ...d.sourcePreviewRevisions, [media.id]: (d.sourcePreviewRevisions?.[media.id] ?? 0) + 1 } }),
+    }));
+    if (changed) void get().refreshFullRenders();
+  };
   // A second pick is in effect immediately, but must reach the same computer after the first, even if it failed.
   const saveModel = async (projectId: string, body: UpdateProjectRequest) => {
     const client = api;
@@ -700,7 +720,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           patch(cur.id, () => ({ branches: ev.branches }));
           break;
         case "media.updated":
-          patch(cur.id, (d) => ({ media: upsert(d.media, ev.media) }));
+          updateMedia(cur.id, ev.media);
           break;
         case "media.removed":
           patch(cur.id, d => ({ media: d.media.filter(m => m.id !== ev.mediaId) }));
@@ -1185,13 +1205,13 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       const projectId = get().current?.id;
       if (!projectId) return;
       const { media } = await trackSave(api.relinkMedia(projectId, mediaId, path));
-      patch(projectId, d => ({ media: upsert(d.media, media) }));
+      updateMedia(projectId, media);
     },
     async setMediaAudioTrack(mediaId, audioTrack) {
       const projectId = get().current?.id;
       if (!projectId) return;
       const { media } = await trackSave(api.setMediaAudioTrack(mediaId, audioTrack));
-      patch(projectId, d => ({ media: upsert(d.media, media) }));
+      updateMedia(projectId, media);
     },
   };
 });

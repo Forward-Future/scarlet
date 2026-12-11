@@ -2087,6 +2087,29 @@ it.each(["memory", "disk"])("requeues an active export once when %s runs out, th
   expect(ctx.repos.renders.get(job.id)?.state).toBe("done");
 });
 
+it("waits for the interrupted export to close before spending the one low-disk cleanup attempt", async () => {
+  const { ctx } = workspace;
+  const close = Promise.withResolvers<void>();
+  const encode = vi.spyOn(ctx.render, "renderFullCached")
+    .mockImplementationOnce(async () => { await close.promise; })
+    .mockImplementation(async (_p, _t, _c, file) => { writeFileSync(file, "complete"); });
+  const job = ctx.renders.request({ ...section(), kind: "export", range: null });
+  await vi.waitFor(() => expect(encode).toHaveBeenCalledOnce());
+  vi.mocked(libraryDisk).mockResolvedValue({ freeBytes: 0, totalBytes: 32 * 1024 ** 3, low: true });
+  const clean = vi.mocked(relieveDiskSpaceIfLow).mockImplementation(async () => {
+    if (ctx.repos.renders.get(job.id)?.state === "queued")
+      vi.mocked(libraryDisk).mockResolvedValue({ freeBytes: 8 * 1024 ** 3, totalBytes: 32 * 1024 ** 3, low: false });
+    return undefined;
+  });
+  try {
+    ctx.renders.onMemoryChange();
+    await vi.waitFor(() => expect(encode.mock.calls[0]![4].signal!.aborted).toBe(true));
+    expect(clean).not.toHaveBeenCalled();
+  } finally { close.resolve(); await settle(); }
+  expect(clean).toHaveBeenCalledOnce();
+  expect(ctx.repos.renders.get(job.id)?.state).toBe("done");
+});
+
 it("keeps imports, inspection and playback controllable while an export waits for both memory and disk", async () => {
   const { ctx, app } = workspace;
   ctx.env.openaiKey = "fixture";
@@ -2749,6 +2772,89 @@ function wholeVideoRenders(ctx: ScarletApp["ctx"], batches = 6) {
   return { encoding, started, finishOne, finishAll };
 }
 const turns = async (count = 5) => { for (let i = 0; i < count; i++) await new Promise<void>(resolve => setImmediate(resolve)); };
+
+it.each([1, 2])("lets Play borrow the next export encoder without exceeding the chosen limit of %i", async concurrency => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency, concurrencyChosen: true } });
+  const { encoding, finishOne, finishAll } = wholeVideoRenders(ctx, 12);
+  const gate = Promise.withResolvers<void>();
+  const draw = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, file) => {
+    await gate.promise;
+    writeFileSync(file, "fragment");
+  });
+  const exported = ctx.renders.request({ ...section(), kind: "export", range: null });
+  await vi.waitFor(() => expect(encoding.size).toBe(concurrency));
+  const play = ctx.renders.request({ ...section(), kind: "playback", quality: "preview" }, "viewer");
+  try {
+    expect(draw).not.toHaveBeenCalled();
+    finishOne();
+    await vi.waitFor(() => expect(draw).toHaveBeenCalledOnce());
+    await turns();
+    expect(encoding.size).toBe(concurrency - 1);
+    expect(ctx.repos.renders.get(exported.id)?.state).toBe("running");
+    gate.resolve();
+    await vi.waitFor(() => expect(encoding.size).toBe(concurrency));
+    expect(ctx.repos.renders.get(play.id)?.state).toBe("done");
+  } finally { gate.resolve(); await finishAll(); }
+  expect(ctx.repos.renders.get(exported.id)?.state).toBe("done");
+  expect(lines.some(line => line.includes("preempted"))).toBe(false);
+});
+
+it("uses an available automatic burst slot for Play when every encoder is exporting", async () => {
+  const { ctx } = workspace;
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 1, lowMemory: false });
+  const { encoding, finishAll } = wholeVideoRenders(ctx, 12);
+  const exported = ctx.renders.request({ ...section(), kind: "export", range: null });
+  await vi.waitFor(() => expect(encoding.size).toBe(2));
+  const play = ctx.renders.request({ ...section(), kind: "playback", quality: "preview" }, "viewer");
+  try {
+    await vi.waitFor(() => expect(ctx.repos.renders.get(play.id)?.state).toBe("done"));
+    expect(encoding.size).toBe(2);
+    expect(ctx.repos.renders.get(exported.id)?.state).toBe("running");
+  } finally { await finishAll(); }
+});
+
+it("records memory pressure and recovery without repeating every sample", () => {
+  const { renders } = workspace.ctx;
+  const limits = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true });
+  for (let i = 0; i < 5; i++) renders.onMemoryChange();
+  limits.mockReturnValue({ concurrency: 3, burst: 1, lowMemory: false });
+  renders.onMemoryChange();
+  const readings = lines.filter(line => line.startsWith("[lifecycle] engine_memory "));
+  expect(readings).toHaveLength(2);
+  expect(readings[0]).toMatch(/phase=(critical|unknown) used_gb=\d+\.\d .*running=0 waiting=0 render_concurrency=1$/);
+  expect(readings[1]).toMatch(/phase=(normal|unknown) .*render_concurrency=3$/);
+});
+
+it("protects the playhead and requeues the other live previews only once when memory becomes critical", async () => {
+  const { ctx } = workspace;
+  const limits = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 4, burst: 0, lowMemory: false });
+  const gate = Promise.withResolvers<void>();
+  const draw = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, file) => {
+    await gate.promise;
+    writeFileSync(file, "play");
+  });
+  const preview = vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_p, _t, _r, file, { signal }) => {
+    if (preview.mock.calls.length <= 2) await new Promise<void>(resolve => signal!.addEventListener("abort", () => resolve(), { once: true }));
+    else writeFileSync(file, "card");
+  });
+  const cards = [1, 5].map(start => ctx.renders.request({ ...section(), quality: "preview", range: { start, end: start + 2 } }, "open"));
+  const play = ctx.renders.request({ ...section(), kind: "playback", quality: "preview" }, "viewer");
+  try {
+    await vi.waitFor(() => expect(preview).toHaveBeenCalledTimes(2));
+    expect(draw).toHaveBeenCalledOnce();
+    limits.mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true });
+    for (let i = 0; i < 4; i++) { ctx.renders.onMemoryChange(); await turns(); }
+    expect(ctx.renders.activeCount()).toBe(1);
+    expect(draw.mock.calls[0]![5].signal!.aborted).toBe(false);
+    expect(cards.map(card => ctx.repos.renders.get(card.id)?.state)).toEqual(["queued", "queued"]);
+    expect(preview).toHaveBeenCalledTimes(2);
+    ctx.renders.release(cards[1]!.id, "open");
+  } finally { gate.resolve(); await settle(); }
+  expect(ctx.repos.renders.get(play.id)?.state).toBe("done");
+  expect(cards.map(card => ctx.repos.renders.get(card.id)?.state)).toEqual(["done", "cancelled"]);
+  expect(preview).toHaveBeenCalledTimes(3);
+});
 
 it("lets an export start its next batch before a guess takes the encoder that came free", async () => {
   const { ctx } = workspace;

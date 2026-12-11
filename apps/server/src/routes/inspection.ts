@@ -464,7 +464,12 @@ export function inspectionRoutes(ctx: Ctx) {
       const file = await resolveMediaFileAsync(ctx.paths.media(project.id), media);
       if (!file) throw notFound("source file");
       const sound = media.hasAudio !== false && slow === 1;
-      return answer(`source:${media.id}`, range, { clock: "source", id: media.id, sound }, async signal => {
+      // A relink and an audio selection both preserve the media ID. Include the file actually
+      // opened and the selected streams, even while a previous request is still encoding.
+      const info = await stat(file);
+      const source = JSON.stringify([media.id, file, info.size, info.mtimeMs, info.ctimeMs,
+        heardAudioKey(heardAudio(media)), media.audioStreams?.length, media.color, sound]);
+      return answer(`source:${source}`, range, { clock: "source", id: media.id, sound }, async signal => {
         const clipOf = (picture?: { file: string; start: number }) => encode(file, range,
           { origin: body.from, clock: "source", audio: media.hasAudio !== false ? heardAudio(media) : false, slow, hdr: media.color?.hdr, sdrLook: media.color?.sdrLook, log: logConversionOf(media.color), picture, tempDir, signal });
         checkRoom();
@@ -488,15 +493,18 @@ export function inspectionRoutes(ctx: Ctx) {
     // sections at the preview's size took up to 25 minutes for a 14-minute edit of two 4K recordings, reading the
     // originals, and one graph of a whole window's clips read from them ran the Mac out of memory (2026-11-29). Until the
     // copies are made, the playback sections round the stretch, as before.
-    const full = ctx.renders.fullPreview(project, timeline.version);
+    const snapped = snapRange(range, project.settings.fps);
+    const full = await ctx.renders.withSources(project.id, timeline.version, () => ctx.renders.fullPreview(project, timeline.version),
+      { ranges: [], settings: project.settings, checkFullPreview: true });
     const fullFile = full?.state === "done" && full.path ? await fileInDirectoryAsync(ctx.paths.renders(project.id), full.path) : undefined;
     const shown = { clock: "edit" as const, id: timeline.version, sound: slow === 1 };
-    const editCacheKey = `edit:${timeline.version}:${project.settings.width}x${project.settings.height}`;
+    // A timeline version survives source changes. Its watch clip and the minute-long pieces
+    // that feed it must follow the same source fingerprint as ordinary playback.
+    const editCacheKey = (key: string) => `edit:${timeline.version}:${key}`;
     const fromFile = (file: string, starts: number) => (signal: AbortSignal) =>
       encode(file, { start: range.start - starts, end: range.end - starts }, { origin: body.from, clock: "edit", slow, tempDir, signal });
-    if (fullFile) return answer(editCacheKey, range, shown, fromFile(fullFile, full!.range?.start ?? 0));
+    if (fullFile && full) return answer(editCacheKey(full.previewContentKey ?? full.id), range, shown, fromFile(fullFile, full.range?.start ?? 0));
     const inputs = ctx.repos.projects.withMedia(project);
-    const snapped = snapRange(range, project.settings.fps);
     // Only the clips round a piece, and a second either side for a transition's other clip.
     const windowOf = (piece: TimeRange): Timeline => ({ ...timeline, tracks: timeline.tracks.map(track =>
       ({ ...track, clips: track.clips.filter(c => c.timelineIn < piece.end + 1 && clipEnd(c) > piece.start - 1) })) });
@@ -523,17 +531,24 @@ export function inspectionRoutes(ctx: Ctx) {
     if (!hasRoom()) return preparing();
     if (!ready) {
       prepareSourceProxies(ctx, videos.map(m => m.id), true);
-      const render = ctx.renders.request({ projectId: project.id, version: timeline.version, range: ctx.renders.sectionWindow(project, timeline.version, snapped), kind: "segment", quality: "preview", projectSettings: project.settings });
+      const window = ctx.renders.sectionWindow(project, timeline.version, snapped);
+      const render = await ctx.renders.withSources(project.id, timeline.version, () => hasRoom() && ctx.renders.request({
+        projectId: project.id, version: timeline.version, range: window, kind: "segment", quality: "preview", projectSettings: project.settings,
+      }), { ranges: [window], settings: project.settings });
+      if (!render) return preparing();
       if (render.state !== "done" || !render.path) return c.json({ state: "preparing", renderIds: [render.id] } satisfies WatchClipResult);
       const file = await fileInDirectoryAsync(ctx.paths.renders(project.id), render.path);
       if (!file) throw notFound("preview file");
-      return answer(editCacheKey, range, shown, fromFile(file, render.range?.start ?? 0));
+      return answer(editCacheKey(render.previewContentKey ?? render.id), range, shown, fromFile(file, render.range?.start ?? 0));
     }
     const fps = project.settings.fps;
     const length = timelineDuration(timeline);
     const count = Math.ceil(length / WATCH_EDIT_PIECE - 1e-6);
     const pieceOf = (i: number) => snapRange({ start: i * WATCH_EDIT_PIECE, end: Math.min(length, (i + 1) * WATCH_EDIT_PIECE) }, fps);
-    const group = `${project.id}-${timeline.version}-${project.settings.width}x${project.settings.height}`;
+    const identity = await ctx.renders.withSources(project.id, timeline.version, () => ctx.renders.inspectionKey(inputs, timeline.version));
+    if (!hasRoom()) return preparing();
+    if (!identity) throw badRequest("outside", "Choose at least one frame within the edit.");
+    const group = `${project.id}-${timeline.version}-${identity}`;
     let resolvedTimeline: Promise<Timeline> | undefined;
     const timelineForPieces = () => resolvedTimeline ??= hasLoudnessEffects(timeline)
       ? resolveLoudness(inputs, timeline, ctx.paths.segments(project.id), { mediaRoot, lutRoots: ctx.paths.lutRoots, signal })
@@ -557,7 +572,7 @@ export function inspectionRoutes(ctx: Ctx) {
     const last = Math.max(first, Math.min(count - 1, Math.ceil(snapped.end / WATCH_EDIT_PIECE - 1e-6) - 1));
     const needed = Array.from({ length: last - first + 1 }, (_, k) => first + k);
     // The pieces stay while they are read into the clip, whatever other versions are watched meanwhile.
-    return answer(editCacheKey, range, shown, () => editPieces.use(group, async () => {
+    return answer(editCacheKey(group), range, shown, () => editPieces.use(group, async () => {
       const requested = needed.map(i => editPieces.get(group, i, drawPiece(i)));
       // Fill spare slots only after the requested pieces have taken theirs.
       for (let i = last + 1; i <= Math.min(count - 1, last + Math.min(WATCH_EDIT_AHEAD, needed.length)); i++) void editPieces.get(group, i, drawPiece(i), true).catch(() => {});

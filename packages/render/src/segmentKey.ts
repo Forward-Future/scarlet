@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import path from "node:path";
-import { mediaSourceWindow, previewPixelHeight, sha256, SOURCE_PREVIEW_SECONDS, stableStringify } from "@scarlet/timeline";
+import { mediaSourceWindow, pictureOrder, previewPixelHeight, sha256, SOURCE_PREVIEW_SECONDS, stableStringify } from "@scarlet/timeline";
 import type { Clip, MediaAsset, Project, Timeline, TimeRange, Track, TransitionPlan } from "@scarlet/timeline";
 import { audioEffectDelay, effectKind, hasPixelSizedEffect, hasRevisedSound, resolveLutFile } from "./effects.js";
 import { captionRendererKind, hasVisibleCaptions } from "./chromeCaptions.js";
@@ -274,7 +274,9 @@ function plannedSegmentKey(project: Project, timeline: Timeline, range: TimeRang
   const useChromeCaptions = (o.captionRenderer ?? captionRendererKind()) === "chrome";
   const tracks = timeline.tracks
     .map((t) => {
-      const clips = t.clips.filter(c => c.enabled !== false)
+      // Hash in drawing order too, so a section encoded with a split background on top
+      // misses the cache while unaffected sections keep their original keys.
+      const clips = pictureOrder(t.clips).filter(c => c.enabled !== false)
         .map(c => segmentClip(c, range, media, project.settings, t, o,
           legacyTransitions && c.kind !== "media" ? undefined : transitions.motions.get(c.id), useChromeCaptions)).filter(c => c !== undefined);
       const trackEffects = t.effects?.length

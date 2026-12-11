@@ -52,7 +52,9 @@ it("prepares just the playable positions at an unaligned final frame", async () 
   const cut = { start: 9, end: 10.005 };
   const edited = timeline("after", [{ start: 0, end: cut.start }, { start: cut.end, end: 10.01 }]);
   await prepareCut(project, 30, { cut, before: original, after: { version: edited, removed: [cut] } }, signal);
-  expect(prepare.mock.calls).toEqual([[project, edited.version, [7], signal], [project, original.version, [7, 9], signal]]);
+  // Each network attempt has its own signal so a parked read can restart.
+  expect(prepare.mock.calls).toEqual([[project, edited.version, [7], expect.any(AbortSignal)],
+    [project, original.version, [7, 9], expect.any(AbortSignal)]]);
 
   prepare.mockClear();
   const short = timeline("subframe", [{ start: 0, end: 0.01 }]);

@@ -226,6 +226,8 @@ function initializeDb(db: Db, log: (line: string) => void) {
     watch_id TEXT NOT NULL REFERENCES watched_folders(id) ON DELETE CASCADE,
     identity TEXT NOT NULL, failed_version TEXT, PRIMARY KEY(watch_id, identity)
   ) WITHOUT ROWID;`);
+  ensureColumn(db, "watched_files", "media_id", "ALTER TABLE watched_files ADD COLUMN media_id TEXT;");
+  ensureColumn(db, "watched_files", "imported_version", "ALTER TABLE watched_files ADD COLUMN imported_version TEXT;");
   // Files another of the editor's computers is sending here (devices/arrivals.ts).
   db.exec(`CREATE TABLE IF NOT EXISTS files_on_the_way (
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, peer TEXT NOT NULL,

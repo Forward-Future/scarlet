@@ -78,18 +78,23 @@ class WatchedFolders {
     ctx.shutdown.addEventListener("abort", () => clearTimeout(this.timer), { once: true });
     if (ctx.db.prepare("SELECT 1 FROM watched_folders LIMIT 1").get()) this.schedule();
     // A recording can pass the initial probe but fail later while Scarlet prepares playback.
-    ctx.bus.on("ws", event => {
-      if (event.type !== "media.updated" || event.media.status !== "failed") return;
-      const rows = ctx.db.prepare("SELECT id, results FROM watched_folders WHERE project_id = ?").all(event.projectId) as Pick<Row, "id" | "results">[];
+    // Track its original revision independently of the bounded, user-visible list of arrivals.
+    const failed = ctx.db.transaction((projectId: string, mediaId: string) => {
+      const rows = ctx.db.prepare("SELECT id, results FROM watched_folders WHERE project_id = ?").all(projectId) as Pick<Row, "id" | "results">[];
       for (const row of rows) {
+        if (ctx.db.prepare(`UPDATE watched_files SET failed_version = imported_version, media_id = NULL, imported_version = NULL
+            WHERE watch_id = ? AND media_id = ?`).run(row.id, mediaId).changes) this.scans.delete(row.id);
         const results: WatchedFileResult[] = JSON.parse(row.results);
-        const match = results.find(r => r.mediaId === event.media.id);
+        const match = results.find(r => r.mediaId === mediaId);
         if (!match) continue;
         delete match.mediaId;
         match.error = FAILED;
-        if (ctx.db.prepare("UPDATE watched_folders SET results = ? WHERE id = ? AND results = ?")
-          .run(JSON.stringify(results), row.id, row.results).changes) this.changed(event.projectId);
+        ctx.db.prepare("UPDATE watched_folders SET results = ? WHERE id = ?").run(JSON.stringify(results), row.id);
+        ctx.db.afterCommit(() => this.changed(projectId));
       }
+    }, "immediate");
+    ctx.bus.on("ws", event => {
+      if (event.type === "media.updated" && event.media.status === "failed") failed(event.projectId, event.media.id);
     });
   }
 
@@ -265,8 +270,11 @@ class WatchedFolders {
     ctx.db.transaction(() => {
       check();
       if (this.seen(watch.id, entry)) return;
-      ctx.db.prepare("INSERT OR REPLACE INTO watched_files(watch_id, identity, failed_version) VALUES (?, ?, ?)")
-        .run(watch.id, entry.identity, result.error ? entry.version : null);
+      // Background ingest may already have published its failure while the import was returning.
+      if (result.mediaId && ctx.repos.projects.getMedia(result.mediaId)?.status === "failed")
+        result = { name: entry.name, at: result.at, error: FAILED };
+      ctx.db.prepare("INSERT OR REPLACE INTO watched_files(watch_id, identity, failed_version, media_id, imported_version) VALUES (?, ?, ?, ?, ?)")
+        .run(watch.id, entry.identity, result.error ? entry.version : null, result.mediaId ?? null, result.mediaId ? entry.version : null);
       const row = ctx.db.prepare("SELECT results FROM watched_folders WHERE id = ?").get(watch.id) as { results: string };
       const latest = [result, ...JSON.parse(row.results)].slice(0, 50);
       ctx.db.prepare("UPDATE watched_folders SET results = ? WHERE id = ?").run(JSON.stringify(latest), watch.id);

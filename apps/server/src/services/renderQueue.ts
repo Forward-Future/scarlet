@@ -14,7 +14,7 @@ import { errorMessage } from "../util.js";
 import { logActivity } from "./activity.js";
 import { autoSaveHostRender } from "../devices/export.js";
 import { editorFirst } from "./editorFirst.js";
-import { effectiveRenderLimits, renderConcurrency } from "./machine.js";
+import { effectiveRenderLimits, engineMemoryLine, renderConcurrency } from "./machine.js";
 import { PlaybackLevels } from "./playbackLevels.js";
 import { pictureLane } from "./pictureWork.js";
 import { quietProgress } from "./progressSave.js";
@@ -108,6 +108,10 @@ interface Worker {
   draining?: boolean;
   /** Number of in-flight picture batches inside a multi-worker `full` or `export` render. */
   activeBatches: number;
+  /** Between batches an export can lend even its last encoder to the playhead. */
+  lending?: boolean;
+  /** Settles once the encoder has closed its files and released its running row. */
+  closed?: Promise<void>;
 }
 
 function jobFor(render: Render): RenderJob {
@@ -135,6 +139,7 @@ export class RenderQueue {
   private waitingForPicture = false;
   private cacheDisk?: "checking" | "waiting";
   private samplingDisk = false;
+  private memoryReport?: { at: number; level: number };
   private pressure = new AbortController();
   private preparation = new AbortController();
   private readonly mediaWaiters = new Set<() => void>();
@@ -831,8 +836,20 @@ export class RenderQueue {
         );
         if (hasRunningPlayback) return false;
       }
-      // The worker's first active batch uses the base queue slot it already holds.
-      if (worker.activeBatches === 0) return true;
+      // An export keeps its encoders ahead of guesses, but a visible section gets the next free one.
+      // On a one-encoder machine yield between batches, preserving the mix and all completed sections.
+      // An equivalent queued reader is waiting for an existing worker, not for a free encoder.
+      if (!isBackgroundCache && this.waitingForPicture &&
+          this.queue.some(job => job.playback && !this.activeKeys.has(job.key) && this.priority(job) === Priority.Playback)) {
+        if (!worker.activeBatches && !worker.lending) {
+          worker.lending = true;
+          // This may be the very first batch: there needn't be an earlier release to wake the queue.
+          this.schedulePump(worker.job.id);
+        }
+        return false;
+      }
+      // The first active batch normally uses the base queue slot the worker already holds.
+      if (!worker.activeBatches && !worker.lending) return true;
       const { total, guesses } = this.occupancy();
       if (total >= limits.concurrency) return false;
       if (isBackgroundCache) {
@@ -847,6 +864,7 @@ export class RenderQueue {
     };
     const claim = () => {
       if (signal.aborted || worker.draining || worker.controller.signal.aborted) return () => {};
+      worker.lending = false;
       worker.activeBatches++;
       let released = false;
       return () => {
@@ -856,12 +874,8 @@ export class RenderQueue {
         // A cache gives the encoder to whatever waits in the queue before it starts its next batch. A render the editor
         // is waiting on (an export) asks for its next batch first, and the queue has what it leaves: a guess at what
         // they open next took the encoder at each batch's end, until the export was down to one.
-        if (!worker.draining && this.priority(worker.job) <= Priority.Ahead) {
-          setImmediate(() => {
-            // Nothing is left to catch this turn's failure: the next render to start or end looks through the queue again.
-            try { this.pump(); } catch (e) { this.ctx.log(`[render] ${worker.job.id} couldn’t hand on its encoder: ${errorMessage(e)}`); }
-          });
-        } else this.pump();
+        if (!worker.draining && this.priority(worker.job) <= Priority.Ahead) this.schedulePump(worker.job.id);
+        else this.pump();
       };
     };
     if (canStart()) return claim();
@@ -874,6 +888,12 @@ export class RenderQueue {
       };
       this.pausedBatches.add(resume);
       signal.addEventListener("abort", resume, { once: true });
+    });
+  }
+
+  private schedulePump(id: string) {
+    setImmediate(() => {
+      try { this.pump(); } catch (e) { this.ctx.log(`[render] ${id} couldn’t hand on its encoder: ${errorMessage(e)}`); }
     });
   }
 
@@ -921,6 +941,11 @@ export class RenderQueue {
     try {
       if (cleanup) {
         this.updateWorkers();
+        // The active project's cache is protected until the interrupted render closes.
+        // Pruning a moment too early would waste the one cleanup attempt and strand the export.
+        const closing = [...this.running.values()].filter(w => w.job.projectId === cleanup.projectId && w.controller.signal.aborted);
+        if (closing.length) await Promise.allSettled(closing.map(w => w.closed));
+        if (this.ctx.shutdown.aborted) return;
         await relieveDiskSpaceIfLow(this.ctx, cleanup.projectId)
           .catch(error => this.ctx.log(`[storage] couldn’t make room for renders: ${errorMessage(error)}`));
       }
@@ -964,6 +989,17 @@ export class RenderQueue {
   private updateWorkers() {
     const limits = effectiveRenderLimits(this.ctx.settings());
     const disk = this.waitingForCacheSpace;
+    // Log changes immediately, and keep a recent sample during active work even
+    // when no HTTP request completes. Do not log idle healthy samples.
+    const level = limits.criticalMemory ? 2 : limits.lowMemory ? 1 : 0;
+    const nowMs = Date.now();
+    if ((this.memoryReport?.level ?? 0) !== level ||
+        ((level || this.running.size || this.queue.length) && (!this.memoryReport || nowMs - this.memoryReport.at >= 10_000))) {
+      this.memoryReport = { at: nowMs, level };
+      // Sampling can itself fail under pressure. Always reach the stop signals below.
+      try { this.ctx.log(engineMemoryLine(limits, this.running.size, this.queue.length)); }
+      catch { /* The next resource tick can try again. */ }
+    }
     if (disk || limits.lowMemory) this.preparation.abort();
     else if (this.preparation.signal.aborted) this.preparation = new AbortController();
     if (disk || limits.criticalMemory) this.pressure.abort();
@@ -975,10 +1011,20 @@ export class RenderQueue {
     sourcePreviewMemoryChanged(this.ctx, limits);
     this.levels.pauseForMemory(limits.lowMemory, disk, limits.criticalMemory);
     if (!limits.lowMemory && !disk) return;
+    // The critical limit applies to work already running too. Keep one active playhead, or one
+    // open comparison if no playhead is running. Its peers keep their tickets and resume in turn.
+    let keep: Worker | undefined;
+    if (this.pressure.signal.aborted) {
+      for (const worker of this.running.values()) {
+        if (worker.draining || worker.finishing || worker.controller.signal.aborted) continue;
+        const rank = worker.job.playback ? worker.priority : this.priority(worker.job);
+        if (rank === Priority.Playback) { keep = worker; break; }
+        if (!keep && livePicture(worker.job, rank)) keep = worker;
+      }
+    }
     for (const [id, worker] of this.running) {
       if (worker.controller.signal.aborted || (worker.finishing && !worker.draining)) continue;
-      const rank = worker.job.playback ? worker.priority : this.priority(worker.job);
-      if (!worker.draining && (!this.pressure.signal.aborted || livePicture(worker.job, rank))) continue;
+      if (!worker.draining && (!this.pressure.signal.aborted || worker === keep)) continue;
       const reason = disk ? "low_disk" : "low_memory";
       this.ctx.log(`[render] preempted render=${logId(id)} reason=${reason}`);
       // Keep live tickets and completed sections. Release the slot only when the encoder closes.
@@ -1039,21 +1085,22 @@ export class RenderQueue {
 
   /** Number of encoder slots currently held by one worker (its base slot plus extra parallel picture batches). */
   private workerSlots(worker: Worker): number {
-    return Math.max(1, worker.activeBatches);
+    return worker.lending ? 0 : Math.max(1, worker.activeBatches);
   }
 
   /** How many encoder slots the running jobs take (including caches winding down), and how many of them the editor is waiting on. */
   private occupancy() {
-    let total = 0, urgent = 0, guesses = 0;
+    let total = 0, urgent = 0, guesses = 0, lent = 0;
     for (const worker of this.running.values()) {
       const slots = this.workerSlots(worker);
+      if (worker.lending) lent++;
       total += slots;
       if (worker.draining) continue;
       const rank = worker.job.playback ? worker.priority : this.priority(worker.job);
       if (rank <= Priority.Ahead) urgent += slots;
       if (rank === Priority.Preparation) guesses += slots;
     }
-    return { total, urgent, guesses };
+    return { total, urgent, guesses, lent };
   }
 
   private pump() {
@@ -1065,7 +1112,7 @@ export class RenderQueue {
     // the background work's processes yield to it anyway (`editorFirst`), and a killed one starts over.
     const { concurrency, burst, lowMemory, criticalMemory } = effectiveRenderLimits(settings);
     while (this.queue.length) {
-      const { total, urgent, guesses } = this.occupancy();
+      const { total, urgent, guesses, lent } = this.occupancy();
       const hasFullPreview = [...this.running.values()].some(w => w.job.fullPreview);
       // An equivalent job can reuse its predecessor's finished file. Let unrelated work run meanwhile.
       let index = -1, cacheIndex = -1, priority = Priority.FullCache;
@@ -1095,9 +1142,10 @@ export class RenderQueue {
       // Assembly only copies finished picture and sound. Allow at most one extra
       // playhead job here so a seek needn't throw away that last copy or wait for it.
       const spare = !this.waitingForCacheSpace && !lowMemory && priority === Priority.Playback && [...this.running.values()].some(w => w.assembling && this.priority(w.job) === Priority.FullCache);
-      const beside = priority <= Priority.Ahead && urgent < concurrency ? burst : 0;
+      const beside = priority <= Priority.Ahead && (urgent < concurrency || priority === Priority.Playback) ? burst : 0;
       const slots = this.waitingForCacheSpace ? 1 : concurrency + Math.max(spare ? 1 : 0, beside);
-      if (total >= slots) {
+      // A lent encoder goes straight back to the export when the playhead is done.
+      if (total + (priority === Priority.Playback ? 0 : lent) >= slots) {
         this.yieldFor(priority, this.queue[index]!.id);
         break;
       }
@@ -1131,7 +1179,7 @@ export class RenderQueue {
         if (rank === Priority.Next) return false;
         return rank >= Priority.Inspection || (rank === Priority.Ahead && this.waitingForPicture);
       };
-      this.ctx.track(
+      worker.closed = this.ctx.track(
         editorFirst.run(background, () => this.run(job, AbortSignal.any([ac.signal, this.ctx.shutdown])))
           .catch((e) => this.ctx.log(`[render] ${id} crashed: ${errorMessage(e)}`))
           .finally(() => {

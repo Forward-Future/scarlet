@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
-import type { Render } from "@scarlet/shared";
+import { ScarletApiError, type Render } from "@scarlet/shared";
 import { firstIndex, planPlaybackSegments, type Change, type TimeRange, type Timeline } from "@scarlet/timeline";
 import { api, errorMessage, IS_MOCK } from "../../lib/client";
 import { openCutStream, playbackLoader } from "../../lib/cutStream";
@@ -110,7 +110,7 @@ export function ChangeClip({ change, active = true, loading, clock: pageClock, p
   const lastFrame = Math.max(0, length - frame);
   const offset = Math.min(elapsed, lastFrame);
   const rangeEnd = rangeStart + length;
-  const streamKey = JSON.stringify([change.projectId, version, rangeStart, rangeEnd]);
+  const streamKey = JSON.stringify([change.projectId, version, rangeStart, rangeEnd, current?.renderSettingsRevision]);
   useLayoutEffect(() => {
     cursor.current = Math.min(cursor.current, lastFrame);
     setElapsed(cursor.current);
@@ -141,20 +141,37 @@ export function ChangeClip({ change, active = true, loading, clock: pageClock, p
     }
     return () => { stream.current?.dispose(); stream.current = null; };
   }, [active, streamRanges, rangeStart, rangeEnd, change.projectId, version, streamKey]);
-  const key = JSON.stringify([change.projectId, version, rangeStart, rangeEnd, attempt]);
+  const key = JSON.stringify([streamKey, attempt]);
   const loaded = result?.key === key ? result : undefined;
   const render = selectRender(current, loaded?.render?.id) ?? loaded?.render;
 
   useEffect(() => {
-    if (!active || streaming || result?.key === key) return;
-    if (rangeEnd <= rangeStart) return;
-    let selected = true;
-    requestRender({ kind: "segment", quality: "preview", version, range: { start: rangeStart, end: rangeEnd } }).then(
-      render => { if (selected) setResult({ key, render }); },
+    if (!active || streaming || rangeEnd <= rangeStart) return;
+    const client = api;
+    const owner = crypto.randomUUID();
+    let selected = true, owned: string | undefined;
+    const release = (id: string) => { void client.releaseRender(id, owner).catch(() => {}); };
+    // Closing Before can beat the engine's response. Release only this reader in either order.
+    setResult(previous => previous?.key === key && previous.render?.state === "done" ? previous : undefined);
+    const body = { kind: "segment", quality: "preview", version, range: { start: rangeStart, end: rangeEnd } } as const;
+    let supportsOwner = true;
+    requestRender({ ...body, owner }).catch(error => {
+      // An older linked computer only accepts owners on full previews and exports.
+      if (!selected || client !== api || !(error instanceof ScarletApiError) || error.code !== "invalid_owner") throw error;
+      supportsOwner = false;
+      return requestRender(body);
+    }).then(
+      render => {
+        if (supportsOwner && (render.state === "queued" || render.state === "running")) {
+          if (!selected) { release(render.id); return; }
+          owned = render.id;
+        }
+        if (selected) setResult({ key, render });
+      },
       error => { if (selected) setResult({ key, error: errorMessage(error) }); },
     );
-    return () => { selected = false; };
-  }, [active, streaming, rangeStart, rangeEnd, version, key, requestRender, result?.key]);
+    return () => { selected = false; if (owned) release(owned); };
+  }, [active, streaming, rangeStart, rangeEnd, version, key, requestRender]);
   const src = render?.state === "done" ? api.renderFileUrl(render.id) : undefined;
 
   function move(next: number) {

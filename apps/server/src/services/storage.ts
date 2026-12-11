@@ -44,10 +44,10 @@ function checkedSubdir(ctx: Ctx, id: string, sub: "segments" | "renders" | "prox
 }
 
 /** Whether a project currently has a render queued or encoding, an active ingest, or an active source-cache worker. */
-function projectHasActiveMediaWork(ctx: Ctx, id: string): boolean {
+function projectHasActiveMediaWork(ctx: Ctx, id: string, runningOnly = false): boolean {
   // A library can have tens of thousands of finished previews and no work in progress.
   if (ctx.db.indexed(`SELECT 1 WHERE
-    EXISTS (SELECT 1 FROM renders INDEXED BY renders_pending WHERE project_id=? AND state IN ('queued','running')) OR
+    EXISTS (SELECT 1 FROM renders INDEXED BY renders_pending WHERE project_id=? AND state IN ('queued','running')${runningOnly ? " AND state='running'" : ""}) OR
     EXISTS (SELECT 1 FROM media m JOIN projects p ON p.id=m.project_id
       WHERE m.project_id=? AND m.status NOT IN ('ready','failed')
       AND p.deleted_at IS NULL AND p.media_paused=0)`, stmt => stmt.get(id, id))) return true;
@@ -956,11 +956,14 @@ export async function pruneCaches(ctx: Ctx, opts: PruneOptions = {}): Promise<Pr
       // Still critically low: trim rebuildable segments and finished unowned renders of the active project if no render is running.
       if (free !== undefined && free < minFree && opts.activeProjectId) {
         const activeId = opts.activeProjectId;
-        if (!projectHasActiveMediaWork(ctx, activeId) && await sourcesAvailableForPruning(ctx, activeId)) {
+        // A queued export may be waiting for this very cleanup. It has no open cache files.
+        // Recheck running workers under the write lock and still protect every owned output.
+        const busy = () => projectHasActiveMediaWork(ctx, activeId, opts.reason === "low_disk");
+        if (!busy() && await sourcesAvailableForPruning(ctx, activeId)) {
           let claimed: string[] = [];
           try {
             claimed = ctx.db.transaction(() => {
-              if (!liveProject.get(activeId) || projectHasActiveMediaWork(ctx, activeId)) return [];
+              if (!liveProject.get(activeId) || busy()) return [];
               return claimProjectCache(ctx, activeId, ["segments", "renders"]);
             }, "immediate")();
           } catch {

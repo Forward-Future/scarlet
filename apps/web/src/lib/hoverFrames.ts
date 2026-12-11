@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import type { ProjectSummary } from "@scarlet/shared";
 import { api, clientForDevice } from "./client";
+import { takeStillTurn } from "../components/review/QueuedImg";
+import { fetchFrame } from "../components/review/previewFrame";
 import { interactiveFrameUrl } from "../components/review/thumbs";
 
 /** How many frames a card shows, how long each stays, and how wide they are fetched. */
@@ -44,6 +46,7 @@ function framesFor(projectId: string, posterMedia?: string, device?: string) {
     });
     urls = read;
     sources.set(key, urls);
+    if (sources.size > 128) sources.delete(sources.keys().next().value!);
   }
   return urls;
 }
@@ -60,22 +63,25 @@ export function useHoverFrames(projectId: string, poster: ProjectSummary["poster
   useEffect(() => {
     if (!hovering || !hasVideo || reduceMotion?.matches) return;
     let live = true, timer = 0, shown = -1;
-    const loaded: boolean[] = [];
-    const images: HTMLImageElement[] = [];
+    const loaded: string[] = [];
+    const controller = new AbortController();
+    const turns: Array<() => void> = [];
     const rest = window.setTimeout(() => void framesFor(projectId, posterMedia, device).then(urls => {
       if (!live || !urls.length) return;
       urls.forEach((url, i) => {
-        const image = new Image();
-        image.onload = () => { loaded[i] = true; };
-        image.src = url;
-        images.push(image);
+        const release = takeStillTurn(() => {
+          void fetchFrame(url, controller.signal).then(blob => {
+            if (live) loaded[i] = URL.createObjectURL(blob);
+          }).catch(() => {}).finally(() => release());
+        });
+        turns.push(release);
       });
       timer = window.setInterval(() => {
         // The next frame that has loaded, after the one showing.
         for (let step = 1; step <= urls.length; step++) {
           const next = (shown + step) % urls.length;
           if (loaded[next]) {
-            if (next !== shown) setFrame(urls[next]);
+            if (next !== shown) setFrame(loaded[next]);
             shown = next;
             return;
           }
@@ -88,7 +94,9 @@ export function useHoverFrames(projectId: string, poster: ProjectSummary["poster
       window.clearInterval(timer);
       // Frames still on their way when the pointer leaves are let go: each holds a decode the project the editor
       // opens next would wait behind.
-      images.forEach((image, i) => { if (!loaded[i]) { image.onload = null; image.removeAttribute("src"); } });
+      controller.abort();
+      for (const release of turns) release();
+      for (const url of loaded) if (url) URL.revokeObjectURL(url);
       setFrame(undefined);
     };
   }, [hovering, hasVideo, projectId, posterMedia, device]);

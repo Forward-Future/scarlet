@@ -29,6 +29,8 @@ export interface ThreadEdit extends EditRef {
   at?: number;
   /** The original footage for this join, in the clock of the version that contains it. */
   beforeCut?: { version: string; removed: TimeRange };
+  /** A list-only read has the saved clock. Open the cut to rebuild its Before view on the working cut. */
+  comparisonPending?: boolean;
   /** Edit against this saved cut when Before plays a copy rebuilt on the current video. */
   savedCut?: { version: string; removed: TimeRange };
   /** Earlier links to an edit continue to select its latest revision. */
@@ -944,14 +946,18 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
  * - Any clip-placement edit whose placed clip(s) were all removed, disabled, or switched to a different media file
  *   by strictly later active changes (even without `replaces`, such as a follow-up replacing a graphic or B-roll clip).
  */
-export function filterSupersededEdits(
+export function filterSupersededEdits(...args: Parameters<typeof filterSupersededEditSteps>): SavedEdit[] {
+  return finishReview(filterSupersededEditSteps(...args));
+}
+
+export function* filterSupersededEditSteps(
   edits: SavedEdit[],
   thread: Pick<Thread, "changes"> & Partial<Pick<Thread, "flagged">>,
   visible: (version: string) => boolean,
   projectChanges: readonly Change[] | undefined,
   isAfter: (candidate: Change, origin: Change) => boolean,
   read?: (version: string) => Timeline | undefined,
-): SavedEdit[] {
+): Generator<void, SavedEdit[]> {
   if (!edits.length) return edits;
   // A framing edit follows the very same clip identities through later moves, splits and removals as a placement.
   edits = edits.map(edit => edit.framing ? { ...edit, placedClips: edit.framing.map(({ clip }) => ({ id: clip.id, mediaId: clip.mediaId })) } : edit);
@@ -971,6 +977,7 @@ export function filterSupersededEdits(
   const afterAny = (other: Change, origins: Change[]) => origins.some(origin => other.id !== origin.id && isAfter(other, origin));
   let hasFullTimelineSaves = false;
   for (const other of activeChanges) {
+    yield;
     if (!ownChangeIds.has(other.id)) {
       for (const item of other.timelineEdits ?? []) {
         if (item.replaces) {
@@ -1021,85 +1028,14 @@ export function filterSupersededEdits(
     }
     return map.get(id);
   };
-  const snapshotSplits = new Map<string, Map<string, string[]>>();
-  const survivingClips = (edit: SavedEdit, origin: Change): PlacedClip[] | undefined => {
-    if (!edit.placedClips?.length) return;
-    const surviving: PlacedClip[] = [];
-    for (const placed of edit.placedClips) {
-      const states = new Map<string, "live" | "disabled" | "gone">([[placed.id, "live"]]);
-      for (const other of orderedActive) {
-        if (other.id === origin.id || !isAfter(other, origin)) continue;
-        if (other.ops?.length) {
-          const mut = mutationsByChange.get(other.id);
-          if (!mut) continue;
-          // Iterate the live map: a child can itself be split later in this batch.
-          for (const [id, st] of states) {
-            if (st === "gone") continue;
-            for (const child of mut.splits.get(id) ?? []) {
-              if (!states.has(child)) states.set(child, st);
-            }
-          }
-          if (placed.trackId && mut.removedTracks.has(placed.trackId)) {
-            for (const id of states.keys()) states.set(id, "gone");
-            break;
-          }
-          for (const [id, st] of [...states]) {
-            if (st === "gone") continue;
-            if (mut.removed.has(id)) {
-              states.set(id, "gone");
-            } else if (placed.mediaId !== undefined && mut.replacedMedia.has(id) && mut.replacedMedia.get(id) !== placed.mediaId) {
-              states.set(id, "gone");
-            } else if (mut.disabled.has(id)) {
-              states.set(id, "disabled");
-            } else if (st === "disabled" && mut.enabled.has(id)) {
-              states.set(id, "live");
-            }
-          }
-        } else if (read) {
-          const before = read(other.appliedOnto ?? other.fromVersion);
-          const after = read(other.appliedVersion ?? other.toVersion);
-          if (!before || !after || before.tracks === after.tracks) continue;
-          // A whole-timeline save names no splits: its pieces are found by the footage they play.
-          let splits = snapshotSplits.get(other.id);
-          if (!splits) {
-            splits = new Map();
-            sourceSplits(before, after, splits);
-            snapshotSplits.set(other.id, splits);
-          }
-          for (const [id, st] of states) {
-            if (st === "gone") continue;
-            for (const child of splits.get(id) ?? []) {
-              if (!states.has(child)) states.set(child, st);
-            }
-          }
-          for (const [id, st] of [...states]) {
-            if (st === "gone") continue;
-            const prev = clipIn(before, id);
-            if (!prev) {
-              // A newly split child wasn't in `before`; honor a disable written on it in the same snapshot.
-              if (clipIn(after, id)?.enabled === false) states.set(id, "disabled");
-              continue;
-            }
-            if (placed.mediaId !== undefined && (prev.kind !== "media" || prev.mediaId !== placed.mediaId)) continue;
-            const next = clipIn(after, id);
-            if (!next || (placed.mediaId !== undefined && (next.kind !== "media" || next.mediaId !== placed.mediaId))) {
-              states.set(id, "gone");
-            } else if (next.enabled === false) {
-              states.set(id, "disabled");
-            } else if (st === "disabled") {
-              states.set(id, "live");
-            }
-          }
-        }
-      }
-      for (const [id, st] of states) {
-        if (st === "live") surviving.push({ id, ...(id !== placed.id && { originalId: placed.id }), ...(placed.mediaId !== undefined && { mediaId: placed.mediaId }), ...(placed.trackId && { trackId: placed.trackId }) });
-      }
-    }
-    return surviving;
-  };
+  // Follow all placements through one change at a time. A snapshot may touch hundreds
+  // of clips. Reading the entire history once per clip would thrash a bounded reader.
+  type Placement = { origin: Change; placed: PlacedClip; states: Map<string, "live" | "disabled" | "gone">; live: PlacedClip[] };
+  const placements: Placement[] = [];
+  const followed = new Map<SavedEdit, PlacedClip[]>();
   const kept: SavedEdit[] = [];
   for (const edit of edits) {
+    yield;
     if (edit.rejected) { kept.push(edit); continue; }
     const origin = changeById.get(edit.changeId);
     if ([edit, ...edit.previous].some(ref =>
@@ -1114,17 +1050,91 @@ export function filterSupersededEdits(
         if (edit.markerIds.every(id => touchedAfter.has(id))) continue;
       }
     }
-    if (hasClipChecks && edit.placedClips?.length) {
-      if (origin) {
-        const live = survivingClips(edit, origin);
-        if (!live?.length) continue;
-        kept.push({ ...edit, placedClips: live });
-        continue;
+    if (hasClipChecks && origin && edit.placedClips?.length) {
+      const live: PlacedClip[] = [];
+      for (const placed of edit.placedClips) {
+        placements.push({ origin, placed, states: new Map([[placed.id, "live"]]), live });
       }
+      followed.set(edit, live);
     }
     kept.push(edit);
   }
-  return kept;
+  for (const other of orderedActive) {
+    yield;
+    const mut = mutationsByChange.get(other.id);
+    if (other.ops?.length && !mut) continue;
+    let before: Timeline | undefined, after: Timeline | undefined;
+    const splits = new Map<string, string[]>();
+    for (const { origin, placed, states } of placements) {
+      if (other.id === origin.id || !isAfter(other, origin)) continue;
+      if (mut) {
+        // Iterate the live map: a child can itself be split later in this batch.
+        for (const [id, st] of states) {
+          if (st === "gone") continue;
+          for (const child of mut.splits.get(id) ?? []) {
+            if (!states.has(child)) states.set(child, st);
+          }
+        }
+        if (placed.trackId && mut.removedTracks.has(placed.trackId)) {
+          for (const id of states.keys()) states.set(id, "gone");
+          continue;
+        }
+        for (const [id, st] of [...states]) {
+          if (st === "gone") continue;
+          if (mut.removed.has(id)) {
+            states.set(id, "gone");
+          } else if (placed.mediaId !== undefined && mut.replacedMedia.has(id) && mut.replacedMedia.get(id) !== placed.mediaId) {
+            states.set(id, "gone");
+          } else if (mut.disabled.has(id)) {
+            states.set(id, "disabled");
+          } else if (st === "disabled" && mut.enabled.has(id)) {
+            states.set(id, "live");
+          }
+        }
+      } else if (read) {
+        if (!before || !after) {
+          before = read(other.appliedOnto ?? other.fromVersion);
+          after = read(other.appliedVersion ?? other.toVersion);
+          if (!before || !after || before.tracks === after.tracks) break;
+          // A whole-timeline save names no splits: its pieces are found by the footage they play.
+          sourceSplits(before, after, splits);
+        }
+        for (const [id, st] of states) {
+          if (st === "gone") continue;
+          for (const child of splits.get(id) ?? []) {
+            if (!states.has(child)) states.set(child, st);
+          }
+        }
+        for (const [id, st] of [...states]) {
+          if (st === "gone") continue;
+          const prev = clipIn(before, id);
+          if (!prev) {
+            // A newly split child wasn't in `before`; honor a disable written on it in the same snapshot.
+            if (clipIn(after, id)?.enabled === false) states.set(id, "disabled");
+            continue;
+          }
+          if (placed.mediaId !== undefined && (prev.kind !== "media" || prev.mediaId !== placed.mediaId)) continue;
+          const next = clipIn(after, id);
+          if (!next || (placed.mediaId !== undefined && (next.kind !== "media" || next.mediaId !== placed.mediaId))) {
+            states.set(id, "gone");
+          } else if (next.enabled === false) {
+            states.set(id, "disabled");
+          } else if (st === "disabled") {
+            states.set(id, "live");
+          }
+        }
+      }
+    }
+  }
+  for (const { placed, states, live } of placements) {
+    for (const [id, st] of states) {
+      if (st === "live") live.push({ id, ...(id !== placed.id && { originalId: placed.id }), ...(placed.mediaId !== undefined && { mediaId: placed.mediaId }), ...(placed.trackId && { trackId: placed.trackId }) });
+    }
+  }
+  return kept.flatMap(edit => {
+    const live = followed.get(edit);
+    return !live ? [edit] : live.length ? [{ ...edit, placedClips: live }] : [];
+  });
 }
 
 /** A saved edit as it is listed, without what only placing it on the working cut needs. */

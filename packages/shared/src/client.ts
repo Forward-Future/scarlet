@@ -11,7 +11,7 @@ import type { z } from "zod/v3";
 import { apiPathId, appendFields, ClientTransport, isMissingRouteError, ScarletApiError, withQuery } from "./clientTransport.js";
 import type { TranscriptSearchResult } from "./transcriptSearch.js";
 import type { KeptCallRanges } from "./threadTimeline.js";
-import type { ThreadEdit } from "./threadEdits.js";
+import type { EditRef, ThreadEdit } from "./threadEdits.js";
 import type { StorageCleanup, StorageResponse } from "./storage.js";
 import type { LibraryMediaResponse, VideoFoldersResponse } from "./libraryMedia.js";
 import type { AcousticWordsRequest, EditAudioRequest, EditAudioResult, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, DialogueDetections, SourceAudioRequest, WatchClipRequest, WatchClipResult, SoundPictureRequest, SoundPictureLayout, SheetRequest, TimelinePicturesRequest, TimelineEdgesRequest, TimelineEdgesResult, InspectionReviewRequest, InspectionResult, PictureActivityRequest, PictureActivityWindow, RepeatAuditRequest, RepeatAuditResult } from "./inspection.js";
@@ -155,22 +155,25 @@ export class ScarletClient extends ClientTransport {
   }
   /** Opening the workspace asks for many threads in the same turn. Share the engine's project history
    * read across them. A thread whose list fails to project fails alone. */
-  async threadEdits(projectId: string, threadId: string): Promise<ThreadEdits> {
+  async threadEdits(projectId: string, threadId: string, before?: "list" | EditRef): Promise<ThreadEdits> {
     const path = `/projects/${apiPathId(projectId)}`;
-    const single = () => this.get<ThreadEdits>(`${path}/threads/${encodeURIComponent(threadId)}/edits`);
-    let batch = this.editBatches.get(projectId);
+    const editPath = `${path}/threads/${encodeURIComponent(threadId)}/edits`;
+    if (before && before !== "list") return this.get<ThreadEdits>(withQuery(editPath, { changeId: before.changeId, spot: before.spot }));
+    const single = () => this.get<ThreadEdits>(before ? editPath + "?before=list" : editPath);
+    const batchKey = JSON.stringify([projectId, before]);
+    let batch = this.editBatches.get(batchKey);
     if (!batch || (batch.ids.size >= 64 && !batch.ids.has(threadId))) {
       const ids = new Set<string>();
       const read = Promise.resolve().then(async () => {
-        if (this.editBatches.get(projectId)?.ids === ids) this.editBatches.delete(projectId);
+        if (this.editBatches.get(batchKey)?.ids === ids) this.editBatches.delete(batchKey);
         if (ids.size === 1) {
           const { version, edits, keptCalls } = await single();
           return { version, lists: { [threadId]: edits }, ...(keptCalls && { keptCalls: { [threadId]: keptCalls } }) };
         }
-        return this.post<ThreadEditLists>(`${path}/thread-edits`, { threads: [...ids] });
+        return this.post<ThreadEditLists>(`${path}/thread-edits`, { threads: [...ids], ...(before && { before }) });
       });
       batch = { ids, read };
-      this.editBatches.set(projectId, batch);
+      this.editBatches.set(batchKey, batch);
     }
     batch.ids.add(threadId);
     try {

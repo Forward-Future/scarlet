@@ -15,19 +15,21 @@ import { rejectedCallEdits } from "../../lib/passCalls";
 const empty: ThreadEdit[] = [];
 /** Only project/thread/version-matched markers can start playback. Ignore replies from a previous view. */
 export function useThreadTimeline(projectId: string, head: string | null, thread: Thread | undefined, passes: Map<string, FirstCutDelivery> | undefined, passFocused: boolean) {
-  const key = useThreadEditKey(projectId, head, thread);
+  const listKey = useThreadEditKey(projectId, head, thread);
   const [result, setResult] = useState<{ key: string; edits?: ThreadEdit[]; rejected?: ThreadEdit[]; keptCalls?: KeptCallRanges; error?: string }>();
   const [attempt, setAttempt] = useState(0);
   // `single`: one edit of a moment, picked from under its row, and not the moment it is in.
   // `leaving`: the editor rejected it a moment ago. It stays on its card as it was while it leaves the timeline.
   // `paused`: opened while advancing after a revision submitted while paused — seek to it without auto-playing.
-  const [picked, setPicked] = useState<{ owner: string; ref: EditRef; request: number; checkIndex?: number; noteIndex?: number; single?: boolean; leaving?: boolean; paused?: boolean }>();
+  const [picked, setPicked] = useState<{ owner: string; ref: EditRef; compare?: boolean; request: number; checkIndex?: number; noteIndex?: number; single?: boolean; leaving?: boolean; paused?: boolean }>();
   const owner = JSON.stringify([projectId, thread?.id]);
+  const comparison = picked?.owner === owner && picked.compare ? picked.ref : undefined;
+  const key = comparison ? JSON.stringify([listKey, comparison.changeId, comparison.spot]) : listKey;
   useEffect(() => { setPicked(undefined); }, [owner]);
   useEffect(() => {
     if (!head || !thread) return;
     let live = true;
-    requestThreadEdits(key, projectId, thread.id).then(({ edits, version, keptCalls }) => {
+    requestThreadEdits(key, projectId, thread.id, comparison).then(({ edits, version, keptCalls }) => {
       if (!live) return;
       // While the video plays, the working cut on screen holds (`useShownCut`) and the engine answers for the newer one
       // waiting behind it, as when another request of this thread saves an edit. The list on screen stays, with the
@@ -62,12 +64,18 @@ export function useThreadTimeline(projectId: string, head: string | null, thread
     return calls.length ? [...listedRejected, ...calls] : listedRejected;
   }, [thread, edits, listedRejected, keptCalls]);
   const found = picked?.owner === owner ? edits.find(e => matchesEdit(e, picked.ref)) ?? rejected.find(e => matchesEdit(e, picked.ref)) : undefined;
+  // A cut that originally needed no reconstruction may acquire one when the working version moves.
+  useEffect(() => {
+    if (found?.comparisonPending && !comparison) setPicked(value => value && { ...value, compare: true });
+  }, [found, comparison]);
   // One that is leaving stays the edit it was when the editor rejected it, on the version it was on: the list that
   // comes in without it, a moment later, doesn't close its card or move the timeline under it.
   const shownLast = useRef<{ owner: string; edit: ThreadEdit }>(undefined);
   const leaving = picked?.owner === owner && picked.leaving && shownLast.current?.owner === owner && matchesEdit(shownLast.current.edit, picked.ref)
     ? shownLast.current.edit : undefined;
-  const selected = leaving ?? found;
+  // Keep the saved clock off the player until the selected comparison arrives. A comparison
+  // already on screen can stay put while a newer working cut is being projected.
+  const selected = leaving ?? (found?.comparisonPending ? undefined : found);
   shownLast.current = selected ? { owner, edit: selected } : undefined;
   // An edit stays chosen while its markers load again, or failed to. Once they're in and it isn't among them, nothing is.
   const chosen = picked?.owner === owner && (!!selected || !current?.edits);
@@ -134,7 +142,7 @@ export function useThreadTimeline(projectId: string, head: string | null, thread
       // Timeline selections explicitly target the reply. Chat previews preserve a draft already in progress.
       // A stretch marked on the ruler stays with the box either way: the workspace aims it at the edit that opens.
       if (origin === "timeline" || !ui.agentDraft.trim()) ui.setAgentContext(withMarkedRange(ui.agentDraft.trim() ? replyTarget(edit, moment) : null, markedRangeOf(ui.agentContext)));
-      setPicked(prev => ({ owner, ref: { changeId: edit.changeId, spot: edit.spot }, request: (prev?.request ?? 0)+1, ...alone && { single: true }, ...paused && { paused: true } }));
+      setPicked(prev => ({ owner, ref: { changeId: edit.changeId, spot: edit.spot }, compare: edit.comparisonPending || (!!comparison && !!edit.beforeCut), request: (prev?.request ?? 0)+1, ...alone && { single: true }, ...paused && { paused: true } }));
     },
     /**
      * Hold the open edit steady while an engine put-back is in flight so an arriving timeline doesn't blink or close

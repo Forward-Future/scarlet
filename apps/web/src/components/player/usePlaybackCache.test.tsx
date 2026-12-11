@@ -58,6 +58,22 @@ it("uses the saved file a version already has, and asks for nothing more", async
   expect(request).not.toHaveBeenCalled();
 });
 
+it("stops using the old edited movie after selecting another audio track on the same version", async () => {
+  function WorkingCut() {
+    const settingsRevision = useProjectStore(s => s.current?.renderSettingsRevision);
+    return <Cache options={{ version, settingsRevision }} />;
+  }
+  const list = listed(render("done", { id: "track-one" }));
+  await act(async () => root.render(<WorkingCut />));
+  expect(state()).toContain("track-one");
+  list.mockResolvedValue({ renders: [render("done", { id: "track-two" })],
+    fullRenderKeys: { context: "ctx", preview: "preview-key", delivery: "delivery-key" } });
+  await act(async () => initialStore.applyEvent({ type: "media.updated", projectId: PRJ,
+    media: { ...project.media[0]!, audioTrack: 2 } }));
+  expect(state()).toContain("track-two");
+  expect(state()).not.toContain("track-one");
+});
+
 it("knows nothing without a version or a clip, and leaves a version with no file alone until asked", async () => {
   const renders = listed();
   const request = vi.spyOn(api, "requestRender").mockResolvedValue({ render: render("queued") });

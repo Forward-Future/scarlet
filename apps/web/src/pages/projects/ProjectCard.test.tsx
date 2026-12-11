@@ -33,6 +33,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   el.remove();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 it("keeps transfers in the project row with controls separate from opening or selecting it", async () => {
@@ -169,7 +170,21 @@ it("shows Reconnecting… instead of Offline or Reconnect while connecting to an
   expect(el.textContent).toContain("2 to review");
 });
 
+it("keeps six slow project posters from blocking Stop, and aborts reads when the library closes", async () => {
+  const signals: AbortSignal[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation((_, init) => { signals.push(init!.signal!); return new Promise(() => {}); });
+  const project = buildDb().summaries[PRJ]!;
+  await act(async () => root.render(<MemoryRouter>{Array.from({ length: 6 }, (_, i) =>
+    <ProjectCard key={i} p={{ ...project, id: "p" + i, poster: { mediaId: "m" + i, time: 1 } }}
+      here={here} notice="" selected={false} selecting={false} onSelect={() => {}} />)}</MemoryRouter>));
+  expect(el.querySelectorAll(".project-still img")).toHaveLength(6);
+  expect(signals).toHaveLength(2);
+  await act(async () => root.render(null));
+  expect(signals.every(signal => signal.aborted)).toBe(true);
+});
+
 it("shows a local thumbnail while transferring a project with no remote poster yet, falls back across items, and switches once the remote poster arrives", async () => {
+  const reads = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("image"));
   const base = { ...buildDb().summaries[PRJ]!, mediaCount: 0, poster: null as { mediaId: string; time: number } | null, device: studio };
   const send: FileSend = {
     id: "send_1", projectId: PRJ, destination: studio.id, state: "sending", name: "voice.wav", file: 1, files: 3, sent: 10, total: 100,
@@ -187,12 +202,14 @@ it("shows a local thumbnail while transferring a project with no remote poster y
   // Skips audio item 0 and picks video item 1 first.
   const img = el.querySelector<HTMLImageElement>(".project-still img")!;
   expect(img).not.toBeNull();
-  expect(img.getAttribute("src")).toContain("/api/devices/sends/send_1/items/1/frame");
+  expect(img.src).toMatch(/^blob:/);
+  expect(reads.mock.calls.at(-1)?.[0]).toContain("/api/devices/sends/send_1/items/1/frame");
 
   // If the first visual item fails to decode, advances to the next candidate (still item 2).
   await act(async () => { img.dispatchEvent(new Event("error")); });
   const nextImg = el.querySelector<HTMLImageElement>(".project-still img")!;
-  expect(nextImg.getAttribute("src")).toContain("/api/devices/sends/send_1/items/2/frame");
+  expect(nextImg.src).toMatch(/^blob:/);
+  expect(reads.mock.calls.at(-1)?.[0]).toContain("/api/devices/sends/send_1/items/2/frame");
 
   // Portrait frame dimensions mark the thumbnail as portrait before the remote project updates its format.
   Object.defineProperty(nextImg, "naturalWidth", { configurable: true, value: 270 });
@@ -208,7 +225,8 @@ it("shows a local thumbnail while transferring a project with no remote poster y
   // Once the remote project gets a real poster, switches seamlessly to the project's poster.
   await show({ ...base, mediaCount: 1, poster: { mediaId: "med_arrived", time: 2 } }, [send]);
   const remoteImg = el.querySelector<HTMLImageElement>(".project-still img")!;
-  expect(remoteImg.getAttribute("src")).toContain("/media/med_arrived/frame");
+  expect(remoteImg.src).toMatch(/^blob:/);
+  expect(reads.mock.calls.at(-1)?.[0]).toContain("/media/med_arrived/frame");
 });
 
 it("keeps the placeholder when a transfer contains only audio files or links", async () => {

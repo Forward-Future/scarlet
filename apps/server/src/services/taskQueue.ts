@@ -13,7 +13,7 @@ const SIDE_CHECKS = `(${SIDE_CHECK_KINDS.map(kind => `'${kind}'`).join(",")})`;
 /** What a pause of the project's editing holds back: its requests, and the reads of their words, which run on Resume. */
 const HELD_WHILE_PAUSED = `(${[...PROJECT_EDIT_TASK_KINDS, "learning_check", "instruction_check", "watch_review_check", "layer_check"].map(kind => `'${kind}'`).join(",")})`;
 
-function claimInputs(host: AgentHost, task: Task): Pick<Task, "hostDefaultModel" | "inputModalities"> | undefined {
+export function claimInputs(host: AgentHost, task: Task): Pick<Task, "hostDefaultModel" | "inputModalities"> | undefined {
   const agent = host.agents.find(a => a.id === task.agent && a.installed && a.loggedIn !== false);
   if (!agent) return undefined;
   if (task.model && agent.models && !agent.models.includes(task.model) && agent.model !== task.model) return undefined;
@@ -107,12 +107,13 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
     coalesce(json_extract(q.json, '$.rewordingUntil') > ?, 0) AS rewording,
     coalesce(json_extract(q.json, '$.retryAfter') > ?, 0) AS reconnecting FROM tasks q JOIN projects p ON p.id = q.project_id
     LEFT JOIN tasks root ON root.id = json_extract(q.json, '$.resumeRootId')
-    LEFT JOIN tasks asker ON q.kind IN ('area_check', 'listen_check', 'image_generate', 'hand_off') AND asker.id = json_extract(q.json, '$.context.checksTaskId')
+    LEFT JOIN tasks asker ON q.kind IN ('area_check', 'listen_check', 'image_generate', 'hand_off', 'layer_check', 'learning_check') AND asker.id = json_extract(q.json, '$.context.checksTaskId')
     WHERE p.deleted_at IS NULL AND q.state = 'queued' AND ${filter}
     AND (p.editing_paused = 0 OR q.kind NOT IN ${HELD_WHILE_PAUSED})
     AND coalesce(json_extract(q.json, '$.heldAfterFailures'), 0) = 0
+    AND coalesce(json_extract(asker.json, '$.heldAfterFailures'), 0) = 0
     AND (q.kind NOT IN ('area_check', 'listen_check', 'image_generate', 'hand_off') OR asker.state IN ('claimed', 'running')) AND q.kind NOT IN ('broll_make', 'batch_summary')
-    ORDER BY coalesce(asker.state IN ('claimed', 'running'), 0) DESC,
+    ORDER BY coalesce(q.kind NOT IN ('layer_check', 'learning_check') AND asker.state IN ('claimed', 'running'), 0) DESC,
       coalesce(root.created_at, q.created_at), coalesce(root.rowid, q.rowid), q.rowid`)
     .iterate(checkedAt, checkedAt, ...filterArgs) as Iterable<{
       id: string; project_id: string; kind: TaskKind; json: string; created_at: string; editing_paused: number; rewording: number; reconnecting: number;

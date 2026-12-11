@@ -15,7 +15,8 @@ import { resolveBranchHeader } from "../services/branches.js";
 import { now } from "../db.js";
 import { isEditReply } from "../services/editConversation.js";
 import { followUpInstruction, hostTaskPrompt } from "../services/taskPrompts.js";
-import { warmWatchReviewChecks } from "../services/watchReviewCheck.js";
+import { currentProjection } from "../services/reviewProjection.js";
+import { prepareWatchCompletion, warmWatchReviewChecks } from "../services/watchReviewCheck.js";
 import { readPassRepeats } from "../services/passRepeats.js";
 import { callSentBack, prepareNextDecision } from "../services/changes.js";
 import { jsonBody, requireProjectHeader, requireScoped } from "./util.js";
@@ -481,10 +482,14 @@ export function taskRoutes(ctx: Ctx) {
     const body = await jsonBody(c, CompleteTaskRequest);
     const id = c.req.param("taskId");
     if (body.state === "cancelled" && body.interrupted) return c.json({ task: interruptTask(ctx, id, body.ifStartedAt, !body.engineLost) });
+    const candidate = body.state === "done" ? requireTask(id) : undefined;
+    const prepared = candidate?.kind === "watch_review_check" && !FINISHED_TASK.has(candidate.state)
+      && (!body.ifStartedAt || candidate.startedAt === body.ifStartedAt)
+      ? await prepareWatchCompletion(ctx, candidate, body.summary) : undefined;
     const updated = ctx.db.transaction(() => {
       const task = requireTask(id);
       if (body.ifStartedAt && (task.startedAt !== body.ifStartedAt || !["claimed", "running"].includes(task.state))) return task;
-      return finishRun(ctx, task, body);
+      return finishRun(ctx, task, body, currentProjection(ctx, prepared));
     }, "immediate")();
     return c.json({ task: updated });
   });

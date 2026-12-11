@@ -1,5 +1,5 @@
 import { fullRenderContext } from "@scarlet/shared";
-import { exportCounting, useExports, videoExport } from "../../lib/exportJobs";
+import { exportCounting, exportJobKey, useExports, videoExport } from "../../lib/exportJobs";
 import { fileBaseName, pct, remainingTimeLabel } from "../../lib/format";
 import { useProjectStore } from "../../stores/project";
 import { MenuItem } from "../shell/WorkspaceNavigation";
@@ -11,7 +11,7 @@ import { Icon } from "../ui/primitives";
 export function useExportWarning(): string | undefined {
   const projectId = useProjectStore(s => s.current?.id);
   return useExports(s => {
-    const job = projectId ? s.jobs[projectId] : undefined;
+    const job = projectId ? s.jobs[exportJobKey(projectId)] : undefined;
     if (job?.phase === "interrupted" && job.resume) return "Export interrupted";
     return job?.phase === "failed" && !job.seen ? "The export didn’t finish" : undefined;
   });
@@ -27,7 +27,7 @@ const NOT_EXPORTED = "Not exported since your last edit";
 export function useExportStatus(): { status?: string; description?: string; file?: string; running?: boolean; busy?: boolean; progress?: number } {
   const projectId = useProjectStore(s => s.current?.id);
   const context = useProjectStore(s => s.current && fullRenderContext(s.current.project));
-  const job = useExports(s => projectId ? s.jobs[projectId] : undefined);
+  const job = useExports(s => projectId ? s.jobs[exportJobKey(projectId)] : undefined);
   // A percent only while it moves, as in the sheet.
   if (job && "cancel" in job) {
     if (job.phase === "choosing") return { busy: true };

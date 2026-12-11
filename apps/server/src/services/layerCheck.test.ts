@@ -8,7 +8,7 @@ import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { claimTask } from "./taskQueue.js";
-import { interruptTask } from "./taskRecovery.js";
+import { interruptTask, resumeProjectEditing } from "./taskRecovery.js";
 import { taskPrompt } from "./taskPrompts.js";
 import { appendTaskEvent, cancelTask, completeTask, createTask, rewordTask } from "./tasks.js";
 
@@ -253,4 +253,25 @@ it("isn’t a request anyone can send, and stays out of the conversation", async
   expect((await call("POST", { agent: "claude", kind: "layer_check", instruction: "x" })).status).toBe(400);
   const listed = await (await call("GET")).json() as { tasks?: Task[] } | Task[];
   expect((Array.isArray(listed) ? listed : listed.tasks!).map(t => t.kind)).toEqual(["edit", "edit"]);
+});
+
+it("keeps pending and new layer checks off a failing model until its queue is resumed", () => {
+  ctx.repos.settings.update({ learningChecks: false });
+  const edits = Array.from({ length: 5 }, (_, n) => ask("Adjust title " + n));
+  const other = createTask(ctx, { projectId, kind: "edit", agent: "codex", instruction: "Add captions", createdBy: editor });
+  const both: AgentHost = { ...host, agents: [...host.agents, { id: "codex", installed: true }] };
+  const early = createTask(ctx, { projectId, kind: "layer_check", agent: "claude", model: "opus", instruction: "Check the layer",
+    context: { checksTaskId: edits[3]!.id }, createdBy: editor });
+  for (const edit of edits.slice(0, 3)) {
+    const task = claimTask(ctx, host, edit.id)!;
+    completeTask(ctx, task, { state: "failed", error: "Couldn't launch" });
+  }
+  expect(ctx.repos.tasks.get(edits[3]!.id)?.heldAfterFailures).toBe(true);
+  expect(claimTask(ctx, host, early.id)).toBeNull();
+  expect(claimTask(ctx, both, undefined, ["codex"], undefined, ["claude"])).toBeNull();
+  expect(checks().map(c => c.id)).toEqual([early.id]);
+  expect(ctx.repos.tasks.get(other.id)?.heldAfterFailures).toBeUndefined();
+  resumeProjectEditing(ctx, projectId, { agent: "codex" });
+  expect(ctx.repos.tasks.get(early.id)?.state).toBe("cancelled");
+  expect(claimTask(ctx, both, edits[3]!.id)?.agent).toBe("codex");
 });

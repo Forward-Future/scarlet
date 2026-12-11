@@ -10,8 +10,10 @@ let hook!: ReturnType<typeof useHoverFrames>;
 beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  // Each frame loads a moment after it is asked for.
-  vi.stubGlobal("Image", class { onload?: () => void; set src(_: string) { setTimeout(() => this.onload?.(), 10); } });
+  // Identify each object URL by the source its test response came from.
+  vi.spyOn(globalThis, "fetch").mockImplementation(async src => ({ ok: true, blob: async () => ({ type: String(src) }) }) as Response);
+  vi.spyOn(URL, "createObjectURL").mockImplementation(blob => (blob as Blob).type);
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
   root = createRoot(document.createElement("div"));
 });
 afterEach(async () => {
@@ -87,6 +89,18 @@ it("reads a card's frames from the engine that is running now, after it came bac
   await act(async () => { vi.advanceTimersByTime(300); });
   await act(async () => { vi.advanceTimersByTime(550); });
   expect(hook.frame).toBe("http://new/frame/med_b/8.0");
+});
+
+it("limits hover frames to the same two connections and releases both when the pointer leaves", async () => {
+  vi.spyOn(api, "media").mockResolvedValue({ media: [{ id: "med_b", kind: "video", duration: 100 }] } as never);
+  const signals: AbortSignal[] = [];
+  vi.mocked(fetch).mockImplementation((_, init) => { signals.push(init!.signal!); return new Promise(() => {}); });
+  await act(async () => root.render(<Probe id="hover-slow" />));
+  await act(async () => hook.onPointerEnter());
+  await act(async () => vi.advanceTimersByTimeAsync(600));
+  expect(signals).toHaveLength(2);
+  await act(async () => hook.onPointerLeave());
+  expect(signals.every(s => s.aborted)).toBe(true);
 });
 
 it("keeps the poster for a card with no video", async () => {

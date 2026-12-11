@@ -7,6 +7,7 @@ import { createProject } from "@scarlet/timeline";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
+import { persistUrlImport, releaseUrlImport } from "../services/ingest.js";
 import { continueReadyRuns, continueWhenReady, retryTask } from "../services/taskRecovery.js";
 import { transcribeMedia } from "../services/transcription.js";
 import { OpenAIProvider } from "../transcribe/openai.js";
@@ -41,6 +42,22 @@ afterEach(async () => {
   await Promise.all([source.ctx.close(), receiver.ctx.close()]);
   vi.restoreAllMocks();
   await rm(dir, { recursive: true, force: true });
+});
+
+it("keeps active and interrupted downloads on the source and excludes abandoned partial files", async () => {
+  const { ctx } = source;
+  const { projectId } = task;
+  const importId = crypto.randomUUID();
+  const partial = ".url-" + importId + ".part";
+  await writeFile(join(ctx.paths.media(projectId), partial), "abcdef");
+  persistUrlImport(ctx, { projectId, importId, url: "https://example.org/recording.mp4" });
+  await expect(snapshot(ctx, projectId)).rejects.toMatchObject({ code: "project_busy" });
+  releaseUrlImport(ctx, importId);
+  await expect(snapshot(ctx, projectId)).rejects.toMatchObject({ code: "project_busy" });
+  ctx.db.prepare("DELETE FROM url_imports WHERE id=?").run(importId);
+  const { files, manifest } = await snapshot(ctx, projectId);
+  expect(files.map(file => file.name)).not.toContain("media/" + partial);
+  expect(manifest.files.map(file => file.name)).not.toContain("media/" + partial);
 });
 
 it.skipIf(!seekableGraphicsSupported())("keeps graphics packed during reuse searches and sends original movies to older peers", async () => {

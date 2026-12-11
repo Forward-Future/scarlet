@@ -10,6 +10,7 @@ import { absTime, clock, fmtBytes, plural, relTime } from "../../lib/format";
 import { useHoverFrames } from "../../lib/hoverFrames";
 import { sendPosterUrls } from "../../lib/sendThumbnails";
 import { useProjectStore } from "../../stores/project";
+import { ProjectPoster } from "../../components/review/QueuedImg";
 import { firstVideoPoster, interactiveFrameUrl } from "../../components/review/thumbs";
 import { SendProgress } from "../../components/media/SendProgress";
 import { Dropzone, UploadList, useImportCount, useUploader } from "../../components/media/UploadDropzone";
@@ -279,7 +280,7 @@ export const ProjectCard = memo(function ProjectCard({ p, lastEdited = relTime(p
   const contents = <>
     <div className="project-still">
       {showsPoster ? <>
-        <img src={poster} loading="lazy" decoding="async" alt="" className={portrait ? "portrait" : ""}
+        <ProjectPoster src={poster} decoding="async" alt="" className={portrait ? "portrait" : ""}
           onLoad={e => {
             if (!hasProjectPoster) setSendPosterPortrait(e.currentTarget.naturalHeight > e.currentTarget.naturalWidth);
           }}

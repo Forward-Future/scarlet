@@ -3,12 +3,12 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject, planPlaybackSegments, timelineFromKeepRanges, type Change, type CutAssessment, type CutReview, type TimeRange } from "@scarlet/timeline";
-import type { Render } from "@scarlet/shared";
+import { ScarletApiError, type Render } from "@scarlet/shared";
 import { api } from "../../lib/client";
 import { player } from "../../lib/player";
 import { usePlayerStore } from "../../stores/player";
 import { reviewPlaybackQueue, reviewPassage, type ReviewTarget } from "./reviewPlayback";
-import { callToPrepare, prepareCut, type PreparedCut, usePrepareReview } from "./usePrepareNextCut";
+import { callToPrepare, editToPrepare, prepareCut, type PreparedCut, usePrepareReview } from "./usePrepareNextCut";
 
 const project = createProject("Review");
 const original = { ...timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 60 }]), version: "original" };
@@ -44,6 +44,37 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("backs off a whole pass when memory is low, then retries the skipped cuts", async () => {
+  const upcoming = Array.from({ length: 100 }, (_, i) => ({
+    ...target, key: "cut-" + i, before: { ...original, version: "original-" + i },
+  }));
+  const files = vi.mocked(api.cutPlaybackFile).mockRejectedValue(new ScarletApiError(409, "playback_deferred", "Busy"));
+  await act(() => root.render(<Review upcoming={upcoming} />));
+  expect(files.mock.calls.length).toBeLessThanOrEqual(4);
+  expect(api.preparePlayback).not.toHaveBeenCalled();
+  const skipped = files.mock.calls.length;
+  await act(() => vi.advanceTimersByTimeAsync(1_999));
+  expect(files).toHaveBeenCalledTimes(skipped);
+  files.mockImplementation(async (_, version, range) => ({ ...range, url: version + range.start }));
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  expect(files.mock.calls.length).toBeGreaterThan(skipped);
+  expect(files.mock.calls[skipped]?.[2]).toEqual(files.mock.calls[0]?.[2]);
+  expect(plans.get("cut-0")?.before.window?.url).toBeTruthy();
+});
+
+it("lets an explicitly opened card through a deferred background pass and cancels its timer on close", async () => {
+  const sections = vi.mocked(api.preparePlayback).mockRejectedValue(new ScarletApiError(204, "playback_deferred", "Busy"));
+  const upcoming = [{ key: "first", version: "other", times: [4] }, target];
+  await act(() => root.render(<Review upcoming={upcoming} />));
+  sections.mockClear();
+  await act(() => root.render(<Review upcoming={upcoming} opened={{ version: original.version, key: target.key, removed: cut }} />));
+  expect(sections.mock.calls.some(args => args[4] === true)).toBe(true);
+  await act(() => root.render(null));
+  sections.mockClear();
+  await act(() => vi.advanceTimersByTimeAsync(60_000));
+  expect(sections).not.toHaveBeenCalled();
 });
 
 it("warms the next join on the edited clock first, then the original footage, before the editor opens the first cut", async () => {
@@ -448,4 +479,10 @@ it("releases the other side of a failed comparison so the next decision can use 
   files.mockClear().mockImplementation(() => new Promise(() => {}));
   await act(() => root.render(<Review upcoming={[{ ...target, key: "next", cut: { start: 41, end: 43 } }]} />));
   expect(files).toHaveBeenCalledTimes(2);
+});
+
+it("never warms a deferred comparison on its saved clock", () => {
+  const edit = { changeId: "trim", spot: 0, label: "Cut", range: cut, previous: [], beforeCut: { version: "old", removed: cut } };
+  expect(editToPrepare({ ...edit, comparisonPending: true }, undefined, [edit])).toBeUndefined();
+  expect(editToPrepare({ ...edit, beforeCut: { ...edit.beforeCut, version: "rebuilt" } }, undefined, [edit])?.before).toBe("rebuilt");
 });

@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { Thread } from "@scarlet/shared";
+import type { EditRef, Thread } from "@scarlet/shared";
 import { api } from "../../lib/client";
 
 /** Names one read of a request's edits on one working cut. Reads under the same name share one request. */
@@ -16,10 +16,10 @@ export function useThreadEditKey(projectId: string, head: string | null, thread?
 const pending = new Map<string, ReturnType<typeof api.threadEdits>>();
 
 /** The chat and timeline read the same engine projection. A later visit revalidates it. */
-export function requestThreadEdits(key: string, projectId: string, threadId: string) {
+export function requestThreadEdits(key: string, projectId: string, threadId: string, before?: EditRef) {
   const existing = pending.get(key);
   if (existing) return existing;
-  const read = api.threadEdits(projectId, threadId);
+  const read = api.threadEdits(projectId, threadId, before ?? "list");
   pending.set(key, read);
   // Keep listeners on the original resolution so revised markers arrive with the timeline that plays them.
   const clear = () => pending.delete(key);

@@ -5,6 +5,7 @@ import { clientForDevice, IS_MOCK } from "../../lib/client";
 import { previewRevision, tabKey } from "../../stores/projectTabs";
 import { selectHeadRender } from "../../stores/project";
 import { openGridPlayback, type Cut, type GridPlayback, type Workspace } from "./GridPreviewPlayback";
+import { useStillTurn } from "../review/QueuedImg";
 import { useCutFrame } from "../review/previewFrame";
 import { cutFrameUrl, interactiveFrameUrl } from "../review/thumbs";
 import { Spinner } from "../ui/primitives";
@@ -196,8 +197,20 @@ function GridCut(props: Cut & Pick<PreviewProps, "name" | "speed" | "onTime" | "
 
   const transport = `${playing ? "Pause" : "Play"} ${name}`;
   const lastFrame = Math.max(0, Math.ceil(duration * fps - 1e-6) - 1) / fps;
-  const poster = useCutFrame(decoded ? undefined :
-    interactiveFrameUrl(cutFrameUrl(project, timeline, Math.min(lastFrame, time), true, false, client), 640));
+  const src = decoded ? undefined :
+    interactiveFrameUrl(cutFrameUrl(project, timeline, Math.min(lastFrame, time), true, false, client), 640);
+  const [failedPoster, setFailedPoster] = useState<string>();
+  const [shown, release] = useStillTurn(src === failedPoster ? undefined : src);
+  const poster = useCutFrame(shown);
+  useEffect(() => {
+    if (poster === "data:," && shown) setFailedPoster(shown);
+  }, [poster, shown]);
+  useEffect(() => {
+    if (!failedPoster) return;
+    const retry = () => setFailedPoster(undefined);
+    window.addEventListener("scarlet:reconnected", retry);
+    return () => window.removeEventListener("scarlet:reconnected", retry);
+  }, [failedPoster]);
   return <div className="grid-preview" onPointerDown={event => releaseTextField(event.target)}>
     <button type="button" className="grid-preview-picture" title={transport} aria-label={transport}
       style={{ "--picture-aspect": width / height } as CSSProperties}
@@ -210,9 +223,10 @@ function GridCut(props: Cut & Pick<PreviewProps, "name" | "speed" | "onTime" | "
           onWaiting={() => setWaiting(true)} onPlaying={ready} onLoadedData={ready} onSeeked={ready}
           onPause={event => { if (playing && stream.current && event.currentTarget.paused) onPlaying(false); }}
           onEnded={() => { onTime(duration); onPlaying(false); }} />
-        {poster && poster !== "data:," && <img alt="" src={poster} draggable={false} />}
+        {poster && poster !== "data:," && <img alt="" src={poster} draggable={false}
+          onLoad={release} onError={() => { release(); setFailedPoster(shown); }} />}
       </span>
-      {failed || poster === "data:," ? <span className="grid-preview-notice">
+      {failed || (src && src === failedPoster) ? <span className="grid-preview-notice">
         {failed ? "Couldn’t play this video. Click to retry." : "Preview unavailable"}
       </span> : (playing && waiting) || (!decoded && !poster) ? <Spinner className="absolute" /> : null}
     </button>

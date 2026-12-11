@@ -520,6 +520,9 @@ export function mediaRoutes(ctx: Ctx) {
       by,
       uploadedBy: c.var.user.id,
     });
+    // Older clients can start a one-shot download without a persisted import id.
+    // Keep its project in place until the original is safely stored.
+    if (source.type === "url") ctx.track(importing, project.id);
     if (importId) imports.set(key, importing);
     try {
       return c.json({ media: await importing }, 201);

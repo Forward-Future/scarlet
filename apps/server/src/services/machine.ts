@@ -191,6 +191,16 @@ export function effectiveRenderLimits(
   return { concurrency, burst, lowMemory, ...(criticalMemory && { criticalMemory }) };
 }
 
+/** Aggregate counters only. The engine footprint is resident memory, excluding
+ * independent encoder and decoder processes. Never substitute stale Mac data. */
+export function engineMemoryLine(limits: RenderLimits, running: number, waiting: number) {
+  const free = availableMemory();
+  const phase = free === undefined ? "unknown" : limits.criticalMemory ? "critical" : limits.lowMemory ? "low" : "normal";
+  return `[lifecycle] engine_memory phase=${phase} used_gb=${gigabytes(process.memoryUsage.rss())}` +
+    (free === undefined ? "" : ` free_gb=${gigabytes(free)}`) +
+    ` running=${running} waiting=${waiting} render_concurrency=${limits.concurrency}`;
+}
+
 /** Time every core has spent at work and in all, since the computer started. */
 export type CpuTicks = { busy: number; total: number };
 

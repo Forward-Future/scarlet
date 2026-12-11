@@ -133,6 +133,47 @@ it("makes a watch clip of the edit from its playback sections until the recordin
   expect(meta.duration).toBeCloseTo(2.5, 0);
 }, 60_000);
 
+it("refreshes source and edited watch clips, including reusable pieces, after changing track or relinking", async () => {
+  const { ctx } = workspace;
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+  ctx.paths.ensureProject(project.id);
+  const recording = async (name: string, frequency: number) => {
+    const path = join(directory, name);
+    await ffmpeg(["-f", "lavfi", "-i", "color=red:s=320x180:r=24:d=3",
+      "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
+      "-f", "lavfi", "-i", `sine=frequency=${frequency}:duration=3`,
+      "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264", "-c:a", "aac", path]);
+    return path;
+  };
+  const source: MediaAsset = { id: "camera", kind: "video", name: "Camera", storage: "linked", path: await recording("original.mp4", 880),
+    width: 320, height: 180, duration: 3, fps: 24, hasAudio: true, audioStreams: [{ index: 0 }, { index: 1 }] };
+  ctx.repos.projects.putMedia(project.id, source, "ready");
+  const { version } = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, source.id, [{ start: 0, end: 3 }]), { parent: null });
+  // Use the source as the picture copy to exercise the minute-long piece cache on every call.
+  vi.spyOn(previews, "previewCopyByTime").mockImplementation(async (_root, media) => ({ file: media.path, start: 0 }));
+  const frequencies = async () => {
+    const result: number[] = [];
+    for (const what of [{ mediaId: source.id }, { version }]) {
+      const clip = await clipOf({ ...what, from: 0, to: 1.5 });
+      const file = join(directory, "watched.mp4");
+      writeFileSync(file, Buffer.from(clip.mp4, "base64"));
+      const pcm = await ffmpeg(["-ss", "0.25", "-i", file, "-t", "1", "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"]);
+      let crossings = 0;
+      for (let i = 2; i < pcm.length; i += 2) if (pcm.readInt16LE(i - 2) < 0 && pcm.readInt16LE(i) >= 0) crossings++;
+      result.push(crossings);
+    }
+    return result;
+  };
+  const check = async (expected: number) => {
+    for (const frequency of await frequencies()) expect(Math.abs(frequency - expected)).toBeLessThan(12);
+  };
+  await check(440);
+  expect((await api("PUT", `/media/${source.id}/audio-track`, { audioTrack: 1 })).status).toBe(200);
+  await check(880);
+  ctx.repos.projects.putMedia(project.id, { ...source, path: await recording("replacement.mp4", 1200), audioTrack: 1 }, "ready");
+  await check(1200);
+}, 60_000);
+
 it("defers new source and edited watches on a full drive, then lets the same requests run", async () => {
   const { id: mediaId } = await twoPieces();
   const { ctx } = workspace;

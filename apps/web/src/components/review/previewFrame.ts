@@ -43,8 +43,8 @@ export async function fetchFrame(src: string, signal: AbortSignal): Promise<Blob
 }
 
 /** A cut frame for an image element. Other sources (including the demo's pictures) load normally. */
-export function useCutFrame(src: string | undefined) {
-  const cut = src && /\/versions\/[^/]+\/frame\?/.test(src) ? src : undefined;
+export function useCutFrame(src: string | undefined, poster = false) {
+  const cut = src && (poster || /\/versions\/[^/]+\/frame\?/.test(src)) ? src : undefined;
   const [frame, setFrame] = useState<{ src: string; url: string }>();
   useEffect(() => {
     setFrame(undefined);

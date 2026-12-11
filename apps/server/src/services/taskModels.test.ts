@@ -487,3 +487,29 @@ it("includes the matching enabled motion-graphics skill in full on motion-graphi
   const promptNoSkill = taskPrompt(ctx, runs[0]!, { workDir: "/tmp/run2" }).systemPrompt;
   expect(promptNoSkill).toContain("Never ship a flat dark box or bare text-and-arrow card.");
 });
+
+it("releases a finished request and its queued follow-up if its unclaimed specialist signed out", async () => {
+  ctx.repos.settings.update({ taskModels: graphics("gemini:gemini-3-pro"), learningChecks: false });
+  const host = hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true, models: ["gemini-3-pro"] }]);
+  const parent = claimTask(ctx, host, request().id)!;
+  await handOff(ctx, parent.id, { type: "Motion graphics", brief: "Add the lower third" }, 0);
+  const child = ctx.repos.tasks.select("kind = 'hand_off'")[0]!;
+  const follow = createTask(ctx, { projectId: parent.projectId, agent: "claude", kind: "edit", instruction: "Add captions",
+    context: { threadId: parent.id }, createdBy: by });
+  completeTask(ctx, ctx.repos.tasks.get(parent.id)!, { state: "done", summary: "Added the title." });
+  const next = () => claimTask(ctx, host, follow.id);
+  expect(next()).toBeNull();
+  // A host still scanning, a worker on another host and a busy slot must all keep a real hand-off alive.
+  hostWith([]);
+  recoverTasks(ctx, true);
+  expect(ctx.repos.tasks.get(child.id)?.state).toBe("queued");
+  hostWith([{ id: "gemini", installed: true, loggedIn: false }]);
+  ctx.repos.hosts.put({ ...host, id: "other" });
+  recoverTasks(ctx);
+  expect(ctx.repos.tasks.get(child.id)?.state).toBe("queued");
+  ctx.repos.hosts.put({ ...host, id: "other", lastSeenAt: new Date(Date.now() - 120_000).toISOString() });
+  recoverTasks(ctx);
+  expect(ctx.repos.tasks.get(child.id)?.state).toBe("cancelled");
+  expect(ctx.repos.tasks.get(parent.id)).toMatchObject({ state: "failed", interrupted: true, error: expect.stringContaining("delegated edit") });
+  expect(next()?.id).toBe(follow.id);
+});

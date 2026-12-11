@@ -1,6 +1,6 @@
 import { effectKind, isAudibleClip } from "@scarlet/render";
 import { contentHash, cutsLineUp, putBackPassages, reviewCopy, stableStringify, stillLeftOut, type Effect, type Timeline, type Track } from "@scarlet/timeline";
-import type { ThreadEdit } from "@scarlet/shared";
+import { matchesEdit, type EditRef, type ThreadEdit } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { errorMessage } from "../util.js";
 import { storeVersion } from "./timeline.js";
@@ -34,6 +34,25 @@ export function reviewOnLatest(ctx: Ctx, projectId: string, head: Timeline, fps:
       Math.abs((saved.removed.end - saved.removed.start) - (view.removed.end - view.removed.start)) > 1e-6) return edit;
     return { ...edit, savedCut: saved };
   });
+}
+
+/** Listing the chat needs only saved cut clocks. Reconstruct the comparison when it opens, together
+ * with the surrounding cuts the zoomed timeline can show, including those sharing a Before version. */
+export function reviewForList(ctx: Ctx, projectId: string, head: Timeline, fps: number, edits: ThreadEdit[],
+  read: (version: string) => Timeline | undefined, before: "list" | EditRef | undefined) {
+  if (!before) return reviewOnLatest(ctx, projectId, head, fps, edits, read);
+  const focus = before !== "list" && (edits.find(e => !e.rejected && matchesEdit(e, before)) ?? edits.find(e => matchesEdit(e, before)));
+  const near = new Set<string>();
+  if (focus && focus.beforeCut) {
+    const at = focus.at ?? focus.range.start;
+    const reach = Math.max(ROUND, 2 + (focus.beforeCut.removed.end - focus.beforeCut.removed.start) * 0.15);
+    for (const e of edits) if (e.beforeCut && Math.abs((e.at ?? e.range.start) - at) <= reach) near.add(e.beforeCut.version);
+  }
+  const selected = edits.filter(e => e.beforeCut && near.has(e.beforeCut.version));
+  const ready = reviewOnLatest(ctx, projectId, head, fps, selected, read);
+  let next = 0;
+  return edits.map(e => !e.beforeCut ? e : near.has(e.beforeCut.version) ? ready[next++]! :
+    e.beforeCut.version === head.version ? e : { ...e, comparisonPending: true });
 }
 
 /** How near two joins are for the cut at one to show round the other, in seconds on the video. */

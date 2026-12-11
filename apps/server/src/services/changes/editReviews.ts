@@ -6,6 +6,7 @@ import { badRequest, conflict, notFound } from "../../errors.js";
 import { logActivity, quote } from "../activity.js";
 import { resolveBranchHeader } from "../branches.js";
 import { runRoot } from "../runAttempts.js";
+import { projectedRows, type ReviewProjection } from "../reviewProjection.js";
 import { reviewTimelines } from "../timeline.js";
 import { saveChange } from "./common.js";
 
@@ -111,7 +112,7 @@ export function flagEdit(ctx: Ctx, projectId: string, task: Task, body: FlagEdit
  * so the next finding must still address the original spots. Keep this lookup inside the caller's
  * write transaction and reread each change when appending a flag.
  */
-export function flagsForReview(ctx: Ctx, projectId: string, task: Task, excludeFromRange?: ReadonlySet<string>) {
+export function flagsForReview(ctx: Ctx, projectId: string, task: Task, excludeFromRange?: ReadonlySet<string>, prepared?: ReviewProjection) {
   const project = ctx.repos.projects.withMedia(resolveBranchHeader(ctx, projectId, task.context.branch, task.context.branchId));
   if (!project.head) throw conflict("no_timeline", "There is no video to flag an edit in yet.");
   const read = reviewTimelines(ctx, projectId);
@@ -125,16 +126,16 @@ export function flagsForReview(ctx: Ctx, projectId: string, task: Task, excludeF
   // When the call names changeId, only that change's own thread can contain it, so skip projecting every other request.
   const approved = threads.filter(t => t.changes.some(c => c.state === "approved"));
   const links = approved.length ? ctx.repos.versions.links(projectId) : [];
-  const projected = new Map<(typeof threads)[number], ThreadEdit[]>();
+  const projected = projectedRows(prepared, project, project.head) ?? new Map<string, ThreadEdit[]>();
   const version = project.head;
   return (body: FlagEditRequest) => {
     const edits = approved.flatMap(thread => {
       if (body.changeId !== undefined && !thread.changes.some(c => c.id === body.changeId && c.state === "approved")) return [];
-      let rows = projected.get(thread);
+      let rows = projected.get(thread.id);
       if (!rows) {
         rows = threadTimeline({ ...thread, flagged: undefined }, head, links, read, project.settings.fps, project.media, projectChanges)
           .filter(e => !e.elsewhere);
-        projected.set(thread, rows);
+        projected.set(thread.id, rows);
       }
       return rows.map(edit => ({ edit, thread }));
     });

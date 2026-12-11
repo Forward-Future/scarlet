@@ -292,6 +292,7 @@ export function renderRoutes(ctx: Ctx) {
       finally { for (const render of renders) ctx.renders.release(render.id, owner); }
     });
     if (ctx.shutdown.aborted || c.req.raw.signal.aborted) return new Response(null, { status: ctx.shutdown.aborted ? 503 : 499 });
+    if (pressure.aborted) c.header("X-Scarlet-Playback-Deferred", "1");
     return c.body(null, 204);
   });
 
@@ -325,8 +326,10 @@ export function renderRoutes(ctx: Ctx) {
       finally { ctx.renders.release(movie.id, owner); }
     });
     if (!render) {
-      if (pressure?.aborted && !ctx.shutdown.aborted && !c.req.raw.signal.aborted)
+      if (pressure?.aborted && !ctx.shutdown.aborted && !c.req.raw.signal.aborted) {
+        c.header("X-Scarlet-Playback-Deferred", "1");
         throw conflict("playback_unavailable", "This preview can be prepared when more memory or disk space is available.");
+      }
       return new Response(null, { status: ctx.shutdown.aborted ? 503 : 499 });
     }
     return c.json({ renderId: render.id, temporaryLevels: render.temporaryLevels, ...(render.range ?? { start: 0, end: duration, full: true }) });
@@ -406,8 +409,9 @@ export function renderRoutes(ctx: Ctx) {
         throw badRequest("invalid_export_range", "Choose at least one frame within the video.");
       body.range = { start, end };
     }
-    if (body.owner && body.kind !== "export" && (body.kind !== "full" || body.range))
-      throw badRequest("invalid_owner", "Only exports and full-cut renders accept an owner.");
+    const ownedPreview = body.kind === "segment" && body.quality === "preview";
+    if (body.owner && !ownedPreview && body.kind !== "export" && (body.kind !== "full" || body.range))
+      throw badRequest("invalid_owner", "Only exports, full-cut renders and preview segments accept an owner.");
     if (body.export && (!body.owner || (body.kind !== "export" && body.kind !== "full")))
       throw badRequest("invalid_export", "Only an owned export can be kept across a restart.");
     if (wait && c.req.raw.signal.aborted) return new Response(null, { status: 499 });

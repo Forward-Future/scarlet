@@ -64,6 +64,7 @@ it("shows all open projects in a single strip and differentiates active, waiting
 });
 
 it("uses each computer's own frame service for tab pictures and skips offline frames", async () => {
+  const reads = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("image"));
   const local = vi.spyOn(clientForDevice(), "frameUrl").mockReturnValue("/media/local/frame");
   const remote = vi.spyOn(clientForDevice("studio"), "frameUrl").mockReturnValue("/media/remote/frame");
   const poster = { mediaId: "clip", time: 5 };
@@ -71,7 +72,8 @@ it("uses each computer's own frame service for tab pictures and skips offline fr
   expect(local).toHaveBeenCalledWith("clip", 5, 96);
   expect(remote).toHaveBeenCalledTimes(1);
   expect(container.querySelectorAll("img")).toHaveLength(2);
-  expect(container.querySelector("img")?.src).toContain("priority=interactive");
+  expect(reads.mock.calls[0]?.[0]).toContain("priority=interactive");
+  expect(container.querySelector("img")?.src).toMatch(/^blob:/);
 });
 
 it("scrolls an overflowing tab strip with an ordinary wheel, leaving horizontal trackpad gestures alone", async () => {

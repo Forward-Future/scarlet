@@ -6,7 +6,7 @@ import { captionExportHasCues, captionTracks, handoffAudioTracks, handoffLosses,
 import { activeDevice, IS_MOCK } from "../../lib/client";
 import { readChoice, rememberChoice } from "../../lib/localChoice";
 import { recordCheckpoint } from "../../lib/usageCheckpoints";
-import { exportCounting, exportFailureSeen, exportFile, exportRoute, PICTURE_DONE, useExports, videoExport, type ExportFile, type ExportJob } from "../../lib/exportJobs";
+import { exportCounting, exportFailureSeen, exportJobKey, exportFile, exportRoute, PICTURE_DONE, useExports, videoExport, type ExportFile, type ExportJob } from "../../lib/exportJobs";
 import { clock, fmtBytes, lengthLabel, pct, playbackClock, remainingTimeLabel } from "../../lib/format";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
@@ -137,7 +137,8 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
   const connected = useUiStore(s => s.wsStatus === "open");
   const localDevice = useLocalComputer();
   const { project } = current;
-  const job = useExports(s => s.jobs[current.id]);
+  const jobKey = exportJobKey(current.id);
+  const job = useExports(s => s.jobs[jobKey]);
   const busy = job && "cancel" in job ? job : undefined;
   const interrupted = busy?.phase === "interrupted";
   const showingJob = interrupted || busy?.phase === "rendering" || busy?.phase === "saving";
@@ -262,7 +263,7 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
   const reused = counting && busy.reused && Math.round(busy.reused.progress * 100) >= 1 ? busy.reused : undefined;
   // An export that stopped is explained here, so the menu's mark for it goes once this is open.
   const failed = job?.phase === "failed" && fileTab(job.file.format) === tab;
-  useEffect(() => { if (failed) exportFailureSeen(current.id); }, [failed, current.id]);
+  useEffect(() => { if (failed) exportFailureSeen(jobKey); }, [failed, jobKey]);
 
   const shortSide = Math.min(width, height);
   const resolutionOptions = useMemo(() => [

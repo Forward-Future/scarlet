@@ -2,7 +2,7 @@ import { clipEnd, clipRange, findClip, firstIndex, firstIndexBy, historyLineage,
 import { framedPassage } from "./editKind.js";
 import { groupReviewEdits } from "./reviewGroups.js";
 import type { Thread } from "./threads.js";
-import { filterSupersededEdits, finishReview, matchesEdit, NAMED_SLACK, savedEditSteps, type ProjectFiles, type SavedEdit, type ThreadEdit } from "./threadEdits.js";
+import { filterSupersededEditSteps, finishReview, matchesEdit, NAMED_SLACK, savedEditSteps, type ProjectFiles, type SavedEdit, type ThreadEdit } from "./threadEdits.js";
 
 /** How far apart, in seconds on the working cut, two named edits can sit and still be the same place. */
 const SAME_PLACE = 1;
@@ -104,11 +104,32 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
   const { lineage, undone } = historyLineage(links, head.version);
   const duration = timelineDuration(head);
   if (!duration) return [];
-  const timelines = new Map<string, Timeline | undefined>();
-  const read = (version: string) => {
-    if (!timelines.has(version)) timelines.set(version, version === head.version ? head : readVersion(version));
-    return timelines.get(version);
+  // The reader already budgets decoded history across threads. Keep only the immediate
+  // working set here: a save's before/after and its applied pair. Evict its derived indexes
+  // together with the source, since each clock can retain all the clips in that version.
+  interface Source {
+    timeline: Timeline | undefined;
+    forward?: ReturnType<typeof makeTimeMap>;
+    back?: ReturnType<typeof makeTimeMap>;
+    passage?: ReturnType<typeof makeStagedCutMapper>;
+    unplayed?: TimeRange[];
+  }
+  const current: Source = { timeline: head, forward: t => t };
+  const recent = new Map<string, Source>();
+  const known = new Set([head.version]);
+  const sourceFor = (version: string): Source => {
+    if (version === head.version) return current;
+    let source = recent.get(version);
+    if (source) recent.delete(version);
+    else {
+      source = { timeline: readVersion(version) };
+      if (source.timeline) known.add(version);
+      if (recent.size >= 4) recent.delete(recent.keys().next().value!);
+    }
+    recent.set(version, source);
+    return source;
   };
+  const read = (version: string) => sourceFor(version).timeline;
   const visible = (v: string) => !undone.has(v) && (v === head.version || lineage.has(v));
   const lineageDepth = new Map<string, number>();
   const lineageList = [...lineage];
@@ -119,7 +140,7 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     if (a !== undefined && b !== undefined && a !== b) return a > b;
     return (Date.parse(other.createdAt ?? "") || 0) > (Date.parse(origin.createdAt ?? "") || 0);
   };
-  const edits = filterSupersededEdits(
+  const edits = yield* filterSupersededEditSteps(
     yield* savedEditSteps(thread, visible, read, fps, media, projectChanges),
     thread,
     visible,
@@ -147,27 +168,22 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     }
     return spans.length > 1 ? mergeRanges(spans) : spans;
   };
-  const maps = new Map<string, ReturnType<typeof makeTimeMap> | null>([[head.version, t => t]]);
-  const mapFrom = (version: string) => {
-    if (!maps.has(version)) {
-      const source = read(version);
-      maps.set(version, source ? makeTimeMap(source, head, fps) : null);
-    }
-    return maps.get(version);
+  const mapFrom = (version: string): ReturnType<typeof makeTimeMap> | undefined => {
+    // Framing can be placed directly from surviving clip IDs. Don't read its source
+    // again or build a full clock index unless there's an actual time to translate.
+    if (!known.has(version) && !read(version)) return;
+    return (time, side) => {
+      const source = sourceFor(version);
+      return source.timeline ? (source.forward ??= makeTimeMap(source.timeline, head, fps))(time, side) : null;
+    };
   };
-  const passageMaps = new Map<string, ReturnType<typeof makeStagedCutMapper>>();
   const locatePassage = (version: string, span: TimeRange) => {
-    const source = read(version);
-    if (!source) return;
-    let locate = passageMaps.get(version);
-    if (!locate) {
-      locate = makeStagedCutMapper(source, head, fps);
-      passageMaps.set(version, locate);
-    }
-    return locate(span);
+    const source = sourceFor(version);
+    if (source.timeline) return (source.passage ??= makeStagedCutMapper(source.timeline, head, fps))(span);
   };
   if (keptCalls) for (const change of thread.changes) {
     for (const choice of change.cutChoices ?? []) {
+      yield;
       if (change.state !== "approved" || choice.choice !== "keep") continue;
       const key = `${change.id}/${choice.index}`;
       if (!visible(change.appliedVersion ?? change.toVersion)) {
@@ -361,13 +377,9 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
   // edit of its own, "Added" at a single point on a red line (2026-11-14). A save that only moved the join of a cut
   // already listed revised that cut. The cut keeps its identity and its row, takes the save's sentence and reason to
   // look, and what it removed is read again from the working cut, in the clock of the version it was cut from.
-  const backMaps = new Map<string, ReturnType<typeof makeTimeMap> | null>();
   const backTo = (version: string) => {
-    if (!backMaps.has(version)) {
-      const source = read(version);
-      backMaps.set(version, source ? makeTimeMap(head, source, fps) : null);
-    }
-    return backMaps.get(version);
+    const source = sourceFor(version);
+    if (source.timeline) return source.back ??= makeTimeMap(head, source.timeline, fps);
   };
   // Where the working cut jumps in its footage. Two clips that carry on from one another are not a join.
   // Straighten audio crossfades and asymmetric join fades first so fade overhangs don't register as early joins or shorten cut gaps.
@@ -395,13 +407,9 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     return near.sort((x, y) => Math.abs(x - t) - Math.abs(y - t));
   };
   const joinNear = (t: number, slack = NAMED_SLACK) => joinsNear(t, slack)[0];
-  const unplayedCache = new Map<string, TimeRange[]>();
   const unplayedFrom = (version: string) => {
-    if (!unplayedCache.has(version)) {
-      const source = read(version);
-      unplayedCache.set(version, source ? unplayedRanges(source, head, fps) : []);
-    }
-    return unplayedCache.get(version)!;
+    const source = sourceFor(version);
+    return source.unplayed ??= source.timeline ? unplayedRanges(source.timeline, head, fps) : [];
   };
   const removedAt = (cut: ThreadEdit, join: number): TimeRange | undefined => {
     const { version, removed } = cut.beforeCut!;
@@ -627,8 +635,14 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     cut.range = flagged.end > flagged.start ? flagged : withHandles(flagged, 1.5, duration);
     cut.reviewRange = flagged;
   };
-  const gone = new Set(result.filter(edit => edit.beforeCut && edit.at !== undefined && playsAgain(edit)));
+  const gone = new Set<ThreadEdit>();
+  for (const edit of result) {
+    if (!edit.beforeCut || edit.at === undefined) continue;
+    yield;
+    if (playsAgain(edit)) gone.add(edit);
+  }
   for (const cut of gone) {
+    yield;
     if (!cut.check) continue;
     const passage = survivingFlag(cut);
     if (!passage && !cut.reviewRef && pendingCutReview(cut)) continue;
@@ -661,7 +675,7 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
   type Footage = { mediaId: string; start: number; end: number };
   type RemovedPiece = Footage & { clip: MediaClip };
   type MediaPiece = MediaClip & { end: number };
-  const piecesCache = new Map<Timeline, MediaPiece[][]>();
+  const piecesCache = new WeakMap<Timeline, MediaPiece[][]>();
   const piecesOf = (timeline: Timeline) => {
     let cached = piecesCache.get(timeline);
     if (!cached) {
@@ -827,6 +841,7 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
       && visible(other.appliedVersion ?? other.toVersion) && isAfter(other, origin));
   };
   for (const cut of adrift) {
+    yield;
     const spot = nearest(cut, spots);
     if (!spot) continue;
     const ownCutAtSpot = listed.some(other => other.beforeCut && other.at !== undefined && !other.rejected && spotAt(other.at, other) === spot);
@@ -842,6 +857,7 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     listed.push(placed);
   }
   for (const cut of listed) {
+    yield;
     if (!cut.beforeCut || cut.at === undefined || cut.rejected || spotAt(cut.at, cut)) continue;
     const spot = nearest(cut, spots, cut.at);
     if (spot) moveTo(cut, spot);
@@ -917,6 +933,7 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
   // out: the cut before it takes its sentence and its reason to look.
   const atJoin = new Map<Spot, ThreadEdit[]>();
   for (const cut of listed) {
+    yield;
     const spot = cut.beforeCut && cut.at !== undefined && !cut.rejected ? spotAt(cut.at, cut) : undefined;
     if (spot) atJoin.set(spot, [...atJoin.get(spot) ?? [], cut]);
   }
@@ -928,6 +945,7 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     folded.add(from);
   };
   for (const [spot, cuts] of atJoin) {
+    yield;
     const skipped = Math.max(...spot.gaps.map(gap => gap.end - gap.start));
     let left = skipped, last: ThreadEdit | undefined;
     // Of the saves that reshaped it, one that asks for a look is read last, so its words and its reason stay together.
@@ -993,6 +1011,7 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     return spot?.side !== "both" || (outAt(cut, spot)?.seconds ?? 0) < length(removed) - halfFrame;
   };
   for (const edit of listed) {
+    yield;
     if (folded.has(edit) || !staleJoin(edit)) continue;
     const passage = survivingFlag(edit);
     if (passage) reviewPassage(edit, passage);
@@ -1008,6 +1027,7 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
   const stretchOf = (edit: ThreadEdit) => edit.at !== undefined ? { start: edit.at, end: edit.at } : edit.range;
   const others = listed.filter(edit => !folded.has(edit) && !quietly.has(edit) && !edit.rejected);
   for (const edit of listed) {
+    yield;
     if (!quietly.has(edit) || folded.has(edit) || edit.marker || edit.elsewhere || edit.previous.length) continue;
     if (edit.check) {
       const own = stretchOf(edit), spans = (other: ThreadEdit, slack: number) => {

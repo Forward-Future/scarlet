@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { setImmediate as yieldToEditor } from "node:timers/promises";
+import { readReview } from "./reviewProjection.js";
 import { buildPromptParts, type EarlierRequest } from "@scarlet/mcp/prompt";
 import { taskCapabilities, cutText, finishReview, harnessResumes, wellFormed, isAsideTask, isHandOff, isImageGenerate, isLearnFromVideo, isLayerCheck, isLearningCheck, isListenCheck, isProjectEditTask, isRejectRequest, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, taskRunKind, workspaceCapabilities, type Skill, type Task, type TaskPrompt } from "@scarlet/shared";
 import type { Change, Project } from "@scarlet/timeline";
@@ -59,17 +59,7 @@ export function taskPrompt(...args: Parameters<typeof promptSteps>) {
 /** The host may ask for hundreds of past edits while the editor is playing a review.
  * Use the library's 12 ms budget between turns. No transaction spans a pause. */
 export async function hostTaskPrompt(...args: Parameters<typeof promptSteps>) {
-  const steps = promptSteps(...args);
-  let deadline = 0;
-  let step = steps.next();
-  while (!step.done) {
-    if (performance.now() >= deadline) {
-      await yieldToEditor();
-      deadline = performance.now() + 12;
-    }
-    step = steps.next();
-  }
-  return step.value;
+  return readReview(promptSteps(...args));
 }
 
 /**

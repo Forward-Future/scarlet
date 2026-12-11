@@ -262,3 +262,25 @@ it("reloads the grid preview when another mix has the same head at a different s
   expect(api.workspace).toHaveBeenCalledTimes(2);
   expect(host.querySelector<HTMLElement>(".grid-preview-picture")!.style.getPropertyValue("--picture-aspect")).toBe(String(1080 / 1920));
 });
+
+it("retries a failed grid poster on reconnect without reloading a healthy workspace", async () => {
+  fetchFrame.mockRejectedValueOnce(new Error("Network disconnected"));
+  await show({ revision: previewRevision(project) });
+  expect(host.textContent).toContain("Preview unavailable");
+  expect(fetchFrame).toHaveBeenCalledTimes(1);
+  await act(async () => { window.dispatchEvent(new Event("scarlet:reconnected")); });
+  expect(fetchFrame).toHaveBeenCalledTimes(2);
+  expect(api.workspace).toHaveBeenCalledOnce();
+  expect(host.textContent).not.toContain("Preview unavailable");
+});
+
+it("shares the two still connections across grid posters and frees a turn on failure", async () => {
+  let fail!: () => void;
+  fetchFrame.mockImplementationOnce(() => new Promise((_, reject) => { fail = () => reject(new Error("Offline")); }));
+  await act(async () => root.render(<>
+    {[1, 2, 3, 4].map(time => <GridPreview key={time} {...props} initialTime={time} />)}
+  </>));
+  expect(fetchFrame).toHaveBeenCalledTimes(2);
+  await act(async () => fail());
+  expect(fetchFrame).toHaveBeenCalledTimes(3);
+});

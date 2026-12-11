@@ -2,7 +2,9 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ScarletApiError } from "@scarlet/shared";
 import { timelineFromKeepRanges } from "@scarlet/timeline";
+import { api } from "../../lib/client";
 import { startAppLog, stopAppLog } from "../../lib/appLog";
 import * as cutStream from "../../lib/cutStream";
 import * as timelineCache from "../../lib/timelineCache";
@@ -72,6 +74,29 @@ it("plays a short passage of the earlier version as one prepared section", async
   await show(before({ timeline, range: { start: 2, end: 6 } }));
   expect(open).not.toHaveBeenCalled();
   expect(requestRender).toHaveBeenCalledWith(expect.objectContaining({ kind: "segment", version: timeline.version, range: { start: 2, end: 6 } }));
+});
+
+it.each([true, false])("releases only this Before request, including a late reply (late=%s)", async late => {
+  const release = vi.spyOn(api, "releaseRender").mockResolvedValue(undefined);
+  let ready!: () => void;
+  requestRender.mockReturnValue(new Promise(resolve => { ready = () => resolve({ id: "rnd_before", state: "queued" }); }));
+  await show(before({ timeline, range: { start: 2, end: 6 } }));
+  const owner = requestRender.mock.calls[0]![0].owner;
+  expect(owner).toEqual(expect.any(String));
+  if (!late) await act(async () => ready());
+  expect(release).not.toHaveBeenCalled();
+  await act(async () => root.render(null));
+  if (late) await act(async () => ready());
+  expect(release.mock.calls).toEqual([["rnd_before", owner]]);
+});
+
+it("can still load Before from an older linked computer that rejects segment owners", async () => {
+  requestRender.mockRejectedValueOnce(new ScarletApiError(400, "invalid_owner", "Unsupported"));
+  await show(before({ timeline, range: { start: 2, end: 6 } }));
+  expect(requestRender).toHaveBeenCalledTimes(2);
+  const { owner, ...original } = requestRender.mock.calls[0]![0];
+  expect(owner).toEqual(expect.any(String));
+  expect(requestRender.mock.calls[1]![0]).toEqual(original);
 });
 
 it("prepares enough Before footage to hear a brief audio edit in context", async () => {

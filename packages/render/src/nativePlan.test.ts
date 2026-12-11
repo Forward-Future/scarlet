@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createProject, emptyTimeline, makeMediaClip, makeTrack, Transform, type MediaClip } from "@scarlet/timeline";
+import { applyOps, createProject, emptyTimeline, makeMediaClip, makeTrack, Transform, type MediaClip } from "@scarlet/timeline";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { resolveFfmpeg, runCapture } from "./exec.js";
 import { buildFilterGraph } from "./graph.js";
@@ -46,6 +46,17 @@ function expectedFrame(layer: NativeLayer | undefined) {
 }
 
 describe("native picture clock", () => {
+  it("keeps a foreground clip above both halves of a split background in stills and exports", async () => {
+    const { timeline, plan, reference } = fixture(makeMediaClip("camera", 0, 5, 0, { id: "base" }),
+      makeMediaClip("camera", 0, 3, 1, { id: "foreground" }));
+    const split = applyOps(timeline, [{ op: "splitClip", clipId: "base", at: 2.5, newClipId: "tail" }]);
+    timeline.tracks = split.tracks;
+    for (const [start, count] of [[2.4, 8], [3, 1]] as const) {
+      const result = await plan({ start, count });
+      expect(result?.frames.map(frame => expectedFrame(frame.at(-1)))).toEqual(await reference(start, count));
+    }
+  });
+
   it("only considers AVC sources at their original dimensions for copy", async () => {
     const { plan } = fixture(makeMediaClip("camera", 0, 4, 0));
     expect((await plan({ count: 3 }))?.hasAvcSource).toBe(true);

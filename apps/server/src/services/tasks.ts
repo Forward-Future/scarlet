@@ -31,6 +31,7 @@ import type { Ctx } from "../context.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { latestAttempt } from "./changes/common.js";
 import { checkSpokenInstructions } from "./instructionCheck.js";
+import type { ReviewProjection } from "./reviewProjection.js";
 import { checkWatchReviews } from "./watchReviewCheck.js";
 import { now } from "../db.js";
 import { badRequest, conflict } from "../errors.js";
@@ -462,7 +463,7 @@ function holdFailingQueue(ctx: Ctx, task: Task) {
   ctx.db.afterCommit(() => ctx.log(`[task] queue_paused project=${logId(task.projectId)} reason=rapid_failures count=${waiting.length}`));
 }
 
-export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, deferredSuggestion?: string): Task {
+export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, deferredSuggestion?: string, prepared?: ReviewProjection): Task {
   if (FINISHED_TASK.has(task.state)) {
     throw conflict("task_finished", `task is already ${task.state}`);
   }
@@ -631,7 +632,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   skillEditEnded(ctx, saved);
   if (isLayerCheck(saved)) saveLayers(ctx, saved);
   checkSpokenInstructions(ctx, saved, instructionChanges);
-  checkWatchReviews(ctx, saved);
+  checkWatchReviews(ctx, saved, prepared);
   // A follow-up queued behind this task in its thread can start now.
   ctx.bus.taskQueued({ taskId: saved.id, projectId: saved.projectId });
   // A skill's page says how its own request went, and a learning check says nothing.

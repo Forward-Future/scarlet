@@ -573,3 +573,34 @@ it("includes project total and cache sizes on GET /projects and GET /projects/:i
   const detail = await (await api("GET", `/projects/${project.id}`)).json() as { summary: ProjectSummary };
   expect(detail.summary).toMatchObject({ sizeBytes: 17_000, cacheBytes: 5_000 });
 });
+
+it("lists cuts without saving Before versions and prepares only the opened cut's neighborhood", async () => {
+  const { ctx } = workspace;
+  let base = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 180 }]), { parent: null });
+  for (let i = 0; i < 5; i++) {
+    const id = "cut" + i;
+    const cut = { op: "rippleDelete", start: 5 + 20 * i, end: 6 + 20 * i } as const;
+    const applied = storeVersion(ctx, project.id, applyOps(base, [cut]), { parent: base.version, changeId: id });
+    ctx.repos.changes.put(Change.parse({ id, threadId: "pass", projectId: project.id, state: "approved",
+      author: { type: "agent", name: "Scarlet" }, description: "Trim silence", createdAt: "2026-01-01T00:00:0" + i + "Z",
+      fromVersion: base.version, toVersion: applied.version, ops: [cut],
+      timelineEdits: [{ label: "Cut " + i, range: { start: cut.start, end: cut.end } }] }));
+    base = applied;
+  }
+  const head = storeVersion(ctx, project.id, { ...base, audioEffects: [{ type: "limiter", params: { limitDb: -1 }, enabled: true }] },
+    { parent: base.version });
+  ctx.repos.projects.update(project.id, { head: head.version });
+  const path = "/projects/" + project.id;
+  const inserts = vi.spyOn(ctx.repos.versions, "insert");
+  const read = await (await api("POST", path + "/thread-edits", { threads: ["pass"], before: "list" })).json();
+  expect(read.lists.pass).toHaveLength(5);
+  expect(read.lists.pass.every((e: { comparisonPending?: boolean }) => e.comparisonPending)).toBe(true);
+  expect(inserts).not.toHaveBeenCalled();
+  const chosen = await (await api("GET", path + "/threads/pass/edits?changeId=cut2&spot=0")).json();
+  expect(chosen.edits.filter((e: { comparisonPending?: boolean }) => e.comparisonPending)).toHaveLength(4);
+  expect(inserts).toHaveBeenCalledTimes(1);
+  const opened = chosen.edits[2];
+  expect(opened.savedCut).toEqual(read.lists.pass[2].beforeCut);
+  expect(ctx.repos.versions.get(project.id, opened.beforeCut.version)?.timeline.audioEffects).toEqual(head.audioEffects);
+  expect((await (await api("GET", path + "/threads/pass/edits")).json()).edits[2]).toEqual(opened);
+});
