@@ -235,7 +235,8 @@ describe("choosing a transcription provider", () => {
     // Two slow readings in a row on this computer: this dictation is read as before, and the smaller one is fetched for the next.
     const speed = dictationSpeed(join(dir, "dictation-speed.json"));
     speed.noteLarge(SLOW_MS + 1);
-    speed.noteLarge(SLOW_MS + 1);
+    // Flush the speed record before teardown removes the temporary library.
+    await speed.noteLarge(SLOW_MS + 1);
     await dictate(pc.ctx);
     expect(runs.at(-1)!.model).toBe("large.bin");
     expect(fetched).toEqual(["large", "large", "small", "large"]);
