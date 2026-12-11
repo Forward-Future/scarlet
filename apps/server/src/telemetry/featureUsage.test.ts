@@ -82,6 +82,7 @@ it.each([
   ["POST", "/tasks/t1/complete"],
   ["POST", "/projects/p1/renders"],
   ["POST", "/projects/p1/renders/priority"],
+  ["POST", "/projects/p1/headless-export"],
   ["POST", "/hosts/register"],
   ["PUT", "/devices/tailnet-peers"],
   ["POST", "/devices/receive"],
@@ -130,6 +131,8 @@ const NOT_FEATURES = new Set([
   "POST /hosts/register", "POST /hosts/:x/heartbeat", "POST /hosts/:x/claim", "POST /hosts/quota/refresh",
   "POST /projects/:x/tasks", "POST /tasks/:x/complete", "POST /projects/:x/renders", "DELETE /renders/:x/owners/:x",
   "POST /projects/:x/renders/priority",
+  // A headless script gets a streaming response before its file is saved. Do not count it as an editor action.
+  "POST /projects/:x/headless-export",
   "POST /usage-checkpoints", "POST /projects/:x/edit-reviews", "POST /projects/:x/thread-edits",
   // Local imports record media.added. Keep permission choices and grant revocations private.
   "POST /projects/:x/media/find-local", "POST /projects/:x/media/import-match",
