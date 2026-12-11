@@ -252,7 +252,14 @@ export function failureReason(error: unknown): string {
   return line.slice(0, 300);
 }
 
+/** Allow slow seeks and two seconds per source second for a continuous picture read. */
+export function hardwarePictureTimeout(seconds = 0) {
+  return 15_000 + Math.ceil(2_000 * seconds);
+}
+
 export interface CaptureOptions {
+  /** Limit only accelerated picture reads whose caller can retry on the CPU. */
+  hardwareTimeoutMs?: number;
   /** Bounded input produced by the renderer, such as a set of thumbnails. */
   stdin?: Buffer;
   /** Consume stdout incrementally instead of retaining it in the result buffer. */
@@ -460,6 +467,17 @@ export function runCapture(bin: string, args: string[], opts: CaptureOptions = {
         failure = reason;
         child.kill("SIGKILL");
       };
+      // A decoder can hang without closing either pipe. Wait for the child to actually
+      // close before handing its slot to the CPU. A caller cancellation still wins.
+      const deadline = opts.hardwareTimeoutMs;
+      if (deadline && args.includes("-hwaccel")) {
+        const timeout = setTimeout(() => {
+          const message = `Hardware picture read timed out after ${logElapsed(deadline)}`;
+          logRender(() => `[render] ${message}`, "picture-timeout");
+          stop(new FfmpegError(message, bin, args, null, "", true, "SIGKILL"));
+        }, deadline).unref();
+        child.once("close", () => clearTimeout(timeout));
+      }
       child.stdout!.on("data", (chunk: Buffer) => {
         if (failure || opts.signal?.aborted) return;
         outBytes += chunk.length;
