@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { fullRenderContext, ScarletApiError, type PlaybackCacheStatus, type Render } from "@scarlet/shared";
 import type { Project } from "@scarlet/timeline";
 import { api } from "../../lib/client";
-import { selectRender, useProjectStore } from "../../stores/project";
+import { selectHeadRender, selectRender, useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { renderCompletion } from "../../lib/renderCompletion";
 import { errorName } from "../../lib/appLog";
@@ -32,7 +32,15 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
   const id = project.id;
   const sourceRevision = useProjectStore(s => mediaId && s.current?.id === id ? s.current.sourcePreviewRevisions?.[mediaId] : undefined);
   const key = mediaId ? JSON.stringify([id, mediaId, settingsRevision]) : version ? (hdrPreview ? "hdr:" : "") + settingsRevision + fullRenderContext({ ...project, head: version }) : "";
-  const [result, setResult] = useState<{ key: string; cache: Cache }>();
+  // A returning tab already knows its finished movie. Open that file directly instead of
+  // starting a stream and swapping players as soon as the fresh lookup below confirms it.
+  const [result, setResult] = useState<{ key: string; cache: Cache } | undefined>(() => {
+    if (!automatic || !version || mediaId || hdrPreview || version !== project.head) return;
+    const current = useProjectStore.getState().current;
+    if (current?.id !== id || (current.renderSettingsRevision ?? 0) !== settingsRevision) return;
+    const render = selectHeadRender({ ...current, project }, "preview");
+    if (render?.state === "done" && !render.hdrPreview) return { key, cache: renderStatus(render) };
+  });
   const start = useRef<() => void>(() => {});
   useEffect(() => {
     if (!key) return;

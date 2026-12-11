@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { create } from "zustand";
 import { brollSectionForEdit, isAddRequest, isRejectRequest, matchesEdit, stretchesContiguous, threadEditList, type BrollSection, type EditRef, type KeptCallRanges, type Task, type Thread, type ThreadEdit } from "@scarlet/shared";
 import type { TimeRange } from "@scarlet/timeline";
 import { requestThreadEdits, useThreadEditKey } from "./threadEditRequest";
+import { ProjectDeskContext } from "../shell/ProjectDeskContext";
 import { reviewKey, useKeepState } from "../../lib/keptEdits";
 import { samePlace } from "../../lib/editMoments";
 import { isActiveTask, isWorkingTask } from "../../lib/taskRun";
@@ -10,6 +11,9 @@ import { useProjectStore } from "../../stores/project";
 import { useShownCutStore } from "../../stores/shownCut";
 
 export type ListedEdit = Omit<ThreadEdit, "at">;
+
+type LoadedList = { key: string; threadId: string; edits?: ThreadEdit[]; keptCalls?: KeptCallRanges; head?: string };
+const MAX_TAB_LISTS = 256;
 
 /**
  * A thread's edits as the timeline numbers them: the engine's list for the working cut, which leaves out
@@ -29,11 +33,16 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
   const projectChanges = useProjectStore(s => s.current?.changes);
   // An edit another request made counts here once this request flagged it.
   const applied = !!thread?.changes.some(c => c.state === "approved") || !!thread?.flagged?.length;
-  // Only the first read on entry can leave the column counting conversations in place of edits.
-  // Later refreshes keep the list already on screen.
-  const [opening, setOpening] = useState(() => applied && !!head);
+  const cache = useContext(ProjectDeskContext)?.cache;
   const key = useThreadEditKey(projectId, head, thread);
-  const [loaded, setLoaded] = useState<{ key: string; threadId: string; edits?: ThreadEdit[]; keptCalls?: KeptCallRanges; head?: string }>();
+  const [loaded, setLoaded] = useState<LoadedList | undefined>(() => {
+    // A tab restores the engine's exact list for this cut and its flags, then checks it again below.
+    if (!applied || !thread || !head) return;
+    const saved = cache?.forProject(projectId).threadEdits.get(key);
+    if (saved?.version === head) return { key, threadId: thread.id, edits: saved.edits, keptCalls: saved.keptCalls, head };
+  });
+  // Only an uncached first read can leave the column counting conversations in place of edits.
+  const [opening, setOpening] = useState(() => applied && !!head && !loaded);
   // The read last asked for. While the list isn't needed it stays the one asked for, so nothing is read again,
   // unless the request itself changed: only a new working cut is waited out.
   const own = useThreadEditKey(projectId, null, thread);
@@ -43,9 +52,18 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
     if (!head || !applied || !thread) return;
     asked.current = { key, own };
     let live = true;
-    requestThreadEdits(key, projectId, thread.id).then(({ edits, version, keptCalls }) => {
-      if (live) setOpening(false);
-      if (live && version === head) setLoaded({ key, threadId: thread.id, edits, head: version, keptCalls });
+    requestThreadEdits(key, projectId, thread.id).then(result => {
+      if (!live) return;
+      setOpening(false);
+      if (result.version !== head) return;
+      const lists = cache?.forProject(projectId).threadEdits;
+      if (lists) {
+        // New cuts give every thread a new key. Keep only recent lists in this tab.
+        lists.delete(key);
+        lists.set(key, result);
+        if (lists.size > MAX_TAB_LISTS) lists.delete(lists.keys().next().value!);
+      }
+      setLoaded({ key, threadId: thread.id, edits: result.edits, head, keptCalls: result.keptCalls });
     }, () => {
       if (live) setOpening(false);
       // The saved list stands in, but only when there is no list of this request's from the engine already: that one

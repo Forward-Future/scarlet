@@ -20,6 +20,7 @@ import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { DialogSurface, EmptyState, ErrorState, InlineError, Loading, Modal } from "../ui/primitives";
+import { ProjectDeskContext } from "./ProjectDeskContext";
 import { LibraryOpen } from "./openFromLibrary";
 import { BootSplash, startup } from "./BootSplash";
 import { DesktopAgents } from "./DesktopSettings";
@@ -285,6 +286,7 @@ function useRemoteReconnect(args: {
 export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
   const { id = "" } = useParams();
   const prepared = useContext(LibraryOpen);
+  const cache = useContext(ProjectDeskContext)?.cache;
   const load = useProjectStore((s) => s.load);
   const status = useProjectStore((s) => s.status);
   const error = useProjectStore((s) => s.error);
@@ -382,8 +384,9 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
     return () => { live = false; window.clearInterval(timer); };
   }, [opened, remoteDevice, wsStatus]);
 
-  useEffect(() => {
-    if (id && !prepared?.claim(id)) void (switching ? load(id, 0, true) : load(id));
+  // Restore a visited tab before the first paint of its selected tab button.
+  useLayoutEffect(() => {
+    if (id && !prepared?.claim(id)) void (switching ? load(id, 0, { workspace: cache?.forProject(id).workspace }) : load(id));
     return () => {
       leaveProject(id);
       clearAttachmentPreviews(id);

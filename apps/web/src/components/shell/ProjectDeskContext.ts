@@ -1,9 +1,11 @@
 import { createContext, type ReactNode } from "react";
+import type { ProjectTabCache } from "../../stores/projectTabCache";
 
 export type RailStatus = { id: string; need: number; working: boolean };
 
 /** The workspace also runs without tabs in standalone reviews. */
 export const ProjectDeskContext = createContext<{
+  cache?: ProjectTabCache;
   singleProjectMenu?: ReactNode;
   expandGrid?: () => void;
   returnToGrid?: () => void;

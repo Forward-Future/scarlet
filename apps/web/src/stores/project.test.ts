@@ -224,7 +224,7 @@ it("reads a new tab's history alongside the cut without losing updates received 
   const tasks = vi.spyOn(api, "tasks").mockResolvedValue({ tasks: [{ ...task, state: "running" }] });
   vi.spyOn(api, "changes").mockResolvedValue({ changes: [] });
   vi.spyOn(api, "notes").mockResolvedValue({ notes: [] });
-  const done = initial.load(id, 0, true);
+  const done = initial.load(id, 0, {});
   expect(tasks).toHaveBeenCalledWith(id, undefined, "conversation");
   expect(useProjectStore.getState().current?.id).toBe(project.id);
   initial.applyEvent({ type: "task.updated", projectId: id, task: { ...task, state: "done" } });
@@ -1862,4 +1862,53 @@ it("keeps the timeline it has when the project is read again and the video hasn'
   read.mockResolvedValue({ project: { ...project, head: "moved-on" }, timeline: moved });
   await initial.load(PRJ);
   expect(useProjectStore.getState().current!.timeline).toBe(moved);
+});
+
+it("restores the cut and its edits together and keeps new decisions over a late tab refresh", async () => {
+  const { db, current } = open();
+  const task = db.tasks.find(t => t.projectId === PRJ && t.kind === "edit")!;
+  const saved = { ...current, tasks: [task], changes: db.changes.filter(c => c.projectId === PRJ), loadRevision: 0 };
+  useProjectStore.setState({ current: null });
+  let finish!: () => void;
+  vi.spyOn(api, "workspace").mockImplementation(() => new Promise(resolve => {
+    finish = () => resolve({ project: saved.project, timeline: structuredClone(saved.timeline) });
+  }));
+  vi.spyOn(api, "tasks").mockResolvedValue({ tasks: [task] });
+  vi.spyOn(api, "changes").mockResolvedValue({ changes: saved.changes });
+  vi.spyOn(api, "notes").mockResolvedValue({ notes: [] });
+  const done = initial.load(PRJ, 0, { workspace: saved });
+  expect(store().timeline).toBe(saved.timeline);
+  expect(store().changes).toBe(saved.changes);
+  expect(store().reviewStatus).toBeUndefined();
+  const activation = store().loadRevision;
+  const changed = { ...task, state: "done" as const, summary: "Updated during the switch" };
+  initial.applyEvent({ type: "task.updated", projectId: PRJ, task: changed });
+  const created = { ...task, id: "task_new" };
+  vi.spyOn(api, "createTask").mockResolvedValue({ task: created });
+  await initial.createTask(PRJ, { kind: "edit", agent: task.agent, instruction: "Keep this new request" });
+  finish();
+  await done;
+  expect(store().tasks).toEqual([changed, created]);
+  expect(store().timeline).toBe(saved.timeline);
+  expect(store().loadRevision).toBe(activation);
+});
+
+it("refreshes changed source media without reopening an unchanged preview on a tab return", async () => {
+  const { db, current } = open();
+  const keys = { context: fullRenderContext(current.project), preview: "preview", delivery: "delivery" };
+  const saved = { ...current, fullRenderKeys: keys, renders: db.renders, renderSettingsRevision: 4 };
+  const workspace = vi.spyOn(api, "workspace");
+  vi.spyOn(api, "tasks").mockResolvedValue({ tasks: [] });
+  vi.spyOn(api, "changes").mockResolvedValue({ changes: [] });
+  vi.spyOn(api, "notes").mockResolvedValue({ notes: [] });
+  for (const changed of [false, true]) {
+    useProjectStore.setState({ current: null });
+    const project = structuredClone(current.project);
+    if (changed) project.media[0]!.path += ".replacement";
+    workspace.mockResolvedValueOnce({ project, timeline: structuredClone(current.timeline) });
+    await initial.load(PRJ, 0, { workspace: saved });
+    expect(store().fullRenderKeys).toBe(changed ? undefined : keys);
+    expect(store().renderSettingsRevision).toBe(changed ? 5 : 4);
+    expect(store().media[0]!.path).toBe(project.media[0]!.path);
+  }
 });

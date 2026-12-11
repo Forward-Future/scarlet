@@ -590,3 +590,25 @@ function describeLiveEditIntegration() {
     }
   });
 }
+
+it("restores a paused tab's exact poster without requesting it again or borrowing the outgoing clock", async () => {
+  const tab = {};
+  const fetchFrame = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response("tab A")).mockImplementation(() => new Promise(() => {}));
+  vi.stubGlobal("fetch", fetchFrame);
+  const urls = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:paused");
+  const showTab = (at: number) => act(async () => root.render(<CutStream project={project} timeline={timeline}
+    version="paused-tab" onStart={onStart} tab={tab} openingTime={at} />));
+  await showTab(8);
+  expect(new URL(String(fetchFrame.mock.calls[0]![0])).searchParams.get("frame")).toBe(String(Math.floor(8 * project.settings.fps)));
+  expect(posterOf()).toBe("blob:paused");
+  await act(async () => root.render(null));
+  usePlayerStore.setState({ time: 21 });
+  await showTab(8);
+  expect(posterOf()).toBe("blob:paused");
+  expect(urls.mock.calls[1]![0]).toBe(urls.mock.calls[0]![0]);
+  expect(fetchFrame).toHaveBeenCalledTimes(1);
+  await act(async () => root.render(null));
+  await showTab(18);
+  expect(posterOf()).toBeNull();
+  expect(fetchFrame).toHaveBeenCalledTimes(2);
+});

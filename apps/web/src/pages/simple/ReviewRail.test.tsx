@@ -5,6 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildThreads, Task, type ThreadEdit } from "@scarlet/shared";
 import { AimHostContext } from "../../components/review/AimRow";
 import { QueuedImg, STILL_CONNECTIONS } from "../../components/review/QueuedImg";
+import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
+import { ProjectTabCache } from "../../stores/projectTabCache";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import type { ConversationList } from "./Conversations";
@@ -58,6 +60,35 @@ const report = (store: RailStore, open?: number) => store.report("t1", {
 });
 const show = (store: RailStore, open = { working: false, done: false }) =>
   act(async () => root.render(<ReviewRail projectId={PRJ} conversations={emptyConversations()} store={store} open={open} onOpen={() => {}} />));
+
+it("skips the entry fades of a restored tab without stopping live activity or later arrivals", async () => {
+  const store = new RailStore();
+  report(store);
+  const cache = new ProjectTabCache();
+  cache.remember(useProjectStore.getState().current!);
+  const desk = { cache, reportStatus: vi.fn(), leavingForLibrary: vi.fn() };
+  const render = (done: boolean) => act(async () => root.render(
+    <ProjectDeskContext.Provider value={desk}>
+      <ReviewRail projectId={PRJ} conversations={emptyConversations()} store={store}
+        open={{ working: false, done }} onOpen={vi.fn()} />
+    </ProjectDeskContext.Provider>,
+  ));
+  await render(true);
+  const animations = ["polish-rise-in", "polish-fade-in", "review-poster-shimmer-cw"]
+    .map(animationName => ({ animationName, finish: vi.fn() }));
+  const rail = container.querySelector(".review-rail")!;
+  const getAnimations = vi.fn(() => animations);
+  Object.defineProperty(rail, "getAnimations", { value: getAnimations });
+  act(() => { vi.advanceTimersByTime(32); });
+  expect(getAnimations).toHaveBeenCalledWith({ subtree: true });
+  expect(animations.map(a => a.finish.mock.calls.length)).toEqual([1, 1, 0]);
+  await render(false);
+  await render(true);
+  act(() => { vi.advanceTimersByTime(32); });
+  expect(getAnimations).toHaveBeenCalledOnce();
+  store.dispose();
+});
+
 it("shares one report link below Working until all delayed requests advance", async () => {
   vi.stubGlobal("__TAURI_INTERNALS__", {});
   const tasks = ["one", "two"].map((id): Task => ({ ...buildDb().tasks[0]!, id, state: "running", changeIds: [], instruction: id }));

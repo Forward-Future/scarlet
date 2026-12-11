@@ -12,6 +12,7 @@ import type { JoinClock } from "../../lib/joinClock";
 import { failureReason } from "../../lib/threads";
 import { useProjectStore } from "../../stores/project";
 import { usePlayerStore } from "../../stores/player";
+import type { ProjectTabState } from "../../stores/projectTabCache";
 import { hasHeldBackUpdate, holdFrameForResync, registerLivePlayer, useCaughtUpStore } from "../../stores/shownCut";
 import { Icon } from "../ui/primitives";
 import { timelineHdr } from "./hdrPreview";
@@ -22,7 +23,10 @@ import { holdBeforeRelease } from "./useMonitorPicture";
 /** What the picture says when the reason it couldn't play is a command, a path or a code. */
 const COULDNT_PLAY = "Couldn’t play the video.";
 
-export function CutStream({ project, timeline, version, onStart, proposed = false, joins, parkedAt }: { project: Project; timeline: Timeline; version: string; onStart(): void; proposed?: boolean; joins?: JoinClock; parkedAt?: number }) {
+export function CutStream({ project, timeline, version, onStart, proposed = false, joins, parkedAt, tab, openingTime }: {
+  project: Project; timeline: Timeline; version: string; onStart(): void; proposed?: boolean; joins?: JoinClock; parkedAt?: number;
+  tab?: Pick<ProjectTabState, "poster">; openingTime?: number;
+}) {
   const video = useRef<HTMLVideoElement>(null);
   const parkedFrame = useRef<number>(undefined);
   const wasActive = useRef(false);
@@ -43,7 +47,7 @@ export function CutStream({ project, timeline, version, onStart, proposed = fals
   const [status, setStatus] = useState<"idle" | "waiting" | "ready">("idle");
   const [preroll, setPreroll] = useState<AbortSignal>();
   const [prerollProgress, setPrerollProgress] = useState<{ done: number; total: number }>();
-  const poster = usePoster(video, project, parkedAt === undefined ? timeline : undefined, version, formatKey, joins);
+  const poster = usePoster(video, project, parkedAt === undefined ? timeline : undefined, version, formatKey, joins, tab, openingTime);
   const [error, setError] = useState<string>();
 
   const session = useRef<ReturnType<typeof openCutStream>>(undefined);
@@ -369,10 +373,13 @@ let shownPoster: { project: string; branch: string; time: number; picture: Blob 
  * frame, so the picture changed while the editor watched it paused, each time a pass saved (2026-11-20). A new
  * version shows the last picture until its own is in, so a save doesn't flash the monitor black.
  */
-function usePoster(video: React.RefObject<HTMLVideoElement | null>, project: Project, timeline: Timeline | undefined, version: string, formatKey: string, joins?: JoinClock) {
+function usePoster(video: React.RefObject<HTMLVideoElement | null>, project: Project, timeline: Timeline | undefined, version: string,
+  formatKey: string, joins?: JoinClock, tab?: Pick<ProjectTabState, "poster">, openingTime?: number) {
   const branch = project.branch ?? "main";
+  const revision = useProjectStore(s => tab && s.current?.id === project.id ? s.current.renderSettingsRevision : undefined);
   const wanted = useMemo(() => {
-    const time = usePlayerStore.getState().time;
+    // The old tab still owns the shared clock until its layout cleanup runs.
+    const time = openingTime ?? usePlayerStore.getState().time;
     // A hidden decoder warms its own lead-in. A poster of the visible player's time would never be seen.
     if (!timeline) return { time, url: undefined };
     const at = joins ? joins.toMedia(time) : time;
@@ -381,11 +388,16 @@ function usePoster(video: React.RefObject<HTMLVideoElement | null>, project: Pro
     const frame = last >= 0 ? cutFrameUrl(project, { ...timeline, version }, Math.max(0, Math.min(at, last)), true, true) : undefined;
     return { time, url: interactiveFrameUrl(frame) };
   }, [timeline, version, formatKey, branch]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [picture, setPicture] = useState(() => wanted.url && shownPoster?.project === project.id && shownPoster.branch === branch && Math.abs(shownPoster.time - wanted.time) < 1e-3
-    ? shownPoster.picture : undefined);
+  const [picture, setPicture] = useState(() => {
+    if (!wanted.url) return;
+    if (tab) return tab.poster?.url === wanted.url && tab.poster.revision === revision ? tab.poster.picture : undefined;
+    if (shownPoster?.project === project.id && shownPoster.branch === branch && Math.abs(shownPoster.time - wanted.time) < 1e-3) return shownPoster.picture;
+  });
   const { url, time } = wanted;
   useEffect(() => {
     if (!url) return setPicture(undefined);
+    // A relink can replace the footage without changing the version or frame URL.
+    if (tab?.poster?.url === url && tab.poster.revision === revision) return setPicture(tab.poster.picture);
     // A decoded video no longer shows its poster. Give the connection back to playback.
     const el = video.current;
     if (el && el.readyState >= 2) return;
@@ -394,14 +406,15 @@ function usePoster(video: React.RefObject<HTMLVideoElement | null>, project: Pro
     el?.addEventListener("loadeddata", cancel, { once: true });
     void fetchFrame(url, request.signal).then(picture => {
       if (request.signal.aborted) return;
-      shownPoster = { project: project.id, branch, time, picture };
+      if (tab) tab.poster = { url, revision, picture };
+      else shownPoster = { project: project.id, branch, time, picture };
       setPicture(picture);
     }).catch(() => { if (!request.signal.aborted) setPicture(undefined); });
     return () => {
       el?.removeEventListener("loadeddata", cancel);
       cancel();
     };
-  }, [url, time, project.id, branch, video]);
+  }, [url, time, project.id, branch, video, tab, revision]);
 
   // A remounted player can reuse the last picture. Only this video owns its temporary address.
   const [poster, setPoster] = useState<string>();

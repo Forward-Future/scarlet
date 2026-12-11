@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { usePlayerStore } from "../../stores/player";
+import type { ProjectTabState } from "../../stores/projectTabCache";
 
 type Monitor = RefObject<HTMLDivElement | null>;
 const isParked = (video: HTMLVideoElement) => !!video.closest("[hidden], [data-parked]");
@@ -55,9 +56,10 @@ export function useVideoUnderlay(video: RefObject<HTMLVideoElement | null>, park
 
 // A trip to Settings unmounts the monitor. Remember one picture in this window, only for that same
 // computer, project, version, format and position. Never save a Before comparison as the working cut.
-let previous: { key: string; time: number; frame: HTMLCanvasElement } | undefined;
+let previous: ProjectTabState["picture"];
 
-export function useReturnPicture(monitor: Monitor, key: string | undefined, fps: number, bookmarkTime: number | string | null | undefined) {
+export function useReturnPicture(monitor: Monitor, key: string | undefined, fps: number, bookmarkTime: number | string | null | undefined,
+  tab?: ProjectTabState) {
   const latest = useRef(key);
   useLayoutEffect(() => { latest.current = key; }, [key]);
   useLayoutEffect(() => {
@@ -66,11 +68,15 @@ export function useReturnPicture(monitor: Monitor, key: string | undefined, fps:
       const video = activeVideos(root).find(decoded);
       const frame = latest.current && video && captureFrame(video);
       previous = frame && latest.current && video ? { key: latest.current, time: video.currentTime, frame } : undefined;
+      // A rapid second switch can happen before the decoder has a frame. Keep the
+      // tab's last good picture in that case. Its key and time must still match below.
+      if (tab && previous) tab.picture = previous;
     };
-  }, [monitor]);
+  }, [monitor, tab]);
   const [saved] = useState(() => {
     const time = Number(bookmarkTime ?? usePlayerStore.getState().time);
-    return key && previous?.key === key && Math.abs(previous.time - time) < 0.5 / fps ? previous.frame : undefined;
+    const picture = tab?.picture ?? previous;
+    return key && picture?.key === key && Math.abs(picture.time - time) < 0.5 / fps ? picture.frame : undefined;
   });
   return saved;
 }

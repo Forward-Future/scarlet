@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { createStore, useStore } from "zustand";
 import type { TimeRange } from "@scarlet/timeline";
 import { useUiStore } from "../../stores/ui";
+import type { ProjectTabState } from "../../stores/projectTabCache";
 import { ariaKeyShortcut, formatBinding, holdsModifier, matchesZoomShortcut, modifierLabel, timelineZoomWheelHint, useShortcutsStore } from "../../stores/shortcuts";
 import { blurOnPointerClick, ignorePageShortcut, isModifiedWorkspaceShortcut, useHotkeys } from "../../lib/hotkeys";
 import { playbackLog } from "../../lib/playbackLog";
@@ -78,6 +79,8 @@ function useHighlights(cursor: RefObject<HTMLElement | null>, marks?: MarkLayout
 }
 
 interface TimelineScrubberProps {
+  tab?: Pick<ProjectTabState, "filmstrip">;
+  tabKey?: string;
   activeShortcuts?: boolean;
   /** Sits in the timeline's bottom row, between the clock and the zoom: what ⌘Z takes back. */
   foot?: ReactNode;
@@ -172,7 +175,7 @@ function showsBand(view: { from: number; span: number } | undefined, band: TimeR
 }
 
 export function TimelineScrubber(props: TimelineScrubberProps) {
-  const { start, duration, waveform, subjectKey: explicitSubject } = props;
+  const { start, duration, waveform, subjectKey: explicitSubject, tab, tabKey } = props;
   const subject = [explicitSubject, waveform?.source?.id, waveform?.original, start];
   const context = [...subject, waveform?.timeline?.version, duration];
   const key = JSON.stringify(context);
@@ -182,8 +185,14 @@ export function TimelineScrubber(props: TimelineScrubberProps) {
   const nudged = useRef<NudgedEdge>(undefined);
   const held = useRef<HeldStills>(undefined);
   const subjectKey = JSON.stringify(subject);
-  const strips = useMemo<RefObject<ShownStrip[]>>(() => ({ current: [] }), [subjectKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const carry = useMemo(() => ({ subject: subjectKey, built: key, start: start ?? 0, duration, held, strips }), [subjectKey, key, start, duration, strips]);
+  // Restore only on a fresh mount. Live edits keep the previous cut underneath
+  // the new one as before, but a tab cannot borrow another version's pictures.
+  const filmstripKey = tab && tabKey ? JSON.stringify([tabKey, key]) : undefined;
+  const strips = useMemo<RefObject<ShownStrip[]>>(() => ({
+    current: filmstripKey && tab?.filmstrip?.key === filmstripKey ? tab.filmstrip.strips : [],
+  }), [subjectKey, tab]); // eslint-disable-line react-hooks/exhaustive-deps
+  const carry = useMemo(() => ({ subject: subjectKey, built: key, start: start ?? 0, duration, held, strips, tab, filmstripKey }),
+    [subjectKey, key, start, duration, strips, tab, filmstripKey]);
   // Building the timeline again reloads every still on it, so say what made it.
   const built = useRef<unknown[]>(undefined);
   useEffect(() => {

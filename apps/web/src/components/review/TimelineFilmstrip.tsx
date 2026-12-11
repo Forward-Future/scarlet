@@ -5,7 +5,8 @@ import { TimelineWaveform, type WaveformMedia } from "./TimelineWaveform";
 import { QueuedImg, useStillTurn } from "./QueuedImg";
 import { timelineFrameUrl } from "./thumbs";
 import { useArrival, useLaneHold, wavePhase } from "./laneLoading";
-import { drawStrips, fillSlots, keepStrip, type ShownStrip } from "./shownStills";
+import { drawStrips, fillSlots, keepStrip, snapshotStrip, type ShownStrip } from "./shownStills";
+import type { ProjectTabState } from "../../stores/projectTabCache";
 
 export type FrameAt = (time: number, exact?: boolean) => string | undefined;
 
@@ -47,7 +48,7 @@ export interface HeldStills { subject: string; built: string; view: string; cell
  */
 interface Carry { subject: string; built: string; start: number; duration: number; held: RefObject<HeldStills | undefined>;
   /** The strips this footage has shown, which a zoom moves until the new stretch's own pictures land. */
-  strips: RefObject<ShownStrip[]> }
+  strips: RefObject<ShownStrip[]>; tab?: Pick<ProjectTabState, "filmstrip">; filmstripKey?: string }
 export const HeldStillsContext = createContext<Carry | null>(null);
 
 /** Stills shown by the timeline this one was built in place of: not a zoom's other window, which shows another stretch. */
@@ -63,6 +64,15 @@ const Filmstrip = memo(function Filmstrip({ start, duration, visibleStart, visib
 }) {
   const strip = useRef<HTMLDivElement>(null);
   const carry = useContext(HeldStillsContext);
+  const lastShown = useRef<ShownStrip>(undefined);
+  useLayoutEffect(() => () => {
+    const strip = lastShown.current;
+    lastShown.current = undefined;
+    if (strip && carry?.tab && carry.filmstripKey) {
+      const snapshot = snapshotStrip(strip, pictureAspect);
+      if (snapshot) carry.tab.filmstrip = { key: carry.filmstripKey, strips: [snapshot] };
+    }
+  }, [carry, pictureAspect]);
   const [{ count, backed: opened }, setGrid] = useState(() => ({ count: 0, backed: !!carry?.strips.current.length }));
   const [failed, setFailed] = useState<string>();
   // Keep successful stills visible while later requests wait for a connection.
@@ -107,7 +117,9 @@ const Filmstrip = memo(function Filmstrip({ start, duration, visibleStart, visib
   // Only the first useful picture participates in the brief shared arrival with the sound lane.
   // Later slots fade in independently, even if the last request stalls.
   const loading = pending && !hasPicture;
-  useLayoutEffect(() => onLoading?.(loading), [onLoading, loading]);
+  // A backed strip is already visible. Don't hide a ready waveform while
+  // the new image elements catch up with it on a tab switch or resize.
+  useLayoutEffect(() => onLoading?.(loading && !opened), [onLoading, loading, opened]);
   const waiting = loading || !!hold;
   const arriving = useArrival(waiting);
   const view = carry && start === carry.start && duration === carry.duration ? "full" : `${start}/${duration}`;
@@ -188,7 +200,9 @@ const Filmstrip = memo(function Filmstrip({ start, duration, visibleStart, visib
       const img = ownPictured[i] ? cells[i]?.querySelector("img") : undefined;
       return img ? { ...slot, img } : undefined;
     });
-    carry.strips.current = keepStrip(carry.strips.current, { from: start, span: duration, full: view === "full", stills: fillSlots(slots) });
+    const shown = { from: start, span: duration, full: view === "full", stills: fillSlots(slots) };
+    carry.strips.current = keepStrip(carry.strips.current, shown);
+    if (complete) lastShown.current = shown;
   }, [carry, off, waiting, complete, hasPicture, stills, ownPictured, start, duration, view]);
   // Once the lane's own stills are shown, the held ones fade out over them, then go.
   useEffect(() => {
