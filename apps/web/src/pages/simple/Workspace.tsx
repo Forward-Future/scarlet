@@ -86,7 +86,7 @@ import { ReviewRail } from "./ReviewRail";
 import { guessWorkingThumbnail } from "./workingThumbnail";
 import { doneInTimelineOrder, mergeReviewChecks, RailStore, ReviewRailContext, type RailRow, type RailSection, type UnifiedRailRow } from "./railStore";
 import { useHandedOffModel } from "../../lib/workingModel";
-import { showRequestInChat, TimelineWorking } from "../../components/review/TimelineWorking";
+import { showRequestInChat, TimelineRenderProgress, TimelineWorking } from "../../components/review/TimelineWorking";
 import { Turn, useTurnHistory } from "./Turn";
 import { fallbackRevisionTitle, revisionActionLabel, type RevisionTargetInfo } from "./RevisionTargetHeader";
 import { useCallListen } from "./useCallListen";
@@ -4035,7 +4035,9 @@ export function Workspace() {
             marks: source ? noteDots : beforeCut ? [] : suggestion && lineFocus ? marks : shownMarks, fit: fitTimeline, focus: lineFocus, label: onVideo, compareHost: reviewingEdit ? compareHost : undefined, above: rejectedCard ?? editCard ?? callCard ?? suggestCard, foot: <><TimelineWorking tasks={timelineWork} rootOf={rootOf} onShow={id => {
               const thread = threadsByRun.get(id);
               if (thread && thread.id !== conversation?.id) openConversation(thread.id);
-            }} />{undoFoot}</>,
+            }} />{undoFoot}
+              {!source && workingCache.cache?.rendering && <TimelineRenderProgress progress={workingCache.cache.progress} />}
+            </>,
             gaps: cutKey && !afterFallback ? [...gaps, ...stagedGaps] : callGaps ?? (stagedGaps.length ? stagedGaps : undefined),
             skippedRanges: afterFallback ? (stagedCalls.length ? stagedCalls.map(c => c.removed) : undefined)
               : cutKey || callView || !stagedCalls.length

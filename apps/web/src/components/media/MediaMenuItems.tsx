@@ -28,44 +28,24 @@ export function useMediaWarning(importFailed = false): string | undefined {
     [tasks, media, paused, importFailed]);
 }
 
-/**
- * What the project's videos are doing with their playback caches: caching and how far, or waiting their turn, and
- * whether the project is paused. It is about the videos only: the edit's own playback cache isn't counted. The header's
- * Media button reads it for progress and status, and the More menu uses it to show when there is work to pause.
- * How far is counted across the videos being cached by their length, so the figure only goes up as one video
- * finishes and the next starts.
- */
+/** Media shows only the initial playback copies of newly added videos, weighted by duration. */
 export function useVideoCaching() {
   const media = useProjectStore(s => s.current?.media) ?? [];
   const paused = useProjectStore(s => !!s.current?.project.mediaPaused);
   const { caches } = useSourceCaches();
-  const listed = media.filter(m => m.kind === "video" && caches.has(m.id)).map(m => ({ media: m, seconds: m.duration ?? 0, cache: caches.get(m.id)! }));
-  const videos = listed.map(v => v.cache);
-  const caching = videos.filter(c => c.state === "caching");
-  const waiting = videos.filter(c => c.queued);
-  const ready = videos.filter(c => c.state === "ready").length;
-  const active = !paused && caching.length > 0;
-  // Counted as the project list counts it, so the two say the same: a video that failed or isn't to be cached isn't in
-  // it. There is no figure until the engine has one for a video under way, or a video is already cached.
-  const progress = active && (ready > 0 || caching.some(c => c.progress != null)) ? cachedShare(listed) : undefined;
-  // It reads as a video's own row in Media does, so it says 100% only once every video is cached.
+  const listed = media.filter(m => m.kind === "video" && caches.get(m.id)?.initial)
+    .map(m => ({ seconds: m.duration ?? 0, cache: caches.get(m.id)! }));
+  const active = !paused && listed.some(v => v.cache.state === "caching");
+  const measured = listed.some(({ cache }) => cache.state === "ready" || (cache.state === "caching" && cache.progress != null));
+  const progress = active && measured ? cachedShare(listed) : undefined;
   const percent = progress != null ? cachePercent({ progress }) : undefined;
   return {
-    paused, active, progress, percent, canPause: !paused && (active || waiting.length > 0),
-    /** In a word or two while videos cache: "Caching 30%", or "Caching" until the engine has a figure. */
+    paused, active, progress, percent,
     label: !active ? undefined : percent ? `Caching ${percent}` : "Caching",
-    headline: paused ? "Media processing is paused"
-      : !videos.length ? undefined
-      : active && videos.length === 1 ? "Caching for playback"
-      : ready === videos.length ? (videos.length === 1 ? "Video cached for playback" : `All ${videos.length} videos cached for playback`)
-      : `${ready} of ${plural(videos.length, "video")} cached`,
   };
 }
 
-/**
- * Whether the project's videos are caching now, as `useVideoCaching().active` says it, for a view that needs only
- * that: it isn't drawn again as the figure moves.
- */
+/** The empty chat can reassure the editor during any video cache, including a later rebuild. */
 export function useVideoCachingActive(): boolean {
   const media = useProjectStore(s => s.current?.media);
   const paused = useProjectStore(s => !!s.current?.project.mediaPaused);
@@ -123,27 +103,12 @@ function transferActivity(send: FileSend) {
     held: send.state !== "sending" || phase === "stalled" };
 }
 
-/** Playback sections report in the player. Longer renders stay visible even with the export sheet closed. */
-function useRenderActivity() {
-  const job = useExportStatus();
-  const renders = useProjectStore(s => s.current?.renders);
-  const head = useProjectStore(s => s.current?.project.head);
-  const render = useMemo(() => renders?.find(r => r.state === "running" && r.version === head &&
-    (r.kind === "full" || r.kind === "preview" || r.kind === "export")), [renders, head]);
-  if (job.running) return { label: "Exporting", icon: "export" as const, progress: job.progress,
-    percent: job.progress == null ? undefined : pct(job.progress), detail: job.description };
-  if (!render) return;
-  const progress = render.progress > 0 ? Math.min(render.progress, .99) : undefined;
-  const percent = progress == null ? undefined : pct(progress);
-  return { label: "Rendering", icon: "monitor" as const, progress, percent, detail: percent ? `Rendering ${percent}` : "Rendering" };
-}
-
 /** Shared summary for the header's Media button: active work, progress, and anything needing the editor. */
 export function useMediaSummary(importing: number, importFailed = false) {
   const { sends } = useProjectTransfers();
   const send = sends.find(s => s.state === "sending") ?? sends.find(s => s.state !== "failed");
   const transfer = send && transferActivity(send);
-  const rendering = useRenderActivity();
+  const job = useExportStatus();
   const warning = useMediaWarning(importFailed) ?? (sends.some(s => s.state === "failed") ? "Transfer failed" : undefined);
   const caching = useVideoCaching();
   const transcribing = useTranscriptionStatus();
@@ -155,10 +120,11 @@ export function useMediaSummary(importing: number, importFailed = false) {
     : transcribing.percent ? `Transcribing ${transcribing.percent}` : "Transcribing";
   const activities: MediaActivity[] = [];
   if (transfer) activities.push(transfer);
-  if (rendering) activities.push(rendering);
+  if (job.running) activities.push({ label: "Exporting", icon: "export", progress: job.progress,
+    percent: job.progress == null ? undefined : pct(job.progress) });
   if (caching.active) activities.push({ label: "Caching", icon: "stack", percent: caching.percent, progress: caching.progress });
   if (!transfer && adding && !caching.paused) activities.push({ label: adding, icon: "plus" });
-  const details = [warning, transfer?.detail, rendering?.detail];
+  const details = [warning, transfer?.detail, job.running ? job.description : undefined];
   const description = [
     ...details,
     caching.paused ? "Media processing is paused" : undefined,

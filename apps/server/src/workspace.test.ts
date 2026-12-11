@@ -2646,7 +2646,7 @@ it("takes up what a killed engine left claimed under the process id this engine 
     preparation: { stage: "fingerprint", fraction: 0.5 } }, "ingesting");
   ctx.repos.projects.putMedia(project.id, { id: "camera", name: "Camera", path: "camera.mov", kind: "video", duration: 90, previewMode: "on-demand" }, "ready");
   writeFileSync(join(ctx.paths.media(project.id), "camera.mov"), "recording");
-  ctx.db.prepare("INSERT INTO source_cache_requests VALUES ('camera', ?)").run(process.pid);
+  ctx.db.prepare("INSERT INTO source_cache_requests (media_id, worker_pid) VALUES ('camera', ?)").run(process.pid);
   await ctx.close();
   // A clean quit takes an engine's note with it. This one was killed: its note is still beside the id, and says it began earlier.
   const library = new Db(ctx.paths.db);

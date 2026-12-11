@@ -224,6 +224,21 @@ it("recovers first-video format decisions in a library with a newer schema versi
   } finally { reopened.close(); }
 });
 
+it("adds the import marker by name without labeling an older cache request as a new import", () => {
+  const library = openDb(join(directory, "cache.db"));
+  try {
+    const repos = createRepos(library);
+    const project = repos.projects.insert(createProject("Existing footage"));
+    repos.projects.putMedia(project.id, { id: "camera", kind: "video", name: "Camera", path: "camera.mov" }, "ready");
+    const version = library.pragma("user_version", { simple: true });
+    library.exec("ALTER TABLE source_cache_requests DROP COLUMN initial_import");
+    library.prepare("INSERT INTO source_cache_requests (media_id, worker_pid) VALUES ('camera', ?)").run(process.pid);
+    migrate(library);
+    expect(library.pragma("user_version", { simple: true })).toBe(version);
+    expect(library.prepare("SELECT worker_pid, initial_import FROM source_cache_requests").get()).toEqual({ worker_pid: process.pid, initial_import: 0 });
+  } finally { library.close(); }
+});
+
 it("installs the telemetry revision by name, beside a library whose numbered migration already added it", () => {
   const file = join(directory, "telemetry.db");
   const library = openDb(file);

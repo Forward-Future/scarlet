@@ -1,7 +1,21 @@
 import { useRef } from "react";
 import type { Task } from "@scarlet/shared";
 import { blurOnPointerClick } from "../../lib/hotkeys";
+import { ProgressLine } from "../ui/ProgressLine";
+import { Icon } from "../ui/primitives";
 import { StepMark } from "./RunBundle";
+
+/** The working video's playback preview has its own place beside the zoom controls. */
+export function TimelineRenderProgress({ progress = 0 }: { progress?: number }) {
+  const percent = progress > 0 ? Math.min(99, Math.floor(progress * 100)) : undefined;
+  return <span className="timeline-render" role="progressbar" aria-label="Rendering timeline" aria-valuenow={percent}
+    title="Rendering the timeline for smoother playback">
+    <Icon name="monitor" size={13} />
+    <span className="timeline-render-label">Rendering timeline</span>
+    {percent !== undefined && <span className="timeline-render-percent">{percent}%</span>}
+    <ProgressLine progress={percent === undefined ? undefined : percent / 100} />
+  </span>;
+}
 
 const FLASH_MS = 1200;
 const flashTimers = new WeakMap<HTMLElement, number>();

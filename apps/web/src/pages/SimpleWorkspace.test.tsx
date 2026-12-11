@@ -5347,18 +5347,65 @@ it("closes the Transcript on one Esc from its search field once the field is emp
   expect(transcript()).toBeNull();
 });
 
-it("shows a full render on Media without a ring on the picture", async () => {
-  const caching = { ...data.renders.find(r => r.kind === "full")!, id: "rnd_caching", state: "running" as const, progress: 0.42 };
-  useProjectStore.setState({ current: { ...data, renders: [caching] } });
+it("shows the working timeline preview under the timeline and keeps Media quiet across progress updates", async () => {
+  const preview = { ...data.renders.find(r => r.kind === "full")!, id: "rnd_caching", state: "running" as const, progress: 0.35 };
+  const other = { ...preview, id: "rnd_delivery", quality: "delivery" as const, key: "current-delivery", progress: 0.62 };
+  const renders = [other, preview];
+  vi.mocked(api.renders).mockResolvedValue({ renders, fullRenderKeys: data.fullRenderKeys });
+  useProjectStore.setState({ current: { ...data, renders } });
+  const progress = () => container.querySelector('.timeline-foot [role="progressbar"][aria-label="Rendering timeline"]');
+  const update = (state: "running" | "queued" | "done", value: number) => act(async () =>
+    useProjectStore.setState({ current: { ...data, renders: [other, { ...preview, state, progress: value }] } }));
   await show();
-  await act(async () => {});
   expect(container.querySelector(".simple-cache")).toBeNull();
-  expect(lineDrawn(mediaLine())).toBe(42);
+  expect(mediaLine()).toBeNull();
   expect(moreLine()).toBeNull();
-  expect(mediaButton().getAttribute("aria-description")).toBe("Rendering 42%");
+  expect(mediaButton().title).toBe("Media");
+  expect(mediaButton().getAttribute("aria-description")).toBeNull();
+  expect(progress()?.getAttribute("aria-valuenow")).toBe("35");
+  expect(progress()?.textContent).toContain("35%");
+  expect(lineDrawn(progress()?.querySelector<HTMLElement>(".progress-line"))).toBe(35);
+  await update("queued", 0);
+  expect(progress()).toBeNull();
+  await update("running", 0);
+  expect(progress()?.hasAttribute("aria-valuenow")).toBe(false);
+  expect(progress()?.querySelector(".progress-line.is-unknown")).not.toBeNull();
+  await update("running", 0.999);
+  expect(progress()?.getAttribute("aria-valuenow")).toBe("99");
+  await update("done", 1);
+  expect(progress()).toBeNull();
+  expect(mediaLine()).toBeNull();
   expect(moreButton().getAttribute("aria-description")).toBeNull();
   await openMenu();
   expect(menuItems()).not.toContain("Pause media processing");
+});
+
+it("hides the timeline render while taking notes on the original recording", async () => {
+  const video = data.media.find(m => m.kind === "video")!;
+  const preview = { ...data.renders.find(r => r.kind === "full")!, state: "running" as const, progress: 0.35 };
+  vi.mocked(api.renders).mockResolvedValue({ renders: [preview], fullRenderKeys: data.fullRenderKeys });
+  useProjectStore.setState({ current: { ...data, renders: [preview] } });
+  await act(async () => root.render(<MemoryRouter initialEntries={[`/?resumeSource=${video.id}`]}><SimpleWorkspace /></MemoryRouter>));
+  expect(container.querySelector(".notes-mode-head")).not.toBeNull();
+  expect(container.querySelector(".timeline-render")).toBeNull();
+  expect(mediaLine()).toBeNull();
+  await click(container.querySelector<HTMLButtonElement>(".notes-mode-head button")!);
+  expect(container.querySelector(".timeline-render")?.textContent).toContain("35%");
+});
+
+it("keeps a new video’s preparation separate from the timeline preview and clears only the finished work", async () => {
+  const video = data.media.find(m => m.kind === "video")!;
+  const preview = { ...data.renders.find(r => r.kind === "full")!, state: "running" as const, progress: 0.35 };
+  vi.mocked(api.renders).mockResolvedValue({ renders: [preview], fullRenderKeys: data.fullRenderKeys });
+  vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [{ mediaId: video.id, state: "caching", initial: true, progress: 0.71 }] });
+  useProjectStore.setState({ current: { ...data, renders: [preview] } });
+  await show();
+  expect(lineDrawn(mediaLine())).toBe(71);
+  expect(mediaButton().title).toBe("Media · Caching 71%");
+  expect(container.querySelector(".timeline-render")?.textContent).toContain("35%");
+  await act(async () => useProjectStore.setState({ current: { ...data, renders: [{ ...preview, state: "cancelled" }] } }));
+  expect(container.querySelector(".timeline-render")).toBeNull();
+  expect(lineDrawn(mediaLine())).toBe(71);
 });
 
 it("marks Media (and not ⋯) when a file couldn't be read or a transcription stopped, and not otherwise", async () => {
@@ -5485,7 +5532,7 @@ it("keeps the header's model button while no model is ready, and marks it only o
 it("shows cache progress on Media, leaves ⋯ quiet, and offers Pause from More", async () => {
   const [first, ...rest] = data.media.filter(m => m.kind === "video");
   vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [
-    { mediaId: first!.id, state: "caching", progress: 0.3 }, ...rest.map(m => ({ mediaId: m.id, state: "ready" as const })),
+    { mediaId: first!.id, state: "caching", initial: true, progress: 0.3 }, ...rest.map(m => ({ mediaId: m.id, state: "ready" as const })),
   ] });
   const updateProject = vi.fn().mockResolvedValue(undefined);
   useProjectStore.setState({ updateProject });
@@ -5553,7 +5600,7 @@ it("offers Versions over the footage as soon as a video has loaded, before any e
   expect(pill()?.textContent).toContain("Main");
 });
 
-it("draws a line at the foot of Media only while videos cache, and shows its status on hover", async () => {
+it("draws a line at the foot of Media while new videos cache, and shows its status on hover", async () => {
   const [first, ...rest] = data.media.filter(m => m.kind === "video");
   const others = rest.map(m => ({ mediaId: m.id, state: "ready" as const }));
   const caches = vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [{ mediaId: first!.id, state: "ready" }, ...others] });
@@ -5571,28 +5618,28 @@ it("draws a line at the foot of Media only while videos cache, and shows its sta
   expect(mediaButton().title).toBe("Media");
   expect(mediaButton().getAttribute("aria-description")).toBeNull();
   // A cache starts and the engine has no figure yet: a short stretch of the line, which slides.
-  await cachesBecome({ state: "caching" });
+  await cachesBecome({ state: "caching", initial: true });
   expect(mediaLine()!.classList.contains("is-unknown")).toBe(true);
   expect(lineDrawn(mediaLine())).toBe(0);
   expect(mediaButton().title).toBe("Media · Caching");
-  await cachesBecome({ state: "caching", progress: 0.71 });
+  await cachesBecome({ state: "caching", initial: true, progress: 0.71 });
   expect(mediaLine()!.classList.contains("is-unknown")).toBe(false);
   expect(lineDrawn(mediaLine())).toBe(71);
   expect(mediaButton().title).toBe("Media · Caching 71%");
   expect(mediaButton().textContent).toBe("Caching71%");
   // A file that needs the editor marks Media, puts the warning first, and keeps the caching line.
   const broken = rest[0] ?? first!;
-  await cachesBecome({ state: "caching", progress: 0.71 }, { media: data.media.map(m => m.id === broken.id ? { ...m, status: "failed" as const, error: "moov atom not found" } : m) });
+  await cachesBecome({ state: "caching", initial: true, progress: 0.71 }, { media: data.media.map(m => m.id === broken.id ? { ...m, status: "failed" as const, error: "moov atom not found" } : m) });
   expect(mediaButton().classList.contains("needs-you")).toBe(true);
   expect(mediaLine()).not.toBeNull();
   expect(mediaButton().getAttribute("aria-description")).toBe(`Couldn’t read ${broken.name}. Caching 71%`);
-  await cachesBecome({ state: "caching", progress: 0.71 }, { media: data.media.map(m => m.id === broken.id ? { ...m, status: "ready" as const, error: undefined } : m) });
+  await cachesBecome({ state: "caching", initial: true, progress: 0.71 }, { media: data.media.map(m => m.id === broken.id ? { ...m, status: "ready" as const, error: undefined } : m) });
   // Paused, nothing is caching: the line is gone, and nothing under the header says so. The menu's Resume row does.
   await cachesBecome({ state: "uncached", queued: true }, { project: { ...data.project, mediaPaused: true } });
   expect(mediaLine()).toBeNull();
   expect(container.querySelector(".simple-banner")).toBeNull();
   // Cached: the line goes.
-  await cachesBecome({ state: "caching", progress: 0.9 }, { project: { ...data.project, mediaPaused: false } });
+  await cachesBecome({ state: "caching", initial: true, progress: 0.9 }, { project: { ...data.project, mediaPaused: false } });
   expect(lineDrawn(mediaLine())).toBe(90);
   await cachesBecome({ state: "ready" });
   expect(mediaLine()).toBeNull();

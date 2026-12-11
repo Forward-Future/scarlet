@@ -81,6 +81,74 @@ async function withVideos(render: Partial<RenderAdapter>, options: { prepareSour
   }
 }
 
+it("marks only a video's first cache after import, through pause and restart, then clears it for future copies", () =>
+  withVideos({
+    hardwareProxies: async () => true,
+    probeMedia: async () => ({ kind: "video", duration: 90, hasAudio: false, hasAlpha: false, width: 320, height: 180, fps: 30 }),
+  }, { prepareSourceProxies: true }, async engine => {
+    const project = `/projects/${engine.projectId}`;
+    const source = join(engine.app().ctx.paths.media(engine.projectId), "first.mov");
+    const imported = await engine.api("POST", project + "/media/import", { path: source });
+    expect(imported.status).toBe(201);
+    const { media } = await imported.json();
+    const status = async () => {
+      const { caches } = await (await engine.api("GET", project + "/playback-caches")).json() as { caches: SourceCacheStatus[] };
+      return caches.find(c => c.mediaId === media.id);
+    };
+    await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1));
+    expect(await status()).toMatchObject({ state: "caching", initial: true });
+    await engine.api("PATCH", project, { mediaPaused: true });
+    await engine.settle();
+    expect(await status()).toMatchObject({ state: "uncached", queued: true, initial: true });
+    await engine.reopen();
+    expect(await status()).toMatchObject({ state: "uncached", queued: true, initial: true });
+    await engine.api("PATCH", project, { mediaPaused: false });
+    await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(2));
+    expect(await status()).toMatchObject({ state: "caching", initial: true });
+    await engine.api("PATCH", project, { mediaPaused: true });
+    await engine.settle();
+    engine.encode.mockImplementationOnce(async (_, file) => { writeFileSync(file, "complete"); });
+    await engine.api("PATCH", project, { mediaPaused: false });
+    await engine.settle();
+    expect(await status()).toEqual({ mediaId: media.id, state: "ready" });
+    const { fileKey } = await (await engine.api("GET", `/media/${media.id}/playback-cache`)).json();
+    rmSync(join(engine.app().ctx.paths.proxies(engine.projectId), fileKey));
+    prepareSourceProxies(engine.app().ctx, [media.id]);
+    await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(4));
+    expect(await status()).toEqual({ mediaId: media.id, state: "caching", progress: 0 });
+  }));
+
+it("keeps a recovered import distinct from a recovered Locate of an existing video", () =>
+  withVideos({ hardwareProxies: async () => true }, { prepareSourceProxies: true }, async engine => {
+    const { ctx } = engine.app();
+    ctx.db.exec("UPDATE media SET status = 'ingesting', ingest_pid = NULL WHERE id IN ('first', 'second')");
+    ctx.repos.activity.put({ id: "locate", projectId: engine.projectId, type: "media.relinked", actor: { type: "human", name: "Editor" },
+      summary: "Located second.mov", data: { mediaId: "second" }, createdAt: new Date().toISOString() });
+    await engine.reopen();
+    await vi.waitFor(async () => {
+      const { caches } = await (await engine.api("GET", `/projects/${engine.projectId}/playback-caches`)).json() as { caches: SourceCacheStatus[] };
+      expect(caches).toHaveLength(2);
+      expect(caches.every(c => c.queued || c.state === "caching")).toBe(true);
+      expect(caches.filter(c => c.initial).map(c => c.mediaId)).toEqual(["first"]);
+    });
+  }));
+
+it("recognizes an initial video cache when a playback request won the race to start it", () =>
+  withVideos({ hardwareProxies: async () => true }, { prepareSourceProxies: true }, async engine => {
+    const { ctx } = engine.app();
+    prepareSourceProxies(ctx, ["first", "second"], true);
+    await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1));
+    prepareSourceProxies(ctx, ["first", "second"], "import");
+    await vi.waitFor(async () => {
+      const { caches } = await (await engine.api("GET", `/projects/${engine.projectId}/playback-caches`)).json();
+      expect(caches).toEqual([
+        { mediaId: "first", state: "caching", progress: 0, initial: true },
+        { mediaId: "second", state: "uncached", queued: true, initial: true },
+      ]);
+    });
+    expect(engine.encode).toHaveBeenCalledTimes(1);
+  }));
+
 it.each(["requested", "queued"])("holds a %s source cache through memory pressure without losing the request", how =>
   withVideos({}, {}, async engine => {
     const { ctx } = engine.app();
@@ -209,7 +277,7 @@ it.runIf(process.platform === "darwin")("caches a video a killed engine was cach
   try {
     // The engine noted that it began an hour before the program that has its id now did.
     ctx.db.prepare("INSERT INTO engines (pid, started_at) VALUES (?, ?)").run(program.pid, Date.now() - 3_600_000);
-    ctx.db.prepare("INSERT INTO source_cache_requests VALUES ('first', ?)").run(program.pid);
+    ctx.db.prepare("INSERT INTO source_cache_requests (media_id, worker_pid) VALUES ('first', ?)").run(program.pid);
     engine.finish();
     // Media's first look only asks when that process began. Until that is known the cache is still its engine's.
     expect(await engine.states()).toEqual({ first: "caching", second: "uncached" });

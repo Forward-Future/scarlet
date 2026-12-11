@@ -11,14 +11,19 @@ import { playbackLog } from "../../lib/playbackLog";
 /** How often a caching render is read back while the socket reports it anyway. */
 const SOCKET_POLL_MS = 15_000;
 
-interface Cache extends PlaybackCacheStatus { url?: string; renderId?: string }
+interface Cache extends PlaybackCacheStatus {
+  url?: string;
+  renderId?: string;
+  /** A confirmed running preview, distinct from a queued job or a pending request. */
+  rendering?: boolean;
+}
 
 function renderStatus(render?: Render, hdrPreview = false): Cache {
   if (render && !!render.hdrPreview !== hdrPreview) return { state: "failed" };
   if (!render || render.state === "cancelled") return { state: "uncached" };
   if (render.state === "done") return { state: "ready", url: api.renderFileUrl(render.id), renderId: render.id };
   if (render.state === "failed") return { state: "failed" };
-  return { state: "caching", progress: render.progress };
+  return { state: "caching", progress: render.progress, rendering: render.state === "running" };
 }
 
 export function usePlaybackCache(project: Project, { version, mediaId, automatic = false, settingsRevision = 0, hdrPreview = false }: {
@@ -51,7 +56,11 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
       waiting?.abort();
       clearTimeout(timer);
       const prepare = action === "automatic" || action === "manual";
-      if (prepare) { setResult({ key, cache: { state: "caching" } }); preparing ||= performance.now(); }
+      if (prepare) {
+        // Taking ownership of a preview already running on open mustn't blink its progress off.
+        setResult(previous => previous?.key === key && previous.cache.rendering ? previous : { key, cache: { state: "caching" } });
+        preparing ||= performance.now();
+      }
       try {
         let cache: Cache;
         if (mediaId) {
@@ -99,16 +108,21 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
         // The socket brings the render's progress and its end, so with it open, ask the engine only now and then
         // in case an event was missed. Re-render only when the whole percent moves.
         const socketOpen = useUiStore.getState().wsStatus === "open";
-        let shown = Math.floor((cache.progress ?? 0) * 100);
+        let shown = cache.rendering ? Math.floor((cache.progress ?? 0) * 100) : undefined;
         const completed = await renderCompletion(id, pendingId, prepareSoon || !socketOpen ? delay : SOCKET_POLL_MS, waiting.signal, render => {
-          if (!live || sequence !== generation || render.state !== "running") return;
-          const percent = Math.floor((render.progress ?? 0) * 100);
+          if (!live || sequence !== generation) return;
+          const percent = render.state === "running" ? Math.floor(render.progress * 100) : undefined;
           if (percent === shown) return;
           shown = percent;
           setResult({ key, cache: renderStatus(render, hdrPreview) });
         });
         if (!live || sequence !== generation) return;
-        if (!completed || (prepareSoon && completed.state !== "done")) { void resume(); return; }
+        if (!completed || (prepareSoon && completed.state !== "done")) {
+          // A retry may still need a preview, but the previous job has stopped.
+          if (completed) setResult(undefined);
+          void resume();
+          return;
+        }
         ownedId = undefined;
         const done = renderStatus(completed, hdrPreview);
         note(done, action, completed.id);

@@ -364,6 +364,7 @@ export function migrate(db: Db, throughVersion = MIGRATIONS.length, log: (line: 
   if (applied) log(`[db] Library schema ${current ? `${current} → ${throughVersion}` : `${throughVersion} created`}: ${applied} ${applied === 1 ? "migration" : "migrations"} in ${humanDuration(Date.now() - began)}`);
   else if (current > MIGRATIONS.length) log(`[db] Library schema ${current} is newer than this build's ${MIGRATIONS.length}: a newer Scarlet has opened it`);
   if (throughVersion === MIGRATIONS.length) {
+    ensureColumn(db, "source_cache_requests", "initial_import", "ALTER TABLE source_cache_requests ADD COLUMN initial_import INTEGER NOT NULL DEFAULT 0;");
     ensureProjectFormat(db);
     ensureTelemetryRevision(db);
     ensureElevenLabsTranscriptionPolicy(db);
