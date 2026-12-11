@@ -1250,7 +1250,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
 
   tool(
     "settings_update",
-    "Change one of the editor's standing preferences for Scarlet when they ask, in every project: Talking to you (talkingToYou: how Scarlet writes to them in the chat and on its cards, in their words; addToTalkingToYou adds a line to what is there, talkingToYou replaces it whole), checkIn (which cuts, repeats and web visuals they want to check: less, balanced or more) and learningChecks (whether Scarlet reads each request for a rule to offer for their skills). Read the current values with scarlet_status sections [\"settings\"] first. Say in your closing words what you changed." +
+    "Change one of the editor's standing preferences for Scarlet when they ask, in every project: Talking to you (talkingToYou: how Scarlet writes to them in the chat and on its cards, in their words; addToTalkingToYou adds a line to what is there, talkingToYou replaces it whole), checkIn (which edits and unresolved findings they want to check: less, balanced or more) and learningChecks (whether Scarlet reads each request for a rule to offer for their skills). Read the current values with scarlet_status sections [\"settings\"] first. Say in your closing words what you changed." +
       (deps.standalone ? " Request media preferences separately using mediaChoices and transcriptionProvider. Scarlet shows the exact changes to the local editor for one-time approval. Do not retry a refusal without a new request." : ""),
     {
       talkingToYou: z.string().max(TALKING_TO_YOU_MAX).optional().describe("Replaces Talking to you whole; empty clears it"),

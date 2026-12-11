@@ -199,13 +199,17 @@ describe("an editing prompt", () => {
       expect(less.systemPrompt).toContain(guide.content);
       expect(less.contextMessage).toContain("The editor chose Less");
       expect(less.contextMessage).toContain("verified web visual");
+      expect(less.contextMessage).toContain("routine choices of take, timing, crop and placement");
+      expect(less.contextMessage).toContain("one decision resolves several placements");
+      expect(less.contextMessage).toContain("Honor checks explicitly requested");
+      expect(less.systemPrompt).not.toContain("a structural or creative placement call the editor didn’t specify");
       expect(less.contextMessage).toContain("rights");
       expect(less.contextMessage).toContain("once per source");
       for (const checkIn of [undefined, "balanced", "more"] as const) {
         const other = buildPromptParts({ ...input, checkIn });
         expect(other.systemPrompt).toBe(less.systemPrompt);
         expect(other.systemPrompt).toContain("On Balanced (the default) or More, flag each distinct source you found once for verification");
-        if (checkIn) expect(other.contextMessage).toContain(checkIn === "more" ? "More for web source review" : "Balanced for web source review");
+        if (checkIn) expect(other.contextMessage).toContain(`${checkIn === "more" ? "More" : "Balanced"} for this request, replacing any earlier check-in preference`);
         expect(other.contextMessage).not.toContain("The editor chose Less");
       }
     }
@@ -670,6 +674,18 @@ describe("saying each thing once", () => {
     expect(less).toContain("Flag every web source.");
     expect(less).toContain("A verified web visual or routine layout choice needs no flag");
     expect(less).toContain("Verify each problem");
+    expect(less).toContain("what the viewer actually loses");
+    expect(less).toContain("measurements are leads");
+    expect(less).toContain("concerns the editor accepted in `keptChecks`");
+    expect(less).not.toContain("Leave unresolved closingCheckLeft entries for the editor");
+    const watch = { asked: "Review my graphics", version: "v1", duration: 60, watches: [], appliedEdits: [], todos: [] };
+    const legacy = buildSystemPrompt({ project: "", skills: [], checkIn: "less", watchReviewCheck: watch });
+    expect(legacy).toContain("what the viewer actually loses");
+    const hearing = buildSystemPrompt({ project: "", skills: [], checkIn: "less",
+      capabilities: { images: true, audio: true, files: true, videoFiles: true }, watchReviewCheck: { ...watch, final } });
+    expect(hearing).toContain("Hear every join");
+    expect(hearing).toContain("Account for every id");
+    expect(hearing).not.toContain("reaches the editor as the check found it");
     expect(prompt).not.toContain("The editor chose Less");
     const watchPrompt = buildSystemPrompt({ project: "", skills: [], watchReviewCheck: { asked: "Edit it", version: "v1", duration: 60, watches: [], appliedEdits: [], todos: [] } });
     expect(watchPrompt).toContain("the whole graphic or clip when the problem applies to all of it");

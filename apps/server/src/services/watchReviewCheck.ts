@@ -178,33 +178,28 @@ function briefPictureLeftovers(
   if (!found.length) return [];
   const kept = keptClosingIds(ctx, task);
   const clips = new Map(head.tracks.flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media").map(c => [c.id, c] as const)));
-  const usedIds = new Set(existingLeft.map(l => l.id));
-  const uniqueId = (base: string) => {
-    if (!usedIds.has(base)) { usedIds.add(base); return base; }
-    for (let n = 2; ; n++) {
-      const id = `${base}:${n}`;
-      if (!usedIds.has(id)) { usedIds.add(id); return id; }
-    }
-  };
+  const occurrences = new Map<string, number>();
   const out: ClosingLeftover[] = [];
   for (const b of found) {
-    // Only a switch too quick to read is a defect whatever the style: a deliberate fast montage holds each shot longer.
-    if (b.seconds >= QUICK_SWITCH_SECONDS) continue;
-    if (!scope.some(r => b.from <= r.end && b.to >= r.start)) continue;
+    // Number repeated source frames in the same order as pictureFindings, before filtering by scope or duration.
     const clip = clips.get(b.shows[0] ?? "");
     const at = (b.from + b.to) / 2;
     const key = clip && at >= clip.timelineIn && at <= clipEnd(clip)
       ? `${clip.mediaId}@${(clip.sourceIn + (at - clip.timelineIn) * (clip.speed ?? 1)).toFixed(1)}`
       : `${b.from.toFixed(1)}`;
     const baseId = `picture-brief:${key}`;
-    if (kept.has(baseId)) continue;
+    const n = (occurrences.get(baseId) ?? 0) + 1;
+    occurrences.set(baseId, n);
+    const id = n === 1 ? baseId : `${baseId}:${n}`;
+    if (kept.has(id) || b.seconds >= QUICK_SWITCH_SECONDS) continue;
+    if (!scope.some(r => b.from <= r.end && b.to >= r.start)) continue;
     if (existingLeft.some(l => l.kind === "picture" && l.start <= b.to + 0.05 && l.end >= b.from - 0.05)) continue;
     const what = b.recordingCuts?.length
       ? `A scene flashes for ${b.seconds.toFixed(2)} s at a cut inside the clip`
       : b.throughFade
         ? (b.seconds <= 0.001 ? "A fade dips briefly through the shot beneath" : `A fade briefly reveals the shot beneath for ${b.seconds.toFixed(2)} s`)
         : `A shot shows for only ${b.seconds.toFixed(2)} s before switching`;
-    out.push({ id: uniqueId(baseId), kind: "picture", start: seconds(b.from), end: seconds(b.to), what });
+    out.push({ id, kind: "picture", start: seconds(b.from), end: seconds(b.to), what });
   }
   return out;
 }
@@ -216,16 +211,27 @@ function combinedClosingLeft(
   project: Project,
   head: Timeline,
   scope: ReadonlyArray<{ start: number; end: number }>,
-  filterExistingToScope: boolean,
+  purpose: "review" | "fallback",
 ): ClosingLeftover[] {
-  const inScope = (t: number) => scope.some(r => r.start <= t && t <= r.end);
+  const less = ctx.settings().checkIn === "less";
   const fromAudit = closingLeftOn(ctx, task, head, project.settings.fps);
-  const auditItems = filterExistingToScope ? fromAudit.filter(l => inScope(l.start) || inScope(l.end)) : fromAudit;
+  const byTime = (a: ClosingLeftover, b: ClosingLeftover) => a.start - b.start;
+  if (less) {
+    // A framing hint can overlap an actual flash. Measure flashes independently and keep the stable id so
+    // a close watch can clear the same occurrence. Reserve room for these and for direct sound evidence.
+    const audit = fromAudit.filter(l => scope.some(r => l.start <= r.end && l.end >= r.start));
+    const flashes = briefPictureLeftovers(ctx, task, project, head, scope, []);
+    const direct = [...audit.filter(l => l.kind === "join" || l.kind === "readBack"), ...flashes].sort(byTime);
+    if (purpose === "fallback") return direct.slice(0, CLOSING_LEFTOVERS_MOST);
+    // The reviewer still sees the other observations. Only the problems it reports go to the editor.
+    const ids = new Set(direct.map(l => l.id));
+    return [...direct, ...audit.filter(l => !ids.has(l.id))].slice(0, CLOSING_LEFTOVERS_MOST).sort(byTime);
+  }
+  const inScope = (t: number) => scope.some(r => r.start <= t && t <= r.end);
+  const auditItems = purpose === "review" ? fromAudit.filter(l => inScope(l.start) || inScope(l.end)) : fromAudit;
   const briefItems = briefPictureLeftovers(ctx, task, project, head, scope, fromAudit);
   if (!briefItems.length) return auditItems;
-  return [...auditItems, ...briefItems]
-    .sort((a, b) => a.start - b.start)
-    .slice(0, CLOSING_LEFTOVERS_MOST);
+  return [...auditItems, ...briefItems].sort(byTime).slice(0, CLOSING_LEFTOVERS_MOST);
 }
 
 /** Compute the timeline stretches on `head` that `task`'s final review covers. */
@@ -391,6 +397,7 @@ export function watchReviewCheckContext(ctx: Ctx, check: Task): WatchReviewCheck
   }
 
   const changeById = new Map(approvedChanges.map(c => [c.id, c]));
+  const less = ctx.settings().checkIn === "less";
   const appliedEdits: WatchReviewCheckContext["appliedEdits"] = scope
     .flatMap(thread =>
       threadTimeline({ ...thread, flagged: undefined }, head, links, read, project.settings.fps, project.media, projectChanges)
@@ -401,6 +408,21 @@ export function watchReviewCheckContext(ctx: Ctx, check: Task): WatchReviewCheck
       const named = change ? namedTimelineEdits(change)?.[edit.spot] ?? change.timelineEdits?.[edit.spot] : undefined;
       const group = change ? editFlagGroup(change, edit.spot, () => true) : { flags: [], kept: false };
       const kept = Boolean(change?.kept?.some(k => k.spot === edit.spot));
+      // A Keep can settle several flags on the card at once. Give the reviewer what the editor actually
+      // accepted, without treating an automatic keep or an older decision as approval of a new problem.
+      const keptChecks = new Set<string>();
+      if (less && kept) {
+        for (const k of change?.kept ?? []) {
+          if (k.spot !== edit.spot || k.automatic) continue;
+          if (k.check) keptChecks.add(k.check);
+          if (named?.check) keptChecks.add(named.check);
+          if (k.recheck) {
+            for (const f of change?.flags ?? []) {
+              if (f.spot === edit.spot && f.at <= k.recheck) keptChecks.add(f.check);
+            }
+          }
+        }
+      }
       const checks: string[] = [];
       if (named?.check && !kept) checks.push(named.check);
       if (!group.kept) for (const f of group.flags) checks.push(f.check);
@@ -412,6 +434,7 @@ export function watchReviewCheckContext(ctx: Ctx, check: Task): WatchReviewCheck
         ...(edit.at !== undefined && { at: seconds(edit.at) }),
         needsReview: checks.length > 0,
         ...(checks.length > 0 && { checks }),
+        ...(keptChecks.size > 0 && { keptChecks: [...keptChecks] }),
       };
     })
     .sort((a, b) => a.range.start - b.range.start || a.range.end - b.range.end);
@@ -471,7 +494,7 @@ export function watchReviewCheckContext(ctx: Ctx, check: Task): WatchReviewCheck
         scope: reviewed,
         joins: [...new Set(versionJoins(head).filter(j => inScope(j.at)).map(j => seconds(j.at)))].sort((a, b) => a - b),
         madeByRequest: [...new Set(appliedEdits.filter(e => made.has(e.changeId)).map(e => e.changeId))],
-        closingCheckLeft: combinedClosingLeft(ctx, task, project, head, reviewed, true),
+        closingCheckLeft: combinedClosingLeft(ctx, task, project, head, reviewed, "review"),
         skills: skills.map(skill => ({ name: skill.name, text: stripFrontmatter(skill.content).trim() })),
         styles: styles.map(g => ({
           name: g.name,
@@ -619,8 +642,7 @@ function bringToEditor(ctx: Ctx, task: Task, by: Pick<Task, "agent" | "model">, 
 }
 
 /**
- * What the closing check left, flagged as it is: for a request whose final review couldn't run or couldn't be read,
- * so nothing it found is dropped unsaid.
+ * Send the unresolved findings covered by the editor’s setting when the final review could not run or be read.
  */
 function flagLeftovers(ctx: Ctx, task: Task, branch: { branch?: string; branchId?: string }, left: readonly ClosingLeftover[], retry: () => void = () => {}) {
   if (!left.length) return;
@@ -642,7 +664,7 @@ function finish(ctx: Ctx, check: Task) {
     if (!final) return [];
     const full = resolveBranchProject(ctx, task.projectId, project.branch);
     const tl = resolveTimeline(ctx, full, version);
-    return combinedClosingLeft(ctx, task, full, tl, reviewScopeOn(ctx, task, full, tl), false);
+    return combinedClosingLeft(ctx, task, full, tl, reviewScopeOn(ctx, task, full, tl), "fallback");
   };
   const version = check.context.version;
   const added = project.head === version ? [] : final && reviewTodosSince(ctx, task, version, project.head);
@@ -659,7 +681,7 @@ function finish(ctx: Ctx, check: Task) {
     }
     return retry();
   }
-  // Each finding of the closing check is heard: reported, cleared with what plays there, or, left unsaid, flagged as it is.
+  // Apply the fallback only to findings the review neither reported nor verifiably cleared.
   // A finding is cleared only once the review heard it close up: a long passage of the edit reads as the transcript does.
   // What the picture does is cleared by a close watch instead: no listen shows a picture that flashes by.
   const left = leftOn(version);
@@ -668,14 +690,13 @@ function finish(ctx: Ctx, check: Task) {
   const listens = close.filter(p => p.heard), watches = close.filter(p => p.watched);
   if (final) reportPlayback(ctx, task, check, playback);
   const duration = timelineDuration(resolveTimeline(ctx, project, project.head));
-  const cleared = read.cleared.filter(c => {
-    const item = left.find(l => l.id === c.left);
-    return !!item && heardClose(item.kind === "picture" ? watches : listens, item, duration);
-  });
-  const accounted = new Set([...read.findings.flatMap(f => f.left ? [f.left] : []), ...cleared.map(c => c.left)]);
+  const fine = new Set(read.cleared.map(c => c.left));
+  const attempted = left.filter(l => fine.has(l.id));
+  const cleared = attempted.filter(l => heardClose(l.kind === "picture" ? watches : listens, l, duration));
+  const accounted = new Set([...read.findings.flatMap(f => f.left ? [f.left] : []), ...cleared.map(l => l.id)]);
   const unsaid = left.filter(l => !accounted.has(l.id)).map(l => ({ start: l.start, end: l.end, check: l.what }));
   if (cleared.length) ctx.log(`[watch-review] ${task.id}: heard ${cleared.length} closing-check finding${cleared.length === 1 ? "" : "s"} play right`);
-  if (read.cleared.length > cleared.length) ctx.log(`[watch-review] ${task.id}: ${read.cleared.length - cleared.length} cleared without a close listen or watch, flagged as found`);
+  if (attempted.length > cleared.length) ctx.log(`[watch-review] ${task.id}: ${attempted.length - cleared.length} cleared without a close listen or watch, flagged as found`);
   // A new To do is itself a flaggable edit. Don't flag it again for the same finding.
   const items = [...read.findings, ...unsaid].filter((item: Flaggable) =>
     (item.changeId !== undefined && item.spot !== undefined) ||
@@ -691,7 +712,7 @@ function finish(ctx: Ctx, check: Task) {
 
 /**
  * Runs after a finished edit request: its final review, which also reads any edit watch-throughs. A failure never rolls
- * back the editor's work, and what the closing check found reaches the editor whether or not the review runs.
+ * back the editor's work. The same check-in preference applies whether or not the review runs.
  */
 export function checkWatchReviews(ctx: Ctx, task: Task) {
   try {
@@ -709,7 +730,7 @@ export function checkWatchReviews(ctx: Ctx, task: Task) {
           if (same) reportPlayback(ctx, req, task, []);
           const tl = resolveTimeline(ctx, project, same ? checked : project.head);
           flagLeftovers(ctx, req, { branch: task.context.branch, branchId: task.context.branchId },
-            combinedClosingLeft(ctx, req, project, tl, reviewScopeOn(ctx, req, project, tl), false));
+            combinedClosingLeft(ctx, req, project, tl, reviewScopeOn(ctx, req, project, tl), "fallback"));
         }
       }
       return;
@@ -725,7 +746,7 @@ export function checkWatchReviews(ctx: Ctx, task: Task) {
         if (project.head) {
           const tl = resolveTimeline(ctx, project, project.head);
           flagLeftovers(ctx, task, { branch: task.context.branch, branchId: task.context.branchId },
-            combinedClosingLeft(ctx, task, project, tl, reviewScopeOn(ctx, task, project, tl), false));
+            combinedClosingLeft(ctx, task, project, tl, reviewScopeOn(ctx, task, project, tl), "fallback"));
         }
       }
     } else if (task.kind === "watch_review_check") {

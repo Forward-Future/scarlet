@@ -673,7 +673,7 @@ export const ServerSettings = z.object({
   /** Default agent for new tasks when the UI doesn't pick one. */
   defaultAgent: AgentId.default("claude"),
   /**
-   * Which cuts, kept repeats and web visuals the editor wants to check. There is no quota.
+   * Which edits and unresolved findings the editor wants to check. There is no quota.
    */
   checkIn: CheckIn.default("balanced"),
   /**

@@ -3,11 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject } from "@scarlet/timeline";
-import type { ClosingLeftover, Task } from "@scarlet/shared";
+import { CLOSING_LEFTOVERS_MOST, type ClosingLeftover, type Task } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { localUser } from "../auth.js";
-import { proposeChange, rejectChange } from "./changes.js";
+import { flagEdit, keepEdits, proposeChange, rejectChange } from "./changes.js";
 import { taskPrompt } from "./taskPrompts.js";
 import { appendTaskEvent, completeTask, createTask, saveTask } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
@@ -190,6 +190,109 @@ const LEFT: ClosingLeftover[] = [
   { id: "rp1", kind: "repeat", start: 30, end: 33, what: "Plays twice: “we strongly support”" },
   { id: "sil1", kind: "silence", start: 40, end: 42, what: "2.0 s with no words" },
 ];
+
+function reviewNotes() {
+  const flags = app.ctx.repos.changes.select("project_id = ?", [projectId]).flatMap(c => c.flags ?? []).map(f => f.check);
+  const todos = head().markers.filter(m => m.kind === "todo").map(m => m.text);
+  return [...flags, ...todos];
+}
+
+it.each(["empty", "failed", "unreadable", "no reviewer"] as const)(
+  "on Less, leaves routine measurements in the audit and still surfaces sound problems (%s)", outcome => {
+    const { ctx } = app;
+    ctx.repos.settings.update({ checkIn: "less" });
+    const { task } = setupEditWithWatch("none");
+    const left: ClosingLeftover[] = [
+      ...LEFT,
+      { id: "pic", kind: "picture", start: 15, end: 17, what: "The framing changes after an overlay ends" },
+      { id: "rb", kind: "readBack", start: 50, end: 51, what: "Heard a different word at the cut" },
+    ];
+    leaveFindings(task, left);
+    if (outcome === "no reviewer") saveTask(ctx, { ...ctx.repos.tasks.get(task.id)!, agent: "api" });
+    done(task, "Done");
+    const [review] = checks();
+    if (outcome === "no reviewer") {
+      expect(review).toBeUndefined();
+    } else {
+      expect(watchReviewCheckContext(ctx, review!).final!.closingCheckLeft).toEqual([...left].sort((a, b) => a.start - b.start));
+      expect(taskPrompt(ctx, review!).instruction).toContain("The editor chose Less");
+      if (outcome === "failed") {
+        ctx.db.transaction(() => completeTask(ctx, review!, { state: "failed", error: "Signed out" }), "immediate")();
+      } else if (outcome === "unreadable") {
+        done(review!, "invalid");
+        done(checks()[1]!, "still invalid");
+      } else {
+        done(review!, "[]");
+      }
+      expect(ctx.repos.tasks.get(task.id)?.reviewPlayback?.status).toBe("unverified");
+    }
+    expect(reviewNotes().sort()).toEqual([left[0]!.what, left[4]!.what].sort());
+    expect(ctx.repos.tasks.get(task.id)?.repeatAudit?.left).toEqual(left);
+  },
+);
+
+it("on Less, still surfaces a reported repeat and an unrelated defect, but no speculative follow-ups", () => {
+  app.ctx.repos.settings.update({ checkIn: "less" });
+  const { task, graphicChange } = setupEditWithWatch("none");
+  leaveFindings(task, LEFT);
+  done(task, "Done");
+  const review = checks()[0]!;
+  heard(review, 10, 14);
+  heard(review, 28, 36);
+  done(review, JSON.stringify([
+    { left: "join-12-in", fine: "Many" },
+    { start: 30, end: 33, left: "rp1", check: "The speaker starts the line twice." },
+    { start: 12, end: 15, changeId: graphicChange.id, spot: 0, check: "The inset hides the total." },
+  ]));
+  expect(reviewNotes().sort()).toEqual(["The inset hides the total.", "The speaker starts the line twice."]);
+});
+
+it("on Less, tells the reviewer which concerns the editor already kept without hiding new problems", () => {
+  const { ctx } = app;
+  ctx.repos.settings.update({ checkIn: "less" });
+  const { task, graphicChange } = setupEditWithWatch("none");
+  const edit = { changeId: graphicChange.id, spot: 0 };
+  const check = "Did you want this card here?";
+  flagEdit(ctx, projectId, task, { ...edit, check });
+  const recheck = ctx.repos.changes.get(edit.changeId)!.flags![0]!.at;
+  keepEdits(ctx, projectId, { threadId: task.id, edits: [{ ...edit, recheck }] });
+  done(task, "Done");
+  const review = checks()[0]!;
+  const listed = watchReviewCheckContext(ctx, review).appliedEdits.find(e => e.changeId === edit.changeId);
+  expect(listed).toMatchObject({ needsReview: false, keptChecks: [check] });
+  done(review, JSON.stringify([{ ...edit, start: 12, end: 15, check: "The inset hides the total." }]));
+  expect(reviewNotes()).toContain("The inset hides the total.");
+});
+
+it("on Less, a local review never forwards a finding outside the section the reviewer saw", () => {
+  const { ctx } = app;
+  ctx.repos.settings.update({ checkIn: "less" });
+  setupEditWithWatch("none");
+  const task = makeEdit();
+  proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: task.id, intent: "requested", description: "Adjusted the chart", skipRender: true,
+    ops: [{ op: "updateClip", clipId: "g1", patch: { opacity: 0.95 } }],
+    timelineEdits: [{ label: "Chart", range: { start: 10, end: 20 } }],
+  });
+  const covered = { ...LEFT[1]!, start: 5, end: 30 };
+  const outside = { ...LEFT[0]!, id: "outside", start: 45, end: 46, what: "Elsewhere" };
+  leaveFindings(task, [covered, LEFT[0]!, outside]);
+  done(task, "Done");
+  const review = checks()[0]!;
+  expect(watchReviewCheckContext(ctx, review).final!.closingCheckLeft).toEqual([covered, LEFT[0]]);
+  done(review, JSON.stringify([{ left: LEFT[0]!.id, fine: "Many" }]));
+  // No close playback, so the suspected clipped word still needs attention.
+  expect(reviewNotes()).toEqual([LEFT[0]!.what]);
+});
+
+it.each(["balanced", "more"] as const)("keeps the existing closing-check fallback on %s", checkIn => {
+  app.ctx.repos.settings.update({ checkIn });
+  const { task } = setupEditWithWatch("none");
+  leaveFindings(task, LEFT);
+  done(task, "Done");
+  done(checks()[0]!, "[]");
+  expect(reviewNotes().sort()).toEqual(LEFT.map(l => l.what).sort());
+});
 
 it("hands the review what the closing check left, and flags what it reports or leaves unsaid", () => {
   const { task, graphicChange } = setupEditWithWatch("none");
@@ -425,7 +528,8 @@ it("honors disabled playback tools and records a review that never returned a re
   expect(app.ctx.repos.tasks.get(task.id)?.reviewPlayback?.status).toBe("unverified");
 });
 
-it("automatically checks for quick scene switches on any finished edit even without a dialogue closing check", () => {
+it.each(["balanced", "less"] as const)("preserves a measured quick scene switch on %s", checkIn => {
+  app.ctx.repos.settings.update({ checkIn });
   const { ctx } = app;
   const { task } = setupEditWithWatch("none");
   const user = localUser(ctx);
@@ -441,17 +545,21 @@ it("automatically checks for quick scene switches on any finished edit even with
     ],
     timelineEdits: [{ label: "B-roll sequence", range: { start: 25, end: 35.25 } }],
   });
+  if (checkIn === "less") {
+    // A full page of earlier leads must never push a flash out of the review or its fallback.
+    leaveFindings(task, Array.from({ length: CLOSING_LEFTOVERS_MOST }, (_, i) =>
+      ({ ...LEFT[1]!, id: `rp-${i}`, start: i / 4, end: i / 4 + 2 })));
+  }
   done(task, "Done");
   const [check] = checks();
   const final = watchReviewCheckContext(ctx, check!).final!;
-  expect(final.closingCheckLeft).toEqual([
-    expect.objectContaining({ kind: "picture", start: 30, end: 30.25, what: "A shot shows for only 0.25 s before switching" }),
-  ]);
+  expect(final.closingCheckLeft).toHaveLength(checkIn === "less" ? CLOSING_LEFTOVERS_MOST : 1);
+  expect(final.closingCheckLeft.at(-1)).toMatchObject({ kind: "picture", start: 30, end: 30.25, what: "A shot shows for only 0.25 s before switching" });
   // If the final review misses it and returns [], Scarlet still flags it for the editor.
   done(check!, "[]");
   const flagged = [...ctx.repos.changes.select("project_id = ?", [projectId]).flatMap(c => c.flags ?? []).map(f => f.check),
     ...head().markers.filter(m => m.kind === "todo").map(m => m.text)];
-  expect(flagged).toContain("A shot shows for only 0.25 s before switching");
+  expect(flagged).toEqual(["A shot shows for only 0.25 s before switching"]);
 });
 
 it("leaves a deliberate fast shot of half a second or more to the editing run's judgement", () => {
@@ -471,6 +579,29 @@ it("leaves a deliberate fast shot of half a second or more to the editing run's 
   });
   done(task, "Done");
   expect(watchReviewCheckContext(ctx, checks()[0]!).final!.closingCheckLeft).toEqual([]);
+});
+
+it("on Less, keeping a flash in one use of the footage leaves another use open", () => {
+  const { ctx } = app;
+  ctx.repos.settings.update({ checkIn: "less" });
+  const { task } = setupEditWithWatch("none");
+  ctx.repos.projects.putMedia(projectId, { id: "b", name: "shot.mp4", path: "shot.mp4", kind: "video",
+    width: 1920, height: 1080, duration: 10, hasAudio: false, hasAlpha: false }, "ready");
+  proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: task.id, intent: "requested", description: "Add two short inserts", skipRender: true,
+    ops: [25, 35].map(t => ({ op: "addClip" as const, trackId: "v2",
+      clip: { id: `b-${t}`, kind: "media" as const, mediaId: "b", sourceIn: 0, sourceOut: 0.25, timelineIn: t, volume: 0 } })),
+  });
+  appendTaskEvent(ctx, ctx.repos.tasks.get(task.id)!, {
+    type: "log", text: "", data: { kind: "repeat_kept", version: head().version, ids: ["picture-brief:b@0.1"] },
+  });
+  done(task, "Done");
+  const review = checks()[0]!;
+  expect(watchReviewCheckContext(ctx, review).final!.closingCheckLeft).toEqual([
+    expect.objectContaining({ id: "picture-brief:b@0.1:2", start: 35 }),
+  ]);
+  done(review, "[]");
+  expect(reviewNotes()).toHaveLength(1);
 });
 
 it("respects explicitly kept brief-picture ids during final review", () => {

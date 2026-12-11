@@ -39,7 +39,7 @@ Do not search the web for every person, company, or topic mentioned. Only look u
 
 - **If the editor asked to plan or list first**, leave ranged To dos naming each unlinked attributed claim (and the beat it covers) without searching or building yet, so the editor picks which ones to fetch.
 - **Follow the editor’s preference for web source review.** Keep the author or publication, date and source URL with the material you found. If you can’t verify the match, tell the editor exactly what remains uncertain.
-- Edits built directly from links the editor explicitly provided do not need an unverified-source check unless another judgment call (such as tight text or framing) warrants review.
+- A link the editor supplied needs no source check. Fix tight framing or unreadable text and follow the editor’s check-in preference for any unresolved problem.
 - Inspect placed frames (`timeline_frame`) at normal viewing size across the opening, highlight cue, and hold to confirm legibility, visible highlights, and clean timing with the spoken words.
 
 `timeline_transcript`, `transcript_search`, `screen_text`, `notes_list`, `faces`, `timeline_framing`, `media_frame`, `web_image`, `web_capture`, `web_video`, `graphic_render`, `style_guide_get`, `asset_add`, `timeline_propose`, `timeline_frame` and `edit_flag` cover what this needs.

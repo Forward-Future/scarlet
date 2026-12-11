@@ -419,9 +419,10 @@ describe("the skills Scarlet comes with", () => {
     }
   });
 
-  it("leaves routine web source checks to the editor’s preference across the shipped skills", () => {
+  it("leaves routine decisions and web source checks to the editor’s preference across the shipped skills", () => {
     seedSkillList(app.ctx, BUNDLED_SKILLS);
     for (const skill of app.ctx.repos.skills.select()) {
+      expect(skill.content, skill.name).not.toMatch(/any (?:remaining )?judgment calls or missing/i);
       expect(skill.content, skill.name).not.toMatch(/flag(?:ging)? (?:every |all )?(?:live-)?web-(?:discovered|found) (?:visual|source)/i);
     }
   });
