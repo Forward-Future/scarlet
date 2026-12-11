@@ -57,6 +57,29 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+it("scrubs the whole video without review controls and follows the mapped video clock", async () => {
+  await render({ marks: undefined, timeAt: t => t - 2 });
+  expect(slider().getAttribute("aria-label")).toBe("Full video scrubber");
+  expect(host.querySelector(".review-bar-dot, .review-bar-asset, .review-bar-scale, .review-bar-elapsed")).toBeNull();
+  usePlayerStore.getState().setTime(42);
+  expect(slider().getAttribute("aria-valuenow")).toBe("40");
+  expect(host.querySelector<HTMLElement>(".review-bar-progress > span")!.style.transform).toBe("scaleX(0.4)");
+  await pointer("pointermove", 250);
+  await tick();
+  expect(host.querySelector(".review-bar-time")?.textContent).toBe("0:25");
+  expect(host.querySelector(".review-bar-note, .review-bar-broll")).toBeNull();
+  await pointer("pointerdown", 200);
+  await pointer("pointermove", 500);
+  await tick();
+  await pointer("pointerup", 800);
+  expect(seek.mock.calls).toEqual([[20], [50], [80]]);
+  expect(finish).toHaveBeenCalledOnce();
+  await key("Home");
+  await key("End");
+  expect(select.mock.calls).toEqual([[80], [0], [100]]);
+  expect(openEdit).not.toHaveBeenCalled();
+});
+
 it("shows both rows without a label column and keeps B-roll after human approval", async () => {
   await render({ timeAt: t => t - 2, assetColor: "#89d2aa" });
   expect(host.textContent).not.toMatch(/To review|B-roll/);

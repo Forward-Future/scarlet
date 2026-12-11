@@ -166,7 +166,8 @@ interface PreviewProps {
     notice?: ReactNode;
     /** Translates displayed-timeline times to the working video's clock when showing an earlier version with cuts expanded. */
     displayClock?: TimelineDisplayClock;
-    reviewBarMarks?: ReviewBarMark[];
+    /** Omit when this view has no working-video clock. Without marks, show just the full-video scrubber. */
+    overview?: { marks?: ReviewBarMark[] };
     expandedCut?: ExpandedCut };
   /**
    * Play this rendered version instead, through `clock`, while everything on screen stays on the version shown.
@@ -1084,9 +1085,9 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
           </div>}
         </div>
         {/* Keep the overview's preview decoder outside the monitor and independent of the zoomed timeline. */}
-        {!expanded && !source && (cut || change || draftVersion) && simple.reviewBarMarks &&
+        {!expanded && !source && (cut || change || draftVersion) && simple.overview &&
           <ReviewBar key={JSON.stringify([activeDevice, current.id, shownCut.timeline?.version, overviewDuration])}
-            marks={simple.reviewBarMarks} duration={overviewDuration} timeAt={simple.displayClock?.toDisplay}
+            marks={simple.overview.marks} duration={overviewDuration} timeAt={simple.displayClock?.toDisplay}
             frameAt={overviewFrame} hoverVideo={simple.displayClock ? undefined : hoverVideo}
             assetColor={assetColor} fps={fps} onSeek={t => seekFull(overviewTime(t))} onSelectTime={t => selectTime(overviewTime(t))}
             onScrubStart={scrubStart} />}

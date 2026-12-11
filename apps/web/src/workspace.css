@@ -480,6 +480,7 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
   --monitor-review-height: 64px;
   grid-template-rows: 100% var(--monitor-review-height);
 }
+.watch-viewport:has(> .review-bar[data-basic]) { --monitor-review-height: 4px; }
 .watch-monitor, .watch-viewport > .review-bar { width: min(100%, calc(100cqh * var(--picture-aspect))); }
 .watch-viewport > .review-bar {
   align-self: stretch;
