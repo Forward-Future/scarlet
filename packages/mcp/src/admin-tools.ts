@@ -189,7 +189,7 @@ export function registerChangeAndAssetTools(deps: ChangeAndAssetToolsDeps) {
 
   tool(
     "mix_loudness",
-    "Measure the final mix with all effects, without rendering video or exporting a file. Omit the range for the whole edit. Returns integratedLufs, truePeakDbtp, loudnessRangeLu, silent and the loudest 400 ms in timeline seconds (null without a complete audible window). If preparing, repeat with the returned version and range.",
+    "Measure the final mix with all effects, without rendering video or exporting a file. Omit the range for the whole edit. Returns integratedLufs, truePeakDbtp, loudnessRangeLu, silent, the loudest 400 ms in timeline seconds (null without a complete audible window), and post-leveling soundLevels (roomToneDbfs, >2 kHz hissDbfs, speechDbfs, snrDb). Use speech and pauses without music for mic noise checks. Silence reads null. If preparing, repeat with the returned version and range.",
     {
       version: z.string().min(1).optional().describe("Default head"),
       from: z.number().finite().nonnegative().optional().describe("Timeline seconds, default start"),

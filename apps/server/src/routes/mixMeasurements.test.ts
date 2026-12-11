@@ -90,14 +90,58 @@ it("checks the delivery mix before export and matches the completed video, inclu
     const { fileInfo } = await client.render(render.id, true);
     expect(fileInfo?.loudness).toBeDefined();
     expect(measured).toMatchObject(fileInfo!.loudness!);
+    expect(measured.soundLevels).toBeDefined();
+    expect(measured.soundLevels).toEqual(fileInfo!.soundLevels);
   }
 });
 
 it("reports digital silence and rejects invalid versions and ranges", async () => {
   expect(await read("mix_loudness", { from: 5.2, to: 6 })).toMatchObject({
     state: "ready", silent: true, loudest: null, truePeakDbtp: null, integratedLufs: null,
+    soundLevels: { roomToneDbfs: null, hissDbfs: null, speechDbfs: null, snrDb: null },
   });
   for (const args of [{ from: -1 }, { from: 1, to: 1.001 }, { from: 3, to: 2 }, { to: 7 }, { version: "missing" }]) {
     expect((await editor.callTool({ name: "mix_loudness", arguments: args })).isError).toBe(true);
   }
+});
+
+it("fits noise reduction to a quiet microphone and checks the leveled result without a video render", async () => {
+  const { ctx } = workspace;
+  await ffmpeg(["-f", "lavfi", "-i", "anoisesrc=color=white:amplitude=0.0017:r=48000:d=9:seed=21",
+    "-f", "lavfi", "-i", "aevalsrc='0.055*between(mod(t,3),0.6,2.4)*sin(2*PI*155*t)*(1+0.6*sin(2*PI*5*t))*(0.8+0.3*sin(2*PI*700*t))':s=48000:d=9",
+    "-filter_complex", "amix=inputs=2:normalize=0", "-c:a", "pcm_s24le", "-ac", "1", "-y", join(ctx.paths.media(projectId), "mic.wav")]);
+  const mic = ctx.repos.projects.putMedia(projectId, { id: "mic", name: "Mic", path: "mic.wav",
+    kind: "audio", hasAudio: true, duration: 9 }, "ready");
+  await getWaveform(ctx, { ...mic, projectId });
+  const invalid = await editor.callTool({ name: "media_profile", arguments: {
+    mediaId: "mic", noiseReduction: { targetLufs: -14, gainDb: 5 },
+  } });
+  expect(invalid.isError).toBe(true);
+  const profile = await read("media_profile", { mediaId: "mic", noiseReduction: {} });
+  expect(profile.noiseReduction).toMatchObject({ effect: { type: "denoise", enabled: true } });
+  const { effect, source, gainDb } = profile.noiseReduction;
+  expect(gainDb).toBeCloseTo(-14 - profile.loudness.integratedLufs, 1);
+  expect(effect.params.noiseFloor).toBeCloseTo(source.roomToneDbfs + 8, 1);
+  expect(effect.params.amount).toBeGreaterThan(12);
+  expect((await read("media_profile", { mediaId: "mic", noiseReduction: {} })).noiseReduction).toEqual(profile.noiseReduction);
+  expect(await read("media_profile", { mediaId: "mic" })).not.toHaveProperty("noiseReduction");
+  expect((await read("media_profile", { mediaId: "mic", noiseReduction: { gainDb: 0, targetHissDbfs: -60 } }))
+    .noiseReduction.effect).toBeNull();
+  const level = async (clean: boolean) => {
+    const timeline = emptyTimeline(projectId);
+    timeline.tracks[1]!.clips = [makeMediaClip("mic", 0, 9, 0)];
+    timeline.tracks[1]!.effects = clean ? [effect] : [];
+    timeline.audioEffects = [{ type: "loudnorm", params: { i: -14 }, enabled: true }];
+    const version = storeVersion(ctx, projectId, timeline, { parent: edit.version }).version;
+    return read("mix_loudness", { version });
+  };
+  const before = await level(false), after = await level(true);
+  expect(before.integratedLufs).toBeCloseTo(-14, 0);
+  expect(after.integratedLufs).toBeCloseTo(-14, 0);
+  expect(before.soundLevels.hissDbfs).toBeGreaterThan(-52);
+  expect(after.soundLevels.hissDbfs).toBeLessThan(-64);
+  expect(after.soundLevels.roomToneDbfs).toBeLessThan(-62);
+  expect(after.soundLevels.snrDb).toBeGreaterThan(before.soundLevels.snrDb + 15);
+  expect(Math.abs(after.soundLevels.speechDbfs - before.soundLevels.speechDbfs)).toBeLessThan(2);
+  expect((await read("mix_loudness", {})).version).toBe(edit.version);
 });

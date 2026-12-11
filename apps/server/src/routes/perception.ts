@@ -11,7 +11,7 @@ import { serveOriginal } from "../files.js";
 import { branchForAttempt, resolveBranchProject } from "../services/branches.js";
 import { mixReader } from "../services/mixLoudness.js";
 import { resolveTimeline } from "../services/timeline.js";
-import { measuredLoudness } from "../render/loudness.js";
+import { measuredLoudness, measuredSoundLevels } from "../render/loudness.js";
 import { faces } from "../services/faces.js";
 import { generateImageFor, MAX_REFERENCE_IMAGES, readGeneratedImage, readGeneratedImageReference, submitGeneratedImage } from "../services/imageGeneration.js";
 import { lipSync } from "../services/lipSync.js";
@@ -62,9 +62,13 @@ export function perceptionRoutes(ctx: Ctx) {
     if (!file) throw notFound("source file");
     const info = await stat(file);
     // A measurement someone asked for, such as a running edit's, isn't stopped by a pause of the project's media work.
-    const result = await measuredLoudness(ctx, file, [media.hash, info.size, info.ctimeMs, info.mtimeMs], { from, to, projectId: media.projectId,
-      audio: heardAudio(media), stop: ctx.projectSignal(media.projectId) });
-    return c.json({ mediaId: media.id, ...(from !== undefined && { from }), ...(to !== undefined && { to }), ...result });
+    const identity = [media.hash, info.size, info.ctimeMs, info.mtimeMs];
+    const opts = { from, to, projectId: media.projectId, audio: heardAudio(media), stop: ctx.projectSignal(media.projectId) };
+    const [result, soundLevels] = await Promise.all([
+      measuredLoudness(ctx, file, identity, opts),
+      c.req.query("soundLevels") === "true" ? measuredSoundLevels(ctx, file, identity, opts) : undefined,
+    ]);
+    return c.json({ mediaId: media.id, ...(from !== undefined && { from }), ...(to !== undefined && { to }), ...result, soundLevels });
   });
 
   /**

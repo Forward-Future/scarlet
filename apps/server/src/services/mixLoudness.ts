@@ -3,12 +3,12 @@ import { isAudibleClip, renderProgramAudio } from "@scarlet/render";
 import { contentHash, snapToFrame, timelineDuration, type Project, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
-import { programLoudness } from "../render/loudness.js";
+import { measuredSoundLevels, programLoudness, type SoundLevels } from "../render/loudness.js";
 import { cacheInputs } from "../render/scarletRender.js";
 import { AnalysisCache } from "./analysisCache.js";
 import { assertDiskSpace } from "./diskSpace.js";
 
-type Reading = Awaited<ReturnType<typeof programLoudness>>;
+type Reading = Awaited<ReturnType<typeof programLoudness>> & { soundLevels: SoundLevels };
 
 /** Use the final soundtrack the delivery renderer muxes. No video, export destination or
  * path leaves this check. A long reading keeps its place when the caller comes back. */
@@ -39,7 +39,12 @@ export function mixReader(ctx: Ctx) {
         quality: "delivery", mediaRoot, signal: work, concurrency: 1,
         exportRange: from === 0 && to === duration ? undefined : { start: from, end: to },
       });
-      return programLoudness(file, from, to, work);
+      // The range, if any, is already baked into the delivery file. Read it from zero.
+      const [loudness, soundLevels] = await Promise.all([
+        programLoudness(file, from, to, work),
+        measuredSoundLevels(ctx, file, [key], { projectId: project.id, signal: work }),
+      ]);
+      return { ...loudness, soundLevels };
     }, { signal });
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<undefined>(done => { timer = setTimeout(() => done(undefined), waitMs); });
