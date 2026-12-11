@@ -1,3 +1,5 @@
+import { fork } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,13 +9,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import * as ffmpeg from "../render/ffmpeg.js";
+import { ingestMedia } from "../services/ingest.js";
 import { recoverTasks } from "../services/taskRecovery.js";
 import { cancelTask } from "../services/tasks.js";
 import { startTranscription, transcribeForDialogue } from "../services/transcription.js";
 import { transcriptionIdentity } from "../services/transcriptionWork.js";
 import { ElevenLabsProvider } from "./elevenlabs.js";
 import { disconnectElevenLabs } from "./elevenlabsSetup.js";
-import { getTranscriptionProvider, type TranscribeInput, type TranscribeResult } from "./index.js";
+import { getTranscriptionProvider, importTranscriptionPolicy, type TranscribeInput, type TranscribeResult } from "./index.js";
 
 describe("ElevenLabs transcription", () => {
   let dir: string;
@@ -249,6 +252,175 @@ describe("ElevenLabs transcription", () => {
     }, "ready");
     return { ctx, project, asset, credential };
   }
+
+  it.each(["accepted upload", "saved result"])("recovers a cold engine after a crash at %s without uploading again", async stoppedAt => {
+    const dataDir = join(dir, "library");
+    const recording = join(dir, "interview.wav");
+    await wav(recording);
+    const childFile = join(dir, "interrupted-transcription.mjs");
+    await writeFile(childFile, `
+      import { copyFile } from "node:fs/promises";
+      import { join } from "node:path";
+      import { createApp } from ${JSON.stringify(new URL("../app.ts", import.meta.url).href)};
+      import { startTranscription } from ${JSON.stringify(new URL("../services/transcription.ts", import.meta.url).href)};
+      import { ElevenLabsProvider } from ${JSON.stringify(new URL("./elevenlabs.ts", import.meta.url).href)};
+      import { createProject } from "${new URL("../../../../packages/timeline/dist/index.js", import.meta.url).href}";
+      const app = createApp({ dataDir: ${JSON.stringify(dataDir)}, skillsSeedDir: ${JSON.stringify(join(dir, "empty"))},
+        env: { ELEVENLABS_API_KEY: "test-key", ELEVENLABS_TRANSCRIPTION_MODEL: "recording" }, log: line => console.error(line) });
+      const { ctx } = app;
+      ctx.repos.settings.update({ transcription: { provider: "elevenlabs", elevenLabs: { labelSpeakers: false } } });
+      const project = ctx.repos.projects.insert(createProject("Interview"));
+      ctx.paths.ensureProject(project.id);
+      await copyFile(${JSON.stringify(recording)}, join(ctx.paths.media(project.id), "interview.wav"));
+      const asset = ctx.repos.projects.putMedia(project.id, {
+        id: "recording", name: "Interview", path: "interview.wav", kind: "audio", duration: 1,
+      }, "ready");
+      let job;
+      const ready = () => process.send({ projectId: project.id, mediaId: asset.id, taskId: job.task.id });
+      globalThis.fetch = async (url, init) => {
+        await new Request(url, { ...init, duplex: "half" }).formData();
+        if (${JSON.stringify(stoppedAt)} === "accepted upload") {
+          ready();
+          return new Promise(() => {});
+        }
+        return Response.json({ language_code: "fr", language_probability: 1, text: "Bonjour", words: [
+          { type: "word", text: "Bonjour", start: 0, end: 1, logprob: 0 },
+        ] });
+      };
+      const transcribe = ElevenLabsProvider.prototype.transcribe;
+      ElevenLabsProvider.prototype.transcribe = async function(input) {
+        const result = await transcribe.call(this, input);
+        ready();
+        return new Promise(() => {});
+      };
+      job = startTranscription(ctx, project.id, asset);
+      job.done.catch(error => { process.send({ error: error.message }); process.exitCode = 1; });
+    `);
+    const child = fork(childFile, [], { execArgv: ["--import", import.meta.resolve("tsx")], stdio: ["ignore", "pipe", "pipe", "ipc"] });
+    let output = "";
+    child.stderr!.on("data", chunk => { output += chunk; });
+    const exited = once(child, "exit");
+    let saved: { projectId: string; mediaId: string; taskId: string };
+    try {
+      const [message] = await Promise.race([
+        once(child, "message", { signal: AbortSignal.timeout(20_000) }),
+        exited.then(() => { throw new Error(`Transcription child stopped early: ${output}`); }),
+      ]);
+      if (message.error) throw new Error(`${message.error}\n${output}`);
+      saved = message as typeof saved;
+    } finally {
+      child.kill("SIGKILL");
+      await exited;
+    }
+    const upload = vi.fn().mockResolvedValue(Response.json({ language_code: "fr", language_probability: 1, text: "Bonjour", words: [
+      { type: "word", text: "Bonjour", start: 0, end: 1, logprob: 0 },
+    ] }));
+    vi.stubGlobal("fetch", upload);
+    app = createApp({ dataDir, skillsSeedDir: join(dir, "empty"),
+      env: { ELEVENLABS_API_KEY: "test-key", ELEVENLABS_TRANSCRIPTION_MODEL: "recording" }, log: () => {} });
+    const { ctx } = app;
+    while (ctx.pending.size || ctx.transcriptions.size) {
+      await Promise.allSettled([...ctx.pending, ...[...ctx.transcriptions.values()].map(worker => worker.done)]);
+    }
+    expect(upload).not.toHaveBeenCalled();
+    const asset = ctx.repos.projects.getMedia(saved.mediaId)!;
+    if (stoppedAt === "saved result") {
+      expect(ctx.repos.transcripts.get(asset.transcriptId!)?.segments[0]?.text).toBe("Bonjour");
+      expect(ctx.repos.tasks.count("kind = 'transcribe' AND state = 'done'")).toBe(1);
+    } else {
+      expect(ctx.repos.tasks.get(saved.taskId)).toMatchObject({ state: "failed", error: expect.stringMatching(/charged.*Retry/) });
+      expect(ctx.repos.tasks.get(saved.taskId)?.interrupted).toBeUndefined();
+      expect(transcribeForDialogue(ctx, saved.projectId, asset)).toBeNull();
+      expect(ctx.repos.tasks.count("kind = 'transcribe'")).toBe(1);
+      const retry = await app.app.request(`/api/media/${asset.id}/transcribe`, {
+        method: "POST", headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" },
+        body: "{}",
+      });
+      expect(retry.status).toBe(202);
+      while (ctx.pending.size) await Promise.allSettled([...ctx.pending]);
+      expect(upload).toHaveBeenCalledOnce();
+      expect(ctx.repos.tasks.count("kind = 'transcribe' AND state = 'done'")).toBe(1);
+    }
+  }, 30_000);
+
+  it("keeps an active paid upload and a delayed import running when live dictation is turned off", async () => {
+    const { ctx, project, asset } = await batchRecording();
+    ctx.repos.settings.update({ transcription: { elevenLabs: { liveDictation: true } } });
+    const policy = await importTranscriptionPolicy(ctx);
+    const accepted = Promise.withResolvers<void>();
+    const finishUpload = Promise.withResolvers<Response>();
+    let requests = 0;
+    const upload = vi.fn(async (url: string, init: RequestInit) => {
+      await new Request(url, { ...init, duplex: "half" } as RequestInit).formData();
+      if (++requests === 1) {
+        accepted.resolve();
+        return finishUpload.promise;
+      }
+      return Response.json({ language_code: "en", language_probability: 1, text: "", words: [] });
+    });
+    vi.stubGlobal("fetch", upload);
+    const active = startTranscription(ctx, project.id, asset);
+    ctx.track(active.done.catch(() => null), project.id);
+    await accepted.promise;
+    const probeStarted = Promise.withResolvers<void>();
+    const probe = Promise.withResolvers<Awaited<ReturnType<typeof ctx.render.probeMedia>>>();
+    vi.spyOn(ctx.render, "probeMedia").mockImplementation(() => {
+      probeStarted.resolve();
+      return probe.promise;
+    });
+    const source = join(dir, "queued.wav");
+    await wav(source);
+    const importing = ingestMedia(ctx, project, { type: "path", path: source }, { name: "Queued", transcription: policy });
+    await probeStarted.promise;
+    ctx.repos.settings.update({ transcription: { elevenLabs: { liveDictation: false } } });
+    finishUpload.resolve(Response.json({ language_code: "en", language_probability: 1, text: "", words: [] }));
+    probe.resolve({ duration: 1, hasAudio: true, kind: "audio" });
+    const queued = await importing;
+    await active.done;
+    while (ctx.pending.size) await Promise.allSettled([...ctx.pending]);
+    expect(policy.signal.aborted).toBe(false);
+    expect(ctx.repos.settings.transcriptionPolicy().revision).toBe(policy.revision);
+    expect(queued.transcriptionOnImport).toBe("elevenlabs");
+    expect(queued.transcriptionWorkspaceOnImport).toBe(policy.workspaceRevision);
+    expect(ctx.repos.projects.getMedia(asset.id)?.transcriptId).toBeTruthy();
+    expect(ctx.repos.projects.getMedia(queued.id)?.transcriptId).toBeTruthy();
+    expect(upload).toHaveBeenCalledTimes(2);
+  }, 30_000);
+
+  it("holds a delayed import for explicit Retry when its authorized workspace changes during preparation", async () => {
+    const { ctx, credential } = await configuredRecording();
+    ctx.repos.settings.update({ transcription: { elevenLabs: { labelSpeakers: false } } });
+    const project = ctx.repos.projects.insert(createProject("Interview"));
+    const policy = await importTranscriptionPolicy(ctx);
+    const started = Promise.withResolvers<void>();
+    const probe = Promise.withResolvers<Awaited<ReturnType<typeof ctx.render.probeMedia>>>();
+    vi.spyOn(ctx.render, "probeMedia").mockImplementation(() => {
+      started.resolve();
+      return probe.promise;
+    });
+    const upload = vi.fn(async (url: string, init: RequestInit) => {
+      const request = new Request(url, { ...init, duplex: "half" } as RequestInit);
+      expect(request.headers.get("xi-api-key")).toBe("new-workspace");
+      await request.formData();
+      return Response.json({ language_code: "en", language_probability: 1, text: "", words: [] });
+    });
+    vi.stubGlobal("fetch", upload);
+    const source = join(dir, "queued.wav");
+    await wav(source);
+    const importing = ingestMedia(ctx, project, { type: "path", path: source }, { name: "Queued", transcription: policy });
+    await started.promise;
+    await writeFile(credential, "ELEVENLABS_API_KEY=new-workspace\n");
+    probe.resolve({ duration: 1, hasAudio: true, kind: "audio" });
+    const queued = await importing;
+    while (ctx.pending.size) await Promise.allSettled([...ctx.pending]);
+    expect(queued.transcriptionWorkspaceOnImport).toBe(policy.workspaceRevision);
+    expect(ctx.repos.projects.getMedia(queued.id)?.transcriptId).toBeUndefined();
+    expect(ctx.repos.tasks.count("kind = 'transcribe'")).toBe(0);
+    expect(upload).not.toHaveBeenCalled();
+    await startTranscription(ctx, project.id, queued).done;
+    expect(upload).toHaveBeenCalledOnce();
+    expect(ctx.repos.projects.getMedia(queued.id)?.transcriptId).toBeTruthy();
+  }, 30_000);
 
   it.each(["pause", "lost worker", "cancellation"])("waits for the editor after a %s between upload and the first saved result", async stop => {
     const { ctx, project, asset } = await batchRecording();

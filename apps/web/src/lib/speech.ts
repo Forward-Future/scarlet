@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
-import { ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_SIGN_IN_REQUIRED, LIVE_DICTATION_SETTINGS_CHANGED, ScarletApiError } from "@scarlet/shared";
+import { ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_RETRY_RECORDING, ELEVENLABS_SIGN_IN_REQUIRED, LIVE_DICTATION_RECORD_AGAIN,
+  LIVE_DICTATION_SETTINGS_CHANGED, ScarletApiError } from "@scarlet/shared";
 import { appLog, errorName } from "./appLog";
 import { api, errorMessage } from "./client";
 import type { RecorderResult } from "./recorder";
@@ -15,7 +16,7 @@ export function useSpeech(onText: (text: string, recording: RecorderResult) => v
   const [signInRequired, setSignInRequired] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const controller = useRef<AbortController | null>(null);
-  const lastFailed = useRef<RecorderResult | null>(null);
+  const lastFailed = useRef<{ recording: RecorderResult; refreshWorkspace: boolean } | null>(null);
 
   const clearRetry = useCallback(() => {
     lastFailed.current = null;
@@ -30,7 +31,7 @@ export function useSpeech(onText: (text: string, recording: RecorderResult) => v
     }
   }, []);
 
-  const handle = async (recording: RecorderResult) => {
+  const handle = async (recording: RecorderResult, refreshWorkspace = false) => {
     const client = api;
     const ac = new AbortController();
     controller.current = ac;
@@ -43,7 +44,21 @@ export function useSpeech(onText: (text: string, recording: RecorderResult) => v
     try {
       const live = recording.liveText ? await recording.liveText(ac.signal) : undefined;
       ac.signal.throwIfAborted();
-      const connection = recording.liveConnection?.();
+      let connection = recording.liveConnection?.();
+      if (live === undefined && refreshWorkspace && connection !== undefined) {
+        const { settings, elevenLabsTranscription } = await client.settings();
+        ac.signal.throwIfAborted();
+        const current = elevenLabsTranscription?.liveDictationRevision;
+        if (settings.transcription.provider !== "elevenlabs" || !settings.transcription.elevenLabs?.liveDictation ||
+          (current && connection.split("/", 1)[0] !== current.split("/", 1)[0])) {
+          throw new ScarletApiError(409, LIVE_DICTATION_SETTINGS_CHANGED, LIVE_DICTATION_RECORD_AGAIN);
+        }
+        if (!current) throw new ScarletApiError(409, ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_RETRY_RECORDING);
+        // The editor chose Retry for the new workspace. Keep the original consent revision and bind the upload to this connection.
+        connection = current;
+        recording = { ...recording, liveConnection: () => current };
+        refreshWorkspace = false;
+      }
       const text = live ?? (await client.speechToText(recording.blob, {
         signal: ac.signal, ...(connection !== undefined && { elevenLabsConnection: connection }),
       })).text;
@@ -65,10 +80,10 @@ export function useSpeech(onText: (text: string, recording: RecorderResult) => v
         const code = e instanceof ScarletApiError ? e.code : undefined;
         if (code !== "no_speech" && code !== LIVE_DICTATION_SETTINGS_CHANGED) {
           const expired = code === ELEVENLABS_SIGN_IN_REQUIRED;
-          const reconnecting = expired || code === ELEVENLABS_CONNECTION_CHANGED;
           // A later retry can discover the workspace changed after the live session was already dropped.
           lastFailed.current = {
-            ...recording, liveText: undefined, liveConnection: reconnecting ? undefined : recording.liveConnection,
+            recording: { ...recording, liveText: undefined },
+            refreshWorkspace: refreshWorkspace || expired || code === ELEVENLABS_CONNECTION_CHANGED,
           };
           setCanRetry(true);
           setSignInRequired(expired);
@@ -84,7 +99,7 @@ export function useSpeech(onText: (text: string, recording: RecorderResult) => v
   const retry = async () => {
     const saved = lastFailed.current;
     if (!saved || controller.current || signInRequired || signingIn) return;
-    await handle(saved);
+    await handle(saved.recording, saved.refreshWorkspace);
   };
 
   const signInAgain = async () => {
