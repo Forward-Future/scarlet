@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it as vitestIt, vi } from "vitest";
 import { partedIt } from "../../../../test/parts";
 import { fullRenderContext, REVISED_CHECK, ScarletApiError, Task, threadEditList, type Learning, type Skill, type SourceCacheStatus } from "@scarlet/shared";
@@ -5034,15 +5034,7 @@ it("keeps Back, the model selector, a compact Media icon and ⋯ in the chat hea
   }
   await openMenu();
   expect(menuItem("Updates").title).toBe("Check for Scarlet updates");
-  await click(menuItem("Updates"));
-  expect(container.querySelector('[role="menu"]')).toBeNull();
-  const updates = container.querySelector("dialog[open]")!;
-  expect(updates.querySelector("h2")?.textContent).toBe("Scarlet updates");
-  const heading = updates.querySelector("h2")!.parentElement!;
-  expect(heading.querySelector('button[aria-label="Check this computer for updates"]')).not.toBeNull();
-  expect(updates.querySelector(".computer-update-row button")).toBeNull();
-  await click(updates.querySelector('button[aria-label="Close"]')!);
-  await openMenu();
+  expect(menuItem("Updates").getAttribute("href")).toBe("/settings#updates");
   await click(menuItem("Project settings"));
   expect(useUiStore.getState().projectSettingsOpen).toBe(true);
   useUiStore.getState().setProjectSettingsOpen(false);
@@ -5089,34 +5081,51 @@ it("keeps project usage one icon wide after editing and updates the open breakdo
 
 const updateShortcut = () => container.querySelector<HTMLButtonElement>(".simple-tools button.update-trigger");
 
-it("opens updates from the header indicator popover and ⋯ without duplicating the dot on ⋯ or restarting", async () => {
+async function showWithSettings() {
+  const { SettingsPage } = await import("./SettingsPage");
+  const router = createMemoryRouter([
+    { path: "/p/:id", element: <SimpleWorkspace /> },
+    { path: "/settings", element: <SettingsPage /> },
+  ], { initialEntries: [`/p/${PRJ}`] });
+  await act(async () => root.render(<RouterProvider router={router} />));
+  return router;
+}
+
+it("opens Updates from ⋯ even when no update is waiting", async () => {
+  const check = vi.spyOn(desktop, "latestUpdateRevision");
+  const router = await showWithSettings();
+  expect(updateShortcut()).toBeNull();
+  await openMenu();
+  await click(menuItem("Updates"));
+  expect(router.state.location).toMatchObject({ pathname: "/settings", hash: "#updates" });
+  expect(container.querySelector(".settings-section-title")?.textContent).toBe("Updates");
+  expect(container.querySelector('[aria-label="Check this computer for updates"]')).not.toBeNull();
+  expect(container.querySelector(".computer-update-row button")).toBeNull();
+  expect(container.querySelector("#changelog-heading")?.textContent).toBe("What’s new");
+  expect(container.querySelector('[role="menu"], dialog[open]')).toBeNull();
+  expect(check).not.toHaveBeenCalled();
+});
+
+it("opens the same Updates page from the header shortcut and ⋯ without restarting", async () => {
   vi.spyOn(updateStatus, "useUpdateStatus").mockReturnValue({ ready: "1.5.0", building: null, source: "release" });
   vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
-  const restart = vi.spyOn(desktop, "restartForUpdate").mockRejectedValueOnce("An edit is running.").mockResolvedValue();
-  await show();
+  const restart = vi.spyOn(desktop, "restartForUpdate").mockRejectedValueOnce("An edit is running.");
+  const router = await showWithSettings();
   const shortcut = updateShortcut()!;
   expect(shortcut.classList.contains("is-ready")).toBe(true);
   expect(shortcut.textContent).toBe("Update Scarlet");
-  expect(shortcut.getAttribute("aria-label")).toBe("Update Scarlet");
   expect(shortcut.getAttribute("aria-description")).toBe("Scarlet v1.5.0 is ready to install");
   expect(shortcut.querySelector("svg")).not.toBeNull();
-  expect(shortcut.getAttribute("aria-haspopup")).toBe("dialog");
-  // The header indicator already flags the update, so ⋯ does not show a duplicate amber dot beside it.
+  expect(shortcut.hasAttribute("aria-haspopup")).toBe(false);
   expect(moreButton().querySelector(".needs-you")).toBeNull();
   await click(shortcut);
-  const popover = document.querySelector<HTMLElement>('.update-popover[role="dialog"]')!;
-  const install = popover.querySelector<HTMLButtonElement>('button[aria-label="Update this computer"]')!;
-  expect(install).not.toBeNull();
+  const install = () => container.querySelector<HTMLButtonElement>('.computer-updates [aria-label="Update this computer"]')!;
+  expect(router.state.location).toMatchObject({ pathname: "/settings", hash: "#updates" });
   expect(container.querySelector("dialog[open]")).toBeNull();
   expect(restart).not.toHaveBeenCalled();
-  // A refused restart keeps the open popover and its anchor visible without duplicating a dot on ⋯.
-  await click(install);
-  expect(restart).toHaveBeenCalledTimes(1);
-  expect(document.querySelector('.update-popover[role="dialog"]')?.textContent).toContain("An edit is running.");
-  expect(updateShortcut()?.textContent).toBe("Update issue");
-  expect(moreButton().querySelector(".needs-you")).toBeNull();
-  await click(popover.querySelector('button[aria-label="Close"]')!);
-  expect(document.querySelector('.update-popover[role="dialog"]')).toBeNull();
+  await click(install());
+  expect(container.querySelector(".computer-updates")?.textContent).toContain("An edit is running.");
+  await act(async () => router.navigate(-1));
   expect(updateShortcut()?.textContent).toBe("Update Scarlet");
   await openMenu();
   const row = menuRow("Updates");
@@ -5124,7 +5133,9 @@ it("opens updates from the header indicator popover and ⋯ without duplicating 
   expect(row.title).toBe("Scarlet v1.5.0 is ready to install");
   expect(row.querySelector(".menu-dot.is-ok")).not.toBeNull();
   await click(row);
-  expect(container.querySelector('dialog[open] button[aria-label="Update this computer"]')).not.toBeNull();
+  expect(router.state.location).toMatchObject({ pathname: "/settings", hash: "#updates" });
+  expect(install()).not.toBeNull();
+  expect(container.querySelector(".computer-updates")?.textContent).not.toContain("An edit is running.");
   expect(restart).toHaveBeenCalledTimes(1);
 });
 
@@ -5132,7 +5143,7 @@ it("keeps downloading updates inside ⋯ without a header indicator or attention
   const building = { revision: "1.5.0", done: 0.42, step: 0, stepStarted: 0, stepSeconds: 0 };
   vi.spyOn(updateStatus, "useUpdateStatus").mockReturnValue({ ready: null, building, source: "release" });
   vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
-  await show();
+  await showWithSettings();
   expect(updateShortcut()).toBeNull();
   expect(moreButton().querySelector(".needs-you")).toBeNull();
   expect(moreLine()).toBeNull();
@@ -5141,10 +5152,10 @@ it("keeps downloading updates inside ⋯ without a header indicator or attention
   expect(row.textContent).toContain("Updating 42%");
   expect(row.title).toBe("Downloading Scarlet v1.5.0 · 42%");
   await click(row);
-  const dialog = container.querySelector("dialog[open]")!;
-  expect(dialog.textContent).toContain("Preparing 42%");
-  expect(dialog.querySelector<HTMLElement>('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("42");
-  expect(dialog.querySelector<HTMLButtonElement>('button[aria-label="Update this computer"]')?.disabled).toBe(true);
+  const page = container.querySelector(".computer-updates")!;
+  expect(page.textContent).toContain("Preparing 42%");
+  expect(page.querySelector<HTMLElement>('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("42");
+  expect(page.querySelector<HTMLButtonElement>('button[aria-label="Update this computer"]')?.disabled).toBe(true);
 });
 
 /** The Transcript from the menu, once its pane and the words have loaded. */

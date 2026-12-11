@@ -137,11 +137,11 @@ export function MenuItem({ onClick, children, to, danger, disabled, title, descr
   );
 }
 
-export function WindowActions({ inSettings = false, hideUpdates = false }: { inSettings?: boolean; hideUpdates?: boolean }) {
+export function WindowActions({ inSettings = false, updates = <UpdateButton /> }: { inSettings?: boolean; updates?: ReactNode }) {
   return <div className="window-actions flex shrink-0 items-center gap-1.5">
       {IS_MOCK && <span className="demo-tag" title="This workspace uses sample projects">Demo</span>}
       <ConnectionStatus />
-      <UpdateButton hidden={hideUpdates} />
+      {updates}
       <InstantTips within=".window-actions" />
       {!inSettings && <NavLink to="/settings" aria-label="Settings" title="Settings" className="btn-icon"><Icon name="settings" size={16} /></NavLink>}
   </div>;

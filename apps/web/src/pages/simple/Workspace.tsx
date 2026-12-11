@@ -4,7 +4,6 @@ import { useShallow } from "zustand/react/shallow";
 import { useSearchParams } from "react-router-dom";
 import { ConversationPanel, indexThreadsByRun, useAnswerVisibility, useConversations } from "./Conversations";
 import { cutFrameUrl, timelineFrameUrl } from "../../components/review/thumbs";
-import { UpdatesDialog } from "../../components/shell/UpdateButton";
 import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { appliedReviewChange, makeTimeMap, planPlaybackSegments, timelineDuration, type Change, type CutAssessment, type Note, type TimeRange } from "@scarlet/timeline";
@@ -4056,7 +4055,6 @@ export function Workspace() {
     </main>
     {panel === "media" && <MediaDrawer uploads={uploads} notice={local ? undefined : notice} openId={notesMode ? chosenSource!.id : undefined}
       onPlay={id => previewSource(id, true)} onClose={() => setPanel(null)} />}
-    {panel === "updates" && <UpdatesDialog onClose={() => setPanel(null)} />}
     {panel === "export" && <ExportSheet hasCut={hasCut} initialRange={exportRange} onClose={() => { setPanel(null); setExportRange(undefined); }} />}
   </>;
   return <ReviewRailContext.Provider value={rail}><AimHostContext.Provider value={aimHost}><EditHoverContext.Provider value={hoveredEdit}>

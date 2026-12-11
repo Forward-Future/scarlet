@@ -7,8 +7,7 @@ export function captureProjectPlace(location: Pick<Location, "pathname" | "searc
   return place.pathname + place.search + place.hash;
 }
 
-export function saveUpdatePlace() {
-  const path = captureProjectPlace(window.location);
+export function saveUpdatePlace(path = captureProjectPlace(window.location)) {
   if (!path) return;
   try { localStorage.setItem(key, path); } catch { /* Storage is optional. */ }
 }

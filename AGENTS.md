@@ -61,7 +61,7 @@ Apply requested edits to the working timeline. Keep review and follow-up replies
 
 ## Changelog
 
-`CHANGELOG.md` plus the standalone files in `changelog/` are what the editor reads in Settings › About and in the Updates menu. When a change alters what the editor sees or can do, add one standalone file `changelog/YYYY-MM-DD-<short-slug>.md` (do not edit `CHANGELOG.md` directly in PRs, so concurrent PRs never conflict on the changelog). Put today's date heading (`## December 5, 2026`) and one plain sentence for the change in the editor's words, with no file names or internals. Leave out tests, builds and tooling. Keep a line's words once written: the updater finds what an update brings by the lines this build doesn't have.
+`CHANGELOG.md` plus the standalone files in `changelog/` are what the editor reads in Settings › Updates. When a change alters what the editor sees or can do, add one standalone file `changelog/YYYY-MM-DD-<short-slug>.md` (do not edit `CHANGELOG.md` directly in PRs, so concurrent PRs never conflict on the changelog). Put today's date heading (`## December 5, 2026`) and one plain sentence for the change in the editor's words, with no file names or internals. Leave out tests, builds and tooling. Keep a line's words once written: the updater finds what an update brings by the lines this build doesn't have.
 
 ## AI editing agents
 

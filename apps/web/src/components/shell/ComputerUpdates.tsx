@@ -11,7 +11,7 @@ export type UpdateTargets = {
   others: ReturnType<typeof useOtherComputersUpdate>;
 };
 
-export function readyCount({ local, others }: UpdateTargets) {
+function readyCount({ local, others }: UpdateTargets) {
   return others.ready.length + Number(local.canInstall);
 }
 
@@ -70,7 +70,7 @@ function peerStatus(computer: ComputerUpdate, pending: boolean) {
 
 type UpdateControls = UpdateTargets & { check: ReturnType<typeof useLocalUpdateCheck> };
 
-export function UpdateActions({ local, others, check }: UpdateControls) {
+function UpdateActions({ local, others, check }: UpdateControls) {
   const busy = local.restarting || others.asking || others.checking;
   return <div className="computer-update-actions">
     <button type="button" className="btn-quiet"
@@ -84,7 +84,7 @@ export function UpdateActions({ local, others, check }: UpdateControls) {
   </div>;
 }
 
-export function ComputerUpdates({ local, others, check, showHeading = true }: UpdateControls & { showHeading?: boolean }) {
+export function ComputerUpdates({ local, others, check }: UpdateControls) {
   const localDevice = useLocalComputer();
   const count = readyCount({ local, others });
   const busy = local.restarting || others.asking || others.checking;
@@ -103,10 +103,10 @@ export function ComputerUpdates({ local, others, check, showHeading = true }: Up
   }
 
   return <section className="computer-updates" aria-label="Scarlet updates">
-    {showHeading && <header className="computer-updates-header">
+    <header className="computer-updates-header">
       <h2>Scarlet updates</h2>
       <UpdateActions local={local} others={others} check={check} />
-    </header>}
+    </header>
     <ComputerRow device={localDevice} here status={hereStatus} warn={hereWarn} working={local.restarting}
       installed={`v${__SCARLET_VERSION__}`} nextVersion={hereNextVersion} progress={hereProgress}>
       {local.canInstall ? update("Update this computer", () => local.install())

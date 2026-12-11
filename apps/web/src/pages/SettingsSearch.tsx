@@ -80,9 +80,11 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
       { label: "Requests at once", target: "#parallel", keywords: "parallel simultaneous concurrency", available: local },
       { label: "Diagnostics", target: "#desktop", keywords: "engine logs folder host MCP command" },
     ],
-    about: [
-      { label: "Scarlet updates", target: ".about-build", keywords: "version check install restart" },
+    updates: [
       { label: "What’s new", target: labelled("changelog"), keywords: "changelog release notes" },
+    ],
+    about: [
+      { label: "Scarlet version", target: ".about-build", keywords: "commit" },
       { label: "Report a problem", target: labelled("report-problem"), keywords: "bug support feedback", available: desktop },
       { label: "Usage telemetry", target: labelled("telemetry"), keywords: "privacy analytics send usage reports tracking" },
       { label: "Credits", target: ".about-credits", keywords: "filler words" },
@@ -95,6 +97,7 @@ const sectionKeywords: Partial<Record<SettingsTab["id"], string>> = {
   "style-guides": "default style import file new built in presets transitions graphics color LUTs",
   learn: "study videos",
   usage: "plan limits quota subscription",
+  updates: "Scarlet check install download restart computers version",
 };
 
 const normalize = (text: string) => text.toLowerCase().replace(/['’]/g, "").replace(/&/g, " and ")

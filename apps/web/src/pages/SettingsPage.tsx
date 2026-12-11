@@ -3,6 +3,8 @@ import { NarrationConnection } from "../components/connectors/NarrationConnectio
 import { DriveConnection } from "../components/connectors/DriveConnection";
 import { ImportExportSettings } from "./ImportExportSettings";
 import { SettingsRevision } from "../components/shell/useServerSetting";
+import { Changelog } from "../components/shell/Changelog";
+import { UpdateSettings } from "../components/shell/UpdateSettings";
 import { AboutSettings } from "../components/shell/AboutSettings";
 import { AlphaSettings } from "../components/shell/AlphaSettings";
 import { CheckInSettings } from "../components/shell/CheckInSettings";
@@ -21,7 +23,7 @@ import { StorageSettings } from "../components/shell/StorageSettings";
 import { AllMediaSettings } from "../components/shell/AllMediaSettings";
 import { UsageSettings } from "../components/shell/UsageSettings";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
-import { useUpdateMenu } from "../components/shell/UpdateButton";
+import { UpdateShortcut, useUpdateMenu } from "../components/shell/UpdateButton";
 import { useEffect, useRef, useState } from "react";
 import { selectedLocalModel, type LocalTranscriptionModel, type ServerSettings } from "@scarlet/shared";
 import { errorMessage } from "../lib/client";
@@ -341,6 +343,7 @@ const tabGroups = [
   [
     { id: "usage", label: "Usage", to: "/settings#usage" },
     { id: "advanced", label: "Advanced", to: "/settings#advanced" },
+    { id: "updates", label: "Updates", to: "/settings#updates" },
     { id: "about", label: "About", to: "/settings#about" },
   ],
 ] as const;
@@ -419,7 +422,7 @@ export function SettingsPage() {
   const attention: Record<string, { label: string; ok?: boolean } | undefined> = {
     media: ffmpegMissing ? { label: "FFmpeg isn’t installed" } : undefined,
     tools: skillConflict ? { label: skillConflict } : undefined,
-    about: updates.tone === "ok" ? { label: updates.title, ok: true }
+    updates: updates.tone === "ok" ? { label: updates.title, ok: true }
       : updates.tone === "warn" ? { label: updates.title } : undefined,
   };
   const skillsUnread = useSkillsStore(s => s.status === "idle");
@@ -476,7 +479,7 @@ export function SettingsPage() {
           <div ref={page} className="page-wrap settings-page space-y-5">
             <header className="page-heading" data-tauri-drag-region="deep">
               <h2 className="settings-section-title">{current.label}</h2>
-              <WindowActions inSettings hideUpdates={tab === "about"} />
+              <WindowActions inSettings updates={tab === "updates" ? null : <UpdateShortcut updates={updates} />} />
             </header>
             {tab === "general" && (
               <>
@@ -524,6 +527,10 @@ export function SettingsPage() {
                 <StorageSettings />
               </div>
             )}
+            {tab === "updates" && <>
+              <UpdateSettings />
+              <Changelog />
+            </>}
             {tab === "about" && <AboutSettings />}
             {tab === "advanced" && (
               <>
