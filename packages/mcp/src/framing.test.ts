@@ -291,6 +291,12 @@ describe("framingOps", () => {
     const target = boxInCorner(pictureBox({ transform: inset }, 0, source, canvas), "bottom-left");
     expect(close(camera(held, 11), target)).toBe(true);
     expect(close(camera(held, 13.99), target)).toBe(true);
+
+    // A later hold must use the original edge spacing, even on the clips
+    // whose replacement glide started partway across the screen.
+    const fixed = applyOps(held, framingOps(held, media, canvas,
+      [{ at: 0, show, inset: "bottom-left", over: 0 }], { mediaId: "screen" }).ops);
+    for (const time of [0, 9, 10, 14]) expect(close(camera(fixed, time), target), `at ${time}s`).toBe(true);
   });
 
   it("preserves an independent zoom on a camera when moving the other insets", () => {

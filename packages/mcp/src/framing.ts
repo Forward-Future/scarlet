@@ -689,7 +689,10 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
     const keyframes = points.length > 1
       ? points.map((p, i) => ({ time: i > 0 && points[i - 1]!.ease === "hold" ? floor4(p.time - clip.timelineIn) : r4(p.time - clip.timelineIn), transform: at(p.corner), ease: p.ease }))
       : [];
-    return [{ op: "updateClip" as const, clipId: clip.id, patch: { transform: { ...own, ...at(points[0]!.corner) }, keyframes } }];
+    // Every position key supplies both coordinates. Keep the corner margins
+    // in the base transform even when the glide starts between corners.
+    const transform = keyframes.length ? own : { ...own, ...at(points[0]!.corner) };
+    return [{ op: "updateClip" as const, clipId: clip.id, patch: { transform, keyframes } }];
   });
   return { ops: [...splits, ...holdCropsAcrossCuts(inRange, updates, source, canvas), ...moved], frames, clips: inRange.length, insetClips: moved.length, snappedEdges };
 }
