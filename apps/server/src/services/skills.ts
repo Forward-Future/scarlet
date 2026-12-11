@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, rmdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { BUILT_IN_COMMANDS, commandGuides, PROJECT_EDIT_TASK_KINDS, savedLearningIds, Skill, skillExtends, skillGuides, takeChanges, textChanges, withOtherWording, type SettleSkillConflictRequest, type SkillConflict, type Task, type UpsertSkillRequest, type User } from "@scarlet/shared";
+import { BUILT_IN_COMMANDS, commandGuides, PROJECT_EDIT_TASK_KINDS, savedLearningIds, Skill, skillCommands, skillExtends, skillGuides, skillInherits, takeChanges, textChanges, withOtherWording, type SettleSkillConflictRequest, type SkillConflict, type Task, type UpsertSkillRequest, type User } from "@scarlet/shared";
 import type { Author } from "@scarlet/timeline";
 import { historyLineage, newId } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -349,11 +349,49 @@ export function taskSkillContext(ctx: Ctx, task: Task) {
   const skills = assistantSkills(all, selected, true, ran, expandFull);
   // Standing instructions still reach the model in full. Only a guide actually used for this edit can select a style.
   const styleSkills = selected?.length ? skills : skills.filter(s => ran.has(s.id) || expandFull?.has(s.id));
+  // Resolve the style from the original text, even when a specialist needs only a workflow's description.
+  if (selected?.length && handOffSkills.length && task.context.handOff) {
+    return { skills: specialistSkills(skills, selected, handOffSkills, task.context.handOff.brief), styleSkills };
+  }
   return { skills, styleSkills };
 }
 
 export function taskSkills(ctx: Ctx, task: Task): Skill[] {
   return taskSkillContext(ctx, task).skills;
+}
+
+function onDemand(skill: Skill): Skill {
+  return { ...skill, content: `Read this workflow when it applies using skills_list with skillId "${skill.id}".` };
+}
+
+/** A built-in command no enabled skill goes by brings the skills that guide it. */
+function guidesFor(name: string, skills: Skill[]): Skill[] {
+  const named = skills.find(s => s.name === name && s.enabled);
+  return named ? [named] : BUILT_IN_COMMANDS.some(c => c.name === name) ? commandGuides(name, skills) : [];
+}
+
+/** A pinned workflow may call stock guides for every pass of a long edit. Send the specialist its
+ * own branch in full, including workflows that tell it how to do that pass. The editor's words,
+ * explicit inheritance, and anything singled out in the brief always travel with it. */
+function specialistSkills(skills: Skill[], selected: string[], specialists: string[], brief: string): Skill[] {
+  const callers = new Map<string, string[]>();
+  for (const skill of skills) {
+    for (const base of skillExtends(skill).flatMap(name => guidesFor(name, skills))) {
+      const list = callers.get(base.id) ?? [];
+      list.push(skill.id);
+      callers.set(base.id, list);
+    }
+  }
+  const upstream = new Set(specialists);
+  // Iteration includes newly discovered callers. A cycle visits each guide just once.
+  for (const id of upstream) for (const caller of callers.get(id) ?? []) upstream.add(caller);
+
+  // Briefs often name the already pinned parent. Expanding it a second time would pull every pass back in.
+  const named = skillCommands(brief).flatMap(c => guidesFor(c.name, skills)).filter(s => !selected.includes(s.id));
+  const inherited = skills.flatMap(skillInherits).flatMap(name => guidesFor(name, skills));
+  const roots = [...specialists, ...[...inherited, ...named].map(s => s.id)];
+  const full = new Set([...selected, ...upstream, ...assistantSkills(skills, roots, true).map(s => s.id)]);
+  return skills.map(skill => full.has(skill.id) || !outOfBoxSkill(skill) ? skill : onDemand(skill));
 }
 
 // Pinned skills guide the prompt. The agent can look up any enabled skill.
@@ -362,11 +400,8 @@ export function assistantSkills(skills: Skill[], selected: string[] | undefined,
   // guides it builds on in turn: the editor's own style is read on top of the guides.
   if (forPrompt && selected?.length) {
     const seen = new Set(selected);
-    // A built-in command no skill goes by brings the skills that guide it.
     const under = (skill: Skill | undefined): Skill[] => !skill ? [] : skillExtends(skill).flatMap(base => {
-      const named = skills.find(s => s.name === base && s.enabled);
-      const found = named ? [named] : BUILT_IN_COMMANDS.some(c => c.name === base) ? commandGuides(base, skills) : [];
-      return found.filter(guide => !seen.has(guide.id)).flatMap(guide => {
+      return guidesFor(base, skills).filter(guide => !seen.has(guide.id)).flatMap(guide => {
         seen.add(guide.id);
         return [...under(guide), guide];
       });
@@ -381,6 +416,6 @@ export function assistantSkills(skills: Skill[], selected: string[] | undefined,
     // Workflows Scarlet came with, customized or renamed or not, are read one pass at a time.
     if (forPrompt && ran?.has(skill.id)) return { ...skill, content: skill.content.replace(/^(---\r?\n[\s\S]*?\r?\n---\r?\n?)?/, front => `${front}\n${MADE_WITH}\n\n`) };
     if (!forPrompt || expandFull?.has(skill.id) || !stockCopy(skill)) return skill;
-    return { ...skill, content: `Read this workflow when it applies using skills_list with skillId "${skill.id}".` };
+    return onDemand(skill);
   });
 }

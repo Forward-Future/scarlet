@@ -467,6 +467,54 @@ describe("a saved card with a slot for a picture", () => {
 });
 
 describe("graphic_get", () => {
+  const html = '<h1 data-slot="headline">Café</h1>\r\n<style>@font-face{src:url(data:font/woff2;base64,' + "YWFh".repeat(30000) + ")}</style>";
+
+  it("leaves large pages in the engine with exact source available even without file access", async () => {
+    const data = { html, files: ["logo.svg"], width: 1920, source: "graphics/med_gfx/index.html" };
+    routes["GET /projects/prj_1/graphics/med_gfx"] = () => data;
+    const c = await connect({ capabilities: bare });
+    const args = { mediaId: "med_gfx" };
+    const result = await call(c, "graphic_get", args);
+    expect(texts(result)[0]!.length).toBeLessThan(1000);
+    expect(firstJson(result)).toMatchObject({ files: data.files, source: data.source, width: 1920, htmlChars: html.length, slots: [{ name: "headline", sample: "Café" }] });
+    expect(firstJson(await call(c, "graphic_get", { ...args, includeHtml: true }))).toEqual(data);
+  });
+
+  it("copies a single source on demand without sending the embedded font or overwriting a prior copy", async () => {
+    routes["GET /projects/prj_1/graphics/med_gfx"] = () => ({ html });
+    routes["GET /style-guides/sg_ff"] = () => ({ styleGuide: StyleGuideRecord.parse({
+      id: "sg_ff", name: "house", description: "House", instructions: "House.",
+      graphics: [{ id: "gfx_title", name: "Title", kind: "graphic", html, editableText: true, duration: 8, width: 1920, height: 1080, hasAlpha: false }],
+    }), edits: [] });
+    const c = await connect();
+    const saved = firstJson(await call(c, "graphic_get", { mediaId: "med_gfx", saveHtml: true }));
+    const style = firstJson(await call(c, "style_guide_get", { styleGuideId: "sg_ff", graphicId: "gfx_title", saveHtml: true }));
+    for (const item of [saved, style.graphic]) {
+      expect(item.html).toBeUndefined();
+      expect(readFileSync(item.htmlPath, "utf8")).toBe(html);
+    }
+    expect(saved.htmlPath).not.toBe(style.graphic.htmlPath);
+    expect((await call(c, "style_guide_get", { styleGuideId: "sg_ff", saveHtml: true })).isError).toBe(true);
+  });
+
+  it("explains when a graphic has no page to copy", async () => {
+    routes["GET /projects/prj_1/graphics/med_gfx"] = () => ({ files: [] });
+    routes["GET /style-guides/sg_ff"] = () => ({ styleGuide: StyleGuideRecord.parse({
+      id: "sg_ff", name: "house", description: "House", instructions: "House.",
+      assets: [{ id: "sga_intro", name: "intro.mov", size: 20000, mime: "video/quicktime" }],
+      graphics: [{ id: "gfx_video", name: "Intro", kind: "graphic", assetId: "sga_intro", duration: 8, width: 1920, height: 1080, hasAlpha: false }],
+    }), edits: [] });
+    const c = await connect();
+    for (const result of [
+      await call(c, "graphic_get", { mediaId: "med_gfx", saveHtml: true }),
+      await call(c, "style_guide_get", { styleGuideId: "sg_ff", graphicId: "gfx_video", saveHtml: true }),
+    ]) {
+      expect(result.isError).toBe(true);
+      expect(texts(result)[0]).toContain("no HTML source");
+    }
+    expect(readdirSync(workDir)).toEqual([]);
+  });
+
   it("returns the graphic as the engine describes it", async () => {
     routes["GET /projects/prj_1/graphics/med_gfx"] = () => ({ html: "<p>x</p>", source: "graphics/med_gfx/index.html", files: ["logo.svg"] });
     const c = await connect();

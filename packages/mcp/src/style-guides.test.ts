@@ -356,11 +356,12 @@ describe("style guide MCP tools and prompts", () => {
     expect(compact.styleGuide.graphics[0].html).toBeUndefined();
     expect(compact.styleGuide.graphics[0].slots.map((s: { name: string }) => s.name)).toEqual(["publication", "headline", "highlight"]);
 
-    // Reading one graphic by graphicId returns its full html and slots.
+    // A targeted lookup keeps exactly the same fields without putting the page into the conversation.
     const oneData = JSON.parse(((await mcp.callTool({ name: "style_guide_get", arguments: { name: "@ff-style", graphicId: "gfx_ff_full_article" } })).content as Array<{ text: string }>)[0]!.text);
     expect(oneData).toMatchObject({ styleGuideId: "sg_ff", styleGuideName: "ff-style" });
-    expect(oneData.graphic.html).toBe(templateHtml);
-    expect(oneData.graphic.slots).toHaveLength(3);
+    expect(oneData.graphic).toEqual(compact.styleGuide.graphics[0]);
+    const source = await mcp.callTool({ name: "style_guide_get", arguments: { styleGuideId: "sg_ff", graphicId: "gfx_ff_full_article", includeHtml: true } });
+    expect(JSON.parse((source.content as Array<{ text: string }>)[0]!.text).graphic.html).toBe(templateHtml);
 
     // includeHtml: true still returns html when explicitly requested.
     const fullData = JSON.parse(((await mcp.callTool({ name: "style_guide_get", arguments: { styleGuideId: "sg_ff", includeHtml: true } })).content as Array<{ text: string }>)[0]!.text);

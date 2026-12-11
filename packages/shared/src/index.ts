@@ -46,6 +46,7 @@ export {
   dialogueShortcut,
   skillCommands,
   skillExtends,
+  skillInherits,
   skillOperation,
   skillGuides,
   skillRuns,

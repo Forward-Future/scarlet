@@ -13,6 +13,7 @@ import { followUpInstruction, taskPrompt } from "./taskPrompts.js";
 import { appendTaskEvent, cancelTask, completeTask, createTask } from "./tasks.js";
 import { claimTask } from "./taskQueue.js";
 import { finishRun, holdProjectEditing, interruptTask, recoverTasks } from "./taskRecovery.js";
+import { assistantSkills, taskSkillContext } from "./skills.js";
 import { createNote } from "./notes.js";
 
 let dataDir: string;
@@ -386,6 +387,44 @@ it("drops an unsupported saved effort so a hand-off never stalls waiting for a h
   const [run] = ctx.repos.tasks.select("kind = 'hand_off'");
   expect(run?.effort).toBeUndefined();
   expect(claimTask(ctx, host, undefined, [], undefined, ["gemini"])?.id).toBe(run!.id);
+});
+
+it("defers only incidental stock workflows on a specialist hand-off and keeps the full style context", () => {
+  const add = (name: string, content: string, stock = true) => ctx.repos.skills.put({
+    id: "skl_" + name, name, description: name + " workflow", scope: "team", ownerId: null, projectId: null,
+    content, enabled: true, version: 1, ...(stock ? { source: "bundled" } : { bundledName: name }),
+  });
+  const stock = add("sound", "Mix the microphones. Use @studio. " + "Sound rules. ".repeat(500));
+  const own = add("my-rule", "The editor’s own rule.", false);
+  const caller = add("research", "Find sources for /draw.");
+  const draw = add("draw", "---\nruns: motion-graphics\n---\nCheck the picture with /geometry.");
+  const base = add("geometry", "Look for intersections. Read /bounds.");
+  const nested = add("bounds", "Measure every edge.");
+  const required = add("foundation", "Always preserve this framing.");
+  const named = add("requested", "Follow this when named in the brief.");
+  const pinned = add("show", "---\nextends: foundation\n---\nFollow /my-rule. Use /sound, /research and /requested.");
+  const parent = request();
+  parent.context.skillIds = [pinned.id];
+  const handoff: Task = { ...parent, kind: "hand_off", context: { ...parent.context,
+    handOff: { typeId: "motion-graphics", name: "Animation", brief: "Follow /show. Draw the title with /requested." },
+  } };
+  const original = taskSkillContext(ctx, parent);
+  expect(original.skills).toContainEqual(stock);
+  const { skills, styleSkills } = taskSkillContext(ctx, handoff);
+  for (const guide of [own, caller, draw, base, nested, required, named, pinned]) expect(skills).toContainEqual(guide);
+  expect(skills.find(s => s.id === stock.id)?.content).toContain('skills_list with skillId "skl_sound"');
+  expect(styleSkills).toEqual(assistantSkills(ctx.repos.skills.select("1=1", [], "name ASC"), [pinned.id, draw.id], true));
+  const lookup = assistantSkills(ctx.repos.skills.select(), [pinned.id], false);
+  expect(lookup).toContainEqual(stock);
+  const prompt = taskPrompt(ctx, handoff).systemPrompt;
+  expect(prompt).toContain("The editor’s own rule.");
+  expect(prompt).toContain("Measure every edge.");
+  expect(prompt).not.toContain("Mix the microphones.");
+  handoff.context.skillIds = [pinned.id, stock.id];
+  expect(taskSkillContext(ctx, handoff).skills).toContainEqual(stock);
+  handoff.context.skillIds = [pinned.id];
+  handoff.context.handOff!.typeId = "unknown";
+  expect(taskSkillContext(ctx, handoff)).toEqual(original);
 });
 
 it("includes the matching enabled motion-graphics skill in full on motion-graphics hand-offs", async () => {
