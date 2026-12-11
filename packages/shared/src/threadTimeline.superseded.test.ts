@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { applyOps, Change, makeMediaClip, makeTrack, timelineFromKeepRanges, type TimelineOp, type Timeline } from "@scarlet/timeline";
-import { buildThreads } from "./threads.js";
+import { buildThreads, countReviewDecisions } from "./threads.js";
+import { Task } from "./tasks.js";
 import { threadTimeline } from "./threadTimeline.js";
 
 const base = { ...timelineFromKeepRanges("project", "camera", [{ start: 0, end: 30 }]), version: "base" };
 const at = (start: number, end = start) => ({ start, end });
-function fixture(initial = base) {
+function fixture(initial = base, tasks: Task[] = []) {
   const changes: Change[] = [];
   const versions = [initial];
   function save(label: string, range: ReturnType<typeof at>, change: TimelineOp[] | Timeline, threadId = "request", check?: string) {
@@ -17,12 +18,15 @@ function fixture(initial = base) {
     versions.push(next);
     return next;
   }
+  const source = { changes, notes: [], tasks };
+  const links = () => versions.map((v, i) => ({ version: v.version, parent: versions[i - 1]?.version ?? null }));
+  const readVersion = (id: string) => versions.find(t => t.version === id);
   function rows() {
-    const links = versions.map((v, i) => ({ version: v.version, parent: versions[i - 1]?.version ?? null }));
-    const thread = buildThreads({ changes, notes: [], tasks: [] }).find(t => t.id === "request")!;
-    return threadTimeline(thread, versions.at(-1)!, links, v => versions.find(t => t.version === v), 30, [], changes);
+    const thread = buildThreads(source).find(t => t.id === "request")!;
+    return threadTimeline(thread, versions.at(-1)!, links(), readVersion, 30, [], changes);
   }
-  return { save, rows };
+  const count = () => countReviewDecisions(source, undefined, { head: versions.at(-1)!, links: links(), readVersion, fps: 30 });
+  return { save, rows, count, changes };
 }
 
 describe("which edits still play on the working cut", () => {
@@ -201,6 +205,98 @@ describe("which edits still play on the working cut", () => {
     expect(f.rows()).toMatchObject([{ kind: "zoom", check: "Check framing" }]);
     f.save("Reset right", at(10, 30), [zoom("right", 1)], "later");
     expect(f.rows()).toEqual([]);
+  });
+
+  it.each(["request", "later"])("retires only the old review when a save in %s replaces footage at the join", request => {
+    for (const kept of [
+      [at(0, 10), at(50, 70), at(12, 30)], // Both sides survive but no longer meet.
+      [at(0, 10), at(50, 50 + 1 / 30), at(12, 30)], // Even one inserted frame breaks the join.
+      [at(0, 10), at(50, 70), at(18, 30)], // Only the old left edge survives.
+      [at(0, 4), at(50, 70), at(12, 30)], // Only the old right edge survives.
+      [at(0, 4), at(50, 70), at(18, 30)], // Neither edge survives.
+      [at(0, 10), at(20, 24), at(12, 30)], // An excerpt from the same recording separates the two sides.
+    ]) {
+      const f = fixture();
+      f.save("Trim", at(10), [{ op: "rippleDelete", start: 10, end: 12 }], "request", "Listen to the cut");
+      expect(f.count()).toBe(1);
+      const insert = kept[1]!;
+      f.save("New answer", at(kept[0]!.end, kept[0]!.end + insert.end - insert.start),
+        timelineFromKeepRanges("project", "camera", kept), request, "Check the new answer");
+      expect(f.rows().map(e => e.changeId), JSON.stringify(kept)).not.toContain("c1");
+      expect(f.count()).toBe(1);
+    }
+  });
+
+  it("retires a trim's own check when the footage is fully restored", () => {
+    const f = fixture();
+    f.save("Trim", at(10), [{ op: "rippleDelete", start: 10, end: 12 }], "request", "Listen to the cut");
+    f.save("Restore", at(10, 12), timelineFromKeepRanges("project", "camera", [at(0, 30)]), "later");
+    expect(f.rows()).toEqual([]);
+    expect(f.count()).toBe(0);
+  });
+
+  it.each(["opening", "closing"])("keeps an actual %s trim only while its remaining edge survives", edge => {
+    const f = fixture();
+    const span = edge === "opening" ? at(0, 2) : at(28, 30);
+    f.save("Trim", at(span.start), [{ op: "rippleDelete", ...span }], "request", "Check the trim");
+    f.save("Add a note", at(5), [{ op: "addMarker", marker: { id: "note", time: 5, kind: "note", text: "Here", resolved: false } }], "later");
+    expect(f.count()).toBe(1);
+    const kept = edge === "opening" ? [at(60, 90)] : [at(0, 28), at(50, 52)];
+    f.save("Swap take", at(0, 30), timelineFromKeepRanges("project", "camera", kept), "later");
+    expect(f.rows()).toEqual([]);
+    expect(f.count()).toBe(0);
+  });
+
+  it.each(["stale", "current", "point"])("checks a %s flag independently of a cut that no longer exists", kind => {
+    const task = Task.parse({ id: "request-task", projectId: "project", kind: "edit", agent: "codex", instruction: "Review",
+      state: "done", createdBy: { type: "human", name: "Editor" }, context: { threadId: "request" } });
+    const f = fixture(base, [task]);
+    const first = f.save("Trim", at(10), [{ op: "rippleDelete", start: 10, end: 12 }]);
+    const stale = kind === "stale";
+    const after = f.save("Insert", at(10, 12), timelineFromKeepRanges("project", "camera",
+      stale ? [at(0, 30)] : [at(0, 10), at(50, 52), at(12, 30)]), "later");
+    const range = stale ? at(9, 11) : kind === "point" ? at(5) : at(4, 7);
+    f.changes[0]!.flags = [{ spot: 0, taskId: task.id, at: new Date(stale ? 1500 : 3000).toISOString(), check: "Check the audio",
+      location: { version: stale ? first.version : after.version, range } }];
+    if (stale) {
+      expect(f.count()).toBe(0);
+      return;
+    }
+    expect(f.rows()).toMatchObject([{ kind: "other", reviewRange: range, check: "Check the audio" }]);
+    expect(f.rows()[0]?.beforeCut).toBeUndefined();
+    expect(f.count()).toBe(1);
+  });
+
+  it("leaves kept cuts in Done when the join is later separated", () => {
+    const f = fixture();
+    f.save("Trim", at(10), [{ op: "rippleDelete", start: 10, end: 12 }], "request", "Listen to the cut");
+    f.changes[0]!.kept = [{ spot: 0, threadId: "request", at: new Date(1500).toISOString() }];
+    f.save("Insert", at(10, 12), timelineFromKeepRanges("project", "camera", [at(0, 10), at(50, 52), at(12, 30)]), "later");
+    expect(f.rows()).toMatchObject([{ changeId: "c1" }]);
+    expect(f.count()).toBe(0);
+  });
+
+  it.each(["opening", "closing"])("retires a former interior cut now at the %s edge of the video", edge => {
+    const f = fixture();
+    f.save("Trim", at(10), [{ op: "rippleDelete", start: 10, end: 12 }], "request", "Listen to the cut");
+    const span = edge === "opening" ? at(0, 10) : at(10, 28);
+    f.save("Shorten", at(span.start), [{ op: "rippleDelete", ...span }], "later");
+    expect(f.rows()).toEqual([]);
+    expect(f.count()).toBe(0);
+  });
+
+  it("keeps a review when the cut moves, is covered by an overlay, or meets a neighboring cut", () => {
+    const f = fixture();
+    f.save("Trim", at(10), [{ op: "rippleDelete", start: 10, end: 12 }], "request", "Listen to the cut");
+    f.save("New intro", at(0, 2), timelineFromKeepRanges("project", "camera", [at(50, 52), at(0, 10), at(12, 30)]), "later");
+    expect(f.rows()).toMatchObject([{ changeId: "c1", at: 12, check: "Listen to the cut" }]);
+    const track = makeTrack("video", "Overlay", "v2");
+    track.clips.push(makeMediaClip("insert", 0, 5, 10));
+    f.save("Overlay", at(10, 15), [{ op: "addTrack", track }], "later");
+    expect(f.count()).toBe(1);
+    f.save("Trim the next pause", at(12), [{ op: "rippleDelete", start: 12, end: 14 }], "later");
+    expect(f.rows()).toMatchObject([{ changeId: "c1", at: 12, check: "Listen to the cut" }]);
+    expect(f.count()).toBe(1);
   });
 
   it.each(["replaced", "trimmed-opening", "swallowed"])("retires an earlier cut whose surrounding section was later %s by another request", mode => {

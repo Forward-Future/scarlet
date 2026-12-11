@@ -135,14 +135,14 @@ function editTask(instruction: string, context: Task["context"] = { branch: "mai
     createdBy: { type: "human", name: "Editor" } });
 }
 
-function cut(start: number) {
+function cut(start: number, check?: string) {
   const { ctx } = workspace;
   const task = editTask(`Remove pause at ${start}`);
   saveTask(ctx, { ...task, state: "running" });
   const { change } = proposeChange(ctx, editorUser(), project.id, {
     taskId: task.id, intent: "requested", description: task.instruction, autoApprove: true, skipRender: true,
     fromVersion: ctx.repos.projects.header(project.id)!.head!, ops: [{ op: "rippleDelete", start, end: start + 2 }],
-    timelineEdits: [{ label: task.instruction, range: { start, end: start } }],
+    timelineEdits: [{ label: task.instruction, range: { start, end: start }, check }],
   });
   saveTask(ctx, { ...ctx.repos.tasks.get(task.id)!, state: "done" });
   return { threadId: task.id, changeId: change.id, spot: 0 };
@@ -156,6 +156,35 @@ async function hostClaims() {
 }
 
 describe("workspace state and edit control", () => {
+  it("retires a flagged cut when another request inserts footage between its sides and restores it on undo", async () => {
+    const { ctx } = workspace;
+    ctx.repos.projects.putMedia(project.id, { ...ctx.repos.projects.getMedia("m_cam")!, duration: 70 }, "ready");
+    const first = cut(10, "Check the pause");
+    const head = ctx.repos.projects.header(project.id)!.head!;
+    const state = async () => (await api<WorkspaceStateResponse>("GET", `/projects/${project.id}/workspace-state`)).json;
+    const before = await state();
+    const original = { changeId: first.changeId, section: "needs_review", at: 10, removed: { start: 10, end: 12 } };
+    expect(before.edits!.items).toMatchObject([original]);
+
+    const task = editTask("Insert the answer from later in the interview");
+    saveTask(ctx, { ...task, state: "running" });
+    const { change } = proposeChange(ctx, editorUser(), project.id, {
+      fromVersion: head, taskId: task.id, intent: "requested", description: task.instruction, autoApprove: true, skipRender: true,
+      timeline: timelineFromKeepRanges(project.id, "m_cam", [{ start: 0, end: 10 }, { start: 50, end: 70 }, { start: 12, end: 30 }]),
+      timelineEdits: [{ label: "Inserted answer", range: { start: 10, end: 30 }, check: "Check the answer" }],
+    });
+    saveTask(ctx, { ...ctx.repos.tasks.get(task.id)!, state: "done" });
+    const after = await state();
+    expect(after.edits!.items).toMatchObject([{ changeId: change.id, section: "needs_review" }]);
+    expect(after.summary.counts.needsReview).toBe(1);
+
+    const undo = await api("POST", `/projects/${project.id}/versions/${change.toVersion}/revert`, { expectedHead: change.toVersion, branch: "main" });
+    expect(undo.status).toBe(200);
+    const restored = await state();
+    expect(restored.summary.counts.needsReview).toBe(1);
+    expect(restored.edits!.items).toMatchObject([original]);
+  });
+
   it("reuses placed edits across requests while counting current revisions and new cuts", () => {
     const { ctx } = workspace;
     const first = cut(2);
