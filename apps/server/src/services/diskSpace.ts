@@ -5,6 +5,9 @@
 import { statfs } from "node:fs/promises";
 import { HttpError } from "../errors.js";
 
+/** Room to leave on the destination drive when bringing a recording into the library. */
+export const IMPORT_RESERVE_BYTES = 1024 ** 3;
+
 const OUT_OF_DISK_TEXT =
   /ENOSPC|SQLITE_FULL|no space left on device|database or disk is full|there isn['’]t enough free disk space|not enough (?:free )?(?:disk )?space|insufficient (?:disk |storage )?space/i;
 

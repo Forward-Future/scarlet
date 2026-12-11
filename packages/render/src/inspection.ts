@@ -1,7 +1,7 @@
 // All offsets into the file are local seconds. origin maps local zero to the
 // source or version time displayed to the editor (e.g. a rendered segment).
 import { randomUUID } from "node:crypto";
-import { readFile, rm } from "node:fs/promises";
+import { readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { TimeRange } from "@scarlet/timeline";
 import { FFMPEG_QUIET_ARGS, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffSeconds, hasDrawtext, resolveFfmpeg, runCapture } from "./exec.js";
@@ -421,6 +421,8 @@ export async function auditionEdit(file: string, range: TimeRange, signal?: Abor
   return wavFromPcm(stdout);
 }
 
+export class WatchClipTooLargeError extends Error {}
+
 export interface WatchClipOptions {
   /** The seconds the clip's first frame is at on the clock it is about (the source, or the edit), drawn in its corner. */
   origin: number;
@@ -441,6 +443,8 @@ export interface WatchClipOptions {
   sdrLook?: SdrLook;
   /** A camera Log file's conversion to ordinary colour, as its frames and sheets get: flat Log footage misreads as washed out. */
   log?: LogConversion;
+  /** Reject oversized output on disk before allocating a buffer for it. */
+  maxBytes?: number;
   /** A folder for the clip while it is encoded. */
   tempDir: string;
   signal?: AbortSignal;
@@ -476,7 +480,8 @@ export async function watchClip(file: string, range: TimeRange, opts: WatchClipO
     await runCapture(resolveFfmpeg(), [...inputs, "-map", "0:v:0", "-vf", picture, ...sound,
       "-t", String(seconds * slow), "-fps_mode", "vfr", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-g", "10",
       ...(silent ? [] : ["-c:a", "aac", "-b:a", "48k", "-ac", "1"]), "-movflags", "+faststart", "-y", out], { signal: opts.signal });
-    return { mp4: await readFile(out), labelled: corner.length > 0 };
+    if (opts.maxBytes !== undefined && (await stat(out)).size > opts.maxBytes) throw new WatchClipTooLargeError("This clip is too large to open.");
+    return { mp4: await readFile(out, { signal: opts.signal }), labelled: corner.length > 0 };
   } finally {
     await rm(out, { force: true });
   }

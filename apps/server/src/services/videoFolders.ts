@@ -14,6 +14,7 @@ import { isInsideDir, insidePrivateLibrary, samePathKey, scanVideoFolder } from 
 import { isVideoFile } from "./folderMedia.js";
 import { isEditorMedia } from "./libraryMedia.js";
 import { cloneOrSteadyCopy, tryCloneFile } from "./steadyCopy.js";
+import { assertDiskSpace, IMPORT_RESERVE_BYTES } from "./diskSpace.js";
 
 const MAX_VIDEOS = 500;
 const PROBE_BUDGET_MS = 1_500;
@@ -320,6 +321,10 @@ export async function saveTransferredVideoToDefaultFolder(
     let moved = false;
     const cloned = await tryCloneFile(sourcePath, partial, opts.signal);
     if (!cloned) {
+      const copy = {
+        clone: async () => false, // Already tried above, before considering a move.
+        checkSpace: (remaining: number) => assertDiskSpace(dirReal, remaining + IMPORT_RESERVE_BYTES, "save this video", ctx.options.env),
+      };
       const shouldMove = opts.allowMove !== false && ctx.settings().mediaStorage !== "copy";
       if (shouldMove) {
         try {
@@ -327,11 +332,11 @@ export async function saveTransferredVideoToDefaultFolder(
           moved = true;
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
-          await cloneOrSteadyCopy(sourcePath, partial, opts.signal);
+          await cloneOrSteadyCopy(sourcePath, partial, opts.signal, copy);
           moved = true;
         }
       } else {
-        await cloneOrSteadyCopy(sourcePath, partial, opts.signal);
+        await cloneOrSteadyCopy(sourcePath, partial, opts.signal, copy);
       }
     }
 

@@ -379,8 +379,9 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
   const signal = AbortSignal.any([interrupted, policy]);
   if (transcriptionHeld(ctx, projectId)) controller.abort(new Error("Project media processing stopped."));
   let wav: string | undefined;
-  const work: AudioWork = { mediaId: asset.id, kind: "transcript" };
-  const alignment: AudioWork = { mediaId: asset.id, kind: "alignment" };
+  const waitForRoom = () => ctx.renders.waitForMediaRoom(projectId, signal);
+  const work: AudioWork = { mediaId: asset.id, kind: "transcript", waitForRoom };
+  const alignment: AudioWork = { mediaId: asset.id, kind: "alignment", waitForRoom };
   const lane = whisperLane(ctx, provider.separateWhisperLane);
   let labeling: Promise<void> | undefined;
   /** The transcript was saved with its alignment still to come. */
@@ -401,6 +402,8 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
   };
   const target = `media=${logId(asset.id)} project=${logId(projectId)} task=${logId(task.id)}`;
   try {
+    // Imports can claim many recordings at once. Wait before loading checkpoints or starting speaker analysis.
+    await waitForRoom();
     const src = mediaFilePath(ctx.paths.media(projectId), asset);
     const stamp = statSync(src, { throwIfNoEntry: false });
     const checkRunning = () => {
@@ -424,7 +427,10 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
       rereadsTidiedWords(provider, ctx.settings().transcription.language === "auto" ? undefined : ctx.settings().transcription.language));
     ctx.speakers.begin(ctx, projectId, asset);
     const recognized = saved.fraction ?? (asset.duration ? Math.min(1, saved.recognition.through / asset.duration) : 0);
-    const transcribe = () => {
+    const transcribe = async () => {
+      // Local recognition rechecks at the front of its lane. Cloud recognition has no lane.
+      if (provider.name !== "whispercpp") await waitForRoom();
+      checkRunning();
       markStarted();
       ctx.log(`[transcribe] recognition_started ${target} provider=${provider.name}`);
       progress.transcribing(recognized);
@@ -497,6 +503,7 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     if (!alignable && provider.name === "whispercpp") lane.finish(work);
     if (alignable && !saved.alignment) early = !!save(result.segments, { through: 0, nextWord: 0, fraction: 0 });
     progress.aligning(saved.alignment?.fraction ?? 0);
+    if (alignable) await waitForRoom();
     // The old process's scratch WAV is gone. Recreate the shared decode before alignment or the gap check reads it.
     if (saved.aligned && wav) await extractWav(src, wav, { signal, audio: heardAudio(asset) });
     // While a pass is reading this recording, its alignment lets the speakers a pass waits for finish first

@@ -158,6 +158,8 @@ export interface RenderLimits {
   concurrency: number;
   burst: number;
   lowMemory: boolean;
+  /** A one-worker preference alone says nothing about memory pressure. */
+  criticalMemory?: boolean;
 }
 
 /**
@@ -177,13 +179,16 @@ export function effectiveRenderLimits(
   const floor = memory >= 8 * GB ? Math.min(8 * GB, Math.max(2 * GB, Math.round(memory * 0.1))) : 1 * GB;
   // Even a smaller laptop needs room for the operating system alongside a single decoder.
   const criticalFloor = Math.max(memory >= 8 * GB ? GB : GB / 2, Math.round(floor * 0.35));
-  const criticalMemory = (available !== undefined && available < criticalFloor) || (compressorRatio !== undefined && compressorRatio >= 0.45);
+  // The desktop starts recovery before the Mac's first asynchronous reading can arrive. Keep that work queued
+  // until we have a reading. With no watch running there is no such wake-up to wait for.
+  const awaitingMac = system === "darwin" && recent !== undefined && available === undefined;
+  const criticalMemory = awaitingMac || (available !== undefined && available < criticalFloor) || (compressorRatio !== undefined && compressorRatio >= 0.45);
   const lowMemory = criticalMemory || (available !== undefined && available < floor) || (compressorRatio !== undefined && compressorRatio >= 0.35);
   const concurrency = criticalMemory ? 1 : lowMemory ? Math.min(base, 2) : base;
   const memoryCap = Math.max(concurrency, Math.floor(memory / (3 * GB)), memory >= 6 * GB ? concurrency + 1 : concurrency);
   const wantedBurst = Math.min(2, Math.max(1, Math.ceil(concurrency / 2)));
   const burst = lowMemory || settings.render.concurrencyChosen ? 0 : Math.max(0, Math.min(wantedBurst, memoryCap - concurrency));
-  return { concurrency, burst, lowMemory };
+  return { concurrency, burst, lowMemory, ...(criticalMemory && { criticalMemory }) };
 }
 
 /** Time every core has spent at work and in all, since the computer started. */
@@ -213,42 +218,59 @@ export function loadText(busy: number | undefined, free = freemem()): string {
 
 const RECENT_MS = 5_000;
 const DARWIN_MEM_MS = 2_000;
-let recent: { ticks: CpuTicks; busy?: number; available?: number; compressorRatio?: number } | undefined;
+type Reading = { ticks: CpuTicks; busy?: number; available?: number; compressorRatio?: number };
+let recent: Reading | undefined;
 
 /**
  * Keep a reading of the last few seconds, so a line about something that just ended slowly can say how busy the
  * computer was meanwhile without each request reading the cores itself. On macOS, also samples `vm_stat` in the
  * background so `availableMemory()` and compressor pressure stay current without blocking the event loop.
  */
-export function watchMachine(shutdown: AbortSignal, onMemorySample?: () => void) {
-  recent = { ticks: cpuTicks() };
+export function watchMachine(shutdown: AbortSignal, onMemorySample?: () => void,
+  { system = platform(), run = exec, fallback = freemem }: { system?: string; run?: Exec; fallback?: () => number } = {}) {
+  if (shutdown.aborted) return;
+  const reading: Reading = { ticks: cpuTicks() };
+  recent = reading;
   let sampling = false;
+  let hadSnapshot = false;
   const hostMemory = totalmem();
   const sampleDarwinMem = () => {
-    if (platform() !== "darwin" || sampling || shutdown.aborted) return;
+    if (system !== "darwin" || sampling || shutdown.aborted) return;
     sampling = true;
-    void exec("/usr/bin/vm_stat", []).then(out => {
+    return run("/usr/bin/vm_stat", [], shutdown).catch(() => "").then(out => {
+      sampling = false;
+      if (shutdown.aborted) return;
+      // Disk recovery needs this wake-up too. Fall back to the OS if vm_stat fails. Its free count can include
+      // dirty inactive pages, so one missed reading mustn't erase a warning from the compressor. A second miss
+      // retires that warning, so an unavailable vm_stat can't strand the queues on an old reading.
       const snap = parseVmStatSnapshot(out, hostMemory);
-      if (snap !== undefined && recent) {
-        recent.available = snap.available;
-        recent.compressorRatio = snap.compressorBytes !== undefined && hostMemory > 0 ? snap.compressorBytes / hostMemory : undefined;
-        onMemorySample?.();
+      if (!snap && hadSnapshot && reading.available !== undefined) {
+        reading.available = Math.min(reading.available, fallback());
+      } else {
+        reading.available = snap?.available ?? fallback();
+        reading.compressorRatio = snap?.compressorBytes !== undefined && hostMemory > 0 ? snap.compressorBytes / hostMemory : undefined;
       }
-    }, () => {}).finally(() => { sampling = false; });
+      hadSnapshot = !!snap;
+      recent = reading;
+      onMemorySample?.();
+    });
   };
-  sampleDarwinMem();
+  const first = sampleDarwinMem();
   const timer = setInterval(() => {
     const ticks = cpuTicks();
-    recent = { ticks, busy: cpuBusy(recent!.ticks, ticks), available: recent?.available, compressorRatio: recent?.compressorRatio };
-    if (platform() !== "darwin") onMemorySample?.();
+    reading.busy = cpuBusy(reading.ticks, ticks);
+    reading.ticks = ticks;
+    if (system !== "darwin") onMemorySample?.();
   }, RECENT_MS);
   timer.unref();
-  const memTimer = platform() === "darwin" ? setInterval(sampleDarwinMem, DARWIN_MEM_MS) : undefined;
+  const memTimer = system === "darwin" ? setInterval(sampleDarwinMem, DARWIN_MEM_MS) : undefined;
   memTimer?.unref();
   shutdown.addEventListener("abort", () => {
     clearInterval(timer);
     if (memTimer) clearInterval(memTimer);
+    if (recent === reading) recent = undefined;
   }, { once: true });
+  return first;
 }
 
 /** The computer over the last few seconds: `cpu_busy=97 free_gb=1.2`. Without the watch, just its available memory. */
@@ -256,10 +278,10 @@ export function recentLoad(): string {
   return loadText(recent?.busy, availableMemory() ?? freemem());
 }
 
-type Exec = (file: string, args: string[]) => Promise<string>;
+type Exec = (file: string, args: string[], signal?: AbortSignal) => Promise<string>;
 
-const exec: Exec = (file, args) => new Promise((resolve, reject) =>
-  execFile(file, args, { timeout: 15_000, windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout) => error ? reject(error) : resolve(stdout)));
+const exec: Exec = (file, args, signal) => new Promise((resolve, reject) =>
+  execFile(file, args, { signal, timeout: 15_000, windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout) => error ? reject(error) : resolve(stdout)));
 
 const lines = (text: string) => text.split(/\r?\n/).map(line => line.replace(/\s+/g, " ").trim()).filter(Boolean);
 

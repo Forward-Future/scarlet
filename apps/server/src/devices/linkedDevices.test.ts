@@ -2859,6 +2859,26 @@ it("automatically saves an onHost export on the host machine when its render fin
   }
 }, 15_000);
 
+it("checks remaining space for each linked send chunk and preserves confirmed bytes on refusal", async () => {
+  const { laptop, studio } = await paired();
+  const { project } = await studio.client.createProject({ name: "Send" });
+  const id = crypto.randomUUID();
+  const hash = (data: string) => createHash("sha256").update(data).digest("hex");
+  const openSend = () => laptop.links.request(studio.links.id, `/send/${id}/open`,
+    jsonRequest({ projectId: project.id, name: "frame.png", size: 6, headHash: hash("abcdef") }));
+  const send = (offset: number, data: string) => laptop.links.request(studio.links.id,
+    `/send/${id}/chunk?offset=${offset}&hash=${hash(data)}`, { method: "PUT", body: data, headers: { "content-length": String(data.length) } });
+  expect((await openSend()).status).toBe(200);
+  expect((await send(0, "abc")).status).toBe(200);
+  studio.ctx.options.env!.SCARLET_MIN_FREE_BYTES = "9999999999999999";
+  expect((await send(3, "def")).status).toBe(507);
+  expect(await readFile(studio.links.incomingSends.partPath(id), "utf8")).toBe("abc");
+  studio.ctx.options.env!.SCARLET_MIN_FREE_BYTES = "0";
+  expect(await (await openSend()).json()).toMatchObject({ offset: 3 });
+  expect((await send(3, "def")).status).toBe(200);
+  expect(await readFile(studio.links.incomingSends.partPath(id), "utf8")).toBe("abcdef");
+});
+
 it("resumes a transfer from the confirmed byte offset across sender restart, receiver restart, and network drops without re-sending earlier bytes", async () => {
   const { studio, laptop } = await paired();
   const call = async (method: string, path = "", body?: unknown) => {

@@ -7,8 +7,41 @@ import { createProject } from "@scarlet/timeline";
 import { createApp } from "../app.js";
 import { WhisperCppProvider } from "../transcribe/whispercpp.js";
 import { audioLane } from "./audioWork.js";
+import * as diskSpace from "./diskSpace.js";
+import { ingestMedia } from "./ingest.js";
 import { transcribeMedia } from "./transcription.js";
 import { getWaveform, readWaveformCache } from "./waveforms.js";
+
+it("keeps a GiB free for a local copy, leaves the original alone and accepts a retry", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-local-copy-"));
+  const env = { SCARLET_MIN_FREE_BYTES: "9999999999999999" };
+  const { ctx } = createApp({ dataDir: dir, env, log() {} });
+  try {
+    const project = ctx.repos.projects.insert(createProject("Import"));
+    const source = join(dir, "recording.png");
+    await writeFile(source, "fixture");
+    const check = vi.spyOn(diskSpace, "assertDiskSpace");
+    const probe = vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ kind: "image", duration: 0, hasAudio: false });
+    const add = () => ingestMedia(ctx, project, { type: "path", path: source, hash: "known" }, {
+      transcription: { provider: undefined, revision: 0, signal: new AbortController().signal },
+      tryClone: async () => false,
+    });
+    ctx.repos.settings.update({ mediaStorage: "copy" });
+    await expect(add()).rejects.toMatchObject({ status: 507, code: "insufficient_space" });
+    expect(check).toHaveBeenCalledWith(ctx.paths.media(project.id), 1024 ** 3 + 7, expect.any(String), env);
+    expect(probe).not.toHaveBeenCalled();
+    expect(await fs.readdir(ctx.paths.media(project.id))).toEqual([]);
+    expect(ctx.repos.projects.listMedia(project.id)).toEqual([]);
+    expect(await fs.readFile(source, "utf8")).toBe("fixture");
+    ctx.repos.settings.update({ mediaStorage: "auto" });
+    expect((await add()).storage).toBe("linked");
+    expect(check).toHaveBeenCalledOnce();
+    env.SCARLET_MIN_FREE_BYTES = "0";
+    ctx.repos.settings.update({ mediaStorage: "copy" });
+    const copied = await add();
+    expect(await fs.readFile(join(ctx.paths.media(project.id), copied.path), "utf8")).toBe("fixture");
+  } finally { await ctx.close(); vi.restoreAllMocks(); await rm(dir, { recursive: true, force: true }); }
+});
 
 it("keeps both microphone waveforms warm and reads replacements and legacy JSON", async () => {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-mic-waveforms-"));

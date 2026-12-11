@@ -234,6 +234,17 @@ export function renderRoutes(ctx: Ctx) {
     });
   }
 
+  // A linked drive can still be answering a file lookup when preparation stops. Free the
+  // connection immediately. The tracked work checks the same signal before claiming a render.
+  async function prepareWhileNeeded<T>(projectId: string, signal: AbortSignal, work: () => Promise<T>) {
+    if (signal.aborted) return;
+    let stop!: () => void;
+    const stopped = new Promise<undefined>(resolve => { stop = () => resolve(undefined); });
+    signal.addEventListener("abort", stop, { once: true });
+    try { return await Promise.race([ctx.track(work(), projectId), stopped]); }
+    finally { signal.removeEventListener("abort", stop); }
+  }
+
   r.post("/projects/:id/versions/:version/prepare-playback", async c => {
     const { times, urgent } = await jsonBody(c, z.object({ times: z.array(z.number().finite().nonnegative()).min(1).max(3), urgent: z.boolean().optional() }));
     const project = requireProjectHeader(ctx, c.req.param("id"));
@@ -245,11 +256,14 @@ export function renderRoutes(ctx: Ctx) {
       if (!range) throw badRequest("outside_timeline", "Choose a position within the timeline.");
       return range;
     }));
-    const signal = AbortSignal.any([c.req.raw.signal, ctx.mediaSignal(project.id)]);
+    // Warming is optional. A resource stop releases this request and its tickets
+    // without cancelling another reader already playing the same section.
+    const pressure = urgent ? ctx.renders.pressureSignal : ctx.renders.preparationSignal;
+    const signal = AbortSignal.any([c.req.raw.signal, ctx.mediaSignal(project.id), pressure]);
     const owner = randomUUID();
-    await ctx.track((async () => {
-      if (signal.aborted) return;
+    await prepareWhileNeeded(project.id, signal, async () => {
       const temporaryLevels = await ctx.renders.playbackLevels(project, version);
+      if (signal.aborted) return;
       const renders = await ctx.renders.withSources(project.id, version, () => {
         const current = ctx.repos.projects.header(project.id);
         if (signal.aborted || !current || current.mediaPaused || current.settings.fps !== project.settings.fps || ctx.renders.fullPreview(current, version)) return [];
@@ -261,7 +275,7 @@ export function renderRoutes(ctx: Ctx) {
       if (!renders.length) return;
       try { await Promise.all(renders.map(render => waitForPlayback(ctx, render, signal))); }
       finally { for (const render of renders) ctx.renders.release(render.id, owner); }
-    })(), project.id);
+    });
     if (ctx.shutdown.aborted || c.req.raw.signal.aborted) return new Response(null, { status: ctx.shutdown.aborted ? 503 : 499 });
     return c.body(null, 204);
   });
@@ -281,16 +295,26 @@ export function renderRoutes(ctx: Ctx) {
     if (project.mediaPaused) throw conflict("media_paused", "Media preparation is paused.");
     const range = { start: Math.floor(desired.start * fps + 1e-6) / fps,
       end: Math.min(duration, Math.ceil(desired.end * fps - 1e-6) / fps) };
-    const owner = randomUUID();
-    const temporaryLevels = await ctx.renders.playbackLevels(project, version);
-    const render = await ctx.renders.withSources(project.id, version, () => requestCutPlaybackFile(ctx, project, version, range, owner, temporaryLevels, desired.urgent),
-      { ranges: [ctx.renders.sectionWindow(project, version, range)], settings: project.settings, checkFullPreview: true });
-    const signal = AbortSignal.any([c.req.raw.signal, ctx.mediaSignal(project.id)]);
-    try {
-      const file = await ctx.track(waitForPlayback(ctx, render, signal), project.id);
-      if (!file) return new Response(null, { status: ctx.shutdown.aborted ? 503 : 499 });
-      return c.json({ renderId: render.id, temporaryLevels: render.temporaryLevels, ...(render.range ?? { start: 0, end: duration, full: true }) });
-    } finally { ctx.renders.release(render.id, owner); }
+    // An open card needs its movie. A guess can relinquish its own ticket even when both share an encoder.
+    const pressure = desired.urgent ? undefined : ctx.renders.preparationSignal;
+    const signal = AbortSignal.any([c.req.raw.signal, ctx.mediaSignal(project.id), ...(pressure ? [pressure] : [])]);
+    const render = await prepareWhileNeeded(project.id, signal, async () => {
+      const owner = randomUUID();
+      const temporaryLevels = await ctx.renders.playbackLevels(project, version);
+      if (signal.aborted) return;
+      const movie = await ctx.renders.withSources(project.id, version, () => signal.aborted ? undefined :
+        requestCutPlaybackFile(ctx, project, version, range, owner, temporaryLevels, desired.urgent),
+        { ranges: [ctx.renders.sectionWindow(project, version, range)], settings: project.settings, checkFullPreview: true });
+      if (!movie) return;
+      try { if (await waitForPlayback(ctx, movie, signal)) return movie; }
+      finally { ctx.renders.release(movie.id, owner); }
+    });
+    if (!render) {
+      if (pressure?.aborted && !ctx.shutdown.aborted && !c.req.raw.signal.aborted)
+        throw conflict("playback_unavailable", "This preview can be prepared when more memory or disk space is available.");
+      return new Response(null, { status: ctx.shutdown.aborted ? 503 : 499 });
+    }
+    return c.json({ renderId: render.id, temporaryLevels: render.temporaryLevels, ...(render.range ?? { start: 0, end: duration, full: true }) });
   });
 
   // A parked decoder can become the playhead and go back to standby before its bytes arrive.

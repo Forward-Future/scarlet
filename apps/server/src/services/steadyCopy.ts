@@ -11,6 +11,13 @@ const run = promisify(execFile);
 const FLUSH_EVERY = 64 * 1024 * 1024;
 const CHUNK = 8 * 1024 * 1024;
 
+type CopyOptions = {
+  flushEvery?: number;
+  chunk?: number;
+  /** Check space for the rest of a physical copy before writing and between flushes. */
+  checkSpace?: (remaining: number) => Promise<void>;
+};
+
 /**
  * Copy a large file without filling the system's write cache.
  *
@@ -23,10 +30,13 @@ const CHUNK = 8 * 1024 * 1024;
  * The copy keeps the source's times, as the platform copy does.
  */
 export async function steadyCopy(source: string, destination: string, signal?: AbortSignal,
-  options: { flushEvery?: number; chunk?: number } = {}): Promise<void> {
+  options: CopyOptions = {}): Promise<void> {
   const flushEvery = options.flushEvery ?? FLUSH_EVERY;
   const input = await open(source, "r");
   try {
+    let remaining = options.checkSpace ? (await input.stat()).size : 0;
+    await options.checkSpace?.(remaining);
+    signal?.throwIfAborted();
     const output = await open(destination, "w");
     try {
       const buffer = Buffer.allocUnsafe(options.chunk ?? CHUNK);
@@ -44,6 +54,11 @@ export async function steadyCopy(source: string, destination: string, signal?: A
         unflushed += bytesRead;
         if (unflushed >= flushEvery) {
           await output.datasync();
+          if (options.checkSpace) {
+            remaining = Math.max(0, remaining - unflushed);
+            signal?.throwIfAborted();
+            await options.checkSpace(remaining);
+          }
           unflushed = 0;
         }
       }
@@ -102,17 +117,23 @@ export async function tryCloneFile(source: string, destination: string, signal?:
  * names the file.
  */
 export async function cloneOrSteadyCopy(source: string, destination: string, signal?: AbortSignal,
-  options: { smallBytes?: number; clone?: typeof tryCloneFile; log?: (line: string) => void } = {}): Promise<void> {
+  options: CopyOptions & { smallBytes?: number; clone?: typeof tryCloneFile; log?: (line: string) => void } = {}): Promise<void> {
   const started = Date.now();
   let size: number | undefined;
   try {
     signal?.throwIfAborted();
     size = (await stat(source)).size;
-    if (size < (options.smallBytes ?? SMALL_COPY)) await copyFile(source, destination, constants.COPYFILE_FICLONE);
+    const small = size < (options.smallBytes ?? SMALL_COPY);
+    // COPYFILE_FICLONE falls back to a physical copy without asking. With a reserve, try the clone separately.
+    if (small && !options.checkSpace) await copyFile(source, destination, constants.COPYFILE_FICLONE);
     else if (await (options.clone ?? tryCloneFile)(source, destination, signal)) {
       options.log?.(`${megabytes(size)} cloned in ${humanDuration(Date.now() - started)}`);
+    } else if (small) {
+      await options.checkSpace?.(size);
+      signal?.throwIfAborted();
+      await copyFile(source, destination);
     } else {
-      await steadyCopy(source, destination, signal);
+      await steadyCopy(source, destination, signal, options);
       options.log?.(`${megabytes(size)} copied in steps (the disk can't clone it) in ${humanDuration(Date.now() - started)}`);
     }
   } catch (error) {

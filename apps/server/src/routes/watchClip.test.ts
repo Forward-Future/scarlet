@@ -4,11 +4,15 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { probeMedia } from "@scarlet/render";
 import type { EditAudioResult, WatchClipResult } from "@scarlet/shared";
-import { createProject, type MediaAsset, type Project } from "@scarlet/timeline";
+import { createProject, emptyTimeline, makeMediaClip, timelineFromKeepRanges, type MediaAsset, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
 import { ffmpeg } from "../render/ffmpeg.js";
 import { approveChange, proposeChange } from "../services/changes.js";
+import * as previews from "../services/previewPictures.js";
+import * as machine from "../services/machine.js";
+import { storeVersion } from "../services/timeline.js";
+import { pictureLane } from "../services/pictureWork.js";
 import { editorFirst } from "../services/editorFirst.js";
 
 let directory: string;
@@ -128,3 +132,103 @@ it("makes a watch clip of the edit from its playback sections until the recordin
   expect(meta.height).toBeLessThanOrEqual(360);
   expect(meta.duration).toBeCloseTo(2.5, 0);
 }, 60_000);
+
+it("defers new source and edited watches on a full drive, then lets the same requests run", async () => {
+  const { id: mediaId } = await twoPieces();
+  const { ctx } = workspace;
+  const disk = vi.spyOn(ctx.renders, "canStartCache").mockReturnValue(false);
+  const lane = vi.spyOn(pictureLane(ctx), "run");
+  const request = vi.spyOn(ctx.renders, "request");
+  const render = vi.spyOn(ctx.render, "renderRange");
+  const ask = (body: object) => api("POST", `/projects/${project.id}/watch-clip?wait=0`, body);
+  for (const target of [{ mediaId }, {}]) {
+    expect(await (await ask({ ...target, from: 0, to: 1 })).json()).toEqual({ state: "preparing", renderIds: [] });
+  }
+  expect(lane).not.toHaveBeenCalled();
+  expect(request).not.toHaveBeenCalled();
+  expect(render).not.toHaveBeenCalled();
+  disk.mockRestore();
+  expect(await clipOf({ mediaId, from: 0, to: 1 })).toMatchObject({ clock: "source" });
+  expect(await clipOf({ from: 0, to: 1 })).toMatchObject({ clock: "edit" });
+});
+
+it("rechecks available memory when a queued watch reaches its turn and permits a retry", async () => {
+  const { id: mediaId } = await twoPieces();
+  const lane = pictureLane(workspace.ctx);
+  let release!: () => void;
+  const busy = new Promise<void>(done => { release = done; });
+  const held = Array.from({ length: lane.slots }, () => lane.run(() => busy));
+  const ask = () => api("POST", `/projects/${project.id}/watch-clip?wait=5`, { mediaId, from: 0, to: 1 });
+  const probe = vi.spyOn(previews, "previewCopyByTime");
+  const pending = ask();
+  try {
+    await vi.waitFor(() => expect(lane.queued).toBe(1));
+    const memory = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true });
+    release();
+    expect((await (await pending).json() as WatchClipResult).state).toBe("preparing");
+    expect(lane.queued).toBe(0);
+    expect(probe).not.toHaveBeenCalled();
+    memory.mockRestore();
+    expect((await (await ask()).json() as WatchClipResult).state).toBe("ready");
+  } finally {
+    release();
+    await Promise.all(held);
+  }
+});
+
+it("interrupts active inspection renders at critical pressure and retries without stale pieces", async () => {
+  const { ctx } = workspace;
+  ctx.paths.ensureProject(project.id);
+  ctx.repos.projects.putMedia(project.id, { id: "still", kind: "image", path: "still.png", name: "still" }, "ready");
+  const timeline = timelineFromKeepRanges(project.id, "still", [{ start: 0, end: 480 }]);
+  const { version } = storeVersion(ctx, project.id, timeline, { parent: null });
+  const draw = vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_, __, ___, ____, opts) => {
+    opts.signal!.throwIfAborted();
+    await new Promise<void>((_, reject) => opts.signal!.addEventListener("abort", () => reject(Error("stopped")), { once: true }));
+  });
+  const limits = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 3, burst: 0, lowMemory: false });
+  const ask = () => api("POST", `/projects/${project.id}/watch-clip?wait=5`, { version, from: 0, to: 240 });
+  const pending = ask();
+  await vi.waitFor(() => expect(draw).toHaveBeenCalledTimes(3));
+  limits.mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true });
+  ctx.renders.onMemoryChange();
+  expect(draw.mock.calls.every(call => call[4].signal?.aborted)).toBe(true);
+  expect(await (await pending).json()).toEqual({ state: "preparing", renderIds: [] });
+  expect(draw).toHaveBeenCalledTimes(3);
+  limits.mockReturnValue({ concurrency: 3, burst: 0, lowMemory: false });
+  ctx.renders.onMemoryChange();
+  const retry = ask();
+  await vi.waitFor(() => expect(draw).toHaveBeenCalledTimes(6));
+  expect(draw.mock.calls.slice(3).every(call => !call[4].signal?.aborted)).toBe(true);
+  limits.mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true });
+  ctx.renders.onMemoryChange();
+  expect(await (await retry).json()).toEqual({ state: "preparing", renderIds: [] });
+});
+
+it("bounds simultaneous source probes for a many-clip watch and skips queued probes under pressure", async () => {
+  const { ctx } = workspace;
+  const timeline = emptyTimeline(project.id);
+  const { slots } = pictureLane(ctx);
+  const count = slots + 3;
+  for (let i = 0; i < count; i++) {
+    const id = `video${i}`;
+    ctx.repos.projects.putMedia(project.id, { id, kind: "video", path: id, name: id, duration: 1 }, "ready");
+    timeline.tracks[0]!.clips.push(makeMediaClip(id, 0, 1, i));
+  }
+  const { version } = storeVersion(ctx, project.id, timeline, { parent: null });
+  let release!: () => void;
+  const busy = new Promise<void>(done => { release = done; });
+  const probe = vi.spyOn(previews, "previewCopyByTime").mockImplementation(async () => { await busy; return undefined; });
+  const limits = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 3, burst: 0, lowMemory: false });
+  const pending = api("POST", `/projects/${project.id}/watch-clip?wait=0`, { version, from: 0, to: count });
+  try {
+    await vi.waitFor(() => expect(probe.mock.calls.length).toBeGreaterThanOrEqual(slots));
+    expect(probe).toHaveBeenCalledTimes(slots);
+  } finally {
+    limits.mockReturnValue({ concurrency: 2, burst: 0, lowMemory: true });
+    release();
+    await pending;
+  }
+  expect(await (await pending).json()).toEqual({ state: "preparing", renderIds: [] });
+  expect(probe).toHaveBeenCalledTimes(slots);
+});

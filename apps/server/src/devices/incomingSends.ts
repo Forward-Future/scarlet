@@ -122,6 +122,9 @@ export class IncomingSends {
   }
 
   private get ctx() { return this.links.ctx; }
+  private checkSpace(remaining: number) {
+    return assertDiskSpace(this.ctx.paths.root, remaining + 32 * 1024 * 1024, "receive this file", this.ctx.options.env);
+  }
   private get db() { return this.links.ctx.db; }
   private dir() { return join(this.ctx.paths.root, "device-sends"); }
   partPath(id: string) { return join(this.dir(), `${ImportId.parse(id)}.part`); }
@@ -268,7 +271,7 @@ export class IncomingSends {
             if (info.size > existing.received) await truncate(file, existing.received);
             const remaining = Math.max(0, body.size - existing.received);
             if (remaining > 0) {
-              await assertDiskSpace(this.ctx.paths.root, remaining + 32 * 1024 * 1024, "receive this file", this.ctx.options.env);
+              await this.checkSpace(remaining);
             }
             this.db.prepare("UPDATE linked_incoming_sends SET name=?, updated=? WHERE id=?").run(cleanName, Date.now(), id);
             if (existing.received === 0) {
@@ -290,7 +293,7 @@ export class IncomingSends {
           }
         }
         if (body.size > 0) {
-          await assertDiskSpace(this.ctx.paths.root, body.size + 32 * 1024 * 1024, "receive this file", this.ctx.options.env);
+          await this.checkSpace(body.size);
         }
         await mkdir(this.dir(), { recursive: true, mode: 0o700 });
         try {
@@ -341,6 +344,8 @@ export class IncomingSends {
           await this.drop(id);
           throw new HttpError(409, "transfer_missing", "The staged transfer was reset.");
         }
+        // Space may have gone to another transfer or a render since the last confirmed chunk.
+        await this.checkSpace(existing.size - offset);
         const handle = await open(file, "r+");
         const running = this.runningHashes.get(id);
         const trackRunning = running && running.offset === offset ? running : undefined;
