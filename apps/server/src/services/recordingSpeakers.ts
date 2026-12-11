@@ -188,6 +188,7 @@ export class RecordingSpeakers {
         const result: SpeakerTurn[] = JSON.parse(await readFile(saved, "utf8"));
         if (Array.isArray(result) && result.every(t => t && Number.isFinite(t.start) && Number.isFinite(t.end) && t.end > t.start && Number.isInteger(t.speaker) && t.speaker >= 0)) return result;
       } catch { /* An absent or incomplete cache can be rebuilt from the source. */ }
+      await ctx.renders.waitForMediaRoom(projectId, signal);
       const reuse = decoded && decoded.size === info.size && decoded.mtimeMs === info.mtimeMs && decoded.ctimeMs === info.ctimeMs &&
         matchesSpeakerStream(media, decoded.audio);
       const wav = reuse ? decoded.wav : join(ctx.paths.tmp, randomUUID() + ".wav");
@@ -251,6 +252,7 @@ export class RecordingSpeakers {
         const started = Date.now();
         const turn = <T>(job: () => Promise<T>) => this.beside ? job() : audioLane(ctx).run({ mediaId: media.id, kind: "speakers" }, signal, job);
         const bytes = await turn(async () => {
+          await ctx.renders.waitForMediaRoom(projectId, signal);
           if (this.gpuFailed || !speakerGpuRuntime()) return runWithShortSegmentRetry(this.gpuFailed);
           try { return await runWithShortSegmentRetry(false); }
           catch (error) {

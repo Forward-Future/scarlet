@@ -36,6 +36,7 @@ import { audioWorker } from "./transcribe/audioWorker.js";
 import { recoverIngest } from "./services/ingest.js";
 import { audioLane } from "./services/audioWork.js";
 import { transcribeMedia } from "./services/transcription.js";
+import * as machine from "./services/machine.js";
 import { ensureHead, resolveTimeline, storeVersion } from "./services/timeline.js";
 import { purgeTrash } from "./services/trash.js";
 import { waveformBase } from "./services/waveforms.js";
@@ -65,7 +66,13 @@ function openWorkspace(render: Partial<RenderAdapter> = {}, env: NodeJS.ProcessE
   return app;
 }
 
+const hostLimits = machine.effectiveRenderLimits;
 beforeEach(() => {
+  // These fixtures start jobs in a workspace with room to run. The first Mac reading and
+  // recovery while it is pending are exercised separately in backgroundWork.test.ts.
+  const limits = vi.spyOn(machine, "effectiveRenderLimits").mockImplementation(settings =>
+    hostLimits(settings, { available: 8 * 1024 ** 3, compressorRatio: 0 }));
+  onTestFinished(() => limits.mockRestore());
   directory = mkdtempSync(join(tmpdir(), "scarlet-workspace-test-"));
   workspace = openWorkspace();
   project = workspace.ctx.repos.projects.insert(createProject("Test"));
@@ -804,6 +811,33 @@ it("finishes one background recording through alignment and post-align before st
   } finally {
     laneSpy.mockRestore(); worker.mockRestore(); speakers.mockRestore(); models.mockRestore(); reader.mockRestore(); decode.mockRestore();
   }
+});
+
+it("keeps a transcript readable and waits for memory between alignment turns", async () => {
+  await api("PATCH", "/settings", { transcription: { provider: "whispercpp", whisperModelPath: "fixture" } });
+  const limits = vi.mocked(machine.effectiveRenderLimits);
+  const turns: number[] = [];
+  const t = twoTurnTranscription(turn => {
+    turns.push(turn);
+    if (turn === 1) {
+      limits.mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true });
+      t.ctx.renders.onMemoryChange();
+    }
+  });
+  try {
+    const pending = transcribeMedia(t.ctx, project.id, t.media);
+    await vi.waitFor(() => expect(t.linked()?.aligning?.through).toBe(10.5));
+    expect(turns).toEqual([1]);
+    expect(t.task().state).toBe("running");
+    expect((await workspace.app.request("/health")).status).toBe(200);
+    limits.mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+    t.ctx.renders.onMemoryChange();
+    await pending;
+    while (t.ctx.pending.size) await Promise.allSettled([...t.ctx.pending]);
+    expect(t.recognitions()).toBe(1);
+    expect(turns).toEqual([1, 2]);
+    expect(t.task().state).toBe("done");
+  } finally { t.restore(); }
 });
 
 it("resumes the remaining alignment turn when the library reopens", async () => {

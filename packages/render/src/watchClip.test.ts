@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -44,4 +44,15 @@ it("makes a small MP4 of a window for a model to watch: 360 high, five frames a 
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+it("rejects an oversized clip without retaining the temporary file", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-watch-size-"));
+  try {
+    const source = join(dir, "camera.mp4");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=5:d=1", "-c:v", "libx264", source]);
+    const options = { tempDir: dir, origin: 0, clock: "source" as const, audio: false as const, maxBytes: 1 };
+    await expect(watchClip(source, { start: 0, end: 1 }, options)).rejects.toThrow(/too large/);
+    expect(await readdir(dir)).toEqual(["camera.mp4"]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });

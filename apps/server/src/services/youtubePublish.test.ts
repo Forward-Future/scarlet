@@ -289,6 +289,7 @@ it("stops a paused cache when the upload that still needed it is cancelled", asy
   holdRender();
   const preview = ctx.renders.request({ projectId: project.id, version, kind: "full", range: null, quality: "preview" }, "cache");
   const upload = publish({ quality: "preview" });
+  await vi.waitFor(() => expect(ctx.repos.renders.get(preview.id)?.state).toBe("running"));
   ctx.repos.projects.update(project.id, { mediaPaused: true });
   ctx.renders.stopProject(project.id, true);
   expect(ctx.repos.renders.get(preview.id)?.state).toBe("running");

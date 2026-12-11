@@ -16,6 +16,7 @@ import { previewIdentity } from "../services/previewPictures.js";
 import { emissionStorePaths } from "../services/recordingAudio.js";
 import { savedSpeakerTurns } from "../services/recordingSpeakers.js";
 import { sourcePreviews } from "../services/sourcePreviews.js";
+import * as diskSpace from "../services/diskSpace.js";
 import { createTask, saveTask } from "../services/tasks.js";
 import { editorFirst } from "../services/editorFirst.js";
 import { FrameCache, pictureLane } from "../services/pictureWork.js";
@@ -49,6 +50,64 @@ function api(method: string, path: string, body?: unknown) {
     headers: { Authorization: `Bearer ${accessToken(workspace.ctx)}`, ...(body !== undefined && { "Content-Type": "application/json" }) } });
 }
 const settle = async () => { while (workspace.ctx.pending.size) await Promise.allSettled([...workspace.ctx.pending]); };
+
+it("removes an interrupted multipart upload if space runs low without a declared length", async () => {
+  const { app, ctx } = workspace;
+  const check = vi.spyOn(diskSpace, "assertDiskSpace").mockResolvedValueOnce(undefined).mockRejectedValueOnce(diskSpace.outOfDiskError());
+  const probe = vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ kind: "image", duration: 0, hasAudio: false });
+  const send = (bytes: number) => {
+    const body = new FormData();
+    body.set("file", new Blob([new Uint8Array(bytes)]), "frame.png");
+    return app.request(`/api/projects/${project.id}/media`, { method: "POST", body, headers: { Authorization: "Bearer " + accessToken(ctx) } });
+  };
+  expect((await send(8 * 1024 ** 2 + 1)).status).toBe(507);
+  expect(check).toHaveBeenCalledTimes(2);
+  expect(probe).not.toHaveBeenCalled();
+  expect(readdirSync(ctx.paths.media(project.id))).toEqual([]);
+  expect((await send(16)).status).toBe(201);
+});
+
+it("retains the confirmed upload offset when disk space falls before a resumed chunk", async () => {
+  const { app, ctx } = workspace;
+  const check = vi.spyOn(diskSpace, "assertDiskSpace");
+  vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ kind: "image", duration: 0, hasAudio: false });
+  const path = `/api/projects/${project.id}/media/chunks/${crypto.randomUUID()}`;
+  const auth = { Authorization: "Bearer " + accessToken(ctx) };
+  const send = (offset: number, body: string) => app.request(path, { method: "PUT", body,
+    headers: { ...auth, "x-scarlet-total": "6", "x-scarlet-offset": String(offset), "x-scarlet-filename": "frame.png" } });
+  expect((await send(0, "abc")).status).toBe(202);
+  check.mockRejectedValueOnce(diskSpace.outOfDiskError());
+  expect((await send(3, "def")).status).toBe(507);
+  expect(check.mock.calls.at(-1)?.[1]).toBe(1024 ** 3 + 3);
+  expect(await (await app.request(path, { headers: auth })).json()).toMatchObject({ offset: 3 });
+  const retry = await send(3, "def");
+  expect(retry.status).toBe(201);
+  const { media } = await retry.json();
+  expect(readFileSync(join(ctx.paths.media(project.id), media.path), "utf8")).toBe("abcdef");
+});
+
+it("rolls back a partially written upload chunk to its confirmed prefix on a disk warning", async () => {
+  const { app, ctx } = workspace;
+  const id = crypto.randomUUID();
+  const path = `/api/projects/${project.id}/media/chunks/${id}`;
+  const headers = { Authorization: "Bearer " + accessToken(ctx), "x-scarlet-total": String(8 * 1024 ** 2 + 4) };
+  expect((await app.request(path, { method: "PUT", body: "abc", headers })).status).toBe(202);
+  const part = join(ctx.paths.media(project.id), `.send-${id}.part`);
+  const block = new Uint8Array(128 * 1024);
+  const body = new ReadableStream<Uint8Array>({ start(controller) {
+    for (let i = 0; i < 64; i++) controller.enqueue(block);
+    controller.enqueue(block.subarray(0, 1));
+    controller.close();
+  } });
+  vi.spyOn(diskSpace, "assertDiskSpace").mockResolvedValueOnce(undefined).mockImplementationOnce(async () => {
+    expect(fs.statSync(part).size).toBeGreaterThan(3);
+    throw diskSpace.outOfDiskError();
+  });
+  const res = await app.request(new Request("http://localhost" + path, { method: "PUT", body, duplex: "half",
+    headers: { ...headers, "x-scarlet-offset": "3" } } as RequestInit));
+  expect(res.status).toBe(507);
+  expect(readFileSync(part, "utf8")).toBe("abc");
+});
 
 it("serves the same resampled peaks for synchronization, including full-precision legacy samples", async () => {
   const { app, ctx } = workspace;
@@ -588,11 +647,13 @@ it("stops a transcription the editor started on an unreadable file before taking
   writeFileSync(join(ctx.paths.media(project.id), "broken.wav"), "x");
   ctx.repos.projects.putMedia(project.id, { id: "broken", name: "broken.wav", path: "broken.wav", kind: "audio", duration: 60, hasAudio: true }, "failed", "Unreadable");
   let stopped = false;
-  vi.spyOn(OpenAIProvider.prototype, "transcribe").mockImplementation(({ signal }) => new Promise((_, reject) => {
+  const transcribe = vi.spyOn(OpenAIProvider.prototype, "transcribe").mockImplementation(({ signal }) => new Promise((_, reject) => {
     signal!.addEventListener("abort", () => { stopped = true; reject(new Error("aborted")); });
   }));
   const { task } = await (await api("POST", "/media/broken/transcribe", {})).json();
   expect(task.state).toBe("running");
+  // Claiming the task can precede starting its provider while the first memory sample arrives.
+  await vi.waitFor(() => expect(transcribe).toHaveBeenCalledOnce());
   expect((await api("DELETE", `/projects/${project.id}/media/broken`)).status).toBe(200);
   expect(stopped).toBe(true);
   await settle();

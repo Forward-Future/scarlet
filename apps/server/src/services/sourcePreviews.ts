@@ -130,7 +130,7 @@ class SourcePreviews {
       const timeLeft = cacheTimeLeft();
       const started = performance.now();
       const target = `media=${logId(media.id)} project=${logId(media.projectId)} height=${height}`;
-      const result = (outcome: "done" | "failed" | "interrupted", reason?: "shutdown" | "media_stopped" | "low_memory") => {
+      const result = (outcome: "done" | "failed" | "interrupted", reason?: "shutdown" | "media_stopped" | "low_memory" | "low_disk") => {
         ctx.log(`[media] proxy_finished ${target} outcome=${outcome} elapsed_ms=${Math.round(performance.now() - started)}` +
           (reason ? ` reason=${reason}` : ""));
       };
@@ -166,7 +166,8 @@ class SourcePreviews {
           job.queued = true;
           delete job.progress;
           this.fullJobs.delete(file);
-          result("interrupted", ctx.shutdown.aborted ? "shutdown" : mediaSignal.aborted ? "media_stopped" : "low_memory");
+          result("interrupted", ctx.shutdown.aborted ? "shutdown" : mediaSignal.aborted ? "media_stopped"
+            : signal.reason === diskPressure ? "low_disk" : "low_memory");
         } else {
           job.state = "failed";
           result("failed");
@@ -310,13 +311,16 @@ export const sourcePreviews = new SourcePreviews();
 type ProxyQueue = { queued: Set<string>; waiting: string[]; worker?: Promise<void> };
 const proxyQueue = new WeakMap<Ctx, ProxyQueue>();
 const proxyStops = new WeakMap<Ctx, AbortController>();
+const diskPressure = new DOMException("Low disk space", "AbortError");
 
 /** Full source copies run outside the render queue. Keep their checkpoints and resume in order. */
 export function sourcePreviewMemoryChanged(ctx: Ctx, limits: RenderLimits) {
-  if (limits.lowMemory) {
-    if (limits.concurrency === 1) proxyStops.get(ctx)?.abort();
+  const disk = ctx.renders.waitingForCacheSpace;
+  if (disk || limits.criticalMemory) {
+    proxyStops.get(ctx)?.abort(disk ? diskPressure : undefined);
     return;
   }
+  if (limits.lowMemory) return;
   const q = proxyQueue.get(ctx);
   if (q?.waiting.length) makeProxiesInTurn(ctx, q);
 }

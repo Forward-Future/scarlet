@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ATTEMPT_HEADER, TASK_HEADER } from "@scarlet/shared";
 import { createProject } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
@@ -9,7 +9,8 @@ import { accessToken } from "../auth.js";
 import { PEER_HEADER } from "../devices/origin.js";
 import { ffmpeg } from "../render/ffmpeg.js";
 import { createTask, saveTask } from "./tasks.js";
-import { defaultVideoFolder, defaultVideoFolderFor, listFolderVideos, mirrorMovedProjectVideos, resolveFolderVideo, standardVideoFoldersFor } from "./videoFolders.js";
+import { defaultVideoFolder, defaultVideoFolderFor, listFolderVideos, mirrorMovedProjectVideos, resolveFolderVideo, saveTransferredVideoToDefaultFolder, standardVideoFoldersFor } from "./videoFolders.js";
+import * as copies from "./steadyCopy.js";
 
 let sandbox: string;
 let homeDir: string;
@@ -46,6 +47,22 @@ it("uses Movies/Scarlet on macOS and Videos/Scarlet on Windows and Linux", () =>
 
   expect(standardVideoFoldersFor("/Users/alex", "darwin").map(f => f.name)).toEqual(["Movies", "Downloads", "Desktop"]);
   expect(standardVideoFoldersFor("/home/alex", "linux").map(f => f.name)).toEqual(["Videos", "Downloads", "Desktop"]);
+});
+
+it("keeps the imported original when the video folder has no room for a second copy", async () => {
+  const { ctx } = workspace;
+  const source = join(dataDir, "arrived.mp4");
+  writeFileSync(source, "recording");
+  ctx.options.env!.SCARLET_MIN_FREE_BYTES = "9999999999999999";
+  const clone = vi.spyOn(copies, "tryCloneFile").mockResolvedValue(false);
+  try {
+    const result = await saveTransferredVideoToDefaultFolder(ctx, source, { name: "arrived.mp4", allowMove: false,
+      probe: { kind: "video", formatName: "mov,mp4", width: 160, height: 90, duration: 1, hasAudio: false } });
+    expect(clone).toHaveBeenCalledOnce();
+    expect(result).toBeUndefined();
+    expect(existsSync(source)).toBe(true);
+    expect(readdirSync(defaultVideoFolder(ctx))).toEqual([]);
+  } finally { clone.mockRestore(); }
 });
 
 it("saves videos transferred from a linked computer into Scarlet's default video folder, deduplicates by hash, and keeps them after project deletion", async () => {

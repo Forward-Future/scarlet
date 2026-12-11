@@ -6,7 +6,7 @@
 export class RecentWork<T> {
   private readonly runs = new Map<string, Promise<T>>();
   /** Runs that have finished: only these are let go to keep the count down. */
-  private readonly settled = new Set<Promise<T>>();
+  private readonly settled = new Map<Promise<T>, ReturnType<typeof setTimeout>>();
 
   constructor(private readonly keepMs = 5 * 60_000, private readonly most = 3) {}
 
@@ -18,7 +18,13 @@ export class RecentWork<T> {
   private trim() {
     for (const [key, run] of this.runs) {
       if (this.runs.size <= this.most) return;
-      if (this.settled.has(run)) { this.runs.delete(key); this.settled.delete(run); }
+      const timer = this.settled.get(run);
+      if (timer !== undefined) {
+        // The expiry callback itself holds the promise, including the finished clip.
+        clearTimeout(timer);
+        this.runs.delete(key);
+        this.settled.delete(run);
+      }
     }
   }
 
@@ -29,7 +35,12 @@ export class RecentWork<T> {
       const started = run = make();
       this.runs.set(key, started);
       const forget = () => { this.settled.delete(started); if (this.runs.get(key) === started) this.runs.delete(key); };
-      started.then(() => { this.settled.add(started); setTimeout(forget, this.keepMs).unref?.(); this.trim(); }, forget);
+      started.then(() => {
+        const timer = setTimeout(forget, this.keepMs);
+        timer.unref?.();
+        this.settled.set(started, timer);
+        this.trim();
+      }, forget);
       this.trim();
     }
     let timer: ReturnType<typeof setTimeout> | undefined;

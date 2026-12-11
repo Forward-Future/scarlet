@@ -11,6 +11,7 @@ import type { RenderAdapter } from "../render/adapter.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
 import * as machine from "./machine.js";
 import { cacheTimeLeft, prepareSourceProxies, recoverSourcePreviews, wantSourceProxy } from "./sourcePreviews.js";
+import * as storage from "./storage.js";
 
 function estimator() {
   let at = 0;
@@ -83,13 +84,13 @@ async function withVideos(render: Partial<RenderAdapter>, options: { prepareSour
 it.each(["requested", "queued"])("holds a %s source cache through memory pressure without losing the request", how =>
   withVideos({}, {}, async engine => {
     const { ctx } = engine.app();
-    let limits = { concurrency: 4, burst: 1, lowMemory: false };
+    let limits: machine.RenderLimits = { concurrency: 4, burst: 1, lowMemory: false };
     const spy = vi.spyOn(machine, "effectiveRenderLimits").mockImplementation(() => limits);
     onTestFinished(() => spy.mockRestore());
     if (how === "requested") await engine.api("POST", "/media/first/playback-cache");
     else prepareSourceProxies(ctx, ["first"], true);
     await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1));
-    limits = { concurrency: 1, burst: 0, lowMemory: true };
+    limits = { concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true };
     ctx.renders.onMemoryChange();
     await engine.settle();
     expect(engine.encode.mock.calls[0]![2].signal!.aborted).toBe(true);
@@ -108,6 +109,53 @@ it.each(["requested", "queued"])("holds a %s source cache through memory pressur
     expect(engine.encode).toHaveBeenCalledTimes(3);
     expect(await engine.states()).toEqual({ first: "ready", second: "ready" });
     expect(ctx.db.prepare("SELECT media_id FROM source_cache_requests").all()).toEqual([]);
+  }));
+
+it("stops a running source cache when disk space runs out, then waits for memory too", () =>
+  withVideos({}, {}, async engine => {
+    const { ctx } = engine.app();
+    const log = vi.fn();
+    ctx.log = log;
+    let limits: machine.RenderLimits = { concurrency: 1, burst: 0, lowMemory: false };
+    const capacity = vi.spyOn(machine, "effectiveRenderLimits").mockImplementation(() => limits);
+    onTestFinished(() => capacity.mockRestore());
+    prepareSourceProxies(ctx, ["first", "second"], true);
+    await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1));
+    const signal = engine.encode.mock.calls[0]![2].signal!;
+    const disk = vi.spyOn(storage, "libraryDisk").mockResolvedValue({ freeBytes: 1024 ** 3, totalBytes: 32 * 1024 ** 3, low: true });
+    const prune = vi.spyOn(storage, "relieveDiskSpaceIfLow").mockResolvedValue(undefined);
+    onTestFinished(() => { disk.mockRestore(); prune.mockRestore(); });
+    // The source encoder is the only worker. One sample must catch the drop in space.
+    expect(ctx.renders.activeCount()).toBe(0);
+    ctx.renders.onMemoryChange();
+    await vi.waitFor(() => expect(signal.aborted).toBe(true));
+    await engine.settle();
+    for (let i = 0; i < 4; i++) ctx.renders.onMemoryChange();
+    await engine.settle();
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("reason=low_disk"));
+    expect(await engine.states()).toEqual({ first: "uncached, queued", second: "uncached, queued" });
+    limits = { ...limits, lowMemory: true };
+    disk.mockResolvedValue({ freeBytes: 16 * 1024 ** 3, totalBytes: 32 * 1024 ** 3, low: false });
+    ctx.renders.onMemoryChange();
+    await engine.settle();
+    expect(engine.encode).toHaveBeenCalledTimes(1);
+    engine.finish();
+    limits = { ...limits, lowMemory: false };
+    ctx.renders.onMemoryChange();
+    await engine.settle();
+    expect(engine.encode).toHaveBeenCalledTimes(3);
+    expect(await engine.states()).toEqual({ first: "ready", second: "ready" });
+  }));
+
+it("keeps a source copy running on moderate memory pressure with a chosen single slot", () =>
+  withVideos({}, {}, async engine => {
+    const { ctx } = engine.app();
+    prepareSourceProxies(ctx, ["first"], true);
+    await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1));
+    const capacity = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true });
+    onTestFinished(() => capacity.mockRestore());
+    ctx.renders.onMemoryChange();
+    expect(engine.encode.mock.calls[0]![2].signal!.aborted).toBe(false);
   }));
 
 it.each(["pause", "quit"])("keeps a video that was waiting to cache through a %s, and caches it afterwards", how => withVideos({}, {}, async engine => {
