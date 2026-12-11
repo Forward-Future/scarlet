@@ -1,3 +1,4 @@
+import { clearSentDraft, moveMessageDraft, useMessageDraft } from "../lib/localChoice";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
@@ -18,6 +19,8 @@ import { Said } from "../components/review/RunBundle";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { ConfirmDialog, ErrorState, Icon, InlineError, Loading, Modal, Spinner } from "../components/ui/primitives";
 import { errorMessage } from "../lib/client";
+import { readSettings } from "../lib/settingsSaves";
+import { trackSave } from "../lib/pendingSaves";
 import { computerApi } from "../lib/computerApi";
 import { desktop } from "../lib/desktop";
 import { clock } from "../lib/format";
@@ -63,7 +66,7 @@ export function LearnEditorPage() {
   useEffect(() => {
     if (learnEnabled || alphaLoaded) return;
     let active = true;
-    void computerApi().settings()
+    void readSettings()
       .then(({ settings }) => { if (active) useUiStore.getState().setAlphaFeatures(settings.alphaFeatures ?? {}); })
       .catch(() => { if (active) useUiStore.setState({ alphaFeaturesLoaded: true }); });
     return () => { active = false; };
@@ -118,7 +121,8 @@ function LearnEditorView() {
   // Chat state
   const [edits, setEdits] = useState<Task[]>([]);
   const [activeEvents, setActiveEvents] = useState<TaskEvent[]>([]);
-  const [ask, setAsk] = useState("");
+  const messageKey = (id?: string) => `scarlet.learnMessage.v1/${id ?? "new"}`;
+  const [ask, setAsk] = useMessageDraft(messageKey(learnId));
   const [sending, setSending] = useState(false);
   const [uploadingCount, setUploadingCount] = useState(0);
   const [savingToLibrary, setSavingToLibrary] = useState(false);
@@ -269,6 +273,7 @@ function LearnEditorView() {
     if (session) return session;
     const created = await useLearnStore.getState().create({ name: slugifyStyleGuideName(name) || "" });
     createdHere.current = created.id;
+    moveMessageDraft(messageKey(learnId), messageKey(created.id));
     setLoaded(created);
     navigate(`/settings/learn/${created.id}`, { replace: true });
     return created;
@@ -282,7 +287,7 @@ function LearnEditorView() {
       const target = await ensureSession();
       let latest = target;
       for (const item of items) {
-        const res = await computerApi().uploadLearnVideo(target.id, item);
+        const res = await trackSave(computerApi().uploadLearnVideo(target.id, item));
         latest = res.learnSession;
         setLoaded(latest);
         useLearnStore.getState().apply(latest);
@@ -375,9 +380,9 @@ function LearnEditorView() {
       setSending(true);
       setAskErr(null);
       try {
-        const { task } = await computerApi().answerTask(edit.id, raw);
+        const { task } = await trackSave(computerApi().answerTask(edit.id, raw));
         setEdit(task);
-        if (!override) setAsk("");
+        if (!override) clearSentDraft(messageKey(learnId), ask);
       } catch (err) {
         setAskErr(errorMessage(err));
       } finally {
@@ -401,21 +406,21 @@ function LearnEditorView() {
       const target = await ensureSession();
       let latest = target;
       for (const url of urls) {
-        const res = await computerApi().addLearnVideoUrl(target.id, { url });
+        const res = await trackSave(computerApi().addLearnVideoUrl(target.id, { url }));
         latest = res.learnSession;
         setLoaded(latest);
         useLearnStore.getState().apply(latest);
       }
-      const { task } = await computerApi().runLearn(target.id, {
+      const { task } = await trackSave(computerApi().runLearn(target.id, {
         prompt: remainingText,
         videoIds: latest.videos.map(v => v.id),
         agent: effective.agent,
         model: effective.model,
         effort: effective.effort,
         serviceTier: effective.serviceTier,
-      });
+      }));
       setEdit(task);
-      if (!override) setAsk("");
+      if (!override) clearSentDraft(messageKey(target.id), ask);
     } catch (err) {
       setAskErr(errorMessage(err));
     } finally {
@@ -528,7 +533,7 @@ function LearnEditorView() {
           spellCheck={false}
           style={{ width: `calc(${Math.max(name.length, 8) + 1}ch + 16px)` }}
           onChange={e => { setNameErr(null); setSaveNotice(null); setName(e.target.value); }}
-          onBlur={() => void commitName()}
+          data-save-on-blur="" onBlur={() => void commitName()}
           onKeyDown={e => {
             if (isComposing(e)) return;
             if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); }
@@ -1016,7 +1021,7 @@ function LearnEditorView() {
                     disabled={working}
                     placeholder="One line describing when to use this skill…"
                     onChange={e => { setSkillDesc(e.target.value); setSkillDirty(true); }}
-                    onBlur={() => void commitSkillDraft()}
+                    data-save-on-blur="" onBlur={() => void commitSkillDraft()}
                   />
                   <label className="learn-skill-label mt-4" htmlFor="learn-skill-body">Instructions</label>
                   <textarea
@@ -1026,7 +1031,7 @@ function LearnEditorView() {
                     disabled={working}
                     placeholder="Pacing, structure, framing, and audio instructions…"
                     onChange={e => { setSkillInstructions(e.target.value); setSkillDirty(true); }}
-                    onBlur={() => void commitSkillDraft()}
+                    data-save-on-blur="" onBlur={() => void commitSkillDraft()}
                   />
                 </div>
               )}

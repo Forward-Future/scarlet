@@ -21,3 +21,5 @@ Requests waiting their turn are bubbles at the end of the chat (`QueueInChat`), 
 A failed request has **Report this problem** under its explanation. While a request is running, the [report prompt](report-a-problem.md) clears as soon as a step, a transcript or work handed off to another task advances.
 
 After repeated quick failures that save nothing, the remaining requests for that model in the project stay in order and say “On hold” in the chat and Working. The queue says “Edits held after repeated failures” with Resume. The editor can choose a different model before resuming. Pausing the whole project still shows “Editing paused”.
+
+Unsent messages, their targets, marked frames and references to attached files stay with their computer and conversation across launches. Opening a project never sends a draft. Scarlet waits for a send, attachment copy or dictation to finish before quitting. A live microphone recording stays in memory and needs a decision before quitting.

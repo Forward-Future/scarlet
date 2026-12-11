@@ -6,7 +6,7 @@ import { player } from "../lib/player";
 import { usePlayerStore } from "./player";
 import { useProjectStore, type ProjectData } from "./project";
 import { useCaughtUpStore, useShownCutStore } from "./shownCut";
-import { clearVersionPlaces, registerCutTimeReader } from "./versionPlaces";
+import { clearVersionPlaces, registerCutTimeReader, saveVersionPlace, savedVersionTime } from "./versionPlaces";
 
 const initialProject = useProjectStore.getState();
 const initialPlayer = usePlayerStore.getState();
@@ -14,6 +14,7 @@ const initialPlayer = usePlayerStore.getState();
 afterEach(() => {
   player.detach();
   clearVersionPlaces();
+  localStorage.clear();
   useCaughtUpStore.setState({ caughtUp: undefined, waiting: false });
   useProjectStore.setState(initialProject, true);
   usePlayerStore.setState(initialPlayer, true);
@@ -178,16 +179,60 @@ it("prevents a delayed native pause event on the outgoing video from overwriting
   expect(usePlayerStore.getState().time).toBe(0);
 });
 
-it("clears remembered version places when closing a project", () => {
+it("keeps each version's place after closing and reopening a project", () => {
   openProject("main");
   usePlayerStore.getState().setTime(40);
   setBranch("Clip 1");
   expect(usePlayerStore.getState().time).toBe(0);
-
-  // Close project, reopen on Clip 1 at 10s, then switch to Main -> starts at 0:00 because places were cleared.
   useProjectStore.setState({ current: null });
+
   openProject("Clip 1");
   usePlayerStore.getState().setTime(10);
   setBranch("main");
-  expect(usePlayerStore.getState().time).toBe(0);
+  expect(usePlayerStore.getState().time).toBe(40);
+});
+
+it("saves the working clock on quit but never applies it to another project or a replacement version", () => {
+  const version = { projectId: PRJ, branch: "main", branchId: "original" };
+  const unregister = registerCutTimeReader(() => 27.5, version);
+  try {
+    usePlayerStore.getState().setTime(99);
+    saveVersionPlace();
+    const write = vi.spyOn(localStorage, "setItem");
+    saveVersionPlace();
+    expect(write).not.toHaveBeenCalled();
+  } finally { unregister(); }
+
+  clearVersionPlaces();
+  expect(savedVersionTime(version)).toBe(27.5);
+  const renamed = { ...version, branch: "Renamed" };
+  expect(savedVersionTime(renamed)).toBe(27.5);
+  const leave = registerCutTimeReader(() => 35, renamed);
+  try { saveVersionPlace(); } finally { leave(); }
+  clearVersionPlaces();
+  expect(savedVersionTime(renamed)).toBe(35);
+  expect(savedVersionTime({ ...version, branchId: "replacement" })).toBe(0);
+  expect(savedVersionTime({ ...version, projectId: "another" })).toBe(0);
+  clearVersionPlaces(PRJ);
+  expect(savedVersionTime(version)).toBe(0);
+});
+
+it("ignores broken saved times and keeps version switching working without storage", () => {
+  const version = { projectId: PRJ, branch: "main" };
+  const unregister = registerCutTimeReader(() => 40, version);
+  try { saveVersionPlace(); } finally { unregister(); }
+  const key = localStorage.key(0)!;
+  for (const bad of ["{", "null", '[["main",{"time":"30"}]]', '[["main",{"time":-2}]]']) {
+    localStorage.setItem(key, bad);
+    clearVersionPlaces();
+    expect(savedVersionTime(version)).toBe(0);
+  }
+  const denied = () => { throw new DOMException("unavailable", "SecurityError"); };
+  vi.spyOn(localStorage, "getItem").mockImplementation(denied);
+  vi.spyOn(localStorage, "setItem").mockImplementation(denied);
+  openProject("main");
+  usePlayerStore.getState().setTime(34);
+  setBranch("Clip 1");
+  setBranch("main");
+  expect(usePlayerStore.getState().time).toBe(34);
 });

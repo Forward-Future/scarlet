@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { flushSaves } from "../../lib/pendingSaves";
 import { SettingsPage } from "../../pages/SettingsPage";
 import { PlaybackSpeed } from "../../pages/watch/PlaybackSpeed";
 import { ReviewActions } from "../review/ReviewActions";
@@ -407,4 +408,16 @@ it("lets timeline gestures share a modifier or change independently, including i
   expect(useShortcutsStore.getState().bindings).toMatchObject({ nudgeEdge: "Alt", freeTrim: "Alt", markTimeRange: "Shift" });
   await act(async () => { useUiStore.setState({ shortcutsOpen: true }); });
   expect(el.querySelector("dialog")?.textContent).toMatch(/(Alt|⌥).*Move an edge 10 frames/);
+});
+
+it("saves a focused jump interval before quitting without Enter", async () => {
+  await mount();
+  const field = el.querySelector<HTMLInputElement>('[aria-label="Jump back in seconds"]')!;
+  await act(async () => {
+    field.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "4.25");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => { expect(flushSaves(true)).toBe("ready"); });
+  expect(JSON.parse(localStorage.getItem("scarlet.shortcuts.v1")!).stepBackMs).toBe(4250);
 });

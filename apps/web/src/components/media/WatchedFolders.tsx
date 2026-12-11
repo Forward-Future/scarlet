@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import type { WatchedFolder } from "@scarlet/shared";
 import { errorMessage, localRequest } from "../../lib/client";
 import { desktop } from "../../lib/desktop";
+import { trackSave } from "../../lib/pendingSaves";
 import { visibleName } from "../../lib/fileName";
 import { ConfirmDialog, Icon, InlineError } from "../ui/primitives";
 
@@ -88,12 +89,12 @@ export function WatchedFolders({ projectId, projectName, header, compact, notice
     finally { setPicking(false); }
   };
   const start = async () => {
-    const { watch } = await localRequest<{ watch: WatchedFolder }>("POST", route, { folder });
+    const { watch } = await trackSave(localRequest<{ watch: WatchedFolder }>("POST", route, { folder }));
     setFolders(list => list.some(item => item.id === watch.id) ? list : [...list, watch]);
     refresh();
   };
   const stop = async (id: string) => {
-    await localRequest("DELETE", route + "/" + encodeURIComponent(id));
+    await trackSave(localRequest("DELETE", route + "/" + encodeURIComponent(id)));
     setFolders(list => list.filter(item => item.id !== id));
     refresh();
   };

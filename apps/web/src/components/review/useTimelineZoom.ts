@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { onFlushSaves } from "../../lib/pendingSaves";
 import { usePlayerStore } from "../../stores/player";
 import { isMacPlatform, useShortcutsStore, type WheelPanBinding, type WheelZoomBinding } from "../../stores/shortcuts";
 
@@ -14,6 +15,25 @@ function matchesWheelMod(event: WheelEvent, mod: WheelZoomBinding | WheelPanBind
 }
 
 interface TimeWindow { from: number; span: number }
+
+const zoomKey = (subject: string) => "scarlet.timelineZoom.v1/" + subject;
+
+export function savedTimelineView(subject: string): TimeWindow | undefined {
+  try {
+    const view = JSON.parse(localStorage.getItem(zoomKey(subject)) ?? "null");
+    if (Number.isFinite(view?.from) && view.from >= 0 && Number.isFinite(view.span) && view.span > 0) return view;
+  } catch { /* Start fitted if the saved view is unavailable. */ }
+}
+
+function saveView(subject: string, view: TimeWindow, total: number) {
+  try {
+    const key = zoomKey(subject);
+    const saved = view.span < total ? JSON.stringify(view) : null;
+    if (localStorage.getItem(key) === saved) return;
+    if (saved) localStorage.setItem(key, saved);
+    else localStorage.removeItem(key);
+  } catch { /* Zoom still works for this session. */ }
+}
 
 interface ZoomFrame {
   /** What the timeline shows now. */
@@ -65,7 +85,7 @@ const CTRL_WHEEL_BREAKOUT_PX = 10;
  * own length, and stays there until the playhead moves.
  */
 export function useTimelineZoom(track: RefObject<HTMLDivElement | null>, start: number, total: number,
-  playhead: Playhead | undefined, dragging: RefObject<unknown>, carried?: TimeWindow) {
+  playhead: Playhead | undefined, dragging: RefObject<unknown>, carried?: TimeWindow, remember?: string) {
   const end = start + total;
   // Wheel listeners outlive individual frames. Read the latest playhead without resetting a manual
   // zoom every time playback advances or a review projection is rebuilt.
@@ -83,6 +103,21 @@ export function useTimelineZoom(track: RefObject<HTMLDivElement | null>, start: 
     return { view, samples: view };
   });
   const live = useRef(frame);
+  // Samples move once per zoom or settled gesture. A quit mid-gesture takes its latest view immediately.
+  useLayoutEffect(() => {
+    if (remember && total) saveView(remember, frame.samples, total);
+  }, [remember, total, frame.samples]);
+  useLayoutEffect(() => {
+    if (!remember || !total) return;
+    const flush = () => saveView(remember, live.current.target ?? live.current.view, total);
+    const stop = onFlushSaves(flush);
+    window.addEventListener("pagehide", flush);
+    return () => {
+      stop();
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
+  }, [remember, total]);
   const inspecting = useRef(false);
   const animation = useRef<number | undefined>(undefined);
   const timer = useRef<number | undefined>(undefined);

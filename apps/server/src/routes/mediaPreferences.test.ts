@@ -9,6 +9,7 @@ import { ScarletClient, TASK_HEADER } from "@scarlet/shared";
 import { createProject } from "@scarlet/timeline";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createApp, type ScarletApp } from "../app.js";
+import * as transcribe from "../transcribe/index.js";
 import { editorToken, publishDesktopSession } from "../auth.js";
 
 let app: ScarletApp, root: string, project: string, editor: ScarletClient, external: ScarletClient, tools: Client;
@@ -125,7 +126,24 @@ it("discloses cloud transcription and preserves local configuration without expo
   const request = await prompt();
   expect(request).toMatchObject({ preferences: { cloudTranscription: true } });
   expect(JSON.stringify(request)).not.toContain(root);
-  await answer(request.id);
+  // The editor can quit immediately after clicking Apply. Keep its response pending through revalidation.
+  const gate = Promise.withResolvers<void>();
+  const available = transcribe.availableTranscriptionProvider;
+  const check = vi.spyOn(transcribe, "availableTranscriptionProvider").mockImplementationOnce(async (...args) => {
+    await gate.promise;
+    return available(...args);
+  });
+  let answered = false;
+  const approval = answer(request.id).then(() => { answered = true; });
+  try {
+    await vi.waitFor(() => expect(check).toHaveBeenCalled());
+    expect(answered).toBe(false);
+  } finally {
+    gate.resolve();
+    check.mockRestore();
+  }
+  await approval;
+  expect(app.ctx.settings().transcription.provider).toBe("openai");
   expect(await result).toEqual({ saved: ["transcriptionProvider"], settings });
   expect(app.ctx.settings().transcription).toMatchObject({ provider: "openai", language: "en", whisperModelPath: root });
 });

@@ -281,6 +281,8 @@ export const desktop = {
   pickFiles: () => invoke<string[]>("pick_files"),
   info: () => invoke<DesktopInfo>("desktop_info"),
   saveEditorModel: (selection: AgentPick) => invoke<void>("save_editor_model", { selection }),
+  loadWorkspacePreferences: () => invoke<Record<string, string> | null>("load_workspace_preferences"),
+  saveWorkspacePreferences: (preferences: Record<string, string>) => invoke<void>("save_workspace_preferences", { preferences }),
   saveShortcuts: (settings: SavedShortcuts) => invoke<void>("save_shortcuts", { settings }),
   /** Settings → Advanced → Requests at once: how many requests each assistant runs at the same time. */
   requestsAtOnce: () => invoke<RequestsAtOnce>("requests_at_once"),

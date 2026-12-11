@@ -1,5 +1,6 @@
 import type { StoreApi } from "zustand";
-import { computerApi, sameComputer, setThisComputer, showsThisComputer } from "../lib/computerApi";
+import { readSettings } from "../lib/settingsSaves";
+import { sameComputer, setThisComputer, showsThisComputer } from "../lib/computerApi";
 import { useHostsStore } from "./hosts";
 import { useLutsStore } from "./luts";
 import { useSkillsStore } from "./skills";
@@ -37,7 +38,7 @@ export function showThisComputer(on: boolean) {
   const current = sameComputer();
   const suggestions = readPromptSuggestions();
   useUiStore.setState({ alphaFeaturesLoaded: false, editorUsageLoaded: false, editorRequests: null, sampleThreadId: null, promptSuggestions: false });
-  void computerApi().settings().then(({ settings, editorRequests, sampleThreadId }) => {
+  void readSettings().then(({ settings, editorRequests, sampleThreadId }) => {
     if (!current()) return;
     const ui = useUiStore.getState();
     ui.setAlphaFeatures(settings.alphaFeatures ?? {});

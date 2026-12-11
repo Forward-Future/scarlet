@@ -32,14 +32,14 @@ const searchBody = z.object({
 export function mediaImportAccessRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
   const matches = requestedMedia(ctx);
-  const pending = new Map<string, { prompt: Prompt; finish: (answer: Decision) => void }>();
+  const pending = new Map<string, { prompt: Prompt; finish: (answer: Decision) => void; settled?: Promise<void> }>();
   const changed = () => ctx.bus.publish({ type: "media_import_access.updated" });
   const editor: MiddlewareHandler<AppEnv> = async (c, next) => {
     if (!c.var.editor) throw forbidden("Only the editor on this computer can manage folder access.");
     await next();
   };
 
-  function ask(details: Details, signal: AbortSignal) {
+  function ask(details: Details, signal: AbortSignal, settled?: Promise<void>) {
     if (pending.size >= 12) throw new HttpError(429, "too_many_requests", "Wait for the editor to review the pending requests.");
     const id = randomUUID();
     const prompt = { id, ...details, expiresAt: Date.now() + 45_000 };
@@ -53,7 +53,7 @@ export function mediaImportAccessRoutes(ctx: Ctx) {
         resolve(Date.now() < prompt.expiresAt ? answer : "deny");
         changed();
       }
-      pending.set(id, { prompt, finish });
+      pending.set(id, { prompt, finish, settled });
       if (signal.aborted) return cancel();
       signal.addEventListener("abort", cancel, { once: true });
       changed();
@@ -72,6 +72,8 @@ export function mediaImportAccessRoutes(ctx: Ctx) {
     if (!entry) throw notFound("import request");
     if (body.decision === "folder" && ("preferences" in entry.prompt || entry.prompt.search)) throw forbidden("This request cannot grant lasting folder access.");
     entry.finish(body.decision);
+    // The editor waits for this response on quit. Approval can still require a provider check before saving.
+    if (body.decision === "once") await entry.settled;
     return c.json({ ok: true });
   });
 
@@ -80,8 +82,12 @@ export function mediaImportAccessRoutes(ctx: Ctx) {
     const project = requireProjectHeader(ctx, c.req.param("id"));
     const body = await jsonBody(c, MediaPreferenceRequest, 4096);
     const signal = AbortSignal.any([c.req.raw.signal, ctx.projectSignal(project.id), ctx.shutdown]);
-    return c.json(await requestMediaPreferences(ctx, body, async preferences =>
-      await ask({ projectId: project.id, projectName: project.name, preferences }, signal) === "once", signal));
+    let finish!: () => void;
+    const settled = new Promise<void>(resolve => { finish = resolve; });
+    try {
+      return c.json(await requestMediaPreferences(ctx, body, async preferences =>
+        await ask({ projectId: project.id, projectName: project.name, preferences }, signal, settled) === "once", signal));
+    } finally { finish(); }
   });
 
   r.delete("/media-import-access/grants/:id", editor, c => {

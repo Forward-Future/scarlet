@@ -613,3 +613,15 @@ it("retries a Drive handoff without creating another project or sending a linked
   expect(importFiles.mock.calls[0]![1][0]).toBe(importFiles.mock.calls[1]![1][0]);
   expect(container.textContent).toBe(`/p/${project.id}?panel=media`);
 });
+
+it("guards an unsubmitted project selection on quit without restoring a temporary file grant", async () => {
+  await act(async () => root.render(
+    <MemoryRouter>
+      <NewProjectModal initialFiles={["/private/Interview.mov"]} empty={false} notice="" onClose={vi.fn()} />
+    </MemoryRouter>,
+  ));
+  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+  expect(JSON.stringify(localStorage)).not.toContain("Interview.mov");
+  await act(async () => root.render(null));
+  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
+});

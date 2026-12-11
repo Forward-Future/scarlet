@@ -1,7 +1,8 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { ServerSettings } from "@scarlet/shared";
 import { errorMessage } from "../../lib/client";
-import { computerApi, sameComputer } from "../../lib/computerApi";
+import { sameComputer } from "../../lib/computerApi";
+import { readSettings, saveSettings } from "../../lib/settingsSaves";
 import { useHostsStore } from "../../stores/hosts";
 import { readPromptSuggestions, setPromptSuggestions } from "../../stores/ui";
 
@@ -25,12 +26,14 @@ export function useServerSetting<K extends keyof ServerSettings>(key: K) {
   const [error, setError] = useState("");
   // Prefer the most recent choice over earlier reads and writes still on their way.
   const latest = useRef(0);
+  const confirmed = useRef<ServerSettings[K] | null>(null);
   useEffect(() => {
     let current = true;
     const suggestions = key === "promptSuggestions" ? readPromptSuggestions() : undefined;
     const whenAsked = latest.current;
-    void computerApi().settings().then(r => {
+    void readSettings().then(r => {
       if (!current || whenAsked !== latest.current) return;
+      confirmed.current = r.settings[key];
       setValue(r.settings[key]);
       suggestions?.(r.settings.promptSuggestions);
       applySetting(key, r.settings);
@@ -38,7 +41,6 @@ export function useServerSetting<K extends keyof ServerSettings>(key: K) {
     return () => { current = false; };
   }, [key, revision]);
   const choose = async (next: ServerSettings[K]) => {
-    const previous = value;
     const turn = ++latest.current;
     const current = sameComputer();
     setValue(next);
@@ -47,17 +49,18 @@ export function useServerSetting<K extends keyof ServerSettings>(key: K) {
     try {
       const update: Partial<ServerSettings> = {};
       update[key] = next;
-      const savedSettings = (await computerApi().updateSettings(update)).settings;
+      const savedSettings = (await saveSettings(update)).settings;
       const saved = savedSettings[key];
-      if (turn === latest.current && current()) {
+      confirmed.current = saved;
+      if (current()) {
         if (key === "promptSuggestions") setPromptSuggestions(savedSettings.promptSuggestions);
         applySetting(key, savedSettings);
-        setValue(saved);
+        if (turn === latest.current) setValue(saved);
       }
       return true;
     } catch (e) {
       if (turn === latest.current) {
-        setValue(previous);
+        setValue(confirmed.current);
         setError(errorMessage(e));
       }
       return false;

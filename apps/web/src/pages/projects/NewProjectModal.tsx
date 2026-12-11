@@ -1,5 +1,6 @@
 import type { DeviceIdentity } from "@scarlet/shared";
 import type { Project } from "@scarlet/timeline";
+import { useBeforeUnloadGuard } from "../../lib/uiHooks";
 import { projectAddress } from "../../lib/deviceScope";
 import { addDeviceFiles } from "./deviceProjects";
 import { PreferenceSelect } from "../../components/ui/PreferenceSelect";
@@ -59,6 +60,8 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
   const [driveOpen, setDriveOpen] = useState(false);
   const driveHost = remoteHome?.id || activeDevice;
   const [busy, setBusy] = useState(false);
+  // File grants belong to this selection. Do not silently carry them into a new project after a restart.
+  useBeforeUnloadGuard(!busy && ((!startedProject && !!name.trim()) || files.length + remoteFiles.length + driveFiles.length > 0));
   const [err, setErr] = useState<string | null>(initialError ?? null);
   const filesRef = useRef(files);
   filesRef.current = files;

@@ -1,3 +1,4 @@
+import { readSettings, saveSettings } from "../../lib/settingsSaves";
 import { useCallback, useEffect, useState } from "react";
 import type { VideoFoldersResponse } from "@scarlet/shared";
 import { errorMessage } from "../../lib/client";
@@ -85,7 +86,7 @@ export function VideoFoldersSettings() {
     const api = computerApi();
     if (typeof api.videoFolders !== "function") return;
     try {
-      const [folders, settingsRes] = await Promise.all([api.videoFolders(), api.settings()]);
+      const [folders, settingsRes] = await Promise.all([api.videoFolders(), readSettings()]);
       setInfo(folders);
       setConfigured(settingsRes.settings.remoteVideoFolders ?? []);
       setError("");
@@ -98,7 +99,7 @@ export function VideoFoldersSettings() {
     let live = true;
     const api = computerApi();
     if (typeof api.videoFolders !== "function") return;
-    void Promise.all([api.videoFolders(), api.settings()])
+    void Promise.all([api.videoFolders(), readSettings()])
       .then(([folders, settingsRes]) => {
         if (!live) return;
         setInfo(folders);
@@ -115,7 +116,7 @@ export function VideoFoldersSettings() {
     setError("");
     setNotice("");
     try {
-      const res = await computerApi().updateSettings({ remoteVideoFolders: next });
+      const res = await saveSettings({ remoteVideoFolders: next });
       setConfigured(res.settings.remoteVideoFolders ?? []);
       await load();
     } catch (e) {

@@ -6,13 +6,15 @@ import { deviceName, peerStatus } from "../../lib/deviceScope";
 import { blurOnPointerClick, useHotkeys } from "../../lib/hotkeys";
 import { useDeviceList } from "../../lib/linkedDevices";
 import { player } from "../../lib/player";
+import { readSettings } from "../../lib/settingsSaves";
+import { onFlushSaves } from "../../lib/pendingSaves";
 import { captureProjectPlace } from "../../lib/updatePlace";
 import { useUiStore } from "../../stores/ui";
 import { BootSplash } from "./BootSplash";
 import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
 import {
-  gridTabs, loadTabs, projectTab, reorderTabs, saveTabs, tabAddress, tabKey, type ProjectTab, type TabSession,
+  gridTabs, loadTabs, projectTab, reorderTabs, saveTabs, tabAddress, tabKey, tabPlace, type ProjectTab, type TabSession,
 } from "../../stores/projectTabs";
 import { matchesShortcut } from "../../stores/shortcuts";
 import { GridPreview } from "../player/GridPreview";
@@ -67,7 +69,7 @@ export function ProjectDesk() {
   useEffect(() => {
     if (!activeDevice) return;
     let live = true;
-    void clientForDevice().settings().then(({ settings }) => {
+    void readSettings(clientForDevice()).then(({ settings }) => {
       if (live) setLocalChoice(settings.alphaFeatures?.projectTabs === true);
     }).catch(() => { if (live) setLocalChoice(false); });
     return () => { live = false; };
@@ -142,19 +144,22 @@ function TabbedProjects() {
 
   useEffect(() => {
     const flush = () => saveTabs(latest.current);
+    const stop = onFlushSaves(flush);
+    // The grid updates four independent clocks without rerendering the desk.
+    const timer = grid ? window.setInterval(flush, 2000) : undefined;
     window.addEventListener("pagehide", flush);
-    return () => window.removeEventListener("pagehide", flush);
-  }, []);
+    return () => {
+      stop();
+      window.clearInterval(timer);
+      window.removeEventListener("pagehide", flush);
+    };
+  }, [grid]);
 
   function remember() {
     if (grid || !project) return;
     const path = captureProjectPlace(location);
     const params = new URLSearchParams(path?.split("?")[1]);
-    const time = params.get("t");
-    places.set(key, {
-      time: time == null ? usePlayerStore.getState().time : Number(time),
-      speed: Number(params.get("speed")) || undefined, open: params.get("open") || undefined,
-    });
+    places.set(key, tabPlace(params, usePlayerStore.getState().time));
     player.pause();
   }
 

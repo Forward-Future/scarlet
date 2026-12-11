@@ -3,6 +3,7 @@ import type { EditRef, KeepEditsRequest, Thread, ThreadEdit } from "@scarlet/sha
 import type { Change } from "@scarlet/timeline";
 import { appLog, errorName } from "./appLog";
 import { api } from "./client";
+import { trackSave } from "./pendingSaves";
 import { editKey } from "./editMoments";
 
 export { editKey };
@@ -219,7 +220,7 @@ export function syncServerUnkept(
 let outbox: Promise<unknown> = Promise.resolve();
 let onTheWay = 0;
 function toEngine(send: () => Promise<unknown>, failed: (error: unknown) => void) {
-  const sending = (onTheWay ? outbox.then(send) : send()).catch(failed);
+  const sending = trackSave(onTheWay ? outbox.then(send) : send()).catch(failed);
   onTheWay++;
   outbox = sending.finally(() => { onTheWay--; });
 }

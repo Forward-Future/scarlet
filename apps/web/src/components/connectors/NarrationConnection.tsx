@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { NarrationConnection as Status, NarrationPage } from "@scarlet/shared";
 import { errorMessage, IS_MOCK, localRequest } from "../../lib/client";
+import { trackSave } from "../../lib/pendingSaves";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
 import { ConfirmDialog, InlineError, Spinner, Toggle } from "../ui/primitives";
 
@@ -49,7 +50,7 @@ export function NarrationConnection() {
   }
   const update = (change: Pick<Status, "voiceId" | "modelId" | "allowExternal">) => void act(async () => {
     const { revision, voiceId, modelId, allowExternal } = status!;
-    setStatus(await post<Status>("preferences", { revision, voiceId, modelId, allowExternal, ...change }));
+    setStatus(await trackSave(post<Status>("preferences", { revision, voiceId, modelId, allowExternal, ...change })));
   });
 
   return <section className="card space-y-4 p-5" aria-label="ElevenLabs narration">
@@ -75,7 +76,7 @@ export function NarrationConnection() {
       if (!apiKey || busy) return;
       input.value = "";
       void act(async () => {
-        const result = await post<Connected>("connect", { apiKey });
+        const result = await trackSave(post<Connected>("connect", { apiKey }));
         setEditing(false);
         setStatus(result.status);
         setVoices(result.voices);
@@ -120,7 +121,7 @@ export function NarrationConnection() {
       onConfirm={() => {
         setAsking(false);
         void act(async () => {
-          setStatus(await post<Status>("disconnect", { revision: status?.revision }));
+          setStatus(await trackSave(post<Status>("disconnect", { revision: status?.revision })));
           setVoices(undefined);
           setModels(undefined);
         });

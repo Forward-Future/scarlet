@@ -1,3 +1,4 @@
+import { trackSave } from "../../lib/pendingSaves";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { MediaPreferencePrompt } from "@scarlet/shared";
 import { attachmentIcon, attachmentKind } from "../../lib/attachmentKinds";
@@ -61,13 +62,13 @@ export function MediaImportAccess({ children }: { children: ReactNode }) {
   const decide = async (item: PermissionRequest, decision: Decision) => {
     try {
       if (item.expiresAt > Date.now()) {
-        await localRequest("POST", route + "/requests/" + encodeURIComponent(item.id), { decision });
+        await trackSave(localRequest("POST", route + "/requests/" + encodeURIComponent(item.id), { decision }));
       }
       setAccess(current => ({ ...current, pending: current.pending.filter(p => p.id !== item.id) }));
     } finally { refresh(); }
   };
   const revoke = async (id: string) => {
-    await localRequest("DELETE", route + "/grants/" + encodeURIComponent(id));
+    await trackSave(localRequest("DELETE", route + "/grants/" + encodeURIComponent(id)));
     setAccess(current => ({ ...current, grants: current.grants.filter(grant => grant.id !== id) }));
     refresh();
   };

@@ -427,7 +427,7 @@ describe("Workspace incoming question queue", () => {
     );
   });
 
-  async function openNotesWithQuestion() {
+  async function openNotesWithQuestion(draft?: string) {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const raw = project.media.find(m => m.kind === "video") ?? project.media[0]!;
@@ -451,19 +451,47 @@ describe("Workspace incoming question queue", () => {
 
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
-    // Enter Notes mode for the raw clip by opening Media and clicking Take notes.
-    const mediaBtn = [...container.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes("Media") || b.getAttribute("aria-label")?.includes("Media"))!;
-    await act(async () => mediaBtn.click());
-    await act(async () => { await vi.dynamicImportSettled(); });
-    const takeNotesBtn = await vi.waitFor(() => {
-      const b = container.querySelector<HTMLButtonElement>(`button[aria-label="Take notes on ${raw.name}"]`);
-      if (!b) throw new Error("Take notes button not rendered yet");
-      return b;
-    });
-    await act(async () => takeNotesBtn.click());
-    await act(async () => {});
-    return { raw, answerTask, createTask, db };
+    if (draft) await act(async () => useUiStore.getState().setAgentDraft(draft));
+    const takeNotes = async () => {
+      // Enter Notes mode for the raw clip by opening Media and clicking Take notes.
+      const mediaBtn = [...container.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes("Media") || b.getAttribute("aria-label")?.includes("Media"))!;
+      await act(async () => mediaBtn.click());
+      await act(async () => { await vi.dynamicImportSettled(); });
+      const takeNotesBtn = await vi.waitFor(() => {
+        const b = container.querySelector<HTMLButtonElement>(`button[aria-label="Take notes on ${raw.name}"]`);
+        if (!b) throw new Error("Take notes button not rendered yet");
+        return b;
+      });
+      await act(async () => takeNotesBtn.click());
+      await act(async () => {});
+    };
+    await takeNotes();
+    return { raw, answerTask, createTask, db, takeNotes };
   }
+
+  it("parks a waiting answer while a file has its own unsent note, even after reopening", async () => {
+    const { raw, takeNotes, answerTask, createTask } = await openNotesWithQuestion("My answer");
+    const field = () => container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!;
+    expect(field().value).toBe("");
+    await act(async () => {
+      useUiStore.getState().setAgentContext({ mediaId: raw.id, time: 12, clipIds: [] });
+      useUiStore.getState().setAgentDraft("Private note");
+    });
+    await act(async () => container.querySelector<HTMLButtonElement>(".notes-mode-back")!.click());
+    expect(field().value).toBe("My answer");
+    expect(container.querySelector(".composer-ask")).not.toBeNull();
+    await takeNotes();
+    expect(field().value).toBe("Private note");
+    expect(container.querySelector(".composer-aim-line")?.textContent).toContain("Note at 0:12");
+    expect(answerTask).not.toHaveBeenCalled();
+    expect(createTask).not.toHaveBeenCalled();
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Send as an edit instead"]')!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>(".notes-mode-back")!.click());
+    expect(field().value).toBe("My answer");
+    await takeNotes();
+    expect(field().value).toBe("Private note");
+    expect(container.querySelector(".composer-send")?.getAttribute("aria-label")).toBe("Start new edit");
+  });
 
   it("keeps a new draft and dictation safe when an earlier note needs the box to become an edit", async () => {
     const { raw, db, createTask } = await openNotesWithQuestion();

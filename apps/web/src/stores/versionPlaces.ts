@@ -1,3 +1,4 @@
+import { activeDevice } from "../lib/client";
 import { player } from "../lib/player";
 import { usePlayerStore } from "./player";
 
@@ -16,23 +17,63 @@ export interface PendingBranchSeek {
   seq: number;
 }
 
-const placesByProject = new Map<string, Map<string, number>>();
+interface Version { projectId: string; branch: string; branchId?: string }
+interface Place { time: number; branchId?: string }
+
+const placesByProject = new Map<string, Map<string, Place>>();
+const storageKey = (projectId: string) => `scarlet.versionPlaces.v1/${activeDevice || "local"}/${projectId}`;
 const pendingCreates = new Set<{ projectId: string; branch: string }>();
 const pendingRenames = new Set<{ projectId: string; from: string; to: string }>();
 const pendingDeletes = new Set<{ projectId: string; branch: string }>();
 
 let cutTimeReader: (() => number | undefined) | undefined;
+let openVersion: Version | undefined;
 let lastRename: { projectId: string; from: string; to: string } | undefined;
 let pendingSeek: PendingBranchSeek | undefined;
 let switchSeq = 0;
 
-function projectPlaces(projectId: string): Map<string, number> {
-  let map = placesByProject.get(projectId);
-  if (!map) {
-    map = new Map();
-    placesByProject.set(projectId, map);
-  }
+function projectPlaces(projectId: string): Map<string, Place> {
+  const key = storageKey(projectId);
+  const cached = placesByProject.get(key);
+  if (cached) return cached;
+  const map = new Map<string, Place>();
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) ?? "[]");
+    if (Array.isArray(saved)) for (const entry of saved) {
+      if (!Array.isArray(entry)) continue;
+      const [branch, place] = entry;
+      if (typeof branch !== "string" || !Number.isFinite(place?.time) || place.time < 0) continue;
+      if (place.branchId !== undefined && typeof place.branchId !== "string") continue;
+      map.set(branch, { time: place.time, branchId: place.branchId });
+    }
+  } catch { /* A damaged bookmark doesn't prevent opening the project. */ }
+  placesByProject.set(key, map);
   return map;
+}
+
+function persist(projectId: string, places: Map<string, Place>) {
+  try {
+    if (places.size) localStorage.setItem(storageKey(projectId), JSON.stringify([...places]));
+    else localStorage.removeItem(storageKey(projectId));
+  } catch { /* The in-memory positions still work in this window. */ }
+}
+
+/** A deleted version's name can be used again. Prefer its stable identity wherever available. */
+export function savedVersionTime({ projectId, branch, branchId }: Version): number {
+  const places = projectPlaces(projectId);
+  if (branchId) {
+    for (const place of places.values()) if (place.branchId === branchId) return place.time;
+    return 0;
+  }
+  return places.get(branch)?.time ?? 0;
+}
+
+function putPlace(places: Map<string, Place>, branch: string, time: number, branchId?: string) {
+  // Another computer may have renamed the version since it was last open here.
+  if (branchId) for (const [name, place] of places) {
+    if (name !== branch && place.branchId === branchId) places.delete(name);
+  }
+  places.set(branch, { time, branchId });
 }
 
 function readLeavingTime(): number | undefined {
@@ -44,11 +85,29 @@ function readLeavingTime(): number | undefined {
  * Registers the workspace's working-cut playhead reader so leaving a version while an applied cut
  * or Media clip is open records the working-cut time rather than a before-cut or source-clip time.
  */
-export function registerCutTimeReader(reader: () => number | undefined): () => void {
+export function registerCutTimeReader(reader: () => number | undefined, version?: Version): () => void {
   cutTimeReader = reader;
+  openVersion = version;
+  window.addEventListener("scarlet:bookmark-project", saveVersionPlace);
   return () => {
-    if (cutTimeReader === reader) cutTimeReader = undefined;
+    if (cutTimeReader !== reader) return;
+    cutTimeReader = undefined;
+    openVersion = undefined;
+    window.removeEventListener("scarlet:bookmark-project", saveVersionPlace);
   };
+}
+
+/** The route may already have changed on unmount. Save against the outgoing reader's own project and version. */
+export function saveVersionPlace(): void {
+  if (!openVersion) return;
+  const { projectId, branch, branchId } = openVersion;
+  const time = readLeavingTime();
+  if (time === undefined) return;
+  const places = projectPlaces(projectId);
+  const previous = places.get(branch);
+  if (previous?.time === time && previous.branchId === branchId) return;
+  putPlace(places, branch, time, branchId);
+  persist(projectId, places);
 }
 
 /** Marks an in-flight version creation so the new version always starts at 0:00. */
@@ -68,11 +127,12 @@ export function beginBranchRename(projectId: string, from: string, to: string): 
 /** Moves any saved playhead position when a version is renamed (idempotent). */
 export function renameVersionPlace(projectId: string, from: string, to: string): void {
   if (from === to) return;
-  const map = placesByProject.get(projectId);
-  if (!map || !map.has(from)) return;
+  const map = projectPlaces(projectId);
+  if (!map.has(from)) return;
   const saved = map.get(from)!;
   map.delete(from);
   map.set(to, saved);
+  persist(projectId, map);
 }
 
 /** Marks an in-flight version deletion so leaving a deleted version does not save its old playhead. */
@@ -84,10 +144,11 @@ export function beginBranchDelete(projectId: string, branch: string): () => void
 
 /** Drops any saved playhead position for a deleted version (idempotent). */
 export function deleteVersionPlace(projectId: string, branch: string): void {
-  placesByProject.get(projectId)?.delete(branch);
+  const places = projectPlaces(projectId);
+  if (places.delete(branch)) persist(projectId, places);
 }
 
-/** Clears remembered per-version playhead positions when leaving or switching projects. */
+/** Drop session state on close. Only an explicit project deletion also removes its saved positions. */
 export function clearVersionPlaces(projectId?: string): void {
   if (projectId === undefined) {
     placesByProject.clear();
@@ -95,7 +156,9 @@ export function clearVersionPlaces(projectId?: string): void {
     pendingSeek = undefined;
     return;
   }
-  placesByProject.delete(projectId);
+  if (openVersion?.projectId === projectId) openVersion = undefined;
+  placesByProject.delete(storageKey(projectId));
+  persist(projectId, new Map());
   if (lastRename?.projectId === projectId) lastRename = undefined;
   if (pendingSeek?.projectId === projectId) pendingSeek = undefined;
 }
@@ -106,7 +169,7 @@ export function clearVersionPlaces(projectId?: string): void {
  * - On a real switch, saves the outgoing version's playhead, pauses playback, and moves the
  *   playhead to 0:00 for a version visited for the first time (or restores its saved time).
  */
-export function handleBranchTransition(projectId: string, fromBranch: string, toBranch: string): { renamed: boolean; time?: number } {
+export function handleBranchTransition(projectId: string, fromBranch: string, toBranch: string, fromId?: string, toId?: string): { renamed: boolean; time?: number } {
   if (fromBranch === toBranch) return { renamed: false };
 
   for (const token of pendingRenames) {
@@ -133,7 +196,7 @@ export function handleBranchTransition(projectId: string, fromBranch: string, to
     map.delete(fromBranch);
   } else {
     const leaving = readLeavingTime();
-    if (leaving !== undefined) map.set(fromBranch, leaving);
+    if (leaving !== undefined) putPlace(map, fromBranch, leaving, fromId);
   }
 
   for (const token of pendingCreates) {
@@ -144,7 +207,8 @@ export function handleBranchTransition(projectId: string, fromBranch: string, to
     }
   }
 
-  const nextTime = map.get(toBranch) ?? 0;
+  persist(projectId, map);
+  const nextTime = savedVersionTime({ projectId, branch: toBranch, branchId: toId });
   const prevVideo = player.element();
   player.pauseAndReset(nextTime);
   pendingSeek = { projectId, branch: toBranch, time: nextTime, prevVideo, seq: ++switchSeq };

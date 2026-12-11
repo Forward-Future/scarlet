@@ -1,0 +1,177 @@
+// @vitest-environment happy-dom
+import { afterEach, expect, it, vi } from "vitest";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.resetModules();
+  localStorage.clear();
+  window.history.replaceState(null, "", "/");
+});
+
+it("keeps separate note, edit and revision drafts, and clears only a successfully saved one", async () => {
+  const { useUiStore } = await import("./ui");
+  const ui = useUiStore.getState();
+  ui.openDraft("project");
+  ui.setAgentDraft("Edit everything");
+  ui.openDraft("project", "thread");
+  ui.setAgentDraft("Revise this cut");
+  ui.setAgentContext({ time: 13, clipIds: [], changeId: "cut" });
+  ui.openDraft("project", "note/a");
+  ui.setAgentDraft("A private note");
+  ui.setAgentContext({ time: 22, clipIds: [], mediaId: "a" });
+  ui.openDraft("project", "note/b");
+  useUiStore.setState({ noteAsEdit: "existing_note", agentDraft: "Use these words" });
+  vi.resetModules();
+  const { useUiStore: reopened } = await import("./ui");
+  const box = reopened.getState();
+  box.openDraft("project", "note/b");
+  expect(reopened.getState()).toMatchObject({ noteAsEdit: "existing_note", agentDraft: "Use these words" });
+  box.openDraft("project", "note/a");
+  const sent = reopened.getState();
+  expect(sent).toMatchObject({ agentDraft: "A private note", agentContext: { time: 22, mediaId: "a" }, noteAsEdit: undefined });
+  box.openDraft("project", "thread");
+  box.clearSentDraft(sent.draftOwner, sent);
+  expect(reopened.getState()).toMatchObject({ agentDraft: "Revise this cut", agentContext: { changeId: "cut" } });
+  box.openDraft("project");
+  expect(reopened.getState().agentDraft).toBe("Edit everything");
+  box.openDraft("project", "note/a");
+  expect(reopened.getState().agentDraft).toBe("");
+  expect(localStorage.getItem("scarlet.drafts.v1")).not.toContain("A private note");
+});
+
+it("restores only completed attachment references, never paths or previews, and forgets removed and sent items", async () => {
+  const { useAttachmentsStore } = await import("./attachments");
+  const { api } = await import("../lib/client");
+  const { flushSaves } = await import("../lib/pendingSaves");
+  const file = { id: "att_1", name: "Logo.png", mime: "image/png", size: 45 };
+  let finish!: () => void;
+  vi.spyOn(api, "uploadAttachment").mockImplementation(() => new Promise(resolve => {
+    finish = () => resolve({ attachment: file });
+  }));
+  const box = useAttachmentsStore.getState();
+  box.add("a", [{ path: "/private/folder/Logo.png" }]);
+  box.addMedia("a", "clip");
+  box.addMedia("b", "other");
+  expect(flushSaves(true)).toBe("saving");
+  expect(localStorage.getItem("scarlet.draft.files.v1")).toBeNull();
+  finish();
+  await box.settled("a");
+  expect(flushSaves(false)).toBe("ready");
+  expect(JSON.parse(localStorage.getItem("scarlet.draft.files.v1")!)).toEqual({ a: [file] });
+  vi.resetModules();
+  const { useAttachmentsStore: restored } = await import("./attachments");
+  const again = restored.getState();
+  const saved = again.byProject.a![0]!;
+  expect(saved).toMatchObject({ state: "ready", attachment: file });
+  expect(saved.previewUrl).toBeUndefined();
+  expect(again.mediaByProject).toEqual({ a: ["clip"], b: ["other"] });
+  const { api: engine } = await import("../lib/client");
+  vi.spyOn(engine, "uploadAttachment").mockResolvedValue({ attachment: { ...file, id: "att_2" } });
+  again.add("a", [new File(["picture"], "Logo.png", { type: "image/png" })]);
+  const both = await again.settled("a");
+  expect(both[1]!.key).not.toBe(saved.key);
+  expect(localStorage.getItem("scarlet.draft.files.v1")).not.toContain("blob:");
+  again.sent("a", [saved.key], ["clip"]);
+  again.remove("a", both[1]!.key);
+  expect(localStorage.getItem("scarlet.draft.files.v1")).toBeNull();
+  expect(JSON.parse(localStorage.getItem("scarlet.draft.media.v1")!)).toEqual({ b: ["other"] });
+  again.removeMedia("b", "other");
+  expect(localStorage.getItem("scarlet.draft.media.v1")).toBeNull();
+});
+
+it("rebuilds a marked frame from its version with the new engine, without saving pixels or credentials", async () => {
+  const { usePictureMarksStore } = await import("./pictureMarks");
+  const state = usePictureMarksStore.getState();
+  const box = { kind: "box" as const, box: { x: .1, y: .1, w: .2, h: .3 } };
+  const format = { width: 1920, height: 1080, fps: 24 };
+  const review = { bookmark: "edit-1", side: "before" as const };
+  state.start("p", { time: 1.25, version: "cut", format, review, picture: "https://old.invalid/frame?token=private" });
+  state.setTool("box");
+  state.add("p", box);
+  state.start("other", { time: 4, mediaId: "raw", picture: "blob:private" });
+  state.add("other", box);
+  expect(localStorage.getItem("scarlet.draft.marks.v1")).not.toContain("private");
+  vi.resetModules();
+  const { usePictureMarksStore: restored } = await import("./pictureMarks");
+  const { sendMarks } = await import("../components/agent/ComposerAttachments");
+  const { api } = await import("../lib/client");
+  const drawing = await import("../lib/markedFrame");
+  const draw = vi.spyOn(drawing, "markedFramePicture").mockResolvedValue(new Blob(["new frame"]));
+  vi.spyOn(api, "fileUrl").mockImplementation(path => "https://current.invalid" + path);
+  vi.spyOn(api, "frameUrl").mockReturnValue("https://current.invalid/raw");
+  vi.spyOn(api, "uploadAttachment").mockResolvedValue({ attachment: { id: "att_frame", name: "frame.png", size: 5 } });
+  const again = restored.getState();
+  expect(again).toMatchObject({ marking: null, past: {}, tool: "box" });
+  expect(again.byProject.p).toEqual({ time: 1.25, version: "cut", format, review, marks: [box] });
+  await sendMarks("p", again.byProject.p!);
+  expect(draw).toHaveBeenCalledWith("https://current.invalid/projects/p/versions/cut/frame?view=monitor&frame=30&format=1920x1080%4024", [box]);
+  await sendMarks("other", again.byProject.other!);
+  expect(draw).toHaveBeenLastCalledWith("https://current.invalid/raw", [box]);
+  again.clear("p");
+  again.undo("other");
+  expect(localStorage.getItem("scarlet.draft.marks.v1")).toBeNull();
+});
+
+it("isolates linked projects and ignores damaged draft entries", async () => {
+  const owner = JSON.stringify(["p", null]);
+  localStorage.setItem("scarlet.drafts.v1", JSON.stringify({ [owner]: { agentDraft: "Local draft" } }));
+  localStorage.setItem("scarlet.rewording.v1:p", JSON.stringify({ projectId: "p", id: "q", text: "Local wording" }));
+  localStorage.setItem("scarlet.draft.media.v1", JSON.stringify({ p: ["local"] }));
+  window.history.replaceState(null, "", "/p/p?device=11111111-1111-1111-1111-111111111111");
+  const { useAttachmentsStore } = await import("./attachments");
+  const { useUiStore } = await import("./ui");
+  const wording = await import("../pages/simple/rewordingStorage");
+  useUiStore.getState().openDraft("p");
+  expect(useUiStore.getState().agentDraft).toBe("");
+  expect(wording.savedRewording("p")).toBeUndefined();
+  wording.saveRewording("p", { id: "q", text: "Remote wording" });
+  useUiStore.getState().setAgentDraft("Remote draft");
+  expect(useAttachmentsStore.getState().mediaByProject).toEqual({});
+  useAttachmentsStore.getState().addMedia("p", "remote");
+  window.history.replaceState(null, "", "/settings");
+  useAttachmentsStore.getState().addMedia("p", "remote2");
+  vi.resetModules();
+  localStorage.setItem("scarlet.draft.files.v1", JSON.stringify({ p: [null, { id: "a", name: "hi", size: -1 }] }));
+  localStorage.setItem("scarlet.draft.marks.v1", "broken");
+  const { useAttachmentsStore: local } = await import("./attachments");
+  const { usePictureMarksStore } = await import("./pictureMarks");
+  const { useUiStore: localUi } = await import("./ui");
+  const localWording = await import("../pages/simple/rewordingStorage");
+  localUi.getState().openDraft("p");
+  expect(localUi.getState().agentDraft).toBe("Local draft");
+  expect(localWording.savedRewording("p")?.text).toBe("Local wording");
+  expect(local.getState()).toMatchObject({ byProject: {}, mediaByProject: { p: ["local"] } });
+  expect(usePictureMarksStore.getState().byProject).toEqual({});
+});
+
+it("warns before quitting when draft storage is full, then retries the latest words", async () => {
+  const { useUiStore } = await import("./ui");
+  const { flushSaves } = await import("../lib/pendingSaves");
+  const store = useUiStore.getState();
+  store.openDraft("p");
+  vi.stubGlobal("localStorage", { setItem() { throw new Error("Storage full"); } });
+  store.setAgentDraft("First words");
+  store.setAgentDraft("Latest words");
+  expect(flushSaves(true)).toBe("unsaved");
+  vi.unstubAllGlobals();
+  expect(flushSaves(true)).toBe("ready");
+  vi.resetModules();
+  const { useUiStore: reopened } = await import("./ui");
+  reopened.getState().openDraft("p");
+  expect(reopened.getState().agentDraft).toBe("Latest words");
+});
+
+it("warns if a pending attachment copy fails while quit waits", async () => {
+  const { useAttachmentsStore } = await import("./attachments");
+  const { api } = await import("../lib/client");
+  const { flushSaves } = await import("../lib/pendingSaves");
+  let fail!: (error: Error) => void;
+  vi.spyOn(api, "uploadAttachment").mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
+  useAttachmentsStore.getState().add("p", [{ path: "/private/Logo.png" }]);
+  expect(flushSaves(true)).toBe("saving");
+  fail(new Error("Copy failed"));
+  await useAttachmentsStore.getState().settled("p");
+  expect(flushSaves(false)).toBe("failed");
+  expect(useAttachmentsStore.getState().byProject.p?.[0]?.state).toBe("failed");
+});

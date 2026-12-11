@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, createRoutesFromElements, Route, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../lib/client";
+import { flushSaves } from "../lib/pendingSaves";
 import { desktop } from "../lib/desktop";
 import { buildDb } from "../lib/mock/fixtures";
 import { useHostsStore } from "../stores/hosts";
@@ -312,8 +313,8 @@ it("shows no cuts-as-it-goes switch in Checking with you, and turns off learning
   expect(learnings.querySelector(".transcription-status")?.textContent).toBe("Scarlet doesn’t read your requests or decisions for rules, and offers none. Rules already waiting stay in Learnings.");
 });
 
-const typeInto = (field: HTMLInputElement, value: string) => act(async () => {
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+const typeInto = (field: HTMLInputElement | HTMLTextAreaElement, value: string) => act(async () => {
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
   field.dispatchEvent(new Event("input", { bubbles: true }));
 });
 
@@ -1084,4 +1085,38 @@ it("asks before leaving unsaved settings for a search result and keeps the draft
   await press("Discard changes");
   expect(el.querySelector("[data-settings-match]")?.contains(el.querySelector("#telemetry-heading"))).toBe(true);
   expect(settingsSearch().value).toBe("");
+});
+
+it.each([
+  ["/settings", ".talking-to-you-field", "Keep it brief.", { talkingToYou: "Keep it brief." }],
+  ["/settings#models", ".task-model-name", "Captions", { taskModels: [expect.objectContaining({ name: "Captions" })] }],
+  ["/settings#models", ".task-model-description", "New titles", { taskModels: [expect.objectContaining({ description: "New titles" })] }],
+] as const)("commits a focused %s %s on quit and waits for the save", async (path, selector, words, patch) => {
+  let finish!: () => void;
+  const save = vi.spyOn(api, "updateSettings").mockImplementation(change => new Promise(resolve => {
+    finish = () => resolve({ settings: { ...settings, ...change } });
+  }));
+  await open(path);
+  const field = el.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector)!;
+  await act(async () => field.focus());
+  await typeInto(field, words);
+  expect(save).not.toHaveBeenCalled();
+  await act(async () => { expect(flushSaves(true)).toBe("saving"); });
+  expect(save).toHaveBeenCalledExactlyOnceWith(patch);
+  expect(flushSaves(false)).toBe("saving");
+  await act(async () => finish());
+  expect(flushSaves(false)).toBe("ready");
+  expect(save).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the window open with the editor's words when a quit-time save fails", async () => {
+  vi.spyOn(api, "updateSettings").mockRejectedValueOnce(new Error("Offline"));
+  await open();
+  const field = el.querySelector<HTMLTextAreaElement>(".talking-to-you-field")!;
+  await act(async () => field.focus());
+  await typeInto(field, "Keep it brief.");
+  await act(async () => { expect(flushSaves(true)).toBe("saving"); });
+  expect(flushSaves(false)).toBe("failed");
+  expect(field.value).toBe("Keep it brief.");
+  expect(el.textContent).toContain("Offline");
 });

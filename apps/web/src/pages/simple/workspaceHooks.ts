@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { isPublishedCall, makeStagedCutMapper, type Change, type MediaAsset, type Project, type Timeline } from "@scarlet/timeline";
 import { ScarletApiError, type FilesOnTheWay, type Task, type ThreadEdit } from "@scarlet/shared";
+import { trackSave } from "../../lib/pendingSaves";
 import { appLog } from "../../lib/appLog";
 import { activeDevice, api, errorMessage, UNEXPLAINED } from "../../lib/client";
 import { deviceName } from "../../lib/deviceScope";
@@ -159,8 +160,8 @@ export function usePassChoices(setDecideError: Dispatch<SetStateAction<string>>)
     saves.current.last[change.id] = sent;
     setUnsaved(all => ({ ...all, [change.id]: sent }));
     try {
-      const { change: saved } = await api.saveCutChoices(change.id, { fromVersion: change.fromVersion, toVersion: change.toVersion, applyWhenDone: apply,
-        choices: Object.entries(calls).map(([index, choice]) => ({ index: Number(index), choice })) });
+      const { change: saved } = await trackSave(api.saveCutChoices(change.id, { fromVersion: change.fromVersion, toVersion: change.toVersion, applyWhenDone: apply,
+        choices: Object.entries(calls).map(([index, choice]) => ({ index: Number(index), choice })) }));
       const unsent = saves.current.unsent[change.id];
       for (const index of Object.keys(calls)) unsent?.delete(Number(index));
       saves.current.landed[change.id] = Math.max(saves.current.landed[change.id] ?? 0, order);
@@ -244,13 +245,13 @@ export function usePassCallNumbers(
 }
 
 /** Responds to `scarlet:bookmark-project` when leaving for Settings or restarting for an update. */
-export function useProjectBookmark(placeOnCut: () => number | undefined, openNow: () => string | undefined, panel: Panel) {
+export function useProjectBookmark(placeOnCut: () => number | undefined, openNow: () => string | undefined, panel: Panel, transcript: boolean, sourceId?: string) {
   const placeRef = useRef(placeOnCut);
   placeRef.current = placeOnCut;
   const openRef = useRef(openNow);
   openRef.current = openNow;
-  const panelRef = useRef(panel);
-  panelRef.current = panel === "media" ? panel : null;
+  const view = useRef({ panel, transcript, sourceId });
+  view.current = { panel, transcript, sourceId };
   useEffect(() => {
     const bookmark = (event: Event) => {
       const at = placeRef.current();
@@ -262,7 +263,12 @@ export function useProjectBookmark(placeOnCut: () => number | undefined, openNow
       // What is open goes with the place: the drawer, and the call, cut or edit on its card.
       const open = openRef.current();
       if (open) place.set("open", open);
-      if (panelRef.current) place.set("panel", panelRef.current);
+      if (view.current.panel === "media") place.set("panel", "media");
+      if (view.current.transcript) place.set("transcript", "1");
+      if (view.current.sourceId) {
+        place.set("resumeSource", view.current.sourceId);
+        place.set("sourceTime", String(usePlayerStore.getState().time));
+      }
     };
     window.addEventListener("scarlet:bookmark-project", bookmark);
     return () => window.removeEventListener("scarlet:bookmark-project", bookmark);

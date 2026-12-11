@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { AGENT_LABEL, agentCapabilities, CUSTOM_MODEL_HARNESS, isAgentConfiguredOnHost, type AgentAvailability, type AgentHost, type AgentId, type ModelOptions, type ServerSettings, type SubscriptionQuota } from "@scarlet/shared";
 import { activeDevice, errorMessage, IS_MOCK } from "../lib/client";
+import { readSettings } from "../lib/settingsSaves";
 import { computerApi, sameComputer, showsThisComputer } from "../lib/computerApi";
 import { desktop, isDesktop } from "../lib/desktop";
 import { changedDuringLoad } from "./changedDuringLoad";
@@ -68,7 +69,7 @@ export const useHostsStore = create<HostsState>((set, get) => {
     const read = reports.begin();
     const seq = ++started;
     const current = sameComputer();
-    const settingsRead = computerApi().settings?.()?.then((r) => {
+    const settingsRead = readSettings().then((r) => {
       if (current() && r?.settings) {
         set({
           modelSettings: {

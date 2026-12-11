@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { isAddRequest, isProjectEditTask, isRejectRequest, requestTargetKey, requestText, taskSpotRange, type Task, type Thread } from "@scarlet/shared";
 import { useProgressDelay } from "../../components/shell/SlowProgressReport";
 import { useWorkingProgress } from "../../components/review/RunBundle";
+import { draftStorageKey } from "../../stores/draftParts";
 import { useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { Icon } from "../../components/ui/primitives";
@@ -203,7 +204,7 @@ function draftForRow(projectId: string, thread: Thread, row: UnifiedRailRow) {
 
 export function useConversations(scope: readonly [string, ...unknown[]], threads: readonly Thread[],
   sections: RailDisplayView["sections"], threadsByRun: ReadonlyMap<string, Thread>, questions: readonly Task[]) {
-  const key = "scarlet.conversations." + JSON.stringify(scope);
+  const key = draftStorageKey("scarlet.conversations." + JSON.stringify(scope));
   const [saved, save] = useState<{ key: string; receipts: Receipts }>(() => ({ key, receipts: loadReceipts(key) }));
   const [selection, setSelection] = useState<{ id: string; row?: UnifiedRailRow; draft?: string; original?: boolean }>();
   useLayoutEffect(() => {
@@ -215,9 +216,12 @@ export function useConversations(scope: readonly [string, ...unknown[]], threads
     (row.section === "working" && row.workingRunId ? threadsByRun.get(row.workingRunId) : undefined)
       ?? byId.get(row.nests.find(n => n.interruption)?.interruption?.threadId ?? row.threadId), [byId, threadsByRun]);
   const [projectId] = scope;
-  const select = useCallback((id?: string, row?: UnifiedRailRow) => {
+  const select = useCallback((id?: string, row?: UnifiedRailRow, resumeFollowUp = false) => {
     const thread = id && byId.get(id);
     const draft = thread && row ? draftForRow(projectId, thread, row) : undefined;
+    // A question may have arrived while Scarlet was closed. Bring back an unfinished follow-up
+    // in its own box before the question can take it, just as when it arrives while typing.
+    if (thread && resumeFollowUp) useUiStore.getState().openDraft(projectId, draft ?? "conversation/" + thread.id);
     setSelection(id ? { id, row, draft } : undefined);
   }, [byId, projectId]);
   // Only count the conversation that each row actually opens. When several requests

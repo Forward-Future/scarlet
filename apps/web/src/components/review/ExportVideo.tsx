@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fullRenderContext, type RenderRequest } from "@scarlet/shared";
 import { captionExportHasCues, captionTracks, handoffAudioTracks, handoffLosses, NO_CAPTION_TRACK, NO_CAPTIONS_IN_RANGE, snapToFrame, timelineDuration, usedMedia, type TimeRange } from "@scarlet/timeline";
 import { activeDevice, IS_MOCK } from "../../lib/client";
+import { readChoice, rememberChoice } from "../../lib/localChoice";
 import { recordCheckpoint } from "../../lib/usageCheckpoints";
 import { exportCounting, exportFailureSeen, exportFile, exportRoute, PICTURE_DONE, useExports, videoExport, type ExportFile, type ExportJob } from "../../lib/exportJobs";
 import { clock, fmtBytes, lengthLabel, pct, playbackClock, remainingTimeLabel } from "../../lib/format";
@@ -75,7 +76,7 @@ const QUALITY_KEY = "scarlet.exportQuality";
 function savedQuality(): ExportQuality {
   try {
     const saved = localStorage.getItem(QUALITY_KEY);
-    if (saved && saved in QUALITY) return saved as ExportQuality;
+    if (saved && Object.hasOwn(QUALITY, saved)) return saved as ExportQuality;
   } catch { /* Fall back to the default. */ }
   return "delivery";
 }
@@ -183,9 +184,14 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
     recordCheckpoint({ event: "export.started", route: "youtube" });
   });
 
-  const [includeProcessedAudio, setIncludeProcessedAudio] = useState(previous?.includeProcessedAudio ?? false);
+  // Resolution, audio stems and track IDs belong to a particular project's version family.
+  // A retry must keep its original settings even if the editor has since made other choices.
+  const scope = `scarlet.export.v1/${activeDevice || "local"}/${current.id}/${project.branchId ?? project.branch ?? "main"}`;
+  const [includeProcessedAudio, setIncludeProcessedAudio] = useState(() => previous?.format === "folder"
+    ? !!previous.includeProcessedAudio : readChoice(scope + "/audio") === "1");
   const [captionFormat, setCaptionFormat] = useState<CaptionFormat>(
-    previous?.format === "srt" || previous?.format === "vtt" ? previous.format : "srt",
+    () => previous?.format === "srt" || previous?.format === "vtt" ? previous.format
+      : readChoice("scarlet.captionFormat") === "vtt" ? "vtt" : "srt",
   );
   const format: ExportFile["format"] = tab === "timeline" ? "folder" : tab === "captions" ? captionFormat : "mp4";
   const captions = tab === "captions";
@@ -198,9 +204,9 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
   };
 
   const captionTrackChoices = useMemo(() => (current.timeline?.tracks ?? []).filter(t => t.kind === "caption" && !t.hidden), [current.timeline]);
-  const [trackId, setTrackId] = useState(() => previous?.trackId && captionTrackChoices.some(t => t.id === previous.trackId) ? previous.trackId : captionTrackChoices[0]?.id ?? "");
+  const [trackId, setTrackId] = useState(() => previous?.trackId ?? readChoice(scope + "/track") ?? "");
   useEffect(() => {
-    if (!captionTrackChoices.some(t => t.id === trackId)) setTrackId(captionTrackChoices[0]?.id ?? "");
+    if (captionTrackChoices.length && !captionTrackChoices.some(t => t.id === trackId)) setTrackId(captionTrackChoices[0]!.id);
   }, [captionTrackChoices, trackId]);
 
   // A range Scarlet asked for, kept to the video: one that holds none of it leaves the whole video. Until the video's
@@ -228,7 +234,8 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
     setEnd(playbackClock(range?.end ?? duration));
   }, [initialRange, duration, busy, youtubeCtrl.uploading]);
 
-  const [targetHeight, setTargetHeight] = useState(previous?.video.exportOptions?.height ?? 0);
+  const [targetHeight, setTargetHeight] = useState(() => previous?.format === "mp4"
+    ? previous.video.exportOptions?.height ?? 0 : Number(readChoice(scope + "/height")));
   const host = activeDevice ? cachedComputer(activeDevice) : undefined;
   // A new video stays with its project. A retry keeps the editor's explicit destination.
   const [saveOn, setSaveOn] = useState(() => {
@@ -516,7 +523,10 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
                     <div className="export-divider export-section">
                       <div className="export-row">
                         <label className="export-row-label" htmlFor="export-resolution">Resolution</label>
-                        <PreferenceSelect id="export-resolution" value={chosenHeight} onChange={setTargetHeight} options={resolutionOptions} />
+                        <PreferenceSelect id="export-resolution" value={chosenHeight} onChange={next => {
+                          setTargetHeight(next);
+                          rememberChoice(scope + "/height", next ? String(next) : null);
+                        }} options={resolutionOptions} />
                       </div>
                       <RangeRow customRange={customRange} onCustomChange={setCustomRange} start={start} end={end}
                         onStartChange={setStart} onEndChange={setEnd} disabled={!!busy} />
@@ -535,12 +545,18 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
                     <div className="export-row">
                       <span className="export-row-label">Format</span>
                       <Segmented id="export-caption-format" label="Caption format" disabled={!!busy}
-                        value={captionFormat} onChange={setCaptionFormat} options={CAPTION_FORMATS} />
+                        value={captionFormat} onChange={next => {
+                          setCaptionFormat(next);
+                          rememberChoice("scarlet.captionFormat", next === "srt" ? null : next);
+                        }} options={CAPTION_FORMATS} />
                     </div>
                     {captionTrackChoices.length > 1 && (
                       <div className="export-row">
                         <label className="export-row-label" htmlFor="export-track">Track</label>
-                        <PreferenceSelect id="export-track" value={trackId} onChange={setTrackId}
+                        <PreferenceSelect id="export-track" value={trackId} onChange={next => {
+                          setTrackId(next);
+                          rememberChoice(scope + "/track", next);
+                        }}
                           options={captionTrackChoices.map(track => ({ value: track.id, label: track.name }))} />
                       </div>
                     )}
@@ -556,7 +572,10 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
                     <span>There’s no video to export yet.</span>
                   </div>
                 ) : (
-                  <HandoffSummary summary={handoff} audio={withAudio} onAudioChange={setIncludeProcessedAudio} />
+                  <HandoffSummary summary={handoff} audio={withAudio} onAudioChange={next => {
+                    setIncludeProcessedAudio(next);
+                    rememberChoice(scope + "/audio", next ? "1" : null);
+                  }} />
                 )
               )}
             </fieldset>

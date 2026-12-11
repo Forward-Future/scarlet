@@ -32,7 +32,7 @@ it("retires an untouched default Cutting task once while keeping a customized or
   migrate(db);
   db.prepare("INSERT INTO settings (id, json) VALUES (1, ?)").run(JSON.stringify({
     taskModels: [
-      { id: "cutting", name: "Cutting", description: "Cutting words.", model: "same" },
+      { id: "cutting", name: "Cutting", description: "Cutting words, pauses, retakes and mistakes, and tightening the video.", model: "same" },
       { id: "motion-graphics", name: "Motion graphics", description: "Titles.", model: "codex:gpt-6.1-sol" },
     ],
   }));
@@ -69,4 +69,39 @@ it.each(["listening", "watching", "imageGeneration"] as const)("replaces the ent
   expect(createRepos(db, "none").settings.get()[key]).toEqual({ model, effort: "a", serviceTier: "b" });
   expect(settings.update({ [key]: { model, effort: "a" } })[key]).toEqual({ model, effort: "a" });
   expect(settings.update({ [key]: "auto" })[key]).toBe("auto");
+});
+
+it.each(["Remove only the first take.", ""])("preserves the editor's Cutting description on upgrade, including %j", description => {
+  const db = new Db(":memory:");
+  try {
+    migrate(db);
+    const task = { id: "cutting", name: "Cutting", description, model: "same" };
+    db.prepare("INSERT INTO settings (id, json) VALUES (1, ?)").run(JSON.stringify({ taskModels: [task] }));
+    retireDefaultCuttingTask(db);
+    expect(createRepos(db, "none").settings.get().taskModels).toEqual([task]);
+  } finally { db.close(); }
+});
+
+it("keeps another release's fields on disk without accepting unknown patches or reviving a cleared field", () => {
+  const db = openDb(":memory:");
+  try {
+    const original = {
+      otherSetting: "future",
+      transcription: { language: "en", otherOption: 1 },
+      render: { otherOption: true }, alphaFeatures: { otherToggle: true },
+      listening: { model: "test:ears", otherOption: true },
+      taskModels: [{ id: "titles", name: "Titles", model: "same", otherOption: 1 }],
+    };
+    db.prepare("INSERT INTO settings (id, json) VALUES (1, ?)").run(JSON.stringify(original));
+    const { settings } = createRepos(db, "none");
+    const updated = settings.update({ transcription: { language: null, injected: true }, otherSetting: "altered", alphaFeatures: { projectTabs: true } });
+    expect(updated).not.toHaveProperty("otherSetting");
+    expect(updated.transcription).not.toHaveProperty("otherOption");
+    expect(updated.alphaFeatures).toEqual({ projectTabs: true, learnFromVideos: false });
+    const stored = JSON.parse((db.prepare("SELECT json FROM settings WHERE id = 1").get() as { json: string }).json);
+    expect(stored).toMatchObject({ ...original, transcription: { otherOption: 1 } });
+    expect(stored.transcription).not.toHaveProperty("language");
+    expect(stored.transcription).not.toHaveProperty("injected");
+    expect(createRepos(db, "none").settings.get()).toEqual(updated);
+  } finally { db.close(); }
 });

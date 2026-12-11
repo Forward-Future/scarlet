@@ -1,3 +1,4 @@
+import { nativePreferenceWriter } from "../lib/pendingSaves";
 import { create } from "zustand";
 import { desktop, isDesktop, type SavedShortcuts } from "../lib/desktop";
 import { bindingTokens, isMacPlatform, parseBinding, REPORT_PROBLEM_BINDING } from "../lib/shortcutLabels";
@@ -358,7 +359,7 @@ function loadLocal(): ShortcutChoices {
   }
 }
 
-let nativeWrite = Promise.resolve();
+const saveNativeShortcuts = nativePreferenceWriter<SavedShortcuts>(saved => desktop.saveShortcuts(saved));
 /**
  * The desktop app keeps these in a file of its own. The window's storage belongs to the address it was opened from and
  * can start empty after an update, so it is only a second copy.
@@ -373,8 +374,7 @@ function persist({ preset, overrides, stepBackMs, wheelZoom, wheelPan, customPre
     if (preset === "default" && Object.keys(overrides).length === 0 && Object.keys(saved).length === 2) localStorage.removeItem(STORAGE_KEY);
     else localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
   } catch { /* The native write can still succeed. */ }
-  // An earlier change must finish saving before the next one can replace it.
-  if (isDesktop()) nativeWrite = nativeWrite.then(() => desktop.saveShortcuts(saved)).catch(() => undefined);
+  if (isDesktop()) saveNativeShortcuts(saved);
 }
 
 /**

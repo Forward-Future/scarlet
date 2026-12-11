@@ -160,9 +160,9 @@ function TaskModelRow({ type, choices, agents, missing, focus, onFocused, onChan
   return (
     <li className="task-model-row">
       <div className="task-model-text">
-        <input ref={nameField} className="task-model-name" aria-label="Task name" value={name} maxLength={40}
+        <input ref={nameField} className="task-model-name" data-save-on-blur="" aria-label="Task name" value={name} maxLength={40}
           onChange={e => setName(e.target.value)} onBlur={saveName} onKeyDown={onFieldKeyDown} />
-        <textarea ref={descriptionField} rows={1} className="task-model-description" aria-label={`What counts as ${shownName}`} placeholder="What counts as this work"
+        <textarea ref={descriptionField} rows={1} className="task-model-description" data-save-on-blur="" aria-label={`What counts as ${shownName}`} placeholder="What counts as this work"
           value={description} maxLength={300}
           onChange={e => setDescription(e.target.value)} onBlur={saveDescription} onKeyDown={onFieldKeyDown} />
       </div>

@@ -1,3 +1,4 @@
+import { trackSave } from "../../lib/pendingSaves";
 import { useEffect, useRef, useState } from "react";
 import { errorMessage, IS_MOCK } from "../../lib/client";
 import { connectors, type ConnectorStatus } from "../../lib/connectors";
@@ -112,7 +113,7 @@ export function DriveConnection({ onConnected, chooseMore, link, disabled, onPic
       <div><p className="text-[13px]">Allow imports from linked computers</p>
         <p className="text-[12px] text-muted mt-1 max-w-xl">Your other computers on the same account can browse the Drive files you chose and add them to projects here. Google sign-in stays on this computer.</p></div>
       <Toggle label="Allow imports from linked computers" checked={status.allowLinked} disabled={busy}
-        onChange={value => void act(() => connectors().allowLinked(value))} />
+        onChange={value => void act(() => trackSave(connectors().allowLinked(value)))} />
     </div> : status && !status.connecting && !status.connected && <p className="text-[12px] text-muted">
       {status.needsReconnect && <>Reconnect to use selected files only. To remove earlier access to all files, revoke Scarlet in your{" "}
         <button type="button" className="underline" onClick={() => void desktop.openUrl("https://myaccount.google.com/permissions")
@@ -123,6 +124,6 @@ export function DriveConnection({ onConnected, chooseMore, link, disabled, onPic
     <InlineError>{error || status?.error}</InlineError>
     <ConfirmDialog open={asking} onClose={() => setAsking(false)} title="Disconnect Google Drive?" confirmLabel="Disconnect"
       body="Scarlet will forget this account on this computer and cancel unfinished Drive imports. Files already added to projects will stay there."
-      onConfirm={() => { setAsking(false); void act(() => connectors().disconnect()); }} />
+      onConfirm={() => { setAsking(false); void act(() => trackSave(connectors().disconnect())); }} />
   </section>;
 }

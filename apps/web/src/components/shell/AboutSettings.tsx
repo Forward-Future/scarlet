@@ -1,8 +1,8 @@
+import { readSettings, saveSettings } from "../../lib/settingsSaves";
 import { useEffect, useState } from "react";
 import { FEATURE_NAMES, type TelemetryUnavailable } from "@scarlet/shared";
 import appIcon from "../../../../desktop/src-tauri/icons/128x128@2x.png";
 import { errorMessage } from "../../lib/client";
-import { computerApi } from "../../lib/computerApi";
 import { desktop } from "../../lib/desktop";
 import { Icon, InlineError, Loading, Toggle } from "../ui/primitives";
 import { Changelog } from "./Changelog";
@@ -69,7 +69,7 @@ function TelemetrySwitch() {
   const [saving, setSaving] = useState(false);
   const load = () => {
     setError("");
-    return computerApi().settings().then(({ settings, telemetryUnavailable }) => {
+    return readSettings().then(({ settings, telemetryUnavailable }) => {
       setState({ enabled: settings.telemetryEnabled, unavailable: telemetryUnavailable });
     }).catch(e => setError(errorMessage(e)));
   };
@@ -78,7 +78,7 @@ function TelemetrySwitch() {
     setSaving(true);
     setError("");
     try {
-      const { settings } = await computerApi().updateSettings({ telemetryEnabled: enabled });
+      const { settings } = await saveSettings({ telemetryEnabled: enabled });
       setState({ enabled: settings.telemetryEnabled });
     } catch (e) {
       setError(errorMessage(e));

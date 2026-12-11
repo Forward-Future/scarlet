@@ -1,3 +1,4 @@
+import { trackSave } from "../../lib/pendingSaves";
 import { useEffect, useState } from "react";
 import { formatComputerProvidersLine, summarizeComputerProviders, type AgentHost, type LinkedComputer, type TailnetPeer } from "@scarlet/shared";
 import { peerStatus } from "../../lib/deviceScope";
@@ -98,7 +99,7 @@ export function LinkedDevicesSettings() {
   const signOut = () => run(async () => { await deviceCall("/sign-out", "POST"); });
   // Stay awake (on by default): the desktop app holds off idle sleep while this computer is linked to another.
   const setStayAwake = (on: boolean) => run(async () => {
-    await deviceCall("/stay-awake", "PUT", { on });
+    await trackSave(deviceCall("/stay-awake", "PUT", { on }));
     if (isDesktop()) await desktop.stayAwakeRefresh();
   });
   const tailnetPeers = view.state === "on" ? view.tailnetPeers : undefined;
@@ -205,6 +206,6 @@ export function LinkedDevicesSettings() {
     </div>
     {removing && <ConfirmDialog open danger onClose={() => setRemoving(null)} title={`Remove ${removing.name}?`} confirmLabel="Remove"
       body="It won’t reach your projects here, and its projects leave your list. To link it again, sign out and back in on it."
-      onConfirm={() => run(async () => { await deviceCall("/peers/" + removing.id, "DELETE"); setRemoving(null); })} />}
+      onConfirm={() => run(async () => { await trackSave(deviceCall("/peers/" + removing.id, "DELETE")); setRemoving(null); })} />}
   </section>;
 }

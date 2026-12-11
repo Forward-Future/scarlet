@@ -1,3 +1,4 @@
+import { trackSave } from "../lib/pendingSaves";
 import { create } from "zustand";
 import {
   styleGuideCommands,
@@ -75,11 +76,13 @@ export const useStyleGuidesStore = create<StyleGuidesState>((set, get) => ({
     set({ styleGuides: get().styleGuides.filter(g => g.id !== id) });
   },
   async create(body) {
-    const { styleGuide } = await computerApi().createStyleGuide(body);
-    get().apply(styleGuide);
+    const current = sameComputer();
+    const { styleGuide } = await trackSave(computerApi().createStyleGuide(body));
+    if (current()) get().apply(styleGuide);
     return styleGuide;
   },
   async update(id, body) {
+    const current = sameComputer();
     const prev = get().styleGuides;
     const existing = prev.find(g => g.id === id);
     if (existing) {
@@ -96,16 +99,17 @@ export const useStyleGuidesStore = create<StyleGuidesState>((set, get) => ({
       get().apply(next);
     }
     try {
-      const { styleGuide } = await computerApi().updateStyleGuide(id, body);
-      get().apply(styleGuide);
+      const { styleGuide } = await trackSave(computerApi().updateStyleGuide(id, body));
+      if (current()) get().apply(styleGuide);
       return styleGuide;
     } catch (err) {
-      set({ styleGuides: prev });
+      if (current()) set({ styleGuides: prev });
       throw err;
     }
   },
   async remove(id) {
-    await computerApi().deleteStyleGuide(id);
-    get().removeLocal(id);
+    const current = sameComputer();
+    await trackSave(computerApi().deleteStyleGuide(id));
+    if (current()) get().removeLocal(id);
   },
 }));

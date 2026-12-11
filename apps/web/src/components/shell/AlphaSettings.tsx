@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { ALPHA_FEATURES, type AlphaFeatureId, type AlphaFeatures } from "@scarlet/shared";
 import { errorMessage } from "../../lib/client";
-import { computerApi } from "../../lib/computerApi";
+import { sameComputer } from "../../lib/computerApi";
+import { saveSettings } from "../../lib/settingsSaves";
 import { useUiStore } from "../../stores/ui";
 import { Chip, InlineError, SectionTitle, Toggle } from "../ui/primitives";
 
 export function AlphaSettings() {
   const features = useUiStore(s => s.alphaFeatures);
+  const loaded = useUiStore(s => s.alphaFeaturesLoaded);
   const setAlphaFeatures = useUiStore(s => s.setAlphaFeatures);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -14,16 +16,17 @@ export function AlphaSettings() {
   if (ALPHA_FEATURES.length === 0) return null;
 
   async function toggle(id: AlphaFeatureId, enabled: boolean) {
+    const current = sameComputer();
     const previous = features;
     const next: AlphaFeatures = { ...features, [id]: enabled };
     setAlphaFeatures(next);
     setSaving(true);
     setError("");
     try {
-      const { settings } = await computerApi().updateSettings({ alphaFeatures: next });
-      setAlphaFeatures(settings.alphaFeatures);
+      const { settings } = await saveSettings({ alphaFeatures: next });
+      if (current()) setAlphaFeatures(settings.alphaFeatures);
     } catch (err) {
-      setAlphaFeatures(previous);
+      if (current()) setAlphaFeatures(previous);
       setError(errorMessage(err));
     } finally {
       setSaving(false);
@@ -45,7 +48,7 @@ export function AlphaSettings() {
             </div>
             <Toggle
               checked={!!features[feature.id]}
-              disabled={saving}
+              disabled={!loaded || saving}
               label={feature.name}
               onChange={v => void toggle(feature.id, v)}
             />

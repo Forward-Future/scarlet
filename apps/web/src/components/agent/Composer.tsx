@@ -9,6 +9,7 @@ import { useLocalHost } from "../shell/AgentSignIn";
 import { useActiveComputer } from "../../lib/activeComputer";
 import { useHostsStore } from "../../stores/hosts";
 import { player } from "../../lib/player";
+import { trackSave } from "../../lib/pendingSaves";
 import { pastedWordsWithPicture } from "../../lib/dropTargets";
 import { aimKind, failure, requestLog } from "../../lib/requestLog";
 import { messageTimestamps, type MessageClock } from "../../lib/messageTimestamps";
@@ -286,6 +287,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     } catch (e) {
       requestLog("send-failed", { how: "reword", task: request.id, ...failure(e) }, "warn");
       if (session.request) setError(errorMessage(e));
+      throw e;
     } finally {
       setBusy(false);
     }
@@ -476,6 +478,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     return box.draftOwner !== owner || (!box.agentDraft && (!box.agentContext || box.agentContext === "whole"));
   };
 
+  // The box shows send errors immediately. Let trackSave see them too if a quit is waiting for this send.
   const submitText = async (opts?: { allowUnavailableHelpers?: boolean }) => {
     if (rewording) {
       const words = rewording.text.trim();
@@ -531,6 +534,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
       // The words stay in the box, with the reason under it.
       requestLog("send-failed", { how: "typed", chars: text.length, ...failure(e) }, "warn");
       setError(errorMessage(e));
+      throw e;
     } finally {
       if (question) onSendingAnswer?.();
       if (revision) onSendingRevision?.();
@@ -554,6 +558,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     } catch (e) {
       requestLog("send-failed", { how: "choice", ...failure(e) }, "warn");
       setError(errorMessage(e));
+      throw e;
     } finally {
       setBusy(false);
     }
@@ -595,6 +600,14 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   const setSpeaking = useUiStore(s => s.setSpeaking);
   useEffect(() => setSpeaking(recording || heard), [recording, heard, setSpeaking]);
   useEffect(() => () => setSpeaking(false), [setSpeaking]);
+  // Never write microphone audio to disk. A live recording or a clip still available for Retry
+  // needs a decision from the editor. A transcription already in progress can finish into its draft.
+  useLayoutEffect(() => {
+    if (!recording && !speech.canRetry) return;
+    const keepRecording = (event: Event) => event.preventDefault();
+    window.addEventListener("beforeunload", keepRecording);
+    return () => window.removeEventListener("beforeunload", keepRecording);
+  }, [recording, speech.canRetry]);
   useLayoutEffect(() => {
     const field = inputRef.current;
     if (!caretToEnd.current || !field) return;
@@ -606,7 +619,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     setError("");
     setHeard(true);
     try {
-      return await speech.handle(r);
+      return await trackSave(speech.handle(r));
     } finally {
       setHeard(false);
     }
@@ -615,7 +628,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     setError("");
     setHeard(true);
     try {
-      return await speech.retry();
+      return await trackSave(speech.retry());
     } finally {
       setHeard(false);
     }
@@ -894,7 +907,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
         <p className="composer-ask-text"><QuestionText text={asked.question ?? ""} timeline={askedTimeline} /></p>
         {choices && <div className="composer-ask-choices">
           {choices.map(choice => <button key={choice} type="button" className="composer-ask-choice" disabled={busy || speech.busy || recording || heard}
-            onClick={() => void submitChoice(choice)}>{choice}</button>)}
+            onClick={() => void trackSave(submitChoice(choice))}>{choice}</button>)}
         </div>}
       </div>}
       {/* Selected helper / provider unavailability notice above the box so signed-out Vision/Hearing/Task models are never a surprise. */}
@@ -992,7 +1005,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
           <SkillCommandInput key={owner} id={inputId} inputRef={inputRef} value={value} skills={skills} plain={noteMode} openListTick={openSkillsTick}
             suggestion={suggestPrompt ? promptSuggestion : undefined}
             placeholder={rewording ? "What should it ask instead?" : noteMode ? "Add a note…" : choices ? "Or type your own answer…" : question ? "Answer Scarlet…" : displayAnchor?.changeId && context ? (placeTag ? "What should change here?" : "What should change?") : conversation ? "Ask a follow-up…" : replying ? "Write a follow-up…" : newRequestHint ?? NEW_EDIT_HINT}
-            timestamps={sameClock ? times : undefined} onTimestamp={inputClock?.seek ?? chipClock?.seek} onChange={changeText} onSubmit={() => void submitText()} />
+            timestamps={sameClock ? times : undefined} onTimestamp={inputClock?.seek ?? chipClock?.seek} onChange={changeText} onSubmit={() => void trackSave(submitText())} />
           {/* The reason is only for a mic with no agent to talk to. While transcribing, the bar shows Transcribing… and Cancel. */}
           <MicButton onResult={(r) => void onVoice(r)} onStart={() => {
             dismissFirstEditHint();
@@ -1018,7 +1031,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
           {busy && !transcribing && <Spinner className="size-3.5 shrink-0 self-center" />}
           {/* Shown once there's something to send (Enter sends too), hidden while recording or transcribing to prevent partial sends. */}
           {hasDraft && !onlyTime && !dictating && !transcribing && <button type="button" className={rewording ? "btn-primary composer-send is-save shrink-0" : "btn-primary composer-send shrink-0"} data-log-control={rewording ? "save-queued-request" : "send-request"} aria-label={saveLabel} title={saveLabel}
-            disabled={busy || speech.busy || (!rewording && !noteMode && (draft.trim() === "/" || draft.trim() === "@" || unavailable))} onClick={() => void submitText()}>
+            disabled={busy || speech.busy || (!rewording && !noteMode && (draft.trim() === "/" || draft.trim() === "@" || unavailable))} onClick={() => void trackSave(submitText())}>
             <Icon name={rewording || noteMode ? "check" : "arrow"} size={15} />
           </button>}
         </div>
@@ -1055,7 +1068,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
               type="button"
               className="simple-link text-fg"
               data-send-without-helpers
-              onClick={() => void submitText({ allowUnavailableHelpers: true })}
+              onClick={() => void trackSave(submitText({ allowUnavailableHelpers: true }))}
             >
               Edit without {missingHelperRolesLabel}
             </button>

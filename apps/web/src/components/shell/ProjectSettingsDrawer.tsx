@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { RESOLUTION_SHORT_SIDES, sizeForShortSide, type Project, type ProjectSettings } from "@scarlet/timeline";
 import { activeDevice, errorMessage } from "../../lib/client";
+import { useBeforeUnloadGuard } from "../../lib/uiHooks";
 import { useDeviceList } from "../../lib/linkedDevices";
 import { useProjectStore } from "../../stores/project";
 import { useStyleGuidesStore } from "../../stores/styleGuides";
@@ -66,6 +67,7 @@ function OpenProjectSettings({ project, onDeleted }: { project: Project; onDelet
 
   const sizeChanged = aspect !== settings.aspect || targetSize.width !== settings.width || targetSize.height !== settings.height;
   const renderAffecting = fps !== settings.fps || sizeChanged;
+  useBeforeUnloadGuard(!busy && (renderAffecting || name.trim() !== project.name));
 
   const aspectOptions: Array<{ value: ProjectSettings["aspect"]; label: string }> = ASPECTS.map(a => {
     const size = settings.aspect === a.value && pickedShortSide === undefined

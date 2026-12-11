@@ -1,3 +1,4 @@
+import { trackSave } from "../lib/pendingSaves";
 import { create } from "zustand";
 import { BUILT_IN_COMMANDS, commandGuides, dialogueShortcut, skillCommands, type Skill, type UpsertSkillRequest } from "@scarlet/shared";
 import { errorMessage, localApi } from "../lib/client";
@@ -114,7 +115,7 @@ export const useSkillsStore = create<SkillsState>((set, get) => ({
   },
   async create(body) {
     const current = sameComputer();
-    const { skill } = await localApi().createSkill(body);
+    const { skill } = await trackSave(localApi().createSkill(body));
     if (current()) get().apply(skill);
     return skill;
   },
@@ -127,7 +128,9 @@ export const useSkillsStore = create<SkillsState>((set, get) => ({
       get().apply(optimistic);
     }
     try {
-      const { skill: saved } = await localApi().updateSkill(prev && listsAnotherComputer() ? await ownId(prev) : id, body);
+      const local = localApi();
+      const write = (localId: string) => local.updateSkill(localId, body);
+      const { skill: saved } = await trackSave(prev && listsAnotherComputer() ? ownId(prev).then(write) : write(id));
       // Listed under the id the list knows it by.
       const skill = saved.id === id ? saved : { ...saved, id };
       if (current()) get().apply(skill);
@@ -139,7 +142,10 @@ export const useSkillsStore = create<SkillsState>((set, get) => ({
   },
   async remove(id) {
     const prev = get().skills.find((s) => s.id === id);
-    await localApi().deleteSkill(prev && listsAnotherComputer() ? await ownId(prev) : id);
+    const local = localApi();
+    const current = sameComputer();
+    await trackSave(prev && listsAnotherComputer() ? ownId(prev).then(localId => local.deleteSkill(localId)) : local.deleteSkill(id));
+    if (!current()) return;
     changes.set(id, null);
     set({ skills: get().skills.filter((s) => s.id !== id) });
   },

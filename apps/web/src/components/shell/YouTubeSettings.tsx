@@ -1,3 +1,4 @@
+import { trackSave } from "../../lib/pendingSaves";
 import { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { errorMessage } from "../../lib/client";
@@ -96,7 +97,7 @@ export function YouTubeSettings() {
     setBusy(true);
     setActionError("");
     try {
-      const res = await computerApi().youtubeDisconnect();
+      const res = await trackSave(computerApi().youtubeDisconnect());
       applyStatus(res.status);
     } catch (err) {
       setActionError(errorMessage(err));
@@ -123,10 +124,10 @@ export function YouTubeSettings() {
     setActionError("");
     setConfigSavedNote("");
     try {
-      const res = await computerApi().youtubeUpdateConfig({
+      const res = await trackSave(computerApi().youtubeUpdateConfig({
         clientId: id,
         ...(secret ? { clientSecret: secret } : {}),
-      });
+      }));
       applyStatus(res.status);
       setClientIdDraft("");
       setClientSecretDraft("");
@@ -144,7 +145,7 @@ export function YouTubeSettings() {
     setActionError("");
     setConfigSavedNote("");
     try {
-      const res = await computerApi().youtubeUpdateConfig({ clientId: null, clientSecret: null });
+      const res = await trackSave(computerApi().youtubeUpdateConfig({ clientId: null, clientSecret: null }));
       applyStatus(res.status);
       setClientIdDraft("");
       setClientSecretDraft("");

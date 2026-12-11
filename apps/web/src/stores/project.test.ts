@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { flushSaves } from "../lib/pendingSaves";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { archivedMixName, filterBranchReview, fullRenderContext, type Learning, type ProjectDetail, type TaskEvent } from "@scarlet/shared";
 import { lastStep, recordUndo, useUndoStore } from "../lib/undo";
@@ -1286,11 +1287,13 @@ it("takes an approval back when the engine refuses it, and does nothing for a ch
   let answer!: (response: never) => void;
   send.mockImplementation(() => new Promise(resolve => { answer = resolve; }));
   const restoring = initial.approve(change.id, undefined, [2]);
+  expect(flushSaves(true)).toBe("saving");
   expect(store().changes).toEqual([change]);
   const followUp = { ...db.tasks[0]!, id: "task_follow", projectId: PRJ };
   vi.spyOn(api, "workspace").mockResolvedValue({ project: store().project, timeline: store().timeline });
   answer({ change: { ...change, state: "approved" }, project: store().project, task: followUp, outcome: "applied" } as never);
   await restoring;
+  expect(flushSaves(false)).toBe("ready");
   expect(store()).toMatchObject({ changes: [{ state: "approved" }], tasks: [followUp] });
 });
 

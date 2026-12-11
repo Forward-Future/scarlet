@@ -84,6 +84,38 @@ fn what_would_stop(engine: Option<UnderWay>, running_here: usize) -> UnderWay {
     engine.unwrap_or(UnderWay { edits: running_here as u32, ..Default::default() })
 }
 
+/// A native exit can bypass blur, pagehide and beforeunload. Ask the live editor to save
+/// while its engine is still available. Poll only while a short write is in flight.
+pub async fn flush_saves(app: &AppHandle) -> Result<(), &'static str> {
+    const UNAVAILABLE: &str = "Couldn’t check for unsaved changes.";
+    let window = app.get_webview_window("main").ok_or(UNAVAILABLE)?;
+    let check = async {
+        let mut start = true;
+        loop {
+            let (answer, mut reply) = tokio::sync::mpsc::channel(1);
+            let script = if start { "window.scarletFlushSaves?.(true) ?? 'starting'" }
+                else { "window.scarletFlushSaves?.(false)" };
+            window.eval_with_callback(script, move |value| { let _ = answer.try_send(value); })
+                .map_err(|_| UNAVAILABLE)?;
+            let value = reply.recv().await.ok_or(UNAVAILABLE)?;
+            match value.trim_matches('"') {
+                "ready" => return Ok(()),
+                // No editor has loaded yet. A missing callback mid-save isn't a successful write.
+                "starting" if start => return Ok(()),
+                "saving" => {
+                    start = false;
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                }
+                "failed" => return Err("Scarlet couldn’t save your latest changes."),
+                "unsaved" => return Err("You have unsaved changes."),
+                _ => return Err(UNAVAILABLE),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), check).await
+        .unwrap_or(Err("Scarlet is still saving your changes."))
+}
+
 /// The window goes first: stopping the agents and the engine can take some seconds, and a window left on screen
 /// meanwhile reads as Scarlet frozen.
 fn quit_now(app: &AppHandle) {
@@ -112,6 +144,10 @@ pub async fn confirm_if_busy(app: &AppHandle, leaving: Leaving) -> bool {
     };
     log::info!("asking before {doing}: {asked}");
     let (title, yes) = if leaving == Leaving::Quit { ("Quit Scarlet?", "Quit") } else { ("Restart Scarlet?", "Restart") };
+    confirm(app, &asked, title, yes).await
+}
+
+async fn confirm(app: &AppHandle, asked: &str, title: &str, yes: &str) -> bool {
     let dialog = app.dialog().message(asked).title(title)
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(yes.into(), "Cancel".into()));
@@ -123,7 +159,7 @@ pub async fn confirm_if_busy(app: &AppHandle, leaving: Leaving) -> bool {
     let (answer, received) = tokio::sync::oneshot::channel();
     dialog.show(move |yes| { let _ = answer.send(yes); });
     let yes_answered = received.await.unwrap_or(false);
-    log::info!("asked before {doing}: the editor chose {}", if yes_answered { yes } else { "Cancel" });
+    log::info!("{title} The editor chose {}", if yes_answered { yes } else { "Cancel" });
     yes_answered
 }
 
@@ -139,7 +175,13 @@ pub fn ask_before_quitting(app: &AppHandle, via: &'static str) {
     log::info!("quit requested via {via}");
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if confirm_if_busy(&app, Leaving::Quit).await {
+        let mut leave = confirm_if_busy(&app, Leaving::Quit).await;
+        if leave {
+            if let Err(reason) = flush_saves(&app).await {
+                leave = confirm(&app, &format!("{reason} Quit anyway?"), "Quit Scarlet?", "Quit anyway").await;
+            }
+        }
+        if leave {
             log::info!("quitting (requested via {via})");
             quit_now(&app);
         } else {

@@ -10,7 +10,7 @@ import type { ScrubRelease } from "../../lib/player";
 import type { WaveformMedia } from "./TimelineWaveform";
 import { ScrubPreview, type HoverVideo } from "../player/ScrubPreview";
 import { TimelineRuler } from "./TimelineRuler";
-import { useTimelineZoom, type Playhead } from "./useTimelineZoom";
+import { savedTimelineView, useTimelineZoom, type Playhead } from "./useTimelineZoom";
 import { FloatingScrubLoupe, type ScrubLens } from "./FloatingScrubLoupe";
 import { hasZoomableAudio, waveformLensLayout, WaveformZoomLens } from "./WaveformZoomLens";
 import { lengthLabel } from "../../lib/format";
@@ -201,7 +201,7 @@ export function TimelineScrubber(props: TimelineScrubberProps) {
   </HeldStillsContext.Provider>;
 }
 
-function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, subject, kept, nudged, foot, reviewBar,
+function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, subject, subjectKey, kept, nudged, foot, reviewBar,
   pictureAspect = 16 / 9, frameAt, previewStrip, hoverVideo, onSeek, onSelectTime, onScrubStart, highlight, marks, typedTimes, gaps, skippedRanges, onGap, onBand, cutAdjust, fit, range, onRange, onAddTime, fps = 30, displayClock }:
   TimelineScrubberProps & { subject: string; kept: RefObject<KeptView | undefined>; nudged: RefObject<NudgedEdge | undefined> }) {
   // The message box's icon is open: the passage the message is about lights up.
@@ -260,7 +260,11 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
     const view = { from: Math.max(start, Math.min(was.view.from, end - span)), span };
     return showsBand(view, highlightBand) ? was : undefined;
   });
-  const { view: { from, span }, samples, target, minSpan, zoomBy, fitRange, stopZoom, reveal } = useTimelineZoom(track, start, total, playhead, drag, carried?.view);
+  // Only the main timeline and raw files have a durable identity. A review's automatic close-up is temporary.
+  const remember = !highlightKey || keepHighlightView ? subjectKey : undefined;
+  const [initialView] = useState(() => carried ? carried.view : remember ? savedTimelineView(remember) : undefined);
+  const { view: { from, span }, samples, target, minSpan, zoomBy, fitRange, stopZoom, reveal } =
+    useTimelineZoom(track, start, total, playhead, drag, initialView, remember);
   const shownFrom = target?.from ?? from, shownSpan = target?.span ?? span;
   const shownView = shownSpan < total ? { from: shownFrom, span: shownSpan } : undefined;
   // A timeline that doesn't know the video's length yet has shown nothing to keep, and couldn't zoom to its change.

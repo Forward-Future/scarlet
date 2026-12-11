@@ -1664,6 +1664,10 @@ it("opens a red cut on the review bar, keeps just that cut on its card, and rest
   });
   expect(editPanel()).toBeTruthy();
   expect(bar().querySelector(".review-bar-cut")).toBeTruthy();
+  // The same edit opened from Done has no Keep. A restart must remember the red mark.
+  await reopen(bookmark());
+  expect(usePlayerStore.getState().playing).toBe(false);
+  expect(editPanel()?.querySelector('[data-key="K"]')).toBeTruthy();
   await click(editPanel()!.querySelector('[data-key="K"]')!);
   expect(keep).toHaveBeenCalledWith(PRJ, expect.objectContaining({ edits: [expect.objectContaining({ changeId: "chg_approved_2", spot: 1 })] }));
   expect(bar().querySelector(".review-bar-cut")).toBeNull();
@@ -1671,6 +1675,27 @@ it("opens a red cut on the review bar, keeps just that cut on its card, and rest
   await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true })); });
   expect(bar().querySelector(".review-bar-cut")).toBeTruthy();
   expect(editPanel()?.querySelector('[data-key="K"]')).toBeTruthy();
+});
+
+it("restores the selected part of a review bar decision only while that part still exists", async () => {
+  withCut({ affected: [{ kind: "cut", start: 2, end: 2 }, { kind: "cut", start: 5, end: 5 }] });
+  await show();
+  const bar = container.querySelector<HTMLElement>('[aria-label="Review bar"]')!;
+  vi.spyOn(bar, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1600, 31));
+  bar.setPointerCapture = vi.fn();
+  await act(async () => {
+    for (const type of ["pointerdown", "pointerup"]) bar.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, isPrimary: true, pointerId: 1, pointerType: "mouse", clientX: 500, clientY: 15, button: 0,
+    }));
+  });
+  const saved = bookmark();
+  const selection = () => new URLSearchParams(bookmark().split("?")[1]).get("open");
+  expect(selection()).toMatch(/:bar:5:5$/);
+  await reopen(saved);
+  expect(selection()).toMatch(/:bar:5:5$/);
+  expect(editPanel()?.querySelector('[data-key="K"]')).toBeTruthy();
+  await reopen(saved.replace(/%3A5%3A5/, "%3A8%3A8"));
+  expect(selection()).toMatch(/:bar$/);
 });
 
 it("keeps the review bar red for a tool Keep but clears it for an editor Keep", async () => {
@@ -7639,7 +7664,17 @@ it("bookmarks a place in the video itself while a suggestion, an open cut or a c
   await click(play);
   expect(container.querySelector('[aria-label="Source preview"]')).not.toBeNull();
   await act(async () => usePlayerStore.setState({ time: 3 }));
-  expect(place()).toBe(`/p/${PRJ}?t=12.5`);
+  const saved = place()!;
+  const params = new URLSearchParams(saved.split("?")[1]);
+  expect(params.get("t")).toBe("12.5");
+  expect(params.get("resumeSource")).toBeTruthy();
+  expect(params.get("sourceTime")).toBe("3");
+  await reopen(saved);
+  expect(container.querySelector(".notes-mode-back")).not.toBeNull();
+  expect(usePlayerStore.getState()).toMatchObject({ time: 3, playing: false });
+  expect(container.querySelector("#address")?.textContent).toBe(`/p/${PRJ}`);
+  await click(container.querySelector(".notes-mode-back")!);
+  expect(usePlayerStore.getState().time).toBe(12.5);
 });
 
 /** The Transcript's heading row, part by part, and the pane under it. */
@@ -10895,4 +10930,20 @@ it("keeps a delayed saved-note action off a different file", async () => {
   await act(async () => saved(note, note.text));
   expect(container.querySelector(".notes-mode-file")?.textContent).toContain(second.name);
   expect(container.querySelector(".note-saved-notice")).toBeNull();
+});
+
+it("restores the transcript paused and falls back to the cut if a raw file is gone", async () => {
+  idle();
+  await show();
+  await openTranscript();
+  await act(async () => usePlayerStore.setState({ time: 7 }));
+  const place = bookmark();
+  expect(place).toContain("transcript=1");
+  await reopen(place + "&resumeSource=missing&sourceTime=18");
+  expect(container.querySelector(".simple-transcript-rail")).not.toBeNull();
+  expect(container.querySelector(".notes-mode-back")).toBeNull();
+  expect(usePlayerStore.getState()).toMatchObject({ time: 7, playing: false });
+  expect(container.querySelector("#address")?.textContent).toBe(`/p/${PRJ}`);
+  await press("Escape");
+  expect(bookmark()).not.toContain("transcript");
 });

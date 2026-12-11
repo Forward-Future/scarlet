@@ -15,6 +15,7 @@ import { plural, relTime } from "../lib/format";
 import { isEditableTarget } from "../lib/hotkeys";
 import { useProjectStore } from "../stores/project";
 import { hasPendingKeptEdits, whenKeptEditsSent } from "../lib/keptEdits";
+import { readChoice, rememberChoice } from "../lib/localChoice";
 import { rememberProject } from "../lib/updatePlace";
 import { clearVersionPlaces } from "../stores/versionPlaces";
 import { Dropzone } from "../components/media/UploadDropzone";
@@ -200,7 +201,11 @@ export function ProjectsPage() {
   }, []);
   const localList = useProjectStore(s => s.list);
   const {view:devices,peers,refresh:refreshDevices} = useDeviceList(true);
-  const [filter,setFilter]=useState("all");
+  const [filter, setFilterState] = useState(() => readChoice("scarlet.projectDeviceFilter") ?? "all");
+  const setFilter = (next: string) => {
+    setFilterState(next);
+    rememberChoice("scarlet.projectDeviceFilter", next === "all" ? null : next);
+  };
   // Only show multi-device controls and labels when at least one other device is set up.
   const { peerDevices, homes, here, connecting } = useMemo(() => projectComputers(devices), [devices]);
   const hasMultipleDevices = peerDevices.length > 0;

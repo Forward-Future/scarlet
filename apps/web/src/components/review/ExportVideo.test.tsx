@@ -456,3 +456,41 @@ it("shows a dropped export outside the sheet and clears the menu warning when au
   expect(desktop.discardVideoExport).toHaveBeenCalledExactlyOnceWith(4);
   localStorage.clear();
 });
+
+it("remembers explicit export choices, keeps the range fresh and isolates versions and linked projects", async () => {
+  const extra = { id: "c2", kind: "caption" as const, name: "Titles", muted: false, hidden: false, clips: [] };
+  useProjectStore.setState({ current: { ...data, timeline: { ...data.timeline!, tracks: [...data.timeline!.tracks, extra] } } });
+  const open = async () => {
+    await act(async () => root.render(null));
+    sessionStorage.clear();
+    await act(async () => root.render(<ExportSheet hasCut onClose={() => {}} />));
+  };
+  const pick = (name: string) => act(async () => button(name)!.click());
+  const resolution = () => container.querySelector<HTMLButtonElement>("#export-resolution")!;
+  const track = () => container.querySelector<HTMLButtonElement>("#export-track")!;
+  const audio = () => container.querySelector<HTMLInputElement>("#export-processed-audio")!;
+  await open();
+  await selectOption(resolution(), "1280 × 720");
+  await pick("Custom");
+  await pick("Captions");
+  await pick("WebVTT");
+  await selectOption(track(), "Titles");
+  await pick("Timeline");
+  await act(async () => audio().click());
+  await open();
+  expect(resolution().textContent).toBe("1280 × 720");
+  expect(container.querySelector("#export-start")).toBeNull();
+  await pick("Captions");
+  expect(button("WebVTT")!.getAttribute("aria-pressed")).toBe("true");
+  expect(track().textContent).toBe("Titles");
+  await pick("Timeline");
+  expect(audio().checked).toBe(true);
+
+  linkedProject();
+  await open();
+  expect(resolution().textContent).toContain("Project");
+  await pick("Captions");
+  expect(track().textContent).toBe("Captions");
+  await pick("Timeline");
+  expect(audio().checked).toBe(false);
+});
