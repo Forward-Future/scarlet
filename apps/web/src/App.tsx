@@ -5,10 +5,12 @@ import { changesComputer, projectDevice } from "./lib/deviceScope";
 import { rememberProject, rememberProjectPlace } from "./lib/updatePlace";
 import { useReleaseFieldOnOutsidePress } from "./lib/uiHooks";
 import { createBrowserRouter, createRoutesFromElements, Navigate, Route, RouterProvider, useLocation, useParams } from "react-router-dom";
+import { openFromLibrary } from "./components/shell/openFromLibrary";
 import { AppShell } from "./components/shell/AppShell";
 import { BootSplash } from "./components/shell/BootSplash";
 import { RouteErrorScreen } from "./components/shell/RouteErrorScreen";
 import { ProjectsPage } from "./pages/ProjectsPage";
+import { learnNavigation, skillNavigation, styleNavigation } from "./pages/settingsEditorNavigation";
 import { useUiStore } from "./stores/ui";
 
 /** An older link to a page inside a project opens the project, with what the link carried. */
@@ -45,14 +47,15 @@ const router = createBrowserRouter(createRoutesFromElements(
         <Route path="style-guides" element={<LegacyStyleRedirect to="/settings/styles" />} />
       </Route>
       <Route path="/settings/skills/new" lazy={loadSkillEditor} />
-      <Route path="/settings/skills/:skillId" lazy={loadSkillEditor} />
+      <Route path="/settings/skills/:skillId" {...skillNavigation.route} lazy={loadSkillEditor} />
       <Route path="/settings/styles/new" lazy={loadStyleGuideEditor} />
-      <Route path="/settings/styles/:styleGuideId" lazy={loadStyleGuideEditor} />
+      <Route path="/settings/styles/:styleGuideId" {...styleNavigation.route} lazy={loadStyleGuideEditor} />
       <Route path="/settings/learn/new" lazy={loadLearnEditor} />
-      <Route path="/settings/learn/:learnId" lazy={loadLearnEditor} />
+      <Route path="/settings/learn/:learnId" {...learnNavigation.route} lazy={loadLearnEditor} />
       <Route path="/settings/style-guides/new" element={<LegacyStyleRedirect to="/settings/styles/new" />} />
       <Route path="/settings/style-guides/:styleGuideId" element={<LegacyStyleRedirect />} />
-      <Route path="/p/:id" lazy={async () => ({ Component: (await import("./components/shell/ProjectDesk")).ProjectDesk })}>
+      <Route path="/p/:id" loader={openFromLibrary} shouldRevalidate={({ currentParams, nextParams }) => currentParams.id !== nextParams.id}
+        lazy={async () => ({ Component: (await import("./components/shell/ProjectDesk")).ProjectRoute })}>
         <Route index lazy={async () => ({ Component: (await import("./pages/SimpleWorkspace")).SimpleWorkspace })} />
         <Route path="*" element={<ProjectHome />} />
       </Route>

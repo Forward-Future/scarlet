@@ -29,12 +29,13 @@ import { Icon } from "../components/ui/primitives";
 import { CachedVideo } from "../components/player/CachedVideo";
 import { MonitorPlayback, PlayerTime } from "../components/player/MonitorPlayback";
 import { MonitorLoadOverlay } from "../components/player/MonitorLoadOverlay";
+import { useReturnPicture } from "../components/player/useMonitorPicture";
 import { usePictureWait } from "../components/player/usePictureWait";
 import { useCutAudio } from "../components/player/useCutAudio";
 import { PreviewRange, timelineHdr, useMonitorCache } from "../components/player/hdrPreview";
 import { CutStream } from "../components/player/CutStream";
 import { Player } from "../components/player/Player";
-import { cutFrameUrl, interactiveFrameUrl, scrubFrameUrl } from "../components/review/thumbs";
+import { cutFrameUrl, firstVideoPoster, interactiveFrameUrl, scrubFrameUrl } from "../components/review/thumbs";
 import { EditBeforePreview, useEditBefore, type BeforePlayback } from "../components/review/EditBeforePreview";
 import { useApprovalComparison } from "../components/review/SideBySideComparison";
 import { ReviewBar } from "../components/review/ReviewBar";
@@ -631,12 +632,14 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   const linkedNotes = useMemo(() => noteId ? current.notes.filter(n => n.id === noteId) : undefined, [noteId, current.notes]);
   const notePosition = useNotePositions(displayedTimeline, linkedNotes, fps);
   const linkedTime = noteId ? notePosition.times.get(noteId) : undefined;
+  // Settings restores a bookmark after the project's old clock has been cleared. Match any retained
+  // picture to the same time that will be sought, including a raw clip's independent Notes clock.
+  const raw = source && params.get("resumeSource") === source.id ? Number(params.get("sourceTime")) : undefined;
+  const bookmarkTime = noteId ? linkedTime : raw !== undefined && Number.isFinite(raw) && raw >= 0 ? raw : params.get("t");
   useEffect(() => {
     // The outgoing tab can still be on screen while its replacement opens.
     if (routeProject !== undefined && routeProject !== current.id) return;
-    // The raw clip and the working cut have independent clocks. A missing clip falls back to the cut.
-    const raw = source && params.get("resumeSource") === source.id ? Number(params.get("sourceTime")) : undefined;
-    const t = noteId ? linkedTime : raw !== undefined && Number.isFinite(raw) && raw >= 0 ? raw : params.get("t");
+    const t = bookmarkTime;
     if (t == null || !Number.isFinite(Number(t))) return;
     if (draftVersion && !draft && !draftFailed) return;
     player.seek(Number(t));
@@ -655,7 +658,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     next.delete("open");
     next.delete("transcript");
     navigate({ search: next.toString(), hash }, { replace: true });
-  }, [routeProject, current.id, params, hash, navigate, noteId, linkedTime, draftVersion, draft, draftFailed, cut]);
+  }, [routeProject, current.id, params, hash, navigate, bookmarkTime, draftVersion, draft, draftFailed, cut]);
 
   useHotkeys((e) => {
     if (!active) return;
@@ -810,6 +813,17 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     return { fast: interactiveFrameUrl(fast), sharp };
   }, [openingJoin, reviewCut, lastFrame, pairTimeline, laneTimeline, source, current.media, current.project, editedSide?.joined, joined, displayedTimeline]);
   const transitionKey = `${reviewCut?.key ?? selection ?? ""}:${reviewCut?.side ?? ""}`;
+  const returnKey = !before && !comparisonPreview && !draftVersion && (source || cut)
+    ? JSON.stringify([activeDevice, current.id, branchKey, formatKey, current.renderSettingsRevision, selection]) : undefined;
+  const returnedPicture = useReturnPicture(monitor, returnKey, fps, bookmarkTime);
+  const [openingPoster] = useState(() => {
+    if (!cut || comparisonPreview || returnedPicture) return;
+    const summary = useProjectStore.getState().list.find(p => p.id === current.id);
+    if (!summary) return;
+    const { poster } = summary;
+    if (poster === undefined) return firstVideoPoster(current.media);
+    return poster ? interactiveFrameUrl(api.frameUrl(poster.mediaId, poster.time, 480)) : undefined;
+  });
 
   const showMarkTools = !expanded && !!simple.onPick && (source || cut || change || draftVersion);
   const showVersionSwitcher = !expanded && (simple.versions ?? (!source && !!current.project.head));
@@ -1030,6 +1044,9 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
             monitor={monitor}
             pictureWaiting={loading}
             openingJoin={!!openingJoin}
+            openingDraft={!!draftVersion && !draft && !fullVideoUrl && !joined}
+            audioOnly={source?.kind === "audio"}
+            initialPicture={returnedPicture ?? openingPoster}
             applyingEdits={!source && applyingEdits}
             disabled={!!cutLoadError || !!draftFailed || (!!playingBefore && (!original.timeline || !original.range)) || (!!framing && !playing) || !(source || cut || change || draftVersion)}
             transitionKey={transitionKey}

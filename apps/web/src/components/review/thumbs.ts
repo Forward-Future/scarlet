@@ -11,6 +11,12 @@ export function interactiveFrameUrl(src: string | undefined, width?: number) {
   return url.toString();
 }
 
+/** Older libraries have no poster field. Ask for the same picture on the card and the opening monitor. */
+export function firstVideoPoster(media: readonly MediaAsset[], client = api) {
+  const video = media.find(m => m.kind === "video");
+  return video ? interactiveFrameUrl(client.frameUrl(video.id, Math.min(2, (video.duration ?? 4) / 2), 480)) : undefined;
+}
+
 /** The timeline's stills go ahead of the agent's pictures, behind the editor's own (`PictureLane`). */
 export function timelineFrameUrl(src: string | undefined) {
   if (!src || IS_MOCK) return src;

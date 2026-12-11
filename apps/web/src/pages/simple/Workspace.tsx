@@ -316,7 +316,7 @@ export function Workspace() {
   useEffect(() => {
     if (railWorkingCount === 0 && pendingRequests.length === 0) workingFoldedByUser.current = false;
   }, [railWorkingCount, pendingRequests.length, current.id]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if ((railHasCardActionWorking || railWorkingCount > 0) && !workingFoldedByUser.current && !workingOpen) {
       setWorkingOpen(true);
     }
@@ -598,8 +598,8 @@ export function Workspace() {
   }, [sourceChoice.play]);
   const previewable = media.filter(canPreviewMedia);
   const chosenSource = previewable.find(m => m.id === sourceChoice.id);
-  const source = draftVersion ? undefined : chosenSource
-    ?? (hasCut ? undefined : previewable.find(m => m.kind === "video" && m.status !== "failed") ?? previewable[0]);
+  const uneditedSource = hasCut ? undefined : previewable.find(m => m.kind === "video" && m.status !== "failed") ?? previewable[0];
+  const source = draftVersion ? undefined : chosenSource ?? uneditedSource;
   // A project's first version is the video that loaded in it, so Versions is there from then on, before any edit, and
   // over the footage shown before there is a cut. A clip chosen in Media isn't a version.
   const videoLoaded = media.some(m => m.kind === "video" && (m.status ?? "ready") === "ready");
@@ -631,7 +631,12 @@ export function Workspace() {
   }
   const backToVideo = () => {
     player.pause();
-    if (chosenSource) usePlayerStore.getState().setTime(cutPlace.current ?? 0);
+    if (chosenSource) {
+      // The first raw clip can be playing on both sides. No new file will open to restore its saved position.
+      const time = cutPlace.current ?? 0;
+      if (chosenSource === uneditedSource) player.seek(time, true);
+      else usePlayerStore.getState().setTime(time);
+    }
     cutPlace.current = undefined;
     setSourceChoice({ id: "", play: false });
   };
@@ -3964,7 +3969,7 @@ export function Workspace() {
             {notesMode && <NotesList name={chosenSource!.name} notes={fileNotes.get(chosenSource!.id) ?? []}
               onSeek={time => player.seek(time, true)}
               onRemove={note => void useProjectStore.getState().dismissNote(current.id, note.id).catch(() => {})} />}
-            {!notesMode && (reviewNotice ?? (current.headError && reviewError(current.headError)))}
+            {!notesMode && current.reviewStatus !== "loading" && (reviewNotice ?? (current.headError && reviewError(current.headError)))}
             {reviewList}
             <ConversationPanel thread={conversation}
               close={closeConversation} finish={conversations.finish}

@@ -171,7 +171,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
   const need = view.need + reviewQuestions.length;
   // A conversation that needs attention can add a row beyond the library's pending decisions.
   const reportStatus = useContext(ProjectDeskContext)?.reportStatus;
-  const reading = useProjectStore(s => s.current?.reviewStatus);
+  const reading = useProjectStore(s => s.current?.reviewStatus) ?? (store.opening ? "loading" : undefined);
   useLayoutEffect(() => {
     if (!reading) reportStatus?.({ id: projectId, need, working: working > 0 && !paused });
   }, [projectId, need, working, paused, reading, reportStatus]);
@@ -385,9 +385,9 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
 
   const sectionLabel = (name: string, count: number, bump?: typeof workingBump) => <>
     <span>{name}</span>
-    <b key={bump?.seq ?? 0} className={bump?.active ? "review-sec-count is-bumped" : "review-sec-count"} data-prev={bump?.active ? String(bump.prev) : undefined}>
+    {!reading && <b key={bump?.seq ?? 0} className={bump?.active ? "review-sec-count is-bumped" : "review-sec-count"} data-prev={bump?.active ? String(bump.prev) : undefined}>
       <span className="review-sec-num">{count}</span>
-    </b>
+    </b>}
   </>;
 
   const section = (name: "Working" | "Done", key: "working" | "done", count: number) => {
@@ -405,7 +405,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
       </div>
     </>;
   };
-  return <aside ref={host} id="simple-review-rail" className="review-rail" aria-label="Edit lists" hidden={hidden}>
+  return <aside ref={host} id="simple-review-rail" className="review-rail" aria-label="Edit lists" aria-busy={reading === "loading"} hidden={hidden}>
     <h2 className={need ? "review-sec" : "review-sec is-none"} data-tauri-drag-region="deep">
       {sectionLabel("Needs review", need)}
     </h2>
@@ -413,7 +413,8 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
       <div className="review-rail-list" role="group" aria-label="Needs review">
         {reviewQuestions}
         {renderSectionList("you")}
-        {!hasYouRows && (
+        {reading === "loading" && !hasYouRows && <p role="status" className="px-1.5 py-2 text-[13px] text-muted">Loading edits…</p>}
+        {!reading && !hasYouRows && (
           working > 0 || nothing
             ? <p className="simple-review-empty">{nothing ? "Edits Scarlet makes show up here." : "Nothing waits on you."}</p>
             : <p className="review-rail-end">That’s everything for now</p>

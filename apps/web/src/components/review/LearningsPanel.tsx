@@ -38,6 +38,7 @@ export function LearningsPanel({ onClose, focus, onOpenDecision }: { onClose(): 
   /** Opens a decision a rule came from on the timeline: its cut or edit, or its time. */
   onOpenDecision?(decision: LearningDecision): void }) {
   const learnings = useProjectStore(s => s.current?.learnings);
+  const status = useProjectStore(s => s.current?.learningsStatus);
   const list = openLearnings(learnings);
   const panel = useRef<HTMLDivElement>(null);
   const loadSkills = useSkillsStore(s => s.load);
@@ -84,6 +85,9 @@ export function LearningsPanel({ onClose, focus, onOpenDecision }: { onClose(): 
     {list.length > 0 && skillsError !== null && <p className="learn-problem" role="alert">Couldn’t load skills.{skillsError && ` ${skillsError}`}{" "}
       <button type="button" className="simple-link" onClick={() => void loadSkills()}>Retry</button></p>}
     {list.length ? <ol className="learn-list">{list.map(l => <LearningRow key={l.id} learning={l} rewording={rewording} focused={l.id === focus} onOpenDecision={onOpenDecision} />)}</ol>
+      : status === "loading" ? <p className="learn-empty" role="status">Loading learnings…</p>
+      : status === "error" ? <p className="learn-problem" role="alert">Couldn’t load learnings.{" "}
+        <button type="button" className="simple-link" onClick={() => void useProjectStore.getState().loadLearnings()}>Retry</button></p>
       : <div className="learn-empty"><p>Nothing to learn yet.</p>
         <p>When something you ask for reads like a rule, it waits here for you to approve.</p></div>}
   </div>;

@@ -76,7 +76,7 @@ export function LearnPage() {
     paths => handleFiles(paths.map(path => ({ path }))),
   );
 
-  if (status === "loading" && !sessions.length) return <Loading label="Loading Learn studies…" />;
+  if ((status === "idle" || status === "loading") && !sessions.length) return <Loading label="Loading Learn studies…" />;
   if (status === "error" && !sessions.length) return <ErrorState title="Couldn’t load Learn studies" body={error ?? undefined} onRetry={() => void load()} />;
 
   return (

@@ -91,13 +91,13 @@ function saveTimeline(next: Timeline) {
   useProjectStore.setState({ current: { ...cur, project: { ...cur.project, head: next.version }, timeline: next } });
 }
 
-function renderPreview(opts: { cacheUrl?: string; source?: MediaAsset } = {}) {
+function renderPreview(opts: { cacheUrl?: string; source?: MediaAsset; address?: string } = {}) {
   const workingCache = {
     cache: opts.cacheUrl ? { state: "ready" as const, url: opts.cacheUrl, renderId: "rnd_1" } : { state: "uncached" as const },
     startCache: () => {},
   };
   return act(async () => root.render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={opts.address ? [opts.address] : undefined}>
       <CutPreview
         workingCache={workingCache}
         onRetryDraft={() => {}}
@@ -294,4 +294,36 @@ it("unlocks a locked CachedVideo cleanly when seeking away from the live-shifted
   await act(async () => { player.seek(5, true); });
   expect(usePlayerStore.getState().time).toBe(5);
   expect(videoEl().getAttribute("src")).toBe("http://127.0.0.1/renders/v2/file");
+});
+
+it.each([
+  { version: "v1", time: 8, keep: true },
+  { version: "v2", time: 8, keep: false },
+  { version: "v1", time: 19, keep: false },
+])("only reuses the picture after Settings for the same video and place ($version at $time)", async ({ version, time, keep }) => {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+  setupProject("v1");
+  usePlayerStore.setState({ time: 8 });
+  await renderPreview({ cacheUrl: "/first.mp4" });
+  const video = videoEl();
+  Object.defineProperties(video, { readyState: { value: 4 }, videoWidth: { value: 1920 }, videoHeight: { value: 1080 } });
+  video.currentTime = 8;
+  await act(async () => { video.dispatchEvent(new Event("loadeddata")); });
+  await act(async () => { root.render(null); });
+  setupProject(version);
+  // Leaving the workspace resets the shared clock before the bookmark seeks on the way back.
+  usePlayerStore.setState({ time: 0 });
+  await renderPreview({ cacheUrl: "/second.mp4", address: `/?t=${time}` });
+  expect(!!container.querySelector(".monitor-load-held canvas")).toBe(keep);
+  const incoming = videoEl();
+  Object.defineProperties(incoming, { readyState: { value: 4 }, videoWidth: { value: 1920 }, videoHeight: { value: 1080 } });
+  await act(async () => { incoming.dispatchEvent(new Event("loadeddata")); });
+  expect(container.querySelector(".monitor-load-held")).toBeNull();
+});
+
+it("opens with the library's first video picture when the summary has no poster field", async () => {
+  const { project } = setupProject("open-with-poster");
+  useProjectStore.setState({ list: [buildDb().summaries[project.id]!] });
+  await renderPreview({ cacheUrl: "/late.mp4" });
+  expect(container.querySelector(".monitor-load-held img")?.getAttribute("src")).toContain(project.media[0]!.id);
 });

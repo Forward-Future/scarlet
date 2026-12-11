@@ -1,6 +1,7 @@
+import { styleNavigation } from "./settingsEditorNavigation";
 import { trackSave } from "../lib/pendingSaves";
 import { clearSentDraft, moveMessageDraft, useMessageDraft } from "../lib/localChoice";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   expectedQuestionOf,
@@ -63,6 +64,7 @@ function uniqueSlug(base: string, existing: readonly StyleGuideRecord[]): string
 export function StyleGuideEditorPage() {
   const { styleGuideId } = useParams();
   const isNew = !styleGuideId;
+  const readEditor = styleNavigation.useRead();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -130,7 +132,7 @@ export function StyleGuideEditorPage() {
     if (useStyleGuidesStore.getState().status === "idle") void loadLibrary();
   }, [loadLibrary]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setLoadError(null);
     setRulesOpen(false);
     const importedFrom = (location.state as EditorLocationState | null)?.importedFrom;
@@ -160,18 +162,13 @@ export function StyleGuideEditorPage() {
     } else if (!importedFrom && createdHere.current !== styleGuideId) {
       setImportNote(null);
     }
-    let stale = false;
-    computerApi().styleGuide(styleGuideId)
-      .then(res => {
-        if (stale) return;
-        setLoaded(res.styleGuide);
-        setName(res.styleGuide.name);
-        setIsDefault(res.styleGuide.isDefault);
-        setEdits(res.edits ?? []);
-        useStyleGuidesStore.getState().apply(res.styleGuide);
-      })
-      .catch(err => { if (!stale) setLoadError(errorMessage(err)); });
-    return () => { stale = true; };
+    return readEditor(styleGuideId, loadAttempt, res => {
+      setLoaded(res.styleGuide);
+      setName(res.styleGuide.name);
+      setIsDefault(res.styleGuide.isDefault);
+      setEdits(res.edits ?? []);
+      useStyleGuidesStore.getState().apply(res.styleGuide);
+    }, err => setLoadError(errorMessage(err)));
   }, [styleGuideId, isNew, loadAttempt]);
 
   // Keep toolbar default state synchronized if another style guide took default via WS.
@@ -221,7 +218,7 @@ export function StyleGuideEditorPage() {
   }, [loadError, isNew]);
 
   // Keep chat scrolled to the newest message.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (threadRef.current) threadRef.current.scrollTop = threadRef.current.scrollHeight;
   }, [edits.length, edit?.state, activeEvents.length]);
 
@@ -575,7 +572,7 @@ export function StyleGuideEditorPage() {
       <div {...dropProps} className="skill-editor-body relative">
         <aside className="skill-chat" aria-label="Style chat">
           <div className="simple-chat" ref={threadRef}>
-            {edits.length === 0 && (
+            {!isNew && !loaded ? <Loading label="Loading conversation…" /> : edits.length === 0 && (
               <div className="style-guide-chat-empty">
                 <p>
                   {hasGuideContent

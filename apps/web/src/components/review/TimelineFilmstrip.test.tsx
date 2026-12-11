@@ -72,6 +72,51 @@ it("keeps its stills when resized while hidden in full screen and re-measures on
   expect(strip().classList.contains("is-loading")).toBe(true);
 });
 
+it.each([true, false])("backs a resized timeline with its own pictures when Transcript opens (sheets: %s)", async sheets => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  let width = 960;
+  let resize = () => {};
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private cb: () => void) {}
+    observe(el: HTMLElement) { if (el.classList.contains("timeline-filmstrip")) resize = this.cb; }
+    disconnect() {}
+  });
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => width);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(54);
+  vi.spyOn(HTMLImageElement.prototype, "naturalWidth", "get").mockReturnValue(640);
+  vi.spyOn(HTMLImageElement.prototype, "naturalHeight", "get").mockReturnValue(360);
+  const drawImage = vi.fn();
+  const context = { drawImage, clearRect: vi.fn(), setTransform: vi.fn() };
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as unknown as CanvasRenderingContext2D);
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => root.render(<PlayerTimeline duration={60} subjectKey="project"
+    previewStrip={sheets ? { id: "render", version: "v1", fps: 30 } : undefined}
+    frameAt={time => `https://engine.test/frame/${time.toFixed(2)}`} onSeek={() => {}} />));
+  const strip = container.querySelector<HTMLElement>(".timeline-filmstrip")!;
+  const load = async () => {
+    for (let i = 0; i < 10; i++) await act(async () => {
+      for (const img of strip.querySelectorAll("img[src]:not([data-loaded])")) img.dispatchEvent(new Event("load"));
+    });
+  };
+  await load();
+  for (const [next, count] of [[640, 7], [960, 10]] as const) {
+    const previous = [...strip.querySelectorAll("img[data-loaded]")];
+    expect(previous).toHaveLength(next === 640 ? 10 : 7);
+    drawImage.mockClear();
+    width = next;
+    await act(async () => { resize(); vi.advanceTimersByTime(120); });
+    expect(strip.querySelectorAll("img")).toHaveLength(count);
+    expect(strip.classList).toContain("is-backed");
+    expect(strip.querySelector(".filmstrip-wait")).toBeNull();
+    expect(drawImage.mock.calls.some(([image]) => previous.includes(image))).toBe(true);
+    await load();
+    expect(strip.querySelectorAll("img[data-loaded]")).toHaveLength(count);
+  }
+});
+
 it("reveals the first ready picture and replaces held slots one at a time without waiting for a slow sheet", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });

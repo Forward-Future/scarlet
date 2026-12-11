@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isAsideTask, ScarletApiError, type LinkedDevicesView, type TrashedProject } from "@scarlet/shared";
 import { hasInitialTimeline } from "@scarlet/timeline";
 import { Link, Outlet, useLocation, useNavigate, useParams } from "react-router-dom";
@@ -20,6 +20,7 @@ import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { DialogSurface, EmptyState, ErrorState, InlineError, Loading, Modal } from "../ui/primitives";
+import { LibraryOpen } from "./openFromLibrary";
 import { BootSplash, startup } from "./BootSplash";
 import { DesktopAgents } from "./DesktopSettings";
 import { ModelSettings } from "./ModelSettings";
@@ -283,6 +284,7 @@ function useRemoteReconnect(args: {
 
 export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
   const { id = "" } = useParams();
+  const prepared = useContext(LibraryOpen);
   const load = useProjectStore((s) => s.load);
   const status = useProjectStore((s) => s.status);
   const error = useProjectStore((s) => s.error);
@@ -381,7 +383,7 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
   }, [opened, remoteDevice, wsStatus]);
 
   useEffect(() => {
-    if (id) void (switching ? load(id, 0, true) : load(id));
+    if (id && !prepared?.claim(id)) void (switching ? load(id, 0, true) : load(id));
     return () => {
       leaveProject(id);
       clearAttachmentPreviews(id);

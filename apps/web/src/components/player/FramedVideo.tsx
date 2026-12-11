@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ComponentPropsWithRef, type CSSProperties, type SyntheticEvent } from "react";
 import { attachFastFileStream, isFastStreamSwapping, notifyFastStreamParked, notifyFastStreamSourceChange } from "../../lib/fastFileStream";
 import { usePlayerStore } from "../../stores/player";
+import { useVideoUnderlay } from "./useMonitorPicture";
 
 function guardSwap<E extends SyntheticEvent<HTMLVideoElement>>(handler?: (event: E) => void) {
   return handler && ((event: E) => {
@@ -20,6 +21,7 @@ export function FramedVideo({
   const muted = usePlayerStore(s => s.muted);
   const [decodedAspect, setDecodedAspect] = useState<number>();
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const underlay = useVideoUnderlay(videoRef, parked);
   const srcRef = useRef(src);
   srcRef.current = src;
   const parkedRef = useRef(parked);
@@ -61,7 +63,8 @@ export function FramedVideo({
   return <div className="video-surface" onClick={onClick}>
     <div className="video-frame" data-picture={!!aspect || !!props.poster || undefined}
       style={aspect ? { "--picture-aspect": aspect } as CSSProperties : undefined}>
-      <video {...props} ref={setVideoRef} src={src} muted={parked || muted} className={`block h-full w-full ${crop ? "object-cover" : "object-contain"}`}
+      <canvas ref={underlay} width={0} height={0} aria-hidden className={`absolute inset-0 h-full w-full pointer-events-none ${crop ? "object-cover" : "object-contain"}`} />
+      <video {...props} ref={setVideoRef} src={src} muted={parked || muted} className={`relative block h-full w-full ${crop ? "object-cover" : "object-contain"}`}
         onPlay={guardSwap(onPlay)}
         onPause={guardSwap(onPause)}
         onEnded={guardSwap(onEnded)}

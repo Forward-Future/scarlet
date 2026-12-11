@@ -172,6 +172,23 @@ it("skips unchanged library refreshes and immediately publishes changed review c
   expect(useProjectStore.getState().list[0]!.pendingChanges).toBe(summary.pendingChanges + 1);
 });
 
+it("distinguishes a pending or failed Learnings read from a confirmed empty list", async () => {
+  const project = buildDb().projects.find(p => p.id === PRJ)!;
+  vi.spyOn(api, "workspace").mockResolvedValue({ project, timeline: null });
+  vi.spyOn(api, "changes").mockResolvedValue({ changes: [] });
+  vi.spyOn(api, "notes").mockResolvedValue({ notes: [] });
+  vi.spyOn(api, "tasks").mockResolvedValue({ tasks: [] });
+  let fail!: () => void;
+  vi.mocked(api.learnings).mockImplementationOnce(() => new Promise((_, reject) => { fail = () => reject(new Error("Offline")); }));
+  await initial.load(PRJ);
+  expect(store().learningsStatus).toBe("loading");
+  fail();
+  await vi.waitFor(() => expect(store().learningsStatus).toBe("error"));
+  await initial.loadLearnings();
+  expect(store().learningsStatus).toBeUndefined();
+  expect(store().learnings).toEqual([]);
+});
+
 it("opens the monitor from one snapshot while preserving edits and imports that arrive during loading", async () => {
   const db = buildDb();
   const project = { ...db.projects[0]!, id: PRJ, media: [] };

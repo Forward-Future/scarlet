@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const setApproval = vi.hoisted(() => vi.fn<(id: string, approved: boolean) => Promise<void>>());
 const readHosts = vi.hoisted(() => vi.fn());
-const state = vi.hoisted(() => ({ view: null as LinkedDevicesView | null, reconnected: null as LinkedDevicesView | null, calls: [] as string[], bodies: [] as unknown[], refresh: vi.fn(), opened: [] as string[], awakeAsked: 0, peerHosts: {} as Record<string, unknown[]> }));
+const state = vi.hoisted(() => ({ readError: "", view: null as LinkedDevicesView | null, reconnected: null as LinkedDevicesView | null, calls: [] as string[], bodies: [] as unknown[], refresh: vi.fn(), opened: [] as string[], awakeAsked: 0, peerHosts: {} as Record<string, unknown[]> }));
 vi.mock("../../lib/client", async () => {
   const actual = await vi.importActual<typeof import("../../lib/client")>("../../lib/client");
   return {
@@ -19,7 +19,7 @@ vi.mock("../../lib/client", async () => {
 vi.mock("../../lib/linkedDevices", () => ({
   devicesAvailable: true,
   setTailnetPeerApproval: setApproval,
-  useDeviceList: () => ({ view: state.view, peers: [], refresh: state.refresh, error: "" }),
+  useDeviceList: () => ({ view: state.view, peers: [], refresh: state.refresh, error: state.readError }),
   deviceCall: vi.fn(async (path: string, method = "GET", body?: unknown) => {
     state.calls.push(method + " " + path);
     if (body !== undefined) state.bodies.push(body);
@@ -41,7 +41,7 @@ const text = () => el.textContent?.replace(/\s+/g, " ") ?? "";
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   setApproval.mockReset().mockResolvedValue(undefined); readHosts.mockClear();
-  state.calls = []; state.bodies = []; state.opened = []; state.reconnected = null; state.refresh.mockClear(); state.awakeAsked = 0; state.peerHosts = {};
+  state.readError = ""; state.calls = []; state.bodies = []; state.opened = []; state.reconnected = null; state.refresh.mockClear(); state.awakeAsked = 0; state.peerHosts = {};
   el = document.createElement("div");
   document.body.append(el);
   root = createRoot(el);
@@ -308,4 +308,15 @@ describe("LinkedDevicesSettings", () => {
     expect(text()).toContain("Connected · 2 projects");
     expect(el.querySelector(".linked-setting-row .text-warn")?.textContent).toBe("Gemini signed out");
   });
+});
+
+it("keeps a cold computer list visible and offers a retry on failure", async () => {
+  state.view = null;
+  await act(async () => root.render(<LinkedDevicesSettings />));
+  expect(text()).toContain("Loading linked computers");
+  state.readError = "Cannot reach this computer.";
+  await act(async () => root.render(<LinkedDevicesSettings />));
+  expect(text()).toContain(state.readError);
+  await act(async () => button("Retry")!.click());
+  expect(state.refresh).toHaveBeenCalledOnce();
 });

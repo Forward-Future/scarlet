@@ -19,6 +19,9 @@ export function usePictureWait(monitor: RefObject<HTMLDivElement | null>) {
       if (!(e.target instanceof HTMLVideoElement) || e.target.closest("[hidden], [data-parked]")) return;
       // A video whose file failed never finishes a seek: it isn't loading, and its Retry mustn't sit under a wait.
       if (e.target.error) return;
+      // A newly attached file can spend its entire first read at HAVE_NOTHING without seeking or playing.
+      // Streams manage their own wait marks, and paused streams may intentionally show just a poster.
+      if (e.type === "loadstart" && (!e.target.getAttribute("src") || e.target.src.startsWith("blob:") || e.target.preload === "none")) return;
       if (target === e.target) return;
       clear();
       target = e.target;
@@ -29,7 +32,8 @@ export function usePictureWait(monitor: RefObject<HTMLDivElement | null>) {
     };
     const finish = (e: Event) => { if (e.target === target) clear(); };
     const ends = ["loadeddata", "seeked", "playing", "canplay", "error", "ended", "abort", "emptied"];
-    for (const name of ["seeking", "waiting"]) root.addEventListener(name, start, true);
+    const starts = ["loadstart", "seeking", "waiting"];
+    for (const name of starts) root.addEventListener(name, start, true);
     for (const name of ends) root.addEventListener(name, finish, true);
     let marked: ReturnType<typeof setTimeout> | undefined;
     const readMarks = () => {
@@ -44,7 +48,7 @@ export function usePictureWait(monitor: RefObject<HTMLDivElement | null>) {
     observer.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden", "data-parked", "data-waiting"] });
     return () => {
       clearTimeout(timer); clearTimeout(marked); observer.disconnect();
-      for (const name of ["seeking", "waiting"]) root.removeEventListener(name, start, true);
+      for (const name of starts) root.removeEventListener(name, start, true);
       for (const name of ends) root.removeEventListener(name, finish, true);
     };
   }, [monitor]);

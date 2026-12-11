@@ -46,7 +46,7 @@ export function SkillsPage() {
     else groups.set(category, [skill]);
   }
 
-  if (status === "loading" && !skills.length) return <Loading label="Loading skills…" />;
+  if ((status === "idle" || status === "loading") && !skills.length) return <Loading label="Loading skills…" />;
   if (status === "error" && !skills.length) return <ErrorState body={error ?? undefined} onRetry={() => void load()} />;
 
   return (

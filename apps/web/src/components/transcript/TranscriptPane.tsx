@@ -208,7 +208,7 @@ export function TranscriptPane({ source, draft, displayClock, onAsk }: { draft?:
       while (b >= 0 && b < words.length - 1 && b - i < 30 && !ends(b)) b++;
       near(a, b);
     };
-    const update = ({ time, playing }: ReturnType<typeof usePlayerStore.getState>) => {
+    const update = ({ time, playing }: ReturnType<typeof usePlayerStore.getState>, opening = false) => {
       const index = at(time);
       const next = nodes[index];
       if (next === previous) return;
@@ -218,15 +218,16 @@ export function TranscriptPane({ source, draft, displayClock, onAsk }: { draft?:
       highlight(next ? index : -1);
       if (!next || Date.now() - userScrolledAt.current < 2500) return;
       const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-      if (playing) next.scrollIntoView({ block: "center", behavior: still ? "auto" : "smooth" });
+      if (playing) next.scrollIntoView({ block: "center", behavior: opening || still ? "auto" : "smooth" });
       else if (listRef.current) {
         // Moved by a pick on the timeline or a skip: brought into view if it went out of it.
         const box = listRef.current.getBoundingClientRect(), word = next.getBoundingClientRect();
         if (word.top < box.top || word.bottom > box.bottom) next.scrollIntoView({ block: "center" });
       }
     };
-    update(usePlayerStore.getState());
-    const unsubscribe = usePlayerStore.subscribe(update);
+    // Place a newly opened transcript directly at the playhead, even late in a long recording.
+    update(usePlayerStore.getState(), true);
+    const unsubscribe = usePlayerStore.subscribe(state => update(state));
     return () => { unsubscribe(); previous?.removeAttribute("data-current"); highlight(-1); };
   }, [words]);
 

@@ -92,6 +92,31 @@ const publishButton = () => [...el.querySelectorAll<HTMLButtonElement>("button:n
 const tabByText = (text: string) => [...el.querySelectorAll('[role="tab"]')].find(b => b.textContent?.trim() === text) as HTMLButtonElement | undefined;
 
 describe("ExportSheet — Publish to YouTube", () => {
+  it("does not show sign-in instructions while checking a connected channel", async () => {
+    let resolve!: (response: { status: YouTubeConnectionStatus }) => void;
+    vi.spyOn(api, "youtubeStatus").mockReturnValue(new Promise(done => { resolve = done; }));
+    vi.spyOn(api, "youtubeUploads").mockResolvedValue({ uploads: [] });
+    vi.spyOn(api, "youtubeChapters").mockResolvedValue(sampleChapters);
+    await mount();
+    await act(async () => tabByText("YouTube")!.click());
+    expect(el.textContent).not.toContain("Connect in Settings");
+    expect(el.textContent).toContain("Checking YouTube");
+    await act(async () => resolve({ status: connectedStatus }));
+    expect(el.textContent).toContain("Forward Future Studio");
+    expect(el.textContent).not.toContain("Checking YouTube");
+  });
+
+  it("offers to retry an unavailable channel check", async () => {
+    vi.spyOn(api, "youtubeStatus").mockRejectedValueOnce(new Error("Offline")).mockResolvedValue({ status: connectedStatus });
+    vi.spyOn(api, "youtubeUploads").mockResolvedValue({ uploads: [] });
+    vi.spyOn(api, "youtubeChapters").mockResolvedValue(sampleChapters);
+    await mount();
+    await act(async () => tabByText("YouTube")!.click());
+    expect(el.textContent).toContain("Couldn’t check YouTube");
+    await act(async () => buttonByText("Retry")!.click());
+    expect(el.textContent).toContain("Forward Future Studio");
+  });
+
   it("shows where to publish a linked project without requesting the other computer's YouTube account or uploads", async () => {
     const id = "11111111-1111-4111-8111-111111111111";
     vi.spyOn(client, "activeDevice", "get").mockReturnValue(id);

@@ -48,6 +48,7 @@ export interface ProjectData {
   notes: Note[];
   /** Rules Scarlet picked up from requests here, each until the editor has approved or declined it and it is saved. */
   learnings?: Learning[];
+  learningsStatus?: "loading" | "error";
   renders: Render[];
   fullRenderKeys?: FullRenderKeys;
   renderSettingsRevision?: number;
@@ -94,6 +95,7 @@ interface ProjectState {
   errorCode: string | null;
   /** `tries` is the store's own: which try this is at reading the open project again, after a read of it failed. */
   load(id: string, tries?: number, switchingTabs?: boolean): Promise<void>;
+  loadLearnings(): Promise<void>;
   refreshHead(projectId?: string): Promise<void>;
   loadVersions(): Promise<void>;
   loadBranches(): Promise<void>;
@@ -528,6 +530,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           current: {
             id, project, timeline: sameVersion(prev?.timeline, detail.timeline), media: detail.project.media, playbackWindows: detail.playbackWindows,
             changes: prev?.changes ?? [], notes: prev?.notes ?? [], learnings: prev?.learnings, tasks: prev?.tasks ?? [], renders: [],
+            learningsStatus: prev?.learnings ? undefined : "loading",
             // Keep the hand-off links with the held totals so a reconnect never counts a child twice.
             handOffs: prev?.handOffs, taskUsage: prev?.taskUsage,
             taskUsageStatus: prev?.taskUsage ? prev.taskUsageStatus : "loading",
@@ -557,14 +560,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           if (request === projectLoad) patch(id, () => ({ taskUsageStatus: "error" }));
         });
 
-        // What waits in Learnings is secondary too. The engine's list is what waits now: after a reconnect, a rule it
-        // no longer lists was saved while the socket was down, and one it sent back says why. Kept from before, either
-        // would say Saving… for good. Only one that changed while this was read keeps its newer state.
-        const heldLearnings = get().current?.learnings ?? [];
-        void api.learnings(id).then(({ learnings }) => {
-          if (request !== projectLoad) return;
-          patch(id, d => ({ learnings: mergeSinceLoad(learnings, heldLearnings, d.learnings ?? []) }));
-        }, () => undefined);
+        void get().loadLearnings();
 
         void Promise.resolve(api.branches?.(id)).then(res => {
           if (request !== projectLoad || !res) return;
@@ -621,6 +617,21 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           patch(id, d => ({ reviewStatus: d.reviewStatus ? "error" : undefined, reviewError: message }));
           readAgainLater(id, request, tries);
         }
+      }
+    },
+    async loadLearnings() {
+      const current = get().current;
+      if (!current) return;
+      const { id } = current;
+      const request = projectLoad;
+      if (!current.learnings && current.learningsStatus !== "loading") patch(id, () => ({ learningsStatus: "loading" }));
+      try {
+        const { learnings } = await api.learnings(id);
+        if (request !== projectLoad) return;
+        // A reconnect can remove saved rules. Only keep local changes that arrived during this read.
+        patch(id, d => ({ learnings: mergeSinceLoad(learnings, current.learnings ?? [], d.learnings ?? []), learningsStatus: undefined }));
+      } catch {
+        if (request === projectLoad) patch(id, d => ({ learningsStatus: d.learnings ? undefined : "error" }));
       }
     },
     async refreshHead(projectId = get().current?.id) {

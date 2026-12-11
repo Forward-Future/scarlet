@@ -3,14 +3,14 @@ import { projectAddress } from "../../lib/deviceScope";
 import { seedRemoteProjectHint } from "../../lib/remoteSnapshot";
 import { addDeviceFiles, libraryKey, trashLibraryProject, type LibraryProject } from "./deviceProjects";
 import { memo, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { Link } from "react-router-dom";
+import { NavLink } from "react-router-dom";
 import type { DeviceIdentity, FileSend, ProjectMove, ProjectActivity, ProjectSummary } from "@scarlet/shared";
 import { api, clientForDevice, errorMessage } from "../../lib/client";
 import { absTime, clock, fmtBytes, plural, relTime } from "../../lib/format";
 import { useHoverFrames } from "../../lib/hoverFrames";
 import { sendPosterUrls } from "../../lib/sendThumbnails";
 import { useProjectStore } from "../../stores/project";
-import { interactiveFrameUrl } from "../../components/review/thumbs";
+import { firstVideoPoster, interactiveFrameUrl } from "../../components/review/thumbs";
 import { SendProgress } from "../../components/media/SendProgress";
 import { Dropzone, UploadList, useImportCount, useUploader } from "../../components/media/UploadDropzone";
 import { Dropdown, MenuItem } from "../../components/shell/WorkspaceNavigation";
@@ -89,8 +89,7 @@ function usePoster(projectId: string, mediaCount: number, poster: ProjectSummary
     client
       .media(projectId)
       .then(({ media }) => {
-        const v = media.find((m) => m.kind === "video");
-        if (live) setSrc(v ? interactiveFrameUrl(client.frameUrl(v.id, Math.min(2, (v.duration ?? 4) / 2), 480)) : undefined);
+        if (live) setSrc(firstVideoPoster(media, client));
       })
       .catch(() => undefined);
     return () => {
@@ -337,8 +336,8 @@ export const ProjectCard = memo(function ProjectCard({ p, lastEdited = relTime(p
         </label>
         {unavailable ? <div className="project-link" aria-disabled="true">{contents}</div> : selecting
           ? <label className="project-link" htmlFor={checkboxId} onClickCapture={onRowClick}>{contents}</label>
-          : <Link to={projectAddress(p.id,p.device?.id)} reloadDocument={!!p.device} className="project-link" aria-label={`Open ${p.name}`} data-log-label="Open project"
-              aria-describedby={describedBy} onClick={onRowClick}>{contents}</Link>}
+          : <NavLink to={projectAddress(p.id,p.device?.id)} reloadDocument={!!p.device} className="project-link" aria-label={`Open ${p.name}`} data-log-label="Open project"
+              aria-describedby={describedBy} onClick={onRowClick}>{contents}</NavLink>}
         {!!sends?.length && <div className="project-sends">
           {sends.map(send => <SendProgress key={`${send.source ?? ""}/${send.id}`} send={send} />)}
         </div>}

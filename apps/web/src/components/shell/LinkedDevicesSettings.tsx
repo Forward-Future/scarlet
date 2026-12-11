@@ -6,7 +6,7 @@ import { clientForDevice, errorMessage } from "../../lib/client";
 import { desktop, isDesktop } from "../../lib/desktop";
 import { plural, relTime } from "../../lib/format";
 import { deviceCall, devicesAvailable, setTailnetPeerApproval, useDeviceList } from "../../lib/linkedDevices";
-import { ConfirmDialog, InlineError, Toggle } from "../ui/primitives";
+import { ConfirmDialog, ErrorState, InlineError, Loading, Toggle } from "../ui/primitives";
 import { ComputerIcon } from "../ui/ComputerIcon";
 import { SyncStatus } from "../ui/SyncStatus";
 import { ReconnectButton } from "./ReconnectButton";
@@ -56,7 +56,7 @@ function TailnetAccessRow({ peer, busy }: { peer: TailnetPeer; busy: boolean }) 
  * stays listed, with Reconnect, until it is removed or this one signs out, even while this computer's own link is down.
  */
 export function LinkedDevicesSettings() {
-  const { view, error: readError } = useDeviceList();
+  const { view, error: readError, refresh } = useDeviceList();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState<LinkedComputer | null>(null);
@@ -84,7 +84,10 @@ export function LinkedDevicesSettings() {
     const timer = window.setInterval(() => setMinute(n => n + 1), 60_000);
     return () => window.clearInterval(timer);
   }, [showAge]);
-  if (!devicesAvailable || !view || view.state === "unavailable") return null;
+  if (!devicesAvailable || view?.state === "unavailable") return null;
+  if (!view) return readError
+    ? <ErrorState title="Couldn’t load linked computers" body={readError} onRetry={refresh} />
+    : <Loading label="Loading linked computers…" />;
 
   async function run(action: () => Promise<void>) {
     setBusy(true); setError("");

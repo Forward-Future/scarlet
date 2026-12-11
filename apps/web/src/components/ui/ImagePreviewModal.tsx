@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type KeyboardEvent } from "react";
+import { useId, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { DialogSurface, Icon } from "./primitives";
 
@@ -6,6 +6,28 @@ export interface PreviewImage {
   src: string;
   name: string;
   detail?: string;
+  thumbnail?: { src: string; width: number; height: number };
+}
+
+function PreviewPicture({ image }: { image: PreviewImage }) {
+  const [state, setState] = useState<"loading" | "ready" | "broken">("loading");
+  if (state === "broken") return <div className="image-preview-broken" role="status">
+    <Icon name="image" size={20} />
+    <span>Couldn’t load image.</span>
+  </div>;
+  // Project pictures open from a smaller frame. Give it the final image's footprint while the
+  // large frame loads, then remove it so transparency in the finished picture stays transparent.
+  const thumb = image.thumbnail;
+  return <img className="image-preview-img" src={image.src} alt={image.name}
+    style={thumb ? {
+      width: `min(${thumb.width}px, calc((90dvh - 76px) * ${thumb.width / thumb.height}))`,
+      aspectRatio: `${thumb.width} / ${thumb.height}`,
+      ...(state === "loading" && {
+        backgroundImage: `url(${JSON.stringify(thumb.src)})`, backgroundSize: "contain", backgroundRepeat: "no-repeat",
+        backgroundPosition: "center", color: "transparent",
+      }),
+    } : undefined}
+    onLoad={() => setState("ready")} onError={() => setState("broken")} />;
 }
 
 /**
@@ -25,12 +47,7 @@ export function ImagePreviewModal({
   onClose(): void;
 }) {
   const titleId = useId();
-  const [broken, setBroken] = useState(false);
   const current = index >= 0 && index < images.length ? images[index] : undefined;
-
-  useEffect(() => {
-    setBroken(false);
-  }, [current?.src]);
 
   if (!current) return null;
 
@@ -117,19 +134,7 @@ export function ImagePreviewModal({
           </div>
         </div>
         <div className="image-preview-stage">
-          {broken ? (
-            <div className="image-preview-broken" role="status">
-              <Icon name="image" size={20} />
-              <span>Couldn’t load image.</span>
-            </div>
-          ) : (
-            <img
-              className="image-preview-img"
-              src={current.src}
-              alt={current.name}
-              onError={() => setBroken(true)}
-            />
-          )}
+          <PreviewPicture key={current.src} image={current} />
         </div>
       </DialogSurface>
     </div>,

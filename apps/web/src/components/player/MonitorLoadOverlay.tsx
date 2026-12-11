@@ -1,5 +1,6 @@
 import { useCutFrame } from "../review/previewFrame";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { activeVideos, useMonitorPicture } from "./useMonitorPicture";
 import { COMPARE_KEY } from "../../lib/hotkeys";
 
 /** Matches `usePictureWait`'s blink threshold so instant cached switches show nothing extra. */
@@ -52,16 +53,6 @@ function parseFraction(raw: string | undefined): number | undefined {
   return Math.min(1, value);
 }
 
-/** A video kept out of sight: hidden, or parked for a later switch. */
-const isParked = (video: HTMLVideoElement) => !!video.closest("[hidden], [data-parked]");
-/** A video with a decoded picture to show. */
-const hasPicture = (video: HTMLVideoElement) => video.readyState >= 2 && video.videoWidth > 0;
-
-function activeVideos(root: HTMLElement | null): HTMLVideoElement[] {
-  if (!root) return [];
-  return [...root.querySelectorAll("video")].filter(v => !isParked(v));
-}
-
 function readVideoWait(root: HTMLElement | null): VideoWaitInfo {
   const waiting = activeVideos(root).find(v => v.hasAttribute("data-waiting"));
   if (!waiting) return { marked: false };
@@ -80,27 +71,6 @@ function sameWait(a: VideoWaitInfo, b: VideoWaitInfo): boolean {
     && a.progress?.done === b.progress?.done
     && a.progress?.total === b.progress?.total
     && a.fraction === b.fraction;
-}
-
-function hasDecodedVideo(root: HTMLElement | null): boolean {
-  return activeVideos(root).some(hasPicture);
-}
-
-/** Captures a compact copy of the outgoing frame so cut switches don't snap to black. */
-function captureFrame(video: HTMLVideoElement | undefined): HTMLCanvasElement | undefined {
-  if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return undefined;
-  const scale = Math.min(1, 640 / Math.max(video.videoWidth, video.videoHeight));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
-  canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
-  try {
-    const context = canvas.getContext("2d");
-    if (!context) return undefined;
-    context.drawImage(video, 0, 0, canvas.width, canvas.height);
-  } catch {
-    return undefined;
-  }
-  return canvas;
 }
 
 function prefersReducedMotion(): boolean {
@@ -192,13 +162,16 @@ interface MonitorLoadOverlayProps {
   applyingEdits?: boolean;
   disabled?: boolean;
   transitionKey?: string;
+  initialPicture?: HTMLCanvasElement | string;
+  openingDraft?: boolean;
+  audioOnly?: boolean;
   resolveLeadIn: () => LeadInFrames;
   canWatchBefore?: boolean;
 }
 
 /**
  * Unified monitor loading presentation for slow cut switches, cold playback renders, and pause-to-apply catch-ups:
- * - 0–180ms: stays invisible on instant switches; briefly holds the outgoing frame during `openingJoin` so cuts don't flash black.
+ * - 0–180ms: keeps the last picture in view without flashing the loading card.
  * - > 180ms: shows a dimmed lead-in still and one centered frosted progress card (`Rendering`, `Adding new edits`, `Preparing this edit`)
  *   driven by real render progress (smoothly indeterminate until encoder progress ticks arrive).
  * - > 2.5s on After of a review cut: adds a quiet hint that `\` switches to Before while After renders.
@@ -211,6 +184,9 @@ export function MonitorLoadOverlay({
   applyingEdits = false,
   disabled = false,
   transitionKey,
+  initialPicture,
+  openingDraft = false,
+  audioOnly = false,
   resolveLeadIn,
   canWatchBefore = false,
 }: MonitorLoadOverlayProps) {
@@ -221,14 +197,12 @@ export function MonitorLoadOverlay({
   const [leadIn, setLeadIn] = useState<LeadInFrames>();
   const [loaded, setLoaded] = useState<string>();
   const [decodedSharp, setDecodedSharp] = useState<string>();
-  const [heldVersion, setHeldVersion] = useState(0);
+  const picture = useMonitorPicture(monitor, openingJoin || openingDraft, disabled || audioOnly, initialPicture);
 
   const wasActive = useRef(false);
   const waitStartedAt = useRef<number | undefined>(undefined);
   const peakFraction = useRef<number | undefined>(undefined);
   const peakKey = useRef<string | undefined>(transitionKey);
-  const heldCanvas = useRef<HTMLCanvasElement | undefined>(undefined);
-  const lastDecodedVideo = useRef<HTMLVideoElement | undefined>(undefined);
   const heldHost = useRef<HTMLDivElement>(null);
   const lastSnapshot = useRef<DisplaySnapshot>({ stage: "loading", showHint: false });
   const resolveLeadInRef = useRef(resolveLeadIn);
@@ -243,29 +217,13 @@ export function MonitorLoadOverlay({
     waitStartedAt.current ??= Date.now() - MONITOR_LOAD_GRACE_MS;
   }
 
-  // Observe wait attributes on active monitor videos, and capture outgoing frames so switches don't snap to black.
+  // Observe wait attributes on active monitor videos.
   useEffect(() => {
     const root = monitor.current;
     if (!root) return;
     const syncWait = () => {
       const next = readVideoWait(root);
       setVideoWait(prev => sameWait(prev, next) ? prev : next);
-    };
-    const onDecoded = (event: Event) => {
-      const target = event.target;
-      if (!(target instanceof HTMLVideoElement) || isParked(target)) return;
-      if (hasPicture(target)) lastDecodedVideo.current = target;
-      if (event.type === "playing") heldCanvas.current = undefined;
-    };
-    const onCapture = (event: Event) => {
-      const target = event.target;
-      if (!(target instanceof HTMLVideoElement) || isParked(target)) return;
-      const frame = captureFrame(target);
-      if (frame) {
-        lastDecodedVideo.current = target;
-        heldCanvas.current = frame;
-        setHeldVersion(n => n + 1);
-      }
     };
     syncWait();
     const observer = new MutationObserver(syncWait);
@@ -275,28 +233,8 @@ export function MonitorLoadOverlay({
       attributes: true,
       attributeFilter: ["hidden", "data-parked", "data-waiting", "data-wait-stage", "data-wait-progress", "data-wait-fraction"],
     });
-    const decodedEvents = ["loadeddata", "canplay", "playing", "seeked"];
-    const captureEvents = ["pause", "seeking", "waiting"];
-    for (const name of decodedEvents) root.addEventListener(name, onDecoded, true);
-    for (const name of captureEvents) root.addEventListener(name, onCapture, true);
-    return () => {
-      observer.disconnect();
-      for (const name of decodedEvents) root.removeEventListener(name, onDecoded, true);
-      for (const name of captureEvents) root.removeEventListener(name, onCapture, true);
-    };
+    return () => observer.disconnect();
   }, [monitor]);
-
-  // Capture a visible (or recently active) decoded video when stepping to a new cut/selection while paused.
-  useLayoutEffect(() => {
-    const root = monitor.current;
-    if (!root) return;
-    const video = activeVideos(root).findLast(hasPicture) ?? lastDecodedVideo.current;
-    const frame = captureFrame(video);
-    if (frame) {
-      heldCanvas.current = frame;
-      setHeldVersion(n => n + 1);
-    }
-  }, [monitor, transitionKey]);
 
   // Apply the same 180ms grace period to `openingJoin` (`pictureWaiting` already waited 180ms).
   useEffect(() => {
@@ -383,16 +321,13 @@ export function MonitorLoadOverlay({
   const chromeVisible = active || leaving;
   // The outgoing frame holds until the lead-in still is on screen. A still that loads within the first 180ms isn't
   // shown yet, so letting go of the frame then would leave the monitor black until it is.
-  const showHeld = !disabled && (openingJoin || active || leaving) && !(chromeVisible && stillLoaded) && !!heldCanvas.current
-    && !hasDecodedVideo(monitor.current);
-
+  const showHeld = !!picture && !(chromeVisible && stillLoaded);
   useLayoutEffect(() => {
     const host = heldHost.current;
-    const canvas = heldCanvas.current;
-    if (!host || !canvas || !showHeld) return;
-    host.replaceChildren(canvas);
-    return () => { canvas.remove(); };
-  }, [showHeld, heldVersion]);
+    if (!host || !picture || typeof picture === "string" || !showHeld) return;
+    host.replaceChildren(picture);
+    return () => { picture.remove(); };
+  }, [showHeld, picture]);
 
   if (peakKey.current !== transitionKey) {
     peakKey.current = transitionKey;
@@ -416,7 +351,7 @@ export function MonitorLoadOverlay({
     lastSnapshot.current = { stage: liveStage, progress: liveProgress, fraction: liveFraction, showHint: liveShowHint };
   }
 
-  // Only show during active wait (>= 180ms), smooth 280ms completion lift, or brief outgoing-frame hold during `openingJoin` (< 180ms).
+  // A held picture can be visible before there is anything to announce.
   if (!active && !leaving && !showHeld) return null;
 
   const display = active
@@ -432,7 +367,9 @@ export function MonitorLoadOverlay({
       data-stage={chromeVisible ? display.stage : undefined}
       aria-hidden={!active || undefined}
     >
-      {showHeld && <div ref={heldHost} className="monitor-load-held" data-dimmed={chromeVisible || undefined} aria-hidden="true" />}
+      {showHeld && <div ref={heldHost} className="monitor-load-held" data-dimmed={chromeVisible || undefined} aria-hidden="true">
+        {typeof picture === "string" && <img src={picture} alt="" draggable={false} />}
+      </div>}
       {chromeVisible && stillUrl && (
         <img
           src={stillUrl}
