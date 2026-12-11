@@ -1,13 +1,13 @@
 /** Content-based diffing between two timeline versions. */
 import type { TimeRange } from "./schemaBase.js";
 import type { CaptionClip, Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
-import { clipEnd, JOIN_SLACK, meets, sourceAt, timelineDuration } from "./time.js";
+import { clipEnd, pictureOrder, JOIN_SLACK, meets, sourceAt, timelineDuration } from "./time.js";
 import { intervalCandidates } from "./intervals.js";
 import { stableStringify } from "./ids.js";
 import { REBASE_EPS, roundedTime, sameFrame, sameTracks, sourceTimeMap, type TimeMap } from "./timeMap.js";
 
 function indexTracks(tl: Timeline) {
-  return tl.tracks.map(track => ({ track, candidates: intervalCandidates(track.clips, c => c.timelineIn, clipEnd) }));
+  return tl.tracks.map(track => ({ track, candidates: intervalCandidates(pictureOrder(track.clips), c => c.timelineIn, clipEnd) }));
 }
 
 /** Build once for repeated clipsAt queries against the same immutable timeline. */
@@ -75,7 +75,7 @@ function indexedLayers(timeline: Timeline) {
       if (key !== undefined) return key;
       if (c.kind === "media") {
         // A transition changes the picture only around its join; `transitionAt` samples it there.
-        const { id, timelineIn, sourceIn, sourceOut, label, audioFadeIn, audioFadeOut, videoFadeIn, videoFadeOut, transitionIn, ...rest } = c;
+        const { id, pictureLayer, timelineIn, sourceIn, sourceOut, label, audioFadeIn, audioFadeOut, videoFadeIn, videoFadeOut, transitionIn, ...rest } = c;
         // Splitting a clip shifts its local keyframe times while retaining the
         // same animation at each source frame.
         const onSource = <K extends { time: number }>(keys: K[]) => keys.map(k => ({

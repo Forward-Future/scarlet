@@ -20,6 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   mediaSourceWindow,
+  pictureOrder,
   parseColor,
   speedAt,
   speedRampSlices,
@@ -927,7 +928,7 @@ async function writeFilterGraph(
   // Video and audio tracks, bottom first so later tracks composite on top.
   for (const [trackIndex, track] of timeline.tracks.entries()) {
     if (track.kind === "caption") continue;
-    for (const clip of track.clips) {
+    for (const clip of pictureOrder(track.clips)) {
       if (clip.enabled === false) continue;
       // Half a sample places a clip, so the sound of a sliver at the range's edge stays. Its picture needs a frame to be on.
       const picture = clipPlacement(clip, range, 0.5 / SR);

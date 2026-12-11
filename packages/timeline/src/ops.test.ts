@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ZodError } from "zod/v3";
 import {
-  applyOp, applyOps, clipEnd, diffTimelines, emptyTimeline, makeMediaClip, makeTrack, OpError, shiftClip, splitClip, trimHead, trimTail,
+  applyOp, applyOps, clipEnd, clipsAt, diffTimelines, indexClipsAt, trackLayers, emptyTimeline, makeMediaClip, makeTrack, OpError, shiftClip, splitClip, trimHead, trimTail,
   type CaptionClip, type ColorClip, type Marker, type MediaClip, type Timeline, type TimelineOp,
 } from "./index.js";
 
@@ -47,6 +47,38 @@ describe("adding and updating clips together", () => {
     ]);
     expect(ids(result, 0)).toEqual(["front", "a", "b"]);
   });
+});
+
+it("keeps both pieces below an overlapping picture after a split and further edits", () => {
+  const base = cut();
+  base.tracks[0]!.clips = [card("base", 0, 10), card("overlay", 2, 8)];
+  const topAt = (tl: Timeline, time: number) => clipsAt(tl, time).findLast(hit => hit.track.id === "v1")?.clip.id;
+  const split = applyOp(base, { op: "splitClip", clipId: "base", at: 5, newClipId: "tail" });
+  expect(topAt(split, 3)).toBe("overlay");
+  expect(topAt(split, 6)).toBe("overlay");
+  expect(topAt(split, 9)).toBe("tail");
+  const edited = applyOps(split, [
+    { op: "updateClip", clipId: "tail", patch: { color: "blue" } },
+    { op: "addClip", trackId: "v1", clip: card("next", 10, 12) },
+  ]);
+  expect(topAt(edited, 6)).toBe("overlay");
+  const gapped = applyOp(edited, { op: "rippleInsertGap", at: 4, duration: 1 });
+  expect(clipsAt(gapped, 7).findLast(hit => hit.track.id === "v1")?.clip).toMatchObject({ color: "black" });
+});
+
+it("preserves a three-picture stack in previews and handoffs when the bottom and middle split", () => {
+  const base = emptyTimeline("project");
+  base.tracks[0]!.clips = [card("base", 0, 10), card("middle", 2, 9), card("top", 3, 8)];
+  const split = applyOps(base, [
+    { op: "splitClip", clipId: "base", at: 5, newClipId: "baseTail" },
+    { op: "splitClip", clipId: "middle", at: 6, newClipId: "middleTail" },
+  ]);
+  const at = indexClipsAt(split);
+  expect(at(5.5).map(h => h.clip.id)).toEqual(["baseTail", "middle", "top"]);
+  expect(at(6.5).map(h => h.clip.id)).toEqual(["baseTail", "middleTail", "top"]);
+  expect(trackLayers(split.tracks[0]!.clips).map(row => row.map(c => c.id)))
+    .toEqual([["base", "baseTail"], ["middle", "middleTail"], ["top"]]);
+  expect(split.tracks[0]!.clips.map(c => c.timelineIn)).toEqual([0, 2, 3, 5, 6]);
 });
 
 describe("moveClip", () => {
