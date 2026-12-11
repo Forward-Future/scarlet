@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { fullRenderContext, ScarletApiError, type PlaybackCacheStatus, type Render } from "@scarlet/shared";
 import type { Project } from "@scarlet/timeline";
 import { api } from "../../lib/client";
-import { useProjectStore } from "../../stores/project";
+import { selectRender, useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { renderCompletion } from "../../lib/renderCompletion";
 import { errorName } from "../../lib/appLog";
@@ -51,6 +51,31 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
       playbackLog(cache.state === "failed" ? "cache failed" : "cache", { state: cache.state, how, project: id, media: mediaId, render: renderId,
         ms: preparing && cache.state !== "caching" ? Math.round(performance.now() - preparing) : undefined }, "cache");
     };
+    // Keep listening to a known job while the engine answers a claim or poll. A linked computer
+    // can send newer progress (or finish entirely) before its earlier reply reaches the player.
+    async function readPreview(pendingId: string | undefined, request: () => Promise<{ render: Render }>) {
+      if (!pendingId) return (await request()).render;
+      const controller = new AbortController();
+      waiting = controller;
+      let latest: Render | undefined;
+      const off = useProjectStore.subscribe(({ current }, previous) => {
+        if (current?.id !== id || current.renders === previous.current?.renders) return;
+        const next = selectRender(current, pendingId);
+        if (!next || next === selectRender(previous.current, pendingId)) return;
+        latest = next;
+        setResult({ key, cache: renderStatus(next, hdrPreview) });
+      });
+      controller.signal.addEventListener("abort", off, { once: true });
+      try {
+        const { render } = await request();
+        return latest?.id === render.id && (render.state === "running" || render.state === "queued") ? latest : render;
+      } catch (error) {
+        if (latest && latest.state !== "running" && latest.state !== "queued") return latest;
+        throw error;
+      } finally {
+        controller.abort();
+      }
+    }
     async function read(action: "open" | "automatic" | "manual" | "poll", pendingId?: string) {
       const sequence = ++generation;
       waiting?.abort();
@@ -66,12 +91,12 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
         if (mediaId) {
           const status = await api.sourceCache(mediaId, prepare);
           cache = status.state === "ready" ? { ...status, url: api.sourceCacheUrl(mediaId, status.fileKey) } : status;
-        } else if (pendingId) {
-          const { render } = await api.render(pendingId);
-          cache = renderStatus(render, hdrPreview);
+        } else if (pendingId && !prepare) {
+          const renderId = pendingId;
+          cache = renderStatus(await readPreview(renderId, () => api.render(renderId)), hdrPreview);
         } else if (prepare) {
-          const { render } = await api.requestRender(id, { version, kind: "full", quality: "preview",
-            ...(hdrPreview && { hdrPreview: true }), ...(action === "automatic" ? { owner } : {}) });
+          const render = await readPreview(pendingId, () => api.requestRender(id, { version, kind: "full", quality: "preview",
+            ...(hdrPreview && { hdrPreview: true }), ...(action === "automatic" ? { owner } : {}) }));
           pendingId = render.id;
           if (action === "automatic" && (render.state === "running" || render.state === "queued")) {
             if (!live) { release(render.id); return; }
@@ -99,7 +124,7 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
         // Debounce speculative work on cut switches. If a known job finishes
         // during that grace period, use it immediately without requesting it again.
         const delay = prepareSoon ? 750 : 1200;
-        const resume = () => prepareSoon ? read("automatic") : read("poll", pendingId);
+        const resume = () => read(prepareSoon ? "automatic" : "poll", pendingId);
         if (!pendingId || mediaId || cache.state !== "caching") {
           timer = setTimeout(() => void resume(), delay);
           return;

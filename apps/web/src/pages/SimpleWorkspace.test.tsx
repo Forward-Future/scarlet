@@ -5347,11 +5347,17 @@ it("closes the Transcript on one Esc from its search field once the field is emp
   expect(transcript()).toBeNull();
 });
 
-it("shows the working timeline preview under the timeline and keeps Media quiet across progress updates", async () => {
+it("shows the working timeline preview under the timeline and keeps Media quiet across progress updates", async ({ onTestFinished }) => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
   const preview = { ...data.renders.find(r => r.kind === "full")!, id: "rnd_caching", state: "running" as const, progress: 0.35 };
   const other = { ...preview, id: "rnd_delivery", quality: "delivery" as const, key: "current-delivery", progress: 0.62 };
   const renders = [other, preview];
   vi.mocked(api.renders).mockResolvedValue({ renders, fullRenderKeys: data.fullRenderKeys });
+  const claim = vi.spyOn(api, "requestRender").mockImplementation(async () => ({
+    render: useProjectStore.getState().current!.renders.find(r => r.id === preview.id)!,
+  }));
+  vi.spyOn(api, "releaseRender").mockResolvedValue();
   useProjectStore.setState({ current: { ...data, renders } });
   const progress = () => container.querySelector('.timeline-foot [role="progressbar"][aria-label="Rendering timeline"]');
   const update = (state: "running" | "queued" | "done", value: number) => act(async () =>
@@ -5370,6 +5376,9 @@ it("shows the working timeline preview under the timeline and keeps Media quiet 
   await update("running", 0);
   expect(progress()?.hasAttribute("aria-valuenow")).toBe(false);
   expect(progress()?.querySelector(".progress-line.is-unknown")).not.toBeNull();
+  // Slow machines can reach the automatic claim between progress events. Exercise it on every run.
+  await act(async () => { await vi.advanceTimersByTimeAsync(750); });
+  expect(claim).toHaveBeenCalledOnce();
   await update("running", 0.999);
   expect(progress()?.getAttribute("aria-valuenow")).toBe("99");
   await update("done", 1);
@@ -5380,7 +5389,9 @@ it("shows the working timeline preview under the timeline and keeps Media quiet 
   expect(menuItems()).not.toContain("Pause media processing");
 });
 
-it("hides the timeline render while taking notes on the original recording", async () => {
+it("hides the timeline render while taking notes on the original recording", async ({ onTestFinished }) => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
   const video = data.media.find(m => m.kind === "video")!;
   const preview = { ...data.renders.find(r => r.kind === "full")!, state: "running" as const, progress: 0.35 };
   vi.mocked(api.renders).mockResolvedValue({ renders: [preview], fullRenderKeys: data.fullRenderKeys });
@@ -5393,7 +5404,9 @@ it("hides the timeline render while taking notes on the original recording", asy
   expect(container.querySelector(".timeline-render")?.textContent).toContain("35%");
 });
 
-it("keeps a new video’s preparation separate from the timeline preview and clears only the finished work", async () => {
+it("keeps a new video’s preparation separate from the timeline preview and clears only the finished work", async ({ onTestFinished }) => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
   const video = data.media.find(m => m.kind === "video")!;
   const preview = { ...data.renders.find(r => r.kind === "full")!, state: "running" as const, progress: 0.35 };
   vi.mocked(api.renders).mockResolvedValue({ renders: [preview], fullRenderKeys: data.fullRenderKeys });
@@ -5403,6 +5416,8 @@ it("keeps a new video’s preparation separate from the timeline preview and cle
   expect(lineDrawn(mediaLine())).toBe(71);
   expect(mediaButton().title).toBe("Media · Caching 71%");
   expect(container.querySelector(".timeline-render")?.textContent).toContain("35%");
+  vi.spyOn(api, "requestRender").mockResolvedValue({ render: { ...preview, state: "queued", progress: 0 } });
+  vi.spyOn(api, "releaseRender").mockResolvedValue();
   await act(async () => useProjectStore.setState({ current: { ...data, renders: [{ ...preview, state: "cancelled" }] } }));
   expect(container.querySelector(".timeline-render")).toBeNull();
   expect(lineDrawn(mediaLine())).toBe(71);
