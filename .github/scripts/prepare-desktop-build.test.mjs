@@ -33,9 +33,19 @@ function fixture(t) {
 test("installer steps cover each local prebuild command before skipping it", () => {
   assert.deepEqual(config.build.beforeBuildCommand.split(" && "), [
     "node scripts/build-whisper.mjs", "node scripts/build-net.mjs",
-    "node scripts/build-speaker-gpu.mjs", "pnpm --filter @scarlet/web build",
+    "node scripts/build-speaker-gpu.mjs", "node scripts/stage-elevenlabs-cli.mjs",
+    "pnpm --filter @scarlet/web build",
   ]);
 });
+
+for (const workflow of ["desktop-build.yml", "linux-desktop.yml"]) {
+  test(`${workflow} stages the ElevenLabs helper for the target before skipping local prebuild`, () => {
+    const source = readFileSync(new URL("../workflows/" + workflow, import.meta.url), "utf8");
+    const prepare = source.indexOf("node .github/scripts/prepare-desktop-build.mjs");
+    assert.ok(prepare >= 0, "Installer preparation step is missing");
+    assert.match(source.slice(0, prepare), /^ +run: node apps\/desktop\/scripts\/stage-elevenlabs-cli\.mjs --target \S+/m);
+  });
+}
 
 for (const channel of ["stable", "early-access"]) {
   test(`${channel} reuses the built renderer and keeps the package checks and correct feed`, t => {

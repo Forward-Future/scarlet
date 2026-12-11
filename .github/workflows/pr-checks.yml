@@ -33,6 +33,8 @@ jobs:
         run: pnpm -r build
       - name: Check release version fields
         run: node apps/desktop/scripts/release-version.mjs check
+      - name: Check installer preparation
+        run: node --test .github/scripts/prepare-desktop-build.test.mjs
       - name: Smoke-test timeline edits and the project API
         run: |
           pnpm --filter @scarlet/timeline exec vitest run src/timeline.test.ts
