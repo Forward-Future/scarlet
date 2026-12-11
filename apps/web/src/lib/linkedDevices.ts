@@ -481,8 +481,9 @@ export function useProjectMoves(sources: string[], completed:()=>void) {
       unsubscribe();
     };
   },[sourcesKey,refresh]);
-  const done=moves.filter(m=>m.state==="done").map(m=>m.id).join(",");
-  useEffect(()=>{ if (done) completed(); },[done,completed]);
+  // A failed handoff can put the original back into the local project list.
+  const settled = moves.filter(m => m.state === "done" || m.state === "failed").map(m => m.id).join(",");
+  useEffect(() => { if (settled) completed(); }, [settled, completed]);
   const reload = useCallback(() => setRefresh(n => n + 1), []);
   return { moves, reload };
 }

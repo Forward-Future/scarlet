@@ -4,7 +4,7 @@ import type { Ctx } from "../../context.js";
 import { now } from "../../db.js";
 import { badRequest, conflict, notFound } from "../../errors.js";
 import { logActivity, quote } from "../activity.js";
-import { resolveBranchProject } from "../branches.js";
+import { resolveBranchHeader } from "../branches.js";
 import { runRoot } from "../runAttempts.js";
 import { saveChange } from "./common.js";
 
@@ -111,16 +111,13 @@ export function flagEdit(ctx: Ctx, projectId: string, task: Task, body: FlagEdit
  * write transaction and reread each change when appending a flag.
  */
 export function flagsForReview(ctx: Ctx, projectId: string, task: Task, excludeFromRange?: ReadonlySet<string>) {
-  const project = resolveBranchProject(ctx, projectId, task.context.branch);
+  const project = ctx.repos.projects.withMedia(resolveBranchHeader(ctx, projectId, task.context.branch, task.context.branchId));
   if (!project.head) throw conflict("no_timeline", "There is no video to flag an edit in yet.");
   const read = (version: string) => ctx.repos.versions.get(projectId, version)?.timeline;
   const head = read(project.head);
   if (!head) throw conflict("no_timeline", "There is no video to flag an edit in yet.");
-  const branch = task.context.branch ?? project.branch ?? "main";
-  const allThreads = ctx.repos.projects.threads(projectId);
-  const branchOf = (thread: (typeof allThreads)[number]) =>
-    thread.tasks.find(t => t.kind !== "transcribe")?.context.branch ?? "main";
-  const threads = allThreads.filter(t => branchOf(t) === branch);
+  const branch = project.branch ?? "main";
+  const threads = ctx.repos.projects.threads(projectId, branch);
   const projectChanges = threads.flatMap(t => t.changes);
   // Every applied edit on the working cut of this version, as its own request lists it, so a revision is flagged and
   // not what it replaced, and a short version never accidentally flags an ancestor edit from main.

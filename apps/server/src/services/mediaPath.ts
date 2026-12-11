@@ -1,10 +1,37 @@
 import { randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { realpathSync, rmSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { isLinkedMedia, resolveMediaFileAsync, type MediaPathRef } from "@scarlet/render";
 import type { ProjectSummary } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { atomicWriteFileSync } from "../util.js";
+import { isInsideDir, samePathKey } from "./videoFolderScan.js";
+
+/** Imports and Locate resolve their source first. A project's private files can disappear with the project. */
+export function isProjectFile(ctx: Ctx, resolved: string): boolean {
+  return isInsideDir(samePathKey(join(realpathSync.native(ctx.paths.root), "projects")), samePathKey(resolved));
+}
+
+/**
+ * Older versions could link one project's file into another. Include trashed projects, which can be restored.
+ * Only resolve the local library path here. Links already store canonical paths and may be on offline drives.
+ */
+export function hasDependentMediaLinks(ctx: Ctx, projectId: string, file?: string, ignoredProjects?: ReadonlySet<string>): boolean {
+  const rows = ctx.db.prepare(`SELECT project_id, json_extract(json, '$.path') AS path FROM media
+    WHERE json_extract(json, '$.storage') = 'linked' AND (? IS NOT NULL OR project_id <> ?)`)
+    .all(file ?? null, projectId) as { project_id: string; path: string }[];
+  if (!rows.length) return false;
+  const target = file ?? ctx.paths.project(projectId);
+  const keys = new Set([samePathKey(target)]);
+  try { keys.add(samePathKey(realpathSync.native(target))); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  const roots = [...keys];
+  return rows.some(({ project_id, path }) => {
+    if (ignoredProjects?.has(project_id) || !path || !isAbsolute(path)) return false;
+    const linked = samePathKey(path);
+    return file ? keys.has(linked) : roots.some(root => isInsideDir(root, linked));
+  });
+}
 
 /**
  * Annotate a media asset with `missing: true` when it is a linked external file that can no longer be found on disk.

@@ -18,6 +18,7 @@ import { accessToken, editorToken } from "../auth.js";
 import { attachWebSocket } from "../ws.js";
 import { AppUpdates } from "./appUpdates.js";
 import { DeviceLinks, jsonRequest } from "./links.js";
+import { ProjectMoves } from "./moves.js";
 import * as fingerprints from "./fileFingerprints.js";
 import { FileSends } from "./sends.js";
 import { chassisKind, macBatteryIsBuiltIn } from "./computerKind.js";
@@ -30,6 +31,7 @@ import * as driveAuth from "../services/googleDriveAuth.js";
 import { claimTask } from "../services/taskQueue.js";
 import { createTask } from "../services/tasks.js";
 import { storeVersion } from "../services/timeline.js";
+import { purgeTrash } from "../services/trash.js";
 import { editorFirst } from "../services/editorFirst.js";
 import { FFMPEG } from "../render/ffmpeg.js";
 import { defaultVideoFolder, resolveHomeDir } from "../services/videoFolders.js";
@@ -2674,6 +2676,115 @@ it("reuses existing raw videos on the destination during FileSends and direct re
   expect(uploadedUrls).toHaveLength(1);
   expect((await studio.client.media(project3.id)).media.map(m => m.name)).toEqual(["2026-12-03 10-20-30.mp4"]);
 }, 60_000);
+
+it.each(["lost request", "lost reply", "expired on an older peer", "missing files"])(
+  "keeps a recoverable original across move retries and restarts after a %s", async interruption => {
+    const { studio, laptop } = await paired();
+    const { project } = await studio.client.createProject({ name: "Once only" });
+    const file = (ctx: Ctx) => join(ctx.paths.project(project.id), "original.txt");
+    await writeFile(file(studio.ctx), "only copy");
+    const request = studio.links.request.bind(studio.links);
+    let dropped = false;
+    const interception = vi.spyOn(studio.links, "request").mockImplementation(async (peer, path, init) => {
+      if (!path.endsWith("/commit")) return request(peer, path, init);
+      if (interruption === "lost reply") {
+        const reply = await request(peer, path, init);
+        await reply.body?.cancel();
+      }
+      dropped = true;
+      throw new Error("offline");
+    });
+    const move = studio.links.moves.start(project.id, laptop.links.id);
+    await vi.waitFor(() => expect(dropped, move.error).toBe(true), { timeout: 10_000 });
+    expect(move.state).toBe("finishing");
+    expect(studio.ctx.repos.projects.listDeleted().map(p => p.id)).toContain(project.id);
+    const receiver = new ProjectMoves(laptop.links);
+    laptop.ctx.db.prepare("UPDATE linked_incoming SET updated=? WHERE id=?").run(Date.now() - 25 * 3600_000, move.id);
+    await receiver.recover();
+    if (interruption === "expired on an older peer") {
+      laptop.ctx.db.prepare("DELETE FROM linked_incoming WHERE id=?").run(move.id);
+      await rm(join(laptop.root, "device-transfers", move.id), { recursive: true, force: true });
+    } else if (interruption === "missing files") {
+      await rm(join(laptop.root, "device-transfers", move.id, "files", "original.txt"));
+    }
+    expect(purgeTrash(studio.ctx, Date.now() + 31 * 86_400_000)).toBe(0);
+    expect(await readFile(file(studio.ctx), "utf8")).toBe("only copy");
+    interception.mockRestore();
+    const sender = new ProjectMoves(studio.links);
+    const restored = vi.fn();
+    studio.ctx.bus.on("ws", event => {
+      if (event.type === "devices.updated" && studio.ctx.repos.projects.header(project.id)) restored();
+    });
+    await sender.recover();
+    expect(studio.ctx.db.prepare("SELECT 1 FROM linked_outgoing WHERE project=?").get(project.id)).toBeUndefined();
+    if (interruption === "expired on an older peer" || interruption === "missing files") {
+      expect(sender.list()).toMatchObject([{ state: "failed" }]);
+      expect(restored).toHaveBeenCalled();
+      expect(studio.ctx.repos.projects.header(project.id)?.name).toBe(project.name);
+      expect(await readFile(file(studio.ctx), "utf8")).toBe("only copy");
+      expect(laptop.ctx.repos.projects.header(project.id)).toBeFalsy();
+      expect(laptop.ctx.db.prepare("SELECT 1 FROM linked_incoming WHERE id=?").get(move.id)).toBeUndefined();
+    } else {
+      expect(sender.list()).toMatchObject([{ state: "done" }]);
+      expect(laptop.ctx.repos.projects.summaries().map(p => p.id)).toEqual([project.id]);
+      expect(await readFile(file(laptop.ctx), "utf8")).toBe("only copy");
+      expect(purgeTrash(studio.ctx, Date.now() + 31 * 86_400_000)).toBe(1);
+    }
+  }, 30_000);
+
+it("reserves copy slots and disk space only for incoming moves still copying", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Unrelated move" });
+  const { db } = laptop.ctx;
+  const begin = async () => {
+    const { manifest } = await snapshot(studio.ctx, project.id);
+    return studio.links.request(laptop.links.id, "/move/" + crypto.randomUUID() + "/begin",
+      { method: "POST", body: manifestForPeer(manifest) });
+  };
+  for (let i = 0; i < 4; i++) {
+    db.prepare(`INSERT INTO linked_incoming(id,peer,project,target,state,names,updated,bytes)
+      VALUES(?,?,?,?,'copying','{}',?,?)`).run(crypto.randomUUID(), studio.links.id, "p" + i, "p" + i, Date.now(), 1e15);
+  }
+  expect(await (await begin()).json()).toMatchObject({ error: { code: "move_busy" } });
+  db.exec("UPDATE linked_incoming SET state='sealed' WHERE project<>'p0'");
+  expect(await (await begin()).json()).toMatchObject({ error: { code: "disk_space" } });
+  // Older receivers recorded a nonzero reservation even after sealing.
+  db.exec("UPDATE linked_incoming SET state='sealed'");
+  expect(await (await begin()).json()).toMatchObject({ hash: expect.any(String) });
+  expect(db.prepare("SELECT count(*) AS n FROM linked_incoming WHERE state='sealed'").get()).toEqual({ n: 4 });
+});
+
+it("releases cancelled moves while the old peer is offline and resumes cleanup separately after restart", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Cancelled" });
+  const request = studio.links.request.bind(studio.links);
+  const offline = vi.spyOn(studio.links, "request").mockImplementation(async (peer, path, init) => {
+    if (path.startsWith("/move/")) throw new Error("offline");
+    return request(peer, path, init);
+  });
+  const { db } = studio.ctx;
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(db.prepare("SELECT worker FROM linked_outgoing WHERE id=?").get(move.id)).toEqual({ worker: null }));
+  studio.links.moves.cancel(move.id);
+  expect(move.state).toBe("cancelled");
+  const again = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(db.prepare("SELECT worker FROM linked_outgoing WHERE id=?").get(again.id)).toEqual({ worker: null }));
+  // An older engine shut down after cancelling but before it could reach the destination.
+  db.prepare("UPDATE linked_outgoing SET state='discard' WHERE id=?").run(again.id);
+  const restarted = new ProjectMoves(studio.links);
+  expect(db.prepare("SELECT id FROM linked_move_discards").all()).toHaveLength(2);
+  const third = restarted.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(db.prepare("SELECT worker FROM linked_outgoing WHERE id=?").get(third.id)).toEqual({ worker: null }));
+  const resumed = new ProjectMoves(studio.links);
+  expect(() => resumed.cancel(third.id, studio.links.id)).toThrow(/another computer/);
+  resumed.cancel(third.id, laptop.links.id);
+  expect(db.prepare("SELECT id FROM linked_outgoing").all()).toHaveLength(0);
+  offline.mockRestore();
+  await resumed.recover();
+  await vi.waitFor(() => expect(db.prepare("SELECT id FROM linked_move_discards").all()).toHaveLength(0));
+  const final = resumed.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(final.state, final.error).toBe("done"), { timeout: 10_000 });
+}, 30_000);
 
 it("resumes an interrupted project move from already-transferred files when the destination returns online", async () => {
   const { studio, laptop, account } = await paired();

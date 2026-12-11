@@ -42,7 +42,7 @@ type ReviewCount = { revision: number; rowRevision?: number; count: number };
 
 export class ProjectsRepo {
   private libraryRead?: Promise<ProjectSummary[]>;
-  private readonly builtThreads = new Map<string, { revision: number; threads: readonly Thread[] }>();
+  private readonly builtThreads = new Map<string, { revision: number; branch?: string; threads: readonly Thread[] }>();
   constructor(private readonly db: Db, private readonly review: { changes: JsonStore<Change>; tasks: JsonStore<Task>; notes: JsonStore<Note>; versions?: VersionsRepo }) {}
 
   /**
@@ -50,24 +50,26 @@ export class ProjectsRepo {
    * of the project, so the list is kept until one of them changes: review_revision counts those writes, made by any
    * engine. The threads are shared between readers, which don't change them.
    */
-  threads(projectId: string): readonly Thread[] {
+  threads(projectId: string, branch?: string): readonly Thread[] {
     const read = () => {
       const row = this.db.prepare("SELECT review_revision AS revision FROM projects WHERE id = ?").get(projectId) as { revision: number } | undefined;
       const cached = this.builtThreads.get(projectId);
-      if (row && cached?.revision === row.revision) {
+      if (row && cached?.revision === row.revision && cached.branch === branch) {
         this.builtThreads.delete(projectId);
         this.builtThreads.set(projectId, cached);
         return cached.threads;
       }
-      const threads = buildThreads({
+      const source = {
         changes: this.review.changes.select("project_id = ?", [projectId]),
         tasks: this.review.tasks.select("project_id = ? AND kind != 'transcribe'", [projectId]),
         notes: this.review.notes.select("project_id = ? AND json_extract(json, '$.changeId') IS NOT NULL", [projectId]),
-      });
+      };
+      // Scope the records before grouping. Standalone changes carry their own mix and have no task to infer it from.
+      const threads = buildThreads(branch === undefined ? source : filterBranchReview(source, branch));
       // What a transaction read is kept only once it commits: one that rolls back takes its writes, and their count, with it.
       if (row) this.db.afterCommit(() => {
         this.builtThreads.delete(projectId);
-        this.builtThreads.set(projectId, { revision: row.revision, threads });
+        this.builtThreads.set(projectId, { revision: row.revision, branch, threads });
         if (this.builtThreads.size > 8) this.builtThreads.delete(this.builtThreads.keys().next().value!);
       });
       return threads;

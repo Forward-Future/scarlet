@@ -436,6 +436,36 @@ it("refuses range-only edit flags that do not match an edit's time range, while 
   expect(explicit.flagged).toMatchObject({ changeId: bed.id, spot: 0 });
 });
 
+it("flags standalone edits in their own mix and keeps them separate when its name is reused", async () => {
+  const { ctx, app } = workspace;
+  const headers = { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" };
+  const path = `/api/projects/${project.id}/branches`;
+  const createMix = (from: string | null) => app.request(path, { method: "POST", headers, body: JSON.stringify({
+    name: "Other", from, expectedHead: ctx.repos.projects.header(project.id)!.head, expectedBranch: "main",
+  }) });
+  ctx.repos.projects.putMedia(project.id, { id: "cam", name: "camera", path: "cam.mp4", kind: "video", duration: 30 }, "ready");
+  expect((await createMix(null)).status).toBe(200);
+  const { change } = proposeChange(ctx, localUser(ctx), project.id, {
+    autoApprove: true, description: "Assemble", skipRender: true,
+    ops: [{ op: "addClip", trackId: "v1", clip: { id: "c", kind: "media", mediaId: "cam", timelineIn: 0, sourceIn: 0, sourceOut: 5 } }],
+    timelineEdits: [{ label: "First shot", range: { start: 0, end: 5 } }],
+  });
+  const request = () => createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Check this",
+    createdBy: { type: "human", name: "Editor" }, context: { branch: "Other", branchId: ctx.repos.projects.header(project.id)!.branchId } });
+  const task = request();
+  const body = FlagEditRequest.parse({ changeId: change.id, spot: 0, check: "Is this the right shot?" });
+  // Populate the cache for a different view first.
+  expect(ctx.repos.projects.threads(project.id, "main")).toHaveLength(0);
+  expect(flagEdit(ctx, project.id, task, body)).toMatchObject({ flagged: { changeId: change.id, spot: 0 } });
+  ctx.repos.tasks.put({ ...task, state: "done" });
+  expect((await app.request(path + "/Other", { method: "DELETE", headers })).status).toBe(200);
+  expect(() => flagEdit(ctx, project.id, task, body)).toThrow(/no longer exists/);
+  expect((await createMix(change.toVersion)).status).toBe(200);
+  expect(() => flagEdit(ctx, project.id, task, body)).toThrow(/replaced/);
+  const replacement = request();
+  expect(() => flagEdit(ctx, project.id, replacement, body)).toThrow(/working cut/);
+});
+
 it("scopes range-based edit_flag to the active version's threads so a short never flags main's ancestor edits", async () => {
   const { ctx, app } = workspace;
   ctx.repos.projects.putMedia(project.id, { id: "cam", name: "cam.mp4", path: "cam.mp4", kind: "video", duration: 600, hasAudio: true }, "ready");
