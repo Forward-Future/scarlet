@@ -322,8 +322,14 @@ it.each([
 });
 
 it("opens with the library's first video picture when the summary has no poster field", async () => {
+  container.className = "simple-stage";
   const { project } = setupProject("open-with-poster");
   useProjectStore.setState({ list: [buildDb().summaries[project.id]!] });
   await renderPreview({ cacheUrl: "/late.mp4" });
   expect(container.querySelector(".monitor-load-held img")?.getAttribute("src")).toContain(project.media[0]!.id);
+  expect(container.style.getPropertyValue("--opening-poster")).toContain(project.media[0]!.id);
+  const incoming = videoEl();
+  Object.defineProperties(incoming, { readyState: { value: 4 }, videoWidth: { value: 1920 }, videoHeight: { value: 1080 } });
+  await act(async () => { incoming.dispatchEvent(new Event("loadeddata")); });
+  expect(container.style.getPropertyValue("--opening-poster")).toBe("");
 });

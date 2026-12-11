@@ -324,7 +324,23 @@ export function MonitorLoadOverlay({
   const showHeld = !!picture && !(chromeVisible && stillLoaded);
   useLayoutEffect(() => {
     const host = heldHost.current;
-    if (!host || !picture || typeof picture === "string" || !showHeld) return;
+    if (!host || !picture || !showHeld) return;
+    if (typeof picture === "string") {
+      // On the first paint WebKit can show the column one frame before its scrolling layer.
+      // Put the same library picture directly behind it, in the monitor's exact position.
+      const column = host.closest<HTMLElement>(".simple-stage");
+      const image = host.querySelector("img");
+      if (!column || !image) return;
+      const box = host.getBoundingClientRect();
+      const parent = column.getBoundingClientRect();
+      const scale = image.naturalWidth && image.naturalHeight ? Math.min(box.width / image.naturalWidth, box.height / image.naturalHeight) : 0;
+      const width = image.naturalWidth * scale || box.width;
+      const height = image.naturalHeight * scale || box.height;
+      const x = box.left - parent.left + (box.width - width) / 2;
+      const y = box.top - parent.top + (box.height - height) / 2;
+      column.style.setProperty("--opening-poster", `url(${JSON.stringify(picture)}) ${x}px ${y}px / ${width}px ${height}px no-repeat`);
+      return () => { column.style.removeProperty("--opening-poster"); };
+    }
     host.replaceChildren(picture);
     return () => { picture.remove(); };
   }, [showHeld, picture]);
