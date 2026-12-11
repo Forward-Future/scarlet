@@ -2686,10 +2686,11 @@ describe("the workspace and its column of edits", () => {
     expect(workingUnit.querySelector(".req-now .run-stop")?.textContent).toBe("Stop");
     expect(workingUnit.querySelector(".unit-msg > .unit-bubble > p")?.textContent).toContain("Hold the final frame half a second longer");
 
-    // Clicking the revision header opens that edit on the timeline and shows Revising + v2 in the composer aim bar.
+    // Clicking the revision header opens that edit on the timeline and shows the reply arrow and v2 above the message box.
     await act(async () => doneUnit.querySelector<HTMLButtonElement>("button.rev-target")!.click());
     await act(async () => {});
-    expect(container.querySelector(".composer-aim-badge")?.textContent).toContain("Revising");
+    expect(container.querySelector('.composer-aim-badge[aria-label="Revising"] svg')).not.toBeNull();
+    expect(container.querySelector(".composer-aim")?.textContent).not.toContain("Revising");
     expect(container.querySelector(".composer-aim-words")?.textContent).toBe("From separate tools to a long chain");
     expect(container.querySelector(".composer-aim-rowcopy .edit-version")?.textContent).toBe("v2");
 
@@ -3836,14 +3837,14 @@ describe("the workspace and its column of edits", () => {
       await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
       await act(async () => {});
 
-      // Open the existing edit so its card is open and the composer shows Revising.
+      // Open the existing edit so its card and title appear.
       const graphicRow = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-list button.simple-edit")]
         .find(b => b.textContent?.includes("Animated P = NP graphic"))!;
       expect(graphicRow).toBeTruthy();
       await act(async () => graphicRow.click());
       await act(async () => {});
       expect(container.querySelector(".edit-card")).not.toBeNull();
-      expect(container.querySelector(".composer-aim")?.textContent).toContain("Revising");
+      expect(container.querySelector(".composer-aim-words")?.textContent).toBe("Animated P = NP graphic");
 
       // Detach from revising the old edit, mark a new timeline range (0:07 – 0:09), and submit "0:07 – 0:09 cut this".
       const clearAim = container.querySelector<HTMLButtonElement>(".composer-aim-clear")!;

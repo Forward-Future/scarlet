@@ -7,7 +7,7 @@
 [data-workspace] .composer-transfer svg { flex: none; }
 [data-workspace] .composer-aim-name { display: flex; align-items: center; gap: 5px; flex: 1 1 auto; min-width: 0; }
 [data-workspace] .composer-aim-wrap { display: flex; align-items: center; gap: 7px; flex: 1 1 auto; min-width: 0; }
-[data-workspace] .composer-aim-badge { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 500; color: var(--color-muted); white-space: nowrap; }
+[data-workspace] .composer-aim-badge { flex: none; display: inline-flex; align-items: center; height: 18px; color: var(--color-muted); }
 [data-workspace] .composer-aim-row { display: flex; align-items: center; flex: 1 1 auto; min-width: 0; }
 [data-workspace] .composer-aim-row:empty { display: none; }
 [data-workspace] .composer-aim-rowcopy { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; }
@@ -33,7 +33,6 @@
 /* Opened, what stands beside the words stays on their first line. */
 [data-workspace] .composer-aim:has(.composer-aim-words[aria-expanded="true"]) { align-items: flex-start; padding-block: 5px; }
 [data-workspace] .composer-aim:has(.composer-aim-words[aria-expanded="true"]) :is(.composer-aim-wrap, .composer-aim-row, .composer-aim-rowcopy) { align-items: flex-start; }
-[data-workspace] .composer-aim:has(.composer-aim-words[aria-expanded="true"]) .composer-aim-badge { line-height: 18px; }
 [data-workspace] .composer-aim:has(.composer-aim-words[aria-expanded="true"]) > .composer-aim-clear { margin-block: -2px; }
 
 [data-workspace] .composer-ask { min-width: 0; margin-bottom: calc(-1 * var(--model-row-gap, 9px)); padding: 10px 12px 11px;
