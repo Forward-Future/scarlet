@@ -412,6 +412,25 @@ it("keeps checking healthy devices during a catalog failure and honors manual re
   expect(reads(catalog)).toBe(3);
 });
 
+it("refreshes the library once when a failed move restores its original", async () => {
+  vi.useFakeTimers();
+  const path = "/api/devices/moves/" + here.id;
+  const move: ProjectMove = { id: "m1", projectId: PRJ, destination: studio.id, state: "finishing", copied: 10, total: 10 };
+  fetchState.moves.set(path, [move]);
+  const refresh = vi.fn();
+  function Probe() {
+    useProjectMoves([here.id], refresh);
+    return null;
+  }
+  await act(async () => root.render(<Probe />));
+  expect(refresh).not.toHaveBeenCalled();
+  fetchState.moves.set(path, [{ ...move, state: "failed" }]);
+  await act(async () => { window.dispatchEvent(new CustomEvent("scarlet:device-change", { detail: "devices.updated" })); });
+  expect(refresh).toHaveBeenCalledTimes(1);
+  await advance(5000);
+  expect(refresh).toHaveBeenCalledTimes(1);
+});
+
 it("keeps live transfers fast while one source fails and preserves its last known move", async () => {
   vi.useFakeTimers();
   const local = "/api/devices/moves/" + here.id, remote = "/api/devices/moves/" + studio.id;

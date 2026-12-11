@@ -9,6 +9,7 @@ import { engineIsAlive, type Ctx } from "../context.js";
 import { conflict } from "../errors.js";
 import { editorFirst } from "./editorFirst.js";
 import { sweepLeftovers } from "./leftovers.js";
+import { hasDependentMediaLinks } from "./mediaPath.js";
 import { invalidateProjectSize } from "./projectSize.js";
 import { activeProjectUpload } from "./youtubePublish.js";
 
@@ -303,15 +304,29 @@ export async function storageProjects(ctx: Ctx): Promise<StorageProject[]> {
   return result;
 }
 
+/** Permanent deletion would remove another project's source or the only confirmed copy of a move.
+ * Trash cleanup also runs before device linking starts, including on libraries where it has never run. */
+export function purgeBlockReason(ctx: Ctx, id: string, removing?: ReadonlySet<string>): string | undefined {
+  if (ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='linked_outgoing'").get() &&
+      ctx.db.prepare("SELECT 1 FROM linked_outgoing WHERE project=? AND state='finishing'").get(id)) {
+    return "The other computer hasn’t confirmed this move yet. Reconnect it before deleting the original.";
+  }
+  if (hasDependentMediaLinks(ctx, id, undefined, removing)) return "Another project still uses media in this folder. Relink that media before deleting the project.";
+}
+
 /** `sourceMissing` is what `missingSource` said of the project, asked before the transaction this check runs in. */
 export function validateSelection(
   ctx: Ctx,
   selected: StorageSelection,
   sourceMissing = false,
-  opts?: { allowBusy?: boolean },
+  opts?: { allowBusy?: boolean; removing?: ReadonlySet<string> },
 ) {
   const current = ctx.db.prepare("SELECT deleted_at FROM projects WHERE id=?").get(selected.id) as { deleted_at: string | null } | undefined;
   if (!current || current.deleted_at !== selected.deletedAt) throw conflict("storage_changed", "The project changed. Rescan storage.");
+  if (selected.deletedAt) {
+    const reason = purgeBlockReason(ctx, selected.id, opts?.removing);
+    if (reason) throw conflict("storage_protected", reason);
+  }
   if (!(opts?.allowBusy && selected.deletedAt !== null) && projectBusy(ctx, selected.id)) {
     throw conflict("storage_busy", "Scarlet is working. Try again after the current jobs finish.");
   }

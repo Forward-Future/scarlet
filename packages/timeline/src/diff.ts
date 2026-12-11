@@ -5,7 +5,7 @@
  */
 import type { TimeRange } from "./schemaBase.js";
 import type { Clip, Timeline, Track } from "./timelineSchema.js";
-import { clipEnd, timelineDuration } from "./time.js";
+import { clipEnd, pictureOrder, timelineDuration } from "./time.js";
 import { changedSpots, type ChangedSpot } from "./rebase.js";
 import { sameJson } from "./ids.js";
 
@@ -75,7 +75,8 @@ export function diffTimelines(before: Timeline, after: Timeline, fps = 30): Time
       clips.push({ type: "movedTrack", fromTrackId: trackId, toTrackId: nb.trackId, before: clip, after: nb.clip });
       continue;
     }
-    const fields = changedFields(clip as Record<string, unknown>, nb.clip as Record<string, unknown>);
+    // Layer numbers can shift to preserve a stack across a split. Compare the resulting order below.
+    const fields = changedFields(clip as Record<string, unknown>, nb.clip as Record<string, unknown>).filter(k => k !== "pictureLayer");
     if (fields.length) {
       clips.push({ type: "modified", trackId, before: clip, after: nb.clip, fields });
     }
@@ -98,7 +99,7 @@ export function diffTimelines(before: Timeline, after: Timeline, fps = 30): Time
       const { clips: _b, ...rb } = nt;
       const fields = changedFields(ra as Record<string, unknown>, rb as Record<string, unknown>);
       if (reordered.has(id)) fields.push("track order");
-      if (reorderedIds(t.clips, nt.clips).length) fields.push("clip order");
+      if (reorderedIds(pictureOrder(t.clips), pictureOrder(nt.clips)).length) fields.push("clip order");
       if (fields.length) tracks.push({ type: "trackModified", trackId: id, fields });
     }
   }

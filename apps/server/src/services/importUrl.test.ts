@@ -143,3 +143,12 @@ it("downloads over plain HTTP from a public address given as a number, pinned to
   expect(lookup).not.toHaveBeenCalled();
   expect(get).not.toHaveBeenCalled();
 });
+
+it("sends the strong validator with the range and drops both on a full restart", async () => {
+  publicHost();
+  publicResponse(416, {});
+  publicResponse(200, {});
+  await downloadImport(new URL("https://media.example/clip"), undefined, 42, '"recording"');
+  expect(vi.mocked(get).mock.calls.map(call => (call[1] as { headers?: unknown }).headers))
+    .toEqual([{ Range: "bytes=42-", "If-Range": '"recording"' }, undefined]);
+});

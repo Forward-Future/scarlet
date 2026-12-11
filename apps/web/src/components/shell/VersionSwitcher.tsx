@@ -59,7 +59,7 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
   const [busy, setBusy] = useState(false);
   const [menuErr, setMenuErr] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ current: string; draft: string } | null>(null);
-  const [deleting, setDeleting] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<{ name: string; branchId?: string } | null>(null);
   const [helpHover, setHelpHover] = useState(false);
   const [helpFocus, setHelpFocus] = useState(false);
   const [helpPinned, setHelpPinned] = useState(false);
@@ -79,7 +79,7 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
   const list = useMemo(() => {
     const raw = branches?.length
       ? branches
-      : project ? [{ name: activeName, head: project.head, settings: project.settings }] : [];
+      : project ? [{ name: activeName, branchId: project.branchId, head: project.head, settings: project.settings }] : [];
     return [...raw].sort((a, b) => {
       if (a.name === "main" && b.name !== "main") return -1;
       if (b.name === "main" && a.name !== "main") return 1;
@@ -351,7 +351,7 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
                               onClick={e => {
                                 e.stopPropagation();
                                 setMenuOpen(false);
-                                setDeleting(item.name);
+                                setDeleting({ name: item.name, branchId: item.branchId });
                               }}
                             >
                               <Icon name="trash" size={12} />
@@ -395,15 +395,14 @@ export function VersionSwitcher({ onSwitched }: { onSwitched?: () => void }) {
       <ConfirmDialog
         open={deleting !== null}
         onClose={() => setDeleting(null)}
-        title={deleting ? `Delete “${versionDisplayName(deleting)}”?` : ""}
-        body={deleting ? `This removes the “${versionDisplayName(deleting)}” mix and its timeline edits. Your other mixes and imported footage stay untouched.` : ""}
+        title={deleting ? `Delete “${versionDisplayName(deleting.name)}”?` : ""}
+        body={deleting ? `This removes the “${versionDisplayName(deleting.name)}” mix and its timeline edits. Your other mixes and imported footage stay untouched.` : ""}
         confirmLabel="Delete mix"
         danger
         onConfirm={async () => {
           if (!deleting) return;
-          const target = deleting;
           player.pause();
-          await deleteBranch(target);
+          await deleteBranch(deleting.name, deleting.branchId);
           onSwitched?.();
         }}
       />

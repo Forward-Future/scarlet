@@ -4,6 +4,8 @@ import { appLog } from "../../lib/appLog";
 import { clock } from "../../lib/format";
 import { blurOnPointerClick, isInEditableElement } from "../../lib/hotkeys";
 import { player } from "../../lib/player";
+import { draftPartKey } from "../../stores/draftParts";
+import { useUiStore } from "../../stores/ui";
 import { usePlayerStore } from "../../stores/player";
 import { usePictureMarksStore, type MarkedFrame } from "../../stores/pictureMarks";
 import { formatBinding, matchesShortcut, useShortcutsStore, type ShortcutActionId } from "../../stores/shortcuts";
@@ -87,8 +89,9 @@ const DRAG_MIN = 0.002;
  * The marks ride on the next message, as a file dropped on the box does, and show on the picture whenever the player rests on their frame.
  */
 export function PictureMarks({ projectId, version, mediaId, fps }: { projectId: string; version?: string; mediaId?: string; fps: number }) {
-  const frame = usePictureMarksStore(s => s.byProject[projectId]);
-  const marking = usePictureMarksStore(s => s.marking === projectId);
+  const draftKey = useUiStore(s => draftPartKey(projectId, s.draftOwner));
+  const frame = usePictureMarksStore(s => s.byProject[draftKey]);
+  const marking = usePictureMarksStore(s => s.marking === draftKey);
   const tool = usePictureMarksStore(s => s.tool);
   const playing = usePlayerStore(s => s.playing);
   const onFrame = usePlayerStore(s => !!frame && Math.abs(player.mediaTime(s.time) - frame.time) < 0.5 / Math.max(1, fps));
@@ -129,13 +132,13 @@ export function PictureMarks({ projectId, version, mediaId, fps }: { projectId: 
     return usePlayerStore.subscribe((state) => {
       if (state.time === last) return;
       last = state.time;
-      const current = usePictureMarksStore.getState().byProject[projectId];
+      const current = usePictureMarksStore.getState().byProject[draftKey];
       if (!current || Math.abs(player.mediaTime(state.time) - current.time) >= 0.5 / Math.max(1, fps)) {
         usePictureMarksStore.getState().stop("seek");
       }
     });
-  }, [marking, projectId, fps]);
-  useEffect(() => () => { if (usePictureMarksStore.getState().marking === projectId) usePictureMarksStore.getState().stop("leave"); }, [projectId]);
+  }, [marking, draftKey, fps]);
+  useEffect(() => () => { if (usePictureMarksStore.getState().marking === draftKey) usePictureMarksStore.getState().stop("leave"); }, [draftKey]);
 
   // While marking (or dragging a mark, or right after moving one on the paused frame), its keys come first, unless the
   // editor is typing: Esc cancels a drag or leaves, ⌘Z takes the last mark off or puts a moved mark back, D B P pick the tool.
@@ -162,12 +165,12 @@ export function PictureMarks({ projectId, version, mediaId, fps }: { projectId: 
       } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
         const store = usePictureMarksStore.getState();
         // While marking, ⌘Z is always the marks': with none left to take back it does nothing, rather than undo an edit.
-        if (marking) store.undo(projectId);
+        if (marking) store.undo(draftKey);
         else {
           // Off marking, it is theirs only to put back a mark just moved on the paused frame.
-          const canUndo = (store.byProject[projectId]?.marks.length ?? 0) > 0 || (store.past[projectId]?.length ?? 0) > 0;
+          const canUndo = (store.byProject[draftKey]?.marks.length ?? 0) > 0 || (store.past[draftKey]?.length ?? 0) > 0;
           if (e.altKey || overlayOpen() || !canUndo || !movedOutsideMarking) return;
-          store.undo(projectId);
+          store.undo(draftKey);
           setMovedOutsideMarking(n => Math.max(0, n - 1));
         }
         did = "undo";
@@ -180,11 +183,11 @@ export function PictureMarks({ projectId, version, mediaId, fps }: { projectId: 
       e.preventDefault();
       e.stopImmediatePropagation();
       // The key goes no further, so nothing after it hears or logs it: it is said here.
-      appLog("marks", "key", { key: did === "undo" ? "mod+z" : e.key, did, tool, count: usePictureMarksStore.getState().byProject[projectId]?.marks.length ?? 0 });
+      appLog("marks", "key", { key: did === "undo" ? "mod+z" : e.key, did, tool, count: usePictureMarksStore.getState().byProject[draftKey]?.marks.length ?? 0 });
     };
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
-  }, [marking, drag, movedOutsideMarking, projectId]);
+  }, [marking, drag, movedOutsideMarking, draftKey]);
 
   if (!frame || !sameVideo || !(marking || (onFrame && !playing && frame.marks.length))) return null;
 
@@ -242,7 +245,7 @@ export function PictureMarks({ projectId, version, mediaId, fps }: { projectId: 
           setDrag({ index: move.index, mark: translateMark(move.origin, dx, dy) });
           return;
         }
-        if (!marking || usePictureMarksStore.getState().marking !== projectId) return;
+        if (!marking || usePictureMarksStore.getState().marking !== draftKey) return;
         const line = drawing.current;
         if (!line || line.id !== e.pointerId) return;
         const point = at(e);
@@ -258,13 +261,13 @@ export function PictureMarks({ projectId, version, mediaId, fps }: { projectId: 
           setDrag(undefined);
           const [dx, dy] = dragDelta(move, e);
           if (move.moved || Math.hypot(dx, dy) >= DRAG_MIN) {
-            usePictureMarksStore.getState().replace(projectId, move.index, translateMark(move.origin, dx, dy));
+            usePictureMarksStore.getState().replace(draftKey, move.index, translateMark(move.origin, dx, dy));
             if (!marking) setMovedOutsideMarking(n => n + 1);
             appLog("marks", "move", { kind: move.origin.kind, count: frame.marks.length, frame: frame.time });
           }
           return;
         }
-        if (!marking || usePictureMarksStore.getState().marking !== projectId) {
+        if (!marking || usePictureMarksStore.getState().marking !== draftKey) {
           drawing.current = undefined;
           setLive(undefined);
           return;
@@ -275,8 +278,8 @@ export function PictureMarks({ projectId, version, mediaId, fps }: { projectId: 
         setLive(undefined);
         const mark = shape(line.start, [...line.points, at(e)]);
         if (mark) {
-          usePictureMarksStore.getState().add(projectId, mark);
-          appLog("marks", "add", { kind: mark.kind, count: usePictureMarksStore.getState().byProject[projectId]?.marks.length ?? 0, frame: frame.time });
+          usePictureMarksStore.getState().add(draftKey, mark);
+          appLog("marks", "add", { kind: mark.kind, count: usePictureMarksStore.getState().byProject[draftKey]?.marks.length ?? 0, frame: frame.time });
         }
       }}
       onPointerCancel={() => {
@@ -296,10 +299,11 @@ export function PictureMarks({ projectId, version, mediaId, fps }: { projectId: 
  * marked and how many marks it has ("0:07 · 2 marks").
  */
 export function PictureMarkTools({ projectId, enabled, onStart }: { projectId: string; enabled: boolean; onStart: () => void }) {
-  const marking = usePictureMarksStore(s => s.marking === projectId);
+  const draftKey = useUiStore(s => draftPartKey(projectId, s.draftOwner));
+  const marking = usePictureMarksStore(s => s.marking === draftKey);
   const tool = usePictureMarksStore(s => s.tool);
-  const count = usePictureMarksStore(s => s.byProject[projectId]?.marks.length ?? 0);
-  const frameTime = usePictureMarksStore(s => s.byProject[projectId]?.time);
+  const count = usePictureMarksStore(s => s.byProject[draftKey]?.marks.length ?? 0);
+  const frameTime = usePictureMarksStore(s => s.byProject[draftKey]?.time);
   const [hovered, setHovered] = useState<MarkToolTip>();
   const [focused, setFocused] = useState<MarkToolTip>();
   const tipId = useId();
@@ -348,12 +352,12 @@ export function PictureMarkTools({ projectId, enabled, onStart }: { projectId: s
       <span {...wrap(ACTIONS.undo)}>
         <button type="button" className="picture-mark-tool" aria-label="Undo" disabled={!count}
           aria-describedby={tip?.id === ACTIONS.undo.id ? tipId : undefined} {...focusProps(ACTIONS.undo)}
-          onClick={e => { blurOnPointerClick(e); store.undo(projectId); }}><Icon name="undo" size={15} /></button>
+          onClick={e => { blurOnPointerClick(e); store.undo(draftKey); }}><Icon name="undo" size={15} /></button>
       </span>
       <span {...wrap(ACTIONS.clear)}>
         <button type="button" className="picture-mark-tool" aria-label="Clear marks" disabled={!count}
           aria-describedby={tip?.id === ACTIONS.clear.id ? tipId : undefined} {...focusProps(ACTIONS.clear)}
-          onClick={e => { blurOnPointerClick(e); store.clear(projectId); }}><Icon name="x" size={15} /></button>
+          onClick={e => { blurOnPointerClick(e); store.clear(draftKey); }}><Icon name="x" size={15} /></button>
       </span>
       {/* Which frame is marked and how many marks it has, while it is being marked or holds any. */}
       {frameTime !== undefined && (marking || count > 0) && <span className="picture-mark-status" aria-live="polite">
@@ -380,18 +384,20 @@ export function marksTakeEscape(e: KeyboardEvent) {
 
 /** Reopen a saved mark after the workspace has mounted the version it belongs to. */
 export function reopenMarkedFrame(projectId: string, frame: MarkedFrame) {
+  const draftKey = draftPartKey(projectId, useUiStore.getState().draftOwner);
   player.pause();
   player.seek(player.viewTime(frame.time), true);
-  usePictureMarksStore.getState().start(projectId, frame);
+  usePictureMarksStore.getState().start(draftKey, frame);
 }
 
 /** Mark the frame under the playhead, or go back to the frame already marked. M, or a tool over the picture. */
 export function toggleMarking(projectId: string, at: Omit<MarkedFrame, "marks">) {
+  const draftKey = draftPartKey(projectId, useUiStore.getState().draftOwner);
   const store = usePictureMarksStore.getState();
-  if (store.marking === projectId) return store.stop("toggle");
+  if (store.marking === draftKey) return store.stop("toggle");
   // A video that was playing has run on past the frame by the time it stops: it goes back to the frame marked.
   const wasPlaying = usePlayerStore.getState().playing;
   player.pause(true);
-  const frame = store.start(projectId, at);
+  const frame = store.start(draftKey, at);
   if (wasPlaying || Math.abs(frame.time - at.time) > 1e-6) player.seek(player.viewTime(frame.time), true);
 }

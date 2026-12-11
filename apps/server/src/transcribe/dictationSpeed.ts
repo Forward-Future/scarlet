@@ -25,9 +25,9 @@ export class DictationSpeed {
   /** Whether the large model has shown it is too slow for dictation here. */
   get largeTooSlow() { return !!this.state.tooSlow; }
 
-  /** One dictation the large model read on the CPU, and how long Whisper took. */
+  /** Record the CPU reading immediately. The returned promise settles after all queued disk writes. */
   noteLarge(ms: number) {
-    if (this.state.tooSlow || !(ms >= 0)) return;
+    if (this.state.tooSlow || !(ms >= 0)) return this.saving;
     const slowRuns = ms > SLOW_MS ? (this.state.slowRuns ?? 0) + 1 : 0;
     const tooSlow = slowRuns >= SLOW_RUNS;
     this.state = { slowRuns, lastMs: Math.round(ms), ...(tooSlow && { tooSlow }) };
@@ -35,6 +35,7 @@ export class DictationSpeed {
     // One write at a time, each of the latest state, so overlapping readings never interleave in the file.
     const file = this.file;
     if (file) this.saving = this.saving.then(() => save(file, this.state)).catch(() => {});
+    return this.saving;
   }
 }
 

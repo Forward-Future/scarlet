@@ -13,7 +13,7 @@
  * there, and with almost none it stays a straight cut. `joins` says what each join got, for the tool to report.
  */
 import { firstIndexBy } from "./intervals.js";
-import { clipEnd, JOIN_SLACK, meets, sourceAt, sourceToTimeline } from "./time.js";
+import { clipEnd, pictureOrder, JOIN_SLACK, meets, sourceAt, sourceToTimeline } from "./time.js";
 import type {
   Clip, ColorClip, MediaClip, Timeline, Transition, TransitionDirection, TransitionPackMode, TransitionType,
 } from "./timelineSchema.js";
@@ -300,7 +300,7 @@ export function planTransitions(timeline: Timeline, media: ReadonlyMap<string, T
     if (track.kind !== "video" || !track.clips.some(c => c.kind === "media" && c.transitionIn && c.enabled !== false)) return track;
     const before = new Map<string, Clip>();
     const after = new Map<string, Clip>();
-    const clips = track.clips.filter(c => c.enabled !== false);
+    const clips = pictureOrder(track.clips).filter(c => c.enabled !== false);
     // The clip a transition moves from is the picture that ends at its join, wherever it is stored: footage or a colour.
     const pictures = clips.map((c, i) => ({ c, i, end: clipEnd(c) })).filter(p => p.c.kind !== "caption").sort((a, b) => a.end - b.end);
     const endingAt = (at: number, clip: Clip) => {

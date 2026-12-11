@@ -71,15 +71,22 @@ export class ProjectMoves {
   private explicitCancel = new Set<string>();
   private writing = new Set<string>();
   private finishing = new Set<string>();
+  private discarding = new Set<string>();
   constructor(private links: DeviceLinks) {
     const { db, shutdown } = links.ctx;
     db.exec(`CREATE TABLE IF NOT EXISTS linked_outgoing (id TEXT PRIMARY KEY, project TEXT NOT NULL, peer TEXT NOT NULL, state TEXT NOT NULL);
       CREATE UNIQUE INDEX IF NOT EXISTS linked_one_move ON linked_outgoing(project);
+      CREATE TABLE IF NOT EXISTS linked_move_discards (id TEXT PRIMARY KEY, peer TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS linked_incoming (id TEXT PRIMARY KEY, peer TEXT NOT NULL, project TEXT NOT NULL, target TEXT NOT NULL,
         state TEXT NOT NULL, names TEXT NOT NULL, updated INTEGER NOT NULL, origin_checked INTEGER NOT NULL DEFAULT 1);
       CREATE TABLE IF NOT EXISTS linked_parts (transfer TEXT NOT NULL, part INTEGER NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(transfer,part))`);
     ensureColumn(db,"linked_outgoing","worker","ALTER TABLE linked_outgoing ADD COLUMN worker INTEGER");
     ensureColumn(db,"linked_incoming","bytes","ALTER TABLE linked_incoming ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0");
+    // Older engines kept cleanup in the active move slot, blocking another move while that peer was offline.
+    db.transaction(() => {
+      db.exec(`INSERT OR IGNORE INTO linked_move_discards SELECT id,peer FROM linked_outgoing WHERE state='discard';
+        DELETE FROM linked_outgoing WHERE state='discard'`);
+    }, "immediate")();
     if (links.ctx.inheritedEnginePid) {
       db.prepare("UPDATE linked_outgoing SET worker=NULL WHERE worker=?").run(process.pid);
     }
@@ -113,18 +120,27 @@ export class ProjectMoves {
   }
   cancel(id: string, onlyDestination?: string) {
     const job = this.jobs.get(id);
-    if (onlyDestination && job && job.state.destination !== onlyDestination) throw forbidden("That move belongs to another computer.");
-    this.explicitCancel.add(id);
-    if (job?.state.state === "copying") {
-      job.controller.abort();
-      if (!this.copying.has(id)) {
+    const row = this.ctx.db.prepare("SELECT peer FROM linked_outgoing WHERE id=? AND state='copying'").get(id) as { peer: string } | undefined;
+    const peer = row?.peer ?? job?.state.destination;
+    if (onlyDestination && peer && peer !== onlyDestination) throw forbidden("That move belongs to another computer.");
+    if (row && this.queueDiscard(id)) {
+      if (job) {
         job.state.state = "cancelled";
-        this.ctx.db.prepare("UPDATE linked_outgoing SET state='discard' WHERE id=?").run(id);
-        void rm(this.outgoingMetaPath(id), { force: true }).catch(() => {});
-        void this.discardRemote(id, job.state.destination);
+        if (this.copying.has(id)) this.explicitCancel.add(id);
+        job.controller.abort();
       }
+      if (!this.copying.has(id)) void this.discardRemote(id, row.peer);
     }
     return {ok:true};
+  }
+  /** Release the project immediately. A remote cleanup is owed by transfer id, independent of the next move. */
+  private queueDiscard(id: string): boolean {
+    const db = this.ctx.db;
+    return db.transaction(() => {
+      db.prepare(`INSERT OR IGNORE INTO linked_move_discards
+        SELECT id,peer FROM linked_outgoing WHERE id=? AND state IN ('copying','discard')`).run(id);
+      return Boolean(db.prepare("DELETE FROM linked_outgoing WHERE id=? AND state IN ('copying','discard')").run(id).changes);
+    }, "immediate")();
   }
   private async reuseExisting(
     job: ProjectMove,
@@ -321,12 +337,14 @@ export class ProjectMoves {
       signal.throwIfAborted();
       this.ctx.db.transaction(() => {
         if (digest(JSON.stringify(projectRows(this.ctx, projectId))) !== revision) throw new Error("The project changed during the move. Try again.");
+        // A different engine can cancel a resumed copy before it enters this transaction.
+        if (!this.ctx.db.prepare("UPDATE linked_outgoing SET state='finishing' WHERE id=? AND state='copying'").run(id).changes)
+          throw new Error("The move was cancelled.");
         this.ctx.repos.projects.softDelete(projectId);
-        this.ctx.db.prepare("UPDATE linked_outgoing SET state='finishing' WHERE id=?").run(id);
       }, "immediate")();
-      await rm(this.outgoingMetaPath(id), { force: true }).catch(() => {});
       job.state = "finishing";
       job.phase = "finishing";
+      await rm(this.outgoingMetaPath(id), { force: true }).catch(() => {});
       this.ctx.stopMedia(projectId, true);
       await this.finish(job);
     } catch (error) {
@@ -345,26 +363,50 @@ export class ProjectMoves {
       this.explicitCancel.delete(id);
       job.state = cancelled || signal.aborted ? "cancelled" : "failed";
       if (!cancelled && !signal.aborted) job.error = error instanceof Error ? error.message : "The project could not be moved.";
-      this.ctx.db.prepare("UPDATE linked_outgoing SET state='discard' WHERE id=?").run(id);
-      await rm(this.outgoingMetaPath(id), { force: true }).catch(() => {});
-      await this.discardRemote(id, destination);
+      if (cancelled || this.queueDiscard(id)) await this.discardRemote(id, destination);
     } finally {
       this.copying.delete(job.id);
     }
   }
   private async discardRemote(id:string, peer:string) {
+    if (this.discarding.has(id)) return;
+    this.discarding.add(id);
     try {
+      await rm(this.outgoingMetaPath(id), { force: true });
       const res = await this.links.request(peer,"/move/" + id + "/discard",{method:"POST",signal:AbortSignal.timeout(4000)});
-      if (res.ok || res.status === 404) this.ctx.db.prepare("DELETE FROM linked_outgoing WHERE id=? AND state='discard'").run(id);
+      if (res.ok || res.status === 404) this.ctx.db.prepare("DELETE FROM linked_move_discards WHERE id=?").run(id);
       await res.body?.cancel();
     } catch { /* Retry after reconnection. */ }
+    finally { this.discarding.delete(id); }
   }
   private async finish(job: ProjectMove) {
     if (this.finishing.has(job.id)) return;
     this.finishing.add(job.id);
     try {
-      await readReply(await this.links.request(job.destination, "/move/" + job.id + "/commit",{method:"POST",signal:AbortSignal.timeout(60000)}));
-      this.ctx.db.prepare("DELETE FROM linked_outgoing WHERE id=?").run(job.id);
+      const response = await this.links.request(job.destination, "/move/" + job.id + "/commit",{method:"POST",signal:AbortSignal.timeout(60000)});
+      if (response.status === 404) {
+        // An older receiver may have expired the sealed transfer. Only a reply from the peer is definitive.
+        // Keep the journal if a legacy purge already removed the rows, so its leftover folder stays protected.
+        await response.body?.cancel();
+        const db = this.ctx.db;
+        const restored = db.transaction(() => {
+          if (!db.prepare("SELECT 1 FROM projects WHERE id=?").get(job.projectId)) return false;
+          if (!db.prepare("DELETE FROM linked_outgoing WHERE id=? AND state='finishing'").run(job.id).changes) return false;
+          db.prepare("UPDATE projects SET deleted_at=NULL WHERE id=?").run(job.projectId);
+          db.prepare("INSERT OR IGNORE INTO linked_move_discards VALUES (?,?)").run(job.id, job.destination);
+          return true;
+        }, "immediate")();
+        if (restored) {
+          job.state = "failed";
+          job.error = "The other computer lost the transfer. The original is back on this computer. Try moving it again.";
+          this.ctx.bus.publish({ type: "devices.updated" });
+          await this.discardRemote(job.id, job.destination);
+        }
+        return;
+      }
+      const receipt = await readReply<{ projectId: string }>(response);
+      Id.parse(receipt.projectId);
+      this.ctx.db.prepare("DELETE FROM linked_outgoing WHERE id=? AND state='finishing'").run(job.id);
       await rm(this.outgoingMetaPath(job.id), { force: true }).catch(() => {});
       job.state = "done";
     } finally { this.finishing.delete(job.id); }
@@ -378,15 +420,12 @@ export class ProjectMoves {
         if (!this.jobs.has(r.id)) this.jobs.set(r.id,{state:job,controller:new AbortController()});
         await this.finish(job).catch(() => {});
       } else if (r.state === "discard") {
-        await rm(this.outgoingMetaPath(r.id), { force: true }).catch(() => {});
-        await this.discardRemote(r.id,r.peer);
+        this.queueDiscard(r.id);
       } else if (r.state === "copying") {
         if (this.copying.has(r.id)) continue;
         if (r.worker && engineIsAlive(this.ctx, r.worker)) continue;
         if (!this.ctx.repos.projects.header(r.project)) {
-          this.ctx.db.prepare("UPDATE linked_outgoing SET state='discard' WHERE id=?").run(r.id);
-          await rm(this.outgoingMetaPath(r.id), { force: true }).catch(() => {});
-          await this.discardRemote(r.id, r.peer);
+          this.queueDiscard(r.id);
           continue;
         }
         const claimed = this.ctx.db.prepare("UPDATE linked_outgoing SET worker=? WHERE id=? AND state='copying' AND worker IS ?")
@@ -401,8 +440,18 @@ export class ProjectMoves {
         void this.copy(state, controller.signal);
       }
     }
-    for (const {id} of this.ctx.db.prepare("SELECT id FROM linked_incoming WHERE state IN ('copying','sealed') AND updated<?").all(Date.now()-86400000) as {id:string}[])
-      if (!this.writing.has(id)) await this.drop(id);
+    for (const {id, peer} of this.ctx.db.prepare("SELECT * FROM linked_move_discards").all() as {id:string;peer:string}[]) {
+      if (!this.copying.has(id)) void this.discardRemote(id, peer);
+    }
+    // Once sealed the sender can already have trashed its original. Only commit or discard can release the stage.
+    const cutoff = Date.now() - 86400000;
+    const stale = this.ctx.db.prepare("SELECT id FROM linked_incoming WHERE state='copying' AND updated<?").all(cutoff) as {id:string}[];
+    for (const {id} of stale) {
+      // A later item may have resumed or sealed while we removed the previous one.
+      if (this.writing.has(id) || !this.ctx.db.prepare("SELECT 1 FROM linked_incoming WHERE id=? AND state='copying' AND updated<?").get(id, cutoff)) continue;
+      this.writing.add(id);
+      try { await this.drop(id); } finally { this.writing.delete(id); }
+    }
   }
   private async drop(id:string) {
     await rm(this.stage(id),{recursive:true,force:true});
@@ -504,7 +553,8 @@ export class ProjectMoves {
           }
           throw conflict("move_state", "This step of the move is already complete or unavailable.");
         }
-        const active = db.prepare("SELECT COUNT(*) n, COALESCE(SUM(bytes), 0) reserved FROM linked_incoming WHERE state<>'done'").get() as { n: number; reserved: number };
+        // Sealed files already count against available disk space and no longer need an active copy slot.
+        const active = db.prepare("SELECT COUNT(*) n, COALESCE(SUM(bytes), 0) reserved FROM linked_incoming WHERE state='copying'").get() as { n: number; reserved: number };
         if (active.n >= MAX_CONCURRENT_INCOMING) throw conflict("move_busy", "Too many project transfers are already in progress.");
         const m = Manifest.parse(JSON.parse(text));
         if (m.files.length > filesLimit || new Set(m.files.map(f => relativeFile(f.name))).size !== m.files.length) throw new Error("Invalid list of project files.");
@@ -532,8 +582,12 @@ export class ProjectMoves {
       }
       if (!record) throw notFound("Transfer");
       if (action === "commit" && req.method === "POST" && record.state === "done") return Response.json({projectId:record.target});
-      if (action === "discard" && req.method === "POST" && record.state !== "done") { await this.drop(id); return Response.json({ok:true}); }
+      if (action === "discard" && req.method === "POST") {
+        if (record.state !== "done") await this.drop(id);
+        return Response.json({ok:true});
+      }
       const dir = this.stage(id);
+      if (action === "commit" && record.state === "sealed" && !existsSync(join(dir, "manifest.json"))) throw notFound("Transfer");
       const m = JSON.parse(readFileSync(join(dir,"manifest.json"),"utf8")) as Manifest;
       const names = JSON.parse(record.names) as Record<string,string>;
       if (action === "reuse" && req.method === "POST" && record.state === "copying") {
@@ -614,11 +668,22 @@ export class ProjectMoves {
         // Exercise the real schema and constraints before the source can go to Trash.
         const validated = new Error("validated");
         try { db.transaction(() => { installRows(this.ctx,m,names); throw validated; }, "immediate")(); } catch(e) { if (e !== validated) throw e; }
-        db.prepare("UPDATE linked_incoming SET state='sealed', updated=? WHERE id=?").run(Date.now(), id);
+        db.prepare("UPDATE linked_incoming SET state='sealed', bytes=0, updated=? WHERE id=?").run(Date.now(), id);
         return Response.json({ok:true});
       }
       if (action === "commit" && req.method === "POST" && record.state === "sealed") {
         const target = checkedProjectDir(this.ctx,record.target), staged = inside(dir,"files");
+        // A delayed commit may follow a restart, including one just after the folder was renamed.
+        // Never acknowledge an empty replacement for lost footage. Let the sender restore before it discards.
+        const root = existsSync(staged) ? staged : target;
+        if (!existsSync(root)) throw notFound("Transfer");
+        for (const file of m.files) {
+          const info = await stat(inside(root, mappedTokens(file.name, names))).catch((error: NodeJS.ErrnoException) => {
+            if (error.code === "ENOENT") throw notFound("Transfer");
+            throw error;
+          });
+          if (!info.isFile() || info.size !== file.size) throw notFound("Transfer");
+        }
         mkdirSync(join(this.ctx.paths.root,"projects"),{recursive:true,mode:0o700});
         // Reuse the hashes this computer measured during transfer for video-folder deduplication.
         const parts = db.prepare("SELECT part, hash FROM linked_parts WHERE transfer=?").all(id) as {part:number; hash:string}[];

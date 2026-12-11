@@ -10,7 +10,7 @@ import {
 import { appLog, errorName } from "../../lib/appLog";
 import { activeDevice, api, errorMessage } from "../../lib/client";
 import { trackSave } from "../../lib/pendingSaves";
-import { useLocalText } from "../../lib/localChoice";
+import { draftText, useLocalText } from "../../lib/localChoice";
 import { desktop } from "../../lib/desktop";
 import { PICTURE_DONE } from "../../lib/exportJobs";
 import { fmtBytes, pct, remainingTimeLabel } from "../../lib/format";
@@ -76,7 +76,6 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
   const applyStatus = useYouTubeStore(s => s.applyStatus);
   const upload = useYouTubeStore(s => linkedHost ? undefined : s.uploads[current.id]);
   const uploading = isYouTubeUploadActive(upload?.phase);
-  const doneCurrent = upload?.phase === "done" && upload.context === context;
   const loadProjectUploads = useYouTubeStore(s => s.loadProjectUploads);
   const applyUpload = useYouTubeStore(s => s.applyUpload);
   const clearUpload = useYouTubeStore(s => s.clearUpload);
@@ -86,8 +85,15 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
   }>();
   // Only the editor's words are a draft. Rebuild automatic chapters and require fresh publication consent.
   const draftKey = `scarlet.youtubeDraft.v1/${current.id}/${project.branchId ?? project.branch ?? "main"}`;
-  const [editedDescription, setDescription] = useLocalText(draftKey + "/description");
-  const [editedTitle, setTitle] = useLocalText(draftKey + "/title");
+  const [editedDescription, writeDescription] = useLocalText(draftKey + "/description");
+  const [editedTitle, writeTitle] = useLocalText(draftKey + "/title");
+  // The engine keeps returning the last finished job after a restart. It can only consume its own draft.
+  const [submittedId, setSubmittedId] = useLocalText(draftKey + "/upload");
+  const completedDraft = upload?.phase === "done" && upload.id === submittedId;
+  const doneCurrent = upload?.phase === "done" && upload.context === context
+    && (completedDraft || (editedTitle === null && editedDescription === null));
+  const setTitle = (value: string) => { if (submittedId) setSubmittedId(null); writeTitle(value); };
+  const setDescription = (value: string) => { if (submittedId) setSubmittedId(null); writeDescription(value); };
   const title = (editedTitle ?? project.name.trim()).slice(0, 100);
   const forVersion = chapterResult?.projectId === current.id && chapterResult.version === version ? chapterResult : undefined;
   const chapters = forVersion?.response?.chapters ?? [];
@@ -143,12 +149,13 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
     && (!loadingChapters || manualDescription);
 
   useEffect(() => {
-    if (doneCurrent) {
-      setTitle(null);
-      setDescription(null);
-      setVisibility("private");
+    if (completedDraft) {
+      writeTitle(null);
+      writeDescription(null);
+      setSubmittedId(null);
     }
-  }, [doneCurrent, draftKey]);
+    if (doneCurrent) setVisibility("private");
+  }, [doneCurrent, completedDraft, draftKey]);
 
   const connectYouTube = async () => {
     if (!local || uploading || submitBusy) return;
@@ -196,6 +203,10 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
         visibility,
         quality: "delivery",
       }));
+      // Export can be closed and reopened while the acceptance response is in flight.
+      if (draftText(draftKey + "/title") === editedTitle && draftText(draftKey + "/description") === editedDescription) {
+        setSubmittedId(job.id);
+      }
       applyUpload(job);
     } catch (err) {
       setSubmitError(errorMessage(err));

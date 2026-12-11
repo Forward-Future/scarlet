@@ -8,7 +8,7 @@ import { duplicateClipId, WritableTimeline, Clip, Effect, Marker, Track, Timelin
 import type { CaptionClip } from "./timelineSchema.js";
 import { newId } from "./ids.js";
 import { firstIndexBy } from "./intervals.js";
-import { clipEnd, descendingCuts, findClipLocation, sourceAt } from "./time.js";
+import { clipEnd, descendingCuts, findClipLocation, pictureOrder, sourceAt } from "./time.js";
 
 /** Two times this close are the same instant: far under a sample, far over floating-point error. */
 const MEET = 1e-9;
@@ -216,6 +216,25 @@ function sortClips(track: Track) {
   track.clips.sort((a, b) => a.timelineIn - b.timelineIn);
 }
 
+// A time sort can put the new tail over a picture that covered the original.
+// Make room under that picture, keeping earlier layers below both halves. Include
+// the whole overlapping group so splitting a middle layer also preserves the bottom.
+function keepSplitLayer(track: Track, index: number, at: number) {
+  if (track.kind !== "video") return;
+  const original = track.clips[index]!;
+  const layer = original.pictureLayer ?? 0;
+  if (!track.clips.some((c, i) => i > index && (c.pictureLayer ?? 0) === layer && c.timelineIn < at && clipEnd(c) > at)) return;
+  const stack = pictureOrder(track.clips);
+  let start = original.timelineIn, end = clipEnd(original);
+  for (let i = stack.indexOf(original); i >= 0; i--) {
+    const clip = stack[i]!;
+    if (clip.timelineIn >= end || clipEnd(clip) <= start) continue;
+    clip.pictureLayer = (clip.pictureLayer ?? 0) - 1;
+    start = Math.min(start, clip.timelineIn);
+    end = Math.max(end, clipEnd(clip));
+  }
+}
+
 // Adds and property edits address clips by id. With fixed start times, sorting each touched
 // track once preserves the same stacking order at ties as sorting it after every operation.
 function clipBatch(tl: Timeline, ops: TimelineOp[]) {
@@ -413,6 +432,7 @@ function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId, batch
       }
       const rightId = op.newClipId ?? splitId();
       if (findClipLocation(tl, rightId)) throw new OpError(`clip ${rightId} already exists`, op);
+      keepSplitLayer(found.track, found.index, op.at);
       const [left, right] = splitClip(clip, op.at, rightId);
       found.track.clips.splice(found.index, 1, left, right);
       sortClips(found.track);

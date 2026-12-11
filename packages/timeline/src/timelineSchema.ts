@@ -171,6 +171,8 @@ const ClipBase = z.object({
   id: Id,
   /** Timeline position (seconds). */
   timelineIn: Seconds,
+  /** A split can put a later-starting piece underneath an earlier-starting picture on the same track. */
+  pictureLayer: z.number().int().optional(),
   /** Free-form label shown in the UI. */
   label: z.string().optional(),
   /** Soft-disable without removing. */

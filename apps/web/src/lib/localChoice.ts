@@ -18,7 +18,7 @@ function subscribe(listener: () => void) {
   return () => { listeners.delete(listener); };
 }
 
-function draftText(key: string) {
+export function draftText(key: string) {
   try { return readDraftValue(key) ?? null; } catch { return null; }
 }
 

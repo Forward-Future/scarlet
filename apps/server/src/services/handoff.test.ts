@@ -49,6 +49,25 @@ it("gives each source, generated solid and subtitle file a distinct name in the 
   }
 });
 
+it("preserves a solid's transparency in the actual PNG copied to other editors", async () => {
+  const root = await mkdtemp(join(tmpdir(), "scarlet-handoff-alpha-"));
+  try {
+    const ctx = { paths: { media: () => root, tmp: root }, log() {} } as unknown as Ctx;
+    const project = createProject("Handoff", { width: 64, height: 64 });
+    const timeline = emptyTimeline(project.id);
+    timeline.tracks[0]!.clips = [
+      { id: "solid", kind: "color", color: "#ff000080", timelineIn: 0, timelineOut: 1, enabled: true, opacity: 1 },
+    ];
+    const { files } = await buildHandoff(ctx, project, timeline, join(root, "Transfer"));
+    const still = files.find(file => file.path.endsWith(".png"));
+    if (!still || !("source" in still)) throw new Error("Expected a generated colour still");
+    const { stdout } = await runCapture(resolveFfmpeg(), [
+      "-v", "error", "-i", still.source, "-vf", "crop=1:1", "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1",
+    ]);
+    expect([...stdout]).toEqual([255, 0, 0, 128]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 it("reuses imported timecode and audio headers until a linked recording is replaced", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "scarlet-handoff-headers-")));
   const file = join(root, "camera.mov");

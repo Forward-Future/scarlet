@@ -25,14 +25,14 @@ import { getTranscriptionProvider, importTranscriptionPolicy } from "../transcri
 import { AnalysisCache } from "../services/analysisCache.js";
 import { transcriptReader } from "../services/transcriptReader.js";
 import { otherInputReader } from "../services/otherInput.js";
-import { afterAudioTrackChange } from "../services/audioTrackChange.js";
+import { publishMediaSelection } from "../services/audioTrackChange.js";
 import { sourceCacheStatuses, sourcePreviews, wantSourceProxy } from "../services/sourcePreviews.js";
 import { FrameCache, frameDecoder, frameGoesToGpu, framePriority, pictureLane, type PicturePriority } from "../services/pictureWork.js";
 import { previewPictures } from "../services/previewPictures.js";
 import { expandMediaPaths } from "../services/folderMedia.js";
 import { findAttachment } from "../services/graphics.js";
 import { filesOnTheWay } from "../services/filesOnTheWay.js";
-import { activeImportMap, deleteUrlImport, guardMediaUpload, ingestMedia, persistUrlImport, releaseUrlImport, removeProjectMedia, writeHashedFile } from "../services/ingest.js";
+import { activeImportMap, guardMediaUpload, importUrlRequest, ingestMedia, joinUrlImport, removeProjectMedia, writeHashedFile } from "../services/ingest.js";
 import { isOutOfDiskError } from "../services/diskSpace.js";
 import { isEditorMedia } from "../services/libraryMedia.js";
 import { resolveFolderVideo } from "../services/videoFolders.js";
@@ -157,17 +157,19 @@ export function mediaRoutes(ctx: Ctx) {
     const media = ctx.db.transaction(() => {
       requireProjectLocalPauseTarget(ctx, attempt, source.projectId);
       const current = requireMedia(ctx, source.id);
+      if (current.path !== source.path || current.storage !== source.storage || current.hasAudio !== source.hasAudio) {
+        throw conflict("media_changed", "This recording changed while Scarlet was checking its tracks. Open Media and choose again.");
+      }
       const { status, error, projectId: _p, ...rest } = current;
       const saved = ctx.repos.projects.putMedia(current.projectId, {
         ...rest,
         ...(streams && streams.length > 1 ? { audioStreams: streams } : {}),
         audioTrack: normalized,
       }, status, error);
-      ctx.bus.publish({ type: "media.updated", projectId: current.projectId, media: saved });
-      return { before: current, saved };
+      return publishMediaSelection(ctx, current, saved);
     }, "immediate")();
     // What was made from the old track is made again from the new one: its transcript and its previews.
-    await ctx.track(afterAudioTrackChange(ctx, media.before, { ...media.saved, projectId: media.before.projectId }), source.projectId);
+    if (media.refresh) await ctx.track(media.refresh(), source.projectId);
     return c.json({ media: ctx.repos.projects.getMedia(media.saved.id) ?? media.saved });
   });
 
@@ -452,7 +454,8 @@ export function mediaRoutes(ctx: Ctx) {
     if (importId) {
       for (let running = imports.get(key); running; running = imports.get(key)) {
         try {
-          return c.json({ media: await running }, 201);
+          const joined = body.url && !attempt ? joinUrlImport(running, body.url, c.req.raw.signal) : running;
+          return c.json({ media: await joined }, 201);
         } catch (error) {
           // The former window disconnected. A still-connected retry can take its place.
           if (!(error instanceof HttpError) || error.code !== "download_cancelled" || c.req.raw.signal.aborted) throw error;
@@ -492,19 +495,19 @@ export function mediaRoutes(ctx: Ctx) {
     }
     const source = sourcePath ? ({ type: "path", path: sourcePath, importId } as const) : ({ type: "url", url: body.url!, importId, signal: c.req.raw.signal } as const);
     const by = body.provenance ? { ...body.provenance, taskId: attempt?.taskId || undefined } : { by: "human" as const, name: c.var.user.name, createdAt: now() };
-    const persistUrl = source.type === "url" && !!importId && !attempt;
-    if (persistUrl) {
-      persistUrlImport(ctx, {
+    if (source.type === "url" && importId && !attempt) {
+      const media = await importUrlRequest(ctx, {
         cloudConsent: transcription.cloudConsent,
         importId,
         projectId: project.id,
-        url: body.url!,
+        url: source.url,
         name: sourceName,
         kind: body.kind,
         deferFormat: body.deferFormat,
         by,
         uploadedBy: c.var.user.id,
-      });
+      }, transcription, source.signal);
+      return c.json({ media }, 201);
     }
     const importing = ingestMedia(ctx, project, source, {
       name: sourceName, transcription, deferFormat: body.deferFormat, forceLibraryCopy, hideSourcePath,
@@ -512,15 +515,6 @@ export function mediaRoutes(ctx: Ctx) {
       kind: body.kind,
       by,
       uploadedBy: c.var.user.id,
-    }).then(media => {
-      if (persistUrl) deleteUrlImport(ctx, importId);
-      return media;
-    }, error => {
-      if (persistUrl) {
-        if (ctx.shutdown.aborted) releaseUrlImport(ctx, importId);
-        else deleteUrlImport(ctx, importId);
-      }
-      throw error;
     });
     if (importId) imports.set(key, importing);
     try {

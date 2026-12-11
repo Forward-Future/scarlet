@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { createProject } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "./app.js";
 import { accessToken } from "./auth.js";
+import { sweepLeftovers } from "./services/leftovers.js";
 import { purgeTrash } from "./services/trash.js";
 
 let workspace: ScarletApp;
@@ -269,6 +270,68 @@ it("logs what was cleared and what was removed for good, by project", async () =
   expect((await api("POST", "/storage/cleanup", { kind: "trash", projects: trashed })).status).toBe(200);
   expect(said()).toEqual([`[trash] removed 2 projects for good: ${trashed.map(p => p.id).join(", ")}`, "[trash] purged count=2"]);
 });
+it.each(["move", "legacy link"] as const)("protects a source needed by a %s during manual, forced and automatic cleanup", async kind => {
+  const { ctx } = workspace;
+  const file = join(ctx.paths.media(id), "med_camera.mp4");
+  writeFileSync(file, "original");
+  if (kind === "move") {
+    // Startup cleanup runs before DeviceLinks migrates the original schema, which had no worker column.
+    ctx.db.exec("CREATE TABLE linked_outgoing (id TEXT PRIMARY KEY, project TEXT, peer TEXT, state TEXT)");
+    ctx.db.prepare("INSERT INTO linked_outgoing VALUES ('move', ?, 'peer', 'finishing')").run(id);
+  } else {
+    const other = ctx.repos.projects.insert(createProject("Linked"));
+    ctx.repos.projects.putMedia(other.id, { id: "med_linked", name: "Camera", kind: "video",
+      storage: "linked", path: file, duration: 2 }, "ready");
+  }
+  ctx.repos.projects.softDelete(id);
+  const { deletedAt } = ctx.repos.projects.listDeleted()[0]!;
+  for (const force of [false, true]) {
+    const res = await api("POST", "/storage/cleanup", { kind: "trash", projects: [{ id, deletedAt }], force });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: { code: "storage_protected" } });
+  }
+  const expired = Date.parse(deletedAt) + 31 * 86_400_000;
+  expect(purgeTrash(ctx, expired)).toBe(0);
+  await settle();
+  expect(ctx.repos.projects.listDeleted()).toHaveLength(1);
+  expect(existsSync(file)).toBe(true);
+  // Even a previous engine that already removed the source's rows must leave its files alone.
+  ctx.repos.projects.remove(id);
+  ctx.db.prepare("INSERT INTO storage_purges VALUES (?)").run(id);
+  // Startup sweeps old med_* files before Trash recovery runs, when no media row is left to identify the original.
+  sweepLeftovers(ctx, expired);
+  expect(existsSync(file)).toBe(true);
+  purgeTrash(ctx, expired);
+  await settle();
+  expect(existsSync(file)).toBe(true);
+  if (kind === "move") ctx.db.exec("DELETE FROM linked_outgoing");
+  else ctx.db.exec("DELETE FROM media WHERE id = 'med_linked'");
+  purgeTrash(ctx, expired);
+  await settle();
+  expect(existsSync(file)).toBe(false);
+});
+
+it("can empty Trash with a legacy source and its dependent together, but rolls back a stale batch", async () => {
+  const { ctx } = workspace;
+  const other = ctx.repos.projects.insert(createProject("Linked"));
+  const path = join(ctx.paths.media(id), "camera.mp4");
+  writeFileSync(path, "original");
+  ctx.repos.projects.putMedia(other.id, { id: "med_linked", name: "Camera", kind: "video", storage: "linked", path }, "ready");
+  ctx.repos.projects.softDelete(id);
+  ctx.repos.projects.softDelete(other.id);
+  const deleted = ctx.repos.projects.listDeleted();
+  const owner = deleted.find(p => p.id === id)!;
+  const linked = deleted.find(p => p.id === other.id)!;
+  const empty = (projects: typeof deleted) => api("POST", "/storage/cleanup", { kind: "trash", projects });
+  expect((await empty([owner])).status).toBe(409);
+  expect((await empty([owner, { ...linked, deletedAt: "2000-01-01T00:00:00.000Z" }])).status).toBe(409);
+  expect(ctx.repos.projects.listDeleted()).toHaveLength(2);
+  expect(existsSync(path)).toBe(true);
+  expect((await empty([owner, linked])).status).toBe(200);
+  expect(ctx.repos.projects.listDeleted()).toHaveLength(0);
+  expect(existsSync(path)).toBe(false);
+});
+
 it("removes a project that has been in the trash for 30 days, and logs that it did", async () => {
   const ctx = workspace.ctx;
   const lines: string[] = [];

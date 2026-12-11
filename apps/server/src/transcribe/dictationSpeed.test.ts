@@ -17,10 +17,11 @@ it("keeps the large model for dictation while it keeps up, and hands over after 
   speed.noteLarge(1_200);
   speed.noteLarge(SLOW_MS + 1);
   expect(speed.largeTooSlow).toBe(false);
-  speed.noteLarge(SLOW_MS + 500);
+  const saved = speed.noteLarge(SLOW_MS + 500);
   expect(speed.largeTooSlow).toBe(true);
   expect(log).toHaveBeenCalledWith(expect.stringContaining("smaller model reads dictations on this computer"));
-  await vi.waitFor(async () => expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ tooSlow: true }));
+  await saved;
+  expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ tooSlow: true });
   // Remembered when Scarlet starts again.
   expect(new DictationSpeed(file).largeTooSlow).toBe(true);
 });

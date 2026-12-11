@@ -25,7 +25,7 @@ async function lookupHost(host: string, signal?: AbortSignal) {
 }
 
 /** Resolve and pin each hop, preserving the HTTP Host header and TLS certificate checks. */
-export async function downloadImport(url: URL, signal?: AbortSignal, rangeFrom?: number): Promise<IncomingMessage> {
+export async function downloadImport(url: URL, signal?: AbortSignal, rangeFrom?: number, ifRange?: string): Promise<IncomingMessage> {
   let offset = rangeFrom && rangeFrom > 0 ? rangeFrom : 0;
   for (let hop = 0; hop <= 5; hop++) {
     signal?.throwIfAborted();
@@ -36,7 +36,7 @@ export async function downloadImport(url: URL, signal?: AbortSignal, rangeFrom?:
       throw badRequest("invalid_url", "the media URL must resolve to a public address");
     }
     const peer = addresses[0]!;
-    const headers = offset > 0 ? { Range: `bytes=${offset}-` } : undefined;
+    const headers = offset > 0 ? { Range: `bytes=${offset}-`, ...(ifRange && { "If-Range": ifRange }) } : undefined;
     const res = await new Promise<IncomingMessage>((resolve, reject) => {
       const get = url.protocol === "https:" ? httpsGet : httpGet;
       // Supplying the lookup result to this socket also prevents DNS rebinding.

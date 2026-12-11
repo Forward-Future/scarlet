@@ -3,7 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { StorageSelection } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { syncLinkedMediaAllowlist } from "./mediaPath.js";
-import { checkedProjectDir, projectBusy, validateSelection } from "./storage.js";
+import { checkedProjectDir, projectBusy, purgeBlockReason, validateSelection } from "./storage.js";
 import { cancelTask } from "./tasks.js";
 
 const TRASH_DAYS = 30;
@@ -21,10 +21,12 @@ export const purgeDate = (deletedAt: string) => new Date(Date.parse(deletedAt) +
 export function removeTrashed(ctx: Ctx, selected: StorageSelection[], expired = false, opts?: { force?: boolean }): Promise<void> {
   const force = Boolean(opts?.force);
   const forcedBusy: string[] = [];
+  // Links inside this batch disappear atomically with their sources, regardless of selection order.
+  const removing = new Set(selected.map(p => p.id));
   ctx.db.transaction(() => {
     for (const project of selected) {
       if (!project.deletedAt) throw new Error("Expected a trashed project");
-      validateSelection(ctx, project, false, { allowBusy: force });
+      validateSelection(ctx, project, false, { allowBusy: force, removing });
       if (force) {
         if (projectBusy(ctx, project.id)) forcedBusy.push(project.id);
         for (const task of ctx.repos.tasks.select("project_id = ? AND state IN ('claimed','running')", [project.id])) {
@@ -93,6 +95,8 @@ function finishPurges(ctx: Ctx, waitForWork?: Set<string>): Promise<void> {
         ctx.db.prepare("DELETE FROM storage_purges WHERE project_id=?").run(id);
         return;
       }
+      // A previous engine may already have queued this folder for removal before the protections existed.
+      if (purgeBlockReason(ctx, id)) return;
       folder = checkedProjectDir(ctx, id);
     } catch (error) {
       ctx.log(`[trash] couldn't remove the folder of ${id} yet and will try again: ${(error as Error).message}`);
@@ -125,7 +129,8 @@ function finishPurges(ctx: Ctx, waitForWork?: Set<string>): Promise<void> {
 /** How many projects were removed for good. Their folders are deleted in the background (`ctx.pending`). */
 export function purgeTrash(ctx: Ctx, nowMs = Date.now()): number {
   const cutoff = new Date(nowMs - TRASH_DAYS * DAY).toISOString();
-  const expired = ctx.repos.projects.listDeleted().filter(p => p.deletedAt < cutoff && !projectBusy(ctx, p.id));
+  const expired = ctx.repos.projects.listDeleted().filter(p =>
+    p.deletedAt < cutoff && !projectBusy(ctx, p.id) && !purgeBlockReason(ctx, p.id));
   void removeTrashed(ctx, expired, true);
   return expired.length;
 }

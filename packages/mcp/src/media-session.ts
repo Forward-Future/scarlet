@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -296,8 +297,10 @@ export function createMediaSession(deps: MediaSessionDeps) {
    * asks this way; reading and searching the words does not need to.
    */
   const edgeWaitMs = deps.alignmentWaitMs ?? EDGE_WAIT_MS;
-  const wordLists = new Map<string, TranscriptWord[]>();
-  const aligningWords = new Map<string, { words: TranscriptWord[]; through: number; at: number; saved: string }>();
+  // A tool can ask about thousands of edges. Validate a recording once in that call,
+  // even when another tool runs concurrently, and keep polling unfinished alignment.
+  const checkedWords = new AsyncLocalStorage<WeakSet<TranscriptWord[]>>();
+  const wordLists = new Map<string, { words: TranscriptWord[]; id: string; through: number; at: number; saved: string }>();
   const readingWords = new Map<string, Promise<TranscriptWord[] | null>>();
   const recordedTranscripts = new Map<string, string>();
   /** Which save of a transcript this is. The engine saves it again at every turn of alignment, with a new time. */
@@ -311,39 +314,50 @@ export function createMediaSession(deps: MediaSessionDeps) {
         if (result.posted) recordedTranscripts.set(mediaId, sha256);
       }
     }
-    if (words && t!.aligning) aligningWords.set(mediaId, { words, through: t!.aligning.through, at: Date.now(), saved: transcriptSave(t!) });
-    else if (words) {
-      aligningWords.delete(mediaId);
-      wordLists.set(mediaId, words);
+    const previous = wordLists.get(mediaId);
+    if (previous && previous.id !== t?.id) {
+      inputLabels.delete(mediaId);
+      noInputs.delete(mediaId);
+      recordingEnds.delete(mediaId);
+      for (const key of levelChunks.keys()) if (key.startsWith(`${mediaId}/`)) levelChunks.delete(key);
+      for (let i = measured.length - 1; i >= 0; i--) if (measured[i]!.mediaId === mediaId) measured.splice(i, 1);
     }
+    if (words && t) {
+      wordLists.set(mediaId, { words, id: t.id, through: t.aligning?.through ?? Infinity, at: Date.now(), saved: transcriptSave(t) });
+      checkedWords.getStore()?.add(words);
+    } else wordLists.delete(mediaId);
     return words;
   }
-  const hasCachedWords = (mediaId: string) => wordLists.has(mediaId) || aligningWords.has(mediaId) || readingWords.has(JSON.stringify([mediaId, true]));
-  function readWords(mediaId: string, prepareMissing: boolean): Promise<TranscriptWord[] | null> {
-    const ready = wordLists.get(mediaId);
-    if (ready) return Promise.resolve(ready);
-    const partial = aligningWords.get(mediaId);
-    if (partial && Date.now() - partial.at < 1500) return Promise.resolve(partial.words);
+  const hasCachedWords = (mediaId: string) => wordLists.has(mediaId) || readingWords.has(JSON.stringify([mediaId, true]));
+  async function readWords(mediaId: string, prepareMissing: boolean): Promise<TranscriptWord[] | null> {
+    const cached = wordLists.get(mediaId);
+    const checked = checkedWords.getStore();
+    if (cached && checked?.has(cached.words) && (cached.through === Infinity || Date.now() - cached.at < 1500)) return cached.words;
     // A read that may not prepare can come back empty, so a preparing read never joins it.
     const key = JSON.stringify([mediaId, prepareMissing]);
     let job = readingWords.get(key);
     if (!job) {
-      // While the words are placed, the transcript is asked first for how far alignment is, without its words: an hour's
-      // words were read again every couple of seconds, and most reads found the save they had.
-      const unchanged = partial ? client.transcript(mediaId, { from: 0, to: 0, granularity: "segment" })
-        .then(head => transcriptSave(head) === partial.saved, () => false) : Promise.resolve(false);
-      job = unchanged.then(same => {
-        if (!same) return undefined;
-        partial!.at = Date.now();
-        return partial!.words;
-      }).then(kept => kept ?? getTranscript(mediaId, { granularity: "word" }, prepareMissing).then(t => cacheTranscriptWords(mediaId, t)));
+      job = (async () => {
+        // The editor can switch tracks or replace a finished transcript between calls.
+        // Read just the save identity before downloading a whole recording's words again.
+        if (cached) {
+          const head = await client.transcript(mediaId, { from: 0, to: 0, granularity: "segment" }).catch(() => null);
+          if (head && transcriptSave(head) === cached.saved) {
+            cached.at = Date.now();
+            return cached.words;
+          }
+        }
+        return cacheTranscriptWords(mediaId, await getTranscript(mediaId, { granularity: "word" }, prepareMissing));
+      })();
       readingWords.set(key, job);
       void job.catch(() => {}).finally(() => readingWords.delete(key));
     }
-    return job;
+    const words = await job;
+    if (words) checked?.add(words);
+    return words;
   }
   /** The source second up to which a transcript's word times are final. Infinity once alignment is done. */
-  const settledThrough = (mediaId: string) => wordLists.has(mediaId) ? Infinity : aligningWords.get(mediaId)?.through ?? Infinity;
+  const settledThrough = (mediaId: string) => wordLists.get(mediaId)?.through ?? Infinity;
   async function transcriptWords(mediaId: string, prepareMissing = true, through?: number, waitMs = 0): Promise<TranscriptWord[] | null> {
     const deadline = Date.now() + waitMs;
     for (;;) {
@@ -775,6 +789,7 @@ export function createMediaSession(deps: MediaSessionDeps) {
     readPrepared,
     getTranscript,
     edgeWaitMs,
+    withWordChecks: <T>(run: () => T) => checkedWords.run(new WeakSet(), run),
     cacheTranscriptWords,
     hasCachedWords,
     settledThrough,

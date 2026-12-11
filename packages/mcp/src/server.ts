@@ -474,7 +474,8 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
               const selected = await revision.useStagedCut();
               if (selected) throw selected;
             }
-            result = await callDeadline.run(deadline, () => toolDiagnostics.run(diagnostic, () => unmeasured.run(missed, () => handler(args as z.infer<z.ZodObject<Shape>>, signal))));
+            result = await callDeadline.run(deadline, () => toolDiagnostics.run(diagnostic, () => unmeasured.run(missed,
+              () => session.withWordChecks(() => handler(args as z.infer<z.ZodObject<Shape>>, signal)))));
             outcome = result.isError ? "failed" : diagnostic.preparing ? "preparing" : "ok";
           } catch (err) {
             outcome = err instanceof MediaPreparing ? "preparing" : "failed";

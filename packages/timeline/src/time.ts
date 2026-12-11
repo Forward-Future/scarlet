@@ -178,11 +178,18 @@ export function withHandles(r: TimeRange, handle: number, max: number): TimeRang
   return clampRange({ start: r.start - handle, end: r.end + handle }, 0, max);
 }
 
+/** Clips stay in time order for editing. Only an overlap split needs an explicit drawing order. */
+export function pictureOrder(clips: Clip[]): Clip[] {
+  return clips.some(c => c.pictureLayer !== undefined)
+    ? [...clips].sort((a, b) => (a.pictureLayer ?? 0) - (b.pictureLayer ?? 0))
+    : clips;
+}
+
 /** All clips (with their track) that intersect a time. */
 export function clipsAt(timeline: Timeline, t: number): Array<{ track: Track; clip: Clip }> {
   const out: Array<{ track: Track; clip: Clip }> = [];
   for (const track of timeline.tracks) {
-    for (const clip of track.clips) {
+    for (const clip of pictureOrder(track.clips)) {
       if (clip.timelineIn <= t && t < clipEnd(clip)) out.push({ track, clip });
     }
   }

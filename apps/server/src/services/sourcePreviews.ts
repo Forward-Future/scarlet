@@ -32,6 +32,13 @@ function isCacheableSource(media: SourceMedia | null | undefined, previewHeight:
   return !!media && media.status === "ready" && (media.kind === "video" ? !!media.duration : isCacheableGraphic(media, previewHeight));
 }
 
+/** The durable request belongs to the recording. An encode belongs to just one location and audio selection. */
+function cacheSourceChanged(ctx: Ctx, media: SourceMedia): boolean {
+  const current = ctx.repos.projects.getMedia(media.id);
+  return !!current && (current.path !== media.path || current.storage !== media.storage || current.audioTrack !== media.audioTrack ||
+    current.hasAudio !== media.hasAudio || (current.audioTrack === "all" && current.audioStreams?.length !== media.audioStreams?.length));
+}
+
 function proxyExtOf(media: Pick<MediaWithStatus, "kind" | "hasAlpha">): ".mp4" | ".mov" {
   return media.kind === "graphic" && media.hasAlpha ? ".mov" : ".mp4";
 }
@@ -150,6 +157,12 @@ class SourcePreviews {
         });
         await identity.check();
         signal.throwIfAborted();
+        if (cacheSourceChanged(ctx, media)) {
+          interrupted = true;
+          this.fullJobs.delete(file);
+          result("interrupted");
+          return;
+        }
         await rename(temp, file);
         ctx.bus.publish({ type: "media.previewReady", projectId: media.projectId, mediaId: media.id });
         result("done");
@@ -175,11 +188,20 @@ class SourcePreviews {
         }
       } finally {
         await rm(temp, { force: true }).catch(() => {});
-        if (interrupted) ctx.db.prepare("UPDATE source_cache_requests SET worker_pid = NULL WHERE media_id = ? AND worker_pid = ?").run(media.id, process.pid);
-        else ctx.db.prepare("DELETE FROM source_cache_requests WHERE media_id = ? AND worker_pid = ?").run(media.id, process.pid);
+        // A track change while this ID was already queued could not enqueue a second turn. Hand the claim
+        // back instead of deleting it. The automatic queue re-reads the selection, as does a direct request.
+        const retry = ctx.db.transaction(() => {
+          if (interrupted || cacheSourceChanged(ctx, media)) {
+            return ctx.db.prepare("UPDATE source_cache_requests SET worker_pid = NULL WHERE media_id = ? AND worker_pid = ?").run(media.id, process.pid).changes;
+          }
+          ctx.db.prepare("DELETE FROM source_cache_requests WHERE media_id = ? AND worker_pid = ?").run(media.id, process.pid);
+          return 0;
+        }, "immediate")();
         this.fullRuns.delete(file);
-        // Resume can arrive before this encoder releases its claim. Put an explicit cache back in the queue then.
-        if (interrupted && !ctx.mediaSignal(media.projectId).aborted) queueSourceProxies(ctx, [media.id]);
+        if (retry) {
+          job.queued = true;
+          if (!ctx.mediaSignal(media.projectId).aborted) queueSourceProxies(ctx, [media.id]);
+        }
       }
     })(), media.projectId);
     this.fullRuns.set(file, run);
@@ -464,15 +486,15 @@ export function wantSourceProxy(ctx: Ctx, mediaId: string, kind: string, sourceT
 /** One queued video's turn. False when it isn't a video Scarlet can cache, so its request can go. */
 async function cacheInTurn(ctx: Ctx, id: string): Promise<boolean | "deferred"> {
   // A quit or a pause keeps the request for the next launch or resume.
-  if (ctx.shutdown.aborted) return true;
-  const media = ctx.repos.projects.getMedia(id);
-  if (!isCacheableSource(media, ctx.settings().render.previewHeight)) return false;
-  while (!ctx.mediaSignal(media.projectId).aborted) {
+  while (!ctx.shutdown.aborted) {
+    const media = ctx.repos.projects.getMedia(id);
+    if (!isCacheableSource(media, ctx.settings().render.previewHeight)) return false;
+    if (ctx.mediaSignal(media.projectId).aborted) break;
     if (ctx.renders.waitingForCacheSpace || effectiveRenderLimits(ctx.settings()).lowMemory) return "deferred";
     const { status, run } = await sourcePreviews.full(ctx, media, true);
     await run;
     // A turn still in the queue owns its own retry if the pause ended before its worker handed back the job.
-    if (!status.queued) break;
+    if (!status.queued && !cacheSourceChanged(ctx, media)) break;
   }
   return true;
 }

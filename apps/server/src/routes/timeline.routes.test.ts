@@ -211,6 +211,21 @@ it("stores independent aspect ratios and resolutions per version, and renames an
   expect(await api("DELETE", path("/branches/main"))).toMatchObject({ status: 400, code: "last_branch" });
 });
 
+it("refuses a stale deletion when another mix took the confirmed name", async () => {
+  const { cut } = twoVersions();
+  const create = (expectedBranch: string) => api("POST", path("/branches"), {
+    name: "Short", from: cut.version, expectedHead: cut.version, expectedBranch,
+  });
+  const original = (await create("main")).json.project;
+  expect((await api("PATCH", path("/branches/Short"), { name: "Archive" })).status).toBe(200);
+  const replacement = (await create("Archive")).json.project;
+  expect(replacement.branchId).not.toBe(original.branchId);
+  const remove = (id: string) => api("DELETE", path(`/branches/Short?branchId=${id}`));
+  expect(await remove(original.branchId)).toMatchObject({ status: 409, code: "branch_changed" });
+  expect(branchOf()).toBe("Short");
+  expect((await remove(replacement.branchId)).status).toBe(200);
+});
+
 it("keeps a version that still has a request waiting its turn, a question, or an edit waiting on the editor", async () => {
   const { ctx } = workspace;
   const { cut } = twoVersions();

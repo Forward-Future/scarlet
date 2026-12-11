@@ -3438,6 +3438,7 @@ export function Workspace() {
       return;
     }
     clampRestored.current = undefined;
+    setPanel(open => open === "export" ? null : open);
     rail.resetLinger();
     setWorkingOpen(false);
     clearSpotlight();

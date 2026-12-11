@@ -20,7 +20,7 @@
  */
 import { audioMapArgs, LOCAL_MEDIA_INPUT, extractWaveformFull as decodeWaveform, hashFile, logReason, logRender, mediaFilePath, renderPlaybackSegment, type LogConversion, type SdrLook, type WaveformCache as BinaryWaveformCache } from "@scarlet/render";
 import type { MediaAsset, MediaClip, MediaKind, Project, Timeline, TimeRange } from "@scarlet/timeline";
-import { clipEnd, timelineDuration, timelineToSource } from "@scarlet/timeline";
+import { clipEnd, pictureOrder, timelineDuration, timelineToSource } from "@scarlet/timeline";
 import { ffmpeg, ffmpegPosition, ffprobe } from "./ffmpeg.js";
 import { originalPlaybackType } from "../files.js";
 
@@ -307,7 +307,7 @@ function activeClipsAt(timeline: Timeline, t: number) {
   // Topmost (last) video track wins.
   for (let i = videoTracks.length - 1; i >= 0 && !video; i--) {
     const track = videoTracks[i]!;
-    const c = track.clips.find((cl): cl is MediaClip => cl.kind === "media" && covers(cl));
+    const c = track.clips.findLast((cl): cl is MediaClip => cl.kind === "media" && covers(cl));
     if (c) {
       video = c;
       videoMuted = track.muted;
@@ -331,12 +331,14 @@ function buildPieces(timeline: Timeline, range: TimeRange): Piece[] {
   }
   const times = [...cuts].sort((a, b) => a - b);
   const pieces: Piece[] = [];
+  const ordered = { ...timeline, tracks: timeline.tracks.map(track =>
+    track.kind === "video" ? { ...track, clips: pictureOrder(track.clips) } : track) };
   for (let i = 0; i < times.length - 1; i++) {
     const start = times[i]!;
     const end = times[i + 1]!;
     if (end - start < 0.002) continue;
     const mid = (start + end) / 2;
-    const { video, audio } = activeClipsAt(timeline, mid);
+    const { video, audio } = activeClipsAt(ordered, mid);
     pieces.push({ start, end, video, audio });
   }
   return pieces;

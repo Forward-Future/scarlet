@@ -610,10 +610,11 @@ function buildSummary(
   const openNotes = allNotes.filter(n => (n.state === "open" || n.state === "in_progress") && !n.mediaId).length;
   const fileNotes = allNotes.filter(n => n.state === "open" && Boolean(n.mediaId)).length;
   const pendingLearnings = openLearnings(ctx, project.id).filter(l => l.state === "suggested" || l.state === "saving").length;
-  const activeExports = ctx.repos.renders.select(
-    "project_id = ? AND kind = 'full' AND state IN ('queued','running')",
+  // Both full-length and custom-range exports keep their owner until the desktop saves the file.
+  const activeExports = ctx.repos.renders.count(
+    "project_id = ? AND state IN ('queued','running','done') AND json_extract(json, '$.export.owner') IS NOT NULL",
     [project.id],
-  ).length;
+  );
   const activeYoutubeUploads = listProjectYouTubeUploads(ctx, project.id).filter(u => ACTIVE_UPLOAD_PHASES.has(u.phase)).length;
 
   let ready = 0, ingesting = 0, failed = 0, missing = 0;

@@ -127,7 +127,10 @@ function fitRange(range: TimeRange, duration: number): TimeRange | undefined {
 
 export function ExportSheet({ hasCut, initialRange, onClose }: { hasCut: boolean; initialRange?: TimeRange; onClose(): void }) {
   const current = useProjectStore(s => s.current);
-  return current && <ExportForm key={current.id} current={current} hasCut={hasCut} initialRange={initialRange} onClose={onClose} />;
+  // Follow edits within a mix, but require a fresh destination and publishing consent for another mix.
+  if (!current) return null;
+  const mix = current.project.branchId ?? current.project.branch ?? "main";
+  return <ExportForm key={JSON.stringify([current.id, mix])} current={current} hasCut={hasCut} initialRange={initialRange} onClose={onClose} />;
 }
 
 function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { current: ProjectData; hasCut: boolean; initialRange?: TimeRange; onClose(): void }) {

@@ -6,7 +6,7 @@ import type { WsEvent } from "@scarlet/shared";
 import { createProject, type MediaAsset } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { OpenAIProvider } from "../transcribe/openai.js";
-import { afterAudioTrackChange, hearsSameTrack, remakeTrackPreview } from "./audioTrackChange.js";
+import { hearsSameTrack, publishMediaSelection, remakeTrackPreview } from "./audioTrackChange.js";
 import { createTask } from "./tasks.js";
 import { continueWhenReady } from "./taskRecovery.js";
 
@@ -39,6 +39,11 @@ function recording(audioTrack?: MediaAsset["audioTrack"], over: Partial<MediaAss
   ctx.repos.projects.putMedia(projectId, { id: "talk", name: "Talk", path: "talk.mkv", kind: "video", duration: 10, height: 1080, hasAudio: true,
     audioStreams: [{ index: 0 }, { index: 1 }], ...(audioTrack !== undefined && { audioTrack }), ...over }, status);
   return ctx.repos.projects.getMedia("talk")!;
+}
+async function afterAudioTrackChange(...args: Parameters<typeof publishMediaSelection>) {
+  const [ctx] = args;
+  const change = ctx.db.transaction(() => publishMediaSelection(...args), "immediate")();
+  await change.refresh?.();
 }
 const proxy = () => join(workspace.ctx.paths.proxies(projectId), "talk.mp4");
 const proxyFolder = () => readdirSync(workspace.ctx.paths.proxies(projectId));

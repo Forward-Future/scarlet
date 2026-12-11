@@ -54,7 +54,7 @@ async function probeForHandoff(file: string, info: BigIntStats, signal?: AbortSi
 /** A frame-sized PNG of one colour, for a solid colour clip: every app reads a still, and none shares a solid generator. */
 async function solidPng(color: string, width: number, height: number, signal?: AbortSignal): Promise<Buffer> {
   const { color: c, alpha } = parseColor(color)!;
-  return ffmpeg(["-f", "lavfi", "-i", `color=c=${c}@${alpha}:s=${width}x${height}`, "-frames:v", "1", "-pix_fmt", "rgba",
+  return ffmpeg(["-f", "lavfi", "-i", `color=c=${c}@${alpha}:s=${width}x${height},format=rgba`, "-frames:v", "1", "-pix_fmt", "rgba",
     "-f", "image2pipe", "-c:v", "png", "pipe:1"], { signal });
 }
 
@@ -118,7 +118,7 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
     const name = names[assets.length + i]!;
     colorStills.set(color, { url: mediaUrl(name), fileName: name, hasVideo: true, hasAudio: false, width, height, duration: 0, still: true });
     // Kept in the library's temporary folder, where the desktop app copies from; the same colour and size reuse it.
-    const still = join(ctx.paths.tmp, "handoff", `${Buffer.from(`${color}:${width}x${height}`).toString("hex")}.png`);
+    const still = join(ctx.paths.tmp, "handoff", `${Buffer.from(`rgba:${color}:${width}x${height}`).toString("hex")}.png`);
     const size = await stat(still).then(s => s.size, async () => {
       await mkdir(join(ctx.paths.tmp, "handoff"), { recursive: true });
       const png = await solidPng(color, width, height, signal);

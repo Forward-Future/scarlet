@@ -8,7 +8,7 @@ import { sourceStart, type HandoffSource } from "./handoff.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import type { Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
 import type { Project } from "./projectSchema.js";
-import { carriesAudio, clipDuration, clipEnd } from "./time.js";
+import { carriesAudio, clipDuration, clipEnd, pictureOrder } from "./time.js";
 import { transitionKindLabel } from "./transitions.js";
 
 type OtioRationalTime = { OTIO_SCHEMA: "RationalTime.1"; rate: number; value: number };
@@ -127,7 +127,7 @@ export function toOtio(project: Project, timeline: Timeline, opts: OtioExportOpt
 
 /**
  * A track's clips can overlap, where one track of another app can't. Give overlapping clips parallel layers.
- * A picture is drawn over the clips stored before it, so on a picture track each clip goes above every earlier clip it
+ * A picture is drawn over the clips before it in picture order, so on a picture track each clip goes above every earlier clip it
  * overlaps. Sound has no order, so on a sound track each clip takes the lowest layer free for its whole length: a
  * run of crossfades alternates between two layers instead of climbing one a join.
  */
@@ -136,7 +136,7 @@ export function trackLayers(clips: Clip[], includeDisabled = false, sound = fals
   // After ripples, neighbours can overlap in the thirteenth decimal. That is a join, not a second layer.
   const overlaps = (lane: { clips: Clip[]; end: number }, clip: Clip, end: number) =>
     lane.end > clip.timelineIn + 1e-6 && lane.clips.some((c) => c.timelineIn < end - 1e-6 && clip.timelineIn < clipEnd(c) - 1e-6);
-  const order = clips.filter((c) => c.enabled !== false || includeDisabled);
+  const order = (sound ? clips : pictureOrder(clips)).filter((c) => c.enabled !== false || includeDisabled);
   if (sound) order.sort((a, b) => a.timelineIn - b.timelineIn);
   for (const clip of order) {
     const end = clipEnd(clip);

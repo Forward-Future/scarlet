@@ -4,7 +4,7 @@ import { clipsAt, type Timeline } from "@scarlet/timeline";
 import { AgentId, DEFAULT_ALPHA_FEATURES, type AlphaFeatures, type EditRef } from "@scarlet/shared";
 import { desktop, isDesktop, type AgentPick } from "../lib/desktop";
 import { appLog, errorName } from "../lib/appLog";
-import { draftStorageKey, readDraftValue, saveDraftValue } from "./draftParts";
+import { draftOwnerKey, draftStorageKey, readDraftValue, saveDraftValue } from "./draftParts";
 import type { ExportDownload } from "../lib/exportDownload";
 
 /** Playhead context the agent panel attaches to the next instruction. */
@@ -270,7 +270,7 @@ interface UiState {
    * Puts words said into the mic at the end of the message being written in the box they were said into, aimed where
    * the box was when the mic opened, to be read and sent. Says whether that box is the one on the page.
    */
-  dictate(owner: string | null, text: string, aim: ComposerDraft["agentContext"]): boolean;
+  dictate(owner: string | null, text: string, aim: ComposerDraft["agentContext"], replaceClock?: boolean): boolean;
   agentContext: ComposerDraft["agentContext"];
   /** `was` is the target this one takes the place of when the page re-aims it at the same thing, as when a staged cut moves. */
   setAgentContext(c: AgentContext | "whole" | null, was?: AgentContext): void;
@@ -417,7 +417,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   savedDrafts: loadDrafts(),
   openDraft: (projectId, threadId) => {
     const state = get();
-    const owner = projectId ? JSON.stringify([projectId, threadId ?? null]) : null;
+    const owner = projectId ? draftOwnerKey(projectId, threadId) : null;
     if (state.draftOwner === owner) return;
     const savedDrafts = { ...state.savedDrafts };
     if (state.draftOwner && (state.agentDraft || state.agentContext)) {
@@ -467,16 +467,16 @@ export const useUiStore = create<UiState>((set, get) => ({
       set({ savedDrafts });
     }
   },
-  dictate: (owner, text, aim) => {
+  dictate: (owner, text, aim, replaceClock) => {
     const state = get();
     const current = state.draftOwner === owner;
     const existing = current ? state : owner ? state.savedDrafts[owner] : undefined;
-    const words = existing?.agentDraft ?? "";
+    const words = replaceClock ? "" : existing?.agentDraft ?? "";
     // Words typed while the mic was open stay first, and what was said follows them.
     const agentDraft = words.trim() ? `${words.replace(/\s+$/, "")} ${text}` : text;
     // The box stays aimed where it is when words were typed meanwhile or it is the recording's target re-aimed (a newer
     // version of the same cut); otherwise it goes back to where the recording was aimed.
-    const kept = existing?.agentContext ?? null;
+    const kept = replaceClock ? null : existing?.agentContext ?? null;
     const agentContext = aim === null || words.trim() || sameTarget(kept, aim) ? kept ?? aim : aim;
     if (current) set({ agentDraft, agentContext });
     else if (owner) set({ savedDrafts: { ...state.savedDrafts, [owner]: { ...existing, agentDraft, agentContext } } });

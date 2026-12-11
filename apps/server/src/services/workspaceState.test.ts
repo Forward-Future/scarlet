@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Change, createProject, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
-import { ATTEMPT_HEADER, queueWait, TASK_HEADER, type Task, type EditActionResponse, type WorkspaceStateResponse } from "@scarlet/shared";
+import { ATTEMPT_HEADER, queueWait, Render, TASK_HEADER, type Task, type EditActionResponse, type WorkspaceStateResponse } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { createVersionBranch } from "./branches.js";
@@ -62,6 +62,26 @@ async function api<T = unknown>(method: string, path: string, body?: unknown, he
 }
 
 const editorUser = () => workspace.ctx.repos.users.primary() ?? { id: "usr_editor", name: "Editor" };
+
+it("counts exports through the final save and excludes playback previews and failed exports", () => {
+  const { ctx } = workspace;
+  const active = () => computeWorkspaceStateSummary(ctx, project.id).activeExports;
+  const render = Render.parse({ id: "rnd_1", projectId: project.id, version: project.head, key: "final",
+    kind: "export", quality: "delivery", state: "running", progress: 0.3,
+    export: { owner: crypto.randomUUID(), name: "final.mp4", ticket: 1 } });
+  ctx.repos.renders.put({ ...render, id: "rnd_preview", key: "preview", kind: "full", quality: "preview", export: undefined });
+  expect(active()).toBe(0);
+  ctx.repos.renders.put(render);
+  expect(active()).toBe(1);
+  ctx.repos.renders.put({ ...render, state: "done", progress: 1 });
+  expect(active()).toBe(1);
+  ctx.repos.renders.put({ ...render, state: "done", progress: 1, export: undefined });
+  expect(active()).toBe(0);
+  ctx.repos.renders.put({ ...render, kind: "full", state: "queued" });
+  expect(active()).toBe(1);
+  ctx.repos.renders.put({ ...render, kind: "full", state: "failed" });
+  expect(active()).toBe(0);
+});
 
 function stageTwoCalls() {
   const { ctx } = workspace;

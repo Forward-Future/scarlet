@@ -7,6 +7,17 @@ const device = typeof window === "undefined" ? "" : projectDevice();
 export const draftStorageKey = (base: string) => device ? base + "." + device : base;
 const partKey = (part: string) => draftStorageKey(`scarlet.draft.${part}.v1`);
 
+export function draftOwnerKey(projectId: string, threadId?: string) {
+  return JSON.stringify([projectId, threadId ?? null]);
+}
+
+/** Reuse the old project-only slot for the main composer. A reply, question or note owns its own parts. */
+export function draftPartKey(projectId: string, owner: string | null) {
+  if (!owner || owner === draftOwnerKey(projectId)) return projectId;
+  // The workspace can still be switching projects when the new composer mounts.
+  return owner.startsWith(`[${JSON.stringify(projectId)},`) ? owner : projectId;
+}
+
 // Retain only the latest failed write for each key. The native quit and update checks
 // both ask beforeunload after pending saves settle, including uploads still in progress.
 const unsaved = new Map<string, string | null>();

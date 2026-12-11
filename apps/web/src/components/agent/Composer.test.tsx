@@ -2521,6 +2521,42 @@ it("pauses playback, warms speech, locks send while recording, and supports canc
   expect(container.querySelector("button.composer-retry")).toBeNull();
 });
 
+it("keeps retried dictation in its original draft after switching to a raw-file note", async () => {
+  let micProps!: ComponentProps<typeof mic.MicButton>;
+  vi.spyOn(mic, "MicButton").mockImplementation(props => { micProps = props; return <></>; });
+  const transcribe = vi.spyOn(api, "speechToText")
+    .mockRejectedValueOnce(new Error("Connection lost"))
+    .mockResolvedValueOnce({ text: "At 2:10, cut the cough." });
+  const source = project.media[0]!;
+  const ui = useUiStore.getState();
+  ui.openDraft(PRJ, "note/" + source.id);
+  ui.setAgentDraft("5:00");
+  ui.openDraft(PRJ);
+  const original = useUiStore.getState().draftOwner!;
+  const clock = { duration: 600, version: project.head ?? undefined, seek: vi.fn() };
+  momentPicker.pick = () => { insertInDraft("5:00"); return true; };
+  try {
+    await show({ messageClock: clock });
+    await act(async () => usePlayerStore.getState().setTime(300));
+    await act(async () => { micProps.onStart?.(); });
+    expect(useUiStore.getState().agentDraft.trim()).toBe("5:00");
+    await act(async () => {
+      micProps.onResult({ blob: new Blob(["voice"]), seconds: 1, mimeType: "audio/wav" });
+    });
+    expect(flushSaves(true)).toBe("unsaved");
+    await act(async () => ui.openDraft(PRJ, "note/" + source.id));
+    await show({ notes: { mediaId: source.id, name: source.name, onEditInstead: vi.fn() } });
+    await act(async () => container.querySelector<HTMLButtonElement>(".composer-retry")!.click());
+    expect(transcribe).toHaveBeenCalledTimes(2);
+    expect(useUiStore.getState().agentDraft).toBe("5:00");
+    expect(useUiStore.getState().savedDrafts[original]?.agentDraft).toBe("At 2:10, cut the cough.");
+    expect(flushSaves(false)).toBe("ready");
+    expect(useProjectStore.getState().createNote).not.toHaveBeenCalled();
+  } finally {
+    momentPicker.pick = undefined;
+  }
+});
+
 it.each(["recorded", "live"])("lets the editor sign in again and explicitly retry %s dictation", async path => {
   let micProps!: ComponentProps<typeof mic.MicButton>;
   vi.spyOn(mic, "MicButton").mockImplementation(props => { micProps = props; return <></>; });
@@ -2770,4 +2806,46 @@ it("releases a pasted image when discarded before or after its upload finishes",
   await act(async () => { finish(uploaded); });
   expect(create).toHaveBeenCalledTimes(2);
   expect(release.mock.calls).toEqual([["blob:first"], ["blob:second"]]);
+});
+
+it("keeps files, media and a marked frame with their draft when answering another conversation", async () => {
+  const attachment = { id: "att_reference", name: "reference.png", size: 8 };
+  let finish!: () => void;
+  vi.spyOn(api, "uploadAttachment").mockImplementation(() => new Promise(resolve => {
+    finish = () => resolve({ attachment });
+  }));
+  const ui = useUiStore.getState();
+  ui.openDraft(PRJ, "conversation/A");
+  const draftKey = useUiStore.getState().draftOwner!;
+  const source = project.media[0]!;
+  const asking = buildThreads(current).find(t => t.question)!;
+  const thread = buildThreads(current).find(t => !t.question)!;
+  await show({ thread, conversation: true });
+  await type("Draft for conversation A");
+  await act(async () => {
+    const files = useAttachmentsStore.getState();
+    files.add(PRJ, [new File(["png"], attachment.name, { type: "image/png" })]);
+    files.addMedia(PRJ, source.id);
+    const marks = usePictureMarksStore.getState();
+    marks.start(draftKey, { time: 7, mediaId: source.id, picture: "frame://7" });
+    marks.add(draftKey, { kind: "point", box: { x: 0.7, y: 0.3, w: 0, h: 0 } });
+    marks.stop();
+    ui.openDraft(PRJ, "conversation/B");
+  });
+  await show({ thread: asking, targetTag: "Answer", conversation: true });
+  await act(async () => finish());
+  expect(container.querySelector(".composer-files")).toBeNull();
+  await type("yes");
+  await submit();
+  const args = vi.mocked(useProjectStore.getState().answerTask).mock.calls[0]!;
+  expect(args[4]?.attachments).toBeUndefined();
+  expect(args[4]?.mediaIds).toBeUndefined();
+  expect(args[4]?.pictureMarks).toBeUndefined();
+
+  await act(async () => ui.openDraft(PRJ, "conversation/A"));
+  await show({ thread, conversation: true });
+  expect(useUiStore.getState().agentDraft).toBe("Draft for conversation A");
+  expect(container.textContent).toContain(attachment.name);
+  expect(container.textContent).toContain(source.name);
+  expect(container.textContent).toContain("Marked frame 0:07");
 });

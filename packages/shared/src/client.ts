@@ -483,8 +483,9 @@ export class ScarletClient extends ClientTransport {
   updateBranch(projectId: string, currentName: string, body: { name?: string; settings?: Partial<ProjectSettings> }) {
     return this.patch<{ project: Project }>(`/projects/${apiPathId(projectId)}/branches/${encodeURIComponent(currentName)}`, body);
   }
-  deleteBranch(projectId: string, name: string) {
-    return this.delete<{ project: Project }>(`/projects/${projectId}/branches/${encodeURIComponent(name)}`);
+  deleteBranch(projectId: string, name: string, branchId?: string) {
+    const expected = branchId ? `?branchId=${encodeURIComponent(branchId)}` : "";
+    return this.delete<{ project: Project }>(`/projects/${projectId}/branches/${encodeURIComponent(name)}${expected}`);
   }
   historyEdit(projectId: string, version: string, action: "revert" | "restore", expectedHead: string, branch: string, opts?: { allowBackgroundBranch?: boolean; branchId?: string }) {
     return this.post<{ project: Project; change: Change; timeline?: Timeline }>(`/projects/${projectId}/versions/${version}/${action}`, {
