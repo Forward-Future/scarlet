@@ -265,7 +265,7 @@ if (command === "review-spots") {
   });
 } else if (command === "opencode-run") {
   // Desktop-to-engine private pipe. Never print a malformed request, which carries the task access token.
-  import("@scarlet/agent/dist/runners/openCodeDesktop.js").then(({ runOpenCodeDesktop }) => runOpenCodeDesktop())
+  import("@scarlet/agent").then(({ runOpenCodeDesktop }) => runOpenCodeDesktop())
     .catch(() => { process.exitCode = 1; });
 } else if (command === "model-catalog") {
   const [agent, file] = rest;
