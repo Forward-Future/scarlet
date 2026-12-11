@@ -303,7 +303,8 @@ describe("ElevenLabs transcription", () => {
     let saved: { projectId: string; mediaId: string; taskId: string };
     try {
       const [message] = await Promise.race([
-        once(child, "message", { signal: AbortSignal.timeout(20_000) }),
+        // A cold Windows child imports the engine and creates a private library before reporting.
+        once(child, "message", { signal: AbortSignal.timeout(process.platform === "win32" ? 120_000 : 20_000) }),
         exited.then(() => { throw new Error(`Transcription child stopped early: ${output}`); }),
       ]);
       if (message.error) throw new Error(`${message.error}\n${output}`);
@@ -341,7 +342,7 @@ describe("ElevenLabs transcription", () => {
       expect(upload).toHaveBeenCalledOnce();
       expect(ctx.repos.tasks.count("kind = 'transcribe' AND state = 'done'")).toBe(1);
     }
-  }, 30_000);
+  }, process.platform === "win32" ? 180_000 : 30_000);
 
   it("keeps an active paid upload and a delayed import running when live dictation is turned off", async () => {
     const { ctx, project, asset } = await batchRecording();

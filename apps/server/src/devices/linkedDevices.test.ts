@@ -1970,7 +1970,7 @@ it("updates the editor's other computers from this one: lists what each has read
     expect(result.body.failures).toEqual([{ id: offer.id, name: "Mac Studio", error: "Connection lost." }]);
     expect(await new AppUpdates(laptop.links).others()).toMatchObject([{ id: offer.id, error: "Connection lost." }]);
   } finally { transport.mockRestore(); }
-}, 60000);
+}, process.platform === "win32" ? 180_000 : 60_000);
 
 it("lets a failed restart go once that computer has moved on from the update it was about", async () => {
   const { studio, laptop } = await paired();
