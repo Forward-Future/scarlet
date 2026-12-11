@@ -6,7 +6,7 @@ import { activeDevice, api, errorMessage, IS_DESKTOP, IS_MOCK } from "../lib/cli
 import { failureReason } from "../lib/threads";
 import { desktop } from "../lib/desktop";
 import { connectors } from "../lib/connectors";
-import { DrivePicker } from "../components/connectors/DrivePicker";
+import { DrivePicker, useDriveImportAvailable } from "../components/connectors/DrivePicker";
 import { GoogleDriveMark } from "../components/connectors/DriveConnection";
 import { ConnectorProgress } from "../components/connectors/ConnectorProgress";
 import { canPreviewMedia, isPreparingMedia, MEDIA_FORMAT_HINT, MEDIA_FORMATS } from "../lib/upload";
@@ -190,6 +190,7 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
   const { items, startPaths, localImport, dismiss } = uploads;
   const [picking, setPicking] = useState(false);
   const [remotePickerOpen, setRemotePickerOpen] = useState(false);
+  const showDrive = useDriveImportAvailable(current ? activeDevice : null);
   const [drivePickerProject, setDrivePickerProject] = useState<string>();
   const [driveProject, setDriveProject] = useState<string>();
   const driveActive = !!current && driveProject === current.id;
@@ -265,7 +266,7 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
   const browseLabel = remoteComputer ? `From ${remoteComputer.name}` : "From another computer…";
   const browseIcon = remoteComputer ? <ComputerIcon device={remoteComputer} size={12} /> : <Icon name="desktop-pc" size={12} />;
   const showHeaderAdd = media.length > 0 || !!localImport || sends.length > 0 || driveActive;
-  const driveButton = <button type="button" className={`btn-ghost${showHeaderAdd ? " media-header-add" : ""}`} disabled={adding}
+  const driveButton = showDrive && <button type="button" className={`btn-ghost${showHeaderAdd ? " media-header-add" : ""}`} disabled={adding}
     title="Add files from Google Drive" onClick={() => setDrivePickerProject(current.id)}>
     <GoogleDriveMark size={13} /> Google Drive
   </button>;

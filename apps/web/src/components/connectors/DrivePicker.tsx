@@ -5,6 +5,45 @@ import { fmtBytes, plural } from "../../lib/format";
 import { Icon, InlineError, Modal, Spinner } from "../ui/primitives";
 import { DriveConnection } from "./DriveConnection";
 
+function canBrowseDrive(status: ConnectorStatus, device?: string) {
+  return status.connected && (!device || status.allowLinked);
+}
+
+/** A local project can connect in the picker. A linked computer must grant access itself. */
+export function useDriveImportAvailable(device: string | null) {
+  const [availableOn, setAvailableOn] = useState<string>();
+  useEffect(() => {
+    setAvailableOn(undefined);
+    if (device === null) return;
+    let live = true;
+    let checking = false;
+    const check = async () => {
+      if (checking) return;
+      checking = true;
+      try {
+        const status = await connectors(device).status();
+        const available = canBrowseDrive(status, device) || (!device && status.configured);
+        if (live) setAvailableOn(available ? device : undefined);
+      } catch {
+        // An unavailable or older computer must not block ordinary file selection.
+        if (live) setAvailableOn(undefined);
+      } finally {
+        checking = false;
+      }
+    };
+    void check();
+    window.addEventListener("focus", check);
+    // Sharing can change on the other computer while this window stays open.
+    const timer = device ? window.setInterval(() => { if (!document.hidden) void check(); }, 15_000) : undefined;
+    return () => {
+      live = false;
+      window.removeEventListener("focus", check);
+      window.clearInterval(timer);
+    };
+  }, [device]);
+  return availableOn === device;
+}
+
 /** The computer hosting the project does both the search and the download. */
 export function DrivePicker({ device, deviceName, initial = [], onChoose, onClose }: {
   device?: string;
@@ -29,7 +68,7 @@ export function DrivePicker({ device, deviceName, initial = [], onChoose, onClos
   const [picking, setPicking] = useState(false);
   const [pickedIds, setPickedIds] = useState<string[]>();
   const [submitError, setSubmitError] = useState("");
-  const available = status?.connected && (!device || status.allowLinked);
+  const available = status && canBrowseDrive(status, device);
 
   useEffect(() => {
     let live = true;
