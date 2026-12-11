@@ -23,6 +23,9 @@
 /* Dock the timeline flush with the bottom of the window. */
 .simple-stage .cut-preview { --stage-pad-x: clamp(16px, 2vw, 28px); padding: 16px var(--stage-pad-x) 12px; }
 .simple-stage .cut-preview:not([data-expanded="true"]):has(.timeline-panel) { padding-bottom: 0; }
+/* WebKit can paint an empty scrolling layer before the first poster. Clip just for the
+   handoff, then let a short window scroll the player and timeline as usual. */
+.simple-stage .cut-preview:not([data-expanded="true"]):has(.monitor-load-held > img) { overflow: clip; }
 .simple-stage .cut-preview[data-expanded="true"] { padding: 0; }
 /* The player's column is the darkest of the three, so the picture reads as the screen and the columns need only a faint seam. */
 .simple-stage, .simple-stage .cut-preview { background: #0b0b0b; }

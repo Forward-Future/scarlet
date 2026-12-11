@@ -178,8 +178,8 @@ export function VideoFoldersSettings() {
 
       {/* The default folder and the three standard folders always precede All media.
           Give them their normal space before the filesystem check returns. */}
-      {!info ? <div className="video-folders-list" role="status">
-        <span className="sr-only">Loading video folders…</span>
+      {!info ? <div className="video-folders-list">
+        <span className="sr-only" role="status">Loading video folders…</span>
         {[0, 1, 2, 3].map(i => <div className="video-folder-row" aria-hidden key={i}>
           <div className="video-folder-info">
             <div className="video-folder-name-row">
