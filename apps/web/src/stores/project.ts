@@ -92,7 +92,7 @@ interface ProjectState {
   errorStatus: number | null;
   errorCode: string | null;
   /** `tries` is the store's own: which try this is at reading the open project again, after a read of it failed. */
-  load(id: string, tries?: number): Promise<void>;
+  load(id: string, tries?: number, switchingTabs?: boolean): Promise<void>;
   refreshHead(projectId?: string): Promise<void>;
   loadVersions(): Promise<void>;
   loadBranches(): Promise<void>;
@@ -481,7 +481,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     error: null,
     errorStatus: null,
     errorCode: null,
-    async load(id, tries = 0) {
+    async load(id, tries = 0, switchingTabs = false) {
       // Whatever reads a project takes over from a wait to read one again, or to read its timeline again.
       dropReadAgain();
       dropHeadAgain();
@@ -491,7 +491,9 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       const request = ++projectLoad;
       const same = get().current?.id === id;
       if (!same) {
-        set({ status: "loading", error: null, errorStatus: null, errorCode: null, current: null, trashedProject: null });
+        // Only a mounted tab switch can keep showing its outgoing editor, inert until the new snapshot arrives.
+        set({ status: "loading", error: null, errorStatus: null, errorCode: null,
+          current: switchingTabs ? get().current : null, trashedProject: null });
       }
       const pending = { id, events: [] as WsEvent[], imports: [] as MediaAsset[] };
       opening = pending;
@@ -507,7 +509,13 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         if (subscribed) await subscribed;
         if (request !== projectLoad) return;
         const client = api;
-        const detail = await client.workspace(id);
+        const history = () => Promise.all([client.changes(id), client.notes(id), client.tasks(id, undefined, "conversation")]);
+        // Fetch the new tab's rail alongside its cut. Both reads follow the subscription so no edits are missed.
+        const workspace = client.workspace(id);
+        const earlyHistory = switchingTabs ? history() : undefined;
+        // A failed or superseded workspace can leave this promise without an await below.
+        void earlyHistory?.catch(() => {});
+        const detail = await workspace;
         if (request !== projectLoad) return;
         versionLookup = undefined;
         const prev = same ? get().current : null;
@@ -525,6 +533,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
             taskEvents: prev?.taskEvents ?? {}, loadRevision: request, historyRevision: (prev?.historyRevision ?? 0) + 1, reviewStatus: needsHistory ? "loading" : undefined,
           },
         });
+        const atOpen = get().current!;
         opening = undefined;
         replayPending();
         recheckOnOpen(id, request, client);
@@ -563,9 +572,9 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
 
         // Make the monitor usable before reading older requests and decisions.
         // Snapshot-time edits arriving from the socket or the editor take precedence.
-        const base = get().current!;
+        const base = earlyHistory ? atOpen : get().current!;
         try {
-          const [changes, notes, tasks] = await Promise.all([api.changes(id), api.notes(id), api.tasks(id, undefined, "conversation")]);
+          const [changes, notes, tasks] = await (earlyHistory ?? history());
           if (request !== projectLoad) return;
           patch(id, d => {
             const taskEvents = { ...d.taskEvents };
@@ -605,7 +614,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         const message = errorMessage(err);
         const errorStatus = err instanceof ScarletApiError ? err.status : null;
         const errorCode = err instanceof ScarletApiError ? err.code : null;
-        set({ status: "error", error: message, errorStatus, errorCode, trashedProject, current: trashedProject ? null : get().current });
+        set({ status: "error", error: message, errorStatus, errorCode, trashedProject, current: trashedProject || !same ? null : get().current });
         if (!trashedProject && get().current?.id === id) {
           replayPending();
           patch(id, d => ({ reviewStatus: d.reviewStatus ? "error" : undefined, reviewError: message }));

@@ -144,7 +144,7 @@ it("keeps at most four previews mounted as the rail changes and returns to the s
   await click(byText("Tabs"));
   expect(monitors()).toHaveLength(0);
   expect(container.querySelector("output")?.textContent).toContain("?t=18");
-  await click(byText("Grid"));
+  await click(byText("Back to grid"));
   expect(byText("Pause all")).toBeFalsy();
   await click(byText("Review"));
   expect(monitors()).toHaveLength(0);
@@ -152,6 +152,88 @@ it("keeps at most four previews mounted as the rail changes and returns to the s
   expect(tabs()).toHaveLength(4);
   expect(loadTabs().tabs.some(t => t.id === second!.id)).toBe(false);
   expect(loadTabs().tabs[0]?.id).toBe(first!.id);
+});
+
+it.each(["picture", "tab", "expand"])("switches by %s without flashing the opening screen during the read", async via => {
+  const [, second] = await open(2);
+  if (via !== "tab") await click(byText("Grid"));
+  const detail = await act(async () => api.workspace(second!.id));
+  let finish!: (value: typeof detail) => void;
+  const read = vi.spyOn(api, "workspace").mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const monitor = monitors()[1];
+  const outgoing = container.querySelector("output")!;
+  await click(via === "tab" ? tabs()[1] : via === "picture" ? byText("Pick Second") :
+    monitor?.querySelector('[aria-label="Expand Second"]'));
+  expect(read).toHaveBeenCalledWith(second!.id);
+  expect(container.textContent).not.toContain("Opening project");
+  expect(container.querySelector("output")).toBe(outgoing);
+  expect(outgoing.closest("[inert]")).toBeTruthy();
+  const shortcut = vi.fn();
+  window.addEventListener("keydown", shortcut);
+  try {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k" }));
+    expect(shortcut).not.toHaveBeenCalled();
+  } finally { window.removeEventListener("keydown", shortcut); }
+  if (via !== "tab") expect(monitors()[1]).toBe(monitor);
+  await act(async () => finish(detail));
+  await waitForProject(second!.id);
+  expect(tabs()[1]?.getAttribute("aria-selected")).toBe("true");
+  expect(monitors()).toHaveLength(via === "picture" ? 2 : 0);
+  expect(container.querySelector("[inert]")).toBeNull();
+});
+
+it("keeps the grid usable when expanding a just-selected picture and changing your mind", async () => {
+  const [, second] = await open(2);
+  await click(byText("Grid"));
+  const detail = await act(async () => api.workspace(second!.id));
+  let finish!: (value: typeof detail) => void;
+  vi.spyOn(api, "workspace").mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await click(byText("Pick Second"));
+  const tile = monitors()[1]!;
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", cancelable: true })); });
+  expect(byText("Pause all")).toBeTruthy();
+  await click(tile.querySelector('[aria-label="Expand Second"]'));
+  expect(monitors()[1]).toBe(tile);
+  expect(byText("Pause all")).toBeTruthy();
+  await click(tile.querySelector(".project-monitor-name"));
+  await act(async () => finish(detail));
+  await waitForProject(second!.id);
+  expect(monitors()[1]).toBe(tile);
+  expect(byText("Pause all")).toBeTruthy();
+  await click(byText("Pause all"));
+  expect(byText("Play all")).toBeTruthy();
+});
+
+it("ignores a slow tab after switching back and still surfaces a failed switch", async () => {
+  const [first, second] = await open(2);
+  const detail = await act(async () => api.workspace(second!.id));
+  let finish!: (value: typeof detail) => void;
+  const read = vi.spyOn(api, "workspace").mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await click(tabs()[1]);
+  await click(tabs()[0]);
+  await act(async () => finish(detail));
+  await act(async () => vi.waitFor(() => expect(useProjectStore.getState().status).toBe("ready")));
+  expect(useProjectStore.getState().current?.id).toBe(first!.id);
+  expect(container.querySelector("[inert]")).toBeNull();
+  read.mockRejectedValueOnce(new Error("Project unavailable"));
+  await click(tabs()[1]);
+  expect(container.textContent).toContain("Project unavailable");
+  expect(container.querySelector("output")).toBeNull();
+  await click(byText("Retry"));
+  await waitForProject(second!.id);
+});
+
+it("offers a direct way back to the same grid after expanding a video", async () => {
+  const [, second] = await open(2);
+  await click(byText("Grid"));
+  await click(byText("Scrub Second"));
+  await click(monitors()[1]?.querySelector('[aria-label="Expand Second"]'));
+  await waitForProject(second!.id);
+  expect(monitors()).toHaveLength(0);
+  expect(container.querySelector("output")?.textContent).toContain("?t=18");
+  await click(byText("Back to grid"));
+  expect(monitors()).toHaveLength(2);
+  expect(monitors()[1]?.getAttribute("data-selected")).toBe("true");
 });
 
 it("closes the active project in grid without exiting or dropping the surviving monitor", async () => {

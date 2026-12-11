@@ -41,6 +41,8 @@
 .project-tab-close { display: grid; place-items: center; flex: none; width: 21px; height: 21px; border-radius: 5px; color: var(--color-muted); }
 .project-tabs-actions { display: flex; align-items: center; gap: 5px; border-left: 1px solid var(--color-seam); padding-left: 8px; }
 .project-tabs-actions button { display: flex; align-items: center; gap: 7px; height: 29px; border-radius: 6px; padding: 0 10px; color: #d5d5d5; }
+/* Keep the tab strip still when Play all becomes Pause all. */
+.project-tabs-actions .project-play-all { min-width: 96px; justify-content: center; }
 .project-tabs-actions button[aria-pressed] { background-color: #292929; }
 .project-tab-close:hover, .project-tabs-actions button:hover { background-color: #414141; color: var(--color-fg); }
 @media (max-width: 850px) {

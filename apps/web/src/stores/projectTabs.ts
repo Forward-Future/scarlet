@@ -42,15 +42,15 @@ export function gridTabs(tabs: ProjectTab[], activeKey: string, previous: string
 }
 
 export type TabPlace = { time: number; speed?: number; open?: string };
-export type TabSession = { tabs: ProjectTab[]; places: Map<string, TabPlace>; grid: boolean; visible: string[] };
+export type TabSession = { tabs: ProjectTab[]; places: Map<string, TabPlace>; grid: boolean; fromGrid?: boolean; visible: string[] };
 const storageKey = "scarlet.projectTabs";
 
 /** Only keep names, addresses and positions for this window. Catalog details come from the owning computer. */
-export function saveTabs({ tabs, places, grid, visible }: TabSession) {
+export function saveTabs({ tabs, places, grid, fromGrid, visible }: TabSession) {
   try {
     sessionStorage.setItem(storageKey, JSON.stringify({
       tabs: tabs.map(({ id, device, name, key }) => ({ id, device, name, place: places.get(key) })),
-      grid, visible,
+      grid, fromGrid, visible,
     }));
   } catch { /* The open tabs still work without storage. */ }
 }
@@ -73,6 +73,7 @@ export function loadTabs(): TabSession {
       });
     }
     session.grid = stored.grid === true;
+    if (!session.grid && stored.fromGrid === true) session.fromGrid = true;
     session.visible = session.tabs.filter(tab => Array.isArray(stored.visible) && stored.visible.includes(tab.key)).map(tab => tab.key);
   } catch { /* A damaged session opens just the requested project. */ }
   return session;
