@@ -3,6 +3,7 @@
  * scarlet-engine — one executable for everything that is not the UI:
  *
  *   scarlet-engine serve [--port 4000] [--data ./data] [--solo | --headless [--import-dir DIR]]
+ *   scarlet-engine cli <command> [options]
  *   scarlet-engine mcp [--server URL] [--token-file PATH] [--project ID|latest] [--data DIR] [...]
  *
  * `serve` is the default when no subcommand is given (so `scarlet-server` keeps
@@ -47,6 +48,8 @@ const HELP = `scarlet-engine <command> [options]
           --solo   loopback only, print SCARLET_READY {...} when up (the desktop app).
           --headless  run with no desktop app on 127.0.0.1 only: clients use the access token,
                       and import only files inside --import-dir DIR (none without it).
+  cli     <command> [options]
+          Run a single command against a local engine. Use cli --help for commands.
   mcp     [--server URL] [--token-file PATH] [--project ID|latest] [--data DIR] [--task ID] [--agent X] [--model M] [--workdir DIR]
           Run the Scarlet MCP server over stdio (what AI CLIs connect to). Defaults to the running Scarlet desktop app and its latest project.
 
@@ -155,7 +158,8 @@ async function runServe(argv: string[]) {
     headless: headless ? { importDir } : undefined,
     prepareSourceProxies: true,
     backgroundCheckpoints: true,
-    telemetry: { posthogKey: isSea() ? DEFAULT_POSTHOG_KEY : undefined },
+    // A server operator must opt in. Do not change the desktop library’s saved reporting preference.
+    telemetry: { posthogKey: isSea() && (!headless || process.env.SCARLET_TELEMETRY_ENABLED === "1") ? DEFAULT_POSTHOG_KEY : undefined },
     modelPrices: { fetch },
   });
 
@@ -312,6 +316,13 @@ if (command === "review-spots") {
       console.error(`[quota] ${agent}: ${err instanceof Error ? err.message : err}`);
       process.exitCode = 1;
     });
+} else if (command === "cli") {
+  // The single executable also includes the MCP entry point. Only the selected command should run.
+  process.env.SCARLET_ENGINE_EMBEDDED = "1";
+  import("./engineCli.js").then(({ runEngineCli }) => runEngineCli(rest)).catch(err => {
+    console.error(`[scarlet-engine cli] ${err instanceof Error ? err.message : String(err)}`);
+    process.exitCode = 1;
+  });
 } else if (command === "mcp") {
   runMcp(rest).catch((err) => {
     console.error(`[scarlet-engine mcp] ${err instanceof Error ? err.message : String(err)}`);

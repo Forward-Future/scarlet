@@ -16,10 +16,12 @@ const workers = vi.hoisted(() => ({
   serveAudioWorker: vi.fn(),
   discoverModels: vi.fn(),
   mcp: vi.fn(),
+  cli: vi.fn(),
   stdin: undefined as Partial<Stats> | Error | undefined,
 }));
 vi.mock("./services/spotWorker.mjs", () => { workers.spots(); return {}; });
 vi.mock("@scarlet/agent/dist/modelCatalog.js", () => ({ discoverModels: workers.discoverModels }));
+vi.mock("./engineCli.js", () => ({ runEngineCli: workers.cli }));
 vi.mock("@scarlet/mcp/cli", () => ({ main: workers.mcp }));
 // What the engine's stdin is decides whether it stops with the app that started it.
 vi.mock("node:fs", async importOriginal => {
@@ -47,7 +49,7 @@ beforeEach(() => {
   before = Object.fromEntries(WATCHED.map(name => [name, process.listeners(name as "SIGINT")]));
   stdinBefore = { end: process.stdin.listeners("end"), close: process.stdin.listeners("close") };
   workers.stdin = undefined;
-  for (const fn of [workers.spots, workers.runSpeakerWorker, workers.serveAudioWorker, workers.discoverModels, workers.mcp]) fn.mockReset();
+  for (const fn of [workers.spots, workers.runSpeakerWorker, workers.serveAudioWorker, workers.discoverModels, workers.mcp, workers.cli]) fn.mockReset();
   vi.resetModules();
 });
 afterEach(() => {
@@ -70,6 +72,8 @@ const added = (name: (typeof WATCHED)[number]) => process.listeners(name as "SIG
 async function engine(...args: string[]) {
   process.argv = [argv[0]!, "scarlet-engine", ...args];
   await import("./cli.js");
+  // A cold worker can still be compiling the command when the next test would reset its mocks.
+  await vi.dynamicImportSettled();
 }
 /** A started engine's handshake, once it is listening. */
 async function ready() {
@@ -387,4 +391,19 @@ it("starts the audio helper and the agent tools without loading the server, and 
   await engine("mcp");
   await vi.waitFor(() => expect(exits).toEqual([1]));
   expect(err).toEqual(["[scarlet-engine mcp] --project is required"]);
+});
+
+it("runs one CLI command without starting the engine or stdio MCP, and fails visibly for scripts", async () => {
+  workers.cli.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Choose a project."));
+  await engine("cli", "tool", "project_get", "--project", "prj_1");
+  await vi.waitFor(() => expect(workers.cli).toHaveBeenCalledWith(["tool", "project_get", "--project", "prj_1"]));
+  expect(process.env.SCARLET_ENGINE_EMBEDDED).toBe("1");
+  expect(workers.mcp).not.toHaveBeenCalled();
+  expect(added("SIGTERM")).toEqual([]);
+  expect(process.exitCode).toBeUndefined();
+  vi.resetModules();
+  await engine("cli", "import", "/inbox/clip.mp4");
+  await vi.waitFor(() => expect(process.exitCode).toBe(1));
+  expect(err).toEqual(["[scarlet-engine cli] Choose a project."]);
+  expect(out).toEqual([]);
 });

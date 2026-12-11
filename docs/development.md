@@ -30,7 +30,7 @@ Run commands from the repository root. `pnpm desktop:dev` opens your local proje
 
 The render tests need `ffmpeg` and `ffprobe` on `PATH`. A full run spreads the two longest test files, `apps/web/src/pages/SimpleWorkspace.test.tsx` and `apps/server/src/workspace.test.ts`, over their `.part*.test` files so they don't hold one worker for minutes. Write tests in the long file as usual; naming it on the command line runs it whole. [How the parts work](../test/parts.ts) For a change to editing behavior, use the editing evaluations and keep real footage, transcripts and results outside the repository. For performance work, the editor benchmarks measure project opening, scrubbing, previews and export. [Editing evaluations](../evals/README.md) · [Editor benchmarks](editor-performance.md)
 
-For headless integration work, `pnpm --filter @scarlet/server start` runs the API and render workers.
+For headless integration work, `pnpm --filter @scarlet/server start` runs the API and render workers. See [Run Scarlet from the command line](headless.md) for Linux setup, authentication and script examples.
 
 Run `scarlet-engine serve --headless --import-dir DIR` to start without a desktop app. The equivalent environment settings are `SCARLET_HEADLESS=1` and `SCARLET_IMPORT_DIR`. The engine listens only on 127.0.0.1, ignores `SCARLET_HOST`, and leaves linked computers and saved desktop folder watches inactive. Clients authenticate with the library’s owner-only `access-token` file. Desktop approvals, including changes to media preferences and full video export, are unavailable.
 
