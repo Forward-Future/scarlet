@@ -523,3 +523,23 @@ it("closes the form with Cancel, Esc or its button again, but leaves Esc to an i
     window.removeEventListener("keydown", outside);
   }
 });
+
+it("offers direct OpenCode setup and shows models when Claude Code is absent", async () => {
+  vi.mocked(desktop.hostStatus).mockResolvedValue(host([{ id: "opencode", installed: true, loggedIn: true, models: ["local/demo"] }]));
+  await show();
+  expect(status("opencode")).toContain("1 model ready");
+  expect(button(row("opencode"), "Refresh models")).toBeDefined();
+  expect(row("opencode").textContent).not.toContain("Claude");
+});
+
+it("distinguishes an OpenCode sign-in request from an unreadable model list", async () => {
+  vi.mocked(desktop.hostStatus).mockResolvedValue(host([{ id: "opencode", installed: true, loggedIn: false }]));
+  await show();
+  expect(status("opencode")).toContain("opencode auth login");
+});
+
+it("offers the OpenCode installer when the CLI is missing", async () => {
+  vi.mocked(desktop.hostStatus).mockResolvedValue(host([{ id: "opencode", installed: false }]));
+  await show();
+  expect(button(row("opencode"), "Get OpenCode")).toBeDefined();
+});

@@ -287,7 +287,7 @@ pub async fn offers(agents: &[AgentAvailability], env: &HashMap<String, String>)
     let mut out = Vec::new();
     for agent in agents {
         // Ollama, LM Studio and OpenRouter aren't CLIs Scarlet updates.
-        let offer = if agent.installed && agent.version.is_some() && CLI_AGENTS.contains(&agent.id.as_str()) {
+        let offer = if agent.id != "opencode" && agent.installed && agent.version.is_some() && CLI_AGENTS.contains(&agent.id.as_str()) {
             let latest = latest_version(&agent.id).await;
             let binary = installed_cli(&agent.id, env).map(PathBuf::from);
             offer(agent, latest.as_deref(), binary.as_deref())

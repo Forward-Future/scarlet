@@ -1,5 +1,5 @@
 /**
- * Detect installed AI CLIs (Claude Code, Codex, Gemini) and whether they look
+ * Detect installed AI CLIs (Claude Code, Codex, Gemini, OpenCode) and whether they look
  * logged in. Gemini can stay unconfirmed until catalog discovery opens a
  * session. The extra model providers (Ollama, LM Studio, OpenRouter, a custom
  * endpoint) are asked over the network (`providers.ts`).
@@ -19,7 +19,7 @@ import { delimiter, extname, join, resolve } from "node:path";
 import { isExtraProvider, type AgentAvailability, type AgentId, type ExtraProvider } from "@scarlet/shared";
 
 /** The agent CLIs this host looks for. The extra providers run through `claude` and are detected apart. */
-export const CLI_AGENTS: Array<Exclude<AgentId, "api" | ExtraProvider>> = ["claude", "codex", "gemini"];
+export const CLI_AGENTS: Array<Exclude<AgentId, "api" | ExtraProvider>> = ["claude", "codex", "gemini", "opencode"];
 
 interface ExecResult {
   code: number | null;
@@ -36,6 +36,7 @@ const WIN_EXTS = [".exe", ".cmd", ".bat", ".com"];
 export async function findOnPath(name: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
   const isWin = process.platform === "win32";
   const dirs = (env.PATH ?? env.Path ?? "").split(delimiter).filter(Boolean);
+  if (name === "opencode" && (env.HOME || env.USERPROFILE)) dirs.push(join((env.HOME || env.USERPROFILE)!, ".opencode", "bin"));
   const exts = isWin ? (env.PATHEXT ? env.PATHEXT.split(";").map((e) => e.toLowerCase()) : WIN_EXTS) : [""];
   // npm puts an extensionless shell script beside each .cmd shim. Windows can't start it, so it comes last.
   const candidates = isWin ? (extname(name) ? [name] : [...exts.map((e) => name + e), name]) : [name];
@@ -311,7 +312,15 @@ export async function detectGemini(o: DetectCtx): Promise<AgentAvailability> {
   return agent;
 }
 
-/** Detect the three CLIs and the four extra providers in parallel. Always one entry each: claude, codex, gemini, ollama, lmstudio, openrouter, custom. */
+/** A working ACP catalog proves availability. OpenCode can offer models without a subscription or a key. */
+async function detectOpenCode(o: DetectCtx): Promise<AgentAvailability> {
+  const path = await o.find("opencode");
+  if (!path) return { id: "opencode", installed: false };
+  const v = await o.exec(path, ["--version"]);
+  return { id: "opencode", installed: true, version: parseVersion(v.stdout + v.stderr) };
+}
+
+/** Probe the CLI harnesses and the four extra providers in parallel. */
 export async function detect(opts: DetectOptions = {}): Promise<AgentAvailability[]> {
   const env = opts.env ?? process.env;
   // Probe the CLIs without API-key vars so their status reflects the subscription sign-in.
@@ -326,7 +335,7 @@ export async function detect(opts: DetectOptions = {}): Promise<AgentAvailabilit
   const claude = detectClaude(o);
   // The providers are asked over the network beside the CLI checks; they run through Claude Code, so need it installed.
   const extras = detectProviders(resolveProviders(opts.providers, env), opts.fetch ?? globalThis.fetch, claude.then((c) => c.installed, () => false));
-  const results = await Promise.all([claude, detectCodex(o), detectGemini(o)]);
+  const results = await Promise.all([claude, detectCodex(o), detectGemini(o), detectOpenCode(o)]);
   const clis = await Promise.all(results.map(async (r) => {
     const path = r.installed && r.loggedIn !== false ? await o.find(cliBinary(r.id)) : null;
     let resolved: Partial<AgentAvailability> = {};
@@ -342,7 +351,7 @@ export async function detect(opts: DetectOptions = {}): Promise<AgentAvailabilit
       return undefined;
     }) : undefined;
     if (catalog && r.loggedIn === undefined) {
-      resolved = { loggedIn: true, ...(r.auth ? {} : { auth: SUBSCRIPTION }) };
+      resolved = { loggedIn: true, ...(r.auth || r.id === "opencode" ? {} : { auth: SUBSCRIPTION }) };
     }
     return { ...r, ...resolved, ...catalog, ...(opts.models?.[r.id] ? { model: opts.models[r.id] } : {}) };
   }));
@@ -352,6 +361,7 @@ export async function detect(opts: DetectOptions = {}): Promise<AgentAvailabilit
 
 function loginLabel(a: AgentAvailability): string {
   if (a.loggedIn === false) return "not logged in";
+  if (a.id === "opencode") return a.models?.length ? "ready" : "no models available";
   if (!a.loggedIn) return "login unknown";
   if (a.auth === SUBSCRIPTION) return a.plan ? `logged in (subscription: ${a.plan})` : "logged in (subscription)";
   if (a.auth === API_KEY) return "logged in (API key)";

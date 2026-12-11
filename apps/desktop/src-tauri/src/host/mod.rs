@@ -25,6 +25,7 @@ pub mod runner;
 pub mod runner_claude;
 pub mod runner_codex;
 pub mod runner_gemini;
+mod runner_opencode;
 pub mod spawn;
 mod task_runner;
 #[cfg(test)]
@@ -510,8 +511,8 @@ impl HostRuntime {
         let mut idle = Vec::new();
         let mut saturated = false;
         let runnable = |a: &AgentAvailability| {
-            CLI_AGENTS.contains(&a.id.as_str())
-                || (EXTRA_PROVIDERS.contains(&a.id.as_str()) && a.models.as_ref().is_some_and(|m| !m.is_empty()))
+            (CLI_AGENTS.contains(&a.id.as_str()) && a.id != "opencode")
+                || ((a.id == "opencode" || EXTRA_PROVIDERS.contains(&a.id.as_str())) && a.models.as_ref().is_some_and(|m| !m.is_empty()))
         };
         for agent in agents.iter().filter(|a| a.installed && a.logged_in != Some(false) && runnable(a)) {
             // A server on this computer shares its one GPU: one request at a time, and beside it one side check, so a

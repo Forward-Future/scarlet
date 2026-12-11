@@ -263,9 +263,13 @@ if (command === "review-spots") {
     console.error(`[speakers] ${err instanceof Error ? err.message : err}`);
     process.exitCode = 1;
   });
+} else if (command === "opencode-run") {
+  // Desktop-to-engine private pipe. Never print a malformed request, which carries the task access token.
+  import("@scarlet/agent/dist/runners/openCodeDesktop.js").then(({ runOpenCodeDesktop }) => runOpenCodeDesktop())
+    .catch(() => { process.exitCode = 1; });
 } else if (command === "model-catalog") {
   const [agent, file] = rest;
-  if ((agent !== "claude" && agent !== "codex" && agent !== "gemini") || !file) process.exit(2);
+  if ((agent !== "claude" && agent !== "codex" && agent !== "gemini" && agent !== "opencode") || !file) process.exit(2);
   import("@scarlet/agent/dist/modelCatalog.js")
     .then(({ discoverModels }) => discoverModels(agent, file, process.env))
     .then((catalog) => console.log(JSON.stringify(catalog ?? null)))

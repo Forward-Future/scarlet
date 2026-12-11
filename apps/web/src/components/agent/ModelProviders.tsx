@@ -10,7 +10,7 @@ import { Icon } from "../ui/primitives";
 
 export type ModelScope = AgentId | "favorites" | "all";
 
-const logos: Record<Exclude<AgentId, "api" | "custom">, string> = {
+const logos: Record<Exclude<AgentId, "api" | "custom" | "opencode">, string> = {
   claude: claudeLogo, codex: openaiLogo, gemini: geminiLogo, ollama: ollamaLogo, lmstudio: lmstudioLogo, openrouter: openrouterLogo,
 };
 
@@ -40,6 +40,9 @@ export function ModelProviders<T extends ModelScope>({ providers, active, onChan
 export function ProviderIcon({ id, size = 16 }: { id: ModelScope; size?: number }) {
   if (id === "all") return null;
   if (id === "favorites") return <Icon name="star" size={size} />;
+  if (id === "opencode") return <svg aria-hidden width={size} height={size} viewBox="0 0 16 16" className="shrink-0" fill="currentColor">
+    <path fillRule="evenodd" d="M2 1h12v14H2zm3 3v8h6V4z" /><path opacity=".5" d="M5 7h6v5H5z" />
+  </svg>;
   if (id === "api") return <span aria-hidden className="font-mono font-semibold text-[11px] leading-none">{"{}"}</span>;
   // A custom endpoint is whatever server the editor named: a plain link, not anyone's logo.
   if (id === "custom") return <span aria-hidden className="inline-flex shrink-0"><Icon name="link" size={size} /></span>;

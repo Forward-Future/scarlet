@@ -221,6 +221,7 @@ const CLI_AUTH_LABELS: Record<string, string> = {
 /** Replace raw CLI/HTTP auth dumps with a clear sentence naming the model to sign back in to. */
 export function plainAuthError(agent: string, error: string | undefined): string | undefined {
   if (!isAuthError(error)) return undefined;
+  if (agent === "opencode") return "Run opencode auth login in a terminal, then refresh models in Scarlet.";
   const label = CLI_AUTH_LABELS[agent];
   return label ? `Not signed in to ${label}. Sign in to ${label} in Settings, then try again.` : undefined;
 }

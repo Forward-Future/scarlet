@@ -3,6 +3,7 @@ import { MODEL_ID } from "../modelCatalog.js";
 import { providerRunEnv, resolveProviders } from "../providers.js";
 import { runClaude } from "./claude.js";
 import { runCodex } from "./codex.js";
+import { runOpenCode } from "./opencode.js";
 import { runGemini } from "./gemini.js";
 import { runnerLog } from "./spawn.js";
 import type { RunAgentFn, RunAgentOptions, RunAgentResult } from "./types.js";
@@ -33,6 +34,7 @@ export const RUNNERS: Record<Exclude<AgentId, "api">, RunAgentFn> = {
   claude: runClaude,
   codex: runCodex,
   gemini: runGemini,
+  opencode: runOpenCode,
   ollama: providerRunner("ollama"),
   lmstudio: providerRunner("lmstudio"),
   openrouter: providerRunner("openrouter"),

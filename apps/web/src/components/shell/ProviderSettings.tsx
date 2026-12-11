@@ -5,6 +5,7 @@ import { showsThisComputer } from "../../lib/computerApi";
 import { desktop, isDesktop, type ProviderSettingsView } from "../../lib/desktop";
 import { isComposing } from "../../lib/hotkeys";
 import { isConfiguredAgent, useHostsStore } from "../../stores/hosts";
+import { ModelRefreshButton, ModelRefreshFeedback, useModelRefresh } from "../agent/ModelRefresh";
 import { ProviderIcon } from "../agent/ModelProviders";
 import { AgentSignIn, AgentUpdate, authLabel, canSignIn, SIGN_IN_ORDER, UpdateAllProviders, useLocalHost } from "./AgentSignIn";
 import { ConfirmDialog, InlineError, Loading, SectionTitle, Toggle } from "../ui/primitives";
@@ -72,6 +73,7 @@ export function providerStatus(id: ExtraProvider, agent: AgentAvailability | und
  */
 export function ProviderSettings() {
   const liveHost = useLocalHost();
+  const refresh = useModelRefresh();
   const [savedHost, setSavedHost] = useState<typeof liveHost>(null);
   const host = savedHost ?? liveHost;
   const [settings, setSettings] = useState<ProviderSettingsView | null>(null);
@@ -156,6 +158,7 @@ export function ProviderSettings() {
 
   const remote = Boolean(activeDevice) && !showsThisComputer();
   const showSignIn = !IS_MOCK && !remote;
+  const openCode = agentOf("opencode");
   const signInAgents = showSignIn
     ? (host?.agents ?? [])
       .filter((a): a is AgentAvailability & { id: (typeof SIGN_IN_ORDER)[number] } => canSignIn(a.id))
@@ -206,6 +209,26 @@ export function ProviderSettings() {
       <div data-provider-group="other">
         {showSignIn && <h3 className="eyebrow border-b border-line py-2">Other providers</h3>}
         <ul className="divide-y divide-line/60" aria-label="Other providers">
+        {showSignIn && openCode && <li className="py-2.5" data-provider="opencode">
+          <div className="flex items-center gap-3">
+            <ProviderIcon id="opencode" size={16} />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 text-[13px]">OpenCode
+                <span aria-hidden className={`size-1.5 rounded-full ${isConfiguredAgent(openCode) ? "bg-ok" : "bg-dim"}`} />
+              </div>
+              <div className="text-[12px] text-muted">
+                {isConfiguredAgent(openCode)
+                  ? `${openCode.models!.length} ${openCode.models!.length === 1 ? "model" : "models"} ready · Uses OpenCode directly`
+                  : !openCode.installed ? "Install the OpenCode CLI, then refresh models."
+                    : openCode.loggedIn === false ? "Run opencode auth login in a terminal, then refresh models."
+                      : "No models found. Check your OpenCode version and provider settings, then refresh models."}
+              </div>
+            </div>
+            {!openCode.installed && <button type="button" className="btn-quiet" onClick={() => void desktop.openUrl("https://opencode.ai/docs/").catch(e => setError(String(e)))}>Get OpenCode</button>}
+            <ModelRefreshButton action={refresh} />
+          </div>
+          {refresh.result && <ModelRefreshFeedback action={refresh} />}
+        </li>}
         {ROWS.map(id => {
           const agent = agentOf(id);
           const view = settings?.[id];

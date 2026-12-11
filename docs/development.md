@@ -215,3 +215,9 @@ At the first launch each UTC day with an existing library, Scarlet starts a priv
 URL imports allow 64 GiB per file, keep 1 GiB free on the library volume and stop after six hours. The engine reads `SCARLET_URL_IMPORT_MAX_BYTES` and `SCARLET_URL_IMPORT_RESERVE_BYTES` as positive byte counts to override the size and disk limits. Larger local files can be added with the file picker.
 
 Scarlet supports edited timelines up to 24 hours and 50,000 playback sections or source-clock anchors per plan. Whole-recording waveforms support up to 4,320,000 measured points, or 24 hours of decoded audio at the default 50 points per second.
+
+### OpenCode
+
+Install the [OpenCode CLI](https://opencode.ai/docs/cli/acp/) and connect your provider with `opencode auth login` or `pnpm agent auth opencode`. Refresh models in Scarlet. On a standalone host, run `pnpm agent status` to check discovery and use `pnpm agent run --project ID --agent opencode --model provider/model "Describe this edit"` to select a model explicitly.
+
+Scarlet uses OpenCode’s ACP model list and saved provider credentials. Global OpenCode JSON and JSONC provider definitions and model choices are supported. The app keeps each editing session separate from personal OpenCode chats, disables built-in tools, and offers its own tools for the current task. Choose a tool-capable model. Use a separate Hearing or Vision model when the provider does not advertise those inputs.

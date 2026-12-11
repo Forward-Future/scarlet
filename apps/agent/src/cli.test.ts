@@ -31,6 +31,7 @@ async function home(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-cli-"));
   onTestFinished(() => rm(dir, { recursive: true, force: true }));
   vi.stubEnv("SCARLET_HOME", dir);
+  vi.stubEnv("HOME", dir);
   vi.stubEnv("SCARLET_SERVER", "");
   vi.stubEnv("SCARLET_TOKEN", "");
   return dir;
@@ -108,6 +109,7 @@ describe("scarlet-agent", { timeout: 30_000 }, () => {
     output();
     await expect(main(["auth"])).rejects.toThrow("claude is not installed (npm i -g @anthropic-ai/claude-code)");
     await expect(main(["auth", "codex"])).rejects.toThrow("codex is not installed (npm i -g @openai/codex)");
+    await expect(main(["auth", "opencode"])).rejects.toThrow("opencode is not installed");
     await expect(main(["auth", "gemini"])).rejects.toThrow("agy is not installed (curl -fsSL https://antigravity.google/cli/install.sh | bash)");
   });
 
@@ -120,7 +122,7 @@ describe("scarlet-agent", { timeout: 30_000 }, () => {
     const { out } = output();
     await main(["status"]);
     expect(out()).toEqual([
-      expect.stringMatching(/^claude  2\.1\.0  logged in \(subscription: max\).*\ncodex   not installed\ngemini  not installed\nollama  not available\nlmstudio not available\nopenrouter not available\ncustom  not available$/),
+      expect.stringMatching(/^claude  2\.1\.0  logged in \(subscription: max\).*\ncodex   not installed\ngemini  not installed\nopencode not installed\nollama  not available\nlmstudio not available\nopenrouter not available\ncustom  not available$/),
       "\nnot connected (scarlet-agent connect --server URL)",
     ]);
     await saveConfig({ server: "http://localhost:4000", token: "agent-token", hostId: "host_9", models: { claude: "opus" } }, { SCARLET_HOME: dir });
