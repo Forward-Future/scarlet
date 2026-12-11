@@ -36,6 +36,7 @@ import { AgentChip, CONNECTING_REASON, runChoiceDiffers, useAgentAvailability, u
 import { SkillCommandInput, type PromptHint } from "./SkillCommandInput";
 import { MicButton, type MicActivityState } from "./MicButton";
 import { AimTimecode, ComposerAim, type AimItem } from "./ComposerAim";
+import { ComposerAttach } from "./ComposerAttach";
 import { AttachedFiles, NO_FILES, NO_MEDIA_IDS, sendMarks } from "./ComposerAttachments";
 import { ComposerHintGlow } from "./ComposerHintGlow";
 import { QuestionText, type QuestionTimeline } from "./QuestionText";
@@ -242,6 +243,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   const mediaDrag = useMediaDragStore(s => s.active?.projectId === project.id ? s.active : null);
   // Marks drawn on the picture ride on the next message too, as their frame on a row of that line.
   const markedFrame = usePictureMarksStore(s => s.byProject[draftKey]?.marks.length ? s.byProject[draftKey] : undefined);
+  const fileSlots = Math.max(0, MAX_ATTACHMENTS - attached.length - (markedFrame ? 1 : 0));
   // The desktop app's drops arrive as paths, routed by where the pointer is: the box takes them over the workspace,
   // unless an enclosing chat drop zone already owns file drops for the whole chat column.
   const { over: dropping, dropProps } = useFileDropTarget(
@@ -881,6 +883,24 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     hasDraft ? "Send now. Scarlet will start after the transfer finishes."
       : !conversation && transfer === "queued" ? "Request queued until the transfer finishes." : undefined
   );
+  // Keep the richer revision and raw-file rows above the draft. Times already in the
+  // words are a readout only, so clearing a selection never silently rewrites the draft.
+  const aimLine = aimItem && <div className="composer-aim-line">
+    <ComposerAim item={aimItem} disabled={recording || heard} disabledReason="Waits until what you’re saying is sent" />
+  </div>;
+  const footerAim = !noteMode && !voiceBar && (targetIsPoint || !!shownRange);
+  function timelineTarget() {
+    if (rewording || noteMode || voiceBar) return;
+    if (marked) return <>Range <AimTimecode key={markedWords} value={markedWords}
+      precise={marked.display?.precise ?? `${playbackClock(marked.start)} – ${playbackClock(marked.end)}`} /></>;
+    if (aimItem) return;
+    const target = fromNote ?? displayAnchor;
+    if (!target) return !replying && !tag && !conversation ? "Whole video" : undefined;
+    if ("changeId" in target && target.changeId) return;
+    if (target.end !== undefined) return <>Range {preciseRange(target.time, target.end)}</>;
+    return <>At <AimTimecode key={target.time} value={clock(target.time)} precise={playbackClock(target.time)} /></>;
+  }
+  const timelineLabel = timelineTarget();
   const editor = (
     <div className="composer-input">
       <div className="composer-context-row">
@@ -957,11 +977,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
           )}
         </div>
       )}
-      {/* Where the message goes (a cut, an edit, a moment, a stretch marked on the ruler) is a flush context header
-          on top of the box, so the box keeps its whole width for the words. */}
-      {aimItem && <div className="composer-aim-line">
-        <ComposerAim item={aimItem} disabled={recording || heard} disabledReason="Waits until what you’re saying is sent" />
-      </div>}
+      {!footerAim && aimLine}
       {(attached.length > 0 || attachedMedia.length > 0 || markedFrame) && <AttachedFiles projectId={project.id} files={attached} media={attachedMedia}
         onRemove={key => { detach(draftKey, key); inputRef.current?.focus(); }}
         onRemoveMedia={id => { detachMedia(draftKey, id); inputRef.current?.focus(); }}
@@ -1016,6 +1032,24 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
           <Icon name="clock" size={13} />{transferNotice}
         </div>}
         <div className="composer-row">
+          <SkillCommandInput key={owner} id={inputId} inputRef={inputRef} value={value} skills={skills} plain={noteMode} openListTick={openSkillsTick}
+            suggestion={suggestPrompt ? promptSuggestion : undefined}
+            placeholder={rewording ? "What should it ask instead?" : noteMode ? "Add a note…" : choices ? "Or type your own answer…" : question ? "Answer Scarlet…" : displayAnchor?.changeId && context ? (placeTag ? "What should change here?" : "What should change?") : conversation ? "Ask a follow-up…" : replying ? "Write a follow-up…" : newRequestHint ?? NEW_EDIT_HINT}
+            timestamps={sameClock ? times : undefined} onTimestamp={inputClock?.seek ?? chipClock?.seek} onChange={changeText} onSubmit={() => void trackSave(submitText())} />
+        </div>
+        <div className="composer-actions">
+          {!voiceBar && !rewording && !noteMode && <ComposerAttach disabled={busy} full={!fileSlots}
+            onAttach={files => {
+              inputRef.current?.focus();
+              if (files.length > fileSlots) {
+                setError(`No files added. Choose up to ${fileSlots} ${fileSlots === 1 ? "file" : "files"}.`);
+                return;
+              }
+              setError("");
+              attach(project.id, files);
+            }} />}
+          {footerAim && aimLine}
+          {timelineLabel && <span className="composer-timeline-label">{timelineLabel}</span>}
           {wordTag && <span className="composer-tag" title={tagAct}>
             <span className="composer-tag-name">{wordTag}</span>
             {wordTag === "Answer" && answerNote && <span className="composer-tag-note">{answerNote}</span>}
@@ -1024,10 +1058,6 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
               aria-label={newEditInstead}
               title={recording || heard ? "Waits until what you’re saying is sent" : "New edit instead"} onClick={takeOffTarget}><Icon name="x" size={10} /></button>
           </span>}
-          <SkillCommandInput key={owner} id={inputId} inputRef={inputRef} value={value} skills={skills} plain={noteMode} openListTick={openSkillsTick}
-            suggestion={suggestPrompt ? promptSuggestion : undefined}
-            placeholder={rewording ? "What should it ask instead?" : noteMode ? "Add a note…" : choices ? "Or type your own answer…" : question ? "Answer Scarlet…" : displayAnchor?.changeId && context ? (placeTag ? "What should change here?" : "What should change?") : conversation ? "Ask a follow-up…" : replying ? "Write a follow-up…" : newRequestHint ?? NEW_EDIT_HINT}
-            timestamps={sameClock ? times : undefined} onTimestamp={inputClock?.seek ?? chipClock?.seek} onChange={changeText} onSubmit={() => void trackSave(submitText())} />
           {/* The reason is only for a mic with no agent to talk to. While transcribing, the bar shows Transcribing… and Cancel. */}
           <MicButton
             startStream={liveDictation && !activeComputer.remote
@@ -1055,10 +1085,10 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
             void api.warmSpeech?.()?.catch(() => {});
           }} onRecording={setRecording} onState={setMicState} onError={setError} transcribing={transcribing} onCancelTranscribe={speech.cancel} preferWav={!activeDevice} followHold disabled={unavailable || busy || speech.busy || speech.signingIn} disabledReason={unavailable ? unavailableReason : undefined} label={noteMode ? "Say a note" : "Talk to Scarlet"} />
           {busy && !transcribing && <Spinner className="size-3.5 shrink-0 self-center" />}
-          {/* Shown once there's something to send (Enter sends too), hidden while recording or transcribing to prevent partial sends. */}
-          {hasDraft && !onlyTime && !dictating && !transcribing && <button type="button" className={rewording ? "btn-primary composer-send is-save shrink-0" : "btn-primary composer-send shrink-0"} data-log-control={rewording ? "save-queued-request" : "send-request"} aria-label={saveLabel} title={saveLabel}
-            disabled={busy || speech.busy || (!rewording && !noteMode && (draft.trim() === "/" || draft.trim() === "@" || unavailable))} onClick={() => void trackSave(submitText())}>
-            <Icon name={rewording || noteMode ? "check" : "arrow"} size={15} />
+          {/* Keep the controls still while typing. Recording has its own actions. */}
+          {!voiceBar && <button type="button" className={rewording ? "btn-primary composer-send is-save shrink-0" : "btn-primary composer-send shrink-0"} data-log-control={rewording ? "save-queued-request" : "send-request"} aria-label={saveLabel} title={saveLabel}
+            disabled={!hasDraft || onlyTime || busy || speech.busy || (!rewording && !noteMode && (draft.trim() === "/" || draft.trim() === "@" || unavailable))} onClick={() => void trackSave(submitText())}>
+            <Icon name={rewording || noteMode ? "check" : "arrow"} size={17} />
           </button>}
         </div>
         {requestLimit && <RequestLimitHint key={`${effective?.agent}:${requestLimit}`} limit={requestLimit}
