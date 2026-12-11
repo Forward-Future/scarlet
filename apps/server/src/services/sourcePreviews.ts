@@ -108,7 +108,7 @@ class SourcePreviews {
     if (!mediaSignal) return { status: existing ?? { state: "uncached" } };
     if (mediaSignal.aborted) return { status: request ? { state: "uncached", queued: true } : existing ?? { state: "uncached" } };
     // A direct cache request and the automatic queue both reach this point after asynchronous file checks.
-    if (effectiveRenderLimits(ctx.settings()).lowMemory) {
+    if (effectiveRenderLimits(ctx.settings()).lowMemory || !ctx.renders.canStartCache(media.projectId)) {
       queueSourceProxies(ctx, [media.id]);
       return { status: { state: "uncached", queued: true } };
     }
@@ -409,7 +409,7 @@ function queueSourceProxies(ctx: Ctx, mediaIds: string[]): void {
 
 /** Make the waiting copies one after another, front of the line first, until none is left. */
 function makeProxiesInTurn(ctx: Ctx, q: ProxyQueue): void {
-  if (q.worker || ctx.shutdown.aborted || effectiveRenderLimits(ctx.settings()).lowMemory) return;
+  if (q.worker || ctx.shutdown.aborted || ctx.renders.waitingForCacheSpace || effectiveRenderLimits(ctx.settings()).lowMemory) return;
   q.worker = (async () => {
     for (let id = q.waiting.shift(); id !== undefined; id = q.waiting.shift()) {
       try {
@@ -464,7 +464,7 @@ async function cacheInTurn(ctx: Ctx, id: string): Promise<boolean | "deferred"> 
   const media = ctx.repos.projects.getMedia(id);
   if (!isCacheableSource(media, ctx.settings().render.previewHeight)) return false;
   while (!ctx.mediaSignal(media.projectId).aborted) {
-    if (effectiveRenderLimits(ctx.settings()).lowMemory) return "deferred";
+    if (ctx.renders.waitingForCacheSpace || effectiveRenderLimits(ctx.settings()).lowMemory) return "deferred";
     const { status, run } = await sourcePreviews.full(ctx, media, true);
     await run;
     // A turn still in the queue owns its own retry if the pause ended before its worker handed back the job.

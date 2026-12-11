@@ -42,7 +42,7 @@ import {
 } from "./renderKeys.js";
 import { prepareSourceProxies, sourcePreviewMemoryChanged, wantSourceProxy } from "./sourcePreviews.js";
 import { previewPictures } from "./previewPictures.js";
-import { isLibraryDiskCritical, relieveDiskSpaceIfLow } from "./storage.js";
+import { CRITICAL_DISK_BYTES, isLibraryDiskCritical, libraryDisk, relieveDiskSpaceIfLow } from "./storage.js";
 import { activeProjectUpload } from "./youtubePublish.js";
 
 type SourceWindow = { ranges: readonly TimeRange[]; settings?: Project["settings"]; checkFullPreview?: boolean };
@@ -137,6 +137,7 @@ export class RenderQueue {
   private readonly owners = new Map<string, Map<string, Priority>>();
   private readonly playbackReaders = new Map<string, (chunk: Buffer) => void>();
   private waitingForPicture = false;
+  private cacheDisk?: "checking" | "waiting";
   private readonly pausedBatches = new Set<() => void>();
   private readonly versions = new Map<string, RenderVersion>();
   /** The source files looked up for the keys being worked out now (`withSources`). */
@@ -852,9 +853,37 @@ export class RenderQueue {
     });
   }
 
-  /** Re-evaluate running and queued work when host available memory changes. */
+  get waitingForCacheSpace() {
+    return this.cacheDisk !== undefined;
+  }
+
+  /** The edit and source copies share a drive. Try cleanup once, then leave both queues
+   * parked until the next resource sample with enough space. Never hold a playback slot. */
+  canStartCache(projectId: string): boolean {
+    if (this.waitingForCacheSpace) return false;
+    if (!isLibraryDiskCritical(this.ctx)) return true;
+    void this.ctx.track(this.checkCacheSpace(projectId));
+    return false;
+  }
+
+  private async checkCacheSpace(pruneFor?: string) {
+    this.cacheDisk = "checking";
+    if (pruneFor) await relieveDiskSpaceIfLow(this.ctx, pruneFor)
+      .catch(error => this.ctx.log(`[storage] couldn’t make room for previews: ${errorMessage(error)}`));
+    // Recheck asynchronously so a slow drive never stalls the periodic memory and playback checks.
+    const disk = await libraryDisk(this.ctx);
+    if (!disk || disk.freeBytes < CRITICAL_DISK_BYTES) {
+      this.cacheDisk = "waiting";
+      return;
+    }
+    this.cacheDisk = undefined;
+    this.onMemoryChange();
+  }
+
+  /** Re-evaluate running and queued work on each host resource sample. */
   onMemoryChange() {
     if (this.ctx.shutdown.aborted) return;
+    if (this.cacheDisk === "waiting") void this.ctx.track(this.checkCacheSpace());
     const limits = effectiveRenderLimits(this.ctx.settings());
     const { concurrency, lowMemory } = limits;
     sourcePreviewMemoryChanged(this.ctx, limits);
@@ -966,7 +995,7 @@ export class RenderQueue {
         if (rank >= Priority.Preparation && total >= BACKGROUND_SLOTS) continue;
         if (rank === Priority.Preparation && (guesses >= MAX_GUESSES || this.waitingForPicture)) continue;
         if (rank === Priority.FullCache) {
-          if (job.rest?.timer || this.waitingForPicture || hasFullPreview) continue;
+          if (this.waitingForCacheSpace || job.rest?.timer || this.waitingForPicture || hasFullPreview) continue;
           if (cacheIndex < 0) cacheIndex = i;
         }
         if (index >= 0 && rank >= priority) continue;
@@ -1002,6 +1031,7 @@ export class RenderQueue {
         }, () => {}), projectId);
         continue;
       }
+      if (priority === Priority.FullCache && !this.canStartCache(projectId)) continue;
       this.queue.splice(index, 1);
       job.rest?.timer?.abort(); // An explicit request promoted the preview during its delay.
       delete job.rest;
@@ -1152,8 +1182,8 @@ export class RenderQueue {
         ...(render.hdrPreview && { hdrPreview: true }),
         ...(render.temporaryLevels && { temporaryLevels: true }) } as const;
       if (render.kind === "full" || render.kind === "export") {
-        // Only yield to prune caches when the drive is actually critically low; healthy drives start encoding immediately.
-        if (isLibraryDiskCritical(this.ctx)) {
+        // Background previews checked before taking a slot. Requested exports still try to make room first.
+        if (this.priority(job) !== Priority.FullCache && isLibraryDiskCritical(this.ctx)) {
           await awaitUnlessAborted(relieveDiskSpaceIfLow(this.ctx, project.id), signal);
           if (signal.aborted) return;
         }

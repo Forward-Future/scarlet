@@ -15,7 +15,7 @@ import * as machine from "./machine.js";
 import { previewIdentity, previewPictures } from "./previewPictures.js";
 import { computeRenderContentKey } from "./renderKeys.js";
 import * as renderKeys from "./renderKeys.js";
-import { isLibraryDiskCritical, relieveDiskSpaceIfLow } from "./storage.js";
+import { isLibraryDiskCritical, libraryDisk, relieveDiskSpaceIfLow } from "./storage.js";
 import { storeVersion } from "./timeline.js";
 
 vi.mock("@scarlet/timeline", async importOriginal => {
@@ -28,6 +28,7 @@ vi.mock("./storage.js", async importOriginal => {
   return {
     ...storage,
     isLibraryDiskCritical: vi.fn(storage.isLibraryDiskCritical),
+    libraryDisk: vi.fn(storage.libraryDisk),
     relieveDiskSpaceIfLow: vi.fn(storage.relieveDiskSpaceIfLow),
   };
 });
@@ -45,6 +46,9 @@ beforeEach(() => {
   // midway through a test. Pressure tests supply their own samples and exercise recovery.
   vi.spyOn(machine, "effectiveRenderLimits").mockImplementation((settings, host) =>
     renderLimitsForHost(settings, { available: 8 * 1024 ** 3, compressorRatio: 0, ...host }));
+  vi.mocked(isLibraryDiskCritical).mockReset().mockReturnValue(false);
+  vi.mocked(libraryDisk).mockReset().mockResolvedValue({ freeBytes: 12 * 1024 ** 3, totalBytes: 32 * 1024 ** 3, low: false });
+  vi.mocked(relieveDiskSpaceIfLow).mockReset();
   directory = mkdtempSync(join(tmpdir(), "scarlet-render-queue-test-"));
   const said: string[] = lines = [];
   workspace = createApp({
@@ -1870,6 +1874,60 @@ it("records render.finished and export.finished telemetry for default video expo
   expect(events.filter(([e, p]) => e === "render.finished" && p.state === "done")).toHaveLength(2);
   expect(exports).toHaveLength(2);
   expect(renderSpy).toHaveBeenCalledTimes(3);
+});
+
+it.each(["edit", "source"])("holds both caches if the %s finds the disk still full after cleanup, then resumes them", async first => {
+  const { ctx, app } = workspace;
+  ctx.paths.ensureProject(project.id);
+  writeFileSync(join(ctx.paths.media(project.id), "camera.mp4"), "camera");
+  let critical = true;
+  vi.mocked(isLibraryDiskCritical).mockImplementation(() => critical);
+  vi.mocked(libraryDisk).mockImplementation(async () => ({
+    freeBytes: critical ? 128 * 1024 ** 2 : 8 * 1024 ** 3, totalBytes: 32 * 1024 ** 3, low: true,
+  }));
+  const clean = vi.mocked(relieveDiskSpaceIfLow).mockResolvedValue({ removed: 0, reclaimedBytes: 0 });
+  const edit = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, file) => { writeFileSync(file, "full"); });
+  const source = vi.spyOn(ctx.render, "makeProxy").mockImplementation(async (_input, file) => { writeFileSync(file, "source"); });
+  const copy = () => app.request("/api/media/camera/playback-cache", { method: "POST", headers: { Authorization: "Bearer " + accessToken(ctx) } });
+  if (first === "source") await copy();
+  const job = ctx.renders.request({ ...section(), kind: "full", quality: "preview", range: null }, "viewer");
+  if (first === "edit") await copy();
+  await settle();
+  for (let i = 0; i < 3; i++) ctx.renders.onMemoryChange();
+  const live = ctx.renders.request({ ...section(), kind: "playback", quality: "preview" }, "playhead");
+  await settle();
+  expect(ctx.repos.renders.get(live.id)?.state).toBe("done");
+  expect(clean).toHaveBeenCalledTimes(1);
+  expect(edit).not.toHaveBeenCalled();
+  expect(source).not.toHaveBeenCalled();
+  expect(ctx.repos.renders.get(job.id)?.state).toBe("queued");
+  expect(ctx.db.prepare("SELECT media_id FROM source_cache_requests").all()).toEqual([{ media_id: "camera" }]);
+  critical = false;
+  ctx.renders.onMemoryChange();
+  await settle();
+  expect(ctx.repos.renders.get(job.id)?.state).toBe("done");
+  expect(edit).toHaveBeenCalledOnce();
+  expect(source).toHaveBeenCalledOnce();
+  expect(ctx.db.prepare("SELECT media_id FROM source_cache_requests").all()).toEqual([]);
+});
+
+it("takes up a waiting preview as soon as cleanup frees space, unless its reader has left", async () => {
+  const { ctx } = workspace;
+  const prune = Promise.withResolvers<undefined>();
+  vi.mocked(isLibraryDiskCritical).mockReturnValueOnce(true);
+  vi.mocked(relieveDiskSpaceIfLow).mockReturnValueOnce(prune.promise);
+  const edit = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, file) => { writeFileSync(file, "full"); });
+  const input = { ...section(), kind: "full", quality: "preview", range: null } as const;
+  const first = ctx.renders.request(input, "first");
+  ctx.renders.release(first.id, "first");
+  const next = ctx.renders.request(input, "next");
+  const active = ctx.renders.activeCount();
+  prune.resolve(undefined);
+  expect(active).toBe(0);
+  await settle();
+  expect(ctx.repos.renders.get(first.id)?.state).toBe("cancelled");
+  expect(ctx.repos.renders.get(next.id)?.state).toBe("done");
+  expect(edit).toHaveBeenCalledOnce();
 });
 
 it("does not launch the encoder after low-disk cleanup if the render was cancelled while pruning", async () => {
