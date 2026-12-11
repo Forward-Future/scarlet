@@ -964,9 +964,8 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
       ) : topDrag && (
         <div className="stage-drag-strip" data-tauri-drag-region="deep" aria-hidden />
       )}
-      <div className="watch-viewport">
+      <div className="watch-viewport" style={{ "--picture-aspect": pictureAspect } as CSSProperties}>
         <div ref={monitor} className="watch-monitor" data-landscape={pictureAspect > 1 || undefined}
-          style={{ "--picture-aspect": pictureAspect } as CSSProperties}
           onLoadedMetadataCapture={readSourceSize}>
           {layers.map(({ key, layer, before, beforeUrl, beforeWindow, edited, afterWindow, leadIn, showBefore, showAfter }) => {
             const shown = showBefore || showAfter;

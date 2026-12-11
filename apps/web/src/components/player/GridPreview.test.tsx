@@ -59,6 +59,18 @@ const scrub = (time: number) => act(async () => {
   range.dispatchEvent(new Event("pointerup", { bubbles: true }));
 });
 
+it.runIf(process.platform === "darwin")("keeps the scrubber directly below the fitted video in tall and short grid cells", async () => {
+  const examples = [];
+  for (const [width, height] of [[1920, 1080], [1080, 1920], [1080, 1080]] as const) {
+    const settings = { ...project.settings, width, height };
+    vi.mocked(api.workspace).mockResolvedValue({ ...cut, project: { ...project, settings } });
+    await show({ revision: `${width}x${height}` });
+    examples.push({ aspect: width / height, markup: host.innerHTML });
+  }
+  const { checkGridPreviewLayout } = await import("../../../test/gridPreviewLayout");
+  checkGridPreviewLayout(examples);
+}, 120_000);
+
 it("skips waveforms and plays the video from the scrubbed position when its picture is clicked", async () => {
   const peer = clientForDevice("peer");
   vi.spyOn(peer, "workspace").mockResolvedValue(cut);

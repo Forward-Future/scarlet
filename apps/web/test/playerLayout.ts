@@ -65,13 +65,14 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
     if (shape === "fullscreen") {
       near(monitor.width, width, "fullscreen monitor width");
       near(monitor.height, height, "fullscreen monitor height");
-      // Fullscreen overlays play and controls inside the bottom corners of the screen.
+      // Fullscreen overlays play and controls inside the bottom corners of the picture.
       expect(playback.bottom, context).toBeLessThanOrEqual(monitor.bottom);
       expect(controls.bottom, context).toBeLessThanOrEqual(monitor.bottom);
-      near(playback.left - monitor.left, 10, "fullscreen playback left inset");
-      near(monitor.right - controls.right, 10, "fullscreen controls right inset");
-      near(monitor.bottom - playback.bottom, 10, "fullscreen playback bottom inset");
-      near(monitor.bottom - controls.bottom, 10, "fullscreen controls bottom inset");
+      near(playback.left - picture.left, 10, "fullscreen playback left inset");
+      near(picture.right - controls.right, 10, "fullscreen controls right inset");
+      near(picture.bottom - playback.bottom, 10, "fullscreen playback bottom inset");
+      near(picture.bottom - controls.bottom, 10, "fullscreen controls bottom inset");
+      expect(playback.right, context).toBeLessThan(controls.left);
       continue;
     }
     const availableHeight = viewport.height - CONTROLS_BAR;
@@ -85,7 +86,7 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
     near(picture.x + picture.width / 2, viewport.x + viewport.width / 2, "picture center x");
     // The video + controls unit is vertically centered inside the viewport.
     near(picture.top - viewport.top, viewport.bottom - controls.bottom, "vertical centering of video + controls");
-    near(layout.timelineTop - viewport.bottom, 8, "gutter above timeline");
+    near(layout.timelineTop - controls.bottom, 8, "gutter between controls and timeline");
     // The picture floats: no monitor box backing behind it.
     const [, , , opacity = 1] = layout.background.match(/[\d.]+/g)!.map(Number);
     expect(opacity, `${context}: no monitor backing`).toBe(0);
