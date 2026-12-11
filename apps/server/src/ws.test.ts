@@ -229,10 +229,14 @@ it("sends linked footage paths only to local subscribers", async () => {
     c.say({ type: "subscribe", projectId: project.id });
     await c.settled();
   }
+  const watch = { type: "watched_folders.updated" as const, projectId: project.id };
+  workspace.ctx.bus.publish(watch);
   const media = { id: "med_camera", kind: "video" as const, name: "Camera.mov", storage: "linked" as const, path: "D:\\Private\\Camera.mov" };
   workspace.ctx.bus.publish({ type: "media.updated", projectId: project.id, media });
   workspace.ctx.bus.publish({ type: "project.updated", projectId: project.id, project: { ...project, media: [media] } });
   await Promise.all([local.settled(), peer.settled()]);
+  expect(local.events()).toContainEqual(watch);
+  expect(peer.events()).not.toContainEqual(watch);
   for (const c of [local, peer]) {
     const shown = { ...media, path: c === local ? media.path : "Camera.mov" };
     expect(c.events().slice(-2)).toMatchObject([{ media: shown }, { project: { media: [shown] } }]);

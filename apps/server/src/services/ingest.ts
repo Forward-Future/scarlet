@@ -241,7 +241,7 @@ export function resumeImportsInBackground(ctx: Ctx, projectId?: string): void {
 
 export type IngestSource =
   | { type: "upload"; path: string; hash: string; importId?: string }
-  | { type: "path"; path: string; importId?: string; hash?: string; verify?: (linkedPath?: string) => Promise<void> }
+  | { type: "path"; path: string; importId?: string; hash?: string; signal?: AbortSignal; verify?: (linkedPath?: string) => Promise<void> }
   | { type: "url"; url: string; signal?: AbortSignal; importId?: string }
   | { type: "google-drive"; file: ResolvedGoogleDriveFile; importId: string; signal: AbortSignal; onProgress: (received: number) => void };
 
@@ -350,8 +350,9 @@ export async function ingestMedia(
   opts: { name?: string; versionedTake?: boolean; kind?: MediaKind; deferFormat?: boolean; forceLibraryCopy?: boolean; hideSourcePath?: boolean; saveTransferredVideo?: boolean; by?: MediaAsset["provenance"]; source?: MediaAsset["source"]; uploadedBy?: string; transcription: Awaited<ReturnType<typeof importTranscriptionPolicy>>; checkAttempt?: () => void; tryClone?: typeof tryCloneFile },
 ): Promise<MediaWithStatus> {
   const projectSignal = ctx.projectSignal(project.id);
-  const clientSignal = source.type === "url" || source.type === "google-drive" ? source.signal : undefined;
-  const cancelled = () => new HttpError(408, "download_cancelled", "The URL import was cancelled.");
+  const clientSignal = source.type === "upload" ? undefined : source.signal;
+  const cancelled = () => source.type === "path" ? new HttpError(408, "import_cancelled", "The import was cancelled.")
+    : new HttpError(408, "download_cancelled", "The URL import was cancelled.");
   if (clientSignal?.aborted) throw cancelled();
   const signal = clientSignal ? AbortSignal.any([projectSignal, clientSignal]) : projectSignal;
   signal.throwIfAborted();
