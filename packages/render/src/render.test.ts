@@ -647,6 +647,19 @@ describe("frame", () => {
     expect(await sample(599)).toEqual(lastSourceFrame);
   });
 
+  it("keeps an overlapping picture visible when the clip under it is split", async () => {
+    const { project } = fixture();
+    const timeline = timelineFromKeepRanges(project.id, "m1", [{ start: 0, end: 10 }]);
+    timeline.tracks[0]!.clips = [
+      { id: "base", kind: "color", color: "blue", timelineIn: 0, timelineOut: 10, enabled: true, opacity: 1 },
+      { id: "overlay", kind: "color", color: "red", timelineIn: 2, timelineOut: 8, enabled: true, opacity: 1 },
+    ];
+    const split = applyOps(timeline, [{ op: "splitClip", clipId: "base", at: 5 }]);
+    const range = { start: 6, end: 6 + 1 / 30 };
+    const before = await renderTimelineFrame(project, timeline, range, dir);
+    expect(await renderTimelineFrame(project, split, range, dir)).toEqual(before);
+  });
+
   it("samples the same animated frame on both sides of a clip split", async () => {
     const { project } = fixture();
     const timeline = timelineFromKeepRanges(project.id, "m1", [{ start: 0, end: 10 }]);

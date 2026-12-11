@@ -16,7 +16,8 @@ export function useSpeech(onText: (text: string, recording: RecorderResult) => v
   const [signInRequired, setSignInRequired] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const controller = useRef<AbortController | null>(null);
-  const lastFailed = useRef<{ recording: RecorderResult; refreshWorkspace: boolean } | null>(null);
+  // A retry can run after the editor has opened a different draft. Keep the original destination with the clip.
+  const lastFailed = useRef<{ recording: RecorderResult; refreshWorkspace: boolean; deliver: typeof onText } | null>(null);
 
   const clearRetry = useCallback(() => {
     lastFailed.current = null;
@@ -31,7 +32,7 @@ export function useSpeech(onText: (text: string, recording: RecorderResult) => v
     }
   }, []);
 
-  const handle = async (recording: RecorderResult, refreshWorkspace = false) => {
+  const handle = async (recording: RecorderResult, refreshWorkspace = false, deliver = onText) => {
     const client = api;
     const ac = new AbortController();
     controller.current = ac;
@@ -67,7 +68,7 @@ export function useSpeech(onText: (text: string, recording: RecorderResult) => v
       // How long it took and how much came back, never the words.
       appLog("voice", clean ? "transcribed" : "transcribed-empty", { ms: Math.round(performance.now() - started), bytes: recording.blob.size, chars: clean.length });
       if (!clean) throw new Error("Didn't catch that. Try again, or type it.");
-      await onText(clean, recording);
+      await deliver(clean, recording);
     } catch (e) {
       if (ac.signal.aborted) {
         appLog("voice", "transcribe-cancelled", { ms: Math.round(performance.now() - started), bytes: recording.blob.size });
@@ -82,6 +83,7 @@ export function useSpeech(onText: (text: string, recording: RecorderResult) => v
           const expired = code === ELEVENLABS_SIGN_IN_REQUIRED;
           // A later retry can discover the workspace changed after the live session was already dropped.
           lastFailed.current = {
+            deliver,
             recording: { ...recording, liveText: undefined },
             refreshWorkspace: refreshWorkspace || expired || code === ELEVENLABS_CONNECTION_CHANGED,
           };
@@ -99,7 +101,7 @@ export function useSpeech(onText: (text: string, recording: RecorderResult) => v
   const retry = async () => {
     const saved = lastFailed.current;
     if (!saved || controller.current || signInRequired || signingIn) return;
-    await handle(saved.recording, saved.refreshWorkspace);
+    await handle(saved.recording, saved.refreshWorkspace, saved.deliver);
   };
 
   const signInAgain = async () => {

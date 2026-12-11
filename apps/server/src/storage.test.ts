@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { createProject } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "./app.js";
 import { accessToken } from "./auth.js";
+import { sweepLeftovers } from "./services/leftovers.js";
 import { purgeTrash } from "./services/trash.js";
 
 let workspace: ScarletApp;
@@ -271,7 +272,7 @@ it("logs what was cleared and what was removed for good, by project", async () =
 });
 it.each(["move", "legacy link"] as const)("protects a source needed by a %s during manual, forced and automatic cleanup", async kind => {
   const { ctx } = workspace;
-  const file = join(ctx.paths.media(id), "camera.mp4");
+  const file = join(ctx.paths.media(id), "med_camera.mp4");
   writeFileSync(file, "original");
   if (kind === "move") {
     // Startup cleanup runs before DeviceLinks migrates the original schema, which had no worker column.
@@ -297,6 +298,9 @@ it.each(["move", "legacy link"] as const)("protects a source needed by a %s duri
   // Even a previous engine that already removed the source's rows must leave its files alone.
   ctx.repos.projects.remove(id);
   ctx.db.prepare("INSERT INTO storage_purges VALUES (?)").run(id);
+  // Startup sweeps old med_* files before Trash recovery runs, when no media row is left to identify the original.
+  sweepLeftovers(ctx, expired);
+  expect(existsSync(file)).toBe(true);
   purgeTrash(ctx, expired);
   await settle();
   expect(existsSync(file)).toBe(true);

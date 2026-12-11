@@ -583,17 +583,23 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     // own, that time is the one meant and the moment's comes out; said without one, it reads "At 2:05, cut this".
     const spoken = spokenAt.current;
     spokenAt.current = undefined;
+    const box = useUiStore.getState();
+    const original = box.draftOwner === owner ? box : owner ? box.savedDrafts[owner] : undefined;
+    const replaceClock = !!spoken && original?.agentDraft.trim() === spoken;
     let said = text;
-    if (spoken && useUiStore.getState().agentDraft.trim() === spoken) {
-      setDraft("");
-      if (messageTimestamps(text, Infinity).length) setContext(null);
-      else said = `At ${spoken}, ${/^(?:I\b|[A-Z]{2})/.test(text) ? text : lowerFirst(text)}`;
+    let aim = anchor ?? (replying ? "whole" as const : null);
+    if (replaceClock) {
+      if (messageTimestamps(text, Infinity).length) aim = null;
+      else {
+        aim = original.agentContext ?? aim;
+        said = `At ${spoken}, ${/^(?:I\b|[A-Z]{2})/.test(text) ? text : lowerFirst(text)}`;
+      }
     }
     // What was said goes at the end of what is being written, aimed where the message would have gone,
     // with the cursor after it. Enter sends the words; nothing goes on its own.
     requestLog("dictated", { chars: said.length, aim: aimKind(anchor), project: project.id, thread: thread?.id, ...(spoken && { at: "moment" }) });
     caretToEnd.current = true;
-    if (!dictate(owner, said, anchor ?? (replying ? "whole" : null))) caretToEnd.current = false;
+    if (!dictate(owner, said, aim, replaceClock)) caretToEnd.current = false;
   }, setError);
   const [liveDictation, setLiveDictation] = useState<string>();
   const dictationSettingsChanged = error === LIVE_DICTATION_RECORD_AGAIN || error === ELEVENLABS_RETRY_RECORDING;

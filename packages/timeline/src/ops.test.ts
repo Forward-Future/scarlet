@@ -73,6 +73,11 @@ it("preserves a three-picture stack in previews and handoffs when the bottom and
     { op: "splitClip", clipId: "base", at: 5, newClipId: "baseTail" },
     { op: "splitClip", clipId: "middle", at: 6, newClipId: "middleTail" },
   ]);
+  // The extra drawing priority on the base is bookkeeping. Only the split clip changed.
+  const middleOnly = applyOp(base, { op: "splitClip", clipId: "middle", at: 6, newClipId: "middleTail" });
+  const diff = diffTimelines(base, middleOnly);
+  expect(diff.spots).toEqual([]);
+  expect(diff.clips.map(c => c.type)).toEqual(["modified", "added"]);
   const at = indexClipsAt(split);
   expect(at(5.5).map(h => h.clip.id)).toEqual(["baseTail", "middle", "top"]);
   expect(at(6.5).map(h => h.clip.id)).toEqual(["baseTail", "middleTail", "top"]);

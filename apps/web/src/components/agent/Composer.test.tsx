@@ -2521,6 +2521,42 @@ it("pauses playback, warms speech, locks send while recording, and supports canc
   expect(container.querySelector("button.composer-retry")).toBeNull();
 });
 
+it("keeps retried dictation in its original draft after switching to a raw-file note", async () => {
+  let micProps!: ComponentProps<typeof mic.MicButton>;
+  vi.spyOn(mic, "MicButton").mockImplementation(props => { micProps = props; return <></>; });
+  const transcribe = vi.spyOn(api, "speechToText")
+    .mockRejectedValueOnce(new Error("Connection lost"))
+    .mockResolvedValueOnce({ text: "At 2:10, cut the cough." });
+  const source = project.media[0]!;
+  const ui = useUiStore.getState();
+  ui.openDraft(PRJ, "note/" + source.id);
+  ui.setAgentDraft("5:00");
+  ui.openDraft(PRJ);
+  const original = useUiStore.getState().draftOwner!;
+  const clock = { duration: 600, version: project.head ?? undefined, seek: vi.fn() };
+  momentPicker.pick = () => { insertInDraft("5:00"); return true; };
+  try {
+    await show({ messageClock: clock });
+    await act(async () => usePlayerStore.getState().setTime(300));
+    await act(async () => { micProps.onStart?.(); });
+    expect(useUiStore.getState().agentDraft.trim()).toBe("5:00");
+    await act(async () => {
+      micProps.onResult({ blob: new Blob(["voice"]), seconds: 1, mimeType: "audio/wav" });
+    });
+    expect(flushSaves(true)).toBe("unsaved");
+    await act(async () => ui.openDraft(PRJ, "note/" + source.id));
+    await show({ notes: { mediaId: source.id, name: source.name, onEditInstead: vi.fn() } });
+    await act(async () => container.querySelector<HTMLButtonElement>(".composer-retry")!.click());
+    expect(transcribe).toHaveBeenCalledTimes(2);
+    expect(useUiStore.getState().agentDraft).toBe("5:00");
+    expect(useUiStore.getState().savedDrafts[original]?.agentDraft).toBe("At 2:10, cut the cough.");
+    expect(flushSaves(false)).toBe("ready");
+    expect(useProjectStore.getState().createNote).not.toHaveBeenCalled();
+  } finally {
+    momentPicker.pick = undefined;
+  }
+});
+
 it.each(["recorded", "live"])("lets the editor sign in again and explicitly retry %s dictation", async path => {
   let micProps!: ComponentProps<typeof mic.MicButton>;
   vi.spyOn(mic, "MicButton").mockImplementation(props => { micProps = props; return <></>; });

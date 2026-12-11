@@ -104,6 +104,7 @@ export function sweepLeftovers(ctx: Ctx, now = Date.now()): number {
   }
   const projects = join(ctx.paths.root, "projects");
   if (!lstatSync(projects, { throwIfNoEntry: false })?.isDirectory()) return removed;
+  const pendingPurge = ctx.db.prepare("SELECT 1 FROM storage_purges WHERE project_id = ?");
   const known = ctx.db.prepare("SELECT 1 FROM media WHERE id = ?");
   const namedMedia = ctx.db.prepare("SELECT 1 FROM media WHERE project_id = ? AND json_extract(json, '$.path') = ?");
   const linked = ctx.db.prepare("SELECT 1 FROM media WHERE json_extract(json, '$.storage') = 'linked' AND json_extract(json, '$.path') = ?");
@@ -111,6 +112,9 @@ export function sweepLeftovers(ctx: Ctx, now = Date.now()): number {
   for (const project of readdirSync(projects, { withFileTypes: true })) {
     if (!project.isDirectory()) continue;
     const id = project.name;
+    // An older engine may already have deleted the rows for a source still needed by a move or a link.
+    // Leave the whole folder to finishPurges, which checks those dependencies before removing anything.
+    if (pendingPurge.get(id)) continue;
     sweep(ctx.paths.media(id), name => {
       const drive = /^\.drive-([a-f0-9-]{36})\.part$/i.exec(name);
       if (drive && ctx.db.prepare("SELECT 1 FROM connector_imports WHERE project_id = ? AND id = ?").get(id, drive[1])) return false;
