@@ -38,6 +38,7 @@ export function rememberProject(id: string | null) {
   try {
     if (id) localStorage.setItem(lastKey, id);
     else {
+      localStorage.removeItem(key);
       localStorage.removeItem(lastKey);
       localStorage.removeItem(placeKey);
     }
@@ -51,10 +52,18 @@ export function rememberProject(id: string | null) {
  * Settings is. Nothing is written while the place hasn't changed.
  */
 export function rememberPlace() {
-  const path = captureProjectPlace(window.location);
+  rememberProjectPlace(window.location);
+}
+
+export function rememberProjectPlace(location: Parameters<typeof captureProjectPlace>[0]) {
+  const path = captureProjectPlace(location);
   try {
     if (path && path !== localStorage.getItem(placeKey)) localStorage.setItem(placeKey, path);
+    // The editor may keep working between requesting an update and confirming the restart.
+    const update = localStorage.getItem(key);
+    if (path && update && update !== path) localStorage.setItem(key, path);
   } catch { /* Storage is optional. */ }
+  return path;
 }
 
 /** The place kept for a project, when it is that project's and nothing else. */

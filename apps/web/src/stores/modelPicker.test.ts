@@ -122,3 +122,27 @@ it("only enables the recommended frontier models by default for Claude Code, Cod
   expect(isChoiceHidden(prefs(), catalog[1]!, catalog)).toBe(false);
   expect(isChoiceHidden(prefs(), catalog[2]!, catalog)).toBe(false);
 });
+
+it("restores a default, favorites and tuning independently from a partial older snapshot", async () => {
+  const model = { agent: "ollama", model: "offline", effort: "high" };
+  const key = JSON.stringify(["project", "ollama:offline"]);
+  localStorage.setItem("scarlet.modelPicker.v1", JSON.stringify({ state: {
+    defaultProjectModel: model, favorites: [null, "ollama:offline"], hidden: "bad", shown: ["claude:custom"],
+    tuningByModel: { [key]: { effort: "low", serviceTier: "priority" }, "other:bad": { effort: 12 } },
+    setVisible: false,
+  } }));
+  await useModelPreferences.persist.rehydrate();
+  const restored = useModelPreferences.getState();
+  expect(restored).toMatchObject({ defaultProjectModel: model, favorites: ["ollama:offline"], hidden: [], shown: ["claude:custom"] });
+  expect(restored.tuningByModel).toEqual({ [key]: { effort: "low", serviceTier: "priority" } });
+  expect(typeof restored.setVisible).toBe("function");
+  useModelPreferences.setState(useModelPreferences.getInitialState(), true);
+});
+
+it("remembers explicitly showing a recommended model even if a later build stops recommending it", async () => {
+  const key = "claude:opus";
+  useModelPreferences.getState().setVisible([key], false);
+  useModelPreferences.getState().setVisible([key], true);
+  await useModelPreferences.persist.rehydrate();
+  expect(useModelPreferences.getState().shown).toContain(key);
+});

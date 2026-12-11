@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { captureProjectPlace, clearUpdatePlace, rememberPlace, rememberProject, restoreLastProject, restoreUpdatePlace, saveUpdatePlace } from "./updatePlace";
+import { captureProjectPlace, clearUpdatePlace, rememberPlace, rememberProject, rememberProjectPlace, restoreLastProject, restoreUpdatePlace, saveUpdatePlace } from "./updatePlace";
 
 const at = (path: string) => window.history.replaceState(null, "", path);
 const here = () => window.location.pathname + window.location.search + window.location.hash;
@@ -9,7 +9,7 @@ beforeEach(() => {
   localStorage.clear();
   at("/");
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it("comes back to the project that was open when an update restarted the app, once", () => {
   at("/p/prj_1?thread=tsk_9#review");
@@ -148,13 +148,44 @@ it("ignores a remembered project that isn't an id, and one remembered while anot
 it("carries on without storage", () => {
   rememberProject("prj_1");
   const denied = () => { throw new DOMException("denied", "SecurityError"); };
-  const spies = [vi.spyOn(localStorage, "getItem").mockImplementation(denied), vi.spyOn(localStorage, "setItem").mockImplementation(denied),
-    vi.spyOn(localStorage, "removeItem").mockImplementation(denied)];
+  const storage = { getItem: vi.fn(denied), setItem: vi.fn(denied), removeItem: vi.fn(denied) };
+  vi.stubGlobal("localStorage", storage);
   at("/p/prj_1");
   expect(() => { saveUpdatePlace(); clearUpdatePlace(); rememberProject("prj_1"); rememberProject(null); }).not.toThrow();
   at("/");
   expect(() => { restoreUpdatePlace(); restoreLastProject(); }).not.toThrow();
-  for (const spy of spies) expect(spy).toHaveBeenCalled();
+  for (const spy of Object.values(storage)) expect(spy).toHaveBeenCalled();
   // With nothing readable, it opens the library.
+  expect(here()).toBe("/");
+});
+
+it("keeps the final position when the editor continues working before confirming an update", () => {
+  at("/p/prj_1?t=15");
+  saveUpdatePlace();
+  at("/p/prj_1?t=21&transcript=1");
+  rememberPlace();
+  at("/");
+  restoreUpdatePlace();
+  expect(here()).toBe("/p/prj_1?t=21&transcript=1");
+});
+
+it("keeps the project as it was when the editor left it for Settings", () => {
+  rememberProject("prj_1");
+  at("/settings");
+  const from = { pathname: "/p/prj_1", search: "?resumeSource=raw1&sourceTime=7", hash: "" };
+  expect(rememberProjectPlace(from)).toBe(from.pathname + from.search);
+  at("/");
+  restoreLastProject();
+  expect(here()).toBe(from.pathname + from.search);
+});
+
+it("cancels the update bookmark too when the editor returns to the library before restart", () => {
+  at("/p/prj_1");
+  rememberProject("prj_1");
+  saveUpdatePlace();
+  at("/");
+  rememberProject(null);
+  restoreUpdatePlace();
+  restoreLastProject();
   expect(here()).toBe("/");
 });

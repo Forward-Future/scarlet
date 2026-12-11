@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { activeDevice, IS_MOCK } from "../../lib/client";
-import { computerApi, sameComputer, showsThisComputer } from "../../lib/computerApi";
+import { readSettings } from "../../lib/settingsSaves";
+import { sameComputer, showsThisComputer } from "../../lib/computerApi";
 import { appLog } from "../../lib/appLog";
 import { desktop } from "../../lib/desktop";
 import { useHotkeys } from "../../lib/hotkeys";
@@ -151,7 +152,7 @@ export function AppShell() {
     const syncLoaded = () => {
       const current = sameComputer();
       const suggestions = readPromptSuggestions();
-      void computerApi().settings().then(({ settings, editorRequests, sampleThreadId }) => {
+      void readSettings().then(({ settings, editorRequests, sampleThreadId }) => {
         if (!active || !current()) return;
         const ui = useUiStore.getState();
         ui.setDefaultAgent(settings.defaultAgent);

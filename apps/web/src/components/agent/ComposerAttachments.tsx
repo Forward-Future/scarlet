@@ -8,6 +8,7 @@ import { markedFramePicture } from "../../lib/markedFrame";
 import type { PendingAttachment } from "../../stores/attachments";
 import type { MarkedFrame } from "../../stores/pictureMarks";
 import { useProjectStore } from "../../stores/project";
+import { versionFrameUrl } from "../review/thumbs";
 import { MarksDrawing } from "../player/PictureMarks";
 import { ImagePreviewModal } from "../ui/ImagePreviewModal";
 import { Icon } from "../ui/primitives";
@@ -15,6 +16,13 @@ import { Icon } from "../ui/primitives";
 export const NO_FILES: PendingAttachment[] = [];
 export const NO_MEDIA_IDS: string[] = [];
 const NO_MEDIA: MediaAsset[] = [];
+
+// Engine addresses and their credentials change on restart. Only frame coordinates survive with the draft.
+function framePicture(projectId: string | undefined, frame: MarkedFrame) {
+  if (frame.picture) return frame.picture;
+  if (frame.mediaId) return api.frameUrl(frame.mediaId, frame.time, 1280);
+  if (projectId && frame.version && frame.format) return versionFrameUrl(projectId, frame.version, frame.format, frame.time, true);
+}
 
 function mediaThumbTime(asset: MediaAsset) {
   return asset.duration ? Math.min(1, asset.duration / 2) : 0;
@@ -50,6 +58,7 @@ export function AttachedFiles({ projectId, files, media = NO_MEDIA, onRemove, on
   const [previewKey, setPreviewKey] = useState<string | null>(null);
   const [brokenKeys, setBrokenKeys] = useState<ReadonlySet<string>>(() => new Set());
   const markBroken = (key: string) => setBrokenKeys(prev => prev.has(key) ? prev : new Set([...prev, key]));
+  const markedPicture = marked && framePicture(projectId, marked);
   const markedName = marked && `Marked frame ${clock(marked.time)}`;
 
   const fileItems = files.map(file => {
@@ -80,7 +89,7 @@ export function AttachedFiles({ projectId, files, media = NO_MEDIA, onRemove, on
       {marked && <div className="composer-file is-marked-frame" title={`${markedName} · ${marked.marks.length === 1 ? "1 mark" : `${marked.marks.length} marks`}`}>
         <button type="button" className="composer-marked-frame" onClick={() => onOpenMarked(marked)} aria-label={`${markedName}, mark it again`}>
           <span className="composer-marked-picture" aria-hidden="true">
-            {marked.picture && <img src={marked.picture} alt="" />}
+            {markedPicture && <img src={markedPicture} alt="" />}
             <MarksDrawing marks={marked.marks} />
           </span>
           <span className="composer-file-name">{markedName}</span>
@@ -229,8 +238,9 @@ export function MessageAttachments({ projectId, attachments, mediaIds, excludeId
  */
 export async function sendMarks(projectId: string, frame: MarkedFrame): Promise<{ attachment: TaskAttachment; marks: PictureMarks }> {
   const where = { time: frame.time, ...(frame.version && { version: frame.version }), ...(frame.mediaId && { mediaId: frame.mediaId }), marks: frame.marks };
-  if (!frame.picture) throw new Error("The marked frame has no picture to send. Mark it again.");
-  const picture = await markedFramePicture(frame.picture, frame.marks);
+  const source = framePicture(projectId, frame);
+  if (!source) throw new Error("The marked frame has no picture to send. Mark it again.");
+  const picture = await markedFramePicture(source, frame.marks);
   const { attachment } = await api.uploadAttachment(projectId, new File([picture], `Marked frame ${clock(frame.time).replace(/:/g, ".")}.png`, { type: "image/png" }));
   if (typeof URL.createObjectURL === "function") rememberAttachmentPreview(projectId, attachment.id, URL.createObjectURL(picture));
   return { attachment, marks: { attachmentId: attachment.id, ...where } };

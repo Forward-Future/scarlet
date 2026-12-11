@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LearnSession, Skill, StyleGuideRecord } from "@scarlet/shared";
+import { dropTargets } from "../lib/dropTargets";
 import { api } from "../lib/client";
 import { buildDb } from "../lib/mock/fixtures";
 import { useHostsStore } from "../stores/hosts";
@@ -37,6 +38,7 @@ function mountLearn(initialPath: string) {
 
 describe("LearnEditorPage", () => {
   beforeEach(() => {
+    localStorage.clear();
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     useHostsStore.setState({ hosts: [buildDb().hosts.find(h => h.online)!] });
     useUiStore.setState({ agent: { agent: "gemini", model: "gemini-3-pro" } });
@@ -100,8 +102,40 @@ describe("LearnEditorPage", () => {
       const sendBtn = view.el.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!;
       await act(async () => sendBtn.click());
 
+      expect(view.el.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("");
+      expect(localStorage.getItem("scarlet.learnMessage.v1/new")).toBeNull();
+      expect(localStorage.getItem("scarlet.learnMessage.v1/lrn_new")).toBeNull();
       expect(addUrl).toHaveBeenCalledWith("lrn_new", { url: "https://youtu.be/demo123" });
       expect(runLearn).toHaveBeenCalledWith("lrn_new", expect.objectContaining({ prompt: "Match pacing from", videoIds: ["lv_1"] }));
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it("moves an unsent request into the session created for a dropped reference and preserves it after a failed send", async () => {
+    const session = buildDb().learnSessions[0]!;
+    vi.spyOn(api, "createLearnSession").mockResolvedValue({ learnSession: session });
+    vi.spyOn(api, "learnSession").mockResolvedValue({ learnSession: session, edits: [] });
+    vi.spyOn(api, "uploadLearnVideo").mockResolvedValue({ learnSession: session, video: session.videos[0]! });
+    const run = vi.spyOn(api, "runLearn").mockRejectedValue(new Error("Offline"));
+    const view = mountLearn("/settings/learn/new");
+    const field = () => view.el.querySelector<HTMLTextAreaElement>("textarea")!;
+    try {
+      await view.render();
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field(), "Study this pacing");
+        field().dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const zone = view.el.querySelector<HTMLElement>(".skill-editor-body[data-file-drop]")!;
+      await act(async () => dropTargets.get(zone)!.drop(["/reference.mov"]));
+      expect(view.router.state.location.pathname).toBe(`/settings/learn/${session.id}`);
+      expect(field().value).toBe("Study this pacing");
+      await act(async () => view.el.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!.click());
+      expect(run).toHaveBeenCalled();
+      await act(async () => view.router.navigate("/settings/learn/new"));
+      expect(field().value).toBe("");
+      await act(async () => view.router.navigate(`/settings/learn/${session.id}`));
+      expect(field().value).toBe("Study this pacing");
     } finally {
       await view.unmount();
     }

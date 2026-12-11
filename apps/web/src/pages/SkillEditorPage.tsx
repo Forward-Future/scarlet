@@ -1,3 +1,5 @@
+import { trackSave } from "../lib/pendingSaves";
+import { clearSentDraft, useMessageDraft } from "../lib/localChoice";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -73,7 +75,8 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
   const thread = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const askId = useId();
-  const [ask, setAsk] = useState("");
+  const messageKey = `scarlet.skillMessage.v1/${skillId ?? "new"}`;
+  const [ask, setAsk] = useMessageDraft(messageKey);
   const [sending, setSending] = useState(false);
   const [askErr, setAskErr] = useState<string | null>(null);
   const { effective, unavailableReason } = useAgentAvailability();
@@ -144,7 +147,7 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
 
   // Esc goes back to the library like the back link, as it leaves Settings, unless a dialog, menu or text field is
   // using it. Leaving would ask about unsaved changes, so until they're saved Esc moves focus to Save instead. A
-  // request typed in the message box and not sent would go with the page, unasked: until it's sent Esc moves to Send.
+  // request typed in the message box stays a draft. Until it is sent Esc moves to Send.
   const saveButton = useRef<HTMLButtonElement>(null);
   const sendButton = useRef<HTMLButtonElement>(null);
   const typed = !!ask.trim();
@@ -193,7 +196,6 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
     setLoaded(null);
     setEdits([]);
     setViewVersion("current");
-    setAsk("");
     setAskErr(null);
     let stale = false;
     computerApi()
@@ -360,13 +362,13 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
     if (!question && !effective) return setAskErr(unavailableReason);
     setSending(true);
     try {
-      if (question && edit) setEdit((await computerApi().answerTask(edit.id, text, undefined, undefined, { expectedQuestion: expectedQuestionOf(edit) })).task);
+      if (question && edit) setEdit((await trackSave(computerApi().answerTask(edit.id, text, undefined, undefined, { expectedQuestion: expectedQuestionOf(edit) }))).task);
       else {
         // Scarlet revises the saved skill, so what's on the page is saved first.
         if (unsaved && !(await save())) return;
-        setEdit((await computerApi().editSkill(skillId, { prompt: text, ...effective! })).task);
+        setEdit((await trackSave(computerApi().editSkill(skillId, { prompt: text, ...effective! }))).task);
       }
-      setAsk("");
+      clearSentDraft(messageKey, ask);
     } catch (e) {
       setAskErr(errorMessage(e));
     } finally {

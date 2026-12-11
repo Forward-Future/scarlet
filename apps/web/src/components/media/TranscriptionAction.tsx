@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react"
 import { Link } from "react-router-dom";
 import type { MediaAsset } from "@scarlet/timeline";
 import { api, errorMessage } from "../../lib/client";
+import { readSettings, saveSettings } from "../../lib/settingsSaves";
 import { failureReason } from "../../lib/threads";
 import { isRunningTranscriptionTask, transcriptionPaused, transcriptionProgressLabel, transcriptionTasks } from "../../lib/transcriptionProgress";
 import { isPreparingMedia } from "../../lib/upload";
@@ -25,7 +26,7 @@ export function useImportTranscription() {
   const [fixError, setFixError] = useState("");
   useEffect(() => {
     let live = true;
-    void api.settings().then(({ settings, transcriptionAvailable, transcriptionIssue }) => {
+    void readSettings(api).then(({ settings, transcriptionAvailable, transcriptionIssue }) => {
       if (!live) return;
       const tr = settings.transcription;
       const provider = tr.provider;
@@ -46,8 +47,7 @@ export function useImportTranscription() {
     setFixing(true);
     setFixError("");
     try {
-      const { settings } = await api.settings();
-      await api.updateSettings({ transcription: { ...settings.transcription, provider: "whispercpp" } });
+      await saveSettings(settings => ({ transcription: { ...settings.transcription, provider: "whispercpp" } }), api);
       setRevision(r => r + 1);
     } catch (e) {
       setFixError(errorMessage(e));

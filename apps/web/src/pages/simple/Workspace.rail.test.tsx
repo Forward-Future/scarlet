@@ -7,8 +7,10 @@ import { ADD_MESSAGE, fullRenderContext, REVISED_CHECK, ScarletApiError, Task } 
 import { applyOps, makeMediaClip, makeTrack, timelineDuration } from "@scarlet/timeline";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { buildThreads } from "../../lib/threads";
+import * as client from "../../lib/client";
 import { api } from "../../lib/client";
 import { recordUndo, undoLast, useUndoStore } from "../../lib/undo";
+import { captureProjectPlace } from "../../lib/updatePlace";
 import { startFocusRing } from "../../lib/focusRing";
 import { player } from "../../lib/player";
 import { useProjectStore, type ProjectData } from "../../stores/project";
@@ -525,6 +527,25 @@ describe("the workspace and its column of edits", () => {
       }
     });
 
+    it("restores a conversation with an unfinished follow-up even if a question arrived while Scarlet was closed", async () => {
+      const { update, answerTask, createTask } = await start([answer]);
+      await click(row);
+      await type("Also lower the music");
+      const place = captureProjectPlace({ pathname: "/p/" + PRJ, search: "", hash: "" })!;
+      expect(place).not.toContain("music");
+      await act(async () => root.unmount());
+      useUiStore.getState().openDraft(null);
+      await update([answer, trim]);
+      root = createRoot(container);
+      await act(async () => root.render(<MemoryRouter initialEntries={[place]}><SimpleWorkspace /></MemoryRouter>));
+      expect(container.querySelector<HTMLTextAreaElement>(panel + " textarea")?.value).toBe("Also lower the music");
+      expect(container.querySelector(".conversation-pending")?.textContent).toContain(trim.question);
+      expect(answerTask).not.toHaveBeenCalled();
+      expect(createTask).not.toHaveBeenCalled();
+      await click(".conversation-back");
+      expect(captureProjectPlace({ pathname: "/p/" + PRJ, search: "", hash: "" })).not.toContain("open=");
+    });
+
     it("keeps the heading on the question shown and never reuses an old answer for a replacement", async () => {
       const { update } = await start([answer, trim]);
       await click(row);
@@ -906,7 +927,24 @@ describe("the workspace and its column of edits", () => {
       await act(async () => panel.querySelector<HTMLButtonElement>(".conversation-back")!.click());
       await act(async () => buttons[1]!.click());
       expect(useUiStore.getState().agentDraft).toBe("Make the captions larger");
-      await act(async () => panel.querySelector<HTMLButtonElement>(".composer-send")!.click());
+      const place = captureProjectPlace({ pathname: "/p/" + PRJ, search: "", hash: "" })!;
+      await act(async () => root.unmount());
+      useUiStore.getState().openDraft(null);
+      const missing = new URL(place, window.location.href);
+      missing.searchParams.set("open", "chat:opening:follow:opening:removed/1");
+      root = createRoot(container);
+      await act(async () => root.render(<MemoryRouter initialEntries={[missing.pathname + missing.search]}><SimpleWorkspace /></MemoryRouter>));
+      expect(container.querySelector<HTMLElement>("#conversation-panel")?.hidden).toBe(true);
+      expect(useUiStore.getState().agentDraft).toBe("");
+      expect(createTask).not.toHaveBeenCalled();
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      await act(async () => root.render(<MemoryRouter initialEntries={[place]}><SimpleWorkspace /></MemoryRouter>));
+      const restored = container.querySelector<HTMLElement>("#conversation-panel")!;
+      expect(restored.textContent).toContain("Check spelling.");
+      expect(restored.textContent).not.toContain("Check level.");
+      expect(useUiStore.getState().agentDraft).toBe("Make the captions larger");
+      await act(async () => restored.querySelector<HTMLButtonElement>(".composer-send")!.click());
       expect(createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({
         instruction: "Make the captions larger", context: expect.objectContaining({ threadId: first.id, editIndex: 1 }),
       }));
@@ -1100,6 +1138,46 @@ describe("the workspace and its column of edits", () => {
       await act(async () => panel.querySelector<HTMLButtonElement>(".conversation-back")!.click());
       expect(container.querySelectorAll(".edit-conversation")).toHaveLength(2);
     }
+  });
+
+  it("remembers a manual Done toggle for just this computer, project and version, even while edits are loading", async () => {
+    const { data } = setupReview();
+    const task = Task.parse({ id: "finished", projectId: PRJ, kind: "edit", agent: "claude",
+      instruction: "Trim the intro", createdBy: { type: "human", name: "Editor" }, state: "done",
+      changeIds: ["earlier-cut"], summary: "Trimmed.", createdAt: "2026-11-24T10:00:00.000Z" });
+    const current = (branchId: string, id = PRJ, loading = false): ProjectData => ({
+      ...data, id, project: { ...data.project, id, branchId }, changes: [], notes: [],
+      tasks: loading ? [] : [{ ...task, projectId: id }], reviewStatus: loading ? "loading" : undefined,
+    });
+    const device = vi.spyOn(client, "activeDevice", "get").mockReturnValue("");
+    const done = () => container.querySelector<HTMLButtonElement>(".review-rail-foot .review-sec:last-of-type")!;
+    const show = async (project: ProjectData) => {
+      await act(async () => {
+        useProjectStore.setState({ current: project });
+        root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>);
+      });
+      return done().getAttribute("aria-expanded");
+    };
+    const restart = async () => {
+      await act(async () => root.unmount());
+      root = createRoot(container);
+    };
+    expect(await show(current("one"))).toBe("false");
+    await act(async () => done().click());
+    expect(done().getAttribute("aria-expanded")).toBe("true");
+    await restart();
+    expect(await show(current("one", PRJ, true))).toBe("false");
+    expect(done().disabled).toBe(true);
+    expect(await show(current("one"))).toBe("true");
+    expect(await show(current("two"))).toBe("false");
+    expect(await show(current("one", "other-project"))).toBe("false");
+    device.mockReturnValue("linked");
+    expect(await show(current("one"))).toBe("false");
+    device.mockReturnValue("");
+    expect(await show(current("one"))).toBe("true");
+    await act(async () => done().click());
+    await restart();
+    expect(await show(current("one"))).toBe("false");
   });
 
   it("opens completed edit requests without a visible edit from Done and returns directly to the same row", async () => {

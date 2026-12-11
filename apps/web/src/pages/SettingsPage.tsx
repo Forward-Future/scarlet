@@ -26,7 +26,8 @@ import { useEffect, useRef, useState } from "react";
 import { selectedLocalModel, type LocalTranscriptionModel, type ServerSettings } from "@scarlet/shared";
 import { errorMessage } from "../lib/client";
 import { devicesAvailable, useDeviceList } from "../lib/linkedDevices";
-import { computerApi } from "../lib/computerApi";
+import { sameComputer } from "../lib/computerApi";
+import { readSettings, saveSettings } from "../lib/settingsSaves";
 import { desktop } from "../lib/desktop";
 import { useBeforeUnloadGuard, useEscapeToLeave } from "../lib/uiHooks";
 import { Link, Navigate, Outlet, useBlocker, useLocation, useMatch, useNavigate } from "react-router-dom";
@@ -91,16 +92,16 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
   const localStatus = useLocalModelStatus(busy ? undefined : settings?.transcription);
   const showCrisperSetup = useNeedsCrisperSetup(localStatus);
 
-  const show = (next: ServerSettings) => {
-    setSettings(next);
-    if (next.alphaFeatures) useUiStore.getState().setAlphaFeatures(next.alphaFeatures);
-  };
+  const current = sameComputer();
   const load = () => {
     // A retry starts clean, so the failure leaves the page once the settings arrive.
     setError(null);
-    return computerApi()
-      .settings()
-      .then((r) => show(r.settings))
+    return readSettings()
+      .then(({ settings }) => {
+        if (!current()) return;
+        setSettings(settings);
+        if (settings.alphaFeatures) useUiStore.getState().setAlphaFeatures(settings.alphaFeatures);
+      })
       .catch((e) => setError(errorMessage(e)));
   };
   useEffect(() => {
@@ -155,7 +156,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
     setSaveError("");
     setBusy(true);
     try {
-      const r = await computerApi().updateSettings({
+      const r = await saveSettings({
         transcription: {
           ...tr,
           localModel: "custom",
@@ -163,7 +164,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
           whisperCppPath: clearable(customValue("whisperCppPath").trim() || undefined),
         },
       });
-      show(r.settings);
+      setSettings(r.settings);
       setCustomDraft({});
       return true;
     } catch (e2) {
@@ -180,8 +181,8 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
     setBusy(true);
     setSavingImmediate(true);
     try {
-      const r = await computerApi().updateSettings(wire);
-      show(r.settings);
+      const r = await saveSettings(wire);
+      setSettings(r.settings);
     } catch (e2) {
       setSettings(previous);
       setSaveError(errorMessage(e2));

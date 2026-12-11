@@ -41,6 +41,29 @@ it("restores the review bar preferences on launch and falls back to lavender for
   }
 });
 
+it("retries the latest editor model on every quit attempt until its native copy is saved", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  try {
+    const { desktop } = await import("../lib/desktop");
+    const { flushSaves } = await import("../lib/pendingSaves");
+    const { useUiStore } = await import("./ui");
+    const save = vi.spyOn(desktop, "saveEditorModel").mockRejectedValue(new Error("disk full"));
+    const choice = { agent: "codex" as const, model: "test-editor-model", effort: "high" };
+    useUiStore.getState().setAgent(choice);
+    await vi.waitFor(() => expect(flushSaves(false)).toBe("failed"));
+    expect(flushSaves(true)).toBe("saving");
+    await vi.waitFor(() => expect(flushSaves(false)).toBe("failed"));
+    save.mockResolvedValue();
+    expect(flushSaves(true)).toBe("saving");
+    await vi.waitFor(() => expect(flushSaves(false)).toBe("ready"));
+    expect(save.mock.calls).toEqual([[choice], [choice], [choice]]);
+    expect(flushSaves(true)).toBe("ready");
+  } finally {
+    vi.unstubAllGlobals();
+    localStorage.removeItem("scarlet.agent");
+  }
+});
+
 it("puts words into a message where the cursor is, with a space either side, and swaps or takes out what they replace", async () => {
   const { spliceDraft } = await import("./ui");
   expect(spliceDraft("", 0, "0:09")).toEqual({ text: "0:09 ", caret: 5 });

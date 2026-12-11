@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { listenForFileDrops } from "./lib/dropTargets";
 import type { DesktopPlatform } from "./lib/desktop";
 import { changesComputer, projectDevice } from "./lib/deviceScope";
-import { rememberProject, captureProjectPlace } from "./lib/updatePlace";
+import { rememberProject, rememberProjectPlace } from "./lib/updatePlace";
 import { useReleaseFieldOnOutsidePress } from "./lib/uiHooks";
 import { createBrowserRouter, createRoutesFromElements, Navigate, Route, RouterProvider, useLocation, useParams } from "react-router-dom";
 import { AppShell } from "./components/shell/AppShell";
@@ -71,7 +71,7 @@ router.subscribe(({ location }) => {
     return;
   }
   if (location.pathname.startsWith("/settings") && !previousLocation.pathname.startsWith("/settings")) {
-    useUiStore.setState({ settingsReturnTo: captureProjectPlace(previousLocation) });
+    useUiStore.setState({ settingsReturnTo: rememberProjectPlace(previousLocation) });
   }
   previousLocation = location;
 });

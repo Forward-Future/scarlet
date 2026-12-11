@@ -11,7 +11,7 @@ import { usePlayerStore } from "../../stores/player";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useHostsStore } from "../../stores/hosts";
 import { useUiStore } from "../../stores/ui";
-import { clearVersionPlaces } from "../../stores/versionPlaces";
+import { clearVersionPlaces, saveVersionPlace } from "../../stores/versionPlaces";
 import { SimpleWorkspace } from "../SimpleWorkspace";
 
 function stubMedia() {
@@ -174,15 +174,32 @@ describe("version switching playhead behavior in SimpleWorkspace", () => {
     return { timelinesByVersion, branchesState };
   }
 
-  async function renderWorkspace() {
+  async function renderWorkspace(search = "") {
     await act(async () => {
       root.render(
-        <MemoryRouter initialEntries={[`/p/${PRJ}`]}>
+        <MemoryRouter initialEntries={[`/p/${PRJ}${search}`]}>
           <SimpleWorkspace />
         </MemoryRouter>,
       );
     });
   }
+
+  it.each([["", 42], ["?t=12", 12], ["?t=0", 0]] as const)(
+    "returns to the last working time on reopen, deferring to an explicit link %s", async (search, expected) => {
+      setupWorkspace();
+      await renderWorkspace();
+      await act(async () => { player.seek(42, true); });
+      saveVersionPlace();
+      await act(async () => { root.unmount(); player.detach(); });
+      clearVersionPlaces();
+      usePlayerStore.setState({ time: 0, duration: 0 });
+      root = createRoot(container);
+      await renderWorkspace(search);
+      expect(usePlayerStore.getState().time).toBe(expected);
+      expect(player.element()?.currentTime).toBe(expected);
+      expect(usePlayerStore.getState().playing).toBe(false);
+    },
+  );
 
   it("resets the playhead and reused video element to 0:00 when switching to a same-head, same-aspect version for the first time", async () => {
     setupWorkspace({

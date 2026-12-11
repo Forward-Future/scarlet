@@ -1,3 +1,5 @@
+import { trackSave } from "../lib/pendingSaves";
+import { clearSentDraft, moveMessageDraft, useMessageDraft } from "../lib/localChoice";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
@@ -26,7 +28,7 @@ import { isComposing } from "../lib/hotkeys";
 import { useDeviceList } from "../lib/linkedDevices";
 import { taskActivityLabel } from "../lib/taskActivity";
 import { isActiveTask } from "../lib/taskRun";
-import { useEscapeToLeave, useFileDropTarget } from "../lib/uiHooks";
+import { useBeforeUnloadGuard, useEscapeToLeave, useFileDropTarget } from "../lib/uiHooks";
 import { useStyleGuidesStore } from "../stores/styleGuides";
 import { PreviewBackdropMedia } from "./style-guide/PreviewBackdropMedia";
 import { StyleRulesPreview } from "./style-guide/StyleRulesPreview";
@@ -101,13 +103,16 @@ export function StyleGuideEditorPage() {
   const setEdit = (task: Task) =>
     setEdits(all => (all.some(t => t.id === task.id) ? all.map(t => (t.id === task.id ? task : t)) : [...all, task]));
 
-  const [ask, setAsk] = useState("");
+  const messageKey = (id?: string) => `scarlet.styleMessage.v1/${id ?? "new"}`;
+  const [ask, setAsk] = useMessageDraft(messageKey(styleGuideId));
   const [stagedFiles, setStagedFiles] = useState<StagedFile[]>([]);
   const [importNote, setImportNote] = useState<string | null>(null);
   const [importingFile, setImportingFile] = useState(false);
   const consumedInitialFiles = useRef(false);
   const consumedImportKey = useRef<string | null>(null);
   const [sending, setSending] = useState(false);
+  // A staged file may only have a temporary file grant until the editor sends it.
+  useBeforeUnloadGuard(stagedFiles.length > 0 || importingFile);
   const [askErr, setAskErr] = useState<string | null>(null);
 
   const threadRef = useRef<HTMLDivElement>(null);
@@ -421,11 +426,10 @@ export function StyleGuideEditorPage() {
           uploaded.push(item.uploaded);
           continue;
         }
-        const res = await computerApi().uploadStyleGuideAsset(targetGuide.id, item.source, item.name);
+        const res = await trackSave(computerApi().uploadStyleGuideAsset(targetGuide.id, item.source, item.name));
         item.uploaded = res.asset;
         setStagedFiles(prev => prev.map(f => (f.key === item.key ? { ...f, uploaded: res.asset } : f)));
         uploaded.push(res.asset);
-        targetGuide = res.styleGuide;
         setLoaded(res.styleGuide);
         useStyleGuidesStore.getState().apply(res.styleGuide);
       }
@@ -435,26 +439,27 @@ export function StyleGuideEditorPage() {
         : undefined;
 
       if (question && edit) {
-        const answered = await computerApi().answerTask(
+        const answered = await trackSave(computerApi().answerTask(
           edit.id,
           text,
           undefined,
           undefined,
           { attachments, expectedQuestion: expectedQuestionOf(edit) },
-        );
+        ));
         setEdit(answered.task);
       } else {
-        const started = await computerApi().editStyleGuide(targetGuide.id, {
+        const started = await trackSave(computerApi().editStyleGuide(targetGuide.id, {
           prompt: text,
           ...(attachments && { attachments }),
           ...effective!,
-        });
+        }));
         setEdit(started.task);
       }
 
-      setAsk("");
+      if (!overrideText) clearSentDraft(messageKey(styleGuideId), ask);
       setStagedFiles([]);
       if (isNew) {
+        moveMessageDraft(messageKey(styleGuideId), messageKey(targetGuide.id));
         navigate(`/settings/styles/${targetGuide.id}`, { replace: true });
       }
     } catch (e) {
@@ -517,7 +522,7 @@ export function StyleGuideEditorPage() {
         <span className="style-guide-name-wrap">
           <span className="text-dim font-mono text-[13px]" aria-hidden="true">@</span>
           <input
-            id="sg-name"
+            id="sg-name" data-save-on-blur=""
             className="skill-name"
             aria-label="Style name"
             aria-invalid={nameErr ? true : undefined}

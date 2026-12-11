@@ -3,7 +3,8 @@ import { Link, useMatch } from "react-router-dom";
 import { inspectSelectedModels, type RunChoice, type SelectedModelsReport, type Task } from "@scarlet/shared";
 import { activeDevice } from "../../lib/client";
 import { useActiveComputer } from "../../lib/activeComputer";
-import { computerApi, showsThisComputer } from "../../lib/computerApi";
+import { readSettings } from "../../lib/settingsSaves";
+import { showsThisComputer } from "../../lib/computerApi";
 import { errorMessage } from "../../lib/requestError";
 import { useProjectStore } from "../../stores/project";
 import { isDesktop, type AgentPick, type HostStatus } from "../../lib/desktop";
@@ -196,7 +197,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   useEffect(() => {
     if (!open) return;
     let active = true;
-    void computerApi().settings?.()?.then(r => {
+    void readSettings().then(r => {
       if (active && r?.settings) useHostsStore.getState().applyModelSettings(r.settings);
     }).catch(() => {});
     return () => { active = false; };

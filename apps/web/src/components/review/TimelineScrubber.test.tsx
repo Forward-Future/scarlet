@@ -4,6 +4,7 @@ import { createStore } from "zustand";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { applyOps, emptyTimeline, makeMediaClip } from "@scarlet/timeline";
+import { flushSaves } from "../../lib/pendingSaves";
 import { useHotkeys } from "../../lib/hotkeys";
 import { buildDisplayClock } from "../../lib/timelineDisplayClock";
 import { matchesShortcut } from "../../stores/shortcuts";
@@ -31,6 +32,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  localStorage.clear();
   Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
   Reflect.deleteProperty(HTMLElement.prototype, "setPointerCapture");
   vi.restoreAllMocks();
@@ -884,6 +886,61 @@ it("holds an open edit's edges still while its last move is being saved, and kee
     expect(onCommit.mock.calls[1]![0]).toEqual({ start: 1, end: 4 });
   } finally {
     window.removeEventListener("keydown", pageKeys);
+  }
+});
+
+it("restores a timeline's scale and scroll after reopening, keeps other versions separate and remembers Fit", async () => {
+  vi.spyOn(window, "matchMedia").mockReturnValue({ matches: true } as MediaQueryList);
+  const showVersion = (subject: string, duration = 600) => act(async () => root.render(
+    <TimelineScrubber subjectKey={subject} duration={duration} playhead={450} fps={30}
+      activeShortcuts frameAt={() => undefined} onSeek={t => seeks.push(t)} />,
+  ));
+  const zoom = () => container.querySelector<HTMLInputElement>(".timeline-zoom-slider")!.value;
+  const labels = () => [...container.querySelectorAll(".ruler-major > span")].map(el => el.textContent);
+  const pressKey = (key: string) => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })); });
+
+  await showVersion("main");
+  await pressKey("+");
+  await pressKey("+");
+  const saved = { level: zoom(), labels: labels() };
+  expect(Number(saved.level)).toBeGreaterThan(0);
+  expect(saved.labels.length).toBeGreaterThan(0);
+  await act(async () => root.render(null));
+  await showVersion("other");
+  expect(zoom()).toBe("0");
+  await showVersion("main", 0); // The length arrives later, without erasing the saved view.
+  await showVersion("main");
+  expect({ level: zoom(), labels: labels() }).toEqual(saved);
+  await pressKey("0");
+  await act(async () => root.render(null));
+  await showVersion("main");
+  expect(zoom()).toBe("0");
+});
+
+it("flushes a zoom before a gesture settles and ignores corrupt views on restart", async () => {
+  const render = () => act(async () => root.render(
+    <TimelineScrubber subjectKey="main" duration={600} playhead={100} fps={30}
+      activeShortcuts frameAt={() => undefined} onSeek={t => seeks.push(t)} />,
+  ));
+  const zoom = () => container.querySelector<HTMLInputElement>(".timeline-zoom-slider")!;
+  await render();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(zoom(), "80");
+    zoom().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const value = zoom().value;
+  expect(Number(value)).toBeGreaterThan(0);
+  flushSaves(true);
+  const key = localStorage.key(0)!;
+  expect(JSON.parse(localStorage.getItem(key)!).span).toBeLessThan(600);
+  await act(async () => root.render(null));
+  await render();
+  expect(zoom().value).toBe(value);
+  for (const bad of ["{", '{"from":"200","span":30}', '{"from":300,"span":-1}']) {
+    await act(async () => root.render(null));
+    localStorage.setItem(key, bad);
+    await render();
+    expect(zoom().value).toBe("0");
   }
 });
 

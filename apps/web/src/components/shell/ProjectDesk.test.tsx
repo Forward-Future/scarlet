@@ -3,6 +3,7 @@ import { act, useContext, useLayoutEffect, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { flushSaves } from "../../lib/pendingSaves";
 import { api } from "../../lib/client";
 import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
@@ -66,6 +67,7 @@ afterEach(async () => {
   useUiStore.setState(initialUi, true);
   usePlayerStore.setState(initialPlayer, true);
   sessionStorage.clear();
+  localStorage.clear();
   computer.active = "";
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -312,4 +314,20 @@ it("falls back to the normal editor if the linked project's local preference can
   await open();
   expect(container.querySelector("output")).toBeTruthy();
   expect(tabs()).toHaveLength(0);
+});
+
+it("restores all grid clocks on a native quit without replaying any monitor", async () => {
+  const [first, second] = await open(5);
+  await click(byText("Grid"));
+  await click(byText("Play all"));
+  await click(byText("Scrub Second"));
+  expect(flushSaves(true)).toBe("ready");
+  await act(async () => root.render(null));
+  sessionStorage.clear();
+  expect(loadTabs().places.get(projectTab(second!).key)?.time).toBe(18);
+  await renderDesk(first!.id);
+  expect(tabs()).toHaveLength(5);
+  expect(monitors()).toHaveLength(4);
+  expect(byText("Play all")).toBeTruthy();
+  expect(container.querySelector("[data-sequence]")).toBeNull();
 });

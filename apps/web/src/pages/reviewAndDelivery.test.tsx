@@ -67,7 +67,7 @@ beforeEach(() => {
   useProjectStore.setState({
     current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined),
   });
-  localStorage.removeItem("scarlet.exportStarShown");
+  localStorage.clear();
   useUiStore.setState({ exportNotice: null, exportStarNotice: "unseen" });
   useExports.setState({ jobs: {} });
   vi.spyOn(desktop, "keepVideoExport").mockResolvedValue();

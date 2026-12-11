@@ -1,4 +1,5 @@
 import { appLog, errorName } from "../../lib/appLog";
+import { draftStorageKey, readDraftValue, saveDraftValue } from "../../stores/draftParts";
 
 // Said once a session each: the words are saved as they are typed.
 const warned = new Set<string>();
@@ -9,10 +10,10 @@ function warnOnce(event: "draft-not-saved" | "draft-unreadable", err: unknown) {
 }
 
 /** Each project keeps its own: rewording a request in one project leaves the words kept for another as they are. */
-const LEGACY_REWORDING_KEY = "scarlet.rewording.v1";
+const LEGACY_REWORDING_KEY = draftStorageKey("scarlet.rewording.v1");
 const rewordingKey = (projectId: string) => `${LEGACY_REWORDING_KEY}:${projectId}`;
 function readRewording(key: string, projectId: string): { id: string; text: string } | undefined {
-  const saved = JSON.parse(localStorage.getItem(key) ?? "null") as { projectId?: unknown; id?: unknown; text?: unknown } | null;
+  const saved = JSON.parse(readDraftValue(key) ?? "null") as { projectId?: unknown; id?: unknown; text?: unknown } | null;
   return saved && saved.projectId === projectId && typeof saved.id === "string" && typeof saved.text === "string" ? { id: saved.id, text: saved.text } : undefined;
 }
 /** The queued request whose words were in the message box when the project was last on screen, with those words. */
@@ -27,9 +28,8 @@ export function savedRewording(projectId: string): { id: string; text: string } 
 }
 export function saveRewording(projectId: string, rewording: { id: string; text: string } | undefined) {
   try {
-    if (rewording) localStorage.setItem(rewordingKey(projectId), JSON.stringify({ projectId, ...rewording }));
-    else localStorage.removeItem(rewordingKey(projectId));
+    saveDraftValue(rewordingKey(projectId), rewording ? JSON.stringify({ projectId, ...rewording }) : null);
     // The shared slot is this project's no longer: its words are in the project's own now, or done with.
-    if (readRewording(LEGACY_REWORDING_KEY, projectId)) localStorage.removeItem(LEGACY_REWORDING_KEY);
+    if (readRewording(LEGACY_REWORDING_KEY, projectId)) saveDraftValue(LEGACY_REWORDING_KEY, null);
   } catch (err) { warnOnce("draft-not-saved", err); /* Without storage the words last for this session only. */ }
 }

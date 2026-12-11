@@ -203,6 +203,8 @@ pub fn run() {
             commands::desktop_info,
             commands::save_editor_model,
             commands::save_shortcuts,
+            commands::load_workspace_preferences,
+            commands::save_workspace_preferences,
             commands::requests_at_once,
             commands::save_requests_at_once,
             logs::export_logs,

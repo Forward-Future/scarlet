@@ -11,6 +11,7 @@ import * as client from "../../lib/client";
 import { api } from "../../lib/client";
 import { desktop, type HostStatus } from "../../lib/desktop";
 import { player } from "../../lib/player";
+import { flushSaves } from "../../lib/pendingSaves";
 import { flushAppLog, startAppLog, stopAppLog } from "../../lib/appLog";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { dropTargets, fileDropZone } from "../../lib/dropTargets";
@@ -968,6 +969,22 @@ it("counts a targeted revision only after submission succeeds, including a targe
   expect(create.mock.calls.at(-1)![1].context).not.toHaveProperty("reviewRef");
 });
 
+it.each(["sent", "failed"])("waits for the send before quitting, keeping only the unsent draft (%s)", async result => {
+  let finish!: () => void;
+  useUiStore.getState().openDraft(PRJ);
+  useProjectStore.setState({ createTask: vi.fn(() => new Promise<typeof db.tasks[number]>((resolve, reject) => {
+    finish = () => result === "sent" ? resolve(db.tasks[0]!) : reject(new Error("Could not send"));
+  })) });
+  await show();
+  await type("Keep this draft");
+  await submit();
+  expect(flushSaves(true)).toBe("saving");
+  await act(async () => finish());
+  expect(flushSaves(false)).toBe(result === "sent" ? "ready" : "failed");
+  expect(useUiStore.getState().agentDraft).toBe(result === "sent" ? "" : "Keep this draft");
+  expect((localStorage.getItem("scarlet.drafts.v1") ?? "").includes("Keep this draft")).toBe(result === "failed");
+});
+
 it("tells the page once a message has gone out, and not when sending fails", async () => {
   const onSent = vi.fn();
   await show({ onSent });
@@ -991,6 +1008,33 @@ it("tells the page once a message has gone out, and not when sending fails", asy
   expect(onSent).toHaveBeenCalledTimes(3);
   expect(container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!.value).toBe("Still there?");
   expect(container.textContent).toContain("Engine unreachable");
+});
+
+it("protects live dictation at quit and waits for a retry to put the words in the draft", async () => {
+  let micProps!: ComponentProps<typeof mic.MicButton>;
+  vi.spyOn(mic, "MicButton").mockImplementation(props => { micProps = props; return <></>; });
+  let fail!: (error: Error) => void;
+  let finish!: (result: { text: string }) => void;
+  vi.spyOn(api, "speechToText").mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  useUiStore.getState().openDraft(PRJ);
+  await show();
+  await act(async () => { micProps.onStart?.(); micProps.onRecording?.(true); });
+  expect(flushSaves(true)).toBe("unsaved");
+  await act(async () => {
+    micProps.onRecording?.(false);
+    micProps.onResult({ blob: new Blob(["private audio"]), seconds: 1, mimeType: "audio/mp4" });
+  });
+  expect(flushSaves(true)).toBe("saving");
+  await act(async () => fail(new Error("Try again")));
+  expect(flushSaves(false)).toBe("unsaved");
+  await act(async () => container.querySelector<HTMLButtonElement>(".composer-retry")!.click());
+  expect(flushSaves(true)).toBe("saving");
+  await act(async () => finish({ text: "Keep this shot" }));
+  expect(flushSaves(false)).toBe("ready");
+  expect(localStorage.getItem("scarlet.drafts.v1")).toContain("Keep this shot");
+  expect(localStorage.getItem("scarlet.drafts.v1")).not.toContain("private audio");
+  expect(useProjectStore.getState().createTask).not.toHaveBeenCalled();
 });
 
 it("appends dictated words after any typed draft without sending or calling onSent until Enter", async () => {

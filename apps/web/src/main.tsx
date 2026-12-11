@@ -1,3 +1,4 @@
+import { restoreWorkspacePreferences, saveBeforeClosing } from "./lib/workspacePreferences";
 import { restoreLastProject, restoreUpdatePlace } from "./lib/updatePlace";
 import { StrictMode, type ReactElement } from "react";
 import { desktop, isDesktop } from "./lib/desktop";
@@ -39,6 +40,8 @@ async function launch() {
       view.render(desktopOnly);
       return;
     }
+    await restoreWorkspacePreferences();
+    Object.assign(window, { scarletFlushSaves: saveBeforeClosing });
     startTitleBar(platform);
     startSelectionRelease();
     startFocusRing();

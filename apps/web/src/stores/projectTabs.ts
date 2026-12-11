@@ -41,24 +41,51 @@ export function gridTabs(tabs: ProjectTab[], activeKey: string, previous: string
   return tabs.filter(tab => visible.includes(tab));
 }
 
-export type TabPlace = { time: number; speed?: number; open?: string };
+export type TabPlace = {
+  time: number;
+  speed?: number;
+  open?: string;
+  source?: { id: string; time: number };
+  media?: boolean;
+  transcript?: boolean;
+};
+
+export function tabPlace(params: URLSearchParams, fallbackTime: number): TabPlace {
+  const source = params.get("resumeSource");
+  return {
+    time: params.has("t") ? Number(params.get("t")) : fallbackTime,
+    speed: Number(params.get("speed")) || undefined,
+    open: params.get("open") || undefined,
+    source: source ? { id: source, time: Number(params.get("sourceTime")) } : undefined,
+    media: params.get("panel") === "media",
+    transcript: params.get("transcript") === "1",
+  };
+}
 export type TabSession = { tabs: ProjectTab[]; places: Map<string, TabPlace>; grid: boolean; fromGrid?: boolean; visible: string[] };
 const storageKey = "scarlet.projectTabs";
 
-/** Only keep names, addresses and positions for this window. Catalog details come from the owning computer. */
+/** Only keep names, addresses and positions across launches. Catalog details come from the owning computer. */
 export function saveTabs({ tabs, places, grid, fromGrid, visible }: TabSession) {
+  const raw = JSON.stringify({
+    tabs: tabs.map(({ id, device, name, key }) => ({ id, device, name, place: places.get(key) })),
+    grid, fromGrid, visible,
+  });
   try {
-    sessionStorage.setItem(storageKey, JSON.stringify({
-      tabs: tabs.map(({ id, device, name, key }) => ({ id, device, name, place: places.get(key) })),
-      grid, fromGrid, visible,
-    }));
-  } catch { /* The open tabs still work without storage. */ }
+    if (localStorage.getItem(storageKey) !== raw) localStorage.setItem(storageKey, raw);
+  } catch {
+    // Keep the previous window-only behavior across linked computer reloads if the disk is full.
+    try { sessionStorage.setItem(storageKey, raw); } catch { /* The open tabs still work in memory. */ }
+    return;
+  }
+  try { sessionStorage.removeItem(storageKey); } catch { /* No session copy. */ }
 }
 
 export function loadTabs(): TabSession {
   const session: TabSession = { tabs: [], places: new Map(), grid: false, visible: [] };
+  let temporary: string | null = null;
+  try { temporary = sessionStorage.getItem(storageKey); } catch { /* Read the durable copy. */ }
   try {
-    const stored = JSON.parse(sessionStorage.getItem(storageKey) || "null");
+    const stored = JSON.parse(temporary ?? localStorage.getItem(storageKey) ?? "null");
     if (!Array.isArray(stored?.tabs)) return session;
     for (const item of stored.tabs) {
       if (!item || typeof item.id !== "string" || !/^[\w-]+$/.test(item.id) || typeof item.name !== "string") continue;
@@ -70,6 +97,10 @@ export function loadTabs(): TabSession {
       if (Number.isFinite(place?.time) && place.time >= 0) session.places.set(key, {
         time: place.time, speed: Number.isFinite(place.speed) ? place.speed : undefined,
         open: typeof place.open === "string" ? place.open : undefined,
+        source: typeof place.source?.id === "string" && Number.isFinite(place.source.time) && place.source.time >= 0
+          ? { id: place.source.id, time: place.source.time } : undefined,
+        media: place.media === true,
+        transcript: place.transcript === true,
       });
     }
     session.grid = stored.grid === true;
@@ -85,5 +116,11 @@ export function tabAddress(tab: ProjectTab, place?: TabPlace) {
   const params = new URLSearchParams({ t: String(place.time) });
   if (place.speed) params.set("speed", String(place.speed));
   if (place.open) params.set("open", place.open);
+  if (place.source) {
+    params.set("resumeSource", place.source.id);
+    params.set("sourceTime", String(place.source.time));
+  }
+  if (place.media) params.set("panel", "media");
+  if (place.transcript) params.set("transcript", "1");
   return address + (tab.device ? "&" : "?") + params;
 }

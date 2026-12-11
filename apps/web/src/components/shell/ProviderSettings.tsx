@@ -1,3 +1,4 @@
+import { trackSave } from "../../lib/pendingSaves";
 import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
 import { AGENT_LABEL, PROVIDER_DEFAULT_URL, type AgentAvailability, type ExtraProvider } from "@scarlet/shared";
 import { activeDevice, IS_MOCK } from "../../lib/client";
@@ -97,7 +98,7 @@ export function ProviderSettings() {
     setBusy(true);
     setError(null);
     try {
-      setSavedHost(await desktop.saveProviderSettings(change));
+      setSavedHost(await trackSave(desktop.saveProviderSettings(change)));
       setSettings(await desktop.providerSettings());
       setEditing(null);
       setDraft("");
@@ -116,7 +117,7 @@ export function ProviderSettings() {
     setError(null);
     if (!on && editing === id) setEditing(null);
     try {
-      setSavedHost(await desktop.saveProviderSettings({ provider: id, disabled: !on }));
+      setSavedHost(await trackSave(desktop.saveProviderSettings({ provider: id, disabled: !on })));
       setSettings(await desktop.providerSettings());
       void useHostsStore.getState().load();
     } catch (err) {

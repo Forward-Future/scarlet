@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { selectOption } from "../../../test/selectOption";
+import { flushSaves } from "../../lib/pendingSaves";
 import { NarrationConnection } from "./NarrationConnection";
 
 const local = vi.hoisted(() => vi.fn());
@@ -41,8 +42,12 @@ it("uses the local connection, clears the key and keeps paid external access off
   expect(element.innerHTML).not.toContain("a-private-key");
   const toggle = element.querySelector<HTMLButtonElement>('[role="switch"]')!;
   expect(toggle.getAttribute("aria-checked")).toBe("false");
-  local.mockResolvedValueOnce({ ...status, voiceId: "voice" });
+  let saved!: () => void;
+  local.mockReturnValueOnce(new Promise(resolve => { saved = () => resolve({ ...status, voiceId: "voice" }); }));
   await selectOption(element.querySelector("#narration-voice")!, "Studio");
+  expect(flushSaves(true)).toBe("saving");
+  await act(async () => saved());
+  expect(flushSaves(false)).toBe("ready");
   expect(local).toHaveBeenLastCalledWith("POST", "/narration/preferences", expect.objectContaining({ voiceId: "voice", allowExternal: false }));
   local.mockResolvedValueOnce({ ...status, voiceId: "voice", modelId: "model" });
   await selectOption(element.querySelector("#narration-model")!, "Reader");

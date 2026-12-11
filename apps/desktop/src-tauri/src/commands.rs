@@ -1,5 +1,7 @@
 //! Tauri commands exposed to the web UI (apps/web/src/lib/desktop.ts).
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::{DialogExt, FilePath};
@@ -364,6 +366,20 @@ pub fn save_shortcuts(state: State<'_, AppState>, settings: ShortcutSettings) ->
     state.paths.save_shortcuts(&settings).map_err(|e| {
         log::warn!("could not save shortcut settings: {e:#}");
         e.to_string()
+    })
+}
+
+// Keep disk access and serialization of the recovery copy off the window's event loop.
+#[tauri::command(async)]
+pub fn load_workspace_preferences(state: State<'_, AppState>) -> Option<BTreeMap<String, String>> {
+    state.paths.workspace_preferences()
+}
+
+#[tauri::command(async)]
+pub fn save_workspace_preferences(state: State<'_, AppState>, preferences: BTreeMap<String, String>) -> Result<(), String> {
+    state.paths.save_workspace_preferences(&preferences).map_err(|_| {
+        log::warn!("could not save workspace preferences");
+        "Scarlet couldn’t save the workspace preferences.".to_string()
     })
 }
 

@@ -19,6 +19,7 @@ import { clearVersionPlaces, handleBranchTransition } from "./versionPlaces";
 export interface ShownCut {
   projectId?: string;
   branch?: string;
+  branchId?: string;
   head: string | null;
   timeline: Timeline | null;
 }
@@ -36,7 +37,7 @@ export const SETTLE_MS = 300;
 
 function latest(): ShownCut {
   const cur = useProjectStore.getState().current;
-  return { projectId: cur?.id, branch: cur?.project.branch ?? "main", head: cur?.project.head ?? null, timeline: cur?.timeline ?? null };
+  return { projectId: cur?.id, branch: cur?.project.branch ?? "main", branchId: cur?.project.branchId, head: cur?.project.head ?? null, timeline: cur?.timeline ?? null };
 }
 
 export const useShownCutStore = create<ShownCut>(() => latest());
@@ -145,7 +146,7 @@ function sync(force = false) {
   if (now.projectId !== shown.projectId) {
     clearVersionPlaces();
   } else if (now.projectId && shown.branch && now.branch && shown.branch !== now.branch) {
-    handleBranchTransition(now.projectId, shown.branch, now.branch);
+    handleBranchTransition(now.projectId, shown.branch, now.branch, shown.branchId, now.branchId);
   }
   if (caughtUp) {
     // On the working cut's own clock, keep the playhead on the footage it was on, wherever the edits since put it.

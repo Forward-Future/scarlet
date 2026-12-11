@@ -1,3 +1,4 @@
+import { trackSave } from "../lib/pendingSaves";
 import { create } from "zustand";
 import type {
   CreateLearnSessionRequest,
@@ -59,17 +60,17 @@ export const useLearnStore = create<LearnState>((set, get) => ({
     set({ sessions: get().sessions.filter(s => s.id !== id) });
   },
   async create(body = {}) {
-    const { learnSession } = await computerApi().createLearnSession(body);
+    const { learnSession } = await trackSave(computerApi().createLearnSession(body));
     get().apply(learnSession);
     return learnSession;
   },
   async update(id, body) {
-    const { learnSession } = await computerApi().updateLearnSession(id, body);
+    const { learnSession } = await trackSave(computerApi().updateLearnSession(id, body));
     get().apply(learnSession);
     return learnSession;
   },
   async remove(id) {
-    await computerApi().deleteLearnSession(id);
+    await trackSave(computerApi().deleteLearnSession(id));
     get().removeLocal(id);
   },
 }));

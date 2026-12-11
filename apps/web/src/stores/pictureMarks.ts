@@ -1,5 +1,7 @@
 import { create } from "zustand";
-import type { PictureMark, PictureMarkKind } from "@scarlet/shared";
+import { PictureMarks, PictureMarkKind, type PictureMark } from "@scarlet/shared";
+import { ProjectSettings } from "@scarlet/timeline";
+import { readDraftParts, saveDraftParts } from "./draftParts";
 import { appLog } from "../lib/appLog";
 
 /** The frame the editor marked: where it is in the video, and their marks on it, in fractions of the frame. */
@@ -11,6 +13,8 @@ export interface MarkedFrame {
   mediaId?: string;
   /** Where the picture of that frame is, as the engine draws it, for its copy by the message box and the one sent. */
   picture?: string;
+  /** The resolution and frame rate of this version, so its frame can be retrieved again after quitting. */
+  format?: Pick<ProjectSettings, "width" | "height" | "fps">;
   /** The comparison that can reopen this version when another side is on screen. */
   review?: { bookmark: string; side: "before" | "after" };
   marks: PictureMark[];
@@ -40,10 +44,26 @@ interface PictureMarksState {
   clear(projectId: string): void;
 }
 
+const savedFrame = PictureMarks.omit({ attachmentId: true }).extend({
+  format: ProjectSettings.pick({ width: true, height: true, fps: true }).optional(),
+});
+
+function savedMarks() {
+  const byProject: PictureMarksState["byProject"] = {};
+  for (const [id, raw] of Object.entries(readDraftParts("marks"))) {
+    const frame = savedFrame.safeParse(raw);
+    if (!frame.success || !(frame.data.mediaId || (frame.data.version && frame.data.format))) continue;
+    const review = (raw as Partial<MarkedFrame>).review;
+    byProject[id] = { ...frame.data, ...(review && typeof review.bookmark === "string" && (review.side === "before" || review.side === "after")
+      && { review: { bookmark: review.bookmark, side: review.side } }) };
+  }
+  return byProject;
+}
+
 export const usePictureMarksStore = create<PictureMarksState>((set, get) => ({
   marking: null,
-  tool: "draw",
-  byProject: {},
+  tool: PictureMarkKind.safeParse(readDraftParts("tool").tool).data ?? "draw",
+  byProject: savedMarks(),
   past: {},
   start: (projectId, at) => {
     const held = get().byProject[projectId];
@@ -93,3 +113,16 @@ export const usePictureMarksStore = create<PictureMarksState>((set, get) => ({
 
 /** How many marks one frame takes, as the engine takes them. */
 const MAX_MARKS = 20;
+
+// A drawing is a draft. Active drawing mode and its undo history belong to this session.
+usePictureMarksStore.subscribe((state, previous) => {
+  if (state.tool !== previous.tool) saveDraftParts("tool", { tool: state.tool });
+  if (state.byProject === previous.byProject) return;
+  const saved: Record<string, Omit<MarkedFrame, "picture">> = {};
+  for (const [id, frame] of Object.entries(state.byProject)) {
+    if (!frame?.marks.length) continue;
+    const { time, version, mediaId, format, review, marks } = frame;
+    saved[id] = { time, version, mediaId, format, review, marks };
+  }
+  saveDraftParts("marks", saved);
+});

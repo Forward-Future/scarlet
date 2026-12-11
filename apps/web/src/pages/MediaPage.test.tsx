@@ -8,6 +8,7 @@ import { createProject, type MediaAsset } from "@scarlet/timeline";
 import * as client from "../lib/client";
 import * as drive from "../lib/connectors";
 import * as linkedDevices from "../lib/linkedDevices";
+import { flushSaves } from "../lib/pendingSaves";
 import { desktop } from "../lib/desktop";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { listenForFileDrops } from "../lib/dropTargets";
@@ -1228,8 +1229,13 @@ it("starts watching only after the editor confirms the folder, project and new-f
     await act(async () => stop.click());
     expect(container.textContent).toContain("Couldn’t stop watching.");
     expect(stop.disabled).toBe(false);
-    local.mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ folders: [] });
+    let stopped!: () => void;
+    local.mockReturnValueOnce(new Promise(resolve => { stopped = () => resolve({ ok: true }); }))
+      .mockResolvedValueOnce({ folders: [] });
     await act(async () => stop.click());
+    expect(flushSaves(true)).toBe("saving");
+    await act(async () => stopped());
+    expect(flushSaves(false)).toBe("ready");
     expect(local).toHaveBeenCalledWith("DELETE", watchedRoute + "/" + folderWatch.id);
     expect(container.querySelector('[aria-label="Watched folders"]')).toBeNull();
   });

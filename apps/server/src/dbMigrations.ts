@@ -418,7 +418,10 @@ export function retireDefaultCuttingTask(db: Db): void {
     const filtered = parsed.taskModels.filter(t => {
       if (!t || typeof t !== "object") return true;
       const item = t as Record<string, unknown>;
-      return !(item.id === "cutting" && item.name === "Cutting" && (item.model === "same" || item.model === undefined));
+      // Both descriptions shipped. The editor can customize the words alone and keep the main model.
+      const stock = item.description === "Taking out words, pauses, retakes and mistakes, and tightening the edit."
+        || item.description === "Cutting words, pauses, retakes and mistakes, and tightening the video.";
+      return !(stock && item.id === "cutting" && item.name === "Cutting" && (item.model === "same" || item.model === undefined));
     });
     if (filtered.length !== parsed.taskModels.length) {
       db.prepare("UPDATE settings SET json = ? WHERE id = 1").run(JSON.stringify({ ...parsed, taskModels: filtered }));

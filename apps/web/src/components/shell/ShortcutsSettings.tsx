@@ -78,7 +78,7 @@ function StepBackField({ ms, onFocus }: { ms: number; onFocus(): void }) {
       Back
       <input
         type="number"
-        className="field shortcuts-step-back"
+        className="field shortcuts-step-back" data-save-on-blur=""
         aria-label="Jump back in seconds"
         min={0.001}
         step="any"

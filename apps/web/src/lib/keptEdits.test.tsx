@@ -4,6 +4,7 @@ import { startAppLog, stopAppLog } from "./appLog";
 import { editKey, keepEdits, notYetKept, reviewKey, syncServerUnkept, unkeepEdits, useKeptEdits } from "./keptEdits";
 import { useReviewed } from "../components/review/threadEditState";
 import { api } from "./client";
+import { flushSaves } from "./pendingSaves";
 import type { Thread } from "@scarlet/shared";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -179,4 +180,17 @@ it("persists a failed Unkeep and retries it automatically when Scarlet reconnect
   window.dispatchEvent(new Event("scarlet:reconnected"));
   readKept("prj", "retry-unkeep", recorded);
   await vi.waitFor(() => expect(unkeepMock).toHaveBeenCalledTimes(2));
+});
+
+it("waits for both Keep and an immediate undo before closing, even when they queue behind each other", async () => {
+  let finish!: () => void;
+  vi.mocked(api.keepEdits).mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
+  const edit = { changeId: "chg", spot: 0 };
+  keepEdits("prj", "closing", [edit]);
+  unkeepEdits("prj", "closing", [edit]);
+  expect(flushSaves(true)).toBe("saving");
+  await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+  finish();
+  await vi.waitFor(() => expect(flushSaves(false)).toBe("ready"));
+  expect(api.unkeepEdits).toHaveBeenCalledWith("prj", { threadId: "closing", edits: [edit] });
 });

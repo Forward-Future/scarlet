@@ -47,6 +47,7 @@ async fn restart_if_clean(app: &AppHandle, revision: &str, expires_at: u64) -> R
         Ok(Some(value)) if value == "false" => return Err("Save your changes on that computer before restarting.".into()),
         _ => return Err(unavailable.into()),
     }
+    crate::quit::flush_saves(app).await?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| "Couldn’t check when the update was requested.")?;
     if now.as_millis() >= u128::from(expires_at) {
         return Err("The restart request expired. Try again.".into());

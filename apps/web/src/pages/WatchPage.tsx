@@ -14,7 +14,7 @@ import { playbackLog } from "../lib/playbackLog";
 import type { JoinClock } from "../lib/joinClock";
 import type { ExpandedCut } from "../lib/expandedCut";
 import type { TimelineDisplayClock } from "../lib/timelineDisplayClock";
-import { api, IS_MOCK } from "../lib/client";
+import { activeDevice, api, IS_MOCK } from "../lib/client";
 import { usePlayerStore } from "../stores/player";
 import { selectRender, useProjectStore } from "../stores/project";
 import { hasHeldBackUpdate, holdFrameForResync, registerLivePlayer, setLiveFileWaiting, useCaughtUpStore, useShownCut } from "../stores/shownCut";
@@ -547,7 +547,9 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     const viewTime = Math.min(usePlayerStore.getState().time, lastFrame);
     const time = joined?.clock.toMedia(viewTime) ?? viewTime;
     const picture = source ? api.frameUrl(source.id, time, 1280) : cutFrameUrl(current.project, monitorTimeline, time, true, true);
-    toggleMarking(current.id, { time, version: source ? undefined : monitorTimeline?.version ?? rangeVersion, mediaId: source?.id, picture, review: simple.markReview });
+    const { width, height, fps } = current.project.settings;
+    toggleMarking(current.id, { time, version: source ? undefined : monitorTimeline?.version ?? rangeVersion, mediaId: source?.id,
+      format: source ? undefined : { width, height, fps }, picture, review: simple.markReview });
   };
   const reviewPassage = selectedEdit && simple.reviewRange && !playingBefore ? editPlaybackRange(simple.reviewRange, duration) : undefined;
   const questionPassage = !selectedEdit && !source && simple.questionPassage ? editPlaybackRange(simple.questionPassage.range, duration) : undefined;
@@ -631,7 +633,9 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   useEffect(() => {
     // The outgoing tab can still be on screen while its replacement opens.
     if (routeProject !== undefined && routeProject !== current.id) return;
-    const t = noteId ? linkedTime : params.get("t");
+    // The raw clip and the working cut have independent clocks. A missing clip falls back to the cut.
+    const raw = source && params.get("resumeSource") === source.id ? Number(params.get("sourceTime")) : undefined;
+    const t = noteId ? linkedTime : raw !== undefined && Number.isFinite(raw) && raw >= 0 ? raw : params.get("t");
     if (t == null || !Number.isFinite(Number(t))) return;
     if (draftVersion && !draft && !draftFailed) return;
     player.seek(Number(t));
@@ -645,6 +649,10 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     next.delete("t");
     next.delete("speed");
     next.delete("resumeSource");
+    next.delete("sourceTime");
+    next.delete("panel");
+    next.delete("open");
+    next.delete("transcript");
     navigate({ search: next.toString(), hash }, { replace: true });
   }, [routeProject, current.id, params, hash, navigate, noteId, linkedTime, draftVersion, draft, draftFailed, cut]);
 
@@ -1069,7 +1077,9 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
         </div>}
         {simple.above}
         <div>
-          <PlayerTimeline reviewBar={reviewBar} expandedCut={expandedCut} activeShortcuts={active && !expanded} subjectKey={source ? undefined : `${current.id}:${shownCut.branch ?? "main"}`} foot={simple.foot} duration={duration} pictureAspect={pictureAspect} previewStrip={laneStrip} hoverVideo={hoverVideo}
+          <PlayerTimeline reviewBar={reviewBar} expandedCut={expandedCut} activeShortcuts={active && !expanded} subjectKey={JSON.stringify([
+            activeDevice, current.id, source ? ["file", source.id] : shownCut.branchId ? ["version", shownCut.branchId] : ["name", branchKey],
+          ])} foot={simple.foot} duration={duration} pictureAspect={pictureAspect} previewStrip={laneStrip} hoverVideo={hoverVideo}
             waveform={{ media: current.media, mediaPaused: current.project.mediaPaused, source, timeline: laneTimeline, ...sameClockBefore && {
               audioFrom: playingBefore ? sameClockBefore : undefined, scaleWith: playingBefore ? laneTimeline : sameClockBefore } }} frameAt={frameAt} onSeek={seekFull} onSelectTime={selectTime} onScrubStart={scrubStart}
             onAddTime={simple.onPick ? time => { seekFull(time); selectTime(time, "add"); } : undefined}

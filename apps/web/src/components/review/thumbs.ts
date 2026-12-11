@@ -1,4 +1,4 @@
-import { indexClipsAt, timelineToSource, type MediaAsset, type Project, type Timeline } from "@scarlet/timeline";
+import { indexClipsAt, timelineToSource, type MediaAsset, type Project, type ProjectSettings, type Timeline } from "@scarlet/timeline";
 import { api, IS_MOCK } from "../../lib/client";
 
 /** Foreground frames take the next free decoder. */
@@ -89,9 +89,13 @@ export function scrubFrameUrl(source: MediaAsset | undefined, timeline: Timeline
 export function cutFrameUrl(project: Project, timeline: Timeline | null | undefined, t: number, exact = false, monitor = false, client = api) {
   if (!timeline) return;
   if (IS_MOCK) return scrubFrameUrl(undefined, timeline, project.media, t, exact);
-  const { width, height, fps } = project.settings;
-  const sample = exact ? t : Math.floor(t * 4) / 4;
-  const url = new URL(client.fileUrl(`/projects/${encodeURIComponent(project.id)}/versions/${encodeURIComponent(timeline.version)}/frame`));
+  return versionFrameUrl(project.id, timeline.version, project.settings, exact ? t : Math.floor(t * 4) / 4, monitor, client);
+}
+
+/** Rebuild a frame with this session's engine address, even for a saved mark on an older version. */
+export function versionFrameUrl(projectId: string, version: string, { width, height, fps }: Pick<ProjectSettings, "width" | "height" | "fps">,
+  sample: number, monitor: boolean, client = api) {
+  const url = new URL(client.fileUrl(`/projects/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(version)}/frame`));
   if (monitor) url.searchParams.set("view", "monitor");
   url.searchParams.set("frame", String(Math.floor(sample * fps + 1e-7)));
   url.searchParams.set("format", `${width}x${height}@${fps}`);
