@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { heardAudio, mediaFilePath } from "@scarlet/render";
-import { applyWordFixes, type Task } from "@scarlet/shared";
+import { applyWordFixes, ELEVENLABS_RETRY_RECORDING, ELEVENLABS_SIGN_IN_REQUIRED, type Task } from "@scarlet/shared";
 import { newId, TranscriptWordFix, type MediaAsset, type Transcript, type TranscriptSegment } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
@@ -14,6 +14,7 @@ import { recordTaskFinished } from "../telemetry/events.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
 import { readCachedAcousticWords } from "../transcribe/acousticWords.js";
 import { FRAME_SECONDS } from "../transcribe/ctcAlign.js";
+import { ElevenLabsAuthorizationError } from "../transcribe/elevenlabs.js";
 import { EmissionFile } from "../transcribe/emissions.js";
 import { availableTranscriptionProvider, effectiveProviderName, getTranscriptionProvider, type TranscriptionProvider } from "../transcribe/index.js";
 import { localWorkerCrash } from "../transcribe/workerFailure.js";
@@ -31,7 +32,7 @@ import { quietProgress } from "./progressSave.js";
 import { emissionStore } from "./recordingAudio.js";
 import { matchesSpeakerStream } from "./recordingSpeakers.js";
 import { createTask, hasTranscript, saveTask } from "./tasks.js";
-import { claimTranscriptionWork, openTranscriptionWork, transcriptionIdentity, type TranscriptionResume } from "./transcriptionWork.js";
+import { claimTranscriptionWork, ELEVENLABS_UPLOAD_INTERRUPTED, openTranscriptionWork, transcriptionIdentity, transcriptionInterruption, type TranscriptionResume } from "./transcriptionWork.js";
 
 /**
  * A quit between preparing a recording and beginning its transcription can leave it ready without a job.
@@ -69,6 +70,7 @@ export async function startImportTranscription(ctx: Ctx, projectId: string, asse
     const current = ctx.repos.projects.getMedia(asset.id);
     if (!project || project.mediaPaused || project.archived || current?.status !== "ready" || current.projectId !== projectId ||
         current.transcriptionOnImport !== provider.name || current.transcriptionRevisionOnImport !== policy.revision ||
+        (provider.name === "elevenlabs" && current.transcriptionWorkspaceOnImport !== provider.workspaceRevision) ||
         current.transcriptId || hasTranscript(ctx, asset.id) || latestTranscription(ctx, projectId, asset.id)) return;
     return { current, claim: claimTranscription(ctx, projectId, current, provider, provider.name) };
   }, "immediate")();
@@ -134,7 +136,7 @@ export function transcribeForDialogue(ctx: Ctx, projectId: string, media: MediaA
   if (!provider) return null;
   const { task, done } = startWithProvider(ctx, projectId, media, provider, provider.name, undefined, "interrupt", "missing");
   ctx.track(done.catch(() => null), projectId);
-  return task.state === "failed" ? null : task;
+  return task.state === "failed" || task.state === "cancelled" ? null : task;
 }
 
 function startWithProvider(ctx: Ctx, projectId: string, asset: MediaAsset, provider: TranscriptionProvider | null, name: string, chosen?: string,
@@ -169,6 +171,16 @@ function claimTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, prov
     const latest = latestTranscription(ctx, projectId, asset.id);
     if (inherit?.interrupted && latest && latest.id !== inherit.interrupted.id) return { task: latest, started: false };
     if (resume === "missing" && latest?.state === "done" && hasTranscript(ctx, asset.id)) return { task: latest, started: false };
+    // A dialogue pass can ask for the same missing transcript several times. Only Media's explicit
+    // Retry may send a recording again after an ambiguous charge or switch its billing workspace.
+    if (provider?.name === "elevenlabs" && latest?.context.transcribedWith === "elevenlabs" &&
+        (latest.state === "failed" || latest.state === "cancelled")) {
+      if (!latest.context.transcriptionWorkspace || latest.context.transcriptionWorkspace !== provider.workspaceRevision) {
+        const held = latest.interrupted ? saveTask(ctx, { ...latest, interrupted: undefined, error: ELEVENLABS_RETRY_RECORDING }) : latest;
+        return { task: held, started: false };
+      }
+      if (latest.context.elevenLabsUploadStarted && !latest.interrupted) return { task: latest, started: false };
+    }
     // Dialogue and status reads can ask for a missing transcript on every tool call. After a local crash,
     // leave it for Retry in Media or a change of model, even if another engine is doing the asking.
     if (resume === "missing" && latest?.state === "failed" && !latest.interrupted && provider?.name === "whispercpp"
@@ -194,7 +206,9 @@ function claimTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, prov
   }
   const task = createTask(ctx, {
     projectId, kind: "transcribe", agent: "api", instruction: `Transcribe ${asset.name}`,
-    context: { mediaId: asset.id, transcribedWith: name, localModel: provider?.localModel, ...(chosen && { transcriptionProvider: chosen }) },
+    context: { mediaId: asset.id, transcribedWith: name, localModel: provider?.localModel, ...(chosen && { transcriptionProvider: chosen }),
+      ...(provider?.name === "elevenlabs" && { transcriptionWorkspace: provider.workspaceRevision,
+        elevenLabsUploadStarted: inherit?.interrupted?.context.elevenLabsUploadStarted }) },
     createdBy: { type: "scarlet", name: "Scarlet" }, state: "running",
     ...(inherit?.interrupted?.reconnects ? { reconnects: inherit.interrupted.reconnects } : {}),
   });
@@ -405,24 +419,40 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     const stamp = statSync(src, { throwIfNoEntry: false });
     const checkRunning = () => {
       ctx.settings(); // Another engine may have changed the selected model or cancelled this job.
-      if (ctx.repos.tasks.get(task.id)?.state !== "running") controller.abort();
+      const running = ctx.repos.tasks.get(task.id);
+      if (running?.state !== "running") {
+        controller.abort();
+        throw controller.signal.reason;
+      }
       signal.throwIfAborted();
+      return running;
     };
     const identity = await transcriptionIdentity(ctx, asset, stamp, provider);
     const saved = ctx.db.transaction(() => {
       checkRunning();
       return openTranscriptionWork(ctx, task, identity, checkRunning);
     }, "immediate")();
+    // The source or recognition settings may have changed since a checkpoint was saved. Never pay again
+    // to replace a result that can no longer be used without the editor asking for a new transcription.
+    if (task.context.elevenLabsUploadStarted && !saved.aligned && !saved.recognition.through) throw new Error(ELEVENLABS_UPLOAD_INTERRUPTED);
+    const beforeUpload = provider.name !== "elevenlabs" ? checkRunning : ctx.db.transaction(() => {
+      const running = checkRunning();
+      // Commit before fetch. Unlike progress, this write must succeed even if the database is busy.
+      if (running.context.elevenLabsUploadStarted) throw new Error(ELEVENLABS_UPLOAD_INTERRUPTED);
+      const context = { ...running.context, elevenLabsUploadStarted: true };
+      saveTask(ctx, { ...running, context });
+      currentTask = { ...currentTask, context };
+    }, "immediate");
     // A fresh local read decodes the selected track once for recognition, alignment and rereads.
     // On recovery the recognizer has no decode to share. Preserve the on-demand reads unless speakers can reuse it.
-    if (provider.name === "whispercpp" && (!saved.aligned || matchesSpeakerStream(asset, heardAudio(asset)))) {
+    if ((provider.name === "whispercpp" || provider.name === "elevenlabs") && (!saved.aligned || matchesSpeakerStream(asset, heardAudio(asset)))) {
       wav = join(ctx.paths.tmp, newId("recording") + ".wav");
     }
     early = !!saved.alignment;
     // Whether the recording is read again is known once Whisper names its language; until then the setting says.
     const progress = transcriptionProgress(ctx, task, provider.name,
       rereadsTidiedWords(provider, ctx.settings().transcription.language === "auto" ? undefined : ctx.settings().transcription.language));
-    ctx.speakers.begin(ctx, projectId, asset);
+    if (provider.name !== "elevenlabs") ctx.speakers.begin(ctx, projectId, asset);
     const recognized = saved.fraction ?? (asset.duration ? Math.min(1, saved.recognition.through / asset.duration) : 0);
     const transcribe = () => {
       markStarted();
@@ -430,7 +460,7 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
       progress.transcribing(recognized);
       return provider.transcribe({ path: src, audio: heardAudio(asset),
         duration: asset.duration, tmpDir: ctx.paths.tmp, signal, keepWavAt: wav,
-        checkpoint: saved.recognition, onProgress: progress.transcribing, beforeUpload: checkRunning,
+        checkpoint: saved.recognition, onProgress: progress.transcribing, beforeUpload,
       });
     };
     // Local Whisper takes its turn in the audio lane. A cloud provider only uploads, so it runs right away.
@@ -457,6 +487,7 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     const replacing = previous?.complete === 1;
     const id = replacing ? newId("trs") : previous?.id ?? newId("trs");
     const model = provider.localModel === "custom" ? result.modelLabel ?? provider.modelLabel : provider.modelLabel;
+    const { audioEvents, speakerSource: attribution } = result;
     let alignmentFailed = false;
     /** Save the transcript and link it on the recording. `aligning`: how far its word times are final. Absent, the job is done. */
     const save = (segments: TranscriptSegment[], aligning?: AlignmentCheckpoint) => ctx.db.transaction(() => {
@@ -464,7 +495,7 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
       signal.throwIfAborted();
       if (ctx.repos.tasks.get(task.id)?.state !== "running") return null;
       if (aligning) {
-        saved.saveAlignment(aligning, { segments, language, modelLabel: model }, replacing ? undefined : id);
+        saved.saveAlignment(aligning, { segments, language, modelLabel: model, audioEvents, speakerSource: attribution }, replacing ? undefined : id);
         if (replacing) return null; // The previous completed transcript remains the readable one.
       }
       const savedAt = now();
@@ -472,7 +503,7 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
       const fixes = editorWordFixes(ctx, projectId, asset.id, id);
       const transcript: Transcript = { id, mediaId: asset.id, language, provider: provider.name, localModel: provider.localModel, modelLabel: model,
         segments: fixes ? applyWordFixes({ id, mediaId: asset.id, segments }, fixes).segments : segments, ...(fixes && { wordFixes: fixes }),
-        createdAt: savedAt, ...(aligning ? { aligning: { through: aligning.through } } : alignable && !alignmentFailed && { alignment: alignmentVersion }) };
+        audioEvents, speakerSource: attribution, createdAt: savedAt, ...(aligning ? { aligning: { through: aligning.through } } : alignable && !alignmentFailed && { alignment: alignmentVersion }) };
       ctx.repos.transcripts.put({ ...transcript, projectId });
       const current = ctx.repos.projects.getMedia(asset.id);
       let speakerSource: MediaAsset | undefined;
@@ -498,7 +529,9 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     if (alignable && !saved.alignment) early = !!save(result.segments, { through: 0, nextWord: 0, fraction: 0 });
     progress.aligning(saved.alignment?.fraction ?? 0);
     // The old process's scratch WAV is gone. Recreate the shared decode before alignment or the gap check reads it.
-    if (saved.aligned && wav) await extractWav(src, wav, { signal, audio: heardAudio(asset) });
+    if (wav && (saved.aligned || (provider.name === "elevenlabs" && saved.recognition.through > 0))) {
+      await extractWav(src, wav, { signal, audio: heardAudio(asset) });
+    }
     // While a pass is reading this recording, its alignment lets the speakers a pass waits for finish first
     // (RecordingSpeakers.awaitedByPass). Nothing a pass reads needs word times before its first page.
     // A pass reading any recording of the project counts: it turns to this one next, and its first page here waits
@@ -538,7 +571,7 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     const stored = save(finalized);
     // The run was cancelled while it aligned, so nobody will finish: the saved transcript keeps the times it has.
     if (!stored && early) keepTimes(ctx, asset.id, task.id);
-    if (stored?.speakerSource) {
+    if (stored?.speakerSource && !attribution) {
       const decoded = wav && stamp && asset.path === stored.speakerSource.path && matchesSpeakerStream(stored.speakerSource, heardAudio(asset))
         ? { wav, audio: heardAudio(asset), size: stamp.size, mtimeMs: stamp.mtimeMs, ctimeMs: stamp.ctimeMs } : undefined;
       const analysis = ctx.speakers.ensure(ctx, projectId, stored.speakerSource, stored.transcript, decoded, transcriptionHeld(ctx, projectId));
@@ -556,11 +589,13 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     const running = ctx.repos.tasks.get(task.id)?.state === "running";
     const reason = taskFailureReason({ kind: "transcribe", error: message });
     const drops = task.reconnects ?? 0;
-    const retryWait = !interrupted.aborted && !ctx.repos.settings.transcriptionSignal.aborted
+    // ElevenLabs can accept and bill the full recording even when Scarlet never receives the response.
+    const retryWait = provider.name !== "elevenlabs" && !interrupted.aborted && !ctx.repos.settings.transcriptionSignal.aborted
       && (reason === "network" || reason === "provider_error")
       ? TRANSCRIBE_RETRY_MS[drops]
       : undefined;
-    const recoverable = interrupted.aborted || retryWait !== undefined;
+    const interruption = interrupted.aborted ? transcriptionInterruption(ctx, currentTask) : undefined;
+    const recoverable = !!interruption?.interrupted || retryWait !== undefined;
     if (running) {
       const cause = e instanceof Error ? e.cause : undefined;
       const errorDetail = cause instanceof FfmpegError
@@ -583,7 +618,8 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
         // Reading the policy can discover a change by a peer. Never attach the old crash to the new settings.
         ...(!signal.aborted && crashRevision !== undefined && { transcriptionCrashRevision: crashRevision }),
         ...(retryAfter && { connectionLost: true, reconnects: drops + 1, retryAfter }),
-        error: interrupted.aborted ? "Transcription was interrupted." : message,
+        error: interruption?.error ?? message,
+        ...(!interrupted.aborted && e instanceof ElevenLabsAuthorizationError && e.browserSignIn && { errorCode: ELEVENLABS_SIGN_IN_REQUIRED }),
         finishedAt: now(),
       }), errorDetail);
     }

@@ -4,10 +4,10 @@
   "version": "0.1.4",
   "identifier": "com.forwardfuture.scarlet",
   "build": {
-    "beforeDevCommand": "pnpm --filter @scarlet/web run dev:renderer",
+    "beforeDevCommand": "node ../server/scripts/prepare-elevenlabs-catalog.mjs --optional && node scripts/stage-elevenlabs-cli.mjs --optional && pnpm --filter @scarlet/web run dev:renderer",
     "devUrl": "http://127.0.0.1:5173",
     "beforeBundleCommand": "node scripts/fetch-ffmpeg.mjs --verify-engine && node scripts/fetch-chrome.mjs && node scripts/collect-public-notices.mjs",
-    "beforeBuildCommand": "node scripts/build-whisper.mjs && node scripts/build-net.mjs && node scripts/build-speaker-gpu.mjs && pnpm --filter @scarlet/web build",
+    "beforeBuildCommand": "node scripts/build-whisper.mjs && node scripts/build-net.mjs && node scripts/build-speaker-gpu.mjs && node scripts/stage-elevenlabs-cli.mjs && pnpm --filter @scarlet/web build",
     "frontendDist": "../../web/dist"
   },
   "app": {
@@ -55,10 +55,12 @@
     "externalBin": [
       "binaries/scarlet-engine",
       "binaries/whisper-cli",
-      "binaries/scarlet-net"
+      "binaries/scarlet-net",
+      "binaries/scarlet-elevenlabs"
     ],
     "resources": {
       "licenses/": "licenses/",
+      "binaries/elevenlabs-notices/": "licenses/elevenlabs/",
       "../../../LICENSE": "licenses/scarlet.txt",
       "binaries/uhm-runtime/": "uhm-runtime/",
       "binaries/speaker-runtime/": "speaker-runtime/",

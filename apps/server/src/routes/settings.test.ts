@@ -128,6 +128,19 @@ it("revokes queued local work after the model changes, including changes made by
   } finally { await peer.ctx.close(); }
 });
 
+it("cancels transcription when active cloud options change and distinguishes a provider switch", async () => {
+  await save({ transcription: { provider: "elevenlabs" } });
+  const first = app.ctx.repos.settings.transcriptionPolicy();
+  await save({ transcription: { elevenLabs: { keyterms: ["Interview"] } } });
+  const second = app.ctx.repos.settings.transcriptionPolicy();
+  expect(first.signal.reason?.message).toBe("Transcription stopped because its settings changed.");
+  expect(second.revision).toBe(first.revision + 1);
+  expect(second.signal.aborted).toBe(false);
+
+  await save({ transcription: { provider: "none" } });
+  expect(second.signal.reason?.message).toContain("provider changed");
+});
+
 it("says why nothing can transcribe, so Media can offer the fix", async () => {
   const settings = async () => (await app.app.request("/api/settings", { headers: { Authorization: `Bearer ${accessToken(app.ctx)}` } })).json();
   // A library first opened where no local runtime was found starts off, and says what is missing.

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,7 +10,8 @@ import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { badRequest } from "../errors.js";
 import { downloadImport } from "./importUrl.js";
-import { normalizeImportUrl } from "./ingest.js";
+import { importTranscriptionPolicy } from "../transcribe/index.js";
+import { normalizeImportUrl, persistUrlImport, recoverUrlImports, releaseUrlImport } from "./ingest.js";
 import { ensureHead } from "./timeline.js";
 
 // The download itself has its own tests. Here it hands back whatever a server would have answered.
@@ -48,6 +49,25 @@ async function importUrl(url: string, name?: string, signal?: AbortSignal, impor
   return { status: res.status, body: await res.json() as { media: MediaAsset; error: { code: string; message: string } } };
 }
 const stored = () => readdirSync(workspace.ctx.paths.media(project.id));
+
+it.each(["unchanged", "changed", "legacy"])("resumes URL downloads with the original ElevenLabs consent %s", async state => {
+  await workspace.ctx.close();
+  workspace = createApp({ dataDir: directory, env: { ELEVENLABS_API_KEY: "original", ELEVENLABS_TRANSCRIPTION_MODEL: "recording" }, log: () => {} });
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ transcription: { provider: "elevenlabs" } });
+  vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ duration: 0, hasAudio: false, kind: "image" });
+  const { cloudConsent } = await importTranscriptionPolicy(ctx);
+  const importId = randomUUID();
+  persistUrlImport(ctx, { importId, projectId: project.id, url: "https://media.example/test.png", cloudConsent: state === "legacy" ? undefined : cloudConsent });
+  releaseUrlImport(ctx, importId);
+  if (state === "changed") writeFileSync(join(directory, "elevenlabs.env"), "ELEVENLABS_API_KEY=other\n");
+  answers();
+  await recoverUrlImports(ctx, project.id);
+  await Promise.all([...ctx.pending]);
+  const media = ctx.repos.projects.importedMedia(project.id, importId);
+  expect(media).not.toBeNull();
+  expect(media?.transcriptionOnImport).toBe(state === "unchanged" ? "elevenlabs" : undefined);
+});
 
 it("adopts the first video's displayed format and publishes it when a URL follows other imports into an empty timeline", async () => {
   const { ctx } = workspace;

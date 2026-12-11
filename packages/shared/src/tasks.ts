@@ -118,6 +118,7 @@ export type ClosingLeftover = z.infer<typeof ClosingLeftover>;
 /** An optional final line, kept separate from the reply the editor reads. */
 export const PROMPT_SUGGESTION_PREFIX = "SCARLET_NEXT_PROMPT:";
 export const PROMPT_SUGGESTION_MAX = 100;
+export const ELEVENLABS_SIGN_IN_REQUIRED = "elevenlabs_sign_in_required";
 // Plain text only. Never complete a command or hide part of a request behind a line break or direction override.
 export const PromptSuggestion = z.string().trim().max(PROMPT_SUGGESTION_MAX).regex(/[\p{L}\p{N}]/u)
   .regex(/^(?![/@])[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Bidi_Control}]+$/u);
@@ -148,6 +149,10 @@ export const Task = z.object({
       transcriptionProvider: z.string().max(40).optional(),
       /** The service a transcription ran with, so a run cut off by a quit starts again by itself only with that service. */
       transcribedWith: z.string().max(40).optional(),
+      /** The workspace authorized for this recording. A later sign-in cannot authorize a queued upload. */
+      transcriptionWorkspace: z.string().optional(),
+      /** Set durably before sending a billable recording. Recovery may reuse saved words but must not send it again. */
+      elevenLabsUploadStarted: z.boolean().optional(),
       /** The local engine that ran, when this was a configured local transcription. */
       localModel: LocalTranscriptionModel.optional(),
       noteIds: z.array(Id).optional(),
@@ -420,6 +425,7 @@ export const Task = z.object({
   /** A possible next request. It becomes the editor's words only if they choose to send it. */
   promptSuggestion: PromptSuggestion.optional(),
   error: z.string().optional(),
+  errorCode: z.literal(ELEVENLABS_SIGN_IN_REQUIRED).optional(),
   createdAt: z.string().datetime().optional(),
   /** Milliseconds spent working on closed claims. An active claim starts at startedAt. */
   workedMs: z.number().int().nonnegative().optional(),

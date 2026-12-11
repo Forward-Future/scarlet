@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
-import type { AgentHost, Task, TaskEvent, UsageResponse, UsageTotals } from "@scarlet/shared";
+import { ServerSettings, type AgentHost, type Task, type TaskEvent, type UsageResponse, type UsageTotals } from "@scarlet/shared";
 import { api } from "../../lib/client";
 import { desktop } from "../../lib/desktop";
 import { useProblemReport } from "../../lib/problemReportStore";
@@ -11,7 +11,7 @@ import { tokenBreakdown, tokenLabel } from "../../lib/format";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useHostsStore } from "../../stores/hosts";
 import type { MediaAsset } from "@scarlet/timeline";
-import { TranscriptLine } from "../media/TranscriptionAction";
+import { TranscriptLine, useImportTranscription } from "../media/TranscriptionAction";
 import { UsageSettings } from "../shell/UsageSettings";
 import { RequestMetrics, RunBundle, runEnded, Said } from "./RunBundle";
 
@@ -517,6 +517,36 @@ it("says how far the transcripts it waits on are, and keeps file progress in Med
     data: { ...wait.data, done: true } };
   view.rerender(run([wait, answer, ready]));
   expect(activity()).toBe("Reading your answer");
+  view.unmount();
+});
+
+it("offers another sign-in after the saved account is rejected, then lets the editor retry transcription", async () => {
+  const asset = { id: "cloud-recording", name: "interview.mp4", status: "ready" } as MediaAsset;
+  const failed: Task = { ...task, id: "tsk_cloud_recording", kind: "transcribe", agent: "api", model: undefined,
+    context: { mediaId: asset.id }, state: "failed", createdAt: "2026-11-05T10:00:00.000Z",
+    errorCode: "elevenlabs_sign_in_required", error: "ElevenLabs couldn’t authorize transcription." };
+  useProjectStore.setState({ current: { project: { id: "prj_1" }, tasks: [failed], media: [asset], taskEvents: {} } as ProjectData });
+  const setup = { connection: "browser" as const, models: [], canSignIn: true, browserConnectedAt: Date.parse("2026-11-05T09:00:00.000Z") };
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: ServerSettings.parse({ render: {}, transcription: { provider: "elevenlabs" } }),
+    transcriptionAvailable: true, elevenLabsTranscription: setup });
+  const connect = vi.spyOn(api, "connectElevenLabs").mockRejectedValueOnce(new Error("Sign-in didn’t finish."))
+    .mockResolvedValue({ ...setup, browserConnectedAt: Date.parse("2026-11-05T11:00:00.000Z") });
+  const transcribe = vi.spyOn(api, "transcribe");
+  function Line() {
+    const { available, cloud, elevenLabsRecovery } = useImportTranscription();
+    return <TranscriptLine asset={asset} available={available} cloud={cloud} elevenLabsRecovery={elevenLabsRecovery} />;
+  }
+  const view = render(<Line />);
+  await act(async () => {});
+  const action = () => view.host.querySelector("button");
+  expect(action()?.textContent).toBe("Sign in again");
+  await act(async () => action()?.click());
+  expect(view.host.textContent).toContain("Sign-in didn’t finish.");
+  expect(action()?.textContent).toBe("Sign in again");
+  await act(async () => action()?.click());
+  expect(connect).toHaveBeenCalledTimes(2);
+  expect(transcribe).not.toHaveBeenCalled();
+  expect(action()?.textContent).toBe("Retry");
   view.unmount();
 });
 

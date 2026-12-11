@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ScarletApiError } from "@scarlet/shared";
+import { ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_SIGN_IN_REQUIRED, LIVE_DICTATION_RECORD_AGAIN, LIVE_DICTATION_SETTINGS_CHANGED, ScarletApiError } from "@scarlet/shared";
 import { flushAppLog, startAppLog, stopAppLog } from "./appLog";
 import { api } from "./client";
 import type { RecorderResult } from "./recorder";
@@ -56,6 +56,83 @@ it("says it didn't catch that when nothing was said, and sends nothing", async (
   expect(heard).not.toHaveBeenCalled();
   expect(failed).toHaveBeenCalledExactlyOnceWith("Didn't catch that. Try again, or type it.");
   expect(speech.busy).toBe(false);
+});
+
+it("aborts live finalization before it can upload the recording or hand over late words", async () => {
+  const send = vi.spyOn(api, "speechToText").mockResolvedValue({ text: "Words from recorded audio" });
+  let finish!: (text: string | undefined) => void;
+  const liveText = vi.fn<NonNullable<RecorderResult["liveText"]>>()
+    .mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  let run!: Promise<void>;
+  await act(async () => { run = speech.handle({ ...recording, liveText }); });
+  expect(speech.busy).toBe(true);
+  await act(async () => {
+    speech.cancel();
+    finish("Late words");
+    await run;
+  });
+  expect(liveText.mock.calls[0]![0].aborted).toBe(true);
+  expect(send).not.toHaveBeenCalled();
+  expect(heard).not.toHaveBeenCalled();
+  expect(failed).not.toHaveBeenCalled();
+  expect(speech.busy).toBe(false);
+});
+
+it("binds an automatic fallback to its live connection and lets an explicit retry use the current one", async () => {
+  const send = vi.spyOn(api, "speechToText")
+    .mockRejectedValueOnce(new ScarletApiError(409, ELEVENLABS_CONNECTION_CHANGED, "The ElevenLabs connection changed."))
+    .mockResolvedValueOnce({ text: "Keep the last sentence." });
+  await act(() => speech.handle({ ...recording, liveText: async () => undefined, liveConnection: () => "browser:123" }));
+  expect(send).toHaveBeenLastCalledWith(recording.blob, { signal: expect.any(AbortSignal), elevenLabsConnection: "browser:123" });
+  expect(speech.canRetry).toBe(true);
+  expect(speech.signInRequired).toBe(false);
+  await act(() => speech.retry());
+  expect(send).toHaveBeenLastCalledWith(recording.blob, { signal: expect.any(AbortSignal) });
+});
+
+it.each(["live connection", "recorded fallback"])("drops the recording when consent is revoked during %s", async mode => {
+  const revoked = new ScarletApiError(409, LIVE_DICTATION_SETTINGS_CHANGED, LIVE_DICTATION_RECORD_AGAIN);
+  const send = vi.spyOn(api, "speechToText").mockRejectedValue(revoked);
+  const liveText = mode === "live connection" ? vi.fn().mockRejectedValue(revoked) : vi.fn().mockResolvedValue(undefined);
+  await act(() => speech.handle({ ...recording, liveText, liveConnection: () => "2/environment" }));
+  expect(failed).toHaveBeenCalledWith(LIVE_DICTATION_RECORD_AGAIN);
+  expect(heard).not.toHaveBeenCalled();
+  expect(speech.canRetry).toBe(false);
+  await act(() => speech.retry());
+  expect(send).toHaveBeenCalledTimes(mode === "live connection" ? 0 : 1);
+});
+
+it("keeps the policy guard when retrying a transient live fallback error", async () => {
+  const send = vi.spyOn(api, "speechToText").mockRejectedValueOnce(new Error("Connection interrupted."))
+    .mockRejectedValueOnce(new ScarletApiError(409, LIVE_DICTATION_SETTINGS_CHANGED, LIVE_DICTATION_RECORD_AGAIN));
+  await act(() => speech.handle({ ...recording, liveText: async () => undefined, liveConnection: () => "2/environment" }));
+  expect(speech.canRetry).toBe(true);
+  await act(() => speech.retry());
+  expect(send).toHaveBeenLastCalledWith(recording.blob, { signal: expect.any(AbortSignal), elevenLabsConnection: "2/environment" });
+  expect(speech.canRetry).toBe(false);
+});
+
+it.each([ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_SIGN_IN_REQUIRED])("releases an old connection after a transient failure followed by %s", async code => {
+  const send = vi.spyOn(api, "speechToText")
+    .mockRejectedValueOnce(new Error("Connection interrupted."))
+    .mockRejectedValueOnce(new ScarletApiError(409, code, "Reconnect."))
+    .mockResolvedValueOnce({ text: "Recovered words." });
+  const signIn = vi.spyOn(api, "connectElevenLabs").mockResolvedValue({ models: [], connection: "browser", canSignIn: true });
+  const liveText = vi.fn().mockResolvedValue(undefined);
+  await act(() => speech.handle({ ...recording, liveText, liveConnection: () => "2/browser:123" }));
+  await act(() => speech.retry());
+  expect(send).toHaveBeenLastCalledWith(recording.blob, { signal: expect.any(AbortSignal), elevenLabsConnection: "2/browser:123" });
+  expect(speech.signInRequired).toBe(code === ELEVENLABS_SIGN_IN_REQUIRED);
+  if (speech.signInRequired) {
+    await act(() => speech.signInAgain());
+    expect(signIn).toHaveBeenCalledOnce();
+  }
+  expect(send).toHaveBeenCalledTimes(2);
+  await act(() => speech.retry());
+  expect(send).toHaveBeenLastCalledWith(recording.blob, { signal: expect.any(AbortSignal) });
+  expect(liveText).toHaveBeenCalledOnce();
+  expect(heard).toHaveBeenCalledExactlyOnceWith("Recovered words.", expect.objectContaining({ blob: recording.blob }));
+  expect(speech.canRetry).toBe(false);
 });
 
 it("reports why when the engine can't transcribe, or when the text can't be sent", async () => {

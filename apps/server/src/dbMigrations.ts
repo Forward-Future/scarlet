@@ -366,6 +366,7 @@ export function migrate(db: Db, throughVersion = MIGRATIONS.length, log: (line: 
   if (throughVersion === MIGRATIONS.length) {
     ensureProjectFormat(db);
     ensureTelemetryRevision(db);
+    ensureElevenLabsTranscriptionPolicy(db);
   }
 }
 
@@ -394,6 +395,32 @@ function ensureTelemetryRevision(db: Db): void {
      UPDATE settings SET telemetry_revision = telemetry_revision + 1
        WHERE id = NEW.id AND json_type(NEW.json, '$.telemetryEnabled') IS NOT NULL;
    END;`);
+}
+
+/** Keep preferences through older settings writers and cancel queued audio when the active preferences change. */
+function ensureElevenLabsTranscriptionPolicy(db: Db): void {
+  ensureColumn(db, "settings", "live_dictation_revision", `
+      ALTER TABLE settings ADD COLUMN live_dictation_revision INTEGER NOT NULL DEFAULT 0;
+      DROP TRIGGER IF EXISTS elevenlabs_transcription_changed;
+      DROP TRIGGER IF EXISTS elevenlabs_transcription_policy;
+      CREATE TRIGGER elevenlabs_transcription_policy AFTER UPDATE OF json ON settings
+      BEGIN
+        UPDATE settings SET json = json_set(json, '$.transcription.elevenLabs', json_extract(OLD.json, '$.transcription.elevenLabs'))
+          WHERE id = NEW.id AND json_type(OLD.json, '$.transcription.elevenLabs') = 'object'
+            AND json_type(NEW.json, '$.transcription.elevenLabs') IS NULL;
+        UPDATE settings SET transcription_revision = transcription_revision + 1
+          WHERE id = NEW.id AND json_extract(OLD.json, '$.transcription.provider') = 'elevenlabs'
+            AND json_extract(NEW.json, '$.transcription.provider') = 'elevenlabs'
+            AND (json_extract(OLD.json, '$.transcription.language') IS NOT json_extract(NEW.json, '$.transcription.language')
+              OR (json_type(NEW.json, '$.transcription.elevenLabs') IS NOT NULL
+                AND coalesce(json_remove(json_extract(OLD.json, '$.transcription.elevenLabs'), '$.liveDictation'), '{}')
+                  IS NOT coalesce(json_remove(json_extract(NEW.json, '$.transcription.elevenLabs'), '$.liveDictation'), '{}')));
+        -- A microphone opt-out revokes live sessions and their fallback recordings, never a paid file upload.
+        UPDATE settings SET live_dictation_revision = live_dictation_revision + 1
+          WHERE id = NEW.id AND json_type(NEW.json, '$.transcription.elevenLabs') IS NOT NULL
+            AND coalesce(json_extract(OLD.json, '$.transcription.elevenLabs.liveDictation'), 0)
+              != coalesce(json_extract(NEW.json, '$.transcription.elevenLabs.liveDictation'), 0);
+      END;`);
 }
 
 /**

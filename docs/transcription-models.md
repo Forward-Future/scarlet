@@ -1,12 +1,26 @@
 # Transcription models
 
-Choose your **Preferred model** under **App Settings → General → Speech transcription**. The selection applies to new transcriptions, including imports, dialogue analysis and voice notes. Opening an existing project keeps its saved transcript.
+Choose your **Preferred model** under **Settings → Media → Speech transcription**. The selection applies to new transcriptions, including imports, dialogue analysis and voice notes. Opening an existing project keeps its saved transcript.
 
 In **Media**, hover over the circular arrow beside **Transcribed**, or focus it with Tab, to see when that recording’s last successful transcription finished and which model produced it. Click the arrow to re-transcribe the original recording with your current settings.
 
 **Whisper large-v3-turbo** is the default local choice and comes bundled with Scarlet (weights download on first use). You can also switch to **CrisperWhisper 2.0 large**, a custom local model, or OpenAI Whisper (cloud).
 
 **CrisperWhisper 2.0 large** is an optional local choice whose verbatim mode keeps fillers, false starts and repeated takes. Its installer supports Apple silicon on macOS 14 or later, 64-bit Windows and Ubuntu 24.04 x86-64. On Ubuntu install `python3.12-venv` for the optional Python runtime. Install 64-bit Python 3.12 and obtain a copy of the checkpoint you have permission to use. Select **CrisperWhisper 2.0** in General, then in the CrisperWhisper setup section choose **Install from folder…** and select the folder containing the checkpoint. Scarlet verifies the model files and installs the Python runtime dependencies. Command-line setup is also available. CrisperWhisper’s published terms allow noncommercial research. Commercial use of its weights or generated transcripts requires a separate license from nyra health. [Setup instructions](../integrations/transcription/crisperwhisper/README.md) · [Model license](https://huggingface.co/nyralabs/CrisperWhisper2.0_large/blob/main/LICENSE.md)
+
+## ElevenLabs cloud transcription
+
+Choose **ElevenLabs** under **Settings → Media → Speech transcription**, then **Sign in with ElevenLabs**. In your browser, choose the workspace that will pay for transcription. When ElevenLabs supplies a workspace ID, Scarlet shows its last six characters beside the billing notice. Installed copies of Scarlet include the sign-in tool and the recording choices. **Switch workspace** authorizes a different workspace. **Disconnect** removes the saved connection from this computer. If authorization expires, use **Sign in again**, then retry the recording.
+
+**Label speakers** starts on for full recordings. Enable **Infer speaker names** to use names spoken in the recording. Unnamed speakers get numbered labels. For a recording with several languages, choose **Other languages in this recording** when available and search by language name.
+
+If an upload is interrupted before Scarlet can confirm the result, check your ElevenLabs usage before you retry. Scarlet won’t automatically repeat an upload that may have been billed. After switching workspaces, retry a waiting recording only if you want to send it to the new workspace.
+
+Turn on **Live dictation** to see your words in chat while speaking to Scarlet. Stop to review the final draft, or press Esc to discard it. If the live preview drops, keep speaking. Scarlet can transcribe the recording when you stop.
+
+For source builds, the engine accepts an optional `ELEVENLABS_API_KEY`. Deployments can supply their own recording list in `ELEVENLABS_TRANSCRIPTION_MODELS` and override the default with `ELEVENLABS_TRANSCRIPTION_MODEL`. Use `ELEVENLABS_TRANSCRIPTION_FAMILY` for the picker label and `ELEVENLABS_LIVE_DICTATION_MODEL` for dictation.
+
+The package build reads the recording contract and transcription guide from pinned ElevenLabs sources and uses the realtime choices in its locked SDK. The build checks downloaded files against their SHA-256 hashes and can reuse verified files offline. Installed copies already contain the results.
 
 ## Use your own local model
 

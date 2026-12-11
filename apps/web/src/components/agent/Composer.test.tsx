@@ -3,7 +3,7 @@ import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { builtInCommand, commandGuides } from "@scarlet/shared";
+import { builtInCommand, commandGuides, ELEVENLABS_SIGN_IN_REQUIRED, ScarletApiError } from "@scarlet/shared";
 
 /** The skill that guides the dialogue pass, by what its header says. */
 const dialogueGuide = (skills: Parameters<typeof commandGuides>[1]) => commandGuides(builtInCommand("first-cut").name, skills)[0];
@@ -993,12 +993,14 @@ it("tells the page once a message has gone out, and not when sending fails", asy
   expect(container.textContent).toContain("Engine unreachable");
 });
 
-it("appends dictated words after any typed draft without sending or calling onSent until Enter", async () => {
+it.each(["recorded", "live", "interrupted"])("appends %s dictation after any draft and waits for Enter to send", async mode => {
   let micProps!: ComponentProps<typeof mic.MicButton>;
   vi.spyOn(mic, "MicButton").mockImplementation(props => { micProps = props; return <></>; });
-  vi.spyOn(api, "speechToText").mockResolvedValue({ text: "Keep the last word" });
+  const transcribe = vi.spyOn(api, "speechToText").mockResolvedValue({ text: "Keep the last word" });
   const onSent = vi.fn();
-  const recording = { blob: new Blob(["voice"]), seconds: 1, mimeType: "audio/mp4" };
+  const liveText = vi.fn().mockResolvedValue(mode === "interrupted" ? undefined : "Keep the last word");
+  const recording = { blob: new Blob(["voice"]), seconds: 1, mimeType: "audio/mp4",
+    ...(mode !== "recorded" && { liveText }) };
   const box = () => container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!.value;
   await show({ thread: buildThreads(current).find(t => t.needs === "decision")!, onSent });
   await act(async () => { micProps.onStart?.(); micProps.onResult(recording); });
@@ -1011,6 +1013,8 @@ it("appends dictated words after any typed draft without sending or calling onSe
   expect(useProjectStore.getState().revise).not.toHaveBeenCalled();
   expect(onSent).not.toHaveBeenCalled();
   expect(box()).toBe("And lower the music Keep the last word");
+  expect(transcribe).toHaveBeenCalledTimes(mode === "live" ? 0 : 2);
+  expect(liveText).toHaveBeenCalledTimes(mode === "recorded" ? 0 : 2);
   await submit();
   expect(useProjectStore.getState().revise).toHaveBeenCalledTimes(1);
   expect(onSent).toHaveBeenCalledTimes(1);
@@ -2471,6 +2475,29 @@ it("pauses playback, warms speech, locks send while recording, and supports canc
   await act(async () => retryBtn.click());
   expect(container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!.value).toBe("Keep the intro and add a gentle zoom");
   expect(container.querySelector("button.composer-retry")).toBeNull();
+});
+
+it.each(["recorded", "live"])("lets the editor sign in again and explicitly retry %s dictation", async path => {
+  let micProps!: ComponentProps<typeof mic.MicButton>;
+  vi.spyOn(mic, "MicButton").mockImplementation(props => { micProps = props; return <></>; });
+  await show();
+  const error = new ScarletApiError(400, ELEVENLABS_SIGN_IN_REQUIRED, "ElevenLabs couldn’t authorize transcription.");
+  const transcribe = vi.spyOn(api, "speechToText").mockResolvedValue({ text: "Keep the intro." });
+  const liveText = path === "live" ? vi.fn().mockRejectedValue(error) : undefined;
+  if (!liveText) transcribe.mockRejectedValueOnce(error);
+  const connect = vi.spyOn(api, "connectElevenLabs").mockResolvedValue({ connection: "browser", canSignIn: true, models: [] });
+  const clip = { blob: new Blob(["voice"], { type: "audio/wav" }), seconds: 1.5, mimeType: "audio/wav", liveText };
+  await act(async () => { await micProps.onResult(clip); });
+  const action = () => container.querySelector<HTMLButtonElement>("button.composer-retry")!;
+  expect(action().textContent).toBe("Sign in again");
+  await act(async () => action().click());
+  expect(connect).toHaveBeenCalledOnce();
+  expect(transcribe).toHaveBeenCalledTimes(path === "live" ? 0 : 1);
+  expect(action().textContent).toBe("Retry");
+  await act(async () => action().click());
+  if (liveText) expect(liveText).toHaveBeenCalledOnce();
+  expect(transcribe).toHaveBeenLastCalledWith(clip.blob, { signal: expect.any(AbortSignal) });
+  expect(container.querySelector<HTMLTextAreaElement>(".composer-input textarea")?.value).toBe("Keep the intro.");
 });
 
 it("suggests skills above the empty box for first-time editors, fills /skill on click, opens all skills, and remembers dismissal", async () => {

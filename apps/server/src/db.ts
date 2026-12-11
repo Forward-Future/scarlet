@@ -183,6 +183,10 @@ function initializeDb(db: Db, log: (line: string) => void) {
     task_id TEXT UNIQUE NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
     identity TEXT, alignment TEXT, transcript_id TEXT, result TEXT
   );
+  CREATE TABLE IF NOT EXISTS dialogue_scan_workspaces (
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, started_at TEXT NOT NULL,
+    workspace TEXT NOT NULL, PRIMARY KEY (task_id, started_at)
+  ) WITHOUT ROWID;
   CREATE TABLE IF NOT EXISTS transcription_chunks (
     media_id TEXT NOT NULL REFERENCES transcription_work(media_id) ON DELETE CASCADE,
     through REAL NOT NULL, fraction REAL, result TEXT NOT NULL, PRIMARY KEY (media_id, through)
@@ -227,6 +231,7 @@ function initializeDb(db: Db, log: (line: string) => void) {
     UNIQUE(project_id, provider, file_id)
   );
   CREATE INDEX IF NOT EXISTS connector_imports_state ON connector_imports(state);`);
+  ensureColumn(db, "connector_imports", "cloud_consent", "ALTER TABLE connector_imports ADD COLUMN cloud_consent TEXT;");
   // YouTube publish jobs persisted across restarts so rendering and resumable uploads continue automatically (services/youtubePublish.ts).
   db.exec(`CREATE TABLE IF NOT EXISTS youtube_uploads (
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
