@@ -193,11 +193,12 @@ function GridCut(props: Cut & Pick<PreviewProps, "name" | "speed" | "onTime" | "
     interactiveFrameUrl(cutFrameUrl(project, timeline, Math.min(lastFrame, time), true, false, client), 640));
   return <div className="grid-preview" onPointerDown={event => releaseTextField(event.target)}>
     <button type="button" className="grid-preview-picture" title={transport} aria-label={transport}
+      style={{ "--picture-aspect": width / height } as CSSProperties}
       onClick={event => {
         blurOnPointerClick(event);
         if (props.onSelect(!playing) !== "reloading") onPlaying(!playing);
       }}>
-      <span className="grid-preview-frame" style={{ "--picture-aspect": width / height } as CSSProperties}>
+      <span className="grid-preview-frame">
         <video ref={video} muted playsInline preload="none" aria-hidden="true" onTimeUpdate={followClock}
           onWaiting={() => setWaiting(true)} onPlaying={ready} onLoadedData={ready} onSeeked={ready}
           onPause={event => { if (playing && stream.current && event.currentTarget.paused) onPlaying(false); }}

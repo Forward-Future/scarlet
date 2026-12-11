@@ -16,6 +16,8 @@
   display: flex; flex-direction: column; min-width: 0; min-height: 0;
   border: 1px solid var(--color-line); border-radius: 8px; overflow: hidden;
 }
+/* Center the whole preview in its cell. Only shrink the picture when height runs out. */
+.project-monitor:has(.grid-preview-frame) { align-self: center; max-height: 100%; }
 .project-monitor[data-selected="true"] { border-color: #b5b5b5; }
 .project-monitor > header {
   display: flex; flex: none; align-items: center; padding: 0 5px 0 12px; height: 36px;
