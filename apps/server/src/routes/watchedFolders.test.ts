@@ -9,6 +9,20 @@ import { accessToken, editorToken, publishDesktopSession } from "../auth.js";
 import { ffmpeg } from "../render/ffmpeg.js";
 import { watchedFolders } from "../services/watchedFolders.js";
 
+// Model two NTFS files created in the same clock tick with adjacent 64-bit file IDs.
+const fileIds = vi.hoisted(() => new Map<string, bigint>());
+vi.mock("node:fs/promises", async real => {
+  const fs = await real<typeof import("node:fs/promises")>();
+  return { ...fs, lstat: async (...args: Parameters<typeof fs.lstat>) => {
+    const info = await fs.lstat(...args);
+    const id = fileIds.get(String(args[0]));
+    if (id !== undefined) Object.assign(info, typeof info.ino === "bigint"
+      ? { ino: id, birthtimeNs: 1000000n, birthtimeMs: 1n }
+      : { ino: Number(id), birthtimeMs: 1 });
+    return info;
+  } };
+});
+
 let app: ScarletApp, root: string, folder: string, project: string, fixture: string, desktop: string, clock: number;
 const endpoint = (id = project) => `/projects/${id}/watched-folders`;
 const open = () => {
@@ -29,6 +43,7 @@ beforeEach(async () => {
   await ffmpeg(["-f", "lavfi", "-i", "sine=d=0.3", "-y", fixture]);
 });
 afterEach(async () => {
+  fileIds.clear();
   vi.restoreAllMocks();
   vi.useRealTimers();
   await app.ctx.close();
@@ -204,6 +219,22 @@ it("cancels an in-flight import when the editor removes its watch", async () => 
   await importing;
   expect(media()).toEqual([]);
   expect(await list()).toEqual([]);
+});
+
+it("distinguishes a new arrival from an existing file even when their 64-bit IDs round to the same number", async () => {
+  fileIds.set(join(folder, "before.wav"), 2n ** 54n);
+  fileIds.set(join(folder, "after.wav"), 2n ** 54n + 1n);
+  drop("before.wav");
+  await add();
+  drop("after.wav");
+  await scan();
+  await scan();
+  expect(media().map(m => m.name)).toEqual(["after.wav"]);
+  await app.ctx.close();
+  open();
+  await scan();
+  await scan();
+  expect(media().map(m => m.name)).toEqual(["after.wav"]);
 });
 
 it("records safe, bounded failures once per version and rechecks a file changed during the probe", async () => {
