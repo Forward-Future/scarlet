@@ -9,10 +9,11 @@ type LocalProvider = "whispercpp" | "none";
 export type DefaultProvider = LocalProvider | (() => LocalProvider);
 
 /** A patch changes what it names and keeps the rest. null clears a field: JSON can't carry undefined, so that's how an emptied one arrives. */
-function deepMerge(base: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> {
+export function deepMerge(base: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = { ...base };
   for (const [k, v] of Object.entries(patch)) {
-    if (v === undefined) continue;
+    // JSON.parse makes "__proto__" an own key. Merged, it would set the result's prototype, whose fields zod then reads.
+    if (v === undefined || k === "__proto__" || k === "constructor" || k === "prototype") continue;
     if (v === null) {
       delete out[k];
       continue;
@@ -74,7 +75,8 @@ export class SettingsRepo {
     return this.cache;
   }
 
-  update(patch: Record<string, unknown>): ServerSettings {
+  /** `check` sees the settings the patch would save, and refuses them by throwing before anything is written. */
+  update(patch: Record<string, unknown>, check?: (next: ServerSettings, previous: ServerSettings) => void): ServerSettings {
     this.db.savepoint(() => {
       const previous = this.get();
       // A number of render jobs the editor saves is theirs; until then the engine sizes it to the computer. A patch that
@@ -85,6 +87,7 @@ export class SettingsRepo {
         patch = { ...patch, render: { ...render, concurrencyChosen: render.concurrency === null ? null : true } };
       }
       const merged = ServerSettings.parse(deepMerge(previous as unknown as Record<string, unknown>, patch));
+      check?.(merged, previous);
       // A first save also passes through the policy revision trigger.
       if (this.raw === undefined) this.db.prepare("INSERT INTO settings (id, json) VALUES (1, ?)").run(JSON.stringify(previous));
       this.db.prepare("UPDATE settings SET json = ? WHERE id = 1").run(JSON.stringify(merged));

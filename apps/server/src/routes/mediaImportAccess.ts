@@ -11,6 +11,7 @@ import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { badRequest, forbidden, notFound, HttpError } from "../errors.js";
+import { headlessImportFile, openCheckedFile, refuseHeadlessPath } from "../headless.js";
 import { fileIdentity, localMediaPath, requestedMedia, requestedSearch } from "../services/requestedMedia.js";
 import { activeImportMap, ingestMedia, relinkMedia } from "../services/ingest.js";
 import { requestAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
@@ -94,6 +95,13 @@ export function mediaImportAccessRoutes(ctx: Ctx) {
   async function authorize(project: { id: string; name: string }, path: string, request: Request, relink?: string) {
     const folder = dirname(path);
     const signal = AbortSignal.any([request.signal, ctx.projectSignal(project.id), ctx.shutdown]);
+    // With no desktop app there is nobody to ask: the folder the operator started the engine with is the approval.
+    if (ctx.options.headless) {
+      const identity = await headlessImportFile(ctx.options.headless, path);
+      return checkedFile(path, identity, () => {
+        if (signal.aborted) throw new HttpError(408, "import_cancelled", "The import was cancelled.");
+      });
+    }
     const grant = () => (ctx.db.prepare("SELECT id FROM media_import_grants WHERE project_id = ? AND folder = ?")
       .get(project.id, folder) as { id: string } | undefined)?.id;
     let permission = grant();
@@ -181,6 +189,8 @@ export function mediaImportAccessRoutes(ctx: Ctx) {
     // A search authorizes adding the selected originals only. Replacing an existing source by
     // arbitrary path would bypass the editor's decision, including a denied search.
     if (fromLinkedComputer() || requestAttempt(c.req.raw)) throw forbidden("Only the editor or an approved external client can relink a local file.");
+    // Relinking reads the file in place for as long as the media is used. A headless client imports a copy instead.
+    refuseHeadlessPath(ctx);
     const { path } = await jsonBody(c, z.object({ path: z.string().min(1) }));
     const id = c.req.param("mediaId");
     const access = c.var.standalone ? await authorize(project, localMediaPath(path), c.req.raw, requireMedia(ctx, id, project.id).name) : undefined;
@@ -219,9 +229,17 @@ export function mediaImportAccessRoutes(ctx: Ctx) {
     const importing = (async () => {
       const transcription = await importTranscriptionPolicy(ctx);
       await verify();
-      return ingestMedia(ctx, project, { type: "path", path, importId, verify }, {
-        transcription, checkAttempt: check, hideSourcePath: true, uploadedBy, by,
-      });
+      // A headless engine copies the file it checked into the library: nothing is linked or read again by its path.
+      const headless = !!ctx.options.headless;
+      const opened = headless ? await openCheckedFile(path, info) : undefined;
+      try {
+        return await ingestMedia(ctx, project, { type: "path", path: opened?.path ?? path, importId, verify }, {
+          transcription, checkAttempt: check, hideSourcePath: true, uploadedBy, by,
+          ...(headless && { forceLibraryCopy: true, name: basename(path) }),
+        });
+      } finally {
+        await opened?.handle.close();
+      }
     })();
     imports.set(key, importing);
     try {

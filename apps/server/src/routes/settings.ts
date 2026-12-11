@@ -5,6 +5,7 @@ import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { badRequest, forbidden } from "../errors.js";
+import { refuseHeadlessPath } from "../headless.js";
 import { settingsLine } from "../services/machine.js";
 import { sampleProjectThreadId } from "../services/sampleProject.js";
 import { PROJECT_EDIT_KINDS } from "../services/tasks.js";
@@ -68,6 +69,7 @@ export function settingsRoutes(ctx: Ctx) {
     const patch = await jsonBody(c, z.record(z.unknown()));
     if ("dialogue" in patch) throw badRequest("dialogue_settings_moved", "Dialogue preferences are in your skills now: edit the one that guides the dialogue pass.");
     if ("remoteVideoFolders" in patch) {
+      refuseHeadlessPath(ctx);
       if (patch.remoteVideoFolders === null) {
         patch.remoteVideoFolders = [];
       } else {
@@ -78,7 +80,12 @@ export function settingsRoutes(ctx: Ctx) {
     }
     const previous = ctx.settings().render;
     const before = settingsLine(ctx.settings());
-    const settings = ctx.repos.settings.update(patch);
+    // A custom transcription adapter is a program the engine runs, and its model a file it opens: the operator's to set.
+    // What would be saved is compared, not the patch, so no spelling of the patch gets past.
+    const settings = ctx.repos.settings.update(patch, ctx.options.headless ? (next, previous) => {
+      if (next.transcription.whisperCppPath !== previous.transcription.whisperCppPath ||
+          next.transcription.whisperModelPath !== previous.transcription.whisperModelPath) refuseHeadlessPath(ctx);
+    } : undefined);
     ctx.telemetry.refreshPreference();
     const after = settingsLine(settings);
     if (after !== before) ctx.log(`[lifecycle] settings_changed ${after}`);

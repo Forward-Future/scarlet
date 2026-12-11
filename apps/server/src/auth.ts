@@ -146,7 +146,8 @@ export function authMiddleware(ctx: Ctx): MiddlewareHandler<AppEnv> {
     const user = resolveToken(ctx, token);
     if (!user) throw unauthorized("invalid token");
     c.set("user", user);
-    c.set("standalone", token === desktopSessions.get(ctx));
+    // A headless engine has no editor: every client gets what a standalone client of the desktop gets.
+    c.set("standalone", token === desktopSessions.get(ctx) || !!ctx.options.headless);
     // A run's tools name its request, so what they ask for comes from where the request did.
     const attempt = requestAttempt(c.req.raw);
     const taskId = attempt?.taskId;
