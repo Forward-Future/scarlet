@@ -17,7 +17,7 @@ import { useProjectStore, type ProjectData } from "../../stores/project";
 import { insertInDraft, markedRangeOf, useUiStore, withMarkedRange, type MarkedRange } from "../../stores/ui";
 import * as mic from "../../components/agent/MicButton";
 import { Composer } from "../../components/agent/Composer";
-import { usePromptSuggestion } from "./WorkspaceComposer";
+import { usePromptSuggestion, WorkspaceComposer } from "./WorkspaceComposer";
 import { ConversationPanel } from "./Conversations";
 
 const stores = [useProjectStore.getState(), useUiStore.getState(), usePlayerStore.getState(), useHostsStore.getState()] as const;
@@ -115,7 +115,7 @@ it("offers just the latest reply when enabled and makes Tab an editable draft, n
   expect(field().placeholder).toBe(suggestion);
   expect(field().value).toBe("");
   expect(useUiStore.getState().agentDraft).toBe("");
-  expect(container.querySelector(".composer-send")).toBeNull();
+  expect(container.querySelector<HTMLButtonElement>(".composer-send")?.disabled).toBe(true);
   await act(() => field().focus());
   await press("Enter");
   expect(await press("Tab", { shiftKey: true })).toBe(false);
@@ -240,6 +240,57 @@ const markRange = () => act(async () => {
   const box = useUiStore.getState();
   box.setAgentContext(withMarkedRange(box.agentContext, marked));
   insertInDraft("0:42 – 0:51");
+});
+
+const timelineLabel = () => container.querySelector(".composer-actions .composer-timeline-label, .composer-actions .composer-aim-name")?.textContent;
+
+it("shows the draft’s timeline target, keeps it while browsing and clears it without changing the words", async () => {
+  const version = project.head!;
+  await act(async () => root.render(<MemoryRouter><WorkspaceComposer newEdit playerVersion={version} /></MemoryRouter>));
+  expect(timelineLabel()).toBe("Whole video");
+  expect(container.querySelector(".composer-attach")).not.toBeNull();
+  await act(() => useUiStore.setState({ agentDraft: "Punch in here", agentContext: { time: 3.5, clipIds: [], version } }));
+  expect(timelineLabel()).toBe("At 0:03");
+  await act(() => usePlayerStore.setState({ time: 12 }));
+  expect(timelineLabel()).toBe("At 0:03");
+  await act(() => container.querySelector<HTMLButtonElement>(".composer-actions .composer-aim-clear")!.click());
+  expect(timelineLabel()).toBe("Whole video");
+  expect(field().value).toBe("Punch in here");
+  await act(() => useUiStore.getState().setAgentContext({ time: 1.12, end: 1.32, version, clipIds: [] }));
+  expect(timelineLabel()).toBe("Range 0:01.120 – 0:01.320");
+  await act(() => container.querySelector<HTMLButtonElement>(".composer-actions .composer-aim-clear")!.click());
+  expect(timelineLabel()).toBe("Whole video");
+  expect(field().value).toBe("Punch in here");
+});
+
+it("uses the attached time and the ruler’s displayed range even when they’re in the text", async () => {
+  await show({ messageClock: { version: project.head!, timeline: current.timeline, duration: 120, seek: vi.fn() } });
+  await act(() => useUiStore.getState().setAgentDraft("At 0:08 punch in"));
+  expect(timelineLabel()).toBe("At 0:08");
+  const range = { ...marked, display: { words: "0:34 – 0:43", precise: "0:34.400 – 0:43.400" } };
+  await act(() => useUiStore.setState({ agentDraft: "Cut 0:34 – 0:43", agentContext: withMarkedRange(null, range) }));
+  expect(timelineLabel()).toBe("Range 0:34 – 0:43");
+  await act(() => container.querySelector<HTMLButtonElement>(".composer-actions .composer-aim-time")!.click());
+  expect(timelineLabel()).toBe("Range 0:34.400 – 0:43.400");
+  await act(() => useUiStore.getState().setAgentDraft("Cut the opening"));
+  expect(timelineLabel()).toBe("Whole video");
+});
+
+it("never labels a specific revision, note, answer, conversation or queue change as the whole video", async () => {
+  const thread = buildThreads(current).find(t => t.question)!;
+  await show({ targetTag: "Cut at 0:08", thread });
+  expect(timelineLabel()).toBeUndefined();
+  expect(container.querySelector(".composer-input > .composer-aim-line")?.textContent).toContain("Cut 0:08");
+  await show({ notes: { mediaId: "video", name: "Interview", onEditInstead: vi.fn() } });
+  expect(timelineLabel()).toBeUndefined();
+  expect(container.querySelector(".composer-attach")).toBeNull();
+  await show({ thread, targetTag: "Answer" });
+  expect(timelineLabel()).toBeUndefined();
+  await show({ thread, conversation: true });
+  expect(timelineLabel()).toBeUndefined();
+  await show({ rewording: { id: "queued", text: "New words", onChange: vi.fn(), onSave: vi.fn(), onCancel: vi.fn() } });
+  expect(timelineLabel()).toBeUndefined();
+  expect(container.querySelector(".composer-attach")).toBeNull();
 });
 
 it.each(["Answer", "Reply"])("keeps a stretch marked on the ruler while the box says %s", async tag => {

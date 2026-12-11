@@ -10,7 +10,7 @@ import { useEffect, useRef } from "react";
  */
 
 const PAD = 12;
-const CORNER_RADIUS = 9.5;
+const CORNER_RADIUS = 15.5;
 const LAP_MS = 8000;
 const ARC_FRACTION = 0.48;
 const GLOW_R = 168;

@@ -1,6 +1,45 @@
 /* The workspace's own styles: the chat, the column of edits and the player. Every rule is under [data-workspace] so
    the other pages that share simple.css, such as the skill editor, stay as they are. */
 
+/* Leave the full line for the draft. The controls stay in place below it. */
+[data-workspace] .composer-input > .composer-box {
+  --composer-surface: #202020;
+  padding: 0 8px 8px 7px; border-radius: 16px; background: var(--composer-surface);
+}
+[data-workspace] .composer-box:not(:focus-within, .is-recording, .first-edit-hint) { border-color: #3b3b3b; }
+[data-workspace] .composer-input > :is(.composer-aim-line, .composer-files, .composer-ask, .composer-model-notice) + .composer-box {
+  border-top-left-radius: 0; border-top-right-radius: 0;
+}
+[data-workspace] .composer-box .composer-row { margin: 0 5px 0 6px; }
+[data-workspace] .composer-box .composer-message { min-height: 57px; }
+[data-workspace] .composer-box .composer-message > * { padding: 10px 0 7px; }
+[data-workspace] .composer-timestamp { background: var(--composer-surface); }
+[data-workspace] .composer-actions { display: flex; align-items: center; gap: 5px; min-width: 0; padding-top: 1px; }
+[data-workspace] .composer-actions .mic-root { margin-left: auto; }
+[data-workspace] .composer-actions:has(.mic-root.is-bar) { flex-wrap: wrap; }
+[data-workspace] .composer-actions :is(.composer-attach, .mic-ready, .composer-send) {
+  display: grid; place-items: center; flex: none; width: 30px; height: 30px; min-height: 30px; padding: 0; border-radius: 50%; box-shadow: none;
+}
+[data-workspace] .composer-actions .composer-attach { color: #d6d6d6; }
+[data-workspace] .composer-actions .mic-ready { background: transparent; color: #c4a6eb; }
+[data-workspace] .composer-actions .mic-ready svg { width: 17px; height: 17px; }
+[data-workspace] .composer-actions :is(.composer-attach, .mic-ready):enabled:hover { background: #333; }
+[data-workspace] .composer-actions .composer-send:disabled { opacity: 1; background: #353535; color: #898989; }
+[data-workspace] .composer-actions .composer-timeline-label,
+[data-workspace] .composer-actions .composer-aim-line {
+  min-width: 0; font-size: 12px; line-height: 17px; color: var(--color-muted); font-variant-numeric: tabular-nums;
+}
+[data-workspace] .composer-actions .composer-aim-line { border: 0; margin: 0; padding: 0; background: none; }
+[data-workspace] .composer-actions .composer-aim { gap: 3px; padding: 0 1px 0 7px; min-height: 24px; background: #2d2d2d; }
+[data-workspace] .composer-actions .composer-aim:is(:hover, :focus-within) { background: #363636; }
+[data-workspace] .composer-actions .composer-aim-clear { width: 21px; height: 21px; }
+[data-workspace] .composer-actions :is(.composer-aim-name, .composer-aim-time) { white-space: normal; }
+[data-workspace] .composer-actions .composer-aim-name { flex-wrap: wrap; row-gap: 0; overflow: visible; }
+[data-workspace] .composer-actions .composer-aim-time {
+  min-width: 0; max-width: 100%; margin: 0; padding-inline: 0; font-size: 12px; text-align: left;
+}
+[data-workspace] .composer-box.is-voice-only { padding-top: 8px; }
+
 /* Workspace composer additions (single-line row-named aim line, timestamp chips, question panel over the box). */
 [data-workspace] .composer-transfer { display: flex; align-items: center; gap: 6px; padding: 3px 0 5px;
   font-size: 12px; line-height: 1.4; color: var(--color-muted); }
@@ -38,14 +77,12 @@
 [data-workspace] .composer-ask { min-width: 0; margin-bottom: calc(-1 * var(--model-row-gap, 9px)); padding: 10px 12px 11px;
   border: 1px solid color-mix(in srgb, var(--color-warn) 25%, var(--color-panel)); border-bottom: 0;
   border-radius: 12px 12px 0 0; background: color-mix(in srgb, var(--color-warn) 3%, var(--color-panel)); }
-[data-workspace] .composer-ask + .composer-box { border-top-left-radius: 0; border-top-right-radius: 0; }
 [data-workspace] .composer-ask + :is(.composer-aim-line, .composer-files) { border-radius: 0; }
 [data-workspace] .composer-model-notice { display: flex; align-items: center; gap: 7px; min-width: 0;
   margin-bottom: calc(-1 * var(--model-row-gap, 9px)); padding: 7px 11px 8px;
   border: 1px solid color-mix(in srgb, var(--color-warn) 24%, var(--color-panel)); border-bottom: 0;
   border-radius: 12px 12px 0 0; background: color-mix(in srgb, var(--color-warn) 4%, var(--color-panel));
   font-size: 11.5px; line-height: 1.35; color: var(--color-warn); }
-[data-workspace] .composer-model-notice + .composer-box { border-top-left-radius: 0; border-top-right-radius: 0; }
 [data-workspace] .composer-model-notice + :is(.composer-aim-line, .composer-files) { border-radius: 0; }
 [data-workspace] .composer-model-notice-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 [data-workspace] .composer-model-notice-action { flex: none; font-size: 11.5px; color: var(--color-warn); }

@@ -15,7 +15,7 @@ import { flushSaves } from "../../lib/pendingSaves";
 import { flushAppLog, startAppLog, stopAppLog } from "../../lib/appLog";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { dropTargets, fileDropZone } from "../../lib/dropTargets";
-import { useAttachmentsStore } from "../../stores/attachments";
+import { MAX_ATTACHMENTS, useAttachmentsStore } from "../../stores/attachments";
 import { usePictureMarksStore } from "../../stores/pictureMarks";
 import * as markedFrame from "../../lib/markedFrame";
 import { buildThreads } from "../../lib/threads";
@@ -545,8 +545,8 @@ it("only ever sends: stopping a running edit is on its card, not in the message 
   useProjectStore.setState({ cancelTask });
   await show({ thread });
   const action = () => container.querySelector<HTMLButtonElement>(".composer-send");
-  // With nothing typed the box has no button, though an edit is running in this request.
-  expect(action()).toBeNull();
+  // An empty draft keeps Send disabled, even while an edit is running.
+  expect(action()?.disabled).toBe(true);
   await act(() => useUiStore.getState().setAgent({ agent: "claude", model: "fable" }));
   await type("Keep the first take");
   expect(action()!.getAttribute("aria-label")).toBe("Send reply");
@@ -556,7 +556,7 @@ it("only ever sends: stopping a running edit is on its card, not in the message 
   }));
   await type("Another idea");
   await type("");
-  expect(action()).toBeNull();
+  expect(action()?.disabled).toBe(true);
   expect(cancelTask).not.toHaveBeenCalled();
 });
 
@@ -1892,6 +1892,27 @@ it("pastes the words, and attaches nothing, when what was copied has a picture o
   expect([paste.defaultPrevented, upload.mock.calls.length, container.querySelector(".composer-files")]).toEqual([false, 0, null]);
 });
 
+it("counts a marked frame when picking files and never uploads a partial selection", async () => {
+  const upload = vi.spyOn(api, "uploadAttachment").mockResolvedValue({ attachment: { id: "att_note", name: "note.txt", size: 1 } });
+  const point = { kind: "point" as const, box: { x: 0.7, y: 0.3, w: 0, h: 0 } };
+  usePictureMarksStore.setState({ byProject: { [PRJ]: { time: 7, version: project.head!, picture: "frame://7", marks: [point] } } });
+  await show();
+  const picker = container.querySelector<HTMLInputElement>('.composer-actions input[type="file"]')!;
+  const select = async (count: number) => {
+    const transfer = new DataTransfer();
+    for (let i = 0; i < count; i++) transfer.items.add(new File(["x"], `note-${i}.txt`));
+    picker.files = transfer.files;
+    await act(async () => { picker.dispatchEvent(new Event("change", { bubbles: true })); });
+  };
+  await select(MAX_ATTACHMENTS);
+  expect(upload).not.toHaveBeenCalled();
+  expect(container.textContent).toContain(`No files added. Choose up to ${MAX_ATTACHMENTS - 1} files.`);
+  await select(MAX_ATTACHMENTS - 1);
+  expect(upload).toHaveBeenCalledTimes(MAX_ATTACHMENTS - 1);
+  expect(container.textContent).not.toContain("No files added.");
+  expect(container.querySelector<HTMLButtonElement>(".composer-attach")!.disabled).toBe(true);
+});
+
 it("attaches files dropped or pasted on the box to the next message, in a line on top of the box", async () => {
   const upload = vi.spyOn(api, "uploadAttachment").mockImplementation(async (_project, file, name) => ({
     attachment: { id: `att_${name ?? (file as { path: string }).path}`, name: name ?? (file as { path: string }).path.split("/").pop()!, size: 10 } }));
@@ -2269,13 +2290,13 @@ it("has nothing to send while the box holds only a time", async () => {
   const messageClock = { version: project.head!, duration: 150, timeline: current.timeline, seek: vi.fn() };
   await show({ messageClock });
   await type("0:04 ");
-  expect(container.querySelector(".composer-send")).toBeNull();
+  expect(container.querySelector<HTMLButtonElement>(".composer-send")?.disabled).toBe(true);
   // Enter sends nothing either.
   await act(async () => { container.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
   expect(useProjectStore.getState().createNote).not.toHaveBeenCalled();
   expect(container.querySelector("textarea")!.value).toBe("0:04 ");
   await type("0:04 zoom in");
-  expect(container.querySelector(".composer-send")).not.toBeNull();
+  expect(container.querySelector<HTMLButtonElement>(".composer-send")?.disabled).toBe(false);
 });
 
 it("lets ⌘Z put back a chosen transcript range that Esc took off an empty box, and keeps that Esc to the box", async () => {
