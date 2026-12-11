@@ -44,10 +44,11 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
     ],
     connectors: [
       { label: "Google Drive", target: named("Google Drive"), keywords: "connect disconnect sign in import files footage linked computers" },
+      { label: "ElevenLabs", target: "#elevenlabs", keywords: "connect disconnect sign in switch workspace billing" },
     ],
     media: [
       { label: "Video tools (FFmpeg)", target: labelled("ffmpeg-setup"), keywords: "install playback", available: local },
-      { label: "Speech transcription", target: labelled("transcription"), keywords: `transcribe captions dialogue voice notes preferred model file adapter executable live dictation label speakers diarization infer speaker names spelling hints other languages number format switch workspace ${options.speech}` },
+      { label: "Speech transcription", target: labelled("transcription"), keywords: `transcribe captions dialogue voice notes preferred model file adapter executable live dictation label speakers diarization infer speaker names spelling hints other languages number format ${options.speech}` },
       { label: "Imported footage", target: labelled("media-storage"), keywords: "storage adding files copy library leave in place link automatic" },
       { label: "Video folders", target: labelled("video-folders"), keywords: "add folder other computers shared transfers" },
       { label: "Import access", target: labelled("import-folder"), keywords: "folder permissions revoke", available: hasImportFolders },

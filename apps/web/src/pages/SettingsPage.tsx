@@ -1,6 +1,6 @@
 import { SettingsSearch } from "./SettingsSearch";
 import { DriveConnection } from "../components/connectors/DriveConnection";
-import elevenLabsWordmark from "../assets/providers/elevenlabs-wordmark.svg";
+import { ElevenLabsConnection } from "../components/connectors/ElevenLabsConnection";
 import { ImportExportSettings } from "./ImportExportSettings";
 import { SettingsRevision } from "../components/shell/useServerSetting";
 import { AboutSettings } from "../components/shell/AboutSettings";
@@ -58,82 +58,22 @@ const transcriptionModels: { value: LocalTranscriptionModel | "openai" | "eleven
 
 type ElevenLabsOptions = NonNullable<ServerSettings["transcription"]["elevenLabs"]>;
 
-function ElevenLabsTranscriptionOptions({ options, setup, primaryLanguage, busy, onChange, onConnect }: {
+function ElevenLabsTranscriptionOptions({ options, setup, primaryLanguage, busy, onChange }: {
   options?: ElevenLabsOptions;
   setup?: ElevenLabsTranscriptionSetup;
   primaryLanguage?: string;
   busy: boolean;
   onChange(options: ElevenLabsOptions): void;
-  onConnect(setup: ElevenLabsTranscriptionSetup): void;
 }) {
-  const [accountAction, setAccountAction] = useState<"connect" | "disconnect">();
-  const connecting = accountAction === "connect";
-  const [connectionError, setConnectionError] = useState("");
   const selected = options?.modelId ?? setup?.defaultModel ?? "";
   const models = setup?.models ?? [];
   const active = models.find(model => model.id === selected);
   const labelSpeakers = options?.labelSpeakers !== false;
-  const connection = setup?.connection;
-  const split = (text: string) => text.split(",").map(value => value.trim()).filter(Boolean);
   const keyterms = options?.keyterms?.join(", ") ?? "";
   const field = "w-full rounded-lg border border-line bg-bg px-3 py-2 text-[13px] text-fg";
-  const updateConnection = async (action: "connect" | "disconnect") => {
-    setConnectionError("");
-    setAccountAction(action);
-    try {
-      const client = computerApi();
-      onConnect(await (action === "connect" ? client.connectElevenLabs() : client.disconnectElevenLabs()));
-    } catch (error) {
-      setConnectionError(errorMessage(error));
-    } finally {
-      setAccountAction(undefined);
-    }
-  };
-  const switchWorkspace = connection === "browser";
-  const signInLabel = connecting ? "Waiting for sign-in…" : switchWorkspace ? "Switch workspace" : "Sign in with ElevenLabs";
-  const showWordmark = !connecting && !switchWorkspace;
-  const signIn = (
-    <button type="button" className={switchWorkspace ? "btn-quiet shrink-0 py-0.5" : "btn-primary shrink-0 px-2.5"}
-      aria-label={signInLabel} title={switchWorkspace && !connecting ? "Open your browser to choose a different ElevenLabs workspace" : undefined}
-      disabled={busy || !!accountAction || setup?.canSignIn === false} onClick={() => void updateConnection("connect")}>
-      {showWordmark ? (
-        <span className="inline-flex items-baseline gap-1">
-          Sign in with<img src={elevenLabsWordmark} alt="" className="h-[10px] w-auto" />
-        </span>
-      ) : signInLabel}
-    </button>
-  );
-  if (!connection || connection === "disconnected") {
-    return (
-      <div className="mx-5 mb-[18px] space-y-2">
-        {signIn}
-        {connecting && <p role="status" className="text-xs text-muted">Finish sign-in and choose your workspace in your browser.</p>}
-        {setup?.canSignIn === false && <p className="text-xs text-muted">Open Settings on this computer to sign in.</p>}
-        {connectionError && <p role="alert" className="text-xs text-bad">{connectionError}</p>}
-      </div>
-    );
-  }
   return (
     <div className="mx-5 mb-[18px] space-y-4 rounded-xl border border-line/70 bg-bg/40 p-4 text-[13px]">
       <div className="flex items-center justify-between gap-4">
-        <div>
-          <div className="font-medium text-fg">ElevenLabs account</div>
-          <p className="mt-0.5 text-xs text-muted">
-            {connecting ? "Finish sign-in and choose your workspace in your browser."
-              : connection === "browser" ? `Transcription is billed to ${setup?.workspaceName ?? "the workspace you authorized"}.`
-              : "Connected using local credentials."}
-          </p>
-        </div>
-        {setup?.canSignIn && <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-          {signIn}
-          {connection === "browser" && <button type="button" className="btn-quiet py-0.5 text-muted"
-            disabled={busy || !!accountAction} onClick={() => void updateConnection("disconnect")}>
-            {accountAction === "disconnect" ? "Disconnecting…" : "Disconnect"}
-          </button>}
-        </div>}
-      </div>
-      {connectionError && <p role="alert" className="text-xs text-bad">{connectionError}</p>}
-      <div className="flex items-center justify-between gap-4 border-t border-line/70 pt-3">
         <div className="min-w-0">
           <label className="block font-medium text-fg" htmlFor="tr-elevenlabs-model">Model</label>
           {active?.description && <p className="mt-0.5 text-xs text-muted">{active.description}</p>}
@@ -179,7 +119,7 @@ function ElevenLabsTranscriptionOptions({ options, setup, primaryLanguage, busy,
           placeholder="Names and terms, separated by commas"
           onBlur={e => {
             const input = e.currentTarget;
-            const terms = split(input.value);
+            const terms = input.value.split(",").map(term => term.trim()).filter(Boolean);
             if (terms.length > 100 || terms.some(term => term.length > 50 || term.split(/\s+/).length > 5 || /[<>{}\[\]\\]/.test(term))) {
               input.setCustomValidity("Enter up to 100 terms, each up to 50 characters and five words. Leave out brackets and backslashes.");
               input.reportValidity();
@@ -387,10 +327,14 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
             <p className="transcription-status text-muted">
               {tr.provider === "none" ? "Choose a model to turn transcription on."
                 : <><Icon name="link" />{`Audio is sent to ${tr.provider === "openai" ? "OpenAI" : "ElevenLabs"} for transcription.`}</>}
+              {tr.provider === "elevenlabs" && <Link className="simple-link ml-auto" to="/settings#elevenlabs">
+                {elevenLabsSetup && elevenLabsSetup.connection !== "disconnected"
+                  ? "Manage connection" : "Set up in Connectors"}
+              </Link>}
             </p>
-            {tr.provider === "elevenlabs" && (
-              <ElevenLabsTranscriptionOptions options={tr.elevenLabs} setup={elevenLabsSetup} primaryLanguage={languageValue} busy={busy}
-                onConnect={setElevenLabsSetup} onChange={elevenLabs => void choose({ transcription: { ...tr, elevenLabs } })} />
+            {tr.provider === "elevenlabs" && elevenLabsSetup && elevenLabsSetup.connection !== "disconnected" && (
+              <ElevenLabsTranscriptionOptions options={tr.elevenLabs} setup={elevenLabsSetup} primaryLanguage={languageValue}
+                busy={busy} onChange={elevenLabs => void choose({ transcription: { ...tr, elevenLabs } })} />
             )}
           </>}
         </fieldset>
@@ -507,7 +451,7 @@ export type SettingsTab = (typeof tabs)[number];
 // Old links to tabs that were folded into another one.
 const movedTabs: Record<string, string> = { "#tools": "/settings/skills", "#storage": "/settings#usage", "#actions": "/settings/skills", "#accounts": "/settings#models" };
 // Links to one card keep their hash, so the card can scroll itself into view, and open the section it's in.
-const cardTabs: Record<string, string> = { "#parallel": "advanced", "#hosts": "models", "#youtube": "models", "#linked-settings": "connections" };
+const cardTabs: Record<string, string> = { "#parallel": "advanced", "#hosts": "models", "#youtube": "models", "#linked-settings": "connections", "#elevenlabs": "connectors" };
 
 export function SettingsPage() {
   const returnTo = useUiStore(s => s.settingsReturnTo);
@@ -522,7 +466,7 @@ export function SettingsPage() {
   const learn = useMatch("/settings/learn");
   const [revision, setRevision] = useState(0);
   useEffect(() => {
-    const selector = target ?? (hash === "#import-export" || hash === "#hosts" || hash === "#parallel" ? hash : null);
+    const selector = target ?? (hash === "#import-export" || hash === "#hosts" || hash === "#parallel" || hash === "#elevenlabs" ? hash : null);
     const container = page.current;
     if (!container || !selector) return;
     // The destination and cards above it can arrive later. Follow the layout until the editor takes over.
@@ -651,7 +595,7 @@ export function SettingsPage() {
                 <YouTubeSettings />
               </>
             )}
-            {tab === "connectors" && <DriveConnection />}
+            {tab === "connectors" && <><DriveConnection /><ElevenLabsConnection /></>}
             {tab === "media" && (
               <>
                 <FfmpegSetupCard />

@@ -19,5 +19,3 @@ Requests waiting their turn are bubbles at the end of the chat (`QueueInChat`), 
 A failed request has **Report this problem** under its explanation. While a request is running, the [report prompt](report-a-problem.md) clears as soon as a step, a transcript or work handed off to another task advances.
 
 After repeated quick failures that save nothing, the remaining requests for that model in the project stay in order and say “On hold” in the chat and Working. The queue says “Edits held after repeated failures” with Resume. The editor can choose a different model before resuming. Pausing the whole project still shows “Editing paused”.
-
-With ElevenLabs Live dictation enabled in Media, the message box previews words as the editor speaks. Stopping leaves a draft for review. Esc discards it. Switching workspaces or withdrawing consent stops the old recording from being sent again, even if the editor switches back.

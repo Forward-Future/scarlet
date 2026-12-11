@@ -509,47 +509,76 @@ it("shows where audio goes when switching between cloud, bundled and custom tran
   expect(form.textContent).not.toContain(local);
 });
 
-it("keeps ElevenLabs settings below the cloud notice and reveals them after sign-in", async () => {
-  const setup = { models: [{ id: "recording", label: "Recording", numberFormat: true }], defaultModel: "recording",
-    familyLabel: "Recording", canSignIn: true, connection: "disconnected" as const };
-  vi.mocked(api.settings).mockResolvedValue({ settings, elevenLabsTranscription: setup, transcriptionAvailable: true });
-  vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } }));
-  const connect = vi.spyOn(api, "connectElevenLabs").mockResolvedValue({ ...setup, connection: "browser", workspaceName: "Workspace …abc123", liveDictationAvailable: true });
-  const disconnect = vi.spyOn(api, "disconnectElevenLabs").mockResolvedValue({ ...setup, connection: "environment" });
-  await open("/settings#media");
-  const form = el.querySelector("form")!;
-  const notice = () => form.querySelector(".transcription-status");
-  expect(notice()?.textContent).toContain("Audio is sent to OpenAI for transcription.");
-  await selectOption(transcribeWith(), "ElevenLabs Recording (cloud)");
-  expect(transcribeWith().textContent).toBe("ElevenLabs Recording (cloud)");
-  expect(notice()?.textContent).toContain("Audio is sent to ElevenLabs for transcription.");
-  const signIn = notice()?.nextElementSibling?.querySelector<HTMLButtonElement>('button[aria-label="Sign in with ElevenLabs"]');
-  expect(signIn?.textContent).toBe("Sign in with");
-  expect(signIn?.querySelector("img")?.getAttribute("src")).toBe(elevenLabsWordmark);
-  expect(form.querySelector("#tr-elevenlabs-model")).toBeNull();
-  expect(form.querySelector('[aria-label="Live dictation"]')).toBeNull();
-  expect(form.textContent).not.toContain("Infer speaker names");
-  expect(form.textContent).not.toContain("Spelling hints");
+it("links from the cloud notice to ElevenLabs in Connectors and reveals options after sign-in", async () => {
+  type Setup = NonNullable<Awaited<ReturnType<typeof api.settings>>["elevenLabsTranscription"]>;
+  let setup: Setup = { models: [{ id: "recording", label: "Recording", numberFormat: true }], defaultModel: "recording",
+    familyLabel: "Recording", canSignIn: true, connection: "disconnected" };
+  let saved: ServerSettings = freshLocalSettings;
+  vi.mocked(api.settings).mockImplementation(async () => ({ settings: saved, elevenLabsTranscription: setup, transcriptionAvailable: true }));
+  const update = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: saved = { ...saved, ...patch } }));
+  const connect = vi.spyOn(api, "connectElevenLabs").mockImplementation(async () => setup = {
+    ...setup, connection: "browser", workspaceName: "Workspace …abc123", liveDictationAvailable: true,
+  });
+  const disconnect = vi.spyOn(api, "disconnectElevenLabs").mockImplementation(async () => setup = {
+    ...setup, connection: "disconnected", workspaceName: undefined, liveDictationAvailable: false,
+  });
+  const account = () => el.querySelector<HTMLElement>("#elevenlabs")!;
+  const notice = () => el.querySelector(".transcription-status");
+  const manage = () => notice()?.querySelector<HTMLAnchorElement>('a[href="/settings#elevenlabs"]');
+  const disconnectButton = () => [...account().querySelectorAll("button")].find(button => button.textContent === "Disconnect");
 
-  await act(async () => signIn!.click());
+  await open("/settings#media");
+  await selectOption(transcribeWith(), "ElevenLabs Recording (cloud)");
+  expect(notice()?.textContent).toContain("Audio is sent to ElevenLabs for transcription.");
+  expect(manage()?.textContent?.trim()).toBe("Set up in Connectors");
+  expect(el.querySelector("#tr-elevenlabs-model")).toBeNull();
+  expect(el.querySelector('[aria-label="Live dictation"]')).toBeNull();
+  expect(el.querySelector('button[aria-label="Sign in with ElevenLabs"]')).toBeNull();
+  await act(async () => manage()!.click());
+  expect(el.querySelector(".settings-section-title")?.textContent).toBe("Connectors");
+  const signIn = account().querySelector<HTMLButtonElement>('button[aria-label="Sign in with ElevenLabs"]')!;
+  expect(signIn.querySelector("img")?.getAttribute("src")).toBe(elevenLabsWordmark);
+
+  await act(async () => signIn.click());
   expect(connect).toHaveBeenCalledOnce();
-  expect(notice()?.nextElementSibling?.contains(form.querySelector("#tr-elevenlabs-model"))).toBe(true);
-  expect(form.textContent).toContain("Infer speaker names");
-  expect(form.textContent).toContain("Spelling hints");
-  expect(form.textContent).toContain("Transcription is billed to Workspace …abc123.");
-  expect(form.querySelector('button[aria-label="Switch workspace"]')?.classList.contains("btn-quiet")).toBe(true);
-  const live = form.querySelector<HTMLButtonElement>('[aria-label="Live dictation"]')!;
+  expect(account().textContent).toContain("Transcription is billed to Workspace …abc123.");
+  expect(account().querySelector('button[aria-label="Switch workspace"]')?.classList.contains("btn-quiet")).toBe(true);
+  await press("Media");
+  expect(manage()?.textContent?.trim()).toBe("Manage connection");
+  expect(notice()?.nextElementSibling?.contains(el.querySelector("#tr-elevenlabs-model"))).toBe(true);
+  expect(el.querySelector("form")?.textContent).toContain("Spelling hints");
+  expect(el.querySelector("form")?.textContent).toContain("Infer speaker names");
+  expect(el.querySelector("form")?.textContent).not.toContain("Workspace …abc123");
+  const live = el.querySelector<HTMLButtonElement>('[aria-label="Live dictation"]')!;
   expect(live.getAttribute("aria-checked")).toBe("false");
   await act(async () => live.click());
-  expect(api.updateSettings).toHaveBeenLastCalledWith({
+  expect(update).toHaveBeenLastCalledWith({
     transcription: expect.objectContaining({ provider: "elevenlabs", elevenLabs: { liveDictation: true } }),
   });
-  const disconnectButton = () => [...form.querySelectorAll("button")].find(button => button.textContent === "Disconnect");
+
+  await selectOption(transcribeWith(), "Whisper large-v3-turbo (default)");
+  await press("Connectors");
   expect(disconnectButton()?.classList.contains("btn-quiet")).toBe(true);
   await act(async () => disconnectButton()!.click());
   expect(disconnect).toHaveBeenCalledOnce();
-  expect(form.textContent).toContain("Connected using local credentials.");
   expect(disconnectButton()).toBeUndefined();
+  expect(saved.transcription.provider).toBe("whispercpp");
+});
+
+it("connecting ElevenLabs on a fresh library keeps local transcription and live dictation off", async () => {
+  const setup = { models: [], canSignIn: true, connection: "disconnected" as const };
+  const off = { ...freshLocalSettings, transcription: { ...freshLocalSettings.transcription, elevenLabs: { liveDictation: false } } };
+  vi.mocked(api.settings).mockResolvedValue({ settings: off, elevenLabsTranscription: setup, transcriptionAvailable: true });
+  const update = vi.spyOn(api, "updateSettings");
+  const connect = vi.spyOn(api, "connectElevenLabs").mockResolvedValue({ ...setup, connection: "browser" });
+  await open("/settings#connectors");
+  const signIn = el.querySelector<HTMLButtonElement>('#elevenlabs button[aria-label="Sign in with ElevenLabs"]')!;
+  await act(async () => signIn.click());
+  expect(connect).toHaveBeenCalledOnce();
+  expect(update).not.toHaveBeenCalled();
+  expect(el.querySelector("#elevenlabs")?.textContent).toContain("Transcription is billed to the workspace you authorized.");
+  await press("Media");
+  expect(transcribeWith().textContent).toBe("Whisper large-v3-turbo (default)");
 });
 
 const extraLanguages = () => el.querySelector<HTMLInputElement>("#tr-other-languages")!;
@@ -1176,6 +1205,15 @@ it("clears unsuccessful searches with Escape or the clear button and restores th
   await esc();
   expect(document.activeElement).toBe(settingsSearch());
   expect(settingsSearch().value).toBe("");
+});
+
+it("finds ElevenLabs account controls by searching for switch workspace", async () => {
+  await open();
+  await typeInto(settingsSearch(), "switch workspace");
+  expect(results().map(row => row.textContent)).toEqual(["ElevenLabsConnectors"]);
+  await act(async () => results()[0]!.click());
+  expect(el.querySelector('a[aria-current="page"]')?.textContent).toBe("Connectors");
+  await vi.waitFor(() => expect(el.querySelector("[data-settings-match]")?.id).toBe("elevenlabs"));
 });
 
 it("finds Google Drive in Connectors without requiring linked computers", async () => {
