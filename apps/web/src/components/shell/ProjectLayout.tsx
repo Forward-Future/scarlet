@@ -305,7 +305,7 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
     const guard = (event: KeyboardEvent) => {
       if (!editor.current?.hasAttribute("inert")) return;
       if (editor.current.closest(".project-desk-body[data-grid]") && matchesShortcut(event, "playPause")) return;
-      if (event.target instanceof Element && event.target.closest('.project-tabs, .project-grid, [role="menu"]')
+      if (event.target instanceof Element && event.target.closest('.project-tabs, .project-grid-stage, [role="menu"]')
         && !event.metaKey && !event.ctrlKey && !event.altKey
         && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "Delete", "Escape", "Enter", " "].includes(event.key)) return;
       event.stopImmediatePropagation();

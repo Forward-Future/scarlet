@@ -22,7 +22,7 @@
 .project-monitor:has(.grid-preview-frame) { align-self: center; max-height: 100%; }
 .project-monitor[data-selected="true"] { border-color: #b5b5b5; }
 .project-monitor > header {
-  position: absolute; z-index: 1; inset: 9px 9px auto;
+  position: absolute; z-index: 1; inset: 9px 9px auto; container: monitor-heading / inline-size;
   display: flex; align-items: center; gap: 5px; pointer-events: none;
 }
 .project-monitor > header button { pointer-events: auto; }
@@ -45,6 +45,13 @@
 .project-monitor-name > span:first-child { text-overflow: ellipsis; overflow: hidden; }
 .project-monitor-name > small { font-size: 11px; font-weight: 500; color: var(--color-warn); }
 .project-monitor-name:hover { color: var(--color-fg); }
+@container monitor-heading (width < 250px) {
+  .project-monitor-name > small { display: none; }
+}
+@container monitor-heading (width < 180px) {
+  .project-monitor-name { padding: 0 6px; gap: 4px; }
+  .project-monitor-name > .project-activity-mark { display: none; }
+}
 @media (max-width: 1100px) and (min-height: 720px) {
   .project-grid[data-count="2"] { grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(2, minmax(0, 1fr)); }
 }

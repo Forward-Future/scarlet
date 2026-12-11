@@ -194,6 +194,10 @@ it.each(["picture", "tab", "expand"])("switches by %s without flashing the openi
   if (via !== "tab") {
     expectNoTabRow();
     expect(monitors()[1]).toBe(monitor);
+    const add = addProject()!;
+    await act(async () => { add.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })); });
+    expect(add.getAttribute("aria-expanded")).toBe("true");
+    await click(add);
   }
   await act(async () => finish(detail));
   await waitForProject(second!.id);
