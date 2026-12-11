@@ -307,7 +307,7 @@ it("shows a scroll cue for hidden models below when the list overflows and lets 
   }
 });
 
-it("lets the editor pick Hearing and Vision models inside Task models, or turn either off, and says what it means", async () => {
+it("shows the active Hearing and Vision models and lets the editor save each choice independently", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const oldHosts = useHostsStore.getState();
   const host = buildDb().hosts[0]!;
@@ -334,12 +334,11 @@ it("lets the editor pick Hearing and Vision models inside Task models, or turn e
     expect(status("hearing-heading")).toBe("No model here can hear. Refresh models or sign in to an account that supports audio. Manage sign-in");
     expect(status("vision-heading")).toBe("No Vision model is available. Refresh models or sign in to an account that supports video review. Manage sign-in");
     await show([claude, gemini, codex]);
-    // Hearing defaults to Automatic (showing the active model name, Gemini); Vision shows Gemini 4 Neon.
     expect(shown("hearing-model")).toBe("Gemini");
-    expect(container.querySelector("#hearing-model")?.getAttribute("title")).toBe("Automatic · Gemini");
+    expect(container.querySelector("#hearing-model")?.getAttribute("title")).not.toContain("Automatic");
     expect(status("hearing-heading")).toBe("Gemini hears the sound for models that can’t, so Scarlet catches a stumble or a clipped word the transcript misses.");
     expect(shown("vision-model")).toBe("Gemini 4 Neon");
-    expect(container.querySelector("#vision-model")?.getAttribute("title")).toBe("Automatic · Gemini 4 Neon");
+    expect(container.querySelector("#vision-model")?.getAttribute("title")).not.toContain("Automatic");
     expect(status("vision-heading")).toBe("Gemini 4 Neon watches video for models that can’t, so Scarlet sees how cuts, graphics and demos play with sound.");
     // The two menus filter this catalog independently.
     await act(async () => container.querySelector<HTMLButtonElement>("#hearing-model")!.click());
@@ -348,7 +347,8 @@ it("lets the editor pick Hearing and Vision models inside Task models, or turn e
     expect(hearingDialog.querySelector('[role="group"][aria-label="Providers"]')).not.toBeNull();
     expect(hearingDialog.querySelector('button[aria-label="Search models"]')).not.toBeNull();
     expect([...hearingDialog.querySelectorAll<HTMLElement>('[aria-label="Models"] [role="radio"]')].map(o => o.getAttribute("aria-label") ?? o.textContent))
-      .toEqual(["AutomaticGemini", "Gemini · Gemini 4 Neon", "Gemini · Gemini 3.8 Flash"]);
+      .toEqual(Object.values(gemini.modelLabels).slice(0, 2).map(name => `Gemini · ${name}`));
+    expect(update).not.toHaveBeenCalled();
     await act(async () => hearingDialog.querySelector<HTMLElement>('[role="radio"][aria-label="Gemini · Gemini 3.8 Flash"]')!.click());
     expect(container.querySelector('[role="dialog"][aria-label="Model selector"]')).toBe(hearingDialog);
     await act(async () => container.querySelector<HTMLButtonElement>("#hearing-model")!.click());
@@ -359,7 +359,8 @@ it("lets the editor pick Hearing and Vision models inside Task models, or turn e
     expect(visionDialog).not.toBeNull();
     expect(visionDialog.querySelector('[role="group"][aria-label="Providers"]')).not.toBeNull();
     expect([...visionDialog.querySelectorAll<HTMLElement>('[aria-label="Models"] [role="radio"]')].map(o => o.getAttribute("aria-label") ?? o.textContent))
-      .toEqual(["AutomaticGemini 4 Neon", "Gemini · Gemini 4 Neon"]);
+      .toEqual([`Gemini · ${shown("vision-model")}`]);
+    expect(visionDialog.querySelector('[aria-label="Models"] [aria-checked="true"]')?.textContent).toBe(shown("vision-model"));
     await act(async () => visionDialog.querySelector<HTMLElement>('[role="radio"][aria-label="Gemini · Gemini 4 Neon"]')!.click());
     expect(container.querySelector('[role="dialog"][aria-label="Model selector"]')).toBe(visionDialog);
     await act(async () => container.querySelector<HTMLButtonElement>("#vision-model")!.click());
@@ -392,6 +393,7 @@ it("lets the editor pick Hearing and Vision models inside Task models, or turn e
     saved = { ...saved, watching: "auto" };
     await show([reviewer, gemini]);
     await act(async () => container.querySelector<HTMLButtonElement>("#vision-model")!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Providers"] [aria-label="Codex"]')!.click());
     const row = container.querySelector<HTMLButtonElement>('[role=radio][aria-label="Codex · sample-review"]');
     expect(row).not.toBeNull();
     await act(async () => row!.click());
@@ -449,7 +451,9 @@ it("shows only image generators, including when an earlier selection named a cha
     const dialog = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Model selector"]')!;
     expect(dialog).not.toBeNull();
     const options = [...dialog.querySelectorAll<HTMLElement>('[aria-label="Models"] [role="radio"]')].map(o => o.getAttribute("aria-label") ?? o.textContent);
-    expect(options).toEqual(["AutomaticNano Banana", "OffDon’t generate images", "Gemini · Nano Banana"]);
+    expect(options).toEqual(["OffDon’t generate images", "Gemini · Nano Banana"]);
+    expect(dialog.querySelector('[aria-label="Models"] [aria-checked="true"]')?.textContent).toBe("Nano Banana");
+    expect(update).not.toHaveBeenCalled();
 
     expect(dialog.querySelector("[data-model-abilities]")).toBeNull();
     await act(async () => dialog.querySelector<HTMLElement>('[role="radio"][aria-label="Gemini · Nano Banana"]')!.click());
@@ -580,20 +584,25 @@ it.each(["listening", "watching", "imageGeneration"] as const)("saves and restor
     useHostsStore.setState({ status: "ready", hosts: [{ ...host, online: true, agents: [provider] }] });
     await mount(1);
     await act(async () => field().click());
-    await click('[aria-label="Models"] [role="radio"][aria-label]');
+    const modelKey = `${provider.id}:${key === "imageGeneration" ? "default" : model}`;
+    expect(container.querySelector('[aria-label="Models"]')?.textContent).not.toContain("Automatic");
+    expect(saved[key]).toBe("auto");
+    await click('[aria-label="Models"] [role="radio"][aria-checked="true"]');
+    expect(saved[key]).toBe(modelKey);
     expect(field().textContent).toContain("First");
     await click('[aria-label^="Tune "]');
     await click('[aria-label="Effort"] [role="radio"]:last-child');
     await click('[aria-label="Speed"] [role="radio"]:last-child');
-    expect(saved).toEqual({ ...original, [key]: { model: `${provider.id}:${key === "imageGeneration" ? "default" : model}`, effort: "second", serviceTier: "express" } });
+    const tuned = { model: modelKey, effort: "second", serviceTier: "express" };
+    expect(saved).toEqual({ ...original, [key]: tuned });
     await mount(2);
     expect(field().textContent).toContain("Second");
     await act(async () => field().click());
     await click('[aria-label^="Tune "]');
     expect(container.querySelector('[aria-label="Speed"] [aria-checked="true"]')?.textContent).toBe("Express");
-    await click('[aria-label="Models"] [role="radio"]');
-    expect(saved[key]).toBe("auto");
-    expect(field().getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector('[aria-label="Models"]')?.textContent).not.toContain("Automatic");
+    await click('[aria-label="Models"] [role="radio"][aria-checked="true"]');
+    expect(saved[key]).toEqual(tuned);
   } finally {
     await act(() => root.unmount());
     useHostsStore.setState(oldHosts, true);
