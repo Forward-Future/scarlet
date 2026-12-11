@@ -28,6 +28,11 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
     for (const stage of document.querySelectorAll("[data-shape]")) {
       stage.setAttribute("data-measuring", "");
       const { width, height } = stage.getBoundingClientRect();
+      // The short fixture is below the window minimum, so the player can scroll to keep the controls usable.
+      if (stage.dataset.shape === "short") {
+        const preview = stage.querySelector(".cut-preview");
+        preview.scrollTop = preview.scrollHeight;
+      }
       const monitorElement = stage.querySelector(".watch-monitor");
       const playbackElement = stage.querySelector(".monitor-playback");
       const controlsElement = stage.querySelector(".monitor-controls");
@@ -39,7 +44,7 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
         background: getComputedStyle(monitorElement).backgroundColor,
         playbackOpacity: getComputedStyle(playbackElement).opacity,
         controlsOpacity: getComputedStyle(controlsElement).opacity,
-        timelineTop: rect(".cut-transport").top,
+        transportTop: rect(".cut-transport").top, timelineBottom: rect(".timeline-panel").bottom,
         playback: playbackElement.getBoundingClientRect().toJSON(),
         controls: controlsElement.getBoundingClientRect().toJSON() });
       stage.removeAttribute("data-measuring");
@@ -51,7 +56,7 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
   });
   const layouts: { aspect: number; shape: string; width: number; height: number; viewport: DOMRect; monitor: DOMRect;
     picture: DOMRect; surface: DOMRect; background: string; playbackOpacity: string; controlsOpacity: string;
-    timelineTop: number; playback: DOMRect; controls: DOMRect }[] = JSON.parse(output);
+    transportTop: number; timelineBottom: number; playback: DOMRect; controls: DOMRect }[] = JSON.parse(output);
   expect(layouts).toHaveLength(stages.length);
   const CONTROLS_GAP = 8;
   const CONTROLS_BAR = 42;
@@ -86,7 +91,8 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
     near(picture.x + picture.width / 2, viewport.x + viewport.width / 2, "picture center x");
     // The video + controls unit is vertically centered inside the viewport.
     near(picture.top - viewport.top, viewport.bottom - controls.bottom, "vertical centering of video + controls");
-    near(layout.timelineTop - controls.bottom, 8, "gutter between controls and timeline");
+    near(layout.timelineBottom, height, "timeline docked to the bottom of the window");
+    expect(layout.transportTop - controls.bottom, `${context}: clearance below controls`).toBeGreaterThanOrEqual(CONTROLS_GAP - 1);
     // The picture floats: no monitor box backing behind it.
     const [, , , opacity = 1] = layout.background.match(/[\d.]+/g)!.map(Number);
     expect(opacity, `${context}: no monitor backing`).toBe(0);
