@@ -387,15 +387,16 @@ it("falls back to the normal editor if the linked project's local preference can
 it("restores all grid clocks on a native quit without replaying any monitor", async () => {
   const [first, second] = await open(5);
   await click(byText("Grid"));
-  await click(byText("Play all"));
+  await space();
+  expect(playback()).toEqual(["true", undefined, undefined, undefined]);
   await click(byText("Scrub Second"));
   expect(flushSaves(true)).toBe("ready");
   await act(async () => root.render(null));
   sessionStorage.clear();
   expect(loadTabs().places.get(projectTab(second!).key)?.time).toBe(18);
   await renderDesk(first!.id);
-  expect(tabs()).toHaveLength(5);
+  expect(loadTabs().tabs).toHaveLength(5);
+  expectNoTabRow();
   expect(monitors()).toHaveLength(4);
-  expect(byText("Play all")).toBeTruthy();
-  expect(container.querySelector("[data-sequence]")).toBeNull();
+  expect(playback()).toEqual([undefined, undefined, undefined, undefined]);
 });
