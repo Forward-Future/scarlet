@@ -1,4 +1,5 @@
 import { SettingsSearch } from "./SettingsSearch";
+import { NarrationConnection } from "../components/connectors/NarrationConnection";
 import { DriveConnection } from "../components/connectors/DriveConnection";
 import { ImportExportSettings } from "./ImportExportSettings";
 import { SettingsRevision } from "../components/shell/useServerSetting";
@@ -485,7 +486,7 @@ export function SettingsPage() {
                 <YouTubeSettings />
               </>
             )}
-            {tab === "connectors" && <DriveConnection />}
+            {tab === "connectors" && <><DriveConnection /><NarrationConnection /></>}
             {tab === "media" && (
               <>
                 <FfmpegSetupCard />

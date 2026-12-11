@@ -34,8 +34,8 @@ export const EDITING_TOOL_GROUPS = [
     tools: ["change_review_cut", "source_audio", "listen", "watch_video", "watch", "playback_confirm"] },
   { title: "Caption generation", description: "Build captions from the transcript or import timed SubRip text.",
     tools: ["captions_generate", "captions_import_srt"] },
-  { title: "Asset import and timeline export", description: "Bring in new assets and export a timeline to another editor.",
-    tools: ["media_find", "media_import", "media_wait", "asset_add", "lut_create", "export_otio"] },
+  { title: "Asset import and timeline export", description: "Bring in new assets, generate narration and export a timeline to another editor.",
+    tools: ["media_find", "media_import", "media_wait", "narration_options", "narration_generate", "asset_add", "lut_create", "export_otio"] },
 ] as const satisfies ReadonlyArray<{ title: string; description: string; tools: readonly string[] }>;
 
 export type ScarletToolName = typeof EDITING_TOOL_GROUPS[number]["tools"][number];

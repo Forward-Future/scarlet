@@ -70,6 +70,8 @@ const toolActivity: Record<string, string> = {
   scarlet_status: "Checking Scarlet’s status",
   project_update: "Updating project settings",
   media_find: "Looking for your files",
+  narration_options: "Checking narration options",
+  narration_generate: "Making a narration take",
   media_import: "Adding your files",
   media_wait: "Waiting for your files",
   media_manage: "Updating media",

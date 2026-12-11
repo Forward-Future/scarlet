@@ -124,3 +124,4 @@ export * from "./logText.js";
 export * from "./workspaceState.js";
 export * from "./mergeText.js";
 export * from "./connectors.js";
+export * from "./narration.js";

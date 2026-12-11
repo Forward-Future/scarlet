@@ -26,6 +26,7 @@ import { projectRoutes } from "./routes/projects.js";
 import { renderRoutes } from "./routes/renders.js";
 import { storageRoutes } from "./routes/storage.js";
 import { settingsRoutes } from "./routes/settings.js";
+import { narrationRoutes } from "./routes/narration.js";
 import { connectorRoutes } from "./routes/connectors.js";
 import { ConnectorImports } from "./services/connectorImports.js";
 import { youtubeRoutes } from "./routes/youtube.js";
@@ -398,6 +399,7 @@ export function createApp(options: ServerOptions): ScarletApp {
   api.route("/", settingsRoutes(ctx));
   api.route("/", youtubeRoutes(ctx));
   api.route("/", connectorRoutes(ctx, downloads));
+  api.route("/", narrationRoutes(ctx));
   api.route("/", storageRoutes(ctx));
   api.route("/", evalExportRoutes(ctx));
   app.route("/api", api);

@@ -43,6 +43,7 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
       { label: "Your other computers", target: "#linked-settings", keywords: "link devices tailscale network remote sync reconnect stay awake sleep" },
     ],
     connectors: [
+      { label: "ElevenLabs narration", target: named("ElevenLabs narration"), keywords: "voice text to speech generate API key MCP" },
       { label: "Google Drive", target: named("Google Drive"), keywords: "connect disconnect sign in import files footage linked computers" },
     ],
     media: [
