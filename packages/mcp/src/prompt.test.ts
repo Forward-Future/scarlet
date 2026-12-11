@@ -623,9 +623,11 @@ describe("saying each thing once", () => {
     expect(handOff).toContain("instead of only mentioning it in your closing words");
   });
 
-  it("tells a hand-off the style decides the look, and which graphics its brief names that no style has", () => {
+  it("distinguishes a model’s hand-off brief from editor approval and identifies unavailable designs", () => {
     const handOff = buildSystemPrompt({ project: "", skills: [], task, handOff: { name: "Motion graphics", request: "Edit it @brand", unknownGraphics: ["gfx_mb_split"] } });
-    expect(handOff).toContain("The editor's style and skills decide the look, not the brief");
+    expect(handOff).toContain("do not count as the editor's approval");
+    expect(handOff).toContain("If they rule out a proposed edit, skip it");
+    expect(handOff).toContain("use a suitable one from the style");
     expect(handOff).toContain("The brief names `gfx_mb_split`, which no style for this request has.");
     expect(buildSystemPrompt({ project: "", skills: [], task, handOff: { name: "Motion graphics", request: "Edit it" } })).not.toContain("which no style for this request has");
   });

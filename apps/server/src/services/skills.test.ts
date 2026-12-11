@@ -12,6 +12,7 @@ import { migrateQuickActions } from "./migrateQuickActions.js";
 import { exampleSkill } from "./skillSeed.js";
 import { assistantSkills, createSkill, deleteSkill, retireMergedSkills, reviseSkillContent, seedSkillList, skillHistory, updateSkill, versionChange } from "./skills.js";
 import { createTask } from "./tasks.js";
+import { taskPrompt } from "./taskPrompts.js";
 
 const text = (body: string, description = "Make a first dialogue pass.") =>
   `---\nname: first-cut-dialogue\ndescription: ${description}\n---\n\n# First Dialogue Cut\n\n${body}\n`;
@@ -279,6 +280,37 @@ describe("the skills Scarlet comes with", () => {
     }
   });
 
+  it("gives the editor and graphics handoffs a real screenshot or clean camera instead of fallback text cards", () => {
+    const { ctx } = app;
+    seedSkillList(ctx, BUNDLED_SKILLS);
+    const project = ctx.repos.projects.insert(createProject("Product update"));
+    const base = { projectId: project.id, agent: "codex", createdBy: { type: "human", name: "Editor" } } as const;
+    const instruction = "Edit my talking-head video.";
+    const brief = "Float a title reading Studio 4.2 with the subtitle More than a minor update.";
+    const edit = createTask(ctx, { ...base, kind: "edit", instruction, context: {} });
+    const graphics = createTask(ctx, { ...base, kind: "hand_off", instruction: brief, context: {
+      checksTaskId: edit.id, handOff: { typeId: "motion-graphics", name: "Motion graphics", brief },
+    } });
+    const handoff = taskPrompt(ctx, graphics);
+    expect(handoff.instruction).toContain(`What the editor asked: "${instruction}"`);
+    expect(handoff.instruction).toContain(brief);
+    expect(handoff.systemPrompt).toContain("do not count as the editor's approval");
+    const prompts = new Map([["graphics handoff", handoff.systemPrompt]]);
+    for (const name of ["b-roll", "motion-graphics", "talking-head", "matt-talking-head", "find-sources"]) {
+      const skill = ctx.repos.skills.select("name = ?", [name])[0]!;
+      if (!skill.enabled) updateSkill(ctx, editor, skill, { enabled: true });
+      const task = createTask(ctx, { ...base, kind: "edit", instruction, context: { skillIds: [skill.id] } });
+      prompts.set(name, taskPrompt(ctx, task).systemPrompt);
+    }
+    for (const [name, prompt] of prompts) {
+      expect(prompt, name).not.toMatch(/(?:text-only|callout cards?|stat card)[^.\n]*last resort|before falling back to a plain text or stat card/i);
+      expect(prompt, name).toMatch(/real screenshot[^\n]*leave the footage/i);
+      expect(prompt, name).toMatch(/never (?:make|use|add) [^\n]*\b(?:paraphrase|restate|repeat)s?\b/i);
+      expect(prompt, name).toContain("screen_text");
+      expect(prompt, name).toContain("web_capture");
+    }
+  });
+
   it("keeps portrait spacing personal and lets the talking-head example hold a shot across graphics and cuts", () => {
     seedSkillList(app.ctx, BUNDLED_SKILLS);
     const installed = app.ctx.repos.skills.select();
@@ -415,14 +447,14 @@ describe("the skills Scarlet comes with", () => {
       const basePrompt = assistantSkills(library.map(s => ({ ...s, enabled: true })), [base.id], true);
       expect(basePrompt.map(skill => skill.name), baseName).not.toContain("find-sources");
     }
-    // B-roll, motion-graphics, and talking-head skills expose visual web search and rank real visuals above stat cards.
+    // The guides still offer real photos and footage for subjects that call for them.
     const broll = library.find(skill => skill.name === "b-roll")!;
     const motion = library.find(skill => skill.name === "motion-graphics")!;
     const matt = library.find(skill => skill.name === "matt-talking-head")!;
     for (const skill of [broll, motion, matt]) {
       expect(skill.content, skill.name).toContain("web_image");
       expect(skill.content, skill.name).toContain("web_video");
-      expect(skill.content, skill.name).toMatch(/2\.5–4\.5/);
+      expect(skill.content, skill.name).toContain("web_capture");
     }
   });
 
@@ -962,15 +994,9 @@ describe("skills that the workflows replaced", () => {
     expect((await createdRes.json()).skill).toMatchObject({ name: "my-fav", favorite: true });
   });
 
-  it("ships clean skills with no merge conflict markers and prefers high-resolution real screenshots or pictures over plain text boxes", () => {
+  it("ships clean skills with no merge conflict markers", () => {
     for (const skill of BUNDLED_SKILLS) {
       expect(skill.content, `${skill.folder} contains merge conflict markers`).not.toMatch(/^(?:<<<<<<< |=======$|>>>>>>> )/m);
     }
-    const byFolder = (folder: string) => BUNDLED_SKILLS.find(s => s.folder === folder)!.content;
-    expect(byFolder("motion-graphics")).toContain("Always prefer a high-resolution, easy-to-read real screenshot, picture, or visual diagram over a plain text-only box");
-    expect(byFolder("b-roll")).toContain("Always prefer a high-resolution, easy-to-read screenshot of the actual article, tweet/post, or chart");
-    expect(byFolder("find-sources")).toContain("prefer real visuals over a plain text box");
-    expect(byFolder("find-sources")).toContain("screen_text");
-    expect(byFolder("matt-talking-head")).toContain("Always prefer an actual high-resolution, easy-to-read screenshot of the article, tweet/post, announcement, or price chart");
   });
 });
