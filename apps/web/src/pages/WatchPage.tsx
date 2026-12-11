@@ -14,7 +14,7 @@ import { playbackLog } from "../lib/playbackLog";
 import type { JoinClock } from "../lib/joinClock";
 import type { ExpandedCut } from "../lib/expandedCut";
 import type { TimelineDisplayClock } from "../lib/timelineDisplayClock";
-import { api, IS_MOCK } from "../lib/client";
+import { activeDevice, api, IS_MOCK } from "../lib/client";
 import { usePlayerStore } from "../stores/player";
 import { selectRender, useProjectStore } from "../stores/project";
 import { hasHeldBackUpdate, holdFrameForResync, registerLivePlayer, setLiveFileWaiting, useCaughtUpStore, useShownCut } from "../stores/shownCut";
@@ -37,6 +37,8 @@ import { Player } from "../components/player/Player";
 import { cutFrameUrl, interactiveFrameUrl, scrubFrameUrl } from "../components/review/thumbs";
 import { EditBeforePreview, useEditBefore, type BeforePlayback } from "../components/review/EditBeforePreview";
 import { useApprovalComparison } from "../components/review/SideBySideComparison";
+import { ReviewBar } from "../components/review/ReviewBar";
+import type { ReviewBarMark } from "../components/review/reviewBarMarks";
 import { PlayerTimeline, type CutAdjustOptions, type TimelineDot, type TimelineGap } from "../components/review/TimelineScrubber";
 import { BeforeToggle } from "../components/review/BeforeToggle";
 import type { CutPlaybackWindow, PreparedCut } from "../components/review/usePrepareNextCut";
@@ -163,6 +165,7 @@ interface PreviewProps {
     notice?: ReactNode;
     /** Translates displayed-timeline times to the working video's clock when showing an earlier version with cuts expanded. */
     displayClock?: TimelineDisplayClock;
+    reviewBarMarks?: ReviewBarMark[];
     expandedCut?: ExpandedCut };
   /**
    * Play this rendered version instead, through `clock`, while everything on screen stays on the version shown.
@@ -456,6 +459,19 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     const point = editTargetAt(at, draftVersion ?? shownCut.timeline?.version ?? shownCut.head ?? undefined, displayedTimeline, source?.id);
     simple.onPick?.(point, how);
   };
+  // The overview stays on the finished video's clock while the detailed lanes can include removed footage.
+  const assetColor = useUiStore(s => s.reviewBarAssetColor);
+  const overviewDuration = simple.displayClock?.duration ?? (cutDuration || duration);
+  const overviewLastFrame = Math.max(0, (Math.ceil(overviewDuration * fps - 1e-6) - 1) / fps);
+  const overviewFrame = useCallback((t: number, exact?: boolean) =>
+    cutFrameUrl(current.project, shownCut.timeline, Math.min(t, overviewLastFrame), exact),
+  [current.project, shownCut.timeline, overviewLastFrame]);
+  const overviewTime = (t: number) => simple.displayClock?.toView(t, usePlayerStore.getState().time) ?? t;
+  const reviewBar = !source && simple.reviewBarMarks && <ReviewBar marks={simple.reviewBarMarks}
+    duration={overviewDuration} timeAt={simple.displayClock?.toDisplay}
+    frameAt={overviewFrame} hoverVideo={simple.displayClock ? undefined : hoverVideo} pictureAspect={pictureAspect}
+    assetColor={assetColor} fps={fps} onSeek={t => seekFull(overviewTime(t))} onSelectTime={t => selectTime(overviewTime(t))}
+    onScrubStart={scrubStart} />;
   // A dictation begun with nothing in the message box picks the moment on screen, as N does (`momentPicker`).
   const selectTimeRef = useRef(selectTime);
   selectTimeRef.current = selectTime;
@@ -522,7 +538,8 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   useLayoutEffect(() => { if (!selectedEdit) setReach(undefined); }, [selectedEdit]);
   const playingBefore = before && !framing;
   const [expanded, setExpanded] = useState(false);
-  const returnToGrid = useContext(ProjectDeskContext)?.returnToGrid;
+  const desk = useContext(ProjectDeskContext);
+  const returnToGrid = desk?.returnToGrid;
   // Marks drawn on the picture for the message in the box. M, or a tool over the picture, marks the frame under the
   // playhead.
   const canMark = !!simple.onPick && playable && !playingBefore && !framing && !expanded;
@@ -531,7 +548,9 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     const viewTime = Math.min(usePlayerStore.getState().time, lastFrame);
     const time = joined?.clock.toMedia(viewTime) ?? viewTime;
     const picture = source ? api.frameUrl(source.id, time, 1280) : cutFrameUrl(current.project, monitorTimeline, time, true, true);
-    toggleMarking(current.id, { time, version: source ? undefined : monitorTimeline?.version ?? rangeVersion, mediaId: source?.id, picture, review: simple.markReview });
+    const { width, height, fps } = current.project.settings;
+    toggleMarking(current.id, { time, version: source ? undefined : monitorTimeline?.version ?? rangeVersion, mediaId: source?.id,
+      format: source ? undefined : { width, height, fps }, picture, review: simple.markReview });
   };
   const reviewPassage = selectedEdit && simple.reviewRange && !playingBefore ? editPlaybackRange(simple.reviewRange, duration) : undefined;
   const questionPassage = !selectedEdit && !source && simple.questionPassage ? editPlaybackRange(simple.questionPassage.range, duration) : undefined;
@@ -615,7 +634,9 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   useEffect(() => {
     // The outgoing tab can still be on screen while its replacement opens.
     if (routeProject !== undefined && routeProject !== current.id) return;
-    const t = noteId ? linkedTime : params.get("t");
+    // The raw clip and the working cut have independent clocks. A missing clip falls back to the cut.
+    const raw = source && params.get("resumeSource") === source.id ? Number(params.get("sourceTime")) : undefined;
+    const t = noteId ? linkedTime : raw !== undefined && Number.isFinite(raw) && raw >= 0 ? raw : params.get("t");
     if (t == null || !Number.isFinite(Number(t))) return;
     if (draftVersion && !draft && !draftFailed) return;
     player.seek(Number(t));
@@ -629,6 +650,10 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     next.delete("t");
     next.delete("speed");
     next.delete("resumeSource");
+    next.delete("sourceTime");
+    next.delete("panel");
+    next.delete("open");
+    next.delete("transcript");
     navigate({ search: next.toString(), hash }, { replace: true });
   }, [routeProject, current.id, params, hash, navigate, noteId, linkedTime, draftVersion, draft, draftFailed, cut]);
 
@@ -788,6 +813,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
 
   const showMarkTools = !expanded && !!simple.onPick && (source || cut || change || draftVersion);
   const showVersionSwitcher = !expanded && (simple.versions ?? (!source && !!current.project.head));
+  const projectMenu = !expanded && desk?.singleProjectMenu;
   const showProjectInfo = !expanded && !simple.hasTopHeader && !!current.project.name;
   const topDrag = !expanded && !simple.hasTopHeader;
   const mockCanvasAspect = IS_MOCK && !source ? settings.width / settings.height : undefined;
@@ -947,7 +973,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
       data-idle={(expanded && controlsIdle) || undefined}
       onPointerMove={expanded ? wakeFullscreenControls : undefined}
       onPointerDown={expanded ? wakeFullscreenControls : undefined}>
-      {(showMarkTools || showVersionSwitcher || showProjectInfo) ? (
+      {(showMarkTools || showVersionSwitcher || showProjectInfo || projectMenu) ? (
         <div className="stage-topbar" data-tauri-drag-region={topDrag ? "deep" : undefined}>
           <span className="stage-topbar-start">
             {showMarkTools && <PictureMarkTools projectId={current.id} enabled={canMark} onStart={markFrame} />}
@@ -959,14 +985,14 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
           )}
           <span className="stage-topbar-end">
             {showVersionSwitcher && <VersionSwitcher onSwitched={simple.onVersionSwitched} />}
+            {projectMenu}
           </span>
         </div>
       ) : topDrag && (
         <div className="stage-drag-strip" data-tauri-drag-region="deep" aria-hidden />
       )}
-      <div className="watch-viewport">
+      <div className="watch-viewport" style={{ "--picture-aspect": pictureAspect } as CSSProperties}>
         <div ref={monitor} className="watch-monitor" data-landscape={pictureAspect > 1 || undefined}
-          style={{ "--picture-aspect": pictureAspect } as CSSProperties}
           onLoadedMetadataCapture={readSourceSize}>
           {layers.map(({ key, layer, before, beforeUrl, beforeWindow, edited, afterWindow, leadIn, showBefore, showAfter }) => {
             const shown = showBefore || showAfter;
@@ -1054,7 +1080,9 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
         </div>}
         {simple.above}
         <div>
-          <PlayerTimeline expandedCut={expandedCut} activeShortcuts={active && !expanded} subjectKey={source ? undefined : `${current.id}:${shownCut.branch ?? "main"}`} foot={simple.foot} duration={duration} pictureAspect={pictureAspect} previewStrip={laneStrip} hoverVideo={hoverVideo}
+          <PlayerTimeline reviewBar={reviewBar} expandedCut={expandedCut} activeShortcuts={active && !expanded} subjectKey={JSON.stringify([
+            activeDevice, current.id, source ? ["file", source.id] : shownCut.branchId ? ["version", shownCut.branchId] : ["name", branchKey],
+          ])} foot={simple.foot} duration={duration} pictureAspect={pictureAspect} previewStrip={laneStrip} hoverVideo={hoverVideo}
             waveform={{ media: current.media, mediaPaused: current.project.mediaPaused, source, timeline: laneTimeline, ...sameClockBefore && {
               audioFrom: playingBefore ? sameClockBefore : undefined, scaleWith: playingBefore ? laneTimeline : sameClockBefore } }} frameAt={frameAt} onSeek={seekFull} onSelectTime={selectTime} onScrubStart={scrubStart}
             onAddTime={simple.onPick ? time => { seekFull(time); selectTime(time, "add"); } : undefined}

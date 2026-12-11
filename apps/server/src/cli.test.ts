@@ -81,7 +81,7 @@ async function ready() {
 
 it("prints its usage for help, and refuses a command it doesn't have", async () => {
   await engine("help");
-  expect(out.join("\n")).toMatch(/^scarlet-engine <command> \[options\]\n\n {2}serve {3}\[--port 4000\] \[--data \.\/data\] \[--solo\]/);
+  expect(out.join("\n")).toMatch(/^scarlet-engine <command> \[options\]\n\n {2}serve {3}\[--port 4000\] \[--data \.\/data\] \[--solo \| --headless \[--import-dir DIR\]\]/);
   expect(exits).toEqual([]);
   vi.resetModules();
   out.length = 0;
@@ -231,9 +231,9 @@ it("serves on its own from the environment's port and library, says where, and s
 });
 
 it("serves headless on loopback: a local client with the token on disk imports from the operator's folder and nowhere else", async () => {
-  const folder = join(directory, "approved"), library = join(directory, "library");
+  const folder = join(fs.realpathSync.native(directory), "approved"), library = join(directory, "library");
   fs.mkdirSync(folder);
-  const inside = join(folder, "Take 1.wav"), outside = join(directory, "Secret.wav");
+  const inside = join(folder, "Take 1.wav"), outside = join(fs.realpathSync.native(directory), "Secret.wav");
   const { ffmpeg } = await import("./render/ffmpeg.js");
   await ffmpeg(["-f", "lavfi", "-i", "sine=d=0.3", "-y", outside]);
   fs.copyFileSync(outside, inside);
@@ -250,7 +250,8 @@ it("serves headless on loopback: a local client with the token on disk imports f
   const api = (path: string, method: string, body: unknown, bearer = token) => fetch(`http://127.0.0.1:${port}/api${path}`, {
     method, body: JSON.stringify(body), headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
   });
-  expect((await api("/settings", "PATCH", { transcription: { provider: "none" } })).status).toBe(200);
+  expect((await api("/settings", "PATCH", { transcription: { provider: "none" } })).status).toBe(403);
+  expect((await api("/settings", "PATCH", { talkingToYou: "Keep it brief." })).status).toBe(200);
   const created = await api("/projects", "POST", { name: "Interview" });
   expect(created.status).toBe(201);
   const { project } = await created.json() as { project: { id: string } };
@@ -269,7 +270,7 @@ it("serves headless on loopback: a local client with the token on disk imports f
 });
 
 it("refuses a headless start it can't keep to the operator's folder", async () => {
-  for (const args of [["--headless", "--solo"], ["--import-dir", directory], ["--headless", "--import-dir", join(directory, "missing")]]) {
+  for (const args of [["--headless", "--solo"], ["--headless", directory], ["--headless", "--import-dir"], ["--import-dir", directory], ["--headless", "--import-dir", join(directory, "missing")]]) {
     vi.resetModules();
     err.length = 0;
     process.exitCode = undefined;

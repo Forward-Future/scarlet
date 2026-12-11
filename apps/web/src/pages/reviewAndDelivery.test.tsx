@@ -67,7 +67,7 @@ beforeEach(() => {
   useProjectStore.setState({
     current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined),
   });
-  localStorage.removeItem("scarlet.exportStarShown");
+  localStorage.clear();
   useUiStore.setState({ exportNotice: null, exportStarNotice: "unseen" });
   useExports.setState({ jobs: {} });
   vi.spyOn(desktop, "keepVideoExport").mockResolvedValue();
@@ -1076,11 +1076,9 @@ it("fits the monitor to the video window and places play, speed, and full screen
     const size = getComputedStyle(container.querySelector(".watch-monitor")!);
     examples.push({ aspect: width / height, markup: container.innerHTML,
       fillsMonitor: size.width === "100%" && size.height === "100%" });
-    if (aspect === "16:9") {
-      await act(async () => { container.querySelector<HTMLButtonElement>('.monitor-controls [aria-label="Full screen"]')!.click(); });
-      examples.push({ aspect: width / height, markup: container.innerHTML, fillsMonitor: true, expanded: true });
-      await act(async () => { container.querySelector<HTMLButtonElement>('.monitor-controls [aria-label="Exit full screen"]')!.click(); });
-    }
+    await act(async () => { container.querySelector<HTMLButtonElement>('.monitor-controls [aria-label="Full screen"]')!.click(); });
+    examples.push({ aspect: width / height, markup: container.innerHTML, fillsMonitor: true, expanded: true });
+    await act(async () => { container.querySelector<HTMLButtonElement>('.monitor-controls [aria-label="Exit full screen"]')!.click(); });
   }
   if (process.platform === "darwin") {
     const { checkPlayerLayout } = await import("../../test/playerLayout");
@@ -1114,7 +1112,8 @@ it("uses the full monitor for landscape and fits the picture to the project or s
   vi.spyOn(api, "sourceCache").mockResolvedValue({ state: "ready", fileKey: "source" });
   const expectMonitor = (aspect: number, landscape: boolean) => {
     const monitor = container.querySelector<HTMLElement>(".watch-monitor")!;
-    expect(Number(monitor.style.getPropertyValue("--picture-aspect"))).toBe(aspect);
+    const viewport = container.querySelector<HTMLElement>(".watch-viewport")!;
+    expect(Number(viewport.style.getPropertyValue("--picture-aspect"))).toBe(aspect);
     expect(monitor.hasAttribute("data-landscape")).toBe(landscape);
   };
   const frames = vi.fn<typeof fetch>(() => new Promise(() => {}));

@@ -4,12 +4,12 @@ import { useShallow } from "zustand/react/shallow";
 import { useSearchParams } from "react-router-dom";
 import { ConversationPanel, indexThreadsByRun, useAnswerVisibility, useConversations } from "./Conversations";
 import { cutFrameUrl, timelineFrameUrl } from "../../components/review/thumbs";
-import { UpdatesDialog } from "../../components/shell/UpdateButton";
 import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { appliedReviewChange, makeTimeMap, planPlaybackSegments, timelineDuration, type Change, type CutAssessment, type Note, type TimeRange } from "@scarlet/timeline";
 import { filterBranchReview, editRevisionCount, isAddRequest, isAsideTask, fullRenderContext, isProjectEditTask, isRejectRequest, mapSpotAcrossTimelines, matchesEdit, locatedSpot, requestText, taskSpotRange, threadEditList, type EditRef, type LearningDecision, type Task, type ThreadEdit } from "@scarlet/shared";
-import { useReviewed, useRevising } from "../../components/review/threadEditState";
+import { reviewBarMarks } from "../../components/review/reviewBarMarks";
+import { useReviewed, useRevising, useThreadEdits } from "../../components/review/threadEditState";
 import { QueueInChat, useRewordingHold, type QueuedRequest } from "../../components/chat/QueueInChat";
 import { useEditPreviewCheckpoint } from "./useEditPreviewCheckpoint";
 import { editReplyTarget, recordEditReview, recordEditReviews } from "../../lib/editReviews";
@@ -37,7 +37,8 @@ import { useReviewTimeline } from "../../components/review/useReviewTimeline";
 import { ExportSheet } from "../../components/review/ExportVideo";
 import { useThreadTimeline } from "../../components/review/useThreadTimeline";
 import { Loading } from "../../components/ui/primitives";
-import { api, errorMessage } from "../../lib/client";
+import { activeDevice, api, errorMessage } from "../../lib/client";
+import { useLocalText } from "../../lib/localChoice";
 import { appLog } from "../../lib/appLog";
 import { clock as clockLabel, compactClockRange, lengthLabel, parseTimestamp, plural, preciseRange, distinctClock } from "../../lib/format";
 import { buildDisplayClock, formatDisplayRange } from "../../lib/timelineDisplayClock";
@@ -59,7 +60,7 @@ import { callNow, carriedCall, carryingVersions, revisedCall } from "../../lib/c
 import { canPreviewMedia } from "../../lib/upload";
 import { useFileDragActive, useFileDropTarget, useSameItems } from "../../lib/uiHooks";
 import { setPlaybackScope, takeUpLatest, useShownCut, type PlaybackScope } from "../../stores/shownCut";
-import { consumeBranchRename, consumePendingBranchSeek, registerCutTimeReader } from "../../stores/versionPlaces";
+import { consumeBranchRename, consumePendingBranchSeek, registerCutTimeReader, savedVersionTime } from "../../stores/versionPlaces";
 import { useAttachmentsStore } from "../../stores/attachments";
 import { useProjectStore } from "../../stores/project";
 import { messageTimestamps, type MessageClock } from "../../lib/messageTimestamps";
@@ -141,6 +142,7 @@ export function Workspace() {
   const { head, timeline } = useShownCut();
   const fps = current.project.settings.fps;
   const approve = useProjectStore(s => s.approve);
+  const showReviewBar = useUiStore(s => s.showReviewBar);
   const setupOpen = useUiStore(s => s.agentSetupOpen);
   const openDraft = useUiStore(s => s.openDraft);
   const uploads = useUploader(current.id);
@@ -172,10 +174,14 @@ export function Workspace() {
   // The cut, edit or call that was open when Scarlet last closed arrives the same way, as ?open=, and is read once too.
   const [reopen, setReopen] = useState(() => search.get("open") ?? undefined);
   useEffect(() => {
-    if (!search.has("panel") && !search.has("open")) return;
+    // The player consumes the whole bookmark in one navigation when it seeks.
+    if (search.has("t") || !["panel", "open", "transcript", "resumeSource"].some(key => search.has(key))) return;
     const rest = new URLSearchParams(search);
     rest.delete("panel");
     rest.delete("open");
+    rest.delete("transcript");
+    rest.delete("resumeSource");
+    rest.delete("sourceTime");
     setSearch(rest, { replace: true });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // What Scarlet opens again by itself at launch doesn't start playing: its card comes back with the video paused on
@@ -230,6 +236,7 @@ export function Workspace() {
   // box to be aimed at what's open again.
   const [aimAgain, setAimAgain] = useState(0);
   // The request the editor went to, and an edit of it waiting to play once its markers load.
+  const [barTarget, setBarTarget] = useState<{ threadId: string; edit: EditRef; part?: TimeRange }>();
   const [focus, setFocus] = useState<{ threadId: string; changeId?: string; spot?: number; single?: boolean; paused?: boolean }>();
   // The list each request has open in the chat: every edit, or just the ones that need the editor. ↑ and ↓ read it.
   // They are kept across a restart, so the chat comes back as the editor left it.
@@ -245,7 +252,11 @@ export function Workspace() {
   const [rail] = useState(() => new RailStore());
   useEffect(() => () => rail.dispose(), [rail]);
   const railVersion = useSyncExternalStore(rail.subscribe, rail.snapshot, rail.snapshot);
-  const [railOpen, setRailOpen] = useState({ working: false, done: false });
+  const [workingOpen, setWorkingOpen] = useState(false);
+  // ReviewRail keeps an empty section folded. Loading edits or revising its last row
+  // must not erase the editor's choice, and a renamed version keeps its identity.
+  const doneVersion = current.project.branchId ? "id/" + current.project.branchId : "name/" + activeBranch;
+  const [doneOpen, setDoneOpen] = useLocalText(`scarlet.doneOpen.v1/${activeDevice || "local"}/${current.id}/${doneVersion}`);
   const [sendingRevision, setSendingRevision] = useState<string>();
   const captureRevision = useRevisionMotion(sendingRevision);
   const [spotlight, setSpotlight] = useState<{ replyId: string; rows: ReadonlySet<string> }>();
@@ -299,7 +310,6 @@ export function Workspace() {
   const conversations = useConversations([current.id, activeBranch, current.project.branchId],
     conversationThreads, railView.display.sections, threadsByRun, questions);
   const railWorkingCount = railView.display.working + conversations.workingCount;
-  const railDoneCount = railView.display.done + conversations.doneCount + railView.display.sections.low.length;
   const railHasCardActionWorking = railView.display.hasCardActionWorking;
   // Remember if the editor manually folded Working during the current batch, so auto-opening doesn't fight them.
   const workingFoldedByUser = useRef(false);
@@ -307,22 +317,20 @@ export function Workspace() {
     if (railWorkingCount === 0 && pendingRequests.length === 0) workingFoldedByUser.current = false;
   }, [railWorkingCount, pendingRequests.length, current.id]);
   useEffect(() => {
-    if ((railHasCardActionWorking || railWorkingCount > 0) && !workingFoldedByUser.current && !railOpen.working) {
-      setRailOpen(was => was.working ? was : { ...was, working: true });
+    if ((railHasCardActionWorking || railWorkingCount > 0) && !workingFoldedByUser.current && !workingOpen) {
+      setWorkingOpen(true);
     }
-  }, [railHasCardActionWorking, railOpen.working, railWorkingCount]);
+  }, [railHasCardActionWorking, workingOpen, railWorkingCount]);
   useEffect(() => {
     // Keep the source section open if the send fails and its last row returns.
     if (sendingRevision) return;
     const workingEmpty = railWorkingCount === 0 && pendingRequests.length === 0;
-    setRailOpen(was => (was.working && workingEmpty) || (was.done && railDoneCount === 0)
-      ? { ...was, ...(workingEmpty && { working: false }), ...(railDoneCount === 0 && { done: false }) }
-      : was);
-  }, [railWorkingCount, pendingRequests.length, railDoneCount, sendingRevision]);
+    if (workingEmpty) setWorkingOpen(false);
+  }, [railWorkingCount, pendingRequests.length, sendingRevision]);
   // Navigation respects a folded Done, including the safe edits inside it.
   function revealRailSections(sections: RailSection[]) {
     if (!sections.includes("working")) return;
-    setRailOpen(was => was.working ? was : { ...was, working: true });
+    setWorkingOpen(true);
   }
   // One list of every edit is open at a time, so two "Hide" links never stand for one timeline: opening another
   // request's closes it. The list of what needs the editor is a review list, and leaves the others as they are.
@@ -578,7 +586,10 @@ export function Workspace() {
     automatic: true, settingsRevision: current.renderSettingsRevision,
   });
   // A clip chosen in Media plays here. Before there is a cut, show the footage that came in.
-  const [sourceChoice, setSourceChoice] = useState({ id: "", play: false });
+  const [sourceChoice, setSourceChoice] = useState(() => ({
+    id: expandGrid || search.has("open") ? "" : search.get("resumeSource") ?? "",
+    play: false,
+  }));
   // Playing a clip from Media starts it once. It isn't a standing order: once the clip plays, a pause holds when its
   // saved file takes over from the stream, and when Media or Export opens and closes over it.
   useEffect(() => {
@@ -593,12 +604,12 @@ export function Workspace() {
   // over the footage shown before there is a cut. A clip chosen in Media isn't a version.
   const videoLoaded = media.some(m => m.kind === "video" && (m.status ?? "ready") === "ready");
   const versionsShown = (!source || source !== chosenSource) && (!!current.project.head || videoLoaded);
-  const [transcript, setTranscript] = useState(false);
+  const [transcript, setTranscript] = useState(() => !expandGrid && search.get("transcript") === "1");
   const [menuError, setMenuError] = useState("");
   const menuSays = toLearn > 0 ? `${plural(toLearn, "rule")} to review in Learnings` : "";
   // A clip from Media and the cut each keep their own place: the clip opens at its start, not at the cut's time on
   // it, and going back returns the cut to where it was left.
-  const cutPlace = useRef<number>(undefined);
+  const cutPlace = useRef<number>(chosenSource && Number.isFinite(Number(search.get("t"))) ? Math.max(0, Number(search.get("t"))) : undefined);
   function previewSource(id: string, play: boolean) {
     clearSpotlight();
     setQuestionSpot(undefined);
@@ -629,13 +640,15 @@ export function Workspace() {
   const notesMode = !!chosenSource && source === chosenSource;
   const fileNotes = useMemo(() => notesByFile(current.notes), [current.notes]);
   // The tag's × sends the message being written as an edit instead, until it is sent or another file is picked.
-  const [noteAsEdit, setNoteAsEdit] = useState<boolean | Note>(false);
+  const noteDraft = notesMode ? "note/" + chosenSource.id : undefined;
+  const editInstead = useUiStore(s => notesMode && s.noteAsEdit);
+  const noteAsEdit = chosenSource && typeof editInstead === "string"
+    ? fileNotes.get(chosenSource.id)?.find(note => note.id === editInstead) : editInstead === true;
   const [noteSaved, setNoteSaved] = useState<NoteNoticeState>();
   // Saving a note can finish after another file has opened, even after leaving and returning to this file.
   const noteSession = useMemo(() => ({ open: false }), [current.id, activeBranch, chosenSource?.id, notesMode]);
   useLayoutEffect(() => {
     noteSession.open = true;
-    setNoteAsEdit(false);
     setNoteSaved(undefined);
     return () => { noteSession.open = false; };
   }, [noteSession]);
@@ -668,7 +681,8 @@ export function Workspace() {
     if (pendingQuestion && answerDraft) lastAnswer.current = { task: pendingQuestion, key: answerDraft };
     else if (conversation) lastAnswer.current = undefined;
   }, [pendingQuestion, answerDraft, conversation]);
-  const draftThread = conversationQuestion ? answerDraft : followUpDraft ?? replyTo;
+  // An unfinished note stays with its raw file. It must never reopen as a request or an answer.
+  const draftThread = noteDraft ?? (conversationQuestion ? answerDraft : followUpDraft ?? replyTo);
   function closeConversation() {
     if (!conversation || useUiStore.getState().speaking) return;
     setRewording(undefined);
@@ -998,6 +1012,7 @@ export function Workspace() {
     setAimAgain(n => n + 1);
   }
   function openEdit(thread: Thread, ref: EditRef, from?: string, single?: boolean) {
+    setBarTarget(undefined);
     const paused = openingPaused.current;
     const railRow = rail.view().findForEdit(thread.id, ref);
     clearSpotlightIfOutside(railRow);
@@ -1317,6 +1332,11 @@ export function Workspace() {
   const savedResult = useReviewTimeline(current.id, resultVersion, timeline).timeline;
   // Keep (K) records that the edit was reviewed and moves on to the next flagged edit that hasn't been; Revise (R) changes this one.
   const reviewingEdit = shownEdit && shownChange && focusThread ? shownEdit : undefined;
+  const barSelection = barTarget && barTarget.threadId === focusThread?.id && reviewingEdit
+    && editKey(barTarget.edit) === editKey(reviewingEdit) ? barTarget : undefined;
+  // A bookmark can outlive the version it described. Only focus a range that is still on this edit.
+  const selectedPart = barSelection?.part && reviewingEdit?.affected?.find(part =>
+    part.start === barSelection.part?.start && part.end === barSelection.part.end);
   const threadEdits = threadTimeline.edits;
   // The column's row for what is open.
   const openRailRow = (reviewingEdit && focusThread ? railView.findForEdit(focusThread.id, reviewingEdit) : undefined)
@@ -1500,21 +1520,45 @@ export function Workspace() {
   // left. A suggestion's After is a version that isn't the working cut yet, so it has no time to give. The speed
   // they were watching at goes with the place.
   const placeOnCut = () => draftVersion ? undefined : chosenSource ? cutPlace.current : cutKey ? shownAt : usePlayerStore.getState().time;
+  // The review bar opens just one decision, even when its row represents several edits.
+  const editView = barSelection ? selectedPart ? `:bar:${selectedPart.start}:${selectedPart.end}` : ":bar"
+    : threadTimeline.single ? ":single" : "";
   const currentBookmark = openCall && pass ? `call:${pass.id}:${openCall.index}`
-    : reviewingEdit && focusThread ? `edit:${focusThread.id}:${reviewingEdit.changeId}:${reviewingEdit.spot}` : undefined;
+    : reviewingEdit && focusThread ? `edit:${focusThread.id}:${reviewingEdit.changeId}:${reviewingEdit.spot}${editView}` : undefined;
   // Until it has been opened again, what is to be opened is still what was open.
-  const openBookmark = () => currentBookmark ?? reopen;
+  const openBookmark = () => currentBookmark ?? reopen ?? (conversation &&
+    `chat:${conversation.id}:${writingFollowUp ? "follow" : "open"}:${conversations.focus?.row.key ?? ""}`);
   // Open again what was open at the last quit, once its request and its calls are here. One that is gone since, a call
   // decided or a pass applied meanwhile, opens nothing.
   const reviewRead = cutReview.review !== undefined || !!cutReview.error;
+  // An empty column can still be waiting for the engine. Share the row owner's read with the column
+  // so a missing edit stops waiting as soon as the engine confirms it is gone.
+  const rowOwner = reopen?.startsWith("chat:") ? reopen.split(":")[3] : undefined;
+  const { settled: rowRead } = useThreadEdits(current.id, rowOwner ? ordered.find(t => t.id === rowOwner) : undefined);
   useEffect(() => {
     // At launch the project's requests and edits are read a moment after the page is up: until they are, nothing is gone.
     if (!reopen || current.reviewStatus === "loading") return;
-    const [kind, first, second, third] = reopen.split(":");
-    if (kind === "edit") {
+    const [kind, first, second, ...rest] = reopen.split(":");
+    if (kind === "chat" && first && (second === "follow" || second === "open") && !conversation && !currentBookmark && ordered.some(t => t.id === first)) {
+      // A row's own conversation must never fall back to the whole thread if that edit disappeared.
+      const key = rest.join(":");
+      const row = key ? rail.view().display.findByKey(key) : undefined;
+      if (key && !rowRead) return;
+      if (!key || (row && conversations.threadForRow(row)?.id === first)) conversations.select(first, row, second === "follow");
+    } else if (kind === "edit") {
       const thread = threads.find(t => t.id === first);
-      const spot = Number(third);
-      if (thread && second && Number.isInteger(spot)) { quietOpen.current = true; actions.openEdit(thread, { changeId: second, spot }); }
+      const spot = Number(rest[0]);
+      if (thread && second && Number.isInteger(spot)) {
+        quietOpen.current = true;
+        const edit = { changeId: second, spot };
+        const fromBar = rest[1] === "bar";
+        actions.openEdit(thread, edit, undefined, fromBar || rest[1] === "single");
+        if (fromBar) {
+          const start = Number(rest[2]), end = Number(rest[3]);
+          const part = Number.isFinite(start) && Number.isFinite(end) && end >= start ? { start, end } : undefined;
+          setBarTarget({ threadId: thread.id, edit, part });
+        }
+      }
     } else if (kind === "call" && pass && pass.id === first) {
       const call = allCalls.find(a => a.index === Number(second));
       // Its calls are still being read: wait for them.
@@ -1522,12 +1566,14 @@ export function Workspace() {
       if (call) { quietOpen.current = true; actions.listen(pass, call); }
     }
     setReopen(undefined);
-  }, [reopen, current.reviewStatus, pass?.id, allCalls.length, reviewRead]); // eslint-disable-line react-hooks/exhaustive-deps
-  useProjectBookmark(placeOnCut, openBookmark, panel);
+  }, [reopen, current.reviewStatus, pass?.id, allCalls.length, reviewRead, rowRead, railVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  useProjectBookmark(placeOnCut, openBookmark, panel, transcript, notesMode ? chosenSource.id : undefined);
   // Leaving a version saves its place on the working cut so returning restores it, while an unvisited version starts at 0:00.
   const versionCutPlaceRef = useRef<() => number | undefined>(placeOnCut);
   versionCutPlaceRef.current = () => callView ? callView.toWorking.toMedia(usePlayerStore.getState().time) : placeOnCut();
-  useLayoutEffect(() => registerCutTimeReader(() => versionCutPlaceRef.current()), []);
+  useLayoutEffect(() => registerCutTimeReader(() => versionCutPlaceRef.current(), {
+    projectId: current.id, branch: activeBranch, branchId: current.project.branchId,
+  }), [current.id, activeBranch, current.project.branchId]);
   // Active timeline highlight from Scarlet's question: holds while the player is on the working cut and this question is still open.
   const activeQuestionSpot = questionSpot && pinnedQuestionTask && !source && !notesMode && !listening && !reviewingEdit && !suggestion
     && (replyThread?.id === questionSpot.threadId || conversation?.id === questionSpot.threadId)
@@ -1589,6 +1635,7 @@ export function Workspace() {
     : shownEdit?.rejected ? focusAround(shownEdit.at !== undefined ? { start: shownEdit.at, end: shownEdit.at } : shownEdit.range, cutDuration ?? 0, "Rejected", { tone: "kept" })
     // Any other edit is drawn for what it did: a sound fix or a zoom keeps its footage, so After plays it.
     // A doubt Scarlet left is the passage it asks the editor to look at or hear: amber, as what waits on them is.
+    : selectedPart ? focusAround(selectedPart, cutDuration ?? 0, shownEdit?.label, { key: `part:${selectedPart.start}` })
     : reviewRange ? focusAround(reviewRange, cutDuration ?? 0, "Check", { tone: "check" })
     // A moment is drawn across all of its edits, as it plays.
     : editLine ? editUndecided ? { ...editLine, undecided: true } : editLine
@@ -2059,13 +2106,23 @@ export function Workspace() {
     return { edit: { changeId: edit.changeId, spot: edit.spot, ...(threadTimeline.single && { single: true }) },
       ...(named && { name: threadTimeline.selectedMoment ? `${threadTimeline.selectedMoment.edits.length} edits` : tagOf(named) }) };
   };
+  const latestActions = useRef(actions);
+  latestActions.current = actions;
+  const overview = useMemo(() => showReviewBar && timeline && timeline.version === head
+    ? reviewBarMarks({ timeline, media, threads: ordered, reviews: backgroundReview, open: (thread, edit, part) => {
+        latestActions.current.openEdit(thread, edit, undefined, true);
+        setBarTarget({ threadId: thread.id, edit, part });
+      } })
+    : undefined, [showReviewBar, timeline, head, media, ordered, backgroundReview]);
+  // The red mark picks one decision, even when its row groups several edits or is already in Done.
+  const reviewingMark = !!barSelection && !!overview?.some(m => m.edit && editKey(m.edit) === editKey(barSelection.edit));
   /** Keep: a combined row of the column keeps every edit under it. */
   function keepShown() {
     if (!reviewingEdit || !focusThread) return;
-    // Already-kept edits and safe edits already in Done have nothing left to keep.
+    // A card opened from Done itself still has no Keep.
     const railRow = !openMoment ? rail.view().findForEdit(focusThread.id, reviewingEdit) : undefined;
-    if (railRow?.section === "done" || railRow?.section === "low" || !!openMoment) { closeEdit(); return; }
-    const kept = railRow;
+    if (!reviewingMark && (railRow?.section === "done" || railRow?.section === "low" || !!openMoment)) { closeEdit(); return; }
+    const kept = reviewingMark ? undefined : railRow;
     // K reaches the log as a bare key, and the button as "Keep": this says which edit was kept.
     appLog("action", "keep-edit", { edit: shownIndex + 1, of: threadEdits.length, change: reviewingEdit.changeId, flagged: !!reviewingEdit.check || undefined });
     // A combined row across requests keeps all of its underlying edits together.
@@ -2078,7 +2135,7 @@ export function Workspace() {
         } else byThread.set(member.threadId, [member.edit]);
       }
     } else {
-      byThread.set(focusThread.id, editsByRow[shownRow] ?? [reviewingEdit]);
+      byThread.set(focusThread.id, reviewingMark ? [reviewingEdit] : editsByRow[shownRow] ?? [reviewingEdit]);
     }
     const primaryEdits = byThread.get(focusThread.id) ?? [];
     const primaryFresh = notYetKept(current.id, focusThread.id, primaryEdits);
@@ -2108,11 +2165,13 @@ export function Workspace() {
         projectId: current.id, branch: activeBranch, branchId: current.project.branchId,
         threadId: focusThread.id,
         refs: primaryFresh,
+        ...(reviewingMark && { reviewBar: { part: selectedPart } }),
         ...(extraParts.length > 0 && { extraParts }),
         ...undone,
       });
     }
-    moveOnFromShown();
+    if (reviewingMark) closeEdit();
+    else moveOnFromShown();
   }
   /** Next row in the edits column after keeping the open edit. */
   function nextRailAfterKeep(): UnifiedRailRow | undefined {
@@ -2170,8 +2229,6 @@ export function Workspace() {
   // taken back opens its edit again, where it waits on the editor.
   const threadsNow = useRef(threads);
   threadsNow.current = threads;
-  const latestActions = useRef(actions);
-  latestActions.current = actions;
   // A call's Keep or Reject edit is taken back on the pass as it waits now: the call waits on the editor again, or is
   // decided as it was before, and opens on its card. A pass that has gone in holds every cut of it, so ⌘Z says why instead.
   const takeBackCall = async (step: CallStep) => {
@@ -2229,7 +2286,11 @@ export function Workspace() {
     // A Keep, Add or Reject edit moved or closed the card: taken back, the card goes back to the edit it was about.
     const opened = step?.kind === "keep" ? step : step?.kind === "revision" && step.edit && step.threadId ? { threadId: step.threadId, edit: step.edit } : undefined;
     const thread = opened && threadsNow.current.find(t => t.id === opened.threadId);
-    if (opened && thread) latestActions.current.openEdit(thread, opened.edit, undefined, opened.edit.single);
+    if (opened && thread) {
+      const restored = step?.kind === "keep" ? step.reviewBar : undefined;
+      latestActions.current.openEdit(thread, opened.edit, undefined, !!restored || opened.edit.single);
+      if (restored) setBarTarget({ threadId: thread.id, edit: opened.edit, part: restored.part });
+    }
   };
   useUndoShortcut(workspaceActive, current.id, undoKeys);
   const undoFoot = <UndoError projectId={current.id} />;
@@ -2408,15 +2469,15 @@ export function Workspace() {
   const answerEdit = !editAsks || !focusThread ? undefined
     : () => settleAim.current("take");
   const openEditRow = reviewingEdit && focusThread ? railView.findForEdit(focusThread.id, reviewingEdit) : undefined;
-  // Safe edits are already applied in Done — they never offer Keep (or Unkeep).
-  const editAppliedInDone = !!reviewingEdit && !!focusThread && (
+  // Opening a pending red mark offers Keep on the existing card, including for automatically applied edits.
+  const editAppliedInDone = !reviewingMark && !!reviewingEdit && !!focusThread && (
     openEditRow ? openEditRow.section === "low" || (openEditRow.section === "done" && !!openEditRow.safeEdit)
       : hereStop?.place === "optional" || (!reviewingEdit.check && !reviewingEdit.marker
         && !decidedCallEditKeys.has(editKey(reviewingEdit))
         && !(shownChange && (shownChange.appliedReview || shownChange.approvedSpots)))
   );
   // Keep on an edit that is already Done's has nothing left to keep, so the card doesn't offer it there.
-  const editAlreadyKept = !editAppliedInDone && !!reviewingEdit && !!focusThread && (!openMoment || reviewed(reviewingEdit))
+  const editAlreadyKept = !reviewingMark && !editAppliedInDone && !!reviewingEdit && !!focusThread && (!openMoment || reviewed(reviewingEdit))
     && openEditRow?.section === "done";
   const editCard = reviewingEdit && !reviewingEdit.rejected && shownChange && focusThread && (!editSentBack || !!editAsks)
     ? <AppliedEditCard projectId={current.id} focusThread={focusThread} reviewingEdit={cardEdit ?? reviewingEdit}
@@ -2618,7 +2679,7 @@ export function Workspace() {
     // The message moves with the aim: nothing of it is left behind for the request it was on.
     if (carry) { ui.setAgentContext(null); ui.setAgentDraft(""); }
     countAim();
-    openDraft(current.id, aim.thread?.id);
+    openDraft(current.id, noteDraft ?? aim.thread?.id);
     const box = useUiStore.getState();
     aimForItem.current = !!aim.target;
     setReplyTo(aim.thread?.id);
@@ -3349,6 +3410,14 @@ export function Workspace() {
   // Renaming the active version keeps its playhead and open workspace state.
   const branchScope = useRef({ projectId: current.id, branch: activeBranch, branchId: current.project.branchId, head: current.project.head });
   const clampRestored = useRef<{ branch: string; time: number } | undefined>(undefined);
+  // Returning from the library has no bookmark in the address. A link, a restored tab or a grid has its own time.
+  useLayoutEffect(() => {
+    if (expandGrid || chosenSource || ["t", "note", "open", "resumeSource"].some(key => search.has(key))) return;
+    const time = savedVersionTime({ projectId: current.id, branch: activeBranch, branchId: current.project.branchId });
+    if (!time) return;
+    player.seek(time, true);
+    clampRestored.current = { branch: activeBranch, time };
+  }, [current.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
     const prev = branchScope.current;
     if (prev.projectId === current.id && prev.branch === activeBranch && prev.branchId === current.project.branchId) {
@@ -3363,7 +3432,7 @@ export function Workspace() {
     }
     clampRestored.current = undefined;
     rail.resetLinger();
-    setRailOpen({ working: false, done: false });
+    setWorkingOpen(false);
     clearSpotlight();
     setQuestionSpot(undefined);
     leftCut.current = undefined;
@@ -3527,7 +3596,7 @@ export function Workspace() {
       const box = useUiStore.getState();
       if (box.agentDraft.trim() || box.speaking || rewordingItem) return;
       setNoteSaved(undefined);
-      setNoteAsEdit(note);
+      useUiStore.setState({ noteAsEdit: note.id });
       box.setAgentContext({ clipIds: note.clipIds, time: note.time, end: note.end, mediaId: note.mediaId, version: head ?? undefined });
       box.setAgentDraft(text);
       box.focusComposer();
@@ -3611,7 +3680,7 @@ export function Workspace() {
       setSendingRevision(row?.key);
       if (row) {
         workingFoldedByUser.current = false;
-        setRailOpen(was => was.working ? was : { ...was, working: true });
+        setWorkingOpen(true);
       }
     },
     welcome: !ordered.length && media.length > 0,
@@ -3643,11 +3712,16 @@ export function Workspace() {
       }
       workingFoldedByUser.current = false;
       setSelectedPendingSpot(cur => ({ taskId: task.id, keepView: true, openCount: (cur?.openCount ?? 0) + 1 }));
-      setRailOpen(was => was.working ? was : { ...was, working: true });
-    }, onSent: () => { setQuestionSpot(undefined); setNoteAsEdit(false); sentOnAim(); },
+      setWorkingOpen(true);
+    }, onSent: () => {
+      if (notesMode && !noteSession.open) return;
+      setQuestionSpot(undefined);
+      if (notesMode) useUiStore.setState({ noteAsEdit: undefined });
+      sentOnAim();
+    },
     fromNote: notesMode && typeof noteAsEdit === "object" ? noteAsEdit : undefined,
     notes: takingNotes && chosenSource ? { mediaId: chosenSource.id, name: chosenSource.name,
-      onEditInstead: () => setNoteAsEdit(true),
+      onEditInstead: () => useUiStore.setState({ noteAsEdit: true }),
       onSaved: (note: Note, text: string) => { if (noteSession.open) setNoteSaved({ note, text }); } } : undefined,
     // The box carries a tag naming the cut or edit it revises, or the point a new edit is about. Taking the tag off
     // makes the message a new edit about the whole video.
@@ -3801,7 +3875,7 @@ export function Workspace() {
             list={listOf(thread.id)}
             askingRowKey={askedInfo?.rowKey} showStages={conversation?.id === thread.id}
             conversationFocus={conversation?.id === thread.id ? conversations.focus : undefined}
-            reportReviewMarkers={showOtherFlags && thread.id !== focusThread?.id && thread.id !== passThread?.id
+            reportReviewMarkers={showReviewBar || (showOtherFlags && thread.id !== focusThread?.id && thread.id !== passThread?.id)
               ? reportReviewMarkers : undefined} />
         </div>
       ))
@@ -3839,9 +3913,10 @@ export function Workspace() {
       threadForRow: conversations.threadForRow,
       callTime: actions.callTime,
     }}
-    open={railOpen} onOpen={(section, open) => {
-      if (section === "working") workingFoldedByUser.current = !open;
-      setRailOpen(was => ({ ...was, [section]: open }));
+    open={{ working: workingOpen, done: doneOpen === "1" }} onOpen={(section, open) => {
+      if (section === "done") return setDoneOpen(open ? "1" : null);
+      workingFoldedByUser.current = !open;
+      setWorkingOpen(open);
     }}
     selected={reviewingEdit ? editKey(reviewingEdit) : listening ? `call/${listening.index}` : activePendingSpot ? `spot/${activePendingSpot.task.id}` : undefined}
     spotlightRows={spotlight?.rows} quietWorking={quietWorking}
@@ -3871,7 +3946,8 @@ export function Workspace() {
           reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0}>
           <SimpleHeader projectName={current.project.name} importing={importing} importFailed={importFailed}
             threadInput={conversation ? conversationQuestion ? "answer" : "reply" : replyThread ? activeAskedTask ? "answer" : "reply" : undefined} menuSays={menuSays} toLearn={toLearn}
-            transcript={transcript} setTranscript={setTranscript} setPanel={setPanel} openLearnings={() => { setLearnFocus(undefined); setPanel("learnings"); }}
+            transcript={transcript} escClosesTranscript={escClosesTranscript && !hasMarkedRange} setTranscript={setTranscript}
+            setPanel={setPanel} openLearnings={() => { setLearnFocus(undefined); setPanel("learnings"); }}
             exportReady={exportReady} />
           {sampleProject && !notesMode && <SampleProjectStart key={current.id} notice={notice} local={local}
             firstProject={projectListReady && projectListCount === 1} />}
@@ -3929,6 +4005,7 @@ export function Workspace() {
           {/* An applied cut plays on the version before it, where the working cut's times don't hold, and a suggestion's
               dots are all its own: neither has dots beside its band. */}
           <CutPreview simple={{ markReview, seekFromMessage, typedTimes, displayClock, expandedCut, hasTopHeader: notesMode,
+            reviewBarMarks: onWorkingClock || displayClock || expandedCut || previewVersion === head ? overview : undefined,
             notice: notesMode ? <NoteSavedNotice saved={noteSaved} boxBusy={written || speaking || !!rewordingItem} onEditInstead={saved => void editInsteadOfNote(saved)} onBackToEdit={backToVideo} onDone={() => setNoteSaved(undefined)} />
               : afterFallback && !source ? <div className="cut-fallback-notice" role="status">
                 <span>{afterSource?.version === head
@@ -3961,7 +4038,7 @@ export function Workspace() {
                 ? { key: callPlaybackKey(listening.index, callTimeline.version), start: audition.start, side: listening.side,
                   beforeWindow: preparedCall?.before.window, afterWindow: preparedCall?.after.window,
                   beforeFile: preparedCall?.before.file, afterFile: preparedCall?.after.file } : undefined,
-            onGap: hearInBefore, onBand, cutAdjust, onPick: pickPoint, onRange: markRange, holdPassage: cutWaits, reviewRange,
+            onGap: hearInBefore, onBand, cutAdjust, onPick: pickPoint, onRange: markRange, holdPassage: cutWaits, reviewRange: selectedPart ?? reviewRange,
             questionPassage: activeQuestionSpot ? { key: `${activeQuestionSpot.taskId}:${activeQuestionSpot.range.start}-${activeQuestionSpot.range.end}:${activeQuestionSpot.take}`, range: activeQuestionSpot.range } : undefined,
             ...(openContinuousBroll && { editSection: { range: openContinuousBroll.range, beforeChange: openContinuousBroll.beforeChange } }), heard: heardPick, quiet: quietOpen, versions: versionsShown, onVersionSwitched: () => { setFocus(undefined); } }} threadView={playerView}
             workingCache={workingCache} draftVersion={previewVersion} draft={previewTimeline}
@@ -3978,7 +4055,6 @@ export function Workspace() {
     </main>
     {panel === "media" && <MediaDrawer uploads={uploads} notice={local ? undefined : notice} openId={notesMode ? chosenSource!.id : undefined}
       onPlay={id => previewSource(id, true)} onClose={() => setPanel(null)} />}
-    {panel === "updates" && <UpdatesDialog onClose={() => setPanel(null)} />}
     {panel === "export" && <ExportSheet hasCut={hasCut} initialRange={exportRange} onClose={() => { setPanel(null); setExportRange(undefined); }} />}
   </>;
   return <ReviewRailContext.Provider value={rail}><AimHostContext.Provider value={aimHost}><EditHoverContext.Provider value={hoveredEdit}>

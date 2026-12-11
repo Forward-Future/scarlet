@@ -9,6 +9,8 @@ import {
 } from "@scarlet/shared";
 import { appLog, errorName } from "../../lib/appLog";
 import { activeDevice, api, errorMessage } from "../../lib/client";
+import { trackSave } from "../../lib/pendingSaves";
+import { useLocalText } from "../../lib/localChoice";
 import { desktop } from "../../lib/desktop";
 import { PICTURE_DONE } from "../../lib/exportJobs";
 import { fmtBytes, pct, remainingTimeLabel } from "../../lib/format";
@@ -77,14 +79,17 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
   const [chapterResult, setChapterResult] = useState<{
     projectId: string; version: string; response?: YouTubeChaptersResponse; error?: string;
   }>();
-  const [editedDescription, setEditedDescription] = useState<{ projectId: string; text: string }>();
-  const [title, setTitle] = useState(() => project.name.trim().slice(0, 100));
+  // Only the editor's words are a draft. Rebuild automatic chapters and require fresh publication consent.
+  const draftKey = `scarlet.youtubeDraft.v1/${current.id}/${project.branchId ?? project.branch ?? "main"}`;
+  const [editedDescription, setDescription] = useLocalText(draftKey + "/description");
+  const [editedTitle, setTitle] = useLocalText(draftKey + "/title");
+  const title = (editedTitle ?? project.name.trim()).slice(0, 100);
   const forVersion = chapterResult?.projectId === current.id && chapterResult.version === version ? chapterResult : undefined;
   const chapters = forVersion?.response?.chapters ?? [];
   const chaptersText = forVersion?.response?.chaptersText ?? "";
   const chaptersError = forVersion?.error ?? "";
-  const manualDescription = editedDescription?.projectId === current.id;
-  const description = manualDescription ? editedDescription.text : chaptersText;
+  const manualDescription = editedDescription !== null;
+  const description = editedDescription?.slice(0, 5000) ?? chaptersText;
   const loadChapters = local && !uploading && !doneCurrent && hasCut && duration > 0 && !!version && !forVersion?.response;
   const loadingChapters = loadChapters && !chaptersError;
   const [visibility, setVisibility] = useState<YouTubeVisibility>("private");
@@ -132,9 +137,13 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
   const ready = local && hasCut && duration > 0 && !!version && connected && !uploading && !submitBusy
     && (!loadingChapters || manualDescription);
 
-  const onDescriptionChange = (value: string) => {
-    setEditedDescription({ projectId: current.id, text: value });
-  };
+  useEffect(() => {
+    if (doneCurrent) {
+      setTitle(null);
+      setDescription(null);
+      setVisibility("private");
+    }
+  }, [doneCurrent, draftKey]);
 
   const connectYouTube = async () => {
     if (!local || uploading || submitBusy) return;
@@ -174,14 +183,14 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
     setSubmitBusy(true);
     setSubmitError("");
     try {
-      const { upload: job } = await api.youtubePublish(current.id, {
+      const { upload: job } = await trackSave(api.youtubePublish(current.id, {
         version,
         expectedChannelId: status.channel?.id,
         title: cleanTitle,
         description,
         visibility,
         quality: "delivery",
-      });
+      }));
       applyUpload(job);
     } catch (err) {
       setSubmitError(errorMessage(err));
@@ -226,7 +235,7 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
     title,
     setTitle,
     description,
-    setDescription: onDescriptionChange,
+    setDescription,
     visibility,
     setVisibility,
     connectBusy,

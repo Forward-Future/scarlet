@@ -199,6 +199,9 @@ importers:
       '@scarlet/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      json5:
+        specifier: 2.2.3
+        version: 2.2.3
       ws:
         specifier: ^8.18.0
         version: 8.23.1

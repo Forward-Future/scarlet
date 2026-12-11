@@ -113,8 +113,9 @@ export function decidedPassCalls(
   keptCalls?: KeptCallRanges,
 ) {
   const decidedCallEditKeys = new Set<string>();
+  const humanCallEditKeys = new Set<string>();
   const decidedCallRows: DecidedCallRow[] = [];
-  if (!thread) return { decidedCallEditKeys, decidedCallRows };
+  if (!thread) return { decidedCallEditKeys, humanCallEditKeys, decidedCallRows };
   // A rejected call's stand-in is no edit a call could have made.
   const rejected = listedRejected.filter(e => rejectedCallIndex(e) === undefined);
   for (const change of thread.changes) {
@@ -143,6 +144,7 @@ export function decidedPassCalls(
       }
       if (matched) {
         decidedCallEditKeys.add(editKey(matched));
+        if (!choice.automatic) humanCallEditKeys.add(editKey(matched));
         continue;
       }
       const cutReason = change.cutReasons?.[choice.index];
@@ -167,7 +169,7 @@ export function decidedPassCalls(
       });
     }
   }
-  return { decidedCallEditKeys, decidedCallRows };
+  return { decidedCallEditKeys, humanCallEditKeys, decidedCallRows };
 }
 
 /**

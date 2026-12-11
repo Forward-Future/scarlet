@@ -6,6 +6,7 @@ import type { Ctx } from "../context.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { badRequest, forbidden } from "../errors.js";
 import { refuseHeadlessPath } from "../headless.js";
+import { mediaPreferenceChoices } from "../services/mediaPreferences.js";
 import { settingsLine } from "../services/machine.js";
 import { sampleProjectThreadId } from "../services/sampleProject.js";
 import { PROJECT_EDIT_KINDS } from "../services/tasks.js";
@@ -58,6 +59,8 @@ export function settingsRoutes(ctx: Ctx) {
       ...!transcriptionAvailable && { transcriptionIssue: await transcriptionIssue(ctx) } });
   });
 
+  r.get("/settings/media-choices", async c => c.json(await mediaPreferenceChoices(ctx)));
+
   r.get("/settings/local-model", async (c) => c.json(await localRuntimeStatus(ctx)));
 
   r.get("/settings/video-folders", async (c) => {
@@ -67,6 +70,9 @@ export function settingsRoutes(ctx: Ctx) {
 
   r.patch("/settings", async (c) => {
     const patch = await jsonBody(c, z.record(z.unknown()));
+    if (c.var.standalone && Object.keys(patch).some(k => !["talkingToYou", "checkIn", "learningChecks"].includes(k))) {
+      throw forbidden("Use settings_update to request media preferences with the editor’s approval.");
+    }
     if ("dialogue" in patch) throw badRequest("dialogue_settings_moved", "Dialogue preferences are in your skills now: edit the one that guides the dialogue pass.");
     if ("remoteVideoFolders" in patch) {
       refuseHeadlessPath(ctx);

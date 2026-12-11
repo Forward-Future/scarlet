@@ -435,6 +435,7 @@ it("keeps a sound file dropped on the page for the next message, for Scarlet to 
     const zone = el.querySelector<HTMLElement>(".skill-editor-body[data-file-drop]")!;
     await act(async () => dropTargets.get(zone)!.drop(["/Users/me/whoosh.wav"]));
     expect([...el.querySelectorAll(".composer-file-name")].map(n => n.textContent)).toEqual(["whoosh.wav"]);
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
     // Nothing is made or uploaded until the message is sent.
     expect(create).not.toHaveBeenCalled();
     expect(upload).not.toHaveBeenCalled();
@@ -671,4 +672,21 @@ it("shows import confirmation, parsed rules preview, full rules modal, and Rende
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }
+});
+
+it("keeps an unsent style request when the editor closes and forgets it when cleared", async () => {
+  const reopen = async (before: string, after: string) => {
+    useStyleGuidesStore.setState({ styleGuides: [], status: "ready", error: null });
+    await showEditor("/settings/style-guides/new", async el => {
+      const field = el.querySelector<HTMLTextAreaElement>("textarea")!;
+      expect(field.value).toBe(before);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, after);
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    });
+  };
+  await reopen("", "Try a thinner border");
+  await reopen("Try a thinner border", "");
+  await reopen("", "");
 });

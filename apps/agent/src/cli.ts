@@ -4,9 +4,9 @@
  *
  *   scarlet-agent connect --server URL [--token-file PATH] [--name NAME]
  *   scarlet-agent start                      run the daemon
- *   scarlet-agent auth claude|codex|gemini   sign the CLI in with your subscription (opens the browser)
+ *   scarlet-agent auth claude|codex|gemini|opencode   sign in through the selected CLI
  *   scarlet-agent status                     show detected CLIs
- *   scarlet-agent run --project ID --agent claude|codex|gemini [--model M] "instruction"
+ *   scarlet-agent run --project ID --agent claude|codex|gemini|opencode [--model M] "instruction"
  *
  * Env overrides: SCARLET_SERVER, SCARLET_TOKEN, SCARLET_HOME.
  */
@@ -58,9 +58,9 @@ const USAGE = `scarlet-agent <command>
   connect --server URL [--token-file PATH] [--name NAME]
                                    use the destination engine's private token file or SCARLET_TOKEN
   start                            run the host daemon (claims tasks, runs your CLIs)
-  auth    claude|codex|gemini      sign in with your Claude, ChatGPT or Google account (opens the browser)
+  auth    claude|codex|gemini|opencode      sign in through the selected CLI
   status                           show detected agent CLIs
-  run     --project ID --agent claude|codex|gemini [--model M] "instruction"
+  run     --project ID --agent claude|codex|gemini|opencode [--model M] "instruction"
                                    ask the engine for one request and run it here
 `;
 
@@ -95,16 +95,17 @@ async function cmdConnect(flags: Record<string, string>): Promise<void> {
 const SIGN_IN: Record<string, { bin: string; args: string[]; label: string; installHint: string }> = {
   claude: { bin: "claude", args: ["auth", "login", "--claudeai"], label: "Claude Pro/Max subscription", installHint: "npm i -g @anthropic-ai/claude-code" },
   codex: { bin: "codex", args: ["login"], label: "ChatGPT plan", installHint: "npm i -g @openai/codex" },
+  opencode: { bin: "opencode", args: ["auth", "login"], label: "OpenCode provider", installHint: "https://opencode.ai/docs/" },
   gemini: { bin: "agy", args: ["acp", "--login", "--disable-telemetry"], label: "Google account", installHint: "curl -fsSL https://antigravity.google/cli/install.sh | bash" },
 };
 
 async function cmdAuth(positional: string[]): Promise<void> {
   const agent = positional[0] ?? "claude";
   const sign = SIGN_IN[agent];
-  if (!sign) throw new Error(`usage: scarlet-agent auth claude|codex|gemini`);
+  if (!sign) throw new Error(`usage: scarlet-agent auth claude|codex|gemini|opencode`);
   const bin = await findOnPath(sign.bin);
   if (!bin) throw new Error(`${sign.bin} is not installed (${sign.installHint})`);
-  console.log(`Signing in to ${agent} with your ${sign.label}. A browser window will open…`);
+  console.log(agent === "opencode" ? "Choose a provider in OpenCode." : `Signing in to ${agent} with your ${sign.label}. A browser window will open…`);
   // An API key in the environment would make the CLI skip the subscription flow.
   const env = { ...stripVars(process.env, apiKeyVars(agent)), ...CLI_TELEMETRY_OFF };
   const useShell = needsCmdShell(bin);

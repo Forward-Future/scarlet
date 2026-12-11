@@ -12,7 +12,7 @@ use crate::engine::EngineLaunch;
 
 /// Subscriptions only: omit quota when a provider is signed in via API key or not signed in.
 pub(super) fn is_quota_eligible(agent: &AgentAvailability) -> bool {
-    CLI_AGENTS.contains(&agent.id.as_str())
+    CLI_AGENTS.contains(&agent.id.as_str()) && agent.id != "opencode"
         && agent.installed
         && agent.logged_in != Some(false)
         && agent.auth.as_deref() != Some("api_key")
@@ -146,7 +146,7 @@ impl McpLauncher {
                     if let Some(a) = agents.iter_mut().find(|a| a.id == id) {
                         if a.logged_in.is_none() {
                             a.logged_in = Some(true);
-                            if a.auth.is_none() {
+                            if a.auth.is_none() && id != "opencode" {
                                 a.auth = Some(detect::SUBSCRIPTION.into());
                             }
                         }

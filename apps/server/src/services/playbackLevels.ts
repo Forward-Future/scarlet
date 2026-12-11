@@ -34,9 +34,9 @@ function measuredSources(project: Project, timeline: Timeline) {
  * the measurement finishes between fragments. A new stream checks the shared disk cache again. */
 export class PlaybackLevels {
   private readonly streams = new Map<string, Promise<boolean>>();
-  private readonly waiting = new Map<string, { ready: boolean; signal: AbortSignal; run(): Promise<void> }>();
-  private active?: string;
-  private lowMemory = false;
+  private readonly waiting = new Map<string, { projectId: string; ready: boolean; signal: AbortSignal; run(signal: AbortSignal): Promise<void> }>();
+  private active?: { key: string; stop: AbortController };
+  private paused = false;
   /** Mixes that failed, by `mixKey`: the files they read (`inputs`), how often in a row, and when to try again. */
   private readonly failed = new Map<string, { inputs: string; tries: number; until: number }>();
 
@@ -72,10 +72,10 @@ export class PlaybackLevels {
 
     // Only one background mix at a time. Keep recent review versions, independent of the
     // lifetime of a single seek, and stop on pause, trash or shutdown.
-    const signal = AbortSignal.any([ctx.shutdown, ctx.mediaSignal(header.id)]);
+    const lifetime = AbortSignal.any([ctx.shutdown, ctx.mediaSignal(header.id)]);
     const pending = this.waiting.get(key);
-    if (!signal.aborted && this.active !== key && (!pending || pending.signal.aborted)) {
-      const run = async () => {
+    if (!lifetime.aborted && this.active?.key !== key && (!pending || pending.signal.aborted)) {
+      const run = async (signal: AbortSignal) => {
         if (signal.aborted) return;
         try {
           await ctx.track(editorFirst.run(() => true, () =>
@@ -90,7 +90,7 @@ export class PlaybackLevels {
           ctx.log(`[render] background loudness failed (tries again in ${Math.round(wait / 60_000)} min): ${errorMessage(error)}`);
         }
       };
-      rememberLast(this.waiting, key, { ready: false, signal, run }, 8);
+      rememberLast(this.waiting, key, { projectId: header.id, ready: false, signal: lifetime, run }, 8);
     }
     return true;
   }
@@ -104,22 +104,26 @@ export class PlaybackLevels {
     this.start();
   }
 
-  /** A temporary mix already plays, so a new whole-video measurement can wait for room. */
-  pauseForMemory(low: boolean) {
-    if (low === this.lowMemory) return;
-    this.lowMemory = low;
-    if (!low) this.start();
+  /** Keep playing on temporary levels. Only interrupt an active mix at critical pressure. */
+  pauseForMemory(low: boolean, diskCritical = false, criticalMemory = false) {
+    this.paused = low || diskCritical || criticalMemory;
+    if (diskCritical || criticalMemory) this.active?.stop.abort();
+    if (!this.paused) this.start();
   }
 
   private start() {
-    if (this.active || this.lowMemory) return;
-    const next = [...this.waiting].find(([, job]) => job.ready);
+    if (this.active || this.paused) return;
+    const next = [...this.waiting].find(([, job]) => job.ready && !job.signal.aborted);
     if (!next) return;
     const [key, job] = next;
+    if (!this.ctx.renders.canStartCache(job.projectId)) return;
     this.waiting.delete(key);
-    this.active = key;
-    void job.run().finally(() => {
+    const stop = new AbortController();
+    this.active = { key, stop };
+    void job.run(AbortSignal.any([job.signal, stop.signal])).finally(() => {
       this.active = undefined;
+      // A pressure stop keeps the request. Media pause, project removal and shutdown still end it.
+      if (stop.signal.aborted && !job.signal.aborted) rememberLast(this.waiting, key, job, 8);
       this.start();
     });
   }

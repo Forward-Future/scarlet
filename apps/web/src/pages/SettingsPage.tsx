@@ -1,7 +1,10 @@
 import { SettingsSearch } from "./SettingsSearch";
+import { NarrationConnection } from "../components/connectors/NarrationConnection";
 import { DriveConnection } from "../components/connectors/DriveConnection";
 import { ImportExportSettings } from "./ImportExportSettings";
 import { SettingsRevision } from "../components/shell/useServerSetting";
+import { Changelog } from "../components/shell/Changelog";
+import { UpdateSettings } from "../components/shell/UpdateSettings";
 import { AboutSettings } from "../components/shell/AboutSettings";
 import { AlphaSettings } from "../components/shell/AlphaSettings";
 import { CheckInSettings } from "../components/shell/CheckInSettings";
@@ -14,17 +17,19 @@ import { TalkingToYouSettings } from "../components/shell/TalkingToYouSettings";
 import { LinkedDevicesSettings } from "../components/shell/LinkedDevicesSettings";
 import { LocalModelNotice, TranscriptionGuide, useLocalModelStatus, useNeedsCrisperSetup } from "../components/shell/LocalModelNotice";
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
+import { ReviewBarSettings } from "../components/shell/ReviewBarSettings";
 import { RequestsAtOnceSettings } from "../components/shell/RequestsAtOnce";
 import { StorageSettings } from "../components/shell/StorageSettings";
 import { AllMediaSettings } from "../components/shell/AllMediaSettings";
 import { UsageSettings } from "../components/shell/UsageSettings";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
-import { useUpdateMenu } from "../components/shell/UpdateButton";
+import { UpdateShortcut, useUpdateMenu } from "../components/shell/UpdateButton";
 import { useEffect, useRef, useState } from "react";
 import { selectedLocalModel, type LocalTranscriptionModel, type ServerSettings } from "@scarlet/shared";
 import { errorMessage } from "../lib/client";
 import { devicesAvailable, useDeviceList } from "../lib/linkedDevices";
-import { computerApi } from "../lib/computerApi";
+import { sameComputer } from "../lib/computerApi";
+import { readSettings, saveSettings } from "../lib/settingsSaves";
 import { desktop } from "../lib/desktop";
 import { useBeforeUnloadGuard, useEscapeToLeave } from "../lib/uiHooks";
 import { Link, Navigate, Outlet, useBlocker, useLocation, useMatch, useNavigate } from "react-router-dom";
@@ -89,19 +94,24 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
   const localStatus = useLocalModelStatus(busy ? undefined : settings?.transcription);
   const showCrisperSetup = useNeedsCrisperSetup(localStatus);
 
-  const show = (next: ServerSettings) => {
-    setSettings(next);
-    if (next.alphaFeatures) useUiStore.getState().setAlphaFeatures(next.alphaFeatures);
-  };
+  const current = sameComputer();
   const load = () => {
     // A retry starts clean, so the failure leaves the page once the settings arrive.
     setError(null);
-    return computerApi()
-      .settings()
-      .then((r) => show(r.settings))
+    return readSettings()
+      .then(({ settings }) => {
+        if (!current()) return;
+        setSettings(settings);
+        if (settings.alphaFeatures) useUiStore.getState().setAlphaFeatures(settings.alphaFeatures);
+      })
       .catch((e) => setError(errorMessage(e)));
   };
-  useEffect(() => void load(), []);
+  useEffect(() => {
+    const refresh = () => void load();
+    refresh();
+    window.addEventListener("scarlet:media-preferences", refresh);
+    return () => window.removeEventListener("scarlet:media-preferences", refresh);
+  }, []);
 
   const tr = settings?.transcription;
   const localModel = tr ? (tr.localModel ?? localStatus?.selected ?? selectedLocalModel(tr)) : "whispercpp";
@@ -148,7 +158,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
     setSaveError("");
     setBusy(true);
     try {
-      const r = await computerApi().updateSettings({
+      const r = await saveSettings({
         transcription: {
           ...tr,
           localModel: "custom",
@@ -156,7 +166,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
           whisperCppPath: clearable(customValue("whisperCppPath").trim() || undefined),
         },
       });
-      show(r.settings);
+      setSettings(r.settings);
       setCustomDraft({});
       return true;
     } catch (e2) {
@@ -173,8 +183,8 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
     setBusy(true);
     setSavingImmediate(true);
     try {
-      const r = await computerApi().updateSettings(wire);
-      show(r.settings);
+      const r = await saveSettings(wire);
+      setSettings(r.settings);
     } catch (e2) {
       setSettings(previous);
       setSaveError(errorMessage(e2));
@@ -333,6 +343,7 @@ const tabGroups = [
   [
     { id: "usage", label: "Usage", to: "/settings#usage" },
     { id: "advanced", label: "Advanced", to: "/settings#advanced" },
+    { id: "updates", label: "Updates", to: "/settings#updates" },
     { id: "about", label: "About", to: "/settings#about" },
   ],
 ] as const;
@@ -355,6 +366,11 @@ export function SettingsPage() {
   const styleGuides = stylesMatch || legacyStylesMatch;
   const learn = useMatch("/settings/learn");
   const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    const refresh = () => setRevision(n => n + 1);
+    window.addEventListener("scarlet:media-preferences", refresh);
+    return () => window.removeEventListener("scarlet:media-preferences", refresh);
+  }, []);
   useEffect(() => {
     const selector = target ?? (hash === "#import-export" || hash === "#hosts" || hash === "#parallel" ? hash : null);
     const container = page.current;
@@ -406,7 +422,7 @@ export function SettingsPage() {
   const attention: Record<string, { label: string; ok?: boolean } | undefined> = {
     media: ffmpegMissing ? { label: "FFmpeg isn’t installed" } : undefined,
     tools: skillConflict ? { label: skillConflict } : undefined,
-    about: updates.tone === "ok" ? { label: updates.title, ok: true }
+    updates: updates.tone === "ok" ? { label: updates.title, ok: true }
       : updates.tone === "warn" ? { label: updates.title } : undefined,
   };
   const skillsUnread = useSkillsStore(s => s.status === "idle");
@@ -463,7 +479,7 @@ export function SettingsPage() {
           <div ref={page} className="page-wrap settings-page space-y-5">
             <header className="page-heading" data-tauri-drag-region="deep">
               <h2 className="settings-section-title">{current.label}</h2>
-              <WindowActions inSettings hideUpdates={tab === "about"} />
+              <WindowActions inSettings updates={tab === "updates" ? null : <UpdateShortcut updates={updates} />} />
             </header>
             {tab === "general" && (
               <>
@@ -473,6 +489,7 @@ export function SettingsPage() {
                   <CheckInSettings />
                   <LearningSettings />
                 </SettingsRevision.Provider>
+                <ReviewBarSettings />
                 <ImportExportSettings onChanged={() => setRevision(n => n + 1)} />
               </>
             )}
@@ -480,12 +497,12 @@ export function SettingsPage() {
             {tab === "models" && (
               <>
                 <ModelSettings />
-                <TaskModelsSettings />
+                <SettingsRevision.Provider value={revision}><TaskModelsSettings /></SettingsRevision.Provider>
                 <ProviderSettings />
                 <YouTubeSettings />
               </>
             )}
-            {tab === "connectors" && <DriveConnection />}
+            {tab === "connectors" && <><DriveConnection /><NarrationConnection /></>}
             {tab === "media" && (
               <>
                 <FfmpegSetupCard />
@@ -510,6 +527,10 @@ export function SettingsPage() {
                 <StorageSettings />
               </div>
             )}
+            {tab === "updates" && <>
+              <UpdateSettings />
+              <Changelog />
+            </>}
             {tab === "about" && <AboutSettings />}
             {tab === "advanced" && (
               <>

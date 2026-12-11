@@ -1,10 +1,10 @@
 import { activeDevice } from "../../lib/client";
 import { isDesktop } from "../../lib/desktop";
 import { useProblemReport } from "../../lib/problemReportStore";
-import { REPORT_PROBLEM_BINDING, shortKeyLabel } from "../../stores/shortcuts";
+import { OPEN_SETTINGS_BINDING, REPORT_PROBLEM_BINDING, shortKeyLabel } from "../../stores/shortcuts";
 import { cachedComputer } from "../../lib/linkedDevices";
 import { ComputerIcon, ConnectedDot } from "../../components/ui/ComputerIcon";
-import { useContext, useState, type Dispatch, type SetStateAction } from "react";
+import { useContext, type Dispatch, type SetStateAction } from "react";
 import { Link } from "react-router-dom";
 import { UpdateShortcut, useUpdateMenu } from "../../components/shell/UpdateButton";
 import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
@@ -31,6 +31,7 @@ interface SimpleHeaderProps {
   menuSays: string;
   toLearn: number;
   transcript: boolean;
+  escClosesTranscript: boolean;
   setTranscript: Dispatch<SetStateAction<boolean>>;
   setPanel: Dispatch<SetStateAction<Panel>>;
   openLearnings: () => void;
@@ -58,20 +59,23 @@ export function SimpleHeader(props: SimpleHeaderProps) {
   </header>;
 }
 
+function MenuShortcut({ label }: { label: string }) {
+  return <span className="menu-value pl-0! text-[11px]" aria-hidden>{label}</span>;
+}
+
 /**
  * Isolated so ticking export progress only re-renders the ⋯ button (and menu rows when open), never the chat, Media
  * button, or video player.
  */
-function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, setPanel, openLearnings, exportReady }: SimpleHeaderProps) {
+function MoreMenu({ projectName, menuSays, toLearn, transcript, escClosesTranscript, setTranscript, setPanel, openLearnings, exportReady }: SimpleHeaderProps) {
   const exportStatus = useExportStatus();
   const exportWarning = useExportWarning();
 
   const skillConflict = useSkillConflict();
 
   const updates = useUpdateMenu();
-  const [updatesPopoverOpen, setUpdatesPopoverOpen] = useState(false);
   // Only an update ready to install steps out beside ⋯; downloading stays quietly in ⋯, while update errors flag ⋯.
-  const updateWarning = !updatesPopoverOpen && updates.tone === "warn" ? updates.error : undefined;
+  const updateWarning = updates.tone === "warn" ? updates.error : undefined;
   const warnings = [menuSays, exportWarning, skillConflict, updateWarning].filter(Boolean) as string[];
   const needsYou = warnings.length > 0;
   const activity = [exportStatus.running ? exportStatus.description ?? exportStatus.status : undefined].filter(Boolean) as string[];
@@ -80,12 +84,9 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, s
   const computer = activeDevice && cachedComputer(activeDevice);
   const connected = useUiStore(s => s.wsStatus === "open");
   const lineProgress = exportStatus.progress;
+  const transcriptShortcut = escClosesTranscript ? shortKeyLabel("Escape") : undefined;
+  const settingsShortcut = shortKeyLabel(OPEN_SETTINGS_BINDING);
   const reportShortcut = isDesktop() ? shortKeyLabel(REPORT_PROBLEM_BINDING) : undefined;
-
-  function openUpdates() {
-    void updates.refresh?.();
-    setPanel("updates");
-  }
 
   const menu = <Dropdown label="More" align="right" width={240} description={summary}
     button={<span className={`btn-icon simple-more${needsYou ? " needs-you" : ""}`} title={summary || "More"}>
@@ -109,13 +110,19 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, s
       <div role="separator" className="my-1 border-t border-line" />
       <MenuItem onClick={() => { close(); openLearnings(); }} title={toLearn ? `${plural(toLearn, "rule")} to review` : undefined}>
         <Icon name="bulb" />Learnings{toLearn > 0 && <span className="menu-dot" role="img" aria-label={`${plural(toLearn, "rule")} to review`} />}</MenuItem>
-      <MenuItem onClick={() => { close(); setTranscript(v => !v); }}><Icon name="diff" />{transcript ? "Hide transcript" : "Transcript"}</MenuItem>
+      <MenuItem onClick={() => { close(); setTranscript(v => !v); }} description={transcriptShortcut}>
+        <Icon name="diff" />{transcript ? "Hide transcript" : "Transcript"}
+        {transcriptShortcut && <MenuShortcut label={transcriptShortcut} />}
+      </MenuItem>
       <MenuItem onClick={() => { close(); setPanel("transitions"); }}><Icon name="transitions" />Transitions</MenuItem>
       <div role="separator" className="my-1 border-t border-line" />
       <MenuItem onClick={() => { close(); useUiStore.getState().setProjectSettingsOpen(true); }}><Icon name="monitor" />Project settings</MenuItem>
-      <MenuItem to={skillConflict ? "/settings/skills" : "/settings"} onClick={close} title={skillConflict}>
-        <Icon name="settings" />App settings{skillConflict && <span className="menu-dot" role="img" aria-label={skillConflict} />}</MenuItem>
-      <MenuItem onClick={() => { close(); openUpdates(); }} title={updates.title} description={updates.title}>
+      <MenuItem to={skillConflict ? "/settings/skills" : "/settings"} onClick={close} title={skillConflict} description={settingsShortcut}>
+        <Icon name="settings" />App settings
+        <MenuShortcut label={settingsShortcut} />
+        {skillConflict && <span className="menu-dot" role="img" aria-label={skillConflict} />}
+      </MenuItem>
+      <MenuItem to="/settings#updates" onClick={close} title={updates.title} description={updates.title}>
         <Icon name="update" />Updates
         {updates.menuValue && <span className={`menu-value${updates.tone === "ok" ? " is-ok" : updates.tone === "warn" ? " is-warn" : ""}`}>{updates.menuValue}</span>}
         {updates.tone === "ok" && <span className="menu-dot is-ok" role="img" aria-label={updates.title} />}
@@ -124,13 +131,13 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, s
       {reportShortcut && <MenuItem aria-label="Report a problem" description={reportShortcut}
         onClick={() => { close(); useProblemReport.getState().show(); }}>
         <Icon name="help" />Report a problem
-        <span className="menu-value pl-0! text-[11px]" aria-hidden>{reportShortcut}</span>
+        <MenuShortcut label={reportShortcut} />
       </MenuItem>}
     </>}
   </Dropdown>;
 
   return <>
-    <UpdateShortcut updates={updates} readyOnly onOpenChange={setUpdatesPopoverOpen} />
+    <UpdateShortcut updates={updates} readyOnly />
     {menu}
   </>;
 }

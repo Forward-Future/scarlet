@@ -47,6 +47,10 @@ export function groupReviewEdits(edits: ThreadEdit[], changes: readonly Change[]
     // shouldn't title it or stretch its preview from the destination to the old location.
     const shown = first.kind === "move" ? parts.filter(e => e.changeId !== first.changeId || !e.beforeCut ||
       e.spot < (byId.get(e.changeId)?.timelineEdits?.length ?? 0)) : parts;
+    row.affected = shown.filter(e => !e.marker && !e.onlyCheck).flatMap(e => e.affected ?? [{
+      start: e.at ?? e.range.start, end: e.at ?? e.range.end, kind: e.beforeCut ? "cut" : e.kind,
+      ...(e.beforeCut && { removedSeconds: e.beforeCut.removed.end - e.beforeCut.removed.start }),
+    }]);
     const labels = unique(shown.map(e => e.label));
     const title = labels.length > 3 ? `${labels.slice(0, 2).join(" + ")} + ${labels.length - 2} more` : labels.join(" + ");
     row.label = title.length <= 180 ? title : `${title.slice(0, 179).trimEnd()}…`;

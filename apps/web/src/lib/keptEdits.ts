@@ -3,6 +3,7 @@ import type { EditRef, KeepEditsRequest, Thread, ThreadEdit } from "@scarlet/sha
 import type { Change } from "@scarlet/timeline";
 import { appLog, errorName } from "./appLog";
 import { api } from "./client";
+import { trackSave } from "./pendingSaves";
 import { editKey } from "./editMoments";
 
 export { editKey };
@@ -219,7 +220,7 @@ export function syncServerUnkept(
 let outbox: Promise<unknown> = Promise.resolve();
 let onTheWay = 0;
 function toEngine(send: () => Promise<unknown>, failed: (error: unknown) => void) {
-  const sending = (onTheWay ? outbox.then(send) : send()).catch(failed);
+  const sending = trackSave(onTheWay ? outbox.then(send) : send()).catch(failed);
   onTheWay++;
   outbox = sending.finally(() => { onTheWay--; });
 }
@@ -289,26 +290,33 @@ if (typeof window !== "undefined") {
 }
 
 /** What a Keep the engine recorded on a change reads as here (`reviewKey`). */
-function engineKeys(thread: Thread | undefined): ReadonlySet<string> {
+function engineKeys(thread: Thread | undefined) {
   const keys = new Set<string>();
-  if (!thread) return keys;
+  const automatic = new Set<string>();
+  if (!thread) return { keys, automatic };
   for (const change of [...thread.changes, ...thread.flagged ?? []]) {
     for (const kept of change.kept ?? []) {
       if (kept.threadId !== thread.id) continue;
-      keys.add(reviewKey({ changeId: change.id, spot: kept.spot, recheck: kept.recheck }));
+      const key = reviewKey({ changeId: change.id, spot: kept.spot, recheck: kept.recheck });
+      keys.add(key);
+      if (kept.automatic) automatic.add(key);
     }
   }
-  return keys;
+  return { keys, automatic };
 }
 
 /** Keeps sent on this session, so a record the engine hasn't echoed yet isn't sent twice. */
 const sent = new Set<string>();
 
 export function useKeptEdits(projectId: string, thread: Thread | undefined): ReadonlySet<string> {
+  return useKeepState(projectId, thread).kept;
+}
+
+export function useKeepState(projectId: string, thread: Thread | undefined) {
   const threadId = thread?.id;
   const local = useSyncExternalStore(subscribe, () => threadId ? read(projectId, threadId) : empty);
   const pendingUnkept = useSyncExternalStore(subscribe, () => threadId ? readUnkept(projectId, threadId) : empty);
-  const rawEngine = useMemo(() => engineKeys(thread), [thread]);
+  const { keys: rawEngine, automatic } = useMemo(() => engineKeys(thread), [thread]);
   const engine = useMemo(() => {
     const keys = new Set(rawEngine);
     if (!threadId) return keys;
@@ -328,11 +336,11 @@ export function useKeptEdits(projectId: string, thread: Thread | undefined): Rea
   // A Keep made before the engine recorded them, or that didn't reach it, is sent on.
   useEffect(() => {
     if (!threadId) return;
-    const missing = [...local].filter(key => !engine.has(key) && !sent.has(sessionKey(projectId, threadId, key)));
+    const missing = [...local].filter(key => (!engine.has(key) || automatic.has(key)) && !sent.has(sessionKey(projectId, threadId, key)));
     if (!missing.length) return;
     for (const key of missing) sent.add(sessionKey(projectId, threadId, key));
     sendKeeps(projectId, threadId, parseReviewKeys(missing));
-  }, [projectId, threadId, local, engine]);
+  }, [projectId, threadId, local, engine, automatic]);
   // An Unkeep that didn't reach the engine before a disconnect or restart is retried until the engine drops it.
   useEffect(() => {
     if (!threadId || !pendingUnkept.size) return;
@@ -345,7 +353,12 @@ export function useKeptEdits(projectId: string, thread: Thread | undefined): Rea
     for (const key of unsent) unkeepSent.add(sessionKey(projectId, threadId, key));
     sendUnkeeps(projectId, threadId, parseReviewKeys(unsent), unsent);
   }, [projectId, threadId, pendingUnkept, rawEngine, thread]);
-  return useMemo(() => engine.size ? new Set([...local, ...engine]) : local, [local, engine]);
+  return useMemo(() => {
+    const kept = engine.size ? new Set([...local, ...engine]) : local;
+    // A programmatic Keep can finish work in the list. Only the editor clears red on the overview.
+    const human = automatic.size ? new Set([...kept].filter(key => local.has(key) || !automatic.has(key))) : kept;
+    return { kept, human };
+  }, [local, engine, automatic]);
 }
 
 const empty: ReadonlySet<string> = new Set();

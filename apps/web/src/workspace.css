@@ -20,8 +20,7 @@
   background: var(--color-bg);
   overflow: auto;
 }
-/* The simple view drops the heading row, so give the player the same room on top as below. When the docked timeline is
-   present, it sits flush at the foot of the player column instead of floating inside bottom padding. */
+/* Dock the timeline flush with the bottom of the window. */
 .simple-stage .cut-preview { --stage-pad-x: clamp(16px, 2vw, 28px); padding: 16px var(--stage-pad-x) 12px; }
 .simple-stage .cut-preview:not([data-expanded="true"]):has(.timeline-panel) { padding-bottom: 0; }
 .simple-stage .cut-preview[data-expanded="true"] { padding: 0; }
@@ -454,12 +453,11 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
   .undo-notice-ring { animation: monitor-load-spin .85s linear infinite; }
 }
 @media (prefers-reduced-motion: reduce) { .undo-notice { transition: none; } .undo-notice-ring { border-color: color-mix(in srgb, var(--color-fg) 55%, transparent); } }
-/* Reserve room directly below the video window for play, playback speed and full screen so they always sit just below
-   the picture, aligned to its edges, and the whole video + controls unit stays centered in the viewport. */
+/* Center the picture and controls above the timeline. The picture shrinks first in a short window. */
 .watch-viewport {
   --monitor-controls-gap: 8px;
   --monitor-controls-height: 34px;
-  --monitor-bar: 0px;
+  --monitor-bar: calc(var(--monitor-controls-gap) + var(--monitor-controls-height));
   container-type: size;
   flex: 1;
   min-height: 135px;
@@ -468,8 +466,14 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
   grid-template: 100% / 100%;
 }
 .cut-preview:not([data-expanded="true"]) .watch-viewport:has(.monitor-playback, .monitor-controls) {
-  --monitor-bar: calc(var(--monitor-controls-gap) + var(--monitor-controls-height));
+  box-sizing: content-box;
+  flex: 0 1 auto;
+  width: 100%;
+  aspect-ratio: var(--picture-aspect);
+  margin-block: auto;
+  min-height: calc(135px - var(--monitor-bar));
   padding-bottom: var(--monitor-bar);
+  align-items: end;
 }
 .watch-monitor { position: relative; width: min(100%, calc(100cqh * var(--picture-aspect))); aspect-ratio: var(--picture-aspect); container-type: size; }
 .video-surface { position: absolute; inset: 0; display: grid; place-items: center; grid-template: 100% / 100%; }
@@ -501,13 +505,17 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
 }
 .cut-preview[data-expanded="true"] .watch-monitor {
   width: 100%; height: 100%; aspect-ratio: auto;
+  /* The whole screen stays clickable. Inset the controls by the black bars, leaving enough
+     room for the clock and speed buttons side by side on very narrow footage. */
+  --controls-bottom: calc(10px + max(0px, (100cqh - 100cqw / var(--picture-aspect)) / 2));
+  --controls-side: calc(10px + max(0px, (100cqw - max(360px, 100cqh * var(--picture-aspect))) / 2));
   background: #000; border: 0; overflow: hidden;
 }
 .cut-preview[data-expanded="true"] .watch-monitor .monitor-playback {
-  top: auto; bottom: 10px; left: 10px;
+  top: auto; bottom: var(--controls-bottom); left: var(--controls-side);
 }
 .cut-preview[data-expanded="true"] .watch-monitor .monitor-controls {
-  top: auto; bottom: 10px; right: 10px;
+  top: auto; bottom: var(--controls-bottom); right: var(--controls-side);
 }
 .cut-preview[data-expanded="true"] .video-frame[data-picture]::after { display: none; }
 .cut-preview[data-expanded="true"] .watch-monitor :is(.monitor-playback, .monitor-controls) {

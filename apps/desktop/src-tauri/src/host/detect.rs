@@ -1,4 +1,4 @@
-//! Detect installed AI CLIs (Claude Code, Codex, Gemini) and whether they look
+//! Detect installed AI CLIs (Claude Code, Codex, Gemini, OpenCode) and whether they look
 //! logged in (port of apps/agent/src/detect.ts). An inconclusive Google sign-in
 //! stays unknown until the host can open an authenticated session.
 
@@ -288,10 +288,23 @@ pub async fn detect_gemini<I: DetectIo>(io: &I, o: &DetectOptions<'_>) -> AgentA
     }
 }
 
-/// Detect all three CLIs in parallel. Always returns one entry per agent, in order claude, codex, gemini.
+/// An ACP catalog confirms availability. OpenCode offers some models without an account.
+async fn detect_opencode<I: DetectIo>(io: &I, o: &DetectOptions<'_>) -> AgentAvailability {
+    if super::providers::opencode_disabled(o.env) {
+        // Keep its row in Settings without launching the CLI or restoring a previous sign-in.
+        return AgentAvailability { id: "opencode".into(), logged_in: Some(false), ..Default::default() };
+    }
+    let path = match installed(io, "opencode").await {
+        Ok(path) => path,
+        Err(missing) => return *missing,
+    };
+    AgentAvailability { id: "opencode".into(), installed: true, version: cli_version(io, &path).await, ..Default::default() }
+}
+
+/// Detect all CLI harnesses in parallel.
 pub async fn detect_with<I: DetectIo>(io: &I, o: &DetectOptions<'_>) -> Vec<AgentAvailability> {
-    let (c, x, g) = tokio::join!(detect_claude(io, o), detect_codex(io, o), detect_gemini(io, o));
-    [c, x, g]
+    let (c, x, g, oc) = tokio::join!(detect_claude(io, o), detect_codex(io, o), detect_gemini(io, o), detect_opencode(io, o));
+    [c, x, g, oc]
         .into_iter()
         .map(|mut a| {
             if let Some(m) = o.models.get(&a.id) {
@@ -352,7 +365,7 @@ mod tests {
         let mut models = HashMap::new();
         models.insert("claude".to_string(), "sonnet".to_string());
         let agents = detect_with(&FakeIo, &DetectOptions { env: &env, home: PathBuf::from("/nonexistent-home"), models: &models }).await;
-        assert_eq!(agents.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["claude", "codex", "gemini"]);
+        assert_eq!(agents.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["claude", "codex", "gemini", "opencode"]);
         assert!(agents[0].installed);
         assert_eq!(agents[0].version.as_deref(), Some("2.1.312"));
         assert_eq!(agents[0].logged_in, Some(false));
@@ -368,7 +381,7 @@ mod tests {
     async fn returns_one_entry_per_agent_using_the_real_path() {
         let env = crate::util::child_env(&crate::util::home_dir());
         let agents = detect(&env, &crate::util::home_dir(), &HashMap::new()).await;
-        assert_eq!(agents.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["claude", "codex", "gemini"]);
+        assert_eq!(agents.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["claude", "codex", "gemini", "opencode"]);
         for a in &agents {
             assert!(a.models.is_none(), "model discovery runs after CLI detection");
         }
@@ -587,7 +600,7 @@ mod tests {
         }
         // The model chosen in settings is carried on the entry, for every assistant that has one.
         let all = detect_with(&FilesIo { status: (0, ""), files: vec![] }, &o).await;
-        assert_eq!(all.iter().map(|a| a.model.as_deref()).collect::<Vec<_>>(), [None, None, Some("gemini-2.5-pro")]);
+        assert_eq!(all.iter().map(|a| a.model.as_deref()).collect::<Vec<_>>(), [None, None, Some("gemini-2.5-pro"), None]);
     }
 
     #[tokio::test]

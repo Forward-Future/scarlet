@@ -15,7 +15,7 @@ const url = "http://127.0.0.1:5999";
 const endpoint = url + "/api/media-import-access";
 const remote = "11111111-1111-4111-8111-111111111111";
 let host: HTMLDivElement, root: Root;
-let requests: (ReturnType<typeof pending> & { search?: string[] })[], grants: typeof grant[];
+let requests: (ReturnType<typeof pending> & { search?: string[]; preferences?: import("@scarlet/shared").MediaPreferencePrompt })[], grants: typeof grant[];
 let writes: { url: string; method: string; body: unknown }[];
 let failWrite: boolean;
 
@@ -60,6 +60,22 @@ const mount = () => act(async () => root.render(<MediaImportAccess><MediaImportF
 const dialog = () => host.querySelector("dialog");
 const click = (label: string) => act(async () => { [...host.querySelectorAll("button")].find(b => b.textContent === label)!.click(); });
 const changed = () => act(async () => { dispatchWsEvent({ type: "media_import_access.updated" }); });
+
+it("shows the exact change, cloud disclosure and scope without any persistent access option", async () => {
+  requests = [{ ...pending(), preferences: { changes: [
+    { label: "Speech transcription", before: "Whisper (local)", after: "OpenAI Whisper (cloud)" },
+    { label: "Image generation", before: "Automatic", after: "Off" },
+  ], cloudTranscription: true } }];
+  await mount();
+  expect(dialog()?.textContent).toContain("all projects on this computer");
+  expect(dialog()?.textContent).toContain("Audio will be sent to OpenAI");
+  expect(dialog()?.textContent).toContain("Automatic → Off");
+  expect(dialog()?.textContent).not.toContain(folder);
+  expect(dialog()?.querySelectorAll("button")).toHaveLength(2);
+  await click("Apply changes");
+  expect(writes).toEqual([{ method: "POST", url: endpoint + "/requests/request1", body: { decision: "once" } }]);
+  expect(dialog()).toBeNull();
+});
 
 it("shows a local request from any screen and grants only that file once", async () => {
   requests = [];

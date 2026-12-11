@@ -10,16 +10,21 @@ let project: Project;
 let levels: PlaybackLevels;
 let log: ReturnType<typeof vi.fn>;
 let measure: ReturnType<typeof vi.spyOn>;
+let media: AbortController;
+let canStartCache: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   project = { ...createProject("Interview"), media: [{ id: "camera", name: "camera.mov", kind: "video", path: "camera.mov", hash: "first", hasAudio: true }] } as Project;
   log = vi.fn();
+  media = new AbortController();
+  canStartCache = vi.fn(() => true);
   const ctx = {
     repos: { projects: { get: () => project } },
     paths: { media: () => "/nowhere/media", segments: () => "/nowhere/segments", lutRoots: [] },
     shutdown: new AbortController().signal,
-    mediaSignal: () => new AbortController().signal,
+    mediaSignal: () => media.signal,
+    renders: { canStartCache },
     track: <T,>(work: Promise<T>) => work,
     log,
   } as unknown as Ctx;
@@ -87,4 +92,44 @@ it("plays with temporary levels while memory is low and measures the mix once it
   levels.pauseForMemory(false);
   await settle();
   expect(measure).toHaveBeenCalledTimes(1);
+});
+
+it("waits for space before starting a whole-program measurement even before the next sample", async () => {
+  const timeline = { ...timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 30 }]), version: "v2" };
+  timeline.audioEffects = [{ type: "loudnorm", params: { i: -14 }, enabled: true }];
+  canStartCache.mockReturnValue(false);
+  expect(await levels.temporary(project, timeline)).toBe(true);
+  levels.playable(project.id, timeline.version, project.settings);
+  expect(measure).not.toHaveBeenCalled();
+  expect(canStartCache).toHaveBeenCalledWith(project.id);
+  canStartCache.mockReturnValue(true);
+  levels.pauseForMemory(false);
+  await settle();
+  expect(measure).toHaveBeenCalledTimes(1);
+});
+
+it.each(["disk", "memory", "media paused"])("interrupts the background measurement and respects recovery and cancellation (%s)", async reason => {
+  const timeline = { ...timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 30 }]), version: "v2" };
+  timeline.audioEffects = [{ type: "loudnorm", params: { i: -14 }, enabled: true }];
+  const stopped = Promise.withResolvers<never>();
+  measure.mockReturnValueOnce(stopped.promise).mockResolvedValueOnce(timeline);
+  expect(await levels.temporary(project, timeline, "first")).toBe(true);
+  levels.playable(project.id, timeline.version, project.settings);
+  const signal = measure.mock.calls[0]![3].signal as AbortSignal;
+  levels.pauseForMemory(true);
+  expect(signal.aborted).toBe(false);
+  levels.pauseForMemory(reason !== "disk", reason === "disk", reason !== "disk");
+  expect(signal.aborted).toBe(true);
+  if (reason === "media paused") media.abort();
+  // Pressure can clear before the encoder acknowledges the stop.
+  if (reason === "disk") levels.pauseForMemory(false);
+  expect(measure).toHaveBeenCalledTimes(1);
+  stopped.reject(Error("stopped"));
+  await settle();
+  if (reason !== "disk") expect(measure).toHaveBeenCalledTimes(1);
+  levels.pauseForMemory(false);
+  levels.pauseForMemory(false);
+  await settle();
+  expect(measure).toHaveBeenCalledTimes(reason === "media paused" ? 1 : 2);
+  expect(log).not.toHaveBeenCalled();
 });

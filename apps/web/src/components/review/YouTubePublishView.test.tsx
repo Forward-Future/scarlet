@@ -415,3 +415,33 @@ it("publishes the current cut’s chapters when an older response arrives last",
   await act(async () => publishButton()!.click());
   expect(publish).toHaveBeenCalledWith(current.id, expect.objectContaining({ version: "later", description: "0:00 Current" }));
 });
+
+it("keeps edited YouTube text on this version but never reuses consent to publish publicly", async () => {
+  vi.spyOn(api, "youtubeStatus").mockResolvedValue({ status: connectedStatus });
+  vi.spyOn(api, "youtubeUploads").mockResolvedValue({ uploads: [] });
+  vi.spyOn(api, "youtubeChapters").mockResolvedValue(sampleChapters);
+  const reopen = async () => {
+    await act(async () => root.render(null));
+    sessionStorage.clear();
+    await mount();
+    await act(async () => tabByText("YouTube")!.click());
+  };
+  const title = () => el.querySelector<HTMLInputElement>("#yt-title")!;
+  const description = () => el.querySelector<HTMLTextAreaElement>("#yt-description")!;
+  await reopen();
+  await act(async () => {
+    for (const [field, value] of [[title(), "Working title"], [description(), "My own chapters"]] as const) {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  });
+  await selectOption(el.querySelector<HTMLButtonElement>("#yt-visibility")!, "Public");
+  await reopen();
+  expect(title().value).toBe("Working title");
+  expect(description().value).toBe("My own chapters");
+  expect(el.querySelector("#yt-visibility")!.textContent).toContain("Private");
+  useProjectStore.setState({ current: { ...current, project: { ...current.project, branchId: "other" } } });
+  await reopen();
+  expect(title().value).toBe(current.project.name);
+  expect(description().value).toBe(sampleChapters.chaptersText);
+});

@@ -104,7 +104,7 @@ export const ASSISTANT_UNAVAILABLE_REASONS: ReadonlySet<string> = new Set([
   "model_unavailable",
 ]);
 
-const CLI_AGENT_IDS: ReadonlySet<string> = new Set(["claude", "codex", "gemini"]);
+const CLI_AGENT_IDS: ReadonlySet<string> = new Set(["claude", "codex", "gemini", "opencode"]);
 const HOST_ONLINE_MS = 90_000;
 
 /** Requests that can edit a project's video. */
@@ -217,7 +217,7 @@ export function createTask(
   },
 ): Task {
   // "api" names the engine's own jobs, such as transcription. No host claims an editor's request for it.
-  if (input.agent === "api" && input.createdBy.type === "human") throw badRequest("agent_unavailable", "Choose Claude, Codex or Gemini to run this request.");
+  if (input.agent === "api" && input.createdBy.type === "human") throw badRequest("agent_unavailable", "Choose an available model to run this request.");
   const id = newId("tsk");
   // A later background check or hand-off can start after the originating HTTP request has ended.
   const linked = fromLinkedComputer() || (input.context?.checksTaskId && ctx.repos.tasks.get(input.context.checksTaskId)?.context.fromLinkedComputer);

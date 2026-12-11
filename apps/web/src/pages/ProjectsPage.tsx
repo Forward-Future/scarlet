@@ -1,6 +1,6 @@
 import { useDeviceList, useFileSends, useProjectMoves } from "../lib/linkedDevices";
 import { peerStatus } from "../lib/deviceScope";
-import { libraryKey, projectComputers, type LibraryProject } from "./projects/deviceProjects";
+import { libraryKey, projectComputers, trashLibraryProject, type LibraryProject } from "./projects/deviceProjects";
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
 import { computerChoice } from "../components/ui/ComputerIcon";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
@@ -15,6 +15,7 @@ import { plural, relTime } from "../lib/format";
 import { isEditableTarget } from "../lib/hotkeys";
 import { useProjectStore } from "../stores/project";
 import { hasPendingKeptEdits, whenKeptEditsSent } from "../lib/keptEdits";
+import { readChoice, rememberChoice } from "../lib/localChoice";
 import { rememberProject } from "../lib/updatePlace";
 import { clearVersionPlaces } from "../stores/versionPlaces";
 import { Dropzone } from "../components/media/UploadDropzone";
@@ -44,7 +45,6 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
   selectionSlot: HeaderSlot; selectAllSlot: HeaderSlot;
 }) {
   const update = useProjectStore(s => s.updateProject);
-  const remove = useProjectStore(s => s.deleteProject);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const anchor = useRef<string | null>(null);
   const [batchSize, setBatchSize] = useState(0);
@@ -123,13 +123,12 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
     const trashed: TrashedNow[] = [];
     for (const project of targets) {
       try {
-        if (project.device) {
-          const client=clientForDevice(project.device.id);
-          if (action === "trash") await client.deleteProject(project.id);
-          else await client.updateProject(project.id,{archived:!archived});
-        } else if (action === "trash") await remove(project.id);
-        else await update({ archived: !archived }, project.id);
-        if (action === "trash") trashed.push({ id: project.id, name: project.name, ...(project.device && { device: project.device }) });
+        if (action === "trash") {
+          await trashLibraryProject(project);
+          trashed.push({ id: project.id, name: project.name, ...(project.device && { device: project.device }) });
+        } else if (project.device) {
+          await clientForDevice(project.device.id).updateProject(project.id, { archived: !archived });
+        } else await update({ archived: !archived }, project.id);
       } catch (e) {
         failed.add(libraryKey(project));
         errors.push(`${project.name}: ${errorMessage(e)}`);
@@ -200,7 +199,11 @@ export function ProjectsPage() {
   }, []);
   const localList = useProjectStore(s => s.list);
   const {view:devices,peers,refresh:refreshDevices} = useDeviceList(true);
-  const [filter,setFilter]=useState("all");
+  const [filter, setFilterState] = useState(() => readChoice("scarlet.projectDeviceFilter") ?? "all");
+  const setFilter = (next: string) => {
+    setFilterState(next);
+    rememberChoice("scarlet.projectDeviceFilter", next === "all" ? null : next);
+  };
   // Only show multi-device controls and labels when at least one other device is set up.
   const { peerDevices, homes, here, connecting } = useMemo(() => projectComputers(devices), [devices]);
   const hasMultipleDevices = peerDevices.length > 0;

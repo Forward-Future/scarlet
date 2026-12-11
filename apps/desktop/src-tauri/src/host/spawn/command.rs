@@ -92,6 +92,7 @@ pub(super) fn runner_spec(file: &str, args: &[String], env: &HashMap<String, Str
         "claude" => "@anthropic-ai/claude-code",
         "codex" => "@openai/codex",
         "gemini" => "@google/gemini-cli",
+        "opencode" => "opencode-ai",
         // Not an agent: installing one runs npm itself, with a command line Scarlet wrote.
         "npm" => "npm",
         _ => anyhow::bail!("use a native or npm agent CLI instead of a batch launcher"),

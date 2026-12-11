@@ -15,6 +15,7 @@ import { createProject } from "@scarlet/timeline";
 import type { DeviceProjects, LinkedDevicesView, ProjectSummary } from "@scarlet/shared";
 import { buildDb, PRJ } from "../lib/mock/fixtures";
 import { useProjectStore } from "../stores/project";
+import { loadTabs, projectTab, saveTabs } from "../stores/projectTabs";
 import { useUiStore } from "../stores/ui";
 import { ProjectsPage } from "./ProjectsPage";
 import { UploadList, useUploader } from "../components/media/UploadDropzone";
@@ -363,11 +364,14 @@ it("manages a project from either library layout", async () => {
     expect(trashButton()?.classList.contains("is-empty")).toBe(true);
     expect(container.querySelector(".library-filter")).toBeNull();
     // No question first: it goes at once, and the note at the foot offers to take it back.
+    const tab = projectTab(summary);
+    saveTabs({ tabs: [tab], places: new Map(), grid: true, visible: [tab.key] });
     const restore = vi.spyOn(api, "restoreProject").mockResolvedValue({ project: summary } as never);
     trash.mockResolvedValue({ projects: [{ id: PRJ, name: summary.name, deletedAt: new Date().toISOString(), purgeAt: new Date().toISOString() }] });
     await actions(); await tap(textButton("Move to Trash"));
     expect(container.querySelector("dialog[open]")).toBeNull();
     expect(remove).toHaveBeenCalledWith(PRJ);
+    expect(loadTabs()).toMatchObject({ tabs: [], grid: false, visible: [] });
     expect(container.querySelector(".project-link")).toBeNull();
     const note = () => container.querySelector(".trash-undo-note");
     expect(note()?.textContent).toContain("“Interview” moved to Trash");
@@ -413,6 +417,8 @@ it("manages a project from either library layout", async () => {
   } finally {
     await act(() => root.unmount());
     container.remove();
+    sessionStorage.removeItem("scarlet.projectTabs");
+    localStorage.removeItem("scarlet.projectTabs");
     localStorage.removeItem("scarlet.projectView");
     useProjectStore.setState(previous, true);
     vi.restoreAllMocks();
@@ -526,10 +532,20 @@ it("selects visible projects across layouts and retries only failed bulk actions
     expect(button("Move to Trash", bar()!).className).toBe("btn-ghost");
     expect(selected()).toHaveLength(3);
 
+    const tabs = library.slice(0, 4).map(p => projectTab(p));
+    const places = new Map(tabs.map((tab, i) => [tab.key, { time: i + 1 }]));
+    saveTabs({ tabs, places, grid: true, visible: tabs.map(tab => tab.key) });
     remove.mockRejectedValueOnce(new Error("Project is busy"));
     await click(button("Move to Trash", bar()!));
     expect(container.querySelector("dialog")).toBeNull();
     expect(remove.mock.calls.flat()).toEqual(["A", "B", "C"]);
+    // A new window must remember only the surviving projects and their clocks.
+    sessionStorage.clear();
+    const remaining = loadTabs();
+    expect(remaining.tabs.map(tab => tab.id)).toEqual(["A", "D"]);
+    expect(remaining.grid).toBe(true);
+    expect(remaining.visible).toEqual([tabs[0]!.key, tabs[3]!.key]);
+    expect([...remaining.places].map(([key, place]) => [key, place.time])).toEqual([[tabs[0]!.key, 1], [tabs[3]!.key, 4]]);
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("A: Project is busy");
     // Only what went is offered back.
     expect(container.querySelector(".trash-undo-note")?.textContent).toContain("2 projects moved to Trash");
@@ -543,6 +559,8 @@ it("selects visible projects across layouts and retries only failed bulk actions
   } finally {
     await act(() => root.unmount());
     container.remove();
+    sessionStorage.removeItem("scarlet.projectTabs");
+    localStorage.removeItem("scarlet.projectTabs");
     localStorage.removeItem("scarlet.projectView");
     useProjectStore.setState(previous, true);
     vi.restoreAllMocks();
@@ -779,7 +797,7 @@ it("shows Format and Size columns with cache breakdown and graceful fallbacks", 
   }
 });
 
-it("opens the editor’s Updates dialog beside Settings on Projects without restarting", async () => {
+it("opens the Updates page from Projects without restarting", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const previous = useProjectStore.getState();
   const db = buildDb();
@@ -798,7 +816,13 @@ it("opens the editor’s Updates dialog beside Settings on Projects without rest
   vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
   enableUpdateStatus();
   try {
-    await act(async () => root.render(<MemoryRouter><ProjectsPage /></MemoryRouter>));
+    function Destination() {
+      const { pathname, hash } = useLocation();
+      return <output>{pathname}{hash}</output>;
+    }
+    await act(async () => root.render(<MemoryRouter><Routes>
+      <Route path="/" element={<ProjectsPage />} /><Route path="/settings" element={<Destination />} />
+    </Routes></MemoryRouter>));
     expect(container.querySelector(".library-heading .update-trigger")).toBeNull();
 
     const revision = "d".repeat(40);
@@ -806,7 +830,7 @@ it("opens the editor’s Updates dialog beside Settings on Projects without rest
     await act(async () => refreshUpdateStatus());
     const shortcut = () => container.querySelector<HTMLButtonElement>(".library-heading button.update-trigger")!;
     expect(shortcut().nextElementSibling?.getAttribute("aria-label")).toBe("Settings");
-    expect(shortcut().getAttribute("aria-haspopup")).toBe("dialog");
+    expect(shortcut().hasAttribute("aria-haspopup")).toBe(false);
     expect(shortcut().textContent).toBe("Updating 60%");
     expect(shortcut().getAttribute("aria-description")).toBe("Preparing Scarlet update · 60%");
     expect(shortcut().querySelector(".update-button-ring")).not.toBeNull();
@@ -818,8 +842,8 @@ it("opens the editor’s Updates dialog beside Settings on Projects without rest
     expect(shortcut().classList.contains("is-ready")).toBe(true);
     expect(shortcut().querySelector(".update-button-ring")).toBeNull();
     await act(async () => shortcut().click());
-    expect(document.querySelector('.update-popover[role="dialog"] h2')?.textContent).toBe("Scarlet updates");
-    expect(document.querySelector('.update-popover[role="dialog"] button[aria-label="Update this computer"]')).not.toBeNull();
+    expect(container.querySelector("output")?.textContent).toBe("/settings#updates");
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(restart).not.toHaveBeenCalled();
   } finally {
     await act(() => root.unmount());
@@ -1151,10 +1175,14 @@ it("reads the Trash again as soon as a project on another computer goes to it, w
     await act(async () => root.render(<MemoryRouter><ProjectsPage /></MemoryRouter>));
     const trashTab = (n: number) => container.querySelector<HTMLButtonElement>(`.library-trash-button[aria-label="Trash (${n})"]`);
     expect(trashTab(1)).toBeNull();
+    const local = projectTab(studioProjects[0]!);
+    const remote = studioProjects.map(p => projectTab(p, studio.id));
+    saveTabs({ tabs: [local, ...remote], places: new Map(), grid: false, visible: [] });
     // From the project's own menu.
     await tap(container.querySelector('[aria-label="Actions for Studio cut"]'));
     await tap(button("Move to Trash"));
     expect(studioApi.deleteProject).toHaveBeenCalledWith("prj_studio_0");
+    expect(loadTabs().tabs.map(t => t.key)).toEqual([local.key, remote[1]!.key]);
     await vi.waitFor(() => expect(trashTab(1)).toBeTruthy());
     // Undo puts it back on the computer it lives on.
     await tap(button("Undo", container.querySelector(".trash-undo-note")!));
@@ -1164,10 +1192,13 @@ it("reads the Trash again as soon as a project on another computer goes to it, w
     await tap(container.querySelector('input[aria-label="Select B-roll pass"]'));
     await tap(button("Move to Trash", container.querySelector(".library-selection-bar")!));
     expect(studioApi.deleteProject).toHaveBeenCalledWith("prj_studio_1");
+    expect(loadTabs().tabs.map(t => t.key)).toEqual([local.key]);
     await vi.waitFor(() => expect(trashTab(1)).toBeTruthy());
   } finally {
     await act(() => root.unmount());
     container.remove();
+    sessionStorage.removeItem("scarlet.projectTabs");
+    localStorage.removeItem("scarlet.projectTabs");
     localStorage.removeItem("scarlet.projectView");
     useProjectStore.setState(previous, true);
     vi.restoreAllMocks();

@@ -1,7 +1,7 @@
 import { deviceCall } from "../../lib/linkedDevices";
 import { projectAddress } from "../../lib/deviceScope";
 import { seedRemoteProjectHint } from "../../lib/remoteSnapshot";
-import { addDeviceFiles, libraryKey, type LibraryProject } from "./deviceProjects";
+import { addDeviceFiles, libraryKey, trashLibraryProject, type LibraryProject } from "./deviceProjects";
 import { memo, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { Link } from "react-router-dom";
 import type { DeviceIdentity, FileSend, ProjectMove, ProjectActivity, ProjectSummary } from "@scarlet/shared";
@@ -133,7 +133,6 @@ interface DeviceActions {
 }
 function ProjectActions({ project, homes, here, refresh, onMove }: DeviceActions & { project: LibraryProject }) {
   const update = useProjectStore(s => s.updateProject);
-  const remove = useProjectStore(s => s.deleteProject);
   const [dialog, setDialog] = useState<"rename" | null>(null);
   const [name, setName] = useState(project.name);
   const [busy, setBusy] = useState(false);
@@ -166,8 +165,8 @@ function ProjectActions({ project, homes, here, refresh, onMove }: DeviceActions
     setBusy(true);
     setError("");
     try {
-      if (project.device) { await clientForDevice(project.device.id).deleteProject(project.id); refresh?.(); }
-      else await remove(project.id);
+      await trashLibraryProject(project);
+      if (project.device) refresh?.();
       announceTrashed([{ id: project.id, name: project.name, ...(project.device && { device: project.device }) }]);
       trashChanged();
     } catch (e) {

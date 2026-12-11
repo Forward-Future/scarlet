@@ -167,6 +167,10 @@ fn workspace_env(env: &HashMap<String, String>) -> HashMap<String, String> {
 
 /// Dispatch on `opts.agent`.
 pub async fn run_agent(mut opts: RunOptions) -> RunResult {
+    // A task may have been claimed just before the provider was switched off.
+    if opts.agent == "opencode" && super::providers::opencode_disabled(&opts.env) {
+        return RunResult::failed("OpenCode is off. Turn it on in Settings › Models & accounts.");
+    }
     let provider = super::providers::is_extra_provider(&opts.agent);
     // A provider's environment is read before Scarlet's own variables leave: a custom endpoint's address and key are
     // among them.
@@ -188,6 +192,7 @@ pub async fn run_agent(mut opts: RunOptions) -> RunResult {
         "claude" => super::runner_claude::run_claude(opts).await,
         "codex" => super::runner_codex::run_codex(opts).await,
         "gemini" => super::runner_gemini::run_gemini(opts).await,
+        "opencode" => super::runner_opencode::run(opts).await,
         // Claude Code, pointed at the provider. It takes no effort or speed of Claude's.
         _ if provider => match provider_env.unwrap_or_else(|| Err(format!("no runner for agent \"{}\"", opts.agent))) {
             Ok(env) => {
@@ -341,6 +346,14 @@ mod tests {
         }
         let unknown = run("cursor", None, None, None).await;
         assert_eq!((unknown.ok, unknown.error.as_deref()), (false, Some("no runner for agent \"cursor\"")));
+    }
+
+    #[tokio::test]
+    async fn a_claimed_opencode_task_cannot_start_after_switching_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut opts, _) = testing::options("opencode", dir.path(), None);
+        opts.env.insert("SCARLET_OPENCODE_DISABLED".into(), "1".into());
+        assert_eq!(run_agent(opts).await.error.as_deref(), Some("OpenCode is off. Turn it on in Settings › Models & accounts."));
     }
 
     #[cfg(unix)]

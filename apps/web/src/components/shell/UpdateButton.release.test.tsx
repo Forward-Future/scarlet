@@ -1,10 +1,12 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { expect, it, vi } from "vitest";
 import { desktop } from "../../lib/desktop";
 import { enableUpdateStatus } from "../../lib/updateStatus";
 import { UpdateButton } from "./UpdateButton";
+import { UpdateSettings } from "./UpdateSettings";
 
 it("shows a release downloading by how much of it is here, then restarts into it by its version", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -15,24 +17,27 @@ it("shows a release downloading by how much of it is here, then restarts into it
   const restart = vi.spyOn(desktop, "restartForUpdate").mockResolvedValue();
   const container = document.createElement("div");
   const root = createRoot(container);
+  const router = createMemoryRouter([
+    { path: "/", element: <UpdateButton /> },
+    { path: "/settings", element: <UpdateSettings /> },
+  ]);
   const poll = () => act(async () => vi.advanceTimersByTimeAsync(5000).then(() => undefined));
   enableUpdateStatus("release");
   try {
-    await act(async () => { root.render(<UpdateButton />); });
+    await act(async () => { root.render(<RouterProvider router={router} />); });
     expect(container.querySelector("button")).toBeNull();
     status.mockResolvedValue({ ready: null, building: download, source: "release" });
     await poll();
     const button = () => container.querySelector<HTMLButtonElement>("button.update-trigger")!;
-    const popover = () => document.querySelector<HTMLElement>('.update-popover[role="dialog"]')!;
+    const page = () => container.querySelector<HTMLElement>(".computer-updates")!;
     expect(button().textContent).toBe("Updating 42%");
     expect(button().getAttribute("aria-description")).toBe("Downloading Scarlet v0.2.0 · 42%");
-    // Hovering stays quiet; clicking opens the anchored popover with the live row progress bar and target version.
-    await act(async () => { button().dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
-    expect(document.querySelector(".update-hover-card")).toBeNull();
     await act(async () => button().click());
-    expect(popover().textContent).toContain("→ v0.2.0");
-    expect(popover().querySelector<HTMLElement>('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("42");
-    await act(async () => button().click());
+    expect(router.state.location).toMatchObject({ pathname: "/settings", hash: "#updates" });
+    expect(page().textContent).toContain("→ v0.2.0");
+    expect(page().querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("42");
+    expect(container.querySelector(".update-panel-note")?.textContent).toContain("Downloading");
+    await act(async () => router.navigate(-1));
     // The figure is the download's own: it doesn't move between reports.
     await act(async () => vi.advanceTimersByTimeAsync(4000).then(() => undefined));
     expect(button().getAttribute("aria-description")).toBe("Downloading Scarlet v0.2.0 · 42%");
@@ -43,11 +48,12 @@ it("shows a release downloading by how much of it is here, then restarts into it
     expect(button().getAttribute("aria-description")).toBe("Scarlet v0.2.0 is ready to install");
     await act(async () => button().click());
     expect(restart).not.toHaveBeenCalled();
-    expect(popover().textContent).toContain("0.2.0");
-    await act(async () => popover().querySelector<HTMLButtonElement>('button[aria-label="Update this computer"]')!.click());
+    expect(page().textContent).toContain("0.2.0");
+    await act(async () => page().querySelector<HTMLButtonElement>('button[aria-label="Update this computer"]')!.click());
     expect(restart).toHaveBeenCalledWith("0.2.0");
   } finally {
     await act(async () => root.unmount());
+    router.dispose();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.useRealTimers();

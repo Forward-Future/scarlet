@@ -212,6 +212,16 @@ function initializeDb(db: Db, log: (line: string) => void) {
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     folder TEXT NOT NULL, UNIQUE(project_id, folder)
   ) WITHOUT ROWID;`);
+  // A watch permits only automatic additions to this project. It grants no external client folder access.
+  db.exec(`CREATE TABLE IF NOT EXISTS watched_folders (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    folder TEXT NOT NULL, identity TEXT NOT NULL, error TEXT, results TEXT NOT NULL DEFAULT '[]',
+    UNIQUE(project_id, folder)
+  ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS watched_files (
+    watch_id TEXT NOT NULL REFERENCES watched_folders(id) ON DELETE CASCADE,
+    identity TEXT NOT NULL, failed_version TEXT, PRIMARY KEY(watch_id, identity)
+  ) WITHOUT ROWID;`);
   // Files another of the editor's computers is sending here (devices/arrivals.ts).
   db.exec(`CREATE TABLE IF NOT EXISTS files_on_the_way (
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, peer TEXT NOT NULL,

@@ -74,7 +74,7 @@ export function isAgentConfiguredOnHost(agent: Pick<AgentAvailability, "id" | "i
   return agent.id !== "api"
     && agent.installed
     && agent.loggedIn !== false
-    && (!isExtraProvider(agent.id) || (agent.models?.length ?? 0) > 0);
+    && ((!isExtraProvider(agent.id) && agent.id !== "opencode") || (agent.models?.length ?? 0) > 0);
 }
 
 /** Parse a helper model setting ("gemini:gemini-4-neon" or "gemini:default") into agent + optional model. */

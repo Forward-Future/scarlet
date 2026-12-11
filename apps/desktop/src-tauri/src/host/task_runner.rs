@@ -55,6 +55,13 @@ fn remove_cli_sessions(task_id: &str, dir: &Path, real: Option<&Path>, claude_di
             log::warn!("task {task_id}: could not remove its Codex home: {e}");
         }
     }
+    let mut open_code = dir.as_os_str().to_os_string();
+    open_code.push(".opencode");
+    if std::fs::symlink_metadata(&open_code).is_ok_and(|m| m.is_dir()) {
+        if let Err(e) = std::fs::remove_dir_all(&open_code) {
+            log::warn!("task {task_id}: could not remove its OpenCode folder: {e}");
+        }
+    }
     let gemini_dir = runner_gemini::gemini_dir(dir);
     if std::fs::symlink_metadata(&gemini_dir).is_ok_and(|m| m.is_dir()) {
         if let Err(e) = std::fs::remove_dir_all(&gemini_dir) {
@@ -652,6 +659,7 @@ pub(super) fn plain_auth_error(agent: &str, error: &str) -> Option<String> {
         "claude" => "Claude Code",
         "codex" => "Codex",
         "gemini" => "Gemini",
+        "opencode" => return Some("Run opencode auth login in a terminal, then refresh models in Scarlet.".into()),
         _ => return None,
     };
     Some(format!("Not signed in to {name}. Sign in to {name} in Settings, then try again."))

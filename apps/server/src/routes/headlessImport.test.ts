@@ -129,6 +129,9 @@ it("refuses every other route that would open a path a client names, and still t
     ["/kits/import", "POST", { path: inside, digest: "x" }],
     [`/projects/${project}/versions/head/handoff`, "POST", { folder: root }],
     ["/settings", "PATCH", { remoteVideoFolders: [root] }],
+    [`/projects/${project}/media-preferences`, "POST", { imageGeneration: "off" }],
+    [`/projects/${project}/watched-folders`, "GET", undefined],
+    [`/projects/${project}/watched-folders`, "POST", { folder }],
     // A custom transcription adapter is a program the engine would run.
     ["/settings", "PATCH", { transcription: { localModel: "custom", whisperCppPath: "/bin/sh" } }],
     ["/settings", "PATCH", { transcription: { whisperModelPath: outside } }],
@@ -145,13 +148,14 @@ it("refuses every other route that would open a path a client names, and still t
   const form = new FormData();
   form.append("file", new Blob([cube]), "look.cube");
   expect((await call("/luts/import", "POST", form)).status).toBe(201);
-  // Sent as written: JSON.parse makes "__proto__" an own key, which the merge leaves out rather than make it a prototype.
+  // Standalone clients cannot change transcription settings, even inside a nested request.
   const smuggled = `{"transcription":{"localModel":"custom","__proto__":{"whisperCppPath":"/tmp/x","whisperModelPath":"/etc/hostname"}}}`;
-  expect((await call("/settings", "PATCH", smuggled)).status).toBe(200);
+  expect((await call("/settings", "PATCH", smuggled)).status).toBe(403);
   expect(app!.ctx.settings().transcription).not.toHaveProperty("whisperCppPath");
   expect(app!.ctx.settings().transcription).not.toHaveProperty("whisperModelPath");
-  // Settings that name no file or program still save.
-  expect((await call("/settings", "PATCH", { transcription: { provider: "none" }, promptSuggestions: false })).status).toBe(200);
+  expect((await call("/settings", "PATCH", { transcription: { provider: "none" } })).status).toBe(403);
+  expect((await call("/settings", "PATCH", { talkingToYou: "Keep it brief." })).status).toBe(200);
+  expect(app!.ctx.settings().talkingToYou).toBe("Keep it brief.");
   expect(app!.ctx.settings().transcription).not.toHaveProperty("whisperCppPath");
   expect(app!.ctx.settings().transcription).not.toHaveProperty("whisperModelPath");
   expect(media()).toHaveLength(1);

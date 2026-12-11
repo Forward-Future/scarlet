@@ -1,3 +1,4 @@
+import { trackSave } from "../../lib/pendingSaves";
 import { useState, type ReactNode } from "react";
 import type { ImportKitRequest, ImportKitResult, KitAction, KitPlan, KitPlanItem, KitPreference } from "@scarlet/shared";
 import { errorMessage } from "../../lib/client";
@@ -45,7 +46,7 @@ export function KitReview({ path, plan, onClose, onDone }: { path: string; plan:
     setBusy(true);
     setError("");
     try {
-      onDone(await computerApi().importKit({ path, digest: plan.digest, choices, preferences: Object.fromEntries(taken) as ImportKitRequest["preferences"] }));
+      onDone(await trackSave(computerApi().importKit({ path, digest: plan.digest, choices, preferences: Object.fromEntries(taken) as ImportKitRequest["preferences"] })));
     } catch (e) {
       setError(errorMessage(e));
       setBusy(false);

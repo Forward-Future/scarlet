@@ -1,25 +1,26 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { desktop, type UpdateStatus } from "../../lib/desktop";
 import { enableUpdateStatus } from "../../lib/updateStatus";
 import { UpdateButton } from "./UpdateButton";
 import { UpdateSettings } from "./UpdateSettings";
 
-// Both are on screen at once in Settings › About, so they're tested that way.
+// Observe the header and the Updates page together to check they report the same status.
 const first = "b".repeat(40), second = "c".repeat(40);
 const building = (revision: string) => ({ revision, done: 0.42, step: 0, stepStarted: 0, stepSeconds: 0 });
 let root: Root, element: HTMLDivElement;
 const status = vi.fn<() => Promise<UpdateStatus>>();
 const poll = () => act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-const shortcut = () => element.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
-const buttons = () => [...element.querySelectorAll<HTMLButtonElement>(".about-updates button")];
+const shortcut = () => element.querySelector<HTMLButtonElement>('button.update-trigger')!;
+const buttons = () => [...element.querySelectorAll<HTMLButtonElement>(".computer-updates button")];
 const labels = () => buttons().map(button => button.textContent);
-const said = () => element.querySelector(".about-updates .computer-update-info [aria-live]")!.textContent;
+const said = () => element.querySelector(".computer-updates .computer-update-info [aria-live]")!.textContent;
 const press = (label: string) => act(async () => buttons().find(button => button.textContent === label)!.click());
 async function open() {
-  await act(async () => root.render(<><UpdateButton /><UpdateSettings /></>));
+  await act(async () => root.render(<MemoryRouter><UpdateButton /><UpdateSettings /></MemoryRouter>));
   await poll();
 }
 
@@ -101,13 +102,13 @@ it("checks the release manifest, not Git, when Scarlet updates from releases", a
   status.mockResolvedValue({ ready: "0.2.0", building: null, source: "release" });
   await poll();
   expect(said()).toBe("Update ready");
-  expect(element.querySelector(".about-updates .computer-update-info > span")?.textContent).toBe(`v${__SCARLET_VERSION__} → v0.2.0`);
+  expect(element.querySelector(".computer-updates .computer-update-info > span")?.textContent).toBe(`v${__SCARLET_VERSION__} → v0.2.0`);
   expect(check).toHaveBeenCalledTimes(2);
   expect(git).not.toHaveBeenCalled();
 });
 
 // Last: a restart that was accepted lasts until the app closes.
-it("shows restart progress and errors both in About and on the shortcut", async () => {
+it("shows restart progress and errors both on the Updates page and on the shortcut", async () => {
   status.mockResolvedValue({ ready: first, building: null });
   const restart = vi.spyOn(desktop, "restartForUpdate").mockRejectedValueOnce("An edit is running.").mockReturnValue(new Promise(() => {}));
   await open();

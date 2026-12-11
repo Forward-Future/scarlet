@@ -17,6 +17,7 @@ import { errorMessage, sameStamp } from "../util.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { audioLane } from "./audioWork.js";
 import { hearsSameTrack, remakeTrackPreview } from "./audioTrackChange.js";
+import { assertDiskSpace, IMPORT_RESERVE_BYTES } from "./diskSpace.js";
 import { editorFirst } from "./editorFirst.js";
 import { awaitingVideoFormat, chosenAt } from "./filesOnTheWay.js";
 import { downloadGoogleDrive, type ResolvedGoogleDriveFile } from "./googleDrive.js";
@@ -36,7 +37,6 @@ import { recordMediaAdded } from "../telemetry/events.js";
 
 const GiB = 1024 ** 3;
 const URL_IMPORT_BYTES = 64 * GiB;
-const DOWNLOAD_RESERVE = GiB;
 const DOWNLOAD_DISK_CHECK = 8 * 1024 ** 2;
 const URL_IMPORT_TIMEOUT_MS = 6 * 60 * 60 * 1000;
 const URL_IMPORT_RETRY_MS = [1_000, 3_000, 8_000];
@@ -241,7 +241,7 @@ export function resumeImportsInBackground(ctx: Ctx, projectId?: string): void {
 
 export type IngestSource =
   | { type: "upload"; path: string; hash: string; importId?: string }
-  | { type: "path"; path: string; importId?: string; hash?: string; verify?: (linkedPath?: string) => Promise<void> }
+  | { type: "path"; path: string; importId?: string; hash?: string; signal?: AbortSignal; verify?: (linkedPath?: string) => Promise<void> }
   | { type: "url"; url: string; signal?: AbortSignal; importId?: string }
   | { type: "google-drive"; file: ResolvedGoogleDriveFile; importId: string; signal: AbortSignal; onProgress: (received: number) => void };
 
@@ -275,6 +275,25 @@ export async function writeHashedFile(file: string, source: AsyncIterable<Uint8A
   return hash.digest("hex");
 }
 
+/** A linked upload may have no declared length. Check before creating a file and again as each 8 MiB arrives. */
+export async function guardMediaUpload(directory: string, declared: number, env?: NodeJS.ProcessEnv) {
+  let remaining = Number.isSafeInteger(declared) && declared > 0 ? declared : 0;
+  const check = async (next: number) => {
+    const bytes = Math.max(next, remaining || DOWNLOAD_DISK_CHECK);
+    await assertDiskSpace(directory, IMPORT_RESERVE_BYTES + bytes, "receive this file", env);
+    return Math.min(bytes, DOWNLOAD_DISK_CHECK);
+  };
+  let allowed = await check(0);
+  return async function* (input: AsyncIterable<Uint8Array>) {
+    for await (const chunk of input) {
+      if (chunk.byteLength > allowed) allowed = await check(chunk.byteLength);
+      allowed -= chunk.byteLength;
+      remaining = Math.max(0, remaining - chunk.byteLength);
+      yield chunk;
+    }
+  };
+}
+
 // Share the balance across simultaneous URL imports on the same volume. A filesystem sample
 // can still include blocks that an in-flight write is about to consume.
 type DownloadSpace = { available: number; written: number; pending: number; users: number; refresh?: Promise<void> };
@@ -284,7 +303,7 @@ type DownloadResponse = Awaited<ReturnType<typeof downloadImport>> | Awaited<Ret
 
 async function* downloadChunks(directory: string, response: DownloadResponse, env: NodeJS.ProcessEnv, initialReceived = 0) {
   const maxBytes = configuredBytes(env.SCARLET_URL_IMPORT_MAX_BYTES, URL_IMPORT_BYTES);
-  const reserve = configuredBytes(env.SCARLET_URL_IMPORT_RESERVE_BYTES, DOWNLOAD_RESERVE);
+  const reserve = configuredBytes(env.SCARLET_URL_IMPORT_RESERVE_BYTES, IMPORT_RESERVE_BYTES);
   const tooLarge = () => new HttpError(413, "download_too_large", `URL imports can be up to ${byteCount(maxBytes)}. For a larger recording, add a local file.`);
   const noSpace = () => new HttpError(507, "insufficient_space", `There is not enough free space for this import. Keep at least ${byteCount(reserve)} free on the library drive.`);
   const declared = Number(response.headers["content-length"]);
@@ -324,6 +343,22 @@ async function* downloadChunks(directory: string, response: DownloadResponse, en
   }
 }
 
+function nextTakeName(ctx: Ctx, projectId: string, name: string) {
+  const ext = extname(name);
+  const stem = name.slice(0, name.length - ext.length);
+  const suffix = /\s+v(\d{1,9})$/i;
+  const title = stem.replace(suffix, "");
+  let version = Math.max(1, Number(suffix.exec(stem)?.[1] ?? 1));
+  const rows = ctx.db.prepare("SELECT json_extract(json, '$.name') AS name FROM media WHERE project_id = ?").all(projectId) as { name: string }[];
+  for (const row of rows) {
+    if (!row.name.toLowerCase().endsWith(ext.toLowerCase())) continue;
+    const existing = row.name.slice(0, -ext.length);
+    if (existing.replace(suffix, "").toLowerCase() !== title.toLowerCase()) continue;
+    version = Math.max(version, Number(suffix.exec(existing)?.[1] ?? 1) + 1);
+  }
+  return title + " v" + version + ext;
+}
+
 // File-picker imports can publish several large recordings in quick succession.
 const hashQueue = new WeakMap<Ctx, Promise<void>>();
 
@@ -331,11 +366,12 @@ export async function ingestMedia(
   ctx: Ctx,
   project: Pick<Project, "id">,
   source: IngestSource,
-  opts: { name?: string; kind?: MediaKind; deferFormat?: boolean; forceLibraryCopy?: boolean; hideSourcePath?: boolean; saveTransferredVideo?: boolean; by?: MediaAsset["provenance"]; source?: MediaAsset["source"]; uploadedBy?: string; transcription: Awaited<ReturnType<typeof importTranscriptionPolicy>>; checkAttempt?: () => void; tryClone?: typeof tryCloneFile },
+  opts: { name?: string; versionedTake?: boolean; kind?: MediaKind; deferFormat?: boolean; forceLibraryCopy?: boolean; hideSourcePath?: boolean; saveTransferredVideo?: boolean; by?: MediaAsset["provenance"]; source?: MediaAsset["source"]; uploadedBy?: string; transcription: Awaited<ReturnType<typeof importTranscriptionPolicy>>; checkAttempt?: () => void; tryClone?: typeof tryCloneFile },
 ): Promise<MediaWithStatus> {
   const projectSignal = ctx.projectSignal(project.id);
-  const clientSignal = source.type === "url" || source.type === "google-drive" ? source.signal : undefined;
-  const cancelled = () => new HttpError(408, "download_cancelled", "The URL import was cancelled.");
+  const clientSignal = source.type === "upload" ? undefined : source.signal;
+  const cancelled = () => source.type === "path" ? new HttpError(408, "import_cancelled", "The import was cancelled.")
+    : new HttpError(408, "download_cancelled", "The URL import was cancelled.");
   if (clientSignal?.aborted) throw cancelled();
   const signal = clientSignal ? AbortSignal.any([projectSignal, clientSignal]) : projectSignal;
   signal.throwIfAborted();
@@ -488,8 +524,11 @@ export async function ingestMedia(
       }
     } else {
       // Explicit copy mode: a clone where the disk allows it, a throttled copy otherwise.
-      await cloneOrSteadyCopy(source.path, destination, signal,
-        { log: line => ctx.log(`[ingest] file import ${tag}: ${line}`) });
+      await cloneOrSteadyCopy(source.path, destination, signal, {
+        clone: opts.tryClone,
+        checkSpace: remaining => assertDiskSpace(mediaDir, remaining + IMPORT_RESERVE_BYTES, "copy this recording", ctx.options.env),
+        log: line => ctx.log(`[ingest] file import ${tag}: ${line}`),
+      });
     }
     const { importId } = source;
     if (importId && info.size > 0) {
@@ -605,6 +644,8 @@ export async function ingestMedia(
       const match = format && !ctx.repos.projects.formatSet(project.id) && hasInitialTimeline(current) &&
         !awaitingVideoFormat(ctx, project.id) &&
         JSON.stringify(current.settings) === JSON.stringify(ProjectSettings.parse({}));
+      // Allocate the take number under this same write lock, even when two engines finish together.
+      if (opts.versionedTake) asset.name = nextTakeName(ctx, project.id, asset.name);
       const media = ctx.repos.projects.putMedia(project.id, asset, "ingesting");
       recordMediaAdded(ctx, asset);
       if (match) {
@@ -857,6 +898,7 @@ async function ingestInBackground(ctx: Ctx, projectId: string, asset: MediaAsset
     }
     let previewTrack: MediaAsset | undefined;
     if (asset.kind === "video" && !asset.previewMode && !(preparation?.stage === "waveform" && existsSync(proxy))) {
+      await ctx.renders.waitForMediaRoom(projectId, signal);
       const height = previewPixelHeight(asset, ctx.settings().render.previewHeight);
       const onProgress = reportStage("preview");
       onProgress(0);

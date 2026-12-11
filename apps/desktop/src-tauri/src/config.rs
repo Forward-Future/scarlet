@@ -210,6 +210,7 @@ enum EditorAgent {
     Claude,
     Codex,
     Gemini,
+    Opencode,
     Api,
     Ollama,
     Lmstudio,
@@ -249,6 +250,12 @@ pub struct ShortcutSettings {
 }
 
 const MAX_SHORTCUTS_BYTES: usize = 512 * 1024;
+const MAX_WORKSPACE_BYTES: usize = 16 * 1024 * 1024;
+
+fn check_workspace_keys(preferences: &BTreeMap<String, String>) -> Result<()> {
+    anyhow::ensure!(preferences.keys().all(|key| key.starts_with("scarlet.")), "invalid workspace preference key");
+    Ok(())
+}
 
 /// An allowlisted folder role for startup reports. Never send the folder name.
 #[derive(Debug)]
@@ -360,6 +367,46 @@ impl Paths {
         let text = serde_json::to_string_pretty(settings)? + "\n";
         anyhow::ensure!(text.len() <= MAX_SHORTCUTS_BYTES, "shortcut settings exceed maximum size");
         crate::util::write_file_atomic(&path, text.as_bytes(), true)?;
+        Ok(())
+    }
+
+    fn workspace_preferences_file(&self) -> PathBuf {
+        self.config_file.with_file_name("workspace-preferences.json")
+    }
+
+    /// An upgrade can give the window empty storage. Keep its recovery copy outside the project library.
+    pub fn workspace_preferences(&self) -> Option<BTreeMap<String, String>> {
+        use std::io::Read;
+        let path = self.workspace_preferences_file();
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(_) => {
+                log::warn!("could not read workspace preferences");
+                return None;
+            }
+        };
+        let read = || -> Result<BTreeMap<String, String>> {
+            anyhow::ensure!(meta.is_file() && meta.len() <= MAX_WORKSPACE_BYTES as u64, "invalid workspace preferences file");
+            let mut bytes = Vec::new();
+            std::fs::File::open(&path)?.take(MAX_WORKSPACE_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+            anyhow::ensure!(bytes.len() <= MAX_WORKSPACE_BYTES, "workspace preferences exceed maximum size");
+            let preferences = serde_json::from_slice(&bytes)?;
+            check_workspace_keys(&preferences)?;
+            Ok(preferences)
+        };
+        // Parse errors can quote a draft. Never include them, or any keys or values, in a log.
+        read().map_err(|_| log::warn!("could not load workspace preferences")).ok()
+    }
+
+    pub fn save_workspace_preferences(&self, preferences: &BTreeMap<String, String>) -> Result<()> {
+        check_workspace_keys(preferences)?;
+        let bytes = serde_json::to_vec(preferences)?;
+        anyhow::ensure!(bytes.len() <= MAX_WORKSPACE_BYTES, "workspace preferences exceed maximum size");
+        let path = self.workspace_preferences_file();
+        let dir = path.parent().context("missing desktop config directory")?;
+        std::fs::create_dir_all(dir)?;
+        crate::util::write_file_atomic(&path, &bytes, true)?;
         Ok(())
     }
 
@@ -554,7 +601,7 @@ mod tests {
         let replacement = serde_json::json!({"agent": "claude", "model": "opus"});
         next.save_editor_model(&serde_json::from_value(replacement.clone()).unwrap()).unwrap();
         assert_eq!(serde_json::to_value(first.editor_model()).unwrap(), replacement);
-        for (agent, model) in [("ollama", "qwen3:30b"), ("lmstudio", "qwen/qwen3-8b"), ("openrouter", "anthropic/claude-sonnet-4.5"), ("custom", "claude-sonnet-4-5")] {
+        for (agent, model) in [("opencode", "example/model"), ("ollama", "qwen3:30b"), ("lmstudio", "qwen/qwen3-8b"), ("openrouter", "anthropic/claude-sonnet-4.5"), ("custom", "claude-sonnet-4-5")] {
             let pick = serde_json::json!({"agent": agent, "model": model});
             next.save_editor_model(&serde_json::from_value(pick.clone()).unwrap()).unwrap();
             assert_eq!(serde_json::to_value(first.editor_model()).unwrap(), pick);
@@ -563,12 +610,13 @@ mod tests {
 
     #[test]
     fn keeps_provider_settings_for_their_owner_alone() {
-        use crate::host::providers::{CustomSettings, KeySettings, LocalSettings};
+        use crate::host::providers::{CustomSettings, KeySettings, LocalSettings, SwitchSettings};
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(dir.path());
         // None saved yet.
         assert_eq!(paths.provider_settings(), ProviderSettings::default());
         let saved = ProviderSettings {
+            opencode: SwitchSettings { disabled: true },
             ollama: LocalSettings { url: Some("http://gpu:11434".into()), disabled: false },
             lmstudio: LocalSettings { url: None, disabled: true },
             openrouter: KeySettings { api_key: Some("sk-or-v1-abc".into()), disabled: false },
@@ -580,6 +628,7 @@ mod tests {
         let on_disk: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         // camelCase, and what is unset is left out.
         assert_eq!(on_disk, serde_json::json!({
+            "opencode": { "disabled": true },
             "ollama": { "url": "http://gpu:11434" }, "lmstudio": { "disabled": true }, "openrouter": { "apiKey": "sk-or-v1-abc" },
             "custom": { "url": "http://127.0.0.1:10100", "apiKey": "sk-gw-abc" },
         }));
@@ -745,6 +794,57 @@ mod tests {
         assert!(!p.data_dir().exists());
         std::fs::create_dir(p.data_dir()).unwrap();
         p.ensure().unwrap();
+    }
+
+    #[test]
+    fn workspace_preferences_follow_this_app_across_restarts_and_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = paths(dir.path());
+        assert_eq!(first.workspace_preferences(), None);
+        let saved = BTreeMap::from([
+            ("scarlet.drafts.v1".into(), "{\"draft\":\"Résumé 🎞️\"}".into()),
+            ("scarlet.lastPlace".into(), "/p/project?t=2.3".into()),
+            ("scarlet.empty".into(), String::new()),
+        ]);
+        first.save_workspace_preferences(&saved).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(first.workspace_preferences_file()).unwrap().permissions().mode() & 0o077, 0);
+        }
+        AppConfig::default().save(&first.config_file).unwrap();
+        let next = paths(dir.path());
+        next.set_data_dir(dir.path().join("another-library"));
+        assert_eq!(next.workspace_preferences(), Some(saved));
+        assert_eq!(paths(&dir.path().join("another-app")).workspace_preferences(), None);
+        // A clear is a complete replacement, so deleted drafts cannot reappear on a later upgrade.
+        next.save_workspace_preferences(&BTreeMap::new()).unwrap();
+        assert_eq!(first.workspace_preferences(), Some(BTreeMap::new()));
+    }
+
+    #[test]
+    fn invalid_workspace_preferences_do_not_replace_a_good_copy_or_escape_to_logs() {
+        crate::util::test_log::capture();
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(dir.path());
+        let initial = BTreeMap::from([("scarlet.lastProject".into(), "project".into())]);
+        p.save_workspace_preferences(&initial).unwrap();
+        let mut mixed = initial.clone();
+        mixed.insert("scarletOther".into(), "private-draft-3184".into());
+        assert!(p.save_workspace_preferences(&mixed).is_err());
+        let too_big = BTreeMap::from([("scarlet.drafts.v1".into(), "a".repeat(MAX_WORKSPACE_BYTES))]);
+        assert!(p.save_workspace_preferences(&too_big).is_err());
+        assert_eq!(p.workspace_preferences(), Some(initial));
+
+        let file = p.workspace_preferences_file();
+        for broken in [r#"{"scarlet.field":"private-draft-3184","#, r#"{"scarlet.field":false}"#, r#"{"unrelated":"private-draft-3184"}"#] {
+            std::fs::write(&file, broken).unwrap();
+            assert_eq!(p.workspace_preferences(), None);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+        }
+        std::fs::write(&file, serde_json::to_vec(&too_big).unwrap()).unwrap();
+        assert_eq!(p.workspace_preferences(), None);
+        assert!(crate::util::test_log::find(&["private-draft-3184"]).is_none());
     }
 
     #[test]

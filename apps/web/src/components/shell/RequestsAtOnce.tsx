@@ -1,3 +1,4 @@
+import { trackSave } from "../../lib/pendingSaves";
 import { useEffect, useState } from "react";
 import { errorMessage, IS_MOCK } from "../../lib/client";
 import { desktop, isDesktop, type RequestsAtOnce } from "../../lib/desktop";
@@ -30,7 +31,7 @@ export function RequestsAtOnceSettings() {
     setSaving(true);
     setError("");
     try {
-      setSetting(await desktop.saveRequestsAtOnce(value));
+      setSetting(await trackSave(desktop.saveRequestsAtOnce(value)));
     } catch (e) {
       setSetting(previous);
       setError(errorMessage(e));

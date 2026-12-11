@@ -1,57 +1,47 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
-import { basename, dirname, relative } from "node:path";
+import { basename, dirname } from "node:path";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { z } from "zod/v3";
-import { canImportRequestedMedia, type WsEvent } from "@scarlet/shared";
-import type { Project, Provenance } from "@scarlet/timeline";
+import { canImportRequestedMedia, MediaPreferenceRequest, type MediaPreferencePrompt, type WsEvent } from "@scarlet/shared";
+import { requestMediaPreferences } from "../services/mediaPreferences.js";
+import { checkedFile, importApprovedMedia } from "../services/approvedMedia.js";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { badRequest, forbidden, notFound, HttpError } from "../errors.js";
-import { headlessImportFile, openCheckedFile, refuseHeadlessPath } from "../headless.js";
+import { headlessImportFile, refuseHeadlessPath } from "../headless.js";
 import { fileIdentity, localMediaPath, requestedMedia, requestedSearch } from "../services/requestedMedia.js";
-import { activeImportMap, ingestMedia, relinkMedia } from "../services/ingest.js";
+import { relinkMedia } from "../services/ingest.js";
 import { requestAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
-import { sameStamp } from "../util.js";
-import { importTranscriptionPolicy } from "../transcribe/index.js";
 import { jsonBody, requireMedia, requireProjectHeader } from "./util.js";
 
 const decision = z.object({ decision: z.enum(["deny", "once", "folder"]) }).strict();
 type Decision = z.infer<typeof decision>["decision"];
-type Prompt = { id: string; projectId: string; projectName: string; folder: string; files: string[]; relink?: string; search?: string[]; expiresAt: number };
+type Details = { projectId: string; projectName: string } & (
+  { folder: string; files: string[]; relink?: string; search?: string[] } | { preferences: MediaPreferencePrompt }
+);
+type Prompt = Details & { id: string; expiresAt: number };
 
 const searchBody = z.object({
   folder: z.string().trim().min(1).max(32767),
   terms: z.array(z.string().trim().min(1).max(128)).min(1).max(12),
 }).strict();
 
-function checkedFile(path: string, identity: Awaited<ReturnType<typeof fileIdentity>>, check: () => void) {
-  check();
-  const verify = async (linkedPath?: string) => {
-    check();
-    if ((linkedPath && relative(path, linkedPath) !== "") || (await fileIdentity(path)).importId !== identity.importId) {
-      throw forbidden("The file changed during import. Check the original and try again.");
-    }
-    check();
-  };
-  return { ...identity, path, verify, check };
-}
-
 export function mediaImportAccessRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
   const matches = requestedMedia(ctx);
-  const pending = new Map<string, { prompt: Prompt; finish: (answer: Decision) => void }>();
+  const pending = new Map<string, { prompt: Prompt; finish: (answer: Decision) => void; settled?: Promise<void> }>();
   const changed = () => ctx.bus.publish({ type: "media_import_access.updated" });
   const editor: MiddlewareHandler<AppEnv> = async (c, next) => {
     if (!c.var.editor) throw forbidden("Only the editor on this computer can manage folder access.");
     await next();
   };
 
-  function ask(details: Omit<Prompt, "id" | "expiresAt">, signal: AbortSignal) {
-    if (pending.size >= 12) throw new HttpError(429, "too_many_requests", "Wait for the editor to review the pending imports.");
+  function ask(details: Details, signal: AbortSignal, settled?: Promise<void>) {
+    if (pending.size >= 12) throw new HttpError(429, "too_many_requests", "Wait for the editor to review the pending requests.");
     const id = randomUUID();
     const prompt = { id, ...details, expiresAt: Date.now() + 45_000 };
     return new Promise<Decision>(resolve => {
@@ -64,7 +54,7 @@ export function mediaImportAccessRoutes(ctx: Ctx) {
         resolve(Date.now() < prompt.expiresAt ? answer : "deny");
         changed();
       }
-      pending.set(id, { prompt, finish });
+      pending.set(id, { prompt, finish, settled });
       if (signal.aborted) return cancel();
       signal.addEventListener("abort", cancel, { once: true });
       changed();
@@ -81,9 +71,25 @@ export function mediaImportAccessRoutes(ctx: Ctx) {
     const body = await jsonBody(c, decision);
     const entry = pending.get(c.req.param("id"));
     if (!entry) throw notFound("import request");
-    if (entry.prompt.search && body.decision === "folder") throw forbidden("A chat search cannot grant lasting folder access.");
+    if (body.decision === "folder" && ("preferences" in entry.prompt || entry.prompt.search)) throw forbidden("This request cannot grant lasting folder access.");
     entry.finish(body.decision);
+    // The editor waits for this response on quit. Approval can still require a provider check before saving.
+    if (body.decision === "once") await entry.settled;
     return c.json({ ok: true });
+  });
+
+  r.post("/projects/:id/media-preferences", async c => {
+    if (ctx.options.headless) throw forbidden("Changing media preferences requires the desktop editor’s approval.");
+    if (fromLinkedComputer() || requestAttempt(c.req.raw) || c.var.editor) throw forbidden("Only a local external tool can request media preferences.");
+    const project = requireProjectHeader(ctx, c.req.param("id"));
+    const body = await jsonBody(c, MediaPreferenceRequest, 4096);
+    const signal = AbortSignal.any([c.req.raw.signal, ctx.projectSignal(project.id), ctx.shutdown]);
+    let finish!: () => void;
+    const settled = new Promise<void>(resolve => { finish = resolve; });
+    try {
+      return c.json(await requestMediaPreferences(ctx, body, async preferences =>
+        await ask({ projectId: project.id, projectName: project.name, preferences }, signal, settled) === "once", signal));
+    } finally { finish(); }
   });
 
   r.delete("/media-import-access/grants/:id", editor, c => {
@@ -172,7 +178,7 @@ export function mediaImportAccessRoutes(ctx: Ctx) {
     }
     await access(source.path, constants.R_OK).catch(() => { throw forbidden("Scarlet cannot read the selected file. Check its permissions."); });
     const file = checkedFile(source.path, identity, () => { matches.lookup(check(), matchId); });
-    const result = await importFile(project, file, c.var.user.id,
+    const result = await importApprovedMedia(ctx, project, file, c.var.user.id,
       { by: "human", name: c.var.user.name, taskId: task.id, createdAt: now() }).catch(error => {
         // Copy and decoder errors can include the source or private library path.
         if (error instanceof HttpError && error.code !== "probe_failed") throw error;
@@ -203,50 +209,9 @@ export function mediaImportAccessRoutes(ctx: Ctx) {
     const project = requireProjectHeader(ctx, c.req.param("id"));
     const path = localMediaPath((await jsonBody(c, z.object({ path: z.string().min(1).max(32767) }).strict())).path);
     const file = await authorize(project, path, c.req.raw);
-    const result = await importFile(project, file, c.var.user.id, { by: "agent", name: "External agent", createdAt: now() });
+    const result = await importApprovedMedia(ctx, project, file, c.var.user.id, { by: "agent", name: "External agent", createdAt: now() });
     return c.json(result, result.deduplicatedFrom ? 200 : 201);
   });
 
-  async function importFile(project: Pick<Project, "id">, file: ReturnType<typeof checkedFile>, uploadedBy: string, by: Provenance) {
-    const { path, importId, info, verify, check } = file;
-    const imports = activeImportMap(ctx);
-    const key = JSON.stringify([project.id, importId]);
-    // A timed-out caller can still be unwinding its copy when a retry arrives.
-    for (let prior = imports.get(key); prior; prior = imports.get(key)) {
-      try {
-        const media = await prior;
-        check();
-        return { media, deduplicatedFrom: media.id };
-      } catch (error) {
-        check();
-        if (!(error instanceof HttpError) || error.code !== "import_cancelled") throw error;
-      }
-    }
-    const existing = ctx.repos.projects.importedMedia(project.id, importId) ??
-      ctx.repos.projects.listMedia(project.id).find(m => m.storage === "linked" && m.path === path && m.status !== "failed" &&
-        m.fingerprintStamp && sameStamp(m.fingerprintStamp, info));
-    if (existing) return { media: existing, deduplicatedFrom: existing.id };
-    const importing = (async () => {
-      const transcription = await importTranscriptionPolicy(ctx);
-      await verify();
-      // A headless engine copies the file it checked into the library: nothing is linked or read again by its path.
-      const headless = !!ctx.options.headless;
-      const opened = headless ? await openCheckedFile(path, info) : undefined;
-      try {
-        return await ingestMedia(ctx, project, { type: "path", path: opened?.path ?? path, importId, verify }, {
-          transcription, checkAttempt: check, hideSourcePath: true, uploadedBy, by,
-          ...(headless && { forceLibraryCopy: true, name: basename(path) }),
-        });
-      } finally {
-        await opened?.handle.close();
-      }
-    })();
-    imports.set(key, importing);
-    try {
-      return { media: await importing, deduplicatedFrom: undefined };
-    } finally {
-      if (imports.get(key) === importing) imports.delete(key);
-    }
-  }
   return r;
 }

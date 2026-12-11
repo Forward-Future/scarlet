@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { expect, it, vi } from "vitest";
 import * as updateStatus from "../../lib/updateStatus";
 import { desktop } from "../../lib/desktop";
@@ -23,17 +23,26 @@ it("omits a notification button", async () => {
   }
 });
 
-it.each([false, true])("keeps window actions clean at rest and opens the anchored update popover on click without a hover card (inSettings=%s)", async inSettings => {
+it.each([false, true])("keeps window actions clean at rest and opens the Updates page on click without a hover card (inSettings=%s)", async inSettings => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
+  function Address() {
+    const { pathname, hash } = useLocation();
+    return <output>{pathname}{hash}</output>;
+  }
   const status = vi.spyOn(updateStatus, "useUpdateStatus").mockReturnValue({ ready: null, building: null });
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
+  const render = () => act(async () => root.render(
+    <MemoryRouter initialEntries={[inSettings ? "/settings#models" : "/"]}>
+      <WindowActions inSettings={inSettings} /><Address />
+    </MemoryRouter>,
+  ));
   try {
-    await act(async () => root.render(<MemoryRouter><WindowActions inSettings={inSettings} /></MemoryRouter>));
+    await render();
     expect(container.querySelector(".update-trigger")).toBeNull();
     status.mockReturnValue({ ready: "1.5.0", building: null, source: "release" });
-    await act(async () => root.render(<MemoryRouter><WindowActions inSettings={inSettings} /></MemoryRouter>));
+    await render();
     const button = container.querySelector<HTMLButtonElement>("button.update-trigger.is-ready")!;
     expect(button.textContent).toBe("Update Scarlet");
     expect(button.title).toBe("");
@@ -41,10 +50,8 @@ it.each([false, true])("keeps window actions clean at rest and opens the anchore
     expect(document.querySelector(".button-tip")).toBeNull();
     expect(document.querySelector(".update-hover-card")).toBeNull();
     await act(async () => button.click());
-    expect(document.querySelector('.update-popover[role="dialog"] h2')?.textContent).toBe("Scarlet updates");
-    // Outside click dismisses the anchored popover cleanly.
-    await act(async () => { document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); });
-    expect(document.querySelector('.update-popover[role="dialog"]')).toBeNull();
+    expect(container.querySelector("output")?.textContent).toBe("/settings#updates");
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   } finally {
     await act(async () => root.unmount());
     container.remove();

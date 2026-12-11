@@ -1,5 +1,7 @@
 //! Tauri commands exposed to the web UI (apps/web/src/lib/desktop.ts).
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::{DialogExt, FilePath};
@@ -34,7 +36,7 @@ pub async fn host_refresh_quota(state: State<'_, AppState>, force: Option<bool>)
     Ok(state.host.refresh_quota(force.unwrap_or(false)).await)
 }
 
-/// Ollama, LM Studio, OpenRouter and a custom endpoint as Settings › Models shows them. Whether there is a key, never the key.
+/// Other providers as Settings › Models & accounts shows them. Whether there is a key, never the key.
 #[tauri::command]
 pub async fn provider_settings(state: State<'_, AppState>) -> Result<crate::host::providers::SettingsView, String> {
     let home = state.paths.home.clone();
@@ -364,6 +366,20 @@ pub fn save_shortcuts(state: State<'_, AppState>, settings: ShortcutSettings) ->
     state.paths.save_shortcuts(&settings).map_err(|e| {
         log::warn!("could not save shortcut settings: {e:#}");
         e.to_string()
+    })
+}
+
+// Keep disk access and serialization of the recovery copy off the window's event loop.
+#[tauri::command(async)]
+pub fn load_workspace_preferences(state: State<'_, AppState>) -> Option<BTreeMap<String, String>> {
+    state.paths.workspace_preferences()
+}
+
+#[tauri::command(async)]
+pub fn save_workspace_preferences(state: State<'_, AppState>, preferences: BTreeMap<String, String>) -> Result<(), String> {
+    state.paths.save_workspace_preferences(&preferences).map_err(|_| {
+        log::warn!("could not save workspace preferences");
+        "Scarlet couldn’t save the workspace preferences.".to_string()
     })
 }
 

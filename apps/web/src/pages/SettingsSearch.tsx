@@ -28,6 +28,7 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
       { label: "Prompt suggestions", target: labelled("prompt-suggestions"), keywords: "suggest next message tab" },
       { label: "Checking with you", target: labelled("check-in"), keywords: "ask me check ins checkins less balanced more cuts needs review" },
       { label: "Learnings", target: labelled("learnings"), keywords: "offer rules skills decisions" },
+      { label: "Review bar", target: labelled("review-bar"), keywords: "show hide timeline color graphics assets motion B-roll lavender sage sky unapproved edits cuts" },
       { label: "Import & Export", target: "#import-export", keywords: "share skills styles preferences kit history undo looks transitions LUTs" },
     ],
     models: [
@@ -43,6 +44,7 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
       { label: "Your other computers", target: "#linked-settings", keywords: "link devices tailscale network remote sync reconnect stay awake sleep" },
     ],
     connectors: [
+      { label: "ElevenLabs narration", target: named("ElevenLabs narration"), keywords: "voice text to speech generate API key MCP" },
       { label: "Google Drive", target: named("Google Drive"), keywords: "connect disconnect sign in import files footage linked computers" },
     ],
     media: [
@@ -78,9 +80,11 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
       { label: "Requests at once", target: "#parallel", keywords: "parallel simultaneous concurrency", available: local },
       { label: "Diagnostics", target: "#desktop", keywords: "engine logs folder host MCP command" },
     ],
-    about: [
-      { label: "Scarlet updates", target: ".about-build", keywords: "version check install restart" },
+    updates: [
       { label: "What’s new", target: labelled("changelog"), keywords: "changelog release notes" },
+    ],
+    about: [
+      { label: "Scarlet version", target: ".about-build", keywords: "commit" },
       { label: "Report a problem", target: labelled("report-problem"), keywords: "bug support feedback", available: desktop },
       { label: "Usage telemetry", target: labelled("telemetry"), keywords: "privacy analytics send usage reports tracking" },
       { label: "Credits", target: ".about-credits", keywords: "filler words" },
@@ -93,6 +97,7 @@ const sectionKeywords: Partial<Record<SettingsTab["id"], string>> = {
   "style-guides": "default style import file new built in presets transitions graphics color LUTs",
   learn: "study videos",
   usage: "plan limits quota subscription",
+  updates: "Scarlet check install download restart computers version",
 };
 
 const normalize = (text: string) => text.toLowerCase().replace(/['’]/g, "").replace(/&/g, " and ")

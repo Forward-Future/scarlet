@@ -59,6 +59,42 @@ it("leaves nothing behind when a copy stops part-way", async () => {
   expect(existsSync(destination)).toBe(false);
 });
 
+it("checks only the bytes still to copy after each flush and removes a partial file when space falls", async () => {
+  const source = join(dir, "original.mp4"), destination = join(dir, "guarded.mp4");
+  writeFileSync(source, randomBytes(23));
+  const checks: number[] = [];
+  let low = true;
+  const copy = () => cloneOrSteadyCopy(source, destination, undefined, {
+    smallBytes: 1, clone: async () => false, chunk: 4, flushEvery: 8,
+    checkSpace: async remaining => {
+      checks.push(remaining);
+      if (low && remaining === 15) {
+        expect(statSync(destination).size).toBe(8);
+        throw Error("insufficient space");
+      }
+    },
+  });
+  await expect(copy()).rejects.toThrow("insufficient space");
+  expect(checks).toEqual([23, 15]);
+  expect(existsSync(destination)).toBe(false);
+  expect(statSync(source).size).toBe(23);
+  low = false;
+  await copy();
+  expect(checks).toEqual([23, 15, 23, 15, 7]);
+  expect(digest(destination)).toBe(digest(source));
+});
+
+it("does not require room for a physical copy when the drive can clone it", async () => {
+  const source = join(dir, "shared.mp4"), destination = join(dir, "clone.mp4");
+  writeFileSync(source, "source");
+  await cloneOrSteadyCopy(source, destination, undefined, {
+    smallBytes: 1,
+    clone: async (_source, target) => { writeFileSync(target, "cloned"); return true; },
+    checkSpace: async () => { throw Error("insufficient space"); },
+  });
+  expect(readFileSync(destination, "utf8")).toBe("cloned");
+});
+
 it("tryCloneFile clones when supported or returns false without leaving a partial file", async () => {
   const source = join(dir, "clone-src.mp4"), destination = join(dir, "clone-dst.mp4");
   writeFileSync(source, randomBytes(64_000));

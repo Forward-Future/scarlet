@@ -2,10 +2,14 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createProject } from "@scarlet/timeline";
+import { createProject, timelineFromKeepRanges } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "./app.js";
 import { accessToken } from "./auth.js";
 import { Db } from "./db.js";
+import { scarletRenderAdapter } from "./render/scarletRender.js";
+import * as machine from "./services/machine.js";
+import * as storage from "./services/storage.js";
+import { storeVersion } from "./services/timeline.js";
 import { createTask } from "./services/tasks.js";
 
 let directory: string;
@@ -27,6 +31,38 @@ afterEach(async () => {
   vi.useRealTimers();
   await workspace.ctx.close();
   rmSync(directory, { recursive: true, force: true });
+});
+
+it("keeps an interrupted export queued for the Mac's first reading and stays reachable if a check throws", async () => {
+  const { ctx } = workspace;
+  const project = ctx.repos.projects.insert(createProject("Interrupted export"));
+  ctx.repos.projects.putMedia(project.id, { id: "camera", kind: "video", name: "Camera", path: "camera.mp4", duration: 3 }, "ready");
+  const { version } = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 3 }]), { parent: null });
+  const limits = machine.effectiveRenderLimits;
+  vi.spyOn(storage, "isLibraryDiskCritical").mockReturnValue(false);
+  const pressure = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true });
+  const render = ctx.renders.request({ projectId: project.id, version, range: null, kind: "export", quality: "delivery" },
+    crypto.randomUUID(), { ticket: 1, name: "Export.mp4" });
+  await workspace.ctx.close();
+  const watch = machine.watchMachine;
+  const first = Promise.withResolvers<string>();
+  const ample = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 524288.";
+  const sample = vi.fn<() => Promise<string>>().mockReturnValueOnce(first.promise).mockResolvedValue(ample);
+  pressure.mockImplementation(settings => limits(settings, { system: "darwin", memory: 16 * 1024 ** 3 }));
+  vi.spyOn(machine, "watchMachine").mockImplementation((stop, wake) => watch(stop, wake, { system: "darwin", run: sample }));
+  workspace = createApp({ dataDir: directory, skillsSeedDir: join(directory, "empty-seed"), env: {}, log: line => lines.push(line),
+    render: { ...scarletRenderAdapter, async renderFullCached(_project, _timeline, _cache, file) { writeFileSync(file, "export"); } } });
+  const state = () => workspace.ctx.repos.renders.get(render.id)?.state;
+  expect(state()).toBe("queued");
+  vi.spyOn(workspace.ctx.renders, "onMemoryChange").mockImplementationOnce(() => { throw new Error("database is locked"); });
+  first.resolve(ample);
+  await settle();
+  expect(lines).toContain("[render] responding to resource changes failed and will run again: database is locked");
+  expect(state()).toBe("queued");
+  expect(await (await workspace.app.request("/health")).json()).toEqual({ ok: true });
+  await vi.advanceTimersByTimeAsync(2_000);
+  await settle();
+  expect(state()).toBe("done");
 });
 
 it("keeps the engine running, and the rest of the half-minute recovery, when one step of it throws", () => {

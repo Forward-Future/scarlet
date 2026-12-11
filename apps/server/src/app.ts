@@ -19,6 +19,7 @@ import { authRoutes } from "./routes/auth.js";
 import { changeRoutes } from "./routes/changes.js";
 import { hostRoutes } from "./routes/hosts.js";
 import { inspectionRoutes } from "./routes/inspection.js";
+import { watchedFolderRoutes } from "./routes/watchedFolders.js";
 import { mediaImportAccessRoutes } from "./routes/mediaImportAccess.js";
 import { mediaRoutes } from "./routes/media.js";
 import { noteRoutes } from "./routes/notes.js";
@@ -26,6 +27,7 @@ import { projectRoutes } from "./routes/projects.js";
 import { renderRoutes } from "./routes/renders.js";
 import { storageRoutes } from "./routes/storage.js";
 import { settingsRoutes } from "./routes/settings.js";
+import { narrationRoutes } from "./routes/narration.js";
 import { connectorRoutes } from "./routes/connectors.js";
 import { ConnectorImports } from "./services/connectorImports.js";
 import { youtubeRoutes } from "./routes/youtube.js";
@@ -104,6 +106,17 @@ export function createApp(options: ServerOptions): ScarletApp {
   // Before anything is recovered or claimed: an engine that was killed may have had the process id this one was given.
   const inheritedPid = noteEngineStart(ctx);
   const downloads = new ConnectorImports(ctx);
+  // Each step runs whether or not the one before it threw, and again on the next tick.
+  const step = (tag: string, what: string, run: () => void) => {
+    try {
+      run();
+    } catch (err) {
+      ctx.log(`[${tag}] ${what} failed and will run again: ${(err as Error).message}`);
+    }
+  };
+  // Recovery can queue work immediately. On a Mac its first turn waits for the asynchronous memory reading.
+  const first = watchMachine(ctx.shutdown, () => step("render", "responding to resource changes", () => ctx.renders.onMemoryChange()));
+  if (first) void ctx.track(first);
   recoverInterruptedRenders(ctx.db, () => ctx.renders.recover(inheritedPid), ctx.log);
   try {
     reconcileRenderingChanges(ctx);
@@ -194,14 +207,6 @@ export function createApp(options: ServerOptions): ScarletApp {
   let lastRecovery = Date.now();
   // How late the rounds have come, added up over those that came late one after another.
   let behind = 0;
-  // Each step runs whether or not the one before it threw, and again in half a minute.
-  const step = (tag: string, what: string, run: () => void) => {
-    try {
-      run();
-    } catch (err) {
-      ctx.log(`[${tag}] ${what} failed and will run again: ${(err as Error).message}`);
-    }
-  };
   step("connectors", "resuming downloads", () => downloads.recover(inheritedPid));
   const taskRecovery = setInterval(() => {
     // A round that comes late means the computer slept or the engine stalled, and no worker could say it was alive
@@ -302,7 +307,6 @@ export function createApp(options: ServerOptions): ScarletApp {
   // asked for, whether it worked, and the engine's reason when it didn't. Quick reads and routine writes don't.
   const repeats = new Map<string, { at: number; more: number }>();
   const inFlight = watchEventLoop(ctx);
-  watchMachine(ctx.shutdown, () => ctx.renders.onMemoryChange());
   api.use("*", async (c, next) => {
     const started = Date.now();
     const request = requestLogId(c.req.raw);
@@ -379,6 +383,7 @@ export function createApp(options: ServerOptions): ScarletApp {
   api.route("/", projectRoutes(ctx));
   api.route("/", timelineRoutes(ctx));
   api.route("/", mediaImportAccessRoutes(ctx));
+  api.route("/", watchedFolderRoutes(ctx));
   api.route("/", mediaRoutes(ctx));
   api.route("/", perceptionRoutes(ctx));
   api.route("/", inspectionRoutes(ctx));
@@ -398,6 +403,7 @@ export function createApp(options: ServerOptions): ScarletApp {
   api.route("/", settingsRoutes(ctx));
   api.route("/", youtubeRoutes(ctx));
   api.route("/", connectorRoutes(ctx, downloads));
+  api.route("/", narrationRoutes(ctx));
   api.route("/", storageRoutes(ctx));
   api.route("/", evalExportRoutes(ctx));
   app.route("/api", api);

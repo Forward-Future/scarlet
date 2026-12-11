@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
-import { isExtraProvider, OPT_IN_PROVIDERS, RECOMMENDED_MODELS, type AgentEffort, type AgentId, type ModelOptions } from "@scarlet/shared";
+import { ChatModel } from "@scarlet/timeline";
+import { ModelTuning as SavedTuning, isExtraProvider, OPT_IN_PROVIDERS, RECOMMENDED_MODELS, type AgentEffort, type AgentId, type ModelOptions } from "@scarlet/shared";
 import type { AgentPick } from "../lib/desktop";
 import type { OnlineAgent } from "./hosts";
 
@@ -140,6 +141,26 @@ export function isChoiceHidden(
   });
 }
 
+// Keep independent choices when a previous build saved only some of them. Never
+// spread an untrusted snapshot over store methods or require a provider to be online.
+function restorePreferences(raw: unknown, current: ModelPreferences): ModelPreferences {
+  if (!raw || typeof raw !== "object") return current;
+  const saved = raw as Partial<ModelPreferences>;
+  const keys = (list: unknown) => Array.isArray(list) ? list.filter((k): k is string => typeof k === "string") : [];
+  const model = ChatModel.safeParse(saved.defaultProjectModel);
+  const tuningByModel: Record<string, ModelTuning> = {};
+  for (const [key, value] of Object.entries(saved.tuningByModel ?? {})) {
+    const tuning = SavedTuning.safeParse(value);
+    if (tuning.success && key.includes(":")) tuningByModel[key] = tuning.data;
+  }
+  return {
+    ...current,
+    hidden: keys(saved.hidden), shown: keys(saved.shown), favorites: keys(saved.favorites),
+    defaultProjectModel: model.success ? model.data : undefined,
+    tuningByModel,
+  };
+}
+
 /** Local to this editor's profile. Frontier defaults and local models show by default; other models are opt-in. */
 export const useModelPreferences = create<ModelPreferences>()(persist((set) => ({
   hidden: [],
@@ -148,7 +169,9 @@ export const useModelPreferences = create<ModelPreferences>()(persist((set) => (
   setDefaultProjectModel: (defaultProjectModel) => set({ defaultProjectModel }),
   tuningByModel: {},
   setVisible: (keys, visible) => set((state) => {
-    const shownKeys = keys.filter(defaultHiddenKey);
+    // A model explicitly shown by the editor should stay visible even if a later
+    // release removes it from the recommended list.
+    const shownKeys = keys.filter(k => defaultHiddenKey(k) || state.hidden.includes(k));
     const hideableKeys = keys.filter(k => !optInProvider(k));
     return {
       hidden: visible ? state.hidden.filter((k) => !keys.includes(k)) : [...new Set([...state.hidden, ...hideableKeys])],
@@ -166,7 +189,7 @@ export const useModelPreferences = create<ModelPreferences>()(persist((set) => (
     if (tuning.serviceTier) clean.serviceTier = tuning.serviceTier;
     return { tuningByModel: { ...state.tuningByModel, [key]: clean } };
   }),
-}), { name: "scarlet.modelPicker.v1", storage: createJSONStorage(() => safeStorage) }));
+}), { name: "scarlet.modelPicker.v1", storage: createJSONStorage(() => safeStorage), merge: restorePreferences }));
 
 /** Keep a previous pick that only the recommended list filters out. Hiding it or opting out still wins. */
 export function visibleModelChoices(

@@ -1,0 +1,96 @@
+import type { Thread, ThreadEdit } from "@scarlet/shared";
+import { clipRange, timelineDuration, type MediaAsset, type TimeRange, type Timeline } from "@scarlet/timeline";
+import { editKey, editStretch } from "../../lib/editMoments";
+import type { LocatedReview } from "../../pages/simple/types";
+
+export type ReviewBarMark = {
+  start: number;
+  end?: number;
+  label: string;
+  kind: "asset" | "cut" | "edit";
+  edit?: ThreadEdit;
+  open?: () => void;
+};
+
+interface ReviewBarInput {
+  timeline: Timeline | null | undefined;
+  media: readonly MediaAsset[];
+  threads: readonly Thread[];
+  reviews: ReadonlyMap<string, LocatedReview>;
+  open?(thread: Thread, edit: ThreadEdit, part?: TimeRange): void;
+}
+
+/** Artwork stays marked for as long as it plays, whoever placed it and however it was reviewed. */
+function assetMarks(timeline: Timeline, media: readonly MediaAsset[]): ReviewBarMark[] {
+  const files = new Map(media.map(file => [file.id, file]));
+  const base = timeline.tracks.find(track => track.kind === "video");
+  const camera = new Set(base?.clips.flatMap(c => c.kind === "media" ? [c.mediaId] : []));
+  const marks: ReviewBarMark[] = [];
+  for (const track of timeline.tracks) {
+    if (track.kind !== "video" || track.hidden) continue;
+    for (const clip of track.clips) {
+      if (clip.kind !== "media" || clip.enabled === false || clip.opacity === 0) continue;
+      const file = files.get(clip.mediaId);
+      if (!file || file.kind === "audio") continue;
+      if (file.kind === "video" && !file.graphic && !file.source && !file.hasAlpha) {
+        // A reduced copy of the main camera over a graphic is still the presenter, not another asset.
+        if (track === base || (camera.has(file.id) && (clip.transform?.scale ?? 1) < .99)) continue;
+      }
+      const range = clipRange(clip);
+      if (range.end > range.start) marks.push({ kind: "asset", ...range, label: clip.label || file.name });
+    }
+  }
+  return marks;
+}
+
+/**
+ * The engine already projects live edits onto the current cut. Saved ranges in a request can be on
+ * an earlier clock, and a cut's preview range includes footage on both sides of the actual join.
+ */
+export function reviewBarMarks({ timeline, media, threads, reviews, open }: ReviewBarInput): ReviewBarMark[] {
+  if (!timeline) return [];
+  const duration = timelineDuration(timeline);
+  if (!duration) return [];
+  const marks = assetMarks(timeline, media);
+  const decisions = new Map<string, { thread: Thread; edit: ThreadEdit; state?: "check" | "kept" }>();
+  for (const thread of threads) {
+    const review = reviews.get(thread.id);
+    if (!review || review.head !== timeline.version) continue;
+    const changes = new Map([...thread.changes, ...thread.flagged ?? []].map(change => [change.id, change]));
+    for (const { edit, state } of review.markers) {
+      if (edit.rejected || edit.marker || edit.onlyCheck) continue;
+      const change = changes.get(edit.changeId);
+      if (!change || change.state !== "approved" || change.author.type === "human") continue;
+      // A dialogue pass can apply automatically after the last call. Its individual decisions count.
+      if (change.decidedBy?.type === "human" && !change.autoApplied && !change.approvedByTool && !change.appliedReview
+        && !edit.recheck && !edit.reviewRef) continue;
+      // Another request may have flagged this same edit. Its pending check wins over the original
+      // listing, and keeping it also settles an otherwise unflagged automatic edit.
+      const key = editKey(edit);
+      const previous = decisions.get(key);
+      if (previous && state !== "check" && (previous.state === "check" || !state)) continue;
+      decisions.set(key, { thread, edit, state });
+    }
+  }
+  for (const { thread, edit, state } of decisions.values()) {
+    if (state === "kept") continue;
+    const label = edit.label.trim() || edit.summary || thread.title;
+    const removed = edit.beforeCut?.removed;
+    const parts = edit.affected ?? [{ ...editStretch(edit), kind: removed ? "cut" : edit.kind,
+      removedSeconds: removed && removed.end - removed.start }];
+    for (const part of parts) {
+      // A single approval can cover distant moments. Play the part the editor actually picked.
+      const target = { edit, label, open: open && (parts.length > 1
+        ? () => open(thread, edit, { start: part.start, end: part.end }) : () => open(thread, edit)) };
+      if (part.kind === "cut" && part.start === part.end) {
+        const seconds = part.removedSeconds;
+        const label = seconds && seconds > 0 ? `Cut · ${seconds.toFixed(seconds < .1 ? 2 : 1)} s` : target.label;
+        if (part.start >= 0 && part.start <= duration) marks.push({ ...target, kind: "cut", start: part.start, label });
+      } else {
+        const start = Math.max(0, part.start), end = Math.min(duration, part.end);
+        if (end > start) marks.push({ ...target, kind: "edit", start, end });
+      }
+    }
+  }
+  return marks.sort((a, b) => a.start - b.start);
+}

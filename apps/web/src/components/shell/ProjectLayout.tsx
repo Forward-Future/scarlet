@@ -12,6 +12,8 @@ import { matchesShortcut, matchesShortcutRelease } from "../../stores/shortcuts"
 import { player } from "../../lib/player";
 import { leaveProject, reconnectRealtime } from "../../lib/realtime";
 import { clearAttachmentPreviews } from "../../lib/attachmentKinds";
+import { onFlushSaves } from "../../lib/pendingSaves";
+import { saveVersionPlace } from "../../stores/versionPlaces";
 import { rememberPlace, rememberProject } from "../../lib/updatePlace";
 import { resumeImports } from "../media/UploadDropzone";
 import { usePlayerStore } from "../../stores/player";
@@ -303,7 +305,7 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
     const guard = (event: KeyboardEvent) => {
       if (!editor.current?.hasAttribute("inert")) return;
       if (editor.current.closest(".project-desk-body[data-grid]") && matchesShortcut(event, "playPause")) return;
-      if (event.target instanceof Element && event.target.closest('.project-tabs, .project-grid, [role="menu"]')
+      if (event.target instanceof Element && event.target.closest('.project-tabs, .project-grid-stage, [role="menu"]')
         && !event.metaKey && !event.ctrlKey && !event.altKey
         && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "Delete", "Escape", "Enter", " "].includes(event.key)) return;
       event.stopImmediatePropagation();
@@ -408,11 +410,13 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
   // Where the editor is in it is kept as they go, and as the window goes away: Scarlet can close without a word.
   useEffect(() => {
     if (!opened || !id) return;
+    const stop = onFlushSaves(() => { rememberPlace(); saveVersionPlace(); });
     const every = window.setInterval(rememberPlace, PLACE_EVERY_MS);
     const leaving = () => { if (document.visibilityState === "hidden") rememberPlace(); };
     window.addEventListener("pagehide", rememberPlace);
     document.addEventListener("visibilitychange", leaving);
     return () => {
+      stop();
       window.clearInterval(every);
       window.removeEventListener("pagehide", rememberPlace);
       document.removeEventListener("visibilitychange", leaving);
@@ -421,6 +425,7 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
 
   // A playhead, pinned transcript span and draft belong to one project.
   useLayoutEffect(() => () => {
+    saveVersionPlace();
     usePlayerStore.setState({ time: 0, duration: 0, playing: false, rate: 1 });
     useUiStore.getState().openDraft(null);
     // Project settings left open by a shortcut to another page would be open again on the way back, or on the next project.

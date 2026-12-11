@@ -1,7 +1,7 @@
 {
   "name": "@scarlet/agent",
   "version": "0.1.4",
-  "description": "Scarlet local agent host: detects installed AI CLIs (Claude Code, Codex, Gemini) and runs Scarlet tasks through them headlessly.",
+  "description": "Scarlet local agent host: detects installed AI CLIs (Claude Code, Codex, Gemini, OpenCode) and runs Scarlet tasks through them headlessly.",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -16,6 +16,7 @@
   "dependencies": {
     "@scarlet/mcp": "workspace:*",
     "@scarlet/shared": "workspace:*",
+    "json5": "2.2.3",
     "ws": "^8.18.0",
     "zod": "4.6.6"
   },

@@ -3,7 +3,7 @@
  * scarlet-mcp — run the Scarlet MCP server over stdio.
  *
  *   scarlet-mcp [--server http://localhost:4000] [--token-file <path>] [--project <projectId>|latest]
- *               [--data <dir>] [--task <taskId>] [--agent claude|codex|gemini] [--model <m>] [--workdir <dir>]
+ *               [--data <dir>] [--task <taskId>] [--agent claude|codex|gemini|opencode] [--model <m>] [--workdir <dir>]
  *
  * Without --task (external MCP clients like Antigravity, Cursor or Claude Desktop):
  *   - --server defaults to the running Scarlet desktop session (<data>/desktop-session.json).
@@ -88,7 +88,7 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
 export async function main(argv = process.argv.slice(2), transport?: Transport): Promise<void> {
   if (argv.includes("--help") || argv.includes("-h")) {
     console.error(
-      "usage: scarlet-mcp [--server URL] [--token-file PATH] [--project ID|latest] [--data DIR] [--task ID] [--agent claude|codex|gemini] [--model M] [--workdir DIR]",
+      "usage: scarlet-mcp [--server URL] [--token-file PATH] [--project ID|latest] [--data DIR] [--task ID] [--agent claude|codex|gemini|opencode] [--model M] [--workdir DIR]",
     );
     return;
   }

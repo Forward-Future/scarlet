@@ -108,13 +108,15 @@ function hoverMovie(video: HTMLVideoElement, file: string, lastFrame: number, pa
   };
 }
 
-export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, frameAt, hoverVideo, suspended, note, pin, dragHint, displayClock, children }: {
+export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, frameAt, hoverVideo, suspended, hoverOnMoveOnly, note, pin, dragHint, displayClock, children }: {
   start?: number;
   duration: number;
   pictureAspect?: number;
   frameAt(time: number, exact?: boolean): string | undefined;
   hoverVideo?: HoverVideo;
   suspended?: boolean;
+  /** Opening an edit card can reposition the timeline under a stationary pointer. Wait for real movement. */
+  hoverOnMoveOnly?: boolean;
   /** What the pointer is over, shown under the frame in the same card. */
   note?: ReactNode;
   /** A time to show instead of the one under the pointer, as a marker's own while the pointer is on it. */
@@ -363,8 +365,8 @@ export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, fram
       hide();
     }
     track.addEventListener("pointermove", move);
-    track.addEventListener("pointerenter", move);
-    track.addEventListener("pointerdown", down);
+    if (!hoverOnMoveOnly) track.addEventListener("pointerenter", move);
+    if (!hoverOnMoveOnly) track.addEventListener("pointerdown", down);
     track.addEventListener("pointerleave", leave);
     track.addEventListener("pointercancel", finish);
     track.addEventListener("pointerup", finish);
@@ -387,7 +389,7 @@ export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, fram
       window.removeEventListener("pointerup", finish);
       window.removeEventListener("pointercancel", finish);
     };
-  }, [start, duration, file, lastFrame, suspended]);
+  }, [start, duration, file, lastFrame, suspended, hoverOnMoveOnly]);
 
   return <div ref={bar} className="relative">
     {children}

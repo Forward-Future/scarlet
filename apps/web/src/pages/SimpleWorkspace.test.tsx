@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it as vitestIt, vi } from "vitest";
 import { partedIt } from "../../../../test/parts";
 import { fullRenderContext, REVISED_CHECK, ScarletApiError, Task, threadEditList, type Learning, type Skill, type SourceCacheStatus } from "@scarlet/shared";
@@ -22,7 +22,7 @@ import { usePlayerStore } from "../stores/player";
 import { usePictureMarksStore, type MarkedFrame } from "../stores/pictureMarks";
 import { useShownCutStore } from "../stores/shownCut";
 import { useProjectStore, type ProjectData } from "../stores/project";
-import { resetShortcutsStore, useShortcutsStore } from "../stores/shortcuts";
+import { OPEN_SETTINGS_BINDING, resetShortcutsStore, shortKeyLabel, useShortcutsStore } from "../stores/shortcuts";
 import { useSkillsStore } from "../stores/skills";
 import { draftInserter, useUiStore, type AgentContext } from "../stores/ui";
 import { SimpleWorkspace } from "./SimpleWorkspace";
@@ -1644,6 +1644,88 @@ const withCut = (over: object = {}) => vi.spyOn(api, "threadEdits").mockImplemen
       beforeCut: { version: data.project.head!, removed: { start: 2, end: 2.4 } }, ...over },
     { changeId: "chg_approved_2", spot: 2, label: "wrap", range: { start: 11.5, end: 16 }, previous: [], check: CHECK, summary: SUMMARY },
   ] }));
+
+it("opens a red cut on the review bar, keeps just that cut on its card, and restores its line on undo", async () => {
+  withCut();
+  const keep = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+  vi.spyOn(api, "unkeepEdits").mockResolvedValue(undefined);
+  await show();
+  const bar = () => container.querySelector<HTMLElement>('[aria-label="Review bar"]')!;
+  expect(bar().querySelectorAll(".review-bar-edit")).toHaveLength(2);
+  expect(bar().querySelectorAll(".review-bar-cut")).toHaveLength(1);
+  expect(bar().querySelector("button")).toBeNull();
+  expect(container.querySelector(".timeline-slider")).toBeTruthy();
+  vi.spyOn(bar(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1600, 31));
+  bar().setPointerCapture = vi.fn();
+  await act(async () => {
+    for (const type of ["pointerdown", "pointerup"]) bar().dispatchEvent(new PointerEvent(type, {
+      bubbles: true, isPrimary: true, pointerId: 1, pointerType: "mouse", clientX: 200, clientY: 15, button: 0,
+    }));
+  });
+  expect(editPanel()).toBeTruthy();
+  expect(bar().querySelector(".review-bar-cut")).toBeTruthy();
+  // The same edit opened from Done has no Keep. A restart must remember the red mark.
+  await reopen(bookmark());
+  expect(usePlayerStore.getState().playing).toBe(false);
+  expect(editPanel()?.querySelector('[data-key="K"]')).toBeTruthy();
+  await click(editPanel()!.querySelector('[data-key="K"]')!);
+  expect(keep).toHaveBeenCalledWith(PRJ, expect.objectContaining({ edits: [expect.objectContaining({ changeId: "chg_approved_2", spot: 1 })] }));
+  expect(bar().querySelector(".review-bar-cut")).toBeNull();
+  expect(bar().querySelectorAll(".review-bar-edit")).toHaveLength(2);
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true })); });
+  expect(bar().querySelector(".review-bar-cut")).toBeTruthy();
+  expect(editPanel()?.querySelector('[data-key="K"]')).toBeTruthy();
+});
+
+it("restores the selected part of a review bar decision only while that part still exists", async () => {
+  withCut({ affected: [{ kind: "cut", start: 2, end: 2 }, { kind: "cut", start: 5, end: 5 }] });
+  await show();
+  const bar = container.querySelector<HTMLElement>('[aria-label="Review bar"]')!;
+  vi.spyOn(bar, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1600, 31));
+  bar.setPointerCapture = vi.fn();
+  await act(async () => {
+    for (const type of ["pointerdown", "pointerup"]) bar.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, isPrimary: true, pointerId: 1, pointerType: "mouse", clientX: 500, clientY: 15, button: 0,
+    }));
+  });
+  const saved = bookmark();
+  const selection = () => new URLSearchParams(bookmark().split("?")[1]).get("open");
+  expect(selection()).toMatch(/:bar:5:5$/);
+  await reopen(saved);
+  expect(selection()).toMatch(/:bar:5:5$/);
+  expect(editPanel()?.querySelector('[data-key="K"]')).toBeTruthy();
+  await reopen(saved.replace(/%3A5%3A5/, "%3A8%3A8"));
+  expect(selection()).toMatch(/:bar$/);
+});
+
+it("keeps the review bar red for a tool Keep but clears it for an editor Keep", async () => {
+  markers();
+  const threadId = threadWith("chg_approved_2").id;
+  const at = "2026-12-10T00:00:00Z";
+  data = { ...data, changes: data.changes.map(c => c.id === "chg_approved_2" ? { ...c, kept: [
+    { threadId, at, spot: 0, automatic: true as const }, { threadId, at, spot: 1 },
+  ] } : c) };
+  useProjectStore.setState({ current: data });
+  vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+  await show();
+  const ranges = () => [...container.querySelectorAll<HTMLElement>(".review-bar-edit")].map(e => e.style.left);
+  expect(ranges()).toEqual(["0%", "71.875%"]);
+  await act(async () => { keepEdits(PRJ, threadId, [{ changeId: "chg_approved_2", spot: 0 }]); });
+  expect(ranges()).toEqual(["71.875%"]);
+});
+
+it("hides just the overview when the review bar preference is off", async () => {
+  appliedEdits();
+  await show();
+  try {
+    await act(async () => useUiStore.getState().setShowReviewBar(false));
+    expect(container.querySelector(".review-bar")).toBeNull();
+    expect(container.querySelector(".timeline-slider")).toBeTruthy();
+  } finally {
+    await act(async () => useUiStore.getState().setShowReviewBar(true));
+  }
+  expect(container.querySelectorAll(".review-bar-edit")).toHaveLength(3);
+});
 
 /** The video moves on to the version a rejection made, as the engine's answer does. */
 const landVersion = (version: string) => {
@@ -4937,7 +5019,7 @@ it("keeps Back, the model selector, a compact Media icon and ⋯ in the chat hea
   expect(moreButton().getAttribute("aria-description")).toBeNull();
   await openMenu();
   expect(container.querySelector('[role="menu"] .simple-menu-project')?.textContent).toBe(data.project.name);
-  expect(menuItems()).toEqual(["Export", "Learnings", "Transcript", "Transitions", "Project settings", "App settings", "Updates"]);
+  expect(menuItems()).toEqual(["Export", "Learnings", "Transcript", "Transitions", "Project settings", `App settings${shortKeyLabel(OPEN_SETTINGS_BINDING)}`, "Updates"]);
   expect(container.querySelector('[role="menu"] .menu-dot')).toBeNull();
   await click(menuItem("Transitions"));
   expect(container.querySelector('[role="dialog"][aria-label="Transitions"]')).not.toBeNull();
@@ -4952,15 +5034,7 @@ it("keeps Back, the model selector, a compact Media icon and ⋯ in the chat hea
   }
   await openMenu();
   expect(menuItem("Updates").title).toBe("Check for Scarlet updates");
-  await click(menuItem("Updates"));
-  expect(container.querySelector('[role="menu"]')).toBeNull();
-  const updates = container.querySelector("dialog[open]")!;
-  expect(updates.querySelector("h2")?.textContent).toBe("Scarlet updates");
-  const heading = updates.querySelector("h2")!.parentElement!;
-  expect(heading.querySelector('button[aria-label="Check this computer for updates"]')).not.toBeNull();
-  expect(updates.querySelector(".computer-update-row button")).toBeNull();
-  await click(updates.querySelector('button[aria-label="Close"]')!);
-  await openMenu();
+  expect(menuItem("Updates").getAttribute("href")).toBe("/settings#updates");
   await click(menuItem("Project settings"));
   expect(useUiStore.getState().projectSettingsOpen).toBe(true);
   useUiStore.getState().setProjectSettingsOpen(false);
@@ -5007,34 +5081,51 @@ it("keeps project usage one icon wide after editing and updates the open breakdo
 
 const updateShortcut = () => container.querySelector<HTMLButtonElement>(".simple-tools button.update-trigger");
 
-it("opens updates from the header indicator popover and ⋯ without duplicating the dot on ⋯ or restarting", async () => {
+async function showWithSettings() {
+  const { SettingsPage } = await import("./SettingsPage");
+  const router = createMemoryRouter([
+    { path: "/p/:id", element: <SimpleWorkspace /> },
+    { path: "/settings", element: <SettingsPage /> },
+  ], { initialEntries: [`/p/${PRJ}`] });
+  await act(async () => root.render(<RouterProvider router={router} />));
+  return router;
+}
+
+it("opens Updates from ⋯ even when no update is waiting", async () => {
+  const check = vi.spyOn(desktop, "latestUpdateRevision");
+  const router = await showWithSettings();
+  expect(updateShortcut()).toBeNull();
+  await openMenu();
+  await click(menuItem("Updates"));
+  expect(router.state.location).toMatchObject({ pathname: "/settings", hash: "#updates" });
+  expect(container.querySelector(".settings-section-title")?.textContent).toBe("Updates");
+  expect(container.querySelector('[aria-label="Check this computer for updates"]')).not.toBeNull();
+  expect(container.querySelector(".computer-update-row button")).toBeNull();
+  expect(container.querySelector("#changelog-heading")?.textContent).toBe("What’s new");
+  expect(container.querySelector('[role="menu"], dialog[open]')).toBeNull();
+  expect(check).not.toHaveBeenCalled();
+});
+
+it("opens the same Updates page from the header shortcut and ⋯ without restarting", async () => {
   vi.spyOn(updateStatus, "useUpdateStatus").mockReturnValue({ ready: "1.5.0", building: null, source: "release" });
   vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
-  const restart = vi.spyOn(desktop, "restartForUpdate").mockRejectedValueOnce("An edit is running.").mockResolvedValue();
-  await show();
+  const restart = vi.spyOn(desktop, "restartForUpdate").mockRejectedValueOnce("An edit is running.");
+  const router = await showWithSettings();
   const shortcut = updateShortcut()!;
   expect(shortcut.classList.contains("is-ready")).toBe(true);
   expect(shortcut.textContent).toBe("Update Scarlet");
-  expect(shortcut.getAttribute("aria-label")).toBe("Update Scarlet");
   expect(shortcut.getAttribute("aria-description")).toBe("Scarlet v1.5.0 is ready to install");
   expect(shortcut.querySelector("svg")).not.toBeNull();
-  expect(shortcut.getAttribute("aria-haspopup")).toBe("dialog");
-  // The header indicator already flags the update, so ⋯ does not show a duplicate amber dot beside it.
+  expect(shortcut.hasAttribute("aria-haspopup")).toBe(false);
   expect(moreButton().querySelector(".needs-you")).toBeNull();
   await click(shortcut);
-  const popover = document.querySelector<HTMLElement>('.update-popover[role="dialog"]')!;
-  const install = popover.querySelector<HTMLButtonElement>('button[aria-label="Update this computer"]')!;
-  expect(install).not.toBeNull();
+  const install = () => container.querySelector<HTMLButtonElement>('.computer-updates [aria-label="Update this computer"]')!;
+  expect(router.state.location).toMatchObject({ pathname: "/settings", hash: "#updates" });
   expect(container.querySelector("dialog[open]")).toBeNull();
   expect(restart).not.toHaveBeenCalled();
-  // A refused restart keeps the open popover and its anchor visible without duplicating a dot on ⋯.
-  await click(install);
-  expect(restart).toHaveBeenCalledTimes(1);
-  expect(document.querySelector('.update-popover[role="dialog"]')?.textContent).toContain("An edit is running.");
-  expect(updateShortcut()?.textContent).toBe("Update issue");
-  expect(moreButton().querySelector(".needs-you")).toBeNull();
-  await click(popover.querySelector('button[aria-label="Close"]')!);
-  expect(document.querySelector('.update-popover[role="dialog"]')).toBeNull();
+  await click(install());
+  expect(container.querySelector(".computer-updates")?.textContent).toContain("An edit is running.");
+  await act(async () => router.navigate(-1));
   expect(updateShortcut()?.textContent).toBe("Update Scarlet");
   await openMenu();
   const row = menuRow("Updates");
@@ -5042,7 +5133,9 @@ it("opens updates from the header indicator popover and ⋯ without duplicating 
   expect(row.title).toBe("Scarlet v1.5.0 is ready to install");
   expect(row.querySelector(".menu-dot.is-ok")).not.toBeNull();
   await click(row);
-  expect(container.querySelector('dialog[open] button[aria-label="Update this computer"]')).not.toBeNull();
+  expect(router.state.location).toMatchObject({ pathname: "/settings", hash: "#updates" });
+  expect(install()).not.toBeNull();
+  expect(container.querySelector(".computer-updates")?.textContent).not.toContain("An edit is running.");
   expect(restart).toHaveBeenCalledTimes(1);
 });
 
@@ -5050,7 +5143,7 @@ it("keeps downloading updates inside ⋯ without a header indicator or attention
   const building = { revision: "1.5.0", done: 0.42, step: 0, stepStarted: 0, stepSeconds: 0 };
   vi.spyOn(updateStatus, "useUpdateStatus").mockReturnValue({ ready: null, building, source: "release" });
   vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
-  await show();
+  await showWithSettings();
   expect(updateShortcut()).toBeNull();
   expect(moreButton().querySelector(".needs-you")).toBeNull();
   expect(moreLine()).toBeNull();
@@ -5059,10 +5152,10 @@ it("keeps downloading updates inside ⋯ without a header indicator or attention
   expect(row.textContent).toContain("Updating 42%");
   expect(row.title).toBe("Downloading Scarlet v1.5.0 · 42%");
   await click(row);
-  const dialog = container.querySelector("dialog[open]")!;
-  expect(dialog.textContent).toContain("Preparing 42%");
-  expect(dialog.querySelector<HTMLElement>('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("42");
-  expect(dialog.querySelector<HTMLButtonElement>('button[aria-label="Update this computer"]')?.disabled).toBe(true);
+  const page = container.querySelector(".computer-updates")!;
+  expect(page.textContent).toContain("Preparing 42%");
+  expect(page.querySelector<HTMLElement>('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("42");
+  expect(page.querySelector<HTMLButtonElement>('button[aria-label="Update this computer"]')?.disabled).toBe(true);
 });
 
 /** The Transcript from the menu, once its pane and the words have loaded. */
@@ -5140,6 +5233,9 @@ it("closes the Transcript on one Esc from its search field once the field is emp
   await click(editRows()[1]!);
   await act(async () => {});
   await openTranscript();
+  await openMenu();
+  expect(menuRow("Hide transcript").querySelector(".menu-value")).toBeNull();
+  await click(moreButton());
   await act(async () => field().focus());
   await esc();
   expect([!!editPanel(), !!transcript()]).toEqual([false, true]);
@@ -5325,6 +5421,15 @@ it("says in an empty chat that editing can start while the video caches, and sto
   await act(async () => {});
   expect(said()).toBeUndefined();
   expect(composer.props?.welcome).toBe(true);
+});
+
+it("keeps the single project's add button at the right end of the player controls", async () => {
+  const desk = { singleProjectMenu: <button className="project-add">+</button>, leavingForLibrary: vi.fn(), reportStatus: vi.fn() };
+  await act(async () => root.render(<MemoryRouter><ProjectDeskContext.Provider value={desk}>
+    <SimpleWorkspace />
+  </ProjectDeskContext.Provider></MemoryRouter>));
+  expect(container.querySelector(".simple-header .project-add")).toBeNull();
+  expect(container.querySelector(".stage-topbar-end > .project-add:last-child")).toBeTruthy();
 });
 
 it("offers Versions over the footage as soon as a video has loaded, before any edit", async () => {
@@ -7582,7 +7687,17 @@ it("bookmarks a place in the video itself while a suggestion, an open cut or a c
   await click(play);
   expect(container.querySelector('[aria-label="Source preview"]')).not.toBeNull();
   await act(async () => usePlayerStore.setState({ time: 3 }));
-  expect(place()).toBe(`/p/${PRJ}?t=12.5`);
+  const saved = place()!;
+  const params = new URLSearchParams(saved.split("?")[1]);
+  expect(params.get("t")).toBe("12.5");
+  expect(params.get("resumeSource")).toBeTruthy();
+  expect(params.get("sourceTime")).toBe("3");
+  await reopen(saved);
+  expect(container.querySelector(".notes-mode-back")).not.toBeNull();
+  expect(usePlayerStore.getState()).toMatchObject({ time: 3, playing: false });
+  expect(container.querySelector("#address")?.textContent).toBe(`/p/${PRJ}`);
+  await click(container.querySelector(".notes-mode-back")!);
+  expect(usePlayerStore.getState().time).toBe(12.5);
 });
 
 /** The Transcript's heading row, part by part, and the pane under it. */
@@ -7988,7 +8103,8 @@ it("gives Space back to the player after a row of the menu is clicked", async ()
   expect(await spaceWhilePaused()).toBe(true);
   // Chosen with the keyboard, a row hands focus back to ⋯, and Tab goes on from there. Esc on the open menu does too.
   await click(more);
-  await click(menuItem("Hide transcript"));
+  expect(menuRow("Hide transcript").querySelector(".menu-value")?.textContent).toBe("Esc");
+  await click(menuRow("Hide transcript"));
   expect(document.activeElement).toBe(more);
   await click(more);
   await press("Escape");
@@ -10838,4 +10954,20 @@ it("keeps a delayed saved-note action off a different file", async () => {
   await act(async () => saved(note, note.text));
   expect(container.querySelector(".notes-mode-file")?.textContent).toContain(second.name);
   expect(container.querySelector(".note-saved-notice")).toBeNull();
+});
+
+it("restores the transcript paused and falls back to the cut if a raw file is gone", async () => {
+  idle();
+  await show();
+  await openTranscript();
+  await act(async () => usePlayerStore.setState({ time: 7 }));
+  const place = bookmark();
+  expect(place).toContain("transcript=1");
+  await reopen(place + "&resumeSource=missing&sourceTime=18");
+  expect(container.querySelector(".simple-transcript-rail")).not.toBeNull();
+  expect(container.querySelector(".notes-mode-back")).toBeNull();
+  expect(usePlayerStore.getState()).toMatchObject({ time: 7, playing: false });
+  expect(container.querySelector("#address")?.textContent).toBe(`/p/${PRJ}`);
+  await press("Escape");
+  expect(bookmark()).not.toContain("transcript");
 });

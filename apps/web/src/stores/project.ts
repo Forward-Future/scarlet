@@ -1,3 +1,4 @@
+import { trackSave } from "../lib/pendingSaves";
 import { create } from "zustand";
 import { relocateBranchHistory, fullRenderContext, isAsideTask, isHandOff, isImageGenerate, isListenCheck, isProjectEditTask, ScarletApiError } from "@scarlet/shared";
 import type {
@@ -294,7 +295,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       if (editingRequests.get(projectId) === request) editingRequests.delete(projectId);
     });
     editingRequests.set(projectId, request);
-    return request;
+    return trackSave(request);
   };
   const replaceChange = (change: Change) => patch(change.projectId, d => {
     const changes = upsert(d.changes, change);
@@ -322,7 +323,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
    */
   const logged = async <T extends { task?: { id: string } }>(event: string, call: Promise<T>, fields: Record<string, unknown>) => {
     try {
-      const result = await call;
+      const result = await trackSave(call);
       requestLog(event, { ...fields, task: result.task?.id ?? fields.task });
       return result;
     } catch (error) {
@@ -353,7 +354,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
   const learningChanged = async (send: (projectId: string) => Promise<{ learning: Learning }>) => {
     const projectId = get().current?.id;
     if (!projectId) return;
-    const { learning } = await send(projectId);
+    const { learning } = await trackSave(send(projectId));
     patch(projectId, (d) => ({ learnings: upsert(d.learnings ?? [], learning) }));
   };
   /** Read the open project's working cut and its timeline anew, after the head moved. */
@@ -452,7 +453,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       return job;
     },
     async createProject(body) {
-      const { project } = await api.createProject({ ...body, ...newProjectDefaults() });
+      const { project } = await trackSave(api.createProject({ ...body, ...newProjectDefaults() }));
       listRevision++;
       const summary: ProjectSummary = { id: project.id, name: project.name, settings: project.settings, head: project.head, mediaPaused: project.mediaPaused,
         createdAt: project.createdAt, updatedAt: project.updatedAt, mediaCount: 0, poster: null, pendingChanges: 0, openNotes: 0 };
@@ -460,7 +461,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       return project;
     },
     async createSampleProject() {
-      const { project } = await api.createSampleProject(newProjectDefaults());
+      const { project } = await trackSave(api.createSampleProject(newProjectDefaults()));
       listRevision++;
       const summary: ProjectSummary = { id: project.id, name: project.name, settings: project.settings, head: project.head, mediaPaused: project.mediaPaused,
         createdAt: project.createdAt, updatedAt: project.updatedAt, mediaCount: project.media.length, poster: null, pendingChanges: 0, openNotes: 0 };
@@ -468,7 +469,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       return project;
     },
     async deleteProject(id) {
-      await api.deleteProject(id);
+      await trackSave(api.deleteProject(id));
       listRevision++;
       set({ list: get().list.filter((p) => p.id !== id) });
       clearVersionPlaces(id);
@@ -760,7 +761,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         return { project: showHeld(h) };
       });
       try {
-        const { project } = await (body.chatModel === undefined ? api.updateProject(projectId, body) : saveModel(projectId, body));
+        const { project } = await trackSave(body.chatModel === undefined ? api.updateProject(projectId, body) : saveModel(projectId, body));
         listRevision++;
         let savedProject = project, stale = false, heldHead: string | null | undefined;
         patch(projectId, d => {
@@ -803,7 +804,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       if (!cur || !prev) return undefined;
       const optimistic = restoredCuts ? undefined : { ...prev, state: "approved" as const };
       if (optimistic) replaceChange(optimistic);
-      const res = await api.approveChange(changeId, spots, restoredCuts).catch(err => {
+      const res = await trackSave(api.approveChange(changeId, spots, restoredCuts)).catch(err => {
         if (optimistic && get().current?.changes.includes(optimistic)) replaceChange(prev);
         throw err;
       });
@@ -831,7 +832,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       const prevSettings = JSON.stringify(cur.project.settings);
       const endCreate = opts?.from !== undefined ? beginBranchCreate(cur.id, name.trim()) : undefined;
       try {
-        const { project } = await api.switchBranch(cur.id, name, cur.project.head ?? null, cur.project.branch ?? "main", opts?.from, opts?.settings);
+        const { project } = await trackSave(api.switchBranch(cur.id, name, cur.project.head ?? null, cur.project.branch ?? "main", opts?.from, opts?.settings));
         showRewritten(cur.id, project);
         const list = get().list, was = list.find(p => p.id === cur.id);
         if (was) {
@@ -852,7 +853,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       const trimmed = nextName.trim();
       const endRename = beginBranchRename(cur.id, currentName, trimmed);
       try {
-        const { project } = await api.renameBranch(cur.id, currentName, nextName);
+        const { project } = await trackSave(api.renameBranch(cur.id, currentName, nextName));
         renameVersionPlace(cur.id, currentName, trimmed);
         const branchId = currentName === cur.project.branch ? cur.project.branchId : cur.branches?.find(b => b.name === currentName)?.branchId;
         moveUndoHistory(cur.id, currentName, trimmed, branchId);
@@ -877,7 +878,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       const prevSettings = JSON.stringify(cur.project.settings);
       const endDelete = beginBranchDelete(cur.id, name);
       try {
-        const { project } = await api.deleteBranch(cur.id, name);
+        const { project } = await trackSave(api.deleteBranch(cur.id, name));
         deleteVersionPlace(cur.id, name);
         const branchId = name === cur.project.branch ? cur.project.branchId : cur.branches?.find(b => b.name === name)?.branchId;
         moveUndoHistory(cur.id, name, undefined, branchId);
@@ -898,7 +899,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     async historyEdit(version, action) {
       const cur = get().current;
       if (!cur?.project.head) return;
-      const { project, change, timeline } = await api.historyEdit(cur.id, version, action, cur.project.head, cur.project.branch ?? "main", { branchId: cur.project.branchId });
+      const { project, change, timeline } = await trackSave(api.historyEdit(cur.id, version, action, cur.project.head, cur.project.branch ?? "main", { branchId: cur.project.branchId }));
       replaceChange(change);
       showRewritten(cur.id, project);
       if (showReturnedTimeline(cur.id, timeline)) return;
@@ -908,7 +909,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     async rejectEdits(threadId, head, edits) {
       const cur = get().current;
       if (!cur) throw new Error("No project is open.");
-      const { project, change, timeline } = await api.rejectEdits(cur.id, { expectedHead: head, branch: cur.project.branch ?? "main", branchId: cur.project.branchId, threadId, edits });
+      const { project, change, timeline } = await trackSave(api.rejectEdits(cur.id, { expectedHead: head, branch: cur.project.branch ?? "main", branchId: cur.project.branchId, threadId, edits }));
       replaceChange(change);
       showRewritten(cur.id, project);
       if (!showReturnedTimeline(cur.id, timeline)) await get().refreshHead(cur.id).catch(headUnread(cur.id, get().current?.project.head));
@@ -917,7 +918,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     async adjustCut(threadId, head, cut, removed) {
       const cur = get().current;
       if (!cur) throw new Error("No project is open.");
-      const { project, change } = await api.adjustCut(cur.id, { expectedHead: head, branch: cur.project.branch ?? "main", branchId: cur.project.branchId, threadId, cut, removed });
+      const { project, change } = await trackSave(api.adjustCut(cur.id, { expectedHead: head, branch: cur.project.branch ?? "main", branchId: cur.project.branchId, threadId, cut, removed }));
       replaceChange(change);
       showRewritten(cur.id, project);
       if (change.rejects) await get().refreshHead(cur.id).catch(headUnread(cur.id, get().current?.project.head));
@@ -927,7 +928,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     async adjustEdit(threadId, head, edit, nextRange) {
       const cur = get().current;
       if (!cur) throw new Error("No project is open.");
-      const { project, change } = await api.adjustEdit(cur.id, { expectedHead: head, branch: cur.project.branch ?? "main", branchId: cur.project.branchId, threadId, edit, nextRange });
+      const { project, change } = await trackSave(api.adjustEdit(cur.id, { expectedHead: head, branch: cur.project.branch ?? "main", branchId: cur.project.branchId, threadId, edit, nextRange }));
       replaceChange(change);
       showRewritten(cur.id, project);
       if (change.rejects) await get().refreshHead(cur.id).catch(headUnread(cur.id, get().current?.project.head));
@@ -935,7 +936,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       return { version: change.appliedVersion ?? change.toVersion, rejected: !!change.rejects };
     },
     async reviseStagedCut(changeId, index, body) {
-      const res = await api.reviseStagedCut(changeId, index, body);
+      const res = await trackSave(api.reviseStagedCut(changeId, index, body));
       const cur = get().current;
       if (cur && cur.id === res.change.projectId) {
         patch(cur.id, d => ({
@@ -1009,7 +1010,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       return noteCreated(projectId, await logged("note-created", api.createNote(projectId, body), { project: projectId, chars: body.text?.length }));
     },
     async dismissNote(projectId, noteId) {
-      const { note } = await api.updateNote(noteId, { state: "dismissed" });
+      const { note } = await trackSave(api.updateNote(noteId, { state: "dismissed" }));
       requestLog("note-dismissed", { project: projectId, note: noteId });
       patch(projectId, (d) => ({ notes: upsert(d.notes, note) }));
     },
@@ -1017,7 +1018,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     async approveLearning(learningId, skillId, runWith) {
       const projectId = get().current?.id;
       if (!projectId) return;
-      const { learning } = await api.approveLearning(projectId, learningId, { ...runWith, ...(skillId && { skillId }) });
+      const { learning } = await trackSave(api.approveLearning(projectId, learningId, { ...runWith, ...(skillId && { skillId }) }));
       // The socket may already have said it is saved.
       patch(projectId, (d) => ({ learnings: d.learnings?.some(l => l.id === learning.id && l.state === "saved") ? d.learnings : upsert(d.learnings ?? [], learning) }));
     },
@@ -1062,7 +1063,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       patch(task.projectId, () => ({ tasks: tasks.some(t => t.id === task.id) ? tasks : [...tasks, task] }));
     },
     async continueWhenReady(taskId, on) {
-      const { task, resumed } = await api.continueWhenReady(taskId, on);
+      const { task, resumed } = await trackSave(api.continueWhenReady(taskId, on));
       patch(task.projectId, (d) => ({ tasks: resumed ? upsertAnswered(upsert(d.tasks, task), resumed) : upsert(d.tasks, task) }));
     },
     async answerTask(taskId, text, skillIds, runWith, options) {
@@ -1164,20 +1165,20 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     async removeMedia(mediaId) {
       const projectId = get().current?.id;
       if (!projectId) return;
-      await api.removeMedia(projectId, mediaId);
+      await trackSave(api.removeMedia(projectId, mediaId));
       // The socket says so as well. The row goes without waiting for it.
       patch(projectId, d => ({ media: d.media.filter(m => m.id !== mediaId) }));
     },
     async relinkMedia(mediaId, path) {
       const projectId = get().current?.id;
       if (!projectId) return;
-      const { media } = await api.relinkMedia(projectId, mediaId, path);
+      const { media } = await trackSave(api.relinkMedia(projectId, mediaId, path));
       patch(projectId, d => ({ media: upsert(d.media, media) }));
     },
     async setMediaAudioTrack(mediaId, audioTrack) {
       const projectId = get().current?.id;
       if (!projectId) return;
-      const { media } = await api.setMediaAudioTrack(mediaId, audioTrack);
+      const { media } = await trackSave(api.setMediaAudioTrack(mediaId, audioTrack));
       patch(projectId, d => ({ media: upsert(d.media, media) }));
     },
   };

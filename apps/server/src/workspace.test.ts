@@ -36,6 +36,7 @@ import { audioWorker } from "./transcribe/audioWorker.js";
 import { recoverIngest } from "./services/ingest.js";
 import { audioLane } from "./services/audioWork.js";
 import { transcribeMedia } from "./services/transcription.js";
+import * as machine from "./services/machine.js";
 import { ensureHead, resolveTimeline, storeVersion } from "./services/timeline.js";
 import { purgeTrash } from "./services/trash.js";
 import { waveformBase } from "./services/waveforms.js";
@@ -65,7 +66,13 @@ function openWorkspace(render: Partial<RenderAdapter> = {}, env: NodeJS.ProcessE
   return app;
 }
 
+const hostLimits = machine.effectiveRenderLimits;
 beforeEach(() => {
+  // These fixtures start jobs in a workspace with room to run. The first Mac reading and
+  // recovery while it is pending are exercised separately in backgroundWork.test.ts.
+  const limits = vi.spyOn(machine, "effectiveRenderLimits").mockImplementation(settings =>
+    hostLimits(settings, { available: 8 * 1024 ** 3, compressorRatio: 0 }));
+  onTestFinished(() => limits.mockRestore());
   directory = mkdtempSync(join(tmpdir(), "scarlet-workspace-test-"));
   workspace = openWorkspace();
   project = workspace.ctx.repos.projects.insert(createProject("Test"));
@@ -804,6 +811,33 @@ it("finishes one background recording through alignment and post-align before st
   } finally {
     laneSpy.mockRestore(); worker.mockRestore(); speakers.mockRestore(); models.mockRestore(); reader.mockRestore(); decode.mockRestore();
   }
+});
+
+it("keeps a transcript readable and waits for memory between alignment turns", async () => {
+  await api("PATCH", "/settings", { transcription: { provider: "whispercpp", whisperModelPath: "fixture" } });
+  const limits = vi.mocked(machine.effectiveRenderLimits);
+  const turns: number[] = [];
+  const t = twoTurnTranscription(turn => {
+    turns.push(turn);
+    if (turn === 1) {
+      limits.mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true });
+      t.ctx.renders.onMemoryChange();
+    }
+  });
+  try {
+    const pending = transcribeMedia(t.ctx, project.id, t.media);
+    await vi.waitFor(() => expect(t.linked()?.aligning?.through).toBe(10.5));
+    expect(turns).toEqual([1]);
+    expect(t.task().state).toBe("running");
+    expect((await workspace.app.request("/health")).status).toBe(200);
+    limits.mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+    t.ctx.renders.onMemoryChange();
+    await pending;
+    while (t.ctx.pending.size) await Promise.allSettled([...t.ctx.pending]);
+    expect(t.recognitions()).toBe(1);
+    expect(turns).toEqual([1, 2]);
+    expect(t.task().state).toBe("done");
+  } finally { t.restore(); }
 });
 
 it("resumes the remaining alignment turn when the library reopens", async () => {
@@ -5831,6 +5865,20 @@ it("preserves the recovered review and every choice if a later part cannot locat
   const independent = await api("POST", projectsPath() + "/dialogue-cuts", { fromVersion: later, taskId: separate.id, description: "Separate pass", cuts: [staged(15, 16)] });
   expect(independent.status).toBe(201);
   expect(ctx.repos.changes.get(recovered.id)!.state).toBe("ready");
+});
+
+it("keeps tool and editor decisions distinct when another part renumbers the calls", async () => {
+  const { base, staged, submit, choose } = dialoguePassInParts();
+  const { review } = await submit(base, [staged(8, 9), staged(12, 13)]);
+  expect((await choose(review, [{ index: 0, choice: "cut" }])).status).toBe(200);
+  expect((await api("POST", projectsPath() + "/edits/action", {
+    action: "decide_calls", changeId: review.id, choices: [{ index: 1, choice: "cut" }],
+  })).status).toBe(200);
+  const next = await submit(base, [staged(2, 3)]);
+  expect(next.review.cutChoices).toEqual([
+    { index: 1, start: 8, end: 9, choice: "cut" },
+    { index: 2, start: 12, end: 13, choice: "cut", automatic: true },
+  ]);
 });
 
 it("keeps the editor's call on a cut after touching staged cuts through the pass's next part, and applies it to that cut", async () => {

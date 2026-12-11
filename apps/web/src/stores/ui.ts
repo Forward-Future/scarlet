@@ -1,8 +1,10 @@
+import { nativePreferenceWriter } from "../lib/pendingSaves";
 import { create } from "zustand";
 import { clipsAt, type Timeline } from "@scarlet/timeline";
 import { AgentId, DEFAULT_ALPHA_FEATURES, type AlphaFeatures, type EditRef } from "@scarlet/shared";
 import { desktop, isDesktop, type AgentPick } from "../lib/desktop";
 import { appLog, errorName } from "../lib/appLog";
+import { draftStorageKey, readDraftValue, saveDraftValue } from "./draftParts";
 import type { ExportDownload } from "../lib/exportDownload";
 
 /** Playhead context the agent panel attaches to the next instruction. */
@@ -113,6 +115,23 @@ export function setPromptSuggestions(enabled: boolean) {
   useUiStore.setState({ promptSuggestions: enabled === true });
 }
 
+export const REVIEW_BAR_ASSET_COLORS = [
+  { label: "Lavender", value: "#bd9ee5" },
+  { label: "Sage", value: "#89d2aa" },
+  { label: "Sky", value: "#8ab8ed" },
+] as const;
+type ReviewBarAssetColor = typeof REVIEW_BAR_ASSET_COLORS[number]["value"];
+const SHOW_REVIEW_BAR_KEY = "scarlet.showReviewBar";
+const REVIEW_BAR_COLOR_KEY = "scarlet.reviewBarAssetColor";
+
+function loadReviewBarAssetColor(): ReviewBarAssetColor {
+  const fallback = REVIEW_BAR_ASSET_COLORS[0].value;
+  try {
+    const saved = localStorage.getItem(REVIEW_BAR_COLOR_KEY);
+    return REVIEW_BAR_ASSET_COLORS.find(color => color.value === saved)?.value ?? fallback;
+  } catch { return fallback; }
+}
+
 const AGENT_KEY = "scarlet.agent";
 const FIRST_EDIT_HINT_KEY = "scarlet.firstEditHint";
 const SIGN_IN_LATER_KEY = "scarlet.signInLater";
@@ -147,13 +166,10 @@ function readSavedAgent(): AgentPick | undefined {
   } catch { /* The native preference can still be loaded. */ }
 }
 
-let editorModelWrite = Promise.resolve();
+const saveNativeModel = nativePreferenceWriter<AgentPick>(agent => desktop.saveEditorModel(agent));
 function saveAgent(agent: AgentPick) {
   try { localStorage.setItem(AGENT_KEY, JSON.stringify(agent)); } catch { /* The native write can still succeed. */ }
-  if (isDesktop()) {
-    // An earlier click must finish saving before the next one can replace it.
-    editorModelWrite = editorModelWrite.then(() => desktop.saveEditorModel(agent)).catch(() => undefined);
-  }
+  if (isDesktop()) saveNativeModel(agent);
 }
 
 export function restoreAgentSelection(native: AgentPick | null | undefined) {
@@ -165,6 +181,8 @@ export function restoreAgentSelection(native: AgentPick | null | undefined) {
 }
 
 interface ComposerDraft {
+  /** A raw-file draft explicitly switched to an edit, optionally from an already saved note. */
+  noteAsEdit?: true | string;
   agentDraft: string;
   agentContext: AgentContext | "whole" | null;
 }
@@ -219,6 +237,11 @@ interface UiState {
   skillSuggestionsDismissed: boolean;
   dismissSkillSuggestions(): void;
 
+  showReviewBar: boolean;
+  setShowReviewBar(show: boolean): void;
+  reviewBarAssetColor: ReviewBarAssetColor;
+  setReviewBarAssetColor(color: ReviewBarAssetColor): void;
+
   shortcutsOpen: boolean;
   setShortcutsOpen(v: boolean): void;
   settingsReturnTo: string | null;
@@ -238,6 +261,7 @@ interface UiState {
   /** Context pinned to the next agent instruction (from transcript span, note popover, etc). */
   draftOwner: string | null;
   savedDrafts: Record<string, ComposerDraft>;
+  noteAsEdit?: ComposerDraft["noteAsEdit"];
   openDraft(projectId: string | null, threadId?: string): void;
   /** Return a canceled request to its original box only if still empty. Focus only a visible draft. */
   restoreQueuedDraft(owner: string, words: string): void;
@@ -275,23 +299,28 @@ interface UiState {
   setWsStatus(s: UiState["wsStatus"]): void;
 }
 
-const DRAFTS_KEY = "scarlet.drafts.v1";
+const DRAFTS_KEY = draftStorageKey("scarlet.drafts.v1");
 
 /** Messages being written when Scarlet last closed, by project and thread. */
 function loadDrafts(): Record<string, ComposerDraft> {
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(DRAFTS_KEY) ?? "{}");
+    const saved: unknown = JSON.parse(readDraftValue(DRAFTS_KEY) ?? "{}");
     if (!saved || typeof saved !== "object" || Array.isArray(saved)) return {};
     return Object.fromEntries(Object.entries(saved as Record<string, Partial<ComposerDraft>>).flatMap(([owner, draft]) => {
       if (!draft || typeof draft.agentDraft !== "string") return [];
       const agentContext = draft.agentContext ?? null;
-      return [[owner, { agentDraft: draft.agentDraft, agentContext }]];
+      const noteAsEdit = draft.noteAsEdit === true || typeof draft.noteAsEdit === "string" ? draft.noteAsEdit : undefined;
+      return [[owner, { agentDraft: draft.agentDraft, agentContext, noteAsEdit }]];
     }));
   } catch (error) {
     // Unreadable drafts are dropped: the messages being written when Scarlet last closed are gone, and the log says so.
     appLog("error", "drafts-unreadable", { name: errorName(error) }, { level: "warn" });
     return {};
   }
+}
+
+function currentDraft({ agentDraft, agentContext, noteAsEdit }: UiState): ComposerDraft {
+  return { agentDraft, agentContext, ...(agentDraft.trim() && noteAsEdit && { noteAsEdit }) };
 }
 
 export const useUiStore = create<UiState>((set, get) => ({
@@ -348,6 +377,17 @@ export const useUiStore = create<UiState>((set, get) => ({
     set({ skillSuggestionsDismissed: true });
   },
 
+  showReviewBar: (() => { try { return localStorage.getItem(SHOW_REVIEW_BAR_KEY) !== "0"; } catch { return true; } })(),
+  setShowReviewBar: showReviewBar => {
+    try { localStorage.setItem(SHOW_REVIEW_BAR_KEY, showReviewBar ? "1" : "0"); } catch { /* Keep it for this session. */ }
+    set({ showReviewBar });
+  },
+  reviewBarAssetColor: loadReviewBarAssetColor(),
+  setReviewBarAssetColor: color => {
+    try { localStorage.setItem(REVIEW_BAR_COLOR_KEY, color); } catch { /* Keep it for this session. */ }
+    set({ reviewBarAssetColor: color });
+  },
+
   shortcutsOpen: false,
   setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
   settingsReturnTo: null,
@@ -381,11 +421,12 @@ export const useUiStore = create<UiState>((set, get) => ({
     if (state.draftOwner === owner) return;
     const savedDrafts = { ...state.savedDrafts };
     if (state.draftOwner && (state.agentDraft || state.agentContext)) {
-      savedDrafts[state.draftOwner] = { agentDraft: state.agentDraft, agentContext: state.agentContext };
+      savedDrafts[state.draftOwner] = currentDraft(state);
     }
     const restored = owner ? savedDrafts[owner] : undefined;
     if (owner) delete savedDrafts[owner];
-    set({ draftOwner: owner, savedDrafts, agentDraft: restored?.agentDraft ?? "", agentContext: restored?.agentContext ?? null });
+    set({ draftOwner: owner, savedDrafts, noteAsEdit: restored?.noteAsEdit,
+      agentDraft: restored?.agentDraft ?? "", agentContext: restored?.agentContext ?? null });
   },
   restoreQueuedDraft: (owner, words) => {
     const state = get();
@@ -418,7 +459,7 @@ export const useUiStore = create<UiState>((set, get) => ({
     }
     // The message's target goes with it. A target the box was aimed at since stays for the next one.
     const agentContext = sameTarget(draft.agentContext, sent.agentContext) ? null : draft.agentContext;
-    if (current) set({ agentDraft: "", agentContext });
+    if (current) set({ agentDraft: "", agentContext, noteAsEdit: undefined });
     else if (owner) {
       const savedDrafts = { ...state.savedDrafts };
       if (agentContext) savedDrafts[owner] = { agentDraft: "", agentContext };
@@ -438,7 +479,7 @@ export const useUiStore = create<UiState>((set, get) => ({
     const kept = existing?.agentContext ?? null;
     const agentContext = aim === null || words.trim() || sameTarget(kept, aim) ? kept ?? aim : aim;
     if (current) set({ agentDraft, agentContext });
-    else if (owner) set({ savedDrafts: { ...state.savedDrafts, [owner]: { agentDraft, agentContext } } });
+    else if (owner) set({ savedDrafts: { ...state.savedDrafts, [owner]: { ...existing, agentDraft, agentContext } } });
     return current;
   },
   agentContext: null,
@@ -469,20 +510,10 @@ export const useUiStore = create<UiState>((set, get) => ({
 // A message being written survives a quit: every unsent draft is kept on this computer until it is sent or cleared.
 useUiStore.subscribe((state, previous) => {
   if (state.agentDraft === previous.agentDraft && state.agentContext === previous.agentContext &&
-      state.savedDrafts === previous.savedDrafts && state.draftOwner === previous.draftOwner) return;
+      state.savedDrafts === previous.savedDrafts && state.draftOwner === previous.draftOwner && state.noteAsEdit === previous.noteAsEdit) return;
   const drafts = { ...state.savedDrafts };
   if (state.draftOwner && (state.agentDraft || state.agentContext)) {
-    drafts[state.draftOwner] = { agentDraft: state.agentDraft, agentContext: state.agentContext };
+    drafts[state.draftOwner] = currentDraft(state);
   }
-  try {
-    if (Object.keys(drafts).length) localStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
-    else localStorage.removeItem(DRAFTS_KEY);
-  } catch (error) {
-    // Drafts stay in memory if storage is unavailable, and would then be lost with a quit: the log says so, once.
-    if (!draftsUnsaved) appLog("error", "drafts-not-saved", { name: errorName(error), drafts: Object.keys(drafts).length }, { level: "warn" });
-    draftsUnsaved = true;
-    return;
-  }
-  draftsUnsaved = false;
+  saveDraftValue(DRAFTS_KEY, Object.keys(drafts).length ? JSON.stringify(drafts) : null);
 });
-let draftsUnsaved = false;

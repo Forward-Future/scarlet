@@ -178,10 +178,10 @@ it("never shows a model's internal key while the models are still being read", a
   }
 });
 
-it("keeps a task added while a rename is still being saved, whichever answer comes back first", async () => {
+it("keeps a task added while a rename is still being saved and commits both in order", async () => {
   const { container, update, cleanup } = await setup();
   try {
-    // The engine answers the rename only after the add went out, with the list as the rename left it.
+    // Hold the rename on the way to the engine. The add must not arrive ahead of it.
     const answers: Array<() => void> = [];
     update.mockImplementation(patch => new Promise(resolve => {
       answers.push(() => resolve({ settings: { ...buildDb().settings, ...patch } }));
@@ -191,7 +191,10 @@ it("keeps a task added while a rename is still being saved, whichever answer com
     await leave(name);
     await act(async () => container.querySelector<HTMLButtonElement>(".task-models-add button")!.click());
     expect(names(container)).toEqual(["Dialogue", "New task"]);
+    expect(update).toHaveBeenCalledTimes(1);
     await act(async () => answers[0]!());
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(update.mock.calls[1]![0].taskModels?.map(t => t.name)).toEqual(["Dialogue", "New task"]);
     expect(names(container)).toEqual(["Dialogue", "New task"]);
     await act(async () => answers[1]!());
     expect(names(container)).toEqual(["Dialogue", "New task"]);

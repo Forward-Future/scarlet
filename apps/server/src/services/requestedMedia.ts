@@ -17,13 +17,17 @@ const supported = (ext: string) => VIDEO_EXTENSIONS.has(ext) || otherMedia.has(e
 const unsafeText = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u;
 const windows = process.platform === "win32";
 
-function localPath(input: string) {
+export function localPath(input: string) {
   // In particular, a UNC or device name can make checking a path contact another computer.
   if (!isAbsolute(input) || input.split(windows ? /[\\/]/ : sep).includes("..") || unsafeText.test(input) ||
       input.startsWith("//") || (windows && (!/^[a-z]:[\\/]/i.test(input) || input.slice(2).includes(":")))) {
     throw badRequest("invalid_path", "Give a full local path without parent references.");
   }
   return normalize(input);
+}
+
+export function isLocalMediaName(name: string) {
+  return !unsafeText.test(name) && supported(extname(name).toLowerCase());
 }
 
 export function localMediaPath(input: string) {
@@ -40,9 +44,13 @@ export async function fileIdentity(path: string) {
   if (relative(path, canonical) !== "") throw forbidden("Choose the original file directly. Links and redirected folders cannot grant access.");
   const info = await stat(canonical).catch(() => undefined);
   if (!info?.isFile()) throw badRequest("invalid_media", "Choose a regular media file.");
-  const key = createHash("sha256").update(JSON.stringify([canonical, info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs])).digest("hex");
-  const importId = `${key.slice(0, 8)}-${key.slice(8, 12)}-4${key.slice(13, 16)}-a${key.slice(17, 20)}-${key.slice(20, 32)}`;
+  const importId = fileImportId(JSON.stringify([canonical, info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs]));
   return { importId, info };
+}
+
+export function fileImportId(identity: string) {
+  const key = createHash("sha256").update(identity).digest("hex");
+  return `${key.slice(0, 8)}-${key.slice(8, 12)}-4${key.slice(13, 16)}-a${key.slice(17, 20)}-${key.slice(20, 32)}`;
 }
 
 // WAV and WAVE are two spellings of the same audio format, including a spoken “wave file”.

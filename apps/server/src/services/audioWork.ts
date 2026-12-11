@@ -39,6 +39,8 @@ import { editorFirst } from "./editorFirst.js";
  * Voice notes and other short interactive transcriptions don't use the lane.
  */
 export type AudioWork = { mediaId: string; kind: "transcript" | "alignment" | "speakers" | "page";
+  /** Recheck a long recording's resources at the front of each model turn, including rereads. */
+  waitForRoom?: () => Promise<void>;
   /** A request is waiting on this work now. Work already queued becomes asked when a request joins it. */
   asked?: boolean };
 
@@ -162,6 +164,7 @@ export class AudioLane {
     let failed = false;
     try {
       signal?.throwIfAborted();
+      if (work.waitForRoom) await work.waitForRoom();
       // A recording no pass is reading is nobody's to wait for, unless work a pass needs waits behind it: it yields to
       // the editor's playback meanwhile. So does a scan page read ahead of any pass, until a pass reads its recording;
       // a page a pass reads or asks for is the pass's from the start.

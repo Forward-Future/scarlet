@@ -267,7 +267,7 @@ export function holdProjectEditing(ctx: Ctx, projectId: string, opts: { exceptTa
 
 /** Release the queue under the same lock as claims. */
 export function resumeProjectEditing(ctx: Ctx, projectId: string, choice: RunChoice = {}) {
-  if (choice.agent === "api") throw badRequest("agent_unavailable", "Choose Claude, Codex or Gemini to run this request.");
+  if (choice.agent === "api") throw badRequest("agent_unavailable", "Choose an available model to run this request.");
   return ctx.db.transaction(() => {
     const previous = ctx.repos.projects.header(projectId);
     if (!previous) throw notFound("project");

@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { RecentWork } from "./recentWork.js";
 
 it("starts slow work once, says when it isn't ready, and gives the result to the ask that comes back", async () => {
@@ -50,4 +50,15 @@ it("never lets go of a run still going, however many are asked at once", async (
   finish.forEach((done, i) => done(`clip ${i}`));
   expect(await work.get("a", make, 10)).toBe("clip 0");
   expect(started).toBe(4);
+});
+
+it("releases the expiry timer retaining each evicted clip", async () => {
+  vi.useFakeTimers();
+  try {
+    const work = new RecentWork<Buffer>(60_000, 2);
+    for (const key of ["a", "b", "c", "d"]) await work.get(key, async () => Buffer.from(key), 1_000);
+    expect(vi.getTimerCount()).toBe(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
 });

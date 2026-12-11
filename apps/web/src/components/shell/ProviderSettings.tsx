@@ -1,3 +1,4 @@
+import { trackSave } from "../../lib/pendingSaves";
 import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
 import { AGENT_LABEL, PROVIDER_DEFAULT_URL, type AgentAvailability, type ExtraProvider } from "@scarlet/shared";
 import { activeDevice, IS_MOCK } from "../../lib/client";
@@ -5,6 +6,7 @@ import { showsThisComputer } from "../../lib/computerApi";
 import { desktop, isDesktop, type ProviderSettingsView } from "../../lib/desktop";
 import { isComposing } from "../../lib/hotkeys";
 import { isConfiguredAgent, useHostsStore } from "../../stores/hosts";
+import { ModelRefreshButton, ModelRefreshFeedback, useModelRefresh } from "../agent/ModelRefresh";
 import { ProviderIcon } from "../agent/ModelProviders";
 import { AgentSignIn, AgentUpdate, authLabel, canSignIn, SIGN_IN_ORDER, UpdateAllProviders, useLocalHost } from "./AgentSignIn";
 import { ConfirmDialog, InlineError, Loading, SectionTitle, Toggle } from "../ui/primitives";
@@ -64,6 +66,14 @@ export function providerStatus(id: ExtraProvider, agent: AgentAvailability | und
   return id === "openrouter" ? `${count}. Turn on the ones you want in Model selector above.` : `${count} ready${customUrl ? ` · ${customUrl}` : ""}`;
 }
 
+function openCodeStatus(agent: AgentAvailability) {
+  if (!agent.installed) return "Install the OpenCode CLI, then refresh models.";
+  if (agent.loggedIn === false) return "Run opencode auth login in a terminal, then refresh models.";
+  const count = agent.models?.length ?? 0;
+  if (!count) return "No models found. Check your OpenCode version and provider settings, then refresh models.";
+  return `${count} ${count === 1 ? "model" : "models"} ready · Uses OpenCode directly`;
+}
+
 /**
  * Ollama, LM Studio, OpenRouter and a custom endpoint: models beside the three plans, set up here and nowhere else in
  * the interface. Each shows up in the model selector only once it has models ready, and Claude Code runs the edit with
@@ -72,6 +82,7 @@ export function providerStatus(id: ExtraProvider, agent: AgentAvailability | und
  */
 export function ProviderSettings() {
   const liveHost = useLocalHost();
+  const refresh = useModelRefresh();
   const [savedHost, setSavedHost] = useState<typeof liveHost>(null);
   const host = savedHost ?? liveHost;
   const [settings, setSettings] = useState<ProviderSettingsView | null>(null);
@@ -80,6 +91,8 @@ export function ProviderSettings() {
   /** A custom endpoint's key, typed beside its address. Empty keeps the saved one, as long as the server is the same. */
   const [keyDraft, setKeyDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  // While off, the host skips OpenCode discovery. Don't offer the installer until the new check finishes.
+  const [checkingOpenCode, setCheckingOpenCode] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Remove key forgets the saved key, so it asks first.
   const [removingKey, setRemovingKey] = useState<"openrouter" | "custom" | null>(null);
@@ -95,7 +108,7 @@ export function ProviderSettings() {
     setBusy(true);
     setError(null);
     try {
-      setSavedHost(await desktop.saveProviderSettings(change));
+      setSavedHost(await trackSave(desktop.saveProviderSettings(change)));
       setSettings(await desktop.providerSettings());
       setEditing(null);
       setDraft("");
@@ -108,18 +121,24 @@ export function ProviderSettings() {
     }
   };
   /** A switch moves at once and stays usable, as do the others; the host is looked at again behind it. It moves back if the save fails. */
-  const setUse = async (id: ExtraProvider, on: boolean) => {
+  const setUse = async (id: keyof ProviderSettingsView, on: boolean) => {
+    if (id === "opencode") {
+      refresh.clear();
+      setCheckingOpenCode(on);
+    }
     const mark = (disabled: boolean) => setSettings(s => s && ({ ...s, [id]: { ...s[id], disabled } }) as ProviderSettingsView);
     mark(!on);
     setError(null);
     if (!on && editing === id) setEditing(null);
     try {
-      setSavedHost(await desktop.saveProviderSettings({ provider: id, disabled: !on }));
+      setSavedHost(await trackSave(desktop.saveProviderSettings({ provider: id, disabled: !on })));
       setSettings(await desktop.providerSettings());
       void useHostsStore.getState().load();
     } catch (err) {
       mark(on);
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (id === "opencode" && on) setCheckingOpenCode(false);
     }
   };
   const open = (id: ExtraProvider) => {
@@ -156,6 +175,9 @@ export function ProviderSettings() {
 
   const remote = Boolean(activeDevice) && !showsThisComputer();
   const showSignIn = !IS_MOCK && !remote;
+  const openCode = agentOf("opencode");
+  const openCodeOff = settings?.opencode?.disabled;
+  const showOpenCodeActions = !openCodeOff && !checkingOpenCode;
   const signInAgents = showSignIn
     ? (host?.agents ?? [])
       .filter((a): a is AgentAvailability & { id: (typeof SIGN_IN_ORDER)[number] } => canSignIn(a.id))
@@ -206,6 +228,26 @@ export function ProviderSettings() {
       <div data-provider-group="other">
         {showSignIn && <h3 className="eyebrow border-b border-line py-2">Other providers</h3>}
         <ul className="divide-y divide-line/60" aria-label="Other providers">
+        {showSignIn && openCode && <li className="py-2.5" data-provider="opencode">
+          <div className="flex items-center gap-3">
+            <ProviderIcon id="opencode" size={16} />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 text-[13px]">OpenCode
+                <span aria-hidden className={`size-1.5 rounded-full ${!openCodeOff && isConfiguredAgent(openCode) ? "bg-ok" : "bg-dim"}`} />
+              </div>
+              <div className="text-[12px] text-muted">
+                {openCodeOff ? "Off" : checkingOpenCode ? "Checking…" : openCodeStatus(openCode)}
+              </div>
+            </div>
+            {showOpenCodeActions && <>
+              {!openCode.installed && <button type="button" className="btn-quiet" onClick={() => void desktop.openUrl("https://opencode.ai/docs/").catch(e => setError(String(e)))}>Get OpenCode</button>}
+              <ModelRefreshButton action={refresh} />
+            </>}
+            <Toggle label="Use OpenCode" checked={!openCodeOff && (openCode.installed || checkingOpenCode)}
+              disabled={busy || !settings?.opencode || (!openCode.installed && !openCodeOff && !checkingOpenCode)} onChange={v => void setUse("opencode", v)} />
+          </div>
+          {showOpenCodeActions && refresh.result && <ModelRefreshFeedback action={refresh} />}
+        </li>}
         {ROWS.map(id => {
           const agent = agentOf(id);
           const view = settings?.[id];

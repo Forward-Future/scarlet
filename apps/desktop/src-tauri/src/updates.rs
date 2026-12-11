@@ -341,6 +341,7 @@ pub async fn restart_into(app: AppHandle, revision: String, ask: bool) -> Result
             log::info!("restart for update {revision} postponed: the editor chose Cancel");
             return Err("Update postponed.".into());
         }
+        if ask { crate::quit::flush_saves(&app).await?; }
         return tauri::async_runtime::spawn_blocking(move || crate::release_updates::restart(&app, &revision)).await
             .map_err(|e| {
                 log::error!("release update: restart to install did not finish: {e}");
@@ -351,6 +352,7 @@ pub async fn restart_into(app: AppHandle, revision: String, ask: bool) -> Result
         log::warn!("restart for an update refused: not a revision");
         return Err("Invalid update revision.".into());
     }
+    if ask { crate::quit::flush_saves(&app).await?; }
     match exchange(&app, "restart", format!("restart {revision}\n")).await.as_deref() {
         Some("accepted") => {}
         answer => {

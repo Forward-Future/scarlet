@@ -74,7 +74,9 @@ it("opens Settings over a project on another computer, and goes back to it, with
     localSettings.mockResolvedValue({ settings: { ...db.settings, alphaFeatures: { ...db.settings.alphaFeatures, projectTabs: true } } });
     await act(async () => container.querySelector("a")!.click());
     await vi.waitFor(async () => { await act(async () => {}); expect(container.querySelector(".project-desk-editor")?.textContent).toBe("The project"); });
-    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("aria-label")).toBe(project.name);
+    expect(container.querySelector('[role="tablist"]')).toBeNull();
+    const { loadTabs } = await import("./stores/projectTabs");
+    expect(loadTabs().tabs).toMatchObject([{ name: project.name, device: "11111111-1111-4111-8111-111111111111" }]);
     expect(window.location.pathname + window.location.search).toBe(address);
     expect(loadedAgain).not.toHaveBeenCalled();
     // The projects list is another matter: it is this computer's, and the window loads again for it.

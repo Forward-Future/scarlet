@@ -3,7 +3,9 @@ import { act, useContext, useLayoutEffect, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { flushSaves } from "../../lib/pendingSaves";
 import { api } from "../../lib/client";
+import { trashLibraryProject } from "../../pages/projects/deviceProjects";
 import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
 import { loadTabs, saveTabs, projectTab } from "../../stores/projectTabs";
@@ -25,7 +27,7 @@ vi.mock("../player/GridPreview", () => ({
     useLayoutEffect(() => {
       if (props.playback) props.onPlaying(props.playback.playing);
     }, [props.playback]);
-    return <div className="grid-preview-test" data-sequence={props.playback?.sequence}>
+    return <div className="grid-preview-test" data-playing={props.playback?.playing}>
       <button onClick={() => props.onSelect(true)}>Pick {props.name}</button>
       <button onClick={() => props.onTime(18)}>Scrub {props.name}</button>
     </div>;
@@ -45,6 +47,7 @@ function Rail() {
   const expand = desk?.expandGrid;
   useLayoutEffect(() => useUiStore.getState().openDraft(current.id), [current.id]);
   return <>
+    {desk?.singleProjectMenu}
     <output>{current.project.name}{search}</output>
     <button onClick={() => desk?.reportStatus({ id: current.id, need: 12, working: true })}>Update review</button>
     {expand && <button onClick={expand}>Review</button>}
@@ -66,6 +69,7 @@ afterEach(async () => {
   useUiStore.setState(initialUi, true);
   usePlayerStore.setState(initialPlayer, true);
   sessionStorage.clear();
+  localStorage.clear();
   computer.active = "";
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -103,12 +107,23 @@ function byText(label: string) {
 }
 const tabs = () => container.querySelectorAll('[role="tab"]');
 const monitors = () => container.querySelectorAll(".project-monitor");
+const playback = () => Array.from(monitors(), monitor => monitor.querySelector<HTMLElement>(".grid-preview-test")?.dataset.playing);
+const space = () => act(async () => {
+  document.body.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true, cancelable: true }));
+});
+const addProject = () => container.querySelector('button[aria-label="Open project in a tab"], button[aria-label="Add project to grid"]');
+function expectNoTabRow() {
+  expect(container.querySelector('.project-tabs, [role="tablist"], [role="tab"]')).toBeNull();
+  expect(addProject()).toBeTruthy();
+}
 
 it("opens a second tab, preserves drafts and clocks, closes its neighbor and returns to Projects after the last close", async () => {
   const [first, second] = await open();
+  expectNoTabRow();
+  expect(container.querySelector(".project-desk-editor")?.contains(addProject())).toBe(true);
   usePlayerStore.getState().setTime(9.5);
   useUiStore.setState({ agentDraft: "Shorten the intro" });
-  await click(container.querySelector('[aria-label="Open project in a tab"]'));
+  await click(addProject());
   await click(byText("Second"));
   await waitForProject(second!.id);
   expect(tabs()).toHaveLength(2);
@@ -118,9 +133,10 @@ it("opens a second tab, preserves drafts and clocks, closes its neighbor and ret
   expect(container.querySelector("output")?.textContent).toContain("?t=9.5");
   expect(useUiStore.getState().agentDraft).toBe("Shorten the intro");
   await click(container.querySelectorAll(".project-tab-close")[1]);
-  expect(tabs()).toHaveLength(1);
+  expectNoTabRow();
   expect(useProjectStore.getState().current?.id).toBe(first!.id);
-  await click(container.querySelector(".project-tab-close"));
+  await click(addProject());
+  await click(byText("Close project"));
   expect(container.textContent).toBe("Library");
   expect(loadTabs().tabs).toEqual([]);
 });
@@ -128,11 +144,11 @@ it("opens a second tab, preserves drafts and clocks, closes its neighbor and ret
 it("keeps at most four previews mounted as the rail changes and returns to the selected time", async () => {
   const [first, second] = await open(5);
   await click(byText("Grid"));
-  expect(tabs()).toHaveLength(5);
+  expectNoTabRow();
   expect(monitors()).toHaveLength(4);
+  expect(container.querySelector(".project-grid")?.previousElementSibling?.contains(addProject())).toBe(true);
   const original = monitors()[0];
-  await click(byText("Play all"));
-  expect(byText("Pause all")).toBeTruthy();
+  expect(byText("Play all")).toBeUndefined();
   await click(byText("Scrub Second"));
   expect(usePlayerStore.getState().time).toBe(0);
   await click(byText("Pick Second"));
@@ -140,12 +156,14 @@ it("keeps at most four previews mounted as the rail changes and returns to the s
   expect(usePlayerStore.getState().time).toBe(18);
   expect(monitors()[0]).toBe(original);
   expect(monitors()[1]?.getAttribute("data-selected")).toBe("true");
-  expect(byText("Pause all")).toBeTruthy();
-  await click(byText("Tabs"));
+  await click(byText("Back to editor"));
+  expect(tabs()).toHaveLength(5);
+  expect(tabs()[1]?.getAttribute("aria-selected")).toBe("true");
   expect(monitors()).toHaveLength(0);
   expect(container.querySelector("output")?.textContent).toContain("?t=18");
   await click(byText("Back to grid"));
-  expect(byText("Pause all")).toBeFalsy();
+  expectNoTabRow();
+  expect(container.querySelector("[data-playing]")).toBeNull();
   await click(byText("Review"));
   expect(monitors()).toHaveLength(0);
   await click(container.querySelectorAll(".project-tab-close")[1]);
@@ -174,10 +192,22 @@ it.each(["picture", "tab", "expand"])("switches by %s without flashing the openi
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "k" }));
     expect(shortcut).not.toHaveBeenCalled();
   } finally { window.removeEventListener("keydown", shortcut); }
-  if (via !== "tab") expect(monitors()[1]).toBe(monitor);
+  if (via !== "tab") {
+    expectNoTabRow();
+    expect(monitors()[1]).toBe(monitor);
+    const add = addProject()!;
+    await act(async () => { add.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })); });
+    expect(add.getAttribute("aria-expanded")).toBe("true");
+    await click(add);
+  }
   await act(async () => finish(detail));
   await waitForProject(second!.id);
-  expect(tabs()[1]?.getAttribute("aria-selected")).toBe("true");
+  if (via === "picture") {
+    expectNoTabRow();
+    expect(monitors()[1]?.getAttribute("data-selected")).toBe("true");
+  } else {
+    expect(tabs()[1]?.getAttribute("aria-selected")).toBe("true");
+  }
   expect(monitors()).toHaveLength(via === "picture" ? 2 : 0);
   expect(container.querySelector("[inert]")).toBeNull();
 });
@@ -190,18 +220,18 @@ it("keeps the grid usable when expanding a just-selected picture and changing yo
   vi.spyOn(api, "workspace").mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
   await click(byText("Pick Second"));
   const tile = monitors()[1]!;
-  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", cancelable: true })); });
-  expect(byText("Pause all")).toBeTruthy();
+  await space();
+  expect(playback()).toEqual([undefined, "true"]);
   await click(tile.querySelector('[aria-label="Expand Second"]'));
   expect(monitors()[1]).toBe(tile);
-  expect(byText("Pause all")).toBeTruthy();
+  expect(playback()).toEqual([undefined, "true"]);
   await click(tile.querySelector(".project-monitor-name"));
   await act(async () => finish(detail));
   await waitForProject(second!.id);
   expect(monitors()[1]).toBe(tile);
-  expect(byText("Pause all")).toBeTruthy();
-  await click(byText("Pause all"));
-  expect(byText("Play all")).toBeTruthy();
+  expect(playback()).toEqual([undefined, "true"]);
+  await space();
+  expect(playback()).toEqual([undefined, "false"]);
 });
 
 it("ignores a slow tab after switching back and still surfaces a failed switch", async () => {
@@ -236,27 +266,89 @@ it("offers a direct way back to the same grid after expanding a video", async ()
   expect(monitors()[1]?.getAttribute("data-selected")).toBe("true");
 });
 
+it("uses Space to play and pause only the selected preview without showing group controls", async () => {
+  const [, second] = await open(2);
+  await click(byText("Grid"));
+  await space();
+  expect(playback()).toEqual(["true", undefined]);
+  expect(byText("Pause all")).toBeUndefined();
+  await click(monitors()[1]?.querySelector(".project-monitor-name"));
+  await waitForProject(second!.id);
+  await space();
+  expect(playback()).toEqual(["true", "true"]);
+  await space();
+  expect(playback()).toEqual(["true", "false"]);
+  await click(byText("Back to editor"));
+  await click(byText("Back to grid"));
+  expect(playback()).toEqual([undefined, undefined]);
+});
+
 it("closes the active project in grid without exiting or dropping the surviving monitor", async () => {
   const [, second] = await open(2);
   await click(byText("Grid"));
   const other = monitors()[1];
-  await click(container.querySelector(".project-tab-close"));
+  await click(monitors()[0]?.querySelector('[aria-label^="Close "]'));
   await waitForProject(second!.id);
   expect(monitors()).toHaveLength(1);
   expect(monitors()[0]).toBe(other);
-  expect(tabs()).toHaveLength(1);
+  expectNoTabRow();
   expect(loadTabs().tabs.map(t => t.id)).toEqual([second!.id]);
+  await click(byText("Back to editor"));
+  expectNoTabRow();
+  expect(monitors()).toHaveLength(0);
+  await click(addProject());
+  await click(byText("Back to grid"));
+  expectNoTabRow();
+  expect(monitors()).toHaveLength(1);
 });
 
+it("can add another preview from a single project in Grid and expand back to both tabs", async () => {
+  const [, second] = await open();
+  await click(addProject());
+  await click(byText("Grid"));
+  expectNoTabRow();
+  expect(monitors()).toHaveLength(1);
+  await click(addProject());
+  await click(byText("Second"));
+  await waitForProject(second!.id);
+  expectNoTabRow();
+  expect(monitors()).toHaveLength(2);
+  await click(monitors()[1]?.querySelector('[aria-label^="Expand "]'));
+  expect(tabs()).toHaveLength(2);
+  expect(tabs()[1]?.getAttribute("aria-selected")).toBe("true");
+});
 
 it("shows the live rail count in the active tab and monitor while another edit is running", async () => {
   await open(2);
   await click(byText("Grid"));
   await click(byText("Update review"));
-  expect(tabs()[0]?.querySelector(".project-tab-review")?.textContent).toBe("12");
-  expect(tabs()[0]?.querySelector('[data-state="working"]')).toBeTruthy();
+  expectNoTabRow();
   expect(monitors()[0]?.querySelector("small")?.textContent).toBe("12 to review");
   expect(monitors()[1]?.querySelector("small")?.textContent).not.toBe("12 to review");
+  await click(byText("Back to editor"));
+  expect(tabs()[0]?.querySelector(".project-tab-review")?.textContent).toBe("12");
+  expect(tabs()[0]?.querySelector('[data-state="working"]')).toBeTruthy();
+});
+
+it("closes a linked tab if a late Trash confirmation arrives after returning to the editor", async () => {
+  const { projects } = await api.projects();
+  const local = projects[0]!;
+  const device = { id: "11111111-2222-3333-4444-555555555555", name: "Studio" };
+  const openTabs = [projectTab(local), projectTab(local, device.id)];
+  saveTabs({ tabs: openTabs, places: new Map(), grid: false, visible: [] });
+  let finish!: () => void;
+  vi.spyOn(api, "deleteProject").mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({}); }));
+  const move = trashLibraryProject({ ...local, device });
+  useProjectStore.setState({ list: projects, listStatus: "ready" });
+  await renderDesk(local.id);
+  expect(tabs()).toHaveLength(2);
+  await act(async () => { finish(); await move; });
+  expectNoTabRow();
+  expect(useProjectStore.getState().current?.id).toBe(local.id);
+  expect(flushSaves(true)).toBe("ready");
+  await act(async () => root.render(null));
+  sessionStorage.clear();
+  expect(loadTabs().tabs.map(t => t.key)).toEqual([openTabs[0]!.key]);
 });
 
 it("leaves the linked computer when opening a local copy of the same project", async () => {
@@ -289,11 +381,10 @@ it("starts a clicked video just once when switching back from another computer",
     await renderDesk(first!.id);
   };
   await reopen();
-  expect(byText("Pause all")).toBeTruthy();
-  expect(monitors()[0]?.querySelector("[data-sequence]")).toBeTruthy();
-  expect(monitors()[1]?.querySelector("[data-sequence]")).toBeNull();
+  expect(monitors()[0]?.querySelector('[data-playing="true"]')).toBeTruthy();
+  expect(monitors()[1]?.querySelector("[data-playing]")).toBeNull();
   await reopen();
-  expect(byText("Play all")).toBeTruthy();
+  expect(container.querySelector("[data-playing]")).toBeNull();
 });
 
 it("leaves the normal editor and saved session alone when the alpha is off", async () => {
@@ -303,6 +394,7 @@ it("leaves the normal editor and saved session alone when the alpha is off", asy
   expect(container.querySelector("output")).toBeTruthy();
   expect(tabs()).toHaveLength(0);
   expect(container.querySelector(".project-desk-body")).toBeNull();
+  expect(addProject()).toBeNull();
   expect(loadTabs().tabs.map(t => t.name)).toEqual(["First", "Second"]);
 });
 
@@ -312,4 +404,21 @@ it("falls back to the normal editor if the linked project's local preference can
   await open();
   expect(container.querySelector("output")).toBeTruthy();
   expect(tabs()).toHaveLength(0);
+});
+
+it("restores all grid clocks on a native quit without replaying any monitor", async () => {
+  const [first, second] = await open(5);
+  await click(byText("Grid"));
+  await space();
+  expect(playback()).toEqual(["true", undefined, undefined, undefined]);
+  await click(byText("Scrub Second"));
+  expect(flushSaves(true)).toBe("ready");
+  await act(async () => root.render(null));
+  sessionStorage.clear();
+  expect(loadTabs().places.get(projectTab(second!).key)?.time).toBe(18);
+  await renderDesk(first!.id);
+  expect(loadTabs().tabs).toHaveLength(5);
+  expectNoTabRow();
+  expect(monitors()).toHaveLength(4);
+  expect(playback()).toEqual([undefined, undefined, undefined, undefined]);
 });

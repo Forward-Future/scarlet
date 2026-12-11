@@ -28,6 +28,11 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
     for (const stage of document.querySelectorAll("[data-shape]")) {
       stage.setAttribute("data-measuring", "");
       const { width, height } = stage.getBoundingClientRect();
+      // The short fixture is below the window minimum, so the player can scroll to keep the controls usable.
+      if (stage.dataset.shape === "short") {
+        const preview = stage.querySelector(".cut-preview");
+        preview.scrollTop = preview.scrollHeight;
+      }
       const monitorElement = stage.querySelector(".watch-monitor");
       const playbackElement = stage.querySelector(".monitor-playback");
       const controlsElement = stage.querySelector(".monitor-controls");
@@ -39,7 +44,7 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
         background: getComputedStyle(monitorElement).backgroundColor,
         playbackOpacity: getComputedStyle(playbackElement).opacity,
         controlsOpacity: getComputedStyle(controlsElement).opacity,
-        timelineTop: rect(".cut-transport").top,
+        transportTop: rect(".cut-transport").top, timelineBottom: rect(".timeline-panel").bottom,
         playback: playbackElement.getBoundingClientRect().toJSON(),
         controls: controlsElement.getBoundingClientRect().toJSON() });
       stage.removeAttribute("data-measuring");
@@ -51,7 +56,7 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
   });
   const layouts: { aspect: number; shape: string; width: number; height: number; viewport: DOMRect; monitor: DOMRect;
     picture: DOMRect; surface: DOMRect; background: string; playbackOpacity: string; controlsOpacity: string;
-    timelineTop: number; playback: DOMRect; controls: DOMRect }[] = JSON.parse(output);
+    transportTop: number; timelineBottom: number; playback: DOMRect; controls: DOMRect }[] = JSON.parse(output);
   expect(layouts).toHaveLength(stages.length);
   const CONTROLS_GAP = 8;
   const CONTROLS_BAR = 42;
@@ -65,13 +70,14 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
     if (shape === "fullscreen") {
       near(monitor.width, width, "fullscreen monitor width");
       near(monitor.height, height, "fullscreen monitor height");
-      // Fullscreen overlays play and controls inside the bottom corners of the screen.
+      // Fullscreen overlays play and controls inside the bottom corners of the picture.
       expect(playback.bottom, context).toBeLessThanOrEqual(monitor.bottom);
       expect(controls.bottom, context).toBeLessThanOrEqual(monitor.bottom);
-      near(playback.left - monitor.left, 10, "fullscreen playback left inset");
-      near(monitor.right - controls.right, 10, "fullscreen controls right inset");
-      near(monitor.bottom - playback.bottom, 10, "fullscreen playback bottom inset");
-      near(monitor.bottom - controls.bottom, 10, "fullscreen controls bottom inset");
+      near(playback.left - picture.left, 10, "fullscreen playback left inset");
+      near(picture.right - controls.right, 10, "fullscreen controls right inset");
+      near(picture.bottom - playback.bottom, 10, "fullscreen playback bottom inset");
+      near(picture.bottom - controls.bottom, 10, "fullscreen controls bottom inset");
+      expect(playback.right, context).toBeLessThan(controls.left);
       continue;
     }
     const availableHeight = viewport.height - CONTROLS_BAR;
@@ -85,7 +91,8 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
     near(picture.x + picture.width / 2, viewport.x + viewport.width / 2, "picture center x");
     // The video + controls unit is vertically centered inside the viewport.
     near(picture.top - viewport.top, viewport.bottom - controls.bottom, "vertical centering of video + controls");
-    near(layout.timelineTop - viewport.bottom, 8, "gutter above timeline");
+    near(layout.timelineBottom, height, "timeline docked to the bottom of the window");
+    expect(layout.transportTop - controls.bottom, `${context}: clearance below controls`).toBeGreaterThanOrEqual(CONTROLS_GAP - 1);
     // The picture floats: no monitor box backing behind it.
     const [, , , opacity = 1] = layout.background.match(/[\d.]+/g)!.map(Number);
     expect(opacity, `${context}: no monitor backing`).toBe(0);

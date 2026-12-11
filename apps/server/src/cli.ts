@@ -42,7 +42,7 @@ function parseArgs(argv: string[]) {
 
 const HELP = `scarlet-engine <command> [options]
 
-  serve   [--port 4000] [--data ./data] [--solo]
+  serve   [--port 4000] [--data ./data] [--solo | --headless [--import-dir DIR]]
           Run the headless Scarlet engine (default command).
           --solo   loopback only, print SCARLET_READY {...} when up (the desktop app).
           --headless  run with no desktop app on 127.0.0.1 only: clients use the access token,
@@ -107,6 +107,7 @@ async function runServe(argv: string[]) {
   const headless = args.headless === true || process.env.SCARLET_HEADLESS === "1";
   let importDir: string | undefined;
   try {
+    if (args.headless !== undefined && args.headless !== true) throw new Error("--headless takes no value. Use --import-dir DIR to choose a folder.");
     if (headless && solo) throw new Error("--headless runs the engine without the desktop app. Leave out --solo.");
     if (args["import-dir"] !== undefined && !headless) throw new Error("--import-dir is for a headless engine. Add --headless.");
     const folder = headless ? args["import-dir"] ?? process.env.SCARLET_IMPORT_DIR : undefined;
@@ -285,9 +286,13 @@ if (command === "review-spots") {
     console.error(`[speakers] ${err instanceof Error ? err.message : err}`);
     process.exitCode = 1;
   });
+} else if (command === "opencode-run") {
+  // Desktop-to-engine private pipe. Never print a malformed request, which carries the task access token.
+  import("@scarlet/agent").then(({ runOpenCodeDesktop }) => runOpenCodeDesktop())
+    .catch(() => { process.exitCode = 1; });
 } else if (command === "model-catalog") {
   const [agent, file] = rest;
-  if ((agent !== "claude" && agent !== "codex" && agent !== "gemini") || !file) process.exit(2);
+  if ((agent !== "claude" && agent !== "codex" && agent !== "gemini" && agent !== "opencode") || !file) process.exit(2);
   import("@scarlet/agent/dist/modelCatalog.js")
     .then(({ discoverModels }) => discoverModels(agent, file, process.env))
     .then((catalog) => console.log(JSON.stringify(catalog ?? null)))

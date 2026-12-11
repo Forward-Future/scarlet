@@ -206,6 +206,14 @@ describe("reviewing one thread on the working interview timeline", () => {
     const several = { ...close, timelineEdits: [{ label: "Tighten the answer", range: { start: 9, end: 12 } }] };
     expect(threadEditList(thread([several]))[0]).toMatchObject({ kind: "cut", range: { start: 9, end: 12 } });
     expect(threadEditList(thread([several]))[0]!.beforeCut).toBeUndefined();
+    // The review still plays one passage. Its two joins move independently with the footage.
+    const kept = [{ start: 0, end: 10 }, { start: 10.5, end: 11 }, { start: 12, end: 100 }];
+    const source = { ...timelineFromKeepRanges("project", "cam", kept), version: "v2" };
+    const shortened = { ...timelineFromKeepRanges("project", "cam", [{ start: 3, end: 10 }, ...kept.slice(1)]), version: "v3" };
+    const [grouped] = threadTimeline(thread([several]), shortened, [...links, { version: "v3", parent: "v2" }], () => source, 30);
+    expect(grouped?.affected?.sort((a, b) => a.start - b.start)).toEqual([
+      { start: 7, end: 7, kind: "cut", removedSeconds: .5 }, { start: 7.5, end: 7.5, kind: "cut", removedSeconds: 1 },
+    ]);
   });
 
   it("reads what a save of the whole video removed and put back from the versions either side of it", () => {
@@ -1108,6 +1116,9 @@ describe("a doubt a later request raises about an edit already in the video", ()
     const t1 = { ...thread([added]), id: "thr_1" };
     const tree = [...links, { version: "v3", parent: "v2" }];
     const projected = threadTimeline(t1, v3, tree, read, 30, media, [added, later]);
+    const combined = { ...added, timelineEdits: [{ label: "Illustrate the answer", range: { start: 200, end: 580.6 } }] };
+    const [one] = threadTimeline(thread([combined]), v3, tree, read, 30, media, [combined, later]);
+    expect(one?.affected).toMatchObject([{ start: 205, end: 210 }, { start: 571.2, end: 580.2 }]);
     // gfx_c was completely removed (retired); gfx_b still has its right split half (205..210); gfx_a reflects its trimmed live span (571.2..580.2).
     expect(projected.map(e => [e.label, Number(e.range.start.toFixed(1)), Number(e.range.end.toFixed(1))])).toEqual([
       ["Split graphic", 205, 210],
@@ -1815,6 +1826,18 @@ describe("a doubt a later request raises about an edit already in the video", ()
     expect(afterResolve[0]).toMatchObject({ changeId: "chg_sponsor", spot: 0, label: "Placed sponsor segue" });
   });
 
+  it("retains the separate working-cut stretches behind one review decision after a ripple", () => {
+    const saved = { ...change, reviewGroup: "paired changes", timelineEdits: [
+      { label: "First", range: { start: 10, end: 12 } },
+      { label: "Second", range: { start: 40, end: 44 } },
+    ] };
+    const trimmed = { ...timelineFromKeepRanges("project", "interview", [{ start: 5, end: 3468 }]), version: "v2" };
+    const edits = threadTimeline(thread([saved]), trimmed, links, v => v === "v1" ? earlier : trimmed, 30);
+    expect(edits).toMatchObject([{ range: { start: 5, end: 39 }, affected: [
+      { start: 5, end: 7 }, { start: 35, end: 39 },
+    ] }]);
+  });
+
   it("reviews a moved excerpt at its destination even when the rest of the take was trimmed", () => {
     const before = { ...timelineFromKeepRanges("project", "cam", [{ start: 0, end: 20 }, { start: 50, end: 82 }]), version: "v1" };
     const range = { start: 5, end: 15 };
@@ -1839,6 +1862,7 @@ describe("a doubt a later request raises about an edit already in the video", ()
     expect(grouped[0]!.beforeCut).toBeUndefined();
     expect(grouped[0]!.marker).toBeUndefined();
     expect(grouped[0]!.decision!.members.map(m => m.spot)).toEqual([0, 1, 2, 3]);
+    expect(grouped[0]!.affected).toEqual([{ ...range, kind: "move" }]);
     expect(threadEditList(thread([saved]))).toMatchObject([{ kind: "move", range }]);
 
     const separate = threadTimeline(thread([{ ...saved, reviewGroup: undefined }]), after, links, read, 30);
@@ -2043,6 +2067,7 @@ it("collapses an existing multi-spot whole-video SFX removal sweep into one Audi
     label: "Removed all 3 paper-flip and marker-swipe sound effects, keeping only the wipe swoosh",
     kind: "audio",
     range: { start: 1, end: 18.74 },
+    affected: sweep.timelineEdits.map(part => ({ ...part.range, kind: "audio" })),
   });
   // Client-side fallback without timeline read also collapses consistently.
   expect(threadEditList(thread([sweep]), media, [sweep])).toHaveLength(1);

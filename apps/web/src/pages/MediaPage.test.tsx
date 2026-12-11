@@ -8,6 +8,7 @@ import { createProject, type MediaAsset } from "@scarlet/timeline";
 import * as client from "../lib/client";
 import * as drive from "../lib/connectors";
 import * as linkedDevices from "../lib/linkedDevices";
+import { flushSaves } from "../lib/pendingSaves";
 import { desktop } from "../lib/desktop";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { listenForFileDrops } from "../lib/dropTargets";
@@ -316,7 +317,7 @@ it("shows each video's playback cache and starts one on request", async () => {
 });
 
 /** Media open on a project with these files, with every cache and setting answered. */
-async function showMedia(setup: { media: MediaAsset[]; tasks?: Task[]; caches?: SourceCacheStatus[]; mediaPaused?: boolean },
+async function showMedia(setup: { drawer?: boolean; media: MediaAsset[]; tasks?: Task[]; caches?: SourceCacheStatus[]; mediaPaused?: boolean },
   check: (container: HTMLDivElement) => Promise<void>) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const previous = useProjectStore.getState();
@@ -330,7 +331,10 @@ async function showMedia(setup: { media: MediaAsset[]; tasks?: Task[]; caches?: 
   const container = document.createElement("div");
   const root = createRoot(container);
   try {
-    await act(async () => root.render(<MemoryRouter><MediaPage onPlay={vi.fn()} uploads={{ items: [], dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} /></MemoryRouter>));
+    const uploads = { items: [], dismiss: vi.fn(), localImport: null, startPaths: vi.fn() };
+    await act(async () => root.render(<MemoryRouter>{setup.drawer
+      ? <MediaDrawer onPlay={vi.fn()} onClose={vi.fn()} uploads={uploads} />
+      : <MediaPage onPlay={vi.fn()} uploads={uploads} />}</MemoryRouter>));
     await act(async () => {});
     await check(container);
   } finally {
@@ -1148,6 +1152,19 @@ it("offers From <computer> in an empty remote Media drawer and matches format on
   }
 });
 
+it.each(["empty", "populated"])("hides Google Drive in the %s Media drawer when linked imports are off", async state => {
+  vi.spyOn(client, "activeDevice", "get").mockReturnValue("studio");
+  vi.spyOn(drive, "connectors").mockReturnValue({
+    ...drive.connectors(),
+    status: vi.fn().mockResolvedValue({ configured: false, connected: false, allowLinked: false }),
+    list: vi.fn().mockResolvedValue([]),
+  });
+  await showMedia({ media: state === "empty" ? [] : [fixtureVideo({})] }, async container => {
+    expect(container.querySelector('button[title="Add files from Google Drive"]')).toBeNull();
+    expect(container.textContent).toContain(state === "empty" ? "Choose files" : "Add files");
+  });
+});
+
 it.each(["empty", "populated"])("adds Drive files from the %s Media drawer on the project computer", async state => {
   const host = "11111111-1111-4111-8111-111111111111";
   vi.spyOn(client, "activeDevice", "get").mockReturnValue(host);
@@ -1178,6 +1195,7 @@ it.each(["empty", "populated"])("adds Drive files from the %s Media drawer on th
 it("keeps file controls available while Drive is downloading the first clip", async () => {
   vi.spyOn(drive, "connectors").mockReturnValue({
     ...drive.connectors(),
+    status: vi.fn().mockResolvedValue({ configured: true, connected: true, allowLinked: false }),
     list: vi.fn().mockResolvedValue([{ id: "transfer", name: "Take.mp4", size: 1024, received: 512, state: "downloading" }]),
   });
   await showMedia({ media: [] }, async container => {
@@ -1185,5 +1203,115 @@ it("keeps file controls available while Drive is downloading the first clip", as
     expect(container.querySelector('progress[aria-label="Take.mp4"]')?.getAttribute("value")).toBe("512");
     expect(container.textContent).toContain("Add files");
     expect(container.querySelector('button[title="Add files from Google Drive"]')).not.toBeNull();
+  });
+});
+
+const watchedRoute = `/projects/${PRJ}/watched-folders`;
+const folderWatch = { id: "watch1", folder: "/Volumes/Rushes/Incoming", name: "Incoming", results: [] };
+const changedFolder = (projectId: string) => new CustomEvent("scarlet:watched-folders", { detail: { projectId } });
+
+it("starts watching only after the editor confirms the folder, project and new-file scope, and stops without removing media", async () => {
+  vi.spyOn(client, "IS_DESKTOP", "get").mockReturnValue(true);
+  const local = vi.spyOn(client, "localRequest").mockResolvedValueOnce({ folders: [] });
+  const pick = vi.spyOn(desktop, "pickFolder").mockResolvedValueOnce(null).mockResolvedValue(folderWatch.folder);
+  await showMedia({ drawer: true, media: [] }, async container => {
+    const choose = () => container.querySelector<HTMLButtonElement>('.drawer-head [aria-label="Watch folder"]')!.click();
+    const confirm = () => container.querySelector<HTMLButtonElement>("dialog dialog .btn-primary")!.click();
+    expect(local).toHaveBeenCalledExactlyOnceWith("GET", watchedRoute, undefined, expect.objectContaining({ cache: "no-store" }));
+    await act(async () => choose());
+    expect(container.querySelector("dialog dialog")).toBeNull();
+    await act(async () => choose());
+    expect(pick).toHaveBeenCalledTimes(2);
+    const dialog = container.querySelector("dialog dialog")!;
+    expect(dialog.textContent).toContain(folderWatch.folder);
+    expect(dialog.textContent).toContain(useProjectStore.getState().current!.project.name);
+    expect(dialog.textContent).toContain("Existing files and subfolders are ignored.");
+    await act(async () => dialog.querySelector<HTMLButtonElement>(".btn-ghost")!.click());
+    expect(local).toHaveBeenCalledTimes(1);
+    await act(async () => choose());
+    local.mockRejectedValueOnce(new Error("This folder is unavailable."));
+    await act(async () => confirm());
+    expect(container.querySelector('dialog dialog [role="alert"]')?.textContent).toContain("unavailable");
+    local.mockResolvedValueOnce({ watch: folderWatch }).mockResolvedValueOnce({ folders: [folderWatch] });
+    await act(async () => confirm());
+    expect(local).toHaveBeenCalledWith("POST", watchedRoute, { folder: folderWatch.folder });
+    expect(container.querySelector("dialog dialog")).toBeNull();
+    expect(container.querySelector("summary")?.textContent).toContain("Incoming · Waiting for new files");
+    const stop = container.querySelector<HTMLButtonElement>('[aria-label="Stop watching Incoming"]')!;
+    expect(stop.title).toContain("Files already added stay in the project.");
+    local.mockRejectedValueOnce(new Error("Couldn’t stop watching."));
+    await act(async () => stop.click());
+    expect(container.textContent).toContain("Couldn’t stop watching.");
+    expect(stop.disabled).toBe(false);
+    let stopped!: () => void;
+    local.mockReturnValueOnce(new Promise(resolve => { stopped = () => resolve({ ok: true }); }))
+      .mockResolvedValueOnce({ folders: [] });
+    await act(async () => stop.click());
+    expect(flushSaves(true)).toBe("saving");
+    await act(async () => stopped());
+    expect(flushSaves(false)).toBe("ready");
+    expect(local).toHaveBeenCalledWith("DELETE", watchedRoute + "/" + folderWatch.id);
+    expect(container.querySelector('[aria-label="Watched folders"]')).toBeNull();
+  });
+});
+
+it("refreshes recent watched imports for this project on change or reconnect, including missed and failed files", async () => {
+  vi.spyOn(client, "IS_DESKTOP", "get").mockReturnValue(true);
+  const local = vi.spyOn(client, "localRequest").mockRejectedValueOnce(new Error("Couldn’t read watched folders."));
+  const outcomes = { ...folderWatch, error: "Reconnect the drive.", results: [
+    { name: "take.wav", at: 20, mediaId: "med_narration" }, { name: "bad.mov", at: 10, error: "Unreadable video" },
+  ] };
+  await showMedia({ drawer: true, media: [fixtureVideo({})] }, async container => {
+    expect(container.querySelector(".drawer-head")?.textContent).toContain("Watch folder");
+    expect(container.querySelector(".drawer-head")?.textContent).toContain("Add files");
+    expect(container.textContent).toContain("Couldn’t read watched folders.");
+    local.mockResolvedValueOnce({ folders: [folderWatch] });
+    await act(async () => container.querySelector<HTMLButtonElement>('[role="alert"] button')!.click());
+    expect(container.textContent).not.toContain("Couldn’t read watched folders.");
+    await act(async () => { window.dispatchEvent(changedFolder("elsewhere")); });
+    expect(local).toHaveBeenCalledTimes(2);
+    local.mockResolvedValueOnce({ folders: [outcomes] });
+    await act(async () => { window.dispatchEvent(changedFolder(PRJ)); });
+    const section = container.querySelector('[aria-label="Watched folders"]')!;
+    expect(section.querySelector("summary")?.textContent).toContain("Recent imports · 1 added · 1 failed");
+    expect(section.querySelector('[role="status"]')?.textContent).toContain("Reconnect the drive.");
+    await act(async () => section.querySelector("summary")!.click());
+    expect(section.textContent).toContain("take.wav · Added");
+    expect(section.textContent).not.toContain("med_narration");
+    expect(section.textContent).toContain("bad.mov · Unreadable video");
+    local.mockResolvedValueOnce({ folders: [] });
+    await act(async () => { window.dispatchEvent(new Event("scarlet:reconnected")); });
+    expect(container.querySelector('[aria-label="Watched folders"]')).toBeNull();
+  });
+});
+
+it("keeps folder watching and local folder names out of linked projects", async () => {
+  vi.spyOn(client, "IS_DESKTOP", "get").mockReturnValue(true);
+  vi.spyOn(client, "activeDevice", "get").mockReturnValue("11111111-1111-4111-8111-111111111111");
+  const local = vi.spyOn(client, "localRequest");
+  await showMedia({ drawer: true, media: [fixtureVideo({})] }, async container => {
+    await act(async () => { window.dispatchEvent(changedFolder(PRJ)); });
+    expect(local).not.toHaveBeenCalled();
+    expect(container.querySelector('[aria-label="Watch folder"]')).toBeNull();
+  });
+});
+
+it("discards a late folder picker and pending list when a different project opens", async () => {
+  vi.spyOn(client, "IS_DESKTOP", "get").mockReturnValue(true);
+  let picked!: (folder: string) => void, finish!: () => void;
+  vi.spyOn(desktop, "pickFolder").mockReturnValue(new Promise(resolve => { picked = resolve; }));
+  const local = vi.spyOn(client, "localRequest")
+    .mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ folders: [folderWatch] }); }))
+    .mockResolvedValueOnce({ folders: [] });
+  await showMedia({ drawer: true, media: [] }, async container => {
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Watch folder"]')!.click());
+    const project = createProject("Second project");
+    await act(async () => useProjectStore.setState({ current: { ...useProjectStore.getState().current!, id: project.id, project } }));
+    expect(local.mock.calls[0]?.[3]?.signal?.aborted).toBe(true);
+    await act(async () => { finish(); picked(folderWatch.folder); });
+    expect(local).toHaveBeenCalledTimes(2);
+    expect(local.mock.calls[1]?.[1]).toBe(`/projects/${project.id}/watched-folders`);
+    expect(container.textContent).not.toContain(folderWatch.name);
+    expect(container.querySelector("dialog dialog")).toBeNull();
   });
 });

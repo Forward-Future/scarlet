@@ -1,10 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import fs, { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { Agent, request, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { serve } from "@hono/node-server";
 import { resolveFfprobe, resolveFontFile, spawnStats } from "@scarlet/render";
 import { applyOps, createProject, planPlaybackSegments, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
 import type { Render, RenderFileInfo } from "@scarlet/shared";
@@ -13,6 +17,7 @@ import { frameKey } from "./renders.js";
 import { accessToken } from "../auth.js";
 import { FFMPEG } from "../render/ffmpeg.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
+import * as machine from "../services/machine.js";
 import { waitForPlayback } from "../services/playback.js";
 import { storeVersion } from "../services/timeline.js";
 
@@ -336,12 +341,109 @@ it("checks prepare positions before warming and skips paused projects and comple
   expect(encode).not.toHaveBeenCalled();
 });
 
-function cutPlayback(start: number, end: number, savedVersion = version) {
+function cutPlayback(start: number, end: number, savedVersion = version, urgent?: boolean, signal?: AbortSignal) {
   return workspace.app.request(`/api/projects/${project.id}/versions/${savedVersion}/cut-playback-file`, {
     method: "POST", headers: { Authorization: `Bearer ${accessToken(workspace.ctx)}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ start, end }),
+    body: JSON.stringify({ start, end, urgent }), signal,
   });
 }
+
+it("skips speculative playback during low memory and releases a warming request if pressure returns", async () => {
+  const { ctx } = workspace;
+  const low = { concurrency: 2, burst: 0, lowMemory: true };
+  const limits = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue(low);
+  const lookup = vi.spyOn(ctx.renders, "playbackLevels");
+  ctx.renders.onMemoryChange();
+  const timeout = AbortSignal.timeout(2000);
+  const [warm, cut] = await Promise.all([prepare([0], timeout), cutPlayback(1, 3, version, false, timeout)]);
+  expect(warm.status).toBe(204);
+  expect(cut.status).toBe(409);
+  expect(await cut.json()).toMatchObject({ error: { code: "playback_unavailable" } });
+  expect(lookup).not.toHaveBeenCalled();
+  expect(ctx.repos.renders.select()).toEqual([]);
+
+  limits.mockReturnValue({ ...low, lowMemory: false });
+  ctx.renders.onMemoryChange();
+  const encode = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, _file, opts) => {
+    await new Promise<void>(resolve => opts.signal!.addEventListener("abort", () => resolve(), { once: true }));
+  });
+  const warming = prepare([0], AbortSignal.timeout(2000));
+  await vi.waitFor(() => expect(encode).toHaveBeenCalledOnce());
+  limits.mockReturnValue(low);
+  ctx.renders.onMemoryChange();
+  expect((await warming).status).toBe(204);
+  await settle();
+  expect(ctx.repos.renders.select().map(r => r.state)).toEqual(["cancelled"]);
+});
+
+it("frees connections for health and Stop even if all six warm-ups are still looking up linked files", async () => {
+  const { ctx, app } = workspace;
+  const lookup = Promise.withResolvers<undefined>();
+  const levels = vi.spyOn(ctx.renders, "playbackLevels").mockReturnValue(lookup.promise);
+  const limits = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+  const server = serve({ hostname: "127.0.0.1", port: 0, fetch: app.fetch }) as Server;
+  if (!server.listening) await once(server, "listening");
+  const port = (server.address() as AddressInfo).port;
+  const agent = new Agent({ maxSockets: 6, keepAlive: true });
+  const call = (method: string, path: string, body?: object) => new Promise<number>((resolve, reject) => {
+    const req = request({ hostname: "127.0.0.1", port, agent, method, path, signal: AbortSignal.timeout(3000),
+      headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" } }, res => {
+      res.on("end", () => resolve(res.statusCode!)).resume();
+    });
+    req.on("error", reject);
+    req.end(body && JSON.stringify(body));
+  });
+  const root = `/api/projects/${project.id}/versions/${version}`;
+  const guesses = Array.from({ length: 6 }, (_, i) => i < 2
+    ? call("POST", root + "/prepare-playback", { times: [0] })
+    : call("POST", root + "/cut-playback-file", { start: 1, end: 3 }));
+  const responses = Promise.allSettled(guesses);
+  try {
+    await vi.waitFor(() => expect(levels).toHaveBeenCalledTimes(6));
+    limits.mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true });
+    ctx.renders.onMemoryChange();
+    const owner = crypto.randomUUID();
+    const job = ctx.renders.request({ projectId: project.id, version, kind: "export", quality: "delivery", range: null }, owner);
+    expect(await Promise.all([call("GET", "/health"), call("DELETE", `/api/renders/${job.id}/owners/${owner}`)]))
+      .toEqual([200, 204]);
+    expect(await Promise.all(guesses)).toEqual([204, 204, 409, 409, 409, 409]);
+  } finally {
+    limits.mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+    ctx.renders.onMemoryChange();
+    lookup.resolve(undefined);
+    await responses;
+    agent.destroy();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await settle();
+  }
+  expect(ctx.repos.renders.select().map(r => r.state)).toEqual(["cancelled"]);
+});
+
+it("releases only the speculative reader when the open cut shares its movie at critical pressure", async () => {
+  const { ctx } = workspace;
+  const limits = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+  const request = vi.spyOn(ctx.renders, "request");
+  let finish!: () => void;
+  const held = new Promise<void>(resolve => { finish = resolve; });
+  const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, file) => {
+    await held;
+    writeFileSync(file, "window");
+  });
+  const guess = cutPlayback(1, 3, version, false, AbortSignal.timeout(2000));
+  try {
+    await vi.waitFor(() => expect(encode).toHaveBeenCalledOnce());
+    const open = cutPlayback(1, 3, version, true, AbortSignal.timeout(4000));
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    expect(ctx.repos.renders.select()).toHaveLength(1);
+    limits.mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true });
+    ctx.renders.onMemoryChange();
+    expect((await guess).status).toBe(409);
+    expect(encode.mock.calls[0]![4].signal!.aborted).toBe(false);
+    finish();
+    expect((await open).status).toBe(200);
+    expect(encode).toHaveBeenCalledOnce();
+  } finally { finish(); }
+});
 
 it("logs slow or failed preview requests and skips quick successes", async () => {
   const { ctx } = workspace;

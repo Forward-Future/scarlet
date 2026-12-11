@@ -1,3 +1,4 @@
+import { trackSave } from "../../lib/pendingSaves";
 import { useEffect, useRef, useState } from "react";
 import type { KitImport, KitImportItem, KitPreference } from "@scarlet/shared";
 import { ConfirmDialog, Icon, InlineError } from "../../components/ui/primitives";
@@ -45,7 +46,7 @@ export function ImportHistory({ onChanged }: { onChanged(): void }) {
   const undo = async (id: string, items: string[]) => {
     setNotice("");
     try {
-      const result = await computerApi().undoKitImport(id, { items });
+      const result = await trackSave(computerApi().undoKitImport(id, { items }));
       setImports(result.imports);
       setNotice(`Undid ${plural(items.length, "change")}.`);
       onChanged();

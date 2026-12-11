@@ -42,7 +42,7 @@ import {
 } from "./renderKeys.js";
 import { prepareSourceProxies, sourcePreviewMemoryChanged, wantSourceProxy } from "./sourcePreviews.js";
 import { previewPictures } from "./previewPictures.js";
-import { isLibraryDiskCritical, relieveDiskSpaceIfLow } from "./storage.js";
+import { CRITICAL_DISK_BYTES, isLibraryDiskCritical, libraryDisk, relieveDiskSpaceIfLow } from "./storage.js";
 import { activeProjectUpload } from "./youtubePublish.js";
 
 type SourceWindow = { ranges: readonly TimeRange[]; settings?: Project["settings"]; checkFullPreview?: boolean };
@@ -55,22 +55,9 @@ function sourceWindow(input: Pick<RenderInput, "kind" | "range" | "playbackSecti
 const yieldCacheWorker = Symbol("yield cache worker");
 const yieldForMemory = Symbol("yield for memory");
 
-/** Wait for background prep work unless the render is cancelled or preempted first. */
-async function awaitUnlessAborted(work: Promise<unknown>, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return;
-  let onAbort!: () => void;
-  try {
-    await Promise.race([
-      work.catch(() => undefined),
-      new Promise<void>(resolve => {
-        onAbort = resolve;
-        signal.addEventListener("abort", onAbort, { once: true });
-      }),
-    ]);
-  } finally {
-    signal.removeEventListener("abort", onAbort);
-  }
-}
+const yieldForDisk = Symbol("yield for disk");
+const inspectionReader = Symbol("inspection");
+
 // Next is the immediate successor of a seek whose picture is already on screen.
 // It takes a spare slot before guesses and parked reads, without interrupting a running cache.
 enum Priority { Playback, Requested, Ahead, Inspection, Next, Preparation, Standby, FullCache }
@@ -95,9 +82,17 @@ interface RenderJob {
   playback: boolean;
   previewSegment: boolean;
   fullPreview: boolean;
+  /** Avoid restarting an interrupted encoder on the small rebound from stopping it. */
+  waitForMemory?: boolean;
   /** A background preview interrupted by playback rests briefly before trying again. */
   restartDelay?: number;
   rest?: { timer?: AbortController };
+}
+
+// A cut the editor just opened is a requested, owned preview segment. Unowned
+// inspection segments and speculative reads can wait, even if asked for first.
+function livePicture(job: RenderJob, rank: Priority) {
+  return rank === Priority.Playback || (job.previewSegment && rank === Priority.Requested);
 }
 
 interface Worker {
@@ -134,9 +129,14 @@ export class RenderQueue {
   private readonly queue: RenderJob[] = [];
   private readonly activeKeys = new Set<string>();
   private readonly running = new Map<string, Worker>();
-  private readonly owners = new Map<string, Map<string, Priority>>();
+  private readonly owners = new Map<string, Map<string | typeof inspectionReader, Priority>>();
   private readonly playbackReaders = new Map<string, (chunk: Buffer) => void>();
   private waitingForPicture = false;
+  private cacheDisk?: "checking" | "waiting";
+  private samplingDisk = false;
+  private pressure = new AbortController();
+  private preparation = new AbortController();
+  private readonly mediaWaiters = new Set<() => void>();
   private readonly pausedBatches = new Set<() => void>();
   private readonly versions = new Map<string, RenderVersion>();
   /** The source files looked up for the keys being worked out now (`withSources`). */
@@ -146,7 +146,8 @@ export class RenderQueue {
     this.levels = new PlaybackLevels(ctx);
     ctx.shutdown.addEventListener("abort", () => {
       // Exports and YouTube uploads wait for the next launch. Playback fragments and preview caches end with their viewer.
-      for (const id of this.owners.keys()) {
+      for (const [id, readers] of this.owners) {
+        if (readers.has(inspectionReader)) continue;
         const render = this.ctx.repos.renders.get(id);
         if (!render?.export && !render?.youtubeUploadId) this.cancel(id);
       }
@@ -322,7 +323,11 @@ export class RenderQueue {
   }
 
   playbackReady(render: Render) {
-    if (render.temporaryLevels && render.projectSettings) this.levels.playable(render.projectId, render.version, render.projectSettings);
+    if (!render.temporaryLevels || !render.projectSettings) return;
+    // A cached live fragment can play before the first memory sample arrives.
+    const limits = effectiveRenderLimits(this.ctx.settings());
+    this.levels.pauseForMemory(limits.lowMemory, this.waitingForCacheSpace, limits.criticalMemory);
+    this.levels.playable(render.projectId, render.version, render.projectSettings);
   }
 
   /**
@@ -515,6 +520,19 @@ export class RenderQueue {
       if (same.previewContentKey !== previewContentKey) return updated;
       if (updated.state !== "done" && !workerAlive(this.ctx, workerPid(updated))) this.ctx.db.afterCommit(() => this.recover());
       const owners = this.owners.get(updated.id);
+      // Clip inspection needs the file even after the card closes. While the card
+      // is open, its live reader must be able to promote the very same render.
+      if (updated.state !== "done" && updated.kind === "segment" && updated.quality === "preview"
+        && ((owner && !owners && updated.queuePid === process.pid) || (!owner && owners))) {
+        this.ctx.db.afterCommit(() => {
+          const readers = this.owners.get(updated.id) ?? new Map<string | typeof inspectionReader, Priority>();
+          readers.set(inspectionReader, Priority.Inspection);
+          if (owner) readers.set(owner, priority);
+          this.owners.set(updated.id, readers);
+          this.pump();
+        });
+        return updated.demandPid ? this.ctx.repos.renders.put({ ...updated, demandPid: undefined }) : updated;
+      }
       if (owners && owner) this.ctx.db.afterCommit(() => {
         owners.set(owner, Math.min(owners.get(owner) ?? Priority.FullCache, priority));
         this.pump();
@@ -638,7 +656,7 @@ export class RenderQueue {
     const render = this.ctx.repos.renders.get(id);
     if (!render || !isFullPreview(render) || render.export || render.youtubeUploadId || render.state !== "running") return false;
     // Under memory pressure, cancel immediately instead of keeping abandoned encoders resident.
-    if (effectiveRenderLimits(this.ctx.settings()).lowMemory) return false;
+    if (this.waitingForCacheSpace || effectiveRenderLimits(this.ctx.settings()).lowMemory) return false;
     // Never stack multiple abandoned caches winding down at the same time.
     for (const [otherId, other] of this.running) {
       if (other !== worker && other.draining && !other.controller.signal.aborted) {
@@ -798,6 +816,7 @@ export class RenderQueue {
       if (signal.aborted || worker.draining || worker.controller.signal.aborted) return true;
       const isBackgroundCache = isPreview && this.priority(worker.job) === Priority.FullCache;
       const limits = effectiveRenderLimits(this.ctx.settings());
+      if (this.waitingForCacheSpace || limits.criticalMemory) return false;
       if (isBackgroundCache) {
         if (limits.lowMemory) return false;
         // Only wait on a running reader. A queued reader may itself be waiting for this slot.
@@ -852,32 +871,114 @@ export class RenderQueue {
     });
   }
 
-  /** Re-evaluate running and queued work when host available memory changes. */
+  /** Non-queue encodes share the same critical stop, renewed only after pressure clears. */
+  get pressureSignal(): AbortSignal {
+    return this.pressure.signal;
+  }
+
+  /** Speculative readers give back their connections as soon as their queue is paused. */
+  get preparationSignal(): AbortSignal {
+    return this.preparation.signal;
+  }
+
+  /** A claimed transcription stays visible and cancellable while its model and scratch files wait. */
+  async waitForMediaRoom(projectId: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    while (effectiveRenderLimits(this.ctx.settings()).criticalMemory || !this.canStartCache(projectId)) {
+      await new Promise<void>(resolve => {
+        const wake = () => {
+          this.mediaWaiters.delete(wake);
+          signal.removeEventListener("abort", wake);
+          resolve();
+        };
+        this.mediaWaiters.add(wake);
+        signal.addEventListener("abort", wake, { once: true });
+      });
+      signal.throwIfAborted();
+    }
+  }
+
+  get waitingForCacheSpace() {
+    return this.cacheDisk !== undefined;
+  }
+
+  /** Try cleanup once for the whole library. A waiting export or preview holds no playback slot. */
+  canStartCache(projectId: string): boolean {
+    if (this.waitingForCacheSpace) return false;
+    if (!isLibraryDiskCritical(this.ctx)) return true;
+    void this.ctx.track(this.checkCacheSpace({ projectId }));
+    return false;
+  }
+
+  private async checkCacheSpace(cleanup?: { projectId?: string }) {
+    this.cacheDisk = "checking";
+    try {
+      if (cleanup) {
+        this.updateWorkers();
+        await relieveDiskSpaceIfLow(this.ctx, cleanup.projectId)
+          .catch(error => this.ctx.log(`[storage] couldn’t make room for renders: ${errorMessage(error)}`));
+      }
+      const disk = await libraryDisk(this.ctx);
+      this.cacheDisk = !disk || disk.freeBytes < CRITICAL_DISK_BYTES ? "waiting" : undefined;
+      if (!this.cacheDisk && !this.ctx.shutdown.aborted) {
+        this.updateWorkers();
+        this.pump();
+      }
+    } catch (error) {
+      if (this.cacheDisk === "checking") this.cacheDisk = "waiting";
+      this.ctx.log(`[storage] checking for space will retry: ${errorMessage(error)}`);
+    }
+  }
+
+  // Space can run out during a long encode even if no new jobs arrive. Sample off
+  // the engine thread, at most once per resource tick and with one lookup in flight.
+  private async sampleActiveDisk() {
+    this.samplingDisk = true;
+    try {
+      const disk = await libraryDisk(this.ctx);
+      if (this.ctx.shutdown.aborted || this.waitingForCacheSpace || !disk || disk.freeBytes >= CRITICAL_DISK_BYTES) return;
+      const projectId = this.running.values().next().value?.job.projectId;
+      await this.checkCacheSpace({ projectId });
+    } finally {
+      this.samplingDisk = false;
+    }
+  }
+
+  /** Re-evaluate running and queued work on each host resource sample. */
   onMemoryChange() {
     if (this.ctx.shutdown.aborted) return;
-    const limits = effectiveRenderLimits(this.ctx.settings());
-    const { concurrency, lowMemory } = limits;
-    sourcePreviewMemoryChanged(this.ctx, limits);
-    this.levels.pauseForMemory(lowMemory);
-    if (lowMemory) {
-      for (const [id, worker] of this.running) {
-        if (worker.controller.signal.aborted) continue;
-        if (worker.draining) {
-          this.ctx.log(`[render] preempted render=${logId(id)} reason=low_memory`);
-          worker.controller.abort();
-          continue;
-        }
-        if (concurrency <= 1) {
-          const rank = worker.job.playback ? worker.priority : this.priority(worker.job);
-          if (rank >= Priority.Next && !worker.assembling && !worker.finishing) {
-            // Keep the reader and its ticket. The editor may seek here before memory recovers.
-            this.ctx.log(`[render] preempted render=${logId(id)} reason=low_memory`);
-            worker.controller.abort(yieldForMemory);
-          }
-        }
-      }
+    if (this.cacheDisk === "waiting") void this.ctx.track(this.checkCacheSpace());
+    else if (!this.waitingForCacheSpace && !this.samplingDisk && this.ctx.pending.size) {
+      void this.ctx.track(this.sampleActiveDisk());
     }
+    this.updateWorkers();
     this.pump();
+  }
+
+  private updateWorkers() {
+    const limits = effectiveRenderLimits(this.ctx.settings());
+    const disk = this.waitingForCacheSpace;
+    if (disk || limits.lowMemory) this.preparation.abort();
+    else if (this.preparation.signal.aborted) this.preparation = new AbortController();
+    if (disk || limits.criticalMemory) this.pressure.abort();
+    else {
+      if (this.pressure.signal.aborted) this.pressure = new AbortController();
+      for (const wake of this.mediaWaiters) wake();
+    }
+    sourcePreviewMemoryChanged(this.ctx, limits);
+    this.levels.pauseForMemory(limits.lowMemory, disk, limits.criticalMemory);
+    if (!limits.lowMemory && !disk) return;
+    for (const [id, worker] of this.running) {
+      if (worker.controller.signal.aborted || (worker.finishing && !worker.draining)) continue;
+      const rank = worker.job.playback ? worker.priority : this.priority(worker.job);
+      if (!worker.draining && (!this.pressure.signal.aborted || livePicture(worker.job, rank))) continue;
+      const reason = disk ? "low_disk" : "low_memory";
+      this.ctx.log(`[render] preempted render=${logId(id)} reason=${reason}`);
+      // Keep live tickets and completed sections. Release the slot only when the encoder closes.
+      if (worker.draining) worker.controller.abort();
+      else if (this.owners.get(id)?.size === 0) this.cancel(id);
+      else worker.controller.abort(disk ? yieldForDisk : yieldForMemory);
+    }
   }
 
   private preparingOnly(id: string): boolean {
@@ -953,7 +1054,7 @@ export class RenderQueue {
     const settings = this.ctx.settings();
     // Work the editor is waiting on starts beside background work, up to a memory-bounded burst, instead of killing it:
     // the background work's processes yield to it anyway (`editorFirst`), and a killed one starts over.
-    const { concurrency, burst, lowMemory } = effectiveRenderLimits(settings);
+    const { concurrency, burst, lowMemory, criticalMemory } = effectiveRenderLimits(settings);
     while (this.queue.length) {
       const { total, urgent, guesses } = this.occupancy();
       const hasFullPreview = [...this.running.values()].some(w => w.job.fullPreview);
@@ -962,7 +1063,8 @@ export class RenderQueue {
       for (const [i, job] of this.queue.entries()) {
         if (this.activeKeys.has(job.key)) continue;
         const rank = this.priority(job);
-        if (lowMemory && rank >= Priority.Next) continue;
+        if ((criticalMemory || this.waitingForCacheSpace) && !livePicture(job, rank)) continue;
+        if (lowMemory && (rank >= Priority.Inspection || (job.waitForMemory && !livePicture(job, rank)))) continue;
         if (rank >= Priority.Preparation && total >= BACKGROUND_SLOTS) continue;
         if (rank === Priority.Preparation && (guesses >= MAX_GUESSES || this.waitingForPicture)) continue;
         if (rank === Priority.FullCache) {
@@ -983,9 +1085,10 @@ export class RenderQueue {
       }
       // Assembly only copies finished picture and sound. Allow at most one extra
       // playhead job here so a seek needn't throw away that last copy or wait for it.
-      const spare = !lowMemory && priority === Priority.Playback && [...this.running.values()].some(w => w.assembling && this.priority(w.job) === Priority.FullCache);
+      const spare = !this.waitingForCacheSpace && !lowMemory && priority === Priority.Playback && [...this.running.values()].some(w => w.assembling && this.priority(w.job) === Priority.FullCache);
       const beside = priority <= Priority.Ahead && urgent < concurrency ? burst : 0;
-      if (total >= concurrency + Math.max(spare ? 1 : 0, beside)) {
+      const slots = this.waitingForCacheSpace ? 1 : concurrency + Math.max(spare ? 1 : 0, beside);
+      if (total >= slots) {
         this.yieldFor(priority, this.queue[index]!.id);
         break;
       }
@@ -1002,7 +1105,9 @@ export class RenderQueue {
         }, () => {}), projectId);
         continue;
       }
+      if (!livePicture(job, priority) && !this.canStartCache(projectId)) continue;
       this.queue.splice(index, 1);
+      delete job.waitForMemory;
       job.rest?.timer?.abort(); // An explicit request promoted the preview during its delay.
       delete job.rest;
       this.activeKeys.add(key);
@@ -1025,12 +1130,13 @@ export class RenderQueue {
             try {
               // Release durable work only after the cancelled encoder has closed its file.
               if (this.ctx.shutdown.aborted) this.releaseWorker(id);
-              else if (ac.signal.reason === yieldCacheWorker || ac.signal.reason === yieldForMemory) {
+              else if (ac.signal.reason === yieldCacheWorker || ac.signal.reason === yieldForMemory || ac.signal.reason === yieldForDisk) {
                 const queued = this.update(id, r => r.state === "running" ? { state: "queued", progress: 0, reused: undefined, remainingSeconds: undefined } : undefined);
                 if (queued) {
-                  const reason = ac.signal.reason === yieldForMemory ? "low_memory" : "higher_priority";
+                  const reason = ac.signal.reason === yieldForDisk ? "low_disk" : ac.signal.reason === yieldForMemory ? "low_memory" : "higher_priority";
                   this.ctx.log(`[render] requeued render=${logId(id)} project=${logId(projectId)} reason=${reason}`);
                   this.ctx.bus.publish({ type: "render.updated", projectId: queued.projectId, render: queued });
+                  if (ac.signal.reason === yieldForMemory) job.waitForMemory = true;
                   if (this.priority(job) === Priority.FullCache) {
                     job.restartDelay = Math.min(1_600, job.restartDelay ? job.restartDelay * 2 : 200);
                     job.rest = {};
@@ -1152,11 +1258,6 @@ export class RenderQueue {
         ...(render.hdrPreview && { hdrPreview: true }),
         ...(render.temporaryLevels && { temporaryLevels: true }) } as const;
       if (render.kind === "full" || render.kind === "export") {
-        // Only yield to prune caches when the drive is actually critically low; healthy drives start encoding immediately.
-        if (isLibraryDiskCritical(this.ctx)) {
-          await awaitUnlessAborted(relieveDiskSpaceIfLow(this.ctx, project.id), signal);
-          if (signal.aborted) return;
-        }
         const custom = render.kind === "export" ? {
           exportHeight: render.height, exportRange: render.range ?? undefined, omitCaptions: render.exportOptions?.omitCaptions,
           best: render.exportOptions?.bestQuality,

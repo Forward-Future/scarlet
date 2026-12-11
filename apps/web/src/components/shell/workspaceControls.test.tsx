@@ -62,7 +62,7 @@ it("opens shortcut help from Settings and dismisses its modal", async () => {
   expect(el.querySelector(".studio-topbar")).toBeNull();
   // The sections have Shortcuts and no second button for it: the list opens from that tab's page or with ?.
   expect([...el.querySelectorAll("button")].some(b => b.textContent === "Keyboard shortcuts")).toBe(false);
-  expect([...el.querySelectorAll('nav[aria-label="Settings sections"] a')].map(a => a.textContent)).toEqual(["General", "Models & accounts", "Connectors", "Media", "Skills", "Styles", "Shortcuts", "Usage", "Advanced", "About"]);
+  expect([...el.querySelectorAll('nav[aria-label="Settings sections"] a')].map(a => a.textContent)).toEqual(["General", "Models & accounts", "Connectors", "Media", "Skills", "Styles", "Shortcuts", "Usage", "Advanced", "Updates", "About"]);
   // The way back heads the sections, before the title.
   expect(el.querySelector(".settings-sidebar-head")!.firstElementChild).toBe(named("Projects"));
   await act(async () => useUiStore.getState().setShortcutsOpen(true));
@@ -236,17 +236,22 @@ it("shows the desktop build version and telemetry disclosure under About", async
   for (const text of ["keep an applied edit", "send a revision", "installation-specific code", "revision text", "change.approve", "media.import"])
     expect(telemetry.textContent).toContain(text);
   expect(telemetry.querySelector("code")?.textContent).toBe("SCARLET_TELEMETRY_ENABLED=false");
-  const check = about.querySelector<HTMLButtonElement>(".about-updates button")!;
+  expect(about.querySelector(".computer-updates, #changelog-heading")).toBeNull();
+  await click(about.querySelector('a[href="/settings#updates"]')!);
+  const updates = el.querySelector(".computer-updates")!;
+  expect(el.querySelector(".settings-section-title")?.textContent).toBe("Updates");
+  expect(el.querySelector("#changelog-heading")?.textContent).toBe("What’s new");
+  const check = updates.querySelector<HTMLButtonElement>("button")!;
   expect(check.getAttribute("aria-label")).toBe("Check this computer for updates");
   const latest = vi.spyOn(desktop, "latestUpdateRevision").mockRejectedValueOnce("Connection failed.");
   await click(check);
-  expect(about.querySelector('.computer-update-info [aria-live]')?.textContent).toBe("Connection failed.");
+  expect(updates.querySelector('.computer-update-info [aria-live]')?.textContent).toBe("Connection failed.");
   if (__SCARLET_REVISION__) {
     latest.mockResolvedValueOnce(__SCARLET_REVISION__).mockResolvedValueOnce("0".repeat(40));
     await click(check);
-    expect(about.textContent).toContain("Scarlet is up to date.");
+    expect(updates.textContent).toContain("Scarlet is up to date.");
     await click(check);
-    expect(about.querySelector(".about-updates")?.textContent).toContain("An update is available.");
+    expect(updates.textContent).toContain("An update is available.");
   }
 });
 

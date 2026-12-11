@@ -69,12 +69,14 @@
 .view-switch button:not([aria-pressed="true"]):hover { background: var(--color-hi-dim); }
 .view-switch button[aria-pressed="true"] { color: var(--color-fg); background: var(--color-raised); }
 .view-switch.library-filter button { display: inline-flex; align-items: center; gap: 5px; width: auto; padding-inline: 9px; font-size: 12px; }
-/* The Trash: one icon that is always in the heading, dim while empty, with a small count when not. */
+/* Reserve room for 99+ so the heading stays put as the Trash fills. */
 .library-trash-button {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 32px;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 56px;
   height: 32px;
   border: 1px solid var(--color-line);
   border-radius: 8px;
@@ -85,24 +87,9 @@
 .library-trash-button:hover { color: var(--color-fg); background: var(--color-hi-dim); }
 .library-trash-button[aria-pressed="true"] { color: var(--color-fg); background: var(--color-raised); }
 .library-trash-badge {
-  position: absolute;
-  top: -6px;
-  right: -6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 999px;
-  border: 2px solid var(--color-bg);
-  box-sizing: content-box;
-  background: #3a3a3a;
-  color: var(--color-fg);
-  font-size: 10px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
   line-height: 1;
-  font-family: var(--font-time, inherit);
   font-variant-numeric: tabular-nums;
 }
 /* In the Trash the title reads "Projects › Trash"; "Projects" is the way back. */
@@ -393,7 +380,6 @@
 .studio-drawer .drawer-head h2 { font-size: 13px; font-weight: 600; letter-spacing: -.01em; }
 .studio-dialog > div { padding-left: 20px; padding-right: 20px; }
 .studio-dialog > div:first-child { min-height: 57px; }
-.studio-dialog > div:has(> .computer-updates) { padding-block: 4px; }
 .page-wrap { max-width: 1100px; margin: auto; padding: clamp(22px, 3.4vw, 48px) clamp(16px, 4.2vw, 58px) 40px; }
 .page-heading {
   display: flex;
@@ -1102,14 +1088,6 @@
 .about-identity dt { color: var(--color-dim); }
 .about-identity dd { font-variant-numeric: tabular-nums; }
 .about-identity code { font-size: 12px; }
-.about-updates { width: 380px; max-width: 100%; }
-.about-content {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(235px, 31%);
-  gap: 20px;
-  align-items: start;
-}
-.about-sidebar { display: grid; gap: 16px; min-width: 0; }
 .about-changelog, .about-telemetry { min-width: 0; padding: 20px; }
 .about-changelog h2, .about-telemetry h2 { font-size: 15px; line-height: 1.25; font-weight: 600; letter-spacing: -.02em; }
 .about-changelog-head {
@@ -1221,9 +1199,6 @@
 .about-credits > p { margin-top: 6px; }
 .about-credits a { color: var(--color-muted); text-underline-offset: 2px; }
 .about-credits a:hover { color: var(--color-fg); }
-@media (max-width: 680px) {
-  .about-content { grid-template-columns: minmax(0, 1fr); }
-}
 @media (max-width: 480px) {
   .about-build { padding: 16px; }
 }

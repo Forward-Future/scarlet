@@ -7,6 +7,7 @@ import {
   bindingTokens,
   DEFAULT_STEP_BACK_MS,
   isMacPlatform,
+  OPEN_SETTINGS_BINDING,
   REPORT_PROBLEM_BINDING,
   stepBackLabel,
   useShortcutsStore,
@@ -100,7 +101,7 @@ function buildRows(
   };
 
   return [
-    { key: "settings", tokens: [platformKey, ","], what: "Open Settings", where: "Everywhere" },
+    { key: "settings", tokens: bindingTokens(OPEN_SETTINGS_BINDING, mac), what: "Open Settings", where: "Everywhere" },
     { key: "reportProblem", tokens: bindingTokens(REPORT_PROBLEM_BINDING, mac), what: "Report a problem", where: "Everywhere" },
     { key: "select-all", tokens: [platformKey, "A"], what: "Select all projects", where: "Projects" },
     { key: "find-skill", tokens: [platformKey, "F"], what: "Find in skill", where: "Skill Editor" },

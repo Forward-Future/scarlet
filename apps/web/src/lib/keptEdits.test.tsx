@@ -4,6 +4,7 @@ import { startAppLog, stopAppLog } from "./appLog";
 import { editKey, keepEdits, notYetKept, reviewKey, syncServerUnkept, unkeepEdits, useKeptEdits } from "./keptEdits";
 import { useReviewed } from "../components/review/threadEditState";
 import { api } from "./client";
+import { flushSaves } from "./pendingSaves";
 import type { Thread } from "@scarlet/shared";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -154,6 +155,17 @@ it("prunes localStorage when the server unkeeps an edit and does not re-send the
   expect(api.keepEdits).not.toHaveBeenCalled();
 });
 
+it("retries an editor Keep after reconnect even when the engine already has a tool Keep", async () => {
+  const threadId = "retry-human-keep";
+  const recorded = [{ id: "chg", kept: [{ spot: 7, threadId, at: "2026-12-01T00:00:00Z", automatic: true }] }] as unknown as Thread["changes"];
+  const send = vi.mocked(api.keepEdits).mockRejectedValueOnce(new Error("offline"));
+  keepEdits("prj", threadId, [{ changeId: "chg", spot: 7 }]);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  window.dispatchEvent(new Event("scarlet:reconnected"));
+  readKept("prj", threadId, recorded);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+});
+
 it("persists a failed Unkeep and retries it automatically when Scarlet reconnects", async () => {
   const settle = () => new Promise(resolve => setTimeout(resolve, 0));
   const recorded = [{ id: "chg", kept: [{ spot: 7, threadId: "retry-unkeep", at: "2026-12-01T00:00:00Z" }] }] as unknown as Thread["changes"];
@@ -168,4 +180,17 @@ it("persists a failed Unkeep and retries it automatically when Scarlet reconnect
   window.dispatchEvent(new Event("scarlet:reconnected"));
   readKept("prj", "retry-unkeep", recorded);
   await vi.waitFor(() => expect(unkeepMock).toHaveBeenCalledTimes(2));
+});
+
+it("waits for both Keep and an immediate undo before closing, even when they queue behind each other", async () => {
+  let finish!: () => void;
+  vi.mocked(api.keepEdits).mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
+  const edit = { changeId: "chg", spot: 0 };
+  keepEdits("prj", "closing", [edit]);
+  unkeepEdits("prj", "closing", [edit]);
+  expect(flushSaves(true)).toBe("saving");
+  await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+  finish();
+  await vi.waitFor(() => expect(flushSaves(false)).toBe("ready"));
+  expect(api.unkeepEdits).toHaveBeenCalledWith("prj", { threadId: "closing", edits: [edit] });
 });

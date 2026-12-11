@@ -29,6 +29,28 @@ export function deepMerge(base: Record<string, unknown>, patch: Record<string, u
   return out;
 }
 
+/**
+ * Two releases can share a library during an update. Keep fields that only the newer
+ * release understands on disk. The public settings and incoming patches still go
+ * through this release's schema, and an explicit clear must stay cleared.
+ */
+function forStorage(raw: string | undefined, previous: ServerSettings, merged: ServerSettings, patch: Record<string, unknown>) {
+  if (!raw) return merged;
+  const original = JSON.parse(raw) as Record<string, unknown>;
+  const stored: Record<string, unknown> = { ...original, ...merged };
+  for (const key of ["transcription", "render", "alphaFeatures"] as const) {
+    const value = original[key];
+    if (!value || typeof value !== "object") continue;
+    const extras = Object.entries(value).filter(([field]) => !Object.hasOwn(previous[key], field));
+    stored[key] = { ...Object.fromEntries(extras), ...merged[key] };
+  }
+  // Pickers replace their whole selection, including its tuning, only when changed.
+  for (const key of ["listening", "watching", "imageGeneration", "taskModels"] as const) {
+    if (patch[key] === undefined && original[key] != null) stored[key] = original[key];
+  }
+  return stored;
+}
+
 export class SettingsRepo {
   private cache: ServerSettings | null = null;
   private raw?: string;
@@ -90,7 +112,7 @@ export class SettingsRepo {
       check?.(merged, previous);
       // A first save also passes through the policy revision trigger.
       if (this.raw === undefined) this.db.prepare("INSERT INTO settings (id, json) VALUES (1, ?)").run(JSON.stringify(previous));
-      this.db.prepare("UPDATE settings SET json = ? WHERE id = 1").run(JSON.stringify(merged));
+      this.db.prepare("UPDATE settings SET json = ? WHERE id = 1").run(JSON.stringify(forStorage(this.raw, previous, merged, patch)));
     });
     return this.get();
   }

@@ -9,9 +9,10 @@ import { inputModalities } from "./inputModalities.js";
 import { DEFAULT_GEMINI_EFFORT, findAcpEffortOption, findAcpModelOption, isAcpAuthError } from "./runners/acp.js";
 import { agyLogShowsNetworkError, captureLogSnapshot, isNetworkError } from "./runners/geminiOffline.js";
 import { stderrTail } from "./logText.js";
+import { openCodeEnv } from "./runners/openCodeEnv.js";
 import { spawnLines } from "./runners/spawn.js";
 
-export type CliAgent = "claude" | "codex" | "gemini";
+export type CliAgent = "claude" | "codex" | "gemini" | "opencode";
 /** A model id that is safe to pass to a CLI as a launcher argument. */
 export const MODEL_ID = /^[a-z0-9][a-z0-9._:/@+\[\]-]*$/i;
 type Catalog = Pick<AgentAvailability, "models" | "model" | "modelLabels" | "modelOptions" | "plan">;
@@ -56,7 +57,7 @@ const acpConfigOption = z.object({
   currentValue: z.string().optional(),
   options: z.array(z.union([acpOptionValue, acpOptionGroup])).optional(),
 });
-const geminiSession = z.object({
+const acpSession = z.object({
   configOptions: z.array(acpConfigOption).optional(),
   models: z.object({
     currentModelId: z.string().optional(),
@@ -98,6 +99,7 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
   let cwd: string | undefined;
   try {
     cwd = await mkdtemp(join(tmpdir(), "scarlet-models-"));
+    if (agent === "opencode") env = await openCodeEnv(env, cwd);
     const names = new Map<string, string>();
     const modelOptions = new Map<string, ModelOptions>();
     let defaultModel: string | undefined;
@@ -117,6 +119,7 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
     const args = {
       claude: ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"],
       codex: ["app-server", "-c", "analytics.enabled=false"],
+      opencode: ["acp"],
       gemini: ["acp", "--disable-telemetry"],
     };
     let requestId = 1;
@@ -156,6 +159,7 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
         const rpc = rpcResponse.safeParse(msg);
         if (!rpc.success || rpc.data.id !== requestId) return;
         if (rpc.data.error || !rpc.data.result) {
+          if (agent === "opencode" && (rpc.data.error as { code?: number } | undefined)?.code === -32000) return fail("auth_required");
           if (agent === "gemini" && pendingStep === "session_new") {
             const errObj = rpc.data.error && typeof rpc.data.error === "object" ? rpc.data.error as { code?: number; message?: string } : undefined;
             const errText = String(errObj?.message ?? "");
@@ -188,12 +192,13 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
           request("session/new", { cwd, mcpServers: [] });
           return;
         }
-        if (agent === "gemini") {
-          const session = geminiSession.safeParse(rpc.data.result);
+        if (agent === "gemini" || agent === "opencode") {
+          const session = acpSession.safeParse(rpc.data.result);
           if (!session.success) return fail("invalid_response");
           const configs = session.data.configOptions ?? [];
           const modelConfig = findAcpModelOption(configs);
-          const thoughtConfig = findAcpEffortOption(configs);
+          // OpenCode reports effort options only for its current model, never apply them to the entire catalog.
+          const thoughtConfig = agent === "gemini" ? findAcpEffortOption(configs) : undefined;
           const thoughtOptions = flattenAcpOptions(thoughtConfig?.options);
           const sharedOptions: ModelOptions = {
             efforts: thoughtOptions.map(o => ({
@@ -216,7 +221,7 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
               ...sharedOptions, inputModalities: m.inputModalities ?? available.get(m.value),
             });
             defaultModel = modelConfig?.currentValue;
-          } else if (session.data.models) {
+          } else if (agent === "gemini" && session.data.models) {
             for (const m of session.data.models.availableModels) if (m.modelId) add(m.modelId, m.name, {
               ...sharedOptions, inputModalities: m.inputModalities,
             });
@@ -247,13 +252,14 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
           }
         }
       }
+      if (agent === "opencode" && !names.size) return fail("auth_required");
       complete = true;
       proc.child.stdin?.end();
       // The list is read. agy can stay up after its input closes, and would hold detection for the whole time limit.
       proc.kill();
     } });
     function send(message: object) {
-      proc.child.stdin?.write(JSON.stringify(agent === "gemini" ? { jsonrpc: "2.0", ...message } : message) + "\n");
+      proc.child.stdin?.write(JSON.stringify(agent === "gemini" || agent === "opencode" ? { jsonrpc: "2.0", ...message } : message) + "\n");
     }
     function request(method: string, params: object) { send({ id: ++requestId, method, params }); }
     if (agent === "claude") {
@@ -274,7 +280,7 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
           || (logsBefore ? await agyLogShowsNetworkError(geminiHome, logsBefore) : false);
         if (!offline) reason = "auth_required";
       }
-      const tail = stderrTail(outcome?.stderr ?? "", 200);
+      const tail = agent === "opencode" ? "" : stderrTail(outcome?.stderr ?? "", 200);
       throw new ModelCatalogError(reason, reason === "process_failed" ? `exit code ${outcome?.code}${outcome?.signal ? ` (signal ${outcome.signal})` : ""}${tail ? `; stderr: ${tail}` : ""}` : undefined);
     }
     return {

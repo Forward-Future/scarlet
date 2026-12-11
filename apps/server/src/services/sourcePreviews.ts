@@ -108,7 +108,7 @@ class SourcePreviews {
     if (!mediaSignal) return { status: existing ?? { state: "uncached" } };
     if (mediaSignal.aborted) return { status: request ? { state: "uncached", queued: true } : existing ?? { state: "uncached" } };
     // A direct cache request and the automatic queue both reach this point after asynchronous file checks.
-    if (effectiveRenderLimits(ctx.settings()).lowMemory) {
+    if (effectiveRenderLimits(ctx.settings()).lowMemory || !ctx.renders.canStartCache(media.projectId)) {
       queueSourceProxies(ctx, [media.id]);
       return { status: { state: "uncached", queued: true } };
     }
@@ -130,7 +130,7 @@ class SourcePreviews {
       const timeLeft = cacheTimeLeft();
       const started = performance.now();
       const target = `media=${logId(media.id)} project=${logId(media.projectId)} height=${height}`;
-      const result = (outcome: "done" | "failed" | "interrupted", reason?: "shutdown" | "media_stopped" | "low_memory") => {
+      const result = (outcome: "done" | "failed" | "interrupted", reason?: "shutdown" | "media_stopped" | "low_memory" | "low_disk") => {
         ctx.log(`[media] proxy_finished ${target} outcome=${outcome} elapsed_ms=${Math.round(performance.now() - started)}` +
           (reason ? ` reason=${reason}` : ""));
       };
@@ -166,7 +166,8 @@ class SourcePreviews {
           job.queued = true;
           delete job.progress;
           this.fullJobs.delete(file);
-          result("interrupted", ctx.shutdown.aborted ? "shutdown" : mediaSignal.aborted ? "media_stopped" : "low_memory");
+          result("interrupted", ctx.shutdown.aborted ? "shutdown" : mediaSignal.aborted ? "media_stopped"
+            : signal.reason === diskPressure ? "low_disk" : "low_memory");
         } else {
           job.state = "failed";
           result("failed");
@@ -310,13 +311,16 @@ export const sourcePreviews = new SourcePreviews();
 type ProxyQueue = { queued: Set<string>; waiting: string[]; worker?: Promise<void> };
 const proxyQueue = new WeakMap<Ctx, ProxyQueue>();
 const proxyStops = new WeakMap<Ctx, AbortController>();
+const diskPressure = new DOMException("Low disk space", "AbortError");
 
 /** Full source copies run outside the render queue. Keep their checkpoints and resume in order. */
 export function sourcePreviewMemoryChanged(ctx: Ctx, limits: RenderLimits) {
-  if (limits.lowMemory) {
-    if (limits.concurrency === 1) proxyStops.get(ctx)?.abort();
+  const disk = ctx.renders.waitingForCacheSpace;
+  if (disk || limits.criticalMemory) {
+    proxyStops.get(ctx)?.abort(disk ? diskPressure : undefined);
     return;
   }
+  if (limits.lowMemory) return;
   const q = proxyQueue.get(ctx);
   if (q?.waiting.length) makeProxiesInTurn(ctx, q);
 }
@@ -409,7 +413,7 @@ function queueSourceProxies(ctx: Ctx, mediaIds: string[]): void {
 
 /** Make the waiting copies one after another, front of the line first, until none is left. */
 function makeProxiesInTurn(ctx: Ctx, q: ProxyQueue): void {
-  if (q.worker || ctx.shutdown.aborted || effectiveRenderLimits(ctx.settings()).lowMemory) return;
+  if (q.worker || ctx.shutdown.aborted || ctx.renders.waitingForCacheSpace || effectiveRenderLimits(ctx.settings()).lowMemory) return;
   q.worker = (async () => {
     for (let id = q.waiting.shift(); id !== undefined; id = q.waiting.shift()) {
       try {
@@ -464,7 +468,7 @@ async function cacheInTurn(ctx: Ctx, id: string): Promise<boolean | "deferred"> 
   const media = ctx.repos.projects.getMedia(id);
   if (!isCacheableSource(media, ctx.settings().render.previewHeight)) return false;
   while (!ctx.mediaSignal(media.projectId).aborted) {
-    if (effectiveRenderLimits(ctx.settings()).lowMemory) return "deferred";
+    if (ctx.renders.waitingForCacheSpace || effectiveRenderLimits(ctx.settings()).lowMemory) return "deferred";
     const { status, run } = await sourcePreviews.full(ctx, media, true);
     await run;
     // A turn still in the queue owns its own retry if the pause ended before its worker handed back the job.

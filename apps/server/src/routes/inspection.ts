@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
-import { audition, auditionEdit, auditionRange, soundPicture, contactSheet, edgeStrips, renderTimelineFrame, renderTimelineGray, fileInDirectoryAsync, hasLoudnessEffects, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveLoudness, resolveMediaFileAsync, reviewWindow, snapRange, watchClip, type HeardAudio, type PictureActivity } from "@scarlet/render";
+import { audition, auditionEdit, auditionRange, soundPicture, contactSheet, edgeStrips, renderTimelineFrame, renderTimelineGray, fileInDirectoryAsync, hasLoudnessEffects, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveLoudness, resolveMediaFileAsync, reviewWindow, snapRange, watchClip, WatchClipTooLargeError, type WatchClipOptions, type HeardAudio, type PictureActivity } from "@scarlet/render";
 import { AcousticWordsRequest, EditAudioRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, TimelinePicturesRequest, TimelineEdgesRequest, SourceAudioRequest, WatchClipRequest, SoundPictureRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, SCENE_SHEET_SECONDS, type CutEvent, type EditAudioResult, type WatchClipResult, type InspectionResult, type InspectionWindow, type PictureActivityWindow, type TimelineEdgesResult } from "@scarlet/shared";
 import { applyOps, clipEnd, diffTimelines, timelineDuration, TimelineOp, type MediaAsset, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
@@ -19,6 +20,7 @@ import { previewCopyByTime, previewPictures } from "../services/previewPictures.
 import { AnalysisCache } from "../services/analysisCache.js";
 import { resolveTimeline } from "../services/timeline.js";
 import { DrawnPieces } from "../services/drawnPieces.js";
+import { effectiveRenderLimits } from "../services/machine.js";
 import { editorFirst } from "../services/editorFirst.js";
 import { RecentWork } from "../services/recentWork.js";
 import { emissionStorePaths } from "../services/recordingAudio.js";
@@ -74,7 +76,10 @@ const WATCH_CLIP_MOST_BYTES = 95 * 1024 * 1024;
 
 export function inspectionRoutes(ctx: Ctx) {
   /** Clips being made for a model to watch, and the ones just made, for the call that comes back for a long one. */
-  const watchClips = new RecentWork<{ mp4: Buffer; labelled: boolean }>();
+  // Keep a small negative result for an oversized clip too, so a late poll never encodes it again.
+  type WatchedClip = Awaited<ReturnType<typeof watchClip>> | null;
+  const watchClips = new RecentWork<WatchedClip>();
+  const watchDeferred = new Error("Waiting for room to prepare the clip.");
   /** How high the edit is drawn for a model to watch: the clip it is made into is no higher. */
   const WATCH_EDIT_HEIGHT = 360;
   /**
@@ -401,7 +406,9 @@ export function inspectionRoutes(ctx: Ctx) {
     const body = await jsonBody(c, WatchClipRequest);
     const id = c.req.param("id");
     const project = resolveBranchHeader(ctx, id, branchForAttempt(ctx, id, requestAttempt(c.req.raw)));
-    const signal = ctx.projectSignal(project.id);
+    const projectSignal = ctx.projectSignal(project.id);
+    const pressure = ctx.renders.pressureSignal;
+    const signal = AbortSignal.any([projectSignal, pressure]);
     const slow = body.slow ?? 1;
     // A stretch that runs past the end is watched to the end: a length read off a rounded figure overshoots by a hair.
     const upTo = (length: number, what: string) => {
@@ -410,31 +417,56 @@ export function inspectionRoutes(ctx: Ctx) {
     };
     const waitMs = Math.max(0, Math.min(120, optionalNumberParam(c.req.query("wait"), "wait") ?? 20)) * 1000;
     const tempDir = ctx.paths.tmp;
+    // The caller immediately polls again when no render IDs are pending. Honor wait=0, but avoid
+    // a tight retry loop while the drive or memory is full. Never hold a decoder while waiting.
+    const retryAt = performance.now() + Math.min(1_000, waitMs);
+    const preparing = async () => {
+      const remaining = retryAt - performance.now();
+      if (remaining > 0) await delay(remaining, undefined, { signal: AbortSignal.any([projectSignal, c.req.raw.signal]) }).catch(() => {});
+      return c.json({ state: "preparing", renderIds: [] } satisfies WatchClipResult);
+    };
+    // A later poll can join this run after the queue has already renewed its signal.
+    const interrupted = (error: unknown): never => { throw pressure.aborted ? watchDeferred : error; };
+    const hasRoom = () => !pressure.aborted && !effectiveRenderLimits(ctx.settings()).lowMemory && ctx.renders.canStartCache(project.id);
+    const checkRoom = () => {
+      projectSignal.throwIfAborted();
+      if (!hasRoom()) throw watchDeferred;
+    };
+    const encode = async (file: string, range: TimeRange, options: WatchClipOptions): Promise<WatchedClip> => {
+      checkRoom();
+      await mkdir(tempDir, { recursive: true });
+      try { return await watchClip(file, range, { ...options, maxBytes: WATCH_CLIP_MOST_BYTES }); }
+      catch (error) { if (error instanceof WatchClipTooLargeError) return null; throw error; }
+    };
     // `inLane`: a clip read from one recording takes its turn with the engine's other picture reads. The edit's is drawn
     // by the renderer, which keeps its own pace, so it doesn't hold them up for minutes.
-    const answer = async (key: string, range: TimeRange, shown: Pick<Extract<WatchClipResult, { state: "ready" }>, "clock" | "id" | "sound">, make: () => Promise<{ mp4: Buffer; labelled: boolean }>, inLane = true) => {
-      const made = await watchClips.get(`${project.id}:${key}:${range.start}:${range.end}:${slow}`, () => ctx.track(inLane ? pictureLane(ctx).run(make, { signal }) : make(), project.id), waitMs);
-      if (!made) return c.json({ state: "preparing", renderIds: [] } satisfies WatchClipResult);
-      if (made.mp4.length > WATCH_CLIP_MOST_BYTES) throw badRequest("clip_too_large", "This stretch makes a clip too large to open. Choose a shorter one.");
+    const answer = async (key: string, range: TimeRange, shown: Pick<Extract<WatchClipResult, { state: "ready" }>, "clock" | "id" | "sound">, make: () => Promise<WatchedClip>, inLane = true) => {
+      const made = await watchClips.get(`${project.id}:${key}:${range.start}:${range.end}:${slow}`, () =>
+        ctx.track(inLane ? pictureLane(ctx).run(make, { signal }) : make(), project.id).catch(interrupted), waitMs)
+        .catch(error => { if (error !== watchDeferred) throw error; });
+      if (made === null) throw badRequest("clip_too_large", "This stretch makes a clip too large to open. Choose a shorter one.");
+      if (!made || pressure.aborted || effectiveRenderLimits(ctx.settings()).lowMemory) return preparing();
       return c.json({ state: "ready", mp4: made.mp4.toString("base64"), ...shown, from: range.start, to: range.end, labelled: made.labelled, slow } satisfies WatchClipResult);
     };
-    await mkdir(tempDir, { recursive: true });
     if (body.mediaId) {
       const media = requireMedia(ctx, body.mediaId, project.id);
       if (media.kind !== "video" || !media.duration) throw badRequest("no_video", "Choose a video to watch.");
       const range = upTo(media.duration, "This recording");
+      if (!hasRoom()) return preparing();
       const file = await resolveMediaFileAsync(ctx.paths.media(project.id), media);
       if (!file) throw notFound("source file");
       const sound = media.hasAudio !== false && slow === 1;
-      const clipOf = (picture?: { file: string; start: number }) => watchClip(file, range,
+      const clipOf = (picture?: { file: string; start: number }) => encode(file, range,
         { origin: body.from, clock: "source", audio: media.hasAudio !== false ? heardAudio(media) : false, slow, hdr: media.color?.hdr, sdrLook: media.color?.sdrLook, log: logConversionOf(media.color), picture, tempDir, signal });
       return answer(`source:${media.id}`, range, { clock: "source", id: media.id, sound }, async () => {
+        checkRoom();
         // The clip is 360 high, so the recording's preview copy shows what its original would and decodes far faster.
         // An HDR recording is read from its original, which the clip tone-maps.
         const copy = media.color?.hdr ? undefined : await previewCopyByTime(ctx.paths.media(project.id), media, Math.min(360, media.height ?? 0), signal).catch(() => undefined);
         if (!copy) return clipOf();
         return clipOf(copy).catch((err: Error) => {
           signal.throwIfAborted();
+          if (err === watchDeferred) throw err;
           ctx.log(`[watch] Making the clip of ${logId(media.id)} from its original: ${clip(err.message)}`);
           return clipOf();
         });
@@ -442,6 +474,7 @@ export function inspectionRoutes(ctx: Ctx) {
     }
     const timeline = resolveTimeline(ctx, project, body.version);
     const range = upTo(timelineDuration(timeline), "The edit");
+    if (!hasRoom()) return preparing();
     // The edit's whole preview when it has one. Otherwise, once every recording the stretch plays has its preview copy,
     // a watch copy of just this stretch, drawn 360 high from those copies a minute of the edit at a time: the playback
     // sections at the preview's size took up to 25 minutes for a 14-minute edit of two 4K recordings, reading the
@@ -452,7 +485,7 @@ export function inspectionRoutes(ctx: Ctx) {
     const shown = { clock: "edit" as const, id: timeline.version, sound: slow === 1 };
     const editCacheKey = `edit:${timeline.version}:${project.settings.width}x${project.settings.height}`;
     const fromFile = (file: string, starts: number) => () =>
-      watchClip(file, { start: range.start - starts, end: range.end - starts }, { origin: body.from, clock: "edit", slow, tempDir, signal });
+      encode(file, { start: range.start - starts, end: range.end - starts }, { origin: body.from, clock: "edit", slow, tempDir, signal });
     if (fullFile) return answer(editCacheKey, range, shown, fromFile(fullFile, full!.range?.start ?? 0));
     const inputs = ctx.repos.projects.withMedia(project);
     const snapped = snapRange(range, project.settings.fps);
@@ -468,10 +501,18 @@ export function inspectionRoutes(ctx: Ctx) {
     const found = new Map<string, Promise<{ file: string; start: number } | undefined>>();
     const copyOf = (asset: MediaAsset) => {
       let copy = found.get(asset.id);
-      if (!copy) found.set(asset.id, copy = asset.color?.hdr ? Promise.resolve(undefined) : previewCopyByTime(mediaRoot, asset, WATCH_EDIT_HEIGHT, signal).catch(() => undefined));
+      // A copy check can launch two probes. Edited watches enter this lane only for those probes.
+      if (!copy) {
+        copy = asset.color?.hdr ? Promise.resolve(undefined) : pictureLane(ctx).run(async () => {
+          if (effectiveRenderLimits(ctx.settings()).lowMemory) return undefined;
+          return previewCopyByTime(mediaRoot, asset, WATCH_EDIT_HEIGHT, signal);
+        }, { signal }).catch(() => undefined);
+        found.set(asset.id, copy);
+      }
       return copy;
     };
-    const ready = (await Promise.all(videos.map(copyOf))).every(Boolean);
+    const ready = (await ctx.track(Promise.all(videos.map(copyOf)), project.id)).every(Boolean);
+    if (!hasRoom()) return preparing();
     if (!ready) {
       prepareSourceProxies(ctx, videos.map(m => m.id), true);
       const render = ctx.renders.request({ projectId: project.id, version: timeline.version, range: ctx.renders.sectionWindow(project, timeline.version, snapped), kind: "segment", quality: "preview", projectSettings: project.settings });
@@ -493,6 +534,7 @@ export function inspectionRoutes(ctx: Ctx) {
     // Several minute-long inspection renders can be running when the editor presses Play.
     // Let those encoders yield just like the other background previews.
     const drawPiece = (i: number) => (out: string) => editorFirst.run(() => true, async () => {
+      checkRoom();
       const piece = pieceOf(i);
       const source = await timelineForPieces();
       const windowed: Timeline = { ...source, tracks: source.tracks.map(track =>
@@ -502,15 +544,16 @@ export function inspectionRoutes(ctx: Ctx) {
         chromePath: ctx.options.env?.SCARLET_CHROME || undefined, quality: "preview", height: WATCH_EDIT_HEIGHT, hwaccel: ctx.settings().render.hwaccel, signal,
         pictureSource: asset => copyOf(asset),
       }), project.id);
-    });
+    }).catch(interrupted);
     const first = Math.min(count - 1, Math.floor(snapped.start / WATCH_EDIT_PIECE + 1e-6));
     const last = Math.max(first, Math.min(count - 1, Math.ceil(snapped.end / WATCH_EDIT_PIECE - 1e-6) - 1));
     const needed = Array.from({ length: last - first + 1 }, (_, k) => first + k);
-    // What a model watching on is likely to ask for next, drawn once the stretch asked for is.
-    for (let i = last + 1; i <= Math.min(count - 1, last + Math.min(WATCH_EDIT_AHEAD, needed.length)); i++) void editPieces.get(group, i, drawPiece(i), true).catch(() => {});
     // The pieces stay while they are read into the clip, whatever other versions are watched meanwhile.
     return answer(editCacheKey, range, shown, () => editPieces.use(group, async () => {
-      const drawn = await Promise.all(needed.map(i => editPieces.get(group, i, drawPiece(i))));
+      const requested = needed.map(i => editPieces.get(group, i, drawPiece(i)));
+      // Fill spare slots only after the requested pieces have taken theirs.
+      for (let i = last + 1; i <= Math.min(count - 1, last + Math.min(WATCH_EDIT_AHEAD, needed.length)); i++) void editPieces.get(group, i, drawPiece(i), true).catch(() => {});
+      const drawn = await Promise.all(requested);
       const starts = pieceOf(first).start;
       if (drawn.length === 1) return await fromFile(drawn[0]!, starts)();
       const work = join(tempDir, `watch-edit-${randomUUID()}`);
@@ -519,6 +562,7 @@ export function inspectionRoutes(ctx: Ctx) {
         const list = join(work, "pieces.txt");
         await writeFile(list, drawn.map(f => `file '${f.replace(/'/g, "'\\''")}'`).join("\n"));
         const whole = join(work, "whole.mp4");
+        checkRoom();
         await ffmpeg(["-f", "concat", "-safe", "0", "-i", list, "-c", "copy", "-y", whole], { signal });
         return await fromFile(whole, starts)();
       } finally {

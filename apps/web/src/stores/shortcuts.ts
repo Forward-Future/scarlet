@@ -1,7 +1,8 @@
+import { nativePreferenceWriter } from "../lib/pendingSaves";
 import { create } from "zustand";
 import { desktop, isDesktop, type SavedShortcuts } from "../lib/desktop";
-import { bindingTokens, isMacPlatform, parseBinding, REPORT_PROBLEM_BINDING } from "../lib/shortcutLabels";
-export { bindingTokens, isMacPlatform, REPORT_PROBLEM_BINDING, shortKeyLabel } from "../lib/shortcutLabels";
+import { bindingTokens, isMacPlatform, OPEN_SETTINGS_BINDING, parseBinding, REPORT_PROBLEM_BINDING } from "../lib/shortcutLabels";
+export { bindingTokens, isMacPlatform, OPEN_SETTINGS_BINDING, REPORT_PROBLEM_BINDING, shortKeyLabel } from "../lib/shortcutLabels";
 
 export type ShortcutPresetId = "default" | "jkl";
 
@@ -147,7 +148,7 @@ export function shortcutLabel(id: ShortcutActionId, stepBackMs: number) {
 }
 
 export const FIXED_SHORTCUTS: FixedShortcut[] = [
-  { id: "openSettings", keys: ["Mod", ","], what: "Open Settings", where: "Everywhere", inModal: true },
+  { id: "openSettings", keys: OPEN_SETTINGS_BINDING.split("+"), what: "Open Settings", where: "Everywhere", inModal: true },
   { id: "reportProblem", keys: REPORT_PROBLEM_BINDING.split("+"), what: "Report a problem", where: "Everywhere", inModal: true },
   { id: "selectAll", keys: ["Mod", "A"], what: "Select all projects", where: "Projects", inModal: true },
   { id: "findInSkill", keys: ["Mod", "F"], what: "Find in skill", where: "Skill Editor", inModal: true },
@@ -165,7 +166,7 @@ export const RESERVED_BINDINGS = new Set([
   "Enter",
   "Tab",
   "?",
-  "Mod+,",
+  OPEN_SETTINGS_BINDING,
   REPORT_PROBLEM_BINDING,
   "Mod+A",
   "Mod+C",
@@ -358,7 +359,7 @@ function loadLocal(): ShortcutChoices {
   }
 }
 
-let nativeWrite = Promise.resolve();
+const saveNativeShortcuts = nativePreferenceWriter<SavedShortcuts>(saved => desktop.saveShortcuts(saved));
 /**
  * The desktop app keeps these in a file of its own. The window's storage belongs to the address it was opened from and
  * can start empty after an update, so it is only a second copy.
@@ -373,8 +374,7 @@ function persist({ preset, overrides, stepBackMs, wheelZoom, wheelPan, customPre
     if (preset === "default" && Object.keys(overrides).length === 0 && Object.keys(saved).length === 2) localStorage.removeItem(STORAGE_KEY);
     else localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
   } catch { /* The native write can still succeed. */ }
-  // An earlier change must finish saving before the next one can replace it.
-  if (isDesktop()) nativeWrite = nativeWrite.then(() => desktop.saveShortcuts(saved)).catch(() => undefined);
+  if (isDesktop()) saveNativeShortcuts(saved);
 }
 
 /**

@@ -259,7 +259,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
   // A listen is launched with its harness's own tools as well: Gemini hears a passage only by opening its file there.
   const launch = {
     ...(plans && { plan: true }),
-    ...((!aside || listens) && { workspace: true }),
+    ...((!aside || listens) && !capabilities.mcpOnly && { workspace: true }),
     ...(extendedCacheTtl && { extendedCacheTtl: true }),
     refusedTool: aside && !listens ? REFUSED_TOOL : REFUSED_OUTSIDE,
   };

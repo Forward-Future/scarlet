@@ -1,7 +1,7 @@
 import { sourceEnergyReader, transcriptSourceReader } from "../services/sourceEnergy.js";
 import { createHash, randomUUID } from "node:crypto";
 import { createWriteStream, existsSync } from "node:fs";
-import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rename, rm, stat, truncate, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -32,7 +32,8 @@ import { previewPictures } from "../services/previewPictures.js";
 import { expandMediaPaths } from "../services/folderMedia.js";
 import { findAttachment } from "../services/graphics.js";
 import { filesOnTheWay } from "../services/filesOnTheWay.js";
-import { activeImportMap, deleteUrlImport, ingestMedia, persistUrlImport, releaseUrlImport, removeProjectMedia, writeHashedFile } from "../services/ingest.js";
+import { activeImportMap, deleteUrlImport, guardMediaUpload, ingestMedia, persistUrlImport, releaseUrlImport, removeProjectMedia, writeHashedFile } from "../services/ingest.js";
+import { isOutOfDiskError } from "../services/diskSpace.js";
 import { isEditorMedia } from "../services/libraryMedia.js";
 import { resolveFolderVideo } from "../services/videoFolders.js";
 import { fromLinkedComputer } from "../devices/origin.js";
@@ -189,12 +190,13 @@ export function mediaRoutes(ctx: Ctx) {
       let kind: string | undefined;
       let provenance: Provenance | undefined;
       let source: WebSource | undefined;
+      const guarded = await guardMediaUpload(ctx.paths.media(project.id), Number(c.req.header("content-length")), ctx.options.env);
       for await (const part of parseMultipartRequest(c.req.raw, { maxFileSize: Infinity })) {
         if (part.name === "file" && part.isFile) {
           if (name) throw badRequest("duplicate_file", "Send one file per upload");
           name = part.filename || "upload";
           // The part is an async iterable. Each chunk is written before reading the next.
-          hash = await writeHashedFile(staged, part, signal);
+          hash = await writeHashedFile(staged, guarded(part), signal);
         } else if (part.name === "provenance" && !part.isFile) {
           if (provenance) throw badRequest("bad_provenance", "Send one provenance field per upload");
           const chunks: Uint8Array[] = [];
@@ -226,7 +228,7 @@ export function mediaRoutes(ctx: Ctx) {
           }
         } else if (part.name === "capture" && part.isFile) {
           if (capture) throw badRequest("bad_capture", "Send one captured page per upload");
-          capture = await saveCapture(ctx, project.id, part, signal);
+          capture = await saveCapture(ctx, project.id, guarded(part), signal);
         } else if (part.name === "kind" && !part.isFile) {
           kind = "";
           for await (const chunk of part) {
@@ -309,11 +311,11 @@ export function mediaRoutes(ctx: Ctx) {
     let written = 0;
     const body = c.req.raw.body;
     if (body) {
+      const guarded = await guardMediaUpload(ctx.paths.media(project.id), total - offset, ctx.options.env);
       await pipeline(
         Readable.fromWeb(body as never),
         async function* (chunks) {
-          for await (const chunk of chunks) {
-            const buf = chunk as Uint8Array;
+          for await (const buf of guarded(chunks)) {
             written += buf.byteLength;
             if (offset + written > total) throw badRequest("chunk_overflow", "Chunk exceeds promised file size.");
             yield buf;
@@ -321,7 +323,14 @@ export function mediaRoutes(ctx: Ctx) {
         },
         createWriteStream(staged, { flags: offset > 0 ? "a" : "w", mode: 0o600 }),
         { signal },
-      );
+      ).catch(async error => {
+        // A retry starts at the last confirmed offset, even if part of this request reached disk.
+        if (isOutOfDiskError(error)) {
+          if (offset) await truncate(staged, offset);
+          else await rm(staged, { force: true });
+        }
+        throw error;
+      });
     } else if (offset === 0 && total === 0) {
       await writeFile(staged, Buffer.alloc(0), { mode: 0o600 });
     }

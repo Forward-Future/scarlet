@@ -1,9 +1,11 @@
 import { create } from "zustand";
-import { isLutFileName, type TaskAttachment } from "@scarlet/shared";
+import { isLutFileName, TaskAttachment } from "@scarlet/shared";
 import { appLog, errorName } from "../lib/appLog";
 import { attachmentKind, rememberAttachmentPreview } from "../lib/attachmentKinds";
 import { api, errorMessage } from "../lib/client";
 import { fileBaseName } from "../lib/format";
+import { trackSave } from "../lib/pendingSaves";
+import { readDraftParts, saveDraftParts } from "./draftParts";
 import { lutMention, useLutsStore } from "./luts";
 import { usePictureMarksStore } from "./pictureMarks";
 import { insertInDraft, useUiStore } from "./ui";
@@ -44,13 +46,40 @@ interface AttachmentsState {
 const uploads = new Map<string, Promise<void>>();
 let next = 0;
 
+// The server writes one safe basename in an attachment folder. Drop unknown metadata from older engines.
+function fileReference(value: unknown) {
+  const saved = TaskAttachment.safeParse(value);
+  if (saved.success && /^[a-zA-Z0-9_-]+$/.test(saved.data.id)) {
+    return { ...saved.data, name: fileBaseName(saved.data.name) };
+  }
+}
+
+function savedAttachments() {
+  const byProject: AttachmentsState["byProject"] = {};
+  const mediaByProject: AttachmentsState["mediaByProject"] = {};
+  for (const [id, value] of Object.entries(readDraftParts("files"))) {
+    if (!Array.isArray(value)) continue;
+    const files = value.slice(0, MAX_ATTACHMENTS).flatMap(file => {
+      const attachment = fileReference(file);
+      if (!attachment) return [];
+      return [{ key: `att-${++next}`, name: attachment.name, mime: attachment.mime, state: "ready" as const, attachment }];
+    });
+    if (files.length) byProject[id] = files;
+  }
+  for (const [id, value] of Object.entries(readDraftParts("media"))) {
+    if (!Array.isArray(value)) continue;
+    const media = value.filter((m): m is string => typeof m === "string" && !!m);
+    if (media.length) mediaByProject[id] = [...new Set(media)].slice(0, MAX_ATTACHMENTS);
+  }
+  return { byProject, mediaByProject };
+}
+
 export const useAttachmentsStore = create<AttachmentsState>((set, get) => {
   const patch = (projectId: string, key: string, change: Partial<PendingAttachment>) => set(state => ({
     byProject: { ...state.byProject, [projectId]: (state.byProject[projectId] ?? []).map(a => a.key === key ? { ...a, ...change } : a) },
   }));
   return {
-    byProject: {},
-    mediaByProject: {},
+    ...savedAttachments(),
     add: (projectId, files) => {
       // A frame the editor marked goes out as one of the message's files, so it takes one of the places.
       const marked = usePictureMarksStore.getState().byProject[projectId]?.marks.length ? 1 : 0;
@@ -85,7 +114,7 @@ export const useAttachmentsStore = create<AttachmentsState>((set, get) => {
           uploads.set(row.key, saving);
           continue;
         }
-        const upload = ("path" in file ? api.uploadAttachment(projectId, { path: file.path }) : api.uploadAttachment(projectId, file, file.name || undefined))
+        const upload = trackSave("path" in file ? api.uploadAttachment(projectId, { path: file.path }) : api.uploadAttachment(projectId, file, file.name || undefined))
           .then(({ attachment }) => {
             patch(projectId, row.key, { state: "ready", attachment, name: attachment.name, mime: attachment.mime ?? row.mime });
           },
@@ -138,4 +167,19 @@ export const useAttachmentsStore = create<AttachmentsState>((set, get) => {
       };
     }),
   };
+});
+
+// A file becomes restorable when the engine has copied it into this project. The next launch gets a fresh preview.
+useAttachmentsStore.subscribe((state, previous) => {
+  if (state.byProject !== previous.byProject) {
+    const saved: Record<string, TaskAttachment[]> = {};
+    for (const [project, rows] of Object.entries(state.byProject)) {
+      const files = rows.flatMap(row => row.state === "ready" ? fileReference(row.attachment) ?? [] : []);
+      if (files.length) saved[project] = files;
+    }
+    saveDraftParts("files", saved);
+  }
+  if (state.mediaByProject !== previous.mediaByProject) {
+    saveDraftParts("media", Object.fromEntries(Object.entries(state.mediaByProject).filter(([, ids]) => ids.length)));
+  }
 });

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { desktop } from "../../lib/desktop";
 import { publishedUpdate, type ReleaseChannel } from "../../lib/publishedUpdate";
@@ -63,7 +64,14 @@ it("automatically retries after going online and discovers a release while the e
     .mockResolvedValueOnce(Response.json(release(__SCARLET_VERSION__)))
     .mockResolvedValueOnce(Response.json(release("9.1.100")));
   const open = vi.spyOn(desktop, "openUrl").mockResolvedValue();
-  await act(async () => root.render(<UpdateButton />));
+  await act(async () => root.render(
+    <MemoryRouter>
+      <Routes>
+        <Route path="/" element={<UpdateButton />} />
+        <Route path="/settings" element={<UpdateSettings />} />
+      </Routes>
+    </MemoryRouter>,
+  ));
   expect(element.textContent).toBe("");
   expect(element.querySelector("button")).toBeNull();
   await act(async () => { window.dispatchEvent(new Event("online")); });
@@ -74,16 +82,16 @@ it("automatically retries after going online and discovers a release while the e
   expect(button.classList.contains("is-ready")).toBe(true);
   expect(button.getAttribute("aria-description")).toBe("Scarlet v9.1.100 is available to download");
   await act(async () => button.click());
-  const popover = document.querySelector<HTMLElement>('.update-popover[role="dialog"]')!;
-  expect(popover.textContent).toContain("→ v9.1.100");
+  const page = element.querySelector<HTMLElement>(".computer-updates")!;
+  expect(page.textContent).toContain("→ v9.1.100");
   expect(open).not.toHaveBeenCalled();
-  const download = popover.querySelector<HTMLButtonElement>(".computer-update-row button")!;
+  const download = page.querySelector<HTMLButtonElement>(".computer-update-row button")!;
   expect(download.classList.contains("btn-primary")).toBe(true);
   await act(async () => download.click());
   expect(open).toHaveBeenCalledExactlyOnceWith("https://github.com/Forward-Future/scarlet/releases/tag/v9.1.100");
 });
 
-it("checks the published edition from About and offers the same release as the notification", async () => {
+it("checks the published edition from Updates and offers the same release as the notification", async () => {
   vi.stubGlobal("__SCARLET_RELEASE_CHANNEL__", "stable");
   fetchRelease.mockResolvedValueOnce(new Response(null, { status: 503 }))
     .mockResolvedValueOnce(Response.json(release("9.0.1")));
@@ -108,19 +116,18 @@ it("shows a release found in Settings at the top right too, and one found there 
   fetchRelease.mockResolvedValueOnce(Response.json(release(__SCARLET_VERSION__)))
     .mockResolvedValueOnce(Response.json(release("9.2.0")))
     .mockResolvedValueOnce(Response.json(release("9.3.0")));
-  await act(async () => root.render(<><UpdateButton /><UpdateSettings /></>));
-  const shortcut = () => element.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]');
-  const labels = () => [...element.querySelectorAll(".about-updates button")].map(button => button.textContent);
+  await act(async () => root.render(<MemoryRouter><UpdateButton /><UpdateSettings /></MemoryRouter>));
+  const shortcut = () => element.querySelector<HTMLButtonElement>('button.update-trigger');
+  const labels = () => [...element.querySelectorAll(".computer-updates button")].map(button => button.textContent);
   expect(shortcut()).toBeNull();
   expect(labels()).toEqual(["Check"]);
-  await act(async () => element.querySelector<HTMLButtonElement>(".about-updates button")!.click());
+  await act(async () => element.querySelector<HTMLButtonElement>(".computer-updates button")!.click());
   expect(shortcut()?.textContent).toBe("Update Scarlet");
   expect(shortcut()?.getAttribute("aria-description")).toBe("Scarlet v9.2.0 is available to download");
-  await act(async () => shortcut()!.click());
-  expect(document.querySelector('.update-popover[role="dialog"]')!.textContent).toContain("→ v9.2.0");
+  expect(element.querySelector(".computer-updates")!.textContent).toContain("→ v9.2.0");
   expect(labels()).toEqual(["Check", "Download"]);
   await act(async () => { window.dispatchEvent(new Event("online")); });
-  expect(document.querySelector('.update-popover[role="dialog"]')!.textContent).toContain("→ v9.3.0");
+  expect(element.querySelector(".computer-updates")!.textContent).toContain("→ v9.3.0");
   expect(labels()).toEqual(["Check", "Download"]);
-  expect(element.querySelector(".about-updates .computer-update-info [aria-live]")!.textContent).toBe("Available to download");
+  expect(element.querySelector(".computer-updates .computer-update-info [aria-live]")!.textContent).toBe("Available to download");
 });

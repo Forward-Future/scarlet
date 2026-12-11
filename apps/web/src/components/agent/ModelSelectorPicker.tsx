@@ -13,7 +13,7 @@ import { QuotaDetails, QuotaSummaryButton } from "./QuotaDetails";
 import { isQuotaStale, summarizeQuota } from "./subscriptionQuota";
 
 export interface ModelPickerSpecialOption {
-  /** Stored value, such as "same", "auto", or "off". */
+  /** Stored value, such as "same" or "off". */
   value: string;
   /** Primary label shown in the selector row and trigger. */
   label: string;
@@ -41,6 +41,8 @@ export interface ModelSelectorPickerProps {
   label: string;
   /** Current value: either a special option's value or a model key ("agent:model"). */
   value: string;
+  /** Let the editor explicitly save the model currently shown as a default. */
+  allowReselect?: boolean;
   /** Optional saved thinking effort for the chosen model. */
   effort?: AgentEffort;
   /** Optional saved speed tier for the chosen model. */
@@ -51,9 +53,9 @@ export interface ModelSelectorPickerProps {
   agents: OnlineAgent[];
   /** Saved model that isn't currently available (not signed in, offline, or hidden): stays chosen and says so. */
   missing?: ModelPickerMissing;
-  /** Special options shown before the model list when not searching (e.g. "Main model", "Automatic"). */
+  /** Special options shown before the model list when not searching (e.g. "Main model", "Off"). */
   leadingOptions?: readonly ModelPickerSpecialOption[];
-  /** Override trigger text (e.g. "Automatic" showing the active model's name or "None"). */
+  /** Override trigger text (e.g. "None" when no model is available). */
   triggerLabel?: string;
   /** Override trigger provider icon (`null` hides the icon). */
   triggerAgent?: AgentId | null;
@@ -80,6 +82,7 @@ export function ModelSelectorPicker({
   id,
   label,
   value,
+  allowReselect,
   effort,
   serviceTier,
   choices,
@@ -227,7 +230,7 @@ export function ModelSelectorPicker({
       </button>
       {open && (
         <ModelSelectorPanel trigger={trigger} setOpen={setOpen}
-          choices={choices} agents={agents} chosen={chosen} resolved={resolved}
+          choices={choices} agents={agents} chosen={chosen} resolved={resolved} allowReselect={allowReselect}
           leading={leadingOptions.length || missing ? <>{leadingOptions.map(renderSpecialRow)}{renderMissingRow()}</> : null}
           emptyMessage={emptyMessage ?? "No models available."}
           onPick={choice => onChange({ model: choice.key })}
@@ -250,7 +253,7 @@ export function ModelSelectorPicker({
 /** Mounted only while open. All entry points share navigation, selection, tuning and quota. */
 export function ModelSelectorPanel({
   trigger, setOpen, direction = "down", besideMenu = false, choices, agents, chosen, resolved,
-  header, toolbar, updates, leading, emptyMessage, onPick, onTune, children,
+  header, toolbar, updates, leading, emptyMessage, allowReselect, onPick, onTune, children,
 }: {
   trigger: React.RefObject<HTMLButtonElement | null>;
   setOpen(open: boolean): void;
@@ -265,6 +268,7 @@ export function ModelSelectorPanel({
   updates?: { title: string; rows: React.ReactNode };
   leading?: React.ReactNode;
   emptyMessage?: string;
+  allowReselect?: boolean;
   onPick(choice: ModelChoice): void;
   onTune(tuning: Pick<ModelPickerSelection, "effort" | "serviceTier">): void;
   children?: React.ReactNode;
@@ -372,7 +376,7 @@ export function ModelSelectorPanel({
 
   const row = (m: ModelChoice) => (
     <ModelRow key={m.key} choice={m} selected={m.key === chosen?.key} multiProvider={multiProvider}
-      onPick={() => { if (m.key !== chosen?.key) onPick(m); }} />
+      onPick={() => { if (allowReselect || m.key !== chosen?.key) onPick(m); }} />
   );
 
   const hasLeading = !query && Boolean(leading);

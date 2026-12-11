@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { desktop } from "../lib/desktop";
+import { flushSaves } from "../lib/pendingSaves";
 import {
   bindingTokens,
   DEFAULT_WHEEL_PAN,
@@ -448,6 +449,25 @@ it("saves every change with the desktop app, in order, and restores it when the 
     const saved = JSON.parse(JSON.stringify(save.mock.lastCall![0]));
     vi.unstubAllGlobals();
     expect(restart(saved)).toMatchObject({ customPresets: [{ name: "Mine" }], overrides: { reject: null }, bindings: { keep: "G", reject: null } });
+  } finally {
+    vi.unstubAllGlobals();
+    save.mockRestore();
+  }
+});
+
+it("retries a failed shortcut reset before restart even though there is no default copy in local storage", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  const save = vi.spyOn(desktop, "saveShortcuts").mockRejectedValueOnce(new Error("disk full")).mockResolvedValue();
+  try {
+    restoreShortcuts({ preset: "default", overrides: { keep: "G" } });
+    useShortcutsStore.getState().resetAll();
+    await vi.waitFor(() => expect(flushSaves(false)).toBe("failed"));
+    expect(localStorage.getItem("scarlet.shortcuts.v1")).toBeNull();
+    expect(flushSaves(true)).toBe("saving");
+    await vi.waitFor(() => expect(flushSaves(false)).toBe("ready"));
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenLastCalledWith({ preset: "default", overrides: {} });
+    expect(flushSaves(true)).toBe("ready");
   } finally {
     vi.unstubAllGlobals();
     save.mockRestore();

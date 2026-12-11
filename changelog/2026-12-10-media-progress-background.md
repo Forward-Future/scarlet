@@ -1,0 +1,1 @@
+- Media progress now appears directly on the header without a gray box around it.

@@ -97,6 +97,7 @@ Scarlet edits a cut list and leaves the source files alone. Play each change aga
 
 Sign in to **Claude Code**, **Codex**, or **Gemini** with an existing plan. **Settings → Models & accounts** also supports **Ollama**, **LM Studio**, **OpenRouter**, and custom Anthropic-compatible endpoints through Claude Code. Choose a model that supports tools.
 
+- **OpenCode** · Install the [OpenCode CLI](https://opencode.ai/docs/), run `opencode auth login` in a terminal if your provider requires it, then select **Refresh models** in Scarlet. Pick an OpenCode model that supports tools. It runs directly without Claude Code.
 - **Project defaults** · Search and favorite models, check available plan limits, and set a default for new projects. Each project remembers its own model, thinking effort, and speed where supported.
 - **Task models** · Assign a different model to **Motion graphics** or a task you define. Choose **Hearing**, **Vision**, and **Image generation** separately. If your main model can't hear or watch a cut, a helper can check it. Vision can also review time-stamped frames with matching sound.
 - **Account recovery** · If you hit a limit or need to sign in again, retry or resume just that request with another available model. Under **Providers**, switch accounts or use **Update all** when multiple updates are available.

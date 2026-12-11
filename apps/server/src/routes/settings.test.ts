@@ -227,3 +227,28 @@ it("counts real human editing requests across projects, excluding pre-seeded sam
     expect((await getSettings()).editorRequests).toBe(Math.min(i, 3));
   }
 });
+
+it("preserves every engine preference when the library is closed and reopened", async () => {
+  // Require a non-default fixture for every settings group, including newly added ones.
+  const choices = {
+    telemetryEnabled: false,
+    transcription: { provider: "openai", localModel: "custom", openaiModel: "example", language: "fr",
+      whisperModelPath: "/my/model.bin", whisperCppPath: "/my/adapter" },
+    render: { handleSeconds: 3, previewHeight: 432, concurrency: 3, concurrencyChosen: true, hwaccel: "none" },
+    defaultAgent: "codex", checkIn: "less", learningChecks: false, promptSuggestions: false, talkingToYou: "Be brief.",
+    listening: { model: "test:ears", effort: "low" }, watching: "test:eyes", imageGeneration: "off",
+    taskModels: [{ id: "titles", name: "Titles", description: "Opening credits", model: "test:titles", effort: "high", serviceTier: "fast" }],
+    mediaStorage: "copy", remoteVideoFolders: [dataDir], alphaFeatures: { learnFromVideos: true, projectTabs: true },
+  } satisfies Required<ServerSettings>;
+  const saved = await save(choices);
+  expect(saved.status).toBe(200);
+  expect(saved.settings).toEqual(choices);
+  await app.ctx.close();
+  app = createApp({ dataDir, skillsSeedDir: join(dataDir, "none"), env: {}, log: () => {} });
+  expect(app.ctx.settings()).toEqual(choices);
+  // Deleting the last custom task is a choice too. An empty list must not reseed the default.
+  await save({ taskModels: [] });
+  await app.ctx.close();
+  app = createApp({ dataDir, skillsSeedDir: join(dataDir, "none"), env: {}, log: () => {} });
+  expect(app.ctx.settings()).toEqual({ ...choices, taskModels: [] });
+});

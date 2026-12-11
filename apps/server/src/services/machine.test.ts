@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { tmpdir } from "node:os";
 import { ServerSettings } from "@scarlet/shared";
-import { autoRenderConcurrency, cpuBusy, effectiveRenderLimits, graphicsChips, graphicsLoad, loadText, logMachine, machineLine, mediaToolsLine, parseHwaccels, parseVmStat, parseVmStatSnapshot, renderConcurrency, settingsLine } from "./machine.js";
+import { autoRenderConcurrency, availableMemory, cpuBusy, effectiveRenderLimits, graphicsChips, graphicsLoad, loadText, logMachine, machineLine, mediaToolsLine, parseHwaccels, parseVmStat, parseVmStatSnapshot, renderConcurrency, settingsLine, watchMachine } from "./machine.js";
 
 it("says what computer the engine runs on in fields the log export lets through", () => {
   expect(machineLine()).toMatch(/^os=[a-z0-9]+ os_release=[A-Za-z0-9._+-]+ arch=[a-z0-9_]+ cpu_model="[A-Za-z0-9 ()@.,+\/_#:-]+" cores=\d+ memory_gb=\d+\.\d$/);
@@ -44,17 +44,19 @@ it("runs as many render jobs as the computer has room for, unless someone chose 
   expect(effectiveRenderLimits(saved, { cores: 18, memory: 36 * GB, available: 12 * GB, system: "darwin" })).toEqual({ concurrency: 4, burst: 2, lowMemory: false });
   expect(effectiveRenderLimits(saved, { cores: 32, memory: 96 * GB, available: 48 * GB, system: "darwin" })).toEqual({ concurrency: 8, burst: 2, lowMemory: false });
   expect(effectiveRenderLimits(saved, { cores: 32, memory: 96 * GB, available: 6 * GB, system: "darwin" })).toEqual({ concurrency: 2, burst: 0, lowMemory: true });
-  expect(effectiveRenderLimits(saved, { cores: 32, memory: 96 * GB, available: 2 * GB, system: "darwin" })).toEqual({ concurrency: 1, burst: 0, lowMemory: true });
+  expect(effectiveRenderLimits(saved, { cores: 32, memory: 96 * GB, available: 2 * GB, system: "darwin" })).toEqual({ concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true });
   expect(effectiveRenderLimits(saved, { cores: 32, memory: 96 * GB, available: 24 * GB, compressorRatio: 0.4, system: "darwin" })).toEqual({ concurrency: 2, burst: 0, lowMemory: true });
-  expect(effectiveRenderLimits(saved, { cores: 32, memory: 96 * GB, available: 24 * GB, compressorRatio: 0.48, system: "darwin" })).toEqual({ concurrency: 1, burst: 0, lowMemory: true });
+  expect(effectiveRenderLimits(saved, { cores: 32, memory: 96 * GB, available: 24 * GB, compressorRatio: 0.48, system: "darwin" })).toEqual({ concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true });
   expect(effectiveRenderLimits(saved, { cores: 18, memory: 36 * GB, available: 1.5 * GB, system: "darwin" })).toEqual({ concurrency: 2, burst: 0, lowMemory: true });
   expect(effectiveRenderLimits(saved, { cores: 16, memory: 32 * GB, available: 1.2 * GB, system: "linux" })).toEqual({ concurrency: 2, burst: 0, lowMemory: true });
   const chosen = { render: { ...saved.render, concurrency: 6, concurrencyChosen: true } };
   const laptop = { cores: 8, memory: 16 * GB, system: "darwin" };
-  expect(effectiveRenderLimits(chosen, { ...laptop, available: 0.8 * GB })).toEqual({ concurrency: 1, burst: 0, lowMemory: true });
+  expect(effectiveRenderLimits(chosen, { ...laptop, available: 0.8 * GB })).toEqual({ concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true });
   expect(effectiveRenderLimits(chosen, { ...laptop, available: 1.8 * GB })).toEqual({ concurrency: 2, burst: 0, lowMemory: true });
   expect(effectiveRenderLimits(chosen, { ...laptop, available: 8 * GB })).toEqual({ concurrency: 6, burst: 0, lowMemory: false });
-  expect(effectiveRenderLimits({ render: { ...chosen.render, concurrency: 1 } }, { ...laptop, available: 1.8 * GB }).concurrency).toBe(1);
+  // Choosing one worker doesn't turn ordinary low memory into an emergency.
+  expect(effectiveRenderLimits({ render: { ...chosen.render, concurrency: 1 } }, { ...laptop, available: 1.8 * GB }))
+    .toEqual({ concurrency: 1, burst: 0, lowMemory: true });
   // Modern macOS vm_stat: dirty anonymous pages in `Pages inactive` must not be counted as free memory.
   const saturatedMac = [
     "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
@@ -75,6 +77,61 @@ it("runs as many render jobs as the computer has room for, unless someone chose 
   // Minimal vm_stat without File-backed/Anonymous excludes `Pages inactive`.
   expect(parseVmStat("Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 100.\nPages active: 500.\nPages inactive: 200.\nPages speculative: 50.\nPages purgeable: 25.\n")).toBe(175 * 16384);
   expect(parseVmStat("unrecognized")).toBeUndefined();
+});
+
+it("holds recovered work for the first Mac reading, then keeps checking even if vm_stat fails", async () => {
+  vi.useFakeTimers();
+  const shutdown = new AbortController();
+  const GB = 1024 ** 3;
+  const settings = ServerSettings.parse({ transcription: {}, render: { concurrency: 4, concurrencyChosen: true } });
+  const limits = () => effectiveRenderLimits(settings, { system: "darwin", memory: 16 * GB });
+  const run = vi.fn<() => Promise<string>>()
+    .mockRejectedValueOnce(new Error("vm_stat failed"))
+    .mockResolvedValueOnce("Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 32768.")
+    .mockResolvedValueOnce("unreadable")
+    .mockRejectedValueOnce(new Error("vm_stat failed"));
+  const notify = vi.fn();
+  try {
+    expect(limits().lowMemory).toBe(false);
+    watchMachine(shutdown.signal, notify, { system: "darwin", run, fallback: () => 8 * GB });
+    expect(limits()).toMatchObject({ criticalMemory: true, concurrency: 1, burst: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(notify).toHaveBeenCalledOnce();
+    expect(limits()).toEqual({ concurrency: 4, burst: 0, lowMemory: false });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(limits().criticalMemory).toBe(true);
+    expect(availableMemory("darwin")).toBe(GB / 2);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(notify).toHaveBeenCalledTimes(3);
+    expect(limits().criticalMemory).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(notify).toHaveBeenCalledTimes(4);
+    expect(limits().lowMemory).toBe(false);
+  } finally {
+    shutdown.abort();
+    vi.useRealTimers();
+  }
+  expect(availableMemory("darwin")).toBeUndefined();
+});
+
+it("does not let a Mac reading from a stopped engine wake its queue or change the next engine's limits", async () => {
+  const stopped = new AbortController(), current = new AbortController();
+  const notify = vi.fn();
+  const old = Promise.withResolvers<string>();
+  const stats = (pages: number) => `Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: ${pages}.`;
+  try {
+    const first = watchMachine(stopped.signal, notify, { system: "darwin", run: () => old.promise });
+    stopped.abort();
+    const awake = vi.fn();
+    await watchMachine(current.signal, awake, { system: "darwin", run: async () => stats(524288) });
+    expect(awake).toHaveBeenCalledOnce();
+    old.resolve(stats(1));
+    await first;
+    expect(notify).not.toHaveBeenCalled();
+    expect(availableMemory("darwin")).toBe(8 * 1024 ** 3);
+  } finally {
+    current.abort();
+  }
 });
 
 it("reads how busy the cores were between two readings", () => {
