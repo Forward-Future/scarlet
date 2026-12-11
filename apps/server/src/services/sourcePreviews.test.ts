@@ -416,3 +416,26 @@ it("automatically prepares lightweight .mov preview copies for large transparent
     // Graphic proxies stay out of the Raw files Media cache status list.
     expect(await engine.states()).toEqual({ first: "uncached", second: "uncached" });
   }));
+
+it.each(["automatic", "requested"])("keeps a replacement cache when the track changes during an %s encode", async how => {
+  const held = Promise.withResolvers<void>();
+  const encode = vi.fn<RenderAdapter["makeProxy"]>(async (_, file, opts) => {
+    if (!opts.audioTrack) await held.promise;
+    writeFileSync(file, String(opts.audioTrack ?? 0));
+  });
+  await withVideos({ hardwareProxies: async () => true, makeProxy: encode }, { prepareSourceProxies: how === "automatic" }, async engine => {
+    const { ctx } = engine.app();
+    ctx.repos.projects.putMedia(engine.projectId, { ...ctx.repos.projects.getMedia("first")!, hasAudio: true,
+      audioStreams: [{ index: 0 }, { index: 1 }] }, "ready");
+    try {
+      if (how === "automatic") prepareSourceProxies(ctx, ["first"]);
+      else await engine.api("POST", "/media/first/playback-cache");
+      await vi.waitFor(() => expect(encode).toHaveBeenCalledTimes(1));
+      expect((await engine.api("PUT", "/media/first/audio-track", { audioTrack: 1 })).status).toBe(200);
+    } finally { held.resolve(); }
+    await engine.settle();
+    expect(encode.mock.calls.map(([, , opts]) => opts.audioTrack ?? 0)).toEqual([0, 1]);
+    expect((await engine.states()).first).toBe("ready");
+    expect(ctx.db.prepare("SELECT media_id FROM source_cache_requests").all()).toEqual([]);
+  });
+});

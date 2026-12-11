@@ -1829,7 +1829,8 @@ describe("transcript tools", () => {
       expect(textOf(await query() as CallToolResult)).toContain("2 exact match(es)");
       expect(textOf(await query() as CallToolResult)).toContain("#2 [1.10-1.80]");
       const reads = mock.requests.filter(r => r.path.endsWith("/media/m1/transcript"));
-      expect(reads.map(r => r.query.has("search"))).toEqual([true, false]);
+      expect(reads.map(r => r.query.has("search") ? "search" : r.query.get("granularity"))).toEqual(["search", "word", "segment"]);
+      expect(reads.at(-1)!.query.get("to")).toBe("0");
     } finally { await editor.close(); mock.state.extra = before; }
   });
 
@@ -5885,6 +5886,29 @@ it("reads a transcript whose words are still being placed on the audio, and hold
     expect(textOf(await editor.callTool({ name: "transcript_get", arguments: { mediaId: "m1", fromWord: 4, toWord: 4 } }) as CallToolResult)).toContain("#4 2.50-2.70 Um,");
   } finally {
     Object.assign(mock.state, original);
+    await editor.close();
+  }
+});
+
+it("rechecks completed transcripts after a track switch without fetching unchanged words again", async () => {
+  const original = mock.state.transcripts;
+  mock.state.transcripts = { m1: transcript };
+  const editor = await connect();
+  const reads = () => mock.requests.filter(r => r.path.endsWith("/media/m1/transcript")).map(r => r.query.get("granularity"));
+  const read = async () => textOf(await editor.callTool({ name: "transcript_get", arguments: { mediaId: "m1", toWord: 0 } }) as CallToolResult);
+  try {
+    const before = reads().length;
+    expect(await read()).toContain("Hello");
+    expect(await read()).toContain("Hello");
+    mock.state.transcripts = { m1: { ...transcript, id: "other-track", segments: [
+      { id: "s2", text: "Bravo", start: 0, end: 1, words: [{ text: "Bravo", start: 0.2, end: 0.5 }] },
+    ] } };
+    expect(await read()).toContain("Bravo");
+    expect(reads().slice(before)).toEqual(["word", "segment", "segment", "word"]);
+    mock.state.transcripts = { m1: { ...transcript, id: "silent", segments: [] } };
+    expect(await read()).toContain("no transcribed speech");
+  } finally {
+    mock.state.transcripts = original;
     await editor.close();
   }
 });

@@ -25,7 +25,7 @@ import { getTranscriptionProvider, importTranscriptionPolicy } from "../transcri
 import { AnalysisCache } from "../services/analysisCache.js";
 import { transcriptReader } from "../services/transcriptReader.js";
 import { otherInputReader } from "../services/otherInput.js";
-import { afterAudioTrackChange } from "../services/audioTrackChange.js";
+import { publishMediaSelection } from "../services/audioTrackChange.js";
 import { sourceCacheStatuses, sourcePreviews, wantSourceProxy } from "../services/sourcePreviews.js";
 import { FrameCache, frameDecoder, frameGoesToGpu, framePriority, pictureLane, type PicturePriority } from "../services/pictureWork.js";
 import { previewPictures } from "../services/previewPictures.js";
@@ -157,17 +157,19 @@ export function mediaRoutes(ctx: Ctx) {
     const media = ctx.db.transaction(() => {
       requireProjectLocalPauseTarget(ctx, attempt, source.projectId);
       const current = requireMedia(ctx, source.id);
+      if (current.path !== source.path || current.storage !== source.storage || current.hasAudio !== source.hasAudio) {
+        throw conflict("media_changed", "This recording changed while Scarlet was checking its tracks. Open Media and choose again.");
+      }
       const { status, error, projectId: _p, ...rest } = current;
       const saved = ctx.repos.projects.putMedia(current.projectId, {
         ...rest,
         ...(streams && streams.length > 1 ? { audioStreams: streams } : {}),
         audioTrack: normalized,
       }, status, error);
-      ctx.bus.publish({ type: "media.updated", projectId: current.projectId, media: saved });
-      return { before: current, saved };
+      return publishMediaSelection(ctx, current, saved);
     }, "immediate")();
     // What was made from the old track is made again from the new one: its transcript and its previews.
-    await ctx.track(afterAudioTrackChange(ctx, media.before, { ...media.saved, projectId: media.before.projectId }), source.projectId);
+    if (media.refresh) await ctx.track(media.refresh(), source.projectId);
     return c.json({ media: ctx.repos.projects.getMedia(media.saved.id) ?? media.saved });
   });
 

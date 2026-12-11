@@ -106,20 +106,19 @@ export function savedWindows(start: number, save: (through: number, segments: Tr
   return {
     /** A window's words, on the recording's clock, read for [from, seam); `last` when nothing follows it. */
     add(segments: TranscriptSegment[], from: number, seam: number, last: boolean) {
-      if (held) {
-        const joined = seamWindows(held.segments, segments, held.seam);
-        save(through = joined.through, joined.before);
-        segments = joined.after;
-      } else if (from > 0) segments = sideOfSeam(segments, from).after;
-      if (last) {
-        save(through = seam, segments);
-        held = undefined;
-        return through;
+      const joined = held && seamWindows(held.segments, segments, held.seam);
+      if (joined) segments = joined.after;
+      else if (from > 0) segments = sideOfSeam(segments, from).after;
+      const settled = last ? seam : Math.max(through, seam - SEAM_CONTEXT, Math.min(joined?.through ?? 0, seam));
+      const split = last ? { before: segments, after: [] } : sideOfSeam(segments, settled);
+      // A short last window can hand over on the very last sample. Checkpoints are keyed by
+      // their end time, so commit both readings together when there is only one new boundary.
+      if (joined) {
+        if (joined.through > through && joined.through < settled) save(joined.through, joined.before);
+        else split.before = [...joined.before, ...split.before];
       }
-      const settled = Math.max(through, seam - SEAM_CONTEXT);
-      const split = sideOfSeam(segments, settled);
-      save(through = settled, split.before);
-      held = { segments: split.after, seam };
+      if (settled > through) save(through = settled, split.before);
+      held = last ? undefined : { segments: split.after, seam };
       return through;
     },
   };

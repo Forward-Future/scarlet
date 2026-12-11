@@ -23,6 +23,7 @@ import { FrameCache, pictureLane } from "../services/pictureWork.js";
 import { ingestMedia, recoverIngest } from "../services/ingest.js";
 import { buildHandoff } from "../services/handoff.js";
 import { storageProjects } from "../services/storage.js";
+import { sweepLeftovers } from "../services/leftovers.js";
 import { removeTrashed } from "../services/trash.js";
 import { storeVersion } from "../services/timeline.js";
 
@@ -1248,4 +1249,141 @@ it("streams video originals as fragmented MP4 when fmp4=1 is requested and rejec
 
   const audioRes = await api("GET", "/media/med_fastaud/file?fmp4=1&start=0");
   expect(audioRes.status).toBe(415);
+});
+
+it("copies a project-owned source on Locate and path import, even through a folder link in Link mode", async () => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ mediaStorage: "link" });
+  const owner = ctx.repos.projects.insert(createProject("Owner"));
+  ctx.paths.ensureProject(owner.id);
+  const original = join(ctx.paths.media(owner.id), "owner.mov");
+  writeFileSync(original, "footage");
+  ctx.repos.projects.putMedia(owner.id, { id: "owner", name: "Clip", path: "owner.mov", kind: "video", duration: 2 }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "lost", name: "Lost", storage: "linked", path: join(directory, "missing.mov"),
+    kind: "video", duration: 2 }, "ready");
+  const alias = join(directory, "picked");
+  symlinkSync(ctx.paths.media(owner.id), alias, "junction");
+  const path = join(alias, "owner.mov");
+  vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ kind: "video", duration: 2, hasAudio: false });
+  const located = await api("PUT", `/projects/${project.id}/media/lost/relink`, { path });
+  expect(located.status).toBe(200);
+  const added = await api("POST", `/projects/${project.id}/media/import`, { path });
+  expect(added.status).toBe(201);
+  await settle();
+  const removed = await api("DELETE", `/projects/${owner.id}/library-videos/owner`, { name: "Clip", storage: "library" });
+  expect(removed.status).toBe(200);
+  expect(existsSync(original)).toBe(false);
+  sweepLeftovers(ctx, Date.now() + 2 * 86_400_000);
+  const copies = ctx.repos.projects.listMedia(project.id);
+  expect(copies).toHaveLength(2);
+  expect(new Set(copies.map(m => m.path)).size).toBe(2);
+  for (const media of copies) {
+    expect(media.storage).toBeUndefined();
+    expect(readFileSync(join(ctx.paths.media(project.id), media.path), "utf8")).toBe("footage");
+  }
+});
+
+it("protects a library original while a legacy link still needs it, including from a trashed project", async () => {
+  const { ctx } = workspace;
+  ctx.paths.ensureProject(project.id);
+  const dir = ctx.paths.media(project.id);
+  const file = join(dir, "source.mov");
+  writeFileSync(file, "footage");
+  const source = { id: "source", path: "source.mov", name: "Source", kind: "video" as const };
+  ctx.repos.projects.putMedia(project.id, source, "ready");
+  const other = ctx.repos.projects.insert(createProject("Legacy"));
+  ctx.repos.projects.putMedia(other.id, { ...source, id: "old", path: realpathSync.native(file), storage: "linked" }, "ready");
+  ctx.repos.projects.softDelete(other.id);
+  const remove = () => api("DELETE", `/projects/${project.id}/library-videos/source`, { name: "Source", storage: "library" });
+  expect((await remove()).status).toBe(409);
+  ctx.repos.projects.putMedia(project.id, source, "failed");
+  expect((await api("DELETE", `/projects/${project.id}/media/source`)).status).toBe(409);
+  expect(readFileSync(file, "utf8")).toBe("footage");
+  ctx.repos.projects.removeMedia("old");
+  expect((await remove()).status).toBe(200);
+});
+
+it("rechecks which files queued requests need before deleting a library video", async () => {
+  const { ctx } = workspace;
+  ctx.paths.ensureProject(project.id);
+  const dir = ctx.paths.media(project.id);
+  for (const id of ["chosen", "other"]) {
+    writeFileSync(join(dir, id + ".mov"), "footage");
+    ctx.repos.projects.putMedia(project.id, { id, path: id + ".mov", name: id, kind: "video" }, "ready");
+  }
+  const remove = (id: string) => api("DELETE", `/projects/${project.id}/library-videos/${id}`, { name: id, storage: "library" });
+  const filesOf = sourcePreviews.filesOf.bind(sourcePreviews);
+  vi.spyOn(sourcePreviews, "filesOf").mockImplementationOnce(async (...args) => {
+    createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Use this clip", context: { mediaIds: ["chosen"] },
+      createdBy: { type: "human", name: "Editor" }, wordsRead: true });
+    return filesOf(...args);
+  });
+  const busy = await remove("chosen");
+  expect(busy.status).toBe(409);
+  expect((await busy.json()).error.message).toContain("Use this clip");
+  expect(readFileSync(join(dir, "chosen.mov"), "utf8")).toBe("footage");
+  expect((await remove("other")).status).toBe(200);
+  const [request] = ctx.repos.tasks.select("kind = 'edit'");
+  ctx.repos.tasks.put({ ...request!, state: "cancelled" });
+  expect((await remove("chosen")).status).toBe(200);
+});
+
+it.each(["dropped track", "silent", "same track"])("keeps only compatible transcript data on Locate with a %s replacement", async scenario => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ transcription: { provider: "none" } });
+  ctx.paths.ensureProject(project.id);
+  const id = "recording", transcriptId = "trs_old";
+  const hasAudio = scenario !== "silent";
+  const path = join(directory, "found.mov");
+  writeFileSync(path, "recording");
+  ctx.repos.projects.putMedia(project.id, { id, kind: "video", name: "Talk", duration: 2, path: join(directory, "lost.mov"),
+    storage: "linked", hasAudio: true, audioStreams: [{ index: 0 }, { index: 1 }],
+    audioTrack: scenario === "silent" ? undefined : 1, transcriptId }, "ready");
+  ctx.repos.transcripts.put({ id: transcriptId, projectId: project.id, mediaId: id, language: "en", provider: "openai",
+    createdAt: "2026-01-01T00:00:00.000Z", segments: [{ id: "s", text: "old track", start: 0, end: 1, words: [] }] });
+  const prior = createTask(ctx, { projectId: project.id, kind: "transcribe", agent: "api", instruction: "Old track",
+    context: { mediaId: id }, createdBy: { type: "scarlet", name: "Scarlet" }, state: "running" });
+  ctx.db.prepare("INSERT INTO transcription_work(media_id, task_id) VALUES (?, ?)").run(id, prior.id);
+  ctx.db.prepare("INSERT INTO transcription_chunks(media_id, through, result) VALUES (?, 1, '{}')").run(id);
+  const keep = scenario === "same track";
+  vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ kind: "video", duration: 2, hasAudio,
+    audioStreams: keep ? [{ index: 0 }, { index: 1 }] : undefined });
+  const published: (string | undefined)[] = [];
+  ctx.bus.on("ws", e => { if (e.type === "media.updated" && e.media.id === id) published.push(e.media.transcriptId); });
+  const res = await api("PUT", `/projects/${project.id}/media/${id}/relink`, { path });
+  expect(res.status).toBe(200);
+  const { media } = await res.json();
+  expect(media.hasAudio).toBe(hasAudio);
+  expect(media.audioTrack).toBe(keep ? 1 : undefined);
+  expect(media.transcriptId).toBe(keep ? transcriptId : undefined);
+  expect(published).toEqual([keep ? transcriptId : undefined]);
+  expect(ctx.repos.tasks.get(prior.id)?.state).toBe(keep ? "running" : "cancelled");
+  expect(ctx.db.prepare("SELECT media_id FROM transcription_work").all()).toHaveLength(keep ? 1 : 0);
+  expect(ctx.db.prepare("SELECT media_id FROM transcription_chunks").all()).toHaveLength(keep ? 1 : 0);
+  expect((await api("GET", `/projects/${project.id}/media/${id}/transcript`)).status).toBe(keep ? 200 : 404);
+});
+
+it("does not write the old recording's tracks when Locate finishes during a track check", async () => {
+  const { ctx } = workspace;
+  ctx.paths.ensureProject(project.id);
+  const path = join(directory, "new.mov");
+  writeFileSync(path, "replacement");
+  writeFileSync(join(ctx.paths.media(project.id), "talk.mov"), "recording");
+  ctx.repos.projects.putMedia(project.id, { id: "talk", kind: "video", name: "Talk", duration: 2, path: "talk.mov", hasAudio: true }, "ready");
+  const probe = vi.spyOn(ctx.render, "probeMedia");
+  const release = Promise.withResolvers<void>();
+  probe.mockImplementationOnce(async () => {
+    await release.promise;
+    return { kind: "video", duration: 2, hasAudio: true, audioStreams: [{ index: 0 }, { index: 1 }] };
+  }).mockResolvedValueOnce({ kind: "video", duration: 2, hasAudio: false });
+  const selecting = api("PUT", "/media/talk/audio-track", { audioTrack: 1 });
+  try {
+    await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(1));
+    expect((await api("PUT", `/projects/${project.id}/media/talk/relink`, { path })).status).toBe(200);
+  } finally { release.resolve(); }
+  expect((await selecting).status).toBe(409);
+  const saved = ctx.repos.projects.getMedia("talk")!;
+  expect(saved.hasAudio).toBe(false);
+  expect(saved.audioTrack).toBeUndefined();
+  expect(saved.audioStreams).toBeUndefined();
 });

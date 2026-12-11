@@ -14,12 +14,16 @@ import { humanDuration, logId } from "../logText.js";
 import type { MediaWithStatus } from "../repo/projects.js";
 import { errorMessage } from "../util.js";
 import { prepareSourceProxies, sourcePreviews } from "./sourcePreviews.js";
-import { cancelTask, hasTranscript } from "./tasks.js";
+import { cancelTask } from "./tasks.js";
 import { replaceTrackTranscription } from "./transcription.js";
 
 type Media = MediaWithStatus & { projectId: string };
 
-const heardKey = (media: MediaAsset) => JSON.stringify(heardAudioKey(heardAudio(media)));
+function heardKey(media: MediaAsset) {
+  if (media.hasAudio === false) return "silent";
+  const track = heardAudioKey(heardAudio(media));
+  return track === "all" ? `mix of ${media.audioStreams?.length}` : JSON.stringify(track);
+}
 
 /** Whether the two hear the same audio of their recording. */
 export function hearsSameTrack(a: MediaAsset, b: MediaAsset) {
@@ -57,38 +61,43 @@ export async function remakeTrackPreview(ctx: Ctx, media: Media) {
   }
 }
 
-/** Make again, from the track `after` hears, what `before` made from the track it heard. */
-export async function afterAudioTrackChange(ctx: Ctx, before: Media, after: Media) {
-  if (hearsSameTrack(before, after)) return;
-  const { projectId } = after;
-  ctx.log(`[media] ${after.id} hears audio track ${heardKey(after)} instead of ${heardKey(before)}`);
-
-  // The transcript. A run on the old track stops, and the old track's words are cleared so Scarlet never edits or
-  // displays a different track's transcript. If a transcription service is set up, transcribe the new track now.
+/**
+ * Called in the write transaction that saved a new track or location. Clear incompatible words and claim
+ * their replacement before any reader can see the new selection. File cleanup waits until after commit.
+ */
+export function publishMediaSelection(ctx: Ctx, before: Media, saved: MediaWithStatus) {
+  const { projectId } = before;
+  if (hearsSameTrack(before, saved)) {
+    ctx.bus.publish({ type: "media.updated", projectId, media: saved });
+    return { saved };
+  }
+  const after = { ...saved, projectId };
   const selected = () => {
     const current = ctx.repos.projects.getMedia(after.id);
-    return current && current.path === after.path && hearsSameTrack(current, after) ? current : undefined;
+    return current && current.path === after.path && current.storage === after.storage && hearsSameTrack(current, after);
   };
-  const change = ctx.db.transaction(() => {
-    const current = selected();
-    if (!current) return;
-    const running = ctx.repos.tasks.runningTranscriptions(projectId, after.id);
-    if (!running.length && !hasTranscript(ctx, after.id) && !current.transcriptId) return { running };
-    for (const task of running) cancelTask(ctx, task);
-    ctx.db.prepare("DELETE FROM transcripts WHERE media_id = ?").run(after.id);
-    ctx.db.prepare("DELETE FROM transcription_work WHERE media_id = ?").run(after.id);
-    ctx.db.prepare("DELETE FROM transcription_chunks WHERE media_id = ?").run(after.id);
-    const { status, error, projectId: _p, transcriptId: _t, lastTranscription: _l, ...rest } = current;
-    const saved = ctx.repos.projects.putMedia(current.projectId, rest, status, error);
-    ctx.bus.publish({ type: "media.updated", projectId: current.projectId, media: saved });
-    if (!replaceTrackTranscription(ctx, projectId, rest)) {
-      ctx.log(`[transcribe] ${after.id} cleared the transcript of its previous audio track: nothing is set up to transcribe the new track`);
-    }
-    return { running };
-  }, "immediate")();
-  if (!change) return;
-  for (const task of change.running) await ctx.transcriptions.get(task.id)?.done.catch(() => null);
+  if (!selected()) return { saved };
+  ctx.log(`[media] ${after.id} hears audio track ${heardKey(after)} instead of ${heardKey(before)}`);
+  const running = ctx.repos.tasks.runningTranscriptions(projectId, after.id);
+  for (const task of running) cancelTask(ctx, task);
+  const words = ctx.db.prepare("DELETE FROM transcripts WHERE media_id = ?").run(after.id);
+  ctx.db.prepare("DELETE FROM transcription_work WHERE media_id = ?").run(after.id);
+  ctx.db.prepare("DELETE FROM transcription_chunks WHERE media_id = ?").run(after.id);
+  const { status, error, transcriptId, lastTranscription, ...rest } = saved;
+  if (transcriptId || lastTranscription) saved = ctx.repos.projects.putMedia(projectId, rest, status, error);
+  ctx.bus.publish({ type: "media.updated", projectId, media: saved });
+  if ((running.length || words.changes || transcriptId) && !replaceTrackTranscription(ctx, projectId, rest)) {
+    ctx.log(`[transcribe] ${after.id} cleared the transcript of its previous audio track: nothing is set up to transcribe the new track`);
+  }
+  const refresh = async () => {
+    for (const task of running) await ctx.transcriptions.get(task.id)?.done.catch(() => null);
+    await refreshTrackPreviews(ctx, before, after, selected);
+  };
+  return { saved, refresh };
+}
 
+async function refreshTrackPreviews(ctx: Ctx, before: Media, after: Media, selected: () => boolean | null) {
+  const { projectId } = after;
   // The previews. Those made from the old track are this file's alone (a copy of the recording under its hash may hear
   // another track), so they go, and the new track's are made.
   const old = await sourcePreviews.filesOf(ctx, before).catch(error => {

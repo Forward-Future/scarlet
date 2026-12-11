@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, rmSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Ctx } from "../context.js";
 import { INCOMING_SEND_STALE_MS } from "../devices/incomingSends.js";
@@ -105,6 +105,8 @@ export function sweepLeftovers(ctx: Ctx, now = Date.now()): number {
   const projects = join(ctx.paths.root, "projects");
   if (!lstatSync(projects, { throwIfNoEntry: false })?.isDirectory()) return removed;
   const known = ctx.db.prepare("SELECT 1 FROM media WHERE id = ?");
+  const namedMedia = ctx.db.prepare("SELECT 1 FROM media WHERE project_id = ? AND json_extract(json, '$.path') = ?");
+  const linked = ctx.db.prepare("SELECT 1 FROM media WHERE json_extract(json, '$.storage') = 'linked' AND json_extract(json, '$.path') = ?");
   const namedRecording = ctx.db.prepare("SELECT 1 FROM notes WHERE project_id = ? AND json_extract(json, '$.audioPath') = ?");
   for (const project of readdirSync(projects, { withFileTypes: true })) {
     if (!project.isDirectory()) continue;
@@ -112,10 +114,16 @@ export function sweepLeftovers(ctx: Ctx, now = Date.now()): number {
     sweep(ctx.paths.media(id), name => {
       const drive = /^\.drive-([a-f0-9-]{36})\.part$/i.exec(name);
       if (drive && ctx.db.prepare("SELECT 1 FROM connector_imports WHERE project_id = ? AND id = ?").get(id, drive[1])) return false;
+      const url = /^\.url-([a-f0-9-]{36})\.part$/i.exec(name);
+      if (url && ctx.db.prepare("SELECT 1 FROM url_imports WHERE project_id = ? AND id = ?").get(id, url[1])) return false;
       if (/^\..+\.part$/.test(name)) return true;
       // An original is copied into the project before its row is written. A copy with no row was never imported.
       const media = /^(med_[A-Za-z0-9]+)\.[A-Za-z0-9]+$/.exec(name)?.[1];
-      return !!media && !known.get(media);
+      // Locate gives a managed copy a fresh filename while preserving the original media ID. Older versions
+      // could also link another project directly to this file. Neither is an abandoned import.
+      if (!media || known.get(media) || namedMedia.get(id, name)) return false;
+      try { return !linked.get(realpathSync.native(join(ctx.paths.media(id), name))); }
+      catch { return false; }
     }, name => /^med_/.test(name));
     // Older versions saved recordings before writing their notes. Keep every recording a saved note still names.
     sweep(ctx.paths.notes(id), name => /^note_[A-Za-z0-9]+\.[A-Za-z0-9]+$/.test(name) && !namedRecording.get(id, name));

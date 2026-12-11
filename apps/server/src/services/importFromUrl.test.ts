@@ -12,6 +12,7 @@ import { badRequest } from "../errors.js";
 import { downloadImport } from "./importUrl.js";
 import { importTranscriptionPolicy } from "../transcribe/index.js";
 import { normalizeImportUrl, persistUrlImport, recoverUrlImports, releaseUrlImport } from "./ingest.js";
+import { sweepLeftovers } from "./leftovers.js";
 import { ensureHead } from "./timeline.js";
 
 // The download itself has its own tests. Here it hands back whatever a server would have answered.
@@ -332,7 +333,7 @@ it("resumes a keyed URL download via HTTP Range after a mid-stream disconnect wi
       return Object.assign(Readable.from((async function* () {
         yield part1;
         throw new Error("socket hang up");
-      })()), { statusCode: 200, headers: { "content-length": String(bytes.length) } }) as unknown as IncomingMessage;
+      })()), { statusCode: 200, headers: { "content-length": String(bytes.length), etag: '"take-one"' } }) as unknown as IncomingMessage;
     }
     return Object.assign(Readable.from([part2]), {
       statusCode: 206,
@@ -343,7 +344,83 @@ it("resumes a keyed URL download via HTTP Range after a mid-stream disconnect wi
   const { status, body } = await importUrl("https://media.example/resumed.png", undefined, undefined, importId);
   expect(status).toBe(201);
   expect(ranges).toEqual([undefined, split]);
+  expect(vi.mocked(downloadImport).mock.calls[1]![3]).toBe('"take-one"');
   expect(body.media.importId).toBe(importId);
   expect(readFileSync(join(workspace.ctx.paths.media(project.id), body.media.path))).toEqual(bytes);
   expect(stored()).toEqual([body.media.path]);
+});
+
+it("continues capped ranges after recovering a keyed download, even when more replies than retries are needed", async () => {
+  const { ctx } = workspace;
+  const importId = crypto.randomUUID();
+  ctx.paths.ensureProject(project.id);
+  const dir = ctx.paths.media(project.id);
+  writeFileSync(join(dir, `.url-${importId}.part`), bytes.subarray(0, 2));
+  const revision = { etag: '"recording"', total: bytes.length };
+  persistUrlImport(ctx, { projectId: project.id, importId, url: "https://media.example/recovered.png", revision });
+  releaseUrlImport(ctx, importId);
+  sweepLeftovers(ctx, Date.now() + 2 * 86_400_000);
+  const offsets = [];
+  for (let from = 2; from < bytes.length; from += 3) {
+    offsets.push(from);
+    const to = Math.min(bytes.length, from + 3);
+    answers({ "content-range": `bytes ${from}-${to - 1}/${bytes.length}`, etag: revision.etag },
+      [bytes.subarray(from, to)]).statusCode = 206;
+  }
+  await recoverUrlImports(ctx);
+  while (ctx.pending.size) await Promise.allSettled([...ctx.pending]);
+  expect(vi.mocked(downloadImport).mock.calls.map(call => call[2])).toEqual(offsets);
+  expect(vi.mocked(downloadImport).mock.calls.every(call => call[3] === revision.etag)).toBe(true);
+  const media = ctx.repos.projects.importedMedia(project.id, importId)!;
+  expect(media.name).toBe("recovered.png");
+  expect(media.hash).toBe(createHash("sha256").update(bytes).digest("hex"));
+  expect(readFileSync(join(dir, media.path))).toEqual(bytes);
+  expect(stored()).toEqual([media.path]);
+});
+
+it("starts over for an old partial that has no strong validator", async () => {
+  const importId = crypto.randomUUID();
+  workspace.ctx.paths.ensureProject(project.id);
+  const dir = workspace.ctx.paths.media(project.id);
+  writeFileSync(join(dir, `.url-${importId}.part`), "another recording");
+  answers();
+  const { status, body } = await importUrl("https://media.example/new.png", undefined, undefined, importId);
+  expect(status).toBe(201);
+  expect(vi.mocked(downloadImport).mock.calls[0]![2]).toBeUndefined();
+  expect(readFileSync(join(dir, body.media.path))).toEqual(bytes);
+  expect(stored()).toEqual([body.media.path]);
+});
+
+it.each(["tag", "total"])("discards the prefix when the file's %s changes during an import", async what => {
+  answers({ etag: '"first"', "content-range": "bytes 0-2/6" }, [Buffer.from("old")]).statusCode = 206;
+  answers({ etag: what === "tag" ? '"second"' : '"first"', "content-range": what === "tag" ? "bytes 3-5/6" : "bytes 3-5/7" },
+    [Buffer.from("end")]).statusCode = 206;
+  const importId = crypto.randomUUID();
+  answers({}, (async function* () {
+    // A crash while downloading the new untagged version must not leave a usable validator for the old one.
+    expect(workspace.ctx.db.prepare("SELECT json_extract(json, '$.revision') AS revision FROM url_imports WHERE id = ?")
+      .get(importId)).toEqual({ revision: null });
+    yield bytes;
+  })());
+  const { status, body } = await importUrl("https://media.example/revision.png", undefined, undefined, importId);
+  expect(status).toBe(201);
+  expect(vi.mocked(downloadImport).mock.calls.map(call => call[2])).toEqual([undefined, 3, undefined]);
+  expect(readFileSync(join(workspace.ctx.paths.media(project.id), body.media.path))).toEqual(bytes);
+});
+
+it.each(["bytes 5-7/8", "bytes 0-3/3", "bytes 0-2/*", "bytes 0-3/4", "bytes 0-1/4", "invalid"])(
+  "never probes or saves an inconsistent range %s", async range => {
+    answers({ "content-range": range, etag: '"take"' }, [Buffer.from("abc")]).statusCode = 206;
+    expect(await importUrl("https://media.example/clip.wav", undefined, undefined, crypto.randomUUID()))
+      .toMatchObject({ status: 400, body: { error: { code: "download_incomplete" } } });
+    expect(workspace.ctx.render.probeMedia).not.toHaveBeenCalled();
+    expect(stored()).toEqual([]);
+  });
+
+it("refuses to combine a capped response with a weak validator", async () => {
+  answers({ etag: 'W/"weak"', "content-range": "bytes 0-2/8" }, [Buffer.from("abc")]).statusCode = 206;
+  expect(await importUrl("https://media.example/clip", undefined, undefined, crypto.randomUUID()))
+    .toMatchObject({ status: 400, body: { error: { code: "download_incomplete" } } });
+  expect(stored()).toEqual([]);
+  expect(workspace.ctx.render.probeMedia).not.toHaveBeenCalled();
 });
