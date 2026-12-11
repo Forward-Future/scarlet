@@ -1,10 +1,10 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import type { Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
-import { accessToken } from "../auth.js";
+import { accessToken, editorToken } from "../auth.js";
 
 interface SentEvent {
   event: string;
@@ -107,6 +107,37 @@ it("honors the Settings switch for queued events, other engines, and subsequent 
   expect(next.events("server.boot.heartbeat")).toEqual([]);
 });
 
+it("never reuses a leftover ID after opting out, including across engines and restarts", async () => {
+  const key = "phc_test";
+  const first = boot({ key });
+  const dataDir = first.dataDir;
+  const peer = boot({ key, dataDir });
+  const file = join(dataDir, "telemetry-id");
+  const saved = readFileSync(file);
+  const reportId = async (engine: Booted) => (await engine.api<{ installId: string | null }>(
+    "GET", "/usage-report-id", undefined, editorToken(engine.app.ctx),
+  )).body.installId;
+  await first.app.ctx.telemetry.flush();
+  const before = first.events()[0]!.properties.installId;
+  expect((await first.api("GET", "/usage-report-id")).status).toBe(403);
+  expect(await reportId(first)).toBe(before);
+  await first.api("PATCH", "/settings", { telemetryEnabled: false });
+  // Leave the old file readable as it would be after a failed removal or a restore.
+  writeFileSync(file, saved);
+  expect(await reportId(first)).toBeNull();
+  await first.api("PATCH", "/settings", { telemetryEnabled: true });
+  const after = await reportId(peer);
+  expect(after).toMatch(/^[0-9a-f]{64}$/);
+  expect(after).not.toEqual(before);
+  expect(await reportId(first)).toBe(after);
+  const restarted = boot({ key, dataDir });
+  expect(await reportId(restarted)).toBe(after);
+  await restarted.app.ctx.telemetry.flush();
+  expect(restarted.events()[0]!.properties.installId).toBe(after);
+  expect(await reportId(boot({ dataDir }))).toBeNull();
+  expect(await reportId(boot({ key, dataDir, env: { SCARLET_TELEMETRY_ENABLED: "false" } }))).toBeNull();
+});
+
 it("drops a peer's buffered events even when the editor turns reports back on before its next flush", async () => {
   const first = boot({ key: "phc_test" });
   const peer = boot({ key: "phc_test", dataDir: first.dataDir });
@@ -132,6 +163,32 @@ it("keeps reports off when the switch is sent something other than true or false
   await engine.close();
   expect(engine.requests.length).toBe(before);
   expect(existsSync(join(engine.dataDir, "telemetry-id"))).toBe(false);
+});
+
+it.each([false, true])("retires an open peer's usage ID on environment opt-out (removal blocked: %s)", async blocked => {
+  const key = "phc_test";
+  const peer = boot({ key });
+  const dataDir = peer.dataDir;
+  const file = join(dataDir, "telemetry-id");
+  const before = peer.app.ctx.telemetry.installId;
+  const saved = readFileSync(file);
+  if (blocked) {
+    // A directory cannot be removed as a regular file, on any supported OS.
+    rmSync(file);
+    mkdirSync(file);
+  }
+  const off = boot({ key, dataDir, env: { SCARLET_TELEMETRY_ENABLED: "off" } });
+  expect(off.app.ctx.telemetry.installId).toBeUndefined();
+  if (blocked) {
+    rmSync(file, { recursive: true });
+    writeFileSync(file, saved);
+  }
+  await peer.app.ctx.telemetry.flush();
+  expect(peer.requests).toHaveLength(0);
+  const after = peer.app.ctx.telemetry.installId;
+  expect(after).toMatch(/^[0-9a-f]{64}$/);
+  expect(after).not.toBe(before);
+  expect(boot({ key, dataDir }).app.ctx.telemetry.installId).toBe(after);
 });
 
 it("the environment opt-out takes precedence over a saved opt-in", async () => {

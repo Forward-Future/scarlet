@@ -83,6 +83,15 @@ it("saves the telemetry switch from About and keeps the filler-word model credit
   expect(browse).toHaveBeenCalledExactlyOnceWith("https://desertant.com");
 });
 
+it("explains upload visibility and cloud transcription separately from usage reporting", async () => {
+  await open("/settings#about");
+  const disclosure = el.querySelector(".about-telemetry-details")!.textContent!;
+  expect(disclosure).toContain("public, unlisted or private");
+  expect(disclosure).toContain("Video titles, descriptions, video IDs and channel details stay out");
+  expect(disclosure).toContain("OpenAI or ElevenLabs, Scarlet sends audio to that service even when usage reports are off");
+  expect(disclosure).toContain("microphone audio goes to ElevenLabs as you speak");
+});
+
 it("shows reporting locked off by the environment even with a saved opt-in", async () => {
   vi.mocked(api.settings).mockResolvedValue({ settings, telemetryUnavailable: "environment" });
   await open("/settings#about");

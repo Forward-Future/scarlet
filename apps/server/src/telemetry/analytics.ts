@@ -1,6 +1,6 @@
 import type { EditReviewRequest, ExportRoute, TelemetryUnavailable } from "@scarlet/shared";
 import { createHmac, randomUUID } from "node:crypto";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { SCARLET_VERSION, type TelemetryConfig } from "./config.js";
 import { anonymousId, installId } from "./identity.js";
@@ -15,6 +15,8 @@ export interface Telemetry {
   refreshPreference(): void;
   /** False when nothing is collected or sent: turned off, no project key, or the id file can't be kept. */
   readonly active: boolean;
+  /** The current hashed ID, only while this library allows reporting. */
+  readonly installId?: string;
   recordEditReview(projectId: string, review: EditReviewRequest): void;
   /**
    * A successful export. `exportedBefore`: the library already holds a finished export from before this install kept
@@ -34,6 +36,8 @@ export interface Telemetry {
 export interface TelemetryOptions {
   config: TelemetryConfig;
   preference?: () => { enabled: boolean; revision: number };
+  /** An environment opt-out has no settings change to invalidate an ID left on disk. */
+  retireIdentity?: () => void;
   /** Where the anonymous id is kept. */
   idFile: string;
   /** The marker saying this install has exported. Defaults to `telemetry-exported` beside the id. */
@@ -106,7 +110,9 @@ const IDLE: Session = {
  */
 export function createTelemetry(options: TelemetryOptions): Telemetry {
   if (!options.config.enabled) {
-    forgetInstall(options.idFile);
+    if (forgetInstall(options.idFile)) {
+      try { options.retireIdentity?.(); } catch { options.log?.("[telemetry] could not retire the usage ID on disk"); }
+    }
     return { ...IDLE, unavailable: "environment", refreshPreference() {} };
   }
   if (!options.config.posthogKey) return { ...IDLE, unavailable: "unconfigured", refreshPreference() {} };
@@ -134,13 +140,14 @@ export function createTelemetry(options: TelemetryOptions): Telemetry {
       revision = preference.revision;
       session.discard();
       if (!preference.enabled) forgetInstall(options.idFile);
-      session = preference.enabled && phase === "open" ? createSession(options, key, current) : IDLE;
+      session = preference.enabled && phase === "open" ? createSession(options, key, current, revision) : IDLE;
       if (started) session.start();
     }
     return session;
   }
   return {
     get active() { return current().active; },
+    get installId() { return current().installId; },
     refreshPreference() { current(); },
     recordEditReview(project, review) { current().recordEditReview(project, review); },
     recordExport(route, exportedBefore) { current().recordExport(route, exportedBefore); },
@@ -161,22 +168,23 @@ export function createTelemetry(options: TelemetryOptions): Telemetry {
   };
 }
 
-/**
- * Turned off, the install's id goes too: a problem report sent meanwhile can't be tied to what the install did before,
- * and turning reports back on starts a new install.
- */
-function forgetInstall(idFile: string): void {
+/** True if an ID may have existed, even if cleanup failed. Another engine can still hold it in memory. */
+function forgetInstall(idFile: string): boolean {
   try {
-    rmSync(idFile, { force: true });
-  } catch {
-    // Kept only if it can't be removed. Nothing is sent under it while reports are off.
+    unlinkSync(idFile);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
   }
 }
 
-function createSession(options: TelemetryOptions, key: string, refreshPreference: () => void): Session {
+function createSession(options: TelemetryOptions, key: string, refreshPreference: () => void, revision: number): Session {
   const { config } = options;
-  const anonymous = anonymousId(options.idFile);
-  if (!anonymous) return IDLE;
+  const seed = anonymousId(options.idFile);
+  if (!seed) return IDLE;
+  // Even if removal failed, neither the installation nor per-edit IDs can span two consent periods.
+  // Keep the original format for libraries whose reporting preference has never changed.
+  const anonymous = revision === 0 ? seed : createHmac("sha256", seed).update(`usage:${revision}`).digest("hex");
   const install = installId(anonymous);
 
   const now = options.now ?? Date.now;
@@ -268,6 +276,7 @@ function createSession(options: TelemetryOptions, key: string, refreshPreference
 
   return {
     active: true,
+    installId: install,
     discard() {
       clearInterval(timer);
       closing.abort();

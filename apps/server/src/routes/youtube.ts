@@ -51,8 +51,7 @@ export function youtubeRoutes(ctx: Ctx) {
   r.post("/settings/youtube/cancel", localEditor, (c) => c.json({ status: cancelYouTubeConnect(ctx) }));
 
   r.post("/settings/youtube/disconnect", localEditor, async (c) => {
-    const status = await disconnectYouTube(ctx);
-    return c.json({ status });
+    return c.json(await disconnectYouTube(ctx));
   });
 
   // --- Final-cut chapter timestamps ---

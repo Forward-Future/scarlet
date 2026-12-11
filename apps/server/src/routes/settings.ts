@@ -43,6 +43,13 @@ async function transcriptionIssue(ctx: Ctx): Promise<string> {
 export function settingsRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
 
+  // Only the local desktop can associate a problem report with the current usage session.
+  r.get("/usage-report-id", c => {
+    if (!c.var.editor) throw forbidden("Only the local editor can request the usage ID.");
+    c.header("Cache-Control", "no-store");
+    return c.json({ installId: ctx.telemetry.installId ?? null });
+  });
+
   r.post("/usage-checkpoints", async c => {
     const { event, ...properties } = await jsonBody(c, UsageCheckpoint, 512);
     ctx.telemetry.record(event, properties);

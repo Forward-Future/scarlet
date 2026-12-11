@@ -45,7 +45,7 @@ jobs:
           node-version: 24
       - name: Test release tooling
         run: |
-          .github/scripts/apt-install.sh minisign
+          .github/scripts/apt-install.sh minisign jq
           node --test .github/scripts/changelog.test.mjs .github/scripts/prepare-desktop-updates.test.mjs
           node --test apps/server/scripts/prepare-elevenlabs-catalog.test.mjs
           ruby .github/tests/desktop_permissions_test.rb

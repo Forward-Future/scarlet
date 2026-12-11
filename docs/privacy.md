@@ -1,6 +1,6 @@
 # Scarlet privacy policy
 
-Scarlet is a desktop video editor. Your projects, recordings, transcripts and edits stay on your computer. Scarlet has no account and no servers of its own that store your work.
+Scarlet is a desktop video editor. Scarlet stores your projects, recordings, transcripts and edits on your computer. You can choose to share files with linked computers or use services that process parts of your project. Scarlet has no account and no servers of its own that store your work.
 
 ## Google Drive
 
@@ -19,9 +19,9 @@ If you press **Connect YouTube**, Scarlet asks Google for permission to:
 - **upload videos** to your channel (`youtube.upload`), and
 - **read your channel's basic details** (`youtube.readonly`), so it can show which channel is connected.
 
-Scarlet uses that access only when you ask it to publish a video, and it talks to YouTube directly from your computer. The sign-in keys Google returns are stored encrypted on your computer, readable only by your user account, and are never sent to Scarlet's makers or anyone else. Scarlet doesn't read, change or delete your existing videos, comments, subscribers or other channel data.
+Scarlet talks directly to Google to show the connected channel and upload videos you ask it to publish. Scarlet encrypts newly saved YouTube sign-in keys on your computer and restricts the files to your user account. Older sign-ins may remain unencrypted until Scarlet next saves them. Scarlet never sends the keys to its makers. Scarlet doesn't read, change or delete your existing videos, comments, subscribers or other channel data.
 
-Press **Disconnect** in Settings to delete the stored keys and revoke Scarlet's access with Google. You can also remove access at any time at [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
+Press **Disconnect** in Settings to remove your YouTube sign-in from this computer. Scarlet also asks Google to revoke access. If the local removal fails, Scarlet tells you so you can try again. You can sign out locally while offline. If Google doesn't confirm revocation, check Scarlet's access in [your Google Account](https://myaccount.google.com/permissions). If Drive and YouTube use the same Google app, revoking access can require reconnecting both.
 
 Scarlet's use of information received from Google APIs follows the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including its Limited Use requirements. By connecting YouTube you also agree to the [YouTube Terms of Service](https://www.youtube.com/t/terms), and Google's handling of your data is covered by the [Google Privacy Policy](https://policies.google.com/privacy).
 
@@ -29,9 +29,15 @@ Scarlet's use of information received from Google APIs follows the [Google API S
 
 When you ask Scarlet to edit, it sends the parts of your project the request needs (such as transcript text and frames) to the AI model you chose, under that provider's own terms. Scarlet never sends your YouTube keys or channel data to an AI model.
 
+If you select OpenAI or ElevenLabs for speech transcription, Scarlet sends audio from the recordings you transcribe to the service you chose. If you enable ElevenLabs live dictation, Scarlet sends microphone audio to ElevenLabs as you speak during dictation. You can review the words before sending a message. Local transcription processes audio on your computer. These choices are separate from usage reporting.
+
 ## Usage reports
 
-Scarlet sends anonymous usage reports (which features are used and where requests fail). They never include your media, words, file names or YouTube data. [What is sent and how to turn it off](telemetry.md).
+Scarlet releases send usage reports to PostHog in the US by default. A random installation ID links events from the same installation. For YouTube uploads, reports include whether the upload succeeded, failed or was cancelled, the selected visibility (public, unlisted or private), whether Scarlet reused a rendered video and a failure category when applicable. Usage reports exclude media, transcripts, prompts, file names, video titles, descriptions, video IDs and channel details.
+
+Turn off **Send usage reports** in **Settings → About** to stop reporting. If you turn it back on, Scarlet uses a new ID. [See the full list of events](telemetry.md).
+
+Problem reports are separate. Scarlet sends one only when you ask. You can leave out diagnostic logs and the installation ID by unchecking **Include diagnostic logs**. [See what a problem report contains](telemetry.md#problem-reports).
 
 ## Contact
 

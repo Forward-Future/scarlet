@@ -16,6 +16,15 @@ import {
   markYouTubeNeedsReconnect,
 } from "./youtubeAuth.js";
 
+const blockedRemovals = vi.hoisted(() => new Set<string>());
+vi.mock("node:fs", async original => {
+  const fs = await original<typeof import("node:fs")>();
+  return { ...fs, rmSync(...args: Parameters<typeof fs.rmSync>) {
+    if (blockedRemovals.has(String(args[0]))) throw Object.assign(new Error("private storage detail"), { code: "EACCES" });
+    fs.rmSync(...args);
+  } };
+});
+
 // Windows makes a file owner-only by launching PowerShell (`restrictWindowsAccess`). No test launches it: this stands in
 // for it and is reached only while a test says the platform is Windows (`onWindows`).
 const windowsAccess = vi.hoisted(() => ({ restricted: [] as string[], fail: undefined as Error | undefined }));
@@ -155,6 +164,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   Object.defineProperty(process, "platform", { value: realPlatform, configurable: true });
+  blockedRemovals.clear();
   windowsAccess.fail = undefined;
   builtIn.id = "";
   builtIn.secret = "";
@@ -473,17 +483,82 @@ it("closes the waiting listener when a new sign-in starts or the engine shuts do
 
 it("disconnects even when Google's revoke address can't be reached, revoking the access token when there is no refresh token", async () => {
   const app = makeApp();
-  // Nothing to revoke: no request is made.
-  expect((await app.api("POST", "/settings/youtube/disconnect", {})).json.status.state).toBe("disconnected");
+  // A missing token means Scarlet cannot confirm the grant was revoked, even if sign-out succeeded.
+  const absent = await app.api("POST", "/settings/youtube/disconnect", {});
+  expect(absent.json).toMatchObject({ status: { state: "disconnected" }, revocationUnconfirmed: true });
   expect(calls).toHaveLength(0);
 
   seedLegacyTokens(app, { accessToken: "ya29.only-access", expiresAt: Date.now() + 3_600_000 });
   reply = google({ revoke: () => { throw new TypeError("fetch failed"); } });
   const res = await app.api("POST", "/settings/youtube/disconnect", {});
   expect(res.status).toBe(200);
-  expect(res.json.status.state).toBe("disconnected");
+  expect(res.json).toMatchObject({ status: { state: "disconnected" }, revocationUnconfirmed: true });
   expect(calls.map(c => [c.url.pathname, c.form.get("token")])).toEqual([["/revoke", "ya29.only-access"]]);
   expect(existsSync(app.ctx.paths.youtubeAuth)).toBe(false);
+});
+
+it.each(["success", "rejection", "timeout"])("reports the result of Google revocation separately from local sign-out (%s)", async outcome => {
+  const app = makeApp();
+  seedLegacyTokens(app, { accessToken: "ya29.old", refreshToken: "1//old", expiresAt: Date.now() + 3_600_000 });
+  let removedBeforeRevocation = false;
+  reply = google({ revoke: () => {
+    removedBeforeRevocation = !existsSync(app.ctx.paths.youtubeAuth);
+    if (outcome === "timeout") throw new DOMException("timeout detail", "TimeoutError");
+    return json(outcome === "success" ? 200 : 503, { error: "Google response detail" });
+  } });
+  const result = await app.api("POST", "/settings/youtube/disconnect", {});
+  expect(result.status).toBe(200);
+  expect(removedBeforeRevocation).toBe(true);
+  expect(result.json.status.state).toBe("disconnected");
+  if (outcome === "success") expect(result.json).not.toHaveProperty("revocationUnconfirmed");
+  else expect(result.json).toHaveProperty("revocationUnconfirmed", true);
+  expect(app.events.at(-1)?.state).toBe("disconnected");
+  expect(calls.map(c => c.form.get("token"))).toEqual(["1//old"]);
+  expect(JSON.stringify([result, logs, app.events])).not.toMatch(/ya29\.old|1\/\/old|timeout detail|Google response detail/);
+});
+
+it.each([200, 503])("reports local removal failure, still attempts revocation (HTTP %i) and ignores a late refresh", async status => {
+  const app = makeApp();
+  seedLegacyTokens(app, { accessToken: "ya29.old", refreshToken: "1//old", expiresAt: Date.now() - 1 });
+  blockedRemovals.add(app.ctx.paths.youtubeAuth);
+  let answer!: () => void;
+  const gate = new Promise<void>(resolve => { answer = resolve; });
+  reply = google({
+    token: async () => { await gate; return json(200, { access_token: "ya29.late" }); },
+    revoke: () => new Response(null, { status }),
+  });
+  const refresh = rejection(getValidYouTubeAccessToken(app.ctx));
+  await until(() => calls.some(c => c.url.pathname === "/token"));
+  const result = await app.api<{ error: { code: string; message: string } }>("POST", "/settings/youtube/disconnect", {});
+  answer();
+  expect(await refresh).toMatchObject({ code: "youtube_not_connected" });
+  expect(result.status).toBe(500);
+  expect(result.json.error.code).toBe("youtube_storage");
+  expect(result.json.error.message).toContain("Couldn’t remove your YouTube sign-in on this computer");
+  expect(result.json.error.message).toContain(status === 200 ? "Google confirmed" : "Google Account");
+  expect(calls.at(-1)?.form.get("token")).toBe("1//old");
+  expect(JSON.stringify([result, logs])).not.toMatch(/private storage detail|ya29\.old|1\/\/old|disconnected YouTube account/);
+  expect(app.events).toEqual([]);
+  expect(readFileSync(app.ctx.paths.youtubeAuth, "utf8")).toContain("ya29.old");
+  blockedRemovals.clear();
+  expect((await app.api("POST", "/settings/youtube/disconnect", {})).json.status.state).toBe("disconnected");
+  expect(existsSync(app.ctx.paths.youtubeAuth)).toBe(false);
+});
+
+it("keeps a late revocation warning off a replacement sign-in", async () => {
+  const app = makeApp();
+  seedLegacyTokens(app, { accessToken: "ya29.old" });
+  let answer!: () => void;
+  const gate = new Promise<void>(resolve => { answer = resolve; });
+  reply = google({ revoke: async () => { await gate; return new Response(null, { status: 503 }); } });
+  const disconnect = app.api("POST", "/settings/youtube/disconnect", {});
+  await until(() => calls.some(c => c.url.pathname === "/revoke"));
+  seedLegacyTokens(app, { accessToken: "ya29.new" });
+  answer();
+  const result = await disconnect;
+  expect(result.json.status.state).toBe("connected");
+  expect(result.json).not.toHaveProperty("revocationUnconfirmed");
+  expect(await getValidYouTubeAccessToken(app.ctx)).toBe("ya29.new");
 });
 
 it("asks to connect before uploading when there is no sign-in", async () => {
@@ -721,6 +796,7 @@ it("on Windows, checks a sign-in file again on the next read when it couldn't be
   expect(() => getYouTubeStatus(app.ctx)).toThrow("powershell.exe could not be started");
   expect(() => getYouTubeStatus(app.ctx)).toThrow("powershell.exe could not be started");
   expect(restricted).toEqual([app.ctx.paths.youtubeAuth, app.ctx.paths.youtubeAuth]);
+  blockedRemovals.clear();
   windowsAccess.fail = undefined;
   expect(getYouTubeStatus(app.ctx).state).toBe("connected");
   expect(getYouTubeStatus(app.ctx).state).toBe("connected");

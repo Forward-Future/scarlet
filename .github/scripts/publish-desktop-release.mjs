@@ -17,7 +17,7 @@ function retryDelayMs(attempt, baseDelayMs, retryAfterHeader) {
   return Math.min(baseDelayMs * 2 ** (attempt - 1), 30_000);
 }
 
-function releaseNotes(repository, sha, signing) {
+function releaseNotes(repository, sha, signing, version) {
   const notes = ["Download the DMG for your Mac’s chip (Apple Silicon or Intel), the Setup EXE or MSI for Windows x64, or the DEB for Ubuntu 24.04 x86-64."];
   if (signing === "macos-signed") {
     notes.push("The macOS apps are signed with Developer ID and notarized by Apple. Both Windows installers are unsigned. Windows may display a publisher warning when you open either installer.");
@@ -29,13 +29,16 @@ function releaseNotes(repository, sha, signing) {
     "After that, Scarlet downloads and verifies new stable releases in the background. Choose **Restart to update** when it’s ready.",
     "If you’re using Scarlet Ubuntu Preview, install this DEB over it once. Your project library stays in place, and later releases update the same way. On Ubuntu, Scarlet asks for your password to install an update.",
   );
+  const downloads = `https://github.com/${repository}/releases/download/v${version}`;
+  const deb = `Scarlet-${version}-Ubuntu-24.04-amd64.deb`;
+  const ubuntuGuide = `https://github.com/${repository}/blob/${sha}/docs/development.md#verify-and-install-scarlet-on-ubuntu`;
   const helper = "apps/desktop/scripts/Install-Scarlet-FFmpeg-macOS.sh";
   const helperLink = `[View the helper source](https://github.com/${repository}/blob/${sha}/${helper})`;
   notes.push(
     "Scarlet uses FFmpeg and FFprobe to import and export footage. If you already installed them for Early Access, you can use the same tools.",
     "**macOS.** Drag Scarlet into Applications. To install the media tools, run `bash /Applications/Scarlet.app/Contents/Resources/Install-Scarlet-FFmpeg-macOS.sh` in Terminal, then open Scarlet. " + helperLink,
     "**Windows.** Run `winget install --id Gyan.FFmpeg.Essentials --exact` in PowerShell, then run Scarlet Setup and open Scarlet from your regular Windows account.",
-    "**Ubuntu.** From the download folder, run `sudo apt install ./Scarlet-*-Ubuntu-24.04-amd64.deb`, which installs FFmpeg too, then open Scarlet from the applications menu.",
+    `**Ubuntu.** Download [${deb}](${downloads}/${deb}) and [latest.json](${downloads}/latest.json) into the same empty folder. [Verify the signature and install Scarlet](${ubuntuGuide}) using version ${version}. This installs FFmpeg too.`,
     "Early Access and stable Scarlet use separate project libraries. Continue opening existing Early Access projects in Scarlet Early Access.",
   );
   return notes.join("\n\n");
@@ -201,7 +204,7 @@ export async function publishDesktopRelease({
   const files = await localInstallers(version, directory);
   const request = github(repository, token, fetchImpl);
   const tag = `v${version}`;
-  const notes = releaseNotes(repository, sha, signing);
+  const notes = releaseNotes(repository, sha, signing, version);
   const name = `Scarlet ${version}`;
   // Re-running the full idempotent state check recovers cleanly from transient GitHub 5xx/429/network errors,
   // including deleting empty "starter" placeholders left behind by an interrupted upload.
