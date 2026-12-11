@@ -101,7 +101,7 @@ export interface EditCardCheck {
 }
 
 export interface EditCardContent {
-  /** Flagged items the editor should look at or listen for, shown on distinct lines. */
+  /** Flagged items the editor can choose from on the Review line. */
   checks: EditCardCheck[];
   /** Concise plain-English note (why the edit was made, or what a to-do asks), cleaned of duplicate checks and bare URL lists. */
   note?: string;

@@ -749,20 +749,21 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 1
 .edit-card-title { margin: 0; min-width: 0; font-size: 12.5px; font-weight: 400; line-height: 1.4; color: var(--color-dim); overflow-wrap: anywhere;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .edit-card-title.is-one-line { -webkit-line-clamp: 1; }
-/* Scarlet's note sits in the card's row after the picker, on up to two lines (one when a check sits above it). One
-   longer than that opens in full on a click: no button, only the pointer says so. */
-.edit-card-bar .edit-card-title { flex: 1 1 12rem; }
-.edit-card-bar .edit-card-title.is-clipped, .edit-card-bar .edit-card-title.is-open { cursor: pointer; }
-.edit-card-bar .edit-card-title.is-open { display: block; }
+.edit-card-title.is-clipped { cursor: pointer; }
+.edit-card-full-note { position: fixed; z-index: 60; width: max-content; max-width: min(36rem, calc(100vw - 16px));
+  max-height: min(40vh, 24rem); overflow: auto; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--color-line);
+  background: var(--color-panel); color: var(--color-fg); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
 .edit-card-unchecked { color: var(--color-muted); }
 /* One label column keeps the two sides and the review cue aligned, even when a check has a time link. */
 .edit-card-bar > :is(.edit-card-text, .edit-card-row) { flex: 1 1 12rem; }
-.edit-card-text, .edit-card-checks { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.edit-card-text { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
 .edit-card-row { display: grid; grid-template-columns: 49px minmax(0, 1fr); column-gap: 10px; align-items: baseline;
   min-width: 0; font-size: 13px; font-weight: 400; line-height: 1.4; color: var(--color-muted); }
 .edit-card-label { font-size: 12px; font-weight: 500; color: var(--color-dim); }
-.edit-card-checks { list-style: none; margin: 0; padding: 0; gap: 3px; }
-.edit-card-checks li { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
+.edit-card-checks { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
+.edit-card-checks .preference-select.compact { flex: none; min-height: 0; padding: 0 4px; gap: 4px; background: transparent;
+  border: 0; border-radius: 4px; font: 500 11.5px/17px var(--font-time); font-variant-numeric: tabular-nums; color: var(--color-muted); }
+.edit-card-checks .preference-select:is(:hover, [aria-expanded="true"]) { background: var(--color-raised); color: var(--color-fg); }
 .edit-card-check-body, .edit-card-what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .edit-card-check-body { flex: 1 1 auto; }
 .edit-card-what { margin: 0; color: var(--color-fg); font-weight: 500; }
@@ -770,7 +771,7 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 1
 .edit-card-row:is([data-label="Review"], [data-label="To do"], [data-label="Proposal"], [data-label="Edit"]) .edit-card-title { font-size: inherit; color: inherit; }
 .edit-card-what .review-removed { padding: 0; background: none; color: var(--color-bad); text-decoration: none; }
 .edit-card.is-call .edit-card-what .review-removed { color: var(--color-warn); }
-.edit-card-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; color: var(--color-dim); }
+.edit-card-bar { display: flex; align-items: center; gap: 6px 10px; font-size: 12px; color: var(--color-dim); }
 .edit-card-side { display: inline-flex; align-items: center; gap: 10px; font-size: 12px; color: var(--color-muted); }
 /* The card's controls are a row of their own under the note: Before/After and the transcript at the left, the
    decisions at the right. */
@@ -809,10 +810,10 @@ button.edit-source-url { display: block; text-align: left; }
 .edit-card-length { padding: 1px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; line-height: 17px; white-space: nowrap; }
 /* A click into another cut's footage on the timeline switched to Before: the card says whose footage it is. The way
    back is the lit icon in the card's row. */
-.edit-card-switched { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 9px; padding: 6px 10px; border: 1px solid var(--color-line);
+.edit-card-switched { display: flex; align-items: center; gap: 6px 9px; padding: 6px 10px; border: 1px solid var(--color-line);
   border-radius: 8px; background: var(--color-raised); font-size: 12.5px; }
 .edit-card-switched-side { flex: none; white-space: nowrap; padding: 0 7px; border-radius: 999px; background: var(--color-hi); color: var(--color-bg); font-size: 11px; font-weight: 600; line-height: 18px; }
-.edit-card-switched-text { flex: 1 1 10rem; min-width: 0; }
+.edit-card-switched-text { flex: 1 1 10rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .edit-card-side:has(> .edit-card-icon) { gap: 4px; }
 .edit-card-controls .edit-card-side { gap: 8px; }
 /* Before/After is one soft pill: the side playing is lit, and its key closes it. */
@@ -845,7 +846,7 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
 .edit-passage .edit-passage-cut .review-removed { padding: 0; background: none; }
 .edit-card-length.is-kind { background: color-mix(in srgb, var(--color-fg) 8%, transparent); color: var(--color-muted); }
 /* When an edit has several warnings, each carries a quiet timestamp link to jump to that part. */
-.edit-card-check-time { flex: none; font: 500 11.5px/17px var(--font-time); font-variant-numeric: tabular-nums; color: var(--color-warn); }
+.edit-card-check-time { flex: none; white-space: nowrap; font: 500 11.5px/17px var(--font-time); font-variant-numeric: tabular-nums; color: var(--color-warn); }
 /* A call hasn't come out yet, so its mark and words are amber, not red. */
 .thread-passage.is-call .edit-passage-cut { background: rgba(237, 194, 133, .12); color: var(--color-warn); }
 .thread-passage.is-call button.edit-passage-cut:hover, .thread-passage.is-call button.edit-passage-cut[aria-expanded="true"] { background: rgba(237, 194, 133, .2); }
@@ -857,7 +858,7 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
 .edit-card-kept { display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; font-size: 12px; font-weight: 500; color: var(--color-muted); white-space: nowrap; }
 .edit-card-status.is-ask { color: var(--color-warn); }
 /* Scarlet's question on a card while it waits on the editor: their words to read, answered in the chat. */
-.edit-card-ask { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--color-fg); overflow-wrap: anywhere; white-space: pre-wrap; }
+.edit-card-ask { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--color-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .edit-card-ask-label { color: var(--color-warn); }
 .edit-card .review-actions button[data-key][aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--color-fg); color: var(--color-fg); }
 

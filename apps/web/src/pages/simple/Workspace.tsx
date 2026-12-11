@@ -1334,9 +1334,11 @@ export function Workspace() {
   const reviewingEdit = shownEdit && shownChange && focusThread ? shownEdit : undefined;
   const barSelection = barTarget && barTarget.threadId === focusThread?.id && reviewingEdit
     && editKey(barTarget.edit) === editKey(reviewingEdit) ? barTarget : undefined;
-  // A bookmark can outlive the version it described. Only focus a range that is still on this edit.
-  const selectedPart = barSelection?.part && reviewingEdit?.affected?.find(part =>
-    part.start === barSelection.part?.start && part.end === barSelection.part.end);
+  // A saved part must still belong to this edit. An explicit review timestamp takes over playback,
+  // while the bar selection still identifies the decision for Keep.
+  const selectedPart = threadTimeline.checkIndex === undefined && barSelection?.part
+    ? reviewingEdit?.affected?.find(part => part.start === barSelection.part?.start && part.end === barSelection.part.end)
+    : undefined;
   const threadEdits = threadTimeline.edits;
   // The column's row for what is open.
   const openRailRow = (reviewingEdit && focusThread ? railView.findForEdit(focusThread.id, reviewingEdit) : undefined)
@@ -2482,7 +2484,7 @@ export function Workspace() {
   const editCard = reviewingEdit && !reviewingEdit.rejected && shownChange && focusThread && (!editSentBack || !!editAsks)
     ? <AppliedEditCard projectId={current.id} focusThread={focusThread} reviewingEdit={cardEdit ?? reviewingEdit}
         editDid={editDid} selectedMoment={threadTimeline.selectedMoment} skippedInCard={skippedInCard} showCutResult={showCutResult}
-        shownMarker={shownMarker} reviewRange={reviewRange} onPlayCheck={threadTimeline.playCheck} visiting={visiting}
+        shownMarker={shownMarker} reviewRange={reviewRange && (selectedPart ?? reviewRange)} noteIndex={threadTimeline.noteIndex} onChooseCheck={threadTimeline.chooseCheck} visiting={visiting}
         beforeCut={beforeCut} cutBeforeTimeline={cutBefore.timeline} cutBeforeError={cutBefore.error} onRetryCutBefore={cutBefore.retry}
         media={media} removedLength={removedLength} otherCuts={otherCuts} scriptKey={scriptKey} scriptOpen={scriptOpen}
         onToggleScript={() => setScriptFor(scriptOpen ? undefined : scriptKey)} shownSource={shownSource} sourceKey={sourceKey}

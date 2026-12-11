@@ -21,7 +21,7 @@ export function useThreadTimeline(projectId: string, head: string | null, thread
   // `single`: one edit of a moment, picked from under its row, and not the moment it is in.
   // `leaving`: the editor rejected it a moment ago. It stays on its card as it was while it leaves the timeline.
   // `paused`: opened while advancing after a revision submitted while paused — seek to it without auto-playing.
-  const [picked, setPicked] = useState<{ owner: string; ref: EditRef; request: number; checkIndex?: number; single?: boolean; leaving?: boolean; paused?: boolean }>();
+  const [picked, setPicked] = useState<{ owner: string; ref: EditRef; request: number; checkIndex?: number; noteIndex?: number; single?: boolean; leaving?: boolean; paused?: boolean }>();
   const owner = JSON.stringify([projectId, thread?.id]);
   useEffect(() => { setPicked(undefined); }, [owner]);
   useEffect(() => {
@@ -117,7 +117,10 @@ export function useThreadTimeline(projectId: string, head: string | null, thread
     located: !!current?.edits,
     error: current?.error, loading: !!head && !!thread && !current,
     checkIndex: picked?.checkIndex,
-    playCheck: (checkIndex: number) => setPicked(prev => prev && { ...prev, checkIndex, request: prev.request + 1, paused: false }),
+    // Reading an untimed note leaves the current passage and playback alone. Reopening the edit resets both picks.
+    noteIndex: picked?.noteIndex,
+    chooseCheck: (noteIndex: number, play: boolean) => setPicked(prev => prev && { ...prev, noteIndex,
+      ...(play && { checkIndex: noteIndex, request: prev.request + 1, paused: false }) }),
     retry: () => { setResult(undefined); setAttempt(n => n + 1); },
     /**
      * Open an edit. A moment's main edit opens the whole moment, as its row does; any other edit of a moment, or one
