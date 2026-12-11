@@ -54,6 +54,7 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
       layouts.push({ aspect: Number(stage.dataset.aspect), shape: stage.dataset.shape, width, height,
         viewport: viewport.toJSON(), monitor: monitor.toJSON(), picture: picture.toJSON(),
         review: stage.querySelector(".review-bar")?.getBoundingClientRect().toJSON(), preview,
+        basic: !!stage.querySelector(".review-bar[data-basic]"),
         rail: stage.querySelector(".review-bar-slider")?.getBoundingClientRect().toJSON(),
         surface: rect(".video-surface").toJSON(),
         background: getComputedStyle(monitorElement).backgroundColor,
@@ -70,7 +71,7 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
     input: JSON.stringify({ html, measure }), encoding: "utf8", timeout: 90_000,
   });
   const layouts: { aspect: number; shape: string; width: number; height: number; viewport: DOMRect; monitor: DOMRect;
-    picture: DOMRect; review?: DOMRect; rail?: DOMRect; surface: DOMRect; background: string; playbackOpacity: string; controlsOpacity: string;
+    picture: DOMRect; review?: DOMRect; basic: boolean; rail?: DOMRect; surface: DOMRect; background: string; playbackOpacity: string; controlsOpacity: string;
     preview?: { waiting: DOMRect; ready: DOMRect };
     transportTop: number; timelineBottom: number; playback: DOMRect; controls: DOMRect }[] = JSON.parse(output);
   expect(layouts).toHaveLength(stages.length);
@@ -107,7 +108,7 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
     near(picture.x + picture.width / 2, viewport.x + viewport.width / 2, "picture center x");
     if (review) {
       near(review.top, picture.bottom, "review bar flush with the picture");
-      near(review.height, 64, "compact review bar height");
+      near(review.height, layout.basic ? 4 : 64, "scrubber height");
       near(review.width, picture.width, "review bar fits the picture");
       near(layout.rail!.left, picture.left, "scrubbing starts at the left edge of the picture");
       near(layout.rail!.right, picture.right, "scrubbing ends at the right edge of the picture");

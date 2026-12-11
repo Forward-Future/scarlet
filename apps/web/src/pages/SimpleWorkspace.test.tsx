@@ -69,6 +69,7 @@ beforeEach(() => {
   usePlayerStore.setState({ time: 0, duration: 0, playing: false, rate: 1, speedUpRate: 1.5 });
   // Each test starts with an empty message box, nothing saved for any request and no dialog left open over the keys.
   useUiStore.setState({ agentDraft: "", agentContext: null, savedDrafts: {}, draftOwner: null, speaking: false, exportNotice: null });
+  useUiStore.setState({ showReviewBar: useUiStore.getInitialState().showReviewBar });
   useExports.setState({ jobs: {} });
   container = document.createElement("div");
   document.body.append(container);
@@ -1708,15 +1709,20 @@ const withCut = (over: object = {}) => vi.spyOn(api, "threadEdits").mockImplemen
   ] }));
 
 // Supply the track's measured width before the first layout effect groups the dots.
-function sizeReviewBar() {
+function sizeScrubber() {
   const original = HTMLElement.prototype.getBoundingClientRect;
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
     return this.matches(".review-bar-slider") ? new DOMRect(0, 0, 1600, 64) : original.call(this);
   });
 }
 
+function enableReviewBar() {
+  useUiStore.setState({ showReviewBar: true });
+  sizeScrubber();
+}
+
 async function pressReviewBar(clientX: number, clientY = 15) {
-  const bar = container.querySelector<HTMLElement>('[aria-label="Review bar"]')!;
+  const bar = container.querySelector<HTMLElement>(".review-bar-slider")!;
   bar.setPointerCapture = vi.fn();
   await act(async () => {
     for (const type of ["pointerdown", "pointerup"]) bar.dispatchEvent(new PointerEvent(type, {
@@ -1726,7 +1732,7 @@ async function pressReviewBar(clientX: number, clientY = 15) {
 }
 
 it("seeks on the full review bar without changing the detailed timeline's zoom or opening an edit in another row", async () => {
-  sizeReviewBar();
+  enableReviewBar();
   appliedEdits();
   await show();
   await click(container.querySelector('[aria-label="Zoom in"]')!);
@@ -1740,7 +1746,7 @@ it("seeks on the full review bar without changing the detailed timeline's zoom o
 });
 
 it("opens a red cut on the review bar, keeps just that cut on its card, and restores its dot on undo", async () => {
-  sizeReviewBar();
+  enableReviewBar();
   withCut();
   const keep = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
   vi.spyOn(api, "unkeepEdits").mockResolvedValue(undefined);
@@ -1767,7 +1773,7 @@ it("opens a red cut on the review bar, keeps just that cut on its card, and rest
 });
 
 it("restores the selected part of a review bar decision only while that part still exists", async () => {
-  sizeReviewBar();
+  enableReviewBar();
   withCut({ affected: [{ kind: "cut", start: 2, end: 2 }, { kind: "cut", start: 5, end: 5 }] });
   await show();
   await pressReviewBar(500);
@@ -1782,7 +1788,7 @@ it("restores the selected part of a review bar decision only while that part sti
 });
 
 it("keeps the review bar red for a tool Keep but clears it for an editor Keep", async () => {
-  sizeReviewBar();
+  enableReviewBar();
   markers();
   const threadId = threadWith("chg_approved_2").id;
   const at = "2026-12-10T00:00:00Z";
@@ -1799,20 +1805,29 @@ it("keeps the review bar red for a tool Keep but clears it for an editor Keep", 
   expect(dots()).toEqual(["1150px"]);
 });
 
-it("hides just the overview when the review bar preference is off", async () => {
-  sizeReviewBar();
+it("keeps a full-video scrubber at every zoom when the review rows are off", async () => {
+  sizeScrubber();
   appliedEdits();
   await show();
-  expect(container.querySelector(".watch-viewport > .review-bar")).toBeTruthy();
-  expect(container.querySelector(".timeline-panel .review-bar")).toBeNull();
-  try {
-    await act(async () => useUiStore.getState().setShowReviewBar(false));
-    expect(container.querySelector(".review-bar")).toBeNull();
-    expect(container.querySelector(".timeline-slider")).toBeTruthy();
-  } finally {
-    await act(async () => useUiStore.getState().setShowReviewBar(true));
-  }
+  const basic = () => container.querySelector('[aria-label="Full video scrubber"]');
+  expect(basic()).toBeTruthy();
+  expect(container.querySelector(".review-bar-dot, .review-bar-scale")).toBeNull();
+  await click(container.querySelector('[aria-label="Zoom in"]')!);
+  const zoom = () => container.querySelector(".timeline-zoom-level")!.textContent;
+  const before = zoom();
+  expect(before).not.toBe("Fit");
+  await pressReviewBar(1150, 2);
+  expect(usePlayerStore.getState().time).toBe(11.5);
+  expect(zoom()).toBe(before);
+  expect(editPanel()).toBeNull();
+  await act(async () => useUiStore.getState().setShowReviewBar(true));
+  expect(basic()).toBeNull();
   expect(container.querySelectorAll(".watch-viewport > .review-bar .review-bar-dot")).toHaveLength(3);
+  expect(container.querySelector(".timeline-panel .review-bar")).toBeNull();
+  await act(async () => useUiStore.getState().setShowReviewBar(false));
+  expect(basic()?.getAttribute("aria-valuenow")).toBe("11.5");
+  expect(container.querySelector(".review-bar-dot, .review-bar-scale")).toBeNull();
+  expect(zoom()).toBe(before);
 });
 
 /** The video moves on to the version a rejection made, as the engine's answer does. */
@@ -2069,7 +2084,7 @@ it("omits the Graphic pill on a graphic's card while keeping Revise, Keep and Re
 });
 
 it.each(["list", "review bar"])("plays and replays each warning from one Review line after opening from the %s", async from => {
-  if (from === "review bar") sizeReviewBar();
+  if (from === "review bar") enableReviewBar();
   const changeId = "chg_approved_2";
   data = { ...data, changes: data.changes.filter(c => c.id === changeId), tasks: [], notes: [] };
   useProjectStore.setState({ current: data });

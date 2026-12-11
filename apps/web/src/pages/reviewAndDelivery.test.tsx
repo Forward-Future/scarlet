@@ -1055,9 +1055,9 @@ it("keeps the lanes through the gap between a new working version and its timeli
   expect(container.querySelector(".timeline-filmstrip > div:not(.filmstrip-held) img")).toBeNull();
 });
 
-function drawPlayerFormat(source?: ProjectData["media"][number], review = false) {
+function drawPlayerFormat(source?: ProjectData["media"][number], mode?: "basic" | "review") {
   const noop = () => {};
-  return show(<MemoryRouter><CutPreview simple={{ marks: [], reviewBarMarks: review ? [] : undefined }}
+  return show(<MemoryRouter><CutPreview simple={{ marks: [], overview: mode && { marks: mode === "review" ? [] : undefined } }}
     workingCache={{ cache: { state: "ready", url: "/edit.mp4" }, startCache: noop }} active hasCut source={source} spot={0} autoPlaySource={false}
     onRetryDraft={noop} onMedia={noop} /></MemoryRouter>);
 }
@@ -1072,9 +1072,10 @@ it("fits the monitor to the video window and places play, speed, and full screen
   for (const [aspect, width, height] of [["16:9", 1920, 1080], ["9:16", 1080, 1920], ["1:1", 1080, 1080]] as const) {
     const settings = { ...data.project.settings, width, height, aspect };
     await act(() => useProjectStore.setState({ current: { ...data, project: { ...data.project, settings } } }));
-    for (const review of [false, true]) {
-      await drawPlayerFormat(undefined, review);
-      expect(!!container.querySelector(".watch-viewport > .review-bar")).toBe(review);
+    for (const mode of [undefined, "basic", "review"] as const) {
+      await drawPlayerFormat(undefined, mode);
+      expect(!!container.querySelector(".watch-viewport > .review-bar")).toBe(!!mode);
+      expect(!!container.querySelector(".review-bar-scale")).toBe(mode === "review");
       const size = getComputedStyle(container.querySelector(".watch-monitor")!);
       examples.push({ aspect: width / height, markup: container.innerHTML,
         fillsMonitor: size.width === "100%" && size.height === "100%" });

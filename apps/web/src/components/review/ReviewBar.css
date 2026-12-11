@@ -98,6 +98,18 @@
   background: #eee;
   box-shadow: 0 0 0 1px #0005;
 }
+/* Keep the seek target easy to grab without reserving space for the review rows. */
+.review-bar[data-basic] .review-bar-slider { position: relative; }
+.review-bar[data-basic] .review-bar-slider::after { content: ""; position: absolute; inset: -6px 0; }
+.review-bar[data-basic] .review-bar-track::before,
+.review-bar[data-basic] .review-bar-head::before { content: none; }
+.review-bar[data-basic] .review-bar-head::after {
+  width: 10px;
+  border-radius: 50%;
+  background: #fff;
+}
+.review-bar[data-basic] .review-bar-cursor { top: -2px; height: 8px; }
+.review-bar[data-basic] .review-bar-caption { display: flex; justify-content: center; }
 .review-bar .scrub-preview {
   bottom: calc(100% + 11px);
   max-width: min(216px, 100%);

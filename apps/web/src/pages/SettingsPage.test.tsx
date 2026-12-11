@@ -1207,17 +1207,22 @@ it("finds the review bar under General and changes the asset color on this compu
   await open("/settings#advanced");
   await typeInto(settingsSearch(), "asset color");
   expect(results().map(row => row.textContent)).toEqual(["Review barGeneral"]);
+  await typeInto(settingsSearch(), "scrub timeline");
+  expect(results().map(row => row.textContent)).toContain("Review barGeneral");
   await searchKey("Enter");
-  const picker = el.querySelector<HTMLButtonElement>("#review-bar-asset-color")!;
-  expect(el.querySelector("[data-settings-match]")?.contains(picker)).toBe(true);
-  expect(picker.textContent).toBe("Gray");
+  const toggle = el.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Show review bar"]')!;
+  expect(el.querySelector("[data-settings-match]")?.contains(toggle)).toBe(true);
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(el.querySelector("#review-bar-asset-color")).toBeNull();
   try {
+    await act(async () => toggle.click());
+    const picker = el.querySelector<HTMLButtonElement>("#review-bar-asset-color")!;
+    expect(picker.textContent).toBe("Gray");
     await selectOption(picker, "Sage");
     expect(useUiStore.getState().reviewBarAssetColor).toBe("#89d2aa");
     await selectOption(picker, "Sky");
     expect(picker.textContent).toBe("Sky");
     expect(useUiStore.getState().reviewBarAssetColor).toBe("#8ab8ed");
-    const toggle = el.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Show review bar"]')!;
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     await act(async () => toggle.click());
     expect(useUiStore.getState().showReviewBar).toBe(false);
