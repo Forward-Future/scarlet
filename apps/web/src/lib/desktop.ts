@@ -4,7 +4,7 @@
  * a random loopback port), the engine/agent-host status, and
  * a few native helpers. The renderer checks this bridge before loading the editor.
  */
-import type { AgentAvailability, HandoffFile, UpdateBuild } from "@scarlet/shared";
+import type { AgentAvailability, ExtraProvider, HandoffFile, UpdateBuild } from "@scarlet/shared";
 import type { ChatModel as AgentPick } from "@scarlet/timeline";
 import { Channel, invoke as nativeInvoke } from "@tauri-apps/api/core";
 import { appLog, errorName, withoutAddresses } from "./appLog";
@@ -47,6 +47,7 @@ export interface HostStatus {
 export type DesktopPlatform = "macos" | "windows" | "linux";
 
 export interface ProviderSettingsView {
+  opencode: { disabled: boolean };
   ollama: { url: string | null; disabled: boolean };
   lmstudio: { url: string | null; disabled: boolean };
   openrouter: { hasKey: boolean; keyFromEnv: boolean; disabled: boolean };
@@ -54,12 +55,9 @@ export interface ProviderSettingsView {
   custom: { url: string | null; urlFromEnv: boolean; hasKey: boolean; keyFromEnv: boolean; disabled: boolean; problem?: string };
 }
 
-export interface ProviderSettingsChange {
-  provider: "ollama" | "lmstudio" | "openrouter" | "custom";
-  url?: string | null;
-  apiKey?: string | null;
-  disabled?: boolean | null;
-}
+export type ProviderSettingsChange =
+  | { provider: "opencode"; disabled: boolean }
+  | { provider: ExtraProvider; url?: string | null; apiKey?: string | null; disabled?: boolean | null };
 
 export type UpdateSource = "local" | "release";
 

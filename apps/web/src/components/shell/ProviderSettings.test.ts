@@ -5,7 +5,7 @@ import type { ProviderSettingsView } from "../../lib/desktop";
 import { isProviderConfigured, providerStatus } from "./ProviderSettings";
 
 const noCustom = { url: null, urlFromEnv: false, hasKey: false, keyFromEnv: false, disabled: false };
-const settings: ProviderSettingsView = { ollama: { url: null, disabled: false }, lmstudio: { url: null, disabled: true }, openrouter: { hasKey: false, keyFromEnv: false, disabled: false }, custom: noCustom };
+const settings: ProviderSettingsView = { opencode: { disabled: false }, ollama: { url: null, disabled: false }, lmstudio: { url: null, disabled: true }, openrouter: { hasKey: false, keyFromEnv: false, disabled: false }, custom: noCustom };
 const claude: AgentAvailability = { id: "claude", installed: true, loggedIn: true };
 
 it("says in a few words where each provider stands", () => {

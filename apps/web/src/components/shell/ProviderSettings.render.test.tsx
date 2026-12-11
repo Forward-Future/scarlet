@@ -35,6 +35,7 @@ beforeEach(() => {
   root = createRoot(container);
   report = () => {};
   saved = {
+    opencode: { disabled: false },
     ollama: { url: null, disabled: false }, lmstudio: { url: "http://gpu:1234", disabled: false }, openrouter: { hasKey: false, keyFromEnv: false, disabled: false },
     custom: { url: null, urlFromEnv: false, hasKey: false, keyFromEnv: false, disabled: false },
   };
@@ -48,6 +49,10 @@ beforeEach(() => {
   ]));
   vi.spyOn(desktop, "providerSettings").mockImplementation(async () => saved);
   save = vi.fn(async (change: ProviderSettingsChange) => {
+    if (change.provider === "opencode") {
+      saved = { ...saved, opencode: { disabled: change.disabled } };
+      return host([{ id: "opencode", installed: !change.disabled, models: change.disabled ? [] : ["local/demo"] }]);
+    }
     if (change.provider === "openrouter") {
       saved = { ...saved, openrouter: { ...saved.openrouter, ...(change.apiKey !== undefined && { hasKey: !!change.apiKey }), ...(typeof change.disabled === "boolean" && { disabled: change.disabled }) } };
     } else if (change.provider === "custom") {
@@ -536,10 +541,50 @@ it("distinguishes an OpenCode sign-in request from an unreadable model list", as
   vi.mocked(desktop.hostStatus).mockResolvedValue(host([{ id: "opencode", installed: true, loggedIn: false }]));
   await show();
   expect(status("opencode")).toContain("opencode auth login");
+  expect(toggle("OpenCode").disabled).toBe(false);
 });
 
 it("offers the OpenCode installer when the CLI is missing", async () => {
   vi.mocked(desktop.hostStatus).mockResolvedValue(host([{ id: "opencode", installed: false }]));
   await show();
   expect(button(row("opencode"), "Get OpenCode")).toBeDefined();
+  expect(button(row("opencode"), "Refresh models")).toBeDefined();
+  expect([toggle("OpenCode").getAttribute("aria-checked"), toggle("OpenCode").disabled]).toEqual(["false", true]);
+});
+
+it("switches OpenCode off and on without Claude Code, even when the host skips discovery while off", async () => {
+  vi.mocked(desktop.hostStatus).mockResolvedValue(host([{ id: "opencode", installed: true, models: ["local/demo"] }]));
+  await show();
+  const use = toggle("OpenCode");
+  expect([use.getAttribute("aria-checked"), use.disabled]).toEqual(["true", false]);
+  await act(async () => use.click());
+  expect(save).toHaveBeenCalledWith({ provider: "opencode", disabled: true });
+  expect(status("opencode")).toBe("Off");
+  expect([use.getAttribute("aria-checked"), use.disabled]).toEqual(["false", false]);
+  expect(button(row("opencode"), "Get OpenCode")).toBeUndefined();
+  expect(button(row("opencode"), "Refresh models")).toBeUndefined();
+
+  let finish!: () => void;
+  const apply = save.getMockImplementation()!;
+  save.mockImplementationOnce(change => new Promise(resolve => { finish = () => resolve(apply(change)); }));
+  await act(async () => use.click());
+  expect(save).toHaveBeenLastCalledWith({ provider: "opencode", disabled: false });
+  expect(use.getAttribute("aria-checked")).toBe("true");
+  expect(button(row("opencode"), "Get OpenCode")).toBeUndefined();
+  await act(async () => finish());
+  expect(status("opencode")).toContain("1 model ready");
+  expect(button(row("opencode"), "Refresh models")).toBeDefined();
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
+it("keeps OpenCode off when turning it back on fails after reopening Settings", async () => {
+  saved.opencode.disabled = true;
+  vi.mocked(desktop.hostStatus).mockResolvedValue(host([{ id: "opencode", installed: false }]));
+  save.mockRejectedValueOnce(new Error("Could not save"));
+  await show();
+  expect(status("opencode")).toBe("Off");
+  await act(async () => toggle("OpenCode").click());
+  expect(alert()).toBe("Could not save");
+  expect(status("opencode")).toBe("Off");
+  expect([toggle("OpenCode").getAttribute("aria-checked"), toggle("OpenCode").disabled]).toEqual(["false", false]);
 });

@@ -289,7 +289,11 @@ pub async fn detect_gemini<I: DetectIo>(io: &I, o: &DetectOptions<'_>) -> AgentA
 }
 
 /// An ACP catalog confirms availability. OpenCode offers some models without an account.
-async fn detect_opencode<I: DetectIo>(io: &I) -> AgentAvailability {
+async fn detect_opencode<I: DetectIo>(io: &I, o: &DetectOptions<'_>) -> AgentAvailability {
+    if super::providers::opencode_disabled(o.env) {
+        // Keep its row in Settings without launching the CLI or restoring a previous sign-in.
+        return AgentAvailability { id: "opencode".into(), logged_in: Some(false), ..Default::default() };
+    }
     let path = match installed(io, "opencode").await {
         Ok(path) => path,
         Err(missing) => return *missing,
@@ -299,7 +303,7 @@ async fn detect_opencode<I: DetectIo>(io: &I) -> AgentAvailability {
 
 /// Detect all CLI harnesses in parallel.
 pub async fn detect_with<I: DetectIo>(io: &I, o: &DetectOptions<'_>) -> Vec<AgentAvailability> {
-    let (c, x, g, oc) = tokio::join!(detect_claude(io, o), detect_codex(io, o), detect_gemini(io, o), detect_opencode(io));
+    let (c, x, g, oc) = tokio::join!(detect_claude(io, o), detect_codex(io, o), detect_gemini(io, o), detect_opencode(io, o));
     [c, x, g, oc]
         .into_iter()
         .map(|mut a| {

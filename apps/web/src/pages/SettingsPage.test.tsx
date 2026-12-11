@@ -696,6 +696,7 @@ it("shows disconnected provider sign-in and Switch account right inside Settings
   vi.spyOn(desktop, "onAgentLogin").mockResolvedValue(() => {});
   vi.spyOn(desktop, "agentLoginStatus").mockResolvedValue(null);
   vi.spyOn(desktop, "providerSettings").mockResolvedValue({
+    opencode: { disabled: false },
     ollama: { url: null, disabled: false },
     lmstudio: { url: null, disabled: false },
     openrouter: { hasKey: false, keyFromEnv: false, disabled: false },

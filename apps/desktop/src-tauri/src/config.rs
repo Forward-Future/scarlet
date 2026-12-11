@@ -610,12 +610,13 @@ mod tests {
 
     #[test]
     fn keeps_provider_settings_for_their_owner_alone() {
-        use crate::host::providers::{CustomSettings, KeySettings, LocalSettings};
+        use crate::host::providers::{CustomSettings, KeySettings, LocalSettings, SwitchSettings};
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(dir.path());
         // None saved yet.
         assert_eq!(paths.provider_settings(), ProviderSettings::default());
         let saved = ProviderSettings {
+            opencode: SwitchSettings { disabled: true },
             ollama: LocalSettings { url: Some("http://gpu:11434".into()), disabled: false },
             lmstudio: LocalSettings { url: None, disabled: true },
             openrouter: KeySettings { api_key: Some("sk-or-v1-abc".into()), disabled: false },
@@ -627,6 +628,7 @@ mod tests {
         let on_disk: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         // camelCase, and what is unset is left out.
         assert_eq!(on_disk, serde_json::json!({
+            "opencode": { "disabled": true },
             "ollama": { "url": "http://gpu:11434" }, "lmstudio": { "disabled": true }, "openrouter": { "apiKey": "sk-or-v1-abc" },
             "custom": { "url": "http://127.0.0.1:10100", "apiKey": "sk-gw-abc" },
         }));
