@@ -15,7 +15,7 @@ import { toneMapRevision } from "./hdr.js";
 import { renderSourceHash } from "./graphicKey.js";
 import { clipLogConversion, LOG_CONVERSION_REVISION } from "./logConversion.js";
 import { fnum } from "./exec.js";
-import { FRAME_CLOCKED, clipPlacement, endsJustPastFrame, endsWithinFrameSlack, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, previewCopyHeight, proxyHeightForClip, usesExtendedMotion, videoClockStart, wholeFrameShift } from "./graphTransform.js";
+import { FRAME_CLOCKED, clipPlacement, endsJustPastFrame, endsWithinFrameSlack, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, needsTrimTail, previewCopyHeight, proxyHeightForClip, usesExtendedMotion, videoClockStart, wholeFrameShift } from "./graphTransform.js";
 import { sectionPictureClock } from "./graphOptimize.js";
 import { isMovingAsset, isStillAsset } from "./probe.js";
 import { outputSize, type RenderQuality } from "./render.js";
@@ -45,6 +45,8 @@ export interface SegmentKeyOptions {
   previousOverlayEnd?: boolean;
   /** Verify a queued job from before the native worker and animation clock correction. */
   previousPictureClock?: boolean;
+  /** Verify a queued job from before the last picture was held through a fractional cut. */
+  previousTrimTail?: boolean;
   /** A whole program is split into picture sections after this fingerprint is taken. */
   assembled?: boolean;
   /** Verify interrupted jobs from before ramp audio was aligned by sample. */
@@ -222,13 +224,15 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   // inside `FRAME_SLACK` past a frame tick. Set only those affected sections apart from previously cached renders.
   const endSlack = (!format.previousMix && !format.previousPlacement && !format.previousOverlayEnd &&
     track.kind === "video" && !track.hidden && endsWithinFrameSlack(p, settings.fps)) || undefined;
+  const trimTail = (!format.previousTrimTail && track.kind === "video" && !track.hidden &&
+    clip.kind === "media" && needsTrimTail(clip, asset, p, win!, settings.fps)) || undefined;
   // Camera Log footage converted to ordinary colour (`clipLogConversion`): the conversion and its maths' revision.
   // Absent for every other clip, so their keys stay as they were.
   const conversion = track.kind === "video" && !track.hidden && !!asset && isMovingAsset(asset) ? clipLogConversion(asset.color, mergedEffects) : undefined;
   const fromLog = conversion && { ...conversion, revision: LOG_CONVERSION_REVISION };
   if (!renderSourceHash(asset) || mergedEffects.some(effect => effect.enabled && effect.type === "lut")) {
     // Pending/legacy sources and external LUTs retain the old placement-sensitive identity.
-    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), pictureClock, frameFill, lastFrame, endSlack, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
+    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), pictureClock, frameFill, lastFrame, endSlack, trimTail, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
   }
   const { sourceIn, sourceOut: _out, ...input } = rest;
   const audioStart = rest.audioFadeIn || rest.audioFadeOut || rest.volumeKeyframes?.length ? p.local0 : 0;
@@ -242,7 +246,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   return { ...input, placement, media: mediaFingerprint(asset, format),
     seek: fnum(freeze ? sourceIn : win!.start), sourceDuration: fnum(freeze ? p.vis : win!.duration),
     videoStart: fnum(videoStart), audioStart: fnum(audioStart), rampStart, shift: fnum(p.pos - videoStart), delaySamples: format.pictureOnly ? undefined : Math.round(p.pos * settings.sampleRate),
-    pictureClock, videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, endSlack, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
+    pictureClock, videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, endSlack, trimTail, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
 }
 
 /** Fingerprint the rendered window independently of its absolute timeline position. */

@@ -404,7 +404,8 @@ function playbackSegmentKey(entry: RenderVersion, scope: RenderVersion | RenderW
 }
 
 export type PreviousRenderRevision = PreviousMix | "before-frame-placement" | "before-overlay-end" | "before-native-pictures"
-  | "other-renderer" | "before-ramp-audio" | "before-ramp-audio-other-renderer";
+  | "other-renderer" | "before-ramp-audio" | "before-ramp-audio-other-renderer"
+  | "before-trim-tail" | "before-trim-tail-other-renderer";
 
 export function computeRenderContentKey(
   ctx: Ctx,
@@ -431,9 +432,12 @@ export function computeRenderContentKey(
   const settings = ctx.settings().render;
   const hwaccel = output?.hwaccel ?? settings.hwaccel;
   const encoder = hwaccel + (input.hdrPreview ? "-hdr" : "");
-  // Jobs from just before the audio fix can have either picture renderer, even after a build change.
-  const otherRenderer = previousRevision === "other-renderer" || previousRevision === "before-ramp-audio-other-renderer";
-  const beforeNative = previousRevision !== undefined && !otherRenderer && previousRevision !== "before-ramp-audio";
+  // Either picture renderer may have been available when a job was queued.
+  const otherRenderer = previousRevision === "other-renderer" || previousRevision === "before-ramp-audio-other-renderer" ||
+    previousRevision === "before-trim-tail-other-renderer";
+  const beforeTrimTail = (previousRevision !== undefined && previousRevision !== "other-renderer") || legacyTransitions;
+  const beforeRampAudio = beforeTrimTail && previousRevision !== "before-trim-tail" && previousRevision !== "before-trim-tail-other-renderer";
+  const beforeNative = previousRevision !== undefined && beforeRampAudio && !otherRenderer && previousRevision !== "before-ramp-audio";
   const best = input.exportOptions?.bestQuality;
   if (otherRenderer && (input.audioOnly || hwaccel === "none" || input.hdrPreview || best)) return undefined;
   const format = { quality: input.quality, height: output?.height ?? renderOutputHeight(ctx, project.settings, input),
@@ -452,7 +456,8 @@ export function computeRenderContentKey(
     previousOverlayEnd: previousRevision === "before-overlay-end",
     previousPictureClock: previousRevision === "before-native-pictures",
     assembled: full,
-    previousRampAudio: (previousRevision !== undefined && previousRevision !== "other-renderer") || legacyTransitions,
+    previousRampAudio: beforeRampAudio,
+    previousTrimTail: beforeTrimTail,
     ...(captions && { captionRenderer: captions.renderer }),
   };
   const root = ctx.paths.media(project.id);

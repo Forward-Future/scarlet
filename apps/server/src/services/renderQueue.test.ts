@@ -5,7 +5,7 @@ import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi, onTestFinished } from "vitest";
 import { DELIVERY_AUDIO_REVISION, FfmpegError, MissingFilterError, missingTextFilterMessage, packSeekableGraphic, rememberGraphicStamp, restoreGraphicFile, runCapture, seekableGraphicsSupported, segmentKey } from "@scarlet/render";
-import { createProject, makeMediaClip, planTransitions, sha256, stableStringify, timelineFromKeepRanges, type Effect, type Project } from "@scarlet/timeline";
+import { createProject, makeMediaClip, planTransitions, sha256, stableStringify, timelineFromKeepRanges, Transform, type Effect, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { downloadHostExport } from "../devices/export.js";
@@ -2219,11 +2219,17 @@ it.each(["playback", "full", "export"] as const)("rebuilds %s with the updated a
   expect(kind === "playback" ? draw : encode).toHaveBeenCalledTimes(2);
 });
 
-it.each(["playback", "full", "export"] as const)("rebuilds %s after a fractional cut without losing a queued job", async kind => {
+it.each((["playback", "full", "export"] as const).flatMap(kind =>
+  (["before-frame-placement", "before-trim-tail"] as const).map(revision => ({ kind, revision }))),
+)("rebuilds $kind after a fractional cut without losing a queued job ($revision)", async ({ kind, revision }) => {
   const { ctx } = workspace;
   ctx.repos.projects.putMedia(project.id, { id: "camera", kind: "video", name: "Camera", path: "camera.mp4",
     duration: 30, fps: project.settings.fps - 0.00001, hasAudio: true }, "ready");
   const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 1.75 }, { start: 4, end: 8 }]);
+  if (revision === "before-trim-tail") {
+    const camera = timeline.tracks[0]!.clips[0]!;
+    if (camera.kind === "media") camera.transform = Transform.parse({ scale: 0.3, x: 0.3, y: 0.3 });
+  }
   const v = storeVersion(ctx, project.id, timeline, { parent: version }).version;
   const draw = vi.spyOn(ctx.render, "renderPlaybackSegment");
   const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _cache, file) => { writeFileSync(file, "movie"); });
@@ -2233,7 +2239,7 @@ it.each(["playback", "full", "export"] as const)("rebuilds %s after a fractional
   await settle();
   const current = ctx.repos.renders.get(job.id)!;
   const saved = ctx.repos.projects.get(project.id)!;
-  const previous = computeRenderContentKey(ctx, new Map(), saved, input, current, undefined, false, undefined, "before-frame-placement");
+  const previous = computeRenderContentKey(ctx, new Map(), saved, input, current, undefined, false, undefined, revision);
   expect(previous).toBeTruthy();
   expect(previous).not.toBe(current.previewContentKey);
   const old = { ...current, previewContentKey: previous };

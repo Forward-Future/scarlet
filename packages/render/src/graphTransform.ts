@@ -21,6 +21,7 @@ import type {
   MaskShape,
   MediaAsset,
   MediaClip,
+  SourceWindow,
   SpeedRampSlice,
   TimeRange,
   Transform,
@@ -169,6 +170,20 @@ export function fillsFrames(
     Boolean(clip.freezeFrame) ||
     (asset.fps !== undefined && asset.fps !== fps)
   );
+}
+
+/** A fractional seek can discard the first source tick, and placing the
+ * remaining pictures can lose another tick to rounding. Only the clip's
+ * half-open window may use the repeated tail, never a real gap after it. */
+export function needsTrimTail(clip: MediaClip, asset: MediaAsset | undefined, p: Placement, win: SourceWindow, fps: number) {
+  // Protect reframed layers where a missing picture reveals the layer below.
+  // Plain footage keeps its existing render path and cached sections.
+  if (!clip.transform && !clip.mask && !clip.keyframes?.length) return false;
+  if (asset?.kind !== "video" || clip.freezeFrame || clip.reverse || clip.speedKeyframes?.length ||
+      (asset.duration !== undefined && win.end > asset.duration + 1e-6)) return false;
+  const offGrid = (tick: number) => Math.abs(tick - Math.round(tick)) > 1e-6;
+  const rate = asset.fps || fps;
+  return offGrid(p.pos * fps) || offGrid((p.pos + p.vis) * fps) || offGrid(win.start * rate) || offGrid(win.end * rate);
 }
 
 /** A camera and the project can both be 29.97 fps but differ in the last digits of
