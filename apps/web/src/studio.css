@@ -69,12 +69,14 @@
 .view-switch button:not([aria-pressed="true"]):hover { background: var(--color-hi-dim); }
 .view-switch button[aria-pressed="true"] { color: var(--color-fg); background: var(--color-raised); }
 .view-switch.library-filter button { display: inline-flex; align-items: center; gap: 5px; width: auto; padding-inline: 9px; font-size: 12px; }
-/* The Trash: one icon that is always in the heading, dim while empty, with a small count when not. */
+/* Reserve room for 99+ so the heading stays put as the Trash fills. */
 .library-trash-button {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 32px;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 56px;
   height: 32px;
   border: 1px solid var(--color-line);
   border-radius: 8px;
@@ -85,24 +87,9 @@
 .library-trash-button:hover { color: var(--color-fg); background: var(--color-hi-dim); }
 .library-trash-button[aria-pressed="true"] { color: var(--color-fg); background: var(--color-raised); }
 .library-trash-badge {
-  position: absolute;
-  top: -6px;
-  right: -6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 999px;
-  border: 2px solid var(--color-bg);
-  box-sizing: content-box;
-  background: #3a3a3a;
-  color: var(--color-fg);
-  font-size: 10px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
   line-height: 1;
-  font-family: var(--font-time, inherit);
   font-variant-numeric: tabular-nums;
 }
 /* In the Trash the title reads "Projects › Trash"; "Projects" is the way back. */
