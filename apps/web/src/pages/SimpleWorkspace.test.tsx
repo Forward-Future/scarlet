@@ -22,7 +22,7 @@ import { usePlayerStore } from "../stores/player";
 import { usePictureMarksStore, type MarkedFrame } from "../stores/pictureMarks";
 import { useShownCutStore } from "../stores/shownCut";
 import { useProjectStore, type ProjectData } from "../stores/project";
-import { resetShortcutsStore, useShortcutsStore } from "../stores/shortcuts";
+import { OPEN_SETTINGS_BINDING, resetShortcutsStore, shortKeyLabel, useShortcutsStore } from "../stores/shortcuts";
 import { useSkillsStore } from "../stores/skills";
 import { draftInserter, useUiStore, type AgentContext } from "../stores/ui";
 import { SimpleWorkspace } from "./SimpleWorkspace";
@@ -4994,7 +4994,7 @@ it("keeps Back, the model selector, a compact Media icon and ⋯ in the chat hea
   expect(moreButton().getAttribute("aria-description")).toBeNull();
   await openMenu();
   expect(container.querySelector('[role="menu"] .simple-menu-project')?.textContent).toBe(data.project.name);
-  expect(menuItems()).toEqual(["Export", "Learnings", "Transcript", "Transitions", "Project settings", "App settings", "Updates"]);
+  expect(menuItems()).toEqual(["Export", "Learnings", "Transcript", "Transitions", "Project settings", `App settings${shortKeyLabel(OPEN_SETTINGS_BINDING)}`, "Updates"]);
   expect(container.querySelector('[role="menu"] .menu-dot')).toBeNull();
   await click(menuItem("Transitions"));
   expect(container.querySelector('[role="dialog"][aria-label="Transitions"]')).not.toBeNull();
@@ -5197,6 +5197,9 @@ it("closes the Transcript on one Esc from its search field once the field is emp
   await click(editRows()[1]!);
   await act(async () => {});
   await openTranscript();
+  await openMenu();
+  expect(menuRow("Hide transcript").querySelector(".menu-value")).toBeNull();
+  await click(moreButton());
   await act(async () => field().focus());
   await esc();
   expect([!!editPanel(), !!transcript()]).toEqual([false, true]);
@@ -8045,7 +8048,8 @@ it("gives Space back to the player after a row of the menu is clicked", async ()
   expect(await spaceWhilePaused()).toBe(true);
   // Chosen with the keyboard, a row hands focus back to ⋯, and Tab goes on from there. Esc on the open menu does too.
   await click(more);
-  await click(menuItem("Hide transcript"));
+  expect(menuRow("Hide transcript").querySelector(".menu-value")?.textContent).toBe("Esc");
+  await click(menuRow("Hide transcript"));
   expect(document.activeElement).toBe(more);
   await click(more);
   await press("Escape");

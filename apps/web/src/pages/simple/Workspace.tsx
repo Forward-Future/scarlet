@@ -3893,7 +3893,8 @@ export function Workspace() {
           reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0}>
           <SimpleHeader projectName={current.project.name} importing={importing} importFailed={importFailed}
             threadInput={conversation ? conversationQuestion ? "answer" : "reply" : replyThread ? activeAskedTask ? "answer" : "reply" : undefined} menuSays={menuSays} toLearn={toLearn}
-            transcript={transcript} setTranscript={setTranscript} setPanel={setPanel} openLearnings={() => { setLearnFocus(undefined); setPanel("learnings"); }}
+            transcript={transcript} escClosesTranscript={escClosesTranscript && !hasMarkedRange} setTranscript={setTranscript}
+            setPanel={setPanel} openLearnings={() => { setLearnFocus(undefined); setPanel("learnings"); }}
             exportReady={exportReady} />
           {sampleProject && !notesMode && <SampleProjectStart key={current.id} notice={notice} local={local}
             firstProject={projectListReady && projectListCount === 1} />}

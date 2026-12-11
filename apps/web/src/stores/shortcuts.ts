@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { desktop, isDesktop, type SavedShortcuts } from "../lib/desktop";
-import { bindingTokens, isMacPlatform, parseBinding, REPORT_PROBLEM_BINDING } from "../lib/shortcutLabels";
-export { bindingTokens, isMacPlatform, REPORT_PROBLEM_BINDING, shortKeyLabel } from "../lib/shortcutLabels";
+import { bindingTokens, isMacPlatform, OPEN_SETTINGS_BINDING, parseBinding, REPORT_PROBLEM_BINDING } from "../lib/shortcutLabels";
+export { bindingTokens, isMacPlatform, OPEN_SETTINGS_BINDING, REPORT_PROBLEM_BINDING, shortKeyLabel } from "../lib/shortcutLabels";
 
 export type ShortcutPresetId = "default" | "jkl";
 
@@ -147,7 +147,7 @@ export function shortcutLabel(id: ShortcutActionId, stepBackMs: number) {
 }
 
 export const FIXED_SHORTCUTS: FixedShortcut[] = [
-  { id: "openSettings", keys: ["Mod", ","], what: "Open Settings", where: "Everywhere", inModal: true },
+  { id: "openSettings", keys: OPEN_SETTINGS_BINDING.split("+"), what: "Open Settings", where: "Everywhere", inModal: true },
   { id: "reportProblem", keys: REPORT_PROBLEM_BINDING.split("+"), what: "Report a problem", where: "Everywhere", inModal: true },
   { id: "selectAll", keys: ["Mod", "A"], what: "Select all projects", where: "Projects", inModal: true },
   { id: "findInSkill", keys: ["Mod", "F"], what: "Find in skill", where: "Skill Editor", inModal: true },
@@ -165,7 +165,7 @@ export const RESERVED_BINDINGS = new Set([
   "Enter",
   "Tab",
   "?",
-  "Mod+,",
+  OPEN_SETTINGS_BINDING,
   REPORT_PROBLEM_BINDING,
   "Mod+A",
   "Mod+C",

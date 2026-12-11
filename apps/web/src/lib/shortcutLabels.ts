@@ -1,3 +1,4 @@
+export const OPEN_SETTINGS_BINDING = "Mod+,";
 export const REPORT_PROBLEM_BINDING = "Mod+Shift+B";
 
 /** True on macOS browsers and webviews. */
