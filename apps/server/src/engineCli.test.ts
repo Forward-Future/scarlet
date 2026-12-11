@@ -140,3 +140,65 @@ it("sends web imports to the existing engine downloader, then waits for the retu
   expect(await run("import", address, "--project=p")).toMatchObject({ media: [{ mediaId: "take", status: "ready" }] });
   expect(paths).toContain("/api/projects/p/media/import");
 });
+
+it("requires one explicit project and output for an export, except when asking for help", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  vi.stubEnv("SCARLET_PROJECT", "prj_unrelated");
+  for (const args of [
+    ["export"], ["export", "--out=Movie.mp4"], ["export", "--project=p"],
+    ["export", "--project=latest", "--out=Movie.mp4"], ["export", "--project=p", "--out= "],
+    ["export", "--project=p", "--out=a.mp4", "--out=b.mp4"], ["export", "--project=p", "--out=a.mp4", "b.mp4"],
+    ["status", "--project=p", "--out=Movie.mp4"], ["tool", "render_request", "--project=p", "--out=Movie.mp4"],
+  ]) expect(() => parseEngineCliArgs(args)).toThrow();
+  output.length = 0;
+  await runEngineCli(["export", "--help"]);
+  expect(output).toEqual([expect.stringContaining("export --project ID --out")]);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("reports the engine's refusal when the operator has not enabled exports", async () => {
+  start();
+  const { project } = await run("create", "Private");
+  await expect(run("export", "--project", project.id, "--out", "Private.mp4")).rejects.toThrow("--export-dir");
+  expect(output).toEqual([]);
+});
+
+it("prints one matching export receipt after the engine's progress whitespace", async () => {
+  mkdirSync(data);
+  writeFileSync(join(data, "access-token"), "private", { mode: 0o600 });
+  const receipt = { projectId: "prj_film", version: "v1", renderId: "rnd_1", out: "Final cut.mp4" };
+  const fetch = vi.fn(async (input: string, init: RequestInit) => {
+    expect(input).toBe("http://127.0.0.1:4000/api/projects/prj_film/headless-export");
+    expect(new Headers(init.headers).get("Authorization")).toBe("Bearer private");
+    expect(init).toMatchObject({ method: "POST", redirect: "error" });
+    expect(JSON.parse(String(init.body))).toEqual({ out: receipt.out });
+    return new Response("   " + JSON.stringify(receipt), { headers: { "Content-Type": "application/json" } });
+  });
+  vi.stubGlobal("fetch", fetch);
+  expect(await run("--project=prj_film", "export", "--out", receipt.out)).toEqual(receipt);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("does not print or retry a failed, truncated or mismatched export receipt even on HTTP 200", async () => {
+  mkdirSync(data);
+  writeFileSync(join(data, "access-token"), "private", { mode: 0o600 });
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const receipt = { projectId: "p", version: "v1", renderId: "rnd_1", out: "Movie.mp4" };
+  const invalid = [
+    "  ", '  {"projectId":"p"', "null", "{}",
+    ...[{ projectId: "different" }, { out: "Other.mp4" }, { version: undefined }, { renderId: undefined },
+      { version: {} }, { renderId: 1 }, { version: " " }, { renderId: " " }].map(change => JSON.stringify({ ...receipt, ...change })),
+  ];
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ error: { message: "The export was interrupted." } }));
+  vi.stubGlobal("fetch", fetch);
+  const save = () => run("export", "--out=Movie.mp4", "--project=p");
+  await expect(save()).rejects.toThrow("The export was interrupted.");
+  expect(output).toEqual([]);
+  for (const body of invalid) {
+    fetch.mockResolvedValueOnce(new Response(body, { headers: { "Content-Type": "application/json" } }));
+    await expect(save()).rejects.toThrow(/not confirmed/i);
+    expect(output).toEqual([]);
+  }
+  expect(fetch).toHaveBeenCalledTimes(1 + invalid.length);
+});

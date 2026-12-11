@@ -85,7 +85,7 @@ async function ready() {
 
 it("prints its usage for help, and refuses a command it doesn't have", async () => {
   await engine("help");
-  expect(out.join("\n")).toMatch(/^scarlet-engine <command> \[options\]\n\n {2}serve {3}\[--port 4000\] \[--data \.\/data\] \[--solo \| --headless \[--import-dir DIR\]\]/);
+  expect(out.join("\n")).toMatch(/^scarlet-engine <command> \[options\]\n\n {2}serve {3}\[--port 4000\] \[--data \.\/data\] \[--solo \| --headless \[--import-dir DIR\] \[--export-dir DIR\]\]/);
   expect(exits).toEqual([]);
   vi.resetModules();
   out.length = 0;
@@ -274,7 +274,8 @@ it("serves headless on loopback: a local client with the token on disk imports f
 });
 
 it("refuses a headless start it can't keep to the operator's folder", async () => {
-  for (const args of [["--headless", "--solo"], ["--headless", directory], ["--headless", "--import-dir"], ["--import-dir", directory], ["--headless", "--import-dir", join(directory, "missing")]]) {
+  for (const args of [["--headless", "--solo"], ["--export-dir", directory], ["--headless", "--export-dir"],
+    ["--headless", "--export-dir", join(directory, "missing")], ["--headless", directory], ["--headless", "--import-dir"], ["--import-dir", directory], ["--headless", "--import-dir", join(directory, "missing")]]) {
     vi.resetModules();
     err.length = 0;
     process.exitCode = undefined;

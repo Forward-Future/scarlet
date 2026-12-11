@@ -2,7 +2,7 @@
 /**
  * scarlet-engine — one executable for everything that is not the UI:
  *
- *   scarlet-engine serve [--port 4000] [--data ./data] [--solo | --headless [--import-dir DIR]]
+ *   scarlet-engine serve [--port 4000] [--data ./data] [--solo | --headless [--import-dir DIR] [--export-dir DIR]]
  *   scarlet-engine cli <command> [options]
  *   scarlet-engine mcp [--server URL] [--token-file PATH] [--project ID|latest] [--data DIR] [...]
  *
@@ -43,18 +43,19 @@ function parseArgs(argv: string[]) {
 
 const HELP = `scarlet-engine <command> [options]
 
-  serve   [--port 4000] [--data ./data] [--solo | --headless [--import-dir DIR]]
+  serve   [--port 4000] [--data ./data] [--solo | --headless [--import-dir DIR] [--export-dir DIR]]
           Run the headless Scarlet engine (default command).
           --solo   loopback only, print SCARLET_READY {...} when up (the desktop app).
           --headless  run with no desktop app on 127.0.0.1 only: clients use the access token,
                       and import only files inside --import-dir DIR (none without it).
+          --export-dir DIR  allow cli export to save new MP4 files in this folder only.
   cli     <command> [options]
           Run a single command against a local engine. Use cli --help for commands.
   mcp     [--server URL] [--token-file PATH] [--project ID|latest] [--data DIR] [--task ID] [--agent X] [--model M] [--workdir DIR]
           Run the Scarlet MCP server over stdio (what AI CLIs connect to). Defaults to the running Scarlet desktop app and its latest project.
 
 Environment: SCARLET_PORT, SCARLET_DATA, SCARLET_SKILLS_SEED,
-             SCARLET_HEADLESS=1 and SCARLET_IMPORT_DIR (the same as --headless and --import-dir),
+             SCARLET_HEADLESS=1, SCARLET_IMPORT_DIR, SCARLET_EXPORT_DIR,
              SCARLET_HOST (bind address, default 127.0.0.1),
              OPENAI_API_KEY, ELEVENLABS_API_KEY, ELEVENLABS_TRANSCRIPTION_MODEL (transcription),
              FFMPEG_PATH / FFPROBE_PATH,
@@ -109,6 +110,7 @@ async function runServe(argv: string[]) {
   const solo = args.solo === true;
   const headless = args.headless === true || process.env.SCARLET_HEADLESS === "1";
   let importDir: string | undefined;
+  let exportDir: import("./headless.js").HeadlessOptions["exportDir"];
   try {
     if (args.headless !== undefined && args.headless !== true) throw new Error("--headless takes no value. Use --import-dir DIR to choose a folder.");
     if (headless && solo) throw new Error("--headless runs the engine without the desktop app. Leave out --solo.");
@@ -116,6 +118,10 @@ async function runServe(argv: string[]) {
     const folder = headless ? args["import-dir"] ?? process.env.SCARLET_IMPORT_DIR : undefined;
     if (folder === true || folder === "") throw new Error("--import-dir needs a folder.");
     if (folder) importDir = importFolder(folder);
+    if (args["export-dir"] !== undefined && !headless) throw new Error("--export-dir requires --headless.");
+    const output = headless ? args["export-dir"] ?? process.env.SCARLET_EXPORT_DIR : undefined;
+    if (output === true || output === "") throw new Error("--export-dir needs a folder.");
+    if (output) exportDir = (await import("./services/headlessOutput.js")).outputFolder(output);
   } catch (err) {
     console.error((err as Error).message);
     process.exitCode = 2;
@@ -155,7 +161,7 @@ async function runServe(argv: string[]) {
     skillsSeedDir,
     sampleDir,
     desktopPid: solo ? process.ppid : undefined,
-    headless: headless ? { importDir } : undefined,
+    headless: headless ? { importDir, exportDir } : undefined,
     prepareSourceProxies: true,
     backgroundCheckpoints: true,
     // A server operator must opt in. Do not change the desktop library’s saved reporting preference.
@@ -197,6 +203,7 @@ async function runServe(argv: string[]) {
     console.log(`  transcription: ${settings.transcription.provider}`);
     console.log(`  access token:  ${ctx.paths.accessToken} (agent host / MCP: --token-file)`);
     if (headless) console.log(`  import folder: ${importDir ?? "none, so imports are refused"}`);
+    if (headless) console.log(`  export folder: ${exportDir?.root ?? "none, so exports are refused"}`);
     if (headless && process.env.SCARLET_HOST) console.log(`  SCARLET_HOST ${process.env.SCARLET_HOST} is ignored: a headless engine listens on 127.0.0.1 only.`);
     logReady(info.port);
   }) as Server;

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
-import { copyFile, open, realpath, rm, stat, utimes } from "node:fs/promises";
+import { copyFile, open, realpath, rm, stat, utimes, type FileHandle } from "node:fs/promises";
 import { dirname } from "node:path";
 import { promisify } from "node:util";
 import { clip, humanDuration } from "../logText.js";
@@ -27,17 +27,18 @@ type CopyOptions = {
  * meanwhile (2026-11-07). Here the copy flushes what it has written every 64 MB, so another flush waits for that
  * much at most.
  *
- * The copy keeps the source's times, as the platform copy does.
+ * Copies by path keep the source's times, as the platform copy does. A caller that has already opened
+ * and checked the files may pass fresh handles. It retains ownership of both handles.
  */
-export async function steadyCopy(source: string, destination: string, signal?: AbortSignal,
+export async function steadyCopy(source: string | FileHandle, destination: string | FileHandle, signal?: AbortSignal,
   options: CopyOptions = {}): Promise<void> {
   const flushEvery = options.flushEvery ?? FLUSH_EVERY;
-  const input = await open(source, "r");
+  const input = typeof source === "string" ? await open(source, "r") : source;
   try {
     let remaining = options.checkSpace ? (await input.stat()).size : 0;
     await options.checkSpace?.(remaining);
     signal?.throwIfAborted();
-    const output = await open(destination, "w");
+    const output = typeof destination === "string" ? await open(destination, "w") : destination;
     try {
       const buffer = Buffer.allocUnsafe(options.chunk ?? CHUNK);
       let unflushed = 0;
@@ -64,13 +65,14 @@ export async function steadyCopy(source: string, destination: string, signal?: A
       }
       await output.datasync();
     } finally {
-      await output.close();
+      if (typeof destination === "string") await output.close();
     }
+    if (typeof destination !== "string") return;
     // Seconds as a number carry the time to a quarter of a microsecond. A Date would round it to the millisecond.
     const { atimeNs, mtimeNs } = await input.stat({ bigint: true });
     await utimes(destination, Number(atimeNs) / 1e9, Number(mtimeNs) / 1e9);
   } finally {
-    await input.close();
+    if (typeof source === "string") await input.close();
   }
 }
 
