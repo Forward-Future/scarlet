@@ -6,6 +6,8 @@ Settings → Advanced → Alpha features includes **Project tabs and grid** (202
 
 Search settings sits under the Settings title in the sidebar. ⌘F on Mac or Ctrl+F focuses it. As the editor types, matches and their sections take the place of the section list. A click or ↑/↓ and Enter opens the section and briefly outlines the match. Esc clears the search and restores the list without leaving Settings.
 
+Settings → General → Review bar starts on. The editor can hide it or choose the color of the line marking motion graphics, B-roll and other assets. The choices are Lavender (default), Sage and Sky. Hiding the bar hides the color picker and keeps the chosen color. Both preferences stay on this computer.
+
 Settings → General → Prompt suggestions is on by default. Turn it off to stop suggestions after Scarlet replies. Tab puts a suggestion in the message box for review. Typing dismisses it.
 
 Settings → Shortcuts and keyboard help list **Report a problem** under the fixed shortcuts available everywhere. Use **⌘⇧B** on Mac or **Ctrl+Shift+B** on Windows and Linux. [Report a problem](report-a-problem.md) covers the form and its optional logs.

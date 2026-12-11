@@ -9,6 +9,7 @@ import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { appliedReviewChange, makeTimeMap, planPlaybackSegments, timelineDuration, type Change, type CutAssessment, type Note, type TimeRange } from "@scarlet/timeline";
 import { filterBranchReview, editRevisionCount, isAddRequest, isAsideTask, fullRenderContext, isProjectEditTask, isRejectRequest, mapSpotAcrossTimelines, matchesEdit, locatedSpot, requestText, taskSpotRange, threadEditList, type EditRef, type LearningDecision, type Task, type ThreadEdit } from "@scarlet/shared";
+import { reviewBarMarks } from "../../components/review/reviewBarMarks";
 import { useReviewed, useRevising } from "../../components/review/threadEditState";
 import { QueueInChat, useRewordingHold, type QueuedRequest } from "../../components/chat/QueueInChat";
 import { useEditPreviewCheckpoint } from "./useEditPreviewCheckpoint";
@@ -141,6 +142,7 @@ export function Workspace() {
   const { head, timeline } = useShownCut();
   const fps = current.project.settings.fps;
   const approve = useProjectStore(s => s.approve);
+  const showReviewBar = useUiStore(s => s.showReviewBar);
   const setupOpen = useUiStore(s => s.agentSetupOpen);
   const openDraft = useUiStore(s => s.openDraft);
   const uploads = useUploader(current.id);
@@ -230,6 +232,7 @@ export function Workspace() {
   // box to be aimed at what's open again.
   const [aimAgain, setAimAgain] = useState(0);
   // The request the editor went to, and an edit of it waiting to play once its markers load.
+  const [barTarget, setBarTarget] = useState<{ threadId: string; edit: EditRef; part?: TimeRange }>();
   const [focus, setFocus] = useState<{ threadId: string; changeId?: string; spot?: number; single?: boolean; paused?: boolean }>();
   // The list each request has open in the chat: every edit, or just the ones that need the editor. ↑ and ↓ read it.
   // They are kept across a restart, so the chat comes back as the editor left it.
@@ -998,6 +1001,7 @@ export function Workspace() {
     setAimAgain(n => n + 1);
   }
   function openEdit(thread: Thread, ref: EditRef, from?: string, single?: boolean) {
+    setBarTarget(undefined);
     const paused = openingPaused.current;
     const railRow = rail.view().findForEdit(thread.id, ref);
     clearSpotlightIfOutside(railRow);
@@ -1317,6 +1321,9 @@ export function Workspace() {
   const savedResult = useReviewTimeline(current.id, resultVersion, timeline).timeline;
   // Keep (K) records that the edit was reviewed and moves on to the next flagged edit that hasn't been; Revise (R) changes this one.
   const reviewingEdit = shownEdit && shownChange && focusThread ? shownEdit : undefined;
+  const barSelection = barTarget && barTarget.threadId === focusThread?.id && reviewingEdit
+    && editKey(barTarget.edit) === editKey(reviewingEdit) ? barTarget : undefined;
+  const selectedPart = barSelection?.part;
   const threadEdits = threadTimeline.edits;
   // The column's row for what is open.
   const openRailRow = (reviewingEdit && focusThread ? railView.findForEdit(focusThread.id, reviewingEdit) : undefined)
@@ -1589,6 +1596,7 @@ export function Workspace() {
     : shownEdit?.rejected ? focusAround(shownEdit.at !== undefined ? { start: shownEdit.at, end: shownEdit.at } : shownEdit.range, cutDuration ?? 0, "Rejected", { tone: "kept" })
     // Any other edit is drawn for what it did: a sound fix or a zoom keeps its footage, so After plays it.
     // A doubt Scarlet left is the passage it asks the editor to look at or hear: amber, as what waits on them is.
+    : selectedPart ? focusAround(selectedPart, cutDuration ?? 0, shownEdit?.label, { key: `part:${selectedPart.start}` })
     : reviewRange ? focusAround(reviewRange, cutDuration ?? 0, "Check", { tone: "check" })
     // A moment is drawn across all of its edits, as it plays.
     : editLine ? editUndecided ? { ...editLine, undecided: true } : editLine
@@ -2059,13 +2067,23 @@ export function Workspace() {
     return { edit: { changeId: edit.changeId, spot: edit.spot, ...(threadTimeline.single && { single: true }) },
       ...(named && { name: threadTimeline.selectedMoment ? `${threadTimeline.selectedMoment.edits.length} edits` : tagOf(named) }) };
   };
+  const latestActions = useRef(actions);
+  latestActions.current = actions;
+  const overview = useMemo(() => showReviewBar && timeline && timeline.version === head
+    ? reviewBarMarks({ timeline, media, threads: ordered, reviews: backgroundReview, open: (thread, edit, part) => {
+        latestActions.current.openEdit(thread, edit, undefined, true);
+        setBarTarget({ threadId: thread.id, edit, part });
+      } })
+    : undefined, [showReviewBar, timeline, head, media, ordered, backgroundReview]);
+  // The red mark picks one decision, even when its row groups several edits or is already in Done.
+  const reviewingMark = !!barSelection && !!overview?.some(m => m.edit && editKey(m.edit) === editKey(barSelection.edit));
   /** Keep: a combined row of the column keeps every edit under it. */
   function keepShown() {
     if (!reviewingEdit || !focusThread) return;
-    // Already-kept edits and safe edits already in Done have nothing left to keep.
+    // A card opened from Done itself still has no Keep.
     const railRow = !openMoment ? rail.view().findForEdit(focusThread.id, reviewingEdit) : undefined;
-    if (railRow?.section === "done" || railRow?.section === "low" || !!openMoment) { closeEdit(); return; }
-    const kept = railRow;
+    if (!reviewingMark && (railRow?.section === "done" || railRow?.section === "low" || !!openMoment)) { closeEdit(); return; }
+    const kept = reviewingMark ? undefined : railRow;
     // K reaches the log as a bare key, and the button as "Keep": this says which edit was kept.
     appLog("action", "keep-edit", { edit: shownIndex + 1, of: threadEdits.length, change: reviewingEdit.changeId, flagged: !!reviewingEdit.check || undefined });
     // A combined row across requests keeps all of its underlying edits together.
@@ -2078,7 +2096,7 @@ export function Workspace() {
         } else byThread.set(member.threadId, [member.edit]);
       }
     } else {
-      byThread.set(focusThread.id, editsByRow[shownRow] ?? [reviewingEdit]);
+      byThread.set(focusThread.id, reviewingMark ? [reviewingEdit] : editsByRow[shownRow] ?? [reviewingEdit]);
     }
     const primaryEdits = byThread.get(focusThread.id) ?? [];
     const primaryFresh = notYetKept(current.id, focusThread.id, primaryEdits);
@@ -2108,11 +2126,13 @@ export function Workspace() {
         projectId: current.id, branch: activeBranch, branchId: current.project.branchId,
         threadId: focusThread.id,
         refs: primaryFresh,
+        ...(reviewingMark && { reviewBar: { part: selectedPart } }),
         ...(extraParts.length > 0 && { extraParts }),
         ...undone,
       });
     }
-    moveOnFromShown();
+    if (reviewingMark) closeEdit();
+    else moveOnFromShown();
   }
   /** Next row in the edits column after keeping the open edit. */
   function nextRailAfterKeep(): UnifiedRailRow | undefined {
@@ -2170,8 +2190,6 @@ export function Workspace() {
   // taken back opens its edit again, where it waits on the editor.
   const threadsNow = useRef(threads);
   threadsNow.current = threads;
-  const latestActions = useRef(actions);
-  latestActions.current = actions;
   // A call's Keep or Reject edit is taken back on the pass as it waits now: the call waits on the editor again, or is
   // decided as it was before, and opens on its card. A pass that has gone in holds every cut of it, so ⌘Z says why instead.
   const takeBackCall = async (step: CallStep) => {
@@ -2229,7 +2247,11 @@ export function Workspace() {
     // A Keep, Add or Reject edit moved or closed the card: taken back, the card goes back to the edit it was about.
     const opened = step?.kind === "keep" ? step : step?.kind === "revision" && step.edit && step.threadId ? { threadId: step.threadId, edit: step.edit } : undefined;
     const thread = opened && threadsNow.current.find(t => t.id === opened.threadId);
-    if (opened && thread) latestActions.current.openEdit(thread, opened.edit, undefined, opened.edit.single);
+    if (opened && thread) {
+      const restored = step?.kind === "keep" ? step.reviewBar : undefined;
+      latestActions.current.openEdit(thread, opened.edit, undefined, !!restored || opened.edit.single);
+      if (restored) setBarTarget({ threadId: thread.id, edit: opened.edit, part: restored.part });
+    }
   };
   useUndoShortcut(workspaceActive, current.id, undoKeys);
   const undoFoot = <UndoError projectId={current.id} />;
@@ -2408,15 +2430,15 @@ export function Workspace() {
   const answerEdit = !editAsks || !focusThread ? undefined
     : () => settleAim.current("take");
   const openEditRow = reviewingEdit && focusThread ? railView.findForEdit(focusThread.id, reviewingEdit) : undefined;
-  // Safe edits are already applied in Done — they never offer Keep (or Unkeep).
-  const editAppliedInDone = !!reviewingEdit && !!focusThread && (
+  // Opening a pending red mark offers Keep on the existing card, including for automatically applied edits.
+  const editAppliedInDone = !reviewingMark && !!reviewingEdit && !!focusThread && (
     openEditRow ? openEditRow.section === "low" || (openEditRow.section === "done" && !!openEditRow.safeEdit)
       : hereStop?.place === "optional" || (!reviewingEdit.check && !reviewingEdit.marker
         && !decidedCallEditKeys.has(editKey(reviewingEdit))
         && !(shownChange && (shownChange.appliedReview || shownChange.approvedSpots)))
   );
   // Keep on an edit that is already Done's has nothing left to keep, so the card doesn't offer it there.
-  const editAlreadyKept = !editAppliedInDone && !!reviewingEdit && !!focusThread && (!openMoment || reviewed(reviewingEdit))
+  const editAlreadyKept = !reviewingMark && !editAppliedInDone && !!reviewingEdit && !!focusThread && (!openMoment || reviewed(reviewingEdit))
     && openEditRow?.section === "done";
   const editCard = reviewingEdit && !reviewingEdit.rejected && shownChange && focusThread && (!editSentBack || !!editAsks)
     ? <AppliedEditCard projectId={current.id} focusThread={focusThread} reviewingEdit={cardEdit ?? reviewingEdit}
@@ -3801,7 +3823,7 @@ export function Workspace() {
             list={listOf(thread.id)}
             askingRowKey={askedInfo?.rowKey} showStages={conversation?.id === thread.id}
             conversationFocus={conversation?.id === thread.id ? conversations.focus : undefined}
-            reportReviewMarkers={showOtherFlags && thread.id !== focusThread?.id && thread.id !== passThread?.id
+            reportReviewMarkers={showReviewBar || (showOtherFlags && thread.id !== focusThread?.id && thread.id !== passThread?.id)
               ? reportReviewMarkers : undefined} />
         </div>
       ))
@@ -3929,6 +3951,7 @@ export function Workspace() {
           {/* An applied cut plays on the version before it, where the working cut's times don't hold, and a suggestion's
               dots are all its own: neither has dots beside its band. */}
           <CutPreview simple={{ markReview, seekFromMessage, typedTimes, displayClock, expandedCut, hasTopHeader: notesMode,
+            reviewBarMarks: onWorkingClock || displayClock || expandedCut || previewVersion === head ? overview : undefined,
             notice: notesMode ? <NoteSavedNotice saved={noteSaved} boxBusy={written || speaking || !!rewordingItem} onEditInstead={saved => void editInsteadOfNote(saved)} onBackToEdit={backToVideo} onDone={() => setNoteSaved(undefined)} />
               : afterFallback && !source ? <div className="cut-fallback-notice" role="status">
                 <span>{afterSource?.version === head
@@ -3961,7 +3984,7 @@ export function Workspace() {
                 ? { key: callPlaybackKey(listening.index, callTimeline.version), start: audition.start, side: listening.side,
                   beforeWindow: preparedCall?.before.window, afterWindow: preparedCall?.after.window,
                   beforeFile: preparedCall?.before.file, afterFile: preparedCall?.after.file } : undefined,
-            onGap: hearInBefore, onBand, cutAdjust, onPick: pickPoint, onRange: markRange, holdPassage: cutWaits, reviewRange,
+            onGap: hearInBefore, onBand, cutAdjust, onPick: pickPoint, onRange: markRange, holdPassage: cutWaits, reviewRange: selectedPart ?? reviewRange,
             questionPassage: activeQuestionSpot ? { key: `${activeQuestionSpot.taskId}:${activeQuestionSpot.range.start}-${activeQuestionSpot.range.end}:${activeQuestionSpot.take}`, range: activeQuestionSpot.range } : undefined,
             ...(openContinuousBroll && { editSection: { range: openContinuousBroll.range, beforeChange: openContinuousBroll.beforeChange } }), heard: heardPick, quiet: quietOpen, versions: versionsShown, onVersionSwitched: () => { setFocus(undefined); } }} threadView={playerView}
             workingCache={workingCache} draftVersion={previewVersion} draft={previewTimeline}

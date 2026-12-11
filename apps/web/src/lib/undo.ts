@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { useProjectStore } from "../stores/project";
 import { ScarletApiError, type EditRef, type Task } from "@scarlet/shared";
-import type { Change } from "@scarlet/timeline";
+import type { Change, TimeRange } from "@scarlet/timeline";
 import { appLog, errorName } from "./appLog";
 import { api, errorMessage } from "./client";
 import { editKey, unkeepEdits, type KeptRef } from "./keptEdits";
@@ -23,6 +23,8 @@ export type UndoStep = {
   name?: string;
 } & ({
   kind: "keep";
+  /** Restore the card opened from a red mark, including the part of a grouped edit that was clicked. */
+  reviewBar?: { part?: TimeRange };
   /** "Keep", or "Done" for a spot marked for the editor. */
   word: "Keep" | "Done";
   threadId: string;

@@ -250,6 +250,7 @@ export interface SaveCutChoicesBody {
   toVersion: string;
   choices: Array<{ index: number; choice: CutChoice["choice"] }>;
   applyWhenDone?: boolean;
+  byTool?: true;
 }
 
 /** Forward choices sent against a replaced pass onto its live successor, keeping newer decisions intact. */
@@ -303,7 +304,7 @@ function forwardChoicesToLivePass(ctx: Ctx, user: User, change: Change, body: Sa
       : body.applyWhenDone === false && change.applyWhenDone && change.applyWhenDone.at === live.applyWhenDone?.at ? false : undefined;
     if (!decided.size && schedule === undefined) return live;
     return saveCutChoices(ctx, user, live, { fromVersion: live.fromVersion, toVersion: live.toVersion,
-      choices: [...choices].map(([index, choice]) => ({ index, choice })), applyWhenDone: schedule });
+      choices: [...choices].map(([index, choice]) => ({ index, choice })), applyWhenDone: schedule, byTool: body.byTool });
   }
   throw conflict("cut_review_moved", "This pass has changed since. Open the call again from Needs review.");
 }
@@ -322,19 +323,22 @@ export function saveCutChoices(ctx: Ctx, user: User, change: Change, body: SaveC
     throw conflict("cut_review_stale", "This pass isn’t waiting on your calls any more.");
   const review = prepareCutReview(ctx, change).review;
   if (!review) throw badRequest("cuts_unsupported", "This edit has no individual cuts.");
+  const previous = new Map(change.cutChoices?.map(c => [c.index, c]));
   const byIndex = new Map<number, CutChoice>();
   for (const { index, choice } of body.choices) {
     const removed = review.cuts[index]?.removed;
     if (!removed) throw badRequest("wrong_cut", `This proposal has no cut ${index}.`);
-    byIndex.set(index, { index, start: removed.start, end: removed.end, choice });
+    // Both callers send a full snapshot. Unchanged calls retain whoever made the original decision.
+    const prior = previous.get(index);
+    const automatic = prior?.choice === choice ? prior.automatic : body.byTool;
+    byIndex.set(index, { index, start: removed.start, end: removed.end, choice, ...(automatic && { automatic }) });
   }
   const applyWhenDone = body.applyWhenDone === undefined ? change.applyWhenDone
-    : body.applyWhenDone ? change.applyWhenDone ?? { userId: user.id, at: now() } : undefined;
+    : body.applyWhenDone ? change.applyWhenDone ?? { userId: user.id, at: now(), ...(body.byTool && { byTool: body.byTool }) } : undefined;
   const saved = saveChange(ctx, { ...change, cutChoices: [...byIndex.values()].sort((a, b) => a.index - b.index), applyWhenDone, error: undefined });
-  const previous = new Map(change.cutChoices?.map(c => [c.index, c.choice]));
   const approved: number[] = [], skipped: number[] = [], cleared: number[] = [];
   for (const [index, { choice }] of byIndex) {
-    if (previous.get(index) === choice) continue;
+    if (previous.get(index)?.choice === choice) continue;
     (choice === "cut" ? approved : skipped).push(index);
   }
   for (const index of previous.keys()) if (!byIndex.has(index)) cleared.push(index);
@@ -582,7 +586,9 @@ export function applyChoicesWhenDone(ctx: Ctx, change: Change): Change | null {
       if (!task || task.id === change.taskId) ctx.db.afterCommit(() => ctx.log(`[review] apply_deferred change=${logId(change.id)} project=${logId(change.projectId)} reason=unsettled remaining=${remaining}`));
       return null;
     }
-    return approveChange(ctx, user, { ...change, applyWhenDone: undefined }, { restoredCuts: keptCuts(change, review), branch: task?.context.branch }).change;
+    return approveChange(ctx, user, { ...change, applyWhenDone: undefined }, {
+      restoredCuts: keptCuts(change, review), branch: task?.context.branch, byTool: change.applyWhenDone?.byTool,
+    }).change;
   } catch (error) {
     ctx.log(`[review] Could not apply ${change.id} when its pass finished: ${error}`);
     // Nobody asked for this one: it stays as it was, for the window to apply or to say why it can't.

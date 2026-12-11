@@ -154,6 +154,17 @@ it("prunes localStorage when the server unkeeps an edit and does not re-send the
   expect(api.keepEdits).not.toHaveBeenCalled();
 });
 
+it("retries an editor Keep after reconnect even when the engine already has a tool Keep", async () => {
+  const threadId = "retry-human-keep";
+  const recorded = [{ id: "chg", kept: [{ spot: 7, threadId, at: "2026-12-01T00:00:00Z", automatic: true }] }] as unknown as Thread["changes"];
+  const send = vi.mocked(api.keepEdits).mockRejectedValueOnce(new Error("offline"));
+  keepEdits("prj", threadId, [{ changeId: "chg", spot: 7 }]);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  window.dispatchEvent(new Event("scarlet:reconnected"));
+  readKept("prj", threadId, recorded);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+});
+
 it("persists a failed Unkeep and retries it automatically when Scarlet reconnects", async () => {
   const settle = () => new Promise(resolve => setTimeout(resolve, 0));
   const recorded = [{ id: "chg", kept: [{ spot: 7, threadId: "retry-unkeep", at: "2026-12-01T00:00:00Z" }] }] as unknown as Thread["changes"];

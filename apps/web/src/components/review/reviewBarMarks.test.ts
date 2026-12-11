@@ -1,0 +1,123 @@
+import { describe, expect, it, vi } from "vitest";
+import { buildThreads, threadTimeline, type ThreadEdit } from "@scarlet/shared";
+import { Change, Transform, makeMediaClip, makeTrack, timelineFromKeepRanges, type MediaAsset } from "@scarlet/timeline";
+import type { LocatedReview } from "../../pages/simple/types";
+import { reviewBarMarks } from "./reviewBarMarks";
+
+const change = Change.parse({ id: "change", projectId: "project", threadId: "request",
+  fromVersion: "old", toVersion: "current", state: "approved", description: "Tighten the interview",
+  author: { type: "agent", name: "Scarlet" }, createdAt: "2026-01-01T00:00:00Z" });
+const human = { type: "human" as const, name: "Ed" };
+const thread = buildThreads({ changes: [change], tasks: [], notes: [] })[0]!;
+const timeline = { ...timelineFromKeepRanges("project", "cam", [{ start: 0, end: 30 }]), version: "current" };
+const edit: ThreadEdit = { changeId: change.id, spot: 0, label: "Punch in", kind: "zoom", previous: [], range: { start: 3, end: 5 } };
+function project(markers: LocatedReview["markers"], saved = change, head = timeline.version) {
+  return { timeline, media: [], threads: [{ ...thread, changes: [saved] }], reviews: new Map<string, LocatedReview>([[thread.id, { head, markers }]]) };
+}
+
+describe("review bar on the working edit", () => {
+  it("uses the current join, not the preview handles or the original footage removed", () => {
+    const cut = { ...change, ops: [{ op: "rippleDelete", start: 10, end: 12 }],
+      timelineEdits: [{ label: "Remove the pause", range: { start: 9, end: 11 } }] };
+    const old = { ...timelineFromKeepRanges("project", "cam", [{ start: 0, end: 32 }]), version: "old" };
+    const saved = { ...timelineFromKeepRanges("project", "cam", [{ start: 0, end: 10 }, { start: 12, end: 32 }]), version: "current" };
+    const next = { ...timelineFromKeepRanges("project", "cam", [{ start: 2, end: 10 }, { start: 12, end: 32 }]), version: "next" };
+    const [placed] = threadTimeline({ ...thread, changes: [cut] }, next, [
+      { version: "old", parent: null }, { version: "current", parent: "old" }, { version: "next", parent: "current" },
+    ], v => v === "old" ? old : saved, 30);
+    expect(placed).toMatchObject({ at: 8 });
+    const open = vi.fn();
+    const marks = reviewBarMarks({ ...project([{ edit: placed! }], cut, next.version), timeline: next, open });
+    expect(marks).toMatchObject([{ kind: "cut", start: 8, label: "Cut · 2.0 s" }]);
+    expect(marks[0]).not.toHaveProperty("end");
+    marks[0]!.open!();
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ id: thread.id }), placed);
+  });
+
+  it("keeps automatically applied edits red until Keep, and restores just that version after undo", () => {
+    const auto = { ...change, autoApplied: true, decidedBy: { type: "scarlet" as const, name: "Scarlet" } };
+    const second = { ...edit, spot: 1, range: { start: 4, end: 6 } };
+    const data = project([{ edit }, { edit: second, state: "check" }], auto);
+    expect(reviewBarMarks(data)).toMatchObject([{ kind: "edit", start: 3, end: 5 }, { kind: "edit", start: 4, end: 6 }]);
+    const first = data.reviews.get(thread.id)!.markers[0]!;
+    first.state = "kept";
+    expect(reviewBarMarks(data).map(m => m.edit)).toEqual([second]);
+    first.state = undefined;
+    expect(reviewBarMarks(data).map(m => m.edit)).toEqual([edit, second]);
+    expect(reviewBarMarks(project([{ edit }], { ...change, decidedBy: human }))).toEqual([]);
+    expect(reviewBarMarks(project([{ edit }], { ...change, decidedBy: human, approvedByTool: true }))).toHaveLength(1);
+    expect(reviewBarMarks(project([{ edit: { ...edit, recheck: "later" }, state: "check" }], { ...change, decidedBy: human }))).toHaveLength(1);
+  });
+
+  it("shows only unanswered joins in a pass with explicit decisions, including at the video boundaries", () => {
+    const markers = [0, 5, 30].map((at, spot) => ({ edit: { ...edit, kind: "cut" as const, spot, at },
+      state: spot === 1 ? "kept" as const : undefined }));
+    const pass = { ...change, decidedBy: human,
+      appliedReview: { originalVersion: "old", originalDuration: 33, duration: 30, joins: [] } };
+    expect(reviewBarMarks(project(markers, pass)).map(m => m.start)).toEqual([0, 30]);
+  });
+
+  it("excludes drafts, other heads, manual edits, removed edits, markers and checks that changed nothing", () => {
+    expect(reviewBarMarks(project([{ edit }], { ...change, state: "ready" }))).toEqual([]);
+    expect(reviewBarMarks(project([{ edit }], change, "old"))).toEqual([]);
+    expect(reviewBarMarks(project([{ edit }], { ...change, author: human }))).toEqual([]);
+    expect(reviewBarMarks(project([{ edit: { ...edit, marker: true } }, { edit: { ...edit, rejected: true } },
+      { edit: { ...edit, onlyCheck: true } }, { edit: { ...edit, changeId: "removed" } }]))).toEqual([]);
+  });
+
+  it("keeps one actionable mark when another request raises and then resolves a new check", () => {
+    const data = project([{ edit }]);
+    const other = { ...thread, id: "other", changes: [], flagged: [change] };
+    const flagged = { ...edit, elsewhere: true as const, recheck: "later" };
+    const review: LocatedReview = { head: timeline.version, markers: [{ edit: flagged, state: "check" }] };
+    data.reviews.set(other.id, review);
+    const open = vi.fn();
+    const input = { ...data, threads: [other, ...data.threads], open };
+    const marks = reviewBarMarks(input);
+    expect(marks).toHaveLength(1);
+    marks[0]!.open!();
+    expect(open).toHaveBeenCalledWith(other, flagged);
+    review.markers[0]!.state = "kept";
+    expect(reviewBarMarks(input)).toEqual([]);
+  });
+
+  it("draws separate areas and joins of one decision without filling the gaps", () => {
+    const grouped: ThreadEdit = { ...edit, range: { start: 2, end: 26 }, decision: { members: [edit] },
+      affected: [{ start: 2, end: 4 }, { start: 12, end: 12, kind: "cut", removedSeconds: 1 }, { start: 24, end: 26 }] };
+    const open = vi.fn();
+    const marks = reviewBarMarks({ ...project([{ edit: grouped }]), open });
+    marks[2]!.open!();
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ id: thread.id }), grouped, { start: 24, end: 26 });
+    expect(marks.map(m => [m.kind, m.start, m.end])).toEqual([["edit", 2, 4], ["cut", 12, undefined], ["edit", 24, 26]]);
+    expect(marks[1]!.label).toBe("Cut · 1.0 s");
+    expect(marks.every(m => m.edit === grouped)).toBe(true);
+    expect(reviewBarMarks(project([{ edit: grouped, state: "kept" }]))).toEqual([]);
+  });
+
+  it("tracks visible artwork and B-roll independently of approval, speed, or the presence of a review row", () => {
+    const media: MediaAsset[] = [
+      { id: "cam", kind: "video", name: "Camera", path: "cam.mov" },
+      { id: "gfx", kind: "graphic", name: "Title", path: "title.mov" },
+      { id: "logo", kind: "image", name: "Logo", path: "logo.png" },
+      { id: "roll", kind: "video", name: "B-roll", path: "cutaway.mov" },
+    ];
+    const over = { ...makeTrack("video", "Overlay"), clips: [
+      makeMediaClip("gfx", 0, 4, 3, { speed: 2 }), makeMediaClip("roll", 1, 5, 10),
+      makeMediaClip("cam", 0, 4, 15, { transform: Transform.parse({ scale: .3 }) }),
+      makeMediaClip("logo", 0, 1, 18, { enabled: false }), makeMediaClip("gfx", 0, 3, 20, { opacity: 0 }),
+    ] };
+    const base = timeline.tracks[0]!;
+    const video = { ...timeline, tracks: [{ ...base, clips: [...base.clips, makeMediaClip("logo", 0, 2, 30)] }, over,
+      { ...makeTrack("video", "Hidden"), hidden: true, clips: [makeMediaClip("gfx", 0, 4, 0)] },
+      { ...makeTrack("audio", "Sound"), clips: [makeMediaClip("cam", 0, 16, 0)] },
+    ] };
+    const data = { ...project([{ edit }]), timeline: video, media };
+    expect(reviewBarMarks(data).map(m => m.kind)).toEqual(["asset", "edit", "asset", "asset"]);
+    data.reviews.get(thread.id)!.markers[0]!.state = "kept";
+    expect(reviewBarMarks(data)).toEqual([
+      { kind: "asset", label: "Title", start: 3, end: 5 },
+      { kind: "asset", label: "B-roll", start: 10, end: 14 },
+      { kind: "asset", label: "Logo", start: 30, end: 32 },
+    ]);
+  });
+});

@@ -7,16 +7,16 @@ import { ModelRecovery } from "../../components/agent/ModelRecovery";
 import { MessageAttachments } from "../../components/agent/ComposerAttachments";
 import { ImagePreviewModal } from "../../components/ui/ImagePreviewModal";
 import { RequestMetrics, RunBundle, runEnded, Said, type RunRecovery } from "../../components/review/RunBundle";
-import { editGroups, useReviewed, useRevising, useThreadEdits } from "../../components/review/threadEditState";
+import { editGroups, useReviewState, useRevising, useThreadEdits } from "../../components/review/threadEditState";
 import { Icon } from "../../components/ui/primitives";
 import { TipButton } from "../../components/ui/TipButton";
 import { errorMessage } from "../../lib/client";
 import { createdMixesForRun } from "../../lib/createdMixes";
 import { editNote, editRowTitle } from "../../lib/editKind";
 import { clock as clockLabel, parseTimestamp } from "../../lib/format";
-import { editKey } from "../../lib/keptEdits";
+import { editKey, reviewKey } from "../../lib/keptEdits";
 import { attachmentUrl } from "../../lib/attachmentKinds";
-import { isDialoguePass, isOpenPass, openPass, waitsToPlay } from "../../lib/passCalls";
+import { decidedPassCalls, isDialoguePass, isOpenPass, openPass, waitsToPlay } from "../../lib/passCalls";
 import { aboutOne, aimOf, closingReply, notesStillAsked, threadRuns, waitingToStart, type Run } from "../../lib/requestRuns";
 import { runIsActive, spentLabel } from "../../lib/taskRun";
 import { firstCutDeliveries, isRecheck, isRedo, requestTarget, revisionTarget, threadConversation, type Thread, type ThreadEntry } from "../../lib/threads";
@@ -192,30 +192,27 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
     }
   }, [historyKey, loadTaskEvents]); // eslint-disable-line react-hooks/exhaustive-deps
   const firstCuts = useMemo(() => firstCutDeliveries(thread), [thread]);
-  // A request's list is read again for each new working cut only while it is used: in the chat's view, above the
-  // message box, open, in the edits column, or carrying an edit that asks for a look, which the timeline marks from this
-  // list. Out of view it keeps its last list until it comes back.
+  // The overview needs current positions even for requests that have scrolled out of view.
   const section = useRef<HTMLElement>(null);
   const inView = useNearView(section, ".simple-chat");
-  const asksForALook = useRef(false);
   const { listed, rejected, keptCalls, located, settled: listLoaded, head } = useThreadEdits(projectId, thread, inView || !!passList[0]
-    || !!rail || (!!reportReviewMarkers && asksForALook.current));
-  asksForALook.current = listed.some(edit => !!edit.check);
+    || !!rail || !!reportReviewMarkers);
   const { timeline: shownTimeline } = useShownCut();
   const brollSections = useMemo(() => shownTimeline && listed.some(e => e.kind === "broll")
     ? continuousBrollSections(shownTimeline, media) : undefined, [shownTimeline, media, listed]);
-  const reviewed = useReviewed(projectId, thread);
+  const { reviewed, human } = useReviewState(projectId, thread);
   const revising = useRevising(thread);
   useEffect(() => {
-    if (!reportReviewMarkers || !located) return;
-    const waits = (edit: ThreadEdit) => !!edit.check && !reviewed(edit) && !revising(edit);
-    const reported = located.filter(waits);
-    if (!reported.length) return;
-    const markers = reported.map(edit => ({ edit,
-      state: reviewed(edit) ? "kept" as const : waits(edit) ? "check" as const : undefined }));
+    if (!reportReviewMarkers || !located?.length) return;
+    const { humanCallEditKeys } = decidedPassCalls(thread, located, rejected, keptCalls);
+    const markers = located.map(edit => {
+      const approved = human.has(reviewKey(edit)) || (!edit.recheck && !edit.reviewRef && humanCallEditKeys.has(editKey(edit)));
+      const waiting = !!edit.check && !reviewed(edit) && !revising(edit);
+      return { edit, state: approved ? "kept" as const : waiting ? "check" as const : undefined };
+    });
     reportReviewMarkers(thread.id, { head, markers });
     return () => reportReviewMarkers(thread.id);
-  }, [thread.id, head, located, rejected, reviewed, revising, reportReviewMarkers, rail]);
+  }, [thread, head, located, rejected, keptCalls, human, reviewed, revising, reportReviewMarkers]);
   // A thread with a dialogue pass sums it up on one line instead of listing every cut.
   const waitingPass = openPass(thread, allTasks);
   const pendingPass = !!waitingPass;

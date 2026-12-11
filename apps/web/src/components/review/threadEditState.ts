@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { brollSectionForEdit, isAddRequest, isRejectRequest, matchesEdit, stretchesContiguous, threadEditList, type BrollSection, type EditRef, type KeptCallRanges, type Task, type Thread, type ThreadEdit } from "@scarlet/shared";
 import type { TimeRange } from "@scarlet/timeline";
 import { requestThreadEdits, useThreadEditKey } from "./threadEditRequest";
-import { reviewKey, useKeptEdits } from "../../lib/keptEdits";
+import { reviewKey, useKeepState } from "../../lib/keptEdits";
 import { samePlace } from "../../lib/editMoments";
 import { isActiveTask, isWorkingTask } from "../../lib/taskRun";
 import { useProjectStore } from "../../stores/project";
@@ -130,14 +130,20 @@ export function useAdding(thread: Thread | undefined) {
 
 /** Whether the editor has reviewed an edit: kept here, or decided cut by cut when the pass was applied. */
 export function useReviewed(projectId: string, thread: Thread | undefined) {
-  const kept = useKeptEdits(projectId, thread);
-  return useMemo(() => {
+  return useReviewState(projectId, thread).reviewed;
+}
+
+/** A completed pass settles the list. Only the editor's individual choices settle its red marks. */
+export function useReviewState(projectId: string, thread: Thread | undefined) {
+  const { kept, human } = useKeepState(projectId, thread);
+  const reviewed = useMemo(() => {
     const decided = new Set(thread?.changes.filter(c => c.state === "approved" && (c.appliedReview || c.approvedSpots)).map(c => c.id));
     // A pass decided cut by cut was reviewed as it was applied, not a doubt raised about one of its edits since,
     // nor what a later save asks of a cut it moved.
     return (edit: EditRef & { recheck?: string; reviewRef?: EditRef }) =>
       kept.has(reviewKey(edit)) || (!edit.recheck && !edit.reviewRef && decided.has(edit.changeId));
   }, [kept, thread]);
+  return { reviewed, human };
 }
 
 /**

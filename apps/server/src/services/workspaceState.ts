@@ -924,7 +924,7 @@ function applyEditAction(ctx: Ctx, user: User, projectId: string, body: EditActi
           threadId,
           ...(branchInfo.head && { version: branchInfo.head }),
           edits,
-        });
+        }, "automatic");
         keptCount += res.added;
         if (res.flagged) startDecisionCheck(ctx, projectId, threadId);
       }
@@ -1072,6 +1072,7 @@ function applyEditAction(ctx: Ctx, user: User, projectId: string, body: EditActi
       const res = approveChange(ctx, user, change, {
         spots: body.spots,
         restoredCuts: body.restoredCuts,
+        byTool: true,
         branch: targetBranch,
       });
       return {
@@ -1125,6 +1126,7 @@ function applyEditAction(ctx: Ctx, user: User, projectId: string, body: EditActi
         fromVersion: change.fromVersion,
         toVersion: change.toVersion,
         choices: mergedList,
+        byTool: true,
         ...(body.applyWhenDone !== undefined && { applyWhenDone: body.applyWhenDone }),
       });
 
@@ -1140,6 +1142,7 @@ function applyEditAction(ctx: Ctx, user: User, projectId: string, body: EditActi
         if (!review) throw badRequest("cuts_unsupported", "This pass has no individual cuts to apply.");
         const approved = approveChange(ctx, user, updated, {
           restoredCuts: keptCuts(updated, review),
+          byTool: true,
           branch: targetBranch,
         });
         updated = approved.change;

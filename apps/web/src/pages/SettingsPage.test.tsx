@@ -980,6 +980,36 @@ it("searches across sections without leaving the open page, then reveals the sel
   expect(reveal.mock.instances).toContain(document.activeElement);
 });
 
+it("finds the review bar under General and changes the asset color on this computer", async () => {
+  const save = vi.spyOn(api, "updateSettings");
+  await open("/settings#advanced");
+  await typeInto(settingsSearch(), "asset color");
+  expect(results().map(row => row.textContent)).toEqual(["Review barGeneral"]);
+  await searchKey("Enter");
+  const picker = el.querySelector<HTMLButtonElement>("#review-bar-asset-color")!;
+  expect(el.querySelector("[data-settings-match]")?.contains(picker)).toBe(true);
+  expect(picker.textContent).toBe("Lavender");
+  try {
+    await selectOption(picker, "Sage");
+    expect(useUiStore.getState().reviewBarAssetColor).toBe("#89d2aa");
+    await selectOption(picker, "Sky");
+    expect(picker.textContent).toBe("Sky");
+    expect(useUiStore.getState().reviewBarAssetColor).toBe("#8ab8ed");
+    const toggle = el.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Show review bar"]')!;
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    await act(async () => toggle.click());
+    expect(useUiStore.getState().showReviewBar).toBe(false);
+    expect(el.querySelector("#review-bar-asset-color")).toBeNull();
+    await act(async () => toggle.click());
+    expect(useUiStore.getState().showReviewBar).toBe(true);
+    expect(el.querySelector("#review-bar-asset-color")?.textContent).toBe("Sky");
+    expect(save).not.toHaveBeenCalled();
+  } finally {
+    localStorage.removeItem("scarlet.reviewBarAssetColor");
+    localStorage.removeItem("scarlet.showReviewBar");
+  }
+});
+
 it("finds Image generation by the name of the built-in generator", async () => {
   await open();
   await typeInto(settingsSearch(), "nano banana");

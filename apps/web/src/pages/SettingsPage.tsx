@@ -14,6 +14,7 @@ import { TalkingToYouSettings } from "../components/shell/TalkingToYouSettings";
 import { LinkedDevicesSettings } from "../components/shell/LinkedDevicesSettings";
 import { LocalModelNotice, TranscriptionGuide, useLocalModelStatus, useNeedsCrisperSetup } from "../components/shell/LocalModelNotice";
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
+import { ReviewBarSettings } from "../components/shell/ReviewBarSettings";
 import { RequestsAtOnceSettings } from "../components/shell/RequestsAtOnce";
 import { StorageSettings } from "../components/shell/StorageSettings";
 import { AllMediaSettings } from "../components/shell/AllMediaSettings";
@@ -473,6 +474,7 @@ export function SettingsPage() {
                   <CheckInSettings />
                   <LearningSettings />
                 </SettingsRevision.Provider>
+                <ReviewBarSettings />
                 <ImportExportSettings onChanged={() => setRevision(n => n + 1)} />
               </>
             )}

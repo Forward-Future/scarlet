@@ -108,6 +108,7 @@ function resolveRestoredCutsTarget(
   headTl: Timeline,
   change: Change,
   restoredCuts: number[],
+  byTool?: true,
 ): ResolvedTarget {
   const { head } = project;
   if (change.state !== "ready") throw conflict("cut_review_stale", "This pass has changed since. Open the call again from Needs review.");
@@ -133,7 +134,12 @@ function resolveRestoredCutsTarget(
     const restored = new Set(restoredCuts);
     for (const [i, cut] of review.cuts.entries()) {
       if (i === index) savedChoices.delete(i);
-      else savedChoices.set(i, { index: i, ...cut.removed, choice: restored.has(i) ? "keep" : "cut" });
+      else {
+        const choice = restored.has(i) ? "keep" : "cut";
+        const prior = savedChoices.get(i);
+        const automatic = prior?.choice === choice ? prior.automatic : byTool;
+        savedChoices.set(i, { index: i, ...cut.removed, choice, ...(automatic && { automatic }) });
+      }
     }
     const { change: pending, task } = recheckApprovedCut(ctx, project, { ...change, applyWhenDone: undefined }, review, { index, range, reason }, head,
       [...savedChoices.values()]);
@@ -225,7 +231,7 @@ export function changeBranch(ctx: Ctx, change: Change, requested?: string): stri
  * back to its agent to redo on the current cut instead of failing.
  */
 export function approveChange(ctx: Ctx, user: User, change: Change,
-  opts: { spots?: number[]; restoredCuts?: number[]; automatic?: boolean; branch?: string },
+  opts: { spots?: number[]; restoredCuts?: number[]; automatic?: boolean; byTool?: true; branch?: string },
   // Only the proposal being applied in the same transaction. The versions cache fills after commit.
   proposed?: { base: Timeline; savedVersion: VersionRow },
 ): ApproveResult {
@@ -274,7 +280,7 @@ export function approveChange(ctx: Ctx, user: User, change: Change,
   const allSpots = !spots || change.ranges.every((_, i) => spots.includes(i));
   let resolved: ResolvedTarget;
   if (opts.restoredCuts) {
-    resolved = resolveRestoredCutsTarget(ctx, project, headTl, change, opts.restoredCuts);
+    resolved = resolveRestoredCutsTarget(ctx, project, headTl, change, opts.restoredCuts, opts.byTool);
   } else if (head === change.toVersion) {
     if (!allSpots) throw badRequest("spots_unsupported", "All spots are already present in the current edit");
     resolved = { target: change.toVersion, outcome: "applied" };
@@ -310,6 +316,7 @@ export function approveChange(ctx: Ctx, user: User, change: Change,
     threadId: threadOfChange(ctx, change),
     error: undefined,
     autoApplied: opts.automatic || undefined,
+    approvedByTool: opts.byTool,
     decidedBy: opts.automatic ? { type: "scarlet", name: "Scarlet" } : actorFor(user),
     appliedVersion: target,
     appliedOnto: head,
@@ -426,6 +433,7 @@ export function unapproveChange(ctx: Ctx, user: User, change: Change, opts: { br
     appliedOnto: undefined,
     appliedWindows: undefined,
     autoApplied: undefined,
+    approvedByTool: undefined,
     approvedSpots: undefined,
     restoredCuts: undefined,
     appliedReview: undefined,

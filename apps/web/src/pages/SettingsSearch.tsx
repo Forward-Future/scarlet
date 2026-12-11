@@ -28,6 +28,7 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
       { label: "Prompt suggestions", target: labelled("prompt-suggestions"), keywords: "suggest next message tab" },
       { label: "Checking with you", target: labelled("check-in"), keywords: "ask me check ins checkins less balanced more cuts needs review" },
       { label: "Learnings", target: labelled("learnings"), keywords: "offer rules skills decisions" },
+      { label: "Review bar", target: labelled("review-bar"), keywords: "show hide timeline color graphics assets motion B-roll lavender sage sky unapproved edits cuts" },
       { label: "Import & Export", target: "#import-export", keywords: "share skills styles preferences kit history undo looks transitions LUTs" },
     ],
     models: [
