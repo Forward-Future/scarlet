@@ -70,7 +70,7 @@ export interface PersistedUrlImport {
 
 export function persistUrlImport(ctx: Ctx, job: PersistedUrlImport): void {
   ctx.db.prepare(
-    `INSERT OR REPLACE INTO url_imports (id, project_id, worker_pid, json, created_at)
+    `INSERT INTO url_imports (id, project_id, worker_pid, json, created_at)
      VALUES (?, ?, ?, ?, ?)`,
   ).run(job.importId, job.projectId, process.pid, JSON.stringify(job), now());
 }
@@ -79,8 +79,67 @@ export function releaseUrlImport(ctx: Ctx, importId: string): void {
   ctx.db.prepare("UPDATE url_imports SET worker_pid = NULL WHERE id = ? AND worker_pid = ?").run(importId, process.pid);
 }
 
-export function deleteUrlImport(ctx: Ctx, importId: string): void {
-  ctx.db.prepare("DELETE FROM url_imports WHERE id = ?").run(importId);
+function deleteUrlImport(ctx: Ctx, importId: string, worker: number | null = process.pid): void {
+  ctx.db.prepare("DELETE FROM url_imports WHERE id = ? AND worker_pid IS ?").run(importId, worker);
+}
+
+type ImportPolicy = Awaited<ReturnType<typeof importTranscriptionPolicy>>;
+const urlReplays = new WeakMap<Promise<MediaWithStatus>, { url: string; waiting: Set<AbortSignal> }>();
+
+/** A replacement window can arrive before the old request notices its connection closed. */
+export function joinUrlImport(running: Promise<MediaWithStatus>, url: string, signal: AbortSignal) {
+  const active = urlReplays.get(running);
+  if (active && active.url !== url) throw conflict("import_changed", "This download belongs to another file. Add the file again.");
+  active?.waiting.add(signal);
+  return running;
+}
+
+/** The desktop replays pending imports on startup too, including projects the background sweep skipped.
+ * The first request owns the consent and file revision. Only a new request can supply fresh consent. */
+export function importUrlRequest(ctx: Ctx, request: PersistedUrlImport, transcription: ImportPolicy, signal: AbortSignal) {
+  const job = ctx.db.transaction(() => {
+    const row = ctx.db.prepare("SELECT project_id, worker_pid, json FROM url_imports WHERE id = ?").get(request.importId) as
+      { project_id: string; worker_pid: number | null; json: string } | undefined;
+    if (!row) {
+      persistUrlImport(ctx, request);
+      return request;
+    }
+    const saved = JSON.parse(row.json) as PersistedUrlImport;
+    if (row.project_id !== request.projectId || saved.projectId !== request.projectId || saved.importId !== request.importId || saved.url !== request.url)
+      throw conflict("import_changed", "This download belongs to another file. Add the file again.");
+    if (row.worker_pid !== null && engineIsAlive(ctx, row.worker_pid))
+      throw conflict("import_busy", "Another Scarlet window is already downloading this file.");
+    ctx.db.prepare("UPDATE url_imports SET worker_pid = ? WHERE id = ?").run(process.pid, request.importId);
+    return saved;
+  }, "immediate")();
+  return runUrlImport(ctx, job, signal, job === request ? transcription : undefined);
+}
+
+/** Publish the in-flight promise before waiting for a provider so a simultaneous replay joins the same download. */
+function runUrlImport(ctx: Ctx, job: PersistedUrlImport, signal?: AbortSignal, initialPolicy?: ImportPolicy) {
+  const map = activeImportMap(ctx);
+  const key = JSON.stringify([job.projectId, job.importId]);
+  const waiting = new Set<AbortSignal>();
+  const running = (async () => {
+    const transcription = initialPolicy ?? await importTranscriptionPolicy(ctx, job.cloudConsent ?? null);
+    return ingestMedia(ctx, { id: job.projectId }, {
+      type: "url", url: job.url, importId: job.importId, revision: job.revision, signal,
+    }, { name: job.name, kind: job.kind, deferFormat: job.deferFormat, by: job.by, uploadedBy: job.uploadedBy, transcription });
+  })().then(media => {
+    deleteUrlImport(ctx, job.importId);
+    return media;
+  }, error => {
+    // Keep the exact latest revision for a connected retry. An ordinary Cancel must not restart at launch.
+    const handoff = error instanceof HttpError && error.code === "download_cancelled" && [...waiting].some(s => !s.aborted);
+    if (ctx.shutdown.aborted || handoff) releaseUrlImport(ctx, job.importId);
+    else deleteUrlImport(ctx, job.importId);
+    throw error;
+  }).finally(() => {
+    if (map.get(key) === running) map.delete(key);
+  });
+  urlReplays.set(running, { url: job.url, waiting });
+  map.set(key, running);
+  return running;
 }
 
 function isTransientUrlError(error: unknown): boolean {
@@ -140,7 +199,7 @@ export async function recoverUrlImports(ctx: Ctx, projectId?: string): Promise<v
     id: string; project_id: string; worker_pid: number | null; json: string;
     deleted_at: string | null; media_paused: number | null; archived: number | null;
   }>;
-  const claim = ctx.db.prepare("UPDATE url_imports SET worker_pid = ? WHERE id = ? AND worker_pid IS ?");
+  const claim = ctx.db.prepare("UPDATE url_imports SET worker_pid = ? WHERE id = ? AND worker_pid IS ? AND json = ?");
   const map = activeImportMap(ctx);
   for (const row of rows) {
     if (ctx.shutdown.aborted) return;
@@ -148,7 +207,7 @@ export async function recoverUrlImports(ctx: Ctx, projectId?: string): Promise<v
     if (map.has(key)) continue;
     if (row.worker_pid !== null && engineIsAlive(ctx, row.worker_pid)) continue;
     if (row.deleted_at || row.media_paused === null) {
-      deleteUrlImport(ctx, row.id);
+      deleteUrlImport(ctx, row.id, row.worker_pid);
       continue;
     }
     if (row.media_paused || row.archived) {
@@ -156,10 +215,10 @@ export async function recoverUrlImports(ctx: Ctx, projectId?: string): Promise<v
       continue;
     }
     if (ctx.repos.projects.importedMedia(row.project_id, row.id)) {
-      deleteUrlImport(ctx, row.id);
+      deleteUrlImport(ctx, row.id, row.worker_pid);
       continue;
     }
-    if (!claim.run(process.pid, row.id, row.worker_pid).changes) continue;
+    if (!claim.run(process.pid, row.id, row.worker_pid, row.json).changes) continue;
     let job: PersistedUrlImport;
     try {
       job = JSON.parse(row.json) as PersistedUrlImport;
@@ -167,31 +226,8 @@ export async function recoverUrlImports(ctx: Ctx, projectId?: string): Promise<v
       deleteUrlImport(ctx, row.id);
       continue;
     }
-    const transcription = await importTranscriptionPolicy(ctx, job.cloudConsent ?? null);
     ctx.log(`[ingest] resuming interrupted URL import id=${logId(job.importId)} project=${logId(job.projectId)}`);
-    const running = ingestMedia(
-      ctx,
-      { id: job.projectId },
-      { type: "url", url: job.url, importId: job.importId, revision: job.revision },
-      {
-        name: job.name,
-        kind: job.kind,
-        deferFormat: job.deferFormat,
-        by: job.by,
-        uploadedBy: job.uploadedBy,
-        transcription,
-      },
-    ).then(media => {
-      deleteUrlImport(ctx, job.importId);
-      return media;
-    }, error => {
-      if (ctx.shutdown.aborted) releaseUrlImport(ctx, job.importId);
-      else deleteUrlImport(ctx, job.importId);
-      throw error;
-    }).finally(() => {
-      if (map.get(key) === running) map.delete(key);
-    });
-    map.set(key, running);
+    const running = runUrlImport(ctx, job);
     void ctx.track(running.catch(error => {
       if (!ctx.shutdown.aborted) ctx.log(`[ingest] resumed URL import id=${logId(job.importId)} failed: ${errorMessage(error)}`);
     }), job.projectId);

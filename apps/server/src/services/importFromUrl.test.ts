@@ -11,7 +11,7 @@ import { accessToken } from "../auth.js";
 import { badRequest } from "../errors.js";
 import { downloadImport } from "./importUrl.js";
 import { importTranscriptionPolicy } from "../transcribe/index.js";
-import { normalizeImportUrl, persistUrlImport, recoverUrlImports, releaseUrlImport } from "./ingest.js";
+import { activeImportMap, normalizeImportUrl, persistUrlImport, recoverUrlImports, releaseUrlImport } from "./ingest.js";
 import { sweepLeftovers } from "./leftovers.js";
 import { ensureHead } from "./timeline.js";
 
@@ -68,6 +68,75 @@ it.each(["unchanged", "changed", "legacy"])("resumes URL downloads with the orig
   const media = ctx.repos.projects.importedMedia(project.id, importId);
   expect(media).not.toBeNull();
   expect(media?.transcriptionOnImport).toBe(state === "unchanged" ? "elevenlabs" : undefined);
+});
+
+it.each(["unchanged", "changed", "legacy"])("keeps the original URL revision and %s cloud consent when the desktop replays a paused job", async state => {
+  await workspace.ctx.close();
+  workspace = createApp({ dataDir: directory, env: { ELEVENLABS_API_KEY: "original", ELEVENLABS_TRANSCRIPTION_MODEL: "recording" }, log: () => {} });
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ transcription: { provider: "elevenlabs" } });
+  vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ duration: 0, hasAudio: false, kind: "image" });
+  const { cloudConsent } = await importTranscriptionPolicy(ctx);
+  expect(cloudConsent).toBeTruthy();
+  ctx.repos.projects.update(project.id, { mediaPaused: true });
+  ctx.paths.ensureProject(project.id);
+  const dir = ctx.paths.media(project.id);
+  const importId = randomUUID(), url = "https://media.example/queued.png";
+  const revision = { etag: '"original"', total: bytes.length };
+  const saved = { projectId: project.id, importId, url, revision, cloudConsent: state === "legacy" ? undefined : cloudConsent };
+  persistUrlImport(ctx, saved);
+  releaseUrlImport(ctx, importId);
+  writeFileSync(join(dir, `.url-${importId}.part`), bytes.subarray(0, 2));
+  if (state === "changed") writeFileSync(join(directory, "elevenlabs.env"), "ELEVENLABS_API_KEY=other\n");
+  await recoverUrlImports(ctx);
+  expect(downloadImport).not.toHaveBeenCalled();
+  answers({ "content-range": `bytes 2-${bytes.length - 1}/${bytes.length}`, etag: revision.etag }, (async function* () {
+    const row = ctx.db.prepare("SELECT json FROM url_imports WHERE id = ?").get(importId) as { json: string };
+    expect(JSON.parse(row.json)).toEqual(saved);
+    yield bytes.subarray(2);
+  })()).statusCode = 206;
+  const { status, body } = await importUrl(url, undefined, undefined, importId);
+  expect(status).toBe(201);
+  expect(downloadImport).toHaveBeenCalledWith(new URL(url), expect.any(AbortSignal), 2, revision.etag);
+  expect(readFileSync(join(dir, body.media.path))).toEqual(bytes);
+  expect(body.media.transcriptionOnImport).toBe(state === "unchanged" ? "elevenlabs" : undefined);
+  expect(ctx.db.prepare("SELECT 1 FROM url_imports WHERE id = ?").get(importId)).toBeUndefined();
+});
+
+it("publishes the recovery claim before checking the provider so a desktop replay joins the download", async () => {
+  const { ctx } = workspace;
+  const importId = randomUUID(), url = "https://media.example/queued.png";
+  persistUrlImport(ctx, { projectId: project.id, importId, url });
+  releaseUrlImport(ctx, importId);
+  const gate = Promise.withResolvers<void>();
+  answers({}, (async function* () { await gate.promise; yield bytes; })());
+  const recovery = recoverUrlImports(ctx);
+  const active = activeImportMap(ctx).get(JSON.stringify([project.id, importId]));
+  const replay = importUrl(url, undefined, undefined, importId);
+  try {
+    expect(active).toBeDefined();
+    await vi.waitFor(() => expect(downloadImport).toHaveBeenCalledOnce());
+  } finally { gate.resolve(); }
+  await recovery;
+  const { status, body } = await replay;
+  expect(status).toBe(201);
+  expect(body.media.id).toBe((await active)!.id);
+  expect(downloadImport).toHaveBeenCalledOnce();
+});
+
+it("never replaces a live URL worker or borrows another URL's partial and consent", async () => {
+  const { ctx } = workspace;
+  const importId = randomUUID(), url = "https://media.example/queued.png";
+  const job = { projectId: project.id, importId, url, revision: { etag: '"original"', total: 100 }, cloudConsent: "original" };
+  persistUrlImport(ctx, job);
+  const read = () => ctx.db.prepare("SELECT worker_pid, json FROM url_imports WHERE id = ?").get(importId);
+  expect(await importUrl(url, undefined, undefined, importId)).toMatchObject({ status: 409, body: { error: { code: "import_busy" } } });
+  expect(read()).toEqual({ worker_pid: process.pid, json: JSON.stringify(job) });
+  releaseUrlImport(ctx, importId);
+  expect(await importUrl("https://media.example/other.png", undefined, undefined, importId))
+    .toMatchObject({ status: 409, body: { error: { code: "import_changed" } } });
+  expect(read()).toEqual({ worker_pid: null, json: JSON.stringify(job) });
+  expect(downloadImport).not.toHaveBeenCalled();
 });
 
 it("adopts the first video's displayed format and publishes it when a URL follows other imports into an empty timeline", async () => {
@@ -213,6 +282,35 @@ it("restarts a resumed download when the original window disconnects while both 
   expect(status).toBe(201);
   expect(body.media).toMatchObject({ name: "still.png", importId });
   expect(stored()).toEqual([body.media.path]);
+});
+
+it("hands the existing revision and consent to a waiting window when the first connection closes", async () => {
+  const { ctx } = workspace;
+  const importId = randomUUID(), url = "https://media.example/hand-off.png";
+  const job = { projectId: project.id, importId, url, revision: { etag: '"original"', total: bytes.length }, cloudConsent: "captured" };
+  ctx.paths.ensureProject(project.id);
+  writeFileSync(join(ctx.paths.media(project.id), `.url-${importId}.part`), bytes.subarray(0, 2));
+  persistUrlImport(ctx, job);
+  releaseUrlImport(ctx, importId);
+  vi.mocked(downloadImport).mockImplementationOnce((_url, signal) => new Promise((_resolve, reject) => {
+    signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+  }));
+  const stop = new AbortController();
+  const original = importUrl(url, undefined, stop.signal, importId);
+  await vi.waitFor(() => expect(downloadImport).toHaveBeenCalledOnce());
+  answers({ "content-range": `bytes 2-${bytes.length - 1}/${bytes.length}`, etag: job.revision.etag }, (async function* () {
+    const row = ctx.db.prepare("SELECT json FROM url_imports WHERE id = ?").get(importId) as { json: string };
+    expect(JSON.parse(row.json)).toEqual(job);
+    yield bytes.subarray(2);
+  })()).statusCode = 206;
+  const get = vi.spyOn(activeImportMap(ctx), "get");
+  const replay = importUrl(url, undefined, undefined, importId);
+  try {
+    await vi.waitFor(() => expect(get).toHaveBeenCalledWith(JSON.stringify([project.id, importId])));
+  } finally { stop.abort(); get.mockRestore(); }
+  expect((await original).body.error.code).toBe("download_cancelled");
+  expect((await replay).status).toBe(201);
+  expect(vi.mocked(downloadImport).mock.calls.map(call => call.slice(2))).toEqual([[2, job.revision.etag], [2, job.revision.etag]]);
 });
 
 it("turns a Google Drive share link into its direct download and leaves any other address alone", () => {

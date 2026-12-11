@@ -32,7 +32,7 @@ import { previewPictures } from "../services/previewPictures.js";
 import { expandMediaPaths } from "../services/folderMedia.js";
 import { findAttachment } from "../services/graphics.js";
 import { filesOnTheWay } from "../services/filesOnTheWay.js";
-import { activeImportMap, deleteUrlImport, guardMediaUpload, ingestMedia, persistUrlImport, releaseUrlImport, removeProjectMedia, writeHashedFile } from "../services/ingest.js";
+import { activeImportMap, guardMediaUpload, importUrlRequest, ingestMedia, joinUrlImport, removeProjectMedia, writeHashedFile } from "../services/ingest.js";
 import { isOutOfDiskError } from "../services/diskSpace.js";
 import { isEditorMedia } from "../services/libraryMedia.js";
 import { resolveFolderVideo } from "../services/videoFolders.js";
@@ -454,7 +454,8 @@ export function mediaRoutes(ctx: Ctx) {
     if (importId) {
       for (let running = imports.get(key); running; running = imports.get(key)) {
         try {
-          return c.json({ media: await running }, 201);
+          const joined = body.url && !attempt ? joinUrlImport(running, body.url, c.req.raw.signal) : running;
+          return c.json({ media: await joined }, 201);
         } catch (error) {
           // The former window disconnected. A still-connected retry can take its place.
           if (!(error instanceof HttpError) || error.code !== "download_cancelled" || c.req.raw.signal.aborted) throw error;
@@ -494,19 +495,19 @@ export function mediaRoutes(ctx: Ctx) {
     }
     const source = sourcePath ? ({ type: "path", path: sourcePath, importId } as const) : ({ type: "url", url: body.url!, importId, signal: c.req.raw.signal } as const);
     const by = body.provenance ? { ...body.provenance, taskId: attempt?.taskId || undefined } : { by: "human" as const, name: c.var.user.name, createdAt: now() };
-    const persistUrl = source.type === "url" && !!importId && !attempt;
-    if (persistUrl) {
-      persistUrlImport(ctx, {
+    if (source.type === "url" && importId && !attempt) {
+      const media = await importUrlRequest(ctx, {
         cloudConsent: transcription.cloudConsent,
         importId,
         projectId: project.id,
-        url: body.url!,
+        url: source.url,
         name: sourceName,
         kind: body.kind,
         deferFormat: body.deferFormat,
         by,
         uploadedBy: c.var.user.id,
-      });
+      }, transcription, source.signal);
+      return c.json({ media }, 201);
     }
     const importing = ingestMedia(ctx, project, source, {
       name: sourceName, transcription, deferFormat: body.deferFormat, forceLibraryCopy, hideSourcePath,
@@ -514,15 +515,6 @@ export function mediaRoutes(ctx: Ctx) {
       kind: body.kind,
       by,
       uploadedBy: c.var.user.id,
-    }).then(media => {
-      if (persistUrl) deleteUrlImport(ctx, importId);
-      return media;
-    }, error => {
-      if (persistUrl) {
-        if (ctx.shutdown.aborted) releaseUrlImport(ctx, importId);
-        else deleteUrlImport(ctx, importId);
-      }
-      throw error;
     });
     if (importId) imports.set(key, importing);
     try {
