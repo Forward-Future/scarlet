@@ -55,6 +55,7 @@ export const WsEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("youtube.connection.updated"), status: YouTubeConnectionStatus }),
   z.object({ type: z.literal("youtube.upload.updated"), projectId: Id, upload: YouTubeUploadJob }),
   z.object({ type: z.literal("media_import_access.updated"), preferencesChanged: z.literal(true).optional() }),
+  z.object({ type: z.literal("watched_folders.updated"), projectId: Id }),
   z.object({ type: z.literal("devices.updated") }),
   z.object({ type: z.literal("activity.added"), projectId: Id.nullable(), entry: ActivityEntry }),
   z.object({

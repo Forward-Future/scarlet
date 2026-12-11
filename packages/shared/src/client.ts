@@ -3,7 +3,7 @@
  * browsers (uses global fetch). Used by the web UI, MCP server and agent host.
  */
 import type { FilesOnTheWay } from "./devices.js";
-import type { MediaPreferenceRequest } from "./api.js";
+import type { MediaPreferenceRequest, WatchedFolder } from "./api.js";
 import type { EditReviewRequest, UsageCheckpoint } from "./telemetry.js";
 import type { GenerateImageRequest, ImageGenerateResult, Listener, ListenResult, SubmittedImageMeta, WatchResult } from "./capabilities.js";
 import type { HandOffModel, HandOffResult } from "./taskModels.js";
@@ -322,6 +322,9 @@ export class ScarletClient extends ClientTransport {
     return this.request<{ media: ImportedMediaSummary; deduplicatedFrom?: string }>(
       "POST", `/projects/${apiPathId(projectId)}/media/import-match`, { matchId }, { signal },
     );
+  }
+  watchedFolders(projectId: string, signal?: AbortSignal) {
+    return this.request<{ folders: WatchedFolder[] }>("GET", `/projects/${apiPathId(projectId)}/watched-folders`, undefined, { signal });
   }
   /** Standalone clients must go through the engine's local folder approval gate. */
   importLocalMedia(projectId: string, path: string, signal: AbortSignal) {

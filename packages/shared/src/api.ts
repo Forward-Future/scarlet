@@ -563,6 +563,22 @@ export interface MediaPreferencePrompt {
   cloudTranscription: boolean;
 }
 
+/** Recent import outcomes, newest first. Only the local editor receives the absolute folder path. */
+export interface WatchedFolder {
+  id: string;
+  name: string;
+  folder?: string;
+  error?: string;
+  results: WatchedFileResult[];
+}
+
+export interface WatchedFileResult {
+  name: string;
+  at: number;
+  mediaId?: string;
+  error?: string;
+}
+
 export type TelemetryUnavailable = "environment" | "unconfigured";
 
 /** How Scarlet stores local files added to a project: auto clones when instant/free and leaves files in place otherwise. */
