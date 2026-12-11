@@ -1904,6 +1904,141 @@ describe("render", () => {
       }
     });
 
+    it("recovers a Windows access violation during final assembly without publishing a partial export", async () => {
+      const { project, timeline } = fixture();
+      const cache = path.join(dir, "assembly-recovery");
+      const output = path.join(dir, "assembly-recovered.mp4");
+      await fs.writeFile(output, "previous export");
+      const run = ffmpeg.runFfmpeg;
+      const assemblies: string[] = [];
+      const lines: string[] = [];
+      const original = ffmpeg.renderLog.log;
+      ffmpeg.renderLog.log = line => lines.push(line);
+      const encode = vi.spyOn(ffmpeg, "runFfmpeg").mockImplementation(async (args, opts) => {
+        if (args.includes("-copyts")) {
+          const staged = args.at(-1)!;
+          assemblies.push(staged);
+          expect(await fs.readFile(output, "utf8")).toBe("previous export");
+          if (assemblies.length === 1) {
+            await fs.writeFile(staged, "unfinished");
+            throw new ffmpeg.FfmpegError("private diagnostic", "ffmpeg.exe", args, 3221225477, "private stderr");
+          }
+          expect(args).toContain("+faststart");
+          expect(syncFs.existsSync(assemblies[0]!)).toBe(false);
+        }
+        return run(args, opts);
+      });
+      try {
+        const opts = { quality: "delivery" as const, hwaccel: "none" as const, mediaRoot: dir, omitCaptions: true,
+          exportRange: { start: 0, end: 2 }, segmentSeconds: 1 };
+        const result = await renderFullCached(project, timeline, cache, output, opts);
+        expect(assemblies).toHaveLength(2);
+        expect(new Set(assemblies).size).toBe(2);
+        expect(assemblies.every(file => !syncFs.existsSync(file))).toBe(true);
+        expect(encode.mock.calls.filter(([args]) => args.includes("-c:v"))).toHaveLength(result.segments.length);
+        expect(await probeOut(output)).toMatchObject({ width: 320, height: 180, hasAudio: true, duration: 2 });
+        expect(lines.some(line => line.includes("stage=assembly") && line.includes("exitCode=3221225477"))).toBe(true);
+        expect(lines.join(" ")).not.toMatch(/private diagnostic|private stderr|assembly-recovered/);
+      } finally {
+        ffmpeg.renderLog.log = original;
+        encode.mockRestore();
+      }
+    });
+
+    it.each([
+      ["repeat crash", 3221225477, 2],
+      ["ordinary failure", 1, 1],
+      ["cancelled", 3221225477, 1],
+      ["preview", 3221225477, 1],
+    ] as const)("bounds export recovery and preserves the destination on %s", async (scenario, code, expected) => {
+      const { project, timeline } = fixture();
+      const cache = path.join(dir, "assembly-budget");
+      const output = path.join(dir, "assembly-" + scenario + ".mp4");
+      await fs.writeFile(output, "previous export");
+      const controller = new AbortController();
+      const run = ffmpeg.runFfmpeg;
+      const assemblies: string[] = [];
+      const encode = vi.spyOn(ffmpeg, "runFfmpeg").mockImplementation(async (args, opts) => {
+        if (!args.includes("-copyts")) return run(args, opts);
+        assemblies.push(args.at(-1)!);
+        await fs.writeFile(assemblies.at(-1)!, "unfinished");
+        if (scenario === "cancelled") controller.abort();
+        throw new ffmpeg.FfmpegError("failure " + assemblies.length, "ffmpeg", args, code, "");
+      });
+      try {
+        await expect(renderFullCached(project, timeline, cache, output, {
+          quality: scenario === "preview" ? "preview" : "delivery", hwaccel: "none", mediaRoot: dir,
+          omitCaptions: true, exportRange: { start: 0, end: 1 }, signal: controller.signal,
+        })).rejects.toThrow("failure " + expected);
+        expect(assemblies).toHaveLength(expected);
+        expect(assemblies.every(file => !syncFs.existsSync(file))).toBe(true);
+        expect(await fs.readFile(output, "utf8")).toBe("previous export");
+      } finally {
+        encode.mockRestore();
+      }
+    });
+
+    it.each(["audio", "picture"])("recovers a signed Windows %s crash on a compressed export", async stage => {
+      const { project, timeline } = fixture();
+      const output = path.join(dir, stage + "-recovered.mp4");
+      const cache = path.join(dir, stage + "-recovery");
+      const run = ffmpeg.runFfmpeg;
+      const crashed: string[] = [];
+      const encode = vi.spyOn(ffmpeg, "runFfmpeg").mockImplementation(async (args, opts) => {
+        if (args.includes(stage === "audio" ? "-c:a" : "-c:v")) {
+          crashed.push(args.at(-1)!);
+          if (crashed.length === 1) {
+            await fs.writeFile(crashed[0]!, "partial data");
+            throw new ffmpeg.FfmpegError("crash", "ffmpeg", args, -1073741819, "");
+          }
+        }
+        return run(args, opts);
+      });
+      try {
+        const result = await renderFullCached(project, timeline, cache, output, {
+          quality: "preview", exportHeight: 90, hwaccel: "none", mediaRoot: dir, omitCaptions: true,
+          indexedInputs: false, exportRange: { start: 0, end: 1 },
+        });
+        expect(result.warnings).toContainEqual(expect.stringContaining("one step at a time"));
+        expect(crashed).toHaveLength(2);
+        expect(syncFs.existsSync(crashed[0]!)).toBe(false);
+        expect(await probeOut(output)).toMatchObject({ width: 160, height: 90, hasAudio: true, duration: 1 });
+      } finally {
+        encode.mockRestore();
+      }
+    });
+
+    it("does not restart the encoder fallback chain after a Windows export crash", async () => {
+      const { project, timeline } = fixture();
+      const bin = path.join(dir, "recovery-ffmpeg");
+      const capture = ffmpeg.runCapture, run = ffmpeg.runFfmpeg;
+      const encoders = vi.spyOn(ffmpeg, "ffmpegEncoders").mockResolvedValue(new Set(["h264_nvenc"]));
+      const probe = vi.spyOn(ffmpeg, "runCapture").mockImplementation((tool, args, opts) => tool === bin && args.includes("-frames:v")
+        ? Promise.resolve({ code: 0, stdout: Buffer.alloc(0), stderr: "" }) : capture(tool === bin ? resolveFfmpeg() : tool, args, opts));
+      const tried: string[] = [];
+      const encode = vi.spyOn(ffmpeg, "runFfmpeg").mockImplementation(async (args, opts) => {
+        const index = args.indexOf("-c:v");
+        if (index >= 0) {
+          tried.push(args[index + 1]!);
+          if (tried.length <= 2) throw new ffmpeg.FfmpegError("crash", bin, args, 3221225477, "");
+        }
+        return run(args, { ...opts, ffmpegPath: resolveFfmpeg() });
+      });
+      try {
+        const result = await renderFullCached(project, timeline, path.join(dir, "encoder-retry"), path.join(dir, "encoder-retry.mp4"), {
+          mediaRoot: dir, ffmpegPath: bin, quality: "delivery", hwaccel: "nvenc", omitCaptions: true,
+          exportRange: { start: 0, end: 1 }, indexedInputs: false, softwareDecode: true,
+        });
+        expect(tried).toEqual(["h264_nvenc", "libx264", "libx264"]);
+        expect(result.encoder).toBe("libx264");
+        expect((await probeOut(result.output)).duration).toBeCloseTo(1);
+      } finally {
+        encode.mockRestore();
+        probe.mockRestore();
+        encoders.mockRestore();
+      }
+    });
+
     it("retries an export on the next GPU under its own cache key when an encoder fails on footage", async () => {
       const { project, timeline } = fixture();
       const bin = path.join(dir, "driver-ffmpeg");
