@@ -32,6 +32,13 @@ function mediaAttachmentKind(asset: MediaAsset): AttachmentKind {
   return asset.kind === "video" ? "video" : asset.kind === "audio" ? "audio" : "image";
 }
 
+function mediaPreview({ key, asset, src, fullSrc, detail }: {
+  key: string; asset: MediaAsset; src?: string; fullSrc?: string; detail?: string;
+}) {
+  const { width, height, name } = asset;
+  return { key, src: fullSrc!, name, detail, thumbnail: src && width && height ? { src, width, height } : undefined };
+}
+
 function mediaDetail(asset: MediaAsset): string | undefined {
   if (asset.missing) return "File missing";
   if (asset.duration) return clock(asset.duration);
@@ -78,7 +85,7 @@ export function AttachedFiles({ projectId, files, media = NO_MEDIA, onRemove, on
     return { key, asset, kind, src, fullSrc, detail: mediaDetail(asset), previewable, hasThumb: !!src && !brokenKeys.has(key) };
   });
   const previewImages = [
-    ...mediaItems.filter(item => item.previewable).map(item => ({ key: item.key, src: item.fullSrc!, name: item.asset.name, detail: item.detail })),
+    ...mediaItems.filter(item => item.previewable).map(mediaPreview),
     ...fileItems.filter(item => item.previewable).map(item => ({ key: item.key, src: item.src!, name: item.file.name })),
   ];
   const previewIndex = previewKey ? previewImages.findIndex(item => item.key === previewKey) : -1;
@@ -185,7 +192,7 @@ export function MessageAttachments({ projectId, attachments, mediaIds, excludeId
     return { key, file, kind, src, previewable };
   });
   const previewImages = [
-    ...mediaItems.filter(item => item.previewable).map(item => ({ key: item.key, src: item.fullSrc!, name: item.asset.name })),
+    ...mediaItems.filter(item => item.previewable).map(mediaPreview),
     ...fileItems.filter(item => item.previewable).map(item => ({ key: item.key, src: item.src!, name: item.file.name })),
   ];
   const previewIndex = previewKey ? previewImages.findIndex(item => item.key === previewKey) : -1;

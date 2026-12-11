@@ -24,14 +24,13 @@ export function FramingPreview({ project, timeline, original, duration, before, 
     cutFrameUrl(project, shown, time, true, true) : undefined;
   useEffect(() => { if (playing && before) onAfter(); }, [playing, before, onAfter]);
   return <>
-    {/* On After the video under it already shows this moment: it stays in view until the composed frame is in, so a
-        pause doesn't flash black. */}
-    {!playing && frame !== undefined && <div className={`pointer-events-none absolute inset-0 grid place-items-center rounded-[inherit] overflow-hidden p-4 text-center text-sm text-muted${url && !before ? "" : " bg-black"}`}>
+    {/* Both sides have the edited picture underneath. Only a ready comparison frame covers it. */}
+    {!playing && frame !== undefined && <div className={`pointer-events-none absolute inset-0 grid place-items-center rounded-[inherit] overflow-hidden p-4 text-center text-sm text-fg${url ? "" : " bg-black/40"}`}>
       {url ? <ComparisonFrame key={url} url={url} before={before} /> : before && original.error ?
         <span className="grid justify-items-center gap-2">Couldn’t open Before.<button type="button" className="btn-ghost pointer-events-auto" onClick={original.retry}>Retry</button></span> :
         <span role="status">{before && !original.timeline ? "Opening Before…" : "No matching frame at this position."}</span>}
     </div>}
-    {!playing && before && frame === undefined && <div className="absolute inset-0 grid place-items-center rounded-[inherit] bg-black p-4 text-center text-sm text-muted">Release to compare this frame.</div>}
+    {!playing && before && frame === undefined && <div className="absolute inset-0 grid place-items-center rounded-[inherit] bg-black/40 p-4 text-center text-sm text-fg">Release to compare this frame.</div>}
     {/* Paused, the picture is the composed frame; playing, the unified monitor load overlay owns any wait. */}
     <MonitorPlayback playing={playing} playable loading={playing && loading} onToggle={() => { onAfter(); player.toggle(); }}
       playLabel={before ? "Play edited video" : undefined}>
@@ -46,7 +45,7 @@ function ComparisonFrame({ url, before }: { url: string; before: boolean }) {
   if (status === "failed") return <span className="grid justify-items-center gap-2">{before ? "Couldn’t open Before." : "Couldn’t open After."}
     <button type="button" className="btn-ghost pointer-events-auto" onClick={() => setStatus("loading")}>Retry</button></span>;
   return <>
-    {status === "loading" && before && <span role="status">Loading frame…</span>}
+    {status === "loading" && before && <span className="rounded-md bg-black/60 px-3 py-1" role="status">Loading frame…</span>}
     <img src={frame} alt={before ? "Frame before the framing edit" : "Frame after the framing edit"}
       className="absolute inset-0 h-full w-full bg-black object-contain" style={{ visibility: status === "ready" ? "visible" : "hidden" }}
       draggable={false} onLoad={() => setStatus("ready")} onError={() => setStatus("failed")} />

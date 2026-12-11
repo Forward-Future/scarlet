@@ -1,0 +1,157 @@
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { usePlayerStore } from "../../stores/player";
+
+type Monitor = RefObject<HTMLDivElement | null>;
+const isParked = (video: HTMLVideoElement) => !!video.closest("[hidden], [data-parked]");
+const decoded = (video: HTMLVideoElement) => video.readyState >= 2 && video.videoWidth > 0 && !video.seeking;
+export function activeVideos(root: HTMLElement | null) {
+  return root ? [...root.querySelectorAll("video")].filter(v => !isParked(v)) : [];
+}
+
+/** Keep only the pixels. The outgoing decoder and its file can be released immediately. */
+function captureFrame(video: HTMLVideoElement | undefined, target?: HTMLCanvasElement) {
+  if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+  const scale = Math.min(1, 960 / Math.max(video.videoWidth, video.videoHeight));
+  const canvas = target ?? document.createElement("canvas");
+  const width = Math.max(1, Math.round(video.videoWidth * scale));
+  const height = Math.max(1, Math.round(video.videoHeight * scale));
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  try {
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    return canvas;
+  } catch { return; }
+}
+
+// WebKit can take the native picture away a paint before it replaces the page. Keep pixels in
+// the page behind it already. Sample at the media clock's cadence, never on every video frame.
+export function useVideoUnderlay(video: RefObject<HTMLVideoElement | null>, parked: boolean) {
+  const underlay = useRef<HTMLCanvasElement>(null);
+  useLayoutEffect(() => {
+    const el = video.current;
+    const canvas = underlay.current;
+    if (!el || !canvas || parked || !el.closest(".watch-monitor")) return;
+    let time: number | undefined;
+    let nextSample = 0;
+    const paint = (event?: Event) => {
+      if (event?.type === "timeupdate" && performance.now() < nextSample) return;
+      if (!decoded(el) || isParked(el) || time === el.currentTime) return;
+      if (captureFrame(el, canvas)) {
+        time = el.currentTime;
+        nextSample = performance.now() + 200;
+      }
+    };
+    const events = ["loadeddata", "seeked", "pause", "timeupdate"];
+    for (const event of events) el.addEventListener(event, paint);
+    paint();
+    return () => {
+      for (const event of events) el.removeEventListener(event, paint);
+    };
+  }, [video, parked]);
+  return underlay;
+}
+
+// A trip to Settings unmounts the monitor. Remember one picture in this window, only for that same
+// computer, project, version, format and position. Never save a Before comparison as the working cut.
+let previous: { key: string; time: number; frame: HTMLCanvasElement } | undefined;
+
+export function useReturnPicture(monitor: Monitor, key: string | undefined, fps: number, bookmarkTime: number | string | null | undefined) {
+  const latest = useRef(key);
+  useLayoutEffect(() => { latest.current = key; }, [key]);
+  useLayoutEffect(() => {
+    const root = monitor.current;
+    return () => {
+      const video = activeVideos(root).find(decoded);
+      const frame = latest.current && video && captureFrame(video);
+      previous = frame && latest.current && video ? { key: latest.current, time: video.currentTime, frame } : undefined;
+    };
+  }, [monitor]);
+  const [saved] = useState(() => {
+    const time = Number(bookmarkTime ?? usePlayerStore.getState().time);
+    return key && previous?.key === key && Math.abs(previous.time - time) < 0.5 / fps ? previous.frame : undefined;
+  });
+  return saved;
+}
+
+// Stream disposal clears src and calls load() synchronously, before a queued pause event could save its image.
+const releasing = "scarlet:releasing-picture";
+export function holdBeforeRelease(video: HTMLVideoElement) {
+  if (!isParked(video) && decoded(video)) video.dispatchEvent(new Event(releasing));
+}
+
+type Picture = HTMLCanvasElement | HTMLImageElement | string;
+
+/**
+ * A file can be swapped without a selection change when a cache finishes. Observe the actual decoder
+ * independently of the loading card's delay. A paused stream may provide just a poster until Play.
+ */
+export function useMonitorPicture(monitor: Monitor, opening: boolean, disabled: boolean, initial?: Picture) {
+  const [cover, setCover] = useState<Picture | undefined>(initial);
+  const last = useRef<Picture | undefined>(initial);
+  const sync = useRef<(() => void) | undefined>(undefined);
+  const openingRef = useRef(opening);
+  openingRef.current = opening;
+  useEffect(() => {
+    const root = monitor.current;
+    if (!root) return;
+    let current: HTMLVideoElement | undefined;
+    let poster: HTMLImageElement | undefined;
+    const clearPoster = () => {
+      if (poster) poster.onload = null;
+      poster = undefined;
+    };
+    const update = () => {
+      const videos = activeVideos(root);
+      const next = videos[0];
+      if (next !== current) {
+        last.current = captureFrame(current) ?? last.current;
+        current = next;
+        clearPoster();
+      }
+      if (next?.error || next?.hasAttribute("data-picture-failed") || videos.some(decoded)) {
+        clearPoster();
+        setCover(undefined);
+        return;
+      }
+      if (next?.poster && next.poster !== poster?.src) {
+        clearPoster();
+        const image = new Image();
+        poster = image;
+        image.onload = () => {
+          if (current !== next || next.poster !== image.src || decoded(next)) return;
+          last.current = image;
+          setCover(undefined);
+        };
+        image.src = next.poster;
+      }
+      const showingPoster = !!poster && poster === last.current;
+      setCover(!showingPoster && (next || openingRef.current) ? last.current : undefined);
+    };
+    const capture = (event: Event) => {
+      const video = event.target;
+      if (video instanceof HTMLVideoElement && !isParked(video)) last.current = captureFrame(video) ?? last.current;
+    };
+    const readyEvents = ["loadeddata", "playing", "canplay", "seeked", "error"];
+    const captureEvents = ["pause", "seeking", "waiting", releasing];
+    const observer = new MutationObserver(update);
+    observer.observe(root, { subtree: true, childList: true, attributes: true,
+      attributeFilter: ["hidden", "data-parked", "poster", "data-picture-failed"] });
+    for (const name of readyEvents) root.addEventListener(name, update, true);
+    for (const name of captureEvents) root.addEventListener(name, capture, true);
+    sync.current = update;
+    update();
+    return () => {
+      sync.current = undefined;
+      observer.disconnect();
+      clearPoster();
+      for (const name of readyEvents) root.removeEventListener(name, update, true);
+      for (const name of captureEvents) root.removeEventListener(name, capture, true);
+    };
+  }, [monitor]);
+
+  // Run before paint too, including an instant switch to a decoder that has already been warmed.
+  useLayoutEffect(() => { sync.current?.(); });
+  return disabled ? undefined : cover;
+}

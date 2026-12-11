@@ -493,10 +493,12 @@
 .tx-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
 .tx-tab { flex: none; padding: 3px 8px; border: 1px solid transparent; border-radius: 999px; background: none; color: var(--color-dim);
   font: inherit; font-size: 11.5px; font-weight: 500; white-space: nowrap; cursor: pointer; }
+.tx-tab:nth-last-child(-n+2) { min-width: 68px; font-variant-numeric: tabular-nums; }
 .tx-tab:hover { color: var(--color-fg); background: rgb(255 255 255 / 4%); }
 .tx-tab[aria-pressed="true"] { border-color: var(--color-line); background: rgb(255 255 255 / 8%); color: var(--color-fg); }
 .tx-error { margin: 0; }
 .tx-body { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding-right: 2px; }
+.tx-wait { min-height: 108px; display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--color-muted); font-size: 12px; }
 .tx-section { display: flex; flex-direction: column; gap: 6px; }
 .tx-section-label { font-size: 10.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--color-dim); }
 .tx-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

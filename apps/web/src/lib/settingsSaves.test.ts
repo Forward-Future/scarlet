@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { api, clientForDevice } from "./client";
 import { buildDb } from "./mock/fixtures";
 import { flushSaves } from "./pendingSaves";
-import { readSettings, saveSettings } from "./settingsSaves";
+import { lastSettings, readSettings, saveSettings } from "./settingsSaves";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -73,4 +73,20 @@ it("does not let a slow refresh overwrite settings saved while it was in flight"
   await saveSettings({ checkIn: "less" });
   finish();
   expect((await refresh).settings.checkIn).toBe("less");
+});
+
+it("seeds section changes only from the same computer’s confirmed preferences", async () => {
+  const own = clientForDevice("settings-snapshot");
+  const other = clientForDevice("other-settings-snapshot");
+  const settings = buildDb().settings;
+  vi.spyOn(own, "settings").mockResolvedValue({ settings });
+  await readSettings(own);
+  expect(lastSettings(own)?.settings).toBe(settings);
+  expect(lastSettings(other)).toBeUndefined();
+  const next = { ...settings, checkIn: "more" as const };
+  vi.spyOn(own, "updateSettings").mockResolvedValue({ settings: next });
+  const saving = saveSettings({ checkIn: "more" }, own);
+  expect(lastSettings(own)).toBeUndefined();
+  await saving;
+  expect(lastSettings(own)?.settings).toBe(next);
 });

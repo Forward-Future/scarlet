@@ -1,3 +1,4 @@
+import { skillNavigation } from "./settingsEditorNavigation";
 import { trackSave } from "../lib/pendingSaves";
 import { clearSentDraft, useMessageDraft } from "../lib/localChoice";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
@@ -31,6 +32,7 @@ import "../simple.css";
 export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => void } = {}) {
   const { skillId } = useParams();
   const isNew = !skillId;
+  const readEditor = skillNavigation.useRead();
   const navigate = useNavigate();
   const create = useSkillsStore((s) => s.create);
   const update = useSkillsStore((s) => s.update);
@@ -186,7 +188,7 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
     setSaved(pageOf(res.skill.name, description, parsed.body, res.skill.enabled, original));
     if (!restoreDraft(res.skill.version)) setDirty(false);
   };
-  useEffect(() => {
+  useLayoutEffect(() => {
     leavingAfterSave.current = false;
     // A failure belongs to the skill and the try it came from: another skill, or Retry, starts clean.
     setLoadError(null);
@@ -197,12 +199,7 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
     setEdits([]);
     setViewVersion("current");
     setAskErr(null);
-    let stale = false;
-    computerApi()
-      .skill(skillId)
-      .then(res => { if (!stale) show(res); })
-      .catch((e) => { if (!stale) setLoadError(errorMessage(e)); });
-    return () => { stale = true; };
+    return readEditor(skillId, loadAttempt, show, e => setLoadError(errorMessage(e)));
   }, [skillId, isNew, loadAttempt]);
 
   const content = useMemo(() => composeSkill({ name: slugify(name) || name, description }, body, original), [original, name, description, body]);
@@ -303,7 +300,7 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
 
   // The conversation opens at the latest and follows it.
   const latest = `${edits.length}/${edit?.state}`;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (thread.current) thread.current.scrollTop = thread.current.scrollHeight;
   }, [latest, !!loaded]);
 

@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { ServerSettings } from "@scarlet/shared";
 import { errorMessage } from "../../lib/client";
 import { sameComputer } from "../../lib/computerApi";
-import { readSettings, saveSettings } from "../../lib/settingsSaves";
+import { lastSettings, readSettings, saveSettings } from "../../lib/settingsSaves";
 import { useHostsStore } from "../../stores/hosts";
 import { readPromptSuggestions, setPromptSuggestions } from "../../stores/ui";
 
@@ -21,12 +21,12 @@ function applySetting(key: keyof ServerSettings, settings: ServerSettings) {
  */
 export function useServerSetting<K extends keyof ServerSettings>(key: K) {
   const revision = useContext(SettingsRevision);
-  const [value, setValue] = useState<ServerSettings[K] | null>(null);
+  const [value, setValue] = useState<ServerSettings[K] | null>(() => lastSettings()?.settings[key] ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // Prefer the most recent choice over earlier reads and writes still on their way.
   const latest = useRef(0);
-  const confirmed = useRef<ServerSettings[K] | null>(null);
+  const confirmed = useRef<ServerSettings[K] | null>(value);
   useEffect(() => {
     let current = true;
     const suggestions = key === "promptSuggestions" ? readPromptSuggestions() : undefined;

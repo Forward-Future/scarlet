@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { Change, Note } from "@scarlet/timeline";
 import { closingCheckFailed, continuousBrollSections, editRevisionCount, editVersion, exportOfferRange, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, offersExport, requestTargetKey, requestText, threadEditList, type Learning, type RunChoice, type Task, type ThreadEdit } from "@scarlet/shared";
@@ -195,8 +195,9 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   // The overview needs current positions even for requests that have scrolled out of view.
   const section = useRef<HTMLElement>(null);
   const inView = useNearView(section, ".simple-chat");
-  const { listed, rejected, keptCalls, located, settled: listLoaded, head } = useThreadEdits(projectId, thread, inView || !!passList[0]
+  const { listed, rejected, keptCalls, located, settled: listLoaded, opening, head } = useThreadEdits(projectId, thread, inView || !!passList[0]
     || !!rail || !!reportReviewMarkers);
+  useLayoutEffect(() => opening ? rail?.beginOpeningList() : undefined, [opening, rail]);
   const { timeline: shownTimeline } = useShownCut();
   const brollSections = useMemo(() => shownTimeline && listed.some(e => e.kind === "broll")
     ? continuousBrollSections(shownTimeline, media) : undefined, [shownTimeline, media, listed]);

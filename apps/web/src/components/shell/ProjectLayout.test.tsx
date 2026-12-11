@@ -2,7 +2,7 @@
 import * as imports from "../media/UploadDropzone";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useLoaderData, useLocation } from "react-router-dom";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { ScarletApiError } from "@scarlet/shared";
 import { api } from "../../lib/client";
@@ -13,6 +13,7 @@ import { resetShortcutsStore, useShortcutsStore } from "../../stores/shortcuts";
 import { useUiStore } from "../../stores/ui";
 import { startup } from "./BootSplash";
 import { ProjectLayout } from "./ProjectLayout";
+import { LibraryOpen, openFromLibrary } from "./openFromLibrary";
 
 vi.mock("../../lib/client", async (original) => {
   const client = await original<typeof import("../../lib/client")>();
@@ -212,5 +213,69 @@ it("shows the remembered state greyed out with Reconnecting and Go to Projects w
   } finally {
     await act(() => root.unmount());
     localStorage.clear();
+  }
+});
+
+it("keeps Projects visible until the snapshot is ready and opens once without waiting for history", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const started = startup.done;
+  startup.done = true;
+  const { project } = await api.createProject({ name: "Second project" });
+  let ready!: () => void;
+  const snapshot = vi.spyOn(api, "workspace").mockImplementation(() => new Promise(resolve => {
+    ready = () => resolve({ project, timeline: null });
+  }));
+  let history!: () => void;
+  vi.spyOn(api, "changes").mockImplementation(() => new Promise(resolve => { history = () => resolve({ changes: [] }); }));
+  function RouteWithLayout() {
+    return <LibraryOpen.Provider value={useLoaderData<typeof openFromLibrary>()}><ProjectLayout /></LibraryOpen.Provider>;
+  }
+  const router = createMemoryRouter([
+    { path: "/", element: <span>Projects</span> },
+    { path: "/p/:id", loader: openFromLibrary, element: <RouteWithLayout />, children: [{ index: true, element: <Destination /> }] },
+  ]);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RouterProvider router={router} />));
+    const address = "/p/" + project.id;
+    await act(async () => { void router.navigate(address); });
+    expect(container.textContent).toBe("Projects");
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    await act(async () => ready());
+    expect(container.querySelector("output")?.textContent).toBe(address);
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    await act(async () => history());
+  } finally {
+    startup.done = started;
+    await act(async () => root.unmount());
+    router.dispose();
+  }
+});
+
+it("ignores a late library read after a second project is picked", async () => {
+  const started = startup.done;
+  startup.done = true;
+  onTestFinished(() => { startup.done = started; });
+  const { project: first } = await api.createProject({ name: "First" });
+  const { project: second } = await api.createProject({ name: "Second" });
+  let respond!: () => void;
+  vi.spyOn(api, "workspace").mockImplementationOnce(() => new Promise(resolve => {
+    respond = () => resolve({ project: first, timeline: null });
+  })).mockResolvedValueOnce({ project: second, timeline: null });
+  const router = createMemoryRouter([
+    { path: "/", element: null },
+    { path: "/p/:id", loader: openFromLibrary, element: null },
+  ]);
+  try {
+    const abandoned = router.navigate("/p/" + first.id);
+    await vi.waitFor(() => expect(respond).toBeDefined());
+    await router.navigate("/p/" + second.id);
+    respond();
+    await abandoned;
+    expect(useProjectStore.getState().current?.id).toBe(second.id);
+    expect(router.state.location.pathname).toBe("/p/" + second.id);
+  } finally {
+    router.dispose();
   }
 });

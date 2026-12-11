@@ -576,6 +576,7 @@ export function HtmlGraphicPreview({
   graphic,
   mode = "loop",
   externalTime = 0,
+  poster,
   paused = false,
   onReady,
   onProgress,
@@ -585,6 +586,7 @@ export function HtmlGraphicPreview({
   graphic: StyleGuideGraphic;
   mode?: "loop" | "external";
   externalTime?: number;
+  poster?: string;
   /** In loop mode, holds the graphic on its current frame. */
   paused?: boolean;
   /** Says once the graphic has loaded whether it moves on its own in loop mode. */
@@ -607,7 +609,7 @@ export function HtmlGraphicPreview({
   const [stageSize, setStageSize] = useState<{ w: number; h: number } | null>(null);
   const [reducedMotion, setReducedMotion] = useState(prefersReducedMotion);
   const [inlinedAssets, setInlinedAssets] = useState<{ html: string; map: Map<string, string> } | null>(null);
-  const [iframeReady, setIframeReady] = useState(false);
+  const [readyToken, setReadyToken] = useState<string>();
 
   const referencedAssets = useMemo(
     () => findReferencedStyleAssets(html, guide.assets),
@@ -700,19 +702,20 @@ export function HtmlGraphicPreview({
     };
   }, [resolvedHtml, graphic.duration, mode, reducedMotion]);
 
+  const iframeReady = readyToken === token;
   useEffect(() => {
-    setIframeReady(false);
     onProgressRef.current?.(null);
   }, [token]);
 
-  useEffect(() => {
+  // A cached graphic can report ready before passive effects run.
+  useLayoutEffect(() => {
     const onMessage = (event: MessageEvent) => {
       const win = iframeRef.current?.contentWindow;
       if (!win || event.source !== win) return;
       const data = event.data as { type?: string; token?: string; kind?: string; hasMotion?: boolean; hasDuration?: boolean; progress?: number } | null;
       if (!data || data.type !== "scarlet-preview" || data.token !== token) return;
       if (data.kind === "ready") {
-        setIframeReady(true);
+        setReadyToken(token);
         onReadyRef.current?.(mode === "loop" && Boolean(data.hasMotion) && !reducedMotion);
         if (mode === "loop" && data.hasMotion && data.hasDuration && !reducedMotion) {
           onProgressRef.current?.(0);
@@ -755,6 +758,7 @@ export function HtmlGraphicPreview({
 
   return (
     <div ref={hostRef} className="sg-graphic-html-host">
+      {poster && !iframeReady && <img className="sg-graphic-poster" src={poster} alt="" />}
       {srcDoc !== null && (
         <iframe
           key={token}

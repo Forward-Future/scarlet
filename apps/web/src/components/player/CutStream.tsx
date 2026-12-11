@@ -17,6 +17,7 @@ import { Icon } from "../ui/primitives";
 import { timelineHdr } from "./hdrPreview";
 import { decoderLeadIn, parkVideo } from "./parkVideo";
 import { FramedVideo } from "./FramedVideo";
+import { holdBeforeRelease } from "./useMonitorPicture";
 
 /** What the picture says when the reason it couldn't play is a command, a path or a code. */
 const COULDNT_PLAY = "Couldn’t play the video.";
@@ -87,7 +88,7 @@ export function CutStream({ project, timeline, version, onStart, proposed = fals
       // The transport lets go of the video first. Closing the stream stops it, and the transport would take a video
       // stopped that way for one the editor paused, instead of playing on in the one put up in its place.
       const el = video.current;
-      if (el && player.element() === el) player.detach();
+      if (el && player.element() === el) { holdBeforeRelease(el); player.detach(); }
       session.current?.dispose();
       session.current = undefined;
       liveRef.current = undefined;
@@ -344,7 +345,7 @@ export function CutStream({ project, timeline, version, onStart, proposed = fals
   const waitFraction = waitFractionValue !== undefined ? waitFractionValue.toFixed(3) : undefined;
   return <>
     <FramedVideo ref={video} parked={parkedAt !== undefined} aria-label={proposed ? "Suggested video" : "The video"}
-      poster={poster} playsInline preload="auto" data-waiting={waiting || undefined}
+      poster={poster} data-picture-failed={!!plan.error || !!error || undefined} playsInline preload="auto" data-waiting={waiting || undefined}
       data-wait-stage={waiting ? "rendering" : undefined} data-wait-progress={waitProgress}
       data-wait-fraction={waitFraction}
       onClick={() => player.toggle()} onPlaying={() => setStatus("ready")}

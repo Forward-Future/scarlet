@@ -7,6 +7,14 @@ import { trackSave } from "./pendingSaves";
 // picking it sends two complete choices. Keep that order even across a Settings remount.
 const writes = new WeakMap<ScarletApi, { pending?: ReturnType<ScarletApi["updateSettings"]> }>();
 
+// Seed newly opened cards from the last confirmed settings for this engine. Every card
+// still refreshes on entry. Never show an earlier choice while a save is in flight.
+type SettingsRead = Awaited<ReturnType<ScarletApi["settings"]>>;
+const snapshots = new WeakMap<ScarletApi, SettingsRead>();
+export function lastSettings(client = computerApi()) {
+  return writes.get(client)?.pending ? undefined : snapshots.get(client);
+}
+
 export function saveSettings(
   patch: Partial<ServerSettings> | ((settings: ServerSettings) => Partial<ServerSettings>),
   client = computerApi(),
@@ -19,7 +27,10 @@ export function saveSettings(
   const revision = { pending: save };
   writes.set(client, revision);
   const clear = () => { if (writes.get(client) === revision) writes.set(client, {}); };
-  void save.then(clear, clear);
+  void save.then(({ settings }) => {
+    snapshots.set(client, { ...snapshots.get(client), settings });
+    clear();
+  }, clear);
   return save;
 }
 
@@ -32,6 +43,9 @@ export async function readSettings(client = computerApi()) {
       continue;
     }
     const result = await client.settings();
-    if (revision === writes.get(client)) return result;
+    if (revision === writes.get(client)) {
+      snapshots.set(client, result);
+      return result;
+    }
   }
 }

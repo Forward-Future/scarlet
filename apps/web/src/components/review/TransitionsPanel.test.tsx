@@ -51,6 +51,24 @@ describe("TransitionsPanel and clear transition labels", () => {
   const buttonByText = (pattern: RegExp) =>
     [...host.querySelectorAll<HTMLButtonElement>("button")].find(b => pattern.test(b.textContent ?? ""));
 
+  it("keeps a stable first tile and shows a status for packs and LUTs still being read", async () => {
+    let resolve!: (response: { packs: TransitionPack[] }) => void;
+    let resolveLuts!: (response: { luts: SavedLut[] }) => void;
+    vi.spyOn(api, "transitions").mockReturnValue(new Promise(done => { resolve = done; }));
+    vi.mocked(api.luts).mockReturnValue(new Promise(done => { resolveLuts = done; }));
+    await act(async () => root.render(<TransitionsPanel onClose={() => {}} />));
+    const first = () => host.querySelector(".tx-tile .tx-name")?.textContent;
+    const initial = first();
+    await act(async () => buttonByText(/^Packs$/)!.click());
+    expect(host.querySelector('.tx-body [role="status"]')).toBeTruthy();
+    await act(async () => buttonByText(/^LUTs$/)!.click());
+    expect(host.querySelector('.tx-body [role="status"]')).toBeTruthy();
+    await act(async () => buttonByText(/^All$/)!.click());
+    await act(async () => { resolveLuts({ luts: [] }); resolve({ packs: [pack] }); });
+    expect(first()).toBe(initial);
+    expect(host.textContent).toContain("Ink sweep");
+  });
+
   it("lists all built-in transitions, filters categories, and inserts the chosen transition into chat", async () => {
     vi.spyOn(api, "transitions").mockResolvedValue({ packs: [pack] });
     vi.spyOn(api, "transitionPackMediaUrl").mockImplementation(id => `/api/transitions/${id}/media`);

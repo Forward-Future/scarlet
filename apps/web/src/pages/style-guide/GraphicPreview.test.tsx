@@ -304,3 +304,28 @@ it("pauses and plays a video graphic", async () => {
   expect(pauseSpy).toHaveBeenCalled();
   expect(container.querySelector(".sg-preview-pause")!.getAttribute("aria-label")).toBe("Play preview");
 });
+
+it("holds the thumbnail over an opaque graphic until its first picture is ready", async () => {
+  const thumbnail = vi.spyOn(api, "styleGuideGraphicThumbnailUrl").mockReturnValue("/intro.jpg");
+  await renderPreview({ ...videoGraphic, kind: "intro" });
+  expect(container.querySelector("video")?.getAttribute("poster")).toBe("/intro.jpg");
+  let finish!: () => void;
+  vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise(resolve => {
+    finish = () => resolve(new Response(null, { status: 404 }));
+  }));
+  await renderPreview({ ...htmlGraphic, kind: "outro", html: '<img src="/assets/sga_logo/brand%20logo.png">' });
+  const poster = () => container.querySelector(".sg-graphic-poster");
+  expect(thumbnail).toHaveBeenCalled();
+  expect(container.querySelector("iframe")).toBeNull();
+  expect(poster()?.getAttribute("src")).toBe("/intro.jpg");
+  await act(async () => finish());
+  const frame = container.querySelector("iframe")!;
+  const token = extractToken(frame.getAttribute("srcdoc")!);
+  const source = {} as MessageEventSource;
+  Object.defineProperty(frame, "contentWindow", { value: source, configurable: true });
+  expect(poster()).not.toBeNull();
+  await act(async () => { window.dispatchEvent(new MessageEvent("message", {
+    source, data: { type: "scarlet-preview", kind: "ready", token },
+  })); });
+  expect(poster()).toBeNull();
+});

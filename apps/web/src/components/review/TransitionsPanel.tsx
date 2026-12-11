@@ -269,6 +269,28 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
       {error && <p className="learn-problem tx-error" role="alert">{error}</p>}
 
       <div className="tx-body">
+        {/* Imports arrive asynchronously. Keep the available tiles in place while their lists load. */}
+        {builtins.length > 0 && (
+          <div className="tx-section">
+            {filter === "all" && <div className="tx-section-label">Built-in</div>}
+            <div className="tx-grid">
+              {builtins.map(tx => (
+                <BuiltinTile
+                  key={tx.id}
+                  tx={tx}
+                  frameA={frameA}
+                  frameB={frameB}
+                  onFrameError={() => setBrokenFrames(true)}
+                  onPick={() => pickTransition(tx.name, false)}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+
+        {filter === "packs" && loading && !packs.length && <div className="tx-wait" role="status">Loading packs…</div>}
+        {filter === "luts" && (lutStatus === "idle" || lutStatus === "loading") && !luts.length &&
+          <div className="tx-wait" role="status">Loading LUTs…</div>}
         {showPacks && packs.length > 0 && (
           <div className="tx-section">
             {filter === "all" && <div className="tx-section-label">Imported packs</div>}
@@ -315,7 +337,10 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
           </div>
         )}
 
-        {filter === "luts" && lutStatus !== "loading" && luts.length === 0 && (
+        {filter === "luts" && lutStatus === "error" && !luts.length && <div className="tx-wait" role="alert">
+          Couldn’t load LUTs. <button type="button" className="simple-link" onClick={() => void loadLuts()}>Retry</button>
+        </div>}
+        {filter === "luts" && lutStatus === "ready" && luts.length === 0 && (
           <div className="tx-empty">
             <p className="tx-empty-title">No LUTs yet.</p>
             <p className="tx-empty-copy">
@@ -325,24 +350,6 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
               <Icon name="plus" size={11} />
               Import LUT
             </button>
-          </div>
-        )}
-
-        {builtins.length > 0 && (
-          <div className="tx-section">
-            {filter === "all" && packs.length > 0 && <div className="tx-section-label">Built-in</div>}
-            <div className="tx-grid">
-              {builtins.map(tx => (
-                <BuiltinTile
-                  key={tx.id}
-                  tx={tx}
-                  frameA={frameA}
-                  frameB={frameB}
-                  onFrameError={() => setBrokenFrames(true)}
-                  onPick={() => pickTransition(tx.name, false)}
-                />
-              ))}
-            </div>
           </div>
         )}
       </div>

@@ -154,7 +154,8 @@ export function VideoFoldersSettings() {
     }
   };
 
-  if (!info) return error ? <InlineError>{error}</InlineError> : null;
+  if (typeof computerApi().videoFolders !== "function") return null;
+  if (!info && error) return <InlineError>{error}</InlineError>;
 
   return (
     <section className="card transcription-preferences video-folders" aria-labelledby="video-folders-heading">
@@ -168,14 +169,27 @@ export function VideoFoldersSettings() {
         </div>
         {isDesktop() && (
           <div className="flex items-center shrink-0">
-            <button type="button" className="btn-ghost" disabled={saving} onClick={() => void addFolder()}>
+            <button type="button" className="btn-ghost" disabled={saving || !info} onClick={() => void addFolder()}>
               Add folder…
             </button>
           </div>
         )}
       </div>
 
-      <div className="video-folders-list">
+      {/* The default folder and the three standard folders always precede All media.
+          Give them their normal space before the filesystem check returns. */}
+      {!info ? <div className="video-folders-list">
+        <span className="sr-only" role="status">Loading video folders…</span>
+        {[0, 1, 2, 3].map(i => <div className="video-folder-row" aria-hidden key={i}>
+          <div className="video-folder-info">
+            <div className="video-folder-name-row">
+              <strong className="w-20 rounded bg-raised">&nbsp;</strong>
+              {i === 0 && <span className="video-folder-badge invisible">&nbsp;</span>}
+            </div>
+            <small><span className="video-folder-path w-36 rounded bg-raised">&nbsp;</span></small>
+          </div>
+        </div>)}
+      </div> : <div className="video-folders-list">
         <div className="video-folder-row is-default">
           <div className="video-folder-info">
             <div className="video-folder-name-row">
@@ -241,7 +255,7 @@ export function VideoFoldersSettings() {
             </button>
           </div>
         ))}
-      </div>
+      </div>}
 
       {notice && <p className="video-folders-notice" role="status">{notice}</p>}
       {error && <div className="px-5 pb-4"><InlineError>{error}</InlineError></div>}

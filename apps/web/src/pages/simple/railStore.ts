@@ -826,6 +826,14 @@ export class RailStore {
   private cachedUnified?: UnifiedRailRow[];
   private listeners = new Set<() => void>();
   private version = 0;
+  private openingLists = 0;
+
+  get opening() { return this.openingLists > 0; }
+
+  beginOpeningList() {
+    if (++this.openingLists === 1) this.changed();
+    return () => { if (--this.openingLists === 0) this.changed(); };
+  }
 
   constructor() {
     this.linger.subscribe(() => this.onLingerChange());

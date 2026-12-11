@@ -1311,3 +1311,33 @@ it("keeps the window open with the editor's words when a quit-time save fails", 
   expect(field.value).toBe("Keep it brief.");
   expect(el.textContent).toContain("Offline");
 });
+
+it("opens a different section at the top, without carrying the old section’s scroll", async () => {
+  await open("/settings#shortcuts");
+  el.querySelector<HTMLElement>(".settings-scroll")!.scrollTop = 360;
+  await press("General");
+  expect(el.querySelector<HTMLElement>(".settings-scroll")!.scrollTop).toBe(0);
+});
+
+it("shows all the cards together when revisiting settings while a refresh is still on its way", async () => {
+  await open("/settings");
+  await press("Shortcuts");
+  let finish!: () => void;
+  const pending = new Promise<{ settings: ServerSettings }>(resolve => { finish = () => resolve({ settings }); });
+  vi.mocked(api.settings).mockReturnValue(pending);
+  vi.spyOn(api, "videoFolders").mockResolvedValue({
+    defaultFolder: { path: "/Movies", name: "Movies", exists: true }, standardFolders: [], customFolders: [],
+  });
+  await press("General");
+  expect(el.querySelector("#talking-to-you-heading")?.textContent).toBe("Talking to you");
+  expect(el.querySelector("#review-bar-heading")?.textContent).toBe("Review bar");
+  await press("Media");
+  expect(transcribeWith()).not.toBeNull();
+  expect(el.textContent).toContain("Imported footage");
+  expect(el.textContent).toContain("Video folders");
+  await press("Models & accounts");
+  expect(el.querySelector("#task-models-heading")).not.toBeNull();
+  await press("Advanced");
+  expect(languageSelect()).not.toBeNull();
+  await act(async () => finish());
+});

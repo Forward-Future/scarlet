@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useInRouterContext, useLocation, useNavigate } from "react-router-dom";
 import {
   fullRenderContext,
@@ -68,6 +68,11 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
   const local = active && !linkedHost;
   const status = useYouTubeStore(s => linkedHost ? null : s.status);
   const loadStatus = useYouTubeStore(s => s.loadStatus);
+  const [statusFailed, setStatusFailed] = useState(false);
+  const checkChannel = useCallback(async () => {
+    setStatusFailed(false);
+    setStatusFailed(!(await loadStatus()));
+  }, [loadStatus]);
   const applyStatus = useYouTubeStore(s => s.applyStatus);
   const upload = useYouTubeStore(s => linkedHost ? undefined : s.uploads[current.id]);
   const uploading = isYouTubeUploadActive(upload?.phase);
@@ -112,9 +117,9 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
 
   useEffect(() => {
     if (!local) return;
-    void loadStatus();
+    void checkChannel();
     void loadProjectUploads(current.id);
-  }, [local, current.id, loadStatus, loadProjectUploads]);
+  }, [local, current.id, checkChannel, loadProjectUploads]);
 
   // Poll gently while OAuth sign-in is waiting or an upload is active (backs up WS events).
   useEffect(() => {
@@ -227,6 +232,8 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
   return {
     linkedHost,
     status,
+    statusFailed,
+    checkChannel,
     connected,
     chapters,
     chaptersText,
@@ -334,7 +341,16 @@ export function YouTubePublishView({
     <div className="space-y-3" data-testid="youtube-publish-view">
       {/* Account status bar */}
       <div className="flex items-center justify-between gap-3 rounded-lg border border-line bg-bg/60 px-3 py-2 text-[12px]">
-        {connected && status?.channel ? (
+        {!status ? ctrl.statusFailed ? (
+          <>
+            <span role="alert">Couldn’t check YouTube.</span>
+            <button type="button" className="btn-quiet" onClick={() => void ctrl.checkChannel()}>Retry</button>
+          </>
+        ) : (
+          <span role="status" className="inline-flex items-center gap-2 text-muted">
+            <Spinner className="size-3.5" />Checking YouTube…
+          </span>
+        ) : connected && status.channel ? (
           <>
             <div className="flex items-center gap-2 min-w-0 flex-1">
               <span className="size-2 rounded-full bg-ok shrink-0" aria-hidden />

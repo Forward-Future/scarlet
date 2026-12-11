@@ -153,7 +153,7 @@ export function StyleGuidesPage() {
     }
   };
 
-  if (status === "loading" && !styleGuides.length) return <Loading label="Loading styles…" />;
+  if ((status === "idle" || status === "loading") && !styleGuides.length) return <Loading label="Loading styles…" />;
   if (status === "error" && !styleGuides.length) return <ErrorState title="Couldn’t load styles" body={error ?? undefined} onRetry={() => void load()} />;
 
   return (

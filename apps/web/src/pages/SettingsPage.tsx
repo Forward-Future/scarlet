@@ -26,12 +26,12 @@ import { AllMediaSettings } from "../components/shell/AllMediaSettings";
 import { UsageSettings } from "../components/shell/UsageSettings";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { UpdateShortcut, useUpdateMenu } from "../components/shell/UpdateButton";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { canonicalTranscriptionLanguage, selectedLocalModel, type ElevenLabsTranscriptionSetup, type LocalTranscriptionModel, type ServerSettings } from "@scarlet/shared";
 import { errorMessage } from "../lib/client";
 import { devicesAvailable, useDeviceList } from "../lib/linkedDevices";
 import { computerApi, sameComputer } from "../lib/computerApi";
-import { readSettings, saveSettings } from "../lib/settingsSaves";
+import { lastSettings, readSettings, saveSettings } from "../lib/settingsSaves";
 import { desktop } from "../lib/desktop";
 import { useBeforeUnloadGuard, useEscapeToLeave } from "../lib/uiHooks";
 import { Link, Navigate, Outlet, useBlocker, useLocation, useMatch, useNavigate } from "react-router-dom";
@@ -234,8 +234,8 @@ const transcriptionOptions = {
 
 function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
   const [saveError, setSaveError] = useState("");
-  const [settings, setSettings] = useState<ServerSettings | null>(null);
-  const [elevenLabsSetup, setElevenLabsSetup] = useState<ElevenLabsTranscriptionSetup>();
+  const [settings, setSettings] = useState<ServerSettings | null>(() => lastSettings()?.settings ?? null);
+  const [elevenLabsSetup, setElevenLabsSetup] = useState<ElevenLabsTranscriptionSetup | undefined>(() => lastSettings()?.elevenLabsTranscription);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [savingImmediate, setSavingImmediate] = useState(false);
@@ -521,6 +521,21 @@ const movedTabs: Record<string, string> = { "#tools": "/settings/skills", "#stor
 // Links to one card keep their hash, so the card can scroll itself into view, and open the section it's in.
 const cardTabs: Record<string, string> = { "#parallel": "advanced", "#hosts": "models", "#youtube": "models", "#linked-settings": "connections" };
 
+// Normally the shell already read preferences. Reserve room for the server-backed
+// cards on a cold entry. Local controls stay usable even if that read fails.
+function SettingsCards({ children, height }: { children: ReactNode; height: number }) {
+  const [ready, setReady] = useState(() => !!lastSettings());
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (ready || error) return;
+    let current = true;
+    void readSettings().then(() => { if (current) setReady(true); }, e => { if (current) setError(errorMessage(e)); });
+    return () => { current = false; };
+  }, [ready, error]);
+  if (error) return <ErrorState title="Couldn’t load settings" body={error} onRetry={() => setError("")} />;
+  return ready ? children : <div style={{ minHeight: height }}><Loading label="Loading settings…" /></div>;
+}
+
 export function SettingsPage() {
   const returnTo = useUiStore(s => s.settingsReturnTo);
   const { hash, key, state } = useLocation();
@@ -538,10 +553,14 @@ export function SettingsPage() {
     window.addEventListener("scarlet:media-preferences", refresh);
     return () => window.removeEventListener("scarlet:media-preferences", refresh);
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const selector = target ?? (hash === "#import-export" || hash === "#hosts" || hash === "#parallel" ? hash : null);
     const container = page.current;
-    if (!container || !selector) return;
+    if (!container) return;
+    if (!selector) {
+      if (container.parentElement) container.parentElement.scrollTop = 0;
+      return;
+    }
     // The destination and cards above it can arrive later. Follow the layout until the editor takes over.
     let match: HTMLElement | null = null;
     let timer: number | undefined;
@@ -650,12 +669,14 @@ export function SettingsPage() {
             </header>
             {tab === "general" && (
               <>
-                <SettingsRevision.Provider value={revision}>
-                  <TalkingToYouSettings />
-                  <PromptSuggestionsSettings />
-                  <CheckInSettings />
-                  <LearningSettings />
-                </SettingsRevision.Provider>
+                <SettingsCards height={630}>
+                  <SettingsRevision.Provider value={revision}>
+                    <TalkingToYouSettings />
+                    <PromptSuggestionsSettings />
+                    <CheckInSettings />
+                    <LearningSettings />
+                  </SettingsRevision.Provider>
+                </SettingsCards>
                 <ReviewBarSettings />
                 <ImportExportSettings onChanged={() => setRevision(n => n + 1)} />
               </>
@@ -664,7 +685,9 @@ export function SettingsPage() {
             {tab === "models" && (
               <>
                 <ModelSettings />
-                <SettingsRevision.Provider value={revision}><TaskModelsSettings /></SettingsRevision.Provider>
+                <SettingsCards height={480}>
+                  <SettingsRevision.Provider value={revision}><TaskModelsSettings /></SettingsRevision.Provider>
+                </SettingsCards>
                 <ProviderSettings />
                 <YouTubeSettings />
               </>
@@ -673,8 +696,10 @@ export function SettingsPage() {
             {tab === "media" && (
               <>
                 <FfmpegSetupCard />
-                <ServerSettingsForm section="general" />
-                <MediaStorageSettings />
+                <SettingsCards height={310}>
+                  <ServerSettingsForm section="general" />
+                  <MediaStorageSettings />
+                </SettingsCards>
                 <VideoFoldersSettings />
                 <MediaImportFolders />
                 <AllMediaSettings />

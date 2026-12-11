@@ -10,6 +10,7 @@ import {
   type LeadInFrames,
 } from "./MonitorLoadOverlay";
 import { usePictureWait } from "./usePictureWait";
+import { holdBeforeRelease } from "./useMonitorPicture";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -26,6 +27,7 @@ interface HarnessProps {
   waitProgress?: string;
   waitFraction?: string;
   showVideo?: boolean;
+  file?: string;
 }
 
 function Harness({
@@ -40,6 +42,7 @@ function Harness({
   waitProgress,
   waitFraction,
   showVideo = true,
+  file,
 }: HarnessProps) {
   const monitor = useRef<HTMLDivElement>(null);
   const pictureWaiting = usePictureWait(monitor);
@@ -47,7 +50,7 @@ function Harness({
     <div ref={monitor} className="watch-monitor">
       {showVideo && (
         <video
-          id="active"
+          id="active" key={file} src={file}
           data-waiting={videoWaiting || undefined}
           data-wait-stage={waitStage}
           data-wait-progress={waitProgress}
@@ -299,4 +302,54 @@ it("drops the previous cut's sharp preview on a switch and the last one when lea
   expect(calls.map(c => c.aborted)).toEqual([true, false]);
   await act(async () => root.render(null));
   expect(calls[1]!.aborted).toBe(true);
+});
+
+async function outgoingPicture() {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+  await render({ file: "/old.mp4" });
+  const video = container.querySelector("video")!;
+  Object.defineProperties(video, { readyState: { value: 4 }, videoWidth: { value: 1920 }, videoHeight: { value: 1080 } });
+  await act(async () => { video.dispatchEvent(new Event("loadeddata")); video.dispatchEvent(new Event("pause")); });
+}
+
+it("keeps the last picture through a fast cut handoff while the stream is still waiting", async () => {
+  await outgoingPicture();
+  await render({ openingJoin: true, showVideo: false, transitionKey: "next" });
+  await after(40);
+  await render({ videoWaiting: true, transitionKey: "next" });
+  expect(container.querySelector(".monitor-load-held canvas")).not.toBeNull();
+  await after(179);
+  expect(container.querySelector(".monitor-load-held canvas")).not.toBeNull();
+  expect(card()).toBeNull();
+  await after(1);
+  expect(card()).not.toBeNull();
+});
+
+it("bridges cached file switches without waiting for the loading card or a change in selection", async () => {
+  await outgoingPicture();
+  await render({ file: "/cached.mp4" });
+  const incoming = container.querySelector("video")!;
+  expect(container.querySelector(".monitor-load-held canvas")).not.toBeNull();
+  expect(card()).toBeNull();
+  await act(async () => { incoming.dispatchEvent(new Event("loadstart")); });
+  await after(180);
+  expect(card()).not.toBeNull();
+  Object.defineProperties(incoming, { readyState: { value: 4 }, videoWidth: { value: 1920 }, videoHeight: { value: 1080 } });
+  await act(async () => { incoming.dispatchEvent(new Event("loadeddata")); });
+  expect(container.querySelector(".monitor-load-held")).toBeNull();
+  expect(overlay()?.dataset.leaving).toBe("true");
+});
+
+it("captures a playing stream before it releases its bytes and never covers the next player's Retry", async () => {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+  await render({ file: "/stream" });
+  const video = container.querySelector("video")!;
+  Object.defineProperties(video, { readyState: { value: 4, configurable: true }, videoWidth: { value: 1920 }, videoHeight: { value: 1080 } });
+  await act(async () => { video.dispatchEvent(new Event("playing")); });
+  holdBeforeRelease(video);
+  Object.defineProperty(video, "readyState", { value: 0 });
+  await render({ file: "/next" });
+  expect(container.querySelector(".monitor-load-held canvas")).not.toBeNull();
+  await act(async () => { container.querySelector("video")!.setAttribute("data-picture-failed", "true"); });
+  expect(container.querySelector(".monitor-load-held")).toBeNull();
 });

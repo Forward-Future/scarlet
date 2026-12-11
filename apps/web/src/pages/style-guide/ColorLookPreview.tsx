@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { StyleGuideColorAdjustments, type StyleGuideColorLook } from "@scarlet/shared";
 
 const DEFAULT_ADJ: StyleGuideColorAdjustments = StyleGuideColorAdjustments.parse({});
@@ -251,7 +251,7 @@ export function ColorLookPreview({ look, backdropUrl }: { look: StyleGuideColorL
     };
   }, [backdropUrl]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const before = beforeCanvasRef.current;
     const after = afterCanvasRef.current;
     if (!before || !after) return;

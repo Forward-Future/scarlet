@@ -105,6 +105,43 @@ describe("the workspace and its column of edits", () => {
     return { db, data };
   }
 
+  it("keeps the review headings in place without claiming that an unread project is empty", async () => {
+    const { data } = setupReview();
+    const reading = { ...data, tasks: [], changes: [], notes: [], reviewStatus: "loading" as const };
+    useProjectStore.setState({ current: reading });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const rail = container.querySelector(".review-rail")!;
+    const heading = rail.querySelector("h2");
+    expect(rail.textContent).toContain("Loading edits…");
+    expect(rail.querySelector(".review-sec-num, .simple-review-empty, .review-rail-end")).toBeNull();
+    expect(rail.querySelectorAll(".review-sec")).toHaveLength(3);
+    await act(async () => useProjectStore.setState({ current: data }));
+    expect(rail.querySelector("h2")).toBe(heading);
+    expect(rail.textContent).not.toContain("Loading edits…");
+    expect(rail.querySelectorAll(".review-sec-num")).toHaveLength(3);
+    expect(rail.querySelector(".review-sec-num")?.textContent).not.toBe("0");
+  });
+
+  it("keeps questions available without counting conversations as completed edits while the first lists load", async () => {
+    const { data } = setupReview();
+    const change = data.changes.find(c => c.id === "chg_approved_2")!;
+    const asking = data.tasks.find(t => t.id === "task_ask")!;
+    useProjectStore.setState({ current: { ...data, changes: [change], tasks: [asking], notes: [] } });
+    let finish!: () => void;
+    vi.mocked(api.threadEdits).mockImplementation(() => new Promise(resolve => {
+      finish = () => resolve({ version: data.project.head!, edits: [1, 4, 7].map((start, spot) => ({
+        changeId: change.id, spot, label: "Edit " + spot, range: { start, end: start + 1 }, previous: [],
+      })) });
+    }));
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const rail = container.querySelector(".review-rail")!;
+    const done = rail.querySelector(".review-rail-foot > .review-sec:last-of-type")!;
+    expect(rail.querySelector(".review-rail-list .conversation-row")).not.toBeNull();
+    expect(done.textContent).toBe("Done");
+    await act(async () => finish());
+    expect(done.textContent).toBe("Done3");
+  });
+
   it.each(["undo conflict", "ordinary stop"])("keeps a saved revision in its conversation after an %s", async reason => {
     const { data } = setupReview();
     const conflict = reason === "undo conflict";

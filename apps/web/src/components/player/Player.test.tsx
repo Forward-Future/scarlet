@@ -85,6 +85,27 @@ it("says a clip's preview is being prepared, and why it couldn't be when that fa
   expect(container.textContent).toBe("The preview couldn’t be prepared.");
 });
 
+it("paints a page layer behind the native picture before navigation can detach it", async () => {
+  const drawImage = vi.fn();
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+  container.className = "watch-monitor";
+  await show({ source: prepared() });
+  const el = video()!;
+  const canvas = container.querySelector(".video-frame > canvas")!;
+  expect(el.previousElementSibling).toBe(canvas);
+  expect(drawImage).not.toHaveBeenCalled();
+  Object.defineProperties(el, { readyState: { value: 4 }, videoWidth: { value: 3840 }, videoHeight: { value: 2160 } });
+  await act(async () => { el.dispatchEvent(new Event("loadeddata")); });
+  expect(drawImage).toHaveBeenCalledWith(el, 0, 0, 960, 540);
+  await act(async () => { el.dispatchEvent(new Event("pause")); });
+  expect(drawImage).toHaveBeenCalledTimes(1);
+  await act(async () => { el.currentTime = 10; el.dispatchEvent(new Event("seeked")); });
+  expect(drawImage).toHaveBeenCalledTimes(2);
+  await show({ source: prepared(), hidden: true });
+  await act(async () => { el.currentTime = 11; el.dispatchEvent(new Event("seeked")); });
+  expect(drawImage).toHaveBeenCalledTimes(2);
+});
+
 it("plays a clip's prepared preview from where the editor was, and offers to try again when it can't be played", async () => {
   usePlayerStore.setState({ time: 30, rate: 2 });
   await show({ source: prepared({ duration: undefined }) });

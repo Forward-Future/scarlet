@@ -25,7 +25,8 @@
 .simple-stage .cut-preview:not([data-expanded="true"]):has(.timeline-panel) { padding-bottom: 0; }
 .simple-stage .cut-preview[data-expanded="true"] { padding: 0; }
 /* The player's column is the darkest of the three, so the picture reads as the screen and the columns need only a faint seam. */
-.simple-stage, .simple-stage .cut-preview { background: #0b0b0b; }
+.simple-stage { background: #0b0b0b var(--opening-poster, none); }
+.simple-stage .cut-preview { background: #0b0b0b; }
 .cut-preview { position: relative; isolation: isolate; }
 .cut-preview > .watch-viewport { position: relative; z-index: 1; }
 .cut-preview > .cut-transport { position: relative; z-index: 2; }
@@ -330,10 +331,11 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .monitor-load { position: absolute; inset: 0; z-index: 4; pointer-events: none; border-radius: inherit; overflow: hidden; opacity: 1; transition: opacity .28s cubic-bezier(.22, .61, .36, 1); }
 .monitor-load[data-leaving] { opacity: 0; }
 .monitor-load-held { position: absolute; inset: 0; background: #000; }
-.monitor-load-held canvas { display: block; width: 100%; height: 100%; object-fit: contain; transition: filter .24s ease, opacity .24s ease; }
-.monitor-load-held[data-dimmed] canvas { filter: brightness(.72) saturate(.84); opacity: .94; }
+.monitor-load-held :is(canvas, img) { display: block; width: 100%; height: 100%; object-fit: contain; transition: filter .24s ease, opacity .24s ease; }
+.monitor-load-held[data-dimmed] :is(canvas, img) { filter: brightness(.72) saturate(.84); opacity: .94; }
 .monitor-load-still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000;
-  opacity: 0; filter: brightness(.74) saturate(.84); transition: opacity .22s ease; }
+  /* The still replaces the held canvas in a single paint. Fading in from transparent would expose black. */
+  opacity: 0; filter: brightness(.74) saturate(.84); }
 .monitor-load-still[data-loaded] { opacity: 1; }
 .monitor-load-scrim { position: absolute; inset: 0; background: radial-gradient(ellipse 72% 72% at 50% 50%, rgb(10 10 10 / 28%), rgb(10 10 10 / 52%)); }
 .monitor-load-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 16px; }
@@ -391,7 +393,7 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 @keyframes monitor-load-sheen { from { transform: translateX(-100%); } to { transform: translateX(180%); } }
 @keyframes monitor-load-glide { from { transform: translateX(-105%); } to { transform: translateX(270%); } }
 @media (prefers-reduced-motion: reduce) {
-  .monitor-load, .monitor-load-still, .monitor-load-held canvas, .monitor-load-fill { transition: none; }
+  .monitor-load, .monitor-load-still, .monitor-load-held :is(canvas, img), .monitor-load-fill { transition: none; }
   .monitor-load-fill::after { display: none; }
   .monitor-load-fill.is-indeterminate { width: 100%; opacity: .35; }
 }

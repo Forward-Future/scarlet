@@ -307,12 +307,16 @@ export function ChangeClip({ change, active = true, loading, clock: pageClock, p
   }
   const streamFraction = streamFractionValue !== undefined ? streamFractionValue.toFixed(3) : undefined;
 
+  // The edited video remains underneath. Reveal Before only when its own decoder can cover it.
+  const pictureKey = streaming ? streamKey : key + src;
+  const [decoded, setDecoded] = useState<string>();
   return (
     <div className="absolute inset-0 rounded-[inherit]">
-      <div className="absolute inset-0 rounded-[inherit] overflow-hidden bg-black">
+      <div className="absolute inset-0 rounded-[inherit] overflow-hidden">
         {/* A stream short of its section is marked on the video for the unified monitor load overlay. */}
-        {(streaming || src) && <FramedVideo key={streaming ? streamKey : key + src} ref={attachVideo} src={streaming ? undefined : src}
-          playsInline preload="auto"
+        {(streaming || src) && <FramedVideo key={pictureKey} ref={attachVideo} src={streaming ? undefined : src}
+          playsInline preload="auto" style={{ visibility: decoded === pictureKey ? "visible" : "hidden" }}
+          onLoadedData={() => setDecoded(pictureKey)}
           data-waiting={streamWaiting || undefined}
           data-wait-stage={streamWaiting ? "rendering" : undefined}
           data-wait-fraction={streamFraction}
@@ -325,8 +329,8 @@ export function ChangeClip({ change, active = true, loading, clock: pageClock, p
           }}
           onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
           onWaiting={streaming ? () => setBuffering(true) : undefined}
-          onCanPlay={streaming ? () => setBuffering(false) : undefined}
-          onPlaying={streaming ? () => setBuffering(false) : undefined}
+          onCanPlay={() => { setDecoded(pictureKey); setBuffering(false); }}
+          onPlaying={() => { setDecoded(pictureKey); setBuffering(false); }}
           onTimeUpdate={e => {
             const el = e.currentTarget;
             if (streaming) {

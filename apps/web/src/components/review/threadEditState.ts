@@ -29,6 +29,9 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
   const projectChanges = useProjectStore(s => s.current?.changes);
   // An edit another request made counts here once this request flagged it.
   const applied = !!thread?.changes.some(c => c.state === "approved") || !!thread?.flagged?.length;
+  // Only the first read on entry can leave the column counting conversations in place of edits.
+  // Later refreshes keep the list already on screen.
+  const [opening, setOpening] = useState(() => applied && !!head);
   const key = useThreadEditKey(projectId, head, thread);
   const [loaded, setLoaded] = useState<{ key: string; threadId: string; edits?: ThreadEdit[]; keptCalls?: KeptCallRanges; head?: string }>();
   // The read last asked for. While the list isn't needed it stays the one asked for, so nothing is read again,
@@ -41,8 +44,10 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
     asked.current = { key, own };
     let live = true;
     requestThreadEdits(key, projectId, thread.id).then(({ edits, version, keptCalls }) => {
+      if (live) setOpening(false);
       if (live && version === head) setLoaded({ key, threadId: thread.id, edits, head: version, keptCalls });
     }, () => {
+      if (live) setOpening(false);
       // The saved list stands in, but only when there is no list of this request's from the engine already: that one
       // is numbered as the timeline is, and a read that failed once, as while the engine restarts, must not swap it
       // for the saved list, which counts differently.
@@ -78,7 +83,7 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
   // an open call's view dropped for that moment and the timeline was built twice, every still on it loaded again.
   const sameCut = !current && !!head && loaded?.threadId === thread?.id && loaded?.head === head;
   const located = useMemo(() => applied && (current || sameCut) ? loaded?.edits?.filter(e => !e.rejected) : undefined, [applied, current, sameCut, loaded]);
-  return { keptCalls: loaded?.threadId === threadId ? loaded?.keptCalls : undefined, listed: applied ? live : noEdits, rejected: applied ? rejected : noEdits, located, settled: !applied || !head || current, head };
+  return { keptCalls: loaded?.threadId === threadId ? loaded?.keptCalls : undefined, listed: applied ? live : noEdits, rejected: applied ? rejected : noEdits, located, settled: !applied || !head || current, opening: opening && applied && !!head, head };
 }
 
 export const noEdits: ListedEdit[] = [];

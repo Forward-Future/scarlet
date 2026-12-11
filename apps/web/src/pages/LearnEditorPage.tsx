@@ -1,5 +1,6 @@
+import { learnNavigation } from "./settingsEditorNavigation";
 import { clearSentDraft, moveMessageDraft, useMessageDraft } from "../lib/localChoice";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   extractUrlsFromMessage,
@@ -82,6 +83,7 @@ export function LearnEditorPage() {
 function LearnEditorView() {
   const { learnId } = useParams();
   const isNew = !learnId;
+  const readEditor = learnNavigation.useRead();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -147,7 +149,7 @@ function LearnEditorView() {
     if (useLearnStore.getState().status === "idle") void loadLibrary();
   }, [loadLibrary]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setLoadError(null);
     setSaveNotice(null);
     const params = new URLSearchParams(location.search);
@@ -178,19 +180,14 @@ function LearnEditorView() {
     setSkillDirty(false);
     setNameErr(null);
     setAskErr(null);
-    let stale = false;
-    computerApi().learnSession(learnId)
-      .then(res => {
-        if (stale) return;
-        setLoaded(res.learnSession);
-        setName(res.learnSession.name);
-        setSkillDesc(res.learnSession.skillDraft.description);
-        setSkillInstructions(res.learnSession.skillDraft.instructions);
-        setEdits(res.edits ?? []);
-        useLearnStore.getState().apply(res.learnSession);
-      })
-      .catch(err => { if (!stale) setLoadError(errorMessage(err)); });
-    return () => { stale = true; };
+    return readEditor(learnId, loadAttempt, res => {
+      setLoaded(res.learnSession);
+      setName(res.learnSession.name);
+      setSkillDesc(res.learnSession.skillDraft.description);
+      setSkillInstructions(res.learnSession.skillDraft.instructions);
+      setEdits(res.edits ?? []);
+      useLearnStore.getState().apply(res.learnSession);
+    }, err => setLoadError(errorMessage(err)));
   }, [learnId, isNew, loadAttempt]);
 
   // Sync draft updates arriving from the agent via WS when the editor hasn't locally modified Skill text.
@@ -265,7 +262,7 @@ function LearnEditorView() {
     return () => { gone = true; window.clearInterval(timer); };
   }, [hasPreparingVideo, activeLearnId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (threadRef.current) threadRef.current.scrollTop = threadRef.current.scrollHeight;
   }, [edits.length, edit?.state, activeEvents.length]);
 
@@ -622,7 +619,7 @@ function LearnEditorView() {
               </div>
             )}
 
-            {edits.length === 0 && (
+            {!isNew && !loaded ? <Loading label="Loading conversation…" /> : edits.length === 0 && (
               <div className="learn-chat-empty">
                 <p>
                   Drop reference videos or paste a link to get started. Tell Scarlet what to copy — or leave it blank to study the whole style.

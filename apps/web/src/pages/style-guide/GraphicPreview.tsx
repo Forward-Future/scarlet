@@ -160,6 +160,7 @@ export function GraphicPreview({
           ref={videoRef}
           className="sg-graphic-media"
           src={mediaUrl}
+          poster={opaqueBackdrop ? thumbUrl : undefined}
           playsInline
           autoPlay
           muted={!graphic.hasAudio}
@@ -171,6 +172,7 @@ export function GraphicPreview({
           guide={guide}
           graphic={graphic}
           mode="loop"
+          poster={opaqueBackdrop ? thumbUrl : undefined}
           paused={paused}
           onReady={setHtmlMoves}
           onProgress={setHtmlProgress}

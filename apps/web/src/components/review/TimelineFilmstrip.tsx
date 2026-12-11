@@ -62,7 +62,8 @@ const Filmstrip = memo(function Filmstrip({ start, duration, visibleStart, visib
   hold?: boolean; onLoading?(loading: boolean): void;
 }) {
   const strip = useRef<HTMLDivElement>(null);
-  const [count, setCount] = useState(0);
+  const carry = useContext(HeldStillsContext);
+  const [{ count, backed: opened }, setGrid] = useState(() => ({ count: 0, backed: !!carry?.strips.current.length }));
   const [failed, setFailed] = useState<string>();
   // Keep successful stills visible while later requests wait for a connection.
   const [settled, setSettled] = useState<ReadonlyMap<string, boolean>>(new Map());
@@ -75,7 +76,10 @@ const Filmstrip = memo(function Filmstrip({ start, duration, visibleStart, visib
       // Even very narrow formats get a legible thumbnail.
       const next = width && frameWidth ? Math.max(1, Math.round(width / Math.max(24, frameWidth))) : 0;
       // Full screen hides the widened lane; keep its stills until it is visible again.
-      setCount(current => current && hidden ? current : next);
+      // Opening Transcript changes the number of slots without remounting this lane. The previous
+      // strip can cover the new slots just as it does during a zoom, until each new picture arrives.
+      const backed = !!carry?.strips.current.length;
+      setGrid(current => current.count === next || (current.count && hidden) ? current : { count: next, backed });
     };
     measure();
     // Wait for panel resizing to settle before requesting a new set of stills.
@@ -86,7 +90,7 @@ const Filmstrip = memo(function Filmstrip({ start, duration, visibleStart, visib
     });
     observer.observe(el);
     return () => { observer.disconnect(); clearTimeout(timer); };
-  }, [pictureAspect]);
+  }, [pictureAspect, carry]);
   const cached = preview && preview.id !== failed ? preview : undefined;
   const drawn = duration > 0 && preview !== null;
   // The lane re-renders while its stills load; sample the range only when it changes.
@@ -106,7 +110,6 @@ const Filmstrip = memo(function Filmstrip({ start, duration, visibleStart, visib
   useLayoutEffect(() => onLoading?.(loading), [onLoading, loading]);
   const waiting = loading || !!hold;
   const arriving = useArrival(waiting);
-  const carry = useContext(HeldStillsContext);
   const view = carry && start === carry.start && duration === carry.duration ? "full" : `${start}/${duration}`;
   const [held, setHeld] = useState(() => heldFor(carry, view));
   // The video's finished render takes over from single frames on the same lane, and every picture on it is a new one.
@@ -156,7 +159,6 @@ const Filmstrip = memo(function Filmstrip({ start, duration, visibleStart, visib
   // A zoom shows the strips so far, drawn where the view is now. They stay under this one's slots until its own
   // pictures have landed: slots that never get one go back to empty, as they would with nothing under them.
   const backdrop = useRef<HTMLCanvasElement>(null);
-  const [opened] = useState(() => !!carry?.strips.current.length);
   const backed = opened && (!complete || ownPictured.every(Boolean));
   const off = visibleStart !== start || visibleSpan !== duration;
   const moving = off && !!carry?.strips.current.length;
@@ -172,7 +174,7 @@ const Filmstrip = memo(function Filmstrip({ start, duration, visibleStart, visib
     // A new working cut is a little longer or shorter: the whole timeline's strip is still the whole timeline's.
     drawStrips(ctx, width, height, { from: visibleStart, span: visibleSpan },
       carry.strips.current.map(s => s.full ? { ...s, from: carry.start, span: carry.duration } : s));
-  }, [carry, visibleStart, visibleSpan, moving, opened]);
+  }, [carry, visibleStart, visibleSpan, moving, opened, count]);
   // After the drawing: what it shows now dissolves into this strip, which only the next zoom moves.
   useLayoutEffect(() => {
     if (!carry || off || waiting) return;

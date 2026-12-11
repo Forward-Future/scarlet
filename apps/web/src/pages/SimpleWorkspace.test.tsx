@@ -503,6 +503,8 @@ it("uses the same unified monitor loading card for a streaming Before clip and a
     const clip = monitor.querySelector<HTMLVideoElement>('video[aria-label="Before"]')!;
     // The stream's first section is on its way: silent inside the 180ms blink, then one unified Rendering progress card.
     expect(clip.hasAttribute("data-waiting")).toBe(true);
+    expect(clip.closest(".bg-black")).toBeNull();
+    expect(clip.style.visibility).toBe("hidden");
     expect(clip.dataset.waitStage).toBe("rendering");
     expect(holds()).toEqual(["Play", "icon"]);
     expect(monitor.querySelector(".monitor-load-card")).toBeNull();
@@ -512,6 +514,7 @@ it("uses the same unified monitor loading card for a streaming Before clip and a
     expect(monitor.querySelector('.monitor-load-card[role="status"]')?.textContent).toContain("Rendering");
     await act(async () => { clip.dispatchEvent(new Event("canplay")); });
     expect([clip.hasAttribute("data-waiting"), ...holds()]).toEqual([false, "Play", "icon"]);
+    expect(clip.style.visibility).not.toBe("hidden");
     expect(monitor.querySelector('.monitor-load-card[role="status"]')).toBeNull();
     // It stalls on the next section, and shows the same unified card again.
     await act(async () => { clip.dispatchEvent(new Event("waiting")); vi.advanceTimersByTime(180); });
@@ -533,6 +536,13 @@ it("uses the same unified monitor loading card for a streaming Before clip and a
   expect(usePlayerStore.getState().playing).toBe(true);
   await act(async () => { player.pause(); });
   expect(container.querySelector('[alt="Frame after the framing edit"]')).not.toBeNull();
+  await click(compareButton(editPanel()!));
+  const original = container.querySelector<HTMLImageElement>('[alt="Frame before the framing edit"]')!;
+  expect(original.parentElement?.classList.contains("bg-black")).toBe(false);
+  expect(original.style.visibility).toBe("hidden");
+  await act(async () => { original.dispatchEvent(new Event("load")); });
+  expect(original.style.visibility).toBe("visible");
+  await click(compareButton(editPanel()!));
   const reframed = container.querySelector(".watch-monitor")!;
   const button = () => reframed.querySelector(".monitor-playback > button")!;
   const shows = () => [button().getAttribute("aria-label"), button().querySelector("svg") ? "icon" : button().querySelector(".animate-spin") ? "spinner" : "empty"];
@@ -6103,6 +6113,23 @@ it("lets the editor reword a rule in place by clicking it: Esc puts it back, Ent
   expect(panel()).toBeNull();
 });
 
+it("waits for Learnings and offers Retry before showing an empty list", async () => {
+  useSkillsStore.setState({ skills: [], status: "ready", error: null });
+  const loadLearnings = vi.fn(async () => {});
+  useProjectStore.setState({ current: { ...data, learnings: undefined, learningsStatus: "loading" }, loadLearnings });
+  await show();
+  await openMenu();
+  await click(menuRow("Learnings"));
+  const panel = container.querySelector<HTMLElement>(".learn-panel")!;
+  expect(panel.querySelector('[role="status"]')?.textContent).toContain("Loading");
+  expect(panel.textContent).not.toContain("Nothing to learn yet.");
+  await act(async () => useProjectStore.setState({ current: { ...data, learnings: undefined, learningsStatus: "error" } }));
+  await click(buttonIn(panel, "Retry")!);
+  expect(loadLearnings).toHaveBeenCalledOnce();
+  await act(async () => useProjectStore.setState({ current: { ...data, learnings: [] } }));
+  expect(panel.textContent).toContain("Nothing to learn yet.");
+});
+
 it("says Saving while Scarlet works an approved rule into its skill, why one wasn't saved, and when nothing waits", async () => {
   useSkillsStore.setState({ skills: [skillNamed("skl_dialogue", "dialogue-pass")], status: "ready", error: null });
   data = { ...data, learnings: [learning("lrn_a", { state: "saving" }), learning("lrn_b", { rule: "Keep a laugh in.", error: "It already says that." })] };
@@ -10662,6 +10689,54 @@ it("keeps a call's timeline and its pictures while a dragged edge's revision com
   // isn't built again for the working cut and back, which loaded every still on it twice.
   expect(container.querySelector(".timeline-panel")).toBe(panel);
   expect(container.querySelector(".simple-timeline-gap")).not.toBeNull();
+});
+
+it("holds the last picture while opening a cached clip in Notes and returning to the video", async () => {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+  vi.spyOn(api, "sourceCache").mockResolvedValue({ state: "ready", fileKey: "k" } as never);
+  const full = data.renders.find(r => r.kind === "full")!;
+  vi.spyOn(api, "renders").mockResolvedValue({ renders: [{ ...full, key: "preview", state: "done" }],
+    fullRenderKeys: { context: "c", preview: "preview", delivery: "d" } });
+  const held = () => container.querySelector(".monitor-load-held canvas");
+  const decode = async () => {
+    const video = player.element()!;
+    Object.defineProperties(video, { readyState: { value: 4 }, videoWidth: { value: 1920 }, videoHeight: { value: 1080 } });
+    await act(async () => { video.dispatchEvent(new Event("loadeddata")); });
+    expect(held()).toBeNull();
+    return video;
+  };
+  await show();
+  const edit = await decode();
+  await openMedia();
+  const file = data.media.find(m => m.kind === "video")!;
+  await click(container.querySelector(`button[aria-label="Take notes on ${file.name}"]`)!);
+  expect(player.element()).not.toBe(edit);
+  expect(held()).not.toBeNull();
+  const note = await decode();
+  await click(container.querySelector(".notes-mode-back")!);
+  expect(player.element()).not.toBe(note);
+  expect(held()).not.toBeNull();
+  await decode();
+});
+
+it("returns the picture and playhead together when Notes reuses the project's unedited clip", async () => {
+  data = { ...data, project: { ...data.project, head: null }, timeline: null, tasks: [], changes: [], notes: [] };
+  useProjectStore.setState({ current: data });
+  vi.spyOn(api, "sourceCache").mockResolvedValue({ state: "ready", fileKey: "k" } as never);
+  await show();
+  const video = player.element()!;
+  Object.defineProperties(video, { readyState: { value: 4 }, duration: { value: 20 } });
+  await act(async () => { video.dispatchEvent(new Event("loadedmetadata")); player.seek(8, true); });
+  expect(video.currentTime).toBe(8);
+  await openMedia();
+  const file = data.media.find(m => m.kind === "video")!;
+  await click(container.querySelector(`button[aria-label="Take notes on ${file.name}"]`)!);
+  await act(async () => { player.pause(); player.seek(3, true); });
+  expect(video.currentTime).toBe(3);
+  await click(container.querySelector(".notes-mode-back")!);
+  expect(player.element()).toBe(video);
+  expect(usePlayerStore.getState().time).toBe(8);
+  expect(video.currentTime).toBe(8);
 });
 
 it("opens Notes mode on a raw file from Media's Take notes, with Esc or Back to your edit to return", async () => {

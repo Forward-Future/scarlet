@@ -532,6 +532,16 @@ it("only changes sentence highlights that enter or leave the playhead's window",
   expect(container.querySelector("[data-near], [data-current]")).toBeNull();
 });
 
+it("opens directly at the current word during playback, then follows new words smoothly", async () => {
+  const scroll = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+  usePlayerStore.setState({ time: 50.5, playing: true });
+  await mount();
+  expect(scroll.mock.contexts.at(-1)).toBe(at(50));
+  expect(scroll).toHaveBeenLastCalledWith({ block: "center", behavior: "auto" });
+  await act(async () => usePlayerStore.setState({ time: 51.5 }));
+  expect(scroll).toHaveBeenLastCalledWith({ block: "center", behavior: "smooth" });
+});
+
 it("follows the playhead without gliding when motion is reduced, and glides again when it isn't", async () => {
   const matchMedia = window.matchMedia.bind(window);
   let reduced = true;

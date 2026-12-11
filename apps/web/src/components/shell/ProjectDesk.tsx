@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ProjectSummary } from "@scarlet/shared";
-import { useLocation, useNavigate, useParams } from "react-router-dom";
+import { useLoaderData, useLocation, useNavigate, useParams } from "react-router-dom";
 import { activeDevice, clientForDevice } from "../../lib/client";
 import { deviceName, peerStatus } from "../../lib/deviceScope";
 import { blurOnPointerClick, useHotkeys } from "../../lib/hotkeys";
@@ -21,6 +21,7 @@ import { GridPreview } from "../player/GridPreview";
 import type { Workspace } from "../player/GridPreviewPlayback";
 import { Icon } from "../ui/primitives";
 import { ProjectDeskContext, type RailStatus } from "./ProjectDeskContext";
+import { LibraryOpen, type openFromLibrary } from "./openFromLibrary";
 import { ProjectLayout } from "./ProjectLayout";
 import { ProjectTabs } from "./ProjectTabs";
 import "./project-desk.css";
@@ -61,6 +62,11 @@ function useCatalog() {
 
 type Command = { sequence: number; playing: boolean };
 const playAfterSwitch = "scarlet.playAfterComputerSwitch";
+
+export function ProjectRoute() {
+  const prepared = useLoaderData<typeof openFromLibrary>();
+  return <LibraryOpen.Provider value={prepared}><ProjectDesk /></LibraryOpen.Provider>;
+}
 
 /** Tabs belong to this window. Opening a linked project must not adopt that computer's preference. */
 export function ProjectDesk() {

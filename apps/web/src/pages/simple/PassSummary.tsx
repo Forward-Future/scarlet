@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
 import { clipRange, type Change, type Clip, type TimeRange, type Timeline, type Track } from "@scarlet/timeline";
 import { brollSectionForEdit, continuousBrollSections, editVersion, isAddRequest, isRejectRequest, matchesEdit, REVISED_CHECK, type ThreadEdit, type KeptCallRanges } from "@scarlet/shared";
 import { ThreadStatus } from "../../components/review/ThreadEdits";
@@ -286,13 +286,13 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
       editRef: row.rejected ? editByKey.get(row.key) : singleEdit,
     };
   });
-  useEffect(() => {
+  useLayoutEffect(() => {
     rail.report(thread.id, empty ? undefined : {
       you: need, optional: optional.length, working: inPlace("working").length, done: inPlace("done").length,
       threadOrder, rows: railRows, edits, listLoaded,
     });
   });
-  useEffect(() => () => { rail.report(thread.id); }, [rail, thread.id]);
+  useLayoutEffect(() => () => { rail.report(thread.id); }, [rail, thread.id]);
   if (empty) return null;
   // When Scarlet's reply carries the inline jump pill, skip repeating See edit here; otherwise show the pill or See edit.
   const seeEvery = replyHasPill ? null : (fallbackPill ?? (single && edits.length > 0 ? <EditResultLink thread={thread} actions={actions} single={single} list={listState} /> : null));
@@ -562,13 +562,13 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
       };
     }),
   ];
-  useEffect(() => {
+  useLayoutEffect(() => {
     rail.report(thread.id, !edits.length && !gone.length ? undefined : {
       you: need, optional, working: countOf("working"), done: countOf("done"),
       threadOrder, rows: railRows, edits, listLoaded,
     });
   });
-  useEffect(() => () => { rail.report(thread.id); }, [rail, thread.id]);
+  useLayoutEffect(() => () => { rail.report(thread.id); }, [rail, thread.id]);
   // No line of counts under Scarlet's reply: the column lists and counts the edits (2026-11-28).
   return <div className="simple-pass" role="group" aria-label="Edits" data-thread={thread.id}>
     <div className="simple-pass-line req-row">

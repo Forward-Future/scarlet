@@ -156,6 +156,14 @@ it("drags video, audio, and image assets from the Media shelf into the input box
   const preview = document.querySelector<HTMLDialogElement>("dialog.image-preview-dialog[open]");
   expect(preview).not.toBeNull();
   expect(preview!.querySelector(".image-preview-title")?.textContent).toBe(logo.name);
+  const large = preview!.querySelector<HTMLImageElement>(".image-preview-img")!;
+  const thumb = rows()[2]!.querySelector<HTMLImageElement>("img")!;
+  expect(large.src).not.toBe(thumb.src);
+  expect(large.style.aspectRatio).toBe(`${logo.width} / ${logo.height}`);
+  expect(large.style.backgroundImage).toContain(thumb.getAttribute("src"));
+  await act(async () => { large.dispatchEvent(new Event("load")); });
+  expect(large.style.backgroundImage).toBe("");
+  expect(large.style.aspectRatio).toBe(`${logo.width} / ${logo.height}`);
   await act(async () => { preview!.querySelector<HTMLButtonElement>("[data-close]")!.click(); });
 
   // Removing the audio asset leaves the video and logo attached.
