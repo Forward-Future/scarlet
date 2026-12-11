@@ -525,6 +525,45 @@ it("keeps a Done row in place and the total stable through Keep and undo", async
   }
 });
 
+it("retries failed review thumbnails on reconnect while keeping loaded pictures in place", async () => {
+  const store = new RailStore();
+  try {
+    const rows = Array.from({ length: 23 }, (_, i) => graphic(i, i, "Edit " + i, {
+      place: "you", needs: true, countsAsNeed: true,
+    }));
+    store.report("t1", { you: rows.length, optional: 0, working: 0, done: 0, threadOrder: 0, listLoaded: true, rows });
+    const conversations = emptyConversations({ thumbnail: t => `/projects/p/versions/v1/frame?frame=${t * 30}` });
+    const pictures = () => [...container.querySelectorAll<HTMLImageElement>(".review-rail-list .review-poster img")];
+    const reconnect = () => act(async () => { window.dispatchEvent(new Event("scarlet:reconnected")); });
+    await act(async () => root.render(<ReviewRail projectId={PRJ} store={store} conversations={conversations}
+      open={{ working: false, done: false }} onOpen={vi.fn()} />));
+    const before = pictures();
+    expect(before).toHaveLength(rows.length);
+    const loaded = before[0]!;
+    await act(async () => {
+      loaded.dispatchEvent(new Event("load"));
+      for (const img of before.slice(1)) img.dispatchEvent(new Event("error"));
+    });
+    expect(pictures()).toEqual([loaded]);
+    await reconnect();
+    const retried = pictures();
+    expect(retried.map(img => img.src)).toEqual(before.map(img => img.src));
+    expect(retried[0]).toBe(loaded);
+    expect(loaded.hasAttribute("data-loaded")).toBe(true);
+
+    // If the host drops out again, wait for the next connection without looping.
+    await act(async () => { retried[1]!.dispatchEvent(new Event("error")); });
+    await act(async () => { vi.advanceTimersByTime(30_000); });
+    expect(pictures()).toHaveLength(rows.length - 1);
+    await reconnect();
+    expect(pictures()).toHaveLength(rows.length);
+    expect(pictures()[1]).not.toBe(retried[1]);
+    expect(pictures()[1]!.src).toBe(retried[1]!.src);
+  } finally {
+    store.dispose();
+  }
+});
+
 it("keeps a loaded poster mounted across version updates and recovers after a failed frame", async () => {
   const store = new RailStore();
   try {

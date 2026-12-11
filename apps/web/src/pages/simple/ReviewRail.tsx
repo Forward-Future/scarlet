@@ -61,6 +61,13 @@ function ReviewPoster({ src, chat, outcome, working }: {
   src?: string; chat?: boolean; outcome?: PosterOutcome; working?: boolean;
 }) {
   const [failed, setFailed] = useState<string>();
+  // Reconnecting to the same edit leaves the frame URL unchanged. Only retry failed pictures.
+  useLayoutEffect(() => {
+    if (!failed) return;
+    const retry = () => setFailed(undefined);
+    window.addEventListener("scarlet:reconnected", retry);
+    return () => window.removeEventListener("scarlet:reconnected", retry);
+  }, [failed]);
   const showWorking = !!working && !outcome;
   return <span className={showWorking ? "review-poster is-working" : "review-poster"} aria-hidden="true">
     <Icon name={chat ? "chat" : "film"} size={19} />
