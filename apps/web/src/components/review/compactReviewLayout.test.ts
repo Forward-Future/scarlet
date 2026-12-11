@@ -1,0 +1,61 @@
+import { expect, it } from "vitest";
+import { compactReviewHit, compactReviewLayout, editAtTime } from "./compactReviewLayout";
+import type { ReviewBarMark } from "./reviewBarMarks";
+
+const cut = (start: number): ReviewBarMark => ({ kind: "cut", start, label: "Cut" });
+const edit = (start: number, end: number): ReviewBarMark => ({ kind: "edit", start, end, label: "Punch in" });
+const asset = (start: number, end: number): ReviewBarMark => ({ kind: "asset", start, end, label: "B-roll" });
+
+it("centers each dot on its run, caps dense groups and separates them again on a wider track", () => {
+  const marks = [0, 2, 15, 27, 28, 43, 59, 100].map(cut);
+  const { dots } = compactReviewLayout(marks, 100, 100);
+  expect(dots.map(dot => dot.x)).toEqual([13.5, 35.5, 59, 100]);
+  expect(dots.flatMap(dot => dot.marks)).toEqual(marks);
+  expect(compactReviewLayout(marks, 1600, 100).dots).toHaveLength(marks.length);
+});
+
+it("keeps the closest individual cut actionable from a shared dot, including for touch", () => {
+  const first = cut(10), second = cut(11);
+  const layout = compactReviewLayout([second, first], 1000, 100);
+  expect(compactReviewHit(layout, 10.4)).toMatchObject({ count: 2, isCutsOnly: true, target: first });
+  expect(compactReviewHit(layout, 10.6).target).toBe(second);
+  expect(compactReviewHit(layout, 11.3).target).toBeUndefined();
+  expect(compactReviewHit(layout, 11.3, "edit", 9).target).toBe(second);
+});
+
+it("reports both rows but opens only the dot in To review, never an invisible part of an edit", () => {
+  const long = edit(20, 90), join = cut(20), roll = asset(19, 40);
+  const layout = compactReviewLayout([long, join, roll], 1000, 100);
+  expect(compactReviewHit(layout, 20)).toMatchObject({ count: 2, isCutsOnly: false, target: join, asset: roll });
+  for (const row of ["asset", "scrub"] as const) {
+    expect(compactReviewHit(layout, 20, row)).toMatchObject({ count: 2, edit: join, asset: roll, target: undefined });
+  }
+  expect(compactReviewHit(layout, 30)).toMatchObject({ count: 0, asset: roll, target: undefined });
+});
+
+it("bridges gaps under three pixels visually while preserving real clip boundaries and nested assets", () => {
+  const base = asset(1, 4), inset = asset(2, 3), next = asset(4.2, 6);
+  const layout = compactReviewLayout([base, inset, next, asset(6.3, 7)], 100, 10);
+  expect(layout.blocks).toEqual([{ x: 10, width: 50 }, { x: 63, width: 7 }]);
+  expect(compactReviewHit(layout, 2.5).asset).toBe(inset);
+  expect(compactReviewHit(layout, 3).asset).toBe(base);
+  expect(compactReviewHit(layout, 4.1).asset).toBeUndefined();
+  expect(compactReviewHit(layout, 4.2).asset).toBe(next);
+});
+
+it("lets Enter find the closest join within half a frame, then the smallest edit under the playhead", () => {
+  const long = edit(0, 20), short = edit(4, 6), join = cut(5);
+  const marks = [asset(0, 30), long, short, join, cut(5.01)];
+  expect(editAtTime(marks, 5.002, .5 / 30)).toBe(join);
+  expect(editAtTime(marks, 5.1, .5 / 30)).toBe(short);
+  expect(editAtTime(marks, 10, .5 / 30)).toBe(long);
+  expect(editAtTime(marks, 25, .5 / 30)).toBeUndefined();
+});
+
+it("waits for both a usable duration and a measured track", () => {
+  for (const [width, duration] of [[0, 10], [100, 0]] as const) {
+    const layout = compactReviewLayout([cut(0), asset(0, 5)], width, duration);
+    expect(layout).toMatchObject({ dots: [], blocks: [] });
+    expect(compactReviewHit(layout, 0).count).toBe(0);
+  }
+});

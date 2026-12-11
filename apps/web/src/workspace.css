@@ -455,11 +455,12 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
   .undo-notice-ring { animation: monitor-load-spin .85s linear infinite; }
 }
 @media (prefers-reduced-motion: reduce) { .undo-notice { transition: none; } .undo-notice-ring { border-color: color-mix(in srgb, var(--color-fg) 55%, transparent); } }
-/* Center the picture and controls above the timeline. The picture shrinks first in a short window. */
+/* Keep the picture, optional overview and controls centered together. Only the picture shrinks. */
 .watch-viewport {
-  --monitor-controls-gap: 8px;
+  --monitor-review-height: 0px;
+  --monitor-controls-gap: calc(var(--monitor-review-height) + 8px);
   --monitor-controls-height: 34px;
-  --monitor-bar: calc(var(--monitor-controls-gap) + var(--monitor-controls-height));
+  --monitor-bar: calc(8px + var(--monitor-controls-height));
   container-type: size;
   flex: 1;
   min-height: 135px;
@@ -474,10 +475,23 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
   aspect-ratio: var(--picture-aspect);
   margin-block: auto;
   min-height: calc(135px - var(--monitor-bar));
-  padding-bottom: var(--monitor-bar);
+  padding-bottom: calc(var(--monitor-review-height) + var(--monitor-bar));
   align-items: end;
 }
-.watch-monitor { position: relative; width: min(100%, calc(100cqh * var(--picture-aspect))); aspect-ratio: var(--picture-aspect); container-type: size; }
+/* A second grid row occupies the reserved padding so the picture still fits the content box exactly. */
+.watch-viewport:has(> .review-bar) {
+  --monitor-review-height: 64px;
+  grid-template-rows: 100% var(--monitor-review-height);
+}
+.watch-monitor, .watch-viewport > .review-bar { width: min(100%, calc(100cqh * var(--picture-aspect))); }
+.watch-viewport > .review-bar {
+  align-self: stretch;
+  /* Leave room for the labels and a usable track even beneath an extremely narrow portrait picture. */
+  min-width: min(100%, 180px);
+  z-index: 5;
+}
+.watch-monitor:has(.monitor-controls [aria-expanded="true"]) { z-index: 6; }
+.watch-monitor { position: relative; aspect-ratio: var(--picture-aspect); container-type: size; }
 .video-surface { position: absolute; inset: 0; display: grid; place-items: center; grid-template: 100% / 100%; }
 .video-frame { position: relative; width: min(100%, calc(100cqh * var(--picture-aspect))); aspect-ratio: var(--picture-aspect); }
 @container (max-width: 150px) {

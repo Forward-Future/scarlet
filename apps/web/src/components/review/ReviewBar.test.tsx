@@ -27,7 +27,7 @@ const render = (props: Partial<ReviewBarProps> = {}) => act(async () => {
 const slider = () => host.querySelector<HTMLElement>('[role="slider"]')!;
 const pointer = (type: string, x: number, init: PointerEventInit = {}) => act(async () => {
   slider().dispatchEvent(new PointerEvent(type, { bubbles: true, isPrimary: true, pointerId: 1,
-    pointerType: "mouse", clientX: 50 + x, clientY: 8, button: 0, ...init }));
+    pointerType: "mouse", clientX: 50 + x, clientY: 16, button: 0, ...init }));
 });
 const key = (key: string, init: KeyboardEventInit = {}) => act(async () => {
   slider().dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, ...init }));
@@ -39,7 +39,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => window.setTimeout(() => cb(performance.now()), 16));
   vi.stubGlobal("cancelAnimationFrame", (id: number) => window.clearTimeout(id));
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(50, 0, 1000, 31));
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(50, 0, 1000, 64));
   Object.defineProperty(HTMLElement.prototype, "setPointerCapture", { configurable: true, value() {} });
   host = document.createElement("div");
   document.body.append(host);
@@ -57,17 +57,20 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-it("follows the working clock and keeps the asset underline after human approval", async () => {
+it("follows the working clock and keeps the labeled B-roll row after human approval", async () => {
   await render({ timeAt: t => t - 2, assetColor: "#89d2aa" });
-  expect(host.querySelector<HTMLElement>(".review-bar-edit")!.style.width).toBe("10%");
-  expect(host.querySelector<HTMLElement>(".review-bar-cut")!.style.left).toBe("25%");
+  expect([...host.querySelectorAll(".review-bar-labels span")].map(el => el.textContent)).toEqual(["To review", "B-roll"]);
+  expect([...host.querySelectorAll<HTMLElement>(".review-bar-dot")].map(el => el.style.left)).toEqual(["200px", "252.5px"]);
   expect(host.querySelector<HTMLElement>(".review-bar")!.style.getPropertyValue("--review-asset")).toBe("#89d2aa");
   usePlayerStore.getState().setTime(42);
   expect(slider().getAttribute("aria-valuenow")).toBe("40");
   expect(host.querySelector<HTMLElement>(".review-bar-head")!.style.transform).toContain("40%");
+  expect(host.querySelector(".review-bar-elapsed")?.textContent).toBe("0:40");
+  expect(host.querySelector<HTMLElement>(".review-bar-progress > span")!.style.transform).toBe("scaleX(0.4)");
+  expect([...host.querySelectorAll<HTMLElement>(".review-bar-scale > span")].find(el => el.textContent === "0:40")?.hidden).toBe(true);
   await render({ marks: marks.filter(m => m.kind === "asset") });
-  expect(host.querySelector(".review-bar-cut, .review-bar-edit")).toBeNull();
-  expect(host.querySelector<HTMLElement>(".review-bar-asset")!.style.width).toBe("20%");
+  expect(host.querySelector(".review-bar-dot")).toBeNull();
+  expect(host.querySelector<HTMLElement>(".review-bar-asset")!.style.width).toBe("200px");
   await render({ duration: 0 });
   expect(slider()).toBeNull();
 });
@@ -78,16 +81,21 @@ it("previews the closest cut at its join, then the edit or the asset without mov
   await pointer("pointermove", 253);
   await tick();
   expect(frameAt).toHaveBeenLastCalledWith(25.5, false);
-  expect(note()).toBe("Cut · 0.3 s");
-  expect(host.querySelector(".review-bar-time")?.textContent).toBe("0:25.50");
-  await pointer("pointermove", 270);
+  const roll = () => host.querySelector(".review-bar-broll")?.textContent;
+  expect(note()).toBe("2 cuts");
+  expect(roll()).toBe("B-roll");
+  expect(host.querySelector(".review-bar-time")?.textContent).toBe("0:25");
+  await pointer("pointermove", 200);
   await tick();
-  expect(note()).toBe("Name and title");
+  expect(note()).toBe("1 edit");
+  expect(roll()).toBe("B-roll");
   await pointer("pointermove", 340);
-  expect(note()).toBe("Graphic");
+  expect(note()).toBeUndefined();
+  expect(roll()).toBe("B-roll");
   await pointer("pointermove", 600);
   expect(note()).toBeUndefined();
-  expect(host.querySelector(".review-bar-time")?.textContent).toBe("1:00.00");
+  expect(roll()).toBeUndefined();
+  expect(host.querySelector(".review-bar-time")?.textContent).toBe("1:00");
   expect(seek).not.toHaveBeenCalled();
   expect(openCut).not.toHaveBeenCalled();
 });
@@ -116,8 +124,8 @@ it("a click opens just the selected red mark, while bare assets and white space 
   await pointer("pointerdown", 251);
   await pointer("pointerup", 253);
   expect(openCut).toHaveBeenCalledOnce();
-  await pointer("pointerdown", 210);
-  await pointer("pointerup", 210);
+  await pointer("pointerdown", 200);
+  await pointer("pointerup", 200);
   expect(openEdit).toHaveBeenCalledOnce();
   expect(start).not.toHaveBeenCalled();
   expect(seek).not.toHaveBeenCalled();
@@ -132,19 +140,19 @@ it("a click opens just the selected red mark, while bare assets and white space 
 
 it("dragging from red across a cut and back flushes the release position and resumes only once", async () => {
   await render();
-  await pointer("pointerdown", 210);
-  await pointer("pointermove", 212);
+  await pointer("pointerdown", 200);
+  await pointer("pointermove", 202);
   expect(start).not.toHaveBeenCalled();
   await pointer("pointermove", 250);
   await pointer("pointermove", 270);
   await tick();
   expect(seek.mock.calls).toEqual([[27]]);
   await pointer("pointermove", 600);
-  await pointer("pointerup", 210);
+  await pointer("pointerup", 200);
   await pointer("lostpointercapture", 0);
   await tick();
-  expect(seek.mock.calls).toEqual([[27], [21]]);
-  expect(select.mock.calls).toEqual([[21]]);
+  expect(seek.mock.calls).toEqual([[27], [20]]);
+  expect(select.mock.calls).toEqual([[20]]);
   expect(start).toHaveBeenCalledOnce();
   expect(start.mock.calls[0]![0].aborted).toBe(true);
   expect(finish).toHaveBeenCalledOnce();
@@ -234,7 +242,45 @@ it("keeps a subpixel edit clickable and refreshes its hover label after approval
   await pointer("pointerup", 100.8);
   expect(openEdit).toHaveBeenCalledOnce();
   await pointer("pointermove", 100.8);
-  expect(host.querySelector(".review-bar-note")?.textContent).toBe("Brief flash");
+  expect(host.querySelector(".review-bar-note")?.textContent).toBe("1 edit");
   await render({ marks: [asset] });
-  expect(host.querySelector(".review-bar-note")?.textContent).toBe("Graphic");
+  expect(host.querySelector(".review-bar-note")).toBeNull();
+  expect(host.querySelector(".review-bar-broll")?.textContent).toBe("B-roll");
+});
+
+it("scrubs straight through the other rows even when a red dot is aligned with them", async () => {
+  await render();
+  for (const clientY of [2, 33, 54]) {
+    await pointer("pointerdown", 250, { clientY });
+    await pointer("pointerup", 250, { clientY });
+  }
+  expect(openCut).not.toHaveBeenCalled();
+  expect(select.mock.calls).toEqual([[25], [25], [25]]);
+});
+
+it("clamps the moving clock to the track, including at the end of a multi-hour video", async () => {
+  await render({ duration: 7200 });
+  const current = host.querySelector<HTMLElement>(".review-bar-elapsed")!;
+  expect(current.style.transform).toContain("(0px,");
+  usePlayerStore.getState().setTime(7200);
+  expect(current.textContent).toBe("2:00:00");
+  expect(current.style.transform).toContain("(936px,");
+  expect(host.querySelector<HTMLElement>(".review-bar-scale > span:last-child")?.hidden).toBe(true);
+});
+
+it("keeps the frame, time and B-roll note on the same moment when only the dot snaps to a cut", async () => {
+  await render({ duration: 2000, marks: [
+    { kind: "cut", label: "Cut", start: 500, open: openCut },
+    { kind: "asset", label: "Map", start: 504, end: 520 },
+  ] });
+  await pointer("pointermove", 255);
+  await tick();
+  expect(frameAt).toHaveBeenLastCalledWith(500, false);
+  expect(host.querySelector(".review-bar-time")?.textContent).toBe("8:20");
+  expect(host.querySelector(".review-bar-broll")).toBeNull();
+  await pointer("pointermove", 255, { clientY: 33 });
+  await tick();
+  expect(frameAt).toHaveBeenLastCalledWith(510, false);
+  expect(host.querySelector(".review-bar-time")?.textContent).toBe("8:30");
+  expect(host.querySelector(".review-bar-broll")?.textContent).toBe("B-roll");
 });

@@ -468,11 +468,6 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     cutFrameUrl(current.project, shownCut.timeline, Math.min(t, overviewLastFrame), exact),
   [current.project, shownCut.timeline, overviewLastFrame]);
   const overviewTime = (t: number) => simple.displayClock?.toView(t, usePlayerStore.getState().time) ?? t;
-  const reviewBar = !source && simple.reviewBarMarks && <ReviewBar marks={simple.reviewBarMarks}
-    duration={overviewDuration} timeAt={simple.displayClock?.toDisplay}
-    frameAt={overviewFrame} hoverVideo={simple.displayClock ? undefined : hoverVideo} pictureAspect={pictureAspect}
-    assetColor={assetColor} fps={fps} onSeek={t => seekFull(overviewTime(t))} onSelectTime={t => selectTime(overviewTime(t))}
-    onScrubStart={scrubStart} />;
   // A dictation begun with nothing in the message box picks the moment on screen, as N does (`momentPicker`).
   const selectTimeRef = useRef(selectTime);
   selectTimeRef.current = selectTime;
@@ -1088,6 +1083,13 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
             </button>
           </div>}
         </div>
+        {/* Keep the overview's preview decoder outside the monitor and independent of the zoomed timeline. */}
+        {!expanded && !source && (cut || change || draftVersion) && simple.reviewBarMarks &&
+          <ReviewBar key={JSON.stringify([activeDevice, current.id, shownCut.timeline?.version, overviewDuration])}
+            marks={simple.reviewBarMarks} duration={overviewDuration} timeAt={simple.displayClock?.toDisplay}
+            frameAt={overviewFrame} hoverVideo={simple.displayClock ? undefined : hoverVideo}
+            assetColor={assetColor} fps={fps} onSeek={t => seekFull(overviewTime(t))} onSelectTime={t => selectTime(overviewTime(t))}
+            onScrubStart={scrubStart} />}
       </div>
       {(source || cut || change || draftVersion) && <div className="cut-transport">
         {selectedEdit && simple.compareHost && !selectedEdit.marker && createPortal(editCompare, simple.compareHost)}
@@ -1097,7 +1099,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
         </div>}
         {simple.above}
         <div>
-          <PlayerTimeline reviewBar={reviewBar} expandedCut={expandedCut} activeShortcuts={active && !expanded} subjectKey={JSON.stringify([
+          <PlayerTimeline expandedCut={expandedCut} activeShortcuts={active && !expanded} subjectKey={JSON.stringify([
             activeDevice, current.id, source ? ["file", source.id] : shownCut.branchId ? ["version", shownCut.branchId] : ["name", branchKey],
           ])} foot={simple.foot} duration={duration} pictureAspect={pictureAspect} previewStrip={laneStrip} hoverVideo={hoverVideo}
             waveform={{ media: current.media, mediaPaused: current.project.mediaPaused, source, timeline: laneTimeline, ...sameClockBefore && {
