@@ -181,7 +181,7 @@ export function ReviewBar({ duration, marks, timeAt, onSeek, onSelectTime, onScr
   };
 
   return <div className="review-bar" style={{ "--review-asset": assetColor } as CSSProperties}>
-    <ScrubPreview duration={total} frameAt={frameAt} pictureAspect={pictureAspect} hoverVideo={hoverVideo}
+    <ScrubPreview hoverOnMoveOnly duration={total} frameAt={frameAt} pictureAspect={pictureAspect} hoverVideo={hoverVideo}
       suspended={pressed} pin={hover?.kind === "cut" ? hover.start : undefined}
       note={<span className="review-bar-caption">
         <span ref={readout} className="review-bar-time" />
@@ -190,7 +190,7 @@ export function ReviewBar({ duration, marks, timeAt, onSeek, onSelectTime, onScr
       <div ref={slider} className="review-bar-slider" role="slider" aria-label="Review bar" tabIndex={0}
         aria-description="Use the arrow keys to seek and Enter to open an edit at the playhead."
         aria-valuemin={0} aria-valuemax={total} data-actionable={!!hover?.open && hover.kind !== "asset" || undefined}
-        onPointerEnter={preview} onPointerLeave={clearHover}
+        onPointerLeave={clearHover}
         onPointerDown={e => {
           if (!e.isPrimary || e.button !== 0 || current.current) return;
           e.currentTarget.setPointerCapture(e.pointerId);

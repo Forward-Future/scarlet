@@ -92,6 +92,25 @@ it("previews the closest cut at its join, then the edit or the asset without mov
   expect(openCut).not.toHaveBeenCalled();
 });
 
+it("keeps the preview off the opened card until the pointer moves again", async () => {
+  await render();
+  const bubble = host.querySelector<HTMLElement>(".scrub-preview")!;
+  await pointer("pointermove", 250);
+  await tick();
+  expect(bubble.hidden).toBe(false);
+  await pointer("pointerdown", 250);
+  await pointer("pointerup", 250);
+  // WebKit sends enter after the card resizes the workspace, even with the pointer stationary.
+  await act(async () => {
+    slider().parentElement!.dispatchEvent(new PointerEvent("pointerenter", { clientX: 300, pointerType: "mouse" }));
+  });
+  await tick();
+  expect(bubble.hidden).toBe(true);
+  await pointer("pointermove", 251);
+  await tick();
+  expect(bubble.hidden).toBe(false);
+});
+
 it("a click opens just the selected red mark, while bare assets and white space seek", async () => {
   await render();
   await pointer("pointerdown", 251);
