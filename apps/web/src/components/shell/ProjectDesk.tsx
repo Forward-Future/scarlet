@@ -57,6 +57,7 @@ function useCatalog() {
 }
 
 type Command = { sequence: number; playing: boolean };
+const playAfterSwitch = "scarlet.playAfterComputerSwitch";
 
 /** Tabs belong to this window. Opening a linked project must not adopt that computer's preference. */
 export function ProjectDesk() {
@@ -202,6 +203,16 @@ function TabbedProjects() {
       return next;
     });
   }
+  // Selecting a project on another computer reloads the window. Carry that click across once.
+  useEffect(() => {
+    try {
+      const target = sessionStorage.getItem(playAfterSwitch);
+      if (!target) return;
+      sessionStorage.removeItem(playAfterSwitch);
+      if (grid && active && target === key) play([active], true);
+    } catch { /* Session storage is optional. */ }
+  }, []);
+
   useHotkeys(event => {
     if (!grid || !active || !matchesShortcut(event, "playPause")) return;
     event.preventDefault();
@@ -246,8 +257,16 @@ function TabbedProjects() {
                 onClick={e => { blurOnPointerClick(e); select(tab, false); }}><Icon name="fullscreen" /></button>
             </header>
             <GridPreview projectId={tab.id} device={tab.device} revision={tab.head ?? tab.updatedAt}
-              name={tab.name} active={selected} initialTime={places.get(tab.key)?.time ?? 0} speed={places.get(tab.key)?.speed}
-              onSelect={choose} playback={commands.get(tab.key)}
+              name={tab.name} initialTime={places.get(tab.key)?.time ?? 0} speed={places.get(tab.key)?.speed}
+              onSelect={start => {
+                if (tab.device === device) return choose();
+                if (start) {
+                  try { sessionStorage.setItem(playAfterSwitch, tab.key); }
+                  catch { /* Still open the project if storage is unavailable. */ }
+                }
+                choose();
+                return "reloading";
+              }} playback={commands.get(tab.key)}
               onTime={time => {
                 places.set(tab.key, { time, speed: places.get(tab.key)?.speed });
                 if (selected && useProjectStore.getState().current?.id === id) usePlayerStore.getState().setTime(time);

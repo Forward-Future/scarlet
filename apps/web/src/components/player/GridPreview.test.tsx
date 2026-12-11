@@ -14,7 +14,7 @@ const db = buildDb();
 const project = db.projects.find(p => p.id === PRJ)!;
 const timeline = db.timelines[project.head!]!;
 const cut = { project, timeline, playbackWindows: true };
-const props = { projectId: PRJ, name: "Interview", initialTime: 2, active: true, onSelect: vi.fn(), onTime: vi.fn(), onPlaying: vi.fn() };
+const props = { projectId: PRJ, name: "Interview", initialTime: 2, onSelect: vi.fn(), onTime: vi.fn(), onPlaying: vi.fn() };
 const fetchFrame = vi.fn<typeof fetch>(() => new Promise(() => {}));
 const sessions = new Map<HTMLVideoElement, cutStream.CutStreamSession>();
 let root: Root;
@@ -59,7 +59,7 @@ const scrub = (time: number) => act(async () => {
   range.dispatchEvent(new Event("pointerup", { bubbles: true }));
 });
 
-it("opens only a still until Play, then streams the edit from the scrubbed position through its own computer", async () => {
+it("skips waveforms and plays the video from the scrubbed position when its picture is clicked", async () => {
   const peer = clientForDevice("peer");
   vi.spyOn(peer, "workspace").mockResolvedValue(cut);
   vi.spyOn(peer, "renders").mockResolvedValue({ renders: [] });
@@ -69,7 +69,10 @@ it("opens only a still until Play, then streams the edit from the scrubbed posit
   await scrub(4);
   expect(api.workspace).not.toHaveBeenCalled();
   expect(peer.workspace).toHaveBeenCalledWith(PRJ);
-  expect(peer.waveform).toHaveBeenCalledWith(expect.any(String), 0, expect.any(Number), 1024, true);
+  expect(peer.waveform).not.toHaveBeenCalled();
+  expect(host.querySelector(".grid-preview-controls button, .grid-preview-track svg")).toBeNull();
+  expect(host.querySelector(".grid-preview-picture")?.getAttribute("aria-label")).toBe("Play Interview");
+  expect(props.onSelect).not.toHaveBeenCalled();
   const frame = new URL(String(fetchFrame.mock.calls.at(-1)![0]));
   expect(frame.pathname).toContain(`/devices/to/peer/api/projects/${PRJ}/versions/${timeline.version}/frame`);
   expect(frame.searchParams.get("frame")).toBe(String(Math.floor(4 * project.settings.fps)));
@@ -85,9 +88,19 @@ it("opens only a still until Play, then streams the edit from the scrubbed posit
   expect(sessions.get(video)!.seek).toHaveBeenCalledWith(5);
   expect(sessions.get(video)!.finishSeek).toHaveBeenCalledOnce();
   expect(props.onTime).toHaveBeenLastCalledWith(5);
-  expect(props.onSelect).not.toHaveBeenCalled();
-  await click("Select Interview");
-  expect(props.onSelect).toHaveBeenCalledOnce();
+  expect(props.onSelect).toHaveBeenCalledExactlyOnceWith(true);
+  expect(host.querySelector(".grid-preview-picture")?.getAttribute("aria-label")).toBe("Pause Interview");
+  await click("Pause Interview");
+  expect(props.onSelect).toHaveBeenLastCalledWith(false);
+  expect(props.onPlaying).toHaveBeenLastCalledWith(false);
+  expect(host.querySelector(".grid-preview-picture")?.getAttribute("aria-label")).toBe("Play Interview");
+});
+
+it("leaves playback to the destination window when selecting a linked project reloads it", async () => {
+  await show({ onSelect: () => "reloading" });
+  await click("Play Interview");
+  expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+  expect(cutStream.openCutStream).not.toHaveBeenCalled();
 });
 
 it("follows source cuts and stops at the edit end in the native demo", async () => {
@@ -131,6 +144,7 @@ it("uses an existing preview at the right nonzero position and uses the stream i
   await act(async () => { video.dispatchEvent(new Event("loadedmetadata")); });
   expect(video.currentTime).toBe(5);
   await act(async () => { video.dispatchEvent(new Event("error")); });
+  expect(host.textContent).toContain("Click to retry");
   await click("Play Interview");
   expect(vi.mocked(cutStream.openCutStream).mock.calls[0]![2]).toBe(5);
 });
@@ -139,7 +153,7 @@ it("takes a group command once and lets either tile play or pause independently"
   const playback = { sequence: 1, playing: true };
   const draw = () => act(async () => root.render(<>
     <GridPreview {...props} playback={playback} />
-    <GridPreview {...props} playback={playback} name="Trailer" active={false} />
+    <GridPreview {...props} playback={playback} name="Trailer" />
   </>));
   await draw();
   const [first, second] = host.querySelectorAll("video");

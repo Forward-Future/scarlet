@@ -25,8 +25,8 @@ vi.mock("../player/GridPreview", () => ({
     useLayoutEffect(() => {
       if (props.playback) props.onPlaying(props.playback.playing);
     }, [props.playback]);
-    return <div data-sequence={props.playback?.sequence}>
-      <button onClick={props.onSelect}>Pick {props.name}</button>
+    return <div className="grid-preview-test" data-sequence={props.playback?.sequence}>
+      <button onClick={() => props.onSelect(true)}>Pick {props.name}</button>
       <button onClick={() => props.onTime(18)}>Scrub {props.name}</button>
     </div>;
   },
@@ -79,12 +79,16 @@ async function open(count = 1) {
   const tabs = list.slice(0, count).map(p => projectTab(p));
   saveTabs({ tabs, places: new Map(), grid: false, visible: [] });
   useProjectStore.setState({ list, listStatus: "ready" });
-  await act(async () => root.render(<MemoryRouter initialEntries={["/p/" + tabs[0]!.id]}><Routes>
+  await renderDesk(tabs[0]!.id);
+  return list;
+}
+
+async function renderDesk(id: string) {
+  await act(async () => root.render(<MemoryRouter initialEntries={["/p/" + id]}><Routes>
     <Route path="/p/:id" element={<ProjectDesk />}><Route index element={<Rail />} /></Route>
     <Route index element={<output>Library</output>} />
   </Routes></MemoryRouter>));
-  await waitForProject(tabs[0]!.id);
-  return list;
+  await waitForProject(id);
 }
 
 async function waitForProject(id: string) {
@@ -185,6 +189,29 @@ it("leaves the linked computer when opening a local copy of the same project", a
   await click(tabs()[0]);
   expect(move).toHaveBeenCalledWith("/p/" + first!.id);
   expect(loadTabs().tabs.map(t => t.device)).toEqual([undefined, computer.active]);
+});
+
+it("starts a clicked video just once when switching back from another computer", async () => {
+  computer.active = "11111111-2222-3333-4444-555555555555";
+  const { settings } = await api.settings();
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: { ...settings, alphaFeatures: { ...settings.alphaFeatures, projectTabs: true } } });
+  const move = vi.spyOn(window.location, "replace").mockImplementation(() => {});
+  const [first] = await open(2);
+  await click(byText("Grid"));
+  await click(monitors()[0]?.querySelector(".grid-preview-test button"));
+  expect(move).toHaveBeenCalledWith("/p/" + first!.id);
+  computer.active = "";
+  const reopen = async () => {
+    await act(async () => root.render(null));
+    useUiStore.getState().setAlphaFeatures({ projectTabs: true });
+    await renderDesk(first!.id);
+  };
+  await reopen();
+  expect(byText("Pause all")).toBeTruthy();
+  expect(monitors()[0]?.querySelector("[data-sequence]")).toBeTruthy();
+  expect(monitors()[1]?.querySelector("[data-sequence]")).toBeNull();
+  await reopen();
+  expect(byText("Play all")).toBeTruthy();
 });
 
 it("leaves the normal editor and saved session alone when the alpha is off", async () => {
