@@ -8,6 +8,7 @@ import { api, clientForDevice } from "../../lib/client";
 import * as clients from "../../lib/client";
 import * as cutStream from "../../lib/cutStream";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
+import { previewRevision } from "../../stores/projectTabs";
 import { GridPreview } from "./GridPreview";
 
 const db = buildDb();
@@ -184,7 +185,7 @@ it("takes a group command once and lets either tile play or pause independently"
 
 it("shows a returning grid picture immediately while rechecking the same cut, never across versions", async () => {
   const cache = new Map();
-  const revision = project.head!;
+  const revision = previewRevision(project);
   await show({ cache, revision });
   await act(async () => root.render(null));
   vi.mocked(api.workspace).mockImplementation(() => new Promise(() => {}));
@@ -233,4 +234,14 @@ it("keeps an unavailable or empty project selectable and leaves it out of playba
   expect(cutStream.openCutStream).not.toHaveBeenCalled();
   await click("Select Interview");
   expect(props.onSelect).toHaveBeenCalledOnce();
+});
+
+it("reloads the grid preview when another mix has the same head at a different size", async () => {
+  const horizontal = { ...project, settings: { ...project.settings, width: 1920, height: 1080 } };
+  const vertical = { ...project, settings: { ...project.settings, width: 1080, height: 1920 } };
+  vi.mocked(api.workspace).mockResolvedValueOnce({ ...cut, project: horizontal }).mockResolvedValueOnce({ ...cut, project: vertical });
+  await show({ revision: previewRevision(horizontal) });
+  await show({ revision: previewRevision(vertical) });
+  expect(api.workspace).toHaveBeenCalledTimes(2);
+  expect(host.querySelector<HTMLElement>(".grid-preview-picture")!.style.getPropertyValue("--picture-aspect")).toBe(String(1080 / 1920));
 });

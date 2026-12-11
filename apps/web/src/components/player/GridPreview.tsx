@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import { clock, timelineDuration } from "@scarlet/timeline";
 import { blurOnPointerClick, releaseTextField } from "../../lib/hotkeys";
 import { clientForDevice, IS_MOCK } from "../../lib/client";
-import { tabKey } from "../../stores/projectTabs";
+import { previewRevision, tabKey } from "../../stores/projectTabs";
 import { selectHeadRender } from "../../stores/project";
 import { openGridPlayback, type Cut, type GridPlayback, type Workspace } from "./GridPreviewPlayback";
 import { useCutFrame } from "../review/previewFrame";
@@ -32,7 +32,7 @@ export function GridPreview(props: PreviewProps) {
   // Restore the same cut immediately after expanding a monitor. Recheck it in the background as usual.
   const [read, setRead] = useState<{ revision?: string; data?: Workspace } | undefined>(() => {
     const data = cache?.get(key);
-    return revision && data?.project.head === revision ? { data } : undefined;
+    return revision && data && previewRevision(data.project) === revision ? { data } : undefined;
   });
   const [playing, setPlaying] = useState(false);
   const lastCommand = useRef<number>(undefined);

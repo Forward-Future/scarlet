@@ -102,7 +102,7 @@ interface ProjectState {
   /** `from: null` starts a new version from the one open now, even before the project has a saved edit. */
   switchBranch(name: string, opts?: { from?: string | null; settings?: Partial<Project["settings"]> }): Promise<Project>;
   renameBranch(currentName: string, nextName: string): Promise<Project>;
-  deleteBranch(name: string): Promise<Project>;
+  deleteBranch(name: string, expectedId?: string): Promise<Project>;
   applyEvent(ev: WsEvent): void;
 
   updateProject(body: UpdateProjectRequest, projectId?: string): Promise<void>;
@@ -882,17 +882,18 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         endRename();
       }
     },
-    async deleteBranch(name) {
+    async deleteBranch(name, expectedId) {
       const cur = get().current;
       if (!cur) throw new Error("No project is open.");
+      const targetId = name === cur.project.branch ? cur.project.branchId : cur.branches?.find(b => b.name === name)?.branchId;
+      if (expectedId && targetId && targetId !== expectedId) throw new Error("That mix changed. Open the mix menu and try again.");
       const prevHead = cur.project.head;
       const prevSettings = JSON.stringify(cur.project.settings);
       const endDelete = beginBranchDelete(cur.id, name);
       try {
-        const { project } = await trackSave(api.deleteBranch(cur.id, name));
+        const { project } = await trackSave(api.deleteBranch(cur.id, name, expectedId ?? targetId));
         deleteVersionPlace(cur.id, name);
-        const branchId = name === cur.project.branch ? cur.project.branchId : cur.branches?.find(b => b.name === name)?.branchId;
-        moveUndoHistory(cur.id, name, undefined, branchId);
+        moveUndoHistory(cur.id, name, undefined, expectedId ?? targetId);
         showRewritten(cur.id, project);
         const list = get().list, was = list.find(p => p.id === cur.id);
         if (was) {

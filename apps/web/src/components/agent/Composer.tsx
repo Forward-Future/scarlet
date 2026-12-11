@@ -15,6 +15,7 @@ import { pastedWordsWithPicture } from "../../lib/dropTargets";
 import { aimKind, failure, requestLog } from "../../lib/requestLog";
 import { messageTimestamps, type MessageClock } from "../../lib/messageTimestamps";
 import { useFileDropTarget } from "../../lib/uiHooks";
+import { draftPartKey } from "../../stores/draftParts";
 import { MAX_ATTACHMENTS, useAttachmentsStore } from "../../stores/attachments";
 import { useMediaDragStore } from "../../stores/mediaDrag";
 import { usePictureMarksStore, type MarkedFrame } from "../../stores/pictureMarks";
@@ -176,6 +177,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   const firstEditHint = firstProjectHint || (!!welcome && !welcomed);
   const dismissFirstEditHint = () => { setWelcomed(true); dismissFirstProjectHint(); };
   const owner = useUiStore(s => s.draftOwner);
+  const draftKey = draftPartKey(project.id, owner);
   const clearSentDraft = useUiStore(s => s.clearSentDraft);
   // What was said into the mic always waits in the message box to be read and sent.
   const dictate = useUiStore(s => s.dictate);
@@ -231,15 +233,15 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     if (suggestSkills && !skillSuggestionsDismissed && skillsStatus === "idle") void loadSkills();
   }, [suggestSkills, skillSuggestionsDismissed, skillsStatus, loadSkills]);
   // Files dropped or pasted on the box, and project media dragged from Media, ride on the next message.
-  const attached = useAttachmentsStore(s => s.byProject[project.id]) ?? NO_FILES;
-  const attachedMediaIds = useAttachmentsStore(s => s.mediaByProject?.[project.id]) ?? NO_MEDIA_IDS;
+  const attached = useAttachmentsStore(s => s.byProject[draftKey]) ?? NO_FILES;
+  const attachedMediaIds = useAttachmentsStore(s => s.mediaByProject?.[draftKey]) ?? NO_MEDIA_IDS;
   const attachedMedia = useMemo(() => attachedMediaIds.flatMap(id => media?.find(m => m.id === id) ?? []), [attachedMediaIds, media]);
   const attach = useAttachmentsStore(s => s.add);
   const detach = useAttachmentsStore(s => s.remove);
   const detachMedia = useAttachmentsStore(s => s.removeMedia);
   const mediaDrag = useMediaDragStore(s => s.active?.projectId === project.id ? s.active : null);
   // Marks drawn on the picture ride on the next message too, as their frame on a row of that line.
-  const markedFrame = usePictureMarksStore(s => s.byProject[project.id]?.marks.length ? s.byProject[project.id] : undefined);
+  const markedFrame = usePictureMarksStore(s => s.byProject[draftKey]?.marks.length ? s.byProject[draftKey] : undefined);
   // The desktop app's drops arrive as paths, routed by where the pointer is: the box takes them over the workspace,
   // unless an enclosing chat drop zone already owns file drops for the whole chat column.
   const { over: dropping, dropProps } = useFileDropTarget(
@@ -377,9 +379,9 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   const sendFields = (how: string, chars: number, anchor: AgentContext | null = displayAnchor) => ({
     how, dest: question ? "answer" : replying ? "reply" : anchor ? "moment" : "new-edit", chars, aim: aimKind(anchor),
     project: project.id, thread: thread?.id, question: question?.id,
-    files: useAttachmentsStore.getState().byProject[project.id]?.length || undefined,
-    media: useAttachmentsStore.getState().mediaByProject?.[project.id]?.length || undefined,
-    marks: usePictureMarksStore.getState().byProject[project.id]?.marks.length || undefined,
+    files: useAttachmentsStore.getState().byProject[draftKey]?.length || undefined,
+    media: useAttachmentsStore.getState().mediaByProject?.[draftKey]?.length || undefined,
+    marks: usePictureMarksStore.getState().byProject[draftKey]?.marks.length || undefined,
   });
   /** Continue the focused thread, start a note at a moment, or start a new request. */
   /** Sends the message, and says whether the files and project media attached to it went with it. An answer to Scarlet's question carries them as any other message does. */
@@ -448,18 +450,18 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   }
   /** The files and project media ready to go with a message, once any still being added have landed, and taking them off the line once it's out. */
   const filesFor = async () => {
-    const frame = usePictureMarksStore.getState().byProject[project.id];
+    const frame = usePictureMarksStore.getState().byProject[draftKey];
     const drawing = frame?.marks.length ? frame : undefined;
     const currentMedia = useProjectStore.getState().current?.media ?? [];
-    const stagedMediaIds = (useAttachmentsStore.getState().mediaByProject?.[project.id] ?? []).filter(id => currentMedia.some(m => m.id === id));
-    const staged = useAttachmentsStore.getState().byProject[project.id] ?? [];
+    const stagedMediaIds = (useAttachmentsStore.getState().mediaByProject?.[draftKey] ?? []).filter(id => currentMedia.some(m => m.id === id));
+    const staged = useAttachmentsStore.getState().byProject[draftKey] ?? [];
     if (!staged.length && !drawing && !stagedMediaIds.length) {
       return { files: undefined, drawn: undefined, mediaIds: undefined, done: () => {} };
     }
     const adding = staged.filter(a => a.state === "adding").map(a => a.key);
-    const ready = await useAttachmentsStore.getState().settled(project.id);
+    const ready = await useAttachmentsStore.getState().settled(draftKey);
     // A file the message waited for that couldn't be added stops the send: the words stay in the box, and its row too.
-    const failed = useAttachmentsStore.getState().byProject[project.id]?.find(a => a.state === "failed" && adding.includes(a.key));
+    const failed = useAttachmentsStore.getState().byProject[draftKey]?.find(a => a.state === "failed" && adding.includes(a.key));
     if (failed) throw new Error(failed.error ?? "Couldn’t add it");
     const files = ready.flatMap(a => a.attachment ?? []);
     // The marked frame goes as one of the files: past the engine's limit, nothing is uploaded and the box says why.
@@ -468,9 +470,9 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     if (drawn) files.push(drawn.attachment);
     return { files: files.length ? files : undefined, drawn: drawn?.marks, mediaIds: stagedMediaIds.length ? stagedMediaIds : undefined, done: (carried: boolean) => {
       if (!carried) return;
-      useAttachmentsStore.getState().sent(project.id, staged.map(a => a.key), stagedMediaIds);
+      useAttachmentsStore.getState().sent(project.id, staged.map(a => a.key), stagedMediaIds, draftKey);
       // Marks changed while the message went out stay for the next one.
-      if (drawing && usePictureMarksStore.getState().byProject[project.id] === drawing) usePictureMarksStore.getState().clear(project.id);
+      if (drawing && usePictureMarksStore.getState().byProject[draftKey] === drawing) usePictureMarksStore.getState().clear(draftKey);
     } };
   };
 
@@ -955,11 +957,11 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
         <ComposerAim item={aimItem} disabled={recording || heard} disabledReason="Waits until what you’re saying is sent" />
       </div>}
       {(attached.length > 0 || attachedMedia.length > 0 || markedFrame) && <AttachedFiles projectId={project.id} files={attached} media={attachedMedia}
-        onRemove={key => { detach(project.id, key); inputRef.current?.focus(); }}
-        onRemoveMedia={id => { detachMedia(project.id, id); inputRef.current?.focus(); }}
+        onRemove={key => { detach(draftKey, key); inputRef.current?.focus(); }}
+        onRemoveMedia={id => { detachMedia(draftKey, id); inputRef.current?.focus(); }}
         marked={markedFrame} onOpenMarked={frame => {
           if (!onOpenMarked?.(frame)) reopenMarkedFrame(project.id, frame);
-        }} onRemoveMarked={() => { usePictureMarksStore.getState().clear(project.id); inputRef.current?.focus(); }} />}
+        }} onRemoveMarked={() => { usePictureMarksStore.getState().clear(draftKey); inputRef.current?.focus(); }} />}
       {/* Esc leaves a queued request's words as they were, unless the skill list took it first. */}
       {/* While an input method composes, Esc is its own: it puts away its candidates, and the words stay in the box. */}
       {/* Backspace in an empty box takes the tag off, as its × does, and ⌘Z puts it back. A held Backspace that just emptied the box doesn't. */}

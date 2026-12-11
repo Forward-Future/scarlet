@@ -184,6 +184,41 @@ describe("LearnEditorPage", () => {
     }
   });
 
+  it("waits for the current skill draft and never saves the previous library version after a failed write", async () => {
+    const demo = buildDb().learnSessions[0]!;
+    useLearnStore.setState({ sessions: [demo], status: "ready", error: null });
+    vi.spyOn(api, "learnSession").mockResolvedValue({ learnSession: demo, edits: [] });
+    const update = vi.spyOn(api, "updateLearnSession").mockRejectedValueOnce(new Error("Draft write failed"));
+    const save = vi.spyOn(api, "saveLearnToLibrary").mockRejectedValue(new Error("Library unavailable"));
+    const view = mountLearn(`/settings/learn/${demo.id}?tab=skill`);
+    try {
+      await view.render();
+      const summary = view.el.querySelector<HTMLInputElement>("#learn-skill-desc")!;
+      const button = Array.from(view.el.querySelectorAll("button")).find(b => b.textContent?.trim() === "Save")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(summary, "New summary");
+        summary.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        summary.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+        button.click();
+      });
+      expect(update).toHaveBeenCalledOnce();
+      expect(save).not.toHaveBeenCalled();
+      expect(view.el.textContent).toContain("Draft write failed");
+      expect(view.el.textContent).not.toContain("Saved @");
+      expect(summary.value).toBe("New summary");
+
+      const skillDraft = { ...demo.skillDraft, description: "New summary" };
+      update.mockResolvedValueOnce({ learnSession: { ...demo, skillDraft } });
+      await act(async () => button.click());
+      expect(update).toHaveBeenLastCalledWith(demo.id, { skillDraft });
+      expect(save).toHaveBeenCalledOnce();
+    } finally {
+      await view.unmount();
+    }
+  });
+
   it("redirects away from Learn routes when Learn from videos is off in Alpha features", async () => {
     useUiStore.getState().setAlphaFeatures({ learnFromVideos: false });
     const createSpy = vi.spyOn(api, "createLearnSession");

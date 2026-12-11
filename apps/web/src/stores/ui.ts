@@ -4,7 +4,7 @@ import { clipsAt, type Timeline } from "@scarlet/timeline";
 import { AgentId, DEFAULT_ALPHA_FEATURES, type AlphaFeatures, type EditRef } from "@scarlet/shared";
 import { desktop, isDesktop, type AgentPick } from "../lib/desktop";
 import { appLog, errorName } from "../lib/appLog";
-import { draftStorageKey, readDraftValue, saveDraftValue } from "./draftParts";
+import { draftOwnerKey, draftStorageKey, readDraftValue, saveDraftValue } from "./draftParts";
 import type { ExportDownload } from "../lib/exportDownload";
 
 /** Playhead context the agent panel attaches to the next instruction. */
@@ -417,7 +417,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   savedDrafts: loadDrafts(),
   openDraft: (projectId, threadId) => {
     const state = get();
-    const owner = projectId ? JSON.stringify([projectId, threadId ?? null]) : null;
+    const owner = projectId ? draftOwnerKey(projectId, threadId) : null;
     if (state.draftOwner === owner) return;
     const savedDrafts = { ...state.savedDrafts };
     if (state.draftOwner && (state.agentDraft || state.agentContext)) {

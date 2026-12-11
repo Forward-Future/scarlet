@@ -14,7 +14,7 @@ import { BootSplash } from "./BootSplash";
 import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
 import {
-  gridTabs, loadTabs, PROJECT_TRASHED, projectTab, reorderTabs, saveTabs, tabAddress, tabKey, tabPlace, type ProjectTab, type TabSession,
+  gridTabs, loadTabs, PROJECT_TRASHED, previewRevision, projectTab, reorderTabs, saveTabs, tabAddress, tabKey, tabPlace, type ProjectTab, type TabSession,
 } from "../../stores/projectTabs";
 import { matchesShortcut } from "../../stores/shortcuts";
 import { GridPreview } from "../player/GridPreview";
@@ -119,7 +119,7 @@ function TabbedProjects() {
     const index = open.findIndex(t => t.key === key);
     const active = catalog.get(key) ?? open[index] ?? { id, device, key, name: "Opening project…" };
     if (closing.current !== key) {
-      const tab = project ? { ...active, name: project.name, head: project.head } : active;
+      const tab = project ? { ...active, name: project.name, head: project.head, settings: project.settings } : active;
       if (project && rail?.id === id) {
         tab.pendingChanges = rail.need;
         tab.activity = tab.activity?.filter(a => a.kind !== "editing") ?? [];
@@ -298,7 +298,7 @@ function TabbedProjects() {
                 <button type="button" className="project-tab-close" title={`Close ${tab.name}`} aria-label={`Close ${tab.name}`}
                   onClick={() => close(tab)}><Icon name="x" size={12} /></button>
               </header>
-              <GridPreview cache={previews.current} projectId={tab.id} device={tab.device} revision={tab.head ?? tab.updatedAt}
+              <GridPreview cache={previews.current} projectId={tab.id} device={tab.device} revision={previewRevision(tab)}
                 name={tab.name} initialTime={places.get(tab.key)?.time ?? 0} speed={places.get(tab.key)?.speed}
                 onSelect={start => {
                   if (tab.device === device) return choose();

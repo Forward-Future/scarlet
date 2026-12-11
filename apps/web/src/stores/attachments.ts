@@ -5,7 +5,7 @@ import { attachmentKind, rememberAttachmentPreview } from "../lib/attachmentKind
 import { api, errorMessage } from "../lib/client";
 import { fileBaseName } from "../lib/format";
 import { trackSave } from "../lib/pendingSaves";
-import { readDraftParts, saveDraftParts } from "./draftParts";
+import { draftPartKey, readDraftParts, saveDraftParts } from "./draftParts";
 import { lutMention, useLutsStore } from "./luts";
 import { usePictureMarksStore } from "./pictureMarks";
 import { insertInDraft, useUiStore } from "./ui";
@@ -26,21 +26,21 @@ export interface PendingAttachment {
 export const MAX_ATTACHMENTS = 20;
 
 interface AttachmentsState {
-  /** By project: the next message there carries them, whichever request the box is aimed at. */
+  /** Indexed by draftPartKey, including the project-only slot for the main composer. */
   byProject: Record<string, PendingAttachment[]>;
-  /** By project: project media asset IDs dragged from the Media shelf into the message box as context. */
+  /** By the same draft key: project media asset IDs dragged from the Media shelf into the message box as context. */
   mediaByProject: Record<string, string[]>;
   /** Add files: a browser's or a pasted file's bytes, or a path on this computer, as the desktop app's drops give. */
   add(projectId: string, files: ReadonlyArray<File | { path: string }>): void;
-  remove(projectId: string, key: string): void;
+  remove(draftKey: string, key: string): void;
   /** Reference a project media asset on the next message (deduplicated, up to MAX_ATTACHMENTS). */
   addMedia(projectId: string, mediaId: string): boolean;
   /** Remove a referenced project media asset from the next message. */
-  removeMedia(projectId: string, mediaId: string): void;
+  removeMedia(draftKey: string, mediaId: string): void;
   /** The files ready to go, once any still being added have landed. */
-  settled(projectId: string): Promise<PendingAttachment[]>;
+  settled(draftKey: string): Promise<PendingAttachment[]>;
   /** Take the files and media references a message carried off the line, with any that failed. */
-  sent(projectId: string, keys: readonly string[], mediaIds?: readonly string[]): void;
+  sent(projectId: string, keys: readonly string[], mediaIds?: readonly string[], draftKey?: string): void;
 }
 
 const uploads = new Map<string, Promise<void>>();
@@ -75,15 +75,18 @@ function savedAttachments() {
 }
 
 export const useAttachmentsStore = create<AttachmentsState>((set, get) => {
-  const patch = (projectId: string, key: string, change: Partial<PendingAttachment>) => set(state => ({
-    byProject: { ...state.byProject, [projectId]: (state.byProject[projectId] ?? []).map(a => a.key === key ? { ...a, ...change } : a) },
+  const patch = (draftKey: string, key: string, change: Partial<PendingAttachment>) => set(state => ({
+    byProject: { ...state.byProject, [draftKey]: (state.byProject[draftKey] ?? []).map(a => a.key === key ? { ...a, ...change } : a) },
   }));
   return {
     ...savedAttachments(),
     add: (projectId, files) => {
+      // An upload may finish with a different conversation open.
+      const owner = useUiStore.getState().draftOwner;
+      const draftKey = draftPartKey(projectId, owner);
       // A frame the editor marked goes out as one of the message's files, so it takes one of the places.
-      const marked = usePictureMarksStore.getState().byProject[projectId]?.marks.length ? 1 : 0;
-      const room = MAX_ATTACHMENTS - marked - (get().byProject[projectId]?.length ?? 0);
+      const marked = usePictureMarksStore.getState().byProject[draftKey]?.marks.length ? 1 : 0;
+      const room = MAX_ATTACHMENTS - marked - (get().byProject[draftKey]?.length ?? 0);
       const taken = files.slice(0, Math.max(0, room));
       // Counts only: a file's name is the editor's own.
       appLog("action", "attach", { project: projectId, count: taken.length, refused: files.length - taken.length || undefined,
@@ -96,62 +99,62 @@ export const useAttachmentsStore = create<AttachmentsState>((set, get) => {
           ? URL.createObjectURL(file) : undefined;
         return { file, row: { key: `att-${++next}`, name, mime, previewUrl, state: "adding" as const } };
       });
-      set(state => ({ byProject: { ...state.byProject, [projectId]: [...state.byProject[projectId] ?? [], ...rows.map(r => r.row)] } }));
+      set(state => ({ byProject: { ...state.byProject, [draftKey]: [...state.byProject[draftKey] ?? [], ...rows.map(r => r.row)] } }));
       for (const { file, row } of rows) {
         // A LUT isn't a file for one message: it is saved for every project, and the message names it.
         if (isLutFileName(row.name)) {
-          const owner = useUiStore.getState().draftOwner;
           const saving = useLutsStore.getState().add(file).then(lut => {
-            if (!get().byProject[projectId]?.some(item => item.key === row.key)) return;
-            get().remove(projectId, row.key);
+            if (!get().byProject[draftKey]?.some(item => item.key === row.key)) return;
+            get().remove(draftKey, row.key);
             const ui = useUiStore.getState();
             if (ui.draftOwner !== owner) return;
             if (ui.agentDraft.trim()) insertInDraft(lutMention(lut));
             else ui.setAgentDraft(`Use the ${lutMention(lut)} `);
             ui.focusComposer();
-          }, (e: unknown) => patch(projectId, row.key, { state: "failed", error: errorMessage(e) }))
+          }, (e: unknown) => patch(draftKey, row.key, { state: "failed", error: errorMessage(e) }))
             .finally(() => uploads.delete(row.key));
           uploads.set(row.key, saving);
           continue;
         }
         const upload = trackSave("path" in file ? api.uploadAttachment(projectId, { path: file.path }) : api.uploadAttachment(projectId, file, file.name || undefined))
           .then(({ attachment }) => {
-            patch(projectId, row.key, { state: "ready", attachment, name: attachment.name, mime: attachment.mime ?? row.mime });
+            patch(draftKey, row.key, { state: "ready", attachment, name: attachment.name, mime: attachment.mime ?? row.mime });
           },
             (e: unknown) => {
               appLog("error", "attachment", { project: projectId, pasted: "path" in file ? undefined : true, name: errorName(e) }, { level: "warn" });
-              patch(projectId, row.key, { state: "failed", error: errorMessage(e) });
+              patch(draftKey, row.key, { state: "failed", error: errorMessage(e) });
             })
           .finally(() => uploads.delete(row.key));
         uploads.set(row.key, upload);
       }
     },
-    remove: (projectId, key) => set(state => {
-      const removed = (state.byProject[projectId] ?? []).find(a => a.key === key);
+    remove: (draftKey, key) => set(state => {
+      const removed = (state.byProject[draftKey] ?? []).find(a => a.key === key);
       if (removed?.previewUrl) URL.revokeObjectURL?.(removed.previewUrl);
       return {
-        byProject: { ...state.byProject, [projectId]: (state.byProject[projectId] ?? []).filter(a => a.key !== key) },
+        byProject: { ...state.byProject, [draftKey]: (state.byProject[draftKey] ?? []).filter(a => a.key !== key) },
       };
     }),
     addMedia: (projectId, mediaId) => {
-      const current = get().mediaByProject?.[projectId] ?? [];
+      const draftKey = draftPartKey(projectId, useUiStore.getState().draftOwner);
+      const current = get().mediaByProject?.[draftKey] ?? [];
       if (current.includes(mediaId) || current.length >= MAX_ATTACHMENTS) return false;
       set(state => ({
-        mediaByProject: { ...state.mediaByProject, [projectId]: [...(state.mediaByProject?.[projectId] ?? []), mediaId] },
+        mediaByProject: { ...state.mediaByProject, [draftKey]: [...(state.mediaByProject?.[draftKey] ?? []), mediaId] },
       }));
       return true;
     },
-    removeMedia: (projectId, mediaId) => set(state => ({
-      mediaByProject: { ...state.mediaByProject, [projectId]: (state.mediaByProject?.[projectId] ?? []).filter(id => id !== mediaId) },
+    removeMedia: (draftKey, mediaId) => set(state => ({
+      mediaByProject: { ...state.mediaByProject, [draftKey]: (state.mediaByProject?.[draftKey] ?? []).filter(id => id !== mediaId) },
     })),
-    settled: async projectId => {
-      const batch = get().byProject[projectId] ?? [];
+    settled: async draftKey => {
+      const batch = get().byProject[draftKey] ?? [];
       const keys = new Set(batch.map(a => a.key));
       await Promise.all(batch.flatMap(a => uploads.get(a.key) ?? []));
-      return (get().byProject[projectId] ?? []).filter(a => keys.has(a.key) && a.state === "ready");
+      return (get().byProject[draftKey] ?? []).filter(a => keys.has(a.key) && a.state === "ready");
     },
-    sent: (projectId, keys, mediaIds) => set(state => {
-      const remaining = (state.byProject[projectId] ?? []).filter(file => {
+    sent: (projectId, keys, mediaIds, draftKey = projectId) => set(state => {
+      const remaining = (state.byProject[draftKey] ?? []).filter(file => {
         if (!keys.includes(file.key)) return true;
         if (file.previewUrl) {
           if (file.attachment) rememberAttachmentPreview(projectId, file.attachment.id, file.previewUrl);
@@ -160,9 +163,9 @@ export const useAttachmentsStore = create<AttachmentsState>((set, get) => {
         return false;
       });
       return {
-        byProject: { ...state.byProject, [projectId]: remaining },
+        byProject: { ...state.byProject, [draftKey]: remaining },
         ...(mediaIds?.length && {
-          mediaByProject: { ...state.mediaByProject, [projectId]: (state.mediaByProject?.[projectId] ?? []).filter(id => !mediaIds.includes(id)) },
+          mediaByProject: { ...state.mediaByProject, [draftKey]: (state.mediaByProject?.[draftKey] ?? []).filter(id => !mediaIds.includes(id)) },
         }),
       };
     }),

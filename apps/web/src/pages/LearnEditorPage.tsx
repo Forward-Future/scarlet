@@ -119,6 +119,13 @@ function LearnEditorView() {
   const [skillDesc, setSkillDesc] = useState("");
   const [skillInstructions, setSkillInstructions] = useState("");
   const [skillDirty, setSkillDirty] = useState(false);
+  const skillRevision = useRef(0);
+  const pendingSkill = useRef<{ id: string; revision: number; saved: Promise<boolean> }>(undefined);
+  const markSkillDirty = () => {
+    skillRevision.current++;
+    setSkillDirty(true);
+    setSaveNotice(null);
+  };
 
   // Chat state
   const [edits, setEdits] = useState<Task[]>([]);
@@ -150,6 +157,7 @@ function LearnEditorView() {
   }, [loadLibrary]);
 
   useLayoutEffect(() => {
+    const revision = ++skillRevision.current;
     setLoadError(null);
     setSaveNotice(null);
     const params = new URLSearchParams(location.search);
@@ -183,8 +191,10 @@ function LearnEditorView() {
     return readEditor(learnId, loadAttempt, res => {
       setLoaded(res.learnSession);
       setName(res.learnSession.name);
-      setSkillDesc(res.learnSession.skillDraft.description);
-      setSkillInstructions(res.learnSession.skillDraft.instructions);
+      if (revision === skillRevision.current) {
+        setSkillDesc(res.learnSession.skillDraft.description);
+        setSkillInstructions(res.learnSession.skillDraft.instructions);
+      }
       setEdits(res.edits ?? []);
       useLearnStore.getState().apply(res.learnSession);
     }, err => setLoadError(errorMessage(err)));
@@ -334,15 +344,32 @@ function LearnEditorView() {
   };
 
   const commitSkillDraft = async () => {
-    if (!session || !skillDirty) return;
+    if (!session || !skillDirty) return true;
+    const { id } = session;
+    const revision = skillRevision.current;
+    const prior = pendingSkill.current;
+    // Blur and Save can submit the same text. Serialize newer drafts behind older writes.
+    if (prior?.id === id && prior.revision === revision) return prior.saved;
+    const saved = (async () => {
+      if (prior?.id === id) await prior.saved;
+      try {
+        const updated = await useLearnStore.getState().update(id, {
+          skillDraft: { description: skillDesc, instructions: skillInstructions },
+        });
+        if (revision !== skillRevision.current) return false;
+        setLoaded(updated);
+        setSkillDirty(false);
+        return true;
+      } catch (err) {
+        if (revision === skillRevision.current) setAskErr(errorMessage(err));
+        return false;
+      }
+    })();
+    pendingSkill.current = { id, revision, saved };
     try {
-      const updated = await useLearnStore.getState().update(session.id, {
-        skillDraft: { description: skillDesc, instructions: skillInstructions },
-      });
-      setLoaded(updated);
-      setSkillDirty(false);
-    } catch (err) {
-      setAskErr(errorMessage(err));
+      return await saved;
+    } finally {
+      if (pendingSkill.current?.saved === saved) pendingSkill.current = undefined;
     }
   };
 
@@ -432,14 +459,14 @@ function LearnEditorView() {
     setNameErr(null);
     setSaveNotice(null);
     try {
-      if (skillDirty) await commitSkillDraft();
+      if (skillDirty && !await commitSkillDraft()) return;
       const raw = name.trim();
       const slug = raw ? slugifyStyleGuideName(raw) : "";
       if (raw && !slug) {
         setNameErr("Use lowercase letters, numbers, and hyphens.");
         return;
       }
-      const res = await computerApi().saveLearnToLibrary(session.id, slug ? { name: slug } : {});
+      const res = await trackSave(computerApi().saveLearnToLibrary(session.id, slug ? { name: slug } : {}));
       setLoaded(res.learnSession);
       setName(res.learnSession.name);
       useLearnStore.getState().apply(res.learnSession);
@@ -1015,9 +1042,10 @@ function LearnEditorView() {
                     id="learn-skill-desc"
                     className="field learn-skill-desc"
                     value={skillDesc}
-                    disabled={working}
+                    maxLength={500}
+                    disabled={working || savingToLibrary}
                     placeholder="One line describing when to use this skill…"
-                    onChange={e => { setSkillDesc(e.target.value); setSkillDirty(true); }}
+                    onChange={e => { setSkillDesc(e.target.value); markSkillDirty(); }}
                     data-save-on-blur="" onBlur={() => void commitSkillDraft()}
                   />
                   <label className="learn-skill-label mt-4" htmlFor="learn-skill-body">Instructions</label>
@@ -1025,9 +1053,10 @@ function LearnEditorView() {
                     id="learn-skill-body"
                     className="field learn-skill-textarea"
                     value={skillInstructions}
-                    disabled={working}
+                    maxLength={50_000}
+                    disabled={working || savingToLibrary}
                     placeholder="Pacing, structure, framing, and audio instructions…"
-                    onChange={e => { setSkillInstructions(e.target.value); setSkillDirty(true); }}
+                    onChange={e => { setSkillInstructions(e.target.value); markSkillDirty(); }}
                     data-save-on-blur="" onBlur={() => void commitSkillDraft()}
                   />
                 </div>

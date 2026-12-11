@@ -281,7 +281,11 @@ describe("ExportSheet — Publish to YouTube", () => {
     await selectOption(el.querySelector<HTMLButtonElement>("#yt-visibility")!, "Unlisted");
     expect(el.querySelector<HTMLButtonElement>("#yt-visibility")!.textContent).toBe("Unlisted");
 
-    // Submit Publish to YouTube
+    const title = el.querySelector<HTMLInputElement>("#yt-title")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(title, "Published title");
+      title.dispatchEvent(new Event("input", { bubbles: true }));
+    });
     await act(async () => publishButton()!.click());
     expect(vi.mocked(api.recordCheckpoint).mock.calls).toEqual([
       [{ event: "export.opened" }], [{ event: "export.started", route: "youtube" }],
@@ -289,7 +293,7 @@ describe("ExportSheet — Publish to YouTube", () => {
     expect(publishSpy).toHaveBeenCalledWith(current.id, {
       version: current.project.head,
       expectedChannelId: "UC_1",
-      title: current.project.name,
+      title: "Published title",
       description: sampleChapters.chaptersText,
       visibility: "unlisted",
       quality: "delivery",
@@ -313,6 +317,8 @@ describe("ExportSheet — Publish to YouTube", () => {
     expect(studioBtn).toBeDefined();
     await act(async () => studioBtn.click());
     expect(open).toHaveBeenCalledWith("https://studio.youtube.com/video/abc123XYZ/edit");
+    await act(async () => buttonByText("Upload again")!.click());
+    expect(el.querySelector<HTMLInputElement>("#yt-title")!.value).toBe(current.project.name);
   });
 
   it("shows plain-English upload failure with Reconnect action when auth expired and disables upload while disconnected", async () => {
@@ -391,7 +397,7 @@ describe("ExportSheet — Publish to YouTube", () => {
     }
   });
 
-  it("keeps Upload again's fresh form through a switch to Video and back", async () => {
+  it("keeps Upload again's fresh draft through a tab switch and restart", async () => {
     const doneJob: YouTubeUploadJob = {
       id: "ytup_done",
       projectId: current.id,
@@ -420,7 +426,20 @@ describe("ExportSheet — Publish to YouTube", () => {
     await act(async () => tabByText("Video")!.click());
     await act(async () => tabByText("YouTube")!.click());
     expect(el.textContent).not.toContain("Uploaded to YouTube");
-    expect(el.querySelector<HTMLInputElement>("#yt-title")).not.toBeNull();
+    const title = el.querySelector<HTMLInputElement>("#yt-title")!;
+    const description = el.querySelector<HTMLTextAreaElement>("#yt-description")!;
+    await act(async () => {
+      for (const [field, value] of [[title, "New title"], [description, "New description"]] as const) {
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    });
+    await act(async () => root.render(null));
+    useYouTubeStore.setState(useYouTubeStore.getInitialState(), true);
+    await mount();
+    await act(async () => tabByText("YouTube")!.click());
+    expect(el.querySelector<HTMLInputElement>("#yt-title")!.value).toBe("New title");
+    expect(el.querySelector<HTMLTextAreaElement>("#yt-description")!.value).toBe("New description");
     expect(publishButton()).toBeDefined();
   });
 });
@@ -469,4 +488,24 @@ it("keeps edited YouTube text on this version but never reuses consent to publis
   await reopen();
   expect(title().value).toBe(current.project.name);
   expect(description().value).toBe(sampleChapters.chaptersText);
+});
+
+it("resets public visibility when a live update switches the open mix", async () => {
+  vi.spyOn(api, "youtubeStatus").mockResolvedValue({ status: connectedStatus });
+  vi.spyOn(api, "youtubeUploads").mockResolvedValue({ uploads: [] });
+  vi.spyOn(api, "youtubeChapters").mockResolvedValue(sampleChapters);
+  vi.spyOn(api, "branches").mockResolvedValue({ branches: [] });
+  const publish = vi.spyOn(api, "youtubePublish").mockRejectedValue(new Error("Fixture upload"));
+  const project = { ...current.project, head: "later", branch: "Unreleased", branchId: "alternate", updatedAt: "2099-01-01T00:00:00.000Z" };
+  vi.spyOn(api, "workspace").mockResolvedValue({ project, timeline: { ...current.timeline!, version: "later" } });
+  await mount();
+  await act(async () => tabByText("YouTube")!.click());
+  await selectOption(el.querySelector<HTMLButtonElement>("#yt-visibility")!, "Public");
+  await act(async () => useProjectStore.getState().applyEvent({ type: "project.updated", projectId: current.id, project }));
+  expect(useProjectStore.getState().current!.project.branchId).toBe("alternate");
+  expect(publish).not.toHaveBeenCalled();
+  await act(async () => tabByText("YouTube")!.click());
+  expect(el.querySelector("#yt-visibility")!.textContent).toContain("Private");
+  await act(async () => publishButton()!.click());
+  expect(publish).toHaveBeenCalledWith(current.id, expect.objectContaining({ visibility: "private", version: "later" }));
 });

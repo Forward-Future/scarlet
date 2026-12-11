@@ -339,3 +339,26 @@ it("updates the version list live on branches.updated without switching away fro
   expect(clip1.textContent).toContain("16:9");
   expect(clip1.querySelector(".version-row-editing")?.textContent).toBe("Editing");
 });
+
+it("keeps a replacement mix when the original name is reused during confirmation", async () => {
+  const db = buildDb();
+  const project = { ...db.projects[0]!, branch: "main" };
+  const main = { name: "main", branchId: "mix_main", head: project.head, settings: project.settings };
+  const old = { ...main, name: "Short", branchId: "mix_old" };
+  const branches = [main, old];
+  vi.spyOn(api, "branches").mockResolvedValue({ branches });
+  const remove = vi.spyOn(api, "deleteBranch").mockResolvedValue({ project });
+  useProjectStore.setState({ current: {
+    id: project.id, project, timeline: null, media: project.media, changes: [], notes: [], renders: [], tasks: [], taskEvents: {}, branches,
+  } });
+  await act(async () => { root.render(<VersionSwitcher />); });
+  await click(el.querySelector(".version-pill")!);
+  await click(el.querySelector('button[aria-label="Delete Short"]')!);
+  await act(async () => {
+    useProjectStore.getState().applyEvent({ type: "branches.updated", projectId: project.id,
+      branches: [main, { ...old, name: "Archive" }, { ...old, branchId: "mix_next" }] });
+  });
+  await click([...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Delete mix")!);
+  expect(remove).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain("That mix changed");
+});

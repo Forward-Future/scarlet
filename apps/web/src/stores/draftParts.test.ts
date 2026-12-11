@@ -40,6 +40,30 @@ it("keeps separate note, edit and revision drafts, and clears only a successfull
   expect(localStorage.getItem("scarlet.drafts.v1")).not.toContain("A private note");
 });
 
+it("restores media and marked frames to their own conversation after a restart", async () => {
+  const { useUiStore } = await import("./ui");
+  const { useAttachmentsStore } = await import("./attachments");
+  const { usePictureMarksStore } = await import("./pictureMarks");
+  const { draftPartKey } = await import("./draftParts");
+  useUiStore.getState().openDraft("project", "reply");
+  const owner = draftPartKey("project", useUiStore.getState().draftOwner);
+  useAttachmentsStore.getState().addMedia("project", "video");
+  const marks = usePictureMarksStore.getState();
+  marks.start(owner, { time: 3, mediaId: "video" });
+  marks.add(owner, { kind: "point", box: { x: .5, y: .5, w: 0, h: 0 } });
+  vi.resetModules();
+  const { useUiStore: restored } = await import("./ui");
+  const { useAttachmentsStore: files } = await import("./attachments");
+  const { usePictureMarksStore: frames } = await import("./pictureMarks");
+  const key = () => draftPartKey("project", restored.getState().draftOwner);
+  restored.getState().openDraft("project", "question");
+  expect(files.getState().mediaByProject[key()]).toBeUndefined();
+  expect(frames.getState().byProject[key()]).toBeUndefined();
+  restored.getState().openDraft("project", "reply");
+  expect(files.getState().mediaByProject[key()]).toEqual(["video"]);
+  expect(frames.getState().byProject[key()]?.marks).toHaveLength(1);
+});
+
 it("restores only completed attachment references, never paths or previews, and forgets removed and sent items", async () => {
   const { useAttachmentsStore } = await import("./attachments");
   const { api } = await import("../lib/client");

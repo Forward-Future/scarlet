@@ -224,9 +224,15 @@ export function timelineRoutes(ctx: Ctx) {
     const name = c.req.param("name");
     return c.json(ctx.db.transaction(() => {
       const project = requireProjectHeader(ctx, c.req.param("id"));
-      const rows = ctx.db.prepare("SELECT name, head, settings FROM cut_branches WHERE project_id = ? ORDER BY name")
-        .all(project.id) as Array<{ name: string; head: string | null; settings: string | null }>;
-      if (!rows.some(row => row.name === name)) throw notFound("branch");
+      const rows = ctx.db.prepare("SELECT name, head, settings, branch_id FROM cut_branches WHERE project_id = ? ORDER BY name")
+        .all(project.id) as Array<{ name: string; head: string | null; settings: string | null; branch_id: string }>;
+      const target = rows.find(row => row.name === name);
+      if (!target) throw notFound("branch");
+      // A different mix can take the old name while the confirmation is open on another computer.
+      const expected = c.req.query("branchId");
+      if (expected !== undefined && target.branch_id !== expected) {
+        throw conflict("branch_changed", "That mix changed. Open the mix menu and try again.");
+      }
       const remaining = rows.filter(row => row.name !== name);
       if (!remaining.length) throw badRequest("last_branch", "A project needs at least one mix.");
       if (activeTaskOnBranch(project.id, name)) {

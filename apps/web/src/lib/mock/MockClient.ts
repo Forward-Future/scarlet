@@ -562,12 +562,13 @@ export class MockClient implements ScarletApi {
     this.store.emitProject(projectId);
     return this.latency({ project: { ...project } }, 80);
   }
-  async deleteBranch(projectId: string, name: string): Promise<{ project: Project }> {
+  async deleteBranch(projectId: string, name: string, branchId?: string): Promise<{ project: Project }> {
     this.requireAuth();
     const project = this.store.projectById(projectId);
     const list = this.store.projectBranches(project);
     const idx = list.findIndex(b => b.name === name);
     if (idx < 0) throw notFound("Mix");
+    if (branchId && list[idx]!.branchId !== branchId) throw new Error("That mix changed. Open the mix menu and try again.");
     if (list.length <= 1) throw new Error("A project needs at least one mix.");
     this.moveBranchHistory(projectId, name, archivedMixName(name), list[idx]!.branchId);
     list.splice(idx, 1);

@@ -19,6 +19,7 @@ import { player } from "../lib/player";
 import { captureProjectPlace } from "../lib/updatePlace";
 import { useHostsStore } from "../stores/hosts";
 import { usePlayerStore } from "../stores/player";
+import { draftPartKey } from "../stores/draftParts";
 import { usePictureMarksStore, type MarkedFrame } from "../stores/pictureMarks";
 import { useShownCutStore } from "../stores/shownCut";
 import { useProjectStore, type ProjectData } from "../stores/project";
@@ -746,6 +747,7 @@ const appliedRows = () => [...editRows()];
 /** Which side the open edit's switch shows. */
 const sideShown = () => compareButton(editPanel()!).getAttribute("aria-pressed") === "true" ? "Before" : "After";
 const beforeClip = () => container.querySelector<HTMLVideoElement>('.watch-monitor video[aria-label="Before"]')!;
+const markDraft = () => draftPartKey(PRJ, useUiStore.getState().draftOwner);
 const playhead = () => Math.round(usePlayerStore.getState().time * 100) / 100;
 const monitorClock = () => container.querySelector(".watch-monitor .monitor-clock")?.textContent;
 /** Open "captions" and press Before. Its clip's section comes in, and it plays by itself from the passage's top. */
@@ -6457,15 +6459,15 @@ it("reopens a marked frame on its own side after switching sides or closing the 
   const mark = async (viewTime: number) => {
     await act(async () => { player.pause(); player.seek(viewTime, true); });
     await press("m");
-    await act(async () => usePictureMarksStore.getState().add(PRJ, { kind: "point", box: { x: 0.4, y: 0.3, w: 0, h: 0 } }));
+    await act(async () => usePictureMarksStore.getState().add(markDraft(), { kind: "point", box: { x: 0.4, y: 0.3, w: 0, h: 0 } }));
     await press("m");
-    return usePictureMarksStore.getState().byProject[PRJ]!;
+    return usePictureMarksStore.getState().byProject[markDraft()]!;
   };
   const restore = async (frame: MarkedFrame) => {
     await act(async () => { expect(composer.props?.onOpenMarked?.(frame)).toBe(true); });
     expect(player.element()?.getAttribute("src")).toBe(api.renderFileUrl(`file-${frame.version}`));
     expect(player.mediaTime(playhead())).toBe(frame.time);
-    expect(usePictureMarksStore.getState().marking).toBe(PRJ);
+    expect(usePictureMarksStore.getState().marking).toBe(markDraft());
     expect(container.querySelector(".picture-mark-point")).not.toBeNull();
   };
   const afterMark = await mark(12.5);
@@ -6492,7 +6494,7 @@ it("marks the actual captioned After frame and steps in the edited video's clock
   await act(async () => { slider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
   expect(player.mediaTime(playhead())).toBe(10.5);
   await press("m");
-  const marked = () => usePictureMarksStore.getState().byProject[PRJ];
+  const marked = () => usePictureMarksStore.getState().byProject[markDraft()];
   expect(marked()).toMatchObject({ version: working.version, time: 10.5 });
   const picture = new URL(marked()!.picture!);
   expect(picture.pathname).toContain(`/versions/${working.version}/frame`);
@@ -9275,8 +9277,8 @@ it("shows only the video in full screen, hides the transport and marking tools, 
 
   // Start marking and place a mark on the frame so full screen hiding `.picture-marks` is non-vacuous.
   await press("m");
-  await act(async () => { usePictureMarksStore.getState().add(PRJ, { kind: "point", box: { x: 0.5, y: 0.5, w: 0, h: 0 } }); });
-  expect(usePictureMarksStore.getState().marking).toBe(PRJ);
+  await act(async () => { usePictureMarksStore.getState().add(markDraft(), { kind: "point", box: { x: 0.5, y: 0.5, w: 0, h: 0 } }); });
+  expect(usePictureMarksStore.getState().marking).toBe(markDraft());
   expect(container.querySelector(".picture-marks")).not.toBeNull();
   expect(container.querySelector(".picture-mark-point")).not.toBeNull();
   const zoomBefore = zoomText();
@@ -9347,7 +9349,7 @@ it("shows only the video in full screen, hides the transport and marking tools, 
     await press("+");
     expect(zoomText()).not.toBe(zoomBefore);
     await press("m");
-    expect(usePictureMarksStore.getState().marking).toBe(PRJ);
+    expect(usePictureMarksStore.getState().marking).toBe(markDraft());
   } finally {
     vi.useRealTimers();
   }
@@ -9920,14 +9922,14 @@ it("ends the marking of a frame on Esc and nothing else: the marked stretch and 
   // M marks the frame under the playhead. Esc ends the marking, and the stretch and the edit's card stay.
   await pauses();
   await press("m");
-  expect(marking()).toBe(PRJ);
+  expect(marking()).toBe(markDraft());
   await press("Escape");
   expect([marking(), openTitle(), !!stretch()]).toEqual([null, "captions", true]);
   // Then the stretch goes, and with none marked the card still outlasts the marking: it closes on the Esc after.
   await press("Escape");
   expect([openTitle(), !!stretch()]).toEqual(["captions", false]);
   await press("m");
-  expect(marking()).toBe(PRJ);
+  expect(marking()).toBe(markDraft());
   await press("Escape");
   expect([marking(), openTitle()]).toEqual([null, "captions"]);
   await press("Escape");

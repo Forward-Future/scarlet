@@ -1,8 +1,8 @@
-import type { ProjectSummary } from "@scarlet/shared";
+import { fullRenderContext, type ProjectSummary } from "@scarlet/shared";
 import { projectAddress } from "../lib/deviceScope";
 
 export type ProjectTab = Pick<ProjectSummary, "id" | "name" | "poster" | "activity" | "updatedAt"> &
-  Partial<Pick<ProjectSummary, "pendingChanges" | "head">> & {
+  Partial<Pick<ProjectSummary, "pendingChanges" | "head" | "settings">> & {
     key: string;
     device?: string;
     offline?: boolean;
@@ -13,8 +13,13 @@ export function tabKey(id: string, device?: string) {
 }
 
 export function projectTab(project: ProjectSummary, device?: string, offline = false): ProjectTab {
-  const { id, name, poster, activity, updatedAt, pendingChanges, head } = project;
-  return { key: tabKey(id, device), id, device, name, poster, activity, updatedAt, pendingChanges, head, offline };
+  const { id, name, poster, activity, updatedAt, pendingChanges, head, settings } = project;
+  return { key: tabKey(id, device), id, device, name, poster, activity, updatedAt, pendingChanges, head, settings, offline };
+}
+
+/** Two mixes can share a timeline head while rendering at different sizes or frame rates. */
+export function previewRevision({ id, head, settings, updatedAt }: Pick<ProjectTab, "id" | "head" | "settings" | "updatedAt">) {
+  return head && settings ? fullRenderContext({ id, head, settings }) : head ?? updatedAt;
 }
 
 export function reorderTabs(tabs: ProjectTab[], from: string, to: string) {
