@@ -10,6 +10,7 @@ const usage = `scarlet-engine cli [--server URL] [--data DIR | --token-file FILE
   create NAME                         Start an empty project
   import PATH|URL --project ID         Import an approved absolute path or a public media URL
   status [--project ID]                Check the engine or a project's work and renders
+  export --project ID --out NAME.mp4  Save the current edit in the engine's approved export folder
   tools                               List standalone MCP tool names
   tool NAME --help                    Show one tool's description and JSON schema
   tool NAME [--json OBJECT] [--project ID]
@@ -22,7 +23,7 @@ export function parseEngineCliArgs(argv: string[], env: NodeJS.ProcessEnv = proc
     args: argv, allowPositionals: true, tokens: true,
     options: {
       server: { type: "string" }, data: { type: "string" }, "token-file": { type: "string" },
-      project: { type: "string" }, json: { type: "string" }, help: { type: "boolean", short: "h" },
+      out: { type: "string" }, project: { type: "string" }, json: { type: "string" }, help: { type: "boolean", short: "h" },
     },
   });
   const seen = new Set<string>();
@@ -33,7 +34,7 @@ export function parseEngineCliArgs(argv: string[], env: NodeJS.ProcessEnv = proc
     seen.add(token.name);
   }
   const [command = "help", ...args] = positionals;
-  if (!["projects", "create", "import", "status", "tools", "tool", "help"].includes(command)) {
+  if (!["projects", "create", "import", "export", "status", "tools", "tool", "help"].includes(command)) {
     throw new Error(`Unknown command: ${command}. Run scarlet-engine cli --help.`);
   }
   if (values.data && values["token-file"]) throw new Error("Choose either --data or --token-file.");
@@ -46,6 +47,10 @@ export function parseEngineCliArgs(argv: string[], env: NodeJS.ProcessEnv = proc
     if (command === "create") throw new Error("Leave out --project when creating a new project.");
   }
   const help = !!values.help || command === "help";
+  if (values.out !== undefined && command !== "export") throw new Error("Use --out only with export.");
+  if (command === "export" && !help && (!values.project || !values.out)) {
+    throw new Error("Use export --project ID --out NAME.mp4.");
+  }
   const expected = ["create", "import", "tool"].includes(command) ? 1 : 0;
   if (args.length > expected || (!help && args.length < expected) || args.some(arg => !arg.trim())) {
     throw new Error(`Invalid arguments for ${command}. Run scarlet-engine cli --help.`);
@@ -58,7 +63,7 @@ export function parseEngineCliArgs(argv: string[], env: NodeJS.ProcessEnv = proc
   if (url.hostname === "localhost") url.hostname = "127.0.0.1";
   const tokenFile = values["token-file"] ?? (values.data ? undefined : env.SCARLET_TOKEN_FILE)
     ?? resolve(values.data ?? env.SCARLET_DATA ?? "./data", "access-token");
-  return { command, args, help, server: url.origin, tokenFile, project: values.project, json: values.json };
+  return { command, args, help, server: url.origin, tokenFile, project: values.project, out: values.out, json: values.json };
 }
 
 type Options = ReturnType<typeof parseEngineCliArgs>;
@@ -87,6 +92,16 @@ async function execute(options: Options): Promise<unknown> {
   const client = discovery ? new ScarletClient({ baseUrl: options.server }) : engineCliClient(options);
   if (command === "create") return client.createProject({ name: arg! });
   if (command === "status" && !project) return { ok: true, projectCount: (await client.projects()).projects.length };
+  if (command === "export") {
+    const result = await client.post<{ projectId: string; version: string; renderId: string; out: string; error?: { message: string } }>(
+      `/projects/${apiPathId(project!)}/headless-export`, { out: options.out });
+    if (result?.error) throw new Error(result.error.message);
+    if (typeof result?.renderId !== "string" || !result.renderId.trim() ||
+        typeof result.version !== "string" || !result.version.trim() || result.projectId !== project || result.out !== options.out) {
+      throw new Error("Export was not confirmed. Check the output folder before retrying.");
+    }
+    return result;
+  }
   if (project && !discovery) await client.projectHeader(project);
 
   return withStandaloneTools(client, project, async mcp => {

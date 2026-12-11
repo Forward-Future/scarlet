@@ -88,6 +88,10 @@ jobs:
       - name: Build (the desktop package's build script is a no-op here)
         run: pnpm -r build
 
+      - name: Test the headless editing CLI
+        if: runner.os == 'Linux'
+        run: node apps/server/scripts/smoke-headless.mjs
+
       - name: Test
         if: runner.os == 'Linux'
         run: pnpm -r test

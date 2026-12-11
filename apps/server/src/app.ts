@@ -24,6 +24,7 @@ import { mediaImportAccessRoutes } from "./routes/mediaImportAccess.js";
 import { mediaRoutes } from "./routes/media.js";
 import { noteRoutes } from "./routes/notes.js";
 import { projectRoutes } from "./routes/projects.js";
+import { headlessExportRoutes } from "./routes/headlessExport.js";
 import { renderRoutes } from "./routes/renders.js";
 import { storageRoutes } from "./routes/storage.js";
 import { settingsRoutes } from "./routes/settings.js";
@@ -390,6 +391,7 @@ export function createApp(options: ServerOptions): ScarletApp {
   api.route("/", changeRoutes(ctx));
   api.route("/", noteRoutes(ctx));
   api.route("/", renderRoutes(ctx));
+  if (ctx.options.headless) api.route("/", headlessExportRoutes(ctx));
   api.route("/", taskRoutes(ctx));
   api.route("/", historyRoutes(ctx));
   api.route("/", hostRoutes(ctx));

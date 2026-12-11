@@ -3,17 +3,20 @@ import { open, realpath, type FileHandle } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { Ctx } from "./context.js";
 import { badRequest, forbidden } from "./errors.js";
+import type { outputFolder } from "./services/headlessOutput.js";
 import { fileIdentity } from "./services/requestedMedia.js";
 
 /**
  * An engine started with `--headless` runs with no desktop app and so no editor to approve a file. The operator names
  * one folder when starting it, and a client holding the library's access token may import media files from inside it
- * (`import-local`). Every other route that would read or write a path the client names is refused: the ones a
- * standalone client of the desktop is already refused, and those listed with `refuseHeadlessPath`.
+ * (`import-local`). With a separate export folder, a client may save a new MP4 there by filename. Other paths are
+ * refused by the standalone client's restrictions and by `refuseHeadlessPath`.
  */
 export interface HeadlessOptions {
   /** The folder files may be imported from, canonical. Without one every import by path is refused. */
   importDir?: string;
+  /** An explicit launch grant, independent of imports. No client supplies an output directory. */
+  exportDir?: ReturnType<typeof outputFolder>;
 }
 
 /** The operator's import folder as given at startup, resolved through any links once. Throws when it is not a folder. */

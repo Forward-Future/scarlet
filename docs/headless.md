@@ -1,6 +1,6 @@
 # Run Scarlet from the command line
 
-Run the engine and its client under the same account on a Linux computer. The engine listens on loopback. A script can discover tools, choose one project, import footage and make edits without opening the desktop app.
+Run the engine and its client under the same account on a Linux computer. The engine listens on loopback. A script can discover tools, choose one project, import footage, make edits and export an MP4 without opening the desktop app.
 
 ## Start the engine
 
@@ -9,10 +9,11 @@ From a checkout, use Node 22 or 24, the repository’s pinned pnpm, and FFmpeg a
 ```sh
 pnpm install --frozen-lockfile
 pnpm --filter '@scarlet/server...' build
-mkdir -p "$HOME/scarlet/inbox" "$HOME/scarlet/library"
-chmod 700 "$HOME/scarlet/library"
+mkdir -p "$HOME/scarlet/inbox" "$HOME/scarlet/library" "$HOME/scarlet/exports"
+chmod 700 "$HOME/scarlet/library" "$HOME/scarlet/exports"
 node apps/server/dist/cli.js serve --headless \
-  --data "$HOME/scarlet/library" --import-dir "$HOME/scarlet/inbox"
+  --data "$HOME/scarlet/library" --import-dir "$HOME/scarlet/inbox" \
+  --export-dir "$HOME/scarlet/exports"
 ```
 
 The engine prints the port and the location of the private token file. Leave the engine running. Its default port is 4000. Keep the library private, separate from the inbox, and use a dedicated library for unattended jobs. Use `--port` or `SCARLET_PORT` to change the port. Omitting the import directory disables imports by local path. Linked computers and desktop folder watches stay inactive. Packaged headless runs leave anonymous reporting off by default. The operator can opt in with `SCARLET_TELEMETRY_ENABLED=1`, subject to the library’s reporting preference.
@@ -46,7 +47,36 @@ scarlet_cli tool timeline_get --project "$project" --json '{}'
 
 Changes to an existing project require an explicit ID. Reads can default to the most recently updated project, which may change between calls. Pass `--project` on every project command in a script. Use `tool NAME --help` to inspect the input schema for a single operation. A result containing text and pictures retains the original MCP content blocks.
 
-Use the same editing sequence as a standalone MCP client. Submit the desired timeline with `timeline_propose`, inspect the proposal, and approve the intended change with `edit_manage`. Importing a file alone does not create a finished edit. A tool request for a full-video render still requires editor approval.
+## Make an edit and export it
+
+Importing footage alone leaves the timeline empty. In the **new project** above, use a recording with a quiet moment at two seconds. This example proposes replacing the timeline with the first two seconds of that recording. If the cut falls inside a spoken word, Scarlet may refuse the edit and suggest a clean time. Use that time for `sourceOut` and submit the proposal again. Inspect the proposal before approving it.
+
+```sh
+edit=$(jq -nc --arg id "$take" '{
+  description:"Keep the first two seconds.", reason:"Make a short sample.",
+  timeline:{tracks:[{id:"v1",kind:"video",name:"Video",clips:[
+    {id:"take",kind:"media",mediaId:$id,timelineIn:0,sourceIn:0,sourceOut:2}
+  ]}]}
+}')
+proposal=$(scarlet_cli tool timeline_propose --project "$project" --json "$edit" | \
+  jq -e 'if .content then .content[0].text | fromjson else . end')
+printf '%s\n' "$proposal"
+```
+
+Approve the proposal and wait for the export to finish. For a project with an existing edit, the last command alone saves its current timeline.
+
+```sh
+change=$(printf '%s\n' "$proposal" | jq -er '.changeId')
+scarlet_cli tool edit_manage --project "$project" \
+  --json "$(jq -nc --arg id "$change" '{action:"approve_change",changeId:$id}')"
+scarlet_cli export --project "$project" --out sample.mp4
+```
+
+The result names the project, the version selected when export began, the render and the file. Look for `$HOME/scarlet/exports/sample.mp4` on the engine computer. A later edit cannot change a running export. If the connection breaks, check the folder before retrying.
+
+Unattended export is off unless the operator supplies `--export-dir DIR` or `SCARLET_EXPORT_DIR` at headless startup. Use a private, writable folder on a filesystem that supports hard links. Linux requires access to `/proc/self/fd`. The command accepts a single MP4 filename. Paths, subfolders and existing entries, including dangling symlinks, are refused. If another process claims the name during encoding, that file stays untouched and the command fails. Choose a fresh name for the next run. Desktop exports and MCP requests for a whole video still require editor approval.
+
+After building, run `node apps/server/scripts/smoke-headless.mjs` on Linux or macOS to exercise the complete workflow in a temporary library. The test uses a fixed local transcription response, renders an actual edit, and checks the MP4’s duration and audio and video streams.
 
 ## Media dependencies
 
