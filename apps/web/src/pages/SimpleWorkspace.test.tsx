@@ -1707,49 +1707,70 @@ const withCut = (over: object = {}) => vi.spyOn(api, "threadEdits").mockImplemen
     { changeId: "chg_approved_2", spot: 2, label: "wrap", range: { start: 11.5, end: 16 }, previous: [], check: CHECK, summary: SUMMARY },
   ] }));
 
-it("opens a red cut on the review bar, keeps just that cut on its card, and restores its line on undo", async () => {
+// Supply the track's measured width before the first layout effect groups the dots.
+function sizeReviewBar() {
+  const original = HTMLElement.prototype.getBoundingClientRect;
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    return this.matches(".review-bar-slider") ? new DOMRect(0, 0, 1600, 64) : original.call(this);
+  });
+}
+
+async function pressReviewBar(clientX: number, clientY = 15) {
+  const bar = container.querySelector<HTMLElement>('[aria-label="Review bar"]')!;
+  bar.setPointerCapture = vi.fn();
+  await act(async () => {
+    for (const type of ["pointerdown", "pointerup"]) bar.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, isPrimary: true, pointerId: 1, pointerType: "mouse", clientX, clientY, button: 0,
+    }));
+  });
+}
+
+it("seeks on the full review bar without changing the detailed timeline's zoom or opening an edit in another row", async () => {
+  sizeReviewBar();
+  appliedEdits();
+  await show();
+  await click(container.querySelector('[aria-label="Zoom in"]')!);
+  const zoom = () => container.querySelector(".timeline-zoom-level")!.textContent;
+  const before = zoom();
+  expect(before).not.toBe("Fit");
+  await pressReviewBar(1150, 33); // B-roll row directly below the edit at 11.5 seconds.
+  expect(usePlayerStore.getState().time).toBe(11.5);
+  expect(zoom()).toBe(before);
+  expect(editPanel()).toBeNull();
+});
+
+it("opens a red cut on the review bar, keeps just that cut on its card, and restores its dot on undo", async () => {
+  sizeReviewBar();
   withCut();
   const keep = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
   vi.spyOn(api, "unkeepEdits").mockResolvedValue(undefined);
   await show();
   const bar = () => container.querySelector<HTMLElement>('[aria-label="Review bar"]')!;
-  expect(bar().querySelectorAll(".review-bar-edit")).toHaveLength(2);
-  expect(bar().querySelectorAll(".review-bar-cut")).toHaveLength(1);
+  expect(bar().querySelectorAll('.review-bar-dot[data-kind="edit"]')).toHaveLength(2);
+  expect(bar().querySelectorAll('.review-bar-dot[data-kind="cut"]')).toHaveLength(1);
   expect(bar().querySelector("button")).toBeNull();
   expect(container.querySelector(".timeline-slider")).toBeTruthy();
-  vi.spyOn(bar(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1600, 31));
-  bar().setPointerCapture = vi.fn();
-  await act(async () => {
-    for (const type of ["pointerdown", "pointerup"]) bar().dispatchEvent(new PointerEvent(type, {
-      bubbles: true, isPrimary: true, pointerId: 1, pointerType: "mouse", clientX: 200, clientY: 15, button: 0,
-    }));
-  });
+  await pressReviewBar(200);
   expect(editPanel()).toBeTruthy();
-  expect(bar().querySelector(".review-bar-cut")).toBeTruthy();
+  expect(bar().querySelector('.review-bar-dot[data-kind="cut"]')).toBeTruthy();
   // The same edit opened from Done has no Keep. A restart must remember the red mark.
   await reopen(bookmark());
   expect(usePlayerStore.getState().playing).toBe(false);
   expect(editPanel()?.querySelector('[data-key="K"]')).toBeTruthy();
   await click(editPanel()!.querySelector('[data-key="K"]')!);
   expect(keep).toHaveBeenCalledWith(PRJ, expect.objectContaining({ edits: [expect.objectContaining({ changeId: "chg_approved_2", spot: 1 })] }));
-  expect(bar().querySelector(".review-bar-cut")).toBeNull();
-  expect(bar().querySelectorAll(".review-bar-edit")).toHaveLength(2);
+  expect(bar().querySelector('.review-bar-dot[data-kind="cut"]')).toBeNull();
+  expect(bar().querySelectorAll('.review-bar-dot[data-kind="edit"]')).toHaveLength(2);
   await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true })); });
-  expect(bar().querySelector(".review-bar-cut")).toBeTruthy();
+  expect(bar().querySelector('.review-bar-dot[data-kind="cut"]')).toBeTruthy();
   expect(editPanel()?.querySelector('[data-key="K"]')).toBeTruthy();
 });
 
 it("restores the selected part of a review bar decision only while that part still exists", async () => {
+  sizeReviewBar();
   withCut({ affected: [{ kind: "cut", start: 2, end: 2 }, { kind: "cut", start: 5, end: 5 }] });
   await show();
-  const bar = container.querySelector<HTMLElement>('[aria-label="Review bar"]')!;
-  vi.spyOn(bar, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1600, 31));
-  bar.setPointerCapture = vi.fn();
-  await act(async () => {
-    for (const type of ["pointerdown", "pointerup"]) bar.dispatchEvent(new PointerEvent(type, {
-      bubbles: true, isPrimary: true, pointerId: 1, pointerType: "mouse", clientX: 500, clientY: 15, button: 0,
-    }));
-  });
+  await pressReviewBar(500);
   const saved = bookmark();
   const selection = () => new URLSearchParams(bookmark().split("?")[1]).get("open");
   expect(selection()).toMatch(/:bar:5:5$/);
@@ -1761,6 +1782,7 @@ it("restores the selected part of a review bar decision only while that part sti
 });
 
 it("keeps the review bar red for a tool Keep but clears it for an editor Keep", async () => {
+  sizeReviewBar();
   markers();
   const threadId = threadWith("chg_approved_2").id;
   const at = "2026-12-10T00:00:00Z";
@@ -1770,15 +1792,19 @@ it("keeps the review bar red for a tool Keep but clears it for an editor Keep", 
   useProjectStore.setState({ current: data });
   vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
   await show();
-  const ranges = () => [...container.querySelectorAll<HTMLElement>(".review-bar-edit")].map(e => e.style.left);
-  expect(ranges()).toEqual(["0%", "71.875%"]);
+  const dots = () => [...container.querySelectorAll<HTMLElement>(".review-bar-dot")].map(e => e.style.left);
+  expect(dots()).toHaveLength(2);
+  expect(parseFloat(dots()[0]!)).toBeLessThanOrEqual(3);
   await act(async () => { keepEdits(PRJ, threadId, [{ changeId: "chg_approved_2", spot: 0 }]); });
-  expect(ranges()).toEqual(["71.875%"]);
+  expect(dots()).toEqual(["1150px"]);
 });
 
 it("hides just the overview when the review bar preference is off", async () => {
+  sizeReviewBar();
   appliedEdits();
   await show();
+  expect(container.querySelector(".watch-viewport > .review-bar")).toBeTruthy();
+  expect(container.querySelector(".timeline-panel .review-bar")).toBeNull();
   try {
     await act(async () => useUiStore.getState().setShowReviewBar(false));
     expect(container.querySelector(".review-bar")).toBeNull();
@@ -1786,7 +1812,7 @@ it("hides just the overview when the review bar preference is off", async () => 
   } finally {
     await act(async () => useUiStore.getState().setShowReviewBar(true));
   }
-  expect(container.querySelectorAll(".review-bar-edit")).toHaveLength(3);
+  expect(container.querySelectorAll(".watch-viewport > .review-bar .review-bar-dot")).toHaveLength(3);
 });
 
 /** The video moves on to the version a rejection made, as the engine's answer does. */
@@ -2043,6 +2069,7 @@ it("omits the Graphic pill on a graphic's card while keeping Revise, Keep and Re
 });
 
 it.each(["list", "review bar"])("plays and replays each warning from one Review line after opening from the %s", async from => {
+  if (from === "review bar") sizeReviewBar();
   const changeId = "chg_approved_2";
   data = { ...data, changes: data.changes.filter(c => c.id === changeId), tasks: [], notes: [] };
   useProjectStore.setState({ current: data });
@@ -2058,16 +2085,7 @@ it.each(["list", "review bar"])("plays and replays each warning from one Review 
   ] });
   await showFolded();
   if (from === "list") await openWaiting();
-  else {
-    const bar = container.querySelector<HTMLElement>('[aria-label="Review bar"]')!;
-    vi.spyOn(bar, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1600, 31));
-    bar.setPointerCapture = vi.fn();
-    await act(async () => {
-      for (const type of ["pointerdown", "pointerup"]) bar.dispatchEvent(new PointerEvent(type, {
-        bubbles: true, isPrimary: true, pointerId: 1, pointerType: "mouse", clientX: 450, clientY: 15, button: 0,
-      }));
-    });
-  }
+  else await pressReviewBar(400);
   const panel = editPanel()!;
   expect(panel.querySelector(".edit-card-length")).toBeNull();
   expect([...panel.querySelectorAll(".edit-card-label")].map(el => el.textContent)).toEqual(["After", "Why", "Review"]);

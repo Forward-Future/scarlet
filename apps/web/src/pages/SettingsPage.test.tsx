@@ -1180,7 +1180,7 @@ it("finds the review bar under General and changes the asset color on this compu
   await searchKey("Enter");
   const picker = el.querySelector<HTMLButtonElement>("#review-bar-asset-color")!;
   expect(el.querySelector("[data-settings-match]")?.contains(picker)).toBe(true);
-  expect(picker.textContent).toBe("Lavender");
+  expect(picker.textContent).toBe("Gray");
   try {
     await selectOption(picker, "Sage");
     expect(useUiStore.getState().reviewBarAssetColor).toBe("#89d2aa");

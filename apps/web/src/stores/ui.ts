@@ -116,6 +116,7 @@ export function setPromptSuggestions(enabled: boolean) {
 }
 
 export const REVIEW_BAR_ASSET_COLORS = [
+  { label: "Gray", value: "#99999f" },
   { label: "Lavender", value: "#bd9ee5" },
   { label: "Sage", value: "#89d2aa" },
   { label: "Sky", value: "#8ab8ed" },

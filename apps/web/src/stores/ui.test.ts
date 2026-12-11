@@ -18,20 +18,24 @@ it("starts and keeps choices for the session when the window's storage can't be 
   expect(ui.showReviewBar).toBe(true);
   ui.setShowReviewBar(false);
   expect(useUiStore.getState().showReviewBar).toBe(false);
-  expect(ui.reviewBarAssetColor).toBe("#bd9ee5");
+  expect(ui.reviewBarAssetColor).toBe("#99999f");
   ui.setReviewBarAssetColor("#89d2aa");
   expect(useUiStore.getState().reviewBarAssetColor).toBe("#89d2aa");
   spies.forEach(spy => spy.mockRestore());
 });
 
-it("restores the review bar preferences on launch and falls back to lavender for an unknown color", async () => {
+it("restores the review bar preferences on launch and falls back to gray for an unknown color", async () => {
   const key = "scarlet.reviewBarAssetColor";
   localStorage.setItem(key, "#ff0000");
   try {
     const { useUiStore } = await import("./ui");
-    expect(useUiStore.getState().reviewBarAssetColor).toBe("#bd9ee5");
-    useUiStore.getState().setReviewBarAssetColor("#8ab8ed");
-    useUiStore.getState().setShowReviewBar(false);
+    expect(useUiStore.getState().reviewBarAssetColor).toBe("#99999f");
+    useUiStore.getState().setReviewBarAssetColor("#bd9ee5");
+    vi.resetModules();
+    const saved = await import("./ui");
+    expect(saved.useUiStore.getState().reviewBarAssetColor).toBe("#bd9ee5");
+    saved.useUiStore.getState().setReviewBarAssetColor("#8ab8ed");
+    saved.useUiStore.getState().setShowReviewBar(false);
     vi.resetModules();
     const reopened = await import("./ui");
     expect(reopened.useUiStore.getState()).toMatchObject({ showReviewBar: false, reviewBarAssetColor: "#8ab8ed" });

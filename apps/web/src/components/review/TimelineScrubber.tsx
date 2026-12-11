@@ -81,7 +81,6 @@ interface TimelineScrubberProps {
   activeShortcuts?: boolean;
   /** Sits in the timeline's bottom row, between the clock and the zoom: what ⌘Z takes back. */
   foot?: ReactNode;
-  reviewBar?: ReactNode;
   duration: number;
   start?: number;
   playhead?: Playhead;
@@ -201,7 +200,7 @@ export function TimelineScrubber(props: TimelineScrubberProps) {
   </HeldStillsContext.Provider>;
 }
 
-function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, subject, subjectKey, kept, nudged, foot, reviewBar,
+function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, subject, subjectKey, kept, nudged, foot,
   pictureAspect = 16 / 9, frameAt, previewStrip, hoverVideo, onSeek, onSelectTime, onScrubStart, highlight, marks, typedTimes, gaps, skippedRanges, onGap, onBand, cutAdjust, fit, range, onRange, onAddTime, fps = 30, displayClock }:
   TimelineScrubberProps & { subject: string; kept: RefObject<KeptView | undefined>; nudged: RefObject<NudgedEdge | undefined> }) {
   // The message box's icon is open: the passage the message is about lights up.
@@ -575,7 +574,6 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
   const sliderClass = `timeline-slider${waveZoomActive ? " is-wave-zoom" : ""}`;
 
   return <div className="timeline-panel" onKeyDown={e => handleZoomKey(e.nativeEvent)}>
-    {reviewBar}
     <div ref={track} className={marking.marking || cutTrim.active ? "timeline-track is-marking" : "timeline-track"}><ScrubPreview suspended={!!lens} start={from} duration={span} pictureAspect={pictureAspect} frameAt={frameAt} hoverVideo={hoverVideo} note={markNote || addNote || undefined} pin={waiting?.time} displayClock={displayClock}
       dragHint={fps > 0 && Number.isFinite(fps) ? <><span aria-hidden="true">↑</span> Drag up for frame by frame</> : undefined}>
     <TimelineSlider ref={slider} className={sliderClass} playhead={playhead} start={start} end={end} from={from} span={span}

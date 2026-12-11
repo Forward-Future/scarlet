@@ -4,6 +4,7 @@ import { expect } from "vitest";
 import baseCss from "../src/index.css?inline";
 import workspaceCss from "../src/workspace.css?inline";
 import simpleCss from "../src/simple.css?inline";
+import reviewCss from "../src/components/review/ReviewBar.css?inline";
 
 type PlayerExample = { aspect: number; markup: string; expanded?: boolean };
 
@@ -14,7 +15,7 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
     (expanded ? ["fullscreen"] : ["tall", "wide", "short"]).map(shape =>
       `<div class="workspace-stage simple-stage" data-shape="${shape}" data-aspect="${aspect}">${markup}</div>`));
   const html = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-    <style>${baseCss}\n${workspaceCss}\n${simpleCss}
+    <style>${baseCss}\n${workspaceCss}\n${simpleCss}\n${reviewCss}
       [data-shape] { position: absolute; top: 0; left: 0; }
       [data-shape=tall] { width: 800px; height: 780px; }
       [data-shape=wide] { width: 1050px; height: 480px; }
@@ -38,8 +39,21 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
       const controlsElement = stage.querySelector(".monitor-controls");
       const rect = selector => stage.querySelector(selector).getBoundingClientRect();
       const viewport = rect(".watch-viewport"), monitor = rect(".watch-monitor"), picture = rect(".video-frame");
+      // First hover can precede the decoder. Measure the same card before and after a frame arrives.
+      const tip = stage.querySelector(".review-bar .scrub-preview");
+      let preview;
+      if (tip) {
+        tip.hidden = false;
+        const waiting = tip.getBoundingClientRect();
+        const canvas = tip.querySelector("canvas");
+        canvas.width = 320;
+        canvas.height = Math.round(320 / Number(stage.dataset.aspect));
+        canvas.hidden = false;
+        preview = { waiting: waiting.toJSON(), ready: tip.getBoundingClientRect().toJSON() };
+      }
       layouts.push({ aspect: Number(stage.dataset.aspect), shape: stage.dataset.shape, width, height,
         viewport: viewport.toJSON(), monitor: monitor.toJSON(), picture: picture.toJSON(),
+        review: stage.querySelector(".review-bar")?.getBoundingClientRect().toJSON(), preview,
         surface: rect(".video-surface").toJSON(),
         background: getComputedStyle(monitorElement).backgroundColor,
         playbackOpacity: getComputedStyle(playbackElement).opacity,
@@ -55,13 +69,14 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
     input: JSON.stringify({ html, measure }), encoding: "utf8", timeout: 90_000,
   });
   const layouts: { aspect: number; shape: string; width: number; height: number; viewport: DOMRect; monitor: DOMRect;
-    picture: DOMRect; surface: DOMRect; background: string; playbackOpacity: string; controlsOpacity: string;
+    picture: DOMRect; review?: DOMRect; surface: DOMRect; background: string; playbackOpacity: string; controlsOpacity: string;
+    preview?: { waiting: DOMRect; ready: DOMRect };
     transportTop: number; timelineBottom: number; playback: DOMRect; controls: DOMRect }[] = JSON.parse(output);
   expect(layouts).toHaveLength(stages.length);
   const CONTROLS_GAP = 8;
   const CONTROLS_BAR = 42;
   for (const layout of layouts) {
-    const { aspect, shape, width, height, viewport, monitor, picture, surface, playback, controls } = layout;
+    const { aspect, shape, width, height, viewport, monitor, picture, review, surface, playback, controls } = layout;
     const context = `${shape} aspect ${aspect} in a ${width}×${height} stage (viewport ${viewport.width}×${viewport.height})`;
     // Layout rounds fractional CSS pixels.
     const near = (actual: number, expected: number, dimension: string) =>
@@ -80,7 +95,7 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
       expect(playback.right, context).toBeLessThan(controls.left);
       continue;
     }
-    const availableHeight = viewport.height - CONTROLS_BAR;
+    const availableHeight = viewport.height - CONTROLS_BAR - (review?.height ?? 0);
     const fittedWidth = Math.min(viewport.width, availableHeight * aspect);
     const fittedHeight = fittedWidth / aspect;
     near(monitor.width, fittedWidth, "monitor width");
@@ -89,6 +104,16 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
     near(picture.height, fittedHeight, "picture height");
     near(picture.width, Math.min(surface.width, surface.height * aspect), "picture fits surface");
     near(picture.x + picture.width / 2, viewport.x + viewport.width / 2, "picture center x");
+    if (review) {
+      near(review.top, picture.bottom, "review bar flush with the picture");
+      near(review.height, 64, "compact review bar height");
+      near(review.width, Math.max(picture.width, 180), "review bar fits the picture with room for labels");
+      near(review.x + review.width / 2, picture.x + picture.width / 2, "review bar centered on the picture");
+      const { waiting, ready } = layout.preview!;
+      expect(ready.height, context).toBeGreaterThan(60);
+      near(waiting.top, ready.top, "hover frame stays put while loading");
+      near(waiting.height, ready.height, "hover frame reserves its full height");
+    }
     // The video + controls unit is vertically centered inside the viewport.
     near(picture.top - viewport.top, viewport.bottom - controls.bottom, "vertical centering of video + controls");
     near(layout.timelineBottom, height, "timeline docked to the bottom of the window");
@@ -99,8 +124,8 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
     // Play, playback speed and full screen sit just below the video window, visible without hover and never overlapping.
     expect(Number(layout.playbackOpacity), `${context}: playback visible`).toBe(1);
     expect(Number(layout.controlsOpacity), `${context}: controls visible`).toBe(1);
-    near(playback.top - picture.bottom, CONTROLS_GAP, "playback gap below video");
-    near(controls.top - picture.bottom, CONTROLS_GAP, "controls gap below video");
+    near(playback.top - (review ?? picture).bottom, CONTROLS_GAP, "playback gap");
+    near(controls.top - (review ?? picture).bottom, CONTROLS_GAP, "controls gap");
     expect(playback.bottom, `${context}: playback above timeline`).toBeLessThanOrEqual(viewport.bottom + 1);
     expect(controls.bottom, `${context}: controls above timeline`).toBeLessThanOrEqual(viewport.bottom + 1);
     expect(playback.right, `${context}: play and speed/fullscreen never overlap`).toBeLessThan(controls.left);

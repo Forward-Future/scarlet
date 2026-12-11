@@ -4,6 +4,7 @@ import { arrowSeekTime, isComposing, matchStepShortcut } from "../../lib/hotkeys
 import type { ScrubRelease } from "../../lib/player";
 import { usePlayerStore } from "../../stores/player";
 import { ScrubPreview, type HoverVideo } from "../player/ScrubPreview";
+import { compactReviewLayout, compactReviewHit, editAtTime, type CompactReviewHit, type CompactReviewRow } from "./compactReviewLayout";
 import type { ReviewBarMark } from "./reviewBarMarks";
 import { timelinePosition } from "./useTimelineZoom";
 import "./ReviewBar.css";
@@ -18,7 +19,6 @@ export interface ReviewBarProps {
   onScrubStart?(gesture: AbortSignal): ((release?: ScrubRelease) => void) | undefined;
   frameAt(time: number, exact?: boolean): string | undefined;
   hoverVideo?: HoverVideo;
-  pictureAspect?: number;
   assetColor?: string;
   fps?: number;
 }
@@ -28,23 +28,22 @@ function stamp(time: number) {
   return `${clock(Math.floor(ticks / 100))}.${String(ticks % 100).padStart(2, "0")}`;
 }
 
-interface Point { time: number; radius: number; pixel: number }
+interface Point { time: number; radius: number; row: CompactReviewRow }
 
-// A join can sit inside a longer edit, and an asset can underlie either. Give a thin join a little
-// room to aim at, favor the nearer one, and otherwise pick the most specific edit under the pointer.
-// Even a subpixel edit paints one pixel, so let the editor press the whole mark they can see.
-function hit(marks: readonly ReviewBarMark[], { time, radius, pixel }: Point) {
-  let cut: ReviewBarMark | undefined, edit: ReviewBarMark | undefined, asset: ReviewBarMark | undefined;
-  for (const mark of marks) {
-    if (mark.kind === "cut") {
-      const distance = Math.abs(mark.start - time);
-      if (distance <= radius && (!cut || distance < Math.abs(cut.start - time))) cut = mark;
-    } else if (time >= mark.start && time <= Math.max(mark.end ?? mark.start, mark.start + pixel)) {
-      if (mark.kind === "asset") asset = mark;
-      else if (!edit || (mark.end ?? mark.start) - mark.start < (edit.end ?? edit.start) - edit.start) edit = mark;
-    }
+// Leave room for both endpoints, even when the video's length isn't a whole interval.
+function reviewScale(total: number, width: number) {
+  if (!width || !total) return [];
+  const labelWidth = total >= 3600 ? 64 : 40;
+  const spacing = total / Math.max(1, Math.floor(width / (labelWidth + 30)));
+  const step = [1, 2, 5, 10, 15, 30, 60, 120, 180, 240, 300, 600, 900, 1800, 3600]
+    .find(t => t >= spacing) ?? Math.ceil(spacing / 3600) * 3600;
+  const ticks = [{ x: labelWidth / 2, time: 0 }];
+  for (let t = step; t < total; t += step) {
+    const x = width * t / total;
+    if (width - x >= labelWidth * 1.5 + 6) ticks.push({ x, time: t });
   }
-  return cut ?? edit ?? asset;
+  if (width >= labelWidth * 2 + 6 && total >= 1) ticks.push({ x: width - labelWidth / 2, time: total });
+  return ticks;
 }
 
 interface Gesture {
@@ -67,26 +66,54 @@ function release(gesture: Gesture) {
 
 /** A full-length overview, independent of the zoom and expanded cut bands in the detailed timeline. */
 export function ReviewBar({ duration, marks, timeAt, onSeek, onSelectTime, onScrubStart,
-  frameAt, hoverVideo, pictureAspect, assetColor, fps = 30 }: ReviewBarProps) {
+  frameAt, hoverVideo, assetColor, fps = 30 }: ReviewBarProps) {
   const slider = useRef<HTMLDivElement>(null);
   const head = useRef<HTMLSpanElement>(null);
+  const progress = useRef<HTMLSpanElement>(null);
+  const elapsed = useRef<HTMLSpanElement>(null);
+  const scale = useRef<HTMLDivElement>(null);
   const cursor = useRef<HTMLSpanElement>(null);
   const readout = useRef<HTMLSpanElement>(null);
   const current = useRef<Gesture | null>(null);
   const [pressed, setPressed] = useState(false);
-  const [hover, setHover] = useState<ReviewBarMark>();
+  const [hover, setHover] = useState<CompactReviewHit>();
+  const [width, setWidth] = useState(0);
   const hoverPoint = useRef<Point | undefined>(undefined);
   const total = Number.isFinite(duration) && duration > 0 ? duration : 0;
 
-  // Playback moves one composited layer. Don't reconcile all the project's edits on every frame.
   useLayoutEffect(() => {
-    const rail = slider.current, needle = head.current;
-    if (!rail || !needle || !total) return;
+    const rail = slider.current;
+    if (!rail) return;
+    const measure = () => setWidth(rail.getBoundingClientRect().width);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(rail);
+    return () => observer.disconnect();
+  }, [total]);
+
+  const layout = useMemo(() => compactReviewLayout(marks, width, total), [marks, width, total]);
+  const ticks = useMemo(() => reviewScale(total, width), [total, width]);
+  const clockWidth = total >= 3600 ? 64 : 46;
+
+  // Keep playback out of React. Only the clock and progress move, even for thousands of edits.
+  useLayoutEffect(() => {
+    const rail = slider.current, needle = head.current, fill = progress.current, counter = elapsed.current;
+    if (!rail || !needle || !fill || !counter || !total) return;
+    const labels = Array.from(scale.current!.children) as HTMLElement[];
     let spoken = Number.NaN;
     const paint = (time: number, exact: boolean) => {
       const at = timelinePosition(time, 0, total, timeAt);
-      needle.style.transform = `translate3d(${at / total * 100}%, 0, 0)`;
+      const fraction = at / total;
+      needle.style.transform = `translate3d(${fraction * 100}%, 0, 0)`;
+      fill.style.transform = `scaleX(${fraction})`;
+      const left = Math.max(0, Math.min(width - clockWidth, width * fraction - clockWidth / 2));
+      counter.style.transform = `translate3d(${left}px, 0, 0)`;
+      ticks.forEach(({ x }, i) => {
+        const obscured = Math.abs(x - left - clockWidth / 2) < clockWidth + 3;
+        if (labels[i]!.hidden !== obscured) labels[i]!.hidden = obscured;
+      });
       if (exact || Math.floor(at) !== Math.floor(spoken)) {
+        counter.textContent = clock(at);
         rail.setAttribute("aria-valuenow", String(at));
         rail.setAttribute("aria-valuetext", stamp(at));
         spoken = at;
@@ -96,40 +123,41 @@ export function ReviewBar({ duration, marks, timeAt, onSeek, onSelectTime, onScr
     return usePlayerStore.subscribe((now, before) => {
       if (now.time !== before.time || now.playing !== before.playing) paint(now.time, !now.playing || now.seeks !== before.seeks);
     });
-  }, [timeAt, total]);
+  }, [timeAt, total, width, clockWidth, ticks]);
 
   useLayoutEffect(() => () => {
     if (current.current) release(current.current);
     current.current = null;
   }, []);
 
-  const bars = useMemo(() => !total ? null : marks.map(({ kind, start, end }, i) => {
-    const from = Math.max(0, start), to = Math.min(total, end ?? from);
-    if (from > total || to < from) return null;
-    return <i key={i} className={`review-bar-${kind}`} style={{ left: `${100 * from / total}%`,
-      width: kind === "cut" ? undefined : `${100 * (to - from) / total}%` }} />;
-  }), [marks, total]);
+  const bars = useMemo(() => <>
+    {layout.dots.map(({ x, marks }) => <i key={x} className="review-bar-dot" data-kind={marks[0]!.kind}
+      style={{ left: x }} />)}
+    {layout.blocks.map(({ x, width }) => <i key={x} className="review-bar-asset" style={{ left: x, width }} />)}
+  </>, [layout]);
 
-  // The next save or approval can change what is under a stationary pointer.
+  // Refresh the note if an approval lands beneath a stationary pointer.
   const showHover = useCallback((point: Point) => {
-    const mark = hit(marks, point);
-    setHover(mark);
+    const hit = compactReviewHit(layout, point.time, point.row, point.radius);
+    setHover(previous => previous && previous.pin === hit.pin && previous.asset === hit.asset
+      && previous.count === hit.count && previous.isCutsOnly === hit.isCutsOnly && previous.target === hit.target ? previous : hit);
     if (cursor.current) {
-      cursor.current.hidden = mark?.kind === "cut";
+      cursor.current.hidden = false;
       cursor.current.style.left = `${point.time / total * 100}%`;
     }
-    if (readout.current) readout.current.textContent = stamp(mark?.kind === "cut" ? mark.start : point.time);
-  }, [marks, total]);
+    if (readout.current) readout.current.textContent = clock(hit.pin ?? point.time);
+  }, [layout, total]);
   useLayoutEffect(() => {
     if (hoverPoint.current && total) showHover(hoverPoint.current);
   }, [showHover, total]);
 
   if (!total) return null;
-  const atPointer = (e: PointerEvent<HTMLDivElement>) => {
-    const { left, width } = e.currentTarget.getBoundingClientRect();
+  const atPointer = (e: PointerEvent<HTMLDivElement>): Point => {
+    const { left, top, width } = e.currentTarget.getBoundingClientRect();
     const time = width ? total * Math.max(0, Math.min(1, (e.clientX - left) / width)) : 0;
-    const pixel = width ? total / width : 0;
-    return { time, pixel, radius: (e.pointerType === "touch" ? 9 : 4) * pixel };
+    const y = e.clientY - top;
+    return { time, radius: e.pointerType === "touch" ? 9 : 6,
+      row: y >= 8 && y < 25 ? "edit" : y >= 25 && y < 42 ? "asset" : "scrub" };
   };
   const clearHover = () => {
     hoverPoint.current = undefined;
@@ -180,26 +208,29 @@ export function ReviewBar({ duration, marks, timeAt, onSeek, onSelectTime, onScr
     release(g);
   };
 
+  const kind = hover?.isCutsOnly ? "cut" : "edit";
   return <div className="review-bar" style={{ "--review-asset": assetColor } as CSSProperties}>
-    <ScrubPreview hoverOnMoveOnly duration={total} frameAt={frameAt} pictureAspect={pictureAspect} hoverVideo={hoverVideo}
-      suspended={pressed} pin={hover?.kind === "cut" ? hover.start : undefined}
+    <div className="review-bar-labels" aria-hidden="true"><span>To review</span><span>B-roll</span></div>
+    <ScrubPreview hoverOnMoveOnly duration={total} frameAt={frameAt} hoverVideo={hoverVideo}
+      suspended={pressed} pin={hover?.pin}
       note={<span className="review-bar-caption">
         <span ref={readout} className="review-bar-time" />
-        {hover && <span className="review-bar-note" data-kind={hover.kind}><span>{hover.label}</span></span>}
+        {!!hover?.count && <span className="review-bar-note">{hover.count} {kind}{hover.count === 1 ? "" : "s"}</span>}
+        {hover?.asset && <span className="review-bar-broll">B-roll</span>}
       </span>}>
       <div ref={slider} className="review-bar-slider" role="slider" aria-label="Review bar" tabIndex={0}
-        aria-description="Use the arrow keys to seek and Enter to open an edit at the playhead."
-        aria-valuemin={0} aria-valuemax={total} data-actionable={!!hover?.open && hover.kind !== "asset" || undefined}
+        aria-description="Red dots show edits to review. The lower row shows B-roll and graphics. Use the arrow keys to seek and Enter to open an edit at the playhead."
+        aria-valuemin={0} aria-valuemax={total} data-actionable={!!hover?.target?.open || undefined}
         onPointerLeave={clearHover}
         onPointerDown={e => {
           if (!e.isPrimary || e.button !== 0 || current.current) return;
           e.currentTarget.setPointerCapture(e.pointerId);
           const point = atPointer(e);
-          const mark = hit(marks, point);
+          const { target } = compactReviewHit(layout, point.time, point.row, point.radius);
           clearHover();
           setPressed(true);
           const g: Gesture = { id: e.pointerId, x: e.clientX, y: e.clientY, next: point.time, lifetime: new AbortController(),
-            target: mark?.kind !== "asset" && mark?.open ? mark : undefined };
+            target: target?.open ? target : undefined };
           current.current = g;
           if (!g.target) {
             g.finish = onScrubStart?.(g.lifetime.signal);
@@ -218,8 +249,8 @@ export function ReviewBar({ duration, marks, timeAt, onSeek, onSelectTime, onScr
           const step = matchStepShortcut(e);
           if (!step && (e.metaKey || e.ctrlKey || e.altKey)) return;
           if (!step && e.key === "Enter") {
-            const mark = hit(marks, { time: at, radius: 0.5 / fps, pixel: 0 });
-            if (!mark?.open || mark.kind === "asset") return;
+            const mark = editAtTime(marks, at, 0.5 / fps);
+            if (!mark?.open) return;
             e.preventDefault();
             e.stopPropagation();
             if (!e.repeat) mark.open();
@@ -235,8 +266,13 @@ export function ReviewBar({ duration, marks, timeAt, onSeek, onSelectTime, onScr
           onSelectTime?.(time);
         }}>
         <div className="review-bar-track" aria-hidden="true">
+          <span className="review-bar-progress"><span ref={progress} /></span>
           {bars}
+          <div ref={scale} className="review-bar-scale">
+            {ticks.map(({ time, x }) => <span key={time} style={{ left: x }}>{clock(time)}</span>)}
+          </div>
           <span ref={head} className="review-bar-head" />
+          <span ref={elapsed} className="review-bar-elapsed" style={{ width: clockWidth }} />
           <span ref={cursor} className="review-bar-cursor" hidden />
         </div>
       </div>
