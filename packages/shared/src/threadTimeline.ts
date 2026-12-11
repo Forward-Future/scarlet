@@ -155,7 +155,17 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     }
     return maps.get(version);
   };
-  const keptPassages = new Map<string, ReturnType<typeof makeStagedCutMapper>>();
+  const passageMaps = new Map<string, ReturnType<typeof makeStagedCutMapper>>();
+  const locatePassage = (version: string, span: TimeRange) => {
+    const source = read(version);
+    if (!source) return;
+    let locate = passageMaps.get(version);
+    if (!locate) {
+      locate = makeStagedCutMapper(source, head, fps);
+      passageMaps.set(version, locate);
+    }
+    return locate(span);
+  };
   if (keptCalls) for (const change of thread.changes) {
     for (const choice of change.cutChoices ?? []) {
       if (change.state !== "approved" || choice.choice !== "keep") continue;
@@ -178,14 +188,9 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
         keptCalls[key] = { start, end };
       } else {
         // A later cut can take one edge of the passage, or both. Locate what still plays or the join left there.
-        let locate = keptPassages.get(version);
-        if (!locate) {
-          locate = makeStagedCutMapper(read(version)!, head, fps);
-          keptPassages.set(version, locate);
-        }
-        const located = locate(span);
-        if (located.kind === "gone") keptCalls[key] = { start: located.at, end: located.at };
-        else if (located.range) keptCalls[key] = located.range;
+        const located = locatePassage(version, span);
+        if (located?.kind === "gone") keptCalls[key] = { start: located.at, end: located.at };
+        else if (located?.range) keptCalls[key] = located.range;
         else if ((start === null) !== (end === null)) {
           const at = start ?? end!;
           keptCalls[key] = { start: at, end: at };
@@ -444,7 +449,11 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     const start = back?.(span.start, "right"), end = back?.(span.end, "left");
     return typeof start === "number" && typeof end === "number" && start <= removed.start + 0.5 / fps && end >= removed.end - 0.5 / fps;
   });
-  // Where each reason to look was raised, for a flag whose cut has since left the video (see the end).
+  // The same words can flag several cuts. Follow the review's identity when its cut is gone.
+  const flagKey = (edit: ThreadEdit) => {
+    const ref = edit.reviewRef ?? edit;
+    return `${ref.changeId}/${ref.spot}`;
+  };
   const flaggedAt = new Map<string, NonNullable<NonNullable<Change["flags"]>[number]["location"]>>();
   const placeChecks = (placed: ThreadEdit, savedChecks: SavedEdit["savedChecks"], placedClips?: SavedEdit["placedClips"]) => {
     if (!savedChecks?.length) return;
@@ -458,7 +467,7 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     if (latest.reviewRange) placed.reviewRange = latest.reviewRange;
     if (latest.reviewSays) placed.reviewSays = latest.reviewSays;
     const location = savedChecks.at(-1)?.location;
-    if (location) flaggedAt.set(latest.check, location);
+    if (location) flaggedAt.set(flagKey(placed), location);
   };
   const adrift: Omit<ThreadEdit, "at">[] = [];
   /** Cuts named on a join their save re-made (`resaved`): that save moved a cut already there, and may have taken nothing out. */
@@ -566,11 +575,22 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     if (quiet) quietly.add(placed);
     result.push(placed);
   }
+  const originChangeById = new Map([...thread.changes, ...(thread.flagged ?? [])].map(c => [c.id, c]));
+  // Only reassess outstanding reviews after a later save. Kept decisions and history stay as they were.
+  const pendingCutReview = (cut: ThreadEdit) => {
+    if (!cut.check || !cut.beforeCut || cut.at === undefined || cut.rejected) return false;
+    const origin = originChangeById.get(cut.changeId);
+    if (!origin || (origin.appliedVersion ?? origin.toVersion) === head.version) return false;
+    if (!cut.recheck && !cut.reviewRef && (origin.appliedReview || origin.approvedSpots)) return false;
+    const target = cut.reviewRef ?? cut;
+    return !originChangeById.get(target.changeId)?.kept?.some(k =>
+      k.threadId === thread.id && k.spot === target.spot && k.recheck === cut.recheck);
+  };
   // A cut is in the video while footage it took out is missing from it. A pass can put a cut's footage back with a save
   // of the whole timeline that never names the cut: one trimmed a pause that held the “5.5” of “Opus 5.5”, put the words
   // back three saves later as “Restored the complete Opus 5.5 model name”, and the cut stayed listed, red on the
-  // timeline over words the video played, carrying a flag raised about the join beside it (2026-11-16). A cut whose
-  // footage the working cut plays again, all of it, is not listed. A reason to look it carried goes to the cut that is
+  // timeline over words the video played, carrying a flag raised about the join beside it (2026-11-16). A restored
+  // cut loses its original review. A separate check raised later goes to the cut that is
   // at the flagged place now, kept under the flag's own identity, or stays as a passage to check when there is none.
   const playsAgain = (cut: ThreadEdit) => {
     const { version, removed } = cut.beforeCut!, before = read(version);
@@ -584,13 +604,35 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     const end = removed.end >= timelineDuration(before) - 0.5 / fps ? duration : map(removed.end, "right");
     return start !== null && end !== null && end > start && playsAll(before, removed, head, { start, end }, fps);
   };
+  // A later flag may point to footage of its own. Only carry it forward if that passage still plays.
+  const survivingFlag = (cut: ThreadEdit) => {
+    const location = flaggedAt.get(flagKey(cut));
+    if (!location) return;
+    const { version, range } = location;
+    if (version === head.version) return range;
+    if (range.start === range.end) {
+      const map = mapFrom(version);
+      if (!map) return;
+      const left = map(range.start, "left"), right = map(range.start, "right");
+      if (left !== null && right !== null && Math.abs(left - right) <= 0.5 / fps) return { start: right, end: right };
+      return;
+    }
+    const passage = locatePassage(version, range);
+    return passage?.kind === "exact" ? passage.range : undefined;
+  };
+  const reviewPassage = (cut: ThreadEdit, flagged: TimeRange) => {
+    delete cut.beforeCut;
+    delete cut.at;
+    cut.kind = "other";
+    cut.range = flagged.end > flagged.start ? flagged : withHandles(flagged, 1.5, duration);
+    cut.reviewRange = flagged;
+  };
   const gone = new Set(result.filter(edit => edit.beforeCut && edit.at !== undefined && playsAgain(edit)));
   for (const cut of gone) {
     if (!cut.check) continue;
-    const location = flaggedAt.get(cut.check), map = location && mapFrom(location.version);
-    const mapped = location && map ? mapRange(map, location.range) : undefined;
-    const flagged = mapped && typeof mapped.start === "number" && typeof mapped.end === "number" && mapped.end >= mapped.start
-      ? { start: mapped.start, end: mapped.end } : cut.range;
+    const passage = survivingFlag(cut);
+    if (!passage && !cut.reviewRef && pendingCutReview(cut)) continue;
+    const flagged = passage ?? cut.range;
     const there = result.findLast(other => !gone.has(other) && other.beforeCut && other.at !== undefined && !other.check &&
       other.at >= flagged.start - NAMED_SLACK && other.at <= flagged.end + NAMED_SLACK);
     if (there) {
@@ -603,11 +645,7 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     } else {
       // Nothing is cut there now: what is left to check is how the passage plays.
       gone.delete(cut);
-      delete cut.beforeCut;
-      delete cut.at;
-      cut.kind = "other";
-      cut.range = flagged.end > flagged.start ? flagged : cut.range;
-      cut.reviewRange = cut.range;
+      reviewPassage(cut, flagged);
     }
   }
   // What the cuts say came out is what the working cut leaves out, counted once. Each cut is read in the clock of its
@@ -781,7 +819,6 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
   // off the start/end of the video) and this request has no surviving cut at that join, retire the outdated cut so the
   // editor isn't asked to review footage that is no longer in the video.
   const threadChangeIds = new Set(thread.changes.map(c => c.id));
-  const originChangeById = new Map(thread.changes.map(c => [c.id, c]));
   const hasLaterOutsideChange = (cut: Omit<ThreadEdit, "at">) => {
     if (!projectChanges?.length) return false;
     const origin = originChangeById.get(cut.changeId);
@@ -934,6 +971,32 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
       if (most.summary) into!.summary = most.summary;
       else delete into!.summary;
     }
+  }
+  // A single surviving edge can place an old cut on the wrong side of a newly inserted take. Check the
+  // finished join after folding revisions, so a widened cut still gets credit for the whole passage it skips.
+  // A caption or transition can prevent dragging without changing either side of the cut.
+  const staleJoin = (cut: ThreadEdit) => {
+    if (!cut.beforeCut || cut.at === undefined || !pendingCutReview(cut)) return false;
+    const { version, removed } = cut.beforeCut;
+    const before = read(version), map = mapFrom(version);
+    if (!before || !map) return false;
+    const halfFrame = 0.5 / fps;
+    const opening = removed.start <= halfFrame, closing = removed.end >= timelineDuration(before) - halfFrame;
+    // At the end of a recording only one edge is real. Never treat a displaced interior cut as a trim.
+    if (opening !== (cut.at <= halfFrame) || closing !== (cut.at >= duration - halfFrame)) return true;
+    const left = opening ? 0 : map(removed.start, "left"), right = closing ? duration : map(removed.end, "right");
+    if (left !== null && right !== null && Math.abs(left - right) <= halfFrame && Math.abs(left - cut.at) <= 1 / fps) return false;
+    if (opening || closing) return true;
+    // An adjacent cut can meet this one. They still share a real gap on the same recording,
+    // unlike two one-sided gaps on opposite sides of an insertion.
+    const spot = spotAt(cut.at, cut);
+    return spot?.side !== "both" || (outAt(cut, spot)?.seconds ?? 0) < length(removed) - halfFrame;
+  };
+  for (const edit of listed) {
+    if (folded.has(edit) || !staleJoin(edit)) continue;
+    const passage = survivingFlag(edit);
+    if (passage) reviewPassage(edit, passage);
+    else folded.add(edit);
   }
   // A save Scarlet named no edit for, where the video plays as it did (`quietly`), finished the edits round it: on
   // Matt's "reimann 2" a pass that had cut and placed the interviews then moved their sound to the dialogue track and
