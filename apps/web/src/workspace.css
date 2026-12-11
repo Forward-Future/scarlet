@@ -486,8 +486,6 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
 .watch-monitor, .watch-viewport > .review-bar { width: min(100%, calc(100cqh * var(--picture-aspect))); }
 .watch-viewport > .review-bar {
   align-self: stretch;
-  /* Leave room for the labels and a usable track even beneath an extremely narrow portrait picture. */
-  min-width: min(100%, 180px);
   z-index: 5;
 }
 .watch-monitor:has(.monitor-controls [aria-expanded="true"]) { z-index: 6; }

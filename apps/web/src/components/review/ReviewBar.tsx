@@ -104,7 +104,7 @@ export function ReviewBar({ duration, marks, timeAt, onSeek, onSelectTime, onScr
     const paint = (time: number, exact: boolean) => {
       const at = timelinePosition(time, 0, total, timeAt);
       const fraction = at / total;
-      needle.style.transform = `translate3d(${fraction * 100}%, 0, 0)`;
+      needle.style.setProperty("--position", `${fraction * 100}cqw`);
       fill.style.transform = `scaleX(${fraction})`;
       const left = Math.max(0, Math.min(width - clockWidth, width * fraction - clockWidth / 2));
       counter.style.transform = `translate3d(${left}px, 0, 0)`;
@@ -210,7 +210,6 @@ export function ReviewBar({ duration, marks, timeAt, onSeek, onSelectTime, onScr
 
   const kind = hover?.isCutsOnly ? "cut" : "edit";
   return <div className="review-bar" style={{ "--review-asset": assetColor } as CSSProperties}>
-    <div className="review-bar-labels" aria-hidden="true"><span>To review</span><span>B-roll</span></div>
     <ScrubPreview hoverOnMoveOnly duration={total} frameAt={frameAt} hoverVideo={hoverVideo}
       suspended={pressed} pin={hover?.pin}
       note={<span className="review-bar-caption">
@@ -271,9 +270,9 @@ export function ReviewBar({ duration, marks, timeAt, onSeek, onSelectTime, onScr
           <div ref={scale} className="review-bar-scale">
             {ticks.map(({ time, x }) => <span key={time} style={{ left: x }}>{clock(time)}</span>)}
           </div>
+          <span ref={cursor} className="review-bar-cursor" hidden />
           <span ref={head} className="review-bar-head" />
           <span ref={elapsed} className="review-bar-elapsed" style={{ width: clockWidth }} />
-          <span ref={cursor} className="review-bar-cursor" hidden />
         </div>
       </div>
     </ScrubPreview>

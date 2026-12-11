@@ -4,21 +4,11 @@
   position: relative;
   height: var(--monitor-review-height, 64px);
   container-type: inline-size;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) 9px;
   background: #121212;
   user-select: none;
   -webkit-user-select: none;
   font: 12px/17px var(--font-time);
   font-variant-numeric: tabular-nums;
-}
-.review-bar-labels {
-  width: 80px;
-  padding: 8px 0 0 11px;
-  display: grid;
-  grid-template-rows: 17px 17px;
-  font-weight: 500;
-  color: #cecece;
 }
 .review-bar-slider {
   height: var(--monitor-review-height, 64px);
@@ -53,7 +43,6 @@
   position: absolute;
   top: 31px;
   height: 5px;
-  min-width: 2px;
   border-radius: 1.5px;
   background: var(--review-asset);
 }
@@ -67,28 +56,40 @@
 }
 .review-bar-scale > span { position: absolute; transform: translateX(-50%); }
 .review-bar-elapsed {
+  max-width: 100%;
   text-align: center;
-  font-size: 11px;
-  font-weight: 500;
+  font-size: min(11.5px, 19cqw);
+  font-weight: 600;
   color: #151515;
-  background: #f4f4f4;
-  border-radius: 4px;
+  background: linear-gradient(#fff, #e8e8e8);
+  border-radius: 6px;
+  box-shadow: 0 1px 4px #0006;
 }
-.review-bar-head { position: absolute; top: -2px; right: 100%; width: 100%; }
+.review-bar-head { position: absolute; inset: 0; }
 .review-bar-head::before, .review-bar-head::after {
   content: "";
   position: absolute;
-  left: 100%;
-  transform: translateX(-50%);
-  background: white;
+  left: 0;
+  /* Center both parts on the time, keeping the wider grip inside the picture at either end. */
+  transform: translate3d(clamp(0px, var(--position) - 50%, 100cqw - 100%), 0, 0);
 }
 .review-bar-head::before {
-  top: -3px;
-  width: 8px;
-  height: 6px;
-  clip-path: polygon(0 0, 100% 0, 100% 54%, 50% 100%, 0 54%);
+  top: 2px;
+  width: 2px;
+  height: 47px;
+  background: white;
+  box-shadow: 0 0 0 1px #0008, 0 0 5px #fff3;
 }
-.review-bar-head::after { height: 46px; width: 1.5px; box-shadow: 0 0 0 .7px #0009; }
+.review-bar-head::after {
+  top: -3px;
+  width: 14px;
+  height: 10px;
+  border-radius: 3.5px;
+  background:
+    repeating-linear-gradient(90deg, #666 0 1px, transparent 1px 3px) center / 7px 4px no-repeat,
+    linear-gradient(#fff, #e8e8e8);
+  box-shadow: 0 0 0 1px #0006, 0 1px 4px #0008;
+}
 .review-bar-cursor {
   position: absolute;
   top: -7px;
@@ -127,14 +128,13 @@
 .review-bar-note::before { width: 6px; height: 6px; border-radius: 50%; background: var(--review-red); }
 .review-bar-broll::before { width: 10px; height: 5px; border-radius: 1px; background: var(--review-asset); }
 @container (max-width: 410px) {
-  .review-bar-labels { width: 66px; font-size: 11px; padding-left: 7px; }
   .review-bar .scrub-preview { max-width: min(176px, 100%); }
   .review-bar-caption { height: 28px; padding: 0 8px; gap: 4px; font-size: 11px; }
   .review-bar-note, .review-bar-broll { gap: 4px; }
   .review-bar-caption { grid-template-columns: minmax(35px, max-content) 1fr 47px; }
 }
 
-/* When the lanes alone are narrower than a thumbnail, center it over both labels and lanes. */
-@container (max-width: 251px) {
-  .review-bar .scrub-preview { max-width: 176px; left: calc(50% - 116.5px); }
+/* Keep the hover caption readable above very narrow portrait footage. */
+@container (max-width: 176px) {
+  .review-bar .scrub-preview { max-width: 176px; left: calc(50% - 88px); }
 }

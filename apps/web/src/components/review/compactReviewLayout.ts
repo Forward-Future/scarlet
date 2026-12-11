@@ -1,8 +1,10 @@
 import type { ReviewBarMark } from "./reviewBarMarks";
 
+const DOT_RADIUS = 3;
 const DOT_GAP = 15;
 const GROUP_SPAN = 27;
 const BLOCK_GAP = 3;
+const MIN_BLOCK_WIDTH = 2;
 
 interface CompactReviewLayout {
   dots: { x: number; marks: ReviewBarMark[] }[];
@@ -21,7 +23,7 @@ export interface CompactReviewHit {
   target?: ReviewBarMark;
 }
 
-/** Positions are in CSS pixels from the start of the track, excluding the row labels. */
+/** Positions are in CSS pixels from the left edge of the picture. */
 export function compactReviewLayout(marks: readonly ReviewBarMark[], width: number, duration: number): CompactReviewLayout {
   const scale = width > 0 && duration > 0 ? width / duration : 0;
   const layout: CompactReviewLayout = { dots: [], blocks: [], assets: [], pixelsPerSecond: scale };
@@ -47,6 +49,12 @@ export function compactReviewLayout(marks: readonly ReviewBarMark[], width: numb
       dot.marks.push(mark);
       dot.x = (dot.marks[0]!.start * scale + x) / 2;
     } else dots.push({ x, marks: [mark] });
+  }
+  // Keep the whole dot and its click target together when an edit touches the picture edge.
+  for (const dot of dots) dot.x = Math.max(DOT_RADIUS, Math.min(width - DOT_RADIUS, dot.x));
+  for (const block of blocks) {
+    block.width = Math.max(MIN_BLOCK_WIDTH, block.width);
+    block.x = Math.min(block.x, width - block.width);
   }
   return layout;
 }
