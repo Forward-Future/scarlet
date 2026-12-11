@@ -58,7 +58,7 @@ export class PeerAgent extends HttpAgent {
 
 function toWebResponse(response: IncomingMessage, method?: string): Response {
   const headers = new Headers();
-  for (const name of ["content-type","content-length","content-range","accept-ranges","content-disposition","cache-control","etag","last-modified","x-scarlet-next-start","x-scarlet-offset","x-scarlet-complete"]) {
+  for (const name of ["content-type","content-length","content-range","accept-ranges","content-disposition","cache-control","etag","last-modified","x-scarlet-next-start","x-scarlet-playback-deferred","x-scarlet-offset","x-scarlet-complete"]) {
     const v = response.headers[name];
     if (typeof v === "string") headers.set(name, v);
   }

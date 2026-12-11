@@ -369,3 +369,34 @@ it("streams screenFrames with async callbacks and yields to the event loop durin
     expect(settledBeforeReject).toBe(true);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+it("stops a stuck hardware sheet read and retries the same pictures once on the CPU", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-stalled-sheet-"));
+  const file = join(dir, "clip.mp4");
+  const capture = exec.runCapture;
+  const spy = vi.spyOn(exec, "runCapture");
+  try {
+    await capture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=25:d=2",
+      "-c:v", "libx264", "-threads", "1", file]);
+    const opts = { origin: 0, fps: 25, count: 2, mode: "uniform" as const };
+    const range = { start: 0, end: 1.6 };
+    const expected = await contactSheet(file, range, opts);
+    const reasons: string[] = [];
+    let deadline: number | undefined;
+    spy.mockClear().mockImplementation((bin, args, options) => {
+      if (!args.includes("-hwaccel")) return capture(bin, args, options);
+      deadline = options?.hardwareTimeoutMs;
+      // A real child that opens its pipes and then hangs. The second timer is only a safety net for a broken test.
+      return capture(process.execPath, ["-e", "setTimeout(() => process.exit(1), 3000)", "--", "-hwaccel", "videotoolbox"],
+        { ...options, hardwareTimeoutMs: 150 });
+    });
+    const actual = await contactSheet(file, range, { ...opts, decoder: "videotoolbox", onFallback: reason => reasons.push(reason) });
+    expect(actual).toEqual(expected);
+    expect(deadline).toBeGreaterThan(15_000);
+    expect(reasons).toEqual([expect.stringContaining("timed out")]);
+    expect(spy.mock.calls.filter(([, args]) => args.includes(file))).toHaveLength(2);
+  } finally {
+    spy.mockRestore();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -26,7 +26,7 @@ vi.mock("../render/ffmpeg.js", async original => ({
     await writeFile(target, emptyWav);
   },
 }));
-vi.mock("../render/loudness.js", () => ({ measuredLoudness: vi.fn(async () => ({ integratedLufs: -20, loudnessRangeLu: 4, truePeakDbtp: -1 })) }));
+vi.mock("../render/loudness.js", () => ({ measuredLoudness: vi.fn() }));
 
 it("reads a claimed first dialogue pass's recordings ahead of its first scan call, and reports them once it asks", async () => {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-dialogue-prefetch-"));
@@ -60,9 +60,22 @@ it("reads a claimed first dialogue pass's recordings ahead of its first scan cal
     vi.spyOn(UhmDetector.prototype, "detect").mockResolvedValue([]);
     const result = { language: "en", segments: [] };
     const whisper = vi.spyOn(WhisperCppProvider.prototype, "transcribeWav").mockResolvedValue(result);
-    const gate = new Promise<void>(resolve => { release = resolve; });
-    // The second page is still being read when the pass asks.
-    whisper.mockImplementationOnce(async () => result).mockImplementationOnce(async () => { await gate; return result; });
+    const measured = Promise.withResolvers<void>();
+    vi.mocked(measuredLoudness).mockImplementation(async () => {
+      measured.resolve();
+      return { integratedLufs: -20, loudnessRangeLu: 4, truePeakDbtp: -1 };
+    });
+    // Hold the second page until the pass asks. Slow file reads must not change which page it joins.
+    const holdSecondPage = () => {
+      const reading = Promise.withResolvers<void>(), gate = Promise.withResolvers<void>();
+      release = gate.resolve;
+      whisper.mockImplementationOnce(async () => result).mockImplementationOnce(async () => {
+        reading.resolve();
+        await gate.promise;
+        return result;
+      });
+      return reading.promise;
+    };
     const create = (context = {}) => createTask(ctx, { projectId: project.id, kind: "edit", agent: "api", instruction: "First cut",
       state: "running", context: { dialogueOperation: "first-cut", ...context }, createdBy: { type: "scarlet", name: "Scarlet" } });
 
@@ -74,12 +87,14 @@ it("reads a claimed first dialogue pass's recordings ahead of its first scan cal
     expect(whisper).not.toHaveBeenCalled();
     expect(measuredLoudness).not.toHaveBeenCalled();
 
+    const reading = holdSecondPage();
     const task = create();
     prefetchDialoguePass(ctx, task);
     // The loudness media_profile reads is measured under the key the loudness route uses.
-    await vi.waitFor(() => expect(measuredLoudness).toHaveBeenCalledTimes(1));
+    await Promise.all([measured.promise, reading]);
+    expect(measuredLoudness).toHaveBeenCalledTimes(1);
     expect(vi.mocked(measuredLoudness).mock.calls[0]![1]).toBe(await realpath(join(ctx.paths.media(project.id), "mic.wav")));
-    await vi.waitFor(() => expect(whisper).toHaveBeenCalledTimes(2));
+    expect(whisper).toHaveBeenCalledTimes(2);
     const events = () => ctx.repos.taskEvents.list(task.id).flatMap(e => e.data?.scanPage ? [e.data.scanPage] : []);
     // Nothing is reported read until the pass asks for the recording.
     expect(events()).toEqual([]);
@@ -91,7 +106,8 @@ it("reads a claimed first dialogue pass's recordings ahead of its first scan cal
     // The pass's call joined the scan under way: the page read before it asked is reported now, and the rest as read.
     expect(events()).toEqual([{ mediaId: "mic", from: 0, to: 60, end: 180 }]);
     release!();
-    await vi.waitFor(() => expect(events()).toHaveLength(4));
+    await Promise.all([...ctx.pending]);
+    expect(events()).toHaveLength(4);
     expect(whisper).toHaveBeenCalledTimes(4);
     expect(events().map(page => page.from)).toEqual([0, 58, 116, 174]);
     cancelTask(ctx, task);
@@ -100,18 +116,18 @@ it("reads a claimed first dialogue pass's recordings ahead of its first scan cal
     // A pass that reads the recording from somewhere else: the read-ahead stops after the page it is on.
     ctx.db.prepare("DELETE FROM dialogue_scan_pages").run();
     whisper.mockClear();
-    const held = new Promise<void>(resolve => { release = resolve; });
-    whisper.mockImplementationOnce(async () => result).mockImplementationOnce(async () => { await held; return result; });
+    const nextReading = holdSecondPage();
     const later = create();
     prefetchDialoguePass(ctx, later);
-    await vi.waitFor(() => expect(whisper).toHaveBeenCalledTimes(2));
+    await nextReading;
+    expect(whisper).toHaveBeenCalledTimes(2);
     expect((await app.app.request(`/api/projects/${project.id}/dialogue-scan`, {
       method: "POST", headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" },
       body: JSON.stringify({ taskId: later.id, mediaId: mic.id, from: 30, to: 180 }),
     })).ok).toBe(true);
     release!();
-    await vi.waitFor(() => expect(ctx.repos.taskEvents.list(later.id).filter(e => e.data?.scanPage?.to)).toHaveLength(3));
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await Promise.all([...ctx.pending]);
+    expect(ctx.repos.taskEvents.list(later.id).filter(e => e.data?.scanPage?.to)).toHaveLength(3);
     // Its two pages and the pass's three: 0–60 and 58–118, then 30–90, 88–148 and 146–180.
     expect(whisper).toHaveBeenCalledTimes(5);
     cancelTask(ctx, later);
@@ -195,13 +211,18 @@ it("reads the page the read-ahead is on once when a pass claims the recording, a
     ctx.repos.projects.update(project.id, { head: version.version });
     expect(passRecordings(ctx, project.id).map(m => m.id)).toEqual(["mic"]);
     ctx.repos.settings.update({ transcription: { provider: "whispercpp", whisperCppPath: process.execPath } });
-    const turns = vi.spyOn(ctx.speakers, "turns").mockResolvedValue([]);
+    let reading = Promise.withResolvers<void>(), foreground = Promise.withResolvers<void>();
+    vi.spyOn(ctx.speakers, "turns").mockImplementation(async (context, id, recording, signal, forPass) => {
+      if (context === ctx && id === project.id && recording.id === "mic" && signal === undefined && forPass) foreground.resolve();
+      return [];
+    });
     vi.spyOn(UhmDetector.prototype, "detect").mockResolvedValue([]);
     // The read-ahead's first page is held until the test lets it go. Like the real program, it stops when its signal does.
     const result = { language: "en", segments: [] };
     let gate = Promise.resolve();
     const whisper = vi.spyOn(WhisperCppProvider.prototype, "transcribeWav").mockImplementation(async (_wav, _tmp, signal) => {
       if (whisper.mock.calls.length === 1) await new Promise<void>((resolve, reject) => {
+        reading.resolve();
         void gate.then(resolve);
         signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
       });
@@ -215,11 +236,12 @@ it("reads the page the read-ahead is on once when a pass claims the recording, a
     const claimWhileReadingAhead = async () => {
       gate = new Promise<void>(resolve => { release = resolve; });
       scanAheadOfPasses(ctx, project.id);
-      await vi.waitFor(() => expect(whisper).toHaveBeenCalledTimes(1));
+      await reading.promise;
+      expect(whisper).toHaveBeenCalledTimes(1);
       const pass = create();
       prefetchDialoguePass(ctx, pass);
       // The pass's scan has reached that page, and asked for the recording's speakers as a pass does.
-      await vi.waitFor(() => expect(turns).toHaveBeenCalledWith(ctx, project.id, expect.objectContaining({ id: "mic" }), undefined, true));
+      await foreground.promise;
       return pass;
     };
 
@@ -235,7 +257,8 @@ it("reads the page the read-ahead is on once when a pass claims the recording, a
     // The pause stops the read-ahead's page under the pass, and the pass, which the editor asked for, reads it itself.
     ctx.db.prepare("DELETE FROM dialogue_scan_pages").run();
     whisper.mockClear();
-    turns.mockClear();
+    reading = Promise.withResolvers<void>();
+    foreground = Promise.withResolvers<void>();
     const later = await claimWhileReadingAhead();
     const paused = await app.app.request(`/api/projects/${project.id}`, { method: "PATCH",
       headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" }, body: JSON.stringify({ mediaPaused: true }) });

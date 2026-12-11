@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { TimeRange } from "@scarlet/timeline";
-import { FFMPEG_QUIET_ARGS, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffSeconds, hasDrawtext, resolveFfmpeg, runCapture } from "./exec.js";
+import { FFMPEG_QUIET_ARGS, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffSeconds, FfmpegError, hardwarePictureTimeout, hasDrawtext, resolveFfmpeg, runCapture } from "./exec.js";
 import { drawtextFontArg } from "./fonts.js";
 import { CUDA_FRAMES_INPUT, rangeInput } from "./mediaInput.js";
 import { withDecoderFallback } from "./probe.js";
@@ -142,6 +142,7 @@ async function sheetFrom(file: string, range: TimeRange, opts: SheetOptions) {
     try { return await readSheet(file, range, opts, true); }
     catch (error) { // A dense VFR window or unsupported pixel format can use two source reads.
       opts.signal?.throwIfAborted();
+      if (error instanceof FfmpegError && error.killedBy) throw error;
       opts.onFallback?.(`This window's pictures could not be kept from one read (${failureReason(error)}); read it twice.`);
     }
   }
@@ -157,7 +158,7 @@ async function readSheet(file: string, range: TimeRange, opts: SheetOptions, ret
   const duration = range.end - range.start;
   const origin = opts.origin + range.start;
   const bin = resolveFfmpeg();
-  const optsIO = { signal: opts.signal, maxStdout: 2 * 1024 * 1024 };
+  const optsIO = { signal: opts.signal, hardwareTimeoutMs: hardwarePictureTimeout(duration), maxStdout: 2 * 1024 * 1024 };
   // Measure motion at the original decode cadence. For a short high-resolution
   // window, keep lossless sheet-size frames and their original variable PTS in
   // a bounded NUT stream, avoiding a second decode of the original GOPs.
@@ -204,7 +205,7 @@ async function seekSheet(file: string, range: TimeRange, opts: SheetOptions) {
     // that seek's rounding into the stream's time base, and label 145.6 s as 145.599974.
     const { stdout, stderr } = await runCapture(resolveFfmpeg(), [...input(file, { start: range.start + time, end: range.end }, opts.decoder),
       "-copyts", "-start_at_zero", "-map", "0:v:0", "-an", "-vf", shrinkFirst(opts.decoder, sheetSize, picture),
-      "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "2", "-f", "image2pipe", "-"], { signal: opts.signal, maxStdout: 2 * 1024 * 1024 });
+      "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "2", "-f", "image2pipe", "-"], { signal: opts.signal, hardwareTimeoutMs: hardwarePictureTimeout(), maxStdout: 2 * 1024 * 1024 });
     const [at] = frameTimes(stderr);
     if (!stdout.length || at === undefined) continue;
     // Two targets can land on one displayed frame across a still stretch of a screen recording: it is kept once, as
@@ -281,7 +282,7 @@ async function activityFrom(file: string, range: TimeRange, opts: ActivityOption
     if (area > largest) { largest = area; largestAt = last; }
   };
   await runCapture(resolveFfmpeg(), [...input(file, range, opts.decoder), "-loglevel", "error", "-map", "0:v:0", "-an", "-vf", filter, "-f", "null", "-"], {
-    signal: opts.signal, maxStdout: 1024 * 1024, maxStderr: 4 * 1024 * 1024,
+    signal: opts.signal, hardwareTimeoutMs: hardwarePictureTimeout(range.end - range.start), maxStdout: 1024 * 1024, maxStderr: 4 * 1024 * 1024,
     onStderrLine(line) {
       if (line.startsWith("frame:")) {
         record();

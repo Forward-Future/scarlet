@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import type { ThreadEdit } from "@scarlet/shared";
 import { makeMediaClip, reviewCopy, timelineFromKeepRanges, type Effect, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
+import { reviewTimelines } from "./timeline.js";
 import { reviewOnLatest } from "./reviewOnLatest.js";
 
 const FPS = 30;
@@ -123,4 +124,23 @@ it("keeps base untouched on fallback when audio effects already match head", () 
   expect(shown[0]!.beforeCut!.version).toBe("same-sound-base");
   expect(shown[0]!.savedCut).toBeUndefined();
   expect(insert).not.toHaveBeenCalled();
+});
+
+it("bounds history reads across parallel reviews, keeps hot versions and pins the working cut", () => {
+  const head = version("current", [[0, 10]]);
+  const saved = ["a", "b", "c", "large"].map(id => version(id, [[0, 10]]));
+  const { ctx } = setUp(...saved);
+  const get = vi.spyOn(ctx.repos.versions, "get");
+  ctx.repos.versions.cachedSize = (_, id) => (id === "large" ? 9 : 7) * 1024 * 1024;
+  const first = reviewTimelines(ctx, "project", head), second = reviewTimelines(ctx, "project", head);
+  first("a");
+  second("b");
+  first("a"); // Most recently used, so "b" is evicted when the shared budget fills.
+  second("c");
+  first("a");
+  second("b");
+  first("large");
+  first("large"); // No space reserved for oversize versions.
+  expect(second("current")).toBe(head);
+  expect(get.mock.calls.map(([, id]) => id)).toEqual(["a", "b", "c", "b", "large", "large"]);
 });

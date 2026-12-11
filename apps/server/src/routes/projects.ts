@@ -1,7 +1,8 @@
 import { nativePictureKey } from "@scarlet/render";
 import { conflict, notFound } from "../errors.js";
 import { nameCutRowsByWords } from "../services/cutRowWords.js";
-import { reviewOnLatest } from "../services/reviewOnLatest.js";
+import { readReview } from "../services/reviewProjection.js";
+import { reviewForList } from "../services/reviewOnLatest.js";
 import { cancelTask } from "../services/tasks.js";
 import { resumeImportsInBackground } from "../services/ingest.js";
 import { annotateMissingMedia, withAvailablePoster } from "../services/mediaPath.js";
@@ -13,7 +14,7 @@ import { prepareWorkspaceGraphics } from "../services/graphicArchive.js";
 import { holdProjectEditing, resumeProjectEditing, resumeProjectTranscriptions } from "../services/taskRecovery.js";
 import { Hono } from "hono";
 import { z } from "zod/v3";
-import { EditActionRequest, EditReviewRequest, RunChoice, threadTimeline, type KeptCallRanges, type ThreadEdit, threadRevision, ThreadDisposition, CreateProjectRequest, UpdateProjectRequest, WorkspaceEditSection, type ProjectDetail } from "@scarlet/shared";
+import { EditActionRequest, EditReviewRequest, RunChoice, threadTimelineSteps, type EditRef, type Thread, type KeptCallRanges, type ThreadEdit, threadRevision, ThreadDisposition, CreateProjectRequest, UpdateProjectRequest, WorkspaceEditSection, type ProjectDetail } from "@scarlet/shared";
 import { awaitingVideoFormat } from "../services/filesOnTheWay.js";
 import { createProject, hasInitialTimeline } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
@@ -161,7 +162,8 @@ export function projectRoutes(ctx: Ctx) {
 
   /** Read the project's history once for every requested thread, then project each list on its own turn so
    * playback and frame requests run between long histories. A list that fails to project fails alone. */
-  async function editLists(projectId: string, ids: string[]) {
+  const projections = new WeakMap<Thread, { version: string; fps: number; edits: ThreadEdit[]; calls: KeptCallRanges }>();
+  async function editLists(projectId: string, ids: string[], before?: "list" | EditRef) {
     const { project, threads, projectChanges, head, links, media } = ctx.db.transaction(() => {
       const project = requireProjectHeader(ctx, projectId);
       const wanted = new Set(ids);
@@ -179,9 +181,19 @@ export function projectRoutes(ctx: Ctx) {
     for (const [i, thread] of threads.entries()) {
       if (i) await new Promise(resolve => setImmediate(resolve));
       try {
-        const calls: KeptCallRanges = {};
-        lists.push([thread.id, head ? reviewOnLatest(ctx, projectId, head, project.settings.fps,
-          nameCutRowsByWords(ctx, projectId, threadTimeline(thread, head, links, read, project.settings.fps, media, projectChanges, calls), read), read) : []]);
+        if (!head) { lists.push([thread.id, []]); continue; }
+        const fps = project.settings.fps;
+        // ProjectsRepo shares a Thread only until the project's review revision changes. Keep its small
+        // row list, never the decoded timelines, so opening a cut can reuse the projection just displayed.
+        let projected = projections.get(thread);
+        if (!projected || projected.version !== head.version || projected.fps !== fps) {
+          const calls: KeptCallRanges = {};
+          const edits = await readReview(threadTimelineSteps(thread, head, links, read, fps, media, projectChanges, calls));
+          projected = { version: head.version, fps, edits, calls };
+          projections.set(thread, projected);
+        }
+        const { edits, calls } = projected;
+        lists.push([thread.id, reviewForList(ctx, projectId, head, fps, nameCutRowsByWords(ctx, projectId, edits, read), read, before)]);
         if (Object.keys(calls).length) keptCalls.push([thread.id, calls]);
       } catch (error) {
         failed.push([thread.id, error instanceof Error ? error : new Error(String(error))]);
@@ -192,7 +204,10 @@ export function projectRoutes(ctx: Ctx) {
 
   r.get("/projects/:id/threads/:threadId/edits", async c => {
     const id = c.req.param("threadId");
-    const { version, lists, keptCalls, failed } = await editLists(c.req.param("id"), [id]);
+    const changeId = c.req.query("changeId");
+    const spot = optionalNumberParam(c.req.query("spot"), "spot");
+    const before = changeId && spot !== undefined ? { changeId, spot } : c.req.query("before") === "list" ? "list" : undefined;
+    const { version, lists, keptCalls, failed } = await editLists(c.req.param("id"), [id], before);
     const error = failed.get(id);
     if (error) throw error;
     if (!Object.hasOwn(lists, id)) throw notFound("thread");
@@ -200,8 +215,8 @@ export function projectRoutes(ctx: Ctx) {
   });
 
   r.post("/projects/:id/thread-edits", async c => {
-    const { threads } = await jsonBody(c, z.object({ threads: z.array(z.string()).min(1).max(64) }));
-    const { version, lists, keptCalls, failed } = await editLists(c.req.param("id"), threads);
+    const { threads, before } = await jsonBody(c, z.object({ threads: z.array(z.string()).min(1).max(64), before: z.literal("list").optional() }));
+    const { version, lists, keptCalls, failed } = await editLists(c.req.param("id"), threads, before);
     for (const [id, error] of failed) ctx.log(`[error] edit list for thread ${id}: ${error.stack ?? error.message}`);
     return c.json({ version, lists, ...(Object.keys(keptCalls).length && { keptCalls }), ...(failed.size > 0 && { failed: Object.fromEntries([...failed].map(([id, error]) => [id, error.message || "internal error"])) }) });
   });

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fullRenderContext, type ThreadEdit } from "@scarlet/shared";
+import { fullRenderContext, ScarletApiError, type ThreadEdit } from "@scarlet/shared";
 import { cutPlaybackWindow, firstIndex, firstIndexBy, mergeRanges, CUT_LEAD_SECONDS, planPlaybackSegments, snapToFrame, timelineDuration, type Change, type CutAssessment, type CutReview, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { appliedCutClock, appliedCutSource } from "../../lib/appliedCutPlayback";
 import { api, IS_MOCK } from "../../lib/client";
+import { refreshVideoRequests, withVideoRequest } from "../../lib/videoRequests";
 import { readTimeline } from "../../lib/timelineCache";
 import { cutAudition, cutAuditionClock, isolatedReviewCut } from "../../lib/cutAudition";
 import { besides, removedSince } from "../../lib/removedSince";
@@ -76,7 +77,8 @@ type AppliedAfter = NonNullable<CutToPrepare["after"]> & { version: string };
 /** `afterOf` names the version After plays, when the video has changed since the cut's own save. */
 export function editToPrepare(edit: ThreadEdit, change: Change | undefined, edits: readonly ThreadEdit[],
   afterOf: (made: AppliedAfter | undefined, before: string) => AppliedAfter | undefined = made => made, base?: string): CutToPrepare | undefined {
-  if (!edit.beforeCut) return;
+  // The list carries the original clock until the engine reconstructs this cut on the current video.
+  if (!edit.beforeCut || edit.comparisonPending) return;
   const { removed: cut, version } = edit.beforeCut;
   return { cut, before: version, nearby: nearbyCuts(edits, version, cut), applied: true, after: afterOf(change && appliedCutSource(change), version),
     ...base && { base } };
@@ -106,6 +108,20 @@ function remember<T>(cache: Map<string, T> | undefined, key: string, value: T) {
   if (!cache) return;
   cache.set(key, value);
   if (cache.size > 8) cache.delete(cache.keys().next().value!);
+}
+
+function deferred(error: unknown) {
+  return error instanceof ScarletApiError && error.code === "playback_deferred";
+}
+
+function allowFallback(error: unknown) {
+  if (deferred(error)) throw error;
+  return undefined;
+}
+
+function warmSections(id: string, version: string, times: number[], signal: AbortSignal, urgent: () => boolean) {
+  return withVideoRequest("warmup", signal, urgent, attempt =>
+    api.preparePlayback(id, version, times, attempt, ...(urgent() ? [true] as const : [])));
 }
 
 /** `urgent`: the card the editor has open, which the engine prepares at normal priority ahead of guesses at the next. */
@@ -185,7 +201,8 @@ export async function prepareCut(projectId: string, fps: number, target: CutToPr
     if (!range) return false;
     const key = JSON.stringify([source.version, range.start, range.end]);
     const file: Awaited<ReturnType<typeof api.cutPlaybackFile>> | undefined = media?.windows.get(key) ??
-      await api.cutPlaybackFile(projectId, source.version, range, signal, ...hurry()).catch(() => undefined);
+      await withVideoRequest("warmup", signal, urgent, attempt =>
+        api.cutPlaybackFile(projectId, source.version, range, attempt, ...hurry())).catch(allowFallback);
     signal.throwIfAborted();
     if (!file?.url || !Number.isFinite(file.start) || !Number.isFinite(file.end) ||
         file.start > range.start + 1e-6 || file.end < range.end - 1e-6) return false;
@@ -208,7 +225,7 @@ export async function prepareCut(projectId: string, fps: number, target: CutToPr
     const join = clock.toMedia(cut.end);
     const tail = Math.min(afterDuration, clock.toMedia(listen.end)) - 1 / fps;
     const times = [clock.toMedia(listen.start), join, ...(tail > join ? [tail] : [])].filter(t => t < afterDuration);
-    if (times.length) await api.preparePlayback(projectId, after.version, times, signal, ...hurry()).catch(() => undefined);
+    if (times.length) await warmSections(projectId, after.version, times, signal, urgent).catch(allowFallback);
   };
   const prepareBefore = async () => {
     const original = cutAudition(cut, "before", duration, { whole: target.applied });
@@ -219,7 +236,7 @@ export async function prepareCut(projectId: string, fps: number, target: CutToPr
       if (edges.length) {
         for (const batch of edges) {
           signal.throwIfAborted();
-          const ready = api.preparePlayback(projectId, before.version, batch.times, signal, ...hurry());
+          const ready = warmSections(projectId, before.version, batch.times, signal, urgent);
           // A jump can happen while either end or the other side is still rendering.
           if (batch === edges[0] && middle.length) onMiddle?.({ batches: middle, sections });
           await ready;
@@ -228,7 +245,7 @@ export async function prepareCut(projectId: string, fps: number, target: CutToPr
       }
     }
     const times = [original.start, cut.end, cut.start].filter(t => t < beforeDuration);
-    if (times.length) await api.preparePlayback(projectId, before.version, times, signal, ...hurry());
+    if (times.length) await warmSections(projectId, before.version, times, signal, urgent);
   };
   await Promise.all([request(prepareAfter), request(prepareBefore)]);
   signal.throwIfAborted();
@@ -271,6 +288,11 @@ export function usePrepareReview(project: Project, settingsRevision: number | un
     };
     const prepared = new Set<string>();
     const failures = new Map<string, number>();
+    // The engine declined work for lack of memory or disk. Back off the entire
+    // pass, without counting skipped work or delaying a newly opened card.
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let delay = 2_000;
+    let deferredOpen: string | undefined;
     // Several calls often use the same Before/After versions. Reuse those reads across their preparations.
     const tails = new Map<string, Middle>();
     const sections = new WeakMap<Timeline, TimeRange[]>();
@@ -327,8 +349,11 @@ export function usePrepareReview(project: Project, settingsRevision: number | un
 
       // The same cut under another key waits for the first: it then reuses that one's files.
       const wanted: typeof queue = [];
+      const active = openCut?.key ? queue.find(entry => entry.target.key === openCut.key) : undefined;
+      const openWork = (key: string) => !!active && (active.key === key || !!tails.get(active.key)?.batches.some(batch => batch.key === key));
       for (const entry of available ? candidates(queue, time) : []) {
         if (wanted.length >= PREPARING_AT_ONCE) break;
+        if (retry !== undefined && (!openWork(entry.key) || deferredOpen === active?.key)) continue;
         if (!prepared.has(entry.key) && !wanted.some(other => sameTarget(other.target, entry.target))) wanted.push(entry);
       }
       for (const [key, { controller, target }] of running) {
@@ -349,13 +374,12 @@ export function usePrepareReview(project: Project, settingsRevision: number | un
       }
       // Keep the original readers when a guess becomes the open card. The player claims its
       // own sections at playback priority. Reissuing both movies here could hold all six connections.
-      const active = openCut?.key ? queue.find(entry => entry.target.key === openCut.key) : undefined;
-      const openKeys = new Set(active ? [active.key, ...(tails.get(active.key)?.batches.map(batch => batch.key) ?? [])] : []);
       for (const next of wanted) {
-        const urgent = openKeys.has(next.key), current = running.get(next.key);
+        const urgent = openWork(next.key), current = running.get(next.key);
         if (!current) start(next, urgent);
         else current.urgent = urgent;
       }
+      refreshVideoRequests();
     };
     const start = ({ key, target }: { key: string; target: ReviewTarget }, urgent: boolean) => {
       const controller = new AbortController();
@@ -378,16 +402,27 @@ export function usePrepareReview(project: Project, settingsRevision: number | un
       // A seek into a long removal is an explicit request. Don't queue that seek behind
       // both ends of the same cut. Ordinary background passages share the movie slots.
       const work = "times" in target
-        ? urgent ? api.preparePlayback(id, target.version, target.times, controller.signal, true)
-          : media.request(controller.signal, isOpen, () => api.preparePlayback(id, target.version, target.times, controller.signal,
-            ...(isOpen() ? [true] as const : [])))
+        ? urgent ? warmSections(id, target.version, target.times, controller.signal, isOpen)
+          : media.request(controller.signal, isOpen, () => warmSections(id, target.version, target.times, controller.signal, isOpen))
         : prepareCut(id, fps, target, controller.signal, drafts, onPlan, media, middle => {
           if (running.get(key)?.controller !== controller || closed) return;
           if (!tails.has(key)) tails.set(key, middle);
           schedule();
         }, isOpen);
-      void work.then(() => true, () => false).then(done => {
+      void work.then(() => true, error => deferred(error) ? "deferred" as const : false).then(done => {
         if (running.get(key)?.controller !== controller || closed) return;
+        if (done === "deferred") {
+          running.delete(key);
+          controller.abort();
+          if (entry.urgent) deferredOpen = latest.current.queue.find(item => item.target.key === latest.current.openCut?.key)?.key;
+          if (retry === undefined) {
+            retry = setTimeout(() => { retry = undefined; deferredOpen = undefined; schedule(); }, delay);
+            delay = Math.min(30_000, delay * 2);
+          }
+          schedule();
+          return;
+        }
+        if (done && retry === undefined) delay = 2_000;
         // Before can fail while After is still rendering. Give up both readers before
         // dropping this controller or the unfinished side could keep a slot indefinitely.
         if (!done) controller.abort();
@@ -414,6 +449,7 @@ export function usePrepareReview(project: Project, settingsRevision: number | un
     document.addEventListener("visibilitychange", schedule);
     return () => {
       closed = true;
+      clearTimeout(retry);
       reconcile.current = undefined;
       for (const { controller } of running.values()) controller.abort();
       finishHandoff();

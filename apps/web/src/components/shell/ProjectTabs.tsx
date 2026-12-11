@@ -3,6 +3,7 @@ import { clientForDevice } from "../../lib/client";
 import { deviceName } from "../../lib/deviceScope";
 import { blurOnPointerClick } from "../../lib/hotkeys";
 import type { ProjectTab } from "../../stores/projectTabs";
+import { ProjectPoster } from "../review/QueuedImg";
 import { interactiveFrameUrl } from "../review/thumbs";
 import { Icon } from "../ui/primitives";
 import { Dropdown, MenuItem } from "./WorkspaceNavigation";
@@ -25,7 +26,7 @@ function Poster({ tab }: { tab: ProjectTab }) {
   const src = !tab.offline && tab.poster && interactiveFrameUrl(clientForDevice(tab.device).frameUrl(tab.poster.mediaId, tab.poster.time, 96));
   return <span className="project-tab-poster" aria-hidden="true">
     <Icon name="film" size={13} />
-    {src && <img key={src} src={src} alt="" loading="lazy" draggable={false} onError={e => { e.currentTarget.hidden = true; }} />}
+    {src && <ProjectPoster key={src} src={src} alt="" draggable={false} onError={e => { e.currentTarget.hidden = true; }} />}
   </span>;
 }
 

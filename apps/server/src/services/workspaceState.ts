@@ -71,6 +71,7 @@ import { keptCuts } from "./changes/cutReview.js";
 import { adjustAppliedCut, adjustAppliedEdit, rejectEdits, type RejectedEdit } from "./cutHistory.js";
 import { nameCutRowsByWords } from "./cutRowWords.js";
 import { openLearnings, startDecisionCheck } from "./learnings.js";
+import { reviewTimelines } from "./timeline.js";
 import { reviewOnLatest } from "./reviewOnLatest.js";
 import { listProjectYouTubeUploads } from "./youtubePublish.js";
 
@@ -125,13 +126,7 @@ function loadProjectSnapshot(ctx: Ctx, projectId: string): ProjectSnapshot {
   const allNotes = ctx.repos.notes.select("project_id = ?", [projectId], "created_at ASC, rowid ASC");
   const media = ctx.repos.projects.listMedia(projectId);
   const links = ctx.repos.versions.links(projectId);
-  const versionCache = new Map<string, Timeline | undefined>();
-  const readVersion = (version: string): Timeline | undefined => {
-    if (!versionCache.has(version)) {
-      versionCache.set(version, ctx.repos.versions.get(projectId, version)?.timeline);
-    }
-    return versionCache.get(version);
-  };
+  const readVersion = reviewTimelines(ctx, projectId);
   return { project, branches, allTasks, allChanges, allNotes, media, links, readVersion };
 }
 

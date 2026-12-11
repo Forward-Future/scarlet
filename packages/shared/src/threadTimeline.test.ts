@@ -3,7 +3,7 @@ import * as timeline from "@scarlet/timeline";
 import { adjustCut, Change, cutAdjustBounds, emptyTimeline, leftOutJoins, makeMediaClip, makeTrack, timelineDuration, timelineFromKeepRanges } from "@scarlet/timeline";
 import { buildThreads, type Thread } from "./threads.js";
 import { Task } from "./tasks.js";
-import { changeRemovals, editRevisionCount, editVersion, matchesEdit, namedTimelineEdits, REVISED_CHECK, threadEditList } from "./threadEdits.js";
+import { changeRemovals, editRevisionCount, editVersion, filterSupersededEdits, matchesEdit, namedTimelineEdits, REVISED_CHECK, threadEditList } from "./threadEdits.js";
 import { threadTimeline } from "./threadTimeline.js";
 
 const head = { ...timelineFromKeepRanges("project", "interview", [{ start: 0, end: 3468 }]), version: "v2" };
@@ -2071,4 +2071,23 @@ it("collapses an existing multi-spot whole-video SFX removal sweep into one Audi
   });
   // Client-side fallback without timeline read also collapses consistently.
   expect(threadEditList(thread([sweep]), media, [sweep])).toHaveLength(1);
+});
+
+it("reads full timeline saves once for the entire group of placed clips", () => {
+  const clips = Array.from({ length: 40 }, (_, i) => makeMediaClip("cam", i, i + 1, i, { id: "clip" + i }));
+  const versions = Array.from({ length: 11 }, (_, i) => ({
+    ...head, version: "s" + i,
+    tracks: [{ ...makeTrack("video", "Camera", "v1"), clips: clips.slice(i) }],
+  }));
+  const snapshots = versions.slice(1).map((after, i) => ({
+    ...change, id: "change" + i, fromVersion: versions[i]!.version, toVersion: after.version,
+  }));
+  const read = vi.fn((version: string) => versions.find(v => v.version === version));
+  const kept = filterSupersededEdits([{
+    changeId: change.id, spot: 0, version: change.toVersion, previous: [], label: "Interview",
+    range: { start: 0, end: 40 }, placedClips: clips.map(c => ({ id: c.id, mediaId: "cam" })),
+  }], { changes: [change] }, () => true, [change, ...snapshots],
+  (other, origin) => other.id !== origin.id && (origin === change || snapshots.indexOf(other) > snapshots.indexOf(origin)), read);
+  expect(kept[0]?.placedClips?.map(c => c.id)).toEqual(clips.slice(10).map(c => c.id));
+  expect(read).toHaveBeenCalledTimes(2 * snapshots.length);
 });

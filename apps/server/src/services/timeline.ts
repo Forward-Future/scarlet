@@ -47,16 +47,40 @@ export function storeValidatedVersion(ctx: Ctx, normalized: Timeline, meta: Vers
   }, true);
 }
 
-/**
- * One read-only review of a project's edit history. Several requests can refer to the same
- * saved version. Decode it once and release the whole map when this review is finished.
- */
+// Several histories can be in flight while a check, a prompt and the edits rail take turns.
+// Their decoded versions share one budget. Reader-local keys keep a purge or a rollback
+// from exposing an old snapshot to a later request. The active head is always available.
+const reviewBudget = 16 * 1024 * 1024;
+type ReviewPool = { bytes: number; entries: Map<symbol, { timeline: Timeline; bytes: number }> };
+const reviewPools = new WeakMap<Ctx, ReviewPool>();
+
 export function reviewTimelines(ctx: Ctx, projectId: string, head?: Timeline) {
-  const versions = new Map<string, Timeline | undefined>();
-  if (head) versions.set(head.version, head);
+  let pool = reviewPools.get(ctx);
+  if (!pool) reviewPools.set(ctx, pool = { bytes: 0, entries: new Map() });
+  const keys = new Map<string, symbol>();
   return (version: string) => {
-    if (!versions.has(version)) versions.set(version, ctx.repos.versions.get(projectId, version)?.timeline);
-    return versions.get(version);
+    if (head && head.version === version) return head;
+    const key = keys.get(version) ?? Symbol();
+    const hit = pool.entries.get(key);
+    if (hit) {
+      pool.entries.delete(key);
+      pool.entries.set(key, hit);
+      return hit.timeline;
+    }
+    const timeline = ctx.repos.versions.get(projectId, version)?.timeline;
+    // VersionsRepo accounts for UTF-16 JSON and its key. Skip oversized and uncommitted
+    // versions. Bound tiny entries too, since each has object overhead outside the JSON.
+    const bytes = timeline && ctx.repos.versions.cachedSize(projectId, version);
+    if (!timeline || !bytes || bytes > reviewBudget / 2) return timeline;
+    keys.set(version, key);
+    pool.entries.set(key, { timeline, bytes });
+    pool.bytes += bytes;
+    for (const [oldest, entry] of pool.entries) {
+      if (pool.bytes <= reviewBudget && pool.entries.size <= 128) break;
+      pool.entries.delete(oldest);
+      pool.bytes -= entry.bytes;
+    }
+    return timeline;
   };
 }
 

@@ -166,55 +166,63 @@ async function ready(call: () => Promise<InspectionResult>) {
   return result;
 }
 
-it("pauses source and edited sheets under memory pressure, drops abandoned reads and resumes the rest", async () => {
+it("pauses source and edited sheets under memory pressure, drops abandoned reads and resumes the rest", async ({ signal: testSignal, onTestFinished }) => {
   const { ctx, app } = workspace;
   const lane = pictureLane(ctx);
   const limits = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: true });
   const probe = vi.spyOn(pictureCopies, "previewCopyByTime");
   const left = new AbortController(), watching = new AbortController();
-  const sheet = { from: 0.16, to: 1.76, count: 2 };
-  const ask = (target: { mediaId: string } | { version: string }, signal = watching.signal) =>
-    app.request(`/api/projects/${projectId}/contact-sheet`, {
-      method: "POST", headers: { Authorization: "Bearer " + accessToken(ctx), "Content-Type": "application/json" },
-      body: JSON.stringify({ ...sheet, ...target }), signal,
-    });
-  try {
-    ctx.renders.onMemoryChange();
-    const abandoned = ask({ mediaId: "m" }, left.signal);
-    await vi.waitFor(() => expect(lane.queued).toBe(1));
-    left.abort();
-    expect((await abandoned).status).toBe(499);
-    expect(lane.queued).toBe(0);
-    // Interrupt the first real attempt at the copy check. An interrupted probe mustn't fall back to
-    // a full-sized decode until a fresh reading gives the same request another turn.
-    probe.mockImplementationOnce((_root, _media, _height, signal) =>
-      new Promise((_, reject) => signal!.addEventListener("abort", () => reject(signal!.reason), { once: true })));
-    const source = ask({ mediaId: "m" }), edited = ask({ version: base });
-    await vi.waitFor(() => expect(lane.queued).toBeGreaterThan(1));
-    expect(probe).not.toHaveBeenCalled();
-    expect((await app.request("/health")).status).toBe(200);
-    limits.mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
-    ctx.renders.onMemoryChange();
-    await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(1));
-    limits.mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true });
-    ctx.renders.onMemoryChange();
-    expect(probe.mock.calls[0]![3]?.aborted).toBe(true);
-    await vi.waitFor(() => expect(lane.queued).toBeGreaterThan(0));
-    limits.mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
-    ctx.renders.onMemoryChange();
-    for (const response of await Promise.all([source, edited])) {
-      expect(response.status).toBe(200);
-      expect(await response.json()).toMatchObject({ state: "ready", windows: [{ jpeg: expect.any(String) }] });
-    }
-    expect(probe).toHaveBeenCalledTimes(2);
-    expect(lane.queued).toBe(0);
-  } finally {
+  // A timed-out request may never unwind its own finally block. Release
+  // the shared workspace and its simulated pressure with the test itself.
+  onTestFinished(() => {
     left.abort();
     watching.abort();
     limits.mockRestore();
     probe.mockRestore();
     ctx.renders.onMemoryChange();
+  });
+  const sheet = { from: 0.16, to: 1.76, count: 2 };
+  const ask = (target: { mediaId: string } | { version: string }, signal = watching.signal) =>
+    app.request(`/api/projects/${projectId}/contact-sheet`, {
+      method: "POST", headers: { Authorization: "Bearer " + accessToken(ctx), "Content-Type": "application/json" },
+      body: JSON.stringify({ ...sheet, ...target }), signal: AbortSignal.any([testSignal, signal]),
+    });
+  ctx.renders.onMemoryChange();
+  const abandoned = ask({ mediaId: "m" }, left.signal);
+  await vi.waitFor(() => expect(lane.queued).toBe(1));
+  left.abort();
+  expect((await abandoned).status).toBe(499);
+  expect(lane.queued).toBe(0);
+  // Interrupt the first real attempt at the copy check. An interrupted probe mustn't fall back to
+  // a full-sized decode until a fresh reading gives the same request another turn.
+  probe.mockImplementationOnce((_root, _media, _height, signal) =>
+    new Promise((_, reject) => {
+      signal!.throwIfAborted();
+      signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+    }));
+  // The edit can queue both stills on its own. Give the source probe
+  // the first turn before admitting either edited frame.
+  const source = ask({ mediaId: "m" });
+  await vi.waitFor(() => expect(lane.queued).toBe(1));
+  const edited = ask({ version: base });
+  await vi.waitFor(() => expect(lane.queued).toBeGreaterThan(1));
+  expect(probe).not.toHaveBeenCalled();
+  expect((await app.request("/health")).status).toBe(200);
+  limits.mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+  ctx.renders.onMemoryChange();
+  await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(1));
+  limits.mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true });
+  ctx.renders.onMemoryChange();
+  expect(probe.mock.calls[0]![3]?.aborted).toBe(true);
+  await vi.waitFor(() => expect(lane.queued).toBeGreaterThan(0));
+  limits.mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+  ctx.renders.onMemoryChange();
+  for (const response of await Promise.all([source, edited])) {
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ state: "ready", windows: [{ jpeg: expect.any(String) }] });
   }
+  expect(probe).toHaveBeenCalledTimes(2);
+  expect(lane.queued).toBe(0);
 });
 
 it("returns a cached source sheet with the actual scene change, and rejects invalid or cross-project windows", async () => {

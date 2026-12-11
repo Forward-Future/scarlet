@@ -90,6 +90,7 @@ it("prepares only the requested canonical fragments of the saved cut and reuses 
   const encode = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, file) => { writeFileSync(file, "fragment"); });
   const response = await prepare([next!.start, 0, first!.end / 2]);
   expect(response.status).toBe(204);
+  expect(response.headers.has("X-Scarlet-Playback-Deferred")).toBe(false);
   expect(await response.text()).toBe("");
   expect(encode.mock.calls.map(([, t, range]) => [t.version, range])).toEqual([[version, next], [version, first]]);
   const playback = await workspace.app.request(`/api/projects/${project.id}/renders?wait=1`, {
@@ -358,6 +359,7 @@ it("skips speculative playback during low memory and releases a warming request 
   const [warm, cut] = await Promise.all([prepare([0], timeout), cutPlayback(1, 3, version, false, timeout)]);
   expect(warm.status).toBe(204);
   expect(cut.status).toBe(409);
+  for (const response of [warm, cut]) expect(response.headers.get("X-Scarlet-Playback-Deferred")).toBe("1");
   expect(await cut.json()).toMatchObject({ error: { code: "playback_unavailable" } });
   expect(lookup).not.toHaveBeenCalled();
   expect(ctx.repos.renders.select()).toEqual([]);
@@ -371,9 +373,36 @@ it("skips speculative playback during low memory and releases a warming request 
   await vi.waitFor(() => expect(encode).toHaveBeenCalledOnce());
   limits.mockReturnValue(low);
   ctx.renders.onMemoryChange();
-  expect((await warming).status).toBe(204);
+  const deferred = await warming;
+  expect(deferred.status).toBe(204);
+  expect(deferred.headers.get("X-Scarlet-Playback-Deferred")).toBe("1");
   await settle();
   expect(ctx.repos.renders.select().map(r => r.state)).toEqual(["cancelled"]);
+});
+
+it("prioritizes an owned Before segment over queued inspections and releases it on close", async () => {
+  const { ctx, app } = workspace;
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true });
+  const headers = { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" };
+  const owner = crypto.randomUUID();
+  const segment = { kind: "segment", quality: "preview", version, range: { start: 1, end: 3 } };
+  const post = (body: object) => app.request(`/api/projects/${project.id}/renders`, { method: "POST", headers, body: JSON.stringify(body) });
+  const inspection = await (await post(segment)).json();
+  expect((await post({ ...segment, owner, quality: "delivery" })).status).toBe(400);
+  const draw = vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_p, _t, _r, _file, opts) => {
+    await new Promise<void>(resolve => opts.signal!.addEventListener("abort", () => resolve(), { once: true }));
+  });
+  const result = await post({ ...segment, owner, range: { start: 5, end: 7 } });
+  expect(result.status).toBe(201);
+  const { render } = await result.json();
+  await vi.waitFor(() => expect(draw).toHaveBeenCalledOnce());
+  expect(ctx.repos.renders.get(inspection.render.id)?.state).toBe("queued");
+  expect(ctx.repos.renders.get(render.id)?.state).toBe("running");
+  await app.request(`/api/renders/${render.id}/owners/${owner}`, { method: "DELETE", headers });
+  await settle();
+  expect(draw.mock.calls[0]![4].signal!.aborted).toBe(true);
+  expect(ctx.repos.renders.get(render.id)?.state).toBe("cancelled");
+  ctx.renders.cancel(inspection.render.id);
 });
 
 it("frees connections for health and Stop even if all six warm-ups are still looking up linked files", async () => {
@@ -562,9 +591,20 @@ it("names the renders of a linked recording without holding up the engine while 
 
     expect((await prepare([0], undefined, linked)).status).toBe(204);
     expect((await cutPlayback(5, 9, linked)).status).toBe(200);
+    const watch = async () => workspace.app.request(`/api/projects/${project.id}/watch-clip`, {
+      method: "POST", headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ version: linked, from: 0, to: 1 }),
+    });
+    vi.spyOn(await import("@scarlet/render"), "watchClip").mockResolvedValue({ mp4: Buffer.from("clip"), labelled: false });
+    // The inspection must validate linked media asynchronously, both when requesting a new
+    // section and when checking that the completed full preview is still current.
+    expect(await (await watch()).json()).toMatchObject({ state: "preparing", renderIds: [expect.any(String)] });
+    await settle();
+    expect(touched).toEqual([]);
     const first = await whole();
     await settle();
     expect(ctx.repos.renders.get(first.id)?.state).toBe("done");
+    expect(await (await watch()).json()).toMatchObject({ state: "ready" });
     const listed = await workspace.app.request(`/api/projects/${project.id}/renders?version=${linked}&kind=full`, { headers: { Authorization: `Bearer ${accessToken(ctx)}` } });
     expect((await listed.json() as { renders: Render[] }).renders.map(r => r.id)).toContain(first.id);
     expect(touched).toEqual([]);

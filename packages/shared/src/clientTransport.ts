@@ -150,6 +150,12 @@ export class ClientTransport {
     }
     const res = await this.fetchImpl(this.url(path), { ...init, method, headers, body: payload,
       ...((t || callerAuthorization) && { redirect: "error" }) });
+    // A skipped warm-up used to look like a completed one (204), or an unsupported
+    // short file (409). Consume the latter's small error body before yielding the slot.
+    if (res.headers.get("X-Scarlet-Playback-Deferred") === "1") {
+      if (res.body) await this.readResponse(res);
+      throw new ScarletApiError(res.status, "playback_deferred", "Playback preparation deferred");
+    }
     if (res.status === 204) return undefined as T;
     const contentType = (res.headers.get("Content-Type") ?? "").toLowerCase();
     if (readBinary && res.ok && (contentType === "application/octet-stream" || contentType.startsWith("image/"))) {

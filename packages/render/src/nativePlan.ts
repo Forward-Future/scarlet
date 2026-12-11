@@ -1,5 +1,5 @@
 /** One picture plan shared by the Metal and Direct3D renderers. No audio, file encoding or cache policy here. */
-import { eased, parseColor, planTransitions, type Effect, type MediaAsset, type MediaClip, type Project,
+import { eased, parseColor, pictureOrder, planTransitions, type Effect, type MediaAsset, type MediaClip, type Project,
   type Timeline, type TransformKeyframe, type TransitionMotion } from "@scarlet/timeline";
 import { resolveMediaFileAsync } from "./assetPath.js";
 import { hasVisibleCaptions } from "./chromeCaptions.js";
@@ -236,7 +236,7 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
   // Walk top down, so a genuine opaque cover can spare an entire 4K decode underneath it.
   for (const track of plan.timeline.tracks.toReversed()) {
     if (track.kind !== "video" || track.hidden) continue;
-    for (const clip of track.clips.toReversed()) {
+    for (const clip of pictureOrder(track.clips).toReversed()) {
       if (clip.enabled === false) continue;
       // A flash or imported overlay is drawn above the whole track. Its own
       // clip may be transparent, covered, or outside this half of the join.

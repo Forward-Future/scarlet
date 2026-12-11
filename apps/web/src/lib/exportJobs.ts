@@ -84,6 +84,11 @@ export function videoExport(state: ExportState | undefined): SavedFile | undefin
 // Keep a requested export alive if the editor opens a different project during the render.
 export const useExports = create<{ jobs: Record<string, ExportState | undefined> }>(() => ({ jobs: {} }));
 
+/** A copy of a project on a second computer can have exactly the same id. */
+export function exportJobKey(projectId: string, device = activeDevice) {
+  return device ? JSON.stringify([device, projectId]) : projectId;
+}
+
 function linkedResult(host: string, video: LinkedVideo, path = video.name): ExportResult {
   return { phase: "done", path, context: video.context,
     device: cachedComputer(host).name, download: exportDownload(host, video) };
@@ -96,16 +101,17 @@ function previousLinkedResult(host: string, projectId: string) {
 }
 
 export function restoreLinkedExport(projectId: string) {
-  if (useExports.getState().jobs[projectId]) return;
+  const key = exportJobKey(projectId);
+  if (useExports.getState().jobs[key]) return;
   const prior = previousLinkedResult(activeDevice, projectId);
-  if (prior) useExports.setState(s => ({ jobs: { ...s.jobs, [projectId]: prior } }));
+  if (prior) useExports.setState(s => ({ jobs: { ...s.jobs, [key]: prior } }));
 }
 
 /** The Export sheet is showing why a project's export stopped. */
-export function exportFailureSeen(projectId: string) {
+export function exportFailureSeen(key: string) {
   useExports.setState(s => {
-    const job = s.jobs[projectId];
-    return job?.phase === "failed" && !job.seen ? { jobs: { ...s.jobs, [projectId]: { ...job, seen: true } } } : s;
+    const job = s.jobs[key];
+    return job?.phase === "failed" && !job.seen ? { jobs: { ...s.jobs, [key]: { ...job, seen: true } } } : s;
   });
 }
 
@@ -152,7 +158,7 @@ export async function resumeExports() {
   for (const saved of pending) {
     const { projectId, request, settings } = saved;
     if (saved.mode === "cancelled") continue;
-    const current = useExports.getState().jobs[projectId];
+    const current = useExports.getState().jobs[exportJobKey(projectId, saved.device)];
     if (current && "cancel" in current) continue;
     const { owner: _owner, version, export: destination, ...video } = request;
     const context = fullRenderContext({ id: projectId, head: version, settings });
@@ -163,20 +169,21 @@ export async function resumeExports() {
   for (const saved of pending) {
     if (saved.mode === "cancelled" && saved.device !== activeDevice) void releaseCancelled(saved);
   }
+  const sourceDevice = activeDevice;
   const { renders } = await api.exports();
   for (const saved of pending) {
-    if (saved.mode === "cancelled" && saved.device === activeDevice) await releaseCancelled(saved, renders);
+    if (saved.mode === "cancelled" && saved.device === sourceDevice) await releaseCancelled(saved, renders);
   }
   for (const render of renders) {
     const kept = render.export;
     // Only an export under way stands in the way. One shown as failed may still be owed by the engine: it is picked up.
-    const shown = useExports.getState().jobs[render.projectId];
-    if (!kept || pending.some(p => p.request.owner === kept.owner) || (shown && "cancel" in shown)) continue;
+    const shown = useExports.getState().jobs[exportJobKey(render.projectId, sourceDevice)];
+    if (!kept || pending.some(p => p.device === sourceDevice && p.request.owner === kept.owner) || (shown && "cancel" in shown)) continue;
     const video: ExportFile["video"] = { kind: render.kind, quality: render.quality ?? "delivery" };
     if (render.range) video.range = render.range;
     if (render.exportOptions) video.exportOptions = render.exportOptions;
     const context = fullRenderContext({ id: render.projectId, head: render.version, settings: render.projectSettings! });
-    void run(render.projectId, { name: kept.name, format: "mp4", video, ...(kept.onHost && {onHost:true}) }, context, render.version, undefined, render);
+    void run(render.projectId, { name: kept.name, format: "mp4", video, ...(kept.onHost && {onHost:true}) }, context, render.version, undefined, render, undefined, sourceDevice);
   }
 }
 
@@ -191,12 +198,12 @@ async function releaseCancelled(saved: PendingExport, renders?: Render[]) {
   } catch { /* Keep the cancellation until its computer can acknowledge it. */ }
 }
 
-async function run(projectId: string, file: ExportFile, context: string, version: string, project?: ProjectData, resumed?: Render, restored?: PendingExport) {
-  const device = restored?.device ?? activeDevice;
+async function run(projectId: string, file: ExportFile, context: string, version: string, project?: ProjectData, resumed?: Render, restored?: PendingExport, device = restored?.device ?? activeDevice) {
+  const key = exportJobKey(projectId, device);
   // A reload can return to the library or a different computer. Never send a retry there.
   const engine = () => device === activeDevice ? api : clientForDevice(device);
   // Recovery can start in the library, before opening the project restores its last saved video.
-  const prior = useExports.getState().jobs[projectId] ?? previousLinkedResult(device, projectId);
+  const prior = useExports.getState().jobs[key] ?? previousLinkedResult(device, projectId);
   // How it ended, without where it went: the project, the kind of file, a left-over one, and how long it took.
   const began = performance.now();
   const said = (event: string, level?: "warn") =>
@@ -223,22 +230,22 @@ async function run(projectId: string, file: ExportFile, context: string, version
 
   function update(change: Partial<ExportJob>) {
     job = { ...job, ...change };
-    useExports.setState(s => ({ jobs: { ...s.jobs, [projectId]: job } }));
+    useExports.setState(s => ({ jobs: { ...s.jobs, [key]: job } }));
   }
   function finish(outcome?: ExportResult) {
     useExports.setState(s => {
-      if (s.jobs[projectId] !== job) return s;
+      if (s.jobs[key] !== job) return s;
       if (outcome) {
         const saved = outcome.phase === "done" && outcome.sidecar
           ? { ...otherFiles, [outcome.sidecar]: { path: outcome.path, context: outcome.context } }
           : otherFiles;
-        return { jobs: { ...s.jobs, [projectId]: saved ? { ...outcome, otherFiles: saved } : outcome } };
+        return { jobs: { ...s.jobs, [key]: saved ? { ...outcome, otherFiles: saved } : outcome } };
       }
-      if (prior?.phase === "done") return { jobs: { ...s.jobs, [projectId]: prior } };
+      if (prior?.phase === "done") return { jobs: { ...s.jobs, [key]: prior } };
       // An export given up after one that stopped leaves the video's own export, if it had one, as it was.
-      if (exported) return { jobs: { ...s.jobs, [projectId]: { phase: "done", ...exported, ...(otherFiles && { otherFiles }) } } };
+      if (exported) return { jobs: { ...s.jobs, [key]: { phase: "done", ...exported, ...(otherFiles && { otherFiles }) } } };
       const jobs = { ...s.jobs };
-      delete jobs[projectId];
+      delete jobs[key];
       return { jobs };
     });
   }
@@ -248,7 +255,7 @@ async function run(projectId: string, file: ExportFile, context: string, version
     if (chosen !== null && !onHost) await desktop.discardVideoExport(chosen).catch(() => undefined);
   }
   function cancel() {
-    if (cancelled || useExports.getState().jobs[projectId] !== job) return;
+    if (cancelled || useExports.getState().jobs[key] !== job) return;
     said("cancelled");
     cancelled = true;
     wait.abort();
@@ -310,7 +317,7 @@ async function run(projectId: string, file: ExportFile, context: string, version
       update({ file });
       // The native chooser can be open during a restore or a format change.
       const active = useProjectStore.getState().current;
-      if (!project || !active || fullRenderContext(active.project) !== fullRenderContext(project.project)) {
+      if (device !== activeDevice || !project || !active || fullRenderContext(active.project) !== fullRenderContext(project.project)) {
         throw new Error("The video changed. Export again to use the latest version.");
       }
     }
@@ -400,7 +407,7 @@ async function run(projectId: string, file: ExportFile, context: string, version
         update({ progress: render.progress, reused: render.reused, remainingSeconds: render.remainingSeconds, waiting: render.state === "queued" });
         const completed = await renderCompletion(projectId, id, 750, wait.signal, next => {
           update({ progress: next.progress, reused: next.reused, remainingSeconds: next.remainingSeconds, waiting: next.state === "queued" });
-        });
+        }, device);
         if (cancelled) return;
         // Keep waiting while the engine restarts. It resumes this render under the same id.
         try {

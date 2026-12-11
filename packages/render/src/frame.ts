@@ -4,7 +4,7 @@
 import { FILMSTRIP_SEEK_BATCH, sparseFilmstrip, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { nativeFrameBinary, renderNativeFrames, UnsupportedPicture } from "./nativeFrames.js";
 import { buildFilterGraph, type GraphOptions } from "./graph.js";
-import { FFMPEG_BASE_ARGS, FfmpegError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, even, failureReason, ffSeconds, requireDrawtext, resolveFfmpeg, runCapture, withStreamInfoFallback } from "./exec.js";
+import { FFMPEG_BASE_ARGS, FfmpegError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, even, failureReason, ffSeconds, hardwarePictureTimeout, requireDrawtext, resolveFfmpeg, runCapture, withStreamInfoFallback } from "./exec.js";
 import { seekInput } from "./matroskaSeek.js";
 import { CUDA_FRAMES_INPUT } from "./mediaInput.js";
 import { isImagePath, withDecoderFallback } from "./probe.js";
@@ -159,7 +159,7 @@ async function frameFrom(file: string, tSeconds: number, opts: FrameOptions): Pr
       ...inputArgs, ...seek, ...args,
       "-map", "0:v:0", "-frames:v", "1", ...(filter ? ["-vf", filter] : []),
       ...codecArgs,
-    ], { signal: opts.signal }), error => opts.onFallback?.(indexFallback(error)));
+    ], { signal: opts.signal, hardwareTimeoutMs: hardwarePictureTimeout() }), error => opts.onFallback?.(indexFallback(error)));
     const valid = format === "png"
       ? stdout.length >= 8 && stdout[0] === 0x89 && stdout[1] === 0x50 && stdout[2] === 0x4e && stdout[3] === 0x47
       : stdout.length >= 4 && stdout[0] === 0xff && stdout[1] === 0xd8;
@@ -246,7 +246,7 @@ export async function renderTimelineFrameFFmpeg(project: Project, timeline: Time
       const { stdout } = await runCapture(resolveFfmpeg(), [
         ...FFMPEG_BASE_ARGS, ...inputArgs,
         "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1",
-      ], { signal });
+      ], { signal, hardwareTimeoutMs: hardwarePictureTimeout() });
       if (!stdout.length) throw new Error(`No timeline frame at ${range.start}s`);
       return stdout;
     }, error => inputs?.onFallback?.(indexFallback(error)));

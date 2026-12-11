@@ -12,12 +12,15 @@ import { errorMessage } from "../util.js";
 import { latestTranscription, startTranscription, transcribeForDialogue } from "./transcription.js";
 import { transcriptionInterruption } from "./transcriptionWork.js";
 import { checkSpokenInstructions } from "./instructionCheck.js";
+import type { ReviewProjection } from "./reviewProjection.js";
 import { checkWatchReviews } from "./watchReviewCheck.js";
 import { saveLayers } from "./layerCheck.js";
 import { recoverOrphanedLearnings, skillEditEnded, startLearningCheck } from "./learnings.js";
 import { runAttempts, runRoot } from "./runAttempts.js";
 import { recoveryInstruction, savedChanges } from "./taskRecap.js";
-import { assertSelectedModelsAvailable } from "./modelValidation.js";
+import { claimInputs } from "./taskQueue.js";
+import { latestAttempt } from "./changes/common.js";
+import { assertSelectedModelsAvailable, hostsWithOnline } from "./modelValidation.js";
 import { appendTaskEvent, cancelTask, completeTask, createTask, dropOrphanedChecks, dropWaitingLooks, FINISHED_TASK, hasTranscript, PROJECT_EDIT_KINDS, recordWorkThrough, returnRulesLeftWithQuestions, saveTask, settleHandOffs } from "./tasks.js";
 
 /** A run that keeps losing its worker stops carrying on by itself after this many attempts, and waits for the editor. */
@@ -180,7 +183,7 @@ function reconcileTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, 
  * Called with the write lock held, with how a host says a run ended. A request whose connection to its model dropped
  * carries on by itself in its CLI session after a wait, so the editor isn't left to notice and ask again.
  */
-export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest): Task {
+export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest, prepared?: ReviewProjection): Task {
   if (task.pendingHandOffs) return task;
   if (body.sessionId && !task.session && harnessResumes(task.agent)) {
     task = saveTask(ctx, { ...task, session: { agent: task.agent, id: body.sessionId } });
@@ -192,7 +195,7 @@ export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest): Task
     && (!!notice || DROPPED_REASONS.has(taskFailureReason({ kind: task.kind, error: body.error }))))
     || stalled;
   const autoRetryable = AUTO_RETRY_DROP_KINDS.has(task.kind) || handOffParentActive(ctx, task);
-  if (!dropped || !autoRetryable || FINISHED_TASK.has(task.state)) return completeTask(ctx, task, body);
+  if (!dropped || !autoRetryable || FINISHED_TASK.has(task.state)) return completeTask(ctx, task, body, undefined, prepared);
   // The tries made by itself since the editor last started the run: their own Retry or Resume gets the waits afresh.
   const drops = task.reconnects ?? 0;
   const wait = CONNECTION_RETRY_MS[drops];
@@ -285,6 +288,10 @@ export function resumeProjectEditing(ctx: Ctx, projectId: string, choice: RunCho
         const switched = choice.agent && (choice.agent !== task.agent || choice.model !== task.model);
         const tuned = choice.agent && (switched || choice.effort !== task.effort || choice.fast !== task.fast || choice.serviceTier !== task.serviceTier);
         if (!tuned && !task.heldAfterFailures) return task;
+        // A check queued before a failure hold still names the old model. Resume can choose a new one.
+        if (switched && task.heldAfterFailures) {
+          for (const check of ctx.repos.tasks.select("project_id = ? AND kind = 'layer_check' AND state = 'queued' AND json_extract(json, '$.context.checksTaskId') = ?", [projectId, task.id])) cancelTask(ctx, check);
+        }
         const updated = saveTask(ctx, {
           ...task,
           heldAfterFailures: undefined,
@@ -407,7 +414,21 @@ export function recoverTasks(ctx: Ctx, starting = false, inherited = false): voi
     // The request's own host already reported completion. Only the delegated workers need recovery.
     for (const task of ctx.repos.tasks.select("state = 'running' AND host_id IS NULL AND json_extract(json, '$.pendingHandOffs') IS NOT NULL")) {
       try {
-        ctx.db.savepoint(() => settleHandOffs(ctx, task));
+        ctx.db.savepoint(() => {
+          // A parent that has returned its result no longer polls hand_off. Only an explicit scan can
+          // distinguish an unavailable specialist from a busy slot or a host still starting up.
+          const hosts = hostsWithOnline(ctx).filter(h => h.online);
+          for (const id of task.pendingHandOffs!.ids) {
+            const child = latestAttempt(ctx, id);
+            if (child?.kind !== "hand_off" || child.projectId !== task.projectId || child.context.checksTaskId !== task.id ||
+                child.state !== "queued" || (child.retryAfter && child.retryAfter > now())) continue;
+            if (!hosts.some(h => h.agents.some(a => a.id === child.agent)) || hosts.some(h => claimInputs(h, child))) continue;
+            // Cancellation settles the parent once all its other specialists are finished, preserving their saves.
+            cancelTask(ctx, child);
+          }
+          const current = ctx.repos.tasks.get(task.id);
+          if (current?.pendingHandOffs) settleHandOffs(ctx, current);
+        });
       } catch (err) {
         ctx.log(`[task] ${task.id} couldn’t settle delegated work: ${errorMessage(err)}`);
       }

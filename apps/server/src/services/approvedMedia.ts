@@ -25,7 +25,7 @@ export async function importApprovedMedia(ctx: Ctx, project: Pick<Project, "id">
   const { path, info, verify, check } = file;
   // A desktop import may link the original in place. A headless retry must always find a library copy.
   const copy = !!ctx.options.headless;
-  const importId = copy ? fileImportId("headless:" + file.importId) : file.importId;
+  let importId = copy ? fileImportId("headless:" + file.importId) : file.importId;
   const imports = activeImportMap(ctx);
   const key = JSON.stringify([project.id, importId]);
   // A timed-out caller can still be unwinding its copy when a retry arrives.
@@ -39,7 +39,14 @@ export async function importApprovedMedia(ctx: Ctx, project: Pick<Project, "id">
       if (!(error instanceof HttpError) || error.code !== "import_cancelled") throw error;
     }
   }
-  const existing = ctx.repos.projects.importedMedia(project.id, importId) ??
+  let saved = ctx.repos.projects.importedMedia(project.id, importId);
+  if (saved?.storage === "linked" && relative(path, saved.path) !== "") {
+    // Older builds kept a watched recording's retry key after Locate moved it. Leave the
+    // replacement alone and give requests for the original a stable key across engines.
+    importId = fileImportId("original:" + importId);
+    saved = ctx.repos.projects.importedMedia(project.id, importId);
+  }
+  const existing = saved ??
     (copy ? undefined : ctx.repos.projects.listMedia(project.id).find(m => m.storage === "linked" && m.path === path && m.status !== "failed" &&
       m.fingerprintStamp && sameStamp(m.fingerprintStamp, info)));
   if (existing) return { media: existing, deduplicatedFrom: existing.id };

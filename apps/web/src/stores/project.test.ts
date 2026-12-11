@@ -652,6 +652,27 @@ function open(extra: Partial<ProjectData> = {}) {
 const said = (id: string, second: number, text = id): TaskEvent => ({ id, type: "log", text, at: new Date(Date.UTC(2026, 9, 30, 12, 0, second)).toISOString() });
 const store = () => useProjectStore.getState().current!;
 
+it("invalidates edited previews once per audio or source change even when the timeline version stays the same", async () => {
+  const { project } = open();
+  const original = project.media[0]!;
+  const updated = { ...original, audioTrack: 2 };
+  const lookup = vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+  vi.spyOn(api, "setMediaAudioTrack").mockImplementation(async () => {
+    initial.applyEvent({ type: "media.updated", projectId: PRJ, media: updated });
+    return { media: updated };
+  });
+  await initial.setMediaAudioTrack(original.id, 2);
+  expect(store().renderSettingsRevision).toBe(1);
+  expect(store().sourcePreviewRevisions?.[original.id]).toBe(1);
+  initial.applyEvent({ type: "media.updated", projectId: PRJ, media: { ...updated, name: "Renamed" } });
+  expect(lookup).toHaveBeenCalledTimes(1);
+  vi.spyOn(api, "relinkMedia").mockResolvedValue({ media: { ...updated, path: "replacement.mov" } });
+  await initial.relinkMedia(original.id, "replacement.mov");
+  expect(store().renderSettingsRevision).toBe(2);
+  expect(lookup).toHaveBeenCalledTimes(2);
+  expect(store().project.head).toBe(project.head);
+});
+
 it("rechecks links as a drive wakes up without opening Media and stops when found or closed", async () => {
   vi.useFakeTimers();
   const { project } = open();

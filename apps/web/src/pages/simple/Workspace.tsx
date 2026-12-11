@@ -2066,7 +2066,10 @@ export function Workspace() {
       if (edit.beforeCut) {
         const thread = byThread.get(row.threadId);
         const edits = thread === focusThread ? threadEdits : thread === passThread ? passEditList : rail.info(row.threadId)?.edits;
-        addEdit(edit, thread, edits ?? [edit]);
+        // The rail has the saved clock. The focused list may already have rebuilt the upcoming
+        // comparison along with its neighbor, including any newer picture and sound.
+        const ready = edit.comparisonPending ? edits?.find(e => !e.comparisonPending && matchesEdit(e, edit)) : edit;
+        if (ready) addEdit(ready, thread, edits ?? [ready]);
         return;
       }
       if (!reviewSections.length) return;

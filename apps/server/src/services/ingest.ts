@@ -895,9 +895,9 @@ export async function relinkMedia(
       (current.audioTrack === "all" && streamCount < 2) ? undefined : current.audioTrack;
     updatedAsset = {
       ...rest,
-      // The library preserves omitted retry keys for older editors. Rotate the local import's key
-      // when it moves so importing the original location cannot return this new link.
-      importId: current.importId && (current.provenance?.by === "agent" || current.provenance?.taskId) && (current.storage !== "linked" || current.path !== resolved)
+      // The library preserves omitted retry keys for older editors. A watched folder and an
+      // approved request share the same key, regardless of who added the original file.
+      importId: current.importId && (current.storage !== "linked" || current.path !== resolved)
         ? randomUUID() : current.importId,
       path: copy ?? resolved,
       storage: copy ? undefined : "linked",

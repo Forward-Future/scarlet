@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { startAppLog, stopAppLog } from "../../lib/appLog";
+import { api } from "../../lib/client";
 import * as cutStream from "../../lib/cutStream";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { joinClock } from "../../lib/joinClock";
@@ -419,6 +420,63 @@ function describeLiveEditIntegration() {
     const cur = useProjectStore.getState().current!;
     useProjectStore.setState({ current: { ...cur, project: { ...cur.project, head: next.version }, timeline: next } });
   }
+
+  it("finishes the first playback request while later edits keep arriving faster than the render", async () => {
+    vi.useFakeTimers();
+    const starts: number[] = [];
+    const buffer = Object.assign(new EventTarget(), {
+      timestampOffset: 0,
+      updating: false,
+      appendBuffer() {
+        starts.push(buffer.timestampOffset);
+        queueMicrotask(() => buffer.dispatchEvent(new Event("updateend")));
+      },
+    });
+    let source!: FakeSource;
+    class FakeSource extends EventTarget {
+      static isTypeSupported = () => true;
+      constructor() { super(); source = this; }
+      addSourceBuffer = () => buffer;
+      readyState = "open";
+      duration = 0;
+    }
+    vi.stubGlobal("MediaSource", FakeSource);
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:fakeStream");
+    vi.spyOn(api, "fileUrl").mockImplementation(path => "https://scarlet.invalid/api" + path);
+    const first: AbortSignal[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: URL | string, init: RequestInit) => {
+      if (!String(input).includes("/renders?")) return new Response("poster");
+      if (JSON.parse(String(init.body)).range.start === 0) first.push(init.signal!);
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      init.signal!.throwIfAborted();
+      return new Response(new Uint8Array([1]));
+    }));
+    try {
+      let current = longTimeline("v1", 100);
+      usePlayerStore.setState({ time: 0, playing: false, playbackReady: false, rate: 1 });
+      await mountLive(current);
+      const el = video();
+      const paused = vi.spyOn(el, "paused", "get").mockReturnValue(true);
+      vi.spyOn(el, "readyState", "get").mockReturnValue(0);
+      await act(async () => {
+        player.play();
+        paused.mockReturnValue(false);
+        el.dispatchEvent(new Event("play"));
+        source.dispatchEvent(new Event("sourceopen"));
+      });
+      expect(usePlayerStore.getState().playing).toBe(true);
+      expect(usePlayerStore.getState().playbackReady).toBe(false);
+      for (let i = 0; i < 8; i++) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+        current = addCaption(current, 30 + 2 * i, 31 + 2 * i, "save" + i);
+        await act(async () => saveTimeline(current));
+        expect(useShownCutStore.getState().head).toBe(current.version);
+        if (i >= 2) expect(starts[0]).toBe(0);
+      }
+      expect(first).toHaveLength(1);
+      expect(first[0]!.aborted).toBe(false);
+    } finally { await cleanupLive(); vi.useRealTimers(); }
+  });
 
   function mockLiveSession() {
     let shift = 0;

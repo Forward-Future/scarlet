@@ -229,6 +229,24 @@ it("can retry a failed scheduled cleanup without leaving a second rejected promi
   await expect(pruneCaches(ctx)).resolves.toMatchObject({ removed: 0 });
 });
 
+it("can free space for a queued export without touching its output or a running encoder's cache", async () => {
+  const { ctx } = workspace;
+  const part = join(ctx.paths.segments(id), "c".repeat(64) + ".mp4");
+  const output = join(ctx.paths.renders(id), "rnd_held.mp4");
+  writeFileSync(part, Buffer.alloc(8192));
+  writeFileSync(output, "owned");
+  ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)").run("rnd_held", id, "key", "v1", "export", "running",
+    JSON.stringify({ export: { owner: "saving" } }), new Date().toISOString());
+  const opts = { activeProjectId: id, freeBytes: 0, minFreeBytes: 4096, reason: "low_disk" as const };
+  expect((await pruneCaches(ctx, opts)).removed).toBe(0);
+  expect(existsSync(part)).toBe(true);
+  ctx.db.prepare("UPDATE renders SET state='queued' WHERE id='rnd_held'").run();
+  expect(projectBusy(ctx, id)).toBe(true); // Routine cleanup and project deletion stay guarded.
+  expect(await pruneCaches(ctx, opts)).toEqual({ removed: 1, reclaimedBytes: 8192 });
+  expect(existsSync(part)).toBe(false);
+  expect(readFileSync(output, "utf8")).toBe("owned");
+});
+
 it("evicts least-recently-used idle project caches when disk space is critically low", async () => {
   const ctx = workspace.ctx;
   const oldProj = ctx.repos.projects.insert(createProject("Old idle project")).id;

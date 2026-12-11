@@ -1,17 +1,18 @@
 import { firstIndex, playbackWindowCut, type TimeRange } from "@scarlet/timeline";
+import { refreshVideoRequests, withVideoRequest } from "./videoRequests";
 import { readFragments } from "./playbackFragments";
 import { api, loggedFetch, readLoggedBody } from "./client";
 import { logId, mediaState, playbackLog, playbackLogging, timeRanges } from "./playbackLog";
 
 type Priority = "standby" | "next" | "ahead" | "playback";
 type Prefix = (bytes: Uint8Array<ArrayBuffer>) => void;
-interface Pending { abort: AbortController; priority: Priority; prefix?: Uint8Array<ArrayBuffer> }
+interface Pending { index: number; load: Load; abort: AbortController; priority: Priority; prefix?: Uint8Array<ArrayBuffer> }
 type PlaybackRange = TimeRange & { window?: true };
 interface Load {
   /** Available after this engine confirms it supports frame-aligned playback windows. */
   windowFps?: number;
   (range: TimeRange, signal: AbortSignal, priority: Priority): Promise<ArrayBuffer>;
-  progressive?(range: TimeRange, signal: AbortSignal, priority: Priority, emit: Prefix): Promise<ArrayBuffer>;
+  progressive?(range: TimeRange, signal: AbortSignal, priority: Priority, emit: Prefix, interrupted: () => void): Promise<ArrayBuffer>;
   setPriority?(signal: AbortSignal, priority: Priority): void;
 }
 
@@ -73,41 +74,81 @@ const PAUSED_AHEAD = 3;
 export function playbackLoader(projectId: string, version: string, fps?: number, client = api): Load {
   // Keep the volume consistent across concurrent requests and seeks in this decoder.
   const stream = crypto.randomUUID();
-  const tickets = new WeakMap<AbortSignal, { id: string; revision: number }>();
+  const demands = new WeakMap<AbortSignal, { priority: Priority; notify?: () => void }>();
   const path = `/projects/${encodeURIComponent(projectId)}/renders`;
-  const read = async ({ window, ...range }: PlaybackRange, signal: AbortSignal, priority: Priority, emit?: Prefix) => {
-    signal.throwIfAborted();
-    const url = new URL(client.fileUrl(path));
-    url.searchParams.set("wait", "1");
-    if (emit) url.searchParams.set("progressive", "1");
-    if (window) url.searchParams.set("window", "1");
-    url.searchParams.set("stream", stream);
-    const ticket = { id: crypto.randomUUID(), revision: 0 };
-    tickets.set(signal, ticket);
-    url.searchParams.set("priority", priority);
-    url.searchParams.set("ticket", ticket.id);
-    const response = await loggedFetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kind: "playback", quality: "preview", version, range }), signal });
-    if (!response.ok) {
-      const body = await readLoggedBody(response, () => response.json()).catch(() => undefined);
-      throw new Error(body?.error?.message || "Couldn’t load the preview file.");
-    }
-    if (fps && !window) load.windowFps = response.headers.get("X-Scarlet-Playback-Windows") === "1" ? fps : undefined;
-    const live = emit && response.headers.get("X-Scarlet-Progressive") === "1" && response.body;
-    const bytes = await readLoggedBody(response, () => live && emit ? readFragments(live, emit) : response.arrayBuffer());
-    signal.throwIfAborted();
-    return bytes;
+  const read = async ({ window, ...range }: PlaybackRange, signal: AbortSignal, priority: Priority, emit?: Prefix, interrupted?: () => void) => {
+    const demand: { priority: Priority; notify?: () => void } = { priority };
+    demands.set(signal, demand);
+    return withVideoRequest("stream", signal, () => demand.priority === "playback", async (attempt, restart) => {
+      const url = new URL(client.fileUrl(path));
+      url.searchParams.set("wait", "1");
+      if (emit) url.searchParams.set("progressive", "1");
+      if (window) url.searchParams.set("window", "1");
+      url.searchParams.set("stream", stream);
+      const ticket = crypto.randomUUID();
+      // Older engines accept "next" only as an update to a standby ticket.
+      url.searchParams.set("priority", demand.priority === "next" ? "standby" : demand.priority);
+      url.searchParams.set("ticket", ticket);
+      let revision = 0;
+      let cancelUpdate: (() => void) | undefined;
+      function notify(retry = false) {
+        if (attempt.aborted) return;
+        cancelUpdate?.();
+        const control = new AbortController();
+        const timer = setTimeout(() => control.abort(), 3000);
+        const sent = ++revision;
+        cancelUpdate = () => { clearTimeout(timer); control.abort(); };
+        void loggedFetch(client.fileUrl(path + "/priority"), {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ticket, priority: demand.priority, revision: sent }), signal: control.signal,
+        }).then(response => response.ok, () => false).then(ok => {
+          clearTimeout(timer);
+          if (ok || attempt.aborted || demand.notify !== notify || revision !== sent || demand.priority !== "playback") return;
+          // A paused standby can wait forever. If the control channel is
+          // unavailable, replace it with a fresh foreground request.
+          if (retry) restart();
+          else notify(true);
+        });
+      }
+      const detach = () => {
+        if (demand.notify !== notify) return;
+        demand.notify = undefined;
+        cancelUpdate?.();
+        // A budget demotion can park the HTTP read without ending the
+        // logical request. Its next response starts at byte zero again.
+        if (attempt.aborted && !signal.aborted) interrupted?.();
+      };
+      demand.notify = notify;
+      attempt.addEventListener("abort", detach, { once: true });
+      try {
+        const responsePromise = loggedFetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ kind: "playback", quality: "preview", version, range }), signal: attempt });
+        if (demand.priority === "next") notify();
+        const response = await responsePromise;
+        attempt.throwIfAborted();
+        if (!response.ok) {
+          const body = await readLoggedBody(response, () => response.json()).catch(() => undefined);
+          throw new Error(body?.error?.message || "Couldn’t load the preview file.");
+        }
+        if (fps && !window) load.windowFps = response.headers.get("X-Scarlet-Playback-Windows") === "1" ? fps : undefined;
+        const live = emit && response.headers.get("X-Scarlet-Progressive") === "1" && response.body;
+        const bytes = await readLoggedBody(response, () => live && emit
+          ? readFragments(live, prefix => { if (!attempt.aborted) emit(prefix); }) : response.arrayBuffer());
+        attempt.throwIfAborted();
+        return bytes;
+      } finally {
+        attempt.removeEventListener("abort", detach);
+        detach();
+      }
+    });
   };
   const load: Load = Object.assign(read, { progressive: read });
-  // A parked decoder can become the visible one before its first bytes arrive.
-  // Keep the original request (and its audio clock) even on older engines.
   load.setPriority = (signal, priority) => {
-    const ticket = tickets.get(signal);
-    if (!ticket || signal.aborted) return;
-    void loggedFetch(client.fileUrl(path + "/priority"), {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ticket: ticket.id, priority, revision: ++ticket.revision }), signal,
-    }).catch(() => undefined);
+    const demand = demands.get(signal);
+    if (!demand || signal.aborted || demand.priority === priority) return;
+    demand.priority = priority;
+    demand.notify?.();
+    refreshVideoRequests();
   };
   return load;
 }
@@ -128,7 +169,6 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
   let buffer: SourceBuffer | undefined;
   let currentLoad = load;
   let clockShift = 0;
-  let updateGen = 0;
   let pendingMediaDuration: number | undefined;
   const pendingRemovals: Array<[number, number]> = [];
   let appendedStaleRange: [number, number] | undefined;
@@ -139,6 +179,8 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
   const staged = new Map<number, ArrayBuffer>();
   let appended = -1;
   let appendingPrefix = false;
+  // Once the decoder reports a full buffer, keep lookahead compressed.
+  let quotaLimited = false;
   // Bytes already appended for this particular read. A new read, including
   // a retry after an interrupted response, always starts from the init box.
   const sent = new Map<number, number>();
@@ -242,18 +284,17 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
   function reprioritize(pending: Pending, priority: Priority) {
     if (pending.priority === priority) return;
     pending.priority = priority;
-    currentLoad.setPriority?.(pending.abort.signal, priority);
+    pending.load.setPriority?.(pending.abort.signal, priority);
   }
   function request(index: number, current: number, neededThrough: number, priority: Priority) {
     if (loading.size >= AT_ONCE || haveOrLoading(index) ||
         toMedia(ranges[index]!.start) < -SECTION_EDGE ||
         (failedSections.has(index) && priority !== "playback" && (index < current || index > neededThrough))) return;
     const abort = new AbortController();
-    const gen = updateGen;
     const reqLoad = currentLoad;
     // Send "next" only as an update. Older engines can ignore it and keep
     // serving the original standby request, including its cancellation ticket.
-    const pending: Pending = { abort, priority: priority === "next" ? "standby" : priority };
+    const pending: Pending = { index, load: reqLoad, abort, priority: priority === "next" ? "standby" : priority };
     loading.set(index, pending);
     const asked = performance.now();
     playbackLog("stream load", { id, section: index, range: [ranges[index]!.start, ranges[index]!.end], at: current, priority });
@@ -262,14 +303,17 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
       seekState !== "landed" && !failedSections.has(index) && reqLoad.progressive;
     const range = ranges[index]!;
     const read = live ? live(range, abort.signal, pending.priority, bytes => {
-      if (abort.signal.aborted || gen !== updateGen || disposed) return;
+      if (abort.signal.aborted || disposed) return;
       pending.prefix = bytes;
       pump();
+    }, () => {
+      pending.prefix = undefined;
+      discardPrefix(pending.index);
     }) : reqLoad(range, abort.signal, pending.priority);
     reprioritize(pending, priority);
     void read.then(bytes => {
-      if (abort.signal.aborted || gen !== updateGen || disposed) return;
-      index = indexAt(range.start);
+      if (abort.signal.aborted || disposed) return;
+      index = pending.index;
       playbackLog("stream loaded", { id, section: index, ms: performance.now() - asked, bytes: bytes.byteLength, t: position() });
       loading.delete(index);
       failedSections.delete(index);
@@ -282,8 +326,8 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
       else staged.set(index, bytes);
       pump();
     }, error => {
-      if (abort.signal.aborted || gen !== updateGen || disposed) return;
-      index = indexAt(range.start);
+      if (abort.signal.aborted || disposed) return;
+      index = pending.index;
       playbackLog("stream load-failed", { id, section: index, ms: performance.now() - asked, error: String(error) });
       discardPrefix(index);
       const urgent = seekTimer === undefined && loading.get(index)?.priority === "playback";
@@ -336,7 +380,7 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
       // it crosses, without spending foreground requests on the following seconds or an idle neighbor.
       const parked = parkedAt?.();
       const visible = parked === undefined && !document.hidden && !video.closest("[hidden]");
-      const canLookBack = !loop && behind >= Math.max(0, earliest) && current <= anchor + 2;
+      const canLookBack = !quotaLimited && !loop && behind >= Math.max(0, earliest) && current <= anchor + 2;
       if (visible && ready.has(current) && settledAt !== current && (canLookBack || !playing)) {
         idleTimer ??= setTimeout(() => { idleTimer = undefined; settledAt = current; pump(); }, 450);
       }
@@ -358,12 +402,16 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
         // section can freeze the picture. Use a spare standby slot on release.
         steps = 1;
       }
+      if (quotaLimited && parked === undefined) steps = playing ? 1 : 0;
       const neededThrough = Math.max(landingSection, preroll?.last ?? current);
       const path = pathFrom(time, current, steps, neededThrough);
       // Give the next section the last second of *watching* time at any speed.
       // WebKit can also stop just short of a seam without crossing it.
       const imminent = playing && ready.has(current) && (video.readyState < 3 || nearEnd);
       const wantedSections = new Set(path);
+      const essential = (i: number) => (i >= current && i <= neededThrough)
+        || (imminent && (i === path[1] || (!!loop && current === ranges.length - 1 && i === 0)))
+        || (parked !== undefined && wantedSections.has(i));
       const priorityOf = (i: number): Priority => {
         if (parked !== undefined) return "standby";
         // Once the editor starts stepping back, the preceding section is as
@@ -381,12 +429,15 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
       for (const [i, pending] of loading) reprioritize(pending, priorityOf(i));
       // A changed audition can redirect the next jump without a seek event.
       // Don't leave a missing playhead or landing behind two obsolete reads.
-      if (loading.size >= AT_ONCE && path.some(i => priorityOf(i) === "playback" && !haveOrLoading(i))) {
-        for (const [i, pending] of loading) {
-          if (wantedSections.has(i)) continue;
-          cancelRead(i, pending);
-          break;
+      for (const i of path) {
+        if (priorityOf(i) !== "playback" || haveOrLoading(i)) continue;
+        if (loading.size >= AT_ONCE) {
+          const spare = [...loading].find(([index]) => !wantedSections.has(index))
+            ?? [...loading].reverse().find(([, pending]) => pending.priority !== "playback");
+          if (!spare) break;
+          cancelRead(...spare);
         }
+        request(i, current, neededThrough, "playback");
       }
       // Let an interactive seek claim the warm decoder before speculative
       // work. At a close boundary both sides still need to start together.
@@ -427,10 +478,11 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
       // Removing buffered media during a seek can strand WebKit at a cut even after the next section arrives.
       // Keep appending the destination and let seeked resume eviction in both directions.
       const settled = seekState === "landed" && !video.seeking;
-      if (settled || discarded.size) {
+      if (settled || discarded.size || quotaLimited) {
         // While seeking, clear only an interrupted destination that must be
         // replaced. Use the same seam guards as normal eviction on both sides.
         const keep = (i: number) => discarded.has(i) ? !settled && i !== current && i !== landingSection
+          : quotaLimited ? essential(i)
           : !settled || (i >= current - 1 && i <= current + ahead) || wantedSections.has(i) || (!!loop && i === 0);
         const buffered = new Set([...ready, ...partial, ...discarded]);
         const evict = [...buffered].filter(i => !keep(i)).sort((a, b) => a - b);
@@ -474,6 +526,7 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
         return;
       }
       if (discarded.has(index)) return; // Deferred until the current seek lands.
+      if (quotaLimited && !essential(index)) return;
       const range = ranges[index]!;
       const mediaStart = toMedia(range.start);
       if (mediaStart < -SECTION_EDGE) return;
@@ -485,11 +538,17 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
         buffer.timestampOffset = Math.max(0, mediaStart);
         appended = index;
         appendingPrefix = true;
-        sent.set(index, prefix.length);
-        partial.add(index);
         playbackLog("stream fragment", { id, section: index, from: offset, through: prefix.length });
         buffer.appendBuffer(prefix.subarray(offset));
+        sent.set(index, prefix.length);
+        partial.add(index);
         return;
+      }
+      if (offset < bytes.byteLength) {
+        buffer.timestampOffset = Math.max(0, mediaStart);
+        appended = index;
+        playbackLog("stream append", { id, section: index, offset: buffer.timestampOffset, bytes: bytes.byteLength, t: position(), playing });
+        buffer.appendBuffer(offset ? bytes.slice(offset) : bytes);
       }
       staged.delete(index);
       remember(index, bytes);
@@ -500,11 +559,20 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
         pump();
         return;
       }
-      buffer.timestampOffset = Math.max(0, mediaStart);
-      appended = index;
-      playbackLog("stream append", { id, section: index, offset: buffer.timestampOffset, bytes: bytes.byteLength, t: position(), playing });
-      buffer.appendBuffer(offset ? bytes.slice(offset) : bytes);
-    } catch (error) { stop(error); }
+    } catch (error) {
+      if (appended < 0 || quotaLimited || !(error instanceof DOMException) || error.name !== "QuotaExceededError") {
+        stop(error);
+        return;
+      }
+      // appendBuffer rejected synchronously, so neither the bytes nor the
+      // progressive offset have moved. Evict optional sections, then retry
+      // once if required, or wait until this section reaches the playhead.
+      playbackLog("stream quota", { id, section: appended, t: position() });
+      appended = -1;
+      appendingPrefix = false;
+      quotaLimited = true;
+      pump();
+    }
   }
   function updated() {
     if (appendedStaleRange) {
@@ -536,6 +604,7 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
   }
   function decodeError() { stop(new Error("Couldn’t decode this section of the video.")); }
   function seek(time: number) {
+    clearStall();
     const target = indexAt(time);
     playbackLog("stream seek", { id, to: time, section: target, have: ready.has(target) || recent.has(target), playing: !video.paused }, `${id}:seek`);
     wanted = time;
@@ -568,6 +637,7 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
       for (const [i, value] of entries) map.set(shift(i), value);
     }
     move(loading); move(staged); move(recent); move(sent);
+    for (const [i, pending] of loading) pending.index = i;
     for (const set of [ready, partial, discarded, failedSections]) {
       const entries = [...set];
       set.clear();
@@ -639,13 +709,52 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
     if (commit) settleSeek(wanted);
     pump();
   }
-  /** Playback ran out of media: say what the stream had on hand and what it was still fetching. */
-  function starved() { playbackLog("stream waiting", { id, ...held(), buf: timeRanges(buffer?.buffered), t: video.currentTime }); }
+  // Under memory pressure the native decoder can discard samples without
+  // updateend. Reconcile the stalled frame and its neighbor after transient
+  // waits have passed. Never re-append in a loop at a genuine timestamp gap.
+  let stallTimer: ReturnType<typeof setTimeout> | undefined;
+  let repairedAt: number | undefined;
+  function clearStall() {
+    clearTimeout(stallTimer);
+    stallTimer = undefined;
+    repairedAt = undefined;
+  }
+  function checkStall() {
+    stallTimer = undefined;
+    if (disposed || video.paused || video.readyState >= 3 || source.readyState === "closed" || !buffer?.buffered) return;
+    if (buffer.updating || appended >= 0) {
+      stallTimer = setTimeout(checkStall, 350);
+      return;
+    }
+    const time = position();
+    if (repairedAt !== undefined && Math.abs(time - repairedAt) <= SECTION_EDGE) return;
+    const native = timeRanges(buffer.buffered);
+    for (const i of new Set([indexAt(time), indexAt(time + SEEK_LANDING_TOLERANCE)])) {
+      if (!ready.has(i)) continue;
+      const range = ranges[i]!;
+      // Ignore timestamp rounding at either seam, especially a final
+      // video frame ending slightly ahead of its audio.
+      const margin = Math.min(SEEK_LANDING_TOLERANCE, (range.end - range.start) / 2);
+      const probe = toMedia(Math.min(range.end - margin, Math.max(time, range.start) + margin));
+      if (native.some(([a, b]) => a <= probe + SECTION_EDGE && b >= probe - SECTION_EDGE)) continue;
+      ready.delete(i);
+      repairedAt = time;
+      playbackLog("stream decoder-evicted", { id, section: i, t: time, buf: native });
+    }
+    if (repairedAt === time) pump();
+  }
+  function starved() {
+    playbackLog("stream waiting", { id, ...held(), buf: timeRanges(buffer?.buffered), t: video.currentTime });
+    stallTimer ??= setTimeout(checkStall, 350);
+  }
   function dispose() {
     if (disposed) return;
     disposed = true;
     preroll?.finish(new DOMException("The stream closed.", "AbortError"));
     playbackLog("stream close", { id, t: position(), playing: !video.paused });
+    clearStall();
+    video.removeEventListener("playing", clearStall);
+    video.removeEventListener("pause", clearStall);
     video.removeEventListener("waiting", starved);
     clearTimeout(seekTimer);
     clearTimeout(idleTimer);
@@ -666,6 +775,8 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
   for (const event of events) video.addEventListener(event, pump);
   video.addEventListener("error", decodeError);
   video.addEventListener("waiting", starved);
+  video.addEventListener("playing", clearStall);
+  video.addEventListener("pause", clearStall);
   source.addEventListener("sourceopen", open, { once: true });
   video.src = url;
   // Starting a fraction of a second before unprepared footage can play a syllable,
@@ -726,10 +837,6 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
     const newDuration = nextRanges.at(-1)!.end;
     const newMediaDuration = Math.max(0, newDuration - newClockShift);
 
-    // Abort in-flight fetches from the previous version; bump generation so late callbacks are ignored.
-    updateGen++;
-    for (const { abort } of loading.values()) abort.abort();
-    loading.clear();
     failedSections.clear();
 
     const sectionChanged = (r: TimeRange) =>
@@ -781,6 +888,20 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
       if (rBytes) {
         newRecent.set(j, rBytes);
         newRecentBytes += rBytes.byteLength;
+      }
+    }
+
+    // A save elsewhere in the cut can arrive faster than the playhead
+    // renders. Keep exact, unchanged reads and their original priority
+    // tickets on the same media clock, just as we keep their finished bytes.
+    const pendingReads = [...loading];
+    loading.clear();
+    for (const [i, pending] of pendingReads) {
+      const mapped = oldToNew.get(i);
+      if (mapped === undefined) pending.abort.abort();
+      else {
+        pending.index = mapped;
+        loading.set(mapped, pending);
       }
     }
 

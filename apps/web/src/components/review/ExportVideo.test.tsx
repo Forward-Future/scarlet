@@ -10,7 +10,7 @@ import { api } from "../../lib/client";
 import * as linkedDevices from "../../lib/linkedDevices";
 import { rememberDevice } from "../../lib/deviceScope";
 import { desktop } from "../../lib/desktop";
-import { exportFile, restoreLinkedExport, useExports } from "../../lib/exportJobs";
+import { exportFile, exportJobKey, restoreLinkedExport, useExports } from "../../lib/exportJobs";
 import { playbackClock } from "../../lib/format";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { forgetOnScreenErrors } from "../../lib/problemReportStore";
@@ -251,7 +251,7 @@ it.each([true, false])("keeps the chosen computer when retrying a failed linked 
   expect(request.mock.calls[1]![1].export).not.toHaveProperty("path");
   expect(save).toHaveBeenCalledTimes(onHost ? 1 : 0);
   expect(local).toHaveBeenCalledTimes(onHost ? 0 : 1);
-  expect(useExports.getState().jobs[PRJ]).toMatchObject({ phase: "done", path: onHost ? "/Movies/Scarlet Exports/Final (2).mp4" : "/local/Cut.mp4" });
+  expect(useExports.getState().jobs[exportJobKey(PRJ, studio)]).toMatchObject({ phase: "done", path: onHost ? "/Movies/Scarlet Exports/Final (2).mp4" : "/local/Cut.mp4" });
 });
 
 it("keeps cancelling the system dialog separate from dismissing the sheet", async () => {

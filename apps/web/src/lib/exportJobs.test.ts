@@ -7,7 +7,7 @@ import { rememberDevice } from "./deviceScope";
 import { lastLinkedExport, rememberLinkedExport } from "./exportDownload";
 import { pendingExports, rememberExport, type PendingExport } from "./exportRecovery";
 import { desktop } from "./desktop";
-import { exportCounting, exportFailureSeen, exportFile, resumeExports, useExports, videoExport, type ExportFile, type ExportJob } from "./exportJobs";
+import { exportCounting, exportFailureSeen, exportFile, exportJobKey, resumeExports, useExports, videoExport, type ExportFile, type ExportJob } from "./exportJobs";
 import { buildDb, PRJ } from "./mock/fixtures";
 import { useProjectStore, type ProjectData } from "../stores/project";
 import { useUiStore } from "../stores/ui";
@@ -18,7 +18,7 @@ const DESTINATION = { ticket: 4, path: `/Users/me/Movies/${NAME}` };
 let project: ProjectData;
 let render: Render;
 let lines: string[], levels: string[];
-const job = () => useExports.getState().jobs[PRJ];
+const job = (device = "") => useExports.getState().jobs[exportJobKey(PRJ, device)];
 /** What has been logged, the routine lines waiting to be written too. */
 const logged = () => { flushAppLog(); return lines; };
 /** The line saying how an export ended, which says nothing of where the file went. */
@@ -691,6 +691,22 @@ it("cancels an unconfirmed export immediately if the other computer is already b
   expect(pendingExports()).toEqual([]);
 });
 
+it("exports locally while a copy with the same id waits for a linked computer", async () => {
+  const device = "12345678-1234-4123-8123-123456789abc";
+  rememberExport({ ...leftOver("ask"), device });
+  vi.spyOn(api, "exports").mockResolvedValue({ renders: [] });
+  await resumeExports();
+  const remote = job(device);
+  expect(remote?.phase).toBe("interrupted");
+  expect(job()).toBeUndefined();
+  render = { ...render, state: "done", progress: 1 };
+  await exportFile(project, video);
+  expect(job()).toMatchObject({ phase: "done", path: DESTINATION.path });
+  expect(job(device)).toBe(remote);
+  if (remote?.phase === "interrupted") remote.cancel();
+  expect(job()?.phase).toBe("done");
+});
+
 it("follows an approved retry on its own computer even when Scarlet restarts in the library", async () => {
   const device = "12345678-1234-4123-8123-123456789abc";
   const peer = clientForDevice(device);
@@ -701,17 +717,20 @@ it("follows an approved retry on its own computer even when Scarlet restarts in 
   vi.spyOn(peer, "exports").mockResolvedValue({ renders: [] });
   vi.spyOn(peer, "projectHeader").mockResolvedValue({ project: project.project });
   const remoteRequest = vi.spyOn(peer, "requestRender").mockResolvedValue({ render });
+  const poll = vi.spyOn(peer, "render").mockResolvedValue({ render: { ...render, state: "done", progress: 1 } });
   const release = vi.spyOn(peer, "releaseRender").mockResolvedValue();
   await resumeExports();
-  await vi.waitFor(() => expect(job()?.phase).toBe("rendering"));
+  await vi.waitFor(() => expect(job(device)?.phase).toBe("rendering"));
   expect(pendingExports()[0]).toMatchObject({ device, renderId: render.id, mode: "automatic" });
   expect(asked.request).not.toHaveBeenCalled();
   expect(remoteRequest).toHaveBeenCalledTimes(1);
   expect(remoteRequest.mock.calls[0]![1].export).toEqual({ name: NAME, ticket: DESTINATION.ticket });
-  initial.applyEvent({ type: "render.updated", projectId: PRJ, render: { ...render, state: "done", progress: 1 } });
-  await vi.waitFor(() => expect(job()?.phase).toBe("done"));
+  // A different engine can report even the same render id. Only the owning engine may finish this save.
+  initial.applyEvent({ type: "render.updated", projectId: PRJ, render: { ...render, state: "failed" } });
+  await vi.waitFor(() => expect(job(device)?.phase).toBe("done"), { timeout: 2_000 });
+  expect(poll).toHaveBeenCalledWith(render.id);
   expect(asked.save).toHaveBeenCalledExactlyOnceWith(DESTINATION.ticket, peer.renderFileUrl(render.id));
-  expect(videoExport(job())).toEqual({ path: DESTINATION.path, context: fullRenderContext(project.project) });
+  expect(videoExport(job(device))).toEqual({ path: DESTINATION.path, context: fullRenderContext(project.project) });
   expect(lastLinkedExport(device, PRJ)).toBeUndefined();
   expect(release).toHaveBeenCalledExactlyOnceWith(render.id, pending.request.owner);
   expect(pendingExports()).toEqual([]);
@@ -725,8 +744,8 @@ it("keeps the previous host download when a recovered export fails before the pr
   asked.keep.mockRejectedValueOnce("Export destination expired");
   vi.spyOn(api, "exports").mockResolvedValue({ renders: [] });
   await resumeExports();
-  await vi.waitFor(() => expect(job()).toMatchObject({ phase: "failed", recoveryFailed: true }));
-  expect(videoExport(job())).toMatchObject({ path: previous.name, context: previous.context, download: expect.anything() });
+  await vi.waitFor(() => expect(job(device)).toMatchObject({ phase: "failed", recoveryFailed: true }));
+  expect(videoExport(job(device))).toMatchObject({ path: previous.name, context: previous.context, download: expect.anything() });
   expect(lastLinkedExport(device, PRJ)).toEqual(previous);
 });
 
@@ -782,9 +801,9 @@ it("reconciles repeated lost host-save responses without rendering or choosing a
     await resumeExports();
     await vi.advanceTimersByTimeAsync(0);
     expect(hostSave).toHaveBeenCalledOnce();
-    expect(job()?.phase).toBe("interrupted");
+    expect(job(device)?.phase).toBe("interrupted");
     await vi.advanceTimersByTimeAsync(6100);
-    expect(job()).toMatchObject({ phase: "done", path: "Movies/Scarlet Exports/Interview.mp4" });
+    expect(job(device)).toMatchObject({ phase: "done", path: "Movies/Scarlet Exports/Interview.mp4" });
   } finally { vi.useRealTimers(); }
   expect(hostSave).toHaveBeenCalledTimes(5);
   expect(requests.every(url => url.endsWith("/api/devices/exports/" + device))).toBe(true);
@@ -793,7 +812,7 @@ it("reconciles repeated lost host-save responses without rendering or choosing a
   expect(asked.keep).not.toHaveBeenCalled();
   expect(release).toHaveBeenCalledExactlyOnceWith(render.id, pending.request.owner);
   expect(pendingExports()).toEqual([]);
-  const download = videoExport(job())?.download;
+  const download = videoExport(job(device))?.download;
   expect(download).toBeDefined();
   expect(useUiStore.getState().exportNotice).toMatchObject({ device: "Studio", download });
   expect(lastLinkedExport(device, PRJ)).toEqual({ name: "Interview.mp4", context: fullRenderContext(project.project),

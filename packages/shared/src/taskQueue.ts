@@ -8,7 +8,7 @@ export const PENDING_STATES = new Set<string>(["queued", ...IN_PROGRESS_STATES])
 /** Timeline buffer (in seconds) around a targeted spot/range within which concurrent edits may collide. */
 export const SPOT_CONFLICT_MARGIN_S = 5;
 
-export type QueueTask = Pick<Task, "id" | "projectId" | "kind" | "state" | "createdAt" | "resumeRootId" | "queueSequence" | "startsBeforeCalls" | "resumesAfterProjectStop"> & {
+export type QueueTask = Pick<Task, "id" | "projectId" | "kind" | "state" | "createdAt" | "resumeRootId" | "queueSequence" | "heldAfterFailures" | "startsBeforeCalls" | "resumesAfterProjectStop"> & {
   instruction?: string;
   changeIds?: readonly string[];
   context: Pick<Task["context"], "branch" | "changeId" | "threadId" | "cutIndex" | "editIndex" | "time" | "end" | "version" | "mediaId" | "markedRange" | "dialogueOperation" | "dialogueRange" | "message" | "layers">;
@@ -326,7 +326,7 @@ function takeTurns<T extends QueueTask, C extends QueueChange>(
 /** Check whole-video pairs, plus a spot paired with a whole-video request across a pending question.
  *  Two spots already take turns by their locations. A failed check or a known cut cannot prove independence. */
 export function requestsToSort<T extends QueueTask>(tasks: readonly T[]): T[] {
-  const eligible = tasks.filter(task => editsVideo(task) && PENDING_STATES.has(task.state) && !cutsDialogue(task)
+  const eligible = tasks.filter(task => !task.heldAfterFailures && editsVideo(task) && PENDING_STATES.has(task.state) && !cutsDialogue(task)
     && requestTargetKey(task) === undefined
     && (!task.context.layers || (task.context.layers.length > 0 && !task.context.layers.includes("footage"))));
   const spots = new Set(eligible.filter(task => locatedSpot(task)));

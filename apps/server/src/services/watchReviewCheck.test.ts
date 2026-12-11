@@ -6,13 +6,14 @@ import { createProject } from "@scarlet/timeline";
 import { CLOSING_LEFTOVERS_MOST, type ClosingLeftover, type Task } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
-import { localUser } from "../auth.js";
+import { accessToken, localUser } from "../auth.js";
 import { flagEdit, keepEdits, proposeChange, rejectChange } from "./changes.js";
 import * as pictureCuts from "./pictureCuts.js";
 import { hostTaskPrompt, taskPrompt } from "./taskPrompts.js";
 import { appendTaskEvent, completeTask, createTask, saveTask } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
-import { checkWatchReviews, fitCheck, reviewAppliedPass, warmWatchReviewChecks, watchReviewCheckContext } from "./watchReviewCheck.js";
+import { currentProjection } from "./reviewProjection.js";
+import { checkWatchReviews, fitCheck, prepareWatchCompletion, reviewAppliedPass, warmWatchReviewChecks, watchReviewCheckContext } from "./watchReviewCheck.js";
 
 let app: ScarletApp;
 let directory: string;
@@ -748,4 +749,43 @@ it("respects explicitly kept brief-picture ids during final review", () => {
   done(task, "Done");
   const [check] = checks();
   expect(watchReviewCheckContext(ctx, check!).final!.closingCheckLeft).toEqual([]);
+});
+
+it("yields outside the completion lock, then saves 21 findings without projecting their history twice", async () => {
+  const { task, graphicChange } = setupEditWithWatch("none");
+  done(task, "Added a chart.");
+  const check = checks()[0]!;
+  const { ctx } = app;
+  const summary = JSON.stringify(Array.from({ length: 21 }, (_, i) => ({
+    start: 12 + i / 10, end: 14 + i / 10, check: "Inspect detail " + i, changeId: graphicChange.id, spot: 0,
+  })));
+  // Let the edit's independent picture warm-up finish before measuring the check's own history.
+  await new Promise(resolve => setImmediate(resolve));
+  const get = ctx.repos.versions.get.bind(ctx.repos.versions);
+  const pastReads: boolean[] = [];
+  vi.spyOn(ctx.repos.versions, "get").mockImplementation((id, version) => {
+    if (version === graphicChange.fromVersion) pastReads.push(ctx.db.inTransaction);
+    return get(id, version);
+  });
+  let served = false;
+  setImmediate(() => { served = !ctx.db.inTransaction && ctx.repos.tasks.get(check.id)?.state === "queued"; });
+  const result = await app.app.request("/api/tasks/" + check.id + "/complete", {
+    method: "POST", headers: { Authorization: "Bearer " + accessToken(ctx), "Content-Type": "application/json" },
+    body: JSON.stringify({ state: "done", summary }),
+  });
+  expect(result.status).toBe(200);
+  expect(served).toBe(true);
+  expect(ctx.repos.changes.get(graphicChange.id)?.flags).toHaveLength(21);
+  expect(pastReads).toEqual([false]);
+});
+
+it("discards a prepared review when edits are flagged on the same working version before commit", async () => {
+  const { task, graphicChange } = setupEditWithWatch("none");
+  done(task, "Added the chart.");
+  const { ctx } = app;
+  const prepared = await prepareWatchCompletion(ctx, checks()[0]!, "[]");
+  expect(prepared).toBeDefined();
+  expect(currentProjection(ctx, prepared)).toBe(prepared);
+  flagEdit(ctx, projectId, task, { changeId: graphicChange.id, spot: 0, check: "Read the title." });
+  expect(currentProjection(ctx, prepared)).toBeUndefined();
 });

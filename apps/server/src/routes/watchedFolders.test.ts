@@ -1,4 +1,4 @@
-import { appendFileSync, copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TASK_HEADER, type WatchedFolder } from "@scarlet/shared";
@@ -158,6 +158,37 @@ it("recovers arrivals while closed, deduplicates approved imports per project, a
   expect((await list())[0]?.results).toHaveLength(2);
 });
 
+it.each(["current", "older"])("imports the original watched recording after Locate in a %s build points its item at another take", async build => {
+  await add();
+  drop("first.wav");
+  await scan();
+  await scan();
+  await vi.waitFor(() => expect(media()[0]?.status).toBe("ready"));
+  const first = media()[0]!;
+  const other = join(root, "other.wav");
+  await ffmpeg(["-f", "lavfi", "-i", "sine=f=880:d=0.3", "-y", other]);
+  const moved = await call(`/projects/${project}/media/${first.id}/relink`, "PUT", { path: other });
+  expect(moved.status, await moved.clone().text()).toBe(200);
+  expect(media()[0]!.hash).not.toEqual(first.hash);
+  expect(media()[0]!.importId).not.toBe(first.importId);
+  if (build === "older") app.ctx.repos.projects.putMedia(project, { ...media()[0]!, importId: first.importId }, "ready");
+  const original = () => call(`/projects/${project}/media/import-local`, "POST", { path: join(folder, "first.wav") }, desktop);
+  const importing = original();
+  const prompt = await vi.waitFor(async () => {
+    const body = await (await call("/media-import-access")).json() as { pending: { id: string }[] };
+    expect(body.pending).toHaveLength(1);
+    return body.pending[0]!;
+  });
+  await call("/media-import-access/requests/" + prompt.id, "POST", { decision: "folder" });
+  const result = await importing;
+  expect(result.status).toBe(201);
+  const added = (await result.json()).media;
+  expect(added.id).not.toBe(first.id);
+  await vi.waitFor(() => expect(app.ctx.repos.projects.getMedia(added.id)?.hash).toBe(first.hash));
+  expect((await (await original()).json()).media.id).toBe(added.id);
+  expect(media()).toHaveLength(2);
+});
+
 it.skipIf(process.platform === "win32")("refuses redirected folders and ignores links, including a swap after the first observation", async () => {
   const alias = join(root, "alias");
   symlinkSync(folder, alias, "dir");
@@ -278,6 +309,37 @@ it("reports a later preparation failure without exposing decoder details", async
   expect(result?.error).toMatch(/import/);
   expect(result?.mediaId).toBeUndefined();
   expect(JSON.stringify(result)).not.toContain(root);
+});
+
+it("retries only a changed file after a late failure, even across a restart", async () => {
+  await add();
+  drop("later.wav");
+  await scan();
+  await scan();
+  await vi.waitFor(() => expect(media()[0]?.status).toBe("ready"));
+  const first = media()[0]!;
+  await app.ctx.close();
+  open();
+  const failed = app.ctx.repos.projects.putMedia(project, first, "failed");
+  app.ctx.bus.publish({ type: "media.updated", projectId: project, media: failed });
+  expect((await list())[0]?.results[0]?.error).toMatch(/import/);
+  await scan(65_000);
+  await scan();
+  expect((await list())[0]?.results).toHaveLength(1);
+  const path = join(folder, "later.wav");
+  const before = statSync(path, { bigint: true });
+  const corrected = join(root, "corrected.wav");
+  await ffmpeg(["-f", "lavfi", "-i", "sine=f=990:d=0.6", "-y", corrected]);
+  writeFileSync(path, readFileSync(corrected));
+  expect(statSync(path, { bigint: true }).ino).toBe(before.ino);
+  await scan(65_000);
+  expect(media()).toHaveLength(1);
+  await scan();
+  await vi.waitFor(() => expect(media().find(m => m.id !== first.id)).toMatchObject({ status: "ready", duration: 0.6 }));
+  await scan(65_000);
+  await scan();
+  expect((await list())[0]?.results).toHaveLength(2);
+  expect(media()).toHaveLength(2);
 });
 
 it("shuts down during a probe and retries the unfinished arrival on restart", async () => {

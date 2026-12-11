@@ -1472,7 +1472,7 @@ it("shares the initial edit-list request between the chat and timeline and refre
   earlierRequestOnly();
   const read = vi.mocked(api.threadEdits);
   await showFolded();
-  expect(read).toHaveBeenCalledExactlyOnceWith(PRJ, threadWith("chg_approved_2").id);
+  expect(read).toHaveBeenCalledExactlyOnceWith(PRJ, threadWith("chg_approved_2").id, "list");
   await headMoves("updated-head");
   expect(read).toHaveBeenCalledTimes(2);
 });

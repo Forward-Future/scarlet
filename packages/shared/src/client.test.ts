@@ -357,6 +357,17 @@ describe("a query", () => {
     expect(await paths(c => c.diff("p1", "draft 1", "v2"))).toEqual(["/projects/p1/versions/draft%201/diff/v2"]);
   });
 
+  it("distinguishes deferred preview work from a cache hit or ordinary fallback", async () => {
+    const headers = { "X-Scarlet-Playback-Deferred": "1" };
+    const signal = new AbortController().signal;
+    const skipped = engine(() => new Response(null, { status: 204, headers })).client;
+    await expect(skipped.preparePlayback("p", "v", [1], signal)).rejects.toMatchObject({ code: "playback_deferred" });
+    const busy = engine(() => new Response("{}", { status: 409, headers })).client;
+    await expect(busy.cutPlaybackFile("p", "v", { start: 1, end: 2 }, signal)).rejects.toMatchObject({ code: "playback_deferred" });
+    const ready = engine(() => new Response(null, { status: 204 })).client;
+    await expect(ready.preparePlayback("p", "v", [1], signal)).resolves.toBeUndefined();
+  });
+
   it("opens the prepared review MP4 using the returned timeline boundaries", async () => {
     const { client, calls } = engine(() => json({ renderId: "r1", start: 4, end: 8 }));
     expect(await client.cutPlaybackFile("p1", "draft 1", { start: 4.01, end: 7.99 }, new AbortController().signal))
