@@ -2010,6 +2010,29 @@ it.each(["inspection", "card"])("lets an opened cut share a paused inspection wh
   expect(inspect).toHaveBeenCalledOnce();
 });
 
+it.each(["running", "queued"] as const)("keeps a lost engine's %s export queued through a small memory rebound", async state => {
+  const { ctx } = workspace;
+  const limits = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true });
+  const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, file) => { writeFileSync(file, "export"); });
+  const render = ctx.renders.request({ ...section(), kind: "export", range: null }, crypto.randomUUID(), { ticket: 1, name: "Export.mp4" });
+  // Restore the row as a killed engine left it, with the process id this engine inherited.
+  ctx.renders.cancel(render.id);
+  ctx.repos.renders.put({ ...render, state });
+  ctx.renders.recover(true);
+  limits.mockReturnValue({ concurrency: 2, burst: 0, lowMemory: true });
+  ctx.renders.onMemoryChange();
+  ctx.renders.recover();
+  await settle();
+  expect(encode).not.toHaveBeenCalled();
+  expect(ctx.repos.renders.get(render.id)?.state).toBe("queued");
+  if (state === "queued") ctx.renders.cancel(render.id);
+  limits.mockReturnValue({ concurrency: 4, burst: 1, lowMemory: false });
+  ctx.renders.onMemoryChange();
+  await settle();
+  expect(encode).toHaveBeenCalledTimes(state === "queued" ? 0 : 1);
+  expect(ctx.repos.renders.get(render.id)?.state).toBe(state === "queued" ? "cancelled" : "done");
+});
+
 it.each(["memory", "disk"])("requeues an active export once when %s runs out, then finishes it under its original ID", async resource => {
   const { ctx } = workspace;
   let critical = false;

@@ -482,7 +482,7 @@ async function extractLearnKeyFrames(ctx: Ctx, filePath: string, frameDir: strin
     for (const [index, target] of pending) {
       if (signal.aborted) return;
       try {
-        const buf = await lane.run(() => ctx.render.extractFrame(filePath, target.time, { width: 1280, signal }),
+        const buf = await lane.run(signal => ctx.render.extractFrame(filePath, target.time, { width: 1280, signal }),
           { priority: "background", signal });
         if (signal.aborted) return;
         const id = newId("lf");
@@ -502,7 +502,8 @@ async function prepareLearnVideo(ctx: Ctx, learnId: string, videoId: string, fil
   const signal = ctx.shutdown;
   const started = Date.now();
   try {
-    const probed = await ctx.render.probeMedia(filePath, signal);
+    const lane = pictureLane(ctx);
+    const probed = await lane.run(signal => ctx.render.probeMedia(filePath, signal), { priority: "background", signal });
     const duration = probed.duration ?? 0;
     const info = await stat(filePath).catch(() => null);
     const hasAudio = probed.hasAudio;
@@ -516,7 +517,8 @@ async function prepareLearnVideo(ctx: Ctx, learnId: string, videoId: string, fil
       posterUpdatedAt = existingPoster.mtime.toISOString();
     } else {
       try {
-        const posterBuf = await ctx.render.extractFrame(filePath, posterTime, { width: 640, signal });
+        const posterBuf = await lane.run(signal => ctx.render.extractFrame(filePath, posterTime, { width: 640, signal }),
+          { priority: "background", signal });
         await writeFile(posterPath, posterBuf, { mode: 0o600 });
         posterUpdatedAt = now();
       } catch {
@@ -526,7 +528,11 @@ async function prepareLearnVideo(ctx: Ctx, learnId: string, videoId: string, fil
     if (signal.aborted) return;
 
     // 2. Deterministic measurements + scene cut timestamps
-    const { measurements, sceneTimes } = await measureReferenceVideo(filePath, duration, hasAudio, signal);
+    const { measurements, sceneTimes } = await lane.run(async signal => {
+      const measured = await measureReferenceVideo(filePath, duration, hasAudio, signal);
+      signal.throwIfAborted();
+      return measured;
+    }, { priority: "background", signal });
     if (signal.aborted) return;
 
     // 3. Smart key frames (for agent & Compare view)
@@ -831,7 +837,8 @@ export async function extractLearnVideoFrame(
 ): Promise<Buffer> {
   const file = await resolveLearnVideoSource(ctx, learnId, videoId);
   const clampedWidth = Math.max(160, Math.min(1920, Math.round(width)));
-  return ctx.render.extractFrame(file, Math.max(0, time), { width: clampedWidth, signal });
+  return pictureLane(ctx).run(signal => ctx.render.extractFrame(file, Math.max(0, time), { width: clampedWidth, signal }),
+    { signal, thumbnail: true });
 }
 
 export async function extractLearnVideoClip(
@@ -877,7 +884,7 @@ export async function extractLearnVideoClip(
       "-y",
       out,
     ];
-    await ffmpeg(args, { signal });
+    await pictureLane(ctx).run(signal => ffmpeg(args, { signal }), { signal });
     return await readFile(out);
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);

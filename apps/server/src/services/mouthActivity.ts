@@ -128,11 +128,11 @@ export async function mouthActivity(
     const measuredStretches: Array<{ from: number; to: number; values: number[] }> = [];
     for (const s of clamped) {
       signal?.throwIfAborted();
-      const motion = await pictureLane(ctx).run(async () => {
+      const motion = await pictureLane(ctx).run(async signal => {
         try {
           return await mouthMotion(file, { start: s.from, end: s.to }, { box: mouth satisfies CropBox, width, height, fps, decoder, signal });
         } catch (err) {
-          signal?.throwIfAborted();
+          signal.throwIfAborted();
           if (!decoder) throw err;
           fellBack(ctx)(`mouth:${media.id}`, `[media] mouth-activity id=${logId(media.id)} measured on the CPU after the ${decoder} decoder failed: ${clip(err instanceof Error ? err.message : String(err))}`);
           return await mouthMotion(file, { start: s.from, end: s.to }, { box: mouth satisfies CropBox, width, height, fps, signal });

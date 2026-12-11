@@ -4,6 +4,7 @@ import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { badRequest, notFound } from "../errors.js";
 import { AnalysisCache } from "../services/analysisCache.js";
+import { pictureLane } from "../services/pictureWork.js";
 import { ALL_CACHE_SCOPES, claimProjectCache, clearClaimedCache, libraryDisk, missingSource, storageProjects, validateSelection } from "../services/storage.js";
 import { libraryMedia } from "../services/libraryMedia.js";
 import { purgeDate, removeTrashed } from "../services/trash.js";
@@ -39,7 +40,8 @@ export function storageRoutes(ctx: Ctx) {
     try {
       const bytes = await folderThumbs.get(
         key,
-        signal => ctx.render.extractFrame(video.path, t, { width: w, format: "jpeg", signal }),
+        signal => pictureLane(ctx).run(active => ctx.render.extractFrame(video.path, t, { width: w, format: "jpeg", signal: active }),
+          { signal, thumbnail: true }),
         { signal: c.req.raw.signal },
       );
       return new Response(new Uint8Array(bytes), {

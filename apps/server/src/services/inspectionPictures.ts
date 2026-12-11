@@ -30,7 +30,7 @@ async function readBlock(project: Project, timeline: Timeline, mediaRoot: string
     ? `split[measure][tiles];[measure]${measure},nullsink;[tiles]${select ? `select='${select}',` : ""}${sheetScale},pad=320:180:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p`
     : measure;
   const graph = await buildFilterGraph(project, timeline, { start: origin / fps, end: end / fps }, {
-    ...inputs, mediaRoot, pictureOnly: true, pictureFilter, height, width: project.settings.width * height / project.settings.height,
+    ...inputs, mediaRoot, signal, pictureOnly: true, pictureFilter, height, width: project.settings.width * height / project.settings.height,
   });
   try {
     const output = pixels ? ["-fps_mode", "passthrough", "-threads", "1", "-f", "rawvideo", "pipe:1"] : ["-f", "null", "-"];
@@ -92,7 +92,7 @@ export function inspectionPictures(ctx: Ctx) {
       if (file) {
         try {
           const origin = cached.range?.start ?? 0;
-          return await pictureLane(ctx).run(() =>
+          return await pictureLane(ctx).run(signal =>
             contactSheet(file, { start: range.start - origin, end: range.end - origin }, { origin, fps, count, mode, focus, signal }), { signal });
         } catch (error) {
           // A missing or damaged preview can be sampled from the original cut.
@@ -107,16 +107,17 @@ export function inspectionPictures(ctx: Ctx) {
       const lutRoots = ctx.paths.lutRoots;
       const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
       const chromePath = ctx.options.env?.SCARLET_CHROME || undefined;
-      const inputs: Inputs = { pictureSource: previewPictures(mediaRoot), decoder: await pictureDecoder(accel), lutRoots, fontDirs, chromePath };
+      const decoder = await pictureDecoder(accel);
       // Each decode takes its turn in the engine's picture lane, on the GPU when there is one.
       const lane = pictureLane(ctx);
       async function read<T>(demand: AbortSignal, fn: (inputs: Inputs, signal: AbortSignal) => Promise<T>) {
         const active = AbortSignal.any([projectSignal, demand]);
-        try { return await lane.run(() => fn(inputs, active), { signal: active }); }
+        try { return await lane.run(signal =>
+          fn({ pictureSource: previewPictures(mediaRoot, { signal }), decoder, lutRoots, fontDirs, chromePath }, signal), { signal: active }); }
         catch (error) {
           active.throwIfAborted();
           retried("pictures", `[inspection] reading ${timeline.version} again from the originals on the CPU: ${clip((error as Error).message, 300)}`);
-          return lane.run(() => fn({ lutRoots, fontDirs, chromePath }, active), { signal: active });
+          return lane.run(signal => fn({ lutRoots, fontDirs, chromePath }, signal), { signal: active });
         }
       }
       const changes = new Set<number>();
@@ -162,7 +163,7 @@ export function inspectionPictures(ctx: Ctx) {
         : await Promise.all(indices.map(i => stills.get(JSON.stringify([identity, i]), demand => ctx.track(read(demand, (options, active) =>
           renderTimelineFrame(project, timeline, { start: i / fps, end: (i + 1) / fps }, mediaRoot, active, 320,
             { ...options, decoder: timelinePreviewDecoder(accel, options.decoder) })), project.id), { signal })));
-      const sheet = await packSheet(frames, indices.map(i => i / fps), raw, signal);
+      const sheet = await lane.run(signal => packSheet(frames, indices.map(i => i / fps), raw, signal), { signal });
       return { ...sheet, changedFrames: activity ? changes.size : undefined };
     })(), project.id), { signal: subscriber });
     if (identity !== await inspectionKey()) throw new Error("Timeline inputs changed during inspection.");

@@ -294,7 +294,10 @@ export async function withFrames<T>(ctx: Ctx, media: VideoMedia, file: string, n
   frames: { start: number; end: number; fps: number; width: number; height: number; signal: AbortSignal; batch?: number; fromCopy?: boolean; background?: boolean },
   keep: (at: number, rgb: Buffer) => boolean, use: (path: string, times: number[]) => Promise<T>): Promise<T[]> {
   const { start, end, fps, width, height, signal, batch = Infinity } = frames;
-  const copy = frames.fromCopy ? await previewCopyByTime(ctx.paths.media(media.projectId), media, height, signal).catch((error: unknown) => {
+  const lane = pictureLane(ctx);
+  const priority = frames.background ? "background" : false;
+  const copy = frames.fromCopy ? await lane.run(active => previewCopyByTime(ctx.paths.media(media.projectId), media, height, active),
+    { signal, priority }).catch((error: unknown) => {
     // Asked for with each reading of the recording, so a copy that can't be looked up is logged once a minute.
     if (!signal.aborted) copyFailures(ctx)(`${name}\0${media.id}`, `[${name}] ${media.id}: its preview copy couldn’t be looked up, the original is read: ${clip(errorMessage(error))}`);
     return undefined;
@@ -322,6 +325,9 @@ export async function withFrames<T>(ctx: Ctx, media: VideoMedia, file: string, n
   };
   let delivered = 0;
   const onFrame = async (i: number, rgb: Buffer) => {
+    // A pressure interruption restarts at the same decode boundary. Don't feed a detector or an open
+    // batch the same frames twice. Seeking directly to the next time can shift samples after a gap.
+    if (i < delivered) return;
     delivered = i + 1;
     const at = start + i / fps;
     if (!keep(at, rgb)) return;
@@ -339,21 +345,21 @@ export async function withFrames<T>(ctx: Ctx, media: VideoMedia, file: string, n
   const onFallback = (reason: string) => ctx.log(`[${name}] ${media.id}: ${reason}`);
   // The copy's clock runs `copy.start` seconds behind the source; a frame's second stays the source's. The copy is small
   // enough for the CPU, and an HDR original's is already tone-mapped.
-  const fromCopy = copy && (() => screenFrames(copy.file, { start: start - copy.start, end: end - copy.start }, { fps, width, height, signal, onFallback }, onFrame));
-  const fromOriginal = () => screenFrames(file, { start, end }, { fps, width, height, decoder, hdr: media.color?.hdr, sdrLook: media.color?.sdrLook, signal, onFallback }, onFrame);
+  let useCopy = !!copy;
   try {
-    await pictureLane(ctx).run(async () => {
-      if (fromCopy) {
-        try { return await fromCopy(); }
+    await lane.run(async signal => {
+      if (copy && useCopy) {
+        try { return await screenFrames(copy.file, { start: start - copy.start, end: end - copy.start }, { fps, width, height, signal, onFallback }, onFrame); }
         catch (error) {
           // Frames already handed over stay handed over: the original is read only when the copy gave none.
           signal.throwIfAborted();
           if (delivered) throw error;
+          useCopy = false;
           onFallback(`its preview copy could not be read (${error instanceof Error ? error.message : String(error)}); read the original.`);
         }
       }
-      return fromOriginal();
-    }, { signal, priority: frames.background ? "background" : false });
+      return screenFrames(file, { start, end }, { fps, width, height, decoder, hdr: media.color?.hdr, sdrLook: media.color?.sdrLook, signal, onFallback }, onFrame);
+    }, { signal, priority });
     await close();
     return await Promise.all(handed);
   } finally {

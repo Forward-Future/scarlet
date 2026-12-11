@@ -379,12 +379,16 @@ export function mediaRoutes(ctx: Ctx) {
     const project = requireProjectHeader(ctx, c.req.param("id"));
     const { path } = await jsonBody(c, z.object({ path: z.string() }));
     if (!isAbsolute(path) || !(await stat(path).catch(() => null))?.isFile()) throw notFound("source file");
-    const probed = await ctx.render.probeMedia(path, c.req.raw.signal).catch(error => {
-      if (!c.req.raw.signal.aborted) ctx.log(`[media] import_frame project=${logId(project.id)}: couldn't read the original's colour, showing it without HDR tone mapping: ${clip((error as Error)?.message ?? String(error))}`);
-      return undefined;
-    });
-    const indexedMp4 = probed && await indexedFrameInput(path, probed, c.req.raw.signal);
-    const jpeg = await ctx.render.extractFrame(path, 0, { width: 960, signal: c.req.raw.signal, hdr: probed?.color?.hdr, sdrLook: probed?.color?.sdrLook, log: logConversionOf(probed?.color), indexedMp4, fps: probed?.fps });
+    const stop = AbortSignal.any([c.req.raw.signal, ctx.projectSignal(project.id)]);
+    const jpeg = await ctx.track(pictureLane(ctx).run(async signal => {
+      const probed = await ctx.render.probeMedia(path, signal).catch(error => {
+        signal.throwIfAborted();
+        ctx.log(`[media] import_frame project=${logId(project.id)}: couldn't read the original's colour, showing it without HDR tone mapping: ${clip((error as Error)?.message ?? String(error))}`);
+        return undefined;
+      });
+      const indexedMp4 = probed && await indexedFrameInput(path, probed, signal);
+      return ctx.render.extractFrame(path, 0, { width: 960, signal, hdr: probed?.color?.hdr, sdrLook: probed?.color?.sdrLook, log: logConversionOf(probed?.color), indexedMp4, fps: probed?.fps });
+    }, { signal: stop, thumbnail: true }), project.id);
     return new Response(new Uint8Array(jpeg), { headers: { "Content-Type": "image/jpeg", "Cache-Control": "no-store" } });
   });
 
@@ -847,11 +851,13 @@ export function mediaRoutes(ctx: Ctx) {
     const grid = c.req.query("grid") === "1" && media.width && media.height ? { width: media.width, height: media.height } : undefined;
     // A file imported before Scarlet read colour has it read here: an HDR original's frame is tone-mapped to SDR, and a
     // camera Log one's converted to ordinary colour, from the original or its preview copy, which is as shot.
-    const color = media.color ?? (await ctx.render.probeMedia(file).catch(error => {
+    const priority = framePriority(c.req.query("priority"));
+    const color = media.color ?? (await pictureLane(ctx).run(signal => ctx.render.probeMedia(file, signal).catch(error => {
+      signal.throwIfAborted();
       // Asked again with every scrub of an older import, so once a minute per file.
       frameFallback(`color/${media.id}`, `[media] color_probe_failed media=${logId(media.id)} project=${logId(media.projectId)}, frames shown without HDR tone mapping: ${clip((error as Error)?.message ?? String(error))}`);
       return undefined;
-    }))?.color;
+    }), { signal: AbortSignal.any([c.req.raw.signal, ctx.projectSignal(media.projectId)]), priority, thumbnail: true }))?.color;
     const hdr = color?.hdr;
     const sdrLook = color?.sdrLook;
     const log = still ? undefined : logConversionOf(color);
@@ -882,7 +888,6 @@ export function mediaRoutes(ctx: Ctx) {
       return ctx.render.extractFrame(file, t, { width: w, native, format, signal, indexedMp4, decoder, area, grid, fps: media.fps, hdr, sdrLook, log, lut, still });
     };
     // Frames share the engine’s picture lane with contact sheets. The editor’s own requests go first, then the timeline’s.
-    const priority = framePriority(c.req.query("priority"));
     // The editor is looking at a source's pictures: background work yields meanwhile (editorFirst.ts), as for a cut's.
     if (priority === true) editorFirst.touch();
     // An HDR frame is tone-mapped on the CPU, as a Log one is converted, and a still has no video to hand to a Mac's media engine.

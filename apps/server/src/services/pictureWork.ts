@@ -1,6 +1,8 @@
 import { availableParallelism } from "node:os";
 import type { Ctx } from "../context.js";
+import { HttpError } from "../errors.js";
 import { AnalysisCache } from "./analysisCache.js";
+import { effectiveRenderLimits, type RenderLimits } from "./machine.js";
 import { logElapsed, logRender, resolveVideoEncoder, type HwAccel } from "@scarlet/render";
 // Whether the machine is too busy to give a CPU decode its cores. The renderer asks it too, for the editor's own pictures.
 export { machineBusy } from "@scarlet/render";
@@ -71,9 +73,7 @@ export class FrameCache {
     try {
       const response = this.frames.get(key, shared => {
         const stop = AbortSignal.any([shared, ctx.projectSignal(projectId)]);
-        // If every previous reader left in this turn, its aborted worker has already lost its place.
-        demand.priority = wanted(demand);
-        return ctx.track(pictureLane(ctx).run(() => decode(stop, demand.priority), { demand, signal: stop, gpu }), projectId);
+        return ctx.track(pictureLane(ctx).run(signal => decode(signal, demand.priority), { demand, signal: stop, gpu }), projectId);
       }, { signal });
       // Lower a queued frame synchronously when its last interactive reader leaves.
       signal.addEventListener("abort", update, { once: true });
@@ -87,11 +87,24 @@ export class FrameCache {
   }
 }
 
+interface PictureOptions {
+  priority?: LanePriority;
+  signal?: AbortSignal;
+  gpu?: boolean;
+  demand?: FrameDemand;
+  /** A polling caller can return "preparing" immediately instead of holding its connection. */
+  defer?: Error;
+  /** Plain thumbnail requests have no client-side limit on how many connections they can hold. */
+  thumbnail?: boolean;
+}
+
 export class PictureLane {
   private active = 0;
+  private activeEditor = 0;
+  private pressure = new AbortController();
   /** The agent's decodes let in past `slots` while the editor looks, each on the GPU (`frameDecoder`). */
   private extraActive = 0;
-  private readonly waiting: Array<{ rank: number; gpu: boolean; start(extra: boolean): void }> = [];
+  private readonly waiting: Array<{ rank: number; gpu: boolean; start(extra: boolean): void; pause(low: boolean): void }> = [];
   private editorRunning = 0;
   private editorLast = -Infinity;
 
@@ -100,9 +113,25 @@ export class PictureLane {
    * scrubbed to waited two minutes for a slot, each held by a long decode for a pass, and the window's other requests
    * waited behind it.
    */
-  constructor(readonly slots: number, readonly reserved = 1, private readonly now = () => performance.now()) {}
+  constructor(readonly slots: number, readonly reserved = 1, private readonly now = () => performance.now(),
+    private readonly limits?: () => RenderLimits, private readonly shutdown?: AbortSignal) {}
 
-  private room(rank: number) { return this.active < this.slots + (rank >= 2 ? this.reserved : 0); }
+  private room(rank: number, low: boolean) {
+    if (low) return rank >= 2 && !this.activeEditor && this.active < this.slots + this.reserved;
+    return this.active < this.slots + (rank >= 2 ? this.reserved : 0);
+  }
+
+  memoryChanged(limits: RenderLimits) {
+    // Only interrupt a running decoder at critical pressure. Keep the slot until it actually stops.
+    if (limits.criticalMemory) this.pressure.abort();
+    else if (this.pressure.signal.aborted) this.pressure = new AbortController();
+    this.admit(limits.lowMemory);
+  }
+
+  private paused() {
+    // A critical stop is renewed only by the resource monitor, even if a direct reading rebounds first.
+    return this.pressure.signal.aborted || !!this.limits?.().lowMemory;
+  }
 
   /**
    * Room past the slots for one agent's decode that goes to the GPU while the editor looks. Each takes a little longer
@@ -125,8 +154,19 @@ export class PictureLane {
    * `gpu`: the job decodes on the GPU while the editor looks, so it may then run past the slots. Only a job that checks
    * `editorLooking()` as it starts and goes to the GPU when it holds should say so.
    */
-  async run<T>(job: () => Promise<T>, options: { priority?: LanePriority; signal?: AbortSignal; gpu?: boolean; demand?: FrameDemand } = {}): Promise<T> {
-    const { signal, demand } = options;
+  async run<T>(job: (signal: AbortSignal) => Promise<T>, options: PictureOptions = {}): Promise<T> {
+    const signal = this.shutdown && options.signal ? AbortSignal.any([this.shutdown, options.signal]) : this.shutdown ?? options.signal;
+    // The caller owns the request. Each attempt gets a fresh signal and may be restarted from the same input.
+    for (;;) {
+      signal?.throwIfAborted();
+      const result = await this.turn(job, options, signal);
+      if (result) return result.value;
+    }
+  }
+
+  private async turn<T>(job: (signal: AbortSignal) => Promise<T>, options: PictureOptions, signal?: AbortSignal) {
+    const { demand } = options;
+    if (demand) demand.priority = wanted(demand);
     const turn = { rank: rankOf(demand?.priority ?? options.priority), gpu: !!options.gpu };
     signal?.throwIfAborted();
     const asked = this.now();
@@ -139,15 +179,33 @@ export class PictureLane {
     // Undefined if the caller leaves while queued. An admitted job always releases its slot.
     let extra: boolean | undefined;
     try {
-      if (this.room(turn.rank)) { this.active++; extra = false; }
-      else if (this.extraRoom(turn.gpu && turn.rank === 0)) { this.extraActive++; extra = true; }
-      else extra = await this.wait(turn, signal, demand);
+      const low = this.paused();
+      if (this.room(turn.rank, low)) {
+        this.active++;
+        if (turn.rank >= 2) this.activeEditor++;
+        extra = false;
+      } else if (!low && this.extraRoom(turn.gpu && turn.rank === 0)) { this.extraActive++; extra = true; }
+      else {
+        extra = await this.wait(turn, signal, options, low);
+        // The sample may have changed after we reserved a slot but before this continuation.
+        if (turn.rank < 2 && this.paused()) return;
+      }
       signal?.throwIfAborted();
+      const pressure = turn.rank < 2 ? this.pressure.signal : undefined;
+      const active = pressure && signal ? AbortSignal.any([pressure, signal]) : pressure ?? signal ?? new AbortController().signal;
       started = this.now();
-      return await job();
+      try {
+        return { value: await job(active) };
+      } catch (error) {
+        // The renderer throws its own AbortError when it stops FFmpeg. A real decoder fault can
+        // race either kind of stop and must still reach the caller.
+        if (!pressure?.aborted || signal?.aborted) throw error;
+        if (error !== pressure.reason && !(error instanceof Error && error.name === "AbortError")) throw error;
+      }
     } finally {
       if (turn.rank >= 2) { this.editorRunning--; this.editorLast = this.now(); }
       if (extra !== undefined) {
+        if (turn.rank >= 2) this.activeEditor--;
         if (extra) this.extraActive--; else this.active--;
         this.admit();
       }
@@ -160,22 +218,35 @@ export class PictureLane {
     }
   }
 
-  private wait(turn: { rank: number; gpu: boolean }, signal?: AbortSignal, demand?: FrameDemand) {
+  private wait(turn: { rank: number; gpu: boolean }, signal: AbortSignal | undefined, options: PictureOptions, low: boolean) {
+    const { demand, defer, thumbnail } = options;
     return new Promise<boolean>((resolve, reject) => {
+      let timeout: NodeJS.Timeout | undefined;
+      const clean = () => {
+        clearTimeout(timeout);
+        if (demand) demand.changed = undefined;
+        signal?.removeEventListener("abort", cancel);
+      };
       const entry = {
         get rank() { return turn.rank; },
         get gpu() { return turn.gpu && turn.rank === 0; },
-        start: (past: boolean) => {
-          if (demand) demand.changed = undefined;
-          signal?.removeEventListener("abort", cancel);
-          resolve(past);
+        start: (past: boolean) => { clean(); resolve(past); },
+        pause: (paused: boolean) => {
+          // The timeline shares its priority with review cards. Let its usual two stills wait for recovery,
+          // but don't let a grid of pictures occupy every connection the editor needs to reach the engine.
+          const kept = turn.rank === 1 && demand?.readers.size === 1 && this.waiting.indexOf(entry) < 2;
+          if (!paused || turn.rank >= 2 || kept) { clearTimeout(timeout); timeout = undefined; return; }
+          if (defer) return leave(defer);
+          if (thumbnail || demand) timeout ??= setTimeout(() =>
+            leave(new HttpError(503, "low_memory", "Waiting for memory to load pictures. Try again shortly.")), 2_500);
         },
       };
-      const cancel = () => {
-        if (demand) demand.changed = undefined;
+      const leave = (reason: unknown) => {
+        clean();
         this.waiting.splice(this.waiting.indexOf(entry), 1);
-        reject(signal!.reason);
+        reject(reason);
       };
+      const cancel = () => leave(signal!.reason);
       // Keep FIFO order within each priority, including when a shared request changes priority.
       const insert = () => {
         const index = this.waiting.findIndex(w => w.rank < turn.rank);
@@ -184,7 +255,7 @@ export class PictureLane {
       insert();
       if (demand) demand.changed = () => {
         const next = wanted(demand);
-        if (next === demand.priority) return;
+        if (next === demand.priority) { entry.pause(this.paused()); return; }
         this.waiting.splice(this.waiting.indexOf(entry), 1);
         if (turn.rank >= 2) { this.editorRunning--; this.editorLast = this.now(); }
         demand.priority = next;
@@ -194,15 +265,22 @@ export class PictureLane {
         this.admit();
       };
       signal?.addEventListener("abort", cancel, { once: true });
+      entry.pause(low);
     });
   }
 
   /** Start what has room: the editor's while any slot is free, the others' while one of their own is, then GPU decodes past them. */
-  private admit() {
-    for (let index; (index = this.waiting.findIndex(w => this.room(w.rank))) >= 0;) {
+  private admit(paused?: boolean) {
+    if (this.shutdown?.aborted || !this.waiting.length) return;
+    const low = paused ?? this.paused();
+    // Deferring a polling reader removes it from the line.
+    for (const w of [...this.waiting]) w.pause(low);
+    for (let index; (index = this.waiting.findIndex(w => this.room(w.rank, low))) >= 0;) {
       this.active++;
+      if (this.waiting[index]!.rank >= 2) this.activeEditor++;
       this.waiting.splice(index, 1)[0]!.start(false);
     }
+    if (low) return;
     for (let index; (index = this.waiting.findIndex(w => this.extraRoom(w.gpu))) >= 0;) {
       this.extraActive++;
       this.waiting.splice(index, 1)[0]!.start(true);
@@ -220,9 +298,17 @@ const lanes = new Map<string, PictureLane>();
  * 24 frames spread over a 58-minute 4K recording took 3.1 s two at a time and 2.5 s three at a time on 18 cores
  * (2026-11-14).
  */
-export function pictureLane(ctx: { paths: { root: string } }): PictureLane {
-  let lane = lanes.get(ctx.paths.root);
-  if (!lane) lanes.set(ctx.paths.root, lane = new PictureLane(Math.max(2, Math.min(4, Math.floor(availableParallelism() / 6)))));
+export function pictureLane(ctx: { paths: { root: string } } & Partial<Pick<Ctx, "settings" | "shutdown">>): PictureLane {
+  const { root } = ctx.paths;
+  let lane = lanes.get(root);
+  if (!lane) {
+    // Only the machine readings affect low/critical memory. Avoid reading the settings database for every frame.
+    const render = ctx.settings?.().render;
+    lane = new PictureLane(Math.max(2, Math.min(4, Math.floor(availableParallelism() / 6))), 1, undefined,
+      render && (() => effectiveRenderLimits({ render })), ctx.shutdown);
+    lanes.set(root, lane);
+    ctx.shutdown?.addEventListener("abort", () => lanes.delete(root), { once: true });
+  }
   return lane;
 }
 

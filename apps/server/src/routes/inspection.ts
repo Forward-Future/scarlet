@@ -105,20 +105,23 @@ export function inspectionRoutes(ctx: Ctx) {
 
   // Sheet tiles are at most 320x180 and activity compares 192x108 frames, so a source's verified
   // preview copy shows what its original would, decoding about six times faster than 4K.
-  async function sourcePicture(project: Pick<Project, "id">, media: MediaAsset, range: TimeRange, mode: WindowOptions["mode"]) {
+  async function sourcePicture(project: Pick<Project, "id">, media: MediaAsset, range: TimeRange, mode: WindowOptions["mode"], signal: AbortSignal) {
     const height = Math.min(Math.max(mode === "activity" ? 540 : 180, ctx.settings().render.previewHeight), media.height ?? 0);
     if (!height) return;
     const root = ctx.paths.media(project.id);
     // A sheet's tiles and a window's activity are pictures at their times, so a recording without a steady frame rate
     // is read from its whole copy too.
-    const picture = await previewPictures(root)(media, range.start, range.end, height).catch(error => {
+    const picture = await previewPictures(root, { signal })(media, range.start, range.end, height).catch(error => {
+      signal.throwIfAborted();
       noCopy(`pictures/${media.id}`, `[inspection] Preview pictures of ${logId(media.id)} unavailable, trying its whole copy: ${clip((error as Error)?.message ?? String(error))}`);
       return undefined;
-    }) ?? await previewCopyByTime(root, media, height).catch(error => {
+    }) ?? await previewCopyByTime(root, media, height, signal).catch(error => {
+      signal.throwIfAborted();
       noCopy(`copy/${media.id}`, `[inspection] Preview copy of ${logId(media.id)} unavailable, reading its original: ${clip((error as Error)?.message ?? String(error))}`);
       return undefined;
     });
     // Its original is read this time: its copy is made next, so the next look reads that.
+    signal.throwIfAborted();
     if (!picture) wantSourceProxy(ctx, media.id, mode === "activity" ? "activity" : "contact-sheet");
     return picture;
   }
@@ -135,8 +138,10 @@ export function inspectionRoutes(ctx: Ctx) {
     return { file, audio };
   }
 
-  async function collect(project: Pick<Project, "id" | "settings">, plans: WindowPlan[], options: WindowOptions): Promise<InspectionResult> {
-    const signal = ctx.projectSignal(project.id);
+  async function collect(project: Pick<Project, "id" | "settings">, plans: WindowPlan[], options: WindowOptions, request: AbortSignal): Promise<InspectionResult> {
+    const projectSignal = ctx.projectSignal(project.id);
+    const signal = AbortSignal.any([projectSignal, request]);
+    const lane = pictureLane(ctx);
     const renderIds: string[] = [];
     const inputs = await Promise.all(plans.map(async ({ media, ...plan }) => {
       if (media) {
@@ -160,31 +165,32 @@ export function inspectionRoutes(ctx: Ctx) {
       if (!input) throw new Error("Missing inspection input");
       const { plan, file, origin, local, fps } = input;
       const info = await stat(file);
-      const picture = input.media && !options.review ? await sourcePicture(project, input.media, local, options.mode) : undefined;
+      const media = input.media;
+      // Even finding a usable copy can start two probes. Give them a turn before asking for a decode.
+      const picture = media && !options.review ? await lane.run(active => sourcePicture(project, media, local, options.mode, active), { signal }) : undefined;
       const copy = picture && await stat(picture.file).catch(() => undefined);
       // A camera Log file's pictures are converted to ordinary colour, from its original or its preview copy alike.
       const log = logConversionOf(input.media?.color);
       const key = JSON.stringify([project.id, plan.id, file, info.size, info.ctimeMs, info.mtimeMs, picture?.file, picture?.start, copy?.mtimeMs,
         origin, local, plan.focus, fps, options, input.media?.color?.hdr, ...input.media?.color?.sdrLook ? [input.media.color.sdrLook] : [], input.media && heardAudioKey(heardAudio(input.media)),
         ...log ? [log, LOG_CONVERSION_REVISION] : []]);
-      const analysis = await cache.get(key, () => ctx.track((async () => {
-        const sheetOptions = { ...options, focus: plan.focus, fps, sourceWidth: input.sourceWidth, signal };
-        // Decodes take turns in the engine's picture lane.
-        const lane = pictureLane(ctx);
-        if (options.review) return lane.run(() => reviewWindow(file, local, { ...sheetOptions, origin, tempDir: ctx.paths.tmp, audio: input.media && heardAudio(input.media) }), { signal });
+      const analysis = await cache.get(key, demand => ctx.track((async () => {
+        const shared = AbortSignal.any([projectSignal, demand]);
+        const sheetOptions = { ...options, focus: plan.focus, fps, sourceWidth: input.sourceWidth };
+        if (options.review) return lane.run(signal => reviewWindow(file, local, { ...sheetOptions, origin, tempDir: ctx.paths.tmp, audio: media && heardAudio(media), signal }), { signal: shared });
         // The copy's clock runs `start` seconds behind the source. Timestamps stay in source seconds.
-        const fromCopy = picture && copy && await lane.run(() => contactSheet(picture.file, { start: local.start - picture.start, end: local.end - picture.start },
-          { ...sheetOptions, origin: origin + picture.start, activityThreshold: PREVIEW_COPY_ACTIVITY_THRESHOLD, log }), { signal }).catch((err: Error) => {
-            signal.throwIfAborted();
+        const fromCopy = picture && copy && await lane.run(signal => contactSheet(picture.file, { start: local.start - picture.start, end: local.end - picture.start },
+          { ...sheetOptions, origin: origin + picture.start, activityThreshold: PREVIEW_COPY_ACTIVITY_THRESHOLD, log, signal }), { signal: shared }).catch((err: Error) => {
+            shared.throwIfAborted();
             ctx.log(`[inspection] Reading ${plan.id} from its original: ${err.message}`);
             return undefined;
           });
         // An original recording is full size, so it decodes on the GPU when there is one. Preview copies and rendered
         // segments are small enough for the CPU.
-        const decoder = fromCopy || !input.media ? undefined : await pictureDecoder(ctx.settings().render.hwaccel);
+        const decoder = fromCopy || !media ? undefined : await pictureDecoder(ctx.settings().render.hwaccel);
         // An HDR original's pictures are tone-mapped to SDR, as its preview copy's already are.
-        return fromCopy || lane.run(() => contactSheet(file, local, { ...sheetOptions, origin, decoder, hdr: input.media?.color?.hdr, sdrLook: input.media?.color?.sdrLook, log }), { signal });
-      })(), project.id));
+        return fromCopy || lane.run(signal => contactSheet(file, local, { ...sheetOptions, origin, decoder, hdr: media?.color?.hdr, sdrLook: media?.color?.sdrLook, log, signal }), { signal: shared });
+      })(), project.id), { signal });
       return { ...plan, range: { start: origin + local.start, end: origin + local.end }, ...analysis };
     }));
     return { state: "ready", windows };
@@ -221,7 +227,7 @@ export function inspectionRoutes(ctx: Ctx) {
       }
       plan = { label: "Composite", clock: "timeline", id: timeline.version, range, focus: body.focus };
     }
-    return c.json(await collect(project, [plan], { count: body.count, mode: body.mode }));
+    return c.json(await collect(project, [plan], { count: body.count, mode: body.mode }, c.req.raw.signal));
   });
 
   // A dialogue scan asks about every silence on a page, so the answers are numbers and stay small.
@@ -249,7 +255,7 @@ export function inspectionRoutes(ctx: Ctx) {
       const frame = Math.min(Math.max(0, Math.ceil(duration * fps - 1e-6) - 1), Math.floor(asked * fps + 1e-6));
       const range = { start: frame / fps, end: (frame + 1) / fps };
       const lutRoots = ctx.paths.lutRoots;
-      const jpeg = await ctx.track(lane.run(() =>
+      const jpeg = await ctx.track(lane.run(signal =>
         renderTimelineFrame(project, timeline, range, root, signal, body.width, { pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs, chromePath })
           .catch(error => { signal.throwIfAborted(); ctx.log(`[inspection] drawing ${range.start.toFixed(2)} s from the originals: ${(error as Error).message}`);
             return renderTimelineFrame(project, timeline, range, root, signal, body.width, { lutRoots, fontDirs, chromePath }); }), { signal }), project.id);
@@ -275,7 +281,7 @@ export function inspectionRoutes(ctx: Ctx) {
       const frame = Math.min(Math.max(0, Math.ceil(duration * fps - 1e-6) - 1), Math.floor(asked * fps + 1e-6));
       const range = { start: frame / fps, end: (frame + 1) / fps };
       const lutRoots = ctx.paths.lutRoots;
-      const drawn = await ctx.track(lane.run(() =>
+      const drawn = await ctx.track(lane.run(signal =>
         renderTimelineGray(project, timeline, range, root, signal, { pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs, chromePath })
           .catch(error => { signal.throwIfAborted(); ctx.log(`[inspection] reading the edges at ${range.start.toFixed(2)} s from the originals: ${(error as Error).message}`);
             return renderTimelineGray(project, timeline, range, root, signal, { lutRoots, fontDirs, chromePath }); }), { signal }), project.id);
@@ -287,7 +293,9 @@ export function inspectionRoutes(ctx: Ctx) {
   r.post("/projects/:id/picture-activity", async c => {
     const { windows } = await jsonBody(c, PictureActivityRequest);
     const project = requireProjectHeader(ctx, c.req.param("id"));
-    const signal = ctx.projectSignal(project.id);
+    const projectSignal = ctx.projectSignal(project.id);
+    const signal = AbortSignal.any([projectSignal, c.req.raw.signal]);
+    const lane = pictureLane(ctx);
     const assets = ctx.repos.projects.assets(project.id, new Set(windows.map(w => w.mediaId)));
     const byId = new Map(assets.map(asset => [asset.id, asset]));
     const measured = await Promise.all(windows.map(async ({ mediaId, from, to }): Promise<PictureActivityWindow> => {
@@ -298,22 +306,22 @@ export function inspectionRoutes(ctx: Ctx) {
       const file = await resolveMediaFileAsync(ctx.paths.media(project.id), media, signal, { retryMissing: true });
       if (!file) throw notFound("source file");
       const range = { start: from, end: to }, fps = media.fps || project.settings.fps;
-      const [info, picture] = await Promise.all([stat(file), sourcePicture(project, media, range, "activity")]);
+      const [info, picture] = await Promise.all([stat(file), lane.run(active => sourcePicture(project, media, range, "activity", active), { signal })]);
       const copy = picture && await stat(picture.file).catch(() => undefined);
       const key = JSON.stringify([project.id, mediaId, file, info.size, info.mtimeMs, picture?.file, picture?.start, copy?.mtimeMs, range, fps]);
-      const result = await activity.get(key, () => ctx.track((async () => {
-        const lane = pictureLane(ctx);
+      const result = await activity.get(key, demand => ctx.track((async () => {
+        const shared = AbortSignal.any([projectSignal, demand]);
         // The copy's clock runs `start` seconds behind the source. Times stay in source seconds.
-        const fromCopy = picture && copy && await lane.run(() => pictureActivity(picture.file, { start: from - picture.start, end: to - picture.start },
-          { origin: picture.start, fps, threshold: PREVIEW_COPY_ACTIVITY_THRESHOLD, signal }), { signal }).catch((err: Error) => {
-            signal.throwIfAborted();
+        const fromCopy = picture && copy && await lane.run(signal => pictureActivity(picture.file, { start: from - picture.start, end: to - picture.start },
+          { origin: picture.start, fps, threshold: PREVIEW_COPY_ACTIVITY_THRESHOLD, signal }), { signal: shared }).catch((err: Error) => {
+            shared.throwIfAborted();
             ctx.log(`[inspection] Measuring ${mediaId} from its original: ${err.message}`);
             return undefined;
           });
         if (fromCopy) return fromCopy;
         const decoder = await pictureDecoder(ctx.settings().render.hwaccel);
-        return lane.run(() => pictureActivity(file, range, { origin: 0, fps, decoder, signal }), { signal });
-      })(), project.id));
+        return lane.run(signal => pictureActivity(file, range, { origin: 0, fps, decoder, signal }), { signal: shared });
+      })(), project.id), { signal });
       return { mediaId, from, to, ...result };
     }));
     return c.json({ windows: measured });
@@ -440,9 +448,9 @@ export function inspectionRoutes(ctx: Ctx) {
     };
     // `inLane`: a clip read from one recording takes its turn with the engine's other picture reads. The edit's is drawn
     // by the renderer, which keeps its own pace, so it doesn't hold them up for minutes.
-    const answer = async (key: string, range: TimeRange, shown: Pick<Extract<WatchClipResult, { state: "ready" }>, "clock" | "id" | "sound">, make: () => Promise<WatchedClip>, inLane = true) => {
+    const answer = async (key: string, range: TimeRange, shown: Pick<Extract<WatchClipResult, { state: "ready" }>, "clock" | "id" | "sound">, make: (signal: AbortSignal) => Promise<WatchedClip>, inLane = true) => {
       const made = await watchClips.get(`${project.id}:${key}:${range.start}:${range.end}:${slow}`, () =>
-        ctx.track(inLane ? pictureLane(ctx).run(make, { signal }) : make(), project.id).catch(interrupted), waitMs)
+        ctx.track(inLane ? pictureLane(ctx).run(make, { signal, defer: watchDeferred }) : make(signal), project.id).catch(interrupted), waitMs)
         .catch(error => { if (error !== watchDeferred) throw error; });
       if (made === null) throw badRequest("clip_too_large", "This stretch makes a clip too large to open. Choose a shorter one.");
       if (!made || pressure.aborted || effectiveRenderLimits(ctx.settings()).lowMemory) return preparing();
@@ -456,9 +464,9 @@ export function inspectionRoutes(ctx: Ctx) {
       const file = await resolveMediaFileAsync(ctx.paths.media(project.id), media);
       if (!file) throw notFound("source file");
       const sound = media.hasAudio !== false && slow === 1;
-      const clipOf = (picture?: { file: string; start: number }) => encode(file, range,
-        { origin: body.from, clock: "source", audio: media.hasAudio !== false ? heardAudio(media) : false, slow, hdr: media.color?.hdr, sdrLook: media.color?.sdrLook, log: logConversionOf(media.color), picture, tempDir, signal });
-      return answer(`source:${media.id}`, range, { clock: "source", id: media.id, sound }, async () => {
+      return answer(`source:${media.id}`, range, { clock: "source", id: media.id, sound }, async signal => {
+        const clipOf = (picture?: { file: string; start: number }) => encode(file, range,
+          { origin: body.from, clock: "source", audio: media.hasAudio !== false ? heardAudio(media) : false, slow, hdr: media.color?.hdr, sdrLook: media.color?.sdrLook, log: logConversionOf(media.color), picture, tempDir, signal });
         checkRoom();
         // The clip is 360 high, so the recording's preview copy shows what its original would and decodes far faster.
         // An HDR recording is read from its original, which the clip tone-maps.
@@ -484,7 +492,7 @@ export function inspectionRoutes(ctx: Ctx) {
     const fullFile = full?.state === "done" && full.path ? await fileInDirectoryAsync(ctx.paths.renders(project.id), full.path) : undefined;
     const shown = { clock: "edit" as const, id: timeline.version, sound: slow === 1 };
     const editCacheKey = `edit:${timeline.version}:${project.settings.width}x${project.settings.height}`;
-    const fromFile = (file: string, starts: number) => () =>
+    const fromFile = (file: string, starts: number) => (signal: AbortSignal) =>
       encode(file, { start: range.start - starts, end: range.end - starts }, { origin: body.from, clock: "edit", slow, tempDir, signal });
     if (fullFile) return answer(editCacheKey, range, shown, fromFile(fullFile, full!.range?.start ?? 0));
     const inputs = ctx.repos.projects.withMedia(project);
@@ -503,10 +511,10 @@ export function inspectionRoutes(ctx: Ctx) {
       let copy = found.get(asset.id);
       // A copy check can launch two probes. Edited watches enter this lane only for those probes.
       if (!copy) {
-        copy = asset.color?.hdr ? Promise.resolve(undefined) : pictureLane(ctx).run(async () => {
+        copy = asset.color?.hdr ? Promise.resolve(undefined) : pictureLane(ctx).run(async signal => {
           if (effectiveRenderLimits(ctx.settings()).lowMemory) return undefined;
           return previewCopyByTime(mediaRoot, asset, WATCH_EDIT_HEIGHT, signal);
-        }, { signal }).catch(() => undefined);
+        }, { signal, defer: watchDeferred }).catch(() => undefined);
         found.set(asset.id, copy);
       }
       return copy;
@@ -555,7 +563,7 @@ export function inspectionRoutes(ctx: Ctx) {
       for (let i = last + 1; i <= Math.min(count - 1, last + Math.min(WATCH_EDIT_AHEAD, needed.length)); i++) void editPieces.get(group, i, drawPiece(i), true).catch(() => {});
       const drawn = await Promise.all(requested);
       const starts = pieceOf(first).start;
-      if (drawn.length === 1) return await fromFile(drawn[0]!, starts)();
+      if (drawn.length === 1) return await fromFile(drawn[0]!, starts)(signal);
       const work = join(tempDir, `watch-edit-${randomUUID()}`);
       await mkdir(work, { recursive: true });
       try {
@@ -564,7 +572,7 @@ export function inspectionRoutes(ctx: Ctx) {
         const whole = join(work, "whole.mp4");
         checkRoom();
         await ffmpeg(["-f", "concat", "-safe", "0", "-i", list, "-c", "copy", "-y", whole], { signal });
-        return await fromFile(whole, starts)();
+        return await fromFile(whole, starts)(signal);
       } finally {
         await rm(work, { recursive: true, force: true });
       }
@@ -607,7 +615,7 @@ export function inspectionRoutes(ctx: Ctx) {
     }
     add("After", after, spot.after[body.edge]);
     if (!plans.length) throw conflict("empty_cut", "Neither version has playable footage at this boundary.");
-    const result = await collect(project, plans, { count: 6, mode: "uniform", review: true, includeAudio: body.includeAudio });
+    const result = await collect(project, plans, { count: 6, mode: "uniform", review: true, includeAudio: body.includeAudio }, c.req.raw.signal);
     if (result.state === "preparing") return c.json(result);
     const original = result.windows.filter(w => w.label !== "After");
     const edited = result.windows.find(w => w.label === "After");
