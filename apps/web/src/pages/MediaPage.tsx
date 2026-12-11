@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import type { SourceCacheStatus } from "@scarlet/shared";
 import type { AudioStreamInfo, AudioTrackSelection, MediaAsset } from "@scarlet/timeline";
-import { activeDevice, api, errorMessage } from "../lib/client";
+import { activeDevice, api, errorMessage, IS_DESKTOP, IS_MOCK } from "../lib/client";
 import { failureReason } from "../lib/threads";
 import { desktop } from "../lib/desktop";
 import { connectors } from "../lib/connectors";
@@ -24,6 +24,7 @@ import { SendProgress } from "../components/media/SendProgress";
 import { useProjectTransfers } from "../components/media/useProjectTransfers";
 import { cachedComputer } from "../lib/linkedDevices";
 import { peerStatus } from "../lib/deviceScope";
+import { WatchedFolders } from "../components/media/WatchedFolders";
 import { MediaStatusLine } from "../components/media/MediaStatusLine";
 import { cacheLabel, cachePercent, useSourceCaches } from "../components/media/sourceCaches";
 import { useMediaProcessing } from "../components/media/useMediaProcessing";
@@ -453,6 +454,10 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
 
   return (
     <div className="media-view">
+      {headerSlot && IS_DESKTOP && !IS_MOCK && !activeDevice && (
+        <WatchedFolders key={"watch-" + current.id} projectId={current.id} projectName={current.project.name} header={headerSlot}
+          compact={showHeaderAdd && canBrowse} notice={notice} />
+      )}
       {inDrawer ? (headerSlot && headerControls ? createPortal(headerControls, headerSlot) : null) : (
         headerControls && <div className="mb-2 flex flex-wrap items-center justify-end gap-2">{headerControls}</div>
       )}

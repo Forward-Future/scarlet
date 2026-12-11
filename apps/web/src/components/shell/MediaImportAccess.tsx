@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import type { MediaPreferencePrompt } from "@scarlet/shared";
 import { attachmentIcon, attachmentKind } from "../../lib/attachmentKinds";
 import { errorMessage, IS_DESKTOP, IS_MOCK, localRequest } from "../../lib/client";
+import { visibleName } from "../../lib/fileName";
 import { DialogSurface, Icon, InlineError } from "../ui/primitives";
 
 interface FolderGrant { id: string; projectId: string; projectName: string; folder: string }
@@ -19,13 +20,6 @@ const Folders = createContext<{
   refresh(): void;
   revoke(id: string): Promise<void>;
 } | null>(null);
-
-/** Nothing from the agent supplies a control label. Show natural right-to-left names, but make embedded
- * direction overrides and line breaks visible so they can't disguise a file extension or another folder. */
-function visibleName(value: string) {
-  return value.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
-    ch => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"));
-}
 
 /** The socket only signals a change. The local desktop session reads the current requests and decides by id. */
 export function MediaImportAccess({ children }: { children: ReactNode }) {
