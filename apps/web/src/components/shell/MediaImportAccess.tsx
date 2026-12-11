@@ -1,11 +1,16 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import type { MediaPreferencePrompt } from "@scarlet/shared";
 import { attachmentIcon, attachmentKind } from "../../lib/attachmentKinds";
 import { errorMessage, IS_DESKTOP, IS_MOCK, localRequest } from "../../lib/client";
+import { visibleName } from "../../lib/fileName";
 import { DialogSurface, Icon, InlineError } from "../ui/primitives";
 
 interface FolderGrant { id: string; projectId: string; projectName: string; folder: string }
 interface ImportRequest extends FolderGrant { files: string[]; relink?: string; search?: string[]; expiresAt: number }
-interface Access { pending: ImportRequest[]; grants: FolderGrant[] }
+type PermissionRequest = ImportRequest | {
+  id: string; projectId: string; projectName: string; expiresAt: number; preferences: MediaPreferencePrompt;
+};
+interface Access { pending: PermissionRequest[]; grants: FolderGrant[] }
 type Decision = "deny" | "once" | "folder";
 const route = "/media-import-access";
 
@@ -15,13 +20,6 @@ const Folders = createContext<{
   refresh(): void;
   revoke(id: string): Promise<void>;
 } | null>(null);
-
-/** Nothing from the agent supplies a control label. Show natural right-to-left names, but make embedded
- * direction overrides and line breaks visible so they can't disguise a file extension or another folder. */
-function visibleName(value: string) {
-  return value.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
-    ch => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"));
-}
 
 /** The socket only signals a change. The local desktop session reads the current requests and decides by id. */
 export function MediaImportAccess({ children }: { children: ReactNode }) {
@@ -60,7 +58,7 @@ export function MediaImportAccess({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(timer);
   }, [request, refresh]);
 
-  const decide = async (item: ImportRequest, decision: Decision) => {
+  const decide = async (item: PermissionRequest, decision: Decision) => {
     try {
       if (item.expiresAt > Date.now()) {
         await localRequest("POST", route + "/requests/" + encodeURIComponent(item.id), { decision });
@@ -81,12 +79,12 @@ export function MediaImportAccess({ children }: { children: ReactNode }) {
 }
 
 function ImportPermission({ request, decide }: {
-  request: ImportRequest;
-  decide(request: ImportRequest, decision: Decision): Promise<void>;
+  request: PermissionRequest;
+  decide(request: PermissionRequest, decision: Decision): Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const { search } = request;
+  const search = "preferences" in request ? undefined : request.search;
   const answer = async (decision: Decision) => {
     if (busy) return;
     setBusy(true);
@@ -101,9 +99,20 @@ function ImportPermission({ request, decide }: {
         <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" className="text-warn" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
           <path d="M10 1.5 17 4v5.5c0 4.5-3.2 7.2-7 9-3.8-1.8-7-4.5-7-9V4z" />
           <rect x="7.5" y="9" width="5" height="4" rx=".75" /><path d="M8.5 9V7.5a1.5 1.5 0 0 1 3 0V9" />
-        </svg>{search ? "Allow this media search?" : request.relink ? "Allow this relink?" : "Allow this import?"}
+        </svg>{"preferences" in request ? "Change media preferences?" : search ? "Allow this media search?" : request.relink ? "Allow this relink?" : "Allow this import?"}
       </h2>
       <div id="import-permission-detail" className="space-y-3 text-[13px] text-muted">
+        {"preferences" in request ? <>
+          <p>An external tool working on <bdi className="font-medium text-fg">{visibleName(request.projectName)}</bdi> wants to change your settings for <strong className="text-fg">all projects on this computer</strong>.</p>
+          <dl className="divide-y divide-line rounded-lg border border-line px-3">
+            {request.preferences.changes.map(change => <div key={change.label} className="py-2.5">
+              <dt className="text-fg font-medium">{change.label}</dt>
+              <dd className="mt-0.5"><bdi>{visibleName(change.before)}</bdi> → <bdi className="text-fg">{visibleName(change.after)}</bdi></dd>
+            </div>)}
+          </dl>
+          {request.preferences.cloudTranscription && <p className="text-warn">Audio will be sent to OpenAI for transcription.</p>}
+          <p>These settings stay in effect until you change them. Future requests will ask again.</p>
+        </> : <>
         {search ? <p>For this request, Scarlet can search this folder and import media matching any term below into <bdi className="font-medium text-fg">{visibleName(request.projectName)}</bdi>.</p> :
           request.relink ? <p>An external agent wants to relink <bdi className="font-medium text-fg">{visibleName(request.relink)}</bdi> in <bdi className="font-medium text-fg">{visibleName(request.projectName)}</bdi> to this file.</p> :
           <p>An external agent wants to add {request.files.length === 1 ? "a file" : "files"} to <bdi className="font-medium text-fg">{visibleName(request.projectName)}</bdi>.</p>}
@@ -121,13 +130,14 @@ function ImportPermission({ request, decide }: {
           <p>Folder access lets external agents on this computer import and relink media from this folder into this project. Subfolders stay private.</p>
           <p className="text-xs text-dim">Revoke folder access in <span className="font-medium text-muted">Settings › Media</span>.</p>
         </>}
+        </>}
       </div>
       <InlineError>{error}</InlineError>
     </div>
     <div className="flex flex-wrap shrink-0 items-center gap-2 px-5 py-3.5 border-t border-line">
       <button type="button" className="btn-quiet mr-auto" disabled={busy} onClick={() => void answer("deny")}>Deny</button>
-      {!search && <button type="button" className="btn-ghost" disabled={busy} onClick={() => void answer("folder")}>Allow folder for this project</button>}
-      <button type="button" className="btn-primary" disabled={busy} onClick={() => void answer("once")}>Allow once</button>
+      {!("preferences" in request) && !search && <button type="button" className="btn-ghost" disabled={busy} onClick={() => void answer("folder")}>Allow folder for this project</button>}
+      <button type="button" className="btn-primary" disabled={busy} onClick={() => void answer("once")}>{"preferences" in request ? "Apply changes" : "Allow once"}</button>
     </div>
   </DialogSurface>;
 }

@@ -29,5 +29,7 @@ const fromWeb: ToolAnnotations = { readOnlyHint: true, destructiveHint: false, i
 /** Add new read-only tools to READ_TOOLS; anything else is treated as a write. */
 export function toolAnnotations(name: ScarletToolName | string): ToolAnnotations {
   if (name === "web_image" || name === "web_capture" || name === "web_video") return fromWeb;
+  if (name === "narration_options") return fromWeb;
+  if (name === "narration_generate") return { ...write, openWorldHint: true };
   return READ_TOOLS.has(name) ? read : write;
 }

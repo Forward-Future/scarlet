@@ -17,13 +17,17 @@ const supported = (ext: string) => VIDEO_EXTENSIONS.has(ext) || otherMedia.has(e
 const unsafeText = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u;
 const windows = process.platform === "win32";
 
-function localPath(input: string) {
+export function localPath(input: string) {
   // In particular, a UNC or device name can make checking a path contact another computer.
   if (!isAbsolute(input) || input.split(windows ? /[\\/]/ : sep).includes("..") || unsafeText.test(input) ||
       input.startsWith("//") || (windows && (!/^[a-z]:[\\/]/i.test(input) || input.slice(2).includes(":")))) {
     throw badRequest("invalid_path", "Give a full local path without parent references.");
   }
   return normalize(input);
+}
+
+export function isLocalMediaName(name: string) {
+  return !unsafeText.test(name) && supported(extname(name).toLowerCase());
 }
 
 export function localMediaPath(input: string) {

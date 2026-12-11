@@ -13,6 +13,7 @@ import {
   DEFAULT_RESULT_CHARS,
   EXPORT_OFFER,
   findBuiltInStyleSound,
+  MediaPreferenceRequest,
   SkillAppendRequest,
   SkillPatchRequest,
   SkillSlug,
@@ -682,7 +683,8 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
           client.settings(),
           client.localModelStatus().catch(() => undefined),
         ]);
-        return { ...s, ...(localModel && { localModel }) };
+        const mediaChoices = deps.standalone ? await client.get<Record<string, string[]>>("/settings/media-choices").catch(() => undefined) : undefined;
+        return { ...s, ...(localModel && { localModel }), ...(mediaChoices && { mediaChoices }) };
       }));
       if (wanted.has("hosts")) jobs.push(safe("hosts", async () => (await client.hosts()).hosts));
       if (wanted.has("luts")) jobs.push(safe("luts", async () => (await client.luts()).luts));
@@ -1248,14 +1250,21 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
 
   tool(
     "settings_update",
-    "Change one of the editor's standing preferences for Scarlet when they ask, in every project: Talking to you (talkingToYou: how Scarlet writes to them in the chat and on its cards, in their words; addToTalkingToYou adds a line to what is there, talkingToYou replaces it whole), checkIn (which cuts, repeats and web visuals they want to check: less, balanced or more) and learningChecks (whether Scarlet reads each request for a rule to offer for their skills). Read the current values with scarlet_status sections [\"settings\"] first. Say in your closing words what you changed.",
+    "Change one of the editor's standing preferences for Scarlet when they ask, in every project: Talking to you (talkingToYou: how Scarlet writes to them in the chat and on its cards, in their words; addToTalkingToYou adds a line to what is there, talkingToYou replaces it whole), checkIn (which cuts, repeats and web visuals they want to check: less, balanced or more) and learningChecks (whether Scarlet reads each request for a rule to offer for their skills). Read the current values with scarlet_status sections [\"settings\"] first. Say in your closing words what you changed." +
+      (deps.standalone ? " Request media preferences separately using mediaChoices and transcriptionProvider. Scarlet shows the exact changes to the local editor for one-time approval. Do not retry a refusal without a new request." : ""),
     {
       talkingToYou: z.string().max(TALKING_TO_YOU_MAX).optional().describe("Replaces Talking to you whole; empty clears it"),
       addToTalkingToYou: z.string().trim().min(1).max(500).optional().describe("A line to add after what Talking to you already says"),
       checkIn: CheckIn.optional(),
       learningChecks: z.boolean().optional(),
+      ...(deps.standalone && MediaPreferenceRequest.shape),
     },
-    async (args) => {
+    async (args, signal) => {
+      if (deps.standalone && Object.keys(args).some(key => Object.hasOwn(MediaPreferenceRequest.shape, key))) {
+        const media = MediaPreferenceRequest.safeParse(args);
+        if (!media.success) return errorText("Send media preferences separately from writing, check-in and learning preferences.");
+        return json(await client.requestMediaPreferences(projectId, media.data, signal));
+      }
       if (args.talkingToYou !== undefined && args.addToTalkingToYou !== undefined) return errorText("Give talkingToYou or addToTalkingToYou, not both.");
       const patch: Partial<ServerSettings> = {
         ...(args.checkIn !== undefined && { checkIn: args.checkIn }),

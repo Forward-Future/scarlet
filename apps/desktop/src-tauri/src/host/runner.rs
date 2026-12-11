@@ -188,6 +188,7 @@ pub async fn run_agent(mut opts: RunOptions) -> RunResult {
         "claude" => super::runner_claude::run_claude(opts).await,
         "codex" => super::runner_codex::run_codex(opts).await,
         "gemini" => super::runner_gemini::run_gemini(opts).await,
+        "opencode" => super::runner_opencode::run(opts).await,
         // Claude Code, pointed at the provider. It takes no effort or speed of Claude's.
         _ if provider => match provider_env.unwrap_or_else(|| Err(format!("no runner for agent \"{}\"", opts.agent))) {
             Ok(env) => {

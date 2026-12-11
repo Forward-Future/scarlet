@@ -666,6 +666,9 @@ export class AgentHost {
     if (agent === "codex") {
       await rm(codexHomeDir(cwd), { recursive: true, force: true }).catch((err) => this.log(`could not remove the Codex home: ${errMsg(err)}`));
     }
+    if (agent === "opencode") {
+      await rm(`${cwd}.opencode`, { recursive: true, force: true }).catch((err) => this.log(`could not remove the OpenCode folder: ${errMsg(err)}`));
+    }
     if (agent === "gemini") {
       await rm(geminiDir(cwd), { recursive: true, force: true }).catch((err) => this.log(`could not remove the Gemini folder: ${errMsg(err)}`));
     }
@@ -1095,7 +1098,7 @@ function withQuota(agent: AgentAvailability, quota: SubscriptionQuota): AgentAva
  * up and, for OpenRouter or a custom endpoint that needs one, takes its key.
  */
 export function claimableAgents(agents: AgentAvailability[]): AgentAvailability[] {
-  return agents.filter(a => a.installed && (isExtraProvider(a.id)
+  return agents.filter(a => a.installed && (isExtraProvider(a.id) || a.id === "opencode"
     ? a.loggedIn === true && (a.models?.length ?? 0) > 0
     : a.loggedIn !== false && (CLI_AGENTS as string[]).includes(a.id)));
 }

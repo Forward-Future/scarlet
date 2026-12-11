@@ -79,6 +79,7 @@ pub fn label(id: &str) -> &str {
         "claude" => "Claude Code",
         "codex" => "Codex",
         "gemini" => "Gemini",
+        "opencode" => "OpenCode",
         "ollama" => "Ollama",
         "lmstudio" => "LM Studio",
         "openrouter" => "OpenRouter",

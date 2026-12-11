@@ -30,7 +30,7 @@ export const StyleGuide = z.object({
 export type StyleGuide = z.infer<typeof StyleGuide>;
 
 /** Providers and option IDs are shared with the run sent by the chat. Option IDs can be CLI arguments on Windows. */
-export const AgentId = z.enum(["claude", "codex", "gemini", "api", "ollama", "lmstudio", "openrouter", "custom"]);
+export const AgentId = z.enum(["claude", "codex", "gemini", "opencode", "api", "ollama", "lmstudio", "openrouter", "custom"]);
 export type AgentId = z.infer<typeof AgentId>;
 export const AgentOptionId = z.string().regex(/^[a-z0-9][a-z0-9._-]*$/i);
 export type AgentOptionId = z.infer<typeof AgentOptionId>;

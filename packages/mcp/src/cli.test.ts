@@ -122,6 +122,20 @@ describe("desktop session discovery", () => {
     }
   });
 
+  it("does not repeat a paid narration request after a lost response and engine restart", async () => {
+    const dir = mktemp();
+    const save = (port: number) => writeFileSync(join(dir, "desktop-session.json"),
+      JSON.stringify({ port, token: "sct_" + "a".repeat(64) }), { mode: 0o600 });
+    save(43210);
+    const send = vi.fn(async () => {
+      save(43211);
+      throw new Error("Lost response");
+    });
+    const desktop = createDesktopSessionClient(dir, send);
+    await expect(desktop.client.post("/projects/clip/narration/generate", {})).rejects.toThrow("Check Media");
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it("reconnects automatically when Scarlet desktop restarts on a new port and token", async () => {
     const dir = mktemp();
     const token1 = "sct_" + "1".repeat(64);
@@ -222,7 +236,7 @@ describe("main", () => {
       await main(["--help"]);
       await main(["--server", "http://127.0.0.1:1", "-h"]);
       expect(stderr.mock.calls.map(args => args.join(" "))).toEqual(Array(2).fill(
-        "usage: scarlet-mcp [--server URL] [--token-file PATH] [--project ID|latest] [--data DIR] [--task ID] [--agent claude|codex|gemini] [--model M] [--workdir DIR]"));
+        "usage: scarlet-mcp [--server URL] [--token-file PATH] [--project ID|latest] [--data DIR] [--task ID] [--agent claude|codex|gemini|opencode] [--model M] [--workdir DIR]"));
       expect(fetched).not.toHaveBeenCalled();
     } finally {
       stderr.mockRestore();

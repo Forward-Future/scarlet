@@ -31,8 +31,9 @@ describe("refreshed media inputs", () => {
       const selected = { agent: id, model: "example" };
       for (const inputs of [["text"], ["video"], ["image", "audio"], ["image", "audio", "video"], ["text"]]) {
         const agents = [catalog(id, inputs)];
-        const video = inputs.includes("video");
-        const audio = inputs.includes("audio");
+        // ACP cannot forward audio or open video files on OpenCode, whatever the underlying model accepts.
+        const video = id !== "opencode" && inputs.includes("video");
+        const audio = id !== "opencode" && inputs.includes("audio");
         const sampled = id === "codex" && !video && audio && inputs.includes("image");
         expect(modelAbilities(id, selected.model, inputs)).toEqual({ images: inputs.includes("image"), audio, video, ...(sampled && { sampledVision: true }) });
         for (const setting of ["auto", id + ":example"]) {
@@ -80,7 +81,7 @@ describe("agentCapabilities", () => {
   });
 
   it("knows which harnesses carry a run on in its own session from the table, not a list of agents", () => {
-    for (const agent of ["claude", "codex", "gemini", "ollama", "lmstudio", "openrouter", "custom"]) expect(harnessResumes(agent), agent).toBe(true);
+    for (const agent of ["claude", "codex", "gemini", "opencode", "ollama", "lmstudio", "openrouter", "custom"]) expect(harnessResumes(agent), agent).toBe(true);
     // A client Scarlet didn't launch, or an agent it doesn't know, starts afresh with the engine's recap.
     for (const agent of [undefined, "", "api", "toString"]) expect(harnessResumes(agent), String(agent)).toBe(false);
   });

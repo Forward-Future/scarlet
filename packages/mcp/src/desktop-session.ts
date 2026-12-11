@@ -142,6 +142,10 @@ export function createDesktopSessionClient(
     } catch (err) {
       if (isAbortError(err)) throw err;
       active = undefined;
+      // A dropped response can follow a successful paid generation. Reconnecting must never buy a second take.
+      if (new URL(rewriteLoopbackUrl(input, session.port)).pathname.endsWith("/narration/generate")) {
+        throw new Error("Lost contact with Scarlet. Check Media and ElevenLabs usage before generating another take.");
+      }
       const next = refresh();
       if (next.port !== session.port || next.token !== session.token) {
         try {

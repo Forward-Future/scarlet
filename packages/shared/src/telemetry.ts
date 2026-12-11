@@ -114,12 +114,15 @@ const FEATURES = [
   ["POST", "/speech", "speech.dictate"],
 
   ["PATCH", "/settings", "settings.update"],
+  ["POST", "/projects/:id/media-preferences", "settings.update"],
   ["POST", "/storage/cleanup", "storage.cleanup"],
 
   ["PUT", "/media/:mediaId/voice-roles", "media.voice_roles"],
   ["PUT", "/media/:mediaId/audio-track", "media.audio_track"],
   ["POST", "/projects/:id/media", "media.upload"],
   ["POST", "/projects/:id/media/import", "media.import"],
+  ["POST", "/projects/:id/watched-folders", "media.watch_folder"],
+  ["DELETE", "/projects/:id/watched-folders/:watchId", "media.stop_watching"],
   ["POST", "/projects/:id/luts", "media.lut_add"],
   ["PUT", "/projects/:id/media/:mediaId/relink", "media.relink"],
   ["DELETE", "/projects/:id/media/:mediaId", "media.remove"],
@@ -183,6 +186,11 @@ const FEATURES = [
   ["DELETE", "/transitions/:packId", "transition.delete"],
   ["POST", "/luts/import", "lut.import"],
   ["DELETE", "/luts/:lutId", "lut.delete"],
+
+  ["POST", "/narration/connect", "narration.connect"],
+  ["POST", "/narration/preferences", "narration.configure"],
+  ["POST", "/narration/disconnect", "narration.disconnect"],
+  ["POST", "/projects/:id/narration/generate", "narration.generate"],
 
   ["PUT", "/settings/youtube/config", "youtube.configure"],
   ["POST", "/settings/youtube/connect", "youtube.connect"],

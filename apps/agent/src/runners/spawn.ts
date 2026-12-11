@@ -96,7 +96,7 @@ export function spawnSpec(file: string, args: string[]): { file: string; args: s
 export function runnerSpec(file: string, args: string[], env: NodeJS.ProcessEnv): { file: string; args: string[]; verbatim: boolean } {
   if (!needsCmdShell(file)) return { file, args, verbatim: false };
   const name = basename(file, extname(file)).toLowerCase();
-  const packages: Record<string, string> = { claude: "@anthropic-ai/claude-code", codex: "@openai/codex", gemini: "@google/gemini-cli" };
+  const packages: Record<string, string> = { claude: "@anthropic-ai/claude-code", codex: "@openai/codex", gemini: "@google/gemini-cli", opencode: "opencode-ai" };
   const pkg = packages[name];
   if (!pkg) throw new Error("Batch launchers are unsupported for agent tasks. Use the native or npm CLI.");
   const root = join(dirname(file), "node_modules", pkg);

@@ -11,6 +11,7 @@ export const AGENT_LABEL: Record<AgentId, string> = {
   claude: "Claude Code",
   codex: "Codex",
   gemini: "Gemini",
+  opencode: "OpenCode",
   api: "API",
   ollama: "Ollama",
   lmstudio: "LM Studio",

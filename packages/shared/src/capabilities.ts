@@ -11,6 +11,8 @@ import { mediaModelKey, type MediaModelSetting } from "./taskModels.js";
  * tells each host how to launch the CLI, so set it where the engine runs: SCARLET_AGENT_CAPS='{"plan":true}'.
  */
 export interface AgentCapabilities {
+  /** This harness has no sandbox for its own tools. Even a full request gets only the task-scoped MCP server. */
+  mcpOnly?: boolean;
   /** Image content blocks in MCP tool results reach the model. */
   images: boolean;
   /** Audio content blocks (WAV) in MCP tool results reach the model. */
@@ -128,6 +130,8 @@ const KNOWN: Record<string, AgentCapabilities> = {
   // whole minute of the interview word for word with their times, read the on-screen text and where the square was each
   // second, and missed only a one-frame flash between samples (`VIDEO_FILE_MODELS`).
   gemini: { images: true, audio: false, audioFiles: true, videoFiles: true, files: false, plan: false, briefTools: true, resultChars: 9_000, toolWaitSeconds: 120, resume: true },
+  // OpenCode ACP namespaces tools as scarlet_<name>. No audio or file blocks, and no unsandboxed built-ins.
+  opencode: { mcpOnly: true, images: false, audio: false, files: false, plan: false, briefTools: true, toolPrefix: "scarlet_", resume: true },
   // Ollama, LM Studio, OpenRouter and a custom endpoint run through Claude Code pointed at their Anthropic-compatible endpoint, so the
   // harness is Claude Code's, but the model is not Claude. Claude Code turns its tool search off for an endpoint that
   // isn't Anthropic's, and would then send all of Scarlet's definitions (about 117 KB) every turn, more than a local
@@ -169,7 +173,7 @@ const UNKNOWN: AgentCapabilities = { images: true, audio: false, files: false, p
  * agy's terminal has no network and agy no page fetch, so a Gemini run reads the web by search and `web_capture`.
  */
 export function workspaceCapabilities(caps: AgentCapabilities): AgentCapabilities {
-  return { ...caps, files: true, shell: true, web: true };
+  return caps.mcpOnly ? caps : { ...caps, files: true, shell: true, web: true };
 }
 
 function validResultChars(value: unknown): value is number {
@@ -197,7 +201,8 @@ const VIDEO_FILE_MODELS: Record<string, RegExp> = {
 
 /** Deliver reported audio inline unless the client uses files for sound. */
 export function modelHearsAudio(agent: string | undefined, model: string | undefined, inputs?: readonly string[]): boolean {
-  return !!inputs?.includes("audio") && !modelHearsAudioFiles(agent, model, inputs);
+  // OpenCode ACP ignores audio, even if the underlying provider accepts it.
+  return agent !== "opencode" && !!inputs?.includes("audio") && !modelHearsAudioFiles(agent, model, inputs);
 }
 
 /** Whether this model hears a WAV file opened with its harness's file viewer. Unset model means the harness's default. */
@@ -217,6 +222,7 @@ export function canHear(caps: Pick<AgentCapabilities, "audio" | "audioFiles">): 
 /** Whether this model watches a video file opened with its harness's file viewer. Unset model means the harness's default. */
 export function modelWatchesVideoFiles(agent: string | undefined, model: string | undefined, inputs?: readonly string[]): boolean {
   const known = agent && Object.hasOwn(KNOWN, agent) ? KNOWN[agent] : undefined;
+  if (known?.mcpOnly) return false;
   if (inputs?.length) return inputs.includes("video");
   if (!known?.videoFiles) return false;
   if (!model) return true;

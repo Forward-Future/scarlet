@@ -277,7 +277,7 @@ describe("detecting the providers", () => {
     expect((await detectProviders(custom(true), gateway, true))[3]).toEqual({ id: "custom", installed: false });
   });
 
-  it("adds the providers after the three CLIs, without the CLI model probe", async () => {
+  it("adds the providers after the CLI harnesses, without the CLI model probe", async () => {
     const exec: ExecFn = async (file, args) => {
       if (args[0] === "--version") return { code: 0, stdout: "2.1.0", stderr: "" };
       if (file === "claude") return { code: 0, stdout: JSON.stringify({ loggedIn: true, authMethod: "claude.ai" }), stderr: "" };
@@ -294,11 +294,11 @@ describe("detecting the providers", () => {
       catalog: async (agent) => { asked.push(agent); return undefined; }, models: { ollama: "qwen3:8b" },
     });
     expect(agents.map((a) => [a.id, a.installed])).toEqual([
-      ["claude", true], ["codex", false], ["gemini", false], ["ollama", true], ["lmstudio", false], ["openrouter", false], ["custom", false],
+      ["claude", true], ["codex", false], ["gemini", false], ["opencode", false], ["ollama", true], ["lmstudio", false], ["openrouter", false], ["custom", false],
     ]);
     expect(asked).toEqual(["claude"]);
-    expect(agents[3]).toMatchObject({ model: "qwen3:8b", models: ["qwen3:8b"] });
-    expect(formatAvailability(agents).split("\n").slice(3)).toEqual([
+    expect(agents[4]).toMatchObject({ model: "qwen3:8b", models: ["qwen3:8b"] });
+    expect(formatAvailability(agents).split("\n").slice(4)).toEqual([
       "ollama  0.12.3  running  model qwen3:8b  (models: qwen3:8b)",
       "lmstudio not available",
       "openrouter not available",
@@ -410,7 +410,7 @@ describe("running through a provider", () => {
   });
 
   it("dispatches each provider to its own runner", async () => {
-    expect(Object.keys(RUNNERS)).toEqual(["claude", "codex", "gemini", "ollama", "lmstudio", "openrouter", "custom"]);
+    expect(Object.keys(RUNNERS)).toEqual(["claude", "codex", "gemini", "opencode", "ollama", "lmstudio", "openrouter", "custom"]);
     const opts: RunAgentOptions = { agent: "openrouter", model: "anthropic/claude-sonnet-4", systemPrompt: "SYS", instruction: "x", cwd: tmpdir(), mcp: { command: "node", args: [], env: {} }, onEvent: () => {}, env: {} };
     expect(await runAgent(opts)).toEqual({ ok: false, summary: "", error: "Add an OpenRouter key to use OpenRouter." });
     expect(await runnerFor("ollama")({ ...opts, agent: "ollama", model: undefined })).toEqual({ ok: false, summary: "", error: "Choose a model for Ollama first." });

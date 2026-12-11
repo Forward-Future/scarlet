@@ -241,7 +241,7 @@ export function resumeImportsInBackground(ctx: Ctx, projectId?: string): void {
 
 export type IngestSource =
   | { type: "upload"; path: string; hash: string; importId?: string }
-  | { type: "path"; path: string; importId?: string; hash?: string; verify?: (linkedPath?: string) => Promise<void> }
+  | { type: "path"; path: string; importId?: string; hash?: string; signal?: AbortSignal; verify?: (linkedPath?: string) => Promise<void> }
   | { type: "url"; url: string; signal?: AbortSignal; importId?: string }
   | { type: "google-drive"; file: ResolvedGoogleDriveFile; importId: string; signal: AbortSignal; onProgress: (received: number) => void };
 
@@ -324,6 +324,22 @@ async function* downloadChunks(directory: string, response: DownloadResponse, en
   }
 }
 
+function nextTakeName(ctx: Ctx, projectId: string, name: string) {
+  const ext = extname(name);
+  const stem = name.slice(0, name.length - ext.length);
+  const suffix = /\s+v(\d{1,9})$/i;
+  const title = stem.replace(suffix, "");
+  let version = Math.max(1, Number(suffix.exec(stem)?.[1] ?? 1));
+  const rows = ctx.db.prepare("SELECT json_extract(json, '$.name') AS name FROM media WHERE project_id = ?").all(projectId) as { name: string }[];
+  for (const row of rows) {
+    if (!row.name.toLowerCase().endsWith(ext.toLowerCase())) continue;
+    const existing = row.name.slice(0, -ext.length);
+    if (existing.replace(suffix, "").toLowerCase() !== title.toLowerCase()) continue;
+    version = Math.max(version, Number(suffix.exec(existing)?.[1] ?? 1) + 1);
+  }
+  return title + " v" + version + ext;
+}
+
 // File-picker imports can publish several large recordings in quick succession.
 const hashQueue = new WeakMap<Ctx, Promise<void>>();
 
@@ -331,11 +347,12 @@ export async function ingestMedia(
   ctx: Ctx,
   project: Pick<Project, "id">,
   source: IngestSource,
-  opts: { name?: string; kind?: MediaKind; deferFormat?: boolean; forceLibraryCopy?: boolean; hideSourcePath?: boolean; saveTransferredVideo?: boolean; by?: MediaAsset["provenance"]; source?: MediaAsset["source"]; uploadedBy?: string; transcription: Awaited<ReturnType<typeof importTranscriptionPolicy>>; checkAttempt?: () => void; tryClone?: typeof tryCloneFile },
+  opts: { name?: string; versionedTake?: boolean; kind?: MediaKind; deferFormat?: boolean; forceLibraryCopy?: boolean; hideSourcePath?: boolean; saveTransferredVideo?: boolean; by?: MediaAsset["provenance"]; source?: MediaAsset["source"]; uploadedBy?: string; transcription: Awaited<ReturnType<typeof importTranscriptionPolicy>>; checkAttempt?: () => void; tryClone?: typeof tryCloneFile },
 ): Promise<MediaWithStatus> {
   const projectSignal = ctx.projectSignal(project.id);
-  const clientSignal = source.type === "url" || source.type === "google-drive" ? source.signal : undefined;
-  const cancelled = () => new HttpError(408, "download_cancelled", "The URL import was cancelled.");
+  const clientSignal = source.type === "upload" ? undefined : source.signal;
+  const cancelled = () => source.type === "path" ? new HttpError(408, "import_cancelled", "The import was cancelled.")
+    : new HttpError(408, "download_cancelled", "The URL import was cancelled.");
   if (clientSignal?.aborted) throw cancelled();
   const signal = clientSignal ? AbortSignal.any([projectSignal, clientSignal]) : projectSignal;
   signal.throwIfAborted();
@@ -605,6 +622,8 @@ export async function ingestMedia(
       const match = format && !ctx.repos.projects.formatSet(project.id) && hasInitialTimeline(current) &&
         !awaitingVideoFormat(ctx, project.id) &&
         JSON.stringify(current.settings) === JSON.stringify(ProjectSettings.parse({}));
+      // Allocate the take number under this same write lock, even when two engines finish together.
+      if (opts.versionedTake) asset.name = nextTakeName(ctx, project.id, asset.name);
       const media = ctx.repos.projects.putMedia(project.id, asset, "ingesting");
       recordMediaAdded(ctx, asset);
       if (match) {

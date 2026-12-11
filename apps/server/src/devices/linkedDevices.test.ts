@@ -2727,6 +2727,8 @@ it("resumes an interrupted project move from already-transferred files when the 
   expect(await readFile(join(laptop.ctx.paths.media(project.id), imported.media.find(m => m.id === "med_b")!.path))).toEqual(clipB);
 }, 30_000);
 
+// Allow for private library setup through PowerShell on two or three Windows computers.
+// The render and automatic save each have their own five-second deadline below.
 it.each(["host", "laptop"])("honors a linked export to the %s and keeps the rendered bytes available after release", async destination => {
   const { studio, laptop, account } = await paired();
   const remote = laptop.remote(studio.links);
@@ -2748,8 +2750,10 @@ it.each(["host", "laptop"])("honors a linked export to the %s and keeps the rend
     kind: "full", quality: "delivery", version, owner, export: { name, ticket, onHost },
   });
   await vi.waitFor(async () => expect((await remote.render(render.id)).render.state).toBe("done"), { timeout: 5_000 });
-  // Let the host's automatic save finish before asking it to confirm the destination.
-  await Promise.allSettled([...studio.ctx.pending]);
+  // Wait only for this export. A laptop download never schedules a host save.
+  if (onHost) await vi.waitFor(() => {
+    expect(studio.ctx.repos.renders.get(render.id)?.export?.savedPath).toBe(join(folder, name));
+  }, { timeout: 5_000 });
   expect((await remote.exports()).renders).toMatchObject([{ id: render.id, export: { owner, ticket, onHost, deviceId: laptop.links.id } }]);
   expect((await studio.client.exports()).renders).toEqual([]);
   if (onHost) {
@@ -2801,7 +2805,7 @@ it.each(["host", "laptop"])("honors a linked export to the %s and keeps the rend
     await symlink(original, path);
     expect((await fetch(url)).status).toBe(404);
   }
-}, 15_000);
+}, process.platform === "win32" ? 30_000 : 15_000);
 
 it("automatically saves an onHost export on the host machine when its render finishes and keeps saveOnDevice idempotent", async () => {
   const { studio, laptop } = await paired();

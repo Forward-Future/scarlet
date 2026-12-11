@@ -218,6 +218,7 @@ describe("chat media import", () => {
       const find = tools.find(t => t.name === "media_find");
       expect(find?.description).toContain("task_question");
       expect(find?.annotations?.readOnlyHint).toBe(false); // Opening a permission prompt is a side effect.
+      expect(tools.find(t => t.name === "media_wait")?.inputSchema.properties).not.toHaveProperty("watch");
       expect(tools.find(t => t.name === "media_wait")?.annotations?.readOnlyHint).toBe(true);
       const fields = tools.find(t => t.name === "media_import")?.inputSchema.properties;
       expect(fields).toHaveProperty("matchIds");
@@ -306,6 +307,29 @@ describe("chat media import", () => {
   });
 });
 
+it.each(["narration_options", "narration_generate"])("passes cancellation to the engine during %s", async name => {
+  const c = await connect({ allowProjectSwitch: true });
+  const controller = new AbortController();
+  let started = false, disconnected = false;
+  let finish: (() => void) | undefined;
+  mock.state.extra = (req, res) => {
+    if (!req.path.startsWith("/projects/prj_test/narration/")) return false;
+    res.once("close", () => { disconnected = !res.writableEnded; });
+    finish = () => res.end("{}");
+    started = true;
+    return true;
+  };
+  try {
+    const args = name === "narration_options" ? { list: "voices" } : { text: "A sample line." };
+    const pending = c.callTool({ name, arguments: args }, undefined, { signal: controller.signal });
+    await vi.waitFor(() => expect(started).toBe(true));
+    controller.abort();
+    await expect(pending).rejects.toBeDefined();
+    await vi.waitFor(() => expect(disconnected).toBe(true));
+    expect(mock.requests.filter(r => r.path.includes("/narration/"))).toHaveLength(1);
+  } finally { finish?.(); await c.close(); }
+});
+
 describe("standalone media import and waiting", () => {
   const wav = { id: "m_voice", name: "Reel 1.wav", path: "/private/project/voice.wav", kind: "audio", hasAudio: true };
   const file = String.raw`C:\فیلم من\Narration\Reel 1.wav`;
@@ -327,6 +351,52 @@ describe("standalone media import and waiting", () => {
       await editing.close();
       await external.close();
     }
+  });
+
+  it("waits for a new watched take and its words without disclosing paths or returning the old take", async () => {
+    const c = await connect({ allowProjectSwitch: true });
+    let reads = 0;
+    mock.state.extra = (req, res) => {
+      if (req.path === "/projects/prj_test/watched-folders") {
+        const results = [{ name: wav.name, at: 40, mediaId: "m_old" }];
+        if (++reads > 2) results.unshift({ name: wav.name, at: 41, mediaId: wav.id });
+        return reply(res, { folders: [{ id: "f1", name: "Voice", folder: "/private/Voice", results }] });
+      }
+      if (req.path === "/projects/prj_test/media") return reply(res, { media: [{ ...wav, transcriptId: "t1" }] });
+      return false;
+    };
+    try {
+      const listing = await ok(c, "media_wait", { watch: {} });
+      expect(textOf(listing)).not.toContain("/private");
+      expect(jsonOf(listing)).toMatchObject({ folders: [{ id: "f1", name: "Voice", latestAt: 40 }] });
+      const watch = { folderId: "f1", name: wav.name, after: 40 };
+      const result = jsonOf(await ok(c, "media_wait", { watch, until: "transcribed", timeoutSeconds: 4 }));
+      expect(result).toMatchObject({ projectId: "prj_test", timedOut: false, media: [{ mediaId: wav.id, transcribed: true }] });
+      expect(reads).toBe(3);
+      expect(mock.requests.every(r => r.method === "GET")).toBe(true);
+    } finally { await c.close(); }
+  });
+
+  it("distinguishes a stopped folder, a failed file and a pending copy from valid media IDs", async () => {
+    const c = await connect({ allowProjectSwitch: true });
+    const watch = { folderId: "f1", name: wav.name };
+    mock.state.extra = (req, res) => req.path === "/projects/prj_test/watched-folders" && reply(res, {
+      folders: [{ id: "f1", name: "Voice", results: [{ name: wav.name, at: 42, error: "Unreadable recording" }] }],
+    });
+    try {
+      for (const args of [{}, { watch, mediaIds: [wav.id] }, { watch: { name: wav.name } }, { watch: { ...watch, name: "../hidden" } }]) {
+        expect((await call(c, "media_wait", args)).isError).toBe(true);
+      }
+      expect(mock.requests).toHaveLength(0);
+      const stopped = await ok(c, "media_wait", { watch: { ...watch, folderId: "f2" } });
+      expect(textOf(stopped)).toContain("no longer watches");
+      expect(jsonOf(await ok(c, "media_wait", { watch }))).toMatchObject({
+        timedOut: false, media: [{ status: "failed", reason: "Unreadable recording" }],
+      });
+      expect(jsonOf(await ok(c, "media_wait", { watch: { ...watch, after: 42 }, timeoutSeconds: 0.12 }))).toMatchObject({
+        timedOut: true, media: [{ timedOut: true, status: "unknown" }],
+      });
+    } finally { await c.close(); }
   });
 
   it("sends paths unchanged to the authenticated project gate in sequence and preserves per-file results", async () => {

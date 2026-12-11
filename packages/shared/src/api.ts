@@ -548,6 +548,37 @@ export type QuickAction = z.infer<typeof QuickAction>;
 
 export { LocalTranscriptionModel };
 
+/** Standalone tools may choose an existing model, never supply credentials, files or execution options. */
+const externalModel = z.string().max(300).regex(/^[a-z]+:[^\s\u0000-\u001f\u007f]+$/);
+const helperChoice = z.union([z.literal("auto"), externalModel]);
+export const MediaPreferenceRequest = z.object({
+  imageGeneration: z.union([helperChoice, z.literal("off")]).optional().describe("Automatic (auto), off, or a connected image generator key."),
+  listening: helperChoice.optional().describe("Hearing: auto or an available audio model key."),
+  watching: helperChoice.optional().describe("Vision: auto or an available video model key."),
+  transcriptionProvider: z.enum(["openai", "whispercpp"]).optional().describe("OpenAI cloud transcription or the configured local Whisper model."),
+}).strict();
+export type MediaPreferenceRequest = z.infer<typeof MediaPreferenceRequest>;
+export interface MediaPreferencePrompt {
+  changes: { label: string; before: string; after: string }[];
+  cloudTranscription: boolean;
+}
+
+/** Recent import outcomes, newest first. Only the local editor receives the absolute folder path. */
+export interface WatchedFolder {
+  id: string;
+  name: string;
+  folder?: string;
+  error?: string;
+  results: WatchedFileResult[];
+}
+
+export interface WatchedFileResult {
+  name: string;
+  at: number;
+  mediaId?: string;
+  error?: string;
+}
+
 export type TelemetryUnavailable = "environment" | "unconfigured";
 
 /** How Scarlet stores local files added to a project: auto clones when instant/free and leaves files in place otherwise. */
