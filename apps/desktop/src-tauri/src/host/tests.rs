@@ -26,6 +26,7 @@ fn runtime(server: &str, work_root: &Path) -> (Arc<HostRuntime>, EmittedEvents) 
         agents: RwLock::new(Vec::new()),
         detecting: Mutex::new(()),
         quota_refreshing: Mutex::new(()),
+        claude_confirmation: StdMutex::default(),
         last_quota_at: StdMutex::new(HashMap::new()),
         live_quota: StdMutex::default(),
         running: Arc::new(StdMutex::new(HashMap::new())),
@@ -1205,6 +1206,46 @@ fn launch_clis(rt: &mut Arc<HostRuntime>, dir: &Path) -> (HashMap<String, String
     (HashMap::from([("PATH".to_string(), dir.to_string_lossy().into_owned())]), script)
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn interrupted_claude_status_keeps_a_confirmed_subscription_until_a_real_sign_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rt, _) = runtime("http://127.0.0.1:1", dir.path());
+    let (env, _) = launch_clis(&mut rt, dir.path());
+    rt.detect_agents(&env).await;
+    let before = rt.agents.read().await[0].clone();
+    assert_eq!((before.logged_in, before.auth.as_deref()), (Some(true), Some("subscription")));
+
+    // The CLI was interrupted before it could report its status. It can still list model aliases.
+    let cli = dir.path().join("claude");
+    let original = std::fs::read_to_string(&cli).unwrap();
+    std::fs::write(&cli, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.2.3; else kill -TERM $$; fi\n").unwrap();
+    rt.detect_agents_then(&env, None, |fresh| {
+        assert_ne!(fresh[0].logged_in, Some(true), "an interrupted check cannot confirm a new login");
+    }).await;
+    assert_eq!(rt.agents.read().await[0], before);
+
+    // A stray key must not silently change billing while the subscription check is interrupted.
+    let mut keyed = env.clone();
+    keyed.insert("ANTHROPIC_API_KEY".into(), "test".into());
+    rt.detect_agents(&keyed).await;
+    assert_eq!(rt.agents.read().await[0], before);
+
+    // At first launch there is no confirmed login. A model list alone must not create one.
+    rt.agents.write().await.clear();
+    rt.detect_agents(&env).await;
+    assert_eq!(rt.agents.read().await[0].logged_in, Some(false));
+
+    rt.detect_agents(&keyed).await;
+    assert_eq!(rt.agents.read().await[0].auth.as_deref(), Some("api_key"));
+
+    *rt.agents.write().await = vec![before];
+    std::fs::write(cli, original).unwrap();
+    std::fs::write(dir.path().join("claude.status"), r#"{"loggedIn":false,"authMethod":"none"}"#).unwrap();
+    rt.detect_agents(&env).await;
+    assert_eq!(rt.agents.read().await[0].logged_in, Some(false));
+}
+
 /// A claim that offers both of `launch_clis`' assistants (and whatever model server the machine running the test has).
 fn offers_both(claim: &Value) -> bool {
     let offered = claim["agents"].as_array().cloned().unwrap_or_default();
@@ -1777,6 +1818,51 @@ fn classifies_and_rewrites_auth_errors_into_plain_sign_in_messages() {
     );
     assert_eq!(task_runner::plain_auth_error("openrouter", "401 Unauthorized"), None);
     assert_eq!(task_runner::plain_auth_error("claude", "rate limit exceeded"), None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_rejected_claude_request_only_keeps_its_login_with_fresh_subscription_limits() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rt, _) = runtime("http://127.0.0.1:1", dir.path());
+    let bin = rt.paths.home.join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let cli = bin.join("claude");
+    std::fs::write(&cli, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // Only the stand-in engine runs. Its reply is independent of the last limits in the picker.
+    let reply = dir.path().join("reply");
+    Arc::get_mut(&mut rt).unwrap().mcp = McpLauncher {
+        program: "/bin/sh".into(),
+        prefix_args: vec!["-c".into(), r#"[ "$1" = subscription-quota ] && [ "$2" = claude ] || exit 1
+echo probe >> "$0.log"
+/bin/cat "$0""#.into(), reply.to_string_lossy().into_owned()],
+    };
+    let limits = SubscriptionQuota {
+        fetched_at: now_iso(), buckets: vec![QuotaBucket { id: "5h".into(), label: "5 hours".into(), ..Default::default() }], ..Default::default()
+    };
+    *rt.agents.write().await = vec![AgentAvailability {
+        id: "claude".into(), installed: true, logged_in: Some(true), auth: Some("subscription".into()), quota: Some(limits.clone()), ..Default::default()
+    }];
+    let message = "API Error: 401 OAuth token has expired";
+    let result = RunResult { error: Some(message.into()), summary: message.into(), ..Default::default() };
+    let check = || rt.checked_outcome("claude", &result, &rt.cancel);
+    let rejected = outcome(&result, false, None, None);
+    assert_eq!(check().await, rejected, "the failed probe cannot reuse cached limits");
+    std::fs::write(&reply, r#"{"fetchedAt":"now","buckets":[]}"#).unwrap();
+    assert_eq!(check().await, rejected);
+    std::fs::write(&reply, serde_json::to_string(&limits).unwrap()).unwrap();
+    let retry = Outcome::Failed { error: "Claude couldn’t finish this request. Try again.".into(), summary: None, stopped: false };
+    let (a, b) = tokio::join!(check(), check());
+    assert_eq!(a, retry);
+    assert_eq!(b, retry);
+    assert_eq!(std::fs::read_to_string(reply.with_extension("log")).unwrap().lines().count(), 3, "overlapping failures share one probe");
+    std::fs::remove_file(&reply).unwrap();
+    assert_eq!(check().await, rejected, "the next failure needs new evidence");
+    std::fs::write(&reply, serde_json::to_string(&limits).unwrap()).unwrap();
+    rt.agents.write().await[0].auth = Some("api_key".into());
+    assert_eq!(check().await, rejected, "a subscription cannot verify an API key");
 }
 
 #[tokio::test]

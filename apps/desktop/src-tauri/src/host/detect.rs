@@ -164,7 +164,7 @@ pub async fn detect_claude<I: DetectIo>(io: &I, o: &DetectOptions<'_>) -> AgentA
         if env_truthy(o.env, "CLAUDE_CODE_OAUTH_TOKEN") {
             logged_in = Some(true);
             auth = Some(SUBSCRIPTION.into());
-        } else if has_api_key("claude", o.env) {
+        } else if (logged_in.is_some() || st.code.is_some()) && has_api_key("claude", o.env) {
             logged_in = Some(true);
             auth = Some(API_KEY.into());
         }
@@ -173,11 +173,26 @@ pub async fn detect_claude<I: DetectIo>(io: &I, o: &DetectOptions<'_>) -> AgentA
         id: "claude".into(),
         installed: true,
         version,
-        logged_in: Some(logged_in.unwrap_or(false)),
+        // A timeout or interrupted process said nothing about the existing session. A completed legacy
+        // check with no sign-in evidence still needs to offer Sign in.
+        logged_in: logged_in.or_else(|| st.code.map(|_| false)),
         auth,
         plan,
         ..Default::default()
     }
+}
+
+/// An interrupted check cannot silently switch a subscription to per-token billing. Without an existing
+/// subscription, use the usual key fallback or offer Sign in. The runtime restores a prior login after checking
+/// any new sign-in attempt against the fresh results.
+pub(super) fn resolve_interrupted_claude(found: &mut [AgentAvailability], env: &HashMap<String, String>, previous: &[AgentAvailability]) {
+    let Some(claude) = found.iter_mut().find(|a| a.id == "claude" && a.installed && a.logged_in.is_none()) else { return };
+    if previous.iter().any(|a| a.id == "claude" && a.logged_in == Some(true) && a.auth.as_deref() == Some(SUBSCRIPTION)) {
+        return;
+    }
+    let keyed = has_api_key("claude", env);
+    claude.logged_in = Some(keyed);
+    claude.auth = keyed.then(|| API_KEY.into());
 }
 
 pub async fn detect_codex<I: DetectIo>(io: &I, o: &DetectOptions<'_>) -> AgentAvailability {

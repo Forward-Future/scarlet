@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use super::api::{self, Api};
+use super::catalog::QuotaProbeOutcome;
 use super::detect;
 use super::runner::{self, run_agent, RunOptions};
 use super::runner_codex;
@@ -424,7 +425,7 @@ impl HostRuntime {
         // Record tokens for every outcome, including a cancel or a pause for a question.
         self.record_usage(&task, usage.as_ref()).await;
 
-        match outcome(&result, cancel.is_cancelled(), self.timeout, self.stall) {
+        match self.checked_outcome(&task.agent, &result, &cancel).await {
             Outcome::Cancelled { summary } => {
                 self.finish_attempt_in_dir(&task, "cancelled", summary, Some("cancelled".into()), false, result.session_id.clone(), run.as_ref(), &active_dir).await;
                 false
@@ -517,6 +518,48 @@ impl HostRuntime {
             })
         });
         Ok(Prepared { system_prompt: prompt.system_prompt, instruction: prompt.instruction, resume_session: prompt.resume_session, extended_cache_ttl: prompt.extended_cache_ttl, plan: prompt.plan, refused_tool: prompt.refused_tool, workspace, prompt_without_shell, cwd, mcp })
+    }
+
+    /// A failed task may have used an old login. Check the subscription in a new Claude process before
+    /// invalidating it for every project. Neither a local login record nor cached limits prove it still works.
+    pub(super) async fn checked_outcome(&self, agent: &str, result: &RunResult, cancel: &CancellationToken) -> Outcome {
+        let mut answer = outcome(result, cancel.is_cancelled(), self.timeout, self.stall);
+        let Outcome::Failed { error, summary, .. } = &mut answer else { return answer };
+        if agent != "claude" || !is_auth_error(error) {
+            return answer;
+        }
+        let subscription = self.agents.read().await.iter().find(|a| {
+            a.id == agent && a.installed && a.logged_in == Some(true) && a.auth.as_deref() == Some(detect::SUBSCRIPTION)
+        }).cloned();
+        let Some(subscription) = subscription else { return answer };
+        let check = {
+            let mut active = self.claude_confirmation.lock().unwrap();
+            if active.initialized() {
+                *active = Arc::default();
+            }
+            active.clone()
+        };
+        let mcp = self.mcp.clone();
+        let env = child_env(&self.paths.home);
+        // Each task can stop waiting independently. The bounded probe still finishes saving the login.
+        let probe = tokio::spawn(async move {
+            *check.get_or_init(|| async {
+                matches!(mcp.load_quota(&subscription, &env).await, QuotaProbeOutcome::Quota(q) if !q.buckets.is_empty())
+            }).await
+        });
+        let checked = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return outcome(result, true, self.timeout, self.stall),
+            checked = probe => checked,
+        };
+        if matches!(checked, Ok(true)) {
+            // Do not replay the edit. The engine also uses this error to decide whether to disconnect Claude.
+            if summary.as_deref() == Some(error.as_str()) {
+                *summary = None;
+            }
+            *error = "Claude couldn’t finish this request. Try again.".into();
+        }
+        answer
     }
 
     /// Mark a CLI assistant signed out immediately after a run fails with an auth error so this host stops claiming

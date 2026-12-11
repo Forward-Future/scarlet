@@ -92,6 +92,7 @@ impl HostManager {
             agents: RwLock::new(Vec::new()),
             detecting: Mutex::new(()),
             quota_refreshing: Mutex::new(()),
+            claude_confirmation: StdMutex::default(),
             last_quota_at: StdMutex::new(HashMap::new()),
             live_quota: StdMutex::default(),
             running: Arc::new(StdMutex::new(HashMap::new())),
@@ -224,6 +225,7 @@ impl HostManager {
                 let cli_env = providers::cli_env(&env);
                 let clis = async {
                     let mut agents = detect::detect(&cli_env, &self.paths.home, &models).await;
+                    detect::resolve_interrupted_claude(&mut agents, &cli_env, &[]);
                     if let Some(launcher) = &mcp { launcher.load_catalogs(&mut agents, &cli_env, &self.paths.custom_claude_models(), &self.paths.custom_gemini_models()).await; }
                     agents
                 };

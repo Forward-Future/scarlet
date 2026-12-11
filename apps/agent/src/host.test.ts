@@ -1478,6 +1478,78 @@ it("logs and falls back to the task state if cancelling fails after an abort", a
   expect(logs.some(line => line.includes("could not cancel task"))).toBe(true);
 });
 
+it.each(["confirmed", "empty", "unavailable", "failed", "api_key"] as const)(
+  "checks Claude's subscription after a rejected request without replaying the edit (%s)", async outcome => {
+    const srv = await startServer();
+    srv.events.once("complete", () => { srv.taskState = "failed"; });
+    const cached = { fetchedAt: "2026-12-01T00:00:00Z", buckets: [{ id: "five_hour", label: "5-hour", remainingPercent: 90 }] };
+    const fresh = { fetchedAt: "2026-12-02T00:00:00Z", buckets: [{ ...cached.buckets[0]!, remainingPercent: 25 }] };
+    const rejection = "API Error: 401 OAuth token has expired";
+    const runner = vi.fn(async () => ({ ok: false, summary: rejection, error: rejection }));
+    const probeQuota = vi.fn<NonNullable<HostOptions["probeQuota"]>>(async () => {
+      if (outcome === "failed") throw new Error("timed out");
+      if (outcome === "unavailable") return undefined;
+      return outcome === "empty" ? { ...fresh, buckets: [] } : fresh;
+    });
+    const { host, client } = makeHost(srv, runner, undefined, {
+      env: { HOME: workRoot, ANTHROPIC_API_KEY: "test-key" },
+      detect: async () => [{ id: "claude", installed: true, loggedIn: true, auth: outcome === "api_key" ? "api_key" : "subscription", quota: cached }],
+      probeQuota,
+    });
+    const heartbeat = vi.spyOn(client, "heartbeat");
+    await host.runOne(task.projectId, { kind: "edit", agent: "claude", instruction: task.instruction });
+    expect(runner).toHaveBeenCalledTimes(1);
+    expect(probeQuota).toHaveBeenCalledTimes(outcome === "api_key" ? 0 : 1);
+    if (outcome !== "api_key") {
+      const [agent, file, env] = probeQuota.mock.calls[0]!;
+      expect([agent, file]).toEqual(["claude", "claude"]);
+      expect(env).not.toHaveProperty("ANTHROPIC_API_KEY");
+    }
+    const confirmed = outcome === "confirmed";
+    const error = confirmed ? "Claude couldn’t finish this request. Try again." : "Not signed in to Claude Code. Sign in to Claude Code in Settings, then try again.";
+    expect(srv.completes).toMatchObject([{ state: "failed", error }]);
+    if (confirmed) expect(srv.completes[0]).not.toHaveProperty("summary");
+    expect(srv.taskEvents).toContainEqual(expect.objectContaining({ type: "error", text: error }));
+    const claude = heartbeat.mock.calls.at(-1)?.[1]?.[0];
+    expect(claude?.loggedIn).toBe(confirmed);
+    expect(claude?.quota).toEqual(confirmed ? fresh : undefined);
+  },
+);
+
+it("shares only an in-flight Claude check and lets one request cancel without stopping the other", async () => {
+  const srv = await startServer();
+  srv.onComplete = (id, body) => ({ task: { ...task, id, state: body.state } });
+  const checking = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const stop = new AbortController();
+  const probeQuota = vi.fn(async () => {
+    checking.resolve();
+    await release.promise;
+    return { fetchedAt: new Date().toISOString(), buckets: [{ id: "five_hour", label: "5-hour", remainingPercent: 65 }] };
+  });
+  const { host, client } = makeHost(srv, async opts => {
+    if (opts.task === "resumed") stop.abort();
+    return { ok: false, summary: "Saved one cut.", error: "401 Unauthorized" };
+  }, undefined, {
+    env: { HOME: workRoot },
+    detect: async () => [{ id: "claude", installed: true, loggedIn: true, auth: "subscription" }],
+    probeQuota,
+  });
+  const heartbeat = vi.spyOn(client, "heartbeat");
+  const first = host.runOne(task.projectId, { kind: "edit", agent: "claude", instruction: task.instruction }, stop.signal);
+  await checking.promise;
+  const second = host.runTask({ ...task, id: "resumed" }, new AbortController().signal);
+  await first;
+  expect(srv.completes).toMatchObject([{ state: "cancelled" }]);
+  expect(heartbeat).not.toHaveBeenCalled();
+  release.resolve();
+  await second;
+  expect(probeQuota).toHaveBeenCalledTimes(1);
+  expect(srv.completes[1]).toMatchObject({ state: "failed", summary: "Saved one cut.", error: "Claude couldn’t finish this request. Try again." });
+  await host.runTask(task, new AbortController().signal);
+  expect(probeQuota).toHaveBeenCalledTimes(2);
+}, 30_000);
+
 it("rewrites auth failures into a plain sign-in prompt and immediately marks the agent signed out", async ({ signal }) => {
   const srv = await startServer();
   srv.queue[0] = { ...task, agent: "codex" };

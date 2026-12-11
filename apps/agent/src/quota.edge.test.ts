@@ -78,7 +78,7 @@ describe("probeSubscriptionQuota for Gemini", () => {
 describe("probeSubscriptionQuota for Claude", () => {
   const usage = { rate_limits: { five_hour: { utilization: 25 } }, subscription_type: "max" };
 
-  it("asks Claude Code for its usage after initializing, then stops it", async () => {
+  it("asks Claude Code for its usage and lets it finish saving its login", async () => {
     const calls = peer(request => request.request_id === "usage"
       ? ["not json", { type: "system" }, { type: "control_response", response: { request_id: "init" } },
         { type: "control_response", response: { request_id: "usage", subtype: "success", response: usage } },
@@ -90,12 +90,13 @@ describe("probeSubscriptionQuota for Claude", () => {
     expect(call!.requests.map(r => r.request.subtype)).toEqual(["initialize", "get_usage"]);
     expect(call!.args).toContain("--no-session-persistence");
     expect(call!.opts).toMatchObject({ interactive: true, env: { HOME: "/home/me" }, timeoutMs: 12_000, killAfterMs: 1_000, drainAfterMs: 1_000 });
-    expect(call!.killed).toBe(true);
+    expect(call!.killed).toBe(false);
   });
 
   it("reads nothing when the usage request fails or is never answered", async () => {
-    peer(request => request.request_id === "usage" ? [{ type: "control_response", response: { request_id: "usage", subtype: "error", error: "nope" } }] : []);
+    const calls = peer(request => request.request_id === "usage" ? [{ type: "control_response", response: { request_id: "usage", subtype: "error", error: "nope" } }] : []);
     expect(await probeSubscriptionQuota("claude", "claude", {})).toBeUndefined();
+    expect(calls[0]!.killed).toBe(false);
     peer();
     expect(await probeSubscriptionQuota("claude", "claude", {})).toBeUndefined();
   });

@@ -134,7 +134,7 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
     const logsBefore = agent === "gemini" ? await captureLogSnapshot(geminiHome) : undefined;
     const fail = (reason: ProbeFailure) => {
       failure = reason;
-      proc.kill();
+      if (agent !== "claude") proc.kill();
     };
     const proc = spawnLines(file, args[agent], { cwd, env, timeoutMs: 8000, killAfterMs: 1000, drainAfterMs: 1000, interactive: true, onLine(line) {
       if (complete || failure) return;
@@ -254,6 +254,8 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
       }
       if (agent === "opencode" && !names.size) return fail("auth_required");
       complete = true;
+      // Claude already has EOF. Let it finish saving a refreshed login before it exits, within the same timeout.
+      if (agent === "claude") return;
       proc.child.stdin?.end();
       // The list is read. agy can stay up after its input closes, and would hold detection for the whole time limit.
       proc.kill();
