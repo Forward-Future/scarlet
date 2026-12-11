@@ -72,4 +72,4 @@ Watch and listen across the finished composition — especially the opening, sev
 - Every speaker sits at an even, natural loudness with clean room tone and no clipped syllables or abrupt silence across cuts.
 - Camera switches follow the thought with natural hold lengths, no under-one-second flashes, and clean exposure/white-balance matching between angles.
 - Speaker lower thirds are spelled accurately (verified against the transcript or project notes) and never sit over faces or jump off abruptly before a cut.
-- Any remaining judgment calls or missing external assets are clearly surfaced for the editor to decide.
+- Follow the editor’s check-in preference for decisions that remain open, and identify any missing assets the editor needs to supply.

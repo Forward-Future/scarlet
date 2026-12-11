@@ -68,4 +68,4 @@ Watch and listen across the finished composition from start to end:
 - Audio stays clean, steady, and intelligible over any music bed.
 - Punch-ins frame the speaker cleanly with smooth rhythm and no abrupt single-frame flashes before or after cutaways.
 - Every graphic, overlay, or screen zoom reads clearly and enters and exits in time with speech.
-- Any judgment calls or missing assets are surfaced clearly for the editor to decide.
+- Follow the editor’s check-in preference for decisions that remain open, and identify any missing assets the editor needs to supply.

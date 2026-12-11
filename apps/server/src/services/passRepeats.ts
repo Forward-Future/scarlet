@@ -47,8 +47,8 @@ const at3 = (n: number) => +n.toFixed(3);
 
 /**
  * What the closing check found that the pass neither changed nor kept, each where it plays and said in a line, kept
- * with the request so it reaches the editor (`repeatAudit.left`): the final review hears each one, and what it doesn't
- * account for is flagged for the editor. A pass that finished with 17 of them unsaid left every one in the video
+ * with the request for final review (`repeatAudit.left`). The editor's check-in setting governs what to flag if
+ * the review leaves any unresolved. A pass that finished with 17 of them unsaid left every one in the video
  * (2026-12-05).
  */
 export function leftovers(found: {
