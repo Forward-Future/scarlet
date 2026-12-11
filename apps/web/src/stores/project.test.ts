@@ -197,6 +197,24 @@ it("opens the monitor from one snapshot while preserving edits and imports that 
   expect(reread).not.toHaveBeenCalled();
 });
 
+it("reads a new tab's history alongside the cut without losing updates received during the switch", async () => {
+  const { db, project } = open();
+  const id = "prj_next";
+  const task = { ...db.tasks.find(t => t.kind === "edit")!, projectId: id };
+  let finish!: (snapshot: Pick<ProjectDetail, "project" | "timeline">) => void;
+  vi.spyOn(api, "workspace").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  const tasks = vi.spyOn(api, "tasks").mockResolvedValue({ tasks: [{ ...task, state: "running" }] });
+  vi.spyOn(api, "changes").mockResolvedValue({ changes: [] });
+  vi.spyOn(api, "notes").mockResolvedValue({ notes: [] });
+  const done = initial.load(id, 0, true);
+  expect(tasks).toHaveBeenCalledWith(id, undefined, "conversation");
+  expect(useProjectStore.getState().current?.id).toBe(project.id);
+  initial.applyEvent({ type: "task.updated", projectId: id, task: { ...task, state: "done" } });
+  finish({ project: { ...project, id }, timeline: null });
+  await done;
+  expect(useProjectStore.getState().current).toMatchObject({ id, tasks: [{ id: task.id, state: "done" }] });
+});
+
 it("resnapshots after subscribing when the socket connects during a first project read made without one", async () => {
   let socket!: TestSocket;
   class TestSocket {

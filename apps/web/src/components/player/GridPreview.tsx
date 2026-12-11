@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import { clock, timelineDuration } from "@scarlet/timeline";
 import { blurOnPointerClick, releaseTextField } from "../../lib/hotkeys";
 import { clientForDevice, IS_MOCK } from "../../lib/client";
+import { tabKey } from "../../stores/projectTabs";
 import { selectHeadRender } from "../../stores/project";
 import { openGridPlayback, type Cut, type GridPlayback, type Workspace } from "./GridPreviewPlayback";
 import { useCutFrame } from "../review/previewFrame";
@@ -15,6 +16,7 @@ type PreviewProps = {
   revision?: string;
   name: string;
   initialTime: number;
+  cache?: Map<string, Workspace>;
   speed?: number;
   onTime(time: number): void;
   onSelect(startPlayback?: boolean): "reloading" | void;
@@ -24,9 +26,14 @@ type PreviewProps = {
 
 /** Each tile owns its media clock. It never attaches to the editor's transport or switches its device. */
 export function GridPreview(props: PreviewProps) {
-  const { projectId, device, revision, playback, name, onSelect } = props;
+  const { projectId, device, revision, playback, name, onSelect, cache } = props;
   const client = clientForDevice(device);
-  const [read, setRead] = useState<{ revision?: string; data?: Workspace }>();
+  const key = tabKey(projectId, device);
+  // Restore the same cut immediately after expanding a monitor. Recheck it in the background as usual.
+  const [read, setRead] = useState<{ revision?: string; data?: Workspace } | undefined>(() => {
+    const data = cache?.get(key);
+    return revision && data?.project.head === revision ? { data } : undefined;
+  });
   const [playing, setPlaying] = useState(false);
   const lastCommand = useRef<number>(undefined);
   const [time, setTime] = useState(Math.max(0, props.initialTime));
@@ -40,11 +47,19 @@ export function GridPreview(props: PreviewProps) {
     if (playing || (read && read.revision === revision)) return;
     let current = true;
     void client.workspace(projectId).then(
-      data => { if (current) setRead({ revision, data }); },
-      () => { if (current) setRead({ revision }); },
+      data => {
+        if (!current) return;
+        cache?.set(key, data);
+        setRead({ revision, data });
+      },
+      () => {
+        if (!current) return;
+        cache?.delete(key);
+        setRead({ revision });
+      },
     );
     return () => { current = false; };
-  }, [client, projectId, revision, playing, read]);
+  }, [client, projectId, revision, playing, read, cache, key]);
 
   useEffect(() => {
     if (!read || data) return;

@@ -16,6 +16,7 @@ import {
 } from "../../stores/projectTabs";
 import { matchesShortcut } from "../../stores/shortcuts";
 import { GridPreview } from "../player/GridPreview";
+import type { Workspace } from "../player/GridPreviewPlayback";
 import { Icon } from "../ui/primitives";
 import { ProjectDeskContext, type RailStatus } from "./ProjectDeskContext";
 import { ProjectLayout } from "./ProjectLayout";
@@ -90,7 +91,15 @@ function TabbedProjects() {
   const [saved, setSaved] = useState(loadTabs);
   const latest = useRef(saved);
   const [rail, reportStatus] = useState<RailStatus>();
-  const { grid, places } = saved;
+  const { places } = saved;
+  // Expanding a different monitor should go straight from the grid to its full player.
+  const [expanding, setExpanding] = useState<string>();
+  const failed = useProjectStore(s => s.status === "error");
+  const grid = saved.grid || (!!expanding && !failed && (expanding !== key || !project));
+  useLayoutEffect(() => {
+    if (expanding && !grid) setExpanding(undefined);
+  }, [expanding, grid]);
+  const previews = useRef(new Map<string, Workspace>());
   const sequence = useRef(0);
   const [commands, setCommands] = useState(new Map<string, Command>());
   const [playing, setPlaying] = useState(new Set<string>());
@@ -114,7 +123,7 @@ function TabbedProjects() {
   }, [saved.tabs, key, id, device, catalog, ready, project, rail]);
   const visible = gridTabs(tabs, key, saved.visible);
   const visibleKeys = visible.map(t => t.key);
-  const session = { tabs, places, grid, visible: visibleKeys };
+  const session = { tabs, places, grid: saved.grid, fromGrid: saved.fromGrid, visible: visibleKeys };
   const active = tabs.find(t => t.key === key);
   const anyPlaying = visible.some(t => playing.has(t.key));
 
@@ -149,21 +158,29 @@ function TabbedProjects() {
     player.pause();
   }
 
+  // Only release playback once the grid actually leaves. An expansion can be cancelled while it loads.
+  const monitorKeys = visibleKeys.join();
+  useLayoutEffect(() => {
+    const keep = new Set(visibleKeys);
+    for (const k of previews.current.keys()) if (!keep.has(k)) previews.current.delete(k);
+    setCommands(prev => prev.size ? new Map([...prev].filter(([k]) => grid && keep.has(k))) : prev);
+    setPlaying(prev => prev.size ? new Set([...prev].filter(k => grid && keep.has(k))) : prev);
+  }, [grid, monitorKeys]); // eslint-disable-line react-hooks/exhaustive-deps
+
   function change(next: TabSession) {
-    const keep = new Set(next.grid ? next.visible : []);
-    setCommands(prev => new Map([...prev].filter(([k]) => keep.has(k))));
-    setPlaying(prev => new Set([...prev].filter(k => keep.has(k))));
     latest.current = next;
     saveTabs(next);
     setSaved(next);
   }
 
   function select(tab: ProjectTab, showGrid: boolean, open = tabs) {
-    if (tab.key === key && grid === showGrid) return;
+    if (tab.key === key && grid === showGrid && !expanding) return;
+    setExpanding(grid && !showGrid && tab.device === device && (tab.key !== key || !project) ? tab.key : undefined);
     if (!closing.current) remember();
     const nextTabs = open.some(t => t.key === tab.key) ? open : [...open, tab];
     const nextVisible = gridTabs(nextTabs, tab.key, visibleKeys).map(t => t.key);
-    change({ tabs: nextTabs, places, grid: showGrid, visible: nextVisible });
+    change({ tabs: nextTabs, places, grid: showGrid, visible: nextVisible,
+      fromGrid: !showGrid && (grid || saved.fromGrid) });
     const place = places.get(tab.key);
     // A monitor always shows the working cut. A full tab can also reopen the review the editor left.
     const address = tabAddress(tab, showGrid ? undefined : grid && place ? { time: place.time, speed: place.speed } : place);
@@ -175,7 +192,7 @@ function TabbedProjects() {
 
   function leavingForLibrary() {
     remember();
-    change({ ...session, grid: false });
+    change({ ...session, grid: false, fromGrid: false });
   }
 
   function close(tab: ProjectTab) {
@@ -220,7 +237,7 @@ function TabbedProjects() {
   });
 
   return <>
-    <ProjectTabs tabs={tabs} activeKey={key} grid={grid} allPlaying={anyPlaying}
+    <ProjectTabs tabs={tabs} activeKey={key} grid={grid} fromGrid={saved.fromGrid} allPlaying={anyPlaying}
       available={[...catalog.values()]}
       onSelect={tab => select(tab, grid && !tabs.some(t => t.key === tab.key))}
       onClose={close}
@@ -233,10 +250,11 @@ function TabbedProjects() {
     <div className="project-desk-body" data-grid={grid || undefined}>
       <div className="project-desk-editor">
         <ProjectDeskContext.Provider value={{
-          expandGrid: grid ? () => change({ ...session, grid: false }) : undefined,
+          expandGrid: grid ? () => change({ ...session, grid: false, fromGrid: true }) : undefined,
+          returnToGrid: !grid && saved.fromGrid && active ? () => select(active, true) : undefined,
           leavingForLibrary, reportStatus,
         }}>
-          <ProjectLayout />
+          <ProjectLayout tabbed />
         </ProjectDeskContext.Provider>
       </div>
       {grid && <div className="project-grid" data-count={visible.length} role="group" aria-label="Project previews">
@@ -256,7 +274,7 @@ function TabbedProjects() {
               <button type="button" className="btn-icon" title={'Expand ' + tab.name} aria-label={'Expand ' + tab.name}
                 onClick={e => { blurOnPointerClick(e); select(tab, false); }}><Icon name="fullscreen" /></button>
             </header>
-            <GridPreview projectId={tab.id} device={tab.device} revision={tab.head ?? tab.updatedAt}
+            <GridPreview cache={previews.current} projectId={tab.id} device={tab.device} revision={tab.head ?? tab.updatedAt}
               name={tab.name} initialTime={places.get(tab.key)?.time ?? 0} speed={places.get(tab.key)?.speed}
               onSelect={start => {
                 if (tab.device === device) return choose();

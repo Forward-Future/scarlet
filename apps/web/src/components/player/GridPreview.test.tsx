@@ -170,6 +170,21 @@ it("takes a group command once and lets either tile play or pause independently"
   expect(sessions.get(second!)!.dispose).toHaveBeenCalledOnce();
 });
 
+it("shows a returning grid picture immediately while rechecking the same cut, never across versions", async () => {
+  const cache = new Map();
+  const revision = project.head!;
+  await show({ cache, revision });
+  await act(async () => root.render(null));
+  vi.mocked(api.workspace).mockImplementation(() => new Promise(() => {}));
+  await show({ cache, revision, initialTime: 4 });
+  expect(host.querySelector('[aria-label="Play Interview"]')).toBeTruthy();
+  expect(host.querySelector("input")?.value).toBe("4");
+  expect(api.workspace).toHaveBeenCalledTimes(2);
+  await act(async () => root.render(null));
+  await show({ cache, revision: "changed" });
+  expect(host.querySelector("video")).toBeNull();
+});
+
 it("keeps a playing clock stable across a new revision and follows the new edit when paused", async () => {
   await show({ revision: "before" });
   await click("Play Interview");

@@ -13,6 +13,7 @@ interface ProjectTabsProps {
   activeKey: string;
   grid: boolean;
   allPlaying: boolean;
+  fromGrid?: boolean;
   available: ProjectTab[];
   onSelect: (tab: ProjectTab) => void;
   onClose: (tab: ProjectTab) => void;
@@ -67,7 +68,7 @@ function OpenProjectMenu({ tabs, available, onSelect, onProjects }: Pick<Project
   </Dropdown>;
 }
 
-export function ProjectTabs({ tabs, activeKey, grid, allPlaying, available, onSelect, onClose, onReorder, onGrid, onPlayAll, onProjects }: ProjectTabsProps) {
+export function ProjectTabs({ tabs, activeKey, grid, allPlaying, fromGrid, available, onSelect, onClose, onReorder, onGrid, onPlayAll, onProjects }: ProjectTabsProps) {
   const strip = useRef<HTMLDivElement>(null);
   const activeIndex = tabs.findIndex(tab => tab.key === activeKey);
   const drag = useRef<{ start: number; from: string; target?: string } | null>(null);
@@ -179,13 +180,13 @@ export function ProjectTabs({ tabs, activeKey, grid, allPlaying, available, onSe
     </div>
     <OpenProjectMenu tabs={tabs} available={available} onSelect={onSelect} onProjects={onProjects} />
     <div className="project-tabs-actions">
-      {grid && tabs.length > 1 && <button type="button" title={allPlaying ? "Pause all visible projects" : "Play all visible projects"}
+      {grid && tabs.length > 1 && <button type="button" className="project-play-all" title={allPlaying ? "Pause all visible projects" : "Play all visible projects"}
         onClick={event => { blurOnPointerClick(event); onPlayAll(); }}>
         <Icon name={allPlaying ? "pause" : "play"} size={13} />{allPlaying ? "Pause all" : "Play all"}
       </button>}
-      <button type="button" title={grid ? "Return to tabs" : "Show up to four projects in a grid"} aria-pressed={grid}
+      <button type="button" title={grid ? "Return to tabs" : fromGrid ? "Back to grid" : "Show up to four projects in a grid"} aria-pressed={grid}
         onClick={event => { blurOnPointerClick(event); onGrid(); }}>
-        <Icon name={grid ? "stack" : "library"} size={15} />{grid ? "Tabs" : "Grid"}
+        <Icon name={grid ? "stack" : "library"} size={15} />{grid ? "Tabs" : fromGrid ? "Back to grid" : "Grid"}
       </button>
     </div>
   </header>;

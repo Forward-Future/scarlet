@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type Ref } from "react";
-import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type Ref } from "react";
+import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useShallow } from "zustand/react/shallow";
 import type { ThreadEdit } from "@scarlet/shared";
 import { isPlayableMedia, timelineDuration, type Change, type MediaAsset, type TimeRange, type Timeline } from "@scarlet/timeline";
@@ -23,6 +23,7 @@ import { UndoNotice } from "./simple/ReviewCards";
 import { PictureMarks, PictureMarkTools, toggleMarking } from "../components/player/PictureMarks";
 import { VersionSwitcher } from "../components/shell/VersionSwitcher";
 import { ProjectInfoPill } from "../components/shell/ProjectInfoPill";
+import { ProjectDeskContext } from "../components/shell/ProjectDeskContext";
 import { editTargetAt, markedRangeOf, momentPicker, useUiStore, type AgentContext, type MarkedRange } from "../stores/ui";
 import { Icon } from "../components/ui/primitives";
 import { CachedVideo } from "../components/player/CachedVideo";
@@ -190,6 +191,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   const videoDuration = usePlayerStore((s) => s.duration);
   const playing = usePlayerStore((s) => s.playing);
   const playbackReady = usePlayerStore((s) => s.playbackReady);
+  const { id: routeProject } = useParams();
   const [params] = useSearchParams();
   const { hash } = useLocation();
   const navigate = useNavigate();
@@ -520,6 +522,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   useLayoutEffect(() => { if (!selectedEdit) setReach(undefined); }, [selectedEdit]);
   const playingBefore = before && !framing;
   const [expanded, setExpanded] = useState(false);
+  const returnToGrid = useContext(ProjectDeskContext)?.returnToGrid;
   // Marks drawn on the picture for the message in the box. M, or a tool over the picture, marks the frame under the
   // playhead.
   const canMark = !!simple.onPick && playable && !playingBefore && !framing && !expanded;
@@ -610,6 +613,8 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   const notePosition = useNotePositions(displayedTimeline, linkedNotes, fps);
   const linkedTime = noteId ? notePosition.times.get(noteId) : undefined;
   useEffect(() => {
+    // The outgoing tab can still be on screen while its replacement opens.
+    if (routeProject !== undefined && routeProject !== current.id) return;
     const t = noteId ? linkedTime : params.get("t");
     if (t == null || !Number.isFinite(Number(t))) return;
     if (draftVersion && !draft && !draftFailed) return;
@@ -625,7 +630,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     next.delete("speed");
     next.delete("resumeSource");
     navigate({ search: next.toString(), hash }, { replace: true });
-  }, [params, hash, navigate, noteId, linkedTime, draftVersion, draft, draftFailed, cut]);
+  }, [routeProject, current.id, params, hash, navigate, noteId, linkedTime, draftVersion, draft, draftFailed, cut]);
 
   useHotkeys((e) => {
     if (!active) return;
@@ -1031,6 +1036,10 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
             <PreviewRange hdr={hdr} showing={showingHdr} comparison={comparisonPreview} />
             <MuteButton />
             <PlaybackSpeed playable={playable} />
+            {expanded && returnToGrid && <button type="button" className="btn-icon" aria-label="Back to grid" title="Back to grid"
+              onClick={e => { blurOnPointerClick(e); void toggleFullscreen().then(returnToGrid); }}>
+              <Icon name="library" size={15} />
+            </button>}
             <button className="btn-icon" onClick={e => { blurOnPointerClick(e); void toggleFullscreen(); }} aria-label={expanded ? "Exit full screen" : "Full screen"} title={expanded ? "Exit full screen" : "Full screen"}>
               <Icon name="fullscreen" size={15} />
             </button>

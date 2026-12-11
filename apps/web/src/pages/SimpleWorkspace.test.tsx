@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it as vitestIt, vi } from "vitest";
 import { partedIt } from "../../../../test/parts";
 import { fullRenderContext, REVISED_CHECK, ScarletApiError, Task, threadEditList, type Learning, type Skill, type SourceCacheStatus } from "@scarlet/shared";
@@ -31,6 +31,7 @@ import { cutAudition } from "../lib/cutAudition";
 import { lengthLabel, preciseRange } from "../lib/format";
 import * as watch from "./WatchPage";
 import { ChatRail } from "../components/shell/ChatRail";
+import { ProjectDeskContext } from "../components/shell/ProjectDeskContext";
 import { cutSource } from "../components/review/retakeLookup";
 import { enqueueImports } from "../components/media/UploadDropzone";
 
@@ -8986,6 +8987,39 @@ it("shows all of Scarlet's reply to a request that changed nothing, kept to two 
   expect(block.querySelector(".req-say")?.textContent).toBe(reply.join(" "));
 });
 
+it.each(["window", "document"])("returns directly to the grid from a full-screen video (%s)", async mode => {
+  const returnToGrid = vi.fn();
+  const desk = { returnToGrid, leavingForLibrary: vi.fn(), reportStatus: vi.fn() };
+  await act(async () => root.render(<MemoryRouter><ProjectDeskContext.Provider value={desk}>
+    <SimpleWorkspace />
+  </ProjectDeskContext.Provider></MemoryRouter>));
+  const back = () => container.querySelector<HTMLButtonElement>('.monitor-controls [aria-label="Back to grid"]');
+  const stage = container.querySelector(".cut-preview")!;
+  expect(back()).toBeNull();
+  await click(container.querySelector('[aria-label="Full screen"]')!);
+  await click(container.querySelector('[aria-label="Exit full screen"]')!);
+  expect(returnToGrid).not.toHaveBeenCalled();
+  const exit = vi.fn(async () => {
+    Reflect.deleteProperty(document, "fullscreenElement");
+    document.dispatchEvent(new Event("fullscreenchange"));
+  });
+  try {
+    if (mode === "document") {
+      Object.defineProperty(document, "fullscreenElement", { configurable: true, value: stage });
+      Object.defineProperty(document, "exitFullscreen", { configurable: true, value: exit });
+      await act(async () => { document.dispatchEvent(new Event("fullscreenchange")); });
+    } else await click(container.querySelector('[aria-label="Full screen"]')!);
+    expect(back()?.title).toBe("Back to grid");
+    await click(back()!);
+    expect(exit).toHaveBeenCalledTimes(mode === "document" ? 1 : 0);
+    expect(returnToGrid).toHaveBeenCalledOnce();
+    expect(stage.hasAttribute("data-expanded")).toBe(false);
+  } finally {
+    Reflect.deleteProperty(document, "fullscreenElement");
+    Reflect.deleteProperty(document, "exitFullscreen");
+  }
+});
+
 it("leaves full screen on the first Esc and keeps the open edit, which the next Esc closes", async () => {
   appliedEdits();
   await show();
@@ -8996,6 +9030,7 @@ it("leaves full screen on the first Esc and keeps the open edit, which the next 
   await click(container.querySelector('button[aria-label="Full screen"]')!);
   await act(async () => {});
   expect(container.querySelector(".cut-preview")!.hasAttribute("data-expanded")).toBe(true);
+  expect(container.querySelector('[aria-label="Back to grid"]')).toBeNull();
   const speed = container.querySelector<HTMLButtonElement>(".monitor-controls .playback-speed-trigger")!;
   await click(speed);
   await act(async () => { speed.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
@@ -9115,6 +9150,16 @@ const reopen = async (at: string) => {
   root = createRoot(container);
   await act(async () => root.render(<MemoryRouter initialEntries={[at]}><SimpleWorkspace /><Address /></MemoryRouter>));
 };
+
+it("leaves the incoming tab’s bookmark untouched while the outgoing project is still visible", async () => {
+  idle();
+  const address = "/p/next?t=12.5&speed=1.5";
+  await act(async () => root.render(<MemoryRouter initialEntries={[address]}><Routes>
+    <Route path="/p/:id" element={<><SimpleWorkspace /><Address /></>} />
+  </Routes></MemoryRouter>));
+  expect(container.querySelector("#address")?.textContent).toBe(address);
+  expect([usePlayerStore.getState().time, usePlayerStore.getState().rate]).toEqual([0, 1]);
+});
 
 it("comes back from Settings or a restart to update at the speed the editor was watching at, on the frame they left", async () => {
   idle();

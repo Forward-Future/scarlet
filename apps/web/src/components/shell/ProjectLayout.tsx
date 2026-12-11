@@ -279,14 +279,38 @@ function useRemoteReconnect(args: {
   return { status, hostName, lastSeen, detail, retrying, feedback, tryNow, signIn };
 }
 
-export function ProjectLayout() {
+export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
   const { id = "" } = useParams();
   const load = useProjectStore((s) => s.load);
   const status = useProjectStore((s) => s.status);
   const error = useProjectStore((s) => s.error);
   const errorStatus = useProjectStore((s) => s.errorStatus);
   const errorCode = useProjectStore((s) => s.errorCode);
-  const opened = useProjectStore(s => !!id && s.current?.id === id);
+  const currentId = useProjectStore(s => s.current?.id);
+  const opened = !!id && currentId === id;
+  // Only hold an editor that was actually on screen in this desk. A cold open, error or unrelated route
+  // must never bring back a previous project's content.
+  const shown = useRef<string>(undefined);
+  const switching = tabbed && !!currentId && currentId === shown.current && !opened && status !== "error";
+  const editorId = switching ? currentId : id;
+  useLayoutEffect(() => {
+    if (!switching) shown.current = opened ? id : undefined;
+  }, [switching, opened, id]);
+  const editor = useRef<HTMLDivElement>(null);
+  // Inert stops clicks and focus. Window-level editing shortcuts must also leave the outgoing project alone.
+  useLayoutEffect(() => {
+    if (!tabbed) return;
+    const guard = (event: KeyboardEvent) => {
+      if (!editor.current?.hasAttribute("inert")) return;
+      if (editor.current.closest(".project-desk-body[data-grid]") && matchesShortcut(event, "playPause")) return;
+      if (event.target instanceof Element && event.target.closest('.project-tabs, .project-grid, [role="menu"]')
+        && !event.metaKey && !event.ctrlKey && !event.altKey
+        && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "Delete", "Escape", "Enter", " "].includes(event.key)) return;
+      event.stopImmediatePropagation();
+    };
+    window.addEventListener("keydown", guard, true);
+    return () => window.removeEventListener("keydown", guard, true);
+  }, [tabbed]);
   const projectLoad = useProjectStore(s => s.current?.id === id ? s.current?.loadRevision : undefined);
   const reviewStatus = useProjectStore(s => s.current?.reviewStatus);
   const reviewError = useProjectStore(s => s.current?.reviewError);
@@ -298,7 +322,7 @@ export function ProjectLayout() {
     () => (remoteDevice && id && !opened ? loadRemoteSnapshot(remoteDevice, id) : null),
     [remoteDevice, id, opened],
   );
-  const remoteConnectivity = !!remoteDevice && !opened && trashedProject?.id !== id
+  const remoteConnectivity = !!remoteDevice && !switching && !opened && trashedProject?.id !== id
     && (status !== "error" || isRemoteConnectivityError(errorStatus, errorCode, error));
   const remoteReconnect = useRemoteReconnect({
     deviceId: remoteDevice,
@@ -355,12 +379,12 @@ export function ProjectLayout() {
   }, [opened, remoteDevice, wsStatus]);
 
   useEffect(() => {
-    if (id) void load(id);
+    if (id) void (switching ? load(id, 0, true) : load(id));
     return () => {
       leaveProject(id);
       clearAttachmentPreviews(id);
     };
-  }, [id, load]);
+  }, [id, load]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const release = () => useUiStore.getState().setVoiceHold(false);
@@ -401,7 +425,7 @@ export function ProjectLayout() {
     useUiStore.getState().openDraft(null);
     // Project settings left open by a shortcut to another page would be open again on the way back, or on the next project.
     useUiStore.setState({ agentSetupOpen: false, projectSettingsOpen: false, composerFocus: 0 });
-  }, [id]);
+  }, [editorId]);
 
   // Hold V (customizable): push-to-talk. Whoever owns the voice (composer or the item in focus) listens.
   useHotkeys(
@@ -452,7 +476,7 @@ export function ProjectLayout() {
   }
   // Scarlet reopening its last project is still starting, so the startup screen stays up until the project can show
   // or says why it can't. A project opened after that waits under a line of its own.
-  if (waiting) return startup.done ? withDragStrip(<Loading label={waiting} />) : <BootSplash />;
+  if (waiting && !switching) return startup.done ? withDragStrip(<Loading label={waiting} />) : <BootSplash />;
   startup.done = true;
   if (trashedProject?.id === id) return withDragStrip(<TrashedProjectView key={id} project={trashedProject} />);
   // A project on another computer that couldn't be reached offers Reconnect: it tries that computer now, then opens it.
@@ -460,17 +484,17 @@ export function ProjectLayout() {
     if (!remoteDevice) { void load(id); return; }
     void reconnectDevice(remoteDevice).catch(() => undefined).then(() => { reconnectRealtime(); return load(id); });
   };
-  if (!opened) return withDragStrip(<div><Link to="/" className="btn-quiet m-4">← Projects</Link><ErrorState title="Couldn’t open the project" body={error ?? undefined}
+  if (!opened && !switching) return withDragStrip(<div><Link to="/" className="btn-quiet m-4">← Projects</Link><ErrorState title="Couldn’t open the project" body={error ?? undefined}
     onRetry={reopen} retryLabel={remoteDevice ? "Reconnect" : "Retry"} /></div>);
   if (showingSending) {
     return <SendingProjectView projectName={projectName} computer={cachedComputer(remoteDevice).name || remoteReconnect.hostName}
       sends={sends} media={media ?? []} />;
   }
-  if (needsHistory && reviewStatus) return withDragStrip(<ErrorState title="Couldn’t load edit history" body={reviewError} onRetry={() => void load(id)} />);
+  if (!switching && needsHistory && reviewStatus) return withDragStrip(<ErrorState title="Couldn’t load edit history" body={reviewError} onRetry={() => void load(id)} />);
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col">
-      <Outlet key={id} />
+    <div ref={editor} className="flex-1 min-h-0 flex flex-col" inert={switching} aria-busy={switching || undefined}>
+      <Outlet key={editorId} />
       {/* Keep the project mounted so the draft, its target and any queued request being reworded stay in place. */}
       {creatingSkill && <Suspense fallback={null}>
         <DialogSurface aria-label="Create a skill" onDismiss={backToEdit}
