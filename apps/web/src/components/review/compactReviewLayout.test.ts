@@ -9,9 +9,25 @@ const asset = (start: number, end: number): ReviewBarMark => ({ kind: "asset", s
 it("centers each dot on its run, caps dense groups and separates them again on a wider track", () => {
   const marks = [0, 2, 15, 27, 28, 43, 59, 100].map(cut);
   const { dots } = compactReviewLayout(marks, 100, 100);
-  expect(dots.map(dot => dot.x)).toEqual([13.5, 35.5, 59, 100]);
+  expect(dots.map(dot => dot.x)).toEqual([13.5, 35.5, 59, 97]);
   expect(dots.flatMap(dot => dot.marks)).toEqual(marks);
   expect(compactReviewLayout(marks, 1600, 100).dots).toHaveLength(marks.length);
+});
+
+it("keeps endpoint dots inside the picture and opens the original cut from either edge", () => {
+  const start = cut(0), end = cut(10);
+  const layout = compactReviewLayout([start, end], 100, 10);
+  expect(layout.dots.map(dot => dot.x)).toEqual([3, 97]);
+  expect(compactReviewHit(layout, 0).target).toBe(start);
+  expect(compactReviewHit(layout, 10).target).toBe(end);
+});
+
+it("keeps a short final B-roll mark inside the picture without stretching its hover range", () => {
+  const last = asset(9.95, 10);
+  const layout = compactReviewLayout([last], 100, 10);
+  expect(layout.blocks).toEqual([{ x: 98, width: 2 }]);
+  expect(compactReviewHit(layout, 9.9).asset).toBeUndefined();
+  expect(compactReviewHit(layout, 9.95).asset).toBe(last);
 });
 
 it("keeps the closest individual cut actionable from a shared dot, including for touch", () => {
@@ -23,7 +39,7 @@ it("keeps the closest individual cut actionable from a shared dot, including for
   expect(compactReviewHit(layout, 11.3, "edit", 9).target).toBe(second);
 });
 
-it("reports both rows but opens only the dot in To review, never an invisible part of an edit", () => {
+it("reports both rows but opens only the dot in the top row, never an invisible part of an edit", () => {
   const long = edit(20, 90), join = cut(20), roll = asset(19, 40);
   const layout = compactReviewLayout([long, join, roll], 1000, 100);
   expect(compactReviewHit(layout, 20)).toMatchObject({ count: 2, isCutsOnly: false, target: join, asset: roll });

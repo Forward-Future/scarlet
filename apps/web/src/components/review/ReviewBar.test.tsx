@@ -57,14 +57,15 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-it("follows the working clock and keeps the labeled B-roll row after human approval", async () => {
+it("shows both rows without a label column and keeps B-roll after human approval", async () => {
   await render({ timeAt: t => t - 2, assetColor: "#89d2aa" });
-  expect([...host.querySelectorAll(".review-bar-labels span")].map(el => el.textContent)).toEqual(["To review", "B-roll"]);
+  expect(host.textContent).not.toMatch(/To review|B-roll/);
+  expect(slider().getAttribute("aria-description")).toContain("The lower row shows B-roll and graphics.");
   expect([...host.querySelectorAll<HTMLElement>(".review-bar-dot")].map(el => el.style.left)).toEqual(["200px", "252.5px"]);
   expect(host.querySelector<HTMLElement>(".review-bar")!.style.getPropertyValue("--review-asset")).toBe("#89d2aa");
   usePlayerStore.getState().setTime(42);
   expect(slider().getAttribute("aria-valuenow")).toBe("40");
-  expect(host.querySelector<HTMLElement>(".review-bar-head")!.style.transform).toContain("40%");
+  expect(host.querySelector<HTMLElement>(".review-bar-head")!.style.getPropertyValue("--position")).toBe("40cqw");
   expect(host.querySelector(".review-bar-elapsed")?.textContent).toBe("0:40");
   expect(host.querySelector<HTMLElement>(".review-bar-progress > span")!.style.transform).toBe("scaleX(0.4)");
   expect([...host.querySelectorAll<HTMLElement>(".review-bar-scale > span")].find(el => el.textContent === "0:40")?.hidden).toBe(true);
