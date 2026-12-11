@@ -530,20 +530,69 @@ it("does not switch Work from after the editor already started creating a local 
 
 const recording = { id: "drive-id", name: "Recording.mp4", size: 4_000_000_000 };
 function mockDrive() {
+  const status = vi.fn().mockResolvedValue({ configured: true, connected: true, allowLinked: true, connecting: false });
   const importFiles = vi.fn().mockResolvedValue(undefined);
   const source = vi.spyOn(drive, "connectors").mockReturnValue({
     ...drive.connectors(),
-    status: vi.fn().mockResolvedValue({ connected: true, allowLinked: true }),
+    status,
     search: vi.fn().mockResolvedValue({ files: [recording] }),
     importFiles,
   });
-  return { source, importFiles };
+  return { source, status, importFiles };
 }
 async function chooseRecording() {
   await act(async () => localButton("Google Drive").click());
   await act(async () => container.querySelector<HTMLInputElement>('[aria-label="Google Drive files"] input')!.click());
   await act(async () => localButton("Add 1 file").click());
 }
+
+it("hides Google Drive until the selected computer allows linked imports", async () => {
+  const { source, status } = mockDrive();
+  status.mockResolvedValueOnce({ configured: false, connected: false, allowLinked: false });
+  vi.spyOn(client, "clientForDevice").mockReturnValue(mockPeerClient());
+  localStorage.setItem("scarlet.newProjectDevice", "studio");
+  await showLocalProject();
+  expect(container.querySelector("#np-home")?.textContent).toBe("Mac Studio");
+  expect(source).toHaveBeenCalledWith("studio");
+  expect(localButton("Google Drive")).toBeUndefined();
+  expect(localButton("Choose from this computer…").disabled).toBe(false);
+
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  expect(localButton("Google Drive")).toBeDefined();
+  status.mockResolvedValueOnce({ connected: true, allowLinked: false });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  expect(localButton("Google Drive")).toBeUndefined();
+});
+
+it("never carries Drive access across computers, even if a previous check finishes late", async () => {
+  const { status } = mockDrive();
+  vi.spyOn(client, "clientForDevice").mockReturnValue(mockPeerClient());
+  await showLocalProject();
+  expect(localButton("Google Drive")).toBeDefined();
+  const choose = async (name: string) => {
+    await act(async () => container.querySelector<HTMLButtonElement>("#np-home")!.click());
+    await act(async () => [...container.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === name)!.click());
+  };
+  let finish!: (status: drive.ConnectorStatus) => void;
+  const pending = new Promise<drive.ConnectorStatus>(resolve => { finish = resolve; });
+  status.mockReturnValueOnce(pending).mockRejectedValueOnce(new Error("Offline"));
+  await choose("Mac Studio");
+  expect(localButton("Google Drive")).toBeUndefined();
+  await choose("Mac mini");
+  await act(async () => finish({ configured: true, connected: true, allowLinked: true, connecting: false }));
+  expect(localButton("Google Drive")).toBeUndefined();
+});
+
+it("offers local Drive sign-in from New project only when this build supports it", async () => {
+  const { status } = mockDrive();
+  status.mockResolvedValue({ configured: true, connected: false, allowLinked: false })
+    .mockResolvedValueOnce({ configured: false, connected: false, allowLinked: false });
+  await showLocalProject();
+  expect(localButton("Google Drive")).toBeUndefined();
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await act(async () => localButton("Google Drive").click());
+  expect(localButton("Connect Google Drive")).toBeDefined();
+});
 
 it("keeps a native file and a Drive selection in the same local project", async () => {
   const { importFiles } = mockDrive();

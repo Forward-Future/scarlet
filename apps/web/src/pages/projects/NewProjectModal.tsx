@@ -10,7 +10,7 @@ import { activeDevice, clientForDevice, errorMessage } from "../../lib/client";
 import { cachedComputer } from "../../lib/linkedDevices";
 import { desktop } from "../../lib/desktop";
 import { connectors, type ConnectorFile } from "../../lib/connectors";
-import { DrivePicker } from "../../components/connectors/DrivePicker";
+import { DrivePicker, useDriveImportAvailable } from "../../components/connectors/DrivePicker";
 import { GoogleDriveMark } from "../../components/connectors/DriveConnection";
 import { emptyFolderMessage, expandDroppedPaths } from "../../lib/expandMediaPaths";
 import { bestVideoFormat, matchFirstClip } from "../../lib/firstClipFormat";
@@ -58,6 +58,7 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
   const [driveFiles, setDriveFiles] = useState<ConnectorFile[]>([]);
   const [driveOpen, setDriveOpen] = useState(false);
   const driveHost = remoteHome?.id || activeDevice;
+  const showDrive = useDriveImportAvailable(remoteHome && !remoteDevice ? null : driveHost);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(initialError ?? null);
   const filesRef = useRef(files);
@@ -253,10 +254,10 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
                   ? (files.length ? "Add from this computer…" : "Choose from this computer…")
                   : (files.length ? "Add files…" : "Choose files…")}
               </button>
-              <button type="button" className="btn-ghost" disabled={busy || !!(remoteHome && !remoteDevice)}
+              {showDrive && <button type="button" className="btn-ghost" disabled={busy}
                 onClick={() => { settledSavedHome.current = true; setDriveOpen(true); }}>
                 <GoogleDriveMark size={14} /> Google Drive
-              </button>
+              </button>}
               {!remoteHome && peers.length > 0 && (
                 <button type="button" className="btn-ghost" disabled={busy} aria-expanded={browse}
                   onClick={() => setBrowse(open => !open)}>

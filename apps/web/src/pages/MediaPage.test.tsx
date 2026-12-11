@@ -1148,6 +1148,19 @@ it("offers From <computer> in an empty remote Media drawer and matches format on
   }
 });
 
+it.each(["empty", "populated"])("hides Google Drive in the %s Media drawer when linked imports are off", async state => {
+  vi.spyOn(client, "activeDevice", "get").mockReturnValue("studio");
+  vi.spyOn(drive, "connectors").mockReturnValue({
+    ...drive.connectors(),
+    status: vi.fn().mockResolvedValue({ configured: false, connected: false, allowLinked: false }),
+    list: vi.fn().mockResolvedValue([]),
+  });
+  await showMedia({ media: state === "empty" ? [] : [fixtureVideo({})] }, async container => {
+    expect(container.querySelector('button[title="Add files from Google Drive"]')).toBeNull();
+    expect(container.textContent).toContain(state === "empty" ? "Choose files" : "Add files");
+  });
+});
+
 it.each(["empty", "populated"])("adds Drive files from the %s Media drawer on the project computer", async state => {
   const host = "11111111-1111-4111-8111-111111111111";
   vi.spyOn(client, "activeDevice", "get").mockReturnValue(host);
@@ -1178,6 +1191,7 @@ it.each(["empty", "populated"])("adds Drive files from the %s Media drawer on th
 it("keeps file controls available while Drive is downloading the first clip", async () => {
   vi.spyOn(drive, "connectors").mockReturnValue({
     ...drive.connectors(),
+    status: vi.fn().mockResolvedValue({ configured: true, connected: true, allowLinked: false }),
     list: vi.fn().mockResolvedValue([{ id: "transfer", name: "Take.mp4", size: 1024, received: 512, state: "downloading" }]),
   });
   await showMedia({ media: [] }, async container => {
