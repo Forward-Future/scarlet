@@ -74,7 +74,8 @@ impl McpLauncher {
             AuthRequired(String),
         }
 
-        let probes = agents.iter().filter(|a| a.installed && a.logged_in != Some(false)).map(|a| async move {
+        // Claude lists model aliases even when signed out. They cannot confirm an interrupted status check.
+        let probes = agents.iter().filter(|a| a.installed && a.logged_in != Some(false) && (a.id != "claude" || a.logged_in.is_some())).map(|a| async move {
             // The copy a run starts, so the models listed are the ones it has.
             let Ok(file) = spawn::resolve_cli(detect::cli_binary(&a.id), env) else {
                 log::warn!("[host] model-catalog provider={} reason=cli_unavailable", a.id);

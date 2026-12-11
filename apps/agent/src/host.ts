@@ -8,6 +8,7 @@ import { realpath, rm } from "node:fs/promises";
 import { platform, release } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { aborted } from "node:util";
 import WebSocket from "ws";
 import type { AgentAvailability, AgentId, AgentUsage, CompleteTaskRequest, CreateTaskRequest, SubscriptionQuota, Task } from "@scarlet/shared";
 import { harnessOf, isExtraProvider, isSideCheck, ScarletApiError, ScarletClient, TaskState } from "@scarlet/shared";
@@ -155,6 +156,7 @@ export class AgentHost {
   private wsTimer: NodeJS.Timeout | null = null;
   private loopPromise: Promise<void> | null = null;
   private quotaRefreshPromise: Promise<void> | null = null;
+  private claudeConfirmation?: Promise<SubscriptionQuota | undefined>;
   private quotaQueued: { agents: Set<AgentId> | null; promise: Promise<void> } | null = null;
   private lastQuotaAt = new Map<AgentId, number>();
   /** The last quota refresh's outcome per runtime, so a refresh that changed nothing isn't logged again. */
@@ -474,6 +476,29 @@ export class AgentHost {
     void this.heartbeat();
   }
 
+  /** A failed request can have used an expired token. Only a new usage reply can confirm the subscription here.
+   * A normal refresh may keep cached limits when the CLI fails, and a local login record can outlive the session. */
+  private async confirmClaudeSubscription(signal: AbortSignal): Promise<SubscriptionQuota | undefined> {
+    const agent = this.agents.find(a => a.id === "claude");
+    if (signal.aborted || !agent?.installed || agent.loggedIn !== true || agent.auth !== "subscription") return;
+    if (this.opts.detect && !this.opts.probeQuota) return;
+    // Concurrent failures share the check. Cancelling one request only stops that request waiting for it.
+    const probe = this.claudeConfirmation ??= this.probeClaudeUsage(agent).finally(() => { this.claudeConfirmation = undefined; });
+    const quota = await Promise.race([probe, aborted(signal, probe)]);
+    if (!signal.aborted && quota && quota.buckets.length) return quota;
+  }
+
+  private async probeClaudeUsage(agent: AgentAvailability): Promise<SubscriptionQuota | undefined> {
+    try {
+      const env = runnerEnv("claude", [agent], this.env);
+      const file = this.opts.probeQuota ? "claude" : await findOnPath("claude", env);
+      if (!file || this.stopped) return;
+      return await (this.opts.probeQuota ?? probeSubscriptionQuota)("claude", file, env);
+    } catch {
+      // No confirmation. Keep the sign-in prompt for the original failure.
+    }
+  }
+
   /**
    * When a run fails because the provider's sign-in expired or was revoked, immediately mark that provider signed out
    * locally and push a heartbeat so Scarlet prompts for sign-in instead of letting more runs fail on the same credentials.
@@ -721,6 +746,7 @@ export class AgentHost {
     const identity = `task=${task.id} attempt=${task.startedAt ?? "unknown"}`;
     const events = createEventForwarder(this.client, task, signal, runLog, this.opts.eventFlushMs ?? 30_000);
     let cwd: string | undefined;
+    let confirmedQuota: SubscriptionQuota | undefined;
     const setActiveCwd = (next: string) => {
       cwd = next;
       const entry = this.running.get(task.id);
@@ -743,7 +769,7 @@ export class AgentHost {
         await this.cleanupTaskWorkspace(task, cwd, signal, landed, interrupted, warmUntil);
       }
       // A side check is small and many finish together: the request they belong to reads the quota when it ends.
-      if (!this.stopped && state !== "cancelled" && !isSideCheck(task)) {
+      if (!this.stopped && state !== "cancelled" && !isSideCheck(task) && !confirmedQuota) {
         void this.refreshQuotas({ force: true, agents: [task.agent] });
       }
     };
@@ -883,10 +909,16 @@ export class AgentHost {
     const rawError = result.stalled ? stalledReason(stallMs)
       : result.timedOut && timeoutMs !== undefined ? timedOutReason(timeoutMs) : result.error ?? "agent failed";
     const authFailed = isAuthError(rawError);
-    const error = plainAuthError(task.agent, rawError) ?? rawError;
-    if (authFailed) await this.markAgentSignedOut(task.agent);
+    if (authFailed && task.agent === "claude") {
+      confirmedQuota = await this.confirmClaudeSubscription(signal);
+      if (signal.aborted) return complete("cancelled", result.summary || undefined, "cancelled", false, sessionId);
+    }
+    if (confirmedQuota) this.applyLiveQuota(task.agent, confirmedQuota);
+    else if (authFailed) await this.markAgentSignedOut(task.agent);
+    const error = confirmedQuota ? "Claude couldn’t finish this request. Try again." : plainAuthError(task.agent, rawError) ?? rawError;
+    const summary = confirmedQuota && result.summary === rawError ? undefined : result.summary || undefined;
     await events.post({ type: "error", text: error });
-    return complete("failed", result.summary || undefined, error, !!result.timedOut, sessionId);
+    return complete("failed", summary, error, !!result.timedOut, sessionId);
   }
 
   private scheduleUndeliveredFlush(): void {

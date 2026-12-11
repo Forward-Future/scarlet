@@ -61,6 +61,7 @@ impl HostRuntime {
         let (extra_found, extra_heard) = oneshot::channel::<()>();
         let clis = async {
             let mut found = detect::detect(&cli_env, &self.paths.home, &self.models).await;
+            detect::resolve_interrupted_claude(&mut found, &cli_env, &self.agents.read().await);
             let _ = clis_found.send(());
             self.mcp.load_catalogs(&mut found, &cli_env, &self.paths.custom_claude_models(), &self.paths.custom_gemini_models()).await;
             found
@@ -90,12 +91,14 @@ impl HostRuntime {
                 agent.latest_version = old.latest_version.clone();
             }
             // A timed-out sign-in check during a later refresh preserves a previously confirmed login.
-            if agent.logged_in.is_none() {
+            if agent.installed && agent.logged_in.is_none() {
                 if let Some(old) = agents.iter().find(|a| a.id == agent.id && a.logged_in == Some(true)) {
                     agent.logged_in = old.logged_in;
                     if agent.auth.is_none() {
                         agent.auth = old.auth.clone();
                     }
+                } else if agent.id == "claude" {
+                    agent.logged_in = Some(false);
                 }
             }
             if is_quota_eligible(agent) {

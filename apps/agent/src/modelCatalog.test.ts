@@ -9,7 +9,7 @@ vi.mock("./runners/spawn.js", () => ({ spawnLines: vi.fn() }));
 afterEach(() => vi.clearAllMocks());
 
 /** Drive the same stdin/stdout exchange on platforms with and without these CLIs installed. */
-function peer(reply: (request: Record<string, any>) => unknown) {
+function peer(reply: (request: Record<string, any>) => unknown, killed = vi.fn()) {
   const requests: Array<Record<string, any>> = [];
   vi.mocked(spawnLines).mockImplementation((_file, _args, opts) => {
     let finish!: () => void;
@@ -23,7 +23,7 @@ function peer(reply: (request: Record<string, any>) => unknown) {
       },
       end: finish,
     };
-    return { child: { stdin }, done, kill: finish } as unknown as SpawnHandle;
+    return { child: { stdin }, done, kill: () => { killed(); finish(); } } as unknown as SpawnHandle;
   });
   return requests;
 }
@@ -94,13 +94,15 @@ it("keeps input types specific to the advertised alias or session choice", async
   expect(choices?.modelOptions?.second?.inputModalities).toEqual(["audio"]);
 });
 
-it("reads Claude picker aliases from the initialization response", async () => {
+it("reads Claude picker aliases and lets the CLI finish saving its login", async () => {
+  const killed = vi.fn();
   peer((r) => ({ type: "control_response", response: { request_id: r.request_id, response: {
     models: [{ value: "default", displayName: "Default", supportedEffortLevels: ["high"] },
       { value: "sonnet", displayName: "Sonnet 5.5", supportsFastMode: true, supportsEffort: false, supportedEffortLevels: ["low"] }],
-  } } }));
+  } } }), killed);
   expect(await discoverModels("claude", "claude", {})).toEqual({ models: ["sonnet"], modelLabels: { "": "Default", sonnet: "Sonnet 5.5" },
     modelOptions: { "": { efforts: [{ id: "high" }], speeds: [] }, sonnet: { efforts: [], speeds: [{ id: "standard", label: "Standard" }, { id: "fast", label: "Fast" }] } } });
+  expect(killed).not.toHaveBeenCalled();
 });
 
 it("reads Gemini ACP session choices, configOptions efforts, and API-key authenticate fallback", async () => {

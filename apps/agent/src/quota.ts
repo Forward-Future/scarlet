@@ -395,8 +395,7 @@ export async function probeSubscriptionQuota(
             done = true;
             if (resp.subtype !== "error") usagePayload = resp.response;
             else refused = true;
-            proc.child.stdin?.end();
-            proc.kill();
+            // Claude already has EOF. It may still be saving a refreshed login after the usage reply.
           },
         },
       );

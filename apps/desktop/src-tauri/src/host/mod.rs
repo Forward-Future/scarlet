@@ -193,6 +193,8 @@ pub struct HostRuntime {
     agents: RwLock<Vec<AgentAvailability>>,
     detecting: Mutex<()>,
     quota_refreshing: Mutex<()>,
+    /// Requests rejected together share one subscription check. No completed result is reused.
+    claude_confirmation: StdMutex<Arc<tokio::sync::OnceCell<bool>>>,
     /// When each provider's quota was last refreshed successfully (or reported live).
     last_quota_at: StdMutex<HashMap<String, std::time::Instant>>,
     /// Holds back the limits a run reports to one word to the engine every few seconds (`take_live_quota`).
