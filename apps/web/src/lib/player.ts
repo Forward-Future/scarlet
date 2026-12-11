@@ -688,7 +688,7 @@ export const player = {
       }
     }
     if (isFastStreamSwapping(el)) {
-      notifyFastStreamPlay(el);
+      notifyFastStreamPlay(el, refused);
       usePlayerStore.getState().setPlaying(true);
       return;
     }
@@ -704,7 +704,7 @@ export const player = {
         pendingPlay = undefined;
         controller.abort();
         if (video !== el) return;
-        if (isFastStreamSwapping(el)) notifyFastStreamPlay(el);
+        if (isFastStreamSwapping(el)) notifyFastStreamPlay(el, refused);
         else void el.play().catch(refused);
       };
       // A queued event for the previous click can outlive its listener.

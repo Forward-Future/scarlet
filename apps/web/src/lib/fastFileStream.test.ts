@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pauseForScrub, player } from "./player";
+import { usePlayerStore } from "../stores/player";
 import {
   attachFastFileStream,
   BoxFramer,
@@ -480,6 +481,29 @@ describe("fastFileStream", () => {
       expect(play).toHaveBeenCalledTimes(action === "pause" ? 0 : 1);
       expect(video.paused).toBe(action === "pause");
       expect(isFastStreamSwapping(video)).toBe(false);
+    } finally { close(); }
+  });
+
+  it.each([false, true])("clears Playing after a refused restart unless a newer play took over (retry %s)", async retry => {
+    FakeMediaSource.nextRanges = [[[0, 20]]];
+    const { play, close } = swappingVideo(undefined, vi.fn().mockResolvedValueOnce(previewResponse()));
+    try {
+      await settle();
+      player.play();
+      const drag = new AbortController();
+      const release = pauseForScrub(drag.signal);
+      player.seek(0, true);
+      drag.abort();
+      let refuse!: (error: Error) => void;
+      play.mockImplementationOnce(() => new Promise<void>((_, reject) => { refuse = reject; }));
+      release();
+      await settle();
+      expect(usePlayerStore.getState().playing).toBe(true);
+      if (retry) player.play();
+      refuse(new Error("Playback refused"));
+      await settle();
+      expect(player.isPlaying()).toBe(retry);
+      expect(usePlayerStore.getState().playing).toBe(retry);
     } finally { close(); }
   });
 
