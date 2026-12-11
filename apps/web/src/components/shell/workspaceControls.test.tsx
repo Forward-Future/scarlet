@@ -121,6 +121,9 @@ it("lists Settings once, with the key of the computer it is on, and the keys of 
   await mount(<ShortcutsModal />);
   expect(keysFor("Open Settings")).toEqual(["Ctrl ,"]);
   expect(keysFor("Report a problem")).toEqual(["Ctrl Shift B"]);
+  expect(keysFor("Zoom interface in")).toEqual(["Ctrl +"]);
+  expect(keysFor("Zoom interface out")).toEqual(["Ctrl −"]);
+  expect(keysFor("Reset interface zoom")).toEqual(["Ctrl 0"]);
   expect(keysFor("Select all projects")).toEqual(["Ctrl A"]);
   expect(keysFor("Clear the marked range (also Esc or Delete)")).toEqual(["Alt X"]);
   expect(keysFor("Clear the selection")).toEqual(["Esc"]);
@@ -130,6 +133,9 @@ it("lists Settings once, with the key of the computer it is on, and the keys of 
   await act(async () => useUiStore.setState({ shortcutsOpen: true }));
   expect(keysFor("Open Settings")).toEqual(["⌘ ,"]);
   expect(keysFor("Report a problem")).toEqual(["⌘ ⇧ B"]);
+  expect(keysFor("Zoom interface in")).toEqual(["⌘ +"]);
+  expect(keysFor("Zoom interface out")).toEqual(["⌘ −"]);
+  expect(keysFor("Reset interface zoom")).toEqual(["⌘ 0"]);
   expect(keysFor("Select all projects")).toEqual(["⌘ A"]);
   expect(keysFor("Clear the marked range (also Esc or Delete)")).toEqual(["⌥ X"]);
   // No row is for another computer.

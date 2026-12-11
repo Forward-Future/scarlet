@@ -33,8 +33,10 @@
 
 /* macOS: the window's three buttons sit over the page's top-left corner (lib/titleBar.ts), centred on the 54px heading
    row. Whatever heading is in that corner starts after them; in full screen macOS hides them and the room comes back. */
+/* Native window buttons keep their size when the interface zooms. */
+:root[data-title-bar="overlay"] { --window-buttons-inset: calc(92px / var(--interface-zoom, 1)); }
 /* An editor opened in a dialog (Create a skill, inside a project) is not in that corner, and keeps its own padding. */
-:root[data-title-bar="overlay"]:not([data-fullscreen]) :is(.simple-rail .simple-header, .skill-editor-toolbar:not(dialog *)) { padding-left: 100px; }
+:root[data-title-bar="overlay"]:not([data-fullscreen]) :is(.simple-rail .simple-header, .skill-editor-toolbar:not(dialog *)) { padding-left: calc(var(--window-buttons-inset) + 8px); }
 :root[data-title-bar="overlay"]:not([data-fullscreen]) .skill-editor-toolbar:not(dialog *) { min-height: 54px; }
 
 /* Like a native app, the interface itself never highlights: a quick double-click on a button, a Shift+click on the

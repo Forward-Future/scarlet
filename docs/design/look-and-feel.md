@@ -2,6 +2,8 @@
 
 Part of Scarlet's interface design record, which [AGENTS.md](../../AGENTS.md) lists. The editor chose what is written here: get their approval before changing a layout, a label or a shortcut it records, and when a design changes, change this file with it.
 
+Interface zoom (2026-12-11) resizes all of Scarlet from 70% to 140% in steps of 10 percentage points. Hold Command on Mac or Ctrl on Windows and Linux and press + to zoom in, − to zoom out or 0 to return to 100%. The shortcuts work in text fields and dialogs too. Plain +, − and 0 still control the timeline. The size also appears in [Settings → General](settings.md). When the player gets narrow, the project name shortens and the mix picker shrinks to its icon. If the drawing tools need more room, they sit on their own line above the name.
+
 With the Project tabs and grid alpha enabled (2026-12-10), the row of project tabs is the window's top drag area when visible. On macOS it leaves room for the window buttons outside full screen. The heading below it starts at its ordinary left margin. In Grid and with a single project, the tab row disappears and the chat heading makes room for the window buttons again. The grid uses the same dark player background and square footage as the full editor, with a light outline on the selected project.
 
 In the editor, review and Notes mode, the timeline stays flush with the bottom of the window. The picture and its playback controls stay centered in the space above the review card or timeline, with the controls 8px below the picture or its attached review bar when shown (2026-12-11). In full screen, the controls sit at the bottom corners of the picture, even when black bars surround it (2026-12-10).

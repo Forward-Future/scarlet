@@ -18,6 +18,7 @@ import { TalkingToYouSettings } from "../components/shell/TalkingToYouSettings";
 import { LinkedDevicesSettings } from "../components/shell/LinkedDevicesSettings";
 import { LocalModelNotice, TranscriptionGuide, useLocalModelStatus, useNeedsCrisperSetup } from "../components/shell/LocalModelNotice";
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
+import { InterfaceZoomSettings } from "../components/shell/InterfaceZoomSettings";
 import { ReviewBarSettings } from "../components/shell/ReviewBarSettings";
 import { TranscriptionLanguageHints } from "../components/shell/TranscriptionLanguageHints";
 import { RequestsAtOnceSettings } from "../components/shell/RequestsAtOnce";
@@ -669,6 +670,7 @@ export function SettingsPage() {
             </header>
             {tab === "general" && (
               <>
+                <InterfaceZoomSettings />
                 <SettingsCards height={630}>
                   <SettingsRevision.Provider value={revision}>
                     <TalkingToYouSettings />

@@ -1172,6 +1172,36 @@ it("searches across sections without leaving the open page, then reveals the sel
   expect(reveal.mock.instances).toContain(document.activeElement);
 });
 
+it("finds interface zoom under General and resizes only this computer's window", async () => {
+  const zoom = vi.spyOn(desktop, "setInterfaceZoom").mockResolvedValue();
+  const save = vi.spyOn(api, "updateSettings");
+  await open("/settings#advanced");
+  await typeInto(settingsSearch(), "text size");
+  expect(results().map(row => row.textContent)).toEqual(["Interface zoomGeneral"]);
+  await searchKey("Enter");
+  const control = el.querySelector<HTMLElement>('[aria-labelledby="interface-zoom-heading"]')!;
+  expect(control.hasAttribute("data-settings-match")).toBe(true);
+  const button = (label: string) => control.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+  const value = () => control.querySelector("output")?.textContent;
+  const reset = button("Reset interface zoom");
+  expect(reset.disabled).toBe(true);
+  try {
+    await act(async () => button("Zoom interface in").click());
+    expect(value()).toBe("110%");
+    await act(async () => button("Zoom interface out").click());
+    await act(async () => button("Zoom interface out").click());
+    expect(value()).toBe("90%");
+    expect(reset.disabled).toBe(false);
+    await act(async () => reset.click());
+    expect(value()).toBe("100%");
+    expect(zoom.mock.calls).toEqual([[1.1], [1], [0.9], [1]]);
+    expect(save).not.toHaveBeenCalled();
+  } finally {
+    localStorage.removeItem("scarlet.interfaceZoom");
+    document.documentElement.style.removeProperty("--interface-zoom");
+  }
+});
+
 it("finds the review bar under General and changes the asset color on this computer", async () => {
   const save = vi.spyOn(api, "updateSettings");
   await open("/settings#advanced");

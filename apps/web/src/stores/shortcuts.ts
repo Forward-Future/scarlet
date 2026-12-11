@@ -147,9 +147,32 @@ export function shortcutLabel(id: ShortcutActionId, stepBackMs: number) {
   return id === "stepBack" ? stepBackLabel(stepBackMs) : ACTION_BY_ID[id].what;
 }
 
-export const FIXED_SHORTCUTS: FixedShortcut[] = [
+const INTERFACE_ZOOM_BINDINGS = new Map<string, "in" | "out" | "reset">([
+  ["Mod++", "in"],
+  ["Mod+=", "in"],
+  ["Mod+-", "out"],
+  ["Mod+0", "reset"],
+  // Some layouts need Shift to type the zero on the number row.
+  ["Mod+Shift+0", "reset"],
+]);
+
+/** Only the platform shortcut changes the interface. Plain +, − and 0 belong to the timeline. */
+export function interfaceZoomShortcut(e: KeyboardEvent, mac: boolean) {
+  const modifier = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+  if (!modifier || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+  return INTERFACE_ZOOM_BINDINGS.get(eventToBinding(e) ?? "");
+}
+
+export const FIXED_APP_SHORTCUTS: FixedShortcut[] = [
   { id: "openSettings", keys: OPEN_SETTINGS_BINDING.split("+"), what: "Open Settings", where: "Everywhere", inModal: true },
   { id: "reportProblem", keys: REPORT_PROBLEM_BINDING.split("+"), what: "Report a problem", where: "Everywhere", inModal: true },
+  { id: "interfaceZoomIn", keys: ["Mod", "+"], what: "Zoom interface in", where: "Everywhere", inModal: true },
+  { id: "interfaceZoomOut", keys: ["Mod", "-"], what: "Zoom interface out", where: "Everywhere", inModal: true },
+  { id: "interfaceZoomReset", keys: ["Mod", "0"], what: "Reset interface zoom", where: "Everywhere", inModal: true },
+];
+
+export const FIXED_SHORTCUTS: FixedShortcut[] = [
+  ...FIXED_APP_SHORTCUTS,
   { id: "selectAll", keys: ["Mod", "A"], what: "Select all projects", where: "Projects", inModal: true },
   { id: "findInSkill", keys: ["Mod", "F"], what: "Find in skill", where: "Skill Editor", inModal: true },
   { id: "clearSelection", keys: ["Esc"], what: "Clear the selection", where: "Projects", inModal: true },
@@ -168,6 +191,7 @@ export const RESERVED_BINDINGS = new Set([
   "?",
   OPEN_SETTINGS_BINDING,
   REPORT_PROBLEM_BINDING,
+  ...INTERFACE_ZOOM_BINDINGS.keys(),
   "Mod+A",
   "Mod+C",
   "Mod+V",
@@ -326,8 +350,8 @@ function readBindings(saved: unknown): Partial<BindingMap> {
     const val = (saved as Record<string, unknown>)[id];
     if (scope === "gesture" && !TIMELINE_MODIFIERS.some(key => key === val)) continue;
     if (id === "chatSend" && val !== "Enter" && val !== "Mod+Enter") continue;
-    // Earlier versions let the editor assign the now app-wide reporting shortcut.
-    if (val === REPORT_PROBLEM_BINDING) continue;
+    // Earlier versions let the editor assign these now app-wide shortcuts.
+    if (val === REPORT_PROBLEM_BINDING || (typeof val === "string" && INTERFACE_ZOOM_BINDINGS.has(val))) continue;
     if (val === null || (typeof val === "string" && val.length > 0)) out[id] = val;
   }
   return out;

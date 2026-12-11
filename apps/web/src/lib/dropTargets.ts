@@ -1,5 +1,6 @@
 import { appLog } from "./appLog";
 import { desktop, type DesktopPlatform } from "./desktop";
+import { interfaceScale } from "../stores/interfaceZoom";
 
 interface DropTarget {
   highlight(over: boolean): void;
@@ -44,8 +45,8 @@ export function listenForFileDrops(platform: DesktopPlatform) {
     if (!active) return;
     setFileDragActive(event.type !== "drop" && event.type !== "leave");
     const point = event.type === "leave" ? undefined : event.position;
-    // WebView2 reports screen pixels. WebKit passes through AppKit points or GTK widget coordinates.
-    const scale = platform === "windows" ? window.devicePixelRatio : 1;
+    // WebView2's pixel ratio already includes page zoom. AppKit and GTK send unzoomed window points.
+    const scale = platform === "windows" ? window.devicePixelRatio : interfaceScale();
     const hit = point ? document.elementFromPoint(point.x / scale, point.y / scale) : null;
     const element = fileDropZone(hit);
     const target = element ? dropTargets.get(element) : undefined;

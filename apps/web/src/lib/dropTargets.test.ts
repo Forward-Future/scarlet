@@ -2,9 +2,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { startAppLog, stopAppLog } from "./appLog";
 import { desktop } from "./desktop";
+import { useInterfaceZoom } from "../stores/interfaceZoom";
 import { dropTargets, isFileDragActive, listenForFileDrops, pastedWordsWithPicture, subscribeFileDrag } from "./dropTargets";
 
-afterEach(() => { stopAppLog(); vi.restoreAllMocks(); document.body.replaceChildren(); });
+afterEach(() => { stopAppLog(); vi.restoreAllMocks(); document.body.replaceChildren(); useInterfaceZoom.setState({ percent: 100 }); });
 
 it.each(["macos", "linux", "windows"] as const)("gives a native drop on %s to the visible target in CSS coordinates", (platform) => {
   type Drop = Parameters<Parameters<typeof desktop.onDropFiles>[0]>[0];
@@ -34,7 +35,10 @@ it.each(["macos", "linux", "windows"] as const)("gives a native drop on %s to th
   drop("#rename");
   expect(card.drop).toHaveBeenCalledTimes(1);
   // A zone inside the dialog still works.
+  useInterfaceZoom.setState({ percent: 120 });
   drop("#inner");
+  const zoomedPoint = platform === "windows" ? 5 : 10 / 1.2;
+  expect(under).toHaveBeenLastCalledWith(zoomedPoint, zoomedPoint);
   expect(inner.drop).toHaveBeenCalledWith(["/footage/a.mov"]);
   stopAppLog();
   expect(lines).toEqual(["accepted", "no-target", "no-target", "accepted"].map(outcome =>

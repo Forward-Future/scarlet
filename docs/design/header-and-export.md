@@ -2,6 +2,8 @@
 
 Part of Scarlet's interface design record, which [AGENTS.md](../../AGENTS.md) lists. The editor chose what is written here: get their approval before changing a layout, a label or a shortcut it records, and when a design changes, change this file with it.
 
+In the workspace ⋯ menu, **Zoom** sits below App settings. Its − and + resize the whole interface and leave the menu open. Press the percentage between them to reset to 100%. This is the same preference as Settings → General → Interface zoom (2026-12-11).
+
 With [Project tabs and grid](workspace.md) enabled and just one project open, the plus at the right end of the player controls, beside the mix picker, opens another project in a tab (2026-12-10).
 
 In Export → Video, each quality button shows an estimated file size under its name (the editor asked on 2026-12-09). All three estimates update with the resolution and range. An invalid range shows a dash in place of each estimate.

@@ -57,7 +57,7 @@
 }
 
 :root[data-title-bar="overlay"]:not([data-fullscreen]) .rr-rail > .rr-head {
-  padding-left: 100px;
+  padding-left: calc(var(--window-buttons-inset) + 8px);
 }
 
 .rr-head-back {
