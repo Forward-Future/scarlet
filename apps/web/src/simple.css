@@ -395,8 +395,7 @@
 /* Keep simultaneous jobs on one line. Use the actual room beside the window controls. */
 .simple-header:has(.media-activities, .update-trigger) { container: workspace-header / inline-size; }
 .simple-tools > .simple-media.is-busy { flex: 0 1 auto; min-width: 78px; width: auto;
-  gap: 7px; padding: 3px 8px; background: rgb(255 255 255 / 5%); }
-.simple-tools > .simple-media.is-busy:hover { background: var(--color-raised); }
+  gap: 7px; padding: 3px 8px; }
 .simple-media.is-busy > svg { flex: none; }
 .media-activities { display: flex; container: media-activities / inline-size; width: 96px; min-width: 0; gap: 17px; font-size: 12px; line-height: 16px; font-weight: 500; }
 .media-activity { display: flex; align-items: center; justify-content: space-between; gap: 5px; position: relative;
