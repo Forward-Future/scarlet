@@ -13,21 +13,20 @@ const add = z.object({ folder: z.string().min(1).max(32767) }).strict();
 export function watchedFolderRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
   const watches = watchedFolders(ctx);
-  const path = "/projects/:id/watched-folders";
-  r.get(path, c => {
+  r.get("/projects/:id/watched-folders", c => {
     if ((!c.var.editor && !c.var.standalone) || fromLinkedComputer() || requestAttempt(c.req.raw)) {
       throw forbidden("Only the editor and local external tools can read watched folders.");
     }
     const project = requireProjectHeader(ctx, c.req.param("id"));
     return c.json({ folders: watches.list(project.id, c.var.editor) });
   });
-  r.post(path, async c => {
+  r.post("/projects/:id/watched-folders", async c => {
     if (!c.var.editor) throw forbidden("Only the editor on this computer can watch a folder.");
     const project = requireProjectHeader(ctx, c.req.param("id"));
     const { folder } = await jsonBody(c, add, 128 * 1024);
     return c.json({ watch: await watches.add(project.id, folder, c.req.raw.signal) });
   });
-  r.delete(`${path}/:watchId`, c => {
+  r.delete("/projects/:id/watched-folders/:watchId", c => {
     if (!c.var.editor) throw forbidden("Only the editor on this computer can stop watching a folder.");
     const project = requireProjectHeader(ctx, c.req.param("id"));
     watches.remove(project.id, c.req.param("watchId"));
