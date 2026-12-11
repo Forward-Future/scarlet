@@ -15,11 +15,11 @@ import { Hono } from "hono";
 import { z } from "zod/v3";
 import { EditActionRequest, EditReviewRequest, RunChoice, threadTimeline, type KeptCallRanges, type ThreadEdit, threadRevision, ThreadDisposition, CreateProjectRequest, UpdateProjectRequest, WorkspaceEditSection, type ProjectDetail } from "@scarlet/shared";
 import { awaitingVideoFormat } from "../services/filesOnTheWay.js";
-import { createProject, hasInitialTimeline, type Timeline } from "@scarlet/timeline";
+import { createProject, hasInitialTimeline } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
 import { PEER_HEADER, peerMediaValue } from "../devices/origin.js";
 import type { Ctx } from "../context.js";
-import { resolveTimeline } from "../services/timeline.js";
+import { resolveTimeline, reviewTimelines } from "../services/timeline.js";
 import { branchForAttempt, publishBranches, resolveBranchHeader, resolveBranchProject, saveBranchSettings } from "../services/branches.js";
 import { requestAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
 import { createSampleProject } from "../services/sampleProject.js";
@@ -171,13 +171,8 @@ export function projectRoutes(ctx: Ctx) {
       const head = project.head ? ctx.repos.versions.get(projectId, project.head)?.timeline : undefined;
       return { project, threads, projectChanges, head, links: head ? ctx.repos.versions.links(projectId) : [], media: head ? ctx.repos.projects.listMedia(projectId) : [] };
     })();
-    // Saved versions are never rewritten or removed, so reading them after the snapshot sees the same history.
-    // Share parsed timelines across every thread in this batch so common ancestors are only decoded once.
-    const versions = new Map<string, Timeline | undefined>();
-    const read = (version: string) => {
-      if (!versions.has(version)) versions.set(version, version === head?.version ? head : ctx.repos.versions.get(projectId, version)?.timeline);
-      return versions.get(version);
-    };
+    // Saved versions are immutable, so reading them after the snapshot sees the same history.
+    const read = reviewTimelines(ctx, projectId, head);
     const lists: [string, ThreadEdit[]][] = [];
     const keptCalls: [string, KeptCallRanges][] = [];
     const failed: [string, Error][] = [];

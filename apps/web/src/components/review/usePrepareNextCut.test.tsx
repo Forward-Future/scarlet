@@ -114,26 +114,29 @@ it("cancels on pause of media processing, but allows a real viewer to take over 
   expect(handoff.aborted).toBe(true);
 });
 
-it("prepares the next two visible calls at a time and retains work across a change in review order", async () => {
+it("plans two visible calls, warms two sides at a time and retains work across a change in review order", async () => {
   const second = { ...callToPrepare({} as Change, { ...call, index: 0 }, { start: 5, end: 10 }, original, review)!, key: "call-1" };
   const third = { ...target, key: "call-3", cut: { start: 41, end: 43 } };
   const prepare = vi.mocked(api.preparePlayback);
   const waiting: (() => void)[] = [];
   prepare.mockImplementation(() => new Promise<void>(resolve => { waiting.push(resolve); }));
   await act(() => root.render(<Review upcoming={[second, target, third]} />));
-  // Both sides of the first two calls at once, the third waiting for a free place.
-  // Both sides of the first two calls at once, the third waiting for a free place.
+  // Both calls get a plan, but only the first call occupies the two preparation connections.
   const asked = () => prepare.mock.calls.map(([, version, times]) => [version, times[0]]);
-  expect(asked().sort()).toEqual([["original", 3], ["original", 38], ["proposed", 3], ["proposed", 33]]);
-  // The two calls read the versions' full files once between them.
+  expect(asked()).toEqual([["proposed", 3], ["original", 3]]);
   expect(api.renders).toHaveBeenCalledTimes(2);
-  await act(async () => { for (const ready of waiting.splice(0, 2)) ready(); });
-  expect(prepare).toHaveBeenCalledTimes(6);
-  expect(asked().slice(4)).toEqual([["proposed", 34], ["original", 39]]);
   expect(plans.get(second.key)?.before.version).toBe(original.version);
+  expect(plans.get(target.key)?.before.version).toBe(original.version);
+  await act(async () => waiting.shift()!());
+  expect(asked().slice(2)).toEqual([["proposed", 33]]);
   await act(() => root.render(<Review upcoming={[target, second, third]} />));
-  expect(prepare).toHaveBeenCalledTimes(6);
+  expect(prepare).toHaveBeenCalledTimes(3);
+  expect(prepare.mock.calls.every(call => !call[3].aborted)).toBe(true);
   await act(async () => { for (const ready of waiting.splice(0)) ready(); });
+  expect(asked().slice(3)).toEqual([["original", 38], ["proposed", 34]]);
+  await act(async () => { for (const ready of waiting.splice(0)) ready(); });
+  expect(asked().slice(5)).toEqual([["original", 39]]);
+  await act(async () => waiting.shift()!());
 });
 
 
@@ -246,6 +249,27 @@ it("keeps an open cut's work through cold Play, fills it beside other decisions 
   await act(async () => { for (const done of waiting.splice(0)) done(); });
   await act(async () => usePlayerStore.setState({ playbackReady: true }));
   expect(calls).toHaveBeenCalledTimes(4);
+});
+
+it("promotes a queued middle passage when its cut opens before a movie slot frees up", async () => {
+  const long = { key: "long", cut: { start: 3, end: 54 }, before: original, applied: true };
+  const opened = { key: long.key, removed: long.cut, version: original.version };
+  const upcoming = [long, target];
+  const waiting: (() => void)[] = [];
+  vi.mocked(api.cutPlaybackFile).mockImplementation(async (_, version, range) => {
+    await new Promise<void>(finish => { waiting.push(finish); });
+    return { url: version, ...range };
+  });
+  const calls = vi.mocked(api.preparePlayback);
+  await act(async () => root.render(<Review upcoming={upcoming} />));
+  // Both movies for the other cut are pending. Only the long cut's ends have reached the engine.
+  expect(waiting).toHaveLength(2);
+  expect(calls.mock.calls.map(call => call[2])).toEqual([[0, 52, 4]]);
+  await act(async () => root.render(<Review upcoming={upcoming} opened={opened} />));
+  expect(calls).toHaveBeenCalledTimes(1);
+  await act(async () => waiting.shift()!());
+  expect(calls.mock.calls[1]?.[2]).toEqual([8, 12, 16]);
+  expect(calls.mock.calls[1]?.[4]).toBe(true);
 });
 
 it("follows a settled jump before either end or After finishes, then fills forward without revisiting completed sections", async () => {
@@ -377,4 +401,51 @@ it("keeps the next cut ready beside ordinary edits and drops sections from the p
   expect(calls.mock.calls[0]![3].aborted).toBe(true);
   expect(calls.mock.calls.map(([, version]) => version)).toEqual(["one", "two"]);
   expect(api.cutPlaybackFile).toHaveBeenCalledTimes(2);
+});
+
+it("leaves room for the player when opening a cut already being prepared in a 70-item review", async () => {
+  const before = { ...timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 900 }]), version: "before" };
+  const cuts = Array.from({ length: 70 }, (_, index) => ({ start: 6 + index * 12, end: 7 + index * 12 }));
+  const after = { ...timelineFromKeepRanges(project.id, "camera", [...cuts.map(({ start }, index) => ({
+    start: cuts[index - 1]?.end ?? 0, end: start,
+  })), { start: cuts.at(-1)!.end, end: 900 }]), version: "after" };
+  const upcoming = cuts.map((cut, i) => ({ key: "call-" + i, before, cut, after: { version: after, removed: cuts } }));
+  const pending: (() => void)[] = [];
+  const files = vi.mocked(api.cutPlaybackFile).mockImplementation(async (_, version, range) => {
+    await new Promise<void>(finish => { pending.push(finish); });
+    return { url: version, ...range };
+  });
+  const open = (index: number) => ({ key: upcoming[index]!.key, version: before.version, removed: cuts[index]! });
+  const live = () => files.mock.calls.filter(call => !call[3].aborted);
+  await act(async () => root.render(<Review upcoming={upcoming} />));
+  await act(async () => root.render(<Review upcoming={upcoming} opened={open(0)} />));
+  // Two connections can already be carrying stills. Leave two more for the player's own sections,
+  // even if neither of the review movies finishes while the editor waits.
+  expect(live()).toHaveLength(2);
+  expect(files).toHaveBeenCalledTimes(2);
+  expect(live().map(call => call[1])).toEqual(["after", "before"]);
+  await act(async () => usePlayerStore.setState({ playing: true, playbackReady: false }));
+  await act(async () => { for (const finish of pending.splice(0)) finish(); });
+  expect(plans.get(upcoming[0]!.key)?.after.window?.url).toBe("after");
+  expect(files).toHaveBeenCalledTimes(2);
+  files.mockClear();
+  await act(async () => usePlayerStore.setState({ playbackReady: true }));
+  expect(files).toHaveBeenCalledTimes(2);
+  const reordered = [...upcoming.slice(42), ...upcoming.slice(0, 42)];
+  await act(async () => root.render(<Review upcoming={reordered} opened={open(42)} />));
+  expect(live()).toHaveLength(2);
+  expect(live().every(call => call[4] && call[2].start > 400)).toBe(true);
+  await act(async () => { for (const finish of pending.splice(0)) finish(); });
+  expect(plans.get(upcoming[42]!.key)?.after.window?.url).toBe("after");
+});
+
+it("releases the other side of a failed comparison so the next decision can use both slots", async () => {
+  const files = vi.mocked(api.cutPlaybackFile).mockImplementationOnce(() => new Promise(() => {}));
+  vi.mocked(api.preparePlayback).mockRejectedValueOnce(new Error("Lost connection"));
+  await act(() => root.render(<Review upcoming={[target]} />));
+  expect(files.mock.calls[0]![1]).toBe(proposed.version);
+  expect(files.mock.calls[0]![3].aborted).toBe(true);
+  files.mockClear().mockImplementation(() => new Promise(() => {}));
+  await act(() => root.render(<Review upcoming={[{ ...target, key: "next", cut: { start: 41, end: 43 } }]} />));
+  expect(files).toHaveBeenCalledTimes(2);
 });

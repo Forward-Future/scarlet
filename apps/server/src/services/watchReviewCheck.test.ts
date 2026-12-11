@@ -9,10 +9,10 @@ import { createApp, type ScarletApp } from "../app.js";
 import { localUser } from "../auth.js";
 import { flagEdit, keepEdits, proposeChange, rejectChange } from "./changes.js";
 import * as pictureCuts from "./pictureCuts.js";
-import { taskPrompt } from "./taskPrompts.js";
+import { hostTaskPrompt, taskPrompt } from "./taskPrompts.js";
 import { appendTaskEvent, completeTask, createTask, saveTask } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
-import { checkWatchReviews, fitCheck, reviewAppliedPass, watchReviewCheckContext } from "./watchReviewCheck.js";
+import { checkWatchReviews, fitCheck, reviewAppliedPass, warmWatchReviewChecks, watchReviewCheckContext } from "./watchReviewCheck.js";
 
 let app: ScarletApp;
 let directory: string;
@@ -89,6 +89,54 @@ it("gives a finished request that changed the video its final review, with no wa
   // Only once: reading the finished request again doesn't queue another.
   checkWatchReviews(app.ctx, app.ctx.repos.tasks.get(task.id)!);
   expect(checks()).toHaveLength(1);
+});
+
+it.each(["edit", "review"] as const)("serves playback between history reads for a %s prompt without changing its contents", async kind => {
+  const { task } = setupEditWithWatch("none");
+  done(task, "Added a chart.");
+  const next = kind === "edit" ? makeEdit() : checks()[0]!;
+  let served = false;
+  setImmediate(() => { served = true; });
+  const prompt = await hostTaskPrompt(app.ctx, next);
+  expect(served).toBe(true);
+  expect(prompt).toEqual(taskPrompt(app.ctx, next));
+});
+
+it.each(["done", "failed"] as const)("reads unrelated edit history only for the full review prompt when the review ends %s", async state => {
+  const { ctx } = app;
+  const { graphicChange } = setupEditWithWatch("none");
+  const task = makeEdit();
+  // At the prompt's millisecond precision this covers exactly half the video with handles.
+  // Using the raw times would incorrectly report all 60 seconds as unverified.
+  ctx.repos.projects.putMedia(projectId, { id: "chart", name: "chart.mov", path: "chart.mov", kind: "graphic", duration: 30, hasAudio: false }, "ready");
+  const own = proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: task.id, intent: "requested", description: "Added a second chart", skipRender: true,
+    ops: [{ op: "addClip", trackId: "v2", clip: { id: "g2", kind: "media", mediaId: "chart", timelineIn: 27.0001, sourceIn: 0, sourceOut: 24.0003 } }],
+    timelineEdits: [{ label: "Second chart", range: { start: 27.0001, end: 51.0004 } }],
+  }).change;
+  const read = vi.spyOn(ctx.repos.versions, "get");
+  const readEarlier = () => read.mock.calls.some(([, version]) => version === graphicChange.fromVersion);
+  try {
+    done(task, "Added a second chart.");
+    const check = checks()[0]!;
+    expect(readEarlier()).toBe(false);
+    await warmWatchReviewChecks(ctx, check, 0);
+    expect(readEarlier()).toBe(false);
+    read.mockClear();
+    const told = watchReviewCheckContext(ctx, check);
+    // The first request's result is also the second request's starting point.
+    expect(read.mock.calls.filter(([, version]) => version === graphicChange.toVersion)).toHaveLength(1);
+    expect(told.appliedEdits.some(e => e.changeId === graphicChange.id)).toBe(true);
+    expect(told.final!.madeByRequest).toEqual([own.id]);
+    expect(told.final!.scope).toEqual([{ start: 24, end: 54 }]);
+    read.mockClear();
+    if (state === "done") done(check, "[]");
+    else ctx.db.transaction(() => completeTask(ctx, check, { state, error: "Signed out" }), "immediate")();
+    expect(readEarlier()).toBe(false);
+    expect(ctx.repos.tasks.get(task.id)?.reviewPlayback).toEqual({
+      version: told.version, status: "unverified", unheard: told.final!.scope, unwatched: told.final!.scope,
+    });
+  } finally { read.mockRestore(); }
 });
 
 it("uses the selected Vision options for the final review", () => {

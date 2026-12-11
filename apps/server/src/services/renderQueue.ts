@@ -1008,7 +1008,9 @@ export class RenderQueue {
       if (assembling) continue;
       const rank = job.playback ? active : this.priority(job);
       if (rank === Priority.FullCache) { cache = id; continue; }
-      if (rank <= lowest || rank === Priority.Requested) continue;
+      // An open card can occupy every slot making its Before and After movies.
+      // Only the playhead outranks those movies. Explicit exports stay protected.
+      if (rank <= lowest || (rank === Priority.Requested && !job.previewSegment)) continue;
       // Only an actual viewer may interrupt an inspection or the next section of playback.
       if ((rank === Priority.Ahead || rank === Priority.Inspection) && priority !== Priority.Playback) continue;
       victim = id;

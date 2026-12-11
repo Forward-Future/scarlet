@@ -13,6 +13,7 @@ import { scarletRenderAdapter } from "../render/scarletRender.js";
 import { OpenAIProvider } from "../transcribe/openai.js";
 import { editorFirst } from "./editorFirst.js";
 import * as machine from "./machine.js";
+import { requestCutPlaybackFile } from "./playback.js";
 import { previewIdentity, previewPictures } from "./previewPictures.js";
 import { computeRenderContentKey } from "./renderKeys.js";
 import * as renderKeys from "./renderKeys.js";
@@ -511,6 +512,44 @@ it("lets Play interrupt a long inspection preview and resumes it under the same 
   await settle();
   expect(order).toEqual(["inspect", "play", "resume", "prepare"]);
   for (const render of [inspection, next, playing]) expect(ctx.repos.renders.get(render.id)?.state).toBe("done");
+});
+
+it.each(["open", "closed", "inspection"] as const)("lets only the playhead interrupt an open review movie and respects its remaining readers (%s)", async state => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 1, concurrencyChosen: true } });
+  const order: string[] = [];
+  const movie = vi.spyOn(ctx.render, "renderFullCached").mockImplementationOnce(async (_p, _t, _c, file, { signal }) => {
+    order.push("review");
+    writeFileSync(file, "partial");
+    await new Promise<void>(resolve => signal!.addEventListener("abort", () => resolve(), { once: true }));
+  }).mockImplementation(async (_p, _t, _c, file) => {
+    order.push("resume");
+    writeFileSync(file, "finished");
+  });
+  vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, file) => {
+    order.push("play");
+    writeFileSync(file, "fragment");
+  });
+  const review = requestCutPlaybackFile(ctx, project, version, section().range, "card", undefined, true);
+  if (state === "inspection") {
+    expect(ctx.renders.request({ ...section(), quality: "preview", range: review.range }).id).toBe(review.id);
+  }
+  const first = movie.mock.calls[0]!;
+  const playing = ctx.renders.request({ ...section(), kind: "playback", quality: "preview", range: { start: 0, end: 4 },
+    playbackPriority: "ahead" }, "player");
+  try {
+    expect(first[4].signal!.aborted).toBe(false);
+    ctx.renders.setPlaybackPriority(playing.id, "player", "playback");
+    expect(first[4].signal!.aborted).toBe(true);
+    if (state !== "open") ctx.renders.release(review.id, "card");
+  } finally {
+    if (!first[4].signal!.aborted) ctx.renders.cancel(review.id);
+    await settle();
+  }
+  expect(order).toEqual(state === "closed" ? ["review", "play"] : ["review", "play", "resume"]);
+  expect(ctx.repos.renders.get(playing.id)?.state).toBe("done");
+  expect(ctx.repos.renders.get(review.id)?.state).toBe(state === "closed" ? "cancelled" : "done");
+  if (state === "closed") expect(existsSync(first[3])).toBe(false);
 });
 
 it("keeps the next section in flight when an inspection can yield to the playhead instead", async () => {

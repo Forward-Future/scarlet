@@ -89,3 +89,43 @@ export function reviewPlaybackQueue(version: string, sections: readonly TimeRang
     },
   };
 }
+
+/**
+ * A cut can hold two connections for the entire render. Share two between all
+ * preparations, leaving two for stills and two for the player's own sections.
+ * A queued side of the open card goes first, even if it started as a guess.
+ */
+export function reviewRequests() {
+  let active = 0;
+  const waiting = new Set<{ urgent(): boolean; start(): Promise<void> }>();
+  function next() {
+    while (active < 2 && waiting.size) {
+      const first = [...waiting].find(job => job.urgent()) ?? waiting.values().next().value!;
+      waiting.delete(first);
+      active++;
+      void first.start();
+    }
+  }
+  return function run<T>(signal: AbortSignal, urgent: () => boolean, request: () => Promise<T>) {
+    return new Promise<T>((resolve, reject) => {
+      signal.throwIfAborted();
+      const job = { urgent, async start() {
+        try { resolve(await request()); }
+        catch (error) { reject(error); }
+        finally { release(); }
+      } };
+      let done = false;
+      function release() {
+        if (done) return;
+        done = true;
+        signal.removeEventListener("abort", cancel);
+        if (!waiting.delete(job)) active--;
+        queueMicrotask(next);
+      }
+      function cancel() { release(); reject(signal.reason); }
+      signal.addEventListener("abort", cancel, { once: true });
+      waiting.add(job);
+      next();
+    });
+  };
+}

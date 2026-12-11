@@ -14,7 +14,7 @@ import { projectSpotMapper } from "../services/taskQueue.js";
 import { resolveBranchHeader } from "../services/branches.js";
 import { now } from "../db.js";
 import { isEditReply } from "../services/editConversation.js";
-import { followUpInstruction, taskPrompt } from "../services/taskPrompts.js";
+import { followUpInstruction, hostTaskPrompt } from "../services/taskPrompts.js";
 import { warmWatchReviewChecks } from "../services/watchReviewCheck.js";
 import { readPassRepeats } from "../services/passRepeats.js";
 import { callSentBack, prepareNextDecision } from "../services/changes.js";
@@ -226,7 +226,7 @@ export function taskRoutes(ctx: Ctx) {
         shell: c.req.query("shell") || undefined });
     const task = requireTask(c.req.param("taskId"), c.req.param("projectId"));
     if (task.kind === "watch_review_check") await warmWatchReviewChecks(ctx, task);
-    return c.json(taskPrompt(ctx, task, { workDir, fresh: !!fresh, timeLimitMinutes: timeLimit, ...(shell && { shell: false }) }));
+    return c.json(await hostTaskPrompt(ctx, task, { workDir, fresh: !!fresh, timeLimitMinutes: timeLimit, ...(shell && { shell: false }) }));
   });
 
   // `withdrawn`: the editor took the request back with ⌘Z, and nothing is learned from its words. Stop this edit sends

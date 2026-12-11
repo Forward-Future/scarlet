@@ -11,6 +11,7 @@ import {
   editRevisionCount,
   editVersion,
   filterBranchReview,
+  finishReview,
   IN_PROGRESS_STATES,
   isAddRequest,
   isHandOff,
@@ -29,6 +30,7 @@ import {
   taskNeedsTranscripts,
   threadEditList,
   threadTimeline,
+  threadTimelineSteps,
   waitingCalls,
   type EditActionRequest,
   type EditActionResponse,
@@ -137,7 +139,7 @@ function loadProjectSnapshot(ctx: Ctx, projectId: string): ProjectSnapshot {
 // resulting rows for summaries. Questions, queue state and decisions are counted live below.
 const summaryRows = new WeakMap<Ctx, Map<string, Map<string, ThreadEdit[]>>>();
 
-function summaryProjection(ctx: Ctx, snap: ProjectSnapshot, head: Timeline, fps: number, changes: Change[], threads: Thread[]) {
+function* summaryProjection(ctx: Ctx, snap: ProjectSnapshot, head: Timeline, fps: number, changes: Change[], threads: Thread[]) {
   const digest = createHash("sha256");
   digest.update(JSON.stringify([snap.project.id, head.version, fps, snap.links, snap.media]));
   for (const change of changes) digest.update(JSON.stringify(change));
@@ -160,7 +162,7 @@ function summaryProjection(ctx: Ctx, snap: ProjectSnapshot, head: Timeline, fps:
   const rows = new Map<string, ThreadEdit[]>();
   for (const thread of threads) {
     if (thread.flagged?.length || thread.changes.some(c => c.state === "approved")) {
-      rows.set(thread.id, threadTimeline(thread, head, snap.links, snap.readVersion, fps, snap.media, changes));
+      rows.set(thread.id, yield* threadTimelineSteps(thread, head, snap.links, snap.readVersion, fps, snap.media, changes));
     }
   }
   // Keep at most eight small projections. The temporary decoded histories die with this request.
@@ -171,19 +173,23 @@ function summaryProjection(ctx: Ctx, snap: ProjectSnapshot, head: Timeline, fps:
   return rows;
 }
 
-function analyzeBranch(
+function analyzeBranch(...args: Parameters<typeof branchSteps>) {
+  return finishReview(branchSteps(...args));
+}
+
+function* branchSteps(
   ctx: Ctx,
   snap: ProjectSnapshot,
   branchInfo: ReturnType<typeof listBranches>[number],
   opts: { resolveLabels: boolean; countsOnly?: boolean },
-): BranchContext {
+): Generator<void, BranchContext> {
   const { project, allTasks, allChanges, allNotes, media, links, readVersion } = snap;
   const scoped = filterBranchReview({ changes: allChanges, tasks: allTasks, notes: allNotes }, branchInfo.name);
   const threads = buildThreads(scoped);
   const headTl = branchInfo.head ? readVersion(branchInfo.head) : undefined;
   const fps = branchInfo.settings?.fps ?? project.settings.fps;
   const projectedRows = opts.countsOnly && headTl && scoped.changes.length
-    ? summaryProjection(ctx, snap, headTl, fps, scoped.changes, threads)
+    ? yield* summaryProjection(ctx, snap, headTl, fps, scoped.changes, threads)
     : undefined;
   const nextQueuedId = opts.countsOnly ? undefined : queueOrder(scoped.tasks, scoped.changes)[0]?.id;
   const changesById = new Map(scoped.changes.map(c => [c.id, c]));
@@ -672,17 +678,17 @@ export interface WorkspaceStateQuery {
   missingMediaIds?: ReadonlySet<string>;
 }
 
-/** Fast synchronous workspace summary for system prompt injection and `project_get`. */
-export function computeWorkspaceStateSummary(
-  ctx: Ctx,
-  projectId: string,
-  callerBranch?: string,
-): WorkspaceStateSummary {
+export function computeWorkspaceStateSummary(...args: Parameters<typeof workspaceSummarySteps>) {
+  return finishReview(workspaceSummarySteps(...args));
+}
+
+/** Capture mutable workspace records before pausing between immutable history reads. */
+export function* workspaceSummarySteps(ctx: Ctx, projectId: string, callerBranch?: string): Generator<void, WorkspaceStateSummary> {
   const snap = loadProjectSnapshot(ctx, projectId);
   const currentBranch = callerBranch ?? snap.project.branch ?? "main";
   const analyses = new Map<string, BranchContext>();
   for (const b of snap.branches) {
-    analyses.set(b.name, analyzeBranch(ctx, snap, b, { resolveLabels: false, countsOnly: true }));
+    analyses.set(b.name, yield* branchSteps(ctx, snap, b, { resolveLabels: false, countsOnly: true }));
   }
   return buildSummary(ctx, snap, analyses, currentBranch);
 }
