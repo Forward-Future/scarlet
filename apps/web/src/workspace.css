@@ -296,9 +296,6 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .composer-message > * { display: block; padding: 6px 0; font: 14px/20px var(--font-sans); white-space: pre-wrap; overflow-wrap: anywhere; }
 .composer-message > span { visibility: hidden; }
 .composer-message > textarea { position: absolute; inset: 0; width: 100%; height: 100%; resize: none; border: 0; outline: none; background: transparent; overflow-y: auto; }
-.composer-prompt-tab { flex: none; margin-bottom: 6px; padding: 0 5px; border: 1px solid var(--color-line); border-radius: 4px;
-  color: var(--color-muted); font: 500 11px/18px var(--font-sans); cursor: pointer; }
-.composer-prompt-tab:hover, .composer-prompt-tab:focus-visible { color: var(--color-fg); background: var(--color-raised); }
 /* The textarea owns editing and selection. Only the timestamps in its mirror take clicks. Each is drawn a little greyer
    over the textarea's own letters, on the box's colour so those don't show through. */
 .composer-timestamp-overlay { position: absolute; inset: 0; overflow: hidden; color: transparent; pointer-events: none; }

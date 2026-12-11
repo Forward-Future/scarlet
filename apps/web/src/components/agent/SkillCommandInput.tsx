@@ -215,9 +215,6 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, su
         {markedText}<span aria-hidden="true">{value.slice(end)}{"​"}</span>
       </div>}
     </div>
-    {suggestion && <button type="button" className="composer-prompt-tab" tabIndex={-1}
-      aria-label="Use suggested prompt" title="Use suggested prompt (Tab)"
-      onMouseDown={e => e.preventDefault()} onClick={acceptSuggestion}>Tab</button>}
     {open && mode === "skill" && <div className="composer-skills" role="listbox" id={listId} aria-label="Skills" data-shortcut-overlay>
       <div className="composer-skill-head">
         <div className="eyebrow">Skills</div>
