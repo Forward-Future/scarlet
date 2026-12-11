@@ -758,7 +758,66 @@ it("reuses a plain source frame after a ripple trim but keeps different frames a
   expect((await frame(trimmed, 14, unverified.headers.get("ETag")!)).status).toBe(200);
 });
 
-it("keeps cached timeline stills across preparation progress ticks while still invalidating on any other media, setting, or file change", async () => {
+it("keeps plain thumbnails and monitor frames across unrelated imports but refreshes the visible recording", async () => {
+  const { ctx } = workspace;
+  const mediaDir = ctx.paths.media(project.id);
+  mkdirSync(mediaDir, { recursive: true });
+  makeSolidClip(join(mediaDir, "camera.mp4"), "red");
+  makeSolidClip(join(mediaDir, "other.mp4"), "blue");
+  ctx.repos.projects.update(project.id, { settings: { width: 160, height: 90, fps: 25 } });
+  const camera = { ...ctx.repos.projects.get(project.id)!.media[0]!, fps: 25, duration: 2, hasAlpha: false,
+    previewClock: { frameRate: "25/1", startPts: 0, videoStart: 0 } };
+  ctx.repos.projects.putMedia(project.id, camera, "ready");
+  const shot = timelineFromKeepRanges(project.id, camera.id, [{ start: 0, end: 2 }]);
+  const plain = storeVersion(ctx, project.id, shot, { parent: null }).version;
+  const clip = shot.tracks[0]!.clips[0]!;
+  if (clip.kind !== "media") throw Error("Expected a camera shot");
+  clip.opacity = 0.5;
+  const layered = storeVersion(ctx, project.id, shot, { parent: null }).version;
+  const still = async (view: string, tag?: string, version = plain) => {
+    const res = await workspace.app.request(`/api/projects/${project.id}/versions/${version}/frame?frame=10&format=160x90@25&view=${view}`, {
+      headers: { Authorization: `Bearer ${accessToken(ctx)}`, ...(tag && { "If-None-Match": tag }) },
+    });
+    return { status: res.status, tag: res.headers.get("ETag")!, bytes: Buffer.from(await res.arrayBuffer()) };
+  };
+  const views = ["thumbnail", "monitor"];
+  const before = await Promise.all(views.map(view => still(view)));
+  const blended = await still("thumbnail", undefined, layered);
+  expect(blended.status).toBe(200);
+  expect(blended.tag).toBeTruthy();
+  const decodes = spawnStats.ffmpeg;
+  ctx.repos.projects.putMedia(project.id, { ...camera, id: "other", name: "Other", path: "other.mp4" }, "ready");
+  for (const [i, view] of views.entries()) {
+    const previous = before[i]!;
+    expect(previous.status).toBe(200);
+    expect(previous.tag).toBeTruthy();
+    expect((await still(view, previous.tag)).status).toBe(304);
+    expect(await still(view)).toEqual(previous);
+  }
+  expect(spawnStats.ffmpeg).toBe(decodes);
+  // A composite still uses the full set of project inputs.
+  expect((await still("thumbnail", blended.tag, layered)).status).toBe(200);
+  ctx.repos.projects.putMedia(project.id, { ...camera, hash: "a".repeat(64) }, "ready");
+  const updated = await still("thumbnail", before[0]!.tag);
+  expect(updated.status).toBe(200);
+  expect(updated.tag).not.toBe(before[0]!.tag);
+  const monitor = await still("monitor");
+  makeSolidClip(join(mediaDir, "camera.mp4"), "green", 3);
+  const replaced = await Promise.all(views.map((view, i) => still(view, i ? monitor.tag : updated.tag)));
+  // Relinking the same media id to a different recording must also change both pictures.
+  ctx.repos.projects.putMedia(project.id, { ...camera, hash: "a".repeat(64), path: "other.mp4" }, "ready");
+  for (const [i, view] of views.entries()) {
+    const next = replaced[i]!;
+    expect(next.status).toBe(200);
+    expect(next.bytes).not.toEqual(before[i]!.bytes);
+    const relinked = await still(view, next.tag);
+    expect(relinked.status).toBe(200);
+    expect(relinked.bytes).not.toEqual(next.bytes);
+    expect(relinked.bytes).not.toEqual(before[i]!.bytes);
+  }
+});
+
+it("ignores preparation progress but checks all media, settings and files for a still with unverified timing", async () => {
   const { ctx } = workspace;
   const mediaDir = ctx.paths.media(project.id);
   mkdirSync(mediaDir, { recursive: true });

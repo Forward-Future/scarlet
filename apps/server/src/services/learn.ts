@@ -39,8 +39,10 @@ import { extractWav, ffmpeg, ffmpegPosition, run } from "../render/ffmpeg.js";
 import { errorMessage } from "../util.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { assertDiskSpace } from "./diskSpace.js";
+import { editorFirst } from "./editorFirst.js";
 import { adoptLinkedFiles, attachmentName, swapInFolder } from "./graphics.js";
 import { mergeLearnStyle, mergeValue, type LearnStyleValues } from "./learnMerge.js";
+import { pictureLane } from "./pictureWork.js";
 import { createSkill, offerWording, parseFrontmatter, updateSkill } from "./skills.js";
 import { createStyleGuide, findDuplicateStyleGuide, updateStyleGuide } from "./styleGuides.js";
 import { aboutWebVideo, MAX_PART_SECONDS, readWebVideoPart, saveWebVideoPart } from "./webVideo.js";
@@ -469,6 +471,33 @@ function updateVideoInSession(
   }, "immediate")();
 }
 
+/** Read two frames at a time, leaving the shared queue's reserved slot for the editor.
+ * Keep target order even when a later frame finishes first or a decode fails. */
+async function extractLearnKeyFrames(ctx: Ctx, filePath: string, frameDir: string, targets: ReturnType<typeof chooseKeyFrameTargets>) {
+  const signal = ctx.shutdown;
+  const lane = pictureLane(ctx);
+  const pending = targets.entries();
+  const frames: LearnVideoKeyFrame[] = [];
+  const worker = async () => {
+    for (const [index, target] of pending) {
+      if (signal.aborted) return;
+      try {
+        const buf = await lane.run(() => ctx.render.extractFrame(filePath, target.time, { width: 1280, signal }),
+          { priority: "background", signal });
+        if (signal.aborted) return;
+        const id = newId("lf");
+        await writeFile(join(frameDir, `${id}.jpg`), buf, { mode: 0o600, signal });
+        frames[index] = { id, ...target };
+      } catch {
+        if (signal.aborted) return;
+        // One unreadable frame doesn't prevent the others from being saved.
+      }
+    }
+  };
+  await editorFirst.run(() => true, () => Promise.all([worker(), worker()]));
+  return frames.filter(Boolean);
+}
+
 async function prepareLearnVideo(ctx: Ctx, learnId: string, videoId: string, filePath: string): Promise<void> {
   const signal = ctx.shutdown;
   const started = Date.now();
@@ -503,21 +532,7 @@ async function prepareLearnVideo(ctx: Ctx, learnId: string, videoId: string, fil
     // 3. Smart key frames (for agent & Compare view)
     const frameDir = join(ctx.paths.learnFrames(learnId), videoId);
     await mkdir(frameDir, { recursive: true, mode: 0o700 });
-    const targets = chooseKeyFrameTargets(duration, sceneTimes);
-    const keyFrames: LearnVideoKeyFrame[] = [];
-    for (const target of targets) {
-      if (signal.aborted) return;
-      const frameId = newId("lf");
-      try {
-        const buf = await ctx.render.extractFrame(filePath, target.time, { width: 1280, signal });
-        if (signal.aborted) return;
-        await writeFile(join(frameDir, `${frameId}.jpg`), buf, { mode: 0o600 });
-        keyFrames.push({ id: frameId, time: target.time, label: target.label });
-      } catch {
-        if (signal.aborted) return;
-        // Skip unreadable individual frame.
-      }
-    }
+    const keyFrames = await extractLearnKeyFrames(ctx, filePath, frameDir, chooseKeyFrameTargets(duration, sceneTimes));
     if (signal.aborted) return;
 
     updateVideoInSession(ctx, learnId, videoId, v => ({

@@ -1,5 +1,5 @@
 import { CAMERA_MOTION_GAP_SECONDS } from "@scarlet/shared";
-import { clipEnd, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
+import { clipEnd, sameJson, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
 import { round2, round3 } from "./analysis.js";
 import { BRIEF_PICTURE_SECONDS, isOpaqueAsset, sourceOnScreen } from "./brief-pictures.js";
 import { boxArea, boxMeet, frameInRegionShown, maskRectAt, pictureBox, type Box } from "./framing.js";
@@ -225,13 +225,23 @@ export function cameraMotions(
   if (!layers.length) return [];
 
   const byTrack = new Map<number, Layer[]>();
-  for (const l of layers) byTrack.set(l.order, [...byTrack.get(l.order) ?? [], l]);
+  for (const layer of layers) {
+    const track = byTrack.get(layer.order);
+    if (track) track.push(layer);
+    else byTrack.set(layer.order, [layer]);
+  }
   for (const list of byTrack.values()) list.sort((a, b) => a.clip.timelineIn - b.clip.timelineIn);
 
   const layersDesc = [...layers].sort((a, b) => b.order - a.order || a.clip.timelineIn - b.clip.timelineIn);
-  const coveredAt = (order: number, t: number) => layersDesc.some(l =>
-    l.order > order && l.clip.timelineIn <= t + 1e-6 && t < clipEnd(l.clip) - 1e-6 &&
-    fillsCanvas(l.clip, t - l.clip.timelineIn, l.source, canvas));
+  // All three coverage checks stop at this track. Only tracks above it can hide its picture.
+  const coveredAt = (order: number, t: number) => {
+    for (const l of layersDesc) {
+      if (l.order <= order) break;
+      if (l.clip.timelineIn <= t + 1e-6 && t < clipEnd(l.clip) - 1e-6 &&
+        fillsCanvas(l.clip, t - l.clip.timelineIn, l.source, canvas)) return true;
+    }
+    return false;
+  };
 
   const coveredAtSeam = (order: number, t: number) =>
     coveredAt(order, Math.max(0, t - 0.005)) && coveredAt(order, t + 0.005);
@@ -240,7 +250,7 @@ export function cameraMotions(
     if (to <= from) return coveredAt(order, from);
     const probes = [from + Math.min(0.01, (to - from) / 4), (from + to) / 2, to - Math.min(0.01, (to - from) / 4)];
     for (const l of layersDesc) {
-      if (l.order <= order) continue;
+      if (l.order <= order) break;
       const s = l.clip.timelineIn, e = clipEnd(l.clip);
       if (s > from + 0.01 && s < to - 0.01) probes.push(s - 0.005, s + 0.005);
       if (e > from + 0.01 && e < to - 0.01) probes.push(e - 0.005, e + 0.005);
@@ -252,7 +262,7 @@ export function cameraMotions(
   const opaqueCutawayBetween = (order: number, from: number, to: number) => {
     if (to <= from + 0.02) return false;
     for (const l of layersDesc) {
-      if (l.order <= order) continue;
+      if (l.order <= order) break;
       const s = Math.max(from, l.clip.timelineIn), e = Math.min(to, clipEnd(l.clip));
       if (e - s < 0.05) continue;
       const mid = (s + e) / 2;
@@ -511,8 +521,22 @@ export function newCameraMotions(
   canvas: { width: number; height: number },
   opts: CameraMotionOptions = {},
 ): CameraMotionIssue[] {
-  const sigOf = (tl: Timeline, item: CameraMotionIssue) => {
-    const clips = new Map(tl.tracks.flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media").map(c => [c.id, c] as const)));
+  // Saving captions can clone every track. Camera motion depends only on the ordered video tracks,
+  // and both scans use the same source metadata, canvas and options.
+  const videoTracks = (tl: Timeline) => tl.tracks.filter(t => t.kind === "video");
+  if (before && sameJson(videoTracks(before), videoTracks(after))) return [];
+
+  const current = cameraMotions(after, media, canvas, opts);
+  if (!before || !current.length) return current;
+  const previous = cameraMotions(before, media, canvas, opts);
+  if (!previous.length) return current;
+
+  const clipIndex = (tl: Timeline) => {
+    const clips = new Map<string, MediaClip>();
+    for (const track of tl.tracks) for (const clip of track.clips) if (clip.kind === "media") clips.set(clip.id, clip);
+    return clips;
+  };
+  const sigOf = (clips: Map<string, MediaClip>, item: CameraMotionIssue) => {
     const anchor = item.snapAt ?? item.from;
     const primary = item.snapAt !== undefined && item.nextClip ? clips.get(item.nextClip) : clips.get(item.clip);
     const fallback = clips.get(item.clip) ?? (item.nextClip ? clips.get(item.nextClip) : undefined);
@@ -522,8 +546,9 @@ export function newCameraMotions(
       : anchor.toFixed(1);
     return `${item.issue}|${item.mediaId}@${src}|${item.fromZoom}>${item.toZoom}|${item.nextFromZoom ?? ""}>${item.nextToZoom ?? ""}`;
   };
-  const had = new Set(before ? cameraMotions(before, media, canvas, opts).map(r => sigOf(before, r)) : []);
-  return cameraMotions(after, media, canvas, opts).filter(r => !had.has(sigOf(after, r)));
+  const priorClips = clipIndex(before), currentClips = clipIndex(after);
+  const had = new Set(previous.map(r => sigOf(priorClips, r)));
+  return current.filter(r => !had.has(sigOf(currentClips, r)));
 }
 
 export const CAMERA_MOTION_NEXT =

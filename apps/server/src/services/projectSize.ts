@@ -6,6 +6,11 @@ import type { Ctx } from "../context.js";
 const IDLE_TTL_MS = 30_000;
 const ACTIVE_TTL_MS = 5_000;
 const MAX_CONCURRENT = 6;
+// Keep a large folder moving without filling the filesystem queue during simultaneous library and detail reads.
+const FILE_BATCH_SIZE = 6;
+const MAX_FILE_BATCHES = 3;
+let activeBatches = 0;
+const waitingBatches: Array<() => void> = [];
 const SAFE_PROJECT_ID = /^[a-zA-Z0-9_-]+$/;
 const CACHE_DIRS = new Set(["proxies", "segments", "renders", "waveforms"]);
 
@@ -105,20 +110,38 @@ export async function measureProjectSize(
     if (isCache) cacheBytes += bytes;
   };
 
+  const countBatch = async (files: readonly string[], isCache: boolean): Promise<void> => {
+    if (activeBatches >= MAX_FILE_BATCHES) await new Promise<void>(resolve => waitingBatches.push(resolve));
+    else activeBatches++;
+    try {
+      await Promise.all(files.map(file => countFile(file, isCache)));
+    } finally {
+      const next = waitingBatches.shift();
+      if (next) next();
+      else activeBatches--;
+    }
+  };
+
   const walk = async (dir: string, isCache: boolean): Promise<void> => {
     const entries = await readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return [];
       throw error;
     });
+    const files: string[] = [];
     for (const entry of entries) {
       if (entry.isSymbolicLink() || entry.name.startsWith(".clearing-")) continue;
       const full = join(dir, entry.name);
+      if (entry.isFile()) files.push(full);
+      // Drain before descending so an unreadable subdirectory cannot discard files already visited.
+      if (files.length === FILE_BATCH_SIZE || (files.length && entry.isDirectory())) {
+        await countBatch(files, isCache);
+        files.length = 0;
+      }
       if (entry.isDirectory()) {
         await walk(full, isCache);
-      } else if (entry.isFile()) {
-        await countFile(full, isCache);
       }
     }
+    if (files.length) await countBatch(files, isCache);
   };
 
   if (SAFE_PROJECT_ID.test(projectId)) {
@@ -136,7 +159,7 @@ export async function measureProjectSize(
         if (entry.isDirectory()) {
           await walk(full, CACHE_DIRS.has(entry.name)).catch(() => {});
         } else if (entry.isFile()) {
-          await countFile(full, false);
+          await countBatch([full], false);
         }
       }
     }
