@@ -24,7 +24,7 @@ When a claim is already covered by a supplied link or a URL found in a screen re
 Do not search the web for every person, company, or topic mentioned. Only look up an unlinked source when the speaker attributes a **specific claim, quote, post, tweet, announcement, paper, report, or figure** to a named person, account, organization, or publication (for example, *"Elon Musk claimed older protocols are no longer secure"*, *"the joint statement says…"*, *"the study found…"*).
 
 - Skip casual name-drops, general opinions without a specific source, and concepts better shown as a drawn graphic.
-- **Stop quickly if you can't verify the exact source — and prefer real visuals over a plain text box.** Run a focused lookup for the named author/organization and the specific claim. Always prefer capturing a high-resolution, easy-to-read screenshot of the primary tweet, post, article, or chart. If it cannot be found and confirmed quickly — or is deleted, private, paywalled, or only paraphrased with no identifiable post — stop searching. Show a real portrait/photo (`web_image`) when appropriate, stay on clean camera, or add a To do naming the claim and asking the editor for the link. Never guess, grab an unrelated post, fabricate a screenshot, or default to typing the quote into a plain dark text box with just a few words.
+- **Stop quickly if you can’t verify the exact source.** Look for the named author or organization and the specific claim. If the original is deleted, private, paywalled or unconfirmed, stay on the speaker. Leave a To do asking for the link when the editor promised the source. Never substitute a portrait, related post, recreated screenshot or typed quote for the missing evidence.
 
 ## Verify the primary source before placing it
 
