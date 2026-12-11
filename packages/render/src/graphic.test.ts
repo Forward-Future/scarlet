@@ -690,6 +690,25 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     // 60 frames at 4K take 34 to 50 s on a CI Mac, and longer on a busy one.
   }, 180_000);
 
+  // Each example starts a real renderer. Give independent groups their own test deadline.
+  const inspect = async (name: string, html: string) => {
+    const file = path.join(dir, `${name}.html`);
+    await fs.writeFile(file, html);
+    const seen: GraphicLegibilitySample[] = [];
+    await renderGraphic({
+      htmlFile: file, width: 320, height: 180, fps: 5, duration: 0.4,
+      output: path.join(dir, `${name}.mov`), autoFormat: true, pages: 1,
+      checkLegibility: s => seen.push(s),
+    });
+    return {
+      unbackedText: seen.flatMap(s => s.unbackedText),
+      unbackedImageStrips: seen.flatMap(s => s.unbackedImageStrips),
+      skinnyImageCrops: seen.flatMap(s => s.skinnyImageCrops),
+      invisibleHighlights: seen.flatMap(s => s.invisibleHighlights),
+      plainTextCards: seen.flatMap(s => s.plainTextCards),
+    };
+  };
+
   it("reports bare transparent text, detached unbacked split crops, and invisible highlights while passing backed cards and visible highlights", async () => {
     const darkPng = path.join(dir, "dark-page.png");
     const lightPng = path.join(dir, "light-page.png");
@@ -697,24 +716,6 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
       runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x181818:s=320x180:d=1", "-frames:v", "1", darkPng]),
       runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0xfaf8f7:s=320x180:d=1", "-frames:v", "1", lightPng]),
     ]);
-
-    const inspect = async (name: string, html: string) => {
-      const file = path.join(dir, `${name}.html`);
-      await fs.writeFile(file, html);
-      const seen: GraphicLegibilitySample[] = [];
-      await renderGraphic({
-        htmlFile: file, width: 320, height: 180, fps: 5, duration: 0.4,
-        output: path.join(dir, `${name}.mov`), autoFormat: true, pages: 1,
-        checkLegibility: s => seen.push(s),
-      });
-      return {
-        unbackedText: seen.flatMap(s => s.unbackedText),
-        unbackedImageStrips: seen.flatMap(s => s.unbackedImageStrips),
-        skinnyImageCrops: seen.flatMap(s => s.skinnyImageCrops),
-        invisibleHighlights: seen.flatMap(s => s.invisibleHighlights),
-        plainTextCards: seen.flatMap(s => s.plainTextCards),
-      };
-    };
 
     // 1. Bare transparent text with no backing surface -> flagged.
     const bare = await inspect("bare-text", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
@@ -805,7 +806,9 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
       <img src="wide-banner.png" style="position:absolute;left:100px;top:70px;width:160px;height:24px">
     </body></html>`);
     expect(uncroppedBanner.skinnyImageCrops).toEqual([]);
+  });
 
+  it("distinguishes flat cards from illustrated and animated market graphics", async () => {
     const inspectCraft = async (name: string, html: string) => {
       const file = path.join(dir, `${name}.html`);
       await fs.writeFile(file, html);
@@ -869,7 +872,9 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     expect(crafted.plainTextCards).toEqual([]);
     expect(crafted.res.hasAnimationHook).toBe(true);
     expect(crafted.res.identicalFrames).toBe(false);
+  });
 
+  it("flags plain floating text cards while allowing titles, lower thirds and illustrations", async () => {
     // 13. Floating dark quote box with typed-out text and no screenshot/picture -> caught as quote-box!
     const quoteBox = await inspect("quote-box", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
       <article style="position:absolute;right:5%;top:50%;transform:translateY(-50%);width:42%;background:#101010;color:#faf8f7;padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);box-shadow:0 8px 20px rgba(0,0,0,0.6);font:600 11px Helvetica,Arial,sans-serif">
@@ -934,7 +939,9 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
       </svg>
     </body></html>`);
     expect(svgTextOnly.plainTextCards).toContainEqual(expect.objectContaining({ reason: "quote-box" }));
+  });
 
+  it("flags screenshots with unreadably small text while allowing readable crops and photos", async () => {
     // 20. Wide desktop article screenshot squeezed into a small floating card -> caught by smallTextImages!
     // Same screenshot shown full-screen, or a photo, stays clean.
     const pressHtml = path.join(dir, "press-source.html");
@@ -985,5 +992,5 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
       </div>
     </body></html>`);
     expect(photoFloat).toEqual([]);
-  }, process.platform === "win32" ? 180_000 : 60_000);
+  });
 });

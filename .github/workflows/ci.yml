@@ -201,7 +201,9 @@ jobs:
         shell: powershell
         run: |
           ./.github/scripts/use-windows-test-owner.ps1
-          pnpm --filter @scarlet/server exec vitest run --shard=${{ matrix.shard }}/3
+          # Opening a temporary library runs real PowerShell permissions checks, in both
+          # setup hooks and tests. Allow for slow hosted runners within the 30-minute job.
+          pnpm --filter @scarlet/server exec vitest run --shard=${{ matrix.shard }}/3 --hookTimeout=180000 --testTimeout=180000
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   # Single summary check preserving the required branch-protection context name across all Windows engine shards.
