@@ -307,7 +307,7 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
           <p className="edit-card-what" title={detail}>{detail}</p>
         </EditCardRow>}
         {noteLines > 0 && noteRow}
-        {hasChecks && <ReviewLine key={editKey(reviewingEdit)} checks={content.checks} reviewRange={reviewRange}
+        {hasChecks && <ReviewLine key={`check:${editKey(reviewingEdit)}`} checks={content.checks} reviewRange={reviewRange}
           note={noteLines > 0 ? undefined : note} noteIndex={noteIndex} onChooseCheck={onChooseCheck} />}
       </div>
       {/* A moment of a pass's list is its edits together: the tag says how many, and names them on hover. */}

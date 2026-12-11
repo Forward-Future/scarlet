@@ -92,6 +92,7 @@ export {
   editFlagGroup,
   editRevisionCount,
   editVersion,
+  finishReview,
   isRejectRequest,
   LEFT_OUT,
   matchesEdit,

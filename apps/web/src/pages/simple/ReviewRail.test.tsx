@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildThreads, Task, type ThreadEdit } from "@scarlet/shared";
 import { AimHostContext } from "../../components/review/AimRow";
+import { QueuedImg, STILL_CONNECTIONS } from "../../components/review/QueuedImg";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import type { ConversationList } from "./Conversations";
@@ -376,7 +377,7 @@ it("shows Applied and Kept in one chronological Done list", async () => {
     const frame = rows[0]!.querySelector<HTMLImageElement>(".review-poster img")!;
     expect(frame.getAttribute("src")).toBe("/frame/10");
     expect(frame.hasAttribute("data-loaded")).toBe(false);
-    frame.dispatchEvent(new Event("load"));
+    await act(async () => { frame.dispatchEvent(new Event("load")); });
     expect(frame.hasAttribute("data-loaded")).toBe(true);
     await act(async () => rows[2]!.click());
     expect(last).toHaveBeenCalledOnce();
@@ -525,6 +526,82 @@ it("keeps a Done row in place and the total stable through Keep and undo", async
   }
 });
 
+it("shares the filmstrip’s two image slots across 70 review items and cancels obsolete frames", async () => {
+  const store = new RailStore();
+  const requests: { url: string; signal: AbortSignal }[] = [];
+  const visible = new Map<Element, (near: boolean) => void>();
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(private callback: IntersectionObserverCallback) {}
+    observe(element: Element) {
+      visible.set(element, near => this.callback([{ isIntersecting: near } as IntersectionObserverEntry], this as never));
+    }
+    disconnect() {}
+  });
+  vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+    requests.push({ url: String(input), signal: init!.signal! });
+    return new Promise(() => {});
+  });
+  try {
+    const rows = Array.from({ length: 70 }, (_, i) => graphic(i, i, "Edit " + i, {
+      place: "you", needs: true, countsAsNeed: true,
+    }));
+    store.report("t1", { you: rows.length, optional: 0, working: 0, done: 0, threadOrder: 0, listLoaded: true, rows });
+    const frame = (version: string, time: number) => `/projects/p/versions/${version}/frame?frame=${time * 30}`;
+    const show = (version: string) => act(async () => root.render(<>
+      <QueuedImg src={frame("strip", 0)} alt="" />
+      <ReviewRail projectId={PRJ} store={store} open={{ working: false, done: false }} onOpen={vi.fn()}
+        conversations={emptyConversations({ thumbnail: time => frame(version, time) })} />
+    </>));
+    const active = () => requests.filter(r => !r.signal.aborted).map(r => r.url);
+    await show("v1");
+    expect(container.querySelectorAll(".review-rail-list .review-poster img")).toHaveLength(rows.length);
+    // Versioned frames must go through cancellable reads. A direct image URL bypasses both limits.
+    expect(container.querySelectorAll('img[src*="/versions/"]')).toHaveLength(0);
+    expect(active()).toEqual([frame("strip", 0), frame("v1", 0)]);
+    await show("v2");
+    expect(active()).toHaveLength(STILL_CONNECTIONS);
+    expect(active()).toEqual([frame("strip", 0), frame("v2", 0)]);
+    // A scroll to the last row should skip every waiting picture above it.
+    const last = container.querySelector(".review-rail-list li:last-child .review-poster img");
+    await act(async () => { visible.forEach((report, img) => report(img === last)); });
+    expect(active()).toEqual([frame("strip", 0), frame("v2", 69)]);
+    await act(async () => root.render(null));
+    expect(active()).toEqual([]);
+  } finally {
+    store.dispose();
+  }
+});
+
+it("keeps both still slots free when Working returns to a loaded picture before its replacement starts", async () => {
+  const store = new RailStore();
+  try {
+    store.report("t1", {
+      you: 0, optional: 0, working: 1, done: 0, threadOrder: 0, listLoaded: true,
+      rows: [graphic(0, 0, "Check footage", { place: "working", placeLabel: "All", busy: true })],
+    });
+    const show = (src: string, strip: boolean) => act(async () => root.render(<>
+      <ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false }} onOpen={vi.fn()}
+        conversations={emptyConversations({ workingThumbnail: () => src })} />
+      {strip && Array.from({ length: STILL_CONNECTIONS }, (_, i) => <QueuedImg key={i} src={"/strip/" + i} alt="" />)}
+    </>));
+    const loading = () => container.querySelectorAll('img[src^="/strip/"]').length;
+    await show("/media/a", false);
+    const poster = container.querySelector<HTMLImageElement>(".review-poster img")!;
+    await act(async () => { poster.dispatchEvent(new Event("load")); });
+    await show("/media/a", true);
+    expect(loading()).toBe(STILL_CONNECTIONS);
+    await show("/media/b", true);
+    expect(poster.getAttribute("src")).toBe("/media/a");
+    await show("/media/a", true);
+    // The same image remains on screen, so no second load event will arrive.
+    await show("/media/a", false);
+    await show("/media/a", true);
+    expect(loading()).toBe(STILL_CONNECTIONS);
+  } finally {
+    store.dispose();
+  }
+});
+
 it("retries failed review thumbnails on reconnect while keeping loaded pictures in place", async () => {
   const store = new RailStore();
   try {
@@ -532,7 +609,9 @@ it("retries failed review thumbnails on reconnect while keeping loaded pictures 
       place: "you", needs: true, countsAsNeed: true,
     }));
     store.report("t1", { you: rows.length, optional: 0, working: 0, done: 0, threadOrder: 0, listLoaded: true, rows });
-    const conversations = emptyConversations({ thumbnail: t => `/projects/p/versions/v1/frame?frame=${t * 30}` });
+    const request = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("picture"));
+    const thumbnail = (t: number) => `/projects/p/versions/v1/frame?frame=${t * 30}`;
+    const conversations = emptyConversations({ thumbnail });
     const pictures = () => [...container.querySelectorAll<HTMLImageElement>(".review-rail-list .review-poster img")];
     const reconnect = () => act(async () => { window.dispatchEvent(new Event("scarlet:reconnected")); });
     await act(async () => root.render(<ReviewRail projectId={PRJ} store={store} conversations={conversations}
@@ -540,25 +619,30 @@ it("retries failed review thumbnails on reconnect while keeping loaded pictures 
     const before = pictures();
     expect(before).toHaveLength(rows.length);
     const loaded = before[0]!;
-    await act(async () => {
-      loaded.dispatchEvent(new Event("load"));
-      for (const img of before.slice(1)) img.dispatchEvent(new Event("error"));
+    const settle = (img: HTMLImageElement, event: "load" | "error") => act(async () => {
+      expect(img.src).toMatch(/^blob:/);
+      img.dispatchEvent(new Event(event));
     });
+    await settle(loaded, "load");
+    for (const img of before.slice(1)) await settle(img, "error");
     expect(pictures()).toEqual([loaded]);
+    request.mockClear();
     await reconnect();
     const retried = pictures();
-    expect(retried.map(img => img.src)).toEqual(before.map(img => img.src));
     expect(retried[0]).toBe(loaded);
     expect(loaded.hasAttribute("data-loaded")).toBe(true);
+    expect(request).toHaveBeenCalledTimes(STILL_CONNECTIONS);
 
     // If the host drops out again, wait for the next connection without looping.
-    await act(async () => { retried[1]!.dispatchEvent(new Event("error")); });
+    await settle(retried[1]!, "error");
+    for (const img of retried.slice(2)) await settle(img, "load");
+    expect(request.mock.calls.map(([url]) => url)).toEqual(rows.slice(1).map(row => thumbnail(row.displayAt)));
     await act(async () => { vi.advanceTimersByTime(30_000); });
     expect(pictures()).toHaveLength(rows.length - 1);
     await reconnect();
     expect(pictures()).toHaveLength(rows.length);
     expect(pictures()[1]).not.toBe(retried[1]);
-    expect(pictures()[1]!.src).toBe(retried[1]!.src);
+    expect(request.mock.calls.at(-1)?.[0]).toBe(thumbnail(1));
   } finally {
     store.dispose();
   }
@@ -575,22 +659,29 @@ it("keeps a loaded poster mounted across version updates and recovers after a fa
       <ReviewRail projectId={PRJ} store={store} open={{ working: false, done: true }} onOpen={() => {}}
         conversations={{ rows: [], open: vi.fn(), close: vi.fn(), thumbnail: () => url, threadForRow: () => undefined }} />,
     ));
+    const request = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("picture"));
     await render("/projects/p/versions/v1/frame?frame=300");
     const firstImg = container.querySelector<HTMLImageElement>(".review-poster img")!;
-    firstImg.dispatchEvent(new Event("load"));
+    await act(async () => { firstImg.dispatchEvent(new Event("load")); });
     expect(firstImg.hasAttribute("data-loaded")).toBe(true);
+    const firstFrame = firstImg.src;
+    let replace!: (response: Response) => void;
+    request.mockReturnValueOnce(new Promise(resolve => { replace = resolve; }));
     // Version bump updates src on the same <img> so the thumbnail doesn't flash blank.
     await render("/projects/p/versions/v2/frame?frame=300");
     const updatedImg = container.querySelector<HTMLImageElement>(".review-poster img")!;
     expect(updatedImg).toBe(firstImg);
-    expect(updatedImg.getAttribute("src")).toBe("/projects/p/versions/v2/frame?frame=300");
+    expect(request.mock.calls.at(-1)?.[0]).toBe("/projects/p/versions/v2/frame?frame=300");
+    expect(updatedImg.src).toBe(firstFrame);
     expect(updatedImg.hasAttribute("data-loaded")).toBe(true);
+    await act(async () => replace(new Response("updated picture")));
+    expect(updatedImg.src).not.toBe(firstFrame);
     // A failed frame hides cleanly and recovers once a later version succeeds.
     await act(async () => { updatedImg.dispatchEvent(new Event("error")); });
     expect(container.querySelector(".review-poster img")).toBeNull();
     await render("/projects/p/versions/v3/frame?frame=300");
-    expect(container.querySelector<HTMLImageElement>(".review-poster img")?.getAttribute("src"))
-      .toBe("/projects/p/versions/v3/frame?frame=300");
+    expect(request.mock.calls.at(-1)?.[0]).toBe("/projects/p/versions/v3/frame?frame=300");
+    expect(container.querySelector<HTMLImageElement>(".review-poster img")?.src).toMatch(/^blob:/);
   } finally {
     store.dispose();
   }

@@ -4,6 +4,9 @@ import type { Task } from "@scarlet/shared";
 import { showRequestInChat } from "../../components/review/TimelineWorking";
 import { recordRevisionReceipt, useRevisionReceipt } from "../../lib/revisionNotices";
 import { AimRow, AimWords } from "../../components/review/AimRow";
+import { useStillTurn } from "../../components/review/QueuedImg";
+import { useCutFrame } from "../../components/review/previewFrame";
+import { useNearView } from "../../lib/useNearView";
 import { EditVersion } from "../../components/review/ThreadEdits";
 import { Icon } from "../../components/ui/primitives";
 import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
@@ -57,6 +60,30 @@ function InterruptedConversation({ projectId, notice, label, opened, asks, open 
 
 type PosterOutcome = "kept" | "rejected";
 
+// Offscreen rows must not hold a still slot while the decoder waits. Keep an already
+// loaded picture on the same element until the replacement frame arrives.
+function ReviewThumbnail({ src, onError }: { src: string; onError(src: string): void }) {
+  const image = useRef<HTMLImageElement>(null);
+  const near = useNearView(image, ".review-rail-scroll, .review-sec-body");
+  const [loaded, setLoaded] = useState<{ src: string; url: string }>();
+  // A direct URL already on the image won't fire another load event to release a new turn.
+  const needsTurn = loaded?.url !== src && (near || loaded?.src === src);
+  const [shown, release, attach] = useStillTurn(needsTurn ? src : undefined);
+  const frame = useCutFrame(shown);
+  return <img ref={element => { image.current = element; attach(element); }} src={frame ?? loaded?.url} alt=""
+    data-loaded={loaded ? "" : undefined}
+    onLoad={() => {
+      if (!frame || shown !== src) return;
+      release();
+      setLoaded({ src, url: frame });
+    }}
+    onError={() => {
+      if (!frame || shown !== src) return;
+      release();
+      onError(src);
+    }} />;
+}
+
 function ReviewPoster({ src, chat, outcome, working }: {
   src?: string; chat?: boolean; outcome?: PosterOutcome; working?: boolean;
 }) {
@@ -71,9 +98,7 @@ function ReviewPoster({ src, chat, outcome, working }: {
   const showWorking = !!working && !outcome;
   return <span className={showWorking ? "review-poster is-working" : "review-poster"} aria-hidden="true">
     <Icon name={chat ? "chat" : "film"} size={19} />
-    {src && failed !== src && <img src={src} loading="lazy" alt=""
-      onLoad={e => { e.currentTarget.dataset.loaded = ""; }}
-      onError={() => setFailed(src)} />}
+    {src && failed !== src && <ReviewThumbnail src={src} onError={setFailed} />}
     {showWorking && <PosterShimmer />}
     {outcome && <span className={outcome === "kept" ? "review-poster-kept" : "review-poster-rejected"}>
       <Icon name={outcome === "kept" ? "check" : "x"} size={22} />

@@ -6,6 +6,7 @@ import { badRequest, conflict, notFound } from "../../errors.js";
 import { logActivity, quote } from "../activity.js";
 import { resolveBranchHeader } from "../branches.js";
 import { runRoot } from "../runAttempts.js";
+import { reviewTimelines } from "../timeline.js";
 import { saveChange } from "./common.js";
 
 function groupEditsByChange<T extends { changeId: string }>(ctx: Ctx, projectId: string, edits: readonly T[]): Array<{ change: Change; edits: T[] }> {
@@ -113,7 +114,7 @@ export function flagEdit(ctx: Ctx, projectId: string, task: Task, body: FlagEdit
 export function flagsForReview(ctx: Ctx, projectId: string, task: Task, excludeFromRange?: ReadonlySet<string>) {
   const project = ctx.repos.projects.withMedia(resolveBranchHeader(ctx, projectId, task.context.branch, task.context.branchId));
   if (!project.head) throw conflict("no_timeline", "There is no video to flag an edit in yet.");
-  const read = (version: string) => ctx.repos.versions.get(projectId, version)?.timeline;
+  const read = reviewTimelines(ctx, projectId);
   const head = read(project.head);
   if (!head) throw conflict("no_timeline", "There is no video to flag an edit in yet.");
   const branch = project.branch ?? "main";

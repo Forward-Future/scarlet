@@ -9,7 +9,7 @@ import { besides, removedSince } from "../../lib/removedSince";
 import { rebaseCut } from "../../lib/cutViewBase";
 import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
-import { beforeBatches, focusBefore, type PlaybackBatch, type ReviewTarget } from "./reviewPlayback";
+import { beforeBatches, focusBefore, reviewRequests, type PlaybackBatch, type ReviewTarget } from "./reviewPlayback";
 import { singleCutDraft, type SingleCutDrafts } from "./useCutReview";
 
 type Version = Timeline | string;
@@ -94,6 +94,7 @@ export interface PreparedCut {
 interface Middle { batches: PlaybackBatch[]; sections: TimeRange[] }
 
 interface PreparedMedia {
+  request: ReturnType<typeof reviewRequests>;
   sections(timeline: Timeline): TimeRange[];
   timelines: Map<string, Timeline>;
   /** A lookup still on its way is shared by the decisions prepared beside it. */
@@ -109,9 +110,9 @@ function remember<T>(cache: Map<string, T> | undefined, key: string, value: T) {
 
 /** `urgent`: the card the editor has open, which the engine prepares at normal priority ahead of guesses at the next. */
 export async function prepareCut(projectId: string, fps: number, target: CutToPrepare, signal: AbortSignal,
-  drafts?: SingleCutDrafts, onPlan?: (cut: PreparedCut) => void, media?: PreparedMedia, onMiddle?: (middle: Middle) => void, urgent?: boolean) {
-  // Only an urgent request says so: a guess is asked for as it always was.
-  const hurry = urgent ? [true] as const : [] as const;
+  drafts?: SingleCutDrafts, onPlan?: (cut: PreparedCut) => void, media?: PreparedMedia, onMiddle?: (middle: Middle) => void, urgent = () => false) {
+  const hurry = () => urgent() ? [true] as const : [] as const;
+  const request = <T>(read: () => Promise<T>) => media ? media.request(signal, urgent, read) : read();
   const current = useProjectStore.getState().current;
   const read = async (version: Version) => {
     if (typeof version !== "string") return version;
@@ -154,20 +155,20 @@ export async function prepareCut(projectId: string, fps: number, target: CutToPr
   const beforeDuration = snapToFrame(duration, fps);
   let plan: PreparedCut | undefined;
   if (after && clock && target.key && onPlan) {
-    const file = async (version: string) => {
+    const file = (version: string) => {
       const cached = media?.files.get(version);
-      if (cached && (cached.url || Date.now() - cached.checked < 5_000)) return cached.lookup ?? cached.url;
+      if (cached && (cached.url || Date.now() - cached.checked < 5_000)) return cached.lookup ?? Promise.resolve(cached.url);
       const lookup = api.renders(projectId, { kind: "full", version }).then(({ renders, fullRenderKeys }) => {
         const ready = renders.find(r => r.key === fullRenderKeys?.preview && r.state === "done");
         return ready && api.renderFileUrl(ready.id);
       });
       remember(media?.files, version, { checked: Date.now(), lookup });
-      const url = await lookup.catch((error: unknown) => {
+      void lookup.then(url => {
+        if (media?.files.get(version)?.lookup === lookup) remember(media.files, version, { url, checked: Date.now() });
+      }, () => {
         if (media?.files.get(version)?.lookup === lookup) media.files.delete(version);
-        throw error;
       });
-      if (media?.files.get(version)?.lookup === lookup) remember(media.files, version, { url, checked: Date.now() });
-      return url;
+      return lookup;
     };
     const [beforeFile, afterFile] = await Promise.all([file(before.version).catch(() => undefined), file(after.version).catch(() => undefined)]);
     signal.throwIfAborted();
@@ -184,7 +185,7 @@ export async function prepareCut(projectId: string, fps: number, target: CutToPr
     if (!range) return false;
     const key = JSON.stringify([source.version, range.start, range.end]);
     const file: Awaited<ReturnType<typeof api.cutPlaybackFile>> | undefined = media?.windows.get(key) ??
-      await api.cutPlaybackFile(projectId, source.version, range, signal, ...hurry).catch(() => undefined);
+      await api.cutPlaybackFile(projectId, source.version, range, signal, ...hurry()).catch(() => undefined);
     signal.throwIfAborted();
     if (!file?.url || !Number.isFinite(file.start) || !Number.isFinite(file.end) ||
         file.start > range.start + 1e-6 || file.end < range.end - 1e-6) return false;
@@ -207,7 +208,7 @@ export async function prepareCut(projectId: string, fps: number, target: CutToPr
     const join = clock.toMedia(cut.end);
     const tail = Math.min(afterDuration, clock.toMedia(listen.end)) - 1 / fps;
     const times = [clock.toMedia(listen.start), join, ...(tail > join ? [tail] : [])].filter(t => t < afterDuration);
-    if (times.length) await api.preparePlayback(projectId, after.version, times, signal, ...hurry).catch(() => undefined);
+    if (times.length) await api.preparePlayback(projectId, after.version, times, signal, ...hurry()).catch(() => undefined);
   };
   const prepareBefore = async () => {
     const original = cutAudition(cut, "before", duration, { whole: target.applied });
@@ -218,7 +219,7 @@ export async function prepareCut(projectId: string, fps: number, target: CutToPr
       if (edges.length) {
         for (const batch of edges) {
           signal.throwIfAborted();
-          const ready = api.preparePlayback(projectId, before.version, batch.times, signal, ...hurry);
+          const ready = api.preparePlayback(projectId, before.version, batch.times, signal, ...hurry());
           // A jump can happen while either end or the other side is still rendering.
           if (batch === edges[0] && middle.length) onMiddle?.({ batches: middle, sections });
           await ready;
@@ -227,9 +228,9 @@ export async function prepareCut(projectId: string, fps: number, target: CutToPr
       }
     }
     const times = [original.start, cut.end, cut.start].filter(t => t < beforeDuration);
-    if (times.length) await api.preparePlayback(projectId, before.version, times, signal, ...hurry);
+    if (times.length) await api.preparePlayback(projectId, before.version, times, signal, ...hurry());
   };
-  await Promise.all([prepareAfter(), prepareBefore()]);
+  await Promise.all([request(prepareAfter), request(prepareBefore)]);
   signal.throwIfAborted();
 }
 
@@ -274,7 +275,7 @@ export function usePrepareReview(project: Project, settingsRevision: number | un
     const tails = new Map<string, Middle>();
     const sections = new WeakMap<Timeline, TimeRange[]>();
     const media: PreparedMedia = {
-      timelines: new Map(), files: new Map(), windows: new Map(),
+      request: reviewRequests(), timelines: new Map(), files: new Map(), windows: new Map(),
       sections(timeline) {
         const cached = sections.get(timeline);
         if (cached) return cached;
@@ -346,21 +347,21 @@ export function usePrepareReview(project: Project, settingsRevision: number | un
           handoff = { controller, timer: setTimeout(finishHandoff, 750) };
         } else controller.abort();
       }
-      // The open card, and the stretches of it that follow, are what the editor waits on; any other is a guess. One
-      // started as a guess and then opened is asked for again as urgent, which the engine adds to the same render.
+      // Keep the original readers when a guess becomes the open card. The player claims its
+      // own sections at playback priority. Reissuing both movies here could hold all six connections.
       const active = openCut?.key ? queue.find(entry => entry.target.key === openCut.key) : undefined;
       const openKeys = new Set(active ? [active.key, ...(tails.get(active.key)?.batches.map(batch => batch.key) ?? [])] : []);
       for (const next of wanted) {
         const urgent = openKeys.has(next.key), current = running.get(next.key);
         if (!current) start(next, urgent);
-        else if (urgent && !current.urgent) start(next, true, current.controller);
+        else current.urgent = urgent;
       }
     };
-    const start = ({ key, target }: { key: string; target: ReviewTarget }, urgent: boolean, guess?: AbortController) => {
+    const start = ({ key, target }: { key: string; target: ReviewTarget }, urgent: boolean) => {
       const controller = new AbortController();
-      // The guess's requests are answered by the same renders: let them go once this one is done or dropped.
-      if (guess) controller.signal.addEventListener("abort", () => guess.abort(), { once: true });
-      running.set(key, { target, controller, urgent });
+      const entry = { target, controller, urgent };
+      running.set(key, entry);
+      const isOpen = () => entry.urgent;
       const onPlan = (plan: PreparedCut) => {
         if (controller.signal.aborted || closed || (running.get(key)?.controller !== controller && handoff?.controller !== controller)) return;
         plans.set(plan.key, plan);
@@ -374,16 +375,22 @@ export function usePrepareReview(project: Project, settingsRevision: number | un
         if (latest.current.openCut?.key === plan.key) refreshOpen(n => n + 1);
         else if (latest.current.queue.find(entry => !("times" in entry.target) && entry.target.key !== latest.current.openCut?.key)?.key === key) setParked({ key, context, plan });
       };
+      // A seek into a long removal is an explicit request. Don't queue that seek behind
+      // both ends of the same cut. Ordinary background passages share the movie slots.
       const work = "times" in target
-        ? api.preparePlayback(id, target.version, target.times, controller.signal, ...(urgent ? [true] as const : []))
+        ? urgent ? api.preparePlayback(id, target.version, target.times, controller.signal, true)
+          : media.request(controller.signal, isOpen, () => api.preparePlayback(id, target.version, target.times, controller.signal,
+            ...(isOpen() ? [true] as const : [])))
         : prepareCut(id, fps, target, controller.signal, drafts, onPlan, media, middle => {
           if (running.get(key)?.controller !== controller || closed) return;
           if (!tails.has(key)) tails.set(key, middle);
           schedule();
-        }, urgent);
+        }, isOpen);
       void work.then(() => true, () => false).then(done => {
-        guess?.abort();
         if (running.get(key)?.controller !== controller || closed) return;
+        // Before can fail while After is still rendering. Give up both readers before
+        // dropping this controller or the unfinished side could keep a slot indefinitely.
+        if (!done) controller.abort();
         prepared.add(key);
         // A preparation that failed, say on a moment's engine error, is tried again a little later, twice at most.
         const tries = done ? 0 : (failures.get(key) ?? 0) + 1;

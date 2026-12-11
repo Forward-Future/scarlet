@@ -47,6 +47,19 @@ export function storeValidatedVersion(ctx: Ctx, normalized: Timeline, meta: Vers
   }, true);
 }
 
+/**
+ * One read-only review of a project's edit history. Several requests can refer to the same
+ * saved version. Decode it once and release the whole map when this review is finished.
+ */
+export function reviewTimelines(ctx: Ctx, projectId: string, head?: Timeline) {
+  const versions = new Map<string, Timeline | undefined>();
+  if (head) versions.set(head.version, head);
+  return (version: string) => {
+    if (!versions.has(version)) versions.set(version, ctx.repos.versions.get(projectId, version)?.timeline);
+    return versions.get(version);
+  };
+}
+
 /** Resolve "head" / a version id / undefined to a timeline. No head → emptyTimeline. */
 export function resolveTimeline(ctx: Ctx, project: Pick<Project, "id" | "head">, version?: string | null): Timeline {
   const v = !version || version === "head" ? project.head : version;

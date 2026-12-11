@@ -1,6 +1,7 @@
 import { join } from "node:path";
+import { setImmediate as yieldToEditor } from "node:timers/promises";
 import { buildPromptParts, type EarlierRequest } from "@scarlet/mcp/prompt";
-import { taskCapabilities, cutText, harnessResumes, wellFormed, isAsideTask, isHandOff, isImageGenerate, isLearnFromVideo, isLayerCheck, isLearningCheck, isListenCheck, isProjectEditTask, isRejectRequest, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, taskRunKind, workspaceCapabilities, type Skill, type Task, type TaskPrompt } from "@scarlet/shared";
+import { taskCapabilities, cutText, finishReview, harnessResumes, wellFormed, isAsideTask, isHandOff, isImageGenerate, isLearnFromVideo, isLayerCheck, isLearningCheck, isListenCheck, isProjectEditTask, isRejectRequest, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, taskRunKind, workspaceCapabilities, type Skill, type Task, type TaskPrompt } from "@scarlet/shared";
 import type { Change, Project } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now as nowIso } from "../db.js";
@@ -10,7 +11,7 @@ import { changeDiff, cutRevisionReference, passToRevise } from "./changes.js";
 import { editReplies, isEditReply, requestInstruction } from "./editConversation.js";
 import { mimeFor, styleGuidePath } from "./graphics.js";
 import { instructionCheckContext } from "./instructionCheck.js";
-import { watchReviewCheckContext } from "./watchReviewCheck.js";
+import { watchReviewCheckSteps } from "./watchReviewCheck.js";
 import { layerCheckContext } from "./layerCheck.js";
 import { learningCheckContext } from "./learnings.js";
 import { learnEdits } from "./learn.js";
@@ -27,7 +28,7 @@ import { answerHandoffInstruction, recoveryInstruction, savedChanges, sinceStopp
 import { activeBranchTaskStates, resolveBranchProject } from "./branches.js";
 import { rejectionContext } from "./rejection.js";
 import { resolveTimeline } from "./timeline.js";
-import { computeWorkspaceStateSummary } from "./workspaceState.js";
+import { workspaceSummarySteps } from "./workspaceState.js";
 
 /** What a run hears when it carries on in its own CLI session after Scarlet closed on it. */
 const INTERRUPTED = "Scarlet closed while you were working on this request, and it is open again. Carry on from where you stopped. " +
@@ -51,6 +52,26 @@ const REFUSED_TOOL = "Scarlet refused {tool}: only Scarlet's own tools (the scar
 const REFUSED_OUTSIDE = "Scarlet refused {tool}: it reaches outside your task folder. Keep your files in the task folder, " +
   "and read the project's footage and the video through Scarlet's tools. Carry on.";
 
+export function taskPrompt(...args: Parameters<typeof promptSteps>) {
+  return finishReview(promptSteps(...args));
+}
+
+/** The host may ask for hundreds of past edits while the editor is playing a review.
+ * Use the library's 12 ms budget between turns. No transaction spans a pause. */
+export async function hostTaskPrompt(...args: Parameters<typeof promptSteps>) {
+  const steps = promptSteps(...args);
+  let deadline = 0;
+  let step = steps.next();
+  while (!step.done) {
+    if (performance.now() >= deadline) {
+      await yieldToEditor();
+      deadline = performance.now() + 12;
+    }
+    step = steps.next();
+  }
+  return step.value;
+}
+
 /**
  * What the agent is told. Every host fetches this, so there is one prompt.
  * After an answer, a host that still has the CLI session that asked continues
@@ -60,7 +81,7 @@ const REFUSED_OUTSIDE = "Scarlet refused {tool}: it reaches outside your task fo
  * `shell: false`: the host relaunched the run without its harness's shell (Codex where Windows has no MXC sandbox), so
  * the prompt says what the run has, not that it has a shell.
  */
-export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh?: boolean; timeLimitMinutes?: number; shell?: false } = {}): TaskPrompt {
+function* promptSteps(ctx: Ctx, task: Task, opts: { workDir?: string; fresh?: boolean; timeLimitMinutes?: number; shell?: false } = {}): Generator<void, TaskPrompt> {
   const project = resolveBranchProject(ctx, task.projectId, task.context.branch);
   const c = task.context;
   const editSkill = isSkillEdit(task) ? ctx.repos.skills.get(c.skillId ?? "") : undefined;
@@ -174,13 +195,12 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
   const listens = isListenCheck(task) || isImageGenerate(task) || isLearnFromVideo(task) || task.kind === "watch_review_check";
   const told = { ...task, instruction };
   const { skills, styleSkills } = aside ? { skills: [], styleSkills: [] } : taskSkillContext(ctx, task);
-  const workspace = aside || (!isProjectEditTask(task) && !handOff) ? undefined : (() => {
+  let workspace;
+  if (!aside && (isProjectEditTask(task) || handOff)) {
     try {
-      return computeWorkspaceStateSummary(ctx, project.id, task.context.branch ?? project.branch);
-    } catch {
-      return undefined;
-    }
-  })();
+      workspace = yield* workspaceSummarySteps(ctx, project.id, task.context.branch ?? project.branch);
+    } catch { /* A missing summary must not prevent the request from starting. */ }
+  }
   const offeredTaskModels = handOff ? undefined : handOffTypes(ctx, task);
   const unavailableTaskModels = handOff ? undefined : unavailableHandOffTypes(ctx, task);
   const promptInput = {
@@ -204,7 +224,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     learnSession,
     learningCheck: isLearningCheck(task) ? learningCheckContext(ctx, task) : undefined,
     instructionCheck: task.kind === "instruction_check" ? instructionCheckContext(ctx, task) : undefined,
-    watchReviewCheck: task.kind === "watch_review_check" ? watchReviewCheckContext(ctx, task) : undefined,
+    watchReviewCheck: task.kind === "watch_review_check" ? yield* watchReviewCheckSteps(ctx, task) : undefined,
     layerCheck: isLayerCheck(task) ? layerCheckContext(ctx, task) : undefined,
     areaCheck: task.kind === "area_check" ? task.context.areaCheck : undefined,
     listenCheck: isListenCheck(task) ? task.context.listenCheck : undefined,

@@ -8,6 +8,7 @@ import { applyOps, makeMediaClip, makeTrack, timelineDuration } from "@scarlet/t
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { buildThreads } from "../../lib/threads";
 import * as client from "../../lib/client";
+import * as previews from "../../components/review/previewFrame";
 import { api } from "../../lib/client";
 import { recordUndo, undoLast, useUndoStore } from "../../lib/undo";
 import { captureProjectPlace } from "../../lib/updatePlace";
@@ -4604,6 +4605,8 @@ describe("the workspace and its column of edits", () => {
   });
 
   it("renders edit row and revising bar thumbnails from the composited timeline frame instead of only the top graphic clip", async () => {
+    // Inspect the selected frame URLs before conversion into per-reader blob URLs.
+    vi.spyOn(previews, "useCutFrame").mockImplementation(src => src);
     const { data } = setupReview();
     const change = data.changes.find(c => c.id === "chg_approved_2")!;
     const overlayAsset = { ...data.media[0]!, id: "med_overlay_gfx", kind: "image" as const, name: "nsa-advisory.png", hasAlpha: true, hasAudio: false };
@@ -4638,6 +4641,7 @@ describe("the workspace and its column of edits", () => {
     expect(lastUrl.pathname).toContain(expectedPath);
     expect(lastUrl.searchParams.get("frame")).toBe(String(Math.floor((duration - 1 / fps) * fps + 1e-7)));
     expect(lastUrl.searchParams.get("priority")).toBe("timeline");
+    await act(async () => { doneImgs.forEach(img => img.dispatchEvent(new Event("load"))); });
     // Selecting the edit puts the exact same composited frame thumbnail in the Revising bar.
     await act(async () => container.querySelector<HTMLButtonElement>('.review-sec-body[aria-label="Done"] button.simple-edit')!.click());
     const revisingImg = container.querySelector<HTMLImageElement>(".composer-aim-rowcopy .review-poster img")!;
