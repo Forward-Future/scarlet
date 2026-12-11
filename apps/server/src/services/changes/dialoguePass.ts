@@ -290,7 +290,7 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
       if (branch && branch !== project.branch || !lineage.has(fromVersion) || waiting.some(c => !lineage.has(c.fromVersion)))
         throw conflict("cut_changed", "The recovered review belongs to a different edit. Continue the pass on its original cut.");
     }
-    const editorChoice = (change: Change, r: TimeRange) => change.cutChoices?.find(c => covers(c, r))?.choice;
+    const editorChoice = (change: Change, r: TimeRange) => change.cutChoices?.find(c => covers(c, r));
     const assessmentOf = (change: Change, r: TimeRange) => change.cutAssessments?.find(a => covers(a, r));
     const changed = new Set<TimeRange>();
     // Staged cuts from an earlier part that nobody called and whose footage a later edit broke up. They leave the review,
@@ -379,7 +379,7 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
       return { ...change, cutReasons: reasons, cutAssessments: assessments, cutChoices: choices };
     });
     /** `asked` is where the plan put a cut the editor hasn't called, before it is moved onto the frame grid and the current version. */
-    type Planned = DialogueCutsRequest["cuts"][number] & { crossfade?: number; legacySuggest?: true; assessment?: CutAssessment; choice?: CutChoice["choice"]; asked?: TimeRange;
+    type Planned = DialogueCutsRequest["cuts"][number] & { crossfade?: number; legacySuggest?: true; assessment?: CutAssessment; choice?: CutChoice["choice"]; automaticChoice?: true; asked?: TimeRange;
       submitted?: true; recovered?: boolean; preserveEdges?: boolean; protectedSlot?: string; lapsed?: true; settled?: true };
     // The editor's call on a staged cut stands: a later part doesn't decide that range again.
     const moveToHead = (r: TimeRange) => {
@@ -456,7 +456,7 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
       if (assessment && !editorChoice(change, r) && planned.some(c => overlaps(outer(c), outer(r)))) decidedAgain.add(assessment);
     }
     for (const change of earlier) for (const r of change.cutReasons!) {
-      const choice = editorChoice(change, r), lapsed = choice === "cut" && changed.has(r);
+      const decision = editorChoice(change, r), choice = decision?.choice, lapsed = choice === "cut" && changed.has(r);
       const assessment = assessmentOf(change, r);
       const settled = settle && requested && !lapsed && !decidedAgain.has(assessment!) && settledAsCut(r, choice, assessment);
       if (assessment) noted.set(assessment, (noted.get(assessment) ?? 0) + 1);
@@ -478,7 +478,7 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
       if (settled) settledCount++;
       carried.push({ start: r.start, end: r.end, review: !settled, ...(settled ? settledWords(r, assessment) : { reason: r.reason, summary: r.summary }), ...(r.held && { held: r.held }), ...(r.inWord && !settled && { inWord: true as const }), ...(r.unheard && { unheard: true as const }), crossfade: r.crossfade ?? change.joinFades?.duration, ...(r.originalRange && !settled && { originalRange: r.originalRange }), ...(settled && { settled: true as const }),
         ...(r.kind && { kind: r.kind }), ...(r.legacySuggest && { legacySuggest: true }), ...((current || protectedSlot) && { preserveEdges: true }), protectedSlot, ...(recoveredCuts.has(r) && { recovered: true }),
-        ...(assessment && { assessment }), ...(choice && !lapsed ? { choice } : { asked: { start: r.start, end: r.end }, ...(lapsed && { lapsed }) }) });
+        ...(assessment && { assessment }), ...(choice && !lapsed ? { choice, automaticChoice: decision?.automatic } : { asked: { start: r.start, end: r.end }, ...(lapsed && { lapsed }) }) });
     }
     let cuts: Planned[] = [...planned.map(c => ({ ...c, submitted: true as const })), ...carried].sort((a, b) => a.start - b.start);
     let duration = timelineDuration(base);
@@ -714,8 +714,11 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
           cutAssessments.push(ask(index, { start, end }));
           if (!keptSlot && !approved) reopened = true;
         }
-        if (keptSlot || approved) cutChoices.push({ index, start, end, choice: keptSlot ? "keep" : "cut" });
-        else if (lapsed) reopened = true;
+        if (keptSlot || approved) {
+          const choice = keptSlot ? "keep" : "cut";
+          const automatic = inside.some(c => c.choice === choice && c.automaticChoice);
+          cutChoices.push({ index, start, end, choice, ...(automatic && { automatic: true }) });
+        } else if (lapsed) reopened = true;
         if (keptSlot) joined.push(...inside.flatMap(c => c.asked ?? []));
       }
       // Every note went with cuts this part decided again. A pass without notes reads as unassessed, where Approve takes

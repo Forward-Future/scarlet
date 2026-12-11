@@ -1644,6 +1644,63 @@ const withCut = (over: object = {}) => vi.spyOn(api, "threadEdits").mockImplemen
     { changeId: "chg_approved_2", spot: 2, label: "wrap", range: { start: 11.5, end: 16 }, previous: [], check: CHECK, summary: SUMMARY },
   ] }));
 
+it("opens a red cut on the review bar, keeps just that cut on its card, and restores its line on undo", async () => {
+  withCut();
+  const keep = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+  vi.spyOn(api, "unkeepEdits").mockResolvedValue(undefined);
+  await show();
+  const bar = () => container.querySelector<HTMLElement>('[aria-label="Review bar"]')!;
+  expect(bar().querySelectorAll(".review-bar-edit")).toHaveLength(2);
+  expect(bar().querySelectorAll(".review-bar-cut")).toHaveLength(1);
+  expect(bar().querySelector("button")).toBeNull();
+  expect(container.querySelector(".timeline-slider")).toBeTruthy();
+  vi.spyOn(bar(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1600, 31));
+  bar().setPointerCapture = vi.fn();
+  await act(async () => {
+    for (const type of ["pointerdown", "pointerup"]) bar().dispatchEvent(new PointerEvent(type, {
+      bubbles: true, isPrimary: true, pointerId: 1, pointerType: "mouse", clientX: 200, clientY: 15, button: 0,
+    }));
+  });
+  expect(editPanel()).toBeTruthy();
+  expect(bar().querySelector(".review-bar-cut")).toBeTruthy();
+  await click(editPanel()!.querySelector('[data-key="K"]')!);
+  expect(keep).toHaveBeenCalledWith(PRJ, expect.objectContaining({ edits: [expect.objectContaining({ changeId: "chg_approved_2", spot: 1 })] }));
+  expect(bar().querySelector(".review-bar-cut")).toBeNull();
+  expect(bar().querySelectorAll(".review-bar-edit")).toHaveLength(2);
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true })); });
+  expect(bar().querySelector(".review-bar-cut")).toBeTruthy();
+  expect(editPanel()?.querySelector('[data-key="K"]')).toBeTruthy();
+});
+
+it("keeps the review bar red for a tool Keep but clears it for an editor Keep", async () => {
+  markers();
+  const threadId = threadWith("chg_approved_2").id;
+  const at = "2026-12-10T00:00:00Z";
+  data = { ...data, changes: data.changes.map(c => c.id === "chg_approved_2" ? { ...c, kept: [
+    { threadId, at, spot: 0, automatic: true as const }, { threadId, at, spot: 1 },
+  ] } : c) };
+  useProjectStore.setState({ current: data });
+  vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+  await show();
+  const ranges = () => [...container.querySelectorAll<HTMLElement>(".review-bar-edit")].map(e => e.style.left);
+  expect(ranges()).toEqual(["0%", "71.875%"]);
+  await act(async () => { keepEdits(PRJ, threadId, [{ changeId: "chg_approved_2", spot: 0 }]); });
+  expect(ranges()).toEqual(["71.875%"]);
+});
+
+it("hides just the overview when the review bar preference is off", async () => {
+  appliedEdits();
+  await show();
+  try {
+    await act(async () => useUiStore.getState().setShowReviewBar(false));
+    expect(container.querySelector(".review-bar")).toBeNull();
+    expect(container.querySelector(".timeline-slider")).toBeTruthy();
+  } finally {
+    await act(async () => useUiStore.getState().setShowReviewBar(true));
+  }
+  expect(container.querySelectorAll(".review-bar-edit")).toHaveLength(3);
+});
+
 /** The video moves on to the version a rejection made, as the engine's answer does. */
 const landVersion = (version: string) => {
   const cur = useProjectStore.getState().current!;

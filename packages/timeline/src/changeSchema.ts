@@ -78,6 +78,8 @@ export function isPublishedCall(assessment: CutAssessment): boolean {
 /** cut removes the staged range; keep leaves its footage in. Range is the cut's original range, as on its assessment. */
 export const CutChoice = z.object({
   index: z.number().int().nonnegative(), start: Seconds, end: Seconds, choice: z.enum(["cut", "keep"]),
+  /** A tool decided this call. Older calls and direct decisions have no marker. */
+  automatic: z.literal(true).optional(),
 });
 export type CutChoice = z.infer<typeof CutChoice>;
 
@@ -95,6 +97,8 @@ export const Change = z.object({
   branchId: Id.optional(),
   intent: EditIntent.optional(),
   autoApplied: z.boolean().optional(),
+  /** A tool submitted the approval on the editor's behalf. */
+  approvedByTool: z.literal(true).optional(),
   revertsVersion: Id.optional(),
   id: Id,
   projectId: Id,
@@ -133,7 +137,7 @@ export const Change = z.object({
   /** The editor's calls on staged cuts, saved as they make them so a reload or the pass's next part keeps them. */
   cutChoices: z.array(CutChoice).optional(),
   /** Apply the editor's calls as soon as the pass that staged them finishes. */
-  applyWhenDone: z.object({ userId: Id, at: z.string().datetime() }).optional(),
+  applyWhenDone: z.object({ userId: Id, at: z.string().datetime(), byTool: z.literal(true).optional() }).optional(),
   /** This pass has published calls while its run is checking cuts. It can apply after the run finishes even if media preparation was paused. */
   assessedForReview: z.literal(true).optional(),
   /** First decision’s self-contained review movie. Its completion and the task creation time measure brief-to-playable latency. */
@@ -169,6 +173,8 @@ export const Change = z.object({
    * is the later doubt (`flags`) the Keep settles.
    */
   kept: z.array(z.object({ spot: z.number().int().nonnegative(), threadId: Id, at: z.string().datetime(), recheck: z.string().optional(),
+    /** A tool kept this edit. Direct and legacy Keeps have no marker and count as human review. */
+    automatic: z.literal(true).optional(),
     label: z.string().max(180).optional(), check: z.string().max(120).optional(),
     place: z.object({ version: Id, range: TimeRange }).optional() })).optional(),
   /** Timeline ranges affected by the change (merged, with handles applied by the renderer). */

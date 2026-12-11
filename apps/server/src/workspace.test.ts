@@ -5833,6 +5833,20 @@ it("preserves the recovered review and every choice if a later part cannot locat
   expect(ctx.repos.changes.get(recovered.id)!.state).toBe("ready");
 });
 
+it("keeps tool and editor decisions distinct when another part renumbers the calls", async () => {
+  const { base, staged, submit, choose } = dialoguePassInParts();
+  const { review } = await submit(base, [staged(8, 9), staged(12, 13)]);
+  expect((await choose(review, [{ index: 0, choice: "cut" }])).status).toBe(200);
+  expect((await api("POST", projectsPath() + "/edits/action", {
+    action: "decide_calls", changeId: review.id, choices: [{ index: 1, choice: "cut" }],
+  })).status).toBe(200);
+  const next = await submit(base, [staged(2, 3)]);
+  expect(next.review.cutChoices).toEqual([
+    { index: 1, start: 8, end: 9, choice: "cut" },
+    { index: 2, start: 12, end: 13, choice: "cut", automatic: true },
+  ]);
+});
+
 it("keeps the editor's call on a cut after touching staged cuts through the pass's next part, and applies it to that cut", async () => {
   const { ctx } = workspace;
   const { task, base, staged, submit, listed, choose } = dialoguePassInParts();

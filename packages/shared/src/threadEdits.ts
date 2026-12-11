@@ -21,6 +21,8 @@ type SavedCheck = Pick<NonNullable<Change["flags"]>[number], "check" | "location
 export interface ThreadEdit extends EditRef {
   /** Explicitly related saves are one decision. A linked to-do still has its own Add target. */
   decision?: { members: EditRef[]; todo?: EditRef & { label: string; text: string; range: TimeRange } };
+  /** Disjoint parts of one review row, in the same clock as its range. A removed passage occupies only its join. */
+  affected?: Array<TimeRange & { kind?: EditKind; removedSeconds?: number }>;
   label: string;
   range: TimeRange;
   /** Timeline position of a removal, inside its playable context. */
@@ -328,7 +330,8 @@ function matchNearestJoins(pairs: Array<{ spot: number; cut: Cut; off: number }>
  * join nearest its middle. One whose range still holds a join no edit took made several cuts, and stays a range.
  */
 function rangedJoins(ranges: TimeRange[], kinds: EditKind[], cuts: Cut[]) {
-  if (!ranges.some((r, spot) => r.end > r.start && kinds[spot] === "cut")) return new Map<number, Cut>();
+  const multiple = new Map<number, Cut[]>();
+  if (!ranges.some((r, spot) => r.end > r.start && kinds[spot] === "cut")) return { joins: new Map<number, Cut>(), multiple };
   // A join an edit named as a point takes is that edit's, found within the same hundredth as namedJoins finds it, so
   // the footage it removed is counted once.
   const claimed = new Set(namedJoins(ranges, cuts).values());
@@ -340,8 +343,13 @@ function rangedJoins(ranges: TimeRange[], kinds: EditKind[], cuts: Cut[]) {
       .filter(cut => (cut.range.start > range.start + NAMED_SLACK && cut.range.start < range.end - NAMED_SLACK) || range.end - range.start <= 3)
       .map(cut => ({ spot, cut, off: Math.abs((range.start + range.end) / 2 - cut.range.start) })) : []);
   const { joins, taken } = matchNearestJoins(pairs);
-  for (const { spot, cut } of pairs) if (!taken.has(cut)) joins.delete(spot);
-  return joins;
+  for (const { spot, cut } of pairs) if (!taken.has(cut)) {
+    const first = joins.get(spot);
+    if (first) multiple.set(spot, [first]);
+    multiple.get(spot)?.push(cut);
+    joins.delete(spot);
+  }
+  return { joins, multiple };
 }
 
 /**
@@ -723,7 +731,7 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
       : range.start > s.after.start + NAMED_SLACK && range.start < s.after.end - NAMED_SLACK);
     const kinds = (built && taken ? fromSteps.map((kind, spot) => kind !== "move" && taken.some(cut => cut.range.start >= ranges[spot]!.start - NAMED_SLACK &&
       cut.range.start <= ranges[spot]!.end + NAMED_SLACK) ? "cut" : kind) : fromSteps).map((kind, spot) => swapped(ranges[spot]!) ? "other" : kind);
-    const joins = named && cuts ? rangedJoins(ranges, kinds, cuts) : undefined;
+    const ranged = named && cuts ? rangedJoins(ranges, kinds, cuts) : undefined;
     // A spot read as a cut took footage out there, whatever markers it also left.
     const marked = named ? classified.markers.map((marker, spot) => marker && kinds[spot] === "other") : [];
     // A cut named at a point is the join nearest it: an agent names times to the hundredth, and the join its removals
@@ -738,7 +746,7 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
       // with nothing in the chat to open it by (2026-11-23).
       const trimmedOf = item.replaces ? edits.find(e => matchesEdit(e, item.replaces!)) : undefined;
       const trimmed = !!trimmedOf && !trimmedOf.beforeCut && trimmedOf.kind !== "cut" && kinds[spot] === "cut" && item.range.end > item.range.start;
-      const joined = trimmed ? undefined : joins?.get(spot) ?? atJoin?.get(spot);
+      const joined = trimmed ? undefined : ranged?.joins.get(spot) ?? atJoin?.get(spot);
       const range = joined?.range ?? item.range;
       const edit: SavedEdit = { changeId: change.id, spot, label: item.label, range,
         version: named ? change.toVersion : appliedVersion, previous: [], ...(named && change.timelineEdits?.length && { named: true }) };
@@ -768,6 +776,11 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
       if (removed && range.start === range.end) edit.beforeCut = { version: beforeVersion, removed };
       const kind = edit.beforeCut ? "cut" : trimmed ? trimmedOf.kind : kinds[spot];
       if (kind) edit.kind = kind;
+      // A sweep or a single description of several cuts still has one card. Keep the exact places
+      // so a timeline overview needn't paint the untouched footage between them.
+      const multiple = !trimmed && !joined && ranged?.multiple.get(spot);
+      if (multiple) edit.affected = multiple.map(c => ({ ...c.range, kind: "cut", removedSeconds: c.removed.end - c.removed.start }));
+      else if (rawNamed && named !== rawNamed) edit.affected = rawNamed.map(part => ({ ...part.range, kind: part.kind ?? kind }));
       if (kind === "zoom" || kind === "reframe") edit.framing = classified.framing?.get(spot);
       const around = "before" in clocks && clocks.before && clocks.after ? { before: clocks.before, after: clocks.after } : undefined;
       if (!named && change.ops?.length && !edit.beforeCut && kind !== "cut" && around && playsSame(around.before, around.after, range, fps)) edit.quiet = true;

@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createProject, timelineFromKeepRanges, type Change, type Project } from "@scarlet/timeline";
+import { Change, createProject, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
 import { ATTEMPT_HEADER, queueWait, TASK_HEADER, type Task, type EditActionResponse, type WorkspaceStateResponse } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
@@ -384,6 +384,8 @@ describe("workspace state and edit control", () => {
     });
     expect(keepSafe.status).toBe(200);
     expect(keepSafe.json.keptCount).toBe(1);
+    const savedKeeps = () => Change.parse(ctx.repos.changes.get(applied.change.id)).kept!;
+    expect(savedKeeps()).toMatchObject([{ spot: 1, automatic: true }]);
 
     const afterSafe = await api<WorkspaceStateResponse>("GET", `/projects/${project.id}/workspace-state`);
     expect(afterSafe.json.summary.counts).toMatchObject({ needsReview: 1, safeEdits: 0, done: 1 });
@@ -399,6 +401,22 @@ describe("workspace state and edit control", () => {
     });
     expect(keepFlagged.status).toBe(200);
     expect(keepFlagged.json.keptCount).toBe(1);
+    expect(savedKeeps()).toMatchObject([{ spot: 1, automatic: true }, { spot: 0, automatic: true }]);
+
+    // A direct Keep upgrades the same spot in place. Repeating a tool action cannot undo human approval.
+    const ref = { changeId: flagged.changeId!, spot: flagged.spot! };
+    const direct = await api("POST", `/projects/${project.id}/kept-edits`, { threadId: flagged.threadId, edits: [ref] });
+    expect(direct.status).toBe(204);
+    const reviewed = savedKeeps();
+    expect(reviewed).toHaveLength(2);
+    expect(reviewed[0]).toMatchObject({ spot: 1, automatic: true });
+    expect(reviewed[1]).toMatchObject({ spot: 0, threadId: flagged.threadId });
+    expect(reviewed[1]).not.toHaveProperty("automatic");
+    const repeated = await api<EditActionResponse>("POST", `/projects/${project.id}/edits/action`, {
+      action: "keep", edits: [{ ...ref, threadId: flagged.threadId }],
+    });
+    expect(repeated.json.keptCount).toBe(0);
+    expect(savedKeeps()).toEqual(reviewed);
 
     const afterKeepAll = await api<WorkspaceStateResponse>("GET", `/projects/${project.id}/workspace-state`);
     expect(afterKeepAll.json.summary.counts).toMatchObject({ needsReview: 0, safeEdits: 0, done: 2 });
@@ -441,6 +459,43 @@ describe("workspace state and edit control", () => {
     expect(afterReject.json.edits!.items.some(i => i.section === "done" && i.status === "rejected")).toBe(true);
   });
 
+  it("distinguishes tool approval from direct approval without changing the approval lifecycle", async () => {
+    const { change } = proposeChange(workspace.ctx, editorUser(), project.id, {
+      fromVersion: project.head!, description: "Trim a pause", intent: "suggestion", skipRender: true,
+      ops: [{ op: "rippleDelete", start: 5, end: 7 }],
+    });
+    const saved = () => Change.parse(workspace.ctx.repos.changes.get(change.id));
+    const action = (action: "approve_change" | "unapprove_change") =>
+      api("POST", `/projects/${project.id}/edits/action`, { action, changeId: change.id });
+    expect((await action("approve_change")).status).toBe(200);
+    expect(saved()).toMatchObject({ state: "approved", approvedByTool: true, decidedBy: { type: "human" } });
+    expect((await action("unapprove_change")).status).toBe(200);
+    expect(saved().approvedByTool).toBeUndefined();
+    expect((await api("POST", `/changes/${change.id}/approve`, {})).status).toBe(200);
+    expect(saved()).toMatchObject({ state: "approved", decidedBy: { type: "human" } });
+    expect(saved().approvedByTool).toBeUndefined();
+  });
+
+  it("preserves each call’s origin through full editor saves and a scheduled tool apply", async () => {
+    const { pass: { change } } = stageTwoCalls();
+    const tool = (index: number, applyWhenDone?: boolean) =>
+      api<EditActionResponse>("POST", `/projects/${project.id}/edits/action`, {
+        action: "decide_calls", changeId: change.id, choices: [{ index, choice: "cut" }], applyWhenDone,
+      });
+    expect((await tool(0)).status).toBe(200);
+    const direct = await api("PUT", `/changes/${change.id}/cut-choices`, {
+      fromVersion: change.fromVersion, toVersion: change.toVersion,
+      choices: [{ index: 0, choice: "cut" }, { index: 1, choice: "cut" }],
+    });
+    expect(direct.status).toBe(200);
+    const result = await tool(1, true);
+    expect(result.json.applied).toBe(true);
+    const saved = Change.parse(workspace.ctx.repos.changes.get(change.id));
+    expect(saved.approvedByTool).toBe(true);
+    expect(saved.cutChoices).toMatchObject([{ index: 0, automatic: true }, { index: 1, choice: "cut" }]);
+    expect(saved.cutChoices![1]!.automatic).toBeUndefined();
+  });
+
   it("supports deciding dialogue-pass calls and applying, plus approve/reject/reopen/unapprove changes", async () => {
     const { pass } = stageTwoCalls();
 
@@ -470,6 +525,9 @@ describe("workspace state and edit control", () => {
     expect(second.status).toBe(200);
     expect(second.json.applied).toBe(true);
     expect(second.json.remainingCalls).toBe(0);
+    expect(Change.parse(workspace.ctx.repos.changes.get(pass.change.id))).toMatchObject({
+      approvedByTool: true, cutChoices: [{ index: 0, automatic: true }, { index: 1, automatic: true }],
+    });
 
     // Unapprove the applied pass, reject it, reopen it, and re-approve it
     const unapp = await api<EditActionResponse>("POST", `/projects/${project.id}/edits/action`, {

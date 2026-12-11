@@ -15,7 +15,30 @@ it("starts and keeps choices for the session when the window's storage can't be 
   expect(ui).toMatchObject({ agent: { agent: "claude" }, savedDrafts: {} });
   ui.setAgent({ agent: "codex", model: "gpt-6.1-sol" });
   expect(useUiStore.getState().agent).toEqual({ agent: "codex", model: "gpt-6.1-sol" });
+  expect(ui.showReviewBar).toBe(true);
+  ui.setShowReviewBar(false);
+  expect(useUiStore.getState().showReviewBar).toBe(false);
+  expect(ui.reviewBarAssetColor).toBe("#bd9ee5");
+  ui.setReviewBarAssetColor("#89d2aa");
+  expect(useUiStore.getState().reviewBarAssetColor).toBe("#89d2aa");
   spies.forEach(spy => spy.mockRestore());
+});
+
+it("restores the review bar preferences on launch and falls back to lavender for an unknown color", async () => {
+  const key = "scarlet.reviewBarAssetColor";
+  localStorage.setItem(key, "#ff0000");
+  try {
+    const { useUiStore } = await import("./ui");
+    expect(useUiStore.getState().reviewBarAssetColor).toBe("#bd9ee5");
+    useUiStore.getState().setReviewBarAssetColor("#8ab8ed");
+    useUiStore.getState().setShowReviewBar(false);
+    vi.resetModules();
+    const reopened = await import("./ui");
+    expect(reopened.useUiStore.getState()).toMatchObject({ showReviewBar: false, reviewBarAssetColor: "#8ab8ed" });
+  } finally {
+    localStorage.removeItem(key);
+    localStorage.removeItem("scarlet.showReviewBar");
+  }
 });
 
 it("puts words into a message where the cursor is, with a space either side, and swaps or takes out what they replace", async () => {

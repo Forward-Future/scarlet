@@ -113,6 +113,23 @@ export function setPromptSuggestions(enabled: boolean) {
   useUiStore.setState({ promptSuggestions: enabled === true });
 }
 
+export const REVIEW_BAR_ASSET_COLORS = [
+  { label: "Lavender", value: "#bd9ee5" },
+  { label: "Sage", value: "#89d2aa" },
+  { label: "Sky", value: "#8ab8ed" },
+] as const;
+type ReviewBarAssetColor = typeof REVIEW_BAR_ASSET_COLORS[number]["value"];
+const SHOW_REVIEW_BAR_KEY = "scarlet.showReviewBar";
+const REVIEW_BAR_COLOR_KEY = "scarlet.reviewBarAssetColor";
+
+function loadReviewBarAssetColor(): ReviewBarAssetColor {
+  const fallback = REVIEW_BAR_ASSET_COLORS[0].value;
+  try {
+    const saved = localStorage.getItem(REVIEW_BAR_COLOR_KEY);
+    return REVIEW_BAR_ASSET_COLORS.find(color => color.value === saved)?.value ?? fallback;
+  } catch { return fallback; }
+}
+
 const AGENT_KEY = "scarlet.agent";
 const FIRST_EDIT_HINT_KEY = "scarlet.firstEditHint";
 const SIGN_IN_LATER_KEY = "scarlet.signInLater";
@@ -218,6 +235,11 @@ interface UiState {
   dismissedPromptSuggestions: ReadonlySet<string>;
   skillSuggestionsDismissed: boolean;
   dismissSkillSuggestions(): void;
+
+  showReviewBar: boolean;
+  setShowReviewBar(show: boolean): void;
+  reviewBarAssetColor: ReviewBarAssetColor;
+  setReviewBarAssetColor(color: ReviewBarAssetColor): void;
 
   shortcutsOpen: boolean;
   setShortcutsOpen(v: boolean): void;
@@ -346,6 +368,17 @@ export const useUiStore = create<UiState>((set, get) => ({
   dismissSkillSuggestions: () => {
     try { localStorage.setItem(SKILL_SUGGESTIONS_DISMISSED_KEY, "1"); } catch { /* Keep it for this session. */ }
     set({ skillSuggestionsDismissed: true });
+  },
+
+  showReviewBar: (() => { try { return localStorage.getItem(SHOW_REVIEW_BAR_KEY) !== "0"; } catch { return true; } })(),
+  setShowReviewBar: showReviewBar => {
+    try { localStorage.setItem(SHOW_REVIEW_BAR_KEY, showReviewBar ? "1" : "0"); } catch { /* Keep it for this session. */ }
+    set({ showReviewBar });
+  },
+  reviewBarAssetColor: loadReviewBarAssetColor(),
+  setReviewBarAssetColor: color => {
+    try { localStorage.setItem(REVIEW_BAR_COLOR_KEY, color); } catch { /* Keep it for this session. */ }
+    set({ reviewBarAssetColor: color });
   },
 
   shortcutsOpen: false,

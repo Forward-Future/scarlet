@@ -36,6 +36,8 @@ import { Player } from "../components/player/Player";
 import { cutFrameUrl, interactiveFrameUrl, scrubFrameUrl } from "../components/review/thumbs";
 import { EditBeforePreview, useEditBefore, type BeforePlayback } from "../components/review/EditBeforePreview";
 import { useApprovalComparison } from "../components/review/SideBySideComparison";
+import { ReviewBar } from "../components/review/ReviewBar";
+import type { ReviewBarMark } from "../components/review/reviewBarMarks";
 import { PlayerTimeline, type CutAdjustOptions, type TimelineDot, type TimelineGap } from "../components/review/TimelineScrubber";
 import { BeforeToggle } from "../components/review/BeforeToggle";
 import type { CutPlaybackWindow, PreparedCut } from "../components/review/usePrepareNextCut";
@@ -162,6 +164,7 @@ interface PreviewProps {
     notice?: ReactNode;
     /** Translates displayed-timeline times to the working video's clock when showing an earlier version with cuts expanded. */
     displayClock?: TimelineDisplayClock;
+    reviewBarMarks?: ReviewBarMark[];
     expandedCut?: ExpandedCut };
   /**
    * Play this rendered version instead, through `clock`, while everything on screen stays on the version shown.
@@ -454,6 +457,19 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     const point = editTargetAt(at, draftVersion ?? shownCut.timeline?.version ?? shownCut.head ?? undefined, displayedTimeline, source?.id);
     simple.onPick?.(point, how);
   };
+  // The overview stays on the finished video's clock while the detailed lanes can include removed footage.
+  const assetColor = useUiStore(s => s.reviewBarAssetColor);
+  const overviewDuration = simple.displayClock?.duration ?? (cutDuration || duration);
+  const overviewLastFrame = Math.max(0, (Math.ceil(overviewDuration * fps - 1e-6) - 1) / fps);
+  const overviewFrame = useCallback((t: number, exact?: boolean) =>
+    cutFrameUrl(current.project, shownCut.timeline, Math.min(t, overviewLastFrame), exact),
+  [current.project, shownCut.timeline, overviewLastFrame]);
+  const overviewTime = (t: number) => simple.displayClock?.toView(t, usePlayerStore.getState().time) ?? t;
+  const reviewBar = !source && simple.reviewBarMarks && <ReviewBar marks={simple.reviewBarMarks}
+    duration={overviewDuration} timeAt={simple.displayClock?.toDisplay}
+    frameAt={overviewFrame} hoverVideo={simple.displayClock ? undefined : hoverVideo} pictureAspect={pictureAspect}
+    assetColor={assetColor} fps={fps} onSeek={t => seekFull(overviewTime(t))} onSelectTime={t => selectTime(overviewTime(t))}
+    onScrubStart={scrubStart} />;
   // A dictation begun with nothing in the message box picks the moment on screen, as N does (`momentPicker`).
   const selectTimeRef = useRef(selectTime);
   selectTimeRef.current = selectTime;
@@ -1045,7 +1061,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
         </div>}
         {simple.above}
         <div>
-          <PlayerTimeline expandedCut={expandedCut} activeShortcuts={active && !expanded} subjectKey={source ? undefined : `${current.id}:${shownCut.branch ?? "main"}`} foot={simple.foot} duration={duration} pictureAspect={pictureAspect} previewStrip={laneStrip} hoverVideo={hoverVideo}
+          <PlayerTimeline reviewBar={reviewBar} expandedCut={expandedCut} activeShortcuts={active && !expanded} subjectKey={source ? undefined : `${current.id}:${shownCut.branch ?? "main"}`} foot={simple.foot} duration={duration} pictureAspect={pictureAspect} previewStrip={laneStrip} hoverVideo={hoverVideo}
             waveform={{ media: current.media, mediaPaused: current.project.mediaPaused, source, timeline: laneTimeline, ...sameClockBefore && {
               audioFrom: playingBefore ? sameClockBefore : undefined, scaleWith: playingBefore ? laneTimeline : sameClockBefore } }} frameAt={frameAt} onSeek={seekFull} onSelectTime={selectTime} onScrubStart={scrubStart}
             onAddTime={simple.onPick ? time => { seekFull(time); selectTime(time, "add"); } : undefined}

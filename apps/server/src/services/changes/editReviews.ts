@@ -38,27 +38,32 @@ export function flaggedCheckOf(change: Change, spot: number, keptCheck?: string)
 }
 
 /**
- * The editor kept these edits. Each Keep is recorded on the change it names, with the name and reason to look the
- * editor read then, so a run of the request hears that the doubt is settled (`keptEdits`). Keeping again changes
- * nothing. Caller holds the write lock.
+ * Each Keep is recorded on the change it names, so a run of the request hears that the doubt is settled
+ * (`keptEdits`). A direct Keep can confirm a tool's decision. A tool can never replace a human decision.
+ * Caller holds the write lock.
  */
-export function keepEdits(ctx: Ctx, projectId: string, body: KeepEditsRequest) {
+export function keepEdits(ctx: Ctx, projectId: string, body: KeepEditsRequest, source: "human" | "automatic" = "human") {
   let added = 0;
   let flagged = 0;
   for (const { change, edits } of groupEditsByChange(ctx, projectId, body.edits)) {
     const kept = [...change.kept ?? []];
+    let changed = false;
     for (const edit of edits) {
-      if (kept.some(k => k.spot === edit.spot && k.threadId === body.threadId && k.recheck === edit.recheck)) continue;
+      const index = kept.findIndex(k => k.spot === edit.spot && k.threadId === body.threadId && k.recheck === edit.recheck);
+      const prior = kept[index];
+      if (prior && (!prior.automatic || source === "automatic")) continue;
       const named = change.timelineEdits?.[edit.spot];
-      const label = edit.label ?? named?.label, check = edit.check ?? named?.check;
+      const label = edit.label ?? prior?.label ?? named?.label, check = edit.check ?? prior?.check ?? named?.check;
+      const place = edit.range && body.version ? { version: body.version, range: edit.range } : prior?.place;
       const settledFlag = Boolean(edit.recheck || flaggedCheckOf(change, edit.spot, check));
-      kept.push({ spot: edit.spot, threadId: body.threadId, at: now(), ...(edit.recheck && { recheck: edit.recheck }),
-        ...(label && { label: label.slice(0, 180) }), ...(check && { check: check.slice(0, 120) }),
-        ...(edit.range && body.version && { place: { version: body.version, range: edit.range } }) });
-      added++;
+      kept[prior ? index : kept.length] = { spot: edit.spot, threadId: body.threadId, at: now(), ...(edit.recheck && { recheck: edit.recheck }),
+        ...(source === "automatic" && { automatic: true }),
+        ...(label && { label: label.slice(0, 180) }), ...(check && { check: check.slice(0, 120) }), ...(place && { place }) };
+      changed = true;
+      if (!prior) added++;
       if (settledFlag) flagged++;
     }
-    if (kept.length !== (change.kept?.length ?? 0)) saveChange(ctx, { ...change, kept });
+    if (changed) saveChange(ctx, { ...change, kept });
   }
   return { added, flagged };
 }

@@ -133,22 +133,19 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     if (!headClips.has(clip.id)) headClips.set(clip.id, clip);
     if (track.kind === "video" && !track.hidden) pictures.add(clip.id);
   }
-  const currentClipSpan = (placedClips: SavedEdit["placedClips"]): TimeRange | undefined => {
-    if (!placedClips?.length) return;
-    let start = Infinity, end = -Infinity;
-    for (const placed of placedClips) {
+  const currentClipSpans = (placedClips: SavedEdit["placedClips"]): TimeRange[] => {
+    const spans: TimeRange[] = [];
+    for (const placed of placedClips ?? []) {
       const clip = headClips.get(placed.id);
       if (!clip || clip.enabled === false) continue;
       if (placed.mediaId !== undefined && (clip.kind !== "media" || clip.mediaId !== placed.mediaId)) continue;
       try {
         const r = clipRange(clip);
-        start = Math.min(start, r.start);
-        end = Math.max(end, r.end);
+        const start = Math.max(0, r.start), end = Math.min(duration, r.end);
+        if (end > start) spans.push({ start, end });
       } catch { /* ignore invalid clip bounds */ }
     }
-    if (!Number.isFinite(start) || !Number.isFinite(end)) return;
-    const clamped = { start: Math.max(0, start), end: Math.min(duration, end) };
-    return clamped.end > clamped.start ? clamped : undefined;
+    return spans.length > 1 ? mergeRanges(spans) : spans;
   };
   const maps = new Map<string, ReturnType<typeof makeTimeMap> | null>([[head.version, t => t]]);
   const mapFrom = (version: string) => {
@@ -532,9 +529,25 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     if (start === null || end === null || start > end + 1e-6 || start > duration) continue;
     if (edit.range.end > edit.range.start && end <= start) continue;
     const mappedRange = { start: Math.max(0, start), end: Math.min(duration, Math.max(start, end)) };
-    const range = (!edit.rejected && !edit.beforeCut && !edit.marker && placedSpan ? currentClipSpan(placedClips) : undefined) ?? mappedRange;
+    const spans = !edit.rejected && !edit.beforeCut && !edit.marker && placedSpan ? currentClipSpans(placedClips) : undefined;
+    const range = spans?.length ? { start: spans[0]!.start, end: spans.at(-1)!.end } : mappedRange;
     // A removal has a join but no surviving frames of its own. Audition the join with context.
     const placed: ThreadEdit = range.end === range.start ? { ...edit, at: range.start, range: withHandles(range, 1.5, duration) } : { ...edit, range };
+    if (spans?.length) {
+      // Subdivided or moved clips define the live spans, even if the original save was a single range.
+      if (spans.length > 1) placed.affected = spans.map(span => ({ ...span, kind: edit.kind }));
+      else delete placed.affected;
+    } else if (edit.affected && version !== head.version) {
+      placed.affected = edit.affected.flatMap(part => {
+        const { start, end } = mapRange(map, part);
+        if (start === null || end === null || start > end || start > duration) return [];
+        if (part.kind === "cut" && start === end) {
+          const at = joinNear(start);
+          return at === undefined ? [] : [{ ...part, start: at, end: at }];
+        }
+        return end > start ? [{ ...part, start, end }] : [];
+      });
+    }
     placeChecks(placed, savedChecks, placedClips);
     // A rejected edit is listed where it was, as it was: it is no part of another edit.
     if (placed.rejected) {

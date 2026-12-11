@@ -53,6 +53,12 @@ it("maps approved pass calls to their applied edit keys and keeps skipped calls 
   } as Parameters<typeof decidedPassCalls>[0];
   const { decidedCallEditKeys, decidedCallRows } = decidedPassCalls(thread, [applied]);
   expect([...decidedCallEditKeys]).toEqual(["chg_pass/0"]);
+  expect([...decidedPassCalls(thread, [applied]).humanCallEditKeys]).toEqual(["chg_pass/0"]);
+  const automated = { changes: thread!.changes.map(c => ({ ...c,
+    cutChoices: c.cutChoices?.map(choice => ({ ...choice, automatic: true as const })) })) };
+  const result = decidedPassCalls(automated, [applied]);
+  expect([...result.decidedCallEditKeys]).toEqual(["chg_pass/0"]);
+  expect(result.humanCallEditKeys.size).toBe(0);
   // The call left out sits where its footage is now: a second earlier, by the cut the pass applied ahead of it.
   expect(decidedCallRows).toEqual([{ key: "choice/chg_pass/1", changeId: "chg_pass", index: 1, at: 9, length: 1, label: "Aside", note: "Aside.", approved: false }]);
   // A press on its row opens it as a rejected edit's row does. It made no edit, so it stands in as one that isn't in
