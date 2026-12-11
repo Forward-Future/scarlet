@@ -139,7 +139,7 @@ export function ReviewBar({ duration, marks, timeAt, onSeek, onSelectTime, onScr
   // Refresh the note if an approval lands beneath a stationary pointer.
   const showHover = useCallback((point: Point) => {
     const hit = compactReviewHit(layout, point.time, point.row, point.radius);
-    setHover(previous => previous && previous.edit === hit.edit && previous.asset === hit.asset
+    setHover(previous => previous && previous.pin === hit.pin && previous.asset === hit.asset
       && previous.count === hit.count && previous.isCutsOnly === hit.isCutsOnly && previous.target === hit.target ? previous : hit);
     if (cursor.current) {
       cursor.current.hidden = false;

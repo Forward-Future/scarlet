@@ -59,3 +59,11 @@ it("waits for both a usable duration and a measured track", () => {
     expect(compactReviewHit(layout, 0).count).toBe(0);
   }
 });
+
+it("previews an actual insert when a grouped dot falls in a gap, leaving the lower row free to seek", () => {
+  const insert = { ...edit(600, 601), open: () => {} };
+  const roll = asset(600, 601);
+  const layout = compactReviewLayout([insert, roll, edit(636, 639)], 600, 1800);
+  expect(compactReviewHit(layout, 618)).toMatchObject({ target: insert, pin: 600, asset: roll });
+  expect(compactReviewHit(layout, 618, "asset")).toMatchObject({ target: undefined, pin: undefined, asset: undefined });
+});

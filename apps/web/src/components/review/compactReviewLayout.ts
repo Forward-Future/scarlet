@@ -71,9 +71,10 @@ export function compactReviewHit(layout: CompactReviewLayout, time: number, row:
     if (!edit || distance < Math.abs(edit.start - time)
       || (distance === Math.abs(edit.start - time) && span(mark) < span(edit))) edit = mark;
   }
-  // Only an actionable join snaps the preview. Everywhere else a click seeks to the pointer time.
+  // A group can be centered in a gap. Show the actual edit a click would open there.
   const target = row === "edit" ? edit : undefined;
-  const pin = target?.kind === "cut" && target.open ? target.start : undefined;
+  const pin = target?.open && (target.kind === "cut" || time < target.start || time >= (target.end ?? target.start))
+    ? target.start : undefined;
   const previewTime = pin ?? time;
   for (const mark of layout.assets) {
     if (mark.start > previewTime) break;
