@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { createProject, emptyTimeline, makeMediaClip } from "@scarlet/timeline";
+import { createProject, emptyTimeline, makeMediaClip, Transform } from "@scarlet/timeline";
 import { resolveFfmpeg, runCapture } from "./exec.js";
 import { buildFilterGraph } from "./graph.js";
 import { nativePlan } from "./nativePlan.js";
@@ -83,6 +83,60 @@ it("keeps a real gap and covers the last visible tick without showing footage be
   const shades = (frames: number[]) => frames.map(i => pixels[i * width * height * 1.5]);
   expect(shades([21, 22, 23])).toEqual([49, 49, 51]);
   expect(shades([71, 72, 73])).toEqual([99, 99, 16]);
+});
+
+it.each([30, 30000 / 1001])("keeps an inset through the final picture at fractional cuts at %s fps", async rate => {
+  const { project, timeline, asset } = fixture(rate);
+  project.settings.fps = rate;
+  delete project.media[0]!.previewClock;
+  asset.path = `inset-${rate}.mp4`;
+  await ff("-f", "lavfi", "-i", `color=c=white:s=${width}x${height}:r=${rate}:d=5`,
+    "-c:v", "libx264", "-qp", "0", "-bf", "0", path.join(dir, asset.path));
+  const transform = Transform.parse({ scale: 0.3, x: 0.3, y: 0.3 });
+  const edges = [0, 10.131 / rate, 20.262 / rate, 30.393 / rate, 40 / rate];
+  for (const moving of [false, true]) {
+    timeline.tracks[0]!.clips = edges.slice(0, -1).map((start, i) => {
+      const sourceIn = i * 1.276;
+      return makeMediaClip(asset.id, sourceIn, sourceIn + edges[i + 1]! - start, start, {
+        transform, ...(moving && { keyframes: [
+          { time: 0, transform: { x: 0.3 }, ease: "linear" as const },
+          { time: 0.1, transform: { x: 0.32 }, ease: "linear" as const },
+        ] }),
+      });
+    });
+    // The first frame of a section can be the last frame of a clip.
+    for (const start of [0, 20]) {
+      const graph = await buildFilterGraph(project, timeline, { start: start / rate, end: 42 / rate }, {
+        mediaRoot: dir, width, height, pictureOnly: true,
+      });
+      try {
+        const pixels = await ff(...graph.args, "-fps_mode", "passthrough", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-");
+        const center = Array.from({ length: 42 - start }, (_, i) => pixels[i * width * height * 1.5 + 28 * width + 51]! > 180);
+        expect(center, `moving=${moving}, start=${start}`).toEqual([...Array(40 - start).fill(true), false, false]);
+      } finally { await graph.cleanup(); }
+    }
+  }
+});
+
+it("retires cached pictures only for reframed video with fractional trims or placements", () => {
+  const { project, timeline, clip } = fixture(30);
+  project.settings.fps = 30;
+  const changes = () => {
+    const key = (previousTrimTail: boolean) => segmentKey(project, timeline, { start: 0, end: 4 },
+      { quality: "preview", pictureOnly: true, previousTrimTail });
+    return key(true) !== key(false);
+  };
+  expect(changes()).toBe(false);
+  clip.timelineIn = 0;
+  clip.transform = Transform.parse({ scale: 0.3, x: 0.3, y: 0.3 });
+  expect(changes()).toBe(false);
+  clip.timelineIn = 0.007;
+  expect(changes()).toBe(true);
+  clip.timelineIn = 0;
+  clip.sourceIn = 0.507;
+  expect(changes()).toBe(true);
+  clip.freezeFrame = true;
+  expect(changes()).toBe(false);
 });
 
 it("only retires affected section pictures at normal speed", () => {

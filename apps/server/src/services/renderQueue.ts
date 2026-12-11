@@ -205,6 +205,8 @@ export class RenderQueue {
       // sources and picture clock, then rekey the queued work before looking up completed files.
       if (sameQueuedSource(previousKey, currentKey) ||
           sameQueuedSource(previousKey, priorRevision("other-renderer")) ||
+          sameQueuedSource(previousKey, priorRevision("before-trim-tail")) ||
+          sameQueuedSource(previousKey, priorRevision("before-trim-tail-other-renderer")) ||
           sameQueuedSource(previousKey, priorRevision("before-native-pictures")) ||
           sameQueuedSource(previousKey, priorRevision("before-ramp-audio")) ||
           sameQueuedSource(previousKey, priorRevision("before-ramp-audio-other-renderer")) ||

@@ -254,6 +254,64 @@ describe("framingOps", () => {
     expect(made.tracks[1]!.clips.every(c => c.kind === "media" && c.transform!.scale === 0.3 && c.transform!.cornerRadius === 0.095)).toBe(true);
   });
 
+  it("replaces earlier inset moves across cuts when asked to hold one corner everywhere", () => {
+    const tl = demo([10, 20], 30);
+    const show: Box = [0, 0, 1, 1];
+    const earlier = framingOps(tl, media, canvas, [
+      { at: 0, show }, { at: 9.5, show, inset: "top-left", over: 1 }, { at: 14, show, inset: "top-right", over: 0 },
+    ], { mediaId: "screen" });
+    const edited = applyOps(tl, earlier.ops);
+    const revision = framingOps(edited, media, canvas, [{ at: 0, show, inset: "bottom-left", over: 0 }], { mediaId: "screen" });
+    const held = applyOps(edited, revision.ops);
+    expect(revision.insetClips).toBe(3);
+    const expected = boxInCorner(pictureBox({ transform: inset }, 0, source, canvas), "bottom-left");
+    for (const c of held.tracks[1]!.clips as MediaClip[]) {
+      expect(c.keyframes).toEqual([]);
+      expect(c.transform).toMatchObject({ scale: inset.scale, cropLeft: inset.cropLeft, cornerRadius: inset.cornerRadius });
+      expect(close(pictureBox(c, 0, source, canvas), expected)).toBe(true);
+    }
+  });
+
+  it("starts a replacement glide from the visible position and keeps earlier and later moves", () => {
+    const tl = demo([10], 20);
+    const show: Box = [0, 0, 1, 1];
+    const previous = applyOps(tl, framingOps(tl, media, canvas, [
+      { at: 0, show }, { at: 8, show, inset: "top-left", over: 4 }, { at: 16, show, inset: "bottom-right", over: 1 },
+    ], { mediaId: "screen" }).ops);
+    const revision = framingOps(previous, media, canvas, [
+      { at: 4, show }, { at: 9, show, inset: "bottom-left", over: 2 },
+    ], { mediaId: "screen", to: 14 });
+    const held = applyOps(previous, revision.ops);
+    const camera = (timeline: Timeline, at: number) => {
+      const c = timeline.tracks[1]!.clips.find(c => c.timelineIn <= at && at < clipEnd(c)) as MediaClip;
+      return pictureBox(c, at - c.timelineIn, source, canvas);
+    };
+    for (const time of [0, 7, 8.75, 9, 14, 16.25, 19]) expect(close(camera(held, time), camera(previous, time))).toBe(true);
+    expect(close(camera(held, 9.999), camera(held, 10))).toBe(true);
+    const target = boxInCorner(pictureBox({ transform: inset }, 0, source, canvas), "bottom-left");
+    expect(close(camera(held, 11), target)).toBe(true);
+    expect(close(camera(held, 13.99), target)).toBe(true);
+  });
+
+  it("preserves an independent zoom on a camera when moving the other insets", () => {
+    const tl = demo([10], 20);
+    // Some editors save the same size on each position key.
+    clip(tl, "camera_0").keyframes = [
+      { time: 0, transform: { x: 0.326, scale: 0.3 }, ease: "linear" },
+      { time: 5, transform: { x: -0.326, scale: 0.3 }, ease: "linear" },
+    ];
+    const zoom = clip(tl, "camera_1");
+    zoom.keyframes = [{ time: 0, transform: { scale: 0.3 }, ease: "linear" },
+      { time: 1, transform: { scale: 0.45 }, ease: "linear" }];
+    const revision = framingOps(tl, media, canvas,
+      [{ at: 0, show: [0, 0, 1, 1], inset: "top-left", over: 0 }], { mediaId: "screen" });
+    const held = applyOps(tl, revision.ops);
+    expect(revision.insetClips).toBe(1);
+    expect(clip(held, "camera_0").keyframes).toEqual([]);
+    expect(clip(held, "camera_1")).toEqual(zoom);
+    expect(revision.frames[0]!.covers).toHaveLength(2);
+  });
+
   it("leaves the inset alone when no framing moves it", () => {
     const tl = demo([10], 30);
     const { ops, insetClips } = framingOps(tl, media, canvas, [{ at: 0, show: [0.1, 0.1, 0.5, 0.5], over: 1 }], { mediaId: "screen" });

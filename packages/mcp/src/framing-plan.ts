@@ -37,7 +37,7 @@ export const FramingEntrySchema = z.object({
   align: z.enum(ALIGNMENTS).optional().describe("Place `show` in the left or right half, or center it (default). Side alignment can increase the zoom and crop the bottom of `show` to fill the frame. Compare the graphic’s solid pixels against the framed subject with graphic_render keepClear."),
   over: z.number().finite().min(0).max(30).optional().describe("Seconds to move from the current framing. At the video opening, give a positive duration to move from the existing first frame. At 0:00 the default is 0.75 for left or right alignment and 0 otherwise. Elsewhere it is 1. Zero cuts straight to the frame. Your skill says which."),
   ease: FramingEaseSchema.optional().describe("How the move speeds up and settles: easeInOut, easeOut, easeIn, linear, expoOut (snappy), expoIn, expoInOut, cubicOut, cubicIn, cubicInOut, or cubic-bezier [x1, y1, x2, y2]. easeInOut when omitted; your skill says which"),
-  inset: z.enum([...CORNERS, "clear"]).optional().describe("Move the picture laid over the recording to this corner of the video from here on, or `clear` for a corner where it sits on none of the frame's text"),
+  inset: z.enum([...CORNERS, "clear"]).optional().describe("To hold one corner across cuts, name it once with `over: 0` at the start of the stretch. This replaces earlier position moves through `to` and leaves clips with animated size, crop, rotation or mask alone. Use `clear` to choose a corner clear of this frame's text."),
 });
 
 export type FramingEntryInput = z.infer<typeof FramingEntrySchema>;
