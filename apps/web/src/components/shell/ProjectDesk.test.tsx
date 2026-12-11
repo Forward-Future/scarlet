@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { flushSaves } from "../../lib/pendingSaves";
 import { api } from "../../lib/client";
+import { trashLibraryProject } from "../../pages/projects/deviceProjects";
 import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
 import { loadTabs, saveTabs, projectTab } from "../../stores/projectTabs";
@@ -327,6 +328,27 @@ it("shows the live rail count in the active tab and monitor while another edit i
   await click(byText("Back to editor"));
   expect(tabs()[0]?.querySelector(".project-tab-review")?.textContent).toBe("12");
   expect(tabs()[0]?.querySelector('[data-state="working"]')).toBeTruthy();
+});
+
+it("closes a linked tab if a late Trash confirmation arrives after returning to the editor", async () => {
+  const { projects } = await api.projects();
+  const local = projects[0]!;
+  const device = { id: "11111111-2222-3333-4444-555555555555", name: "Studio" };
+  const openTabs = [projectTab(local), projectTab(local, device.id)];
+  saveTabs({ tabs: openTabs, places: new Map(), grid: false, visible: [] });
+  let finish!: () => void;
+  vi.spyOn(api, "deleteProject").mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({}); }));
+  const move = trashLibraryProject({ ...local, device });
+  useProjectStore.setState({ list: projects, listStatus: "ready" });
+  await renderDesk(local.id);
+  expect(tabs()).toHaveLength(2);
+  await act(async () => { finish(); await move; });
+  expectNoTabRow();
+  expect(useProjectStore.getState().current?.id).toBe(local.id);
+  expect(flushSaves(true)).toBe("ready");
+  await act(async () => root.render(null));
+  sessionStorage.clear();
+  expect(loadTabs().tabs.map(t => t.key)).toEqual([openTabs[0]!.key]);
 });
 
 it("leaves the linked computer when opening a local copy of the same project", async () => {

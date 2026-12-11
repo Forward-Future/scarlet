@@ -1,10 +1,19 @@
 import type { DeviceIdentity, LinkedDevicesView, ProjectSummary } from "@scarlet/shared";
+import { clientForDevice } from "../../lib/client";
+import { useProjectStore } from "../../stores/project";
+import { closeTrashedTab, tabKey } from "../../stores/projectTabs";
 import { peerStatus } from "../../lib/deviceScope";
 import { changeFileSend } from "../../lib/linkedDevices";
 import { emptyFolderMessage, expandDroppedPaths } from "../../lib/expandMediaPaths";
 
 export type LibraryProject = ProjectSummary & { device?: DeviceIdentity; offline?: boolean; reconnecting?: boolean };
-export const libraryKey = (p:LibraryProject) => (p.device?.id ?? "local") + "/" + p.id;
+export const libraryKey = (p: LibraryProject) => tabKey(p.id, p.device?.id);
+
+export async function trashLibraryProject(project: LibraryProject) {
+  if (project.device) await clientForDevice(project.device.id).deleteProject(project.id);
+  else await useProjectStore.getState().deleteProject(project.id);
+  closeTrashedTab(libraryKey(project));
+}
 
 /** The library and sample offer the same destinations, including during startup. */
 export function projectComputers(view: LinkedDevicesView | null) {

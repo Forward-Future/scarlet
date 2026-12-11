@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ProjectSummary } from "@scarlet/shared";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { activeDevice, clientForDevice } from "../../lib/client";
@@ -14,7 +14,7 @@ import { BootSplash } from "./BootSplash";
 import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
 import {
-  gridTabs, loadTabs, projectTab, reorderTabs, saveTabs, tabAddress, tabKey, tabPlace, type ProjectTab, type TabSession,
+  gridTabs, loadTabs, PROJECT_TRASHED, projectTab, reorderTabs, saveTabs, tabAddress, tabKey, tabPlace, type ProjectTab, type TabSession,
 } from "../../stores/projectTabs";
 import { matchesShortcut } from "../../stores/shortcuts";
 import { GridPreview } from "../player/GridPreview";
@@ -200,10 +200,11 @@ function TabbedProjects() {
   }
 
   function close(tab: ProjectTab) {
+    const { tabs, visible, places } = latest.current;
     const remaining = tabs.filter(t => t.key !== tab.key);
     places.delete(tab.key);
     if (tab.key !== key) {
-      change({ ...session, tabs: remaining, visible: gridTabs(remaining, key, visibleKeys).map(t => t.key) });
+      change({ ...latest.current, tabs: remaining, visible: gridTabs(remaining, key, visible).map(t => t.key) });
       return;
     }
     closing.current = key;
@@ -215,6 +216,15 @@ function TabbedProjects() {
       void navigate("/");
     }
   }
+
+  const onTrashed = useEffectEvent((event: Event) => {
+    const tab = latest.current.tabs.find(t => t.key === (event as CustomEvent<string>).detail);
+    if (tab) close(tab);
+  });
+  useLayoutEffect(() => {
+    window.addEventListener(PROJECT_TRASHED, onTrashed);
+    return () => window.removeEventListener(PROJECT_TRASHED, onTrashed);
+  }, []);
 
   function playSelected(start: boolean) {
     const command = { sequence: ++sequence.current, playing: start };
