@@ -1,7 +1,8 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as machine from "./machine.js";
 import { createProject, emptyTimeline } from "@scarlet/timeline";
 import type { AgentAvailability, AgentHost, Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
@@ -24,11 +25,14 @@ function deliver(task: Task, clip: Record<string, unknown>) {
 }
 
 beforeEach(async () => {
+  // These tasks can be claimed synchronously, before the first macOS memory sample.
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
   dataDir = await mkdtemp(join(tmpdir(), "scarlet-listening-"));
   workspace = createApp({ dataDir, env: {}, log: () => {} });
   ({ ctx } = workspace);
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await ctx.close();
   await rm(dataDir, { recursive: true, force: true });
 });
@@ -188,6 +192,64 @@ describe("watching", () => {
     ctx.repos.projects.putMedia(task.projectId, { id: "cam", name: "Camera", path: "cam.mp4", kind: "video", duration: 60, hasAudio: true }, "ready");
     return task;
   }
+
+  it("does not pile up video checks when memory is low, keeps answers and recovers", async () => {
+    const host = hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true }]);
+    const parent = claimTask(ctx, host, videoRequest().id)!;
+    const memory = vi.mocked(machine.effectiveRenderLimits);
+    expect(await watchFor(ctx, parent.id, watchAsk, 0)).toMatchObject({ state: "watching" });
+    const checks = () => ctx.repos.tasks.select("kind = 'listen_check'");
+    const [check] = checks();
+    deliver(check!, { ...watchAsk, video: true, audio: false });
+    completeTask(ctx, ctx.repos.tasks.get(check!.id)!, { state: "done", summary: "SEEN\nA title." });
+
+    memory.mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true });
+    expect(await watchFor(ctx, parent.id, watchAsk, 0)).toMatchObject({ state: "seen", answer: "A title." });
+    const more = Array.from({ length: 5 }, (_, i) => ({ ...watchAsk, from: i }));
+    const results = await Promise.all(more.map(ask => watchFor(ctx, parent.id, ask, 0)));
+    expect(checks()).toHaveLength(1);
+    for (const result of results) expect(result).toMatchObject({ state: "unavailable", reason: expect.stringMatching(/memory/i) });
+    expect(ctx.repos.taskEvents.list(parent.id, "conversation").filter(e => e.data?.kind === "editor_progress" && /memory/i.test(e.text))).toHaveLength(1);
+
+    memory.mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+    expect(await watchFor(ctx, parent.id, more[0]!, 0)).toMatchObject({ state: "watching" });
+    expect(checks()).toHaveLength(2);
+  });
+
+  it("holds queued video checks when memory drops without blocking audio, then resumes", async () => {
+    const host = hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true }]);
+    const parent = claimTask(ctx, host, videoRequest().id)!;
+    const memory = vi.mocked(machine.effectiveRenderLimits);
+    await watchFor(ctx, parent.id, watchAsk, 0);
+    const claim = () => claimTask(ctx, host, undefined, [], undefined, ["gemini"]);
+    memory.mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true });
+    await listenFor(ctx, parent.id, ask, 0);
+    expect(claim()?.context.listenCheck).toEqual(ask);
+    expect(claim()).toBeNull();
+    expect(await watchFor(ctx, parent.id, watchAsk, 0)).toMatchObject({ state: "unavailable", reason: expect.stringMatching(/memory/i) });
+    memory.mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+    expect(claim()?.context.watchCheck).toEqual(watchAsk);
+    expect(claim()).toBeNull();
+  });
+
+  it("stops waiting for a blocked clip but lets a model finish watching a delivered clip", async () => {
+    const host = hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true }]);
+    const parent = claimTask(ctx, host, videoRequest().id)!;
+    const second = { ...watchAsk, from: 0 };
+    const claim = () => claimTask(ctx, host, undefined, [], undefined, ["gemini"])!;
+    const pending = watchFor(ctx, parent.id, watchAsk, 5_000);
+    const blocked = claim();
+    await watchFor(ctx, parent.id, second, 0);
+    const viewing = claim();
+    deliver(viewing, { ...second, video: true });
+    vi.mocked(machine.effectiveRenderLimits).mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true });
+    expect(await watchFor(ctx, parent.id, second, 0)).toMatchObject({ state: "watching" });
+    expect(await watchFor(ctx, parent.id, watchAsk, 0)).toMatchObject({ state: "unavailable", reason: expect.stringMatching(/memory/i) });
+    completeTask(ctx, blocked, { state: "done", summary: "NOT SEEN\nThe clip could not be prepared." });
+    expect(await pending).toMatchObject({ state: "unavailable", reason: expect.stringMatching(/memory/i) });
+    completeTask(ctx, ctx.repos.tasks.get(viewing.id)!, { state: "done", summary: "SEEN\nA title." });
+    expect(await watchFor(ctx, parent.id, second, 0)).toMatchObject({ state: "seen", answer: "A title." });
+  });
 
   it("keeps hearing and vision choices independent and reuses only matching checks", async () => {
     const parent = videoRequest();

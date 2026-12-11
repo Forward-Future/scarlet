@@ -166,6 +166,37 @@ async function ready(call: () => Promise<InspectionResult>) {
   return result;
 }
 
+it("returns a memory warning from watch_video after one request and can deliver the same clip later", async () => {
+  const editor = new Client({ name: "watch-memory", version: "1" });
+  const [engineSide, editorSide] = InMemoryTransport.createLinkedPair();
+  const server = createScarletMcpServer(client, {
+    projectId, workDir: directory, author: { type: "agent", name: "test" },
+    capabilities: { files: true, videoFiles: true, images: true, audio: false, toolWaitSeconds: 120 },
+  });
+  const memory = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true });
+  const requests = vi.spyOn(ScarletClient.prototype, "watchClip");
+  try {
+    await server.connect(engineSide);
+    await editor.connect(editorSide);
+    const watch = () => editor.callTool({ name: "watch_video", arguments: { mediaId: "m", from: 0, to: 1 } });
+    const blocked = await watch();
+    expect(blocked.isError).toBe(true);
+    expect(blocked.content).toMatchObject([{ type: "text", text: expect.stringContaining("low_memory") }]);
+    expect(requests).toHaveBeenCalledOnce();
+    memory.mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+    workspace.ctx.renders.onMemoryChange();
+    const ready = await watch();
+    expect(ready.isError).toBeFalsy();
+    expect(ready.content).toMatchObject([{ type: "text", text: expect.stringContaining(".mp4") }]);
+  } finally {
+    requests.mockRestore();
+    memory.mockRestore();
+    workspace.ctx.renders.onMemoryChange();
+    await editor.close();
+    await server.close();
+  }
+}, 10_000);
+
 it("pauses source and edited sheets under memory pressure, drops abandoned reads and resumes the rest", async ({ signal: testSignal, onTestFinished }) => {
   const { ctx, app } = workspace;
   const lane = pictureLane(ctx);

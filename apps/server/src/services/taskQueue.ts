@@ -6,6 +6,7 @@ import { now } from "../db.js";
 import { conflict } from "../errors.js";
 import { logId, since, throttledLog } from "../logText.js";
 import { startLayerChecks } from "./layerCheck.js";
+import { effectiveRenderLimits } from "./machine.js";
 import { editsDialogue, FINISHED_TASK, pausedWork, saveTask } from "./tasks.js";
 
 const queueLogs = new WeakMap<Ctx, ReturnType<typeof throttledLog>>();
@@ -157,6 +158,12 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
     const inputs = claimInputs(host, task);
     if (!inputs) {
       logBlocked(row, "capability");
+      continue;
+    }
+    // Memory may have dropped between the watch request and a host taking it.
+    // Keep its place without occupying a model slot while video reads are paused.
+    if (task.context.watchCheck && !task.context.watchCheck.learnVideoId && effectiveRenderLimits(ctx.settings()).lowMemory) {
+      logBlocked(row, "low_memory");
       continue;
     }
     if (!isAsideTask({ kind: row.kind })) {
