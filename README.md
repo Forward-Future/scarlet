@@ -10,6 +10,8 @@
 </p>
 
 <p align="center">
+  <a href="https://forwardfuture.com/scarlet">Scarlet website</a>
+  &nbsp;·&nbsp;
   <a href="https://github.com/Forward-Future/scarlet/releases/latest"><strong>Download for macOS, Windows &amp; Ubuntu</strong></a>
   &nbsp;·&nbsp;
   <a href="#what-scarlet-can-do">Features</a>
