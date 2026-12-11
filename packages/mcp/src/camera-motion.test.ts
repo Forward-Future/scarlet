@@ -267,6 +267,47 @@ describe("cameraMotions", () => {
     expect(cameraMotions(cutAndPush, media, canvas)).toEqual([]);
   });
 
+  it("skips both picture scans when a caption edit copies the video tracks unchanged", () => {
+    const before = makeTimeline([
+      { op: "addClip", trackId: "v1", clip: { id: "cam", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 10, timelineIn: 0 } },
+    ]);
+    const after = applyOps(before, [{ op: "addTrack", index: 0, track: {
+      id: "cc", kind: "caption", name: "Captions", muted: false, hidden: false,
+      clips: [{ id: "cue", kind: "caption", timelineIn: 0, timelineOut: 1, text: "Welcome", enabled: true }],
+    } }]);
+    const camera = { ...media[0]!, get width(): number { throw new Error("Unexpected picture scan"); } };
+    expect(newCameraMotions(before, after, [camera], canvas)).toEqual([]);
+  });
+
+  it("checks layer order and visibility even when the underlying clips are unchanged", () => {
+    const covered = makeTimeline([
+      { op: "addClip", trackId: "v1", clip: { id: "hold", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 5, timelineIn: 0 } },
+      { op: "addClip", trackId: "v1", clip: { id: "move", kind: "media", mediaId: "camera", sourceIn: 8, sourceOut: 9, timelineIn: 5,
+        transform: zoomedSide, keyframes: [{ time: 0, transform: zoomedSide }, { time: 0.75, transform: wide }] } },
+      { op: "addClip", trackId: "v2", clip: { id: "cover", kind: "media", mediaId: "full_gfx", sourceIn: 0, sourceOut: 2, timelineIn: 4 } },
+    ]);
+    const behind = { ...covered, tracks: [...covered.tracks].reverse() };
+    const hidden = { ...covered, tracks: covered.tracks.map(t => t.id === "v2" ? { ...t, hidden: true } : t) };
+    const moved = applyOps(covered, [{ op: "moveClip", clipId: "cover", timelineIn: 0 }]);
+    expect(cameraMotions(covered, media, canvas)).toEqual([]);
+    for (const exposed of [behind, hidden, moved]) {
+      expect(newCameraMotions(covered, exposed, media, canvas)).toMatchObject([
+        { issue: "snapMove", clip: "hold", nextClip: "move", snapAt: 5 },
+      ]);
+    }
+  });
+
+  it("compares each warning against its own source position when the second shot changes", () => {
+    const before = makeTimeline([0, 10].map(start => ({
+      op: "addClip", trackId: "v1", clip: { id: "cam" + start, kind: "media", mediaId: "camera",
+        timelineIn: start, sourceIn: start, sourceOut: start + 5, transform: Transform.parse({ scale: 1.4 }),
+        keyframes: [1.4, 1.2, 1.2, 1].map((scale, i) => ({ time: 1 + i * 0.5, transform: { scale } })) },
+    })));
+    const after = applyOps(before, [{ op: "updateClip", clipId: "cam10", patch: { sourceIn: 20, sourceOut: 25 } }]);
+    expect(newCameraMotions(null, before, media, canvas)).toHaveLength(2);
+    expect(newCameraMotions(before, after, media, canvas)).toMatchObject([{ issue: "doubleMove", clip: "cam10", from: 11 }]);
+  });
+
   it("reports only newly introduced issues in newCameraMotions, ignoring pre-existing ones shifted by earlier ripples", () => {
     const before = makeTimeline([
       { op: "addClip", trackId: "v1", clip: { id: "c0", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 5, timelineIn: 0 } },

@@ -1,18 +1,24 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withOtherWording, type LearnSession, type StyleGuideTransition, type User } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
+import * as ffmpeg from "../render/ffmpeg.js";
+import { editorFirst } from "./editorFirst.js";
 import {
+  addLearnVideoFromStream,
   applyLearnTaskDraft,
   createLearnSession,
   learnGraphicThumbnail,
   learnPreviewImagePath,
+  learnVideoKeyFramePath,
   saveLearnSessionToLibrary,
   updateLearnSession,
+  waitForLearnPrep,
 } from "./learn.js";
+import { pictureLane } from "./pictureWork.js";
 import { updateSkill } from "./skills.js";
 import { updateStyleGuide } from "./styleGuides.js";
 
@@ -47,6 +53,77 @@ const style = (s: LearnSession) => ctx().repos.styleGuides.get(s.styleGuideId!)!
 const skill = (s: LearnSession) => ctx().repos.skills.get(s.skillId!)!;
 const transition = (id: string, over: Partial<StyleGuideTransition> = {}) =>
   ({ id, name: id, type: "dissolve", duration: 0.3, direction: "left", usageRule: "", isDefault: false, ...over }) as StyleGuideTransition;
+
+describe("Learn reference frames", () => {
+  beforeEach(() => {
+    const measurements = vi.spyOn(ffmpeg, "run").mockResolvedValue(Buffer.alloc(0));
+    return () => measurements.mockRestore();
+  });
+
+  async function prepare(decode: (time: number, signal: AbortSignal) => Promise<Buffer>) {
+    const study = createLearnSession(ctx(), editor);
+    ctx().render = {
+      ...ctx().render,
+      probeMedia: async () => ({ kind: "video", duration: 40, hasAudio: false }),
+      extractFrame: async (_file, time, opts) => opts.width === 640 ? Buffer.from("poster") : decode(time, opts.signal!),
+    };
+    await addLearnVideoFromStream(ctx(), study.id, "reference.mp4", Buffer.from("sample"));
+    return study.id;
+  }
+
+  it("reads two frames at a time and keeps the surviving pictures in order when the first finishes last", async () => {
+    const first = Promise.withResolvers<void>(), second = Promise.withResolvers<void>();
+    const started: number[] = [];
+    const background: boolean[] = [];
+    const id = await prepare(async time => {
+      const index = started.push(time) - 1;
+      background.push(!!editorFirst.current()?.());
+      if (index === 0) await first.promise;
+      if (index === 1) await second.promise;
+      if (index === 2) throw new Error("unreadable frame");
+      return Buffer.from(String(time));
+    });
+    try {
+      await vi.waitFor(() => expect(started).toHaveLength(2));
+      expect(pictureLane(ctx()).queued).toBe(0);
+      second.resolve();
+      await vi.waitFor(() => expect(started).toHaveLength(8));
+    } finally {
+      first.resolve();
+      second.resolve();
+    }
+    await waitForLearnPrep(ctx(), id);
+    const video = session(id).videos[0]!;
+    expect(video.status).toBe("ready");
+    expect(background.every(Boolean)).toBe(true);
+    expect(video.keyFrames.map(frame => frame.time)).toEqual(started.filter((_, i) => i !== 2));
+    for (const frame of video.keyFrames) {
+      expect(await readFile(learnVideoKeyFramePath(ctx(), id, video.id, frame.id), "utf8")).toBe(String(frame.time));
+    }
+  });
+
+  it("leaves room for the monitor and cancels both running and queued frames on shutdown", async () => {
+    const lane = pictureLane(ctx());
+    const hold = Promise.withResolvers<void>();
+    const otherWork = Array.from({ length: lane.slots - 1 }, () => lane.run(() => hold.promise));
+    const decode = vi.fn(async (_time: number, signal: AbortSignal) => {
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      return Buffer.from("too late");
+    });
+    try {
+      await prepare(decode);
+      await vi.waitFor(() => expect(lane.queued).toBe(1));
+      expect(decode).toHaveBeenCalledTimes(1);
+      await expect(lane.run(async () => "picture", { priority: "monitor" })).resolves.toBe("picture");
+      await ctx().close();
+      expect(lane.queued).toBe(0);
+      expect(decode).toHaveBeenCalledTimes(1);
+    } finally {
+      hold.resolve();
+      await Promise.all(otherWork);
+    }
+  });
+});
 
 describe("Learn study names", () => {
   it("names an untitled study with Scarlet's suggestion, and keeps the editor's name after that", async () => {

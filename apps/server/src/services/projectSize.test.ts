@@ -7,6 +7,20 @@ import { createApp, type ScarletApp } from "../app.js";
 import { invalidateProjectSize, measureProjectSize, withProjectSizes } from "./projectSize.js";
 import { clearClaimedCache, claimProjectCache } from "./storage.js";
 
+const reads = vi.hoisted(() => ({ active: 0, peak: 0 }));
+vi.mock("node:fs/promises", async real => {
+  const fs = await real<typeof import("node:fs/promises")>();
+  return { ...fs, lstat: async (...args: Parameters<typeof fs.lstat>) => {
+    const path = String(args[0]);
+    if (!path.endsWith(".batch")) return fs.lstat(...args);
+    reads.peak = Math.max(reads.peak, ++reads.active);
+    try {
+      if (path.endsWith("gone.batch")) throw Object.assign(new Error("removed"), { code: "ENOENT" });
+      return await fs.lstat(...args);
+    } finally { reads.active--; }
+  } };
+});
+
 let root: string;
 let workspace: ScarletApp;
 let projectId: string;
@@ -68,6 +82,35 @@ it("deduplicates hardlinks within a project while still counting a hardlink shar
     sizeBytes: 8_192,
     cacheBytes: 0,
   });
+});
+
+it("overlaps file reads within a project and bounds them across concurrent scans, even when a file disappears", async () => {
+  const { ctx } = workspace;
+  const folder = ctx.paths.segments(projectId);
+  for (let i = 0; i < 19; i++) writeFileSync(join(folder, i + ".batch"), Buffer.alloc(7));
+  writeFileSync(join(folder, "gone.batch"), Buffer.alloc(123));
+  reads.peak = 0;
+  const expected = { sizeBytes: 19 * 7, cacheBytes: 19 * 7 };
+  expect(await measureProjectSize(ctx, projectId)).toEqual(expected);
+  expect(reads.peak).toBeGreaterThan(1);
+  expect(reads.peak).toBeLessThanOrEqual(6);
+  const scans = await Promise.all(Array.from({ length: 8 }, () => measureProjectSize(ctx, projectId)));
+  for (const scan of scans) expect(scan).toEqual(expected);
+  expect(reads.peak).toBeLessThanOrEqual(18);
+  expect(reads.active).toBe(0);
+});
+
+it("counts a hardlink as source media even when cache copies occur across batches and nested folders", async () => {
+  const { ctx } = workspace;
+  const original = join(ctx.paths.media(projectId), "take.mov");
+  writeFileSync(original, Buffer.alloc(700));
+  const segments = ctx.paths.segments(projectId);
+  for (let i = 0; i < 13; i++) linkSync(original, join(segments, i + ".mp4"));
+  const nested = join(segments, "nested");
+  mkdirSync(nested);
+  linkSync(original, join(nested, "copy.mp4"));
+  writeFileSync(join(nested, "other.mp4"), Buffer.alloc(100));
+  expect(await measureProjectSize(ctx, projectId)).toEqual({ sizeBytes: 800, cacheBytes: 100 });
 });
 
 it("includes linked external media using recorded fingerprint size, falling back to disk stat without double-counting", async () => {
