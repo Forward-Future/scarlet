@@ -20,7 +20,7 @@
   background: var(--color-bg);
   overflow: auto;
 }
-/* Let the timeline reach the bottom when the picture and controls need the whole column. */
+/* Dock the timeline flush with the bottom of the window. */
 .simple-stage .cut-preview { --stage-pad-x: clamp(16px, 2vw, 28px); padding: 16px var(--stage-pad-x) 12px; }
 .simple-stage .cut-preview:not([data-expanded="true"]):has(.timeline-panel) { padding-bottom: 0; }
 .simple-stage .cut-preview[data-expanded="true"] { padding: 0; }
@@ -39,7 +39,7 @@
 .cut-preview:fullscreen::backdrop { background: #000; }
 .cut-preview[data-expanded="true"] .caught-up-notice { display: none; }
 .cut-preview[data-expanded="true"] > .cut-transport { position: absolute; inset: auto 0 0; visibility: hidden; }
-.cut-transport { flex: none; width: 100%; min-width: 0; margin-top: 8px; margin-bottom: auto; }
+.cut-transport { flex: none; width: 100%; min-width: 0; margin-top: 8px; }
 .thread-review-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .thread-review-tools .edit-card-before { margin-left: auto; }
 .timeline-edit-description { flex: 1 1 16rem; min-width: 0; margin: 0; overflow-wrap: anywhere; line-height: 1.4; }
@@ -453,7 +453,7 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
   .undo-notice-ring { animation: monitor-load-spin .85s linear infinite; }
 }
 @media (prefers-reduced-motion: reduce) { .undo-notice { transition: none; } .undo-notice-ring { border-color: color-mix(in srgb, var(--color-fg) 55%, transparent); } }
-/* Center the picture, controls and timeline together. The picture shrinks first in a short window. */
+/* Center the picture and controls above the timeline. The picture shrinks first in a short window. */
 .watch-viewport {
   --monitor-controls-gap: 8px;
   --monitor-controls-height: 34px;
@@ -470,7 +470,7 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
   flex: 0 1 auto;
   width: 100%;
   aspect-ratio: var(--picture-aspect);
-  margin-top: auto;
+  margin-block: auto;
   min-height: calc(135px - var(--monitor-bar));
   padding-bottom: var(--monitor-bar);
   align-items: end;
