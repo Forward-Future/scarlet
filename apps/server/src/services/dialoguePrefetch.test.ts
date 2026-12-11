@@ -195,13 +195,18 @@ it("reads the page the read-ahead is on once when a pass claims the recording, a
     ctx.repos.projects.update(project.id, { head: version.version });
     expect(passRecordings(ctx, project.id).map(m => m.id)).toEqual(["mic"]);
     ctx.repos.settings.update({ transcription: { provider: "whispercpp", whisperCppPath: process.execPath } });
-    const turns = vi.spyOn(ctx.speakers, "turns").mockResolvedValue([]);
+    let reading = Promise.withResolvers<void>(), foreground = Promise.withResolvers<void>();
+    vi.spyOn(ctx.speakers, "turns").mockImplementation(async (context, id, recording, signal, forPass) => {
+      if (context === ctx && id === project.id && recording.id === "mic" && signal === undefined && forPass) foreground.resolve();
+      return [];
+    });
     vi.spyOn(UhmDetector.prototype, "detect").mockResolvedValue([]);
     // The read-ahead's first page is held until the test lets it go. Like the real program, it stops when its signal does.
     const result = { language: "en", segments: [] };
     let gate = Promise.resolve();
     const whisper = vi.spyOn(WhisperCppProvider.prototype, "transcribeWav").mockImplementation(async (_wav, _tmp, signal) => {
       if (whisper.mock.calls.length === 1) await new Promise<void>((resolve, reject) => {
+        reading.resolve();
         void gate.then(resolve);
         signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
       });
@@ -215,11 +220,12 @@ it("reads the page the read-ahead is on once when a pass claims the recording, a
     const claimWhileReadingAhead = async () => {
       gate = new Promise<void>(resolve => { release = resolve; });
       scanAheadOfPasses(ctx, project.id);
-      await vi.waitFor(() => expect(whisper).toHaveBeenCalledTimes(1));
+      await reading.promise;
+      expect(whisper).toHaveBeenCalledTimes(1);
       const pass = create();
       prefetchDialoguePass(ctx, pass);
       // The pass's scan has reached that page, and asked for the recording's speakers as a pass does.
-      await vi.waitFor(() => expect(turns).toHaveBeenCalledWith(ctx, project.id, expect.objectContaining({ id: "mic" }), undefined, true));
+      await foreground.promise;
       return pass;
     };
 
@@ -235,7 +241,8 @@ it("reads the page the read-ahead is on once when a pass claims the recording, a
     // The pause stops the read-ahead's page under the pass, and the pass, which the editor asked for, reads it itself.
     ctx.db.prepare("DELETE FROM dialogue_scan_pages").run();
     whisper.mockClear();
-    turns.mockClear();
+    reading = Promise.withResolvers<void>();
+    foreground = Promise.withResolvers<void>();
     const later = await claimWhileReadingAhead();
     const paused = await app.app.request(`/api/projects/${project.id}`, { method: "PATCH",
       headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" }, body: JSON.stringify({ mediaPaused: true }) });

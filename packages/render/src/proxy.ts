@@ -130,7 +130,16 @@ function videoArgs(probe: ProbeResult, height: number, encoding: VideoEncoder, o
 }
 
 export async function makeProxy(input: string, output: string, opts: ProxyOptions = {}): Promise<ProxyResult> {
-  return encodeProxy(input, output, opts, true);
+  const { onProgress } = opts;
+  if (!onProgress) return encodeProxy(input, output, opts, true);
+  // A retry can start at an earlier checkpoint or switch encoders and start over.
+  // Keep one progress bar across attempts and finish only after the file is ready.
+  let shown = 0;
+  const result = await encodeProxy(input, output, { ...opts, onProgress: fraction => {
+    if (fraction > shown && fraction < 1) onProgress(shown = fraction);
+  } }, true);
+  onProgress(1);
+  return result;
 }
 
 async function encodeProxy(input: string, output: string, opts: ProxyOptions, hardwareDecode: boolean): Promise<ProxyResult> {
@@ -206,11 +215,11 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
     const todo: Part[] = [];
     for (const part of all) if (!(await stat(part.path).catch(() => null))?.size) todo.push(part);
     // Progress counts finished parts and the seconds of each part being made, whichever lane is making it.
-    let finished = all.filter(part => !todo.includes(part)).reduce((sum, part) => sum + part.end - part.start, 0), shown = 0;
+    let finished = all.filter(part => !todo.includes(part)).reduce((sum, part) => sum + part.end - part.start, 0);
     const making = new Map<number, number>();
     const report = () => {
       const fraction = PARTS * Math.min(pictureDuration, finished + [...making.values()].reduce((a, b) => a + b, 0)) / pictureDuration;
-      if (fraction > shown) opts.onProgress?.(shown = fraction);
+      opts.onProgress?.(fraction);
     };
     report();
     // A part is published by the first lane to finish it; the other one's copy is dropped.
@@ -317,7 +326,6 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
     // The engine logs every finished proxy; this says only what it can't, that an earlier run's parts were reused.
     const kept = all.length - todo.length;
     if (kept) logRender(`[media] proxy resumed: ${kept} of ${all.length} parts kept from an earlier run, ${todo.length} encoded now`);
-    opts.onProgress?.(1);
     return { output, duration: probe.duration, hasVideo, hasAudio: probe.hasAudio, encoder, warnings };
   }
   const args = ["-y", ...(video?.input ?? [])];
@@ -346,7 +354,6 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
   } catch (error) {
     return retry(error);
   }
-  opts.onProgress?.(1);
   return { output, duration, hasVideo, hasAudio: probe.hasAudio, encoder, warnings };
 }
 
