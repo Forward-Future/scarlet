@@ -399,7 +399,7 @@ it("stops a running frame at critical pressure and retries it only for readers s
   const away = new AbortController();
   const decode = vi.fn(async (signal: AbortSignal) => {
     if (decode.mock.calls.length <= 2) await new Promise<void>((_, reject) =>
-      signal.addEventListener("abort", () => reject(new Error("decoder stopped")), { once: true }));
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
     return Buffer.from("frame");
   });
   const first = cache.get(ctx, project.id, "wanted", "timeline", ctx.shutdown, decode);

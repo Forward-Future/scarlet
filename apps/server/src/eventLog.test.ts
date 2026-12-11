@@ -178,7 +178,7 @@ it("answers work its caller cancelled with 499, and doesn't log it as an engine 
   lines.length = 0;
   const caller = new AbortController();
   // The frame is being decoded when the caller goes away, which aborts the decode.
-  vi.spyOn(workspace.ctx.render, "extractFrame").mockImplementationOnce(async (_file, _at, opts) => {
+  const decode = vi.spyOn(workspace.ctx.render, "extractFrame").mockImplementationOnce(async (_file, _at, opts) => {
     caller.abort();
     opts!.signal!.throwIfAborted();
     return Buffer.alloc(0);
@@ -188,9 +188,20 @@ it("answers work its caller cancelled with 499, and doesn't log it as an engine 
   // Only what the request itself logged: a slow runner also notes that the engine was held up meanwhile ([stall]).
   expect(http()).toEqual([expect.stringMatching(/^\[http\] POST \/api\/projects\/prj_\w+\/media\/import-frame → 499 in \d+ms; the caller had already disconnected$/)]);
   expect(lines.filter(line => line.startsWith("[error]"))).toEqual([]);
-  // A fault that only happens to follow a disconnect is still a fault.
-  vi.spyOn(workspace.ctx.render, "extractFrame").mockImplementationOnce(async function brokenDecode() { throw new Error("no decoder"); });
-  expect((await request("POST", `/projects/${project.id}/media/import-frame`, JSON.stringify({ path: import.meta.filename }), { signal: AbortSignal.abort() })).status).toBe(500);
+  // A request already cancelled must not start the probe or decoder.
+  const probe = vi.spyOn(workspace.ctx.render, "probeMedia");
+  const disconnected = new AbortController();
+  decode.mockClear().mockImplementationOnce(async function brokenDecode() {
+    disconnected.abort();
+    throw new Error("no decoder");
+  });
+  const frame = (signal: AbortSignal) => request("POST", `/projects/${project.id}/media/import-frame`, JSON.stringify({ path: import.meta.filename }), { signal });
+  expect((await frame(AbortSignal.abort())).status).toBe(499);
+  expect(probe).not.toHaveBeenCalled();
+  expect(decode).not.toHaveBeenCalled();
+  // A genuine decoder fault racing a disconnect must still reach the log.
+  expect((await frame(disconnected.signal)).status).toBe(500);
+  expect(decode).toHaveBeenCalledOnce();
   expect(lines.some(line => /^\[error\] POST .*import-frame: Error: no decoder/.test(line))).toBe(true);
 });
 

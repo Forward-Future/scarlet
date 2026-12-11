@@ -197,8 +197,10 @@ export class PictureLane {
       try {
         return { value: await job(active) };
       } catch (error) {
-        signal?.throwIfAborted();
-        if (!pressure?.aborted) throw error;
+        // The renderer throws its own AbortError when it stops FFmpeg. A real decoder fault can
+        // race either kind of stop and must still reach the caller.
+        if (!pressure?.aborted || signal?.aborted) throw error;
+        if (error !== pressure.reason && !(error instanceof Error && error.name === "AbortError")) throw error;
       }
     } finally {
       if (turn.rank >= 2) { this.editorRunning--; this.editorLast = this.now(); }

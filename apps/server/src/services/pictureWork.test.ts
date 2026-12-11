@@ -94,6 +94,19 @@ describe("picture lane", () => {
     await expect(lane.run(async () => "after")).resolves.toBe("after");
   });
 
+  it("keeps a decoder fault that races a memory pause instead of replaying failed work", async () => {
+    const lane = new PictureLane(1);
+    let attempts = 0;
+    const failed = lane.run(async () => {
+      if (++attempts > 1) return;
+      lane.memoryChanged({ concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true });
+      throw new Error("no decoder");
+    });
+    lane.memoryChanged({ concurrency: 1, burst: 0, lowMemory: false });
+    await expect(failed).rejects.toThrow("no decoder");
+    expect(attempts).toBe(1);
+  });
+
   it("shares one lane per engine, with at least two slots", () => {
     expect(pictureLane({ paths: { root: "/tmp/one" } })).toBe(pictureLane({ paths: { root: "/tmp/one" } }));
     expect(pictureLane({ paths: { root: "/tmp/one" } }).slots).toBeGreaterThanOrEqual(2);
