@@ -127,18 +127,18 @@ function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: He
   const missingRunner = generating && missing && picked && models.some(l => l.agent === savedAgent(picked));
   const missingStatus = unavailable || missingRunner ? "unavailable" : "not signed in";
   const pickedName = missingRunner ? "Previous selection" : missing && picked ? unavailable?.name ?? savedName(picked) : undefined;
-  const autoChosen = spec.chooseModel(rawAgents, "auto");
-  const pickerValue = generating ? picked ?? value : value.replace(/:default$/, ":");
-  const leadingOptions: readonly ModelPickerSpecialOption[] = [
-    { value: "auto", label: "Automatic", description: autoChosen ? nameOf(autoChosen) : "Best available" },
-    ...(spec.allowOff ? [{ value: "off", label: "Off", description: "Don’t generate images" }] : []),
-  ];
+  // Show the effective default without writing a preference until the editor picks or tunes a model.
+  const activeKey = value === "auto" && chosen
+    ? listenerKey(generating ? { agent: chosen.agent } : chosen)
+    : picked ?? value;
+  const pickerValue = generating ? activeKey : activeKey.replace(/:default$/, ":");
+  const leadingOptions: readonly ModelPickerSpecialOption[] = spec.allowOff
+    ? [{ value: "off", label: "Off", description: "Don’t generate images" }]
+    : [];
   const triggerLabel = value === "auto"
     ? (chosen ? nameOf(chosen) : status === "loading" ? "…" : "None")
     : value === "off" ? "Off" : undefined;
-  const triggerTitle = value === "auto"
-    ? (chosen ? `Automatic · ${nameOf(chosen)}` : "Automatic")
-    : missing ? `${pickedName} (${missingStatus})` : undefined;
+  const triggerTitle = missing ? `${pickedName} (${missingStatus})` : undefined;
   const triggerAgent = value === "off"
     ? null
     : ((chosen?.agent ?? (missing && picked ? savedAgent(picked) : undefined)) as AgentId | undefined) ?? null;
@@ -167,6 +167,7 @@ function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: He
           id={spec.selectId}
           label={spec.selectLabel}
           value={pickerValue}
+          allowReselect={value === "auto"}
           effort={tuning?.effort}
           serviceTier={tuning?.serviceTier}
           choices={choices}
@@ -179,7 +180,7 @@ function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: He
           muted={value === "off" || (!missing && !chosen)}
           warn={missing}
           onChange={({ model, ...options }) => {
-            if (model === "auto" || (spec.allowOff && model === "off")) return void choose(model);
+            if (spec.allowOff && model === "off") return void choose(model);
             const choice = choices.find(c => c.key === model);
             if (!choice) return;
             // Tuning a previously saved session must not switch it to a different one.
