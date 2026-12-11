@@ -15,9 +15,9 @@ it("starts and keeps choices for the session when the window's storage can't be 
   expect(ui).toMatchObject({ agent: { agent: "claude" }, savedDrafts: {} });
   ui.setAgent({ agent: "codex", model: "gpt-6.1-sol" });
   expect(useUiStore.getState().agent).toEqual({ agent: "codex", model: "gpt-6.1-sol" });
-  expect(ui.showReviewBar).toBe(true);
-  ui.setShowReviewBar(false);
-  expect(useUiStore.getState().showReviewBar).toBe(false);
+  expect(ui.showReviewBar).toBe(false);
+  ui.setShowReviewBar(true);
+  expect(useUiStore.getState().showReviewBar).toBe(true);
   expect(ui.reviewBarAssetColor).toBe("#99999f");
   ui.setReviewBarAssetColor("#89d2aa");
   expect(useUiStore.getState().reviewBarAssetColor).toBe("#89d2aa");
@@ -29,11 +29,12 @@ it("restores the review bar preferences on launch and falls back to gray for an 
   localStorage.setItem(key, "#ff0000");
   try {
     const { useUiStore } = await import("./ui");
-    expect(useUiStore.getState().reviewBarAssetColor).toBe("#99999f");
+    expect(useUiStore.getState()).toMatchObject({ showReviewBar: false, reviewBarAssetColor: "#99999f" });
+    useUiStore.getState().setShowReviewBar(true);
     useUiStore.getState().setReviewBarAssetColor("#bd9ee5");
     vi.resetModules();
     const saved = await import("./ui");
-    expect(saved.useUiStore.getState().reviewBarAssetColor).toBe("#bd9ee5");
+    expect(saved.useUiStore.getState()).toMatchObject({ showReviewBar: true, reviewBarAssetColor: "#bd9ee5" });
     saved.useUiStore.getState().setReviewBarAssetColor("#8ab8ed");
     saved.useUiStore.getState().setShowReviewBar(false);
     vi.resetModules();

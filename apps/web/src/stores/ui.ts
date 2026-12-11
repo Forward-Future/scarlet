@@ -378,7 +378,7 @@ export const useUiStore = create<UiState>((set, get) => ({
     set({ skillSuggestionsDismissed: true });
   },
 
-  showReviewBar: (() => { try { return localStorage.getItem(SHOW_REVIEW_BAR_KEY) !== "0"; } catch { return true; } })(),
+  showReviewBar: (() => { try { return localStorage.getItem(SHOW_REVIEW_BAR_KEY) === "1"; } catch { return false; } })(),
   setShowReviewBar: showReviewBar => {
     try { localStorage.setItem(SHOW_REVIEW_BAR_KEY, showReviewBar ? "1" : "0"); } catch { /* Keep it for this session. */ }
     set({ showReviewBar });

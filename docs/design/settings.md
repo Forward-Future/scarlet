@@ -10,7 +10,7 @@ Search settings sits under the Settings title in the sidebar. ⌘F on Mac or Ctr
 
 Settings → General → Interface zoom (2026-12-11) shows the current size between − and +, with Reset beside it. Scarlet remembers the size on this computer. The same actions appear in Shortcuts and keyboard help.
 
-Settings → General → Review bar starts on. The editor can hide it or choose the color of the line marking motion graphics, B-roll and other assets. The choices are Gray (default), Lavender, Sage and Sky. An existing color choice is kept. Hiding the bar hides the color picker and keeps the chosen color. Both preferences stay on this computer.
+Settings → General → Review bar starts off (2026-12-11). The editor can turn it on and choose the color of the line marking motion graphics, B-roll and other assets. The choices are Gray (default), Lavender, Sage and Sky. An existing color choice is kept. Hiding the bar hides the color picker and keeps the chosen color. Both preferences stay on this computer.
 
 Settings → General → Prompt suggestions is on by default. Turn it off to stop suggestions after Scarlet replies. Tab puts a suggestion in the message box for review. Typing dismisses it.
 
