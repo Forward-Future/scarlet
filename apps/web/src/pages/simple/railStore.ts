@@ -87,8 +87,8 @@ export interface RailRow {
   workingTaskIds?: readonly string[];
   /** Root run ID of the active task in Working, so TimelineWorking can scroll and flash this row. */
   workingRunId?: string;
-  /** Fallback start timestamp for a Working row before a server task exists (e.g. optimistic Sending…). */
-  workingSince?: string;
+  /** A revision in flight has no task yet. Its previous edit’s clock belongs to a different request. */
+  sendingRevision?: boolean;
   /** True when the row's pending work came from a card button (Add / Reject) rather than a typed chat message. */
   isCardAction?: boolean;
   /** Decision label shown in Done ("Kept", "Done", "Rejected"). */
@@ -817,7 +817,6 @@ export class RailStore {
   private viewSignatures = new Map<string, string>();
   private linger = new ReviewLinger();
   private sendingRevision?: string;
-  private sendingSince?: string;
   private prevHeldKeys = new Set<string>();
   /** The rows that have just arrived, each with the rows that arrived with it: those share one timer, so their flag clears in one change. */
   private arrived = new Map<string, { keys: Set<string>; timer?: ReturnType<typeof setTimeout> }>();
@@ -846,7 +845,6 @@ export class RailStore {
   /** A submitted revision moves to Working immediately, even while queued. */
   setRevisionDisplay(sending?: string) {
     if (this.sendingRevision === sending) return;
-    this.sendingSince = sending ? new Date().toISOString() : undefined;
     this.sendingRevision = sending;
     this.cachedView = undefined;
   }
@@ -1009,7 +1007,7 @@ export class RailStore {
     // If sending fails the original edit (including its review state) is still intact.
     const displayed = sending ? rows?.map((row): UnifiedRailRow => row.key !== sending || row.place === "working" ? row : {
       ...row, place: "working", section: "working", pending: true, busy: true, workingStatus: "Sending…",
-      workingSince: this.sendingSince,
+      sendingRevision: true,
       decided: false, decision: undefined, needs: false, asks: false, workingTaskIds: undefined,
     }) : rows;
     return (this.cachedView = buildUnifiedRail(this.infos, {

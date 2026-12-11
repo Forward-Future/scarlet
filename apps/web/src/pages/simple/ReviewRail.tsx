@@ -139,7 +139,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
       const work = section === "working" ? <>
         <WorkingElapsed taskIds={active ? [active.id] : undefined} tasks={r.thread.tasks}
           change={active ? undefined : r.thread.latest} since={active ? undefined : (r.thread.updatedAt || r.thread.createdAt)}
-          paused={paused} active={open.working && !hidden} trailingDot />
+          active={open.working && !hidden} trailingDot />
         <WorkingText active={busy} className="review-work-step">{active && busy
           ? <WorkingStep onDelay={paused ? undefined : onDelay} task={active} thread={r.thread} callTime={conversations.callTime} />
           : busy ? "Working…" : paused ? "Paused" : "Queued"}</WorkingText>
@@ -317,9 +317,8 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, sele
                     <span className="review-poster-time">{rowTime}</span>
                     <span className="review-work-dot" aria-hidden="true">·</span>
                   </>}
-                  <WorkingElapsed taskIds={row.workingTaskIds} runId={row.workingRunId} tasks={thread?.tasks}
-                    change={!row.workingTaskIds?.length ? thread?.latest : undefined} since={row.workingSince}
-                    paused={paused} active={expanded && !hidden} trailingDot />
+                  {!row.sendingRevision && <WorkingElapsed taskIds={row.workingTaskIds} runId={row.workingRunId} tasks={thread?.tasks}
+                    change={!row.workingTaskIds?.length ? thread?.latest : undefined} active={expanded && !hidden} trailingDot />}
                   <WorkingText active={row.busy && !row.asks} className="review-work-step">{activeTask && thread
                     ? <WorkingStep onDelay={paused ? undefined : onDelay} task={activeTask} thread={thread} callTime={conversations.callTime} />
                     : row.decision ?? statusWord ?? (row.busy ? "Working…" : paused ? "Paused" : "Queued")}</WorkingText>

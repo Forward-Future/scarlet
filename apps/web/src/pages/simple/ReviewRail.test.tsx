@@ -557,7 +557,45 @@ it("keeps a loaded poster mounted across version updates and recovers after a fa
   }
 });
 
-it("shows live elapsed time on working edits, sums resumed attempts, freezes when paused, and updates the hover tooltip", async () => {
+it("starts a conversation timer on the first claim and never counts time in the queue", async () => {
+  const store = new RailStore();
+  const queued = Task.parse({
+    id: "waiting", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Check the outro",
+    createdBy: { type: "human", name: "Editor" }, state: "queued", createdAt: new Date(Date.now() - 30_000).toISOString(),
+  });
+  const display = async (task: Task) => {
+    const thread = buildThreads({ changes: [], tasks: [task], notes: [] })[0]!;
+    const conversations = emptyConversations({ rows: [{ thread, section: "working" }] });
+    await act(async () => root.render(<ReviewRail projectId={PRJ} store={store} conversations={conversations}
+      open={{ working: true, done: false }} onOpen={vi.fn()} />));
+  };
+  const tick = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+  const elapsed = () => container.querySelector(".conversation-row .review-work-elapsed-time")?.textContent;
+  try {
+    await display(queued);
+    tick(8000);
+    expect(container.querySelector(".conversation-row .review-work-step")?.textContent).toBe("Queued");
+    expect(container.querySelector(".conversation-row .review-work-elapsed")).toBeNull();
+    await display({ ...queued, state: "claimed" });
+    expect(elapsed()).toBeUndefined();
+    const startedAt = new Date().toISOString();
+    await display({ ...queued, state: "claimed", startedAt, workedMs: 0 });
+    expect(elapsed()).toBe("0s");
+    await display({ ...queued, state: "running", startedAt, workedMs: 0 });
+    tick(3000);
+    expect(elapsed()).toBe("3s");
+    await display({ ...queued, startedAt, workedMs: 3000 });
+    tick(6000);
+    expect(elapsed()).toBe("3s");
+    await display({ ...queued, state: "running", startedAt: new Date().toISOString(), workedMs: 3000 });
+    tick(2000);
+    expect(elapsed()).toBe("5s");
+  } finally {
+    store.dispose();
+  }
+});
+
+it("shows only elapsed work on edits, sums resumed attempts and freezes when paused", async () => {
   const { readFileSync } = await import("node:fs");
   const conversationsCss = readFileSync(`${import.meta.dirname}/conversations.css`, "utf8");
   const simpleCss = readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8");
@@ -579,7 +617,7 @@ it("shows live elapsed time on working edits, sums resumed attempts, freezes whe
   const activeAttempt = makeTask("task_run1_b", { state: "running", resumeRootId: "task_run1_a", workedMs: 0, startedAt: new Date(now - 3000).toISOString() });
   // Run 2: paused/re-queued after working 45s -> shows frozen 45s, does not tick.
   const pausedTask = makeTask("task_paused", { state: "queued", workedMs: 45_000, startedAt: new Date(now - 50_000).toISOString() });
-  // Run 3: freshly queued, waiting since 10s ago -> ticks wait time since createdAt.
+  // Run 3: freshly queued, waiting since 10s ago -> no timer until work begins.
   const queuedTask = makeTask("task_queued", { state: "queued", createdAt: new Date(now - 10_000).toISOString() });
   // Run 4: working conversation without an edit row (ConversationButton) with an active task.
   const convTask = makeTask("task_conv", { instruction: "Trim the outro", state: "running", workedMs: 0, startedAt: new Date(now - 75_000).toISOString() });
@@ -665,7 +703,7 @@ it("shows live elapsed time on working edits, sums resumed attempts, freezes whe
     ));
     expect(elapsedText(`li[data-run="${prevAttempt.id}"]`)).toBe("17s");
     expect(elapsedText(`li[data-run="${pausedTask.id}"]`)).toBe("45s");
-    expect(elapsedText(`li[data-run="${queuedTask.id}"]`)).toBe("15s");
+    expect(elapsedText(`li[data-run="${queuedTask.id}"]`)).toBeNull();
     expect(convElapsed("Trim the outro")).toBe("1m 20s");
     expect(convElapsed("Alternate: open on the hook")).toBe("1h 50m");
     expect(convElapsed("Render lower-third")).toBe("39s");
@@ -680,7 +718,7 @@ it("shows live elapsed time on working edits, sums resumed attempts, freezes whe
     expect(container.querySelector(`li[data-run="${queuedTask.id}"] .review-poster-shimmer`)).toBeNull();
     expect(container.querySelector(`li[data-run="${pausedTask.id}"] .review-work-step.working-text`)).toBeNull();
     expect([...container.querySelectorAll(`li[data-run="${queuedTask.id}"] .review-work-line > *`)].map(el => el.className))
-      .toEqual(["review-poster-time", "review-work-dot", "review-work-elapsed", "review-work-step"]);
+      .toEqual(["review-poster-time", "review-work-dot", "review-work-step"]);
     const convRow = [...container.querySelectorAll<HTMLButtonElement>(".conversation-row")]
       .find(b => b.querySelector(".conversation-label > span")?.textContent === "Trim the outro")!;
     expect(convRow.querySelector(".review-poster.is-working .review-poster-shimmer")).not.toBeNull();
@@ -701,7 +739,7 @@ it("shows live elapsed time on working edits, sums resumed attempts, freezes whe
 
     await act(async () => { vi.advanceTimersByTime(3000); });
     expect(elapsedText(`li[data-run="${prevAttempt.id}"]`)).toBe("20s");
-    expect(elapsedText(`li[data-run="${queuedTask.id}"]`)).toBe("18s");
+    expect(elapsedText(`li[data-run="${queuedTask.id}"]`)).toBeNull();
     expect(convElapsed("Trim the outro")).toBe("1m 23s");
     expect(convElapsed("Render lower-third")).toBe("42s");
     expect(elapsedText(`li[data-run="${pausedTask.id}"]`)).toBe("45s");

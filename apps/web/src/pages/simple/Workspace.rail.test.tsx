@@ -866,6 +866,7 @@ describe("the workspace and its column of edits", () => {
       expect(working()).toBeNull();
       await click(".composer-send");
       expect(working()?.textContent).toContain("Sending…");
+      expect(working()?.querySelector(".review-work-elapsed")).toBeNull();
       expect(container.querySelector(origin + " button.simple-edit")).toBeNull();
       await act(async () => fail(new Error("Disconnected")));
       expect(working()).toBeNull();
@@ -874,6 +875,7 @@ describe("the workspace and its column of edits", () => {
       await click(".composer-send");
       expect(working()?.textContent).toContain("Opening");
       expect(working()?.textContent).not.toContain("Sending…");
+      expect(working()?.querySelector(".review-work-elapsed")).toBeNull();
       expect(working()?.closest("[data-working]")?.getAttribute("data-working")).toBe("pending");
       expect(container.querySelector(origin + " button.simple-edit")).toBeNull();
     } finally {
@@ -3554,7 +3556,7 @@ describe("the workspace and its column of edits", () => {
       ])).toEqual([
         [add0.id, "0:01", "Online payment checkout", "Looking through your edits", true, true],
         [add1.id, "0:06", "A plain message and its scrambled text", "Working on motion graphics", true, true],
-        [add2.id, "0:11", "Public key exchange diagram", "Waiting for an agent", false, true],
+        [add2.id, "0:11", "Public key exchange diagram", "Waiting for an agent", false, false],
       ]);
 
       // Clicking "Scarlet is editing" under the timeline highlights the active Working row inside the Edits column.
