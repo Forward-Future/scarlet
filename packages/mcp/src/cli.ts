@@ -47,6 +47,27 @@ export function readTokenFile(path: string): string {
   } finally { closeSync(fd); }
 }
 
+/** One script command gets the same tool schemas, validation and permissions as a standalone MCP client. */
+export async function withStandaloneTools<T>(workspace: ScarletClient, projectId: string | undefined,
+  run: (client: import("@modelcontextprotocol/sdk/client/index.js").Client) => Promise<T>): Promise<T> {
+  const [{ Client }, { InMemoryTransport }] = await Promise.all([
+    import("@modelcontextprotocol/sdk/client/index.js"), import("@modelcontextprotocol/sdk/inMemory.js"),
+  ]);
+  const server = createScarletMcpServer(workspace, {
+    projectId, allowProjectSwitch: true,
+    author: { type: "agent", id: "scarlet-cli", name: "Scarlet CLI" },
+  });
+  const [local, remote] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "scarlet-cli", version: "1" });
+  try {
+    await server.connect(remote);
+    await client.connect(local);
+    return await run(client);
+  } finally {
+    await Promise.allSettled([client.close(), server.close()]);
+  }
+}
+
 export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): CliOptions {
   const flags: Record<string, string> = {};
   for (let i = 0; i < argv.length; i++) {
