@@ -466,9 +466,39 @@ it("runs whole-video requests that change different parts of the video at once",
   expect(held({ layers: ["sound"] }, task("unsorted", "running", 0))).toBe("whole-video");
   // Asked to cut dialogue, it moves footage whatever it was sorted as.
   expect(held({ layers: ["sound"] }, task("pass", "running", 0, { layers: ["captions"], dialogueOperation: "first-cut" }))).toBe("whole-video");
-  // A reply follows on from its conversation, and a question may change what its request does.
+  // A reply follows on from its conversation.
   expect(held({ layers: ["sound"], threadId: "captions" })).toBe("whole-video");
-  // Held by a question, it waits for the editor's answer rather than for a run Scarlet is working on.
-  const asked = { ...captions, state: "waiting_for_user" as const }, behind = task("next", "queued", 2, { layers: ["sound"] });
-  expect(queueWait(behind, [asked, behind], [])).toEqual({ kind: "question", task: asked });
+  const asked = { ...captions, state: "waiting_for_user" as const };
+  expect(queueWait(music, [asked, music], [])).toBeUndefined();
+  for (const context of [{}, { layers: [] }, { layers: ["captions", "sound"] }, { layers: ["footage"] },
+    { layers: ["sound"], threadId: asked.id }, { layers: ["sound"], dialogueOperation: "first-cut" }] satisfies Task["context"][]) {
+    const behind = task("next", "queued", 2, context);
+    expect(queueWait(behind, [asked, behind], [])).toEqual({ kind: "question", task: asked });
+  }
+});
+
+it("keeps the queue order and review gates around an independent request during a question", () => {
+  const asked = task("asked", "waiting_for_user", 0, { layers: ["captions"] });
+  const prior = task("prior", "queued", 1, { layers: ["captions", "sound"] });
+  const music = task("music", "queued", 2, { layers: ["sound"] });
+  const titles = task("titles", "queued", 3, { layers: ["graphics"] });
+  const queue = projectQueue([asked, prior, music, titles], []);
+  expect(queue.wait(prior)).toEqual({ kind: "question", task: asked });
+  expect(queue.wait(music)).toEqual({ kind: "ahead", count: 1 });
+  expect(queue.wait(titles)).toBeUndefined();
+  expect(queue.ordered()).toEqual([titles, prior, music]);
+  const pass = task("pass", "done", 0);
+  expect(queueWait(titles, [pass, asked, titles], [review])).toEqual({ kind: "review", change: review });
+});
+
+it("requires separate known layers and no overlapping saves beside a whole-video question", () => {
+  const asked = task("asked", "waiting_for_user", 0, { layers: ["graphics"] });
+  const spot = task("spot", "queued", 1, { time: 50, layers: ["sound"] });
+  expect(queueWait(spot, [asked, spot], [])).toBeUndefined();
+  for (const layers of [undefined, [], ["graphics"], ["footage"]] satisfies Task["context"]["layers"][]) {
+    const other = task("other", "queued", 1, { time: 50, layers });
+    expect(queueWait(other, [asked, other], [])).toEqual({ kind: "question", task: asked });
+  }
+  const overlap = { id: "overlay", taskId: asked.id, ranges: [{ start: 50, end: 52 }] } as Change;
+  expect(queueWait(spot, [asked, spot], [overlap])).toEqual({ kind: "question", task: asked });
 });

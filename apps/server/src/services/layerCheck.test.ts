@@ -122,6 +122,60 @@ it("reads a reworded request again and drops the check of one that is over", () 
   expect(checkOf(captions).state).toBe("cancelled");
 });
 
+it.each(["whole", "asking spot", "queued spot"])("checks a new request behind a question and rechecks admission on answer (%s)", kind => {
+  ctx.repos.settings.update({ learningChecks: false });
+  const captions = ask("Add captions", kind === "asking spot" ? { time: 12 } : {});
+  appendTaskEvent(ctx, next()!, { type: "question", text: "Add the sound effect too?" });
+  const music = ask("Add music", kind === "queued spot" ? { time: 20 } : {});
+  expect(next()).toBeNull();
+  expect(checks().map(c => c.context.checksTaskId).sort()).toEqual([captions.id, music.id].sort());
+  answer(captions, "captions");
+  expect(next()).toBeNull();
+  answer(music, "sound");
+  const mixing = next()!;
+  expect(mixing.id).toBe(music.id);
+  const waiting = ctx.repos.tasks.get(captions.id)!;
+  expect(waiting.state).toBe("waiting_for_user");
+  appendTaskEvent(ctx, waiting, { type: "answer", text: "Yes" });
+  expect(layersOf(captions)).toEqual([]);
+  expect(next()).toBeNull();
+  expect(checks()).toHaveLength(2);
+  completeTask(ctx, mixing, { state: "done" });
+  expect(next()?.id).toBe(captions.id);
+});
+
+it("cancels a spot's unfinished layer check on answer and never reuses its original words", () => {
+  const spot = ask("Add captions here", { time: 12 });
+  appendTaskEvent(ctx, next()!, { type: "question", text: "Add sound too?" });
+  const music = ask("Add music");
+  expect(next()).toBeNull();
+  const checking = claimTask(ctx, host, checkOf(spot).id)!;
+  appendTaskEvent(ctx, ctx.repos.tasks.get(spot.id)!, { type: "answer", text: "Yes" });
+  expect(ctx.repos.tasks.get(checking.id)?.state).toBe("cancelled");
+  expect(layersOf(spot)).toEqual([]);
+  answer(music, "sound");
+  expect(next()?.id).toBe(spot.id);
+  expect(next()).toBeNull();
+  expect(checks()).toHaveLength(2);
+});
+
+it("keeps a paused project idle and a question blocking uncertain or conflicting requests", () => {
+  const first = ask("Add captions");
+  appendTaskEvent(ctx, next()!, { type: "question", text: "Which language?" });
+  const other = ask("Style the captions");
+  const unknown = ask("Polish the intro");
+  ctx.db.prepare("UPDATE projects SET editing_paused = 1 WHERE id = ?").run(projectId);
+  expect(next()).toBeNull();
+  expect(checks()).toHaveLength(0);
+  ctx.db.prepare("UPDATE projects SET editing_paused = 0 WHERE id = ?").run(projectId);
+  expect(next()).toBeNull();
+  answer(first, "captions");
+  answer(other, "captions");
+  answer(unknown, "Maybe sound");
+  expect(next()).toBeNull();
+  expect(checks()).toHaveLength(3);
+});
+
 it("does not resume an answered request beside a whole-video edit based only on its original words", () => {
   const [captions, music] = pair("Add captions", "Mix the music");
   answer(captions, "captions");

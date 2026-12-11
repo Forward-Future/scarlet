@@ -169,7 +169,7 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
       const blocker = queue.blocker(candidate);
       if (blocker) {
         logBlocked(row, blocker.reason, blocker.id);
-        if (blocker.reason === "active_run" || blocker.reason === "earlier_request") takingTurns.add(queue);
+        if (blocker.reason !== "review") takingTurns.add(queue);
         continue;
       }
     }

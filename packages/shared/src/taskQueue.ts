@@ -264,13 +264,13 @@ function wholeVideoConflictsWithSpot<T extends QueueTask, C extends QueueChange>
 const cutsDialogue = (task: Pick<QueueTask, "context">) => (task.context.dialogueOperation ?? "none") !== "none";
 
 /**
- * Two requests about the whole video that change different parts of it, such as captions and music. Their saves are
+ * Two requests known to change different parts of the video, such as captions and music. Their saves are
  * merged (`mergeSave`). Footage is everyone's: a request that may cut it runs alone.
  */
 function differentLayers(a: QueueTask, b: QueueTask): boolean {
   const [ours, theirs] = [a.context.layers, b.context.layers];
   return !!ours?.length && !!theirs?.length && !ours.some(layer => theirs.includes(layer))
-    && [a, b].every(t => t.state !== "waiting_for_user" && !t.context.layers!.includes("footage") && !cutsDialogue(t));
+    && [a, b].every(t => !t.context.layers!.includes("footage") && !cutsDialogue(t));
 }
 
 /**
@@ -316,20 +316,27 @@ function takeTurns<T extends QueueTask, C extends QueueChange>(
   }
   const [spotTask, spotRange, whole] = aSpot !== undefined ? [a, aSpot, b] : [b, bSpot!, a];
   if (sameThread) return "same-thread";
-  if (spotTask.state === "waiting_for_user" || whole.state === "waiting_for_user") return "whole-video";
+  // During a question, a spot alone isn't proof of independence from a whole-video request.
+  // Keep checking the pair after an answer invalidates its earlier layer result.
+  const asking = spotTask.state === "waiting_for_user" || whole.state === "waiting_for_user";
+  if ((asking || (spotTask.context.layers && whole.context.layers)) && !differentLayers(spotTask, whole)) return "whole-video";
   return wholeVideoConflictsWithSpot(whole, spotRange, tasksById, changes, changeById, mapSpot) ? "whole-video" : undefined;
 }
 
-/**
- * The requests whose words decide whether they run at once and haven't been read for it: about the whole video, not
- * known to cut it, with another like it in another conversation on the same version.
- */
+/** Check whole-video pairs, plus a spot paired with a whole-video request across a pending question.
+ *  Two spots already take turns by their locations. A failed check or a known cut cannot prove independence. */
 export function requestsToSort<T extends QueueTask>(tasks: readonly T[]): T[] {
-  const whole = tasks.filter(task => editsVideo(task) && PENDING_STATES.has(task.state) && !cutsDialogue(task)
-    && requestTargetKey(task) === undefined && !locatedSpot(task)
+  const eligible = tasks.filter(task => editsVideo(task) && PENDING_STATES.has(task.state) && !cutsDialogue(task)
+    && requestTargetKey(task) === undefined
     && (!task.context.layers || (task.context.layers.length > 0 && !task.context.layers.includes("footage"))));
-  return whole.filter(task => !task.context.layers && whole.some(other => other.projectId === task.projectId
-    && (other.context.branch ?? "main") === (task.context.branch ?? "main") && threadOfRequest(other) !== threadOfRequest(task)));
+  const spots = new Set(eligible.filter(task => locatedSpot(task)));
+  return eligible.filter(task => !task.context.layers && eligible.some(other => {
+    if (other.projectId !== task.projectId || (other.context.branch ?? "main") !== (task.context.branch ?? "main")
+      || threadOfRequest(other) === threadOfRequest(task)) return false;
+    if (!spots.has(task) && !spots.has(other)) return true;
+    return spots.has(task) !== spots.has(other)
+      && ((task.state === "waiting_for_user" && other.state === "queued") || (other.state === "waiting_for_user" && task.state === "queued"));
+  }));
 }
 
 /** The thread a request belongs to; a resumed run keeps its first run's thread. */

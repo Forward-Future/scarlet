@@ -20,7 +20,6 @@ import {
   splitAgentTarget,
   taskDialogueOperation,
   TaskPlan,
-  taskSpotRange,
   type CompleteTaskRequest,
   type Task,
   type TaskEvent,
@@ -342,8 +341,8 @@ export function appendTaskEvent(ctx: Ctx, task: Task, ev: TaskEvent): { task: Ta
       ...(operation && operation !== taskDialogueOperation(task) && { context: { ...task.context, dialogueOperation: operation, dialogueRange: undefined }, repeatAudit: undefined }),
       ...(task.cutConflict && { cutConflict: { ...task.cutConflict, answered: true, retried: undefined } }) };
     // A layer check sees only the original request. An answer can broaden it, so those words alone can no
-    // longer establish that another whole-video edit is independent. Keep any known restriction on moving footage.
-    if (editsDialogue(task.kind) && !requestTargetKey(task) && !taskSpotRange(task)) {
+    // longer establish that another edit is independent. Keep any known restriction on moving footage.
+    if (editsDialogue(task.kind) && !requestTargetKey(task)) {
       for (const check of openChecks(ctx, task, "layer_check")) cancelTask(ctx, check);
       if (!next.context.layers?.includes("footage")) next.context = { ...next.context, layers: [] };
     }
