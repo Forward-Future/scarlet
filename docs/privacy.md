@@ -37,7 +37,7 @@ Scarlet releases send usage reports to PostHog in the US by default. A random in
 
 Turn off **Send usage reports** in **Settings → About** to stop reporting. If you turn it back on, Scarlet uses a new ID. [See the full list of events](telemetry.md).
 
-Problem reports are separate. Scarlet sends one only when you ask. You can leave out diagnostic logs and the installation ID by unchecking **Include diagnostic logs**. [See what a problem report contains](telemetry.md#problem-reports).
+Problem reports are separate. Scarlet sends one only when you ask. You can leave out diagnostic logs and the installation ID by unchecking **Include diagnostic logs**. The team automatically creates a public GitHub issue with a rewritten summary of the problem, the app version and operating system. Your original message, attachments, follow-up notes, report reference and diagnostic logs stay private. [See what a problem report contains](telemetry.md#problem-reports).
 
 ## Contact
 

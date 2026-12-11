@@ -2305,6 +2305,15 @@ describe("media_frame", () => {
 });
 
 describe("task events", () => {
+  it("does not pause an edit for an empty question and asks for a readable decision", async () => {
+    const question = (await client.listTools()).tools.find(t => t.name === "task_question");
+    expect(question?.description).toContain("one short, plain question");
+    expect(question?.description).toContain("Finish independent work first");
+    const blank = await client.callTool({ name: "task_question", arguments: { text: "  \n  " } }) as CallToolResult;
+    expect(blank.isError).toBe(true);
+    expect(mock.state.events.some(event => event.type === "question")).toBe(false);
+  });
+
   it("task_log and task_question post events and tell the agent to stop", async () => {
     await client.callTool({ name: "task_log", arguments: { text: "reading transcript" } });
     // A label of three words is refused with what to send instead, not just "Invalid".

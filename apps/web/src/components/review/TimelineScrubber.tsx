@@ -21,7 +21,7 @@ import type { ProgressFocus } from "../player/SimpleProgress";
 import type { ShownStrip } from "./shownStills";
 import { HeldStillsContext, MediaLanes, stripUrl, type FrameAt, type HeldStills, type PreviewStrip } from "./TimelineFilmstrip";
 import { bandLabel, dotState, gapAt, gapLabel, isPill, LANDING_PLAYS, layoutMarks, MARK_GAP, nearestMark, ZOOM_STEPS, type MarkLayout, type TimelineDot, type TimelineGap } from "./timelineMarkerLayout";
-import { TimelineClock, TimelineSlider } from "./TimelineSlider";
+import { grabsPlayhead, TimelineClock, TimelineSlider } from "./TimelineSlider";
 
 export { gapAt };
 export type { CutAdjustOptions, TimelineDot, TimelineGap };
@@ -587,9 +587,10 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
         const box = e.currentTarget.getBoundingClientRect();
         const ruler = e.currentTarget.querySelector<HTMLElement>(".timeline-lanes")?.offsetTop ?? 0;
         const onRuler = !!(e.target as Element).closest(".timeline-range-zone") || (ruler > 0 && box.height > 0 && e.clientY - box.top < ruler);
-        // A modified press works anywhere. The ruler still accepts a plain drag.
+        // A plain drag on the playhead scrubs, even where it overlaps the ruler. The modifier still marks anywhere.
         const addTime = onAddTime && holdsModifier(e, markTimeRange);
-        if (onRange && (onRuler || addTime) && marking.begin(e, addTime ? "addTime" : "seek")) return;
+        if (onRange && (addTime || (onRuler && !grabsPlayhead(e.currentTarget, e.clientX, e.clientY)))
+            && marking.begin(e, addTime ? "addTime" : "seek")) return;
         const hitGap = !onRuler && interactiveGaps.length
           ? (box.width > 0 ? gapAt(interactiveGaps, from, span, box.width, e.clientX - box.left) : undefined) ?? directGap : undefined;
         if (hitGap?.skipped && onGap && (!hitGap.open || hitGap.call)) {

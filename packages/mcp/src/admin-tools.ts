@@ -389,8 +389,8 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
 
   tool(
     "task_question",
-    "Ask the editor a question when you cannot proceed without their decision (which take, what aspect ratio, whether to cut a section). Posting the question pauses the task; STOP working immediately after calling this and end your turn. Scarlet resumes the task with the editor's answer as your next message. Ask only when needed, and make the question specific with the options you see. When the question has two to four clear answers, also give them as choices: the editor answers with one press, or writes their own.",
-    { text: z.string().min(1),
+    "Ask only when the remaining work depends on a decision only the editor can make. Finish independent work first. For an edit that just needs a look, flag it for review and continue. Ask one short, plain question naming what would change. Give two to four short choices when possible. The editor can also write an answer. This pauses your request and can hold up other edits. After posting, STOP immediately and end your turn. Scarlet resumes with the answer as your next message.",
+    { text: z.string().trim().min(1, "Ask one clear question the editor can answer."),
       choices: QuestionChoices.optional().describe("Two to four short answers the editor can pick with one press, each a few words in their language (\"Keep the cold open\", \"Cut it\"). Leave out when the answer is open-ended.") },
     async ({ text: body, choices }) => {
       if (!taskId) {

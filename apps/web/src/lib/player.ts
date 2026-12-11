@@ -5,7 +5,7 @@
  */
 import { intervalCandidates, type TimeRange } from "@scarlet/timeline";
 import { usePlayerStore } from "../stores/player";
-import { awaitingPreviewSeek, isPreparedPreview, isFastStreamSwapping, notifyFastStreamPause, notifyFastStreamPlay, notifyFastStreamScrubStart, notifyFastStreamSeek, seekFile } from "./fastFileStream";
+import { awaitingPreviewSeek, isPreparedPreview, isFastStreamSwapping, notifyFastStreamPause, notifyFastStreamPlay, notifyFastStreamScrubResume, notifyFastStreamScrubStart, notifyFastStreamSeek, seekFile } from "./fastFileStream";
 import type { JoinClock } from "./joinClock";
 import { calledBy, logId, logPlayRefusal, playbackLog } from "./playbackLog";
 
@@ -347,7 +347,10 @@ export function pauseForScrub(gesture: AbortSignal, fps = frameRate()) {
   return (release?: ScrubRelease) => {
     stream?.finishSeek?.();
     if (!release?.marked && owner && (audition ?? passage) === owner) through = true;
-    if (release?.marked ? playing : resume) player.play();
+    if (release?.marked ? playing : resume) {
+      if (video && !borrower) notifyFastStreamScrubResume(video, player.elementTime(usePlayerStore.getState().time));
+      player.play();
+    }
   };
 }
 
@@ -685,7 +688,7 @@ export const player = {
       }
     }
     if (isFastStreamSwapping(el)) {
-      notifyFastStreamPlay(el);
+      notifyFastStreamPlay(el, refused);
       usePlayerStore.getState().setPlaying(true);
       return;
     }
@@ -701,7 +704,7 @@ export const player = {
         pendingPlay = undefined;
         controller.abort();
         if (video !== el) return;
-        if (isFastStreamSwapping(el)) notifyFastStreamPlay(el);
+        if (isFastStreamSwapping(el)) notifyFastStreamPlay(el, refused);
         else void el.play().catch(refused);
       };
       // A queued event for the previous click can outlive its listener.

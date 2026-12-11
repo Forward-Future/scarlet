@@ -106,9 +106,9 @@ export function notifyFastStreamPause(video: HTMLVideoElement | null | undefined
 }
 
 /** Inform the controller that playback was requested while `src` is mid-swap. */
-export function notifyFastStreamPlay(video: HTMLVideoElement | null | undefined) {
+export function notifyFastStreamPlay(video: HTMLVideoElement | null | undefined, refused?: (error: unknown) => void) {
   if (!video) return;
-  controllers.get(video)?.noteExternalPlay();
+  controllers.get(video)?.noteExternalPlay(refused);
 }
 
 /** Inform the controller whether this `<video>` is parked in a hidden standby layer. */
@@ -121,6 +121,11 @@ export function notifyFastStreamParked(video: HTMLVideoElement | null | undefine
 export function notifyFastStreamScrubStart(video: HTMLVideoElement | null | undefined) {
   if (!video) return;
   controllers.get(video)?.noteScrubStart();
+}
+
+/** The final drag position is known. Do not switch sources while the pointer is moving. */
+export function notifyFastStreamScrubResume(video: HTMLVideoElement, time: number) {
+  controllers.get(video)?.noteScrubResume(time);
 }
 
 /** Inform the controller that an explicit seek happened, even while `src` is mid-swap. */
@@ -376,6 +381,7 @@ class FastFileStreamController {
   private parked = false;
   private pausedExternally = false;
   private resumeAfterSwap = false;
+  private resumeRefused?: (error: unknown) => void;
   private generation = 0;
 
   private ms: MediaSource | null = null;
@@ -577,6 +583,7 @@ class FastFileStreamController {
     this.cancelPreparation();
     this.previewUnavailable = false;
     this.directUrl = next;
+    this.resumeRefused = undefined;
     // The caller is changing the underlying media URL; tear down any active fast stream without touching `video.src`.
     this.generation++;
     this.cancelRestoreWait?.();
@@ -587,6 +594,7 @@ class FastFileStreamController {
   setParked(parked: boolean) {
     if (this.disposed || this.parked === parked) return;
     this.parked = parked;
+    this.resumeRefused = undefined;
     if (!parked) { void this.preparePreview(); return; }
     this.cancelPreparation();
     // Standby layers decode out of sight with `parkVideo` on the direct file. If this element was using MSE,
@@ -603,6 +611,7 @@ class FastFileStreamController {
   }
 
   noteExternalPause() {
+    this.resumeRefused = undefined;
     this.pausedExternally = true;
     this.resumeAfterSwap = false;
     // Once the URL has changed, the opening swap still needs its reader. It
@@ -612,15 +621,35 @@ class FastFileStreamController {
     else if (this.state === "mse") this.abortFetch();
   }
 
-  noteExternalPlay() {
+  noteExternalPlay(refused?: (error: unknown) => void) {
     this.pausedExternally = false;
     this.resumeAfterSwap = true;
+    this.resumeRefused = refused;
+  }
+
+  // A deferred Play still belongs to the transport that requested it. The
+  // decoder may reject it without a pause event after the source opens.
+  private playAfterSwap() {
+    const refused = this.resumeRefused, gen = this.generation;
+    this.resumeRefused = undefined;
+    return this.video.play().catch(error => {
+      if (this.generation === gen && !this.pausedExternally) refused?.(error);
+    });
   }
 
   noteScrubStart() {
     if (this.disposed || this.parked || this.preview || this.state !== "mse") return;
     if (this.video.paused) {
       void this.restoreDirect(this.video.currentTime, false);
+    }
+  }
+
+  noteScrubResume(time: number) {
+    // A buffered WebKit seek to zero can report ready and still lose the
+    // opening sound on a quick restart. At the file boundary let the native
+    // file decoder read the AAC lead-in afresh. Above 2× it drops frames.
+    if (time === 0 && this.preview && this.video.paused && this.video.playbackRate <= 2) {
+      void this.restoreDirect(0, false);
     }
   }
 
@@ -912,7 +941,7 @@ class FastFileStreamController {
     if (this.preview) {
       if (soughtDuringSwap !== undefined) this.preview.seek(soughtDuringSwap);
       else this.preview.update(true);
-      if (this.ms === ms && this.resumeAfterSwap && !this.pausedExternally) void v.play().catch(() => {});
+      if (this.ms === ms && this.resumeAfterSwap && !this.pausedExternally) void this.playAfterSwap();
       return;
     }
     if (this.pausedExternally || !this.resumeAfterSwap) {
@@ -922,7 +951,7 @@ class FastFileStreamController {
     }
     // The new source can seek now. Waiting for play() would trap subsequent seeks in
     // pendingSeek after its last read, and an unbuffered target can itself hold up play().
-    void v.play().catch(() => {});
+    void this.playAfterSwap();
     if (soughtDuringSwap !== undefined && !this.bufferedRangeAt(v.currentTime)) {
       void this.restartAt(v.currentTime);
     } else {
@@ -1177,7 +1206,7 @@ class FastFileStreamController {
     }
     if (this.disposed || this.parked || this.generation !== gen) return;
     if (shouldPlay) {
-      await v.play().catch(() => {});
+      await this.playAfterSwap();
       if (this.pausedExternally && !this.disposed && this.generation === gen) v.pause();
     }
   }

@@ -107,6 +107,8 @@ Scarlet sends a problem report only when the editor asks, even if usage reportin
 
 **Include diagnostic logs** starts checked for each report. Beside an error the checkbox reads **Include logs**. With it off, Scarlet omits the page, recent on-screen errors, system report, recent warnings, logs and installation ID. The report keeps the description, selected error, reference, timestamp, report ID, app version, channel, platform and processor architecture. Follow-up details use the same report ID and omit the installation ID too. A ZIP saved after a failed send then contains only `report.txt` with the redacted words, selected error, app version and platform.
 
+The team uses a private process to open a [public GitHub issue](https://github.com/Forward-Future/scarlet/issues) for each new release report. The issue describes the symptoms in fresh words and can include the app version and operating system. If the details cannot be safely summarized, the issue simply asks the team to review the report privately. The original text, logs, report reference, device and project identifiers and follow-up notes stay private. Follow-up notes do not open duplicate issues.
+
 Reports go to the same PostHog project and host as usage reports (`SCARLET_POSTHOG_KEY` and `SCARLET_POSTHOG_HOST` apply). With logs enabled, the `bug.reported` event includes the following fields.
 
 | Property | What it is |

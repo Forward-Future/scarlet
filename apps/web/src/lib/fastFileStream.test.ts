@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { player } from "./player";
+import { pauseForScrub, player } from "./player";
+import { usePlayerStore } from "../stores/player";
 import {
   attachFastFileStream,
   BoxFramer,
@@ -450,6 +451,83 @@ describe("fastFileStream", () => {
       }
       expect(isPreparedPreview(video)).toBe(true);
       expect(fetchMock).toHaveBeenCalledOnce();
+    } finally { close(); }
+  });
+
+  it.each(["resume", "pause", "seek"] as const)("restarts a playing preview from the file's first audio packet after a scrub to zero (%s)", async action => {
+    FakeMediaSource.nextRanges = [[[0, 20]]];
+    const { video, play, direct, close } = swappingVideo(undefined, vi.fn().mockResolvedValueOnce(previewResponse()));
+    try {
+      await settle();
+      video.playbackRate = 1.5;
+      player.play();
+      play.mockClear();
+      const drag = new AbortController();
+      const release = pauseForScrub(drag.signal);
+      player.seek(1.4, true);
+      player.seek(0, true);
+      video.dispatchEvent(new Event("seeked")); // The preview already has the whole video buffered.
+      expect(isPreparedPreview(video)).toBe(true);
+      drag.abort();
+      release();
+      expect(video.src).toBe(direct);
+      expect(player.isPlaying()).toBe(true);
+      expect(play).not.toHaveBeenCalled();
+      if (action === "pause") player.pause();
+      if (action === "seek") player.seek(7);
+      await settle();
+      expect(video.currentTime).toBe(action === "seek" ? 7 : 0);
+      expect(video.playbackRate).toBe(1.5);
+      expect(play).toHaveBeenCalledTimes(action === "pause" ? 0 : 1);
+      expect(video.paused).toBe(action === "pause");
+      expect(isFastStreamSwapping(video)).toBe(false);
+    } finally { close(); }
+  });
+
+  it.each([false, true])("clears Playing after a refused restart unless a newer play took over (retry %s)", async retry => {
+    FakeMediaSource.nextRanges = [[[0, 20]]];
+    const { play, close } = swappingVideo(undefined, vi.fn().mockResolvedValueOnce(previewResponse()));
+    try {
+      await settle();
+      player.play();
+      const drag = new AbortController();
+      const release = pauseForScrub(drag.signal);
+      player.seek(0, true);
+      drag.abort();
+      let refuse!: (error: Error) => void;
+      play.mockImplementationOnce(() => new Promise<void>((_, reject) => { refuse = reject; }));
+      release();
+      await settle();
+      expect(usePlayerStore.getState().playing).toBe(true);
+      if (retry) player.play();
+      refuse(new Error("Playback refused"));
+      await settle();
+      expect(player.isPlaying()).toBe(retry);
+      expect(usePlayerStore.getState().playing).toBe(retry);
+    } finally { close(); }
+  });
+
+  it.each([
+    { paused: true, at: 0, rate: 1 },
+    { paused: false, at: 0.1, rate: 1 },
+    { paused: false, at: 0, rate: 4 },
+  ])("keeps the prepared decoder for other scrub releases ($paused, $at, $rate)", async ({ paused, at, rate }) => {
+    FakeMediaSource.nextRanges = [[[0, 20]]];
+    const { video, close } = swappingVideo(undefined, vi.fn().mockResolvedValueOnce(previewResponse()));
+    try {
+      await settle();
+      video.playbackRate = rate;
+      if (!paused) player.play();
+      const drag = new AbortController();
+      const release = pauseForScrub(drag.signal);
+      player.seek(0, true);
+      if (at) player.seek(at, true);
+      drag.abort();
+      release();
+      expect(isPreparedPreview(video)).toBe(true);
+      expect(video.paused).toBe(paused);
+      expect(video.currentTime).toBe(at);
+      expect(video.playbackRate).toBe(rate);
     } finally { close(); }
   });
 
