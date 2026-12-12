@@ -11,6 +11,7 @@ import * as client from "../../lib/client";
 import { api } from "../../lib/client";
 import { desktop, type HostStatus } from "../../lib/desktop";
 import { player } from "../../lib/player";
+import { PageCovered } from "../../lib/pageVisibility";
 import { flushSaves } from "../../lib/pendingSaves";
 import { flushAppLog, startAppLog, stopAppLog } from "../../lib/appLog";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
@@ -1008,6 +1009,33 @@ it("tells the page once a message has gone out, and not when sending fails", asy
   expect(onSent).toHaveBeenCalledTimes(3);
   expect(container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!.value).toBe("Still there?");
   expect(container.textContent).toContain("Engine unreachable");
+});
+
+it("finishes dictation into the same unsent draft without taking focus from Settings", async () => {
+  let micProps!: ComponentProps<typeof mic.MicButton>;
+  vi.spyOn(mic, "MicButton").mockImplementation(props => { micProps = props; return <></>; });
+  let finish!: (result: { text: string }) => void;
+  vi.spyOn(api, "speechToText").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  const render = (covered: boolean) => act(async () => root.render(<MemoryRouter>
+    <PageCovered.Provider value={covered}><Composer /></PageCovered.Provider>
+    {covered && <input id="settings" />}
+  </MemoryRouter>));
+  await render(false);
+  await type("Trim the intro.");
+  await act(async () => {
+    micProps.onStart?.();
+    micProps.onResult({ blob: new Blob(["voice"]), seconds: 1, mimeType: "audio/mp4" });
+  });
+  await render(true);
+  const settings = container.querySelector<HTMLInputElement>("#settings")!;
+  settings.focus();
+  await act(async () => finish({ text: "Keep the pause." }));
+  expect(document.activeElement).toBe(settings);
+  await render(false);
+  const input = container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!;
+  expect(input.value).toBe("Trim the intro. Keep the pause.");
+  expect(input.selectionStart).toBe(input.value.length);
+  expect(useProjectStore.getState().createTask).not.toHaveBeenCalled();
 });
 
 it("protects live dictation at quit and waits for a retry to put the words in the draft", async () => {

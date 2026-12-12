@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { PageCovered } from "../../lib/pageVisibility";
+import { Fragment, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { mediaPlaying } from "../../lib/hotkeys";
 import { Icon } from "./primitives";
@@ -54,7 +55,8 @@ export function PreferenceSelect<const T extends string | number>({ id, label, o
   const visibleMore = needle ? undefined : more;
   const selected = visibleOptions.findIndex(option => option.value === value);
   const initialIndex = Math.max(0, selected);
-  const unavailable = disabled || options.length === 0;
+  const covered = useContext(PageCovered);
+  const unavailable = covered || disabled || options.length === 0;
   const open = active !== null && !unavailable;
   // The rows the keys step through: every choice, then `more` when there is one.
   const last = visibleOptions.length - (visibleMore ? 0 : 1);

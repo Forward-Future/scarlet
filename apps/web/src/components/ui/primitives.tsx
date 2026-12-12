@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useId, useRef, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
+import { PageCovered } from "../../lib/pageVisibility";
+import { useContext, useEffect, useLayoutEffect, useId, useRef, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import { errorMessage } from "../../lib/requestError";
 import { ReportLink } from "../shell/ReportLink";
 
@@ -120,6 +121,7 @@ export function DotList({ items, className = "" }: { items: readonly (ReactNode 
  */
 export function DialogSurface({ children, onDismiss, focusSelf, modal = true, dismissOutsideIgnore, className, ...props }: ComponentPropsWithoutRef<"dialog"> & { onDismiss(): void; focusSelf?: boolean; modal?: boolean; dismissOutsideIgnore?: string }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const covered = useContext(PageCovered);
   const dismissRef = useRef(onDismiss);
   dismissRef.current = onDismiss;
   // A press that began inside, such as a text selection dragged past the edge, is not a click on the backdrop.
@@ -130,26 +132,30 @@ export function DialogSurface({ children, onDismiss, focusSelf, modal = true, di
   };
   // Chromium closes a dialog on a second Esc in a row whatever its cancel handler answered, and says so with a toggle.
   // One its owner still shows comes back: left closed, a dialog that stays while its action runs could never be reopened.
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (covered) return;
     const dialog = ref.current!;
     // Checked once the commit is over: a dialog its owner took away is off the page by then.
     const reopen = () => queueMicrotask(() => {
-      if (dialog.isConnected && !dialog.open) {
+      if (dialog.isConnected && !dialog.hidden && !dialog.open) {
         if (modal) dialog.showModal(); else dialog.show();
       }
     });
     for (const type of ["toggle", "close"]) dialog.addEventListener(type, reopen);
     return () => { for (const type of ["toggle", "close"]) dialog.removeEventListener(type, reopen); };
-  }, [modal]);
+  }, [modal, covered]);
+  // A native modal owns focus above even an inert parent. Release the top
+  // layer while covered, keeping the form and its unsaved fields in place.
   useLayoutEffect(() => {
+    if (covered) return;
     const dialog = ref.current!;
     if (modal) dialog.showModal(); else dialog.show();
     const first = focusSelf ? dialog : dialog.querySelector<HTMLElement>("input:not([type=hidden]), textarea, select, button:not([data-close])");
     first?.focus();
     return () => dialog.close();
-  }, [modal]);
+  }, [modal, covered]);
   useEffect(() => {
-    if (modal) return;
+    if (modal || covered) return;
     const dialog = ref.current!;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
@@ -176,9 +182,9 @@ export function DialogSurface({ children, onDismiss, focusSelf, modal = true, di
       window.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("pointerdown", onPointerDown, true);
     };
-  }, [modal, dismissOutsideIgnore]);
+  }, [modal, covered, dismissOutsideIgnore]);
   return (
-    <dialog {...props} ref={ref} className={modal ? className : [className, "is-non-modal"].filter(Boolean).join(" ")} tabIndex={focusSelf ? -1 : undefined} onCancel={(e) => {
+    <dialog {...props} hidden={covered || props.hidden} ref={ref} className={modal ? className : [className, "is-non-modal"].filter(Boolean).join(" ")} tabIndex={focusSelf ? -1 : undefined} onCancel={(e) => {
       if (e.target !== e.currentTarget) return;
       e.preventDefault();
       e.stopPropagation();

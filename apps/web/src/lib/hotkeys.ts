@@ -1,4 +1,5 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useContext, useEffect, useRef, type RefObject } from "react";
+import { PageCovered } from "./pageVisibility";
 import { keyboardFocused } from "./focusRing";
 import { player } from "./player";
 import { usePlayerStore } from "../stores/player";
@@ -170,11 +171,13 @@ export function isModifiedWorkspaceShortcut(e: KeyboardEvent, owner?: Element | 
 }
 
 export function useHotkeys(onDown: KeyHandler, onUp?: KeyHandler, owner?: RefObject<HTMLElement | null>) {
+  const covered = useContext(PageCovered);
   const down = useRef(onDown);
   const up = useRef(onUp);
   down.current = onDown;
   up.current = onUp;
   useEffect(() => {
+    if (covered) return;
     const d = (e: KeyboardEvent) => {
       if (ignorePageShortcut(e, owner?.current) && !isModifiedWorkspaceShortcut(e, owner?.current)) return;
       down.current(e);
@@ -188,7 +191,7 @@ export function useHotkeys(onDown: KeyHandler, onUp?: KeyHandler, owner?: RefObj
       window.removeEventListener("keydown", d);
       window.removeEventListener("keyup", u);
     };
-  }, [owner]);
+  }, [owner, covered]);
 }
 
 export const COMPARE_KEY = "\\";

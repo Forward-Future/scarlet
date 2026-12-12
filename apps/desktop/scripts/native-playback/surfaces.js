@@ -1,8 +1,10 @@
 // Evaluated in the disposable, muted Scarlet window by macos.py run --measure.
 // Keep route-specific content checks here so a title or a loading shell cannot win a timing.
 (() => {
-  const one = selector => document.querySelector(selector);
-  const all = selector => [...document.querySelectorAll(selector)];
+  // A covered page keeps its layout. Only controls on the current page count.
+  const foreground = selector => `:is(${selector}):not([inert] *)`;
+  const one = selector => document.querySelector(foreground(selector));
+  const all = selector => [...document.querySelectorAll(foreground(selector))];
   const visible = el => !!el?.getClientRects().length;
   const has = selector => visible(one(selector));
   const button = label => all("button,a").find(el =>
@@ -101,9 +103,14 @@
         await close(name, selector);
       }
       await timed("", () => click(".simple-more"), () => has('[role="menuitem"][href="/settings#updates"]'));
+      const timeline = one(".timeline-slider");
+      const picture = one(".watch-monitor video:not([hidden] *)");
       await timed("Updates from project", () => click('[role="menuitem"][href="/settings#updates"]'),
         () => has(".computer-update-row") && has("#changelog-heading"));
       await timed("Back from updates", escape, workspace);
+      if (timeline !== one(".timeline-slider") || (picture && !picture.isConnected)) {
+        throw Error("Returning from Updates rebuilt the editor");
+      }
     }
 
     async function visitLibrary() {

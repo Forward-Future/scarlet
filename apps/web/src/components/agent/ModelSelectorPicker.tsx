@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { usePopupState } from "../../lib/pageVisibility";
 import type { AgentEffort, AgentId, AgentOptionId } from "@scarlet/shared";
 import { isComposing } from "../../lib/hotkeys";
 import { AGENT_LABEL, useHostsStore, type OnlineAgent } from "../../stores/hosts";
@@ -101,7 +102,7 @@ export function ModelSelectorPicker({
   onConfirm,
   onChange,
 }: ModelSelectorPickerProps) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = usePopupState(false);
   const trigger = useRef<HTMLButtonElement>(null);
 
   const activeSpecial = leadingOptions.find((o) => o.value === value);

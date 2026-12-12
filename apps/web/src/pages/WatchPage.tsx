@@ -7,6 +7,7 @@ import { isPlayableMedia, timelineDuration, type Change, type MediaAsset, type T
 import { playbackArrowTime, blurOnPointerClick, handleCutArrow, isComposing, isInEditableElement, matchStepShortcut, useHotkeys } from "../lib/hotkeys";
 import { matchesShortcut } from "../stores/shortcuts";
 import { canPlayOriginal, isPreparingMedia } from "../lib/upload";
+import { PageCovered } from "../lib/pageVisibility";
 import { useImportCount } from "../components/media/UploadDropzone";
 import { pauseForScrub, player, type ScrubRelease } from "../lib/player";
 import { LIVE_AHEAD_GUARD_SECONDS, planLiveEditTransition } from "../lib/liveEditUpdate";
@@ -197,6 +198,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   const videoDuration = usePlayerStore((s) => s.duration);
   const playing = usePlayerStore((s) => s.playing);
   const playbackReady = usePlayerStore((s) => s.playbackReady);
+  const covered = useContext(PageCovered);
   const { id: routeProject } = useParams();
   const [params] = useSearchParams();
   const { hash } = useLocation();
@@ -650,7 +652,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   const bookmarkTime = noteId ? linkedTime : raw !== undefined && Number.isFinite(raw) && raw >= 0 ? raw : params.get("t");
   useEffect(() => {
     // The outgoing tab can still be on screen while its replacement opens.
-    if (routeProject !== undefined && routeProject !== current.id) return;
+    if (covered || (routeProject !== undefined && routeProject !== current.id)) return;
     const t = bookmarkTime;
     if (t == null || !Number.isFinite(Number(t))) return;
     if (draftVersion && !draft && !draftFailed) return;
@@ -673,7 +675,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     next.delete("open");
     next.delete("transcript");
     navigate({ search: next.toString(), hash }, { replace: true });
-  }, [routeProject, current.id, params, hash, navigate, bookmarkTime, draftVersion, draft, draftFailed, cut, tab, comparisonPreview, change, current.project, displayedTimeline, revision]);
+  }, [covered, routeProject, current.id, params, hash, navigate, bookmarkTime, draftVersion, draft, draftFailed, cut, tab, comparisonPreview, change, current.project, displayedTimeline, revision]);
 
   useHotkeys((e) => {
     if (!active) return;
@@ -790,6 +792,12 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
       window.removeEventListener("keydown", escape);
     };
   }, []);
+  // A native full-screen player sits above the whole window, including Settings.
+  useLayoutEffect(() => {
+    if (!covered) return;
+    setExpanded(false);
+    if (stage.current && document.fullscreenElement === stage.current) void document.exitFullscreen().catch(() => {});
+  }, [covered]);
   // Leave full screen whenever the keyboard or voice goes to the message box, which full screen hides.
   useEffect(() => useUiStore.subscribe((state, previous) => {
     if (state.composerFocus > previous.composerFocus || (state.voiceHold && !previous.voiceHold)) {

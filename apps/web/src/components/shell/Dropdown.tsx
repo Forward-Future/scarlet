@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { usePopupState } from "../../lib/pageVisibility";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
@@ -7,7 +8,7 @@ const ENABLED_ITEM = '[role="menuitem"]:not(:disabled)';
 
 /** `description` explains a visual mark. `floating` lets the menu escape a scrolling container. */
 export function Dropdown({ button, children, align = "left", width = 260, label, above = false, description, floating = false, triggerClass, onOpenChange }: { button: ReactNode; children: (close: () => void) => ReactNode; align?: "left" | "right"; width?: number; label: string; above?: boolean; description?: string; floating?: boolean; triggerClass?: string; onOpenChange?: (open: boolean) => void }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = usePopupState(false);
   useEffect(() => {
     if (!open || !onOpenChange) return;
     onOpenChange(true);

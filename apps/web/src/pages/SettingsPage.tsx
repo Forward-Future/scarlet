@@ -35,7 +35,7 @@ import { computerApi, sameComputer } from "../lib/computerApi";
 import { lastSettings, readSettings, saveSettings } from "../lib/settingsSaves";
 import { desktop } from "../lib/desktop";
 import { useBeforeUnloadGuard, useEscapeToLeave } from "../lib/uiHooks";
-import { Link, Navigate, Outlet, useBlocker, useLocation, useMatch, useNavigate } from "react-router-dom";
+import { Link, Navigate, Outlet, useBlocker, useLocation, useMatch, useNavigate, useOutletContext } from "react-router-dom";
 import { ModelSettings } from "../components/shell/ModelSettings";
 import { ProviderSettings } from "../components/shell/ProviderSettings";
 import { ShortcutsSettings } from "../components/shell/ShortcutsSettings";
@@ -538,7 +538,8 @@ function SettingsCards({ children, height }: { children: ReactNode; height: numb
 }
 
 export function SettingsPage() {
-  const returnTo = useUiStore(s => s.settingsReturnTo);
+  const liveProject = useOutletContext<string | undefined>();
+  const returnTo = useUiStore(s => liveProject ?? s.settingsReturnTo);
   const { hash, key, state } = useLocation();
   const page = useRef<HTMLDivElement>(null);
   const target: string | undefined = state?.settingsTarget;

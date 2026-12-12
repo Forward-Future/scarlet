@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { PageCovered } from "../../lib/pageVisibility";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Learning, LearningDecision } from "@scarlet/shared";
 import { errorMessage } from "../../lib/client";
 import { clock } from "../../lib/format";
@@ -52,6 +53,7 @@ export function LearningsPanel({ onClose, focus, onOpenDecision }: { onClose(): 
   // The page hands over a new onClose each time it draws, which it does all the while Scarlet works or a file
   // transcribes or caches. The listeners read the latest one, so the panel takes the keyboard only as it opens: taken
   // again on each redraw, it would shut a skill list that's open and pull the keyboard off Approve.
+  const covered = useContext(PageCovered);
   const close = useRef(onClose);
   close.current = onClose;
   // A rule being reworded takes Esc first: it puts the rule back as it was, and the list stays open.
@@ -59,6 +61,9 @@ export function LearningsPanel({ onClose, focus, onOpenDecision }: { onClose(): 
   useEffect(() => {
     panel.current?.focus();
     if (focus) [...panel.current?.querySelectorAll<HTMLElement>("[data-learning]") ?? []].find(row => row.dataset.learning === focus)?.scrollIntoView?.({ block: "nearest" });
+  }, []);
+  useEffect(() => {
+    if (covered) return;
     // The skill picker's list is drawn outside the panel, over the page. A press in it is a press in the panel.
     const press = (e: PointerEvent) => {
       const at = e.target as Element | null;
@@ -78,9 +83,9 @@ export function LearningsPanel({ onClose, focus, onOpenDecision }: { onClose(): 
       document.removeEventListener("pointerdown", press);
       window.removeEventListener("keydown", key, true);
     };
-  }, []);
+  }, [covered]);
 
-  return <div ref={panel} className="learn-panel" role="dialog" aria-label="Learnings" tabIndex={-1} data-shortcut-overlay>
+  return <div ref={panel} className="learn-panel" role={covered ? undefined : "dialog"} aria-label="Learnings" tabIndex={-1} data-shortcut-overlay={covered ? undefined : ""}>
     <h2 className="learn-heading">Learnings</h2>
     {list.length > 0 && skillsError !== null && <p className="learn-problem" role="alert">Couldn’t load skills.{skillsError && ` ${skillsError}`}{" "}
       <button type="button" className="simple-link" onClick={() => void loadSkills()}>Retry</button></p>}

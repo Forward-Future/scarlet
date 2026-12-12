@@ -4,6 +4,8 @@ Part of Scarlet's interface design record, which [AGENTS.md](../../AGENTS.md) li
 
 ## Open projects
 
+Keep the current video, timeline and sidebar in place during a trip to Settings or a return to the same local video through Projects. Pause playback while the editor is out of view. Closing the last tab, moving the project to Trash or opening a different project releases the old editor. When testing navigation, check that the original player and timeline survive and the first frame is ready (2026-12-11).
+
 The editor chose one row of project tabs and a grid of up to four projects as an opt-in alpha (2026-12-10). Enable Project tabs and grid in Settings → Advanced → Alpha features. With it off, projects open directly in the usual editor. The tab row appears only in the full editor with two or more projects open. The tab row appears only in the full editor with two or more projects open. It scrolls sideways when it fills. Each tab shows a frame, the project name, work and review status, and a close button. Drag to reorder. The plus opens another project. With one project open, the plus sits at the right end of the player controls and its menu also offers Grid or Back to grid and Close project. With one project open, the plus sits at the right end of the player controls and its menu also offers Grid and Close project. Closing a tab leaves its project and ongoing work alone. Closing the last tab returns to Projects.
 
 Moving a project to Trash from Projects also closes its tab. When moving several projects, only the ones that reach Trash lose their tabs.

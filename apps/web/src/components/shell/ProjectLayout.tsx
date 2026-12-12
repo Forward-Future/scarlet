@@ -9,6 +9,7 @@ import { loadRemoteSnapshot } from "../../lib/remoteSnapshot";
 import { restoreLinkedExport } from "../../lib/exportJobs";
 import { useHotkeys } from "../../lib/hotkeys";
 import { matchesShortcut, matchesShortcutRelease } from "../../stores/shortcuts";
+import { PageCovered } from "../../lib/pageVisibility";
 import { player } from "../../lib/player";
 import { leaveProject, reconnectRealtime } from "../../lib/realtime";
 import { clearAttachmentPreviews } from "../../lib/attachmentKinds";
@@ -286,6 +287,7 @@ function useRemoteReconnect(args: {
 export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
   const { id = "" } = useParams();
   const prepared = useContext(LibraryOpen);
+  const covered = useContext(PageCovered);
   const cache = useContext(ProjectDeskContext)?.cache;
   const load = useProjectStore((s) => s.load);
   const status = useProjectStore((s) => s.status);
@@ -305,7 +307,7 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
   const editor = useRef<HTMLDivElement>(null);
   // Inert stops clicks and focus. Window-level editing shortcuts must also leave the outgoing project alone.
   useLayoutEffect(() => {
-    if (!tabbed) return;
+    if (!tabbed || covered) return;
     const guard = (event: KeyboardEvent) => {
       if (!editor.current?.hasAttribute("inert")) return;
       if (editor.current.closest(".project-desk-body[data-grid]") && matchesShortcut(event, "playPause")) return;
@@ -316,7 +318,7 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
     };
     window.addEventListener("keydown", guard, true);
     return () => window.removeEventListener("keydown", guard, true);
-  }, [tabbed]);
+  }, [tabbed, covered]);
   const projectLoad = useProjectStore(s => s.current?.id === id ? s.current?.loadRevision : undefined);
   const reviewStatus = useProjectStore(s => s.current?.reviewStatus);
   const reviewError = useProjectStore(s => s.current?.reviewError);
@@ -405,16 +407,19 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
   // Scarlet reopens the project that was on screen when it closed. The library forgets it once it is shown: this
   // view also unmounts while the engine restarts or the app quits, which must not forget the project.
   useEffect(() => {
-    if (!opened || !id) return;
+    if (!opened || !id || covered) return;
     rememberProject(id);
     rememberPlace();
+  }, [opened, id, projectLoad, covered]);
+  useEffect(() => {
+    if (!opened || !id) return;
     restoreLinkedExport(id);
     void resumeImports(id, useProjectStore.getState().current?.media ?? []);
   }, [opened, id, projectLoad]);
 
   // Where the editor is in it is kept as they go, and as the window goes away: Scarlet can close without a word.
   useEffect(() => {
-    if (!opened || !id) return;
+    if (!opened || !id || covered) return;
     const stop = onFlushSaves(() => { rememberPlace(); saveVersionPlace(); });
     const every = window.setInterval(rememberPlace, PLACE_EVERY_MS);
     const leaving = () => { if (document.visibilityState === "hidden") rememberPlace(); };
@@ -426,7 +431,7 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
       window.removeEventListener("pagehide", rememberPlace);
       document.removeEventListener("visibilitychange", leaving);
     };
-  }, [opened, id]);
+  }, [opened, id, covered]);
 
   // A playhead, pinned transcript span and draft belong to one project.
   useLayoutEffect(() => () => {

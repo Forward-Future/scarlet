@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { PageCovered } from "./pageVisibility";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { appLog } from "./appLog";
 import { dropTargets, isFileDragActive, subscribeFileDrag } from "./dropTargets";
 import { isComposing, isInEditableElement, isTextEntry, releaseTextField } from "./hotkeys";
@@ -42,8 +43,12 @@ export function usePopoverDismiss(
 ) {
   const dismissRef = useRef(onDismiss);
   dismissRef.current = onDismiss;
+  const covered = useContext(PageCovered);
+  useLayoutEffect(() => {
+    if (open && covered) dismissRef.current();
+  }, [open, covered]);
   useEffect(() => {
-    if (!open) return;
+    if (!open || covered) return;
     const dismissOutside = (event: Event) => {
       if (!withinPopover(containerRef.current, event.target as Node | null)) dismissRef.current();
     };
@@ -64,7 +69,7 @@ export function usePopoverDismiss(
       document.removeEventListener("focusin", dismissOutside);
       document.removeEventListener("keydown", dismissEscape, true);
     };
-  }, [open, containerRef, triggerRef]);
+  }, [open, covered, containerRef, triggerRef]);
 }
 
 /** Positions a portal floating note above (or below) its anchor, clamped to 8px viewport margins via rAF. */
@@ -141,7 +146,9 @@ export function useBeforeUnloadGuard(active: boolean) {
 export function useEscapeToLeave(onLeave: () => void, overlaySelector = 'dialog[open], [role="menu"]') {
   const leaveRef = useRef(onLeave);
   leaveRef.current = onLeave;
+  const covered = useContext(PageCovered);
   useEffect(() => {
+    if (covered) return;
     const leave = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
       if (useUiStore.getState().shortcutsOpen || document.querySelector(overlaySelector)) return;
@@ -154,7 +161,7 @@ export function useEscapeToLeave(onLeave: () => void, overlaySelector = 'dialog[
     };
     window.addEventListener("keydown", leave);
     return () => window.removeEventListener("keydown", leave);
-  }, [overlaySelector]);
+  }, [overlaySelector, covered]);
 }
 
 /** True while external files are being dragged anywhere over the window. */

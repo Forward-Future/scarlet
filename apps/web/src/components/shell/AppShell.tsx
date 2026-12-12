@@ -1,10 +1,12 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react";
-import { Outlet, useLocation, useNavigate } from "react-router-dom";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPath, useLocation, useMatch, useNavigate, useOutlet } from "react-router-dom";
 import { activeDevice, IS_MOCK } from "../../lib/client";
 import { readSettings } from "../../lib/settingsSaves";
 import { sameComputer, showsThisComputer } from "../../lib/computerApi";
 import { appLog } from "../../lib/appLog";
 import { desktop } from "../../lib/desktop";
+import { player } from "../../lib/player";
+import { PageCovered } from "../../lib/pageVisibility";
 import { useHotkeys } from "../../lib/hotkeys";
 import { followThisComputer, reconnectRealtime, startRealtime } from "../../lib/realtime";
 import { useAuthStore } from "../../stores/auth";
@@ -12,6 +14,8 @@ import { showThisComputer } from "../../stores/computerScope";
 import { useHostsStore } from "../../stores/hosts";
 import { useLearnStore } from "../../stores/learn";
 import { useLutsStore } from "../../stores/luts";
+import { PROJECT_TRASHED, tabKey } from "../../stores/projectTabs";
+import { useRangePicker } from "../../stores/rangePicker";
 import { useProjectStore } from "../../stores/project";
 import { useSkillsStore } from "../../stores/skills";
 import { useStyleGuidesStore } from "../../stores/styleGuides";
@@ -49,13 +53,50 @@ useAuthStore.subscribe((state, before) => {
 });
 
 /**
- * The page on screen. Settings is this computer's, also over a project on another one, so the lists both show change
- * hands between the two: once the page that was there is gone, and before the next is drawn.
+ * A visit to Settings or Projects covers the current editor. Keep its outlet in
+ * one stable slot, never a collection of old projects. The library loader clears
+ * current before opening a different project and hands that load to ProjectLayout.
  */
 function Page() {
-  const here = useLocation().pathname.startsWith("/settings") && !!activeDevice;
+  const location = useLocation();
+  const settings = location.pathname.startsWith("/settings");
+  const project = useMatch("/p/:id");
+  const library = location.pathname === "/";
+  const lastLibrary = useRef<ReturnType<typeof useOutlet>>(null);
+  const here = settings && !!activeDevice;
   const [, shown] = useState(0);
   const ready = showsThisComputer() === here;
+  const editor = useRef<HTMLDivElement>(null);
+  const currentId = useProjectStore(s => s.current?.id);
+  const last = useRef<{ id: string; address: string; outlet: ReturnType<typeof useOutlet> } | null>(null);
+  const covered = settings || (library && !activeDevice && !location.state?.closeProject) || !ready;
+  const kept = covered && last.current?.id === currentId ? last.current : null;
+  const coveredLibrary = settings && lastLibrary.current;
+  // A live return must not seek again. Keep the full bookmark for a real restart.
+  const outlet = useOutlet(coveredLibrary ? undefined : kept?.address);
+  useLayoutEffect(() => {
+    if (!settings && ready) lastLibrary.current = library ? outlet : null;
+  }, [settings, ready, library, outlet]);
+  useLayoutEffect(() => {
+    if (kept) return;
+    const id = project?.params.id;
+    last.current = id && ready ? { id, address: createPath(location), outlet } : null;
+  }, [kept, project, ready, location, outlet]);
+  useLayoutEffect(() => {
+    if (!kept || !editor.current) return;
+    player.pause();
+    useRangePicker.getState().cancel();
+    for (const media of editor.current.querySelectorAll<HTMLMediaElement>("video, audio")) {
+      if (!media.paused) media.pause();
+    }
+    const onTrash = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== tabKey(kept.id, activeDevice || undefined)) return;
+      last.current = null;
+      shown(n => n + 1);
+    };
+    window.addEventListener(PROJECT_TRASHED, onTrash);
+    return () => window.removeEventListener(PROJECT_TRASHED, onTrash);
+  }, [kept]);
   useLayoutEffect(() => {
     if (ready) return;
     showThisComputer(here);
@@ -63,7 +104,20 @@ function Page() {
   }, [ready, here]);
   // Import requests always belong to this computer, even while a linked project is on screen.
   useEffect(() => activeDevice ? followThisComputer() : undefined, []);
-  return ready ? <Outlet /> : null;
+  return <>
+    {(kept || (project && ready)) && <PageCovered.Provider value={covered}>
+      <div ref={editor} inert={covered} className={`flex flex-1 min-h-0 flex-col${covered ? " fixed inset-0 invisible" : ""}`}
+        onPlayCapture={covered ? e => { if (e.target instanceof HTMLMediaElement) e.target.pause(); } : undefined}>
+        {kept ? kept.outlet : outlet}
+      </div>
+    </PageCovered.Provider>}
+    {(coveredLibrary || (library && ready)) && <PageCovered.Provider value={settings}>
+      <div inert={settings} className={settings ? "fixed inset-0 invisible flex flex-col" : "flex flex-1 min-h-0 flex-col"}>
+        {coveredLibrary || outlet}
+      </div>
+    </PageCovered.Provider>}
+    {ready && !project && !library && outlet}
+  </>;
 }
 
 export function AppShell() {

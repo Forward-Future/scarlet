@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
+import { usePopupState } from "../../lib/pageVisibility";
 import { createPortal } from "react-dom";
 import type { TimeRange } from "@scarlet/timeline";
 import { clock, lengthLabel, playbackClock } from "../../lib/format";
@@ -180,7 +181,7 @@ export function LoupePicture({ frame, last, fps, frameAt, sheet, foreground }: {
  */
 export function useRangeSelect({ slider, drag, from, span, start, end, fps, edges, frameAt, sheet, pictureAspect = 16 / 9, containerWidth, range, onRange, onSeek, onScrubStart, onPress, onAddTime, beforeGesture, displayClock }: RangeSelect) {
   const [live, setLive] = useState<{ range: TimeRange; moving: "start" | "end"; at: number; snapped: boolean; precise?: number }>();
-  const [menu, setMenu] = useState<{ x: number; y: number }>();
+  const [menu, setMenu] = usePopupState<{ x: number; y: number } | undefined>(undefined);
   const gesture = useRef<Gesture>(undefined);
   const now = useRef({ edges, fps, start, end, onRange, onSeek, onPress, onAddTime });
   useLayoutEffect(() => { now.current = { edges, fps, start, end, onRange, onSeek, onPress, onAddTime }; });

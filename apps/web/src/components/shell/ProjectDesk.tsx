@@ -1,10 +1,11 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ProjectSummary } from "@scarlet/shared";
 import { useLoaderData, useLocation, useNavigate, useParams } from "react-router-dom";
 import { activeDevice, clientForDevice } from "../../lib/client";
 import { deviceName, peerStatus } from "../../lib/deviceScope";
 import { blurOnPointerClick, useHotkeys } from "../../lib/hotkeys";
 import { useDeviceList } from "../../lib/linkedDevices";
+import { PageCovered } from "../../lib/pageVisibility";
 import { player } from "../../lib/player";
 import { readSettings } from "../../lib/settingsSaves";
 import { onFlushSaves } from "../../lib/pendingSaves";
@@ -27,11 +28,12 @@ import { ProjectLayout } from "./ProjectLayout";
 import { ProjectTabs } from "./ProjectTabs";
 import "./project-desk.css";
 
-function useCatalog() {
-  const list = useProjectStore(s => s.list);
-  const { view, peers } = useDeviceList(true);
+function useCatalog(enabled: boolean) {
+  const list = useProjectStore(s => enabled ? s.list : undefined);
+  const { view, peers } = useDeviceList(enabled);
   const [local, setLocal] = useState<ProjectSummary[]>([]);
   useEffect(() => {
+    if (!enabled) return;
     let live = true;
     const refresh = () => {
       if (document.hidden) return;
@@ -48,8 +50,9 @@ function useCatalog() {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, []);
+  }, [enabled]);
   return useMemo(() => {
+    if (!list) return new Map<string, ProjectTab>();
     const entries = list.map(p => projectTab(p, activeDevice || undefined));
     if (activeDevice) entries.push(...local.map(p => projectTab(p)));
     for (const peer of peers) {
@@ -73,39 +76,43 @@ export function ProjectRoute() {
 export function ProjectDesk() {
   const here = useUiStore(s => s.alphaFeaturesLoaded ? s.alphaFeatures.projectTabs : undefined);
   const [localChoice, setLocalChoice] = useState<boolean>();
+  const covered = useContext(PageCovered);
   useEffect(() => {
-    if (!activeDevice) return;
+    if (!activeDevice || covered) return;
     let live = true;
     void readSettings(clientForDevice()).then(({ settings }) => {
       if (live) setLocalChoice(settings.alphaFeatures?.projectTabs === true);
-    }).catch(() => { if (live) setLocalChoice(false); });
+    }).catch(() => { if (live) setLocalChoice(previous => previous ?? false); });
     return () => { live = false; };
-  }, []);
+  }, [covered]);
   const enabled = activeDevice ? localChoice : here;
   // Resolve the layout before opening a project so a late settings response never opens it twice.
   if (enabled === undefined) return <BootSplash />;
-  return enabled ? <TabbedProjects /> : <ProjectLayout />;
+  return <Projects tabbed={enabled} />;
 }
 
 /** The rail follows the route. The monitors live outside it so switching the rail keeps their streams and clocks. */
-function TabbedProjects() {
+function Projects({ tabbed }: { tabbed: boolean }) {
+  const covered = useContext(PageCovered);
   const { id = "" } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
   const device = activeDevice || undefined;
   const key = tabKey(id, device);
-  const project = useProjectStore(s => s.current?.id === id ? s.current.project : undefined);
-  const ready = useProjectStore(s => s.listStatus === "ready");
-  const catalog = useCatalog();
+  const project = useProjectStore(s => tabbed && s.current?.id === id ? s.current.project : undefined);
+  const ready = useProjectStore(s => tabbed && s.listStatus === "ready");
+  const catalog = useCatalog(tabbed);
   const [cache] = useState(() => new ProjectTabCache());
-  const [saved, setSaved] = useState(loadTabs);
+  const [changed, setSaved] = useState<TabSession>();
+  const initial = useMemo(() => tabbed ? loadTabs() : { tabs: [], places: new Map(), grid: false, visible: [] }, [tabbed]);
+  const saved: TabSession = changed ?? initial;
   const latest = useRef(saved);
   const [rail, reportStatus] = useState<RailStatus>();
   const { places } = saved;
   // Expanding a different monitor should go straight from the grid to its full player.
   const [expanding, setExpanding] = useState<string>();
-  const failed = useProjectStore(s => s.status === "error");
-  const grid = saved.grid || (!!expanding && !failed && (expanding !== key || !project));
+  const failed = useProjectStore(s => tabbed && s.status === "error");
+  const grid = tabbed && (saved.grid || (!!expanding && !failed && (expanding !== key || !project)));
   useLayoutEffect(() => {
     if (expanding && !grid) setExpanding(undefined);
   }, [expanding, grid]);
@@ -116,6 +123,7 @@ function TabbedProjects() {
   const closing = useRef<string | undefined>(undefined);
 
   const tabs = useMemo(() => {
+    if (!tabbed) return [];
     const open = saved.tabs.filter(t => t.key !== closing.current &&
       (t.key === key || !ready || t.device !== device || catalog.has(t.key))).map(t => catalog.get(t.key) ?? t);
     const index = open.findIndex(t => t.key === key);
@@ -130,7 +138,7 @@ function TabbedProjects() {
       open[index < 0 ? open.length : index] = tab;
     }
     return open;
-  }, [saved.tabs, key, id, device, catalog, ready, project, rail]);
+  }, [tabbed, saved.tabs, key, id, device, catalog, ready, project, rail]);
   const visible = gridTabs(tabs, key, saved.visible);
   const visibleKeys = visible.map(t => t.key);
   const session = { tabs, places, grid: saved.grid, fromGrid: saved.fromGrid, visible: visibleKeys };
@@ -138,19 +146,25 @@ function TabbedProjects() {
 
   // A project opened from the library joins the existing row. Switching computers reloads the window.
   useLayoutEffect(() => {
+    if (!tabbed) {
+      cache.retain([], device);
+      setSaved(undefined);
+      return;
+    }
     if (closing.current && closing.current !== key) closing.current = undefined;
     if (tabs.length !== saved.tabs.length || tabs.some((t, i) => t.key !== saved.tabs[i]?.key || t.name !== saved.tabs[i]?.name)
       || visibleKeys.join() !== saved.visible.join()) setSaved(session);
     cache.retain(tabs, device);
     latest.current = session;
     saveTabs(session);
-  }, [tabs, grid]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [tabbed, tabs, grid]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useLayoutEffect(() => {
     if (grid && project) usePlayerStore.getState().setTime(places.get(key)?.time ?? 0);
   }, [grid, key, !!project]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
+    if (!tabbed) return;
     const flush = () => saveTabs(latest.current);
     const stop = onFlushSaves(flush);
     // The grid updates four independent clocks without rerendering the desk.
@@ -161,10 +175,10 @@ function TabbedProjects() {
       window.clearInterval(timer);
       window.removeEventListener("pagehide", flush);
     };
-  }, [grid]);
+  }, [tabbed, grid]);
 
   function remember() {
-    if (grid || !project) return;
+    if (covered || grid || !project) return;
     const path = captureProjectPlace(location);
     const params = new URLSearchParams(path?.split("?")[1]);
     places.set(key, tabPlace(params, usePlayerStore.getState().time));
@@ -179,6 +193,14 @@ function TabbedProjects() {
     setCommands(prev => prev.size ? new Map([...prev].filter(([k]) => grid && keep.has(k))) : prev);
     setPlaying(prev => prev.size ? new Set([...prev].filter(k => grid && keep.has(k))) : prev);
   }, [grid, monitorKeys]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Tiles have their own play state, separate from the editor's transport.
+  // Pause pending starts as well as playing tiles without dropping their decoders.
+  useLayoutEffect(() => {
+    if (!grid || !covered) return;
+    const pause = { sequence: ++sequence.current, playing: false };
+    setCommands(new Map(visibleKeys.map(k => [k, pause])));
+  }, [covered, grid, monitorKeys]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function change(next: TabSession) {
     latest.current = next;
@@ -226,18 +248,27 @@ function TabbedProjects() {
     if (next) select(next, grid, remaining);
     else {
       change({ tabs: [], places, grid: false, visible: [] });
-      void navigate("/");
+      void navigate("/", { state: { closeProject: true } });
     }
   }
 
   const onTrashed = useEffectEvent((event: Event) => {
     const tab = latest.current.tabs.find(t => t.key === (event as CustomEvent<string>).detail);
-    if (tab) close(tab);
+    if (!tab) return;
+    // Projects already removed this tab from storage. Never navigate away from
+    // the library to select its neighbor while the shell disposes this editor.
+    if (covered && tab.key === key) {
+      closing.current = key;
+      latest.current = loadTabs();
+      return;
+    }
+    close(tab);
   });
   useLayoutEffect(() => {
+    if (!tabbed) return;
     window.addEventListener(PROJECT_TRASHED, onTrashed);
     return () => window.removeEventListener(PROJECT_TRASHED, onTrashed);
-  }, []);
+  }, [tabbed]);
 
   function playSelected(start: boolean) {
     const command = { sequence: ++sequence.current, playing: start };
@@ -246,13 +277,14 @@ function TabbedProjects() {
 
   // Selecting a project on another computer reloads the window. Carry that click across once.
   useEffect(() => {
+    if (!tabbed) return;
     try {
       const target = sessionStorage.getItem(playAfterSwitch);
       if (!target) return;
       sessionStorage.removeItem(playAfterSwitch);
       if (grid && active && target === key) playSelected(true);
     } catch { /* Session storage is optional. */ }
-  }, []);
+  }, [tabbed]);
 
   useHotkeys(event => {
     if (!grid || !active || !matchesShortcut(event, "playPause")) return;
@@ -262,7 +294,7 @@ function TabbedProjects() {
 
   const [playerToolsHost, setPlayerToolsHost] = useState<HTMLDivElement | null>(null);
   const showTabs = !grid && tabs.length > 1;
-  const controls = <ProjectTabs toolsRef={setPlayerToolsHost} tabs={tabs} activeKey={key} grid={grid} fromGrid={saved.fromGrid}
+  const controls = tabbed && <ProjectTabs toolsRef={setPlayerToolsHost} tabs={tabs} activeKey={key} grid={grid} fromGrid={saved.fromGrid}
     available={[...catalog.values()]}
     onSelect={tab => select(tab, grid)}
     onClose={close}
@@ -272,18 +304,20 @@ function TabbedProjects() {
     }}
     onGrid={() => active && select(active, !grid)}
     onProjects={() => { leavingForLibrary(); void navigate("/"); }} />;
+  // Only the tab controls and grid come and go. Keeping the editor in the same
+  // slot preserves its player and project subscription when the preference changes.
   return <>
     {showTabs && controls}
-    <div className="project-desk-body" data-grid={grid || undefined}>
-      <div className="project-desk-editor">
-        <ProjectDeskContext.Provider value={{
+    <div className={tabbed ? "project-desk-body" : "contents"} data-grid={grid || undefined}>
+      <div className={tabbed ? "project-desk-editor" : "contents"}>
+        <ProjectDeskContext.Provider value={tabbed ? {
           playerToolsHost: showTabs ? playerToolsHost : null,
           singleProjectMenu: !grid && !showTabs && controls,
           expandGrid: grid ? () => change({ ...session, grid: false, fromGrid: true }) : undefined,
           returnToGrid: !grid && saved.fromGrid && active ? () => select(active, true) : undefined,
           cache, leavingForLibrary, reportStatus,
-        }}>
-          <ProjectLayout tabbed />
+        } : null}>
+          <ProjectLayout tabbed={tabbed} />
         </ProjectDeskContext.Provider>
       </div>
       {grid && <div className="project-grid-stage" data-tauri-drag-region>

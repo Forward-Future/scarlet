@@ -1,8 +1,9 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { Link } from "react-router-dom";
 import { ELEVENLABS_SIGN_IN_REQUIRED, type ElevenLabsTranscriptionSetup } from "@scarlet/shared";
 import type { MediaAsset } from "@scarlet/timeline";
 import { api, errorMessage } from "../../lib/client";
+import { PageCovered } from "../../lib/pageVisibility";
 import { readSettings, saveSettings } from "../../lib/settingsSaves";
 import { failureReason } from "../../lib/threads";
 import { isRunningTranscriptionTask, transcriptionPaused, transcriptionProgressLabel, transcriptionTasks } from "../../lib/transcriptionProgress";
@@ -30,12 +31,14 @@ export function useImportTranscription() {
   // No notice until the settings answer: the cloud notice would flash each time Media opens, also where audio stays here.
   const [policy, setPolicy] = useState<{ available?: boolean | null; notice: string; local?: boolean; cloud?: CloudService; fix?: TranscriptionFix;
     elevenLabs?: ElevenLabsTranscriptionSetup }>({ notice: "" });
+  const covered = useContext(PageCovered);
   const [revision, setRevision] = useState(0);
   const [fixing, setFixing] = useState(false);
   const [fixError, setFixError] = useState("");
   const [signingIn, setSigningIn] = useState(false);
   const [signInError, setSignInError] = useState("");
   useEffect(() => {
+    if (covered) return;
     let live = true;
     void readSettings(api).then(({ settings, transcriptionAvailable, transcriptionIssue, elevenLabsTranscription }) => {
       if (!live) return;
@@ -55,7 +58,7 @@ export function useImportTranscription() {
         available: transcriptionAvailable ?? (provider === "none" ? false : null) });
     }).catch(() => { if (live) setPolicy({ available: null, notice: unknownNotice }); });
     return () => { live = false; };
-  }, [revision]);
+  }, [covered, revision]);
   const turnOnLocal = async () => {
     setFixing(true);
     setFixError("");

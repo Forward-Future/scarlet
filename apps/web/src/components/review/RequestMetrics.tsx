@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { usePopupState } from "../../lib/pageVisibility";
 import { createPortal } from "react-dom";
 import { modelDisplayName, type AgentHost, type Task, type TaskEvent, type UsageTotals } from "@scarlet/shared";
 import { useShallow } from "zustand/react/shallow";
@@ -30,7 +31,7 @@ export function Tokens({ usage, className, time, details = [], quiet = false }: 
   const ref = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLSpanElement>(null);
   const id = useId();
-  const [mode, setMode] = useState<"preview" | "pinned" | null>(null);
+  const [mode, setMode] = usePopupState<"preview" | "pinned" | null>(null);
   // Quiet, the count isn't in view, so the note also opens with the active time alone.
   const hasButton = !!usage?.totalTokens || (quiet && !!time);
   const open = mode !== null && hasButton;

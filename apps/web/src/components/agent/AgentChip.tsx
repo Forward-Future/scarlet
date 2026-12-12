@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { usePopupState } from "../../lib/pageVisibility";
 import { Link, useMatch } from "react-router-dom";
 import { inspectSelectedModels, type RunChoice, type SelectedModelsReport, type Task } from "@scarlet/shared";
 import { activeDevice } from "../../lib/client";
@@ -192,7 +193,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   const modelRefresh = useModelRefresh();
   const activeComputer = useActiveComputer();
   const modelSettings = useHostsStore((s) => s.modelSettings);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = usePopupState(false);
 
   useEffect(() => {
     if (!open) return;

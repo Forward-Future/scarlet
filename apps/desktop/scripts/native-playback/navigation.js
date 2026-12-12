@@ -2,8 +2,10 @@
 window.scarletPlaybackBench = {
   async run({ rounds = 20 }) {
     if (!Number.isInteger(rounds) || rounds < 1) throw Error("Expected a positive round count");
-    const q = s => document.querySelector(s);
-    const all = s => [...document.querySelectorAll(s)];
+    // A covered page keeps its layout. Only controls on the current page count.
+    const foreground = selector => `:is(${selector}):not([inert] *)`;
+    const q = selector => document.querySelector(foreground(selector));
+    const all = selector => [...document.querySelectorAll(foreground(selector))];
     const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
     const shown = n => n && n.getClientRects().length && getComputedStyle(n).visibility === "visible";
     const has = (s, text) => all(s).some(n => shown(n) && n.innerText.includes(text));

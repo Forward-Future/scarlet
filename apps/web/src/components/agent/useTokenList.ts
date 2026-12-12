@@ -1,4 +1,5 @@
 import { useState, type KeyboardEvent, type RefObject } from "react";
+import { usePopupState } from "../../lib/pageVisibility";
 import { flushSync } from "react-dom";
 
 /** Where a `/skill` being typed sits in the text. */
@@ -11,7 +12,7 @@ type TypedToken = { start: number; end: number };
  */
 export function useTokenList(field: RefObject<HTMLTextAreaElement | null>, value: string, onChange: (value: string) => void) {
   const [caret, setCaret] = useState<number | null>(null);
-  const [focused, setFocused] = useState(false);
+  const [focused, setFocused] = usePopupState(false);
   const [dismissed, setDismissed] = useState(false);
   const [index, setIndex] = useState<number | "create">(0);
 

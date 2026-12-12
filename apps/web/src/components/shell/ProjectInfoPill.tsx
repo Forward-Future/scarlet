@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { usePopupState } from "../../lib/pageVisibility";
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import { formatComputerProvidersLine, summarizeComputerProviders, type DeviceIdentity, type LinkedDevicesView } from "@scarlet/shared";
 import type { MediaAsset, ProjectSettings } from "@scarlet/timeline";
@@ -123,7 +124,7 @@ export function ProjectInfoPill({ compact = false }: { compact?: boolean }) {
   const hosts = useHostsStore(s => s.hosts);
   const { view: devices } = useDeviceList();
 
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = usePopupState(false);
   const [titleTruncated, setTitleTruncated] = useState(false);
   const anchorRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
