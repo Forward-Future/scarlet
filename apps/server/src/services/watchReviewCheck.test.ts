@@ -3,11 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject } from "@scarlet/timeline";
-import { CLOSING_LEFTOVERS_MOST, type ClosingLeftover, type Task } from "@scarlet/shared";
+import { CreateTaskRequest, CLOSING_LEFTOVERS_MOST, type ClosingLeftover, type Task } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
-import { flagEdit, keepEdits, proposeChange, rejectChange } from "./changes.js";
+import { flagEdit, keepEdits, proposeChange, rejectChange, submitDialogueCuts } from "./changes.js";
 import * as pictureCuts from "./pictureCuts.js";
 import { hostTaskPrompt, taskPrompt } from "./taskPrompts.js";
 import { appendTaskEvent, completeTask, createTask, saveTask } from "./tasks.js";
@@ -33,6 +33,13 @@ afterEach(async () => {
 
 const head = () => resolveTimeline(app.ctx, app.ctx.repos.projects.header(projectId)!);
 const checks = () => app.ctx.repos.tasks.select("kind = 'watch_review_check'", [], "rowid");
+const reviewRepairs = () => app.ctx.repos.tasks.select("project_id = ? AND kind = 'edit'", [projectId]).filter(t => t.context.reviewRepair);
+function repairFindings() {
+  const repairs = reviewRepairs();
+  expect(repairs).toHaveLength(1);
+  expect(repairs[0]).toMatchObject({ state: "queued", createdBy: { type: "scarlet" } });
+  return repairs[0]!.context.reviewRepair!.findings;
+}
 const makeEdit = () => createTask(app.ctx, {
   projectId, kind: "edit", agent: "codex", instruction: "Add B-roll and polish",
   createdBy: { type: "human", name: "Editor" }, state: "running",
@@ -168,7 +175,7 @@ it("looks up a review’s named and range findings on the same cut without rerea
   const { task, graphicChange, watchedVersion } = setupEditWithWatch("none");
   done(task, "Finished editing.");
   const findings = Array.from({ length: 22 }, (_, i) => ({
-    start: 12 + i / 10, end: 16 + i / 10, check: `Check chart detail ${i}`,
+    start: 12 + i / 10, end: 16 + i / 10, check: `Should chart detail ${i} use the quarterly or annual figure?`, needsInput: true,
     ...(i % 2 ? { changeId: graphicChange.id, spot: 0 } : {}),
   }));
   const links = vi.spyOn(app.ctx.repos.versions, "links");
@@ -183,7 +190,7 @@ it("looks up a review’s named and range findings on the same cut without rerea
   } finally { links.mockRestore(); }
 });
 
-it("flags matching edits and leaves folded To dos for uncovered spots when watch findings remain unfixed", () => {
+it("flags editor choices on matching edits and leaves folded To dos for choices without an edit", () => {
   const { task, graphicChange } = setupEditWithWatch("edit");
   done(task, "Finished editing.");
   const [check] = checks();
@@ -197,18 +204,22 @@ it("flags matching edits and leaves folded To dos for uncovered spots when watch
   ]));
   expect(taskPrompt(app.ctx, check!).systemPrompt).toContain("watch-through");
 
+  const chart = "Should the card show the quarterly or the annual chart?";
+  const ending = "Which closing take should play here, the one that ends after the last word or the one that holds on a black screen for four and a half seconds?";
   done(check!, JSON.stringify([
-    { start: 14, end: 16, check: "Top row of the chart is clipped by the edge of the card." },
-    { start: 55, end: 57, check: "Ending cuts off abruptly right after the last word, and the black screen that follows holds for four and a half seconds of silence." },
+    { start: 14, end: 16, check: chart, needsInput: true },
+    { start: 55, end: 57, check: ending, needsInput: true },
   ]));
 
   const updatedGraphic = app.ctx.repos.changes.get(graphicChange.id)!;
   expect(updatedGraphic.flags).toEqual([
-    expect.objectContaining({ spot: 0, check: "Top row of the chart is clipped by the edge of the card.", taskId: task.id }),
+    expect.objectContaining({ spot: 0, check: chart, taskId: task.id }),
   ]);
+  expect(fitCheck(ending)).not.toBe(ending);
   expect(head().markers).toEqual([
-    expect.objectContaining({ kind: "todo", time: 55, text: "Ending cuts off abruptly right after the last word, and the black screen that follows holds for four and a half…", resolved: false }),
+    expect.objectContaining({ kind: "todo", time: 55, text: fitCheck(ending), resolved: false }),
   ]);
+  expect(reviewRepairs()).toHaveLength(0);
   const saved = app.ctx.repos.tasks.get(task.id)!;
   expect(app.ctx.repos.changes.get(saved.changeIds.at(-1)!)).toMatchObject({ state: "approved", taskId: task.id });
 });
@@ -230,6 +241,7 @@ it("makes no changes when every finding was resolved, and retries once if head m
   done(checks()[1]!, "[]");
   expect(app.ctx.repos.changes.get(graphicChange.id)!.flags).toBeUndefined();
   expect(head().markers).toHaveLength(0);
+  expect(reviewRepairs()).toHaveLength(0);
 });
 
 /** What a pass's closing check left, as the run's latest reading recorded it on the head it read. */
@@ -277,7 +289,17 @@ it.each(["empty", "failed", "unreadable", "no reviewer"] as const)(
       }
       expect(ctx.repos.tasks.get(task.id)?.reviewPlayback?.status).toBe("unverified");
     }
-    expect(reviewNotes().sort()).toEqual([left[0]!.what, left[4]!.what].sort());
+    if (outcome === "empty") {
+      expect(repairFindings()).toEqual([left[0]!, left[4]!].map(l => ({
+        start: l.start, end: l.end, check: l.what, unverified: true,
+      })));
+      expect(reviewNotes()).toEqual([]);
+    } else {
+      // Only the clipped word has an existing edit to flag. The read-back stays in the audit.
+      expect(reviewNotes()).toEqual([left[0]!.what]);
+      expect(head().markers).toHaveLength(0);
+      expect(reviewRepairs()).toHaveLength(0);
+    }
     expect(ctx.repos.tasks.get(task.id)?.repeatAudit?.left).toEqual(left);
   },
 );
@@ -295,7 +317,10 @@ it("on Less, still surfaces a reported repeat and an unrelated defect, but no sp
     { start: 30, end: 33, left: "rp1", check: "The speaker starts the line twice." },
     { start: 12, end: 15, changeId: graphicChange.id, spot: 0, check: "The inset hides the total." },
   ]));
-  expect(reviewNotes().sort()).toEqual(["The inset hides the total.", "The speaker starts the line twice."]);
+  const findings = repairFindings();
+  expect(findings.map(f => f.check).sort()).toEqual(["The inset hides the total.", "The speaker starts the line twice."]);
+  expect(findings.every(f => !f.unverified)).toBe(true);
+  expect(reviewNotes()).toEqual([]);
 });
 
 it("on Less, tells the reviewer which concerns the editor already kept without hiding new problems", () => {
@@ -312,7 +337,8 @@ it("on Less, tells the reviewer which concerns the editor already kept without h
   const listed = watchReviewCheckContext(ctx, review).appliedEdits.find(e => e.changeId === edit.changeId);
   expect(listed).toMatchObject({ needsReview: false, keptChecks: [check] });
   done(review, JSON.stringify([{ ...edit, start: 12, end: 15, check: "The inset hides the total." }]));
-  expect(reviewNotes()).toContain("The inset hides the total.");
+  expect(repairFindings()).toMatchObject([{ ...edit, start: 12, end: 15, check: "The inset hides the total." }]);
+  expect(reviewNotes()).toEqual([check]);
 });
 
 it("on Less, a local review never forwards a finding outside the section the reviewer saw", () => {
@@ -331,21 +357,26 @@ it("on Less, a local review never forwards a finding outside the section the rev
   done(task, "Done");
   const review = checks()[0]!;
   expect(watchReviewCheckContext(ctx, review).final!.closingCheckLeft).toEqual([covered, LEFT[0]]);
-  done(review, JSON.stringify([{ left: LEFT[0]!.id, fine: "Many" }]));
+  done(review, JSON.stringify([
+    { left: LEFT[0]!.id, fine: "Many" },
+    { start: outside.start, end: outside.end, check: "The last sentence repeats." },
+  ]));
   // No close playback, so the suspected clipped word still needs attention.
-  expect(reviewNotes()).toEqual([LEFT[0]!.what]);
+  expect(repairFindings()).toEqual([{ start: 11.5, end: 12.5, check: LEFT[0]!.what, unverified: true }]);
+  expect(reviewNotes()).toEqual([]);
 });
 
-it.each(["balanced", "more"] as const)("keeps the existing closing-check fallback on %s", checkIn => {
+it.each(["balanced", "more"] as const)("sends every unresolved closing measurement for verification on %s", checkIn => {
   app.ctx.repos.settings.update({ checkIn });
   const { task } = setupEditWithWatch("none");
   leaveFindings(task, LEFT);
   done(task, "Done");
   done(checks()[0]!, "[]");
-  expect(reviewNotes().sort()).toEqual(LEFT.map(l => l.what).sort());
+  expect(repairFindings()).toEqual(LEFT.map(l => ({ start: l.start, end: l.end, check: l.what, unverified: true })));
+  expect(reviewNotes()).toEqual([]);
 });
 
-it("hands the review what the closing check left, and flags what it reports or leaves unsaid", () => {
+it("sends reported defects and omitted measurements to the same repair with their verification status", () => {
   const { task, graphicChange } = setupEditWithWatch("none");
   leaveFindings(task, LEFT);
   done(task, "Done");
@@ -357,18 +388,20 @@ it("hands the review what the closing check left, and flags what it reports or l
     { left: "sil1", fine: "A pause while the chart builds on screen." },
   ]));
   // The reported one in the review's words, the one it left unsaid as the check said it, the cleared one not at all.
-  expect(app.ctx.repos.changes.get(graphicChange.id)!.flags).toEqual([expect.objectContaining({ check: "“Many” loses its start as the card comes in." })]);
-  const all = app.ctx.repos.changes.select("project_id = ?", [projectId]).flatMap(c => c.flags ?? []).map(f => f.check);
-  const todos = head().markers.filter(m => m.kind === "todo").map(m => m.text);
-  expect([...all, ...todos]).toEqual(expect.arrayContaining(["Plays twice: “we strongly support”"]));
-  expect([...all, ...todos]).not.toEqual(expect.arrayContaining(["2.0 s with no words"]));
+  const findings = repairFindings();
+  expect(findings).toMatchObject([
+    { start: 11.6, end: 12.4, changeId: graphicChange.id, spot: 0, check: "“Many” loses its start as the card comes in." },
+    { start: 30, end: 33, check: LEFT[1]!.what, unverified: true },
+  ]);
+  expect(findings[0]!.unverified).toBeFalsy();
+  expect(reviewNotes()).toEqual([]);
 });
 
 // The review heard a stretch of the edit as the viewer will (`edit_heard`, logged by its listens).
 const heard = (check: Task, from: number, to: number) =>
   appendTaskEvent(app.ctx, app.ctx.repos.tasks.get(check.id)!, { type: "log", text: "", data: { kind: "edit_heard", confirmed: true, version: head().version, from, to } });
 
-it("flags a closing-check finding the review cleared without hearing it close up", () => {
+it("sends a measurement for verification when the reviewer cleared it without hearing it close up", () => {
   const { task } = setupEditWithWatch("none");
   leaveFindings(task, LEFT.slice(1));
   done(task, "Done");
@@ -380,10 +413,8 @@ it("flags a closing-check finding the review cleared without hearing it close up
     { left: "rp1", fine: "“we strongly support” plays once." },
     { left: "sil1", fine: "A pause while the chart builds on screen." },
   ]));
-  const all = [...app.ctx.repos.changes.select("project_id = ?", [projectId]).flatMap(c => c.flags ?? []).map(f => f.check),
-    ...head().markers.filter(m => m.kind === "todo").map(m => m.text)];
-  expect(all).toContain("Plays twice: “we strongly support”");
-  expect(all).not.toContain("2.0 s with no words");
+  expect(repairFindings()).toEqual([{ start: 30, end: 33, check: LEFT[1]!.what, unverified: true }]);
+  expect(reviewNotes()).toEqual([]);
 });
 
 it("clears a picture finding on a close watch, never on a listen alone", () => {
@@ -404,9 +435,8 @@ it("clears a picture finding on a close watch, never on a listen alone", () => {
     { left: "pic1", fine: "The card holds for a full second and reads." },
     { left: "pic2", fine: "“and that is the whole story”" },
   ]));
-  const all = [...app.ctx.repos.changes.select("project_id = ?", [projectId]).flatMap(c => c.flags ?? []).map(f => f.check),
-    ...head().markers.filter(m => m.kind === "todo").map(m => m.text)];
-  expect(all).toEqual(["A recording leaves the picture while it still shows what it showed"]);
+  expect(repairFindings()).toEqual([{ start: 40, end: 41, check: pictures[1]!.what, unverified: true }]);
+  expect(reviewNotes()).toEqual([]);
 });
 
 it("hands the review each graphic it plays and where a hand-off asked for one the style doesn't have", () => {
@@ -442,15 +472,15 @@ it("lists video B-roll overlays in scope for frame-level boundary review while s
   expect(final.broll).toEqual([{ start: 12, end: 22, name: "demo_clip" }]);
 });
 
-it("flags what the closing check left when the review fails", () => {
+it("leaves an unmatched measurement in the audit when the final review fails", () => {
   const { task } = setupEditWithWatch("none");
   leaveFindings(task, LEFT.slice(1, 2));
   done(task, "Done");
   app.ctx.db.transaction(() => completeTask(app.ctx, app.ctx.repos.tasks.get(checks()[0]!.id)!, { state: "failed", error: "Signed out" }), "immediate")();
   expect(app.ctx.repos.tasks.get(task.id)?.reviewPlayback?.status).toBe("unverified");
-  const all = [...app.ctx.repos.changes.select("project_id = ?", [projectId]).flatMap(c => c.flags ?? []).map(f => f.check),
-    ...head().markers.filter(m => m.kind === "todo").map(m => m.text)];
-  expect(all).toContain("Plays twice: “we strongly support”");
+  expect(app.ctx.repos.tasks.get(task.id)?.repeatAudit?.left).toEqual([LEFT[1]]);
+  expect(reviewNotes()).toEqual([]);
+  expect(reviewRepairs()).toHaveLength(0);
 });
 
 it("starts final review when the last open proposal is rejected", () => {
@@ -608,6 +638,7 @@ it("on Less, a lost reviewer and its interrupted retry do not turn a recording's
   fail(checks()[1]!);
   expect(ctx.repos.tasks.get(task.id)?.reviewPlayback?.status).toBe("unverified");
   expect(reviewNotes()).toEqual([]);
+  expect(reviewRepairs()).toHaveLength(0);
 });
 
 it("on Less, a real flash inside a recording can be reported, and an edit that ends a beat late still gets a check", () => {
@@ -616,7 +647,13 @@ it("on Less, a real flash inside a recording can be reported, and an edit that e
   const left = watchReviewCheckContext(app.ctx, review).final!.closingCheckLeft;
   expect(left.map(l => l.start)).toEqual([1, 4, 59.9]);
   done(review, JSON.stringify([{ left: left[0]!.id, start: 1, end: 1.1, check: "The recording flashes to a different window." }]));
-  expect(reviewNotes().sort()).toEqual([left[2]!.what, "The recording flashes to a different window."].sort());
+  const findings = repairFindings();
+  expect(findings).toMatchObject([
+    { start: 1, end: 1.1, check: "The recording flashes to a different window." },
+    { start: 59.9, check: left[2]!.what, unverified: true },
+  ]);
+  expect(findings[0]!.unverified).toBeFalsy();
+  expect(reviewNotes()).toEqual([]);
 });
 
 it.each(["volume", "split", "ripple"] as const)("on Less, a %s edit leaves an accepted flash settled while a new use still gets checked", kind => {
@@ -632,7 +669,10 @@ it.each(["volume", "split", "ripple"] as const)("on Less, a %s edit leaves an ac
   }).change;
   const first = add(task, 25);
   done(task, "Done");
-  done(checks()[0]!, "[]");
+  const review = checks()[0]!;
+  const flash = watchReviewCheckContext(ctx, review).final!.closingCheckLeft[0]!;
+  done(review, JSON.stringify([{ left: flash.id, start: flash.start, end: flash.end, changeId: first.id, spot: 0,
+    check: "Do you want to keep this brief insert as a flashback?", needsInput: true }]));
   const flag = ctx.repos.changes.get(first.id)!.flags![0]!;
   keepEdits(ctx, projectId, { threadId: task.id, edits: [{ changeId: first.id, spot: flag.spot, recheck: flag.at }] });
   const next = makeEdit();
@@ -648,8 +688,9 @@ it.each(["volume", "split", "ripple"] as const)("on Less, a %s edit leaves an ac
   expect(watchReviewCheckContext(ctx, checks()[1]!).final!.closingCheckLeft).toHaveLength(2);
   done(checks()[1]!, "[]");
   expect(ctx.repos.changes.get(first.id)!.flags).toHaveLength(1);
-  expect(ctx.repos.changes.get(second.id)!.flags).toHaveLength(1);
-  expect(reviewNotes()).toHaveLength(2);
+  expect(ctx.repos.changes.get(second.id)!.flags).toBeUndefined();
+  expect(reviewNotes()).toEqual([flag.check]);
+  expect(repairFindings()).toMatchObject([{ start: 35, end: 35.25, unverified: true }]);
 });
 
 it.each(["balanced", "less"] as const)("preserves a measured quick scene switch on %s", checkIn => {
@@ -679,11 +720,10 @@ it.each(["balanced", "less"] as const)("preserves a measured quick scene switch 
   const final = watchReviewCheckContext(ctx, check!).final!;
   expect(final.closingCheckLeft).toHaveLength(checkIn === "less" ? CLOSING_LEFTOVERS_MOST : 1);
   expect(final.closingCheckLeft.at(-1)).toMatchObject({ kind: "picture", start: 30, end: 30.25, what: "A shot shows for only 0.25 s before switching" });
-  // If the final review misses it and returns [], Scarlet still flags it for the editor.
+  // A missed flash still gets checked without asking the editor to investigate it.
   done(check!, "[]");
-  const flagged = [...ctx.repos.changes.select("project_id = ?", [projectId]).flatMap(c => c.flags ?? []).map(f => f.check),
-    ...head().markers.filter(m => m.kind === "todo").map(m => m.text)];
-  expect(flagged).toEqual(["A shot shows for only 0.25 s before switching"]);
+  expect(repairFindings()).toEqual([{ start: 30, end: 30.25, check: "A shot shows for only 0.25 s before switching", unverified: true }]);
+  expect(reviewNotes()).toEqual([]);
 });
 
 it("leaves a deliberate fast shot of half a second or more to the editing run's judgement", () => {
@@ -725,7 +765,8 @@ it("on Less, keeping a flash in one use of the footage leaves another use open",
     expect.objectContaining({ id: "picture-brief:b@0.1:2", start: 35 }),
   ]);
   done(review, "[]");
-  expect(reviewNotes()).toHaveLength(1);
+  expect(repairFindings()).toMatchObject([{ start: 35, end: 35.25, unverified: true }]);
+  expect(reviewNotes()).toEqual([]);
 });
 
 it("respects explicitly kept brief-picture ids during final review", () => {
@@ -757,7 +798,7 @@ it("yields outside the completion lock, then saves 21 findings without projectin
   const check = checks()[0]!;
   const { ctx } = app;
   const summary = JSON.stringify(Array.from({ length: 21 }, (_, i) => ({
-    start: 12 + i / 10, end: 14 + i / 10, check: "Inspect detail " + i, changeId: graphicChange.id, spot: 0,
+    start: 12 + i / 10, end: 14 + i / 10, check: `Should detail ${i} use the quarterly figure?`, changeId: graphicChange.id, spot: 0, needsInput: true,
   })));
   // Let the edit's independent picture warm-up finish before measuring the check's own history.
   await new Promise(resolve => setImmediate(resolve));
@@ -788,4 +829,139 @@ it("discards a prepared review when edits are flagged on the same working versio
   expect(currentProjection(ctx, prepared)).toBe(prepared);
   flagEdit(ctx, projectId, task, { changeId: graphicChange.id, spot: 0, check: "Read the title." });
   expect(currentProjection(ctx, prepared)).toBeUndefined();
+});
+
+it("queues one repair for missed dialogue and leaves only the unanswered choice for the editor", () => {
+  const { ctx } = app;
+  const { task, watchedVersion, graphicChange } = setupEditWithWatch("none");
+  const findings = [
+    { start: 5, end: 6, check: "An abandoned syllable plays before the sentence." },
+    { start: 31, end: 33, check: "The first attempt is still playing." },
+    { start: 32, end: 34, check: "An unfinished phrase plays before the retake." },
+    { start: 41, end: 43, check: "The question has two repeated words." },
+    { start: 41, end: 42, check: "The first word plays twice." },
+    { start: 42, end: 43, check: "The next word also plays twice." },
+    { start: 12, end: 14, changeId: graphicChange.id, spot: 0, check: "The chart title is cropped." },
+  ];
+  const choice = { start: 25, end: 26, check: "Which sponsor should go here?", needsInput: true };
+  done(task, "Done");
+  const check = checks()[0]!;
+  done(check, JSON.stringify([...findings, choice, choice]));
+  expect(reviewRepairs()).toHaveLength(1);
+  const repair = reviewRepairs()[0]!;
+  expect(repair).toMatchObject({
+    state: "queued", agent: task.agent, createdBy: { type: "scarlet" },
+    context: { threadId: task.id, branch: task.context.branch,
+      reviewRepair: { version: watchedVersion, reviewId: check.id, asked: task.instruction, findings } },
+  });
+  expect(reviewNotes()).toEqual([choice.check]);
+  expect(head().tracks[0]!.clips).toHaveLength(1);
+  checkWatchReviews(ctx, ctx.repos.tasks.get(check.id)!);
+  expect(reviewRepairs()).toHaveLength(1);
+  const active = saveTask(ctx, { ...repair, state: "running" });
+  const prompt = taskPrompt(ctx, active);
+  expect(prompt.instruction).toContain(findings[0]!.check);
+  // The model identifies the false start inside the observation, leaving the rest of the phrase alone.
+  const result = submitDialogueCuts(ctx, localUser(ctx), projectId, {
+    fromVersion: head().version, taskId: active.id, description: "Removed a false start",
+    cuts: [{ start: 5, end: 5.4, review: false, kind: "retake", reason: "The sentence starts again." }],
+  });
+  expect(result.changes).toMatchObject([{ state: "approved", autoApplied: true, threadId: task.id }]);
+  expect(head().tracks[0]!.clips[1]).toMatchObject({ sourceIn: 5.4 });
+  const picture = proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: active.id, intent: "requested", description: "Fitted the title", skipRender: true,
+    ops: [{ op: "updateClip", clipId: "g1", patch: { opacity: 0.95 } }],
+  });
+  expect(picture.change).toMatchObject({ state: "approved", autoApplied: true, threadId: task.id });
+  done(active, "Repaired the dialogue and chart.");
+  expect(checks()).toHaveLength(1);
+  expect(reviewRepairs()).toHaveLength(1);
+  expect(reviewNotes()).toEqual([choice.check]);
+});
+
+it("keeps distinct repair targets at the same time and drops exact duplicate observations", () => {
+  const { task, graphicChange } = setupEditWithWatch("none");
+  const latest = app.ctx.repos.tasks.get(task.id)!;
+  const message = "Check the chart labels.";
+  saveTask(app.ctx, { ...latest, context: { ...latest.context, message } });
+  done(task, "Done");
+  const first = { start: 12, end: 14, changeId: graphicChange.id, spot: 0, check: "The label is clipped." };
+  const second = { ...first, spot: 1 };
+  done(checks()[0]!, JSON.stringify([first, first, second]));
+  expect(repairFindings()).toEqual([first, second]);
+  expect(reviewRepairs()[0]!.context.reviewRepair?.asked).toBe(message);
+});
+
+it("keeps review-all and the original brief on automatic repairs, without granting that role to clients", () => {
+  const { ctx } = app;
+  const { task, watchedVersion } = setupEditWithWatch("none");
+  const asked = "Remove false starts from the introduction.";
+  const c = { ...task.context, reviewAllCuts: true, message: "Add it", asked, fromLinkedComputer: true,
+    time: 1, end: 10, version: watchedVersion, mediaIds: ["cam"], skillIds: ["guide"] };
+  saveTask(ctx, { ...ctx.repos.tasks.get(task.id)!, context: c });
+  done(task, "Done");
+  done(checks()[0]!, JSON.stringify([{ start: 5, end: 6, check: "A false start remains." }]));
+  const repair = reviewRepairs()[0]!;
+  expect(repair.context).toMatchObject({ reviewAllCuts: true, fromLinkedComputer: true,
+    time: 1, end: 10, mediaIds: ["cam"], skillIds: ["guide"], reviewRepair: { asked } });
+  expect(CreateTaskRequest.parse({ ...repair }).context?.reviewRepair).toBeUndefined();
+  const result = submitDialogueCuts(ctx, localUser(ctx), projectId, {
+    fromVersion: watchedVersion, taskId: repair.id, description: "Removed a restart",
+    cuts: [{ start: 5, end: 5.5, review: false, kind: "retake", reason: "The first word is doubled." }],
+  });
+  expect(result.changes).toMatchObject([{ state: "ready", intent: "suggestion" }]);
+  expect(head().version).toBe(watchedVersion);
+});
+
+it("protects other passages and refuses a stale save while repairing a reviewed moment", () => {
+  const { ctx } = app;
+  const { task, watchedVersion } = setupEditWithWatch("none");
+  done(task, "Done");
+  done(checks()[0]!, JSON.stringify([{ start: 5, end: 6, check: "The first attempt still plays." }]));
+  const repair = reviewRepairs()[0]!;
+  const cut = (start: number) => proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: repair.id, intent: "requested", fromVersion: watchedVersion, description: "Removed repeated speech",
+    ops: [{ op: "rippleDelete", start, end: start + 0.5 }],
+  });
+  expect(() => cut(40)).toThrow(/reported passages/);
+  expect(() => submitDialogueCuts(ctx, localUser(ctx), projectId, {
+    taskId: repair.id, fromVersion: watchedVersion, description: "Removed an unrelated line",
+    cuts: [{ start: 45, end: 46, review: false, kind: "retake", reason: "A different line." }],
+  })).toThrow(/reported passages/);
+  expect(head().version).toBe(watchedVersion);
+  expect(cut(5).change.state).toBe("approved");
+  const corrected = head().version;
+  expect(() => cut(5)).toThrow(/current edit/);
+  expect(head().version).toBe(corrected);
+});
+
+it("protects a later insert between the review handles and still repairs the shifted words", () => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none");
+  done(task, "Done");
+  done(checks()[0]!, JSON.stringify([{ start: 5, end: 6, check: "A word plays twice." }]));
+  const repair = reviewRepairs()[0]!;
+  ctx.repos.projects.putMedia(projectId, { id: "insert", name: "insert.mov", path: "insert.mov",
+    kind: "video", duration: 60, hasAudio: true }, "ready");
+  proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: makeEdit().id, intent: "requested", description: "Inserted a new section", skipRender: true,
+    ops: [{ op: "rippleInsertGap", at: 4, duration: 60 }, { op: "addClip", trackId: "v1",
+      clip: { id: "new-section", kind: "media", mediaId: "insert", timelineIn: 4, sourceIn: 0, sourceOut: 60 } }],
+  });
+  const cut = (start: number) => proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: repair.id, intent: "requested", description: "Removed the repeated word", fromVersion: head().version,
+    ops: [{ op: "rippleDelete", start, end: start + 0.5 }],
+  });
+  expect(() => cut(30)).toThrow(/reported passages/);
+  expect(cut(65).change.state).toBe("approved");
+});
+
+it("keeps a repair retryable without blocking later requests when the editing model signs out", () => {
+  const { task } = setupEditWithWatch("none");
+  done(task, "Done");
+  app.ctx.repos.hosts.put({ id: "host", userId: "editor", name: "Desktop", platform: "test", online: true,
+    lastSeenAt: new Date().toISOString(), agents: [{ id: "codex", installed: true, loggedIn: false }] });
+  done(checks()[0]!, JSON.stringify([{ start: 5, end: 6, check: "A word plays twice." }]));
+  expect(reviewRepairs()).toMatchObject([{ state: "failed", error: expect.stringMatching(/signed out/i) }]);
+  expect(reviewNotes()).toEqual([]);
 });

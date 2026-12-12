@@ -97,6 +97,23 @@ it("gives a hand-off the selected image, previous answers, notes, review choice 
   expect(prompt).toContain("Selected edit index: 0");
 });
 
+it("carries the editor’s original request and decisions into a specialist’s final review repair", async () => {
+  ctx.repos.settings.update({ taskModels: graphics("gemini:gemini-3-pro") });
+  hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true, models: ["gemini-3-pro"] }]);
+  const project = ctx.repos.projects.insert(createProject("Interview"));
+  const asked = "Keep the chart beside the speaker.";
+  const answer = "Show it on the left.";
+  const repair = createTask(ctx, { projectId: project.id, kind: "edit", agent: "claude", state: "running",
+    createdBy: { type: "scarlet", name: "Scarlet" }, instruction: "Fix problems found in final review",
+    context: { reviewRepair: { reviewId: "review", version: "reviewed", asked, answers: [{ question: "Which side?", answer }],
+      findings: [{ start: 5, check: "The label is clipped." }] } } });
+  await handOff(ctx, repair.id, { type: "Motion graphics", brief: "Fit the chart label." }, 0);
+  const [run] = ctx.repos.tasks.select("kind = 'hand_off'");
+  const prompt = taskPrompt(ctx, run!).instruction;
+  expect(prompt).toContain(asked);
+  expect(prompt).toContain(answer);
+});
+
 it("keeps a linked request’s origin when handing work off after the connection closes", async () => {
   ctx.repos.settings.update({ taskModels: graphics("gemini:gemini-3-pro") });
   hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true, models: ["gemini-3-pro"] }]);

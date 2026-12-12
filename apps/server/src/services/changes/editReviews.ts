@@ -224,8 +224,8 @@ function applyFlag(ctx: Ctx, projectId: string, task: Task, body: FlagEditReques
       const detail = broader.length
         ? ` Broader edit(s) overlap that spot: ${broader.slice(0, 4).map(({ edit }) =>
           `${edit.changeId}[${edit.spot}] "${edit.label}" (${edit.range.start.toFixed(2)}\u2013${edit.range.end.toFixed(2)} s)`).join("; ")}. ` +
-          "Pass changeId and spot explicitly if your doubt is about one of those; with no edit at the place, a todo marker there (addMarker in timeline_propose) says it."
-        : " Read the current version's times with timeline_get or timeline_at. With no edit at the place, a todo marker there (addMarker in timeline_propose) says it.";
+          "Pass changeId and spot explicitly if your doubt is about one of those."
+        : " Read the current version's times with timeline_get or timeline_at.";
       throw badRequest("no_edit_there", `No applied edit matches ${start.toFixed(2)}\u2013${end.toFixed(2)} s on the working cut (${currentVersion}).${detail}`);
     }
     [found, ...alsoThere] = there;

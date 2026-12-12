@@ -26,6 +26,7 @@ import { badRequest, conflict, notFound } from "../../errors.js";
 import { logId } from "../../logText.js";
 import { errorMessage, round3 } from "../../util.js";
 import { runAttemptIds } from "../runAttempts.js";
+import { requestedByEditor } from "../reviewRepair.js";
 import { currentCutRanges } from "../stagedCutRecovery.js";
 import { editsDialogue, FINISHED_TASK, saveTask } from "../tasks.js";
 import { resolveBranchHeader } from "../branches.js";
@@ -81,10 +82,10 @@ const outer = (c: { start: number; end: number; originalRange?: { start: number;
 const overlaps = (a: { start: number; end: number }, b: { start: number; end: number }) => a.start < b.end - 1e-6 && a.end > b.start + 1e-6;
 
 /** Why confident cuts wait for the editor here instead of applying, or nothing when they apply. The agent sent them as cuts, so it is told. */
-function whyConfidentCutsWait(sourceTask: Task | null | undefined, branch: string | undefined): string | undefined {
+function whyConfidentCutsWait(ctx: Ctx, sourceTask: Task | null | undefined, branch: string | undefined): string | undefined {
   if (!sourceTask) return "No request of the editor's is attached, so every cut waits for them.";
   if (sourceTask.context.reviewAllCuts) return "The editor asked to review every cut.";
-  if (sourceTask.createdBy.type !== "human") return "Scarlet started this request, not the editor, so its cuts wait for them.";
+  if (!requestedByEditor(ctx, sourceTask)) return "Scarlet started this request, not the editor, so its cuts wait for them.";
   if (!editsDialogue(sourceTask.kind)) return `A ${sourceTask.kind} request stages its cuts for the editor.`;
   if (sourceTask.context.branch !== branch && !sourceTask.context.spawnedFromTaskId) return "The editor moved to another version of the edit while this request ran.";
   return undefined;
@@ -417,7 +418,7 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
       }
     }
     const heldRanges = [...protectedCuts.keys()];
-    const stagedWhy = whyConfidentCutsWait(sourceTask, activeHeader.branch);
+    const stagedWhy = whyConfidentCutsWait(ctx, sourceTask, activeHeader.branch);
     const requested = !stagedWhy;
     const candidates = body.cuts.map(c => ({ ...c, crossfade: frames / fps, ...(current && { ...moveToHead(c), ...(c.originalRange && { originalRange: moveToHead(c.originalRange) }) }),
       asked: { start: c.start, end: c.end } }));

@@ -199,6 +199,18 @@ export const Task = z.object({
       sample: z.literal(true).optional(),
       /** A watch_review_check that is the request's final review: it watches and hears what the request changed, not only what watch-throughs found. */
       finalReview: z.literal(true).optional(),
+      /** One editing pass for a completed final review. Observations are on the reviewed version, never cut edges. */
+      reviewRepair: z.object({
+        reviewId: Id,
+        version: Id,
+        asked: z.string(),
+        answers: z.array(z.object({ question: z.string(), answer: z.string() })),
+        findings: z.array(z.object({
+          start: Seconds, end: Seconds.optional(), check: z.string().min(1).max(600),
+          changeId: z.string().optional(), spot: z.number().int().nonnegative().optional(),
+          unverified: z.literal(true).optional(),
+        })).min(1),
+      }).optional(),
       /**
        * The parts of the video this request changes, as its `layer_check` read its words. Two requests about the whole
        * video run at once when theirs differ. Absent until read, and empty when it couldn't be told.
@@ -633,7 +645,7 @@ export const CreateTaskRequest = z.object({
   serviceTier: AgentOptionId.optional(),
   instruction: z.string().min(1),
   voiceTranscript: z.string().optional(),
-  context: Task.shape.context.removeDefault().omit({ dialogueOperation: true, dialogueRange: true, layers: true }).optional(),
+  context: Task.shape.context.removeDefault().omit({ dialogueOperation: true, dialogueRange: true, layers: true, reviewRepair: true }).optional(),
 });
 export type CreateTaskRequest = z.infer<typeof CreateTaskRequest>;
 

@@ -1042,8 +1042,8 @@ export function resolvePromptStyleGuides(ctx: Ctx, task: Task, activeSkills: rea
   // A hand-off inherits the parent request's text/mentions too in case the parent wasn't updated before dispatch.
   const parent = isHandOff(task) && task.context.checksTaskId ? ctx.repos.tasks.get(task.context.checksTaskId) : null;
   const messageText = [
-    task.context.message ?? task.instruction,
-    parent ? (parent.context.message ?? parent.instruction) : "",
+    task.context.reviewRepair?.asked ?? task.context.message ?? task.instruction,
+    parent ? (parent.context.reviewRepair?.asked ?? parent.context.message ?? parent.instruction) : "",
   ].filter(Boolean).join("\n");
 
   const explicitIds = [...(task.context.styleGuideIds ?? []), ...(parent?.context.styleGuideIds ?? [])];

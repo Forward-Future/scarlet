@@ -7,6 +7,7 @@ import type { Ctx } from "../context.js";
 import { HttpError } from "../errors.js";
 import { resolveBranchHeader, resolveBranchProject } from "./branches.js";
 import { projectReview, projectedRows, readReview, type ReviewProjection } from "./reviewProjection.js";
+import { queueRepairs, REVIEW_HANDLE, type Repairs } from "./reviewRepair.js";
 import { flagsForReview } from "./changes/editReviews.js";
 import { persistProposal } from "./changes/propose.js";
 import { helperAnswer, reviewerFor, watcherFor } from "./listening.js";
@@ -280,7 +281,7 @@ function roundedRange(range: { start: number; end: number }) {
 }
 
 function reviewScope(ranges: Array<{ start: number; end: number }>, duration: number) {
-  const touched = mergeRanges(ranges.map(r => ({ start: Math.max(0, r.start - SCOPE_AROUND), end: Math.min(duration, r.end + SCOPE_AROUND) })));
+  const touched = mergeRanges(ranges.map(r => ({ start: Math.max(0, r.start - REVIEW_HANDLE), end: Math.min(duration, r.end + REVIEW_HANDLE) })));
   const covered = touched.reduce((sum, r) => sum + r.end - r.start, 0);
   return covered > duration * WHOLE_WHEN ? [{ start: 0, end: seconds(duration) }] : touched.map(roundedRange);
 }
@@ -540,7 +541,7 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
   })).sort((a, b) => a.start - b.start) : [];
   const offStyle = final ? askedOffStyle(ctx, task, new Set(styles.flatMap(g => g.graphics.map(gr => gr.id)))) : [];
   return {
-    asked: requestText(root),
+    asked: root.context.asked ?? requestText(root),
     ...(final && { answers: requestAnswers(ctx, task) }),
     version: head.version,
     duration: seconds(duration),
@@ -574,8 +575,6 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
   };
 }
 
-/** Seconds either side of what a request changed that its final review watches and hears. */
-const SCOPE_AROUND = 3;
 /** Past this share of the video, the final review watches and hears all of it. */
 const WHOLE_WHEN = 0.5;
 
@@ -586,6 +585,7 @@ const Finding = z.object({
   spot: z.number().int().nonnegative().optional(),
   check: z.string().trim().min(1).max(600),
   left: z.string().trim().min(1).optional(),
+  needsInput: z.boolean().optional(),
 });
 /** A closing-check finding the review heard or saw play right. */
 const Cleared = z.object({ left: z.string().trim().min(1), fine: z.string().trim().min(1).max(600) });
@@ -608,7 +608,7 @@ function parseFindings(summary: string | null): { findings: z.infer<typeof Findi
   }
 }
 
-type Flaggable = { start: number; end?: number; changeId?: string; spot?: number; check: string };
+type Flaggable = z.infer<typeof Finding>;
 
 /** A note that runs past what an edit's card holds, ended at a word so the rest of it still reaches the editor. */
 export function fitCheck(check: string) {
@@ -637,8 +637,8 @@ export function reviewLeftTodo(ctx: Ctx, task: Task, version: string, added: rea
 }
 
 /**
- * Brings each problem to the editor in Needs review: on the edit named, else on the edit there, else as a To do at its
- * time. Returns how many were flagged and how many To dos were left.
+ * Attach questions to the responsible edit when possible. Only an explicit request for the editor's input can
+ * become a To do. If the reviewer failed, an unmatched measurement stays in the audit.
  */
 function bringToEditor(ctx: Ctx, task: Task, by: Pick<Task, "agent" | "model">, branch: { branch?: string; branchId?: string }, items: readonly Flaggable[],
   description: string, retry: () => void, excludeFromRange?: ReadonlySet<string>, prepared?: ReviewProjection): { flagged: number; todos: number } {
@@ -677,7 +677,7 @@ function bringToEditor(ctx: Ctx, task: Task, by: Pick<Task, "agent" | "model">, 
           if (!(error instanceof HttpError) && !(error instanceof z.ZodError)) throw error;
         }
       }
-      if (done) continue;
+      if (done || !item.needsInput) continue;
       // A To do can hold the full finding. Keep it when short cards would lose the distinction.
       const text = check !== item.check && items.some(other => other.check !== item.check && fitCheck(other.check) === check)
         ? item.check : check;
@@ -718,14 +718,16 @@ function finish(ctx: Ctx, check: Task, prepared?: ReviewProjection) {
   const retry = () => {
     if (!check.context.recheckingWatchReview) start(ctx, task, check.context.watchCheckIds ?? [], true);
   };
+  let scopeReviewed: ReturnType<typeof reviewScope> = [];
   const leftOn = (version: string, playback?: ReturnType<typeof confirmedPlayback>) => {
     if (!final) return [];
     const full = resolveBranchProject(ctx, task.projectId, project.branch);
     const tl = resolveTimeline(ctx, full, version);
     const { scope, playbackScope, projection } = reviewScopeOn(ctx, task, full, tl, prepared);
     prepared = projection;
+    scopeReviewed = playbackScope();
     const left = combinedClosingLeft(ctx, task, full, tl, scope, "fallback");
-    if (playback) reportPlayback(ctx, task, tl.version, playbackScope(), playback);
+    if (playback) reportPlayback(ctx, task, tl.version, scopeReviewed, playback);
     return left;
   };
   const version = check.context.version;
@@ -754,20 +756,27 @@ function finish(ctx: Ctx, check: Task, prepared?: ReviewProjection) {
   const attempted = left.filter(l => fine.has(l.id));
   const cleared = attempted.filter(l => heardClose(l.kind === "picture" ? watches : listens, l, duration));
   const accounted = new Set([...read.findings.flatMap(f => f.left ? [f.left] : []), ...cleared.map(l => l.id)]);
-  const unsaid = left.filter(l => !accounted.has(l.id)).map(l => ({ start: l.start, end: l.end, check: l.what }));
+  const unsaid = left.filter(l => !accounted.has(l.id));
   if (cleared.length) ctx.log(`[watch-review] ${task.id}: heard ${cleared.length} closing-check finding${cleared.length === 1 ? "" : "s"} play right`);
-  if (attempted.length > cleared.length) ctx.log(`[watch-review] ${task.id}: ${attempted.length - cleared.length} cleared without a close listen or watch, flagged as found`);
-  // A new To do is itself a flaggable edit. Don't flag it again for the same finding.
-  const items = [...read.findings, ...unsaid].filter((item: Flaggable) =>
-    (item.changeId !== undefined && item.spot !== undefined) ||
-    !hasReviewTodo(added, item.check, item.start));
-  if (!items.length) return;
-  const { flagged, todos } = bringToEditor(ctx, task, check, branch, items,
+  if (attempted.length > cleared.length) ctx.log(`[watch-review] ${task.id}: ${attempted.length - cleared.length} cleared without a close listen or watch, still unverified`);
+  // An observation can span the same passage as another one. Keep the evidence together without making
+  // several requests or deciding which words to remove. A parallel spoken-instruction check may have acted first.
+  const findings = read.findings.filter(item => !hasReviewTodo(added, item.check, item.start));
+  const questions = findings.filter(item => !final || item.needsInput);
+  const { flagged, todos } = bringToEditor(ctx, task, check, branch, questions,
     final ? "Flagged what the final review found" : "Flagged unfixed watch-through findings", retry,
     added.length ? new Set(added.map(m => m.changeId)) : undefined, prepared);
-  if (flagged || todos) {
-    ctx.log(`[watch-review] ${task.id}: flagged ${flagged} edit${flagged === 1 ? "" : "s"}, added ${todos} To do${todos === 1 ? "" : "s"}${unsaid.length ? ` (${unsaid.length} from the closing check, unsaid by the review)` : ""}`);
-  }
+  if (flagged || todos) ctx.log(`[watch-review] ${task.id}: flagged ${flagged} edits, added ${todos} To dos`);
+  if (!final) return;
+  const repairs: Repairs = [
+    ...findings.filter(item => !item.needsInput),
+    ...unsaid.map(l => ({ start: l.start, end: l.end, check: l.what, unverified: true as const })),
+  ];
+  // An imprecise report spanning the edge of a local review cannot expand the original scope.
+  queueRepairs(ctx, task, check, repairs.flatMap(item => scopeReviewed.flatMap(range => {
+    const start = Math.max(item.start, range.start), end = Math.min(item.end ?? item.start, range.end);
+    return start <= end ? [{ ...item, start, ...(item.end !== undefined && { end }) }] : [];
+  })));
 }
 
 /**
@@ -798,6 +807,8 @@ export function checkWatchReviews(ctx: Ctx, task: Task, prepared?: ReviewProject
     }
     if (task.state !== "done") return;
     if (isProjectEditTask(task)) {
+      // The repair verifies its own saves. Never start another review or recycle its measurements as new work.
+      if (task.context.reviewRepair) return;
       const before = ctx.repos.tasks.select(`project_id = ? AND kind = 'watch_review_check' AND json_extract(json, '$.context.checksTaskId') = ?`, [task.projectId, task.id]).length;
       start(ctx, task, editWatchIdsFor(ctx, task));
       const started = ctx.repos.tasks.select(`project_id = ? AND kind = 'watch_review_check' AND json_extract(json, '$.context.checksTaskId') = ?`, [task.projectId, task.id]).length > before;
