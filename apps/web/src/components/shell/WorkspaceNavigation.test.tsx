@@ -23,7 +23,7 @@ it("omits a notification button", async () => {
   }
 });
 
-it.each([false, true])("keeps window actions clean at rest and opens the Updates page on click without a hover card (inSettings=%s)", async inSettings => {
+it.each([false, true])("keeps window actions clean at rest and opens update details from the menu without a hover card (inSettings=%s)", async inSettings => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
   function Address() {
@@ -50,6 +50,7 @@ it.each([false, true])("keeps window actions clean at rest and opens the Updates
     expect(document.querySelector(".button-tip")).toBeNull();
     expect(document.querySelector(".update-hover-card")).toBeNull();
     await act(async () => button.click());
+    await act(async () => document.querySelector<HTMLAnchorElement>('[role="menu"] a[href="/settings#updates"]')!.click());
     expect(container.querySelector("output")?.textContent).toBe("/settings#updates");
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   } finally {

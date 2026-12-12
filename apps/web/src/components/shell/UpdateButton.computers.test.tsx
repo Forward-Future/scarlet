@@ -121,8 +121,9 @@ it("refreshes stale linked computer status on entry without checking or installi
   const check = vi.spyOn(desktop, "checkForRelease").mockResolvedValue(null);
   await act(async () => root.render(<MemoryRouter initialEntries={["/settings"]}><Settings /></MemoryRouter>));
   expect(trigger().textContent).toBe("Update Scarlet");
-  listed = [{ ...studio, ready: undefined, unavailable: "offline" }];
   await press(trigger());
+  listed = [{ ...studio, ready: undefined, unavailable: "offline" }];
+  await act(async () => document.querySelector<HTMLAnchorElement>('[role="menu"] a[href="/settings#updates"]')!.click());
   expect(page().textContent).toContain("Offline");
   expect(named("Update Mac Studio")).toBeNull();
   expect(check).not.toHaveBeenCalled();
@@ -254,7 +255,7 @@ it("shows Update as soon as a check finds a version and enables it only after ve
 it("follows live preparation on a linked computer even without a manual check", async () => {
   listed = [{ ...studio, ready: undefined, preparingPercent: 0 }];
   await open();
-  expect(trigger().textContent).toBe("Updating 0%");
+  expect(trigger().textContent).toBe("Update Scarlet 0%");
   expect(trigger().getAttribute("aria-description")).toBe("Preparing Scarlet update on Mac Studio · 0%");
   expect(page().textContent).toContain("Preparing 0%");
   expect(page().querySelector<HTMLElement>('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("0");
@@ -262,7 +263,7 @@ it("follows live preparation on a linked computer even without a manual check", 
   for (const preparingPercent of [42, 99]) {
     listed = [{ ...studio, ready: undefined, preparingPercent, check: "available" }];
     await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
-    expect(trigger().textContent).toBe(`Updating ${preparingPercent}%`);
+    expect(trigger().textContent).toBe(`Update Scarlet ${preparingPercent}%`);
     expect(page().textContent).toContain(`Preparing ${preparingPercent}%`);
     expect(page().querySelector<HTMLElement>('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe(String(preparingPercent));
     expect(named("Update Mac Studio").disabled).toBe(true);
@@ -326,6 +327,49 @@ it("records local laptop identity from /updates and keeps the laptop icon even w
   expect(firstRow.querySelector(".computer-update-name")?.textContent).toBe("This computer");
   expect([...firstRow.querySelectorAll(".computer-update-info > span")].map(s => s.textContent))
     .toEqual([`v${__SCARLET_VERSION__}`, "No update ready"]);
+});
+
+it("updates only the linked computer selected in the header menu", async () => {
+  listed = [studio, mini];
+  await open();
+  await press(trigger());
+  const actions = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] button')];
+  expect(actions.map(button => button.getAttribute("aria-label"))).toEqual(["Update Mac Studio", "Update Mac mini"]);
+  expect(actions.map(button => button.previousElementSibling?.lastElementChild?.textContent)).toEqual(["v1.5.0", "v1.4.9"]);
+  expect(actions.map(button => button.parentElement?.querySelector(".computer-icon")?.getAttribute("title"))).toEqual(["Mac Studio", "Mac mini"]);
+  expect(requests).toEqual([]);
+  expect(actions.map(button => button.textContent)).toEqual(["Update", "Update"]);
+  await act(async () => actions[1]!.parentElement!.querySelector<HTMLElement>(".truncate")!.click());
+  expect(requests).toEqual([]);
+  await press(actions[1]!);
+  expect(requests).toEqual([{ ids: [mini.id], offers: [offer(mini)] }]);
+  expect(desktop.restartForUpdate).not.toHaveBeenCalled();
+});
+
+it("keeps the menu open as each computer finishes its own download", async () => {
+  const building = { revision: "1.5.0", done: 0.42, step: 0, stepStarted: 0, stepSeconds: 0 };
+  status.mockResolvedValue({ ready: null, building, source: "release" });
+  listed = [{ ...studio, ready: undefined, preparingPercent: 76 }, { ...mini, ready: undefined, unavailable: "offline", preparingPercent: 20 }];
+  await open();
+  await press(trigger());
+  const menu = document.querySelector('[role="menu"]')!;
+  const progress = () => [...menu.querySelectorAll('[role="progressbar"]')].map(bar =>
+    [bar.getAttribute("aria-label"), bar.getAttribute("aria-valuenow")]);
+  expect(progress()).toEqual([["This computer", "42"], ["Mac Studio", "76"]]);
+  expect(menu.querySelector("button")).toBeNull();
+  listed = [studio];
+  await refresh();
+  expect(progress()).toEqual([["This computer", "42"]]);
+  expect(menu.querySelector("button")?.getAttribute("aria-label")).toBe("Update Mac Studio");
+  expect(trigger().textContent).toBe("Update Scarlet 42%");
+  status.mockResolvedValue({ ready: "1.5.0", building: null, source: "release" });
+  await refresh();
+  expect(document.querySelector('[role="menu"]')).toBe(menu);
+  expect(progress()).toEqual([]);
+  expect(menu.querySelectorAll("button")).toHaveLength(2);
+  expect(trigger().textContent).toBe("Update Scarlet");
+  expect(requests).toEqual([]);
+  expect(desktop.restartForUpdate).not.toHaveBeenCalled();
 });
 
 // Last because an accepted local restart lasts until Scarlet closes.

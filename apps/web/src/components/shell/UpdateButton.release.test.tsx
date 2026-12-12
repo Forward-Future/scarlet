@@ -30,9 +30,10 @@ it("shows a release downloading by how much of it is here, then restarts into it
     await poll();
     const button = () => container.querySelector<HTMLButtonElement>("button.update-trigger")!;
     const page = () => container.querySelector<HTMLElement>(".computer-updates")!;
-    expect(button().textContent).toBe("Updating 42%");
+    expect(button().textContent).toBe("Update Scarlet 42%");
     expect(button().getAttribute("aria-description")).toBe("Downloading Scarlet v0.2.0 · 42%");
     await act(async () => button().click());
+    await act(async () => document.querySelector<HTMLAnchorElement>('[role="menu"] a[href="/settings#updates"]')!.click());
     expect(router.state.location).toMatchObject({ pathname: "/settings", hash: "#updates" });
     expect(page().textContent).toContain("→ v0.2.0");
     expect(page().querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("42");
@@ -48,8 +49,12 @@ it("shows a release downloading by how much of it is here, then restarts into it
     expect(button().getAttribute("aria-description")).toBe("Scarlet v0.2.0 is ready to install");
     await act(async () => button().click());
     expect(restart).not.toHaveBeenCalled();
-    expect(page().textContent).toContain("0.2.0");
-    await act(async () => page().querySelector<HTMLButtonElement>('button[aria-label="Update this computer"]')!.click());
+    expect(router.state.location.pathname).toBe("/");
+    const action = document.querySelector<HTMLButtonElement>('[role="menu"] button')!;
+    expect(action.getAttribute("aria-label")).toBe("Update this computer");
+    expect(action.textContent).toBe("Update");
+    expect(action.parentElement?.textContent).toContain("0.2.0");
+    await act(async () => action.click());
     expect(restart).toHaveBeenCalledWith("0.2.0");
   } finally {
     await act(async () => root.unmount());

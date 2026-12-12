@@ -829,9 +829,9 @@ it("opens the Updates page from Projects without restarting", async () => {
     status.mockResolvedValue({ ready: null, building: { revision, done: 0.6, step: 0, stepStarted: 0, stepSeconds: 1 } });
     await act(async () => refreshUpdateStatus());
     const shortcut = () => container.querySelector<HTMLButtonElement>(".library-heading button.update-trigger")!;
-    expect(shortcut().nextElementSibling?.getAttribute("aria-label")).toBe("Settings");
-    expect(shortcut().hasAttribute("aria-haspopup")).toBe(false);
-    expect(shortcut().textContent).toBe("Updating 60%");
+    expect(shortcut().parentElement?.nextElementSibling?.getAttribute("aria-label")).toBe("Settings");
+    expect(shortcut().getAttribute("aria-haspopup")).toBe("menu");
+    expect(shortcut().textContent).toBe("Update Scarlet 60%");
     expect(shortcut().getAttribute("aria-description")).toBe("Preparing Scarlet update · 60%");
     expect(shortcut().querySelector(".update-button-ring")).not.toBeNull();
 
@@ -842,6 +842,7 @@ it("opens the Updates page from Projects without restarting", async () => {
     expect(shortcut().classList.contains("is-ready")).toBe(true);
     expect(shortcut().querySelector(".update-button-ring")).toBeNull();
     await act(async () => shortcut().click());
+    await act(async () => document.querySelector<HTMLAnchorElement>('[role="menu"] a[href="/settings#updates"]')!.click());
     expect(container.querySelector("output")?.textContent).toBe("/settings#updates");
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(restart).not.toHaveBeenCalled();

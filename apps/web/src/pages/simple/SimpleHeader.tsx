@@ -77,7 +77,7 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, escClosesTranscr
   const skillConflict = useSkillConflict();
 
   const updates = useUpdateMenu();
-  // Only an update ready to install steps out beside ⋯; downloading stays quietly in ⋯, while update errors flag ⋯.
+  // Downloads and ready updates share the shortcut beside ⋯. Errors also flag ⋯.
   const updateWarning = updates.tone === "warn" ? updates.error : undefined;
   const warnings = [menuSays, exportWarning, skillConflict, updateWarning].filter(Boolean) as string[];
   const needsYou = warnings.length > 0;
@@ -141,7 +141,7 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, escClosesTranscr
   </Dropdown>;
 
   return <>
-    <UpdateShortcut updates={updates} readyOnly />
+    <UpdateShortcut updates={updates} workspace />
     {menu}
   </>;
 }
