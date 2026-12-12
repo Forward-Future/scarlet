@@ -16,7 +16,9 @@
   border-radius: 0;
 }
 [data-workspace] .edit-card > * { min-width: 0; flex: 1 1 100%; }
-[data-workspace] .edit-card > .edit-card-bar { flex-basis: 315px; }
+/* Let flex layout place the actions as soon as the available width changes.
+   A container query can retain the previous width for a layout pass in WebKit. */
+[data-workspace] .edit-card > .edit-card-bar { flex-basis: 380px; }
 [data-workspace] .edit-card > .edit-card-controls {
   flex: 0 1 auto;
   max-width: 100%;
@@ -126,7 +128,6 @@
 }
 
 @container review (max-width: 680px) {
-  [data-workspace] .edit-card > .edit-card-bar { flex-basis: 100%; }
   [data-workspace] .edit-card-heading { gap: 10px; }
   [data-workspace] .edit-card-heading .edit-card-what { font-size: 15px; }
   [data-workspace] .edit-card-heading + div .edit-card-title { font-size: 14px; line-height: 19px; }
