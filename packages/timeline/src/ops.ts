@@ -8,6 +8,7 @@ import { duplicateClipId, WritableTimeline, Clip, Effect, Marker, Track, Timelin
 import type { CaptionClip } from "./timelineSchema.js";
 import { newId } from "./ids.js";
 import { firstIndexBy } from "./intervals.js";
+import { shiftSphericalCamera } from "./sphericalCamera.js";
 import { clipEnd, descendingCuts, findClipLocation, pictureOrder, sourceAt } from "./time.js";
 
 /** Two times this close are the same instant: far under a sample, far over floating-point error. */
@@ -398,6 +399,7 @@ function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId, batch
       // A null mask, keyframes, speed ramp, blend mode, reverse, or freeze frame takes it off.
       if (next.mask === null) delete next.mask;
       if (next.keyframes === null) delete next.keyframes;
+      if (next.sphericalCamera === null) delete next.sphericalCamera;
       if (next.speedKeyframes === null) delete next.speedKeyframes;
       if (next.blendMode === null) delete next.blendMode;
       if (next.reverse === null) delete next.reverse;
@@ -621,6 +623,7 @@ export function trimHead<T extends Clip>(clip: T, at: number): T {
       ...(clip.keyframes?.length && { keyframes: clip.keyframes.map(key => ({ ...key, time: key.time - delta })) }),
       ...(clip.volumeKeyframes?.length && { volumeKeyframes: clip.volumeKeyframes.map(key => ({ ...key, time: key.time - delta })) }),
       ...(clip.speedKeyframes?.length && { speedKeyframes: clip.speedKeyframes.map(key => ({ ...key, time: key.time - delta })) }),
+      ...(clip.sphericalCamera && { sphericalCamera: shiftSphericalCamera(clip.sphericalCamera, -delta) }),
     };
     if (clip.freezeFrame) {
       // Keep the frozen frame at `sourceIn`; shorten `sourceOut` by the trimmed duration.

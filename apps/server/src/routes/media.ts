@@ -7,12 +7,13 @@ import { MultipartParseError, parseMultipartRequest } from "@remix-run/multipart
 import { embedMediaMeta, openSeekableGraphic, packedGraphicPath, fileInDirectoryAsync, graphicFileStamp, indexedFrameInput, heardAudio, heardAudioKey, isStillAsset, LOG_CONVERSION_REVISION, logConversionFromParams, logConversionOf, lookLutText, lutProblem, resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
 import { Hono } from "hono";
 import { z } from "zod/v3";
-import { TranscriptionService, AudioTrackSelection, DialogueVoiceRoles, isPlayableMedia, MediaKind, Provenance, WebSource } from "@scarlet/timeline";
+import { TranscriptionService, AudioTrackSelection, DialogueVoiceRoles, isPlayableMedia, MediaKind, Provenance, SphericalCameraPose, WebSource } from "@scarlet/timeline";
 import { flattenWords, SEARCH_CONTEXT_WORDS_MOST } from "@scarlet/shared";
 import { retakeGroups } from "@scarlet/mcp/media-profile";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
+import { branchForAttempt, resolveBranchHeader } from "../services/branches.js";
 import { requestAttempt, requireProjectEditAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.js";
 import { clip, logId, throttledLog } from "../logText.js";
@@ -734,12 +735,26 @@ export function mediaRoutes(ctx: Ctx) {
     const native = rawW === "source" || c.req.query("native") === "1";
     const w = native ? (media.width || 3840) : Math.min(8192, Math.max(16, numberParam(rawW, "w", 640)));
     const format = c.req.query("format") === "png" ? "png" as const : "jpeg" as const;
+    let sphericalView: { pose: SphericalCameraPose; height: number } | undefined;
+    const camera = c.req.query("sphericalCamera");
+    if (camera !== undefined) {
+      if (media.projection !== "equirectangular") throw badRequest("unsupported_projection", "This recording is not a tagged equirectangular 360° video.");
+      if (native || c.req.query("area") !== undefined || c.req.query("grid") === "1")
+        throw badRequest("bad_camera", "Inspect a spherical view at an output width without area or grid.");
+      const angles = camera.split(",");
+      const [yaw, pitch, roll, fov] = angles.map(value => value.trim() ? Number(value) : NaN);
+      const parsed = SphericalCameraPose.safeParse({ yaw, pitch, roll, fov });
+      if (angles.length !== 4 || !parsed.success)
+        throw badRequest("bad_camera", "sphericalCamera is yaw,pitch,roll,fov in degrees. Yaw and roll range from -180 to 180, pitch from -90 to 90, and field of view from 1 to 170.");
+      const settings = resolveBranchHeader(ctx, media.projectId, branchForAttempt(ctx, media.projectId, requestAttempt(c.req.raw))).settings;
+      sphericalView = { pose: parsed.data, height: w * settings.height / settings.width };
+    }
     const file = await resolveMediaFileAsync(ctx.paths.media(media.projectId), media);
     // A recording moved or deleted outside Scarlet is asked for with every scrub.
     const info = file ? await stat(file).catch(() => undefined) : undefined;
     if (!file || !info) throw notFound("source file");
     const source = media.kind === "graphic" ? graphicFileStamp(file, media, info) ?? info : info;
-    const preview = c.req.query("preview") === "1" && !native && format === "jpeg";
+    const preview = c.req.query("preview") === "1" && !native && format === "jpeg" && !sphericalView;
     // An agent's closer look: one area of the picture, in percent of it, and lines at round percents to name an area by.
     const asked = c.req.query("area")?.split(",").map(Number);
     if (asked && !(asked.length === 4 && asked.every(n => Number.isFinite(n) && n >= 0 && n <= 100) && asked[2]! - asked[0]! >= 1 && asked[3]! - asked[1]! >= 1))
@@ -765,7 +780,7 @@ export function mediaRoutes(ctx: Ctx) {
       ?? resolveLutFile(lutName, ctx.paths.media(media.projectId), ctx.paths.lutRoots) : undefined;
     if (lutName && (!lut || !/\.(cube|3dl)$/i.test(lut))) throw badRequest("bad_lut", "lut is a .cube or .3dl file of this project's or a saved LUT's, as lut_create, asset_add or the LUT list gave it.");
     const key = JSON.stringify([file, media.hash, source.size, source.mtimeMs, source.ctimeMs, t, native ? "source" : w, format, preview, area, !!grid, hdr, ...sdrLook ? [sdrLook] : [],
-      ...log ? [log, LOG_CONVERSION_REVISION] : [], ...lut ? [lut] : []]);
+      ...log ? [log, LOG_CONVERSION_REVISION] : [], ...lut ? [lut] : [], ...sphericalView ? [sphericalView] : []]);
     const frame = async (signal: AbortSignal, priority: PicturePriority) => {
       if (preview && !area && !grid && media.fps && media.width && media.height) {
         const minimumHeight = Math.ceil(w * media.height / media.width);
@@ -782,7 +797,7 @@ export function mediaRoutes(ctx: Ctx) {
       const indexedMp4 = await indexedFrameInput(file, media, signal);
       // The original decodes on an NVIDIA GPU when there is one, and an agent's video frame on a Mac's while the editor looks.
       const decoder = await frameDecoder(ctx.settings().render.hwaccel, priority, pictureLane(ctx), cpuOnly);
-      return ctx.render.extractFrame(file, t, { width: w, native, format, signal, indexedMp4, decoder, area, grid, fps: media.fps, hdr, sdrLook, log, lut, still });
+      return ctx.render.extractFrame(file, t, { width: w, native, format, signal, indexedMp4, decoder, area, grid, fps: media.fps, hdr, sdrLook, log, lut, still, ...(sphericalView && { sphericalView }) });
     };
     // Frames share the engine’s picture lane with contact sheets. The editor’s own requests go first, then the timeline’s.
     // The editor is looking at a source's pictures: background work yields meanwhile (editorFirst.ts), as for a cut's.
@@ -793,7 +808,7 @@ export function mediaRoutes(ctx: Ctx) {
     const gpu = await frameGoesToGpu(ctx.settings().render.hwaccel, priority, cpuOnly);
     try {
       const raw = await frames.get(ctx, media.projectId, key, priority, c.req.raw.signal, frame, gpu);
-      const bytes = format === "png" && !grid
+      const bytes = format === "png" && !grid && !sphericalView
         ? embedMediaMeta(Buffer.isBuffer(raw) ? raw : Buffer.from(raw), { mediaId: media.id, t, ...(area && { area }) })
         : raw;
       return new Response(new Uint8Array(bytes), { headers: { "Content-Type": format === "png" ? "image/png" : "image/jpeg", "Cache-Control": "private, max-age=3600" } });

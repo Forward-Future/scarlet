@@ -267,6 +267,11 @@ describe("telling what an applied edit did", () => {
     expect(editKinds(both, [{ start: 0, end: 30 }], { before: two, after: two })).toEqual(["zoom"]);
   });
 
+  it("names a spherical camera path a reframe", () => {
+    const sphericalCamera = { yaw: 45, pitch: 0, roll: 0, fov: 75 };
+    expect(editKinds(change([{ op: "updateClip", clipId: shot.id, patch: { sphericalCamera } }]), [one], { before: base })).toEqual(["reframe"]);
+  });
+
   it("names a title text, and b-roll, a graphic or a color card laid over the picture an overlay", () => {
     expect(editKinds(change([{ op: "addClip", trackId: "cap", clip: { kind: "caption", id: "t", timelineIn: 10, timelineOut: 14, text: "Hi" } }]),
       [one])).toEqual(["text"]);

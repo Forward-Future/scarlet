@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod/v3";
 import {
+  ATTEMPT_HEADER,
   CutReviewOptions,
   isHandOff,
   isProjectEditTask,
@@ -14,6 +15,7 @@ import {
   SOURCE_AUDIO_IN_RESULT,
   SOURCE_AUDIO_MOST,
   SourceAudioOptions,
+  TASK_HEADER,
   TimelinePicturesRequest,
   toolWait,
   WATCH_SECONDS,
@@ -30,7 +32,7 @@ import {
   type TaskEvent,
   modelDisplayName,
 } from "@scarlet/shared";
-import { timelineDuration, type MediaClip, type TimeRange } from "@scarlet/timeline";
+import { SphericalCameraPose, timelineDuration, type MediaClip, type TimeRange } from "@scarlet/timeline";
 import { addedAfterRequest, colorEvidence, pct1, round3 as r3 } from "./analysis.js";
 import { createAudioOption, percentBox } from "./mcp-schema.js";
 import type { MediaSession } from "./media-session.js";
@@ -143,17 +145,22 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   async function sourceFrameBytes(
     mediaId: string,
     t: number,
-    opts: { width?: number; native?: boolean; format?: "jpeg" | "png"; area?: readonly number[]; grid?: boolean; lut?: string } = {},
+    opts: { width?: number; native?: boolean; format?: "jpeg" | "png"; area?: readonly number[]; grid?: boolean; lut?: string; sphericalCamera?: SphericalCameraPose } = {},
   ): Promise<{ bytes: Buffer<ArrayBuffer>; mimeType: string }> {
-    const { width = 640, native = false, format = "jpeg", area, grid, lut } = opts;
+    const { width = 640, native = false, format = "jpeg", area, grid, lut, sphericalCamera } = opts;
     const res = await client.withResource("media", mediaId, async path => {
       const wParam = native ? "source" : String(width);
-      const usePreview = !native && format === "jpeg" && !area && !grid;
+      const usePreview = !native && format === "jpeg" && !area && !grid && !sphericalCamera;
+      const view = sphericalCamera && [sphericalCamera.yaw, sphericalCamera.pitch, sphericalCamera.roll, sphericalCamera.fov].join(",");
       const url = client.url(
-        `${path}/frame?t=${t}&w=${wParam}${format === "png" ? "&format=png" : ""}${area ? `&area=${area.join(",")}` : ""}${grid ? "&grid=1" : ""}${usePreview ? "&preview=1" : ""}${lut ? `&lut=${encodeURIComponent(lut)}` : ""}`,
+        `${path}/frame?t=${t}&w=${wParam}${format === "png" ? "&format=png" : ""}${area ? `&area=${area.join(",")}` : ""}${grid ? "&grid=1" : ""}${usePreview ? "&preview=1" : ""}${lut ? `&lut=${encodeURIComponent(lut)}` : ""}${view ? `&sphericalCamera=${view}` : ""}`,
       );
       const headers: Record<string, string> = {};
       if (client.token) headers.Authorization = `Bearer ${client.token}`;
+      if (sphericalCamera && taskId) {
+        headers[TASK_HEADER] = taskId;
+        if (task?.startedAt) headers[ATTEMPT_HEADER] = task.startedAt;
+      }
       const response = await fetchImpl(url, { headers });
       if (!response.ok) {
         const body = await response.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
@@ -182,7 +189,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
 
   tool(
     "project_get",
-    "Get the project: settings (fps, width x height, aspect), media assets (id, name, kind, duration s, fps, size, hasAudio, hasTranscript, status/missing/audioStreams/voiceRoles/source, provenance, drawn graphic page, and HDR/Log/colour tags — Scarlet already tone-maps HDR to SDR and converts known camera Log), the head version, otherVersions when the project has several mixes (name, shape, duration, version id, plus editing: true and taskState while an edit run is active — never treat an editing mix as finished), workspace status summary (Needs review/Safe edits/Working/Done counts, mixes, tasks, paused state), duration, and tracks. editContext holds the task's selection, change/cut index, and note IDs. Use edits_list, mix_list, tasks_list, or scarlet_status for full detail; use timeline_get for clips.",
+    "Get the project: settings (fps, width x height, aspect), media assets (id, name, kind, duration s, fps, size, hasAudio, hasTranscript, status/missing/audioStreams/voiceRoles/source, provenance, drawn graphic page, projection for supported 360° video, and HDR/Log/colour tags — Scarlet already tone-maps HDR to SDR and converts known camera Log), the head version, otherVersions when the project has several mixes (name, shape, duration, version id, plus editing: true and taskState while an edit run is active — never treat an editing mix as finished), workspace status summary (Needs review/Safe edits/Working/Done counts, mixes, tasks, paused state), duration, and tracks. editContext holds the task's selection, change/cut index, and note IDs. Use edits_list, mix_list, tasks_list, or scarlet_status for full detail; use timeline_get for clips.",
     {},
     async () => {
       const asked = nextBaseAsk();
@@ -193,6 +200,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       ]);
       const media = detail.project.media.map((m) => ({
         id: m.id, name: m.name, kind: m.kind, duration: m.duration, fps: m.fps, width: m.width, height: m.height,
+        ...(m.projection && { projection: m.projection }),
         hasAudio: m.hasAudio, hasTranscript: Boolean(m.transcriptId),
         ...(m.status && m.status !== "ready" && { status: m.status }),
         ...(m.error && { error: m.error }),
@@ -853,7 +861,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   const canSaveFrames = Boolean(caps.files && writeArtifact);
   tool(
     "media_frame",
-    "Look at a single video frame: the one on screen at `t`, which started at or before it. `t` is seconds into the SOURCE media (not the timeline; use timeline_at to map a timeline time to a source time). `width` is the picture's width in pixels: 640 by default when inspecting, up to 8192 for full-resolution screen recordings (1280 to 1920 for reading panes, controls and text). `area` looks closer at one part of the picture. `grid` draws lines at round percents of the source picture, each labelled at the top and left edges, so an area can be named as [left, top, right, bottom] in percent: the units of screen_text's boxes and of timeline_framing." +
+    "Look at a single source video frame, optionally as a rectilinear view of tagged 360° footage with `sphericalCamera`. The frame is the one on screen at `t`, which started at or before it. `t` is seconds into the SOURCE media (not the timeline; use timeline_at to map a timeline time to a source time). `width` is the picture's width in pixels: 640 by default when inspecting, up to 8192 for full-resolution screen recordings (1280 to 1920 for reading panes, controls and text). `area` looks closer at one part of the picture. `grid` draws lines at round percents of the source picture, each labelled at the top and left edges, so an area can be named as [left, top, right, bottom] in percent: the units of screen_text's boxes and of timeline_framing." +
       (canSaveFrames
         ? " Pass `path` (e.g. `shots/post.png`) to save the frame directly to your task artifact directory at full native source resolution as a lossless PNG (cropped to `area` if given, never downscaled — `width` only sizes the inline preview image returned here), ready for `graphic_render`, `asset_add`, or local editing — never copy or base64-encode a frame through the shell."
         : ""),
@@ -864,11 +872,21 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       area: percentBox.optional()
         .describe("Only this part of the picture: [left, top, right, bottom] in percent of it"),
       grid: z.boolean().optional().describe("Draw labelled percent lines over the picture"),
+      sphericalCamera: SphericalCameraPose.optional().describe("Inspect a rectilinear view of a tagged equirectangular recording. In degrees: yaw 0 looks at the panorama center, positive looks right; positive pitch looks up; roll defaults to 0; fov is the horizontal field of view. Use different poses at the same source time to see different directions. Omit area, grid and path for this view."),
       ...(canSaveFrames ? { path: z.string().trim().min(1).optional().describe("Save the full-resolution frame to this path in the task artifact directory (lossless PNG by default)") } : {}),
     },
     async (args) => {
-      const { mediaId, t, width, area, grid } = args;
+      const { mediaId, t, width, area, grid, sphericalCamera } = args;
       const savePath = canSaveFrames ? (args as { path?: string }).path : undefined;
+      if (sphericalCamera) {
+        if (area || grid || savePath) throw new Error("Inspect a spherical view without area, grid or path.");
+        const { bytes, mimeType } = await sourceFrameBytes(mediaId, t, { width, sphericalCamera });
+        const { yaw, pitch, roll, fov } = sphericalCamera;
+        return { content: [
+          { type: "text", text: `Rectilinear view of ${mediaId} at source ${t.toFixed(3)} s. Yaw ${yaw}°, pitch ${pitch}°, roll ${roll}°, horizontal field of view ${fov}°.` },
+          { type: "image", data: bytes.toString("base64"), mimeType },
+        ] };
+      }
       if (area && !(area[2]! - area[0]! >= 1 && area[3]! - area[1]! >= 1)) throw new Error("area is [left, top, right, bottom] in percent, at least 1 percent each way.");
       if (savePath) {
         const format = /\.jpe?g$/i.test(savePath) ? "jpeg" as const : "png" as const;

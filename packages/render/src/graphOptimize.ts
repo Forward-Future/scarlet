@@ -36,7 +36,7 @@ export async function adjacentPictureReads(
     let group: SharedPictureRead | undefined;
     for (const clip of track.clips) {
       if (clip.kind !== "media" || clip.enabled === false || clip.speed !== 1 ||
-          clip.reverse || clip.freezeFrame || clip.speedKeyframes?.length) continue;
+          clip.reverse || clip.freezeFrame || clip.speedKeyframes?.length || clip.sphericalCamera) continue;
       const p = clipPlacement(clip, range, 0.5 / fps);
       const asset = media.get(clip.mediaId);
       if (!p || covered(trackIndex, p) || !asset || (!hasIndexedAvc(asset) && !isQuickTimeAvc(asset)) ||
@@ -79,7 +79,7 @@ function coverScale(clip: Clip, p: Placement, trackEffects?: readonly Effect[]) 
   if (clip.opacity < 1 || clip.mask || (clip.blendMode && clip.blendMode !== "normal")) return;
   if (trackEffects?.some(effect => effect.enabled !== false && effectKind(effect.type) !== "audio")) return;
   if (clip.kind === "media") {
-    if (clip.keyframes?.length || clip.reverse || clip.freezeFrame || clip.speedKeyframes?.length) return;
+    if (clip.keyframes?.length || clip.reverse || clip.freezeFrame || clip.speedKeyframes?.length || clip.sphericalCamera) return;
     if (clip.effects.some(effect => effect.enabled && effectKind(effect.type) !== "audio")) return;
     if (clip.videoFadeIn > p.local0 + 1e-9) return;
     if (clip.videoFadeOut > 0 && p.local0 + p.vis > p.clipDur - clip.videoFadeOut - 1e-9) return;
@@ -142,7 +142,7 @@ function plainRateConversion(clip: Clip, asset: MediaAsset | undefined, fps: num
 
 /** A plain moving layer whose final filter is fps, on the canvas clock from the start of its placement. */
 export function onCanvasClock(clip: Clip, asset: MediaAsset | undefined, fps: number): clip is MediaClip {
-  return plainRateConversion(clip, asset, fps) && !clip.effects.length;
+  return plainRateConversion(clip, asset, fps) && !clip.sphericalCamera && !clip.effects.length;
 }
 
 /**
@@ -281,7 +281,7 @@ export async function collectCanvasCovers(
 export function opaqueOriginal(clip: MediaClip, asset: MediaAsset, trackEffects?: readonly Effect[]): boolean {
   return asset.kind === "video" && asset.hasAlpha === false && clip.speed === 1 && clip.opacity === 1 &&
     (!clip.blendMode || clip.blendMode === "normal") && !clip.reverse && !clip.freezeFrame && !clip.speedKeyframes?.length &&
-    !clip.keyframes?.length && !clip.videoFadeIn && !clip.videoFadeOut && !clip.mask &&
+    !clip.keyframes?.length && !clip.sphericalCamera && !clip.videoFadeIn && !clip.videoFadeOut && !clip.mask &&
     !clip.effects.some(e => e.enabled !== false && effectKind(e.type) !== "audio") &&
     !trackEffects?.some(e => e.enabled !== false && effectKind(e.type) !== "audio");
 }

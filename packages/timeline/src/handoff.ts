@@ -220,6 +220,7 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
     }
     if (clip.transform?.cornerRadius) losses.push({ at: clip.timelineIn, what: `Rounded corners on “${name}”` });
     if (clip.mask) losses.push({ at: clip.timelineIn, what: `Mask on “${name}”` });
+    if (clip.sphericalCamera) losses.push({ at: clip.timelineIn, what: `360° reframing on “${name}” (included in the rendered video)` });
     if (clip.keyframes?.some(k => k.transform.cropLeft !== undefined || k.transform.cropRight !== undefined || k.transform.cropTop !== undefined || k.transform.cropBottom !== undefined)) {
       losses.push({ at: clip.timelineIn, what: `Animated crop on “${name}”` });
     }

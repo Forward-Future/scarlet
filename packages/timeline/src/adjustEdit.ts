@@ -3,6 +3,7 @@ import type { MediaAsset } from "./mediaSchema.js";
 import { applyOps, type TimelineOp } from "./ops.js";
 import type { TimeRange } from "./schemaBase.js";
 import { splitJoinOps } from "./splitJoin.js";
+import { shiftSphericalCamera } from "./sphericalCamera.js";
 import { clipDuration, clipEnd, sourceAt, sourceToTimeline, timelineDuration } from "./time.js";
 import type { Clip, MediaClip, Timeline, Track, TransformKeyframe } from "./timelineSchema.js";
 
@@ -82,7 +83,7 @@ function clampFades(clip: MediaClip, newDur: number): Partial<MediaClip> {
  * Arbitrary mid-clip tracking keyframes are refused so rolling never misaligns tracked motion.
  */
 function canRollKeyframes(clip: MediaClip): boolean {
-  if (clip.volumeKeyframes?.length) return false;
+  if (clip.volumeKeyframes?.length || clip.sphericalCamera?.keyframes?.length) return false;
   const keys = clip.keyframes;
   if (!keys?.length) return true;
   if (keys.length > 4) return false;
@@ -612,6 +613,9 @@ export function adjustEdit(head: Timeline, range: TimeRange, nextRange: TimeRang
         ...(clip.keyframes?.length && Math.abs(clipDeltaStart) > EPS && {
           keyframes: clip.keyframes.map(k => ({ ...k, time: k.time - clipDeltaStart })),
         }),
+        ...(clip.sphericalCamera?.keyframes?.length && Math.abs(clipDeltaStart) > EPS && {
+          sphericalCamera: shiftSphericalCamera(clip.sphericalCamera, -clipDeltaStart),
+        }),
         ...(clip.volumeKeyframes?.length && Math.abs(clipDeltaStart) > EPS && {
           volumeKeyframes: clip.volumeKeyframes.map(k => ({ ...k, time: k.time - clipDeltaStart })),
         }),
@@ -653,7 +657,7 @@ export function adjustEdit(head: Timeline, range: TimeRange, nextRange: TimeRang
     const only = mid[0]!;
     const canMergePrevNext = !!prev && !!next && clipLook(prev) === clipLook(next)
       && !prev.keyframes?.length && !prev.volumeKeyframes?.length
-      && !next.keyframes?.length && !next.volumeKeyframes?.length;
+      && !next.keyframes?.length && !next.volumeKeyframes?.length && !next.sphericalCamera?.keyframes?.length;
     if (canMergePrevNext) {
       ops.push(
         { op: "removeClip", clipId: only.id },
@@ -676,6 +680,7 @@ export function adjustEdit(head: Timeline, range: TimeRange, nextRange: TimeRang
             timelineIn: only.timelineIn,
             sourceIn: only.sourceIn,
             ...(next.keyframes?.length && { keyframes: next.keyframes.map(k => ({ ...k, time: k.time + shiftNext })) }),
+            ...(next.sphericalCamera?.keyframes?.length && { sphericalCamera: shiftSphericalCamera(next.sphericalCamera, shiftNext) }),
             ...(next.volumeKeyframes?.length && { volumeKeyframes: next.volumeKeyframes.map(k => ({ ...k, time: k.time + shiftNext })) }),
           },
         },
@@ -738,6 +743,9 @@ export function adjustEdit(head: Timeline, range: TimeRange, nextRange: TimeRang
           timelineIn: nextEnd,
           sourceIn: Math.max(0, nextAfterIn),
           ...(next.keyframes?.length && Math.abs(nextDelta) > EPS && { keyframes: next.keyframes.map(k => ({ ...k, time: k.time - nextDelta })) }),
+          ...(next.sphericalCamera?.keyframes?.length && Math.abs(nextDelta) > EPS && {
+            sphericalCamera: shiftSphericalCamera(next.sphericalCamera, -nextDelta),
+          }),
           ...(next.volumeKeyframes?.length && Math.abs(nextDelta) > EPS && { volumeKeyframes: next.volumeKeyframes.map(k => ({ ...k, time: k.time - nextDelta })) }),
         },
       },

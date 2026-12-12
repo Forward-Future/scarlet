@@ -5,10 +5,11 @@ import { expect, it, vi } from "vitest";
 import { encodeWaveformCache, WAVEFORM_CACHE_VERSION } from "@scarlet/render";
 import { createProject } from "@scarlet/timeline";
 import { createApp } from "../app.js";
+import { scarletRenderAdapter } from "../render/scarletRender.js";
 import { WhisperCppProvider } from "../transcribe/whispercpp.js";
 import { audioLane } from "./audioWork.js";
 import * as diskSpace from "./diskSpace.js";
-import { ingestMedia } from "./ingest.js";
+import { ingestMedia, relinkMedia } from "./ingest.js";
 import { transcribeMedia } from "./transcription.js";
 import { getWaveform, readWaveformCache } from "./waveforms.js";
 
@@ -41,6 +42,35 @@ it("keeps a GiB free for a local copy, leaves the original alone and accepts a r
     const copied = await add();
     expect(await fs.readFile(join(ctx.paths.media(project.id), copied.path), "utf8")).toBe("fixture");
   } finally { await ctx.close(); vi.restoreAllMocks(); await rm(dir, { recursive: true, force: true }); }
+});
+
+it("stores a 360° source's projection and keeps it when an incompatible replacement is refused", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-ingest-sphere-"));
+  const { ctx } = createApp({
+    dataDir: dir, env: {}, log() {},
+    render: {
+      ...scarletRenderAdapter,
+      async probeMedia(path) {
+        return { duration: 2, fps: 30, width: 640, height: 320, hasAudio: false, kind: "video",
+          ...(path.endsWith("sphere.mp4") ? { projection: "equirectangular" } : {}) };
+      },
+    },
+  });
+  try {
+    ctx.repos.settings.update({ mediaStorage: "link" });
+    const project = ctx.repos.projects.insert(createProject("Panorama"));
+    const source = join(dir, "sphere.mp4");
+    const flat = join(dir, "flat.mp4");
+    await Promise.all([writeFile(source, "tagged"), writeFile(flat, "untagged")]);
+    const added = await ingestMedia(ctx, project, { type: "path", path: source },
+      { transcription: { provider: undefined, revision: 0, signal: ctx.shutdown } });
+    expect(added.projection).toBe("equirectangular");
+    expect(ctx.repos.projects.getMedia(added.id)?.projection).toBe("equirectangular");
+
+    await expect(relinkMedia(ctx, project.id, added.id, flat, { id: "editor", name: "Editor" }))
+      .rejects.toThrow(/different picture projection/);
+    expect(ctx.repos.projects.getMedia(added.id)).toMatchObject({ path: await fs.realpath(source), projection: "equirectangular" });
+  } finally { await ctx.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
 it("keeps both microphone waveforms warm and reads replacements and legacy JSON", async () => {

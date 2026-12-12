@@ -271,10 +271,13 @@ function describeClip(clip: Clip, fps = 30): string {
     const framed = describeTransform(clip.transform);
     const masked = clip.mask ? ` mask ${clip.mask.shape}${clip.mask.shape === "linear" && clip.mask.angle ? ` ${round3(clip.mask.angle)}deg` : ""}` : "";
     const keys = clip.keyframes?.length ? ` moves ${clip.keyframes.length} keys` : "";
+    const view = clip.sphericalCamera
+      ? ` spherical camera${clip.sphericalCamera.keyframes?.length ? ` ${clip.sphericalCamera.keyframes.length} keys` : ""}`
+      : "";
     const others = (clip.effects ?? []).filter(e => e.type !== "voiceCleanup" && e.enabled !== false).map(e => e.type);
     const effects = others.length ? ` effects ${others.join(",")}` : "";
     const transition = clip.transitionIn ? ` ${clip.transitionIn.type} in ${round3(clip.transitionIn.duration)} s` : "";
-    return `${clip.id}${label} ${range} <- ${clip.mediaId} ${clip.sourceIn.toFixed(2)}–${clip.sourceOut.toFixed(2)}${speed}${vol}${fades}${level}${voice}${framed}${masked}${keys}${effects}${transition}${off}`;
+    return `${clip.id}${label} ${range} <- ${clip.mediaId} ${clip.sourceIn.toFixed(2)}–${clip.sourceOut.toFixed(2)}${speed}${vol}${fades}${level}${voice}${framed}${masked}${keys}${view}${effects}${transition}${off}`;
   }
   if (clip.kind === "caption") {
     return `${clip.id} ${range} caption "${truncate(clip.text, 60)}"${off}`;

@@ -2,7 +2,8 @@ import type { TimeRange } from "./schemaBase.js";
 import type { Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
 import { shiftClip, straightenCrossfades, trimHead, trimTail } from "./ops.js";
 import { firstIndex, intervalCandidates } from "./intervals.js";
-import { clipEnd, mainFootage, timelineDuration } from "./time.js";
+import { clipDuration, clipEnd, mainFootage, timelineDuration } from "./time.js";
+import { sphericalCameraAt } from "./sphericalCamera.js";
 import { CUT_LEAD_SECONDS, CUT_TAIL_SECONDS } from "./cutReview.js";
 import { MAX_PICTURE_OFFSET } from "./pictureSync.js";
 import { sourceTimeMap } from "./timeMap.js";
@@ -198,6 +199,7 @@ function rejoin(clips: Clip[], near: number): Clip[] {
     const last = out.at(-1);
     if (last?.kind === "media" && clip.kind === "media" && last.mediaId === clip.mediaId && last.speed === clip.speed && !clip.transitionIn &&
         !last.keyframes?.length && !clip.keyframes?.length && !last.audioFadeOut && !last.videoFadeOut && !clip.audioFadeIn && !clip.videoFadeIn &&
+        !last.sphericalCamera?.keyframes?.length && !clip.sphericalCamera?.keyframes?.length &&
         Math.abs(clip.timelineIn - clipEnd(last)) <= near && Math.abs(clip.sourceIn - last.sourceOut) <= near * clip.speed && look(last) === look(clip)) {
       out[out.length - 1] = { ...last, sourceOut: clip.sourceOut, audioFadeOut: clip.audioFadeOut, videoFadeOut: clip.videoFadeOut };
     } else out.push(clip);
@@ -299,8 +301,9 @@ function putBackPassage(tracks: ReviewTrack[], base: BaseTrack[], baseMedia: Set
     const look = left ?? right;
     const pieces = look ? piecesFor(track, look, look === left, base, baseMedia, look === left ? anchors.left : anchors.right, removed) : [];
     const fills = pieces.filter(p => p.sourceOut - p.sourceIn > EPS).map((p, i): MediaClip => {
-      const { keyframes: _keyframes, transitionIn: _transitionIn, ...rest } = look!;
+      const { keyframes: _keyframes, transitionIn: _transitionIn, sphericalCamera, ...rest } = look!;
       return { ...rest, id: `${look!.id}~back${Math.round(removed.start * 1000)}-${i}`, timelineIn: removed.start + p.offset,
+        ...(sphericalCamera && { sphericalCamera: sphericalCameraAt(sphericalCamera, look === left ? clipDuration(look!) : 0) }),
         sourceIn: p.sourceIn, sourceOut: p.sourceOut, speed: p.speed, audioFadeIn: 0, audioFadeOut: 0, videoFadeIn: 0, videoFadeOut: 0 };
     });
     if (!fills.length) continue;

@@ -85,6 +85,9 @@ function indexedLayers(timeline: Timeline) {
         key = stableStringify({
           ...rest,
           ...(rest.keyframes?.length && { keyframes: onSource(rest.keyframes) }),
+          ...(rest.sphericalCamera?.keyframes?.length && {
+            sphericalCamera: { ...rest.sphericalCamera, keyframes: onSource(rest.sphericalCamera.keyframes) },
+          }),
           ...(rest.volumeKeyframes?.length && { volumeKeyframes: onSource(rest.volumeKeyframes) }),
           ...(rest.speedKeyframes?.length && { speedKeyframes: onSource(rest.speedKeyframes) }),
           ...(trackEffects && { trackEffects }),

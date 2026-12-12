@@ -5,6 +5,7 @@ import { firstIndex } from "./intervals.js";
 import { crossfadeJoins, type JoinFade } from "./joinCrossfade.js";
 import { CROSSFADE_TOL, shiftClip, straightenCrossfades, trimHead, trimTail } from "./ops.js";
 import { clipDuration, clipEnd, sourceAt, timelineDuration } from "./time.js";
+import { shiftSphericalCamera } from "./sphericalCamera.js";
 
 /** Everything about a clip but where it sits, what footage it plays and the fades at its ends. */
 const look = (clip: MediaClip) => JSON.stringify({ ...clip, id: "", timelineIn: 0, sourceIn: 0, sourceOut: 0,
@@ -46,7 +47,7 @@ export function putBackCut(head: Timeline, at: number, length: number, fps: numb
       if (left.kind !== "media" || right.kind !== "media" || left.mediaId !== right.mediaId || left.speed !== right.speed || right.transitionIn) return;
       if (Math.abs((right.sourceIn - left.sourceOut) / left.speed - length) > 1 / fps) return;
       restored++;
-      if (look(left) === look(right) && !left.keyframes?.length) {
+      if (look(left) === look(right) && !left.keyframes?.length && !left.sphericalCamera?.keyframes?.length) {
         joined = { ...left, sourceOut: right.sourceOut, audioFadeOut: right.audioFadeOut, videoFadeOut: right.videoFadeOut };
         dropped = right;
       } else {
@@ -615,6 +616,7 @@ export function adjustCut(head: Timeline, at: number, length: number, deltaStart
         ...(right.keyframes?.length && {
           keyframes: right.keyframes.map(k => ({ ...k, time: k.time + keyShift })),
         }),
+        ...(right.sphericalCamera?.keyframes?.length && { sphericalCamera: shiftSphericalCamera(right.sphericalCamera, keyShift) }),
         ...(right.volumeKeyframes?.length && {
           volumeKeyframes: right.volumeKeyframes.map(k => ({ ...k, time: k.time + keyShift })),
         }),
@@ -652,6 +654,9 @@ export function adjustCut(head: Timeline, at: number, length: number, deltaStart
         audioFadeIn: fadeIn,
         ...(rightExt > 1e-6 && nextRight.keyframes?.length && {
           keyframes: nextRight.keyframes.map(k => ({ ...k, time: k.time + rightExt })),
+        }),
+        ...(rightExt > 1e-6 && nextRight.sphericalCamera?.keyframes?.length && {
+          sphericalCamera: shiftSphericalCamera(nextRight.sphericalCamera, rightExt),
         }),
         ...(rightExt > 1e-6 && nextRight.volumeKeyframes?.length && {
           volumeKeyframes: nextRight.volumeKeyframes.map(k => ({ ...k, time: k.time + rightExt })),
