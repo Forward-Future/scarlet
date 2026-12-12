@@ -51,19 +51,19 @@ pub struct CompletionAck {
 pub struct Api {
     http: reqwest::Client,
     base: String,
-    token: Option<String>,
+    token: String,
 }
 
 impl Api {
-    pub fn new(base_url: &str, token: Option<&str>) -> Self {
+    pub fn new(base_url: &str, token: &str) -> Self {
         // The engine is this computer's own: an HTTP(S)_PROXY or ALL_PROXY the app inherits would otherwise carry its
         // address and token to the proxy, and a proxy elsewhere can't reach this computer's loopback anyway.
         let http = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(30)).build().expect("reqwest client");
-        Api { http, base: base_url.trim_end_matches('/').to_string(), token: token.map(str::to_string) }
+        Api { http, base: base_url.trim_end_matches('/').to_string(), token: token.to_string() }
     }
 
-    pub fn token(&self) -> Option<&str> {
-        self.token.as_deref()
+    pub fn token(&self) -> &str {
+        &self.token
     }
 
     pub fn url(&self, path: &str) -> String {
@@ -81,17 +81,11 @@ impl Api {
         if let Ok(parsed) = url::Url::parse(&u) {
             u = parsed.origin().ascii_serialization();
         }
-        match &self.token {
-            Some(t) => format!("{u}/ws?token={}", urlencode(t)),
-            None => format!("{u}/ws"),
-        }
+        format!("{u}/ws?token={}", urlencode(&self.token))
     }
 
     async fn request<T: DeserializeOwned>(&self, method: reqwest::Method, path: &str, body: Option<Value>, timeout: Option<Duration>) -> Result<T, ApiError> {
-        let mut req = self.http.request(method, self.url(path));
-        if let Some(t) = &self.token {
-            req = req.bearer_auth(t);
-        }
+        let mut req = self.http.request(method, self.url(path)).bearer_auth(&self.token);
         if let Some(b) = body {
             req = req.json(&b);
         }
@@ -312,11 +306,11 @@ mod tests {
 
     #[test]
     fn builds_urls() {
-        let api = Api::new("http://127.0.0.1:4321/", Some("sct_a b"));
+        let api = Api::new("http://127.0.0.1:4321/", "sct_a b");
         assert_eq!(api.url("/hosts/register"), "http://127.0.0.1:4321/api/hosts/register");
         assert_eq!(api.ws_url(), "ws://127.0.0.1:4321/ws?token=sct_a%20b");
-        let https = Api::new("https://scarlet.example.com/base", None);
-        assert_eq!(https.ws_url(), "wss://scarlet.example.com/ws");
+        let https = Api::new("https://scarlet.example.com/base", "sct_test");
+        assert_eq!(https.ws_url(), "wss://scarlet.example.com/ws?token=sct_test");
     }
 
     #[test]
@@ -343,7 +337,7 @@ mod tests {
             "GET /api/tasks/tsk_partial" => (400, r#"{"error":{"message":"Bad id"}}"#.into()),
             _ => (200, "{}".into()),
         }).await;
-        let api = Api::new(&engine.url, Some("sct_test"));
+        let api = Api::new(&engine.url, "sct_test");
         let gone = api.get::<Value>("/tasks/tsk_gone").await.unwrap_err();
         assert!(gone.is_status(404) && !gone.is_status(500));
         assert_eq!((gone.code.as_str(), gone.message.as_str(), gone.to_string().as_str()), ("not_found", "No such task", "No such task (not_found 404)"));
@@ -364,7 +358,7 @@ mod tests {
             "POST /api/hosts/h/heartbeat" => (200, "  ".into()),
             _ => (200, "{}".into()),
         }).await;
-        let api = Api::new(&engine.url, None);
+        let api = Api::new(&engine.url, "sct_test");
         // A 200 that isn't the JSON asked for names what was wrong and shows where the answer began.
         let html = api.get::<Value>("/tasks/tsk_html").await.unwrap_err();
         assert_eq!((html.status, html.code.as_str()), (Some(200), "decode_error"));
@@ -377,7 +371,7 @@ mod tests {
 
         // Nothing listening: no status, so it is never mistaken for a host the engine forgot.
         let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let nowhere = Api::new(&format!("http://{}", closed.local_addr().unwrap()), None);
+        let nowhere = Api::new(&format!("http://{}", closed.local_addr().unwrap()), "sct_test");
         drop(closed);
         let down = nowhere.get::<Value>("/tasks/tsk_1").await.unwrap_err();
         assert_eq!((down.status, down.code.as_str()), (None, "network_error"));
@@ -393,7 +387,7 @@ mod tests {
             "POST /api/hosts/host_2/heartbeat" => (200, r#"{"cancelled":["tsk_9"]}"#.into()),
             _ => (500, String::new()),
         }).await;
-        let api = Api::new(&engine.url, None);
+        let api = Api::new(&engine.url, "sct_test");
         assert!(api.claim("host_1", 25, &["claude".to_string()], &["claude".to_string(), "codex".to_string()]).await.unwrap().is_none());
         let task = api.claim("host_1", 0, &["codex".to_string()], &[]).await.unwrap().unwrap();
         assert_eq!((task.id.as_str(), task.agent.as_str(), task.kind.as_str()), ("tsk_1", "codex", "edit"));
@@ -411,7 +405,7 @@ mod tests {
             r if r.ends_with("/question") => (200, r#"{"waiting":true}"#.into()),
             _ => (200, "{}".into()),
         }).await;
-        let api = Api::new(&engine.url, None);
+        let api = Api::new(&engine.url, "sct_test");
         let mut task: Task = serde_json::from_value(json!({ "id": "tsk_1", "projectId": "p", "agent": "claude", "instruction": "x", "startedAt": "2026-11-08T10:00:00.000Z" })).unwrap();
         assert!(api.post_task_question(&task, "Keep the cold open?", Some("s1")).await.unwrap());
         task.started_at = None;
@@ -432,8 +426,5 @@ mod tests {
     fn encodes_everything_but_unreserved_characters() {
         assert_eq!(urlencode("AZaz09-_.~"), "AZaz09-_.~");
         assert_eq!(urlencode("a b&c=d/é?#"), "a%20b%26c%3Dd%2F%C3%A9%3F%23");
-        // A local engine keeps its port in the socket address, and a token-less client asks for no token.
-        assert_eq!(Api::new("http://127.0.0.1:4321", None).ws_url(), "ws://127.0.0.1:4321/ws");
-        assert_eq!(Api::new("http://127.0.0.1:4321", None).token(), None);
     }
 }

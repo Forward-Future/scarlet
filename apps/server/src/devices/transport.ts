@@ -17,7 +17,7 @@ export const forwardHeaders = (src: Headers) => {
   const out: Record<string, string> = {};
   for (const name of [
     "content-type", "content-length", "accept", "range", "if-none-match", "if-range",
-    "x-scarlet-request-id", "x-scarlet-download", "x-scarlet-offset", "x-scarlet-total", "x-scarlet-filename",
+    "x-scarlet-request-id", "x-scarlet-download", "x-scarlet-offset",
   ]) {
     const v = src.get(name);
     if (v) out[name] = v;
@@ -58,7 +58,7 @@ export class PeerAgent extends HttpAgent {
 
 function toWebResponse(response: IncomingMessage, method?: string): Response {
   const headers = new Headers();
-  for (const name of ["content-type","content-length","content-range","accept-ranges","content-disposition","cache-control","etag","last-modified","x-scarlet-next-start","x-scarlet-playback-deferred","x-scarlet-offset","x-scarlet-complete"]) {
+  for (const name of ["content-type","content-length","content-range","accept-ranges","content-disposition","cache-control","etag","last-modified","x-scarlet-next-start","x-scarlet-playback-deferred"]) {
     const v = response.headers[name];
     if (typeof v === "string") headers.set(name, v);
   }

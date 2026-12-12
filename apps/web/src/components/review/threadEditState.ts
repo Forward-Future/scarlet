@@ -211,27 +211,6 @@ export function revisionWord(run: { id: string; state: Task["state"] } | undefin
   return rejecting ? "Rejecting…" : adding ? "Adding…" : recheck ? "Rechecking…" : "Revising…";
 }
 
-type WaitsOn<T> = { reviewed(edit: T): boolean; revising(edit: T): { state: Task["state"] } | undefined };
-
-/**
- * How many rows of a request's Needs review list wait on the editor: the number on its Needs review tab, and on its band while
- * the request is folded. A flagged edit waits until it is kept or sent back, and again while the request it was sent
- * back with has stopped to ask the editor something. An edit made in several places is one row.
- */
-export function waitingRows<T extends ListedEdit>(edits: readonly T[], { reviewed, revising }: WaitsOn<T>, brollSections?: readonly BrollSection[] | null): number {
-  return editGroups(edits, brollSections).filter(group => group.members.some(({ edit }) => asksEditor(revising(edit)) || (!!edit.check && !reviewed(edit) && !revising(edit)))).length;
-}
-
-/**
- * The same for a dialogue pass, whose Needs review list has a row for each call and each edit: the calls still open, the
- * flagged edits that wait, and any call or edit whose request has stopped to ask the editor something.
- */
-export function waitingPassRows<T extends ListedEdit>(calls: readonly { state: string; run?: { state: Task["state"] } }[] | undefined, edits: readonly T[],
-  _forYou: (edit: T) => boolean, { reviewed, revising }: WaitsOn<T>): number {
-  return (calls?.filter(call => call.state === "open" || (call.state === "revising" && asksEditor(call.run))).length ?? 0)
-    + edits.filter(edit => (!!edit.check && !reviewed(edit) && !revising(edit)) || asksEditor(revising(edit))).length;
-}
-
 /**
  * The distinct edits in a list. Edits combine into one row when they share a label and overlap on the timeline
  * exactly, or when contiguous B-roll edits belong to one continuous B-roll section. Cuts, non-B-roll flagged edits,

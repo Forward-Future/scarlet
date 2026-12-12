@@ -18,7 +18,7 @@ fn runtime(server: &str, work_root: &Path) -> (Arc<HostRuntime>, EmittedEvents) 
     let record = sent.clone();
     let rt = Arc::new(HostRuntime {
         emit: Arc::new(move |event, payload| record.lock().unwrap().push((event.to_string(), payload))),
-        api: Api::new(server, Some("sct_test")),
+        api: Api::new(server, "sct_test"),
         server: server.to_string(),
         name: "test (desktop)".into(),
         cancel: CancellationToken::new(),
@@ -1612,13 +1612,22 @@ fn stop_reasons_name_the_limit() {
 
 #[tokio::test]
 async fn missed_cancellation_stops_only_the_cancelled_cli_on_heartbeat() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let api = Api::new(&format!("http://{}", listener.local_addr().unwrap()), None);
+    let api = Api::new(&format!("http://{}", listener.local_addr().unwrap()), "sct_test");
     let engine = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
-        let mut received = [0u8; 2048];
-        assert!(stream.read(&mut received).await.unwrap() > 0);
+        let mut headers = BufReader::new(&mut stream).lines();
+        let mut authenticated = false;
+        while let Some(line) = headers.next_line().await.unwrap() {
+            if line.is_empty() { break; }
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("authorization") {
+                    authenticated = value.trim() == "Bearer sct_test";
+                }
+            }
+        }
+        assert!(authenticated, "heartbeat must use the engine token");
         let body = r#"{"cancelled":["stopped"]}"#;
         stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
     });

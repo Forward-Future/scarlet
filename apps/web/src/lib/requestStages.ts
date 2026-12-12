@@ -19,7 +19,6 @@ export interface ProgressStageEntry extends ProgressStage {
   state: "working" | "done" | "failed" | "stopped";
   /** Current live step for a handed-off stage while it is working. */
   live?: string;
-  handOffId?: string;
 }
 
 export interface HandOffProgressInput {
@@ -224,7 +223,6 @@ export function requestProgress({
       milestones,
       state,
       ...(live && { live }),
-      ...(ho && { handOffId: ho.task.id }),
     };
   });
 

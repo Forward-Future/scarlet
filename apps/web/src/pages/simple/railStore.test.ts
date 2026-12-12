@@ -37,44 +37,37 @@ function makeRow(over: Partial<RailRow> & Pick<RailRow, "key" | "threadId" | "th
 }
 
 describe("RailStore", () => {
-  it("adds up what every request has in a list, and says so only when a count changes", () => {
+  it("counts the rows from each request and notifies only when the reported rows change", () => {
     const store = new RailStore();
     const heard = vi.fn();
     store.subscribe(heard);
-    store.report("a", { you: 2, optional: 5, working: 1, done: 0 });
-    store.report("b", { you: 1, optional: 0, working: 0, done: 4 });
-    expect([store.total("you"), store.total("optional"), store.total("working"), store.total("done"), heard.mock.calls.length]).toEqual([3, 5, 1, 4, 2]);
-    // Reporting the same counts again notifies nobody.
-    store.report("a", { you: 2, optional: 5, working: 1, done: 0 });
+    const report = (threadId: string, places: RailRow["place"][]) => store.report(threadId, {
+      rows: places.map((place, index) => makeRow({
+        key: `${threadId}/${index}`, threadId, threadOrder: 0, at: index, label: `Cut ${index}`, editKind: "cut", place,
+      })),
+    });
+    const totals = () => {
+      const { need, optional, working, done } = store.view();
+      return [need, optional, working, done];
+    };
+    expect(totals()).toEqual([0, 0, 0, 0]);
+    report("a", ["you", "optional", "working"]);
+    report("b", ["you", "done"]);
+    expect(totals()).toEqual([2, 1, 1, 1]);
+    report("a", ["you", "optional", "working"]);
     expect(heard).toHaveBeenCalledTimes(2);
-    // A request that has left takes its rows out of every count.
     store.report("a");
-    expect([store.total("you"), store.total("optional"), heard.mock.calls.length]).toEqual([1, 0, 3]);
+    expect(totals()).toEqual([1, 0, 0, 1]);
     store.report("a");
     expect(heard).toHaveBeenCalledTimes(3);
-
-    // Refreshing a row's callback without changing its visible state keeps the callback fresh without notifying.
-    const firstOpen = vi.fn();
-    store.report("c", {
-      you: 1, optional: 0, working: 0, done: 0,
-      rows: [makeRow({ key: "c1/0", threadId: "c", threadOrder: 0, at: 10, label: "Trim pause", place: "you", open: firstOpen })],
-    });
-    expect(heard).toHaveBeenCalledTimes(4);
-    const nextOpen = vi.fn();
-    store.report("c", {
-      you: 1, optional: 0, working: 0, done: 0,
-      rows: [makeRow({ key: "c1/0", threadId: "c", threadOrder: 0, at: 10, label: "Trim pause", place: "you", open: nextOpen })],
-    });
-    expect(heard).toHaveBeenCalledTimes(4);
-    store.view().sections.you[0]!.open!();
-    expect(firstOpen).not.toHaveBeenCalled();
-    expect(nextOpen).toHaveBeenCalledTimes(1);
+    store.report("b");
+    expect(totals()).toEqual([0, 0, 0, 0]);
   });
 
   it("unifies all four sections into single lists sorted by video time rather than stacked by request", () => {
     const store = new RailStore();
     store.report("t1", {
-      you: 1, optional: 1, working: 1, done: 1, threadOrder: 0,
+      threadOrder: 0,
       rows: [
         makeRow({ key: "c1/0", threadId: "t1", threadOrder: 0, at: 30, label: "Old need at 0:30", place: "you" }),
         makeRow({ key: "c1/1", threadId: "t1", threadOrder: 0, at: 60, label: "Old low at 1:00", place: "optional" }),
@@ -83,7 +76,7 @@ describe("RailStore", () => {
       ],
     });
     store.report("t2", {
-      you: 1, optional: 1, working: 1, done: 1, threadOrder: 1,
+      threadOrder: 1,
       rows: [
         makeRow({ key: "c2/0", threadId: "t2", threadOrder: 1, at: 10, label: "New need at 0:10", place: "you" }),
         makeRow({ key: "c2/1", threadId: "t2", threadOrder: 1, at: 20, label: "New low at 0:20", place: "optional" }),
@@ -101,14 +94,14 @@ describe("RailStore", () => {
   it("orders applied safe edits by video time across requests, each edit a row of its own", () => {
     const store = new RailStore();
     store.report("t_old", {
-      you: 0, optional: 2, working: 0, done: 0, threadOrder: 0,
+      threadOrder: 0,
       rows: [
         makeRow({ key: "c1/0", threadId: "t_old", threadOrder: 0, at: 5, label: "Old cut at 0:05", place: "optional", editKind: "cut" }),
         makeRow({ key: "c1/1", threadId: "t_old", threadOrder: 0, at: 20, label: "Old cut at 0:20", place: "optional", editKind: "cut" }),
       ],
     });
     store.report("t_new", {
-      you: 0, optional: 2, working: 0, done: 0, threadOrder: 1,
+      threadOrder: 1,
       rows: [
         makeRow({ key: "c2/0", threadId: "t_new", threadOrder: 1, at: 180, label: "New title at 3:00", place: "optional", editKind: "graphic" }),
         makeRow({ key: "c2/1", threadId: "t_new", threadOrder: 1, at: 90, label: "New title at 1:30", place: "optional", editKind: "graphic" }),
@@ -122,21 +115,21 @@ describe("RailStore", () => {
   it("combines a multi-request graphic chain (add -> move -> extend/shift) into one Graphic row while keeping distinct clips separate", () => {
     const store = new RailStore();
     store.report("t_add", {
-      you: 0, optional: 2, working: 0, done: 0, threadOrder: 0,
+      threadOrder: 0,
       rows: [
         makeRow({ key: "c_add/0", threadId: "t_add", threadOrder: 0, at: 18.92, label: "Opus 5.5 title", place: "optional", editKind: "graphic", value: "Graphic", stretch: { start: 18.92, end: 22.26 }, clipIds: ["model_intro_opus"], overlayClipIds: ["model_intro_opus"] }),
         makeRow({ key: "c_add/1", threadId: "t_add", threadOrder: 0, at: 646.14, label: "Muse Ember title", place: "optional", editKind: "graphic", value: "Graphic", stretch: { start: 646.14, end: 649.48 }, clipIds: ["model_intro_ember"], overlayClipIds: ["model_intro_ember"] }),
       ],
     });
     store.report("t_move", {
-      you: 0, optional: 2, working: 0, done: 0, threadOrder: 1,
+      threadOrder: 1,
       rows: [
         makeRow({ key: "c_move/0", threadId: "t_move", threadOrder: 1, at: 18.92, label: "Moved the Opus 5.5 title to the bottom left.", rawLabel: "Opus 5.5 title", place: "optional", editKind: "graphic", value: "Graphic", stretch: { start: 18.92, end: 22.26 }, clipIds: ["model_intro_opus"], overlayClipIds: ["model_intro_opus"] }),
         makeRow({ key: "c_move/1", threadId: "t_move", threadOrder: 1, at: 646.14, label: "Moved the Muse Ember title to the bottom left.", rawLabel: "Muse Ember title", place: "optional", editKind: "graphic", value: "Graphic", stretch: { start: 646.14, end: 649.48 }, clipIds: ["model_intro_ember"], overlayClipIds: ["model_intro_ember"] }),
       ],
     });
     store.report("t_hold", {
-      you: 0, optional: 2, working: 0, done: 0, threadOrder: 2,
+      threadOrder: 2,
       rows: [
         makeRow({ key: "c_hold/0", threadId: "t_hold", threadOrder: 2, at: 18.92, label: "Held the Opus 5.5 title two seconds longer.", rawLabel: "Opus 5.5 title", place: "optional", editKind: "graphic", value: "Graphic", stretch: { start: 18.92, end: 24.26 }, clipIds: ["model_intro_opus"], overlayClipIds: ["model_intro_opus"] }),
         makeRow({ key: "c_hold/1", threadId: "t_hold", threadOrder: 2, at: 648.11, label: "Held the Muse Ember title two seconds longer.", rawLabel: "Muse Ember title", place: "optional", editKind: "graphic", value: "Graphic", stretch: { start: 648.11, end: 653.45 }, clipIds: ["model_intro_ember"], overlayClipIds: ["model_intro_ember"] }),
@@ -155,7 +148,7 @@ describe("RailStore", () => {
   it("lists every safe and kept edit as a row of its own, and each list counts its rows", () => {
     const store = new RailStore();
     store.report("t1", {
-      you: 2, optional: 4, working: 2, done: 5, threadOrder: 0,
+      threadOrder: 0,
       rows: [
         makeRow({ key: "n/0", threadId: "t1", threadOrder: 0, at: 10, label: "Flagged cut 1", place: "you", editKind: "cut", value: "Cut" }),
         makeRow({ key: "n/1", threadId: "t1", threadOrder: 0, at: 20, label: "Flagged cut 2", place: "you", editKind: "cut", value: "Cut" }),
@@ -190,11 +183,11 @@ describe("RailStore", () => {
   it("keeps a combined row in Low risk when an older request was kept but a follow-up request has not been kept yet", () => {
     const store = new RailStore();
     store.report("t1", {
-      you: 0, optional: 0, working: 0, done: 1, threadOrder: 0,
+      threadOrder: 0,
       rows: [makeRow({ key: "c1/0", threadId: "t1", threadOrder: 0, at: 18, label: "Opus 5.5 title", place: "done", editKind: "graphic", value: "Kept", decision: "Kept", clipIds: ["g1"], overlayClipIds: ["g1"] })],
     });
     store.report("t2", {
-      you: 0, optional: 1, working: 0, done: 0, threadOrder: 1,
+      threadOrder: 1,
       rows: [makeRow({ key: "c2/0", threadId: "t2", threadOrder: 1, at: 18, label: "Moved the Opus 5.5 title", rawLabel: "Opus 5.5 title", place: "optional", editKind: "graphic", value: "Graphic", clipIds: ["g1"], overlayClipIds: ["g1"] })],
     });
     const view = store.view();
@@ -206,11 +199,11 @@ describe("RailStore", () => {
   it("prefers a specific kind tag over a generic Edit follow-up when combining rows across requests", () => {
     const store = new RailStore();
     store.report("t1", {
-      you: 0, optional: 1, working: 0, done: 0, threadOrder: 0,
+      threadOrder: 0,
       rows: [makeRow({ key: "c1/0", threadId: "t1", threadOrder: 0, at: 18, label: "Opus 5.5 title", place: "optional", editKind: "graphic", value: "Graphic", clipIds: ["g1"], overlayClipIds: ["g1"] })],
     });
     store.report("t2", {
-      you: 0, optional: 1, working: 0, done: 0, threadOrder: 1,
+      threadOrder: 1,
       rows: [makeRow({ key: "c2/0", threadId: "t2", threadOrder: 1, at: 18, label: "Adjusted title timing", rawLabel: "Opus 5.5 title", place: "optional", value: "Edit", clipIds: ["g1"], overlayClipIds: ["g1"] })],
     });
     const view = store.view();
@@ -224,12 +217,12 @@ describe("RailStore", () => {
     const firstOpen = vi.fn();
     const secondOpen = vi.fn();
     store.report("t1", {
-      you: 0, optional: 1, working: 0, done: 0, threadOrder: 0,
+      threadOrder: 0,
       rows: [makeRow({ key: "c1/0", threadId: "t1", threadOrder: 0, at: 10, label: "Title", place: "optional", open: firstOpen })],
     });
     expect(heard).toHaveBeenCalledTimes(1);
     store.report("t1", {
-      you: 0, optional: 1, working: 0, done: 0, threadOrder: 0,
+      threadOrder: 0,
       rows: [makeRow({ key: "c1/0", threadId: "t1", threadOrder: 0, at: 10, label: "Title", place: "optional", open: secondOpen })],
     });
     expect(heard).toHaveBeenCalledTimes(1);
@@ -247,7 +240,7 @@ describe("RailStore", () => {
       vi.useFakeTimers();
       const store = new RailStore();
       store.report("t1", {
-        you: 2, optional: 0, working: 0, done: 0, threadOrder: 0, listLoaded: true,
+        threadOrder: 0, listLoaded: true,
         rows: [
           makeRow({ key: "c/0", threadId: "t1", threadOrder: 0, at: 5, label: "Flagged cut", place: "you" }),
           makeRow({ key: "c/1", threadId: "t1", threadOrder: 0, at: 15, label: "Flagged graphic", place: "you" }),
@@ -256,7 +249,7 @@ describe("RailStore", () => {
 
       // Keep c/0 -> lingers in Needs review before moving to Done; revise c/1 -> moves immediately to Working.
       store.report("t1", {
-        you: 0, optional: 0, working: 1, done: 1, threadOrder: 0, listLoaded: true,
+        threadOrder: 0, listLoaded: true,
         rows: [
           makeRow({ key: "c/0", threadId: "t1", threadOrder: 0, at: 5, label: "Flagged cut", place: "done", value: "Kept", decision: "Kept" }),
           makeRow({ key: "c/1", threadId: "t1", threadOrder: 0, at: 15, label: "Flagged graphic", place: "working", word: "Revising…", busy: true }),
@@ -296,7 +289,7 @@ describe("RailStore", () => {
       vi.useFakeTimers();
       const store = new RailStore();
       store.report("t1", {
-        you: 0, optional: 0, working: 0, done: 2, threadOrder: 0, listLoaded: true,
+        threadOrder: 0, listLoaded: true,
         rows: [
           makeRow({ key: "d/0", threadId: "t1", threadOrder: 0, at: 5, label: "Kept A", place: "done", value: "Kept", decision: "Kept" }),
           makeRow({ key: "d/1", threadId: "t1", threadOrder: 0, at: 15, label: "Kept B", place: "done", value: "Kept", decision: "Kept" }),
@@ -305,7 +298,7 @@ describe("RailStore", () => {
 
       // Revise d/0 while queued (busy: false) -> moves straight to Working, not duplicated in Done.
       store.report("t1", {
-        you: 0, optional: 0, working: 1, done: 1, threadOrder: 0, listLoaded: true,
+        threadOrder: 0, listLoaded: true,
         rows: [
           makeRow({ key: "d/0", threadId: "t1", threadOrder: 0, at: 5, label: "Kept A", place: "working", word: "Up next", busy: false }),
           makeRow({ key: "d/1", threadId: "t1", threadOrder: 0, at: 15, label: "Kept B", place: "done", value: "Kept", decision: "Kept" }),
@@ -316,7 +309,7 @@ describe("RailStore", () => {
 
       // Revising d/1 also moves straight to Working.
       store.report("t1", {
-        you: 0, optional: 0, working: 2, done: 0, threadOrder: 0, listLoaded: true,
+        threadOrder: 0, listLoaded: true,
         rows: [
           makeRow({ key: "d/0", threadId: "t1", threadOrder: 0, at: 5, label: "Kept A", place: "working", word: "Revising…", busy: true }),
           makeRow({ key: "d/1", threadId: "t1", threadOrder: 0, at: 15, label: "Kept B", place: "working", word: "Revising…", busy: true }),
@@ -331,7 +324,7 @@ describe("RailStore", () => {
       vi.useFakeTimers();
       const store = new RailStore();
       store.report("t1", {
-        you: 2, optional: 1, working: 0, done: 0, threadOrder: 0, listLoaded: true,
+        threadOrder: 0, listLoaded: true,
         rows: [
           makeRow({ key: "f/keep", threadId: "t1", threadOrder: 0, at: 5, label: "Flagged keep", place: "you", needs: true }),
           makeRow({ key: "f/rej", threadId: "t1", threadOrder: 0, at: 10, label: "Flagged reject", place: "you", needs: true }),
@@ -340,7 +333,7 @@ describe("RailStore", () => {
       });
       // Keep the first flagged edit so it begins lingering.
       store.report("t1", {
-        you: 1, optional: 1, working: 0, done: 1, threadOrder: 0, listLoaded: true,
+        threadOrder: 0, listLoaded: true,
         rows: [
           makeRow({ key: "f/keep", threadId: "t1", threadOrder: 0, at: 5, label: "Flagged keep", place: "done", decided: true, decision: "Kept" }),
           makeRow({ key: "f/rej", threadId: "t1", threadOrder: 0, at: 10, label: "Flagged reject", place: "you", needs: true }),
@@ -351,7 +344,7 @@ describe("RailStore", () => {
 
       // Transient head bump while /thread-edits refetches after rejecting flagged + safe edits.
       store.report("t1", {
-        you: 1, optional: 1, working: 0, done: 1, threadOrder: 0, listLoaded: false,
+        threadOrder: 0, listLoaded: false,
         rows: [
           makeRow({ key: "f/keep", threadId: "t1", threadOrder: 0, at: 5, label: "Flagged keep", place: "done", decided: true, decision: "Kept" }),
           makeRow({ key: "f/rej", threadId: "t1", threadOrder: 0, at: 10, label: "Flagged reject", place: "you", needs: true }),
@@ -361,7 +354,7 @@ describe("RailStore", () => {
 
       // Refetch settles with both rejected rows carrying `was` back to their original keys.
       store.report("t1", {
-        you: 0, optional: 0, working: 0, done: 3, threadOrder: 0, listLoaded: true,
+        threadOrder: 0, listLoaded: true,
         rows: [
           makeRow({ key: "f/keep", threadId: "t1", threadOrder: 0, at: 5, label: "Flagged keep", place: "done", decided: true, decision: "Kept" }),
           makeRow({ key: "r/f", was: ["f/rej"], threadId: "t1", threadOrder: 0, at: 10, label: "Flagged reject", place: "done", decided: true, rejected: true, decision: "Rejected" }),
@@ -388,7 +381,7 @@ describe("RailStore", () => {
       const store = new RailStore();
       // Thread 0: flagged opening 747 clip (3:06..3:10)
       store.report("t1", {
-        you: 1, optional: 0, working: 0, done: 0, threadOrder: 0,
+        threadOrder: 0,
         rows: [makeRow({
           key: "c1/0", threadId: "t1", threadOrder: 0, at: 186.62, label: "Added a Boeing 747 taking off.",
           place: "you", editKind: "broll", value: "B-roll", version: 2,
@@ -397,7 +390,7 @@ describe("RailStore", () => {
       });
       // Thread 1: flagged middle 747 clip (3:10..3:18) + safe end clip
       store.report("t2", {
-        you: 1, optional: 1, working: 0, done: 0, threadOrder: 1,
+        threadOrder: 1,
         rows: [
           makeRow({
             key: "c2/0", threadId: "t2", threadOrder: 1, at: 190.42, label: "747 climbs into the sky",
@@ -413,7 +406,7 @@ describe("RailStore", () => {
       });
       // Thread 2: three more contiguous safe shots at the tail + one separate B-roll removal right after the section ends (`brollSectionId: null`).
       store.report("t3", {
-        you: 0, optional: 4, working: 0, done: 0, threadOrder: 2,
+        threadOrder: 2,
         rows: [
           makeRow({
             key: "c3/0", threadId: "t3", threadOrder: 2, at: 197.96, label: "747 analog flight deck",
@@ -460,7 +453,7 @@ describe("RailStore", () => {
     it("merges contiguous B-roll transitively when a middle shot bridges two earlier shots, and keeps gapped sections apart", () => {
       const store = new RailStore();
       store.report("t1", {
-        you: 0, optional: 3, working: 0, done: 0, threadOrder: 0,
+        threadOrder: 0,
         rows: [
           makeRow({ key: "a/0", threadId: "t1", threadOrder: 0, at: 10, label: "Shot A", place: "optional", editKind: "broll", value: "B-roll", stretch: { start: 10, end: 13 } }),
           makeRow({ key: "a/1", threadId: "t1", threadOrder: 0, at: 16, label: "Shot C", place: "optional", editKind: "broll", value: "B-roll", stretch: { start: 16, end: 19 } }),
@@ -480,7 +473,7 @@ describe("RailStore", () => {
       const store = new RailStore();
       // Earlier request placed two contiguous B-roll / screen+inset edits sharing camera-inset overlay clip IDs.
       store.report("t_pass", {
-        you: 0, optional: 2, working: 0, done: 0, threadOrder: 0,
+        threadOrder: 0,
         rows: [
           makeRow({
             key: "c1/0", threadId: "t_pass", threadOrder: 0, at: 565.7, label: "Hoskinson’s name and portrait",
@@ -500,7 +493,7 @@ describe("RailStore", () => {
       });
       // Newer request resized the camera inset on the shared inset clip, plus a generic non-B-roll follow-up.
       store.report("t_inset", {
-        you: 0, optional: 1, working: 0, done: 0, threadOrder: 1,
+        threadOrder: 1,
         rows: [
           makeRow({
             key: "c3/6", threadId: "t_inset", threadOrder: 1, at: 565.7, label: "Made your camera inset 25% bigger",
@@ -511,7 +504,7 @@ describe("RailStore", () => {
         ],
       });
       store.report("t_other", {
-        you: 0, optional: 1, working: 0, done: 0, threadOrder: 2,
+        threadOrder: 2,
         rows: [
           makeRow({
             key: "c4/0", threadId: "t_other", threadOrder: 2, at: 565.7, label: "Adjusted clip timing",
@@ -534,7 +527,7 @@ describe("RailStore", () => {
     it("combines follow-up framing edits on the same camera inset while keeping them separate from earlier overlay/B-roll rows", () => {
       const store = new RailStore();
       store.report("t0", {
-        you: 0, optional: 1, working: 0, done: 0, threadOrder: 0,
+        threadOrder: 0,
         rows: [
           makeRow({
             key: "c0/0", threadId: "t0", threadOrder: 0, at: 10, label: "Screen layout",
@@ -544,7 +537,7 @@ describe("RailStore", () => {
         ],
       });
       store.report("t1", {
-        you: 0, optional: 1, working: 0, done: 0, threadOrder: 1,
+        threadOrder: 1,
         rows: [
           makeRow({
             key: "c1/0", threadId: "t1", threadOrder: 1, at: 10, label: "Made your camera inset 25% bigger",
@@ -554,7 +547,7 @@ describe("RailStore", () => {
         ],
       });
       store.report("t2", {
-        you: 0, optional: 1, working: 0, done: 0, threadOrder: 2,
+        threadOrder: 2,
         rows: [
           makeRow({
             key: "c2/0", threadId: "t2", threadOrder: 2, at: 10, label: "Zoomed camera inset closer",
@@ -591,7 +584,7 @@ describe("RailStore", () => {
       const openOwn = vi.fn();
       // Even when the owning revised row is older than the flagging row, the substantive flag leads.
       store.report("t_owner", {
-        you: 1, optional: 0, working: 0, done: 0, threadOrder: 0,
+        threadOrder: 0,
         rows: [makeRow({
           key: "chg_gfx/0", threadId: "t_owner", threadOrder: 0, at: 509, label: "Show what engineers do now",
           place: "you", editKind: "graphic", value: "Graphic", version: 2, revised: true, editRef: ownEdit,
@@ -599,7 +592,7 @@ describe("RailStore", () => {
         })],
       });
       store.report("t_flag", {
-        you: 1, optional: 0, working: 0, done: 0, threadOrder: 1,
+        threadOrder: 1,
         rows: [makeRow({
           key: "chg_gfx/0", threadId: "t_flag", threadOrder: 1, at: 509, label: "Show what engineers do now",
           place: "you", editKind: "graphic", value: "Graphic", version: 2, revised: false, editRef: flagEdit,
@@ -623,7 +616,7 @@ describe("RailStore", () => {
 
       // Revising the edit from its owning thread moves the merged row cleanly to Working (out of Needs review).
       store.report("t_owner", {
-        you: 0, optional: 0, working: 1, done: 0, threadOrder: 0,
+        threadOrder: 0,
         rows: [makeRow({
           key: "chg_gfx/0", threadId: "t_owner", threadOrder: 0, at: 509, label: "Show what engineers do now",
           place: "working", editKind: "graphic", value: "Graphic", version: 2, word: "Revising…",
@@ -644,14 +637,14 @@ describe("RailStore", () => {
       const brollEdit = makeEdit("chg_br", 0, "Server rack shot", 40, 44, { kind: "broll", check: REVISED_CHECK });
       const brollFlag = makeEdit("chg_br", 0, "Server rack shot", 40, 44, { kind: "broll", elsewhere: true, check: "Cut ends on a flash frame.", recheck: "2026-12-08T23:01:00Z" });
       store.report("t1", {
-        you: 2, optional: 0, working: 0, done: 0, threadOrder: 0,
+        threadOrder: 0,
         rows: [
           makeRow({ key: "chg_cut/0", threadId: "t1", threadOrder: 0, at: 20, label: "Trimmed pause", place: "you", editKind: "cut", combinable: false, editRef: cutEdit, members: [{ threadId: "t1", edit: cutEdit }] }),
           makeRow({ key: "chg_br/0", threadId: "t1", threadOrder: 0, at: 40, label: "Server rack shot", place: "you", editKind: "broll", value: "B-roll", revised: true, stretch: { start: 40, end: 44 }, brollSectionId: "broll:40000:44000", editRef: brollEdit, members: [{ threadId: "t1", edit: brollEdit }] }),
         ],
       });
       store.report("t2", {
-        you: 2, optional: 0, working: 0, done: 0, threadOrder: 1,
+        threadOrder: 1,
         rows: [
           makeRow({ key: "chg_cut/0", threadId: "t2", threadOrder: 1, at: 20, label: "Trimmed pause", place: "you", editKind: "cut", combinable: false, editRef: cutFlag, members: [{ threadId: "t2", edit: cutFlag }] }),
           makeRow({ key: "chg_br/0", threadId: "t2", threadOrder: 1, at: 40, label: "Server rack shot", place: "you", editKind: "broll", value: "B-roll", stretch: { start: 40, end: 44 }, brollSectionId: "broll:40000:44000", editRef: brollFlag, members: [{ threadId: "t2", edit: brollFlag }] }),
@@ -679,11 +672,11 @@ describe("RailStore", () => {
         }),
       };
       store.report("t1", {
-        you: 1, optional: 0, working: 0, done: 0, threadOrder: 0,
+        threadOrder: 0,
         rows: [makeRow({ key: "chg_gfx/0", threadId: "t1", threadOrder: 0, at: 50, label: "Show steps", place: "you", editKind: "graphic", editRef: ownEdit, members: [{ threadId: "t1", edit: ownEdit }] })],
       });
       store.report("t2", {
-        you: 1, optional: 0, working: 0, done: 0, threadOrder: 1,
+        threadOrder: 1,
         rows: [makeRow({ key: "chg_gfx/0", threadId: "t2", threadOrder: 1, at: 50, label: "Show steps", place: "you", editKind: "graphic", editRef: flagEdit, members: [{ threadId: "t2", edit: flagEdit }] })],
       });
       const unified = store.view().sections.you[0]!;
@@ -699,7 +692,7 @@ describe("RailStore", () => {
 
 describe("RailStore's cached column", () => {
   const report = (store: RailStore, rows: RailRow[], extra: Partial<Parameters<RailStore["report"]>[1] & object> = {}) =>
-    store.report("t1", { you: 0, optional: 0, working: 0, done: 0, threadOrder: 0, rows, ...extra });
+    store.report("t1", { threadOrder: 0, rows, ...extra });
 
   it("keeps the column it built when a request reports the same rows again, and its presses reach the latest closures", () => {
     const store = new RailStore();
@@ -778,7 +771,7 @@ describe("RailStore's cached column", () => {
     const fresh = new RailStore();
     report(fresh, rows);
     const strip = (view: ReturnType<RailStore["view"]>) => JSON.parse(JSON.stringify({ sections: view.sections, display: view.display.sections,
-      counts: [view.need, view.optional, view.working, view.done, view.forYouRows, view.pastHour] }));
+      counts: [view.need, view.optional, view.working, view.done, view.pastHour] }));
     expect(strip(cached)).toEqual(strip(fresh.view()));
   });
 });

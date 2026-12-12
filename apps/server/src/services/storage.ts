@@ -373,7 +373,7 @@ function claimFromDir(
 }
 
 /**
- * Claim the cached renders `clearSegments` will delete, by renaming each out of the names renders look for. Called while
+ * Claim the cached renders `clearClaimedCache` will delete, by renaming each out of the names renders look for. Called while
  * the selection is checked, in the same transaction: a render that starts after it finds nothing to reuse and makes
  * its segment again, instead of reusing one that is then deleted under it. A file that can't be renamed, such as one in
  * use on Windows, isn't claimed and stays. Claims an earlier clear couldn't delete are picked up again.
@@ -482,11 +482,6 @@ export async function clearClaimedCache(ctx: Ctx, id: string, paths: string[]): 
   if (removed > 0) invalidateProjectSize(ctx, id);
   if (failed.length) ctx.log(`[storage] couldn't clear ${failed.length} cached ${failed.length === 1 ? "file" : "files"} of ${id}: ${failed[0]}`);
   return { removed, bytes };
-}
-
-/** Back-compat alias kept for existing callers and tests. */
-export async function clearSegments(ctx: Ctx, id: string, files = segmentFiles(ctx, id)): Promise<void> {
-  await clearClaimedCache(ctx, id, files);
 }
 
 async function dirSize(dir: string): Promise<number> {

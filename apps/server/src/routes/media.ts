@@ -1,10 +1,8 @@
 import { sourceEnergyReader, transcriptSourceReader } from "../services/sourceEnergy.js";
 import { createHash, randomUUID } from "node:crypto";
-import { createWriteStream, existsSync } from "node:fs";
-import { lstat, mkdir, readFile, rename, rm, stat, truncate, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { MultipartParseError, parseMultipartRequest } from "@remix-run/multipart-parser/future";
 import { embedMediaMeta, openSeekableGraphic, packedGraphicPath, fileInDirectoryAsync, graphicFileStamp, indexedFrameInput, heardAudio, heardAudioKey, isStillAsset, LOG_CONVERSION_REVISION, logConversionFromParams, logConversionOf, lookLutText, lutProblem, resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
 import { Hono } from "hono";
@@ -33,7 +31,6 @@ import { expandMediaPaths } from "../services/folderMedia.js";
 import { findAttachment } from "../services/graphics.js";
 import { filesOnTheWay } from "../services/filesOnTheWay.js";
 import { activeImportMap, guardMediaUpload, importUrlRequest, ingestMedia, joinUrlImport, removeProjectMedia, writeHashedFile } from "../services/ingest.js";
-import { isOutOfDiskError } from "../services/diskSpace.js";
 import { isEditorMedia } from "../services/libraryMedia.js";
 import { resolveFolderVideo } from "../services/videoFolders.js";
 import { fromLinkedComputer } from "../devices/origin.js";
@@ -261,109 +258,6 @@ export function mediaRoutes(ctx: Ctx) {
       // A capture whose file didn't go into the project isn't kept.
       if (capture) await rm(join(ctx.paths.project(project.id), capture), { force: true });
     }
-  });
-
-  // Resumable chunked upload endpoints for linked-computer file sends: allow resuming large transfers from exact byte offset.
-  const chunkPartPath = (projectId: string, importId: string) => join(ctx.paths.media(projectId), `.send-${importId}.part`);
-
-  r.get("/projects/:id/media/chunks/:importId", async (c) => {
-    const project = requireProjectHeader(ctx, c.req.param("id"));
-    const importId = z.string().uuid().parse(c.req.param("importId"));
-    const existing = ctx.repos.projects.importedMedia(project.id, importId);
-    if (existing) {
-      c.header("X-Scarlet-Complete", "1");
-      return c.json({ complete: true, offset: 0, media: existing });
-    }
-    const info = await stat(chunkPartPath(project.id, importId)).catch(() => null);
-    const offset = info?.isFile() ? info.size : 0;
-    c.header("X-Scarlet-Offset", String(offset));
-    return c.json({ complete: false, offset });
-  });
-
-  r.put("/projects/:id/media/chunks/:importId", async (c) => {
-    const project = requireProjectHeader(ctx, c.req.param("id"));
-    const attempt = requestAttempt(c.req.raw);
-    requireProjectLocalPauseTarget(ctx, attempt, project.id);
-    const importId = z.string().uuid().parse(c.req.param("importId"));
-    const existing = ctx.repos.projects.importedMedia(project.id, importId);
-    if (existing) {
-      await c.req.raw.body?.cancel().catch(() => {});
-      return c.json({ media: existing }, 201);
-    }
-    const offset = Number(c.req.header("x-scarlet-offset") ?? "0");
-    const total = Number(c.req.header("x-scarlet-total") ?? "-1");
-    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(total) || total < 0 || offset > total) {
-      throw badRequest("bad_chunk_range", "Invalid chunk offset or total size.");
-    }
-    const rawName = c.req.header("x-scarlet-filename") || "upload";
-    let name = "upload";
-    try { name = decodeURIComponent(rawName); } catch { name = rawName; }
-    name = basename(name) || "upload";
-
-    ctx.paths.ensureProject(project.id);
-    const staged = chunkPartPath(project.id, importId);
-    const currentInfo = await stat(staged).catch(() => null);
-    const currentSize = currentInfo?.isFile() ? currentInfo.size : 0;
-    if (offset > 0 && currentSize !== offset) {
-      await c.req.raw.body?.cancel().catch(() => {});
-      c.header("X-Scarlet-Offset", String(currentSize));
-      return c.json({ error: { code: "offset_mismatch", message: "Upload offset mismatch." }, offset: currentSize }, 409);
-    }
-    const signal = AbortSignal.any([ctx.projectSignal(project.id), c.req.raw.signal]);
-    let written = 0;
-    const body = c.req.raw.body;
-    if (body) {
-      const guarded = await guardMediaUpload(ctx.paths.media(project.id), total - offset, ctx.options.env);
-      await pipeline(
-        Readable.fromWeb(body as never),
-        async function* (chunks) {
-          for await (const buf of guarded(chunks)) {
-            written += buf.byteLength;
-            if (offset + written > total) throw badRequest("chunk_overflow", "Chunk exceeds promised file size.");
-            yield buf;
-          }
-        },
-        createWriteStream(staged, { flags: offset > 0 ? "a" : "w", mode: 0o600 }),
-        { signal },
-      ).catch(async error => {
-        // A retry starts at the last confirmed offset, even if part of this request reached disk.
-        if (isOutOfDiskError(error)) {
-          if (offset) await truncate(staged, offset);
-          else await rm(staged, { force: true });
-        }
-        throw error;
-      });
-    } else if (offset === 0 && total === 0) {
-      await writeFile(staged, Buffer.alloc(0), { mode: 0o600 });
-    }
-    const newOffset = offset + written;
-    if (newOffset < total) {
-      c.header("X-Scarlet-Offset", String(newOffset));
-      return c.json({ offset: newOffset }, 202);
-    }
-    const transcription = await importTranscriptionPolicy(ctx);
-    try {
-      const hash = await ctx.render.hashFile(staged, undefined, signal);
-      const media = await ingestMedia(ctx, project, { type: "upload", path: staged, hash, importId }, {
-        checkAttempt: () => requireProjectLocalPauseTarget(ctx, attempt, project.id),
-        name,
-        transcription,
-        deferFormat: c.req.query("deferFormat") === "true",
-        saveTransferredVideo: fromLinkedComputer(),
-        by: { by: "human", name: c.var.user.name, createdAt: now() },
-        uploadedBy: c.var.user.id,
-      });
-      return c.json({ media }, 201);
-    } finally {
-      await rm(staged, { force: true });
-    }
-  });
-
-  r.delete("/projects/:id/media/chunks/:importId", async (c) => {
-    const project = requireProjectHeader(ctx, c.req.param("id"));
-    const importId = z.string().uuid().parse(c.req.param("importId"));
-    await rm(chunkPartPath(project.id, importId), { force: true }).catch(() => {});
-    return c.json({ ok: true });
   });
 
   // Expand dropped folders into the video files inside them; individual files and URLs pass through unchanged.

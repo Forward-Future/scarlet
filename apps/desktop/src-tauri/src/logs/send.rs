@@ -48,7 +48,7 @@ async fn install_id(url: Option<&str>, token: Option<&str>) -> Option<String> {
     #[serde(rename_all = "camelCase")]
     struct Usage { install_id: Option<String> }
 
-    let api = Api::new(url?, Some(token?));
+    let api = Api::new(url?, token?);
     let usage = tokio::time::timeout(Duration::from_millis(750), api.get::<Usage>("/usage-report-id")).await.ok()?.ok()?;
     usage.install_id.filter(|id| id.len() == 64 && id.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()))
 }

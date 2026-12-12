@@ -69,7 +69,7 @@ it("counts on Needs review a pass's edit Scarlet didn't flag while the request a
   expect(view.sections.low.map(r => r.label)).toEqual(["Cut the repeat"]);
   // And Needs review counts them both.
   expect(view.sections.you.map(r => r.countsAsNeed)).toEqual([true, true]);
-  expect([view.need, store.total("you")]).toEqual([2, 2]);
+  expect(view.need).toBe(2);
   store.dispose();
 });
 

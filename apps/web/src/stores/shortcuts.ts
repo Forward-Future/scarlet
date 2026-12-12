@@ -79,8 +79,6 @@ export interface FixedShortcut {
   keys: string[];
   what: string;
   where: string;
-  /** Shown in the ? popup table as well as Settings. */
-  inModal?: boolean;
 }
 
 export const SHORTCUT_GROUPS: { id: ShortcutGroup; label: string; detail?: string }[] = [
@@ -164,22 +162,22 @@ export function interfaceZoomShortcut(e: KeyboardEvent, mac: boolean) {
 }
 
 export const FIXED_APP_SHORTCUTS: FixedShortcut[] = [
-  { id: "openSettings", keys: OPEN_SETTINGS_BINDING.split("+"), what: "Open Settings", where: "Everywhere", inModal: true },
-  { id: "reportProblem", keys: REPORT_PROBLEM_BINDING.split("+"), what: "Report a problem", where: "Everywhere", inModal: true },
-  { id: "interfaceZoomIn", keys: ["Mod", "+"], what: "Zoom interface in", where: "Everywhere", inModal: true },
-  { id: "interfaceZoomOut", keys: ["Mod", "-"], what: "Zoom interface out", where: "Everywhere", inModal: true },
-  { id: "interfaceZoomReset", keys: ["Mod", "0"], what: "Reset interface zoom", where: "Everywhere", inModal: true },
+  { id: "openSettings", keys: OPEN_SETTINGS_BINDING.split("+"), what: "Open Settings", where: "Everywhere" },
+  { id: "reportProblem", keys: REPORT_PROBLEM_BINDING.split("+"), what: "Report a problem", where: "Everywhere" },
+  { id: "interfaceZoomIn", keys: ["Mod", "+"], what: "Zoom interface in", where: "Everywhere" },
+  { id: "interfaceZoomOut", keys: ["Mod", "-"], what: "Zoom interface out", where: "Everywhere" },
+  { id: "interfaceZoomReset", keys: ["Mod", "0"], what: "Reset interface zoom", where: "Everywhere" },
 ];
 
 export const FIXED_SHORTCUTS: FixedShortcut[] = [
   ...FIXED_APP_SHORTCUTS,
-  { id: "selectAll", keys: ["Mod", "A"], what: "Select all projects", where: "Projects", inModal: true },
-  { id: "findInSkill", keys: ["Mod", "F"], what: "Find in skill", where: "Skill Editor", inModal: true },
-  { id: "clearSelection", keys: ["Esc"], what: "Clear the selection", where: "Projects", inModal: true },
-  { id: "skillsMenu", keys: ["/"], what: "Choose an editing skill", where: "Start of an edit message", inModal: true },
-  { id: "closeCard", keys: ["Esc"], what: "Close what is on screen", where: "Edit, call or suggestion", inModal: true },
-  { id: "closeOverlay", keys: ["Esc"], what: "Close a popover or leave Settings", where: "Everywhere", inModal: true },
-  { id: "openHelp", keys: ["?"], what: "This list", where: "Everywhere", inModal: true },
+  { id: "selectAll", keys: ["Mod", "A"], what: "Select all projects", where: "Projects" },
+  { id: "findInSkill", keys: ["Mod", "F"], what: "Find in skill", where: "Skill Editor" },
+  { id: "clearSelection", keys: ["Esc"], what: "Clear the selection", where: "Projects" },
+  { id: "skillsMenu", keys: ["/"], what: "Choose an editing skill", where: "Start of an edit message" },
+  { id: "closeCard", keys: ["Esc"], what: "Close what is on screen", where: "Edit, call or suggestion" },
+  { id: "closeOverlay", keys: ["Esc"], what: "Close a popover or leave Settings", where: "Everywhere" },
+  { id: "openHelp", keys: ["?"], what: "This list", where: "Everywhere" },
 ];
 
 /** Canonical bindings that stay locked so dialogs, skills, and standard editing never break. */
@@ -457,15 +455,6 @@ export function formatWheelZoom(binding: WheelZoomBinding, mac = isMacPlatform()
   if (binding === "alt") return mac ? "Option + scroll" : "Alt + scroll";
   if (binding === "mod") return mac ? "⌘ + scroll" : "Ctrl + scroll";
   return "Shift + scroll";
-}
-
-/** Human-readable label for a timeline wheel pan binding. */
-export function formatWheelPan(binding: WheelPanBinding, mac = isMacPlatform()): string {
-  if (binding === "sideways") return "Sideways scroll only";
-  if (binding === "scroll") return "Normal scroll";
-  if (binding === "alt") return mac ? "Sideways or Option + scroll" : "Sideways or Alt + scroll";
-  if (binding === "mod") return mac ? "Sideways or ⌘ + scroll" : "Sideways or Ctrl + scroll";
-  return "Sideways or Shift + scroll";
 }
 
 /** Tooltip on the timeline's zoom controls matching the current wheel zoom setting. */

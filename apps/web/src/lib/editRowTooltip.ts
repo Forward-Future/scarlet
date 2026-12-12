@@ -6,8 +6,6 @@ import { clockRange, lengthLabel, preciseRange } from "./format";
 import type { Revision } from "./passCalls";
 
 export interface RowTooltipInfo {
-  /** Primary heading (the full edit label or summary). */
-  tip: string;
   /** Short plain-language summary line (edit kind, cut range/amount or key setting, and live status). */
   meta?: string;
   /** Optional quiet note underneath, only for actionable cues (review check, to-do ask, earlier revision, or extra moment edits). */
@@ -22,7 +20,6 @@ export interface RowTooltipContext {
   status?: string;
   /** The model at work on it now, while Scarlet adds or revises it ("B-roll · Gemini 3 Pro" when handed off). */
   by?: string;
-  version?: number;
   places?: number;
 }
 
@@ -223,7 +220,7 @@ function cutRangeLabel(range: TimeRange): string {
  * Find how much footage a cut edit removed (and its timestamp range when it maps to a single removed stretch),
  * from `beforeCut` first, then from the change's applied joins, rippleDelete ops, leftOut joins, or cutReasons.
  */
-function cutRemovedInfo(edit: EditLike, change?: Change): CutRemoval | undefined {
+export function cutRemovedInfo(edit: EditLike, change?: Change): CutRemoval | undefined {
   if (edit.beforeCut) {
     const dur = edit.beforeCut.removed.end - edit.beforeCut.removed.start;
     if (dur > 0) return { seconds: dur, range: edit.beforeCut.removed };
@@ -274,19 +271,6 @@ function cutRemovedInfo(edit: EditLike, change?: Change): CutRemoval | undefined
     }
   }
   return undefined;
-}
-
-/**
- * Find how many seconds of footage a cut edit removed, from `beforeCut` first, then from the change's own
- * applied joins, rippleDelete ops, leftOut joins, or cutReasons when `beforeCut` wasn't attached.
- */
-export function cutRemovedSeconds(edit: EditLike, change?: Change): number | undefined {
-  return cutRemovedInfo(edit, change)?.seconds;
-}
-
-/** Find the timestamp range a cut edit removed when it maps to a single removed stretch. */
-export function cutRemovedRange(edit: EditLike, change?: Change): TimeRange | undefined {
-  return cutRemovedInfo(edit, change)?.range;
 }
 
 /** Find inserted duration (for `restore` / `insert` edits) from range or `rippleInsertGap` ops. */
@@ -512,8 +496,8 @@ export function changeForEdit(thread: Pick<Thread, "changes" | "flagged"> | unde
 }
 
 /**
- * Build plain, easy-to-scan hover tooltip content (title + one compact summary line + optional actionable cue)
- * for an edit row. Omits clip filenames and editorial rationale already shown in the title or on the edit card.
+ * Build the compact summary and optional actionable cue shown in the edit’s conversation
+ * without repeating clip filenames or the note on the edit card.
  */
 export function editRowTooltip(edit: EditLike, ctx: RowTooltipContext = {}): RowTooltipInfo {
   const title = editRowTitle(edit);
@@ -583,13 +567,12 @@ export function editRowTooltip(edit: EditLike, ctx: RowTooltipContext = {}): Row
     ?? distinct(edit.marker ? edit.todo : undefined, title);
 
   return {
-    tip: title,
     ...(parts.length > 0 && { meta: parts.join(" · ") }),
     ...(detail && { detail }),
   };
 }
 
-/** Build plain, easy-to-scan hover tooltip content for a staged dialogue pass call. */
+/** Build conversation details for a staged dialogue pass call. */
 export function callRowTooltip(call: {
   summary: string;
   reason?: string;
@@ -597,7 +580,6 @@ export function callRowTooltip(call: {
   range?: TimeRange;
   length?: number;
   state: "approved" | "skipped" | "open" | "revising";
-  version: number;
   earlier?: Revision;
   word?: string;
   by?: string;
@@ -625,14 +607,13 @@ export function callRowTooltip(call: {
   const detail = earlierNote ?? (call.state === "open" ? distinct(call.reason, call.summary) : undefined);
 
   return {
-    tip: call.summary,
     meta: parts.join(" · "),
     ...(detail && { detail }),
   };
 }
 
-/** Build plain, easy-to-scan hover tooltip content for a pass call decided before the pass applied. */
-export function decidedCallRowTooltip(call: { label: string; note?: string; at?: number; range?: TimeRange; length?: number; approved: boolean }): RowTooltipInfo {
+/** Build conversation details for a pass call decided before the pass applied. */
+export function decidedCallRowTooltip(call: { at?: number; range?: TimeRange; length?: number; approved: boolean }): RowTooltipInfo {
   const range = call.range && call.range.end > call.range.start
     ? call.range
     : call.at !== undefined && call.length && call.length > 0
@@ -644,16 +625,14 @@ export function decidedCallRowTooltip(call: { label: string; note?: string; at?:
     ...(duration !== undefined ? [lengthLabel(duration)] : []),
   ]);
   return {
-    tip: call.label,
     meta: parts.join(" · "),
   };
 }
 
-/** Build plain, easy-to-scan hover tooltip content for a moment (multiple overlapping edits on one row). */
+/** Build conversation details for a moment (multiple overlapping edits on one row). */
 export function momentRowTooltip(
   mainLabel: string,
   members: readonly { label: string; value?: string; kind?: string }[],
-  _range?: TimeRange,
   status?: string,
 ): RowTooltipInfo {
   const parts = [`${members.length} edits`];
@@ -666,7 +645,6 @@ export function momentRowTooltip(
     : [];
   const detail = otherLines.length > 0 ? otherLines.join("\n") : undefined;
   return {
-    tip: mainLabel,
     meta: parts.join(" · "),
     ...(detail && { detail }),
   };

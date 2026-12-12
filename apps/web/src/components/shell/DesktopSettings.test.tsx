@@ -8,9 +8,9 @@ import { DesktopAgents, DesktopDiagnostics } from "./DesktopSettings";
 it("counts restarts and running tasks in words, not with (s)", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
-  let engine: EngineStatus = { url: null, userId: null, state: "ready", error: null, dataDir: "/data", workDir: "/work", logDir: "/logs",
+  let engine: EngineStatus = { url: null, state: "ready", error: null, dataDir: "/data", logDir: "/logs",
     engine: null, engineKind: "sidecar", pid: 10, restarts: 1, version: "1.0.0" };
-  let host: HostStatus = { hostId: "local", agents: [], running: ["tsk_1"], connected: true, serverUrl: null, name: null, error: null, mcpCommand: null, configured: true };
+  let host: HostStatus = { hostId: "local", agents: [], running: ["tsk_1"], connected: true, name: null, error: null, mcpCommand: null, configured: true };
   vi.spyOn(desktop, "onEngineStatus").mockResolvedValue(() => {});
   vi.spyOn(desktop, "engineStatus").mockImplementation(async () => engine);
   vi.spyOn(desktop, "onHostStatus").mockResolvedValue(() => {});
@@ -47,11 +47,9 @@ it("lists set-up providers cleanly, groups unavailable ones, and tucks technical
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
   const engine: EngineStatus = {
     url: "http://127.0.0.1:61817",
-    userId: null,
     state: "ready",
     error: null,
     dataDir: "/Users/editor/Library/Application Support/scarlet",
-    workDir: "/work",
     logDir: "/Users/editor/Library/Logs/scarlet",
     engine: "/Applications/Scarlet.app/Contents/MacOS/scarlet-engine",
     engineKind: "sidecar",
@@ -64,7 +62,6 @@ it("lists set-up providers cleanly, groups unavailable ones, and tucks technical
     name: "Studio.local (desktop)",
     connected: true,
     configured: true,
-    serverUrl: null,
     error: null,
     running: [],
     mcpCommand: "/Applications/Scarlet.app/Contents/MacOS/scarlet-engine mcp",
@@ -110,7 +107,7 @@ it("lists set-up providers cleanly, groups unavailable ones, and tucks technical
 it("names Claude Code, Codex and Gemini in the sign-in card's sentence as its rows do, and signs in to all three with one verb", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
-  const host: HostStatus = { hostId: "local", running: [], connected: true, serverUrl: null, name: null, error: null, mcpCommand: null, configured: true, agents: [
+  const host: HostStatus = { hostId: "local", running: [], connected: true, name: null, error: null, mcpCommand: null, configured: true, agents: [
     { id: "claude", installed: true, loggedIn: false }, { id: "codex", installed: true, loggedIn: false }, { id: "gemini", installed: true, loggedIn: false }] };
   vi.spyOn(desktop, "onEngineStatus").mockResolvedValue(() => {});
   vi.spyOn(desktop, "engineStatus").mockResolvedValue({ state: "ready" } as EngineStatus);

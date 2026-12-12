@@ -101,10 +101,9 @@ interface FlaggedEdit { changeId: string; spot: number; label: string; request: 
  * The edit is named by its change and place, or found on the working cut where `range` falls. The range also
  * records what the editor should inspect. Caller holds the write lock.
  */
-export function flagEdit(ctx: Ctx, projectId: string, task: Task, body: FlagEditRequest,
-  excludeFromRange?: ReadonlySet<string>): { flagged: FlaggedEdit; version: string; alsoThere?: FlaggedEdit[] } | { withdrawn: number; changeId: string; spot: number } {
+export function flagEdit(ctx: Ctx, projectId: string, task: Task, body: FlagEditRequest): { flagged: FlaggedEdit; version: string; alsoThere?: FlaggedEdit[] } | { withdrawn: number; changeId: string; spot: number } {
   if (body.withdraw) return withdrawFlags(ctx, projectId, task, body.changeId!, body.spot!);
-  return flagsForReview(ctx, projectId, task, excludeFromRange)(body);
+  return flagsForReview(ctx, projectId, task)(body);
 }
 
 /**

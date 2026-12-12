@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { absTime, clock, clockRange, distinctClock, fmtBytes, fmtRate, initials, inlineDay, pct, lengthLabel, playbackClock, plural, preciseRange, relTime, remainingTimeLabel, removedSeconds, sameCalendarDay, tokenBreakdown, tokenLabel, trashedLine } from "./format";
+import { absTime, clock, clockRange, distinctClock, fmtBytes, fmtRate, initials, inlineDay, pct, lengthLabel, playbackClock, plural, preciseRange, relTime, remainingTimeLabel, sameCalendarDay, tokenBreakdown, tokenLabel, trashedLine } from "./format";
 
 afterEach(() => vi.useRealTimers());
 
@@ -28,22 +28,17 @@ it("words a project in the Trash one way: when it was deleted, then when it goes
   expect(trashedLine(hours(-72))).toBe("Moved to Trash 3d ago");
 });
 
-it("says how much a cut took out to a tenth under ten seconds and whole above, with no \"10.0\" between, and in minutes from a minute up", () => {
-  // From a minute up it reads as the sentence that sums the cuts does: minutes and seconds, rounded once.
-  expect(removedSeconds(59.4)).toBe("−59 s");
-  expect(removedSeconds(59.5)).toBe("−1:00");
-  expect(removedSeconds(118)).toBe("−1:58");
-  expect(removedSeconds(119.6)).toBe("−2:00");
-  expect(removedSeconds(0.44)).toBe("−0.4 s");
-  expect(removedSeconds(9.94)).toBe("−9.9 s");
-  expect(removedSeconds(9.97)).toBe("−10 s");
-  expect(removedSeconds(10)).toBe("−10 s");
-  expect(removedSeconds(12.4)).toBe("−12 s");
-  // From a minute up it reads as the mark, the band and the sentence do, not as hundreds of seconds.
-  expect(removedSeconds(59.4)).toBe("−59 s");
-  expect(removedSeconds(59.7)).toBe("−1:00");
-  expect(removedSeconds(221)).toBe("−3:41");
+it("rounds lengths to tenths under ten seconds, whole seconds above and clock time from a minute", () => {
+  expect(lengthLabel(0.44)).toBe("0.4 s");
+  expect(lengthLabel(9.94)).toBe("9.9 s");
   expect(lengthLabel(9.97)).toBe("10 s");
+  expect(lengthLabel(10)).toBe("10 s");
+  expect(lengthLabel(12.4)).toBe("12 s");
+  expect(lengthLabel(59.4)).toBe("59 s");
+  expect(lengthLabel(59.5)).toBe("1:00");
+  expect(lengthLabel(59.7)).toBe("1:00");
+  expect(lengthLabel(118)).toBe("1:58");
+  expect(lengthLabel(119.6)).toBe("2:00");
   expect(lengthLabel(221)).toBe("3:41");
 });
 

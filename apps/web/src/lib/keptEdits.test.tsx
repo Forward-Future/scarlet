@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { startAppLog, stopAppLog } from "./appLog";
-import { editKey, keepEdits, notYetKept, reviewKey, syncServerUnkept, unkeepEdits, useKeptEdits } from "./keptEdits";
+import { editKey, keepEdits, notYetKept, reviewKey, syncServerUnkept, unkeepEdits, useKeepState } from "./keptEdits";
 import { useReviewed } from "../components/review/threadEditState";
 import { api } from "./client";
 import { flushSaves } from "./pendingSaves";
@@ -18,7 +18,7 @@ afterEach(() => { stopAppLog(); vi.restoreAllMocks(); localStorage.clear(); });
 function readKept(projectId: string, threadId: string, changes: Thread["changes"] = []) {
   let value: ReadonlySet<string> = new Set();
   const thread = { id: threadId, changes } as unknown as Thread;
-  function Probe() { value = useKeptEdits(projectId, thread); return null; }
+  function Probe() { value = useKeepState(projectId, thread).kept; return null; }
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const root = createRoot(document.createElement("div"));
   act(() => root.render(<Probe />));

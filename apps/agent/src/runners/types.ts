@@ -34,9 +34,9 @@ export interface Workspace {
 export const CONTROL_DIR = ".scarlet";
 
 /** A CLI's environment for a run: without Scarlet's own variables (the token among them), its links first on PATH. */
-export function workspaceEnv(env: NodeJS.ProcessEnv, workspace: Workspace | undefined, keep: readonly string[] = []): NodeJS.ProcessEnv {
+export function workspaceEnv(env: NodeJS.ProcessEnv, workspace: Workspace | undefined): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(env)) if (!/^SCARLET_/i.test(key) || keep.includes(key)) out[key] = value;
+  for (const [key, value] of Object.entries(env)) if (!/^SCARLET_/i.test(key)) out[key] = value;
   if (workspace?.binDir) {
     const pathKey = Object.keys(out).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
     out[pathKey] = [workspace.binDir, out[pathKey]].filter(Boolean).join(process.platform === "win32" ? ";" : ":");

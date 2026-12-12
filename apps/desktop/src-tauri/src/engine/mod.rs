@@ -45,12 +45,10 @@ pub struct EngineStatus {
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
-    pub user_id: Option<String>,
     /// "starting" | "ready" | "error" | "stopped"
     pub state: String,
     pub error: Option<String>,
     pub data_dir: String,
-    pub work_dir: String,
     pub log_dir: String,
     pub engine: Option<String>,
     pub engine_kind: Option<String>,
@@ -278,7 +276,6 @@ impl EngineManager {
         let status = EngineStatus {
             state: "stopped".into(),
             data_dir: paths.data_dir().to_string_lossy().to_string(),
-            work_dir: paths.work_dir.to_string_lossy().to_string(),
             log_dir: paths.log_dir.to_string_lossy().to_string(),
             version: env!("CARGO_PKG_VERSION").into(),
             ..Default::default()
@@ -578,7 +575,6 @@ impl EngineManager {
                     s.url = Some(info.url.clone());
                     // Older dev engines only supply one token. The agent host below always gets the workspace token.
                     s.token = Some(info.editor_token.clone().unwrap_or_else(|| info.token.clone()));
-                    s.user_id = info.user_id.clone();
                     s.engine_version = info.version.clone();
                     s.error = None;
                 });

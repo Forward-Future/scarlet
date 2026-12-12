@@ -1200,7 +1200,6 @@ export function Workspace() {
   const queuedCuts = new Set(cutRuns.keys());
   const sentBack = (index: number) => index === revisingIndex || queuedCuts.has(index);
   const asks = allCalls.filter(a => !sentBack(a.index));
-  const cutCount = passCuts?.length ?? pass?.cutReasons?.length ?? 0;
   const passChoices = pass ? choicesOf(pass) : {};
   // The calls still waiting on the editor: the ones Needs review counts.
   const waiting = (a: Call) => !sentBack(a.index) && passChoices[a.index] === undefined;
@@ -1230,11 +1229,10 @@ export function Workspace() {
       : placeCut(a)?.start ?? toWorkingCut?.map(a.start, "right") ?? toWorkingCut?.map(a.end, "left") ?? [...listedAt.values()].at(-1) ?? 0);
   }
   const openPassState: OpenPass | undefined = pass && passThread ? {
-    change: pass, threadId: passThread.id, cuts: cutCount,
+    change: pass, threadId: passThread.id,
     running: passRunning, unchecked: passRunning && !allCalls.length &&
       (!pass.cutAssessments?.length || pass.cutAssessments.some(a => a.provisional)), scheduled: passRunning && applyWhenDone(pass), deciding: deciding === pass.id,
     revising: !!revision, error: decideError || pass.error || "",
-    editNumbers: passEditNo,
     calls: allCalls.map(a => {
       const history = revisions?.get(a.index) ?? noRevisions;
       const past = revisionInput?.index === a.index ? history.slice(0, -1) : history;
@@ -3180,7 +3178,6 @@ export function Workspace() {
       };
     });
     rail.report("__pending_spots__", {
-      you: 0, optional: 0, working: rows.length, done: 0,
       threadOrder: ordered.length + 1,
       rows,
       listLoaded: true,

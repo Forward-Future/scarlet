@@ -492,7 +492,7 @@ impl HostRuntime {
         self.cancel_warm_cleanup(&cwd);
 
         let model = task.model.clone().or_else(|| self.models.get(&task.agent).cloned());
-        let mut mcp = self.mcp.spec(&self.server, self.api.token().unwrap_or(""), &task.project_id, Some(&task.id), &task.agent, model.as_deref(), &work_dir);
+        let mut mcp = self.mcp.spec(&self.server, self.api.token(), &task.project_id, Some(&task.id), &task.agent, model.as_deref(), &work_dir);
         if let Some(started_at) = &task.started_at {
             mcp.env.insert("SCARLET_TASK_STARTED_AT".into(), started_at.clone());
         }

@@ -20,7 +20,7 @@ import { AppUpdates } from "./appUpdates.js";
 import { DeviceLinks, jsonRequest } from "./links.js";
 import { ProjectMoves } from "./moves.js";
 import * as fingerprints from "./fileFingerprints.js";
-import { FileSends } from "./sends.js";
+import { fileUpload, FileSends } from "./sends.js";
 import { chassisKind, macBatteryIsBuiltIn } from "./computerKind.js";
 import { Hello, readReply } from "./transport.js";
 import type { LinkNet, NetFactory, NetOptions, NetStatus } from "./net.js";
@@ -2970,6 +2970,24 @@ it("automatically saves an onHost export on the host machine when its render fin
   }
 }, 15_000);
 
+it("lets older senders fall back to a single upload when they probe the retired chunk route", async () => {
+  const { laptop, studio } = await paired();
+  const { project } = await studio.client.createProject({ name: "Transfer" });
+  const id = crypto.randomUUID();
+  const path = `/api/projects/${project.id}/media`;
+  const probe = await laptop.links.request(studio.links.id, `${path}/chunks/${id}`);
+  // The original sender retries as multipart only for a missing route or a 405.
+  expect(probe.status).toBe(404);
+  expect(await probe.json()).toMatchObject({ error: { message: expect.stringMatching(/^no route/) } });
+
+  const file = join(laptop.root, "picture.png");
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  await writeFile(file, png);
+  const res = await laptop.links.request(studio.links.id, `${path}?importId=${id}`, await fileUpload(file));
+  expect(res.status).toBe(201);
+  expect(await res.json()).toMatchObject({ media: { name: "picture.png", hash: createHash("sha256").update(png).digest("hex") } });
+});
+
 it("checks remaining space for each linked send chunk and preserves confirmed bytes on refusal", async () => {
   const { laptop, studio } = await paired();
   const { project } = await studio.client.createProject({ name: "Send" });
@@ -2986,6 +3004,19 @@ it("checks remaining space for each linked send chunk and preserves confirmed by
   expect(await readFile(studio.links.incomingSends.partPath(id), "utf8")).toBe("abc");
   studio.ctx.options.env!.SCARLET_MIN_FREE_BYTES = "0";
   expect(await (await openSend()).json()).toMatchObject({ offset: 3 });
+  // Fail after the first byte of a retry reaches disk. The next attempt must still begin at byte three.
+  const incoming = studio.links.incomingSends;
+  const url = new URL(`/send/${id}/chunk?offset=3&hash=${hash("def")}`, studio.baseUrl);
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(Buffer.from("d")); },
+    async pull() {
+      expect(await readFile(incoming.partPath(id), "utf8")).toBe("abcd");
+      throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+    },
+  }, { highWaterMark: 0 });
+  const request = new Request(url, { method: "PUT", headers: { "content-length": "3" }, body, duplex: "half" } as RequestInit);
+  await expect(incoming.receive(laptop.links.id, url, request)).rejects.toMatchObject({ status: 507 });
+  expect(await readFile(incoming.partPath(id), "utf8")).toBe("abc");
   expect((await send(3, "def")).status).toBe(200);
   expect(await readFile(studio.links.incomingSends.partPath(id), "utf8")).toBe("abcdef");
 });

@@ -59,11 +59,10 @@ impl HostManager {
     pub async fn configure(&self, server: &str, token: &str) {
         let _lifecycle = self.lifecycle.lock().await;
         let server = server.trim_end_matches('/').to_string();
-        let token = token.to_string();
         {
             let guard = self.runtime.lock().await;
             if let Some((_, rt)) = guard.as_ref() {
-                if rt.server == server && rt.api.token() == Some(token.as_str()) && !rt.cancel.is_cancelled() {
+                if rt.server == server && rt.api.token() == token && !rt.cancel.is_cancelled() {
                     return; // unchanged
                 }
             }
@@ -84,7 +83,7 @@ impl HostManager {
         });
         let rt = Arc::new(HostRuntime {
             emit,
-            api: Api::new(&server, Some(&token)),
+            api: Api::new(&server, token),
             server: server.clone(),
             name: host_name(),
             cancel: CancellationToken::new(),

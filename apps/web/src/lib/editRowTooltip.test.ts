@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Change, Timeline } from "@scarlet/timeline";
 import type { ThreadEdit } from "@scarlet/shared";
-import { callRowTooltip, cutRemovedRange, cutRemovedSeconds, decidedCallRowTooltip, editRowTooltip, momentRowTooltip } from "./editRowTooltip";
+import { callRowTooltip, cutRemovedInfo, decidedCallRowTooltip, editRowTooltip, momentRowTooltip } from "./editRowTooltip";
 
 const media = [
   { id: "med_main", name: "Interview.mov" },
@@ -59,7 +59,6 @@ describe("editRowTooltip", () => {
       beforeCut: { version: "v1", removed: { start: 253, end: 254.8 } },
     }));
     expect(withBefore).toEqual({
-      tip: "Trimmed the wait after “but”",
       meta: "Cut 4:13 – 4:14 · 1.8 s",
     });
 
@@ -71,7 +70,6 @@ describe("editRowTooltip", () => {
       beforeCut: { version: "v1", removed: { start: 313, end: 377 } },
     }));
     expect(longCut).toEqual({
-      tip: "Removed “I’m going to try one more intro”",
       meta: "Cut 5:13 – 6:17 · 1:04",
     });
 
@@ -82,7 +80,6 @@ describe("editRowTooltip", () => {
       range: { start: 0, end: 0 },
       beforeCut: { version: "v1", removed: { start: 0, end: 0.9 } },
     }))).toEqual({
-      tip: "Silence before the first word",
       meta: "Cut 0:00.0 – 0:00.9 · 0.9 s",
     });
     expect(editRowTooltip(edit({
@@ -91,7 +88,6 @@ describe("editRowTooltip", () => {
       range: { start: 4.21, end: 4.21 },
       beforeCut: { version: "v1", removed: { start: 4.21, end: 4.27 } },
     }))).toEqual({
-      tip: "Tiny click",
       meta: "Cut 0:04.210 – 0:04.270 · 0.1 s",
     });
 
@@ -100,11 +96,10 @@ describe("editRowTooltip", () => {
       { change: change({ ops: [{ op: "rippleDelete", start: 253, end: 254.8 }] }) },
     );
     expect(fromOps).toEqual({
-      tip: "Trimmed the wait after “but”",
       meta: "Cut 4:13 – 4:14 · 1.8 s",
     });
-    expect(cutRemovedSeconds(edit({ kind: "cut", range: { start: 253, end: 253 } }), change({ ops: [{ op: "rippleDelete", start: 253, end: 254.8 }] }))).toBeCloseTo(1.8);
-    expect(cutRemovedRange(edit({ kind: "cut", range: { start: 253, end: 253 } }), change({ ops: [{ op: "rippleDelete", start: 253, end: 254.8 }] }))).toEqual({ start: 253, end: 254.8 });
+    expect(cutRemovedInfo(edit({ kind: "cut", range: { start: 253, end: 253 } }), change({ ops: [{ op: "rippleDelete", start: 253, end: 254.8 }] }))?.seconds).toBeCloseTo(1.8);
+    expect(cutRemovedInfo(edit({ kind: "cut", range: { start: 253, end: 253 } }), change({ ops: [{ op: "rippleDelete", start: 253, end: 254.8 }] }))?.range).toEqual({ start: 253, end: 254.8 });
   });
 
   it("shows concise plain-English details without clip filenames or redundant timestamps across edit kinds", () => {
@@ -112,7 +107,6 @@ describe("editRowTooltip", () => {
       change: change({ ops: [{ op: "updateClip", clipId: "clp_main", patch: { transform: { scale: 1.4 } } }] }),
       timeline, media,
     })).toEqual({
-      tip: "Punch in on keynote",
       meta: "Zoom to 140%",
     });
 
@@ -122,7 +116,6 @@ describe("editRowTooltip", () => {
       }),
       timeline, media,
     })).toEqual({
-      tip: "Slow zoom in",
       meta: "Zooms in to 130%",
     });
 
@@ -130,7 +123,6 @@ describe("editRowTooltip", () => {
       change: change({ ops: [{ op: "updateClip", clipId: "clp_main", patch: { transform: { scale: 0.3 } } }] }),
       timeline, media,
     })).toEqual({
-      tip: "Picture-in-picture inset",
       meta: "Inset at 30%",
     });
 
@@ -138,7 +130,6 @@ describe("editRowTooltip", () => {
       change: change({ ops: [{ op: "updateClip", clipId: "clp_music", patch: { volume: 0.5 } }] }),
       timeline, media,
     })).toEqual({
-      tip: "Lower music bed",
       meta: "Audio · quieter (−6 dB)",
     });
 
@@ -161,7 +152,6 @@ describe("editRowTooltip", () => {
       change: change({ ops: [{ op: "updateClip", clipId: "clp_main", patch: { effects: [{ type: "voiceCleanup", params: { mix: 0.6 }, enabled: true }] } }] }),
       timeline, media,
     })).toEqual({
-      tip: "Clean room noise",
       meta: "Voice cleanup (60%)",
     });
 
@@ -169,7 +159,6 @@ describe("editRowTooltip", () => {
       change: change({ ops: [{ op: "updateClip", clipId: "clp_main", patch: { speed: 1.5 } }] }),
       timeline, media,
     })).toEqual({
-      tip: "Speed up setup",
       meta: "1.5× faster",
     });
 
@@ -177,7 +166,6 @@ describe("editRowTooltip", () => {
       change: change({ ops: [{ op: "updateClip", clipId: "clp_main", patch: { transitionIn: { type: "push", duration: 0.4, direction: "right" } } }] }),
       timeline, media,
     })).toEqual({
-      tip: "Push into demo",
       meta: "Push right transition · 0.4 s",
     });
 
@@ -185,14 +173,12 @@ describe("editRowTooltip", () => {
       change: change({ ops: [{ op: "updateClip", clipId: "clp_main", patch: { splitEdit: { leads: 0.24 } } }] }),
       timeline, media, fps: 25,
     })).toEqual({
-      tip: "J-cut into answer",
       meta: "Split edit · Sound leads by 6 frames",
     });
 
     expect(editRowTooltip(edit({ label: "Opening caption", kind: "text", range: { start: 0.2, end: 2.4 } }), {
       timeline, media,
     })).toEqual({
-      tip: "Opening caption",
       meta: "Caption: “Welcome back” · 2.2 s",
     });
 
@@ -200,7 +186,6 @@ describe("editRowTooltip", () => {
     expect(editRowTooltip(edit({ label: "Added caption “Welcome back”", kind: "text", range: { start: 0.2, end: 2.4 } }), {
       timeline, media,
     })).toEqual({
-      tip: "Added caption “Welcome back”",
       meta: "Caption · 2.2 s",
     });
 
@@ -208,26 +193,22 @@ describe("editRowTooltip", () => {
       change: change({ ops: [{ op: "addClip", trackId: "trk_v2", clip: { id: "c1", kind: "media", mediaId: "med_broll", timelineIn: 10, sourceIn: 0, sourceOut: 4, speed: 1 } }] }),
       timeline, media,
     })).toEqual({
-      tip: "Add skyline cutaway",
       meta: "B-roll · 4.0 s",
     });
 
     expect(editRowTooltip(edit({ label: "Hold Opus title", kind: "graphic", range: { start: 2, end: 5 } }), {
       timeline, media,
     })).toEqual({
-      tip: "Hold Opus title",
       meta: "Graphic · 3.0 s",
     });
 
     expect(editRowTooltip(edit({ label: "Insert screen recording", kind: "insert", range: { start: 20, end: 24 } }), {
       timeline, media,
     })).toEqual({
-      tip: "Insert screen recording",
       meta: "Insert · +4.0 s",
     });
 
     expect(editRowTooltip(edit({ label: "Restored laugh", kind: "restore", range: { start: 10, end: 12.4 } }))).toEqual({
-      tip: "Restored laugh",
       meta: "Put back · +2.4 s",
     });
   });
@@ -249,7 +230,6 @@ describe("editRowTooltip", () => {
       by: "GPT-6.2-Sol",
     });
     expect(revisingOverlay).toEqual({
-      tip: "Added Riemann’s portrait and 1859, then brought in the primes as you named them.",
       meta: "Overlay · 12 s · Revising with GPT-6.2-Sol",
     });
 
@@ -263,22 +243,18 @@ describe("editRowTooltip", () => {
       by: "Motion graphics · Gemini 3 Pro",
     });
     expect(handedOff).toEqual({
-      tip: "Added Riemann’s portrait",
       meta: "Overlay · 12 s · Revising… · Motion graphics · Gemini 3 Pro",
     });
   });
 
   it("infers clip details from the timeline on full-timeline saves without ops or filenames", () => {
     expect(editRowTooltip(edit({ label: "captions", kind: "other", range: { start: 0.2, end: 2.4 } }), { timeline, media })).toEqual({
-      tip: "captions",
       meta: "Caption: “Welcome back” · 2.2 s",
     });
     expect(editRowTooltip(edit({ label: "captions", range: { start: 0.2, end: 2.4 } }), { timeline, media })).toEqual({
-      tip: "captions",
       meta: "Caption: “Welcome back” · 2.2 s",
     });
     expect(editRowTooltip(edit({ label: "music bed", range: { start: 0, end: 16 } }), { timeline, media })).toEqual({
-      tip: "music bed",
       meta: "Audio · quieter (−14 dB)",
     });
   });
@@ -292,8 +268,7 @@ describe("editRowTooltip", () => {
       kind: "cut",
       range: { start: 40, end: 40 },
       beforeCut: { version: "v1", removed: { start: 40, end: 41.2 } },
-    }), { version: 2 })).toEqual({
-      tip: "Tightened transition",
+    }))).toEqual({
       meta: "Cut 0:40 – 0:41 · 1.2 s",
       detail: "Listen for the breath at the join.",
     });
@@ -308,7 +283,6 @@ describe("editRowTooltip", () => {
       range: { start: 40, end: 40 },
       beforeCut: { version: "v1", removed: { start: 40, end: 41.2 } },
     }), { status: "Revising…", by: "GPT-6.2-Sol" })).toEqual({
-      tip: "Tightened transition",
       meta: "Cut 0:40 – 0:41 · 1.2 s · Revising with GPT-6.2-Sol",
     });
 
@@ -321,18 +295,15 @@ describe("editRowTooltip", () => {
       range: { start: 40, end: 40 },
       beforeCut: { version: "v1", removed: { start: 40, end: 41.2 } },
     }), { status: "Kept" })).toEqual({
-      tip: "Tightened transition",
       meta: "Cut 0:40 – 0:41 · 1.2 s · Kept",
     });
 
     expect(editRowTooltip(edit({ label: "Need cutaway shot", marker: true, todo: "Drop in product B-roll from Alex.", range: { start: 30, end: 30 } }))).toEqual({
-      tip: "Need cutaway shot",
       meta: "To do",
       detail: "Drop in product B-roll from Alex.",
     });
 
     expect(editRowTooltip(edit({ label: "False start", kind: "cut", rejected: true, range: { start: 2, end: 4.5 } }))).toEqual({
-      tip: "False start",
       meta: "Rejected cut 0:02 – 0:04 · 2.5 s",
     });
   });
@@ -345,9 +316,7 @@ describe("editRowTooltip", () => {
       range: { start: 253, end: 254.8 },
       length: 1.8,
       state: "open",
-      version: 1,
     })).toEqual({
-      tip: "Trimmed pause before pricing",
       meta: "Cut 4:13 – 4:14 · 1.8 s",
       detail: "1.8 s of dead air before the price reveal.",
     });
@@ -359,11 +328,9 @@ describe("editRowTooltip", () => {
       range: { start: 253, end: 254.8 },
       length: 1.8,
       state: "revising",
-      version: 1,
       word: "Revising…",
       by: "GPT-6.2-Sol",
     })).toEqual({
-      tip: "Trimmed pause before pricing",
       meta: "Cut 4:13 – 4:14 · 1.8 s · Revising with GPT-6.2-Sol",
     });
 
@@ -372,25 +339,20 @@ describe("editRowTooltip", () => {
       tag: "Check",
       length: 1.4,
       state: "approved",
-      version: 2,
       earlier: { reason: "Cut the laugh", note: "Keep laughs in" },
     })).toEqual({
-      tip: "Kept the laugh",
       meta: "Keep · 1.4 s · Kept",
       detail: "Earlier: Cut the laugh\nYou: “Keep laughs in”",
     });
 
-    expect(decidedCallRowTooltip({ label: "Aside about weather", note: "Skipped by editor.", at: 10, length: 3.2, approved: false })).toEqual({
-      tip: "Aside about weather",
+    expect(decidedCallRowTooltip({ at: 10, length: 3.2, approved: false })).toEqual({
       meta: "Rejected cut 0:10 – 0:13 · 3.2 s",
     });
 
     expect(momentRowTooltip(
       "Trimmed pause",
       [{ label: "Trimmed pause", value: "−1.2 s" }, { label: "Punch in", kind: "Zoom" }],
-      { start: 30, end: 34 },
     )).toEqual({
-      tip: "Trimmed pause",
       meta: "2 edits · −1.2 s, Zoom",
       detail: "Punch in",
     });

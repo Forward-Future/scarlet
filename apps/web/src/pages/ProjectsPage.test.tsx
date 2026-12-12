@@ -895,10 +895,10 @@ it("waits to offer the sample project until FFmpeg is installed, since the sampl
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const previous = useProjectStore.getState();
   const db = buildDb();
-  const missing = { installed: false, canInstall: true, installDir: "/Users/editor/.local/bin", ffmpegPath: null, ffprobePath: null };
+  const missing = { installed: false, canInstall: true };
   vi.spyOn(desktopModule, "isDesktop").mockReturnValue(true);
   vi.spyOn(desktop, "ffmpegStatus").mockResolvedValue(missing);
-  vi.spyOn(desktop, "ffmpegInstall").mockResolvedValue({ ...missing, installed: true, ffmpegPath: "/Users/editor/.local/bin/ffmpeg", ffprobePath: "/Users/editor/.local/bin/ffprobe" });
+  vi.spyOn(desktop, "ffmpegInstall").mockResolvedValue({ ...missing, installed: true });
   vi.spyOn(api, "projects").mockResolvedValue({ projects: [] });
   vi.spyOn(api, "trash").mockResolvedValue({ projects: [] });
   vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings });

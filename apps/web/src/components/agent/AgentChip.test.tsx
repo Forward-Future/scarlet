@@ -33,11 +33,11 @@ function setupModelRefresh(initial: AgentHost) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("__TAURI_INTERNALS__", {});
   const hostStatus: HostStatus = { hostId: initial.id, agents: initial.agents, connected: true, configured: true,
-    name: initial.name, running: [], serverUrl: null, error: null, mcpCommand: null };
+    name: initial.name, running: [], error: null, mcpCommand: null };
   vi.spyOn(desktop, "hostStatus").mockResolvedValue(hostStatus);
   vi.spyOn(desktop, "onHostStatus").mockResolvedValue(() => {});
   vi.spyOn(desktop, "info").mockResolvedValue({ version: "test", platform: "macos", arch: "arm64",
-    configFile: "", dataDir: "", workDir: "", logDir: "", customOpenaiModels: ["studio-model"] });
+    dataDir: "", logDir: "", customOpenaiModels: ["studio-model"] });
   const discover = vi.spyOn(desktop, "hostRefreshAgents").mockResolvedValue(hostStatus);
   const readHosts = vi.spyOn(api, "hosts").mockResolvedValue({ hosts: [initial] });
   useHostsStore.setState({ hosts: [initial], status: "ready", error: null, customOpenaiModels: [], customClaudeModels: [] });
@@ -319,7 +319,7 @@ it("saves picker changes to the desktop in order even when WebView storage rejec
   const oldWrite = localStorage.getItem("scarlet.agent");
   const write = vi.spyOn(localStorage, "setItem").mockImplementation(() => { throw new Error("Storage is full"); });
   vi.spyOn(desktop, "hostStatus").mockResolvedValue({
-    agents: [], hostId: null, running: [], connected: false, configured: false, serverUrl: null, name: null, error: null, mcpCommand: null,
+    agents: [], hostId: null, running: [], connected: false, configured: false, name: null, error: null, mcpCommand: null,
   });
   vi.spyOn(desktop, "onHostStatus").mockResolvedValue(() => {});
   let finishWrite!: () => void;
@@ -506,7 +506,7 @@ it("installs Codex and signs in without leaving the project or clearing the draf
   usePlayerStore.setState({ time: 12 });
   useUiStore.setState({ agentSetupOpen: false, agentDraft: "Tighten the pause", agentContext: { time: 12, clipIds: [] } });
   let host: HostStatus = { hostId: "local", agents: [{ id: "codex", installed: false }], connected: true, configured: true,
-    running: [], serverUrl: null, name: "Here", error: null, mcpCommand: null };
+    running: [], name: "Here", error: null, mcpCommand: null };
   const listeners = new Set<(status: HostStatus) => void>();
   vi.spyOn(desktop, "onHostStatus").mockImplementation(async cb => { listeners.add(cb); return () => { listeners.delete(cb); }; });
   vi.spyOn(desktop, "hostStatus").mockImplementation(async () => host);
@@ -684,7 +684,7 @@ it("keeps a sign-in row to its name and one control, with why a sign-in failed o
   useUiStore.setState({ agent: { agent: "codex", model: "gpt-6-astra" } });
   vi.spyOn(desktop, "onHostStatus").mockResolvedValue(() => {});
   vi.spyOn(desktop, "hostStatus").mockResolvedValue({ hostId: "local", agents: [{ id: "claude", installed: true, loggedIn: false }], connected: true, configured: true,
-    running: [], serverUrl: null, name: "Here", error: null, mcpCommand: null });
+    running: [], name: "Here", error: null, mcpCommand: null });
   let report: (status: AgentLoginStatus) => void = () => {};
   vi.spyOn(desktop, "onAgentLogin").mockImplementation(async cb => { report = cb; return () => {}; });
   vi.spyOn(desktop, "agentLoginStatus").mockResolvedValue(null);
@@ -1437,7 +1437,6 @@ it.each(["app", "project"] as const)("waits for a remote host's scan, updates th
     name: "MacBook Pro",
     connected: true,
     configured: true,
-    serverUrl: null,
     error: null,
     running: [],
     mcpCommand: null,

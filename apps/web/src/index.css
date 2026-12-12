@@ -197,11 +197,6 @@ input[type="range"] {
     position: relative;
     white-space: nowrap;
   }
-  .dot-list > .dot-item.is-wrap {
-    white-space: normal;
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
   .dot-list > .dot-item > .dot-sep {
     position: absolute;
     right: calc(100% + 6px);

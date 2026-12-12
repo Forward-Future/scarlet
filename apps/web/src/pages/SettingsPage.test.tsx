@@ -233,7 +233,7 @@ it("says who is signed in once on Models & accounts, and has no default to pick 
   vi.stubGlobal("__TAURI_INTERNALS__", {});
   vi.spyOn(desktop, "onHostStatus").mockResolvedValue(() => {});
   vi.spyOn(desktop, "hostStatus").mockResolvedValue({
-    hostId: "local", agents: [], running: [], connected: true, serverUrl: null, name: "Studio",
+    hostId: "local", agents: [], running: [], connected: true, name: "Studio",
     error: null, mcpCommand: null, configured: true,
   });
   vi.spyOn(desktop, "providerSettings").mockRejectedValue(new Error("Still connecting"));
@@ -863,7 +863,6 @@ it("shows disconnected provider sign-in and Switch account right inside Settings
     agents: [claude, gemini],
     running: [],
     connected: true,
-    serverUrl: null,
     name: "Studio Mac",
     error: null,
     mcpCommand: null,

@@ -308,10 +308,6 @@ function engineKeys(thread: Thread | undefined) {
 /** Keeps sent on this session, so a record the engine hasn't echoed yet isn't sent twice. */
 const sent = new Set<string>();
 
-export function useKeptEdits(projectId: string, thread: Thread | undefined): ReadonlySet<string> {
-  return useKeepState(projectId, thread).kept;
-}
-
 export function useKeepState(projectId: string, thread: Thread | undefined) {
   const threadId = thread?.id;
   const local = useSyncExternalStore(subscribe, () => threadId ? read(projectId, threadId) : empty);

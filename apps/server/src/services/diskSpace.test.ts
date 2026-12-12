@@ -7,7 +7,6 @@ import { Bus } from "../events.js";
 import { Paths } from "../paths.js";
 import { startWalCheckpointer } from "../walCheckpointer.js";
 import { assertDiskSpace, isOutOfDiskError, outOfDiskError } from "./diskSpace.js";
-import { cutsIn, cutsInAsync } from "./pictureCuts.js";
 
 const dirs: string[] = [];
 function tempDir() {
@@ -64,7 +63,7 @@ describe("startWalCheckpointer", () => {
   });
 });
 
-describe("Bus, pictureCuts async, and Paths diagnostics", () => {
+describe("Bus and Paths diagnostics", () => {
   it("allows more than 10 concurrent ws listeners on Bus without MaxListenersExceededWarning", () => {
     const dir = tempDir();
     const db = openDb(join(dir, "bus.db"));
@@ -78,18 +77,6 @@ describe("Bus, pictureCuts async, and Paths diagnostics", () => {
     } finally {
       db.close();
     }
-  });
-
-  it("produces identical cuts in cutsInAsync and cutsIn across long frame runs", async () => {
-    const cols = 8, rows = 6, cells = cols * rows;
-    const greys: Float32Array[] = [];
-    const times: number[] = [];
-    for (let f = 0; f < 140; f++) {
-      const frame = new Float32Array(cells).fill(f < 70 ? 20 : 200);
-      greys.push(frame);
-      times.push(f / 30);
-    }
-    expect(await cutsInAsync(greys, times, cols, rows)).toEqual(cutsIn(greys, times, cols, rows));
   });
 
   it.skipIf(process.platform === "win32")("names the offending relative path when a library directory is a symlink", () => {

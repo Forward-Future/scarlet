@@ -185,11 +185,6 @@ export function lengthLabel(seconds: number): string {
   return clock(Math.round(seconds));
 }
 
-/** How much a cut took out: "−0.4 s", "−12 s", "−3:41". */
-export function removedSeconds(seconds: number): string {
-  return `−${lengthLabel(seconds)}`;
-}
-
 /**
  * An honest, rounded time-remaining label for long work such as exporting:
  * "Less than a minute left", "About 1 min left", "About 4 min left", "About 1 hr 15 min left".

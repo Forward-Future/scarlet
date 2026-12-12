@@ -194,9 +194,6 @@ export class ScarletClient extends ClientTransport {
   recordEditReview(projectId: string, body: EditReviewRequest) {
     return this.post<void>(`/projects/${projectId}/edit-reviews`, body);
   }
-  setThreadDone(projectId: string, threadId: string, done: boolean, revision: string) {
-    return this.post<{ completedThreads: Record<string, string>; project?: Project }>(`/projects/${projectId}/threads/${encodeURIComponent(threadId)}/disposition`, { done, revision });
-  }
   updateProject(id: string, body: UpdateProjectRequest) {
     return this.patch<{ project: Project }>(`/projects/${id}`, body);
   }

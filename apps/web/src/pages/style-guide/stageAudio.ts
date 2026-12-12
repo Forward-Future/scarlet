@@ -62,7 +62,7 @@ interface ResolvedStyleSound {
   builtInId?: string;
 }
 
-function resolveStyleSound(
+export function resolveStyleSound(
   guide: StyleGuideRecord | null,
   soundKey: string,
 ): ResolvedStyleSound | undefined {
@@ -93,16 +93,6 @@ function resolveStyleSound(
       : undefined;
   }
   return undefined;
-}
-
-export function resolveStyleSoundSource(
-  guide: StyleGuideRecord | null,
-  soundKey: string,
-): { url: string; volumeDb: number; duration?: number } | undefined {
-  const resolved = resolveStyleSound(guide, soundKey);
-  if (!resolved) return undefined;
-  const { url, volumeDb, duration } = resolved;
-  return duration !== undefined ? { url, volumeDb, duration } : { url, volumeDb };
 }
 
 function decodeAudioBytes(ctx: AudioContext, raw: ArrayBuffer): Promise<AudioBuffer> {
