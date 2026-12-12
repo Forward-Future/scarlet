@@ -47,7 +47,12 @@ export function startFocusRing(doc: Document = document): () => void {
       quiet(doc.activeElement, false);
     });
   };
-  const onPointerDown = () => { seq++; keyboard = false; };
+  const onPointerDown = (e: PointerEvent) => {
+    seq++;
+    keyboard = false;
+    // A click to place the caret in an already focused field gets no new focusin.
+    if (e.target === doc.activeElement && editable(e.target)) quiet(e.target, true);
+  };
   const onFocusIn = (e: FocusEvent) => quiet(e.target, !keyboard);
   const onFocusOut = (e: FocusEvent) => quiet(e.target, false);
   doc.addEventListener("keydown", onKeyDown, true);

@@ -136,8 +136,6 @@
   border-top-left-radius: 0;
   border-top-right-radius: 0;
 }
-[data-workspace] .simple-rail .composer-box:not(:focus-within, .is-recording, .first-edit-hint),
-[data-workspace] .simple-rail .composer-input > .composer-aim-line:has(.composer-aim-badge) { border-color: var(--color-line); }
 [data-workspace] .simple-rail .composer-input > .composer-aim-line:has(.composer-aim-badge) {
   min-height: 40px;
   padding: 6px 8px 2px 5px;

@@ -76,6 +76,25 @@ it("a shortcut with ⌘ and typing in a field don't count as moving around with 
   expect((document.activeElement as HTMLElement).dataset.quietFocus).toBe("");
 });
 
+it("clicking back into a keyboard-focused message quiets the ring without blurring the draft", async () => {
+  await act(async () => root.render(<textarea aria-label="Message" />));
+  const field = el.querySelector("textarea")!;
+  await key(document.body, "Tab");
+  field.focus();
+  expect(field.dataset.quietFocus).toBeUndefined();
+
+  field.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  expect(document.activeElement).toBe(field);
+  expect(field.dataset.quietFocus).toBe("");
+  await key(field, "ArrowLeft");
+  expect(field.dataset.quietFocus).toBe("");
+
+  field.blur();
+  await key(document.body, "Tab");
+  field.focus();
+  expect(field.dataset.quietFocus).toBeUndefined();
+});
+
 it("the stylesheet takes the ring off a quiet focus, whatever a control's own ring rule says", async () => {
   const { readFileSync } = await import("node:fs");
   const css = readFileSync(`${import.meta.dirname}/../index.css`, "utf8");

@@ -6,7 +6,14 @@
   --composer-surface: #202020;
   padding: 0 8px 8px 7px; border-radius: 16px; background: var(--composer-surface);
 }
-[data-workspace] .composer-box:not(:focus-within, .is-recording, .first-edit-hint) { border-color: #3b3b3b; }
+/* The draft and its attached rows share one edge. A click only places the caret. */
+[data-workspace] .composer-input:has(.composer-message > textarea:focus:not([data-quiet-focus])) {
+  --composer-border: #737375;
+}
+[data-workspace] .composer-input > :where(.composer-box:not(.is-recording, .first-edit-hint), .composer-aim-line, .composer-files) {
+  border-color: var(--composer-border, #2c2c2e);
+  transition: border-color .14s ease;
+}
 [data-workspace] .composer-input > :is(.composer-aim-line, .composer-files, .composer-ask, .composer-model-notice) + .composer-box {
   border-top-left-radius: 0; border-top-right-radius: 0;
 }
@@ -630,26 +637,21 @@
 [data-workspace] .notes-list-empty { margin: auto 0 4px; font-size: 12.5px; line-height: 1.5; color: var(--color-dim); text-align: center; }
 @media (prefers-reduced-motion: reduce) { [data-workspace] .notes-list-rows > li { animation: none; } }
 
-/* The menu and its target share one straight edge while open. */
+/* Keep the label plain while the menu is open. The chevron shows its state. */
 [data-workspace] .composer-actions .composer-timeline-label:has(.composer-target-select) { margin-left: -4px; }
 [data-workspace] .composer-actions .composer-picked-target { min-height: 0; }
 [data-workspace] .composer-actions .composer-target-select {
   min-height: 26px; max-width: none; padding: 0 6px 0 5px; gap: 6px; color: #ccc;
   border: 0; border-radius: 6px; background: transparent; font-weight: 450;
 }
-[data-workspace] .composer-actions .composer-target-select:is(:enabled:hover, [aria-expanded="true"]) {
+[data-workspace] .composer-actions .composer-target-select:enabled:hover:not([aria-expanded="true"]) {
   color: var(--color-fg); background: #363636;
 }
+[data-workspace] .composer-actions .composer-target-select[aria-expanded="true"] { color: var(--color-fg); }
 .preference-options.composer-target-options {
-  width: 210px; border-bottom-left-radius: 0; font-variant-numeric: tabular-nums;
+  width: 210px; font-variant-numeric: tabular-nums;
   box-shadow: 0 -5px 20px rgb(0 0 0 / 32%);
 }
-[data-workspace] .composer-actions .composer-timeline-label .composer-target-select[aria-expanded="true"],
-[data-workspace] .composer-actions .composer-picked-target .composer-aim:has(.composer-target-select[aria-expanded="true"]) {
-  border-radius: 0 0 7px 7px; background: var(--color-panel); color: var(--color-fg);
-  box-shadow: inset 1px 0 var(--color-line), inset -1px 0 var(--color-line), inset 0 -1px var(--color-line);
-}
-[data-workspace] .composer-actions .composer-picked-target .composer-target-select[aria-expanded="true"] { background: transparent; }
 [data-workspace] .composer-actions .composer-picked-target .composer-aim { min-height: 26px; padding-left: 4px; gap: 1px; }
 [data-workspace] .composer-picked-target .composer-aim-name { flex-wrap: nowrap; color: var(--color-fg); gap: 4px; }
 [data-workspace] .composer-picked-target .composer-target-select { flex: none; padding: 0 4px; margin: 0; gap: 0; min-height: 22px; }
