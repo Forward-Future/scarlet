@@ -67,6 +67,22 @@ const onVisibility = (read: () => void) => {
   return () => document.removeEventListener("visibilitychange", read);
 };
 
+// Both timelines read the movie's seek index. A quick visit to a drawer should not tear down
+// and reopen both decoders. Never open a new file behind a drawer or hold one indefinitely.
+function useHoverFile(url: string | undefined, active: boolean, canHold: boolean) {
+  const [held, setHeld] = useState(active ? url : undefined);
+  const file = active || (canHold && held === url) ? url : undefined;
+  useEffect(() => {
+    if (active || !file) {
+      setHeld(file);
+      return;
+    }
+    const release = window.setTimeout(() => setHeld(undefined), 5000);
+    return () => window.clearTimeout(release);
+  }, [active, file]);
+  return file;
+}
+
 /** The edit or call that's open on the player, and how the page steps to another. */
 interface ThreadTimelineView {
   threadId?: string;
@@ -380,7 +396,8 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   // samples the version drawn on the timeline, including footage in those gaps.
   const originalHoverUrl = source?.kind === "video" && source.id !== rejectedOriginal && canPlayOriginal(source)
     ? api.mediaFileUrl(source.id) : undefined;
-  const hoverVideoUrl = active && (cacheSource || (!source && displayedTimeline)) ? (showingHdr ? hdrUrl : standardUrl ?? originalHoverUrl) : undefined;
+  const hoverFile = cacheSource || (!source && displayedTimeline) ? (showingHdr ? hdrUrl : standardUrl ?? originalHoverUrl) : undefined;
+  const hoverVideoUrl = useHoverFile(visible ? hoverFile : undefined, active, !covered && !current.project.mediaPaused);
   const hoverVideo = hoverVideoUrl ? { url: hoverVideoUrl, lastFrame } : undefined;
   const expandedCut = source ? undefined : simple.expandedCut;
   const frameAt = useCallback((t: number, exact?: boolean) => {

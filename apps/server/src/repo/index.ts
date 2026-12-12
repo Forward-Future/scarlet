@@ -1,11 +1,12 @@
 import { z } from "zod/v3";
 import { ActivityEntry, Learning, LearnSession, QuickAction, Render, Skill, SkillVersion, StyleGuideRecord, Task, TaskEvent, type QueueTask } from "@scarlet/shared";
 import type { PriceLookup } from "./modelPrices.js";
-import { Author, Change, Note, Transcript } from "@scarlet/timeline";
+import { Author, Note, Transcript } from "@scarlet/timeline";
 import { now, type Db } from "../db.js";
 import { JsonStore, ReviewStore } from "./store.js";
 import { HostsRepo } from "./hosts.js";
 import { UsersRepo } from "./users.js";
+import { ChangesRepo } from "./changes.js";
 import { ProjectsRepo } from "./projects.js";
 import { VersionsRepo } from "./versions.js";
 import { SettingsRepo, type DefaultProvider } from "./settings.js";
@@ -164,11 +165,7 @@ class TasksRepo extends ReviewStore<Task> {
 type TaskRow = { json: string; rowid: number; created_at: string };
 
 export function createRepos(db: Db, defaultProvider: DefaultProvider = "none", prices?: PriceLookup) {
-  const changes = new ReviewStore<Change>(db, "changes", Change, (c) => ({
-    project_id: c.projectId,
-    state: c.state,
-    created_at: c.createdAt ?? now(),
-  }));
+  const changes = new ChangesRepo(db);
   const notes = new ReviewStore<Note>(db, "notes", Note, (n) => ({
     project_id: n.projectId,
     state: n.state,

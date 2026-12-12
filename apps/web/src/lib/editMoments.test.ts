@@ -25,6 +25,11 @@ describe("listMoments", () => {
     expect(moments[4]).toMatchObject({ key: "chg_pass/6", start: 30, end: 33.02 });
   });
 
+  it("groups across second boundaries in timeline order without chaining through a later cut", () => {
+    expect(spots(listMoments([cut(0, 10.06), cut(1, 10.02), cut(2, 9.98), cut(3, 1800)])))
+      .toEqual([[2, 1], [0], [3]]);
+  });
+
   it("names a moment for the cut Scarlet described, between two as large", () => {
     const moments = listMoments([{ ...cut(0, 37, 1.4), label: "Cut" }, { ...cut(1, 37, 1.4), label: "Keep the response close to the cube movement." }]);
     expect(moments.map(m => m.main.spot)).toEqual([1]);

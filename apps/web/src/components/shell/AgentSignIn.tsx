@@ -4,7 +4,7 @@
  * flow, opens the browser, and refreshes the agent list when it's done.
  * In a plain browser the row explains the terminal command instead.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { create } from "zustand";
 import type { OnboardingStep } from "../../lib/onboarding";
 import type { AgentAvailability } from "@scarlet/shared";
@@ -435,12 +435,37 @@ export function signInProvider(id: string): string | undefined {
   return canSignIn(id) ? SIGN_IN[id].button.replace(/^Sign in with /, "") : undefined;
 }
 
+// The model picker, composer and account cards all follow the same native host.
+// Share its live report only while listening, so a later visit starts with a fresh read.
+let localHost: HostStatus | null = null;
+let stopHost: (() => void) | undefined;
+let hostUnavailable = false;
+const hostListeners = new Set<() => void>();
+function subscribeHost(listener: () => void) {
+  if (!isDesktop()) return () => {};
+  hostListeners.add(listener);
+  // A later card can retry a failed registration or initial read without closing the editor.
+  if (hostUnavailable) {
+    stopHost?.();
+    stopHost = undefined;
+    hostUnavailable = false;
+  }
+  stopHost ??= followDesktop<HostStatus>(on => desktop.onHostStatus(on), () => desktop.hostStatus(), status => {
+    localHost = status;
+    hostUnavailable = false;
+    for (const notify of hostListeners) notify();
+  }, () => { hostUnavailable = true; });
+  return () => {
+    hostListeners.delete(listener);
+    if (hostListeners.size) return;
+    stopHost?.();
+    stopHost = undefined;
+    localHost = null;
+    hostUnavailable = false;
+  };
+}
+
 /** This desktop app's own agent host, live (null in a browser or until it reports). */
 export function useLocalHost(): HostStatus | null {
-  const [host, setHost] = useState<HostStatus | null>(null);
-  useEffect(() => {
-    if (!isDesktop()) return;
-    return followDesktop(on => desktop.onHostStatus(on), () => desktop.hostStatus(), setHost);
-  }, []);
-  return host;
+  return useSyncExternalStore(subscribeHost, () => localHost, () => null);
 }

@@ -858,6 +858,40 @@ it("samples the displayed timeline when the monitor is playing a version with a 
   expect(container.querySelector(".timeline-track video")?.getAttribute("src")).toBe("/before.mp4");
 });
 
+it("reuses both timeline previews across a brief panel visit without keeping old or hidden files open", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const draw = (active: boolean, url = "/edit.mp4") => show(<MemoryRouter><CutPreview simple={{ marks: [], overview: {} }}
+    workingCache={{ cache: { state: "ready", url }, startCache: () => {} }} active={active}
+    hasCut spot={0} autoPlaySource={false} onRetryDraft={() => {}} onMedia={() => {}} /></MemoryRouter>);
+  const previews = () => [...container.querySelectorAll<HTMLVideoElement>(".scrub-preview video")];
+  await draw(false);
+  expect(previews()).toHaveLength(0);
+  await draw(true);
+  const original = previews();
+  expect(original).toHaveLength(2);
+  await draw(false);
+  await act(() => { vi.advanceTimersByTime(300); });
+  await draw(true);
+  await act(() => { vi.advanceTimersByTime(5000); });
+  original.forEach((el, index) => {
+    expect(previews()[index]).toBe(el);
+    expect(el.getAttribute("src")).toBe("/edit.mp4");
+  });
+  await draw(false);
+  await draw(false, "/new.mp4");
+  expect(previews()).toHaveLength(0);
+  expect(original.every(el => !el.hasAttribute("src"))).toBe(true);
+  await draw(true);
+  await draw(false);
+  await act(() => { vi.advanceTimersByTime(5000); });
+  expect(previews()).toHaveLength(0);
+  await draw(true);
+  await act(() => { hidden.mockReturnValue(true); document.dispatchEvent(new Event("visibilitychange")); });
+  expect(previews()).toHaveLength(0);
+});
+
 it("releases standby media behind a drawer, a hidden window or paused processing and keeps the selected decoder", async () => {
   const timeline = data.timeline!;
   const clock = joinClock([{ start: 3, end: 4 }], timelineDuration(timeline));

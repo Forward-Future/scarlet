@@ -25,7 +25,7 @@ try {
   await ff(["-ss", "5", "-i", source, "-vf", "scale=1920:1080", "-frames:v", "1", still]);
   project.media.push({ id: "photo", kind: "image", name: "Still", path: still, hash: "photo", width: 1920, height: 1080, hasAlpha: false });
   const shot = () => timelineFromKeepRanges(project.id, "camera", [{ start: 1, end: 5 }]);
-  const photo = shot(), region = shot();
+  const photo = shot(), region = shot(), accent = shot();
   const layer = makeTrack("video", "Photo");
   layer.clips.push(makeMediaClip("photo", 0, 3.7, 0.1, {
     transform: Transform.parse({ x: 0.1, scale: 0.65 }), videoFadeIn: 0.25, videoFadeOut: 0.25,
@@ -34,7 +34,13 @@ try {
   photo.tracks.push(layer);
   region.tracks[0].clips[0].effects = [{ type: "spotBlur", enabled: true, params: { box: [0.05, 0.1, 0.8, 0.85], sigma: 12, cornerRadius: 0.09 } }];
 
-  for (const [name, timeline] of Object.entries({ photo, region })) {
+  const shape = makeTrack("video", "Accent");
+  shape.clips.push({ id: "card", kind: "color", timelineIn: 0.17, timelineOut: 3.88, enabled: true, color: "#33aaff", opacity: 0.65,
+    transform: Transform.parse({ x: 0.2, scale: 0.7, rotation: 4 }),
+    mask: { shape: "circle", centerX: 0.7, centerY: 0.5, radius: 0.28, feather: 0.04, invert: false } });
+  accent.tracks.push(shape);
+
+  for (const [name, timeline] of Object.entries({ photo, region, accent })) {
     const times = { baseline: [], current: [] };
     let reference;
     for (let i = 0; i < pairs; i++) {

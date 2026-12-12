@@ -15,6 +15,7 @@ import { BUNDLED_SKILLS } from "./bundledSkills.js";
 import { seedSkillList } from "./services/skills.js";
 import { accessToken, localUser } from "./auth.js";
 import { Db } from "./db.js";
+import { PEER_HEADER } from "./devices/origin.js";
 import { foldStrandedPasses, proposeChange, recordLeftOutFootage } from "./services/changes.js";
 import { emissionStore } from "./services/recordingAudio.js";
 import { RecordingSpeakers } from "./services/recordingSpeakers.js";
@@ -1502,6 +1503,30 @@ it("keeps an archive across restarts and restores trashed projects to the active
   expect(await list()).toEqual([]);
   await api("POST", path + "/restore");
   expect(await list()).toMatchObject([{ id: project.id, archived: false }]);
+});
+
+it("serves mixed edit history in order, preserving peer filtering and schema cleanup on repeated reads", async () => {
+  const { ctx } = workspace;
+  const approved = ctx.repos.changes.put({
+    id: "approved", projectId: project.id, description: 'Caption "before" → "after"\nLine two',
+    fromVersion: "start", toVersion: "framed", author: { type: "human", name: "Editor" }, ranges: [], renders: [],
+    noteIds: [], state: "approved", createdAt: new Date(0).toISOString(),
+    ops: [{ op: "updateClip", patch: { storage: "linked", path: "/private/camera.mov" } }],
+  });
+  const pending = ctx.repos.changes.put({ ...approved, state: "ready", id: "pending", createdAt: new Date(1000).toISOString() });
+  const path = projectsPath() + "/changes";
+  const history = async (suffix = "") => (await (await api("GET", path + suffix)).json()).changes;
+  expect(await history()).toEqual([pending, approved]);
+  expect(await history()).toEqual([pending, approved]);
+  expect(await history("?state=approved")).toEqual([approved]);
+  const peer = await workspace.app.request("/api" + path, {
+    headers: { Authorization: `Bearer ${accessToken(ctx)}`, [PEER_HEADER]: "1" },
+  });
+  expect(await peer.json()).toMatchObject({ changes: [pending, approved].map(({ id }) => ({
+    id, ops: [{ patch: { path: "camera.mov" } }],
+  })) });
+  ctx.db.prepare("UPDATE changes SET json = json_set(json_remove(json, '$.ranges'), '$.unknown', 1) WHERE id = ?").run(approved.id);
+  for (let i = 0; i < 2; i++) expect(await history()).toEqual([pending, approved]);
 });
 
 it("counts only edit threads ready for a decision in both project summaries", async () => {

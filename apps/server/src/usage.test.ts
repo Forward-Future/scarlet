@@ -60,6 +60,22 @@ it("records each run and totals an edit with its follow-ups, by agent and across
   const all = await api.usage();
   expect(Object.fromEntries(all.groups.map(g => [g.key, g.totalTokens]))).toEqual({ [project]: 2235, [other]: 10 });
   expect((await api.usage("day")).groups).toEqual([expect.objectContaining({ key: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/), runs: 4 })]);
+
+  await api.createProject({ name: "No usage" });
+  const report = await api.usage("project", { report: true });
+  expect(all).not.toHaveProperty("projects");
+  expect(report).toMatchObject(all);
+  expect(report.entries).toBeUndefined();
+  expect(report.projects?.sort((a, b) => a.name.localeCompare(b.name))).toEqual([
+    { id: other, name: "Other", trashed: false }, { id: project, name: "Usage", trashed: false },
+  ]);
+  for (const by of ["agent", "model", "day"] as const) {
+    expect(report.breakdowns?.[by]).toEqual((await api.usage(by)).groups);
+  }
+  const combined = await api.usage("project", { includeRuns: true, report: true });
+  expect(combined.entries).toEqual((await api.usage("project", { includeRuns: true })).entries);
+  expect(combined.breakdowns).toBeUndefined();
+  expect(combined.projects).toHaveLength(2);
 });
 
 it("prices each run at its model's API rates and tells open windows the new totals", async () => {
@@ -164,6 +180,7 @@ it("still records a cancelled run, and removes usage with its project from the t
   expect((await api.projectUsage(project)).total.runs).toBe(1);
 
   await api.deleteProject(project);
+  expect((await api.usage("project", { report: true })).projects).toContainEqual({ id: project, name: "Trashed", trashed: true });
   const trashed = workspace.ctx.repos.projects.listDeleted().filter(p => p.id === project);
   removeTrashed(workspace.ctx, trashed);
   expect(workspace.ctx.db.prepare("SELECT count(*) AS n FROM task_usage WHERE project_id = ?").get(project)).toEqual({ n: 0 });

@@ -133,15 +133,33 @@ export class UsageRepo {
     return { entries, previousIds };
   }
 
+  /** Read all of Settings' breakdowns and labels from one snapshot, sharing the total across tabs. */
+  report(includeRuns: boolean): UsageResponse {
+    return this.db.transaction(() => {
+      const summary = this.summary("project");
+      const rows = this.db.prepare(`SELECT id, name, deleted_at IS NOT NULL AS trashed FROM projects
+        WHERE id IN (SELECT DISTINCT project_id FROM task_usage)`).all() as { id: string; name: string; trashed: number }[];
+      const projects = rows.map(row => ({ ...row, trashed: !!row.trashed }));
+      if (includeRuns) return { ...summary, projects, ...this.entries() };
+      const breakdowns = { agent: this.groups("agent"), model: this.groups("model"), day: this.groups("day") };
+      return { ...summary, projects, breakdowns };
+    })();
+  }
+
+  private groups(by: UsageGroupBy, projectId?: string): UsageGroup[] {
+    const where = projectId === undefined ? "" : " WHERE project_id = ?";
+    const params = projectId === undefined ? [] : [projectId];
+    const key = GROUP_KEY[by];
+    const rows = this.db.prepare(`SELECT ${key} AS key, ${by === "task" ? TASK_SUMS : SUMS} FROM task_usage${where} GROUP BY ${key} ORDER BY last_at DESC, key ASC`)
+      .all(...params) as TotalsRow[];
+    return rows.map(r => ({ key: r.key ?? null, ...toTotals(r, this.prices) }));
+  }
+
   /** Totals and groups, most recently used first. Omit `projectId` for every project. */
   summary(by: UsageGroupBy, projectId?: string): UsageResponse {
     const where = projectId === undefined ? "" : " WHERE project_id = ?";
     const params = projectId === undefined ? [] : [projectId];
     const total = this.db.prepare(`SELECT ${SUMS} FROM task_usage${where}`).get(...params) as TotalsRow | undefined;
-    const key = GROUP_KEY[by];
-    const rows = this.db.prepare(`SELECT ${key} AS key, ${by === "task" ? TASK_SUMS : SUMS} FROM task_usage${where} GROUP BY ${key} ORDER BY last_at DESC, key ASC`)
-      .all(...params) as TotalsRow[];
-    const groups: UsageGroup[] = rows.map(r => ({ key: r.key ?? null, ...toTotals(r, this.prices) }));
-    return { by, total: toTotals(total), groups };
+    return { by, total: toTotals(total), groups: this.groups(by, projectId) };
   }
 }

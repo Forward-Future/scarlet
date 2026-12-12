@@ -118,6 +118,14 @@ it("keeps every 10-bit luma value while drawing opaque rounded corners once", as
 
 const REPEAT_ALPHA_RE = /split\[(\w+)a\]\[\1b\];\[\1b\]trim=end_frame=1,alphaextract,geq=lum='[^']+':i=nearest\[\1m\];\[\1a\]\[\1m\]alphamerge/;
 
+/** Reference graph with the colour layer drawn on every tick of the colour source. */
+function perFrameColour(graph: string) {
+  const result = graph.replace("format=yuva420p,trim=end_frame=1,", "format=yuva420p,")
+    .replace(/,tpad=stop_mode=clone:stop=\d+,select='lt\(round\(t\*1000000\),\d+\)'/, "");
+  expect(result).not.toContain("select='lt(round(t*1000000)");
+  return result;
+}
+
 it("keeps moving pictures, padding, fades and translucent colour identical when drawing fixed masks once", async () => {
   const { project, timeline, clip, render } = fixture();
   clip.mask = { shape: "circle", radius: 0.47, feather: 0.12, invert: true };
@@ -129,7 +137,8 @@ it("keeps moving pictures, padding, fades and translucent colour identical when 
   expect(once.graph.match(/trim=end_frame=1,alphaextract,geq=/g)).toHaveLength(2);
   // Compare against genuine per-frame geq.
   const perFrameMask = (m: typeof clip.mask) => maskFilter(resolveTransform({ id: "ref", mask: m }).mask!);
-  let perFrameGraph = once.graph.replace(REPEAT_ALPHA_RE, perFrameMask(clip.mask));
+  expect(once.graph).toMatch(/^color=c=.*tpad=stop_mode=clone:stop=/m);
+  let perFrameGraph = perFrameColour(once.graph).replace(REPEAT_ALPHA_RE, perFrameMask(clip.mask));
   perFrameGraph = perFrameGraph.replace(REPEAT_ALPHA_RE, perFrameMask(top.clips[0]!.mask));
   expect(perFrameGraph).not.toContain("trim=end_frame=1");
   const refPath = path.join(dir, "ref-fixed-masks.txt");
@@ -141,6 +150,7 @@ it("keeps moving pictures, padding, fades and translucent colour identical when 
   project.media[0]!.hasAlpha = true;
   top.effects = [{ type: "grain", enabled: true, params: { amount: 0.1 } }];
   const varying = await render();
+  expect(varying.graph).not.toMatch(/^color=c=.*tpad=stop_mode=clone:stop=/m);
   expect(varying.graph.match(/blend=all_mode=multiply/g)).toHaveLength(2);
   expect(varying.graph.match(/alphamerge=ts_sync_mode=nearest/g)).toHaveLength(2);
 });
@@ -197,7 +207,8 @@ it("draws stationary masks once on split-screen transforms, borders, shadows, zo
   expect(once.graph.match(/trim=end_frame=1,alphaextract,geq=/g)).toHaveLength(2);
   const clipRefMask = maskFilter(resolveTransform(clip).mask!);
   const cardRefMask = maskFilter(resolveTransform(top.clips[0]!).mask!);
-  let refGraph = once.graph.replace(REPEAT_ALPHA_RE, clipRefMask);
+  expect(once.graph).toMatch(/color=.*trim=end_frame=1.*perspective=.*tpad=stop_mode=clone/);
+  let refGraph = perFrameColour(once.graph).replace(REPEAT_ALPHA_RE, clipRefMask);
   refGraph = refGraph.replace(REPEAT_ALPHA_RE, cardRefMask);
   expect(refGraph).not.toContain("trim=end_frame=1");
   const refPath = path.join(dir, "ref-transformed-masks.txt");
@@ -236,6 +247,28 @@ it("draws stationary masks once on split-screen transforms, borders, shadows, zo
   const edgeRefPath = path.join(dir, "ref-edge-zoom-mask.txt");
   await fs.writeFile(edgeRefPath, edgeRefGraph, "utf8");
   expect(await frames(edgeZoom.args)).toEqual(await frames(edgeZoom.args.map(a => a === edgeZoom.scriptPath ? edgeRefPath : a)));
+});
+
+it("holds a filtered colour to exactly the same last frame around fractional cuts", async () => {
+  const { timeline, render } = fixture();
+  const top = makeTrack("video", "Tint");
+  top.effects = [{ type: "saturation", enabled: true, params: { amount: 0.6 } }];
+  timeline.tracks.push(top);
+  // The source decides its length before the start is rounded to a project frame.
+  for (const [start, count] of [[0.3, 12], [0.4, 12.2], [0.52, 12.94]] as const) {
+    const timelineIn = range.start + start / fps;
+    top.clips = [{ id: "tint", kind: "color", timelineIn, timelineOut: timelineIn + count / fps, enabled: true,
+      color: "#ff0055", opacity: 0.65, transform: Transform.parse({ scale: 0.7, rotation: -5 }) }];
+    const once = await render();
+    expect(once.graph).toMatch(/trim=end_frame=1,eq=.*rotate=.*tpad=stop_mode=clone/);
+    const reference = path.join(dir, "ref-colour.txt");
+    await fs.writeFile(reference, perFrameColour(once.graph));
+    expect(await frames(once.args)).toEqual(await frames(once.args.map(a => a === once.scriptPath ? reference : a)));
+  }
+  const tint = top.clips[0]!;
+  if (tint.kind !== "color") throw new Error("Expected a colour layer");
+  tint.transform = Transform.parse({ scale: 0.7, shadow: true });
+  expect((await render()).graph).not.toMatch(/^color=c=.*tpad=stop_mode=clone:stop=/m);
 });
 
 it("finishes static transform and stationary mask on frame 0 before looping a still or freeze frame", async () => {

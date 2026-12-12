@@ -1,0 +1,297 @@
+{
+  "date": "2026-12-12",
+  "base": "7ab7752d2",
+  "platform": "macOS, Apple M3 Ultra",
+  "fixture": "32 projects with the bundled interview",
+  "viewport": [1280, 800],
+  "settleMs": 45,
+  "targetP95MsExclusive": 50,
+  "columns": [
+    "baseline",
+    "warmBaseline",
+    "firstCombined",
+    "beforePreviewReuse1",
+    "beforePreviewReuse2",
+    "previewReuse1",
+    "previewReuse2"
+  ],
+  "samplesPerAction": [20, 20, 20, 20, 20, 20, 20],
+  "actionsBelowTarget": [43, 45, 40, 44, 41, 47, 47],
+  "slowestIndividualSampleMs": [232, 143, 3357, 130, 4136, 73, 48],
+  "samplesAtOrAbove50Ms": [15, 11, 49, 6, 25, 2, 0],
+  "p95Ms": {
+    "Project info": [5, 7, 5, 5, 5, 5, 5],
+    "Close Project info": [12, 15, 13, 10, 14, 6, 16],
+    "Media drawer": [51, 42, 1283, 54, 112, 13, 15],
+    "Notes mode": [36, 33, 38, 20, 34, 28, 26],
+    "Return to edit": [79, 42, 153, 85, 148, 15, 15],
+    "More menu": [19, 15, 14, 14, 26, 14, 14],
+    "Transcript": [20, 13, 24, 12, 16, 11, 13],
+    "Close Transcript": [15, 13, 16, 6, 9, 9, 14],
+    "Transitions": [17, 33, 190, 15, 134, 16, 13],
+    "Close Transitions": [12, 8, 10, 7, 17, 6, 9],
+    "Learnings": [11, 17, 562, 73, 79, 10, 13],
+    "Close Learnings": [6, 7, 9, 6, 6, 5, 6],
+    "Project settings": [18, 52, 203, 15, 111, 11, 11],
+    "Close Project settings": [17, 11, 14, 10, 10, 11, 11],
+    "Export": [13, 99, 368, 17, 136, 12, 10],
+    "Close Export": [11, 11, 17, 10, 11, 11, 10],
+    "Updates from project": [26, 27, 26, 22, 30, 23, 22],
+    "Back from updates": [18, 19, 20, 17, 20, 18, 18],
+    "Projects": [36, 25, 25, 30, 28, 25, 24],
+    "Project actions": [13, 11, 12, 11, 11, 10, 11],
+    "Rename": [18, 17, 18, 17, 18, 17, 16],
+    "Close Rename": [10, 9, 10, 8, 9, 9, 9],
+    "New project": [10, 10, 10, 9, 10, 10, 10],
+    "Close New project": [9, 9, 9, 10, 9, 9, 9],
+    "Grid": [17, 17, 17, 19, 17, 17, 18],
+    "List": [15, 16, 16, 16, 15, 17, 15],
+    "General": [20, 19, 20, 18, 17, 18, 18],
+    "Models & accounts": [51, 37, 20, 18, 28, 18, 18],
+    "Linked computers": [23, 23, 26, 21, 21, 21, 19],
+    "Connectors": [31, 23, 39, 24, 22, 23, 20],
+    "Media": [21, 21, 22, 17, 18, 10, 17],
+    "Skills": [21, 21, 28, 19, 22, 19, 18],
+    "New Skills": [30, 19, 40, 20, 19, 16, 19],
+    "Saved Skills": [28, 24, 35, 21, 22, 29, 21],
+    "Styles": [19, 27, 40, 25, 24, 20, 20],
+    "New Styles": [21, 23, 20, 18, 18, 17, 17],
+    "Saved Styles": [24, 31, 29, 23, 22, 19, 20],
+    "Learn": [17, 18, 27, 25, 19, 18, 19],
+    "New Learn": [20, 22, 23, 19, 18, 20, 19],
+    "Saved Learn": [30, 24, 24, 23, 20, 20, 21],
+    "Shortcuts": [21, 17, 22, 19, 18, 17, 15],
+    "Usage": [52, 46, 77, 37, 39, 31, 34],
+    "Advanced": [32, 23, 37, 23, 22, 21, 21],
+    "Updates": [19, 21, 23, 19, 18, 11, 9],
+    "About": [21, 19, 23, 21, 21, 19, 19],
+    "Back to projects": [18, 17, 18, 17, 19, 13, 19],
+    "Open interview": [16, 15, 23, 16, 15, 14, 16]
+  },
+  "playback": {
+    "warmBaseline": {
+      "scrubs": 20,
+      "timeouts": 0,
+      "scrubP95Ms": 65,
+      "cuts": [
+        {
+          "complete": true,
+          "consecutive": true,
+          "frames": 41,
+          "dropped": 0,
+          "missingSourceFrames": 0,
+          "worstGapMs": 36
+        },
+        {
+          "complete": true,
+          "consecutive": true,
+          "frames": 41,
+          "dropped": 0,
+          "missingSourceFrames": 0,
+          "worstGapMs": 35
+        }
+      ],
+      "sustained": [
+        {
+          "complete": true,
+          "consecutive": true,
+          "frames": 121,
+          "dropped": 5,
+          "missingSourceFrames": 0,
+          "worstGapMs": 127
+        },
+        {
+          "complete": true,
+          "consecutive": true,
+          "frames": 181,
+          "dropped": 0,
+          "missingSourceFrames": 0,
+          "worstGapMs": 35
+        }
+      ]
+    },
+    "firstCombined": {
+      "scrubs": 20,
+      "timeouts": 0,
+      "scrubP95Ms": 50,
+      "cuts": [
+        {
+          "complete": true,
+          "consecutive": true,
+          "frames": 41,
+          "dropped": 0,
+          "missingSourceFrames": 0,
+          "worstGapMs": 35
+        },
+        {
+          "complete": true,
+          "consecutive": true,
+          "frames": 41,
+          "dropped": 0,
+          "missingSourceFrames": 0,
+          "worstGapMs": 35
+        }
+      ],
+      "sustained": [
+        {
+          "complete": true,
+          "consecutive": true,
+          "frames": 120,
+          "dropped": 4,
+          "missingSourceFrames": 0,
+          "worstGapMs": 36
+        },
+        {
+          "complete": true,
+          "consecutive": true,
+          "frames": 181,
+          "dropped": 0,
+          "missingSourceFrames": 0,
+          "worstGapMs": 36
+        }
+      ]
+    },
+    "beforePreviewReuse2": {
+      "scrubs": 20,
+      "timeouts": 0,
+      "scrubP95Ms": 34,
+      "cuts": [
+        {
+          "complete": true,
+          "consecutive": true,
+          "frames": 39,
+          "dropped": 0,
+          "missingSourceFrames": 0,
+          "worstGapMs": 35
+        },
+        {
+          "complete": true,
+          "consecutive": true,
+          "frames": 41,
+          "dropped": 0,
+          "missingSourceFrames": 0,
+          "worstGapMs": 36
+        }
+      ],
+      "sustained": [
+        {
+          "complete": true,
+          "consecutive": true,
+          "frames": 120,
+          "dropped": 3,
+          "missingSourceFrames": 0,
+          "worstGapMs": 36
+        },
+        {
+          "complete": true,
+          "consecutive": true,
+          "frames": 181,
+          "dropped": 0,
+          "missingSourceFrames": 0,
+          "worstGapMs": 36
+        }
+      ]
+    },
+    "previewReuse2": {
+      "scrubs": 20,
+      "timeouts": 0,
+      "scrubP95Ms": 23,
+      "cuts": [
+        {
+          "complete": true,
+          "consecutive": true,
+          "frames": 41,
+          "dropped": 0,
+          "missingSourceFrames": 0,
+          "worstGapMs": 36
+        },
+        {
+          "complete": true,
+          "consecutive": true,
+          "frames": 41,
+          "dropped": 0,
+          "missingSourceFrames": 0,
+          "worstGapMs": 35
+        }
+      ],
+      "sustained": [
+        {
+          "complete": true,
+          "consecutive": true,
+          "frames": 121,
+          "dropped": 3,
+          "missingSourceFrames": 0,
+          "worstGapMs": 125
+        },
+        {
+          "complete": true,
+          "consecutive": true,
+          "frames": 181,
+          "dropped": 0,
+          "missingSourceFrames": 0,
+          "worstGapMs": 35
+        }
+      ]
+    },
+    "repeatOnFinalBuild": {
+      "scrubs": 20,
+      "timeouts": 0,
+      "scrubP95Ms": 26,
+      "cuts": [
+        {
+          "complete": true,
+          "consecutive": true,
+          "frames": 41,
+          "dropped": 0,
+          "missingSourceFrames": 0,
+          "worstGapMs": 35
+        },
+        {
+          "complete": true,
+          "consecutive": true,
+          "frames": 41,
+          "dropped": 0,
+          "missingSourceFrames": 0,
+          "worstGapMs": 35
+        }
+      ],
+      "sustained": [
+        {
+          "complete": true,
+          "consecutive": true,
+          "frames": 121,
+          "dropped": 3,
+          "missingSourceFrames": 0,
+          "worstGapMs": 127
+        },
+        {
+          "complete": true,
+          "consecutive": true,
+          "frames": 181,
+          "dropped": 0,
+          "missingSourceFrames": 0,
+          "worstGapMs": 36
+        }
+      ]
+    }
+  },
+  "previewLoadsDuringFirst40Rounds": {
+    "beforeReuse": 402,
+    "afterReuse": 82
+  },
+  "playbackSetup": {
+    "fps": 29.97002997002997,
+    "scrubTimes": [1.5, 8.6, 5.7, 12.55, 20.25, 16.2, 24.89, 27.65, 22, 30.05, 2.4, 12.8, 25.5, 27.99, 3.9, 15.8, 11.8, 4.9, 17.6, 14.2],
+    "cutTimes": [25.091733333333334, 27.427400000000002],
+    "playWindows": [
+      {
+        "start": 0,
+        "seconds": 4
+      },
+      {
+        "start": 23.5,
+        "seconds": 6
+      }
+    ]
+  }
+}

@@ -740,13 +740,25 @@ async function writeFilterGraph(
     } else {
       body = transformChain(tf, W, H, { opaque: constantAlpha, singleFrame: opts.singleFrame, name: () => `round${labelN++}` });
     }
+    // A colour clip has no keyframes. Fit and mask it once, leaving any motion at its join
+    // on the output clock. Shadows and time-varying track effects still need every frame.
+    const effects = trackEffects?.length ? effectFilters(trackEffects, "video", effectCtx) : [];
+    const once = !opts.singleFrame && p.vis * fps > 1 && (!identity || tf.mask || effects.length) &&
+      !tf.base.shadow && staticOnStill(trackEffects ?? []);
     const chain = [
       `color=c=${ffColor(clip.color, clip.opacity)}:s=${W}x${H}:r=${fnum(fps)}:d=${fnum(p.vis)}`,
       "format=yuva420p",
-      ...(trackEffects?.length ? effectFilters(trackEffects, "video", effectCtx) : []),
+      ...(once ? ["trim=end_frame=1"] : []),
+      ...effects,
       ...body,
       ...(hdrOutput ? convertTransfer("sdr", hdrOutput, true) : []),
     ];
+    if (once) {
+      // Keep the colour source's exact stopping rule on its own frame clock: a tick
+      // rounded to microseconds must precede the duration, even at a fractional cut.
+      const micros = Math.round(Number(fnum(p.vis)) * 1e6);
+      chain.push(`tpad=stop_mode=clone:stop=${Math.ceil(p.vis * fps)}`, `select='lt(round(t*1000000),${micros})'`);
+    }
     if (p.pos > 0) chain.push(`setpts=PTS+round(${fnum(p.pos)}/TB)`);
     // A colour can be the picture a transition leaves: it fades, dips or moves on the output clock as footage does.
     const moves = motionsOf(clip.id);

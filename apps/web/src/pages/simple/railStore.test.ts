@@ -112,6 +112,50 @@ describe("RailStore", () => {
     expect(byTime.sections.low.map(r => r.label)).toEqual(["Old cut at 0:05", "Old cut at 0:20", "New title at 1:30", "New title at 3:00"]);
   });
 
+  it.each([[1.1, 1], [1.1000000001, 2]])("preserves the inclusive one-second grouping boundary for point edits at 0.1 and %s", (second, count) => {
+    const store = new RailStore();
+    for (const [threadOrder, at] of [0.1, second].entries()) {
+      const threadId = "request" + threadOrder;
+      store.report(threadId, { rows: [makeRow({
+        key: threadId + "/0", threadId, threadOrder, at, stretch: { start: at, end: at },
+        label: "Title", place: "optional", editKind: "graphic",
+      })] });
+    }
+    expect(store.view().optional).toBe(count);
+    store.dispose();
+  });
+
+  it("keeps the newest matching group when a moved overlay and an overlapping stretch point at different rows", () => {
+    const store = new RailStore();
+    const report = (threadId: string, threadOrder: number, rows: RailRow[]) => store.report(threadId,
+      { threadOrder, rows });
+    const row = (threadId: string, threadOrder: number, spot: number, start: number, end: number, id?: string) =>
+      makeRow({ key: threadId + "/" + spot, threadId, threadOrder, at: start, stretch: { start, end },
+        label: "Title", place: "optional", editKind: "graphic", overlayClipIds: id ? [id] : [] });
+    report("first", 0, [row("first", 0, 0, 200, 260), row("first", 0, 1, 2, 4, "title")]);
+    report("next", 1, [row("next", 1, 0, 250, 253, "title")]);
+    const view = store.view();
+    expect(view.sections.low.map(group => group.rows.map(r => r.key))).toEqual([["first/0"], ["first/1", "next/0"]]);
+    store.dispose();
+  });
+
+  it("finds distant references to a revised or joined cut without combining unrelated revisions of a common ancestor", () => {
+    const store = new RailStore();
+    const report = (id: string, at: number, history: Partial<ThreadEdit>) => {
+      const edit = makeEdit(id, 0, "Cut", at, at + 1, history);
+      store.report(id, {
+        rows: [makeRow({ key: id + "/0", threadId: id, threadOrder: at, at, label: "Cut", place: "you",
+          editKind: "cut", editRef: edit })] });
+    };
+    const previous = [{ changeId: "original", spot: 0 }];
+    report("left", 1, { previous });
+    report("right", 12, { previous });
+    report("joined", 40, { joined: [{ changeId: "left", spot: 0 }] });
+    report("later", 300, { previous: [{ changeId: "joined", spot: 0 }] });
+    expect(store.view().sections.you.map(group => group.threadIds)).toEqual([["right"], ["left", "joined", "later"]]);
+    store.dispose();
+  });
+
   it("combines a multi-request graphic chain (add -> move -> extend/shift) into one Graphic row while keeping distinct clips separate", () => {
     const store = new RailStore();
     store.report("t_add", {
@@ -467,6 +511,12 @@ describe("RailStore", () => {
       expect(view.sections.low[0]!.continuousBroll).toBe(true);
       expect(view.sections.low[0]!.stretch).toEqual({ start: 10, end: 19 });
       expect(view.sections.low[0]!.members).toHaveLength(3);
+      // A later flag still finds the absorbed second group, even after the shot moves.
+      store.report("flag", { threadOrder: 1,
+        rows: [makeRow({ key: "a/1", threadId: "flag", threadOrder: 1, at: 500, label: "Shot C", place: "you", editKind: "broll" })] });
+      expect(store.view().sections.you[0]?.rows.map(row => row.key)).toEqual(["a/0", "a/1", "a/2", "a/1"]);
+      expect(store.view().optional).toBe(0);
+      store.dispose();
     });
 
     it("does not fold a non-B-roll edit (such as a camera-inset reframe or generic edit) into a continuous B-roll section or label it B-roll", () => {

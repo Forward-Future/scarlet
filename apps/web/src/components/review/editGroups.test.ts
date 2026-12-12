@@ -75,3 +75,9 @@ it("combines contiguous B-roll edits in one continuous section into one group wh
     { label: "Boeing 747 liftoff", indices: [4, 5], continuousBroll: true, stretch: { start: 186.6, end: 198.0 } },
   ]);
 });
+
+it("keeps the most recently started matching group in unsorted input without chaining through another member", () => {
+  const edits = [10.04, 200, 9.96, 10, 9.92, 9.88].map((start, i) => edit("Caption", i, { start, end: start + 1 }));
+  // 10 can join either 10.04 or 9.96. The latter appeared last. 9.88 is too far from the leader.
+  expect(editGroups(edits).map(group => group.members.map(m => m.i))).toEqual([[0], [1], [2, 3, 4], [5]]);
+});

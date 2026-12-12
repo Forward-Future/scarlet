@@ -5,7 +5,7 @@ import type { TimeRange } from "@scarlet/timeline";
 import { requestThreadEdits, useThreadEditKey } from "./threadEditRequest";
 import { ProjectDeskContext } from "../shell/ProjectDeskContext";
 import { reviewKey, useKeepState } from "../../lib/keptEdits";
-import { samePlace } from "../../lib/editMoments";
+import { momentIndex } from "../../lib/editMoments";
 import { isActiveTask, isWorkingTask } from "../../lib/taskRun";
 import { useProjectStore } from "../../stores/project";
 import { useShownCutStore } from "../../stores/shownCut";
@@ -222,6 +222,7 @@ export function editGroups<T extends ListedEdit>(
 ): { label: string; members: { edit: T; i: number }[]; continuousBroll?: boolean; stretch?: TimeRange }[] {
   type Group = { label: string; members: { edit: T; i: number }[]; brollSectionId?: string; isBroll?: boolean; stretch?: TimeRange };
   const groups: Group[] = [];
+  const index = momentIndex<Group>();
   const isContinuousBroll = (edit: T) => !edit.decision && !edit.beforeCut && !edit.marker && !edit.rejected && edit.kind === "broll";
   edits.forEach((edit, i) => {
     if (isContinuousBroll(edit)) {
@@ -263,13 +264,11 @@ export function editGroups<T extends ListedEdit>(
       }
     }
     const alone = !!edit.decision || !!edit.beforeCut || !!edit.check || !!edit.marker;
-    const group = alone ? undefined : groups.findLast(g => {
-      if (g.isBroll) return false;
-      const first = g.members[0]!.edit;
-      return !first.decision && !first.beforeCut && !first.check && !first.marker && first.label === edit.label && samePlace(first, edit);
-    });
+    const group = alone ? undefined : index.find(edit, true);
     if (group) { group.members.push({ edit, i }); return; }
-    groups.push({ label: edit.label, members: [{ edit, i }] });
+    const created = { label: edit.label, members: [{ edit, i }] };
+    groups.push(created);
+    if (!alone) index.add(edit, created);
   });
   return groups.map(({ label, members, isBroll, stretch }) => ({
     label,
